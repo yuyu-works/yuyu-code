@@ -146,7 +146,7 @@ private struct TeamHome: View {
   @ViewBuilder private var cards: some View {
     Group {
       ForEach(team.notices.filter { !$0.isRead }) { notice in
-        TeamCard(icon: notice.icon, tone: .warn, title: notice.title(in: team), text: notice.text(in: team)) {
+        TeamCard(icon: notice.icon, tone: .warn, title: notice.title(in: team, hosted: app.activeInstance.isOfficial), text: notice.text(in: team, hosted: app.activeInstance.isOfficial)) {
           WideButton(title: String(localized: "Got it")) { app.teams.dismiss(notice, in: team.id) }
         }
       }
@@ -155,7 +155,7 @@ private struct TeamHome: View {
       } else {
         if team.isRestoring {
           TeamCard(
-            icon: .serverStack, title: yuyuText("Your company is restoring the server"),
+            icon: .serverStack, title: app.activeInstance.isOfficial ? yuyuText("The team is being restored") : yuyuText("Your company is restoring the server"),
             text: yuyuText("You can read, but not change anything for now. It picks up on its own."))
         }
         if team.phone == .unapproved, !team.people.isEmpty || team.joining != nil { TeamJoinCard(team: team) }

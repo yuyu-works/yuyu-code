@@ -246,10 +246,9 @@ class Control {
   /** A fresh access token: sent to a relay signed in, or the reason to sign in now. */
   renewed(): void {
     const { token } = this
-    if (!token || token === this.sentToken) return
+    if (this.leaving || !token || token === this.sentToken) return
     if (this.connection.state === 'connected') {
-      this.sentToken = token
-      this.sendJson({ type: 'token', token })
+      if (this.sendJson({ type: 'token', token })) this.sentToken = token
     } else if (!this.socket && this.connection.state !== 'conflict') {
       this.retry()
     }
@@ -402,6 +401,8 @@ class Control {
           this.failureReportedDay = null
           this.options.connected?.(this.region, true)
           this.set({ state: 'connected' })
+          // A rotation while waiting for ready could not be sent on this socket yet.
+          if (!this.leaving) this.renewed()
           // The first round trip at once, for the host's leg; then as the keepalive goes.
           this.sendPing()
           this.schedulePing()
@@ -418,7 +419,7 @@ class Control {
     })
     socket.addEventListener('close', (event) => {
       if (this.socket !== socket) return
-      const refusedToken = this.sentToken ?? this.token
+      const refusedToken = this.sentToken
       this.socket = null
       this.listsHosts = null
       this.sentProfile = null
@@ -496,8 +497,10 @@ class Control {
         token,
       )
       if (this.socket === socket) {
-        this.sentToken = token
-        this.sendJson(message)
+        // The signature covers the challenge, not the credential, which may have rotated.
+        const current = this.token
+        if (!current || this.leaving) return this.dropped(socket, 'closed')
+        if (this.sendJson({ ...message, token: current })) this.sentToken = current
       }
     } catch (error) {
       this.options.log('error', `Cannot sign in to the relay: ${(error as Error).message}`)
@@ -541,6 +544,7 @@ class Control {
     if (this.leaving) return this.host.left(this)
     // A newer token arrived while this attempt was in flight: retry immediately without counting a failure.
     if (code === RELAY_CLOSE.unauthorized && refusedToken && this.token !== refusedToken) {
+      this.options.unauthorized?.(this.region, refusedToken)
       return this.retry()
     }
     if (!wasReady) this.attemptFailed(error)
@@ -655,13 +659,20 @@ class Control {
     this.timer = null
   }
 
-  private sendJson(message: object): void {
-    this.sendText(JSON.stringify(message))
+  private sendJson(message: object): boolean {
+    return this.sendText(JSON.stringify(message))
   }
 
-  private sendText(text: string): void {
+  private sendText(text: string): boolean {
     const socket = this.socket
-    if (socket?.readyState === socket?.OPEN) socket!.send(text)
+    if (!socket || socket.readyState !== socket.OPEN) return false
+    try {
+      socket.send(text)
+      return true
+    } catch {
+      this.dropped(socket, 'closed')
+      return false
+    }
   }
 
   private set(connection: RelayConnection): void {
@@ -873,7 +884,9 @@ export class RelayHost {
     const kept: Control[] = []
     // A region whose pin changed is a new one: its socket was let through by the old pin.
     const sameRelay = (entry: Control, region: RelayRegion): boolean =>
-      entry.region.url === region.url && entry.region.pin === region.pin
+      entry.region.id === region.id &&
+      entry.region.url === region.url &&
+      entry.region.pin === region.pin
     for (const region of next) {
       let control = this.controls.find((entry) => sameRelay(entry, region))
       if (!control) {

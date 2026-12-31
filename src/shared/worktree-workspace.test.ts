@@ -15,8 +15,12 @@ import {
   resolveNewSessionWorkspace,
   resolveNewSessionWorkspaceForSend,
   shouldRememberWorkspaceChoice,
+  type NewSessionWorkspace,
+  type ProjectNewSessionWorkspace,
+  type WorkspaceWhere,
   type WorktreeGitStatusSnapshot,
 } from './worktree-workspace'
+import placeSamples from './yuyu/new-session-workspace-samples.json'
 
 describe('worktree-workspace policy and precedence', () => {
   it('validates and normalizes global and project workspace policies', () => {
@@ -492,6 +496,40 @@ describe('worktree git probe classification and send resolution (#6913)', () => 
       expect(locale.worktree.probeFailedWithReason).toContain('{{message}}')
       expect(locale.worktree.fallbackNotRepo.trim().length).toBeGreaterThan(0)
       expect(locale.worktree.fallbackUnborn.trim().length).toBeGreaterThan(0)
+    }
+  })
+})
+
+describe('the samples the phones follow', () => {
+  it('decides and remembers the place as the desktop does', () => {
+    for (const sample of placeSamples.places) {
+      const projectOverride = sample.project as ProjectNewSessionWorkspace | null
+      const globalPolicy = sample.computer as NewSessionWorkspace | null
+      expect(
+        resolveDesiredNewSessionWorkspace({
+          manualSelection: sample.picked as WorkspaceWhere | null,
+          projectOverride,
+          globalPolicy,
+          rememberedChoice: sample.remembered as WorkspaceWhere | null,
+        }),
+        sample.name,
+      ).toBe(sample.place)
+      expect(shouldRememberWorkspaceChoice({ projectOverride, globalPolicy }), sample.name).toBe(
+        sample.keeps,
+      )
+    }
+  })
+
+  it('cuts a worktree only where the desktop does', () => {
+    for (const { name, status, base } of placeSamples.bases) {
+      const kind = classifyWorktreeGitStatus(status)
+      const expected =
+        kind === 'eligible'
+          ? (status?.head.branch ?? status?.head.oid)
+          : kind === 'not-repo' || kind === 'unborn'
+            ? null
+            : 'HEAD'
+      expect(base, name).toBe(expected)
     }
   })
 })

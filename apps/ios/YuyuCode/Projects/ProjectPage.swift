@@ -61,6 +61,8 @@ struct ProjectPage: View {
     let searching: Bool
   }
 
+  /// This page on the stack. The project it shows can change in place.
+  private var route: AppRoute { path.map { AppRoute.project(hostId: host.id, path: $0) } ?? .noProject(hostId: host.id) }
   private var project: Project? { activePath.flatMap { path in host.projects.first { $0.path == path } } }
   private var online: Bool { host.state.isConnected }
   private var repo: Bool { status?.repo != nil || project?.isRepository == true }
@@ -176,7 +178,7 @@ struct ProjectPage: View {
       if let project { ImportSessionsSheet(host: host, project: project).popHost() }
     }
     .sheet(isPresented: $editingProject) {
-      if let project { EditProjectSheet(host: host, project: project) { app.goBack() }.popHost() }
+      if let project { EditProjectSheet(host: host, project: project) { app.closePage(route) }.popHost() }
     }
     .removeProjectConfirmation($askingRemove, host: host, project: project) { target in
       remove(target)
@@ -605,7 +607,7 @@ struct ProjectPage: View {
       do {
         _ = try await host.client.archiveProject(archivedPath)
         if activeHostId == host.id, activePath == archivedPath {
-          app.goBack()
+          app.closePage(route)
         }
       } catch {
         failure = error.localizedDescription
@@ -622,7 +624,7 @@ struct ProjectPage: View {
       do {
         try await host.client.removeProject(removedPath)
         if activeHostId == host.id, activePath == removedPath {
-          app.goBack()
+          app.closePage(route)
         }
       } catch {
         failure = error.localizedDescription

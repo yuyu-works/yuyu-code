@@ -797,7 +797,7 @@ class HostClientProtocolTest {
         assertEquals("/p", minimal.str("projectPath"))
         assertEquals("wf-1", minimal.str("workflowId"))
         assertEquals("Ship it", minimal.str("text"))
-        assertEquals("balanced", minimal.str("pace"))
+        assertFalse("pace" in minimal)
         assertEquals("claude-code", minimal.str("agentId"))
         assertFalse("title" in minimal)
         assertFalse("paceReason" in minimal)

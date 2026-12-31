@@ -292,7 +292,6 @@ test('only the same server and account restore draft workflow steps, keeping tex
   const first = await reopen('official', 'a', initial, 'one');
   assert.equal(first.page.selectedWorkflow()?.id, 'one');
   first.page.taskPins = { step: { agentId: 'pi' } };
-  first.page.taskPace = 'quick';
   first.page.keepOptions();
   const key = first.page.store.newDraftKey('');
   await first.page.store.persistDraft(key);
@@ -306,7 +305,6 @@ test('only the same server and account restore draft workflow steps, keeping tex
     const { page, data } = await reopen(server, account, draft, 'two');
     assert.equal(page.selectedWorkflow()?.id, expected);
     assert.equal(page.taskPins.step?.agentId, expected === 'one' ? 'pi' : undefined);
-    assert.equal(page.taskPace, expected === 'one' ? 'quick' : 'balanced');
     const draftKey = page.store.newDraftKey('');
     await page.store.persistDraft(draftKey);
     assert.equal(data.get(draftKey).text, 'unfinished');
@@ -319,7 +317,6 @@ test('only the same server and account restore draft workflow steps, keeping tex
   first.page.workflowListChanged();
   assert.equal(first.page.selectedWorkflow()?.id, 'two');
   assert.deepEqual(first.page.taskPins, {});
-  assert.equal(first.page.taskPace, 'balanced');
   first.page.store.flushDraft(key);
 });
 
@@ -1657,16 +1654,15 @@ test('new session route keeps a replacement workflow and its step overrides with
   const page = await show();
   assert.equal(page.selectedWorkflow()?.id, 'x');
   assert.equal(page.chooseWorkflow('y'), true);
-  page.taskPace = 'thorough';
   page.setStepPin('build', { agentId: 'pi', model: 'large', effort: 'high' });
   const next = await show(page);
   assert.equal(next.selectedWorkflow()?.id, 'y');
-  assert.equal(next.taskPace, 'thorough');
   assert.deepEqual(next.taskPins, { build: { agentId: 'pi', model: 'large', effort: 'high' } });
   next.editPrompt('run Y');
   await next.start();
   const start = calls.find(c => c.method === 'tasks.start');
   assert.equal(start?.params.workflowId, 'y');
+  assert.equal('pace' in start.params, false);
   assert.deepEqual(start.params.pins, next.taskPins);
 });
 
@@ -2089,7 +2085,8 @@ test('a folder session keeps its project and the computer browser on a split scr
   assert.equal(page.prompt, '');
   const folder = { id: 0, kind: 'host_files', hostId: 'h1' };
   const index = Object.assign(pageWithMethods('Index', [
-    'sessionCreated', 'openSessionInStack', 'useShellTabs', 'pushRoute', 'topRoute', 'popRoute', 'replaceRoutes',
+    'sessionCreated', 'openSessionInStack', 'useShellTabs', 'pushRoute', 'topRoute', 'popRoute', 'finishPage',
+    'replaceRoutes',
   ]), {
     navStack: [folder, route], store: { openSession() {}, closeSession() {} },
     isSplitLayout: () => true, nextRouteId: () => 2, showBesideList() { this.navStack = []; },

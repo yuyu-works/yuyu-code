@@ -1948,7 +1948,7 @@ fun SessionScreen(
                                             { sessionModel.retryTurn(RetrySwitchAgent(account.agentId, account.options), retryFailure) }
                                         },
                                         onResume = { sessionModel.resumeTurn() },
-                                        onOpenUsage = { onNavigate(AppRoute.Usage(host.id)) },
+                                        onOpenUsage = { onNavigate(AppRoute.Usage(host.id, quota = true)) },
                                         onLinkClick = { url -> handleMarkdownLink(url) },
                                         onOpenMcpServer = { serverId -> onNavigate(AppRoute.McpServerDetail(host.id, serverId)) },
                                     )
@@ -2668,6 +2668,9 @@ fun SessionScreen(
                             error = workflowContinueError,
                             canOpenStepSession = canOpenStepSession,
                             showTaskLink = true,
+                            agentName = { id ->
+                                hostState.agents.firstOrNull { it.id == id }?.name?.takeIf { it.isNotBlank() } ?: id
+                            },
                             onContinue = {
                                 if (workflowContinueBusy) return@WorkflowInterruptedCard
                                 workflowContinueBusy = true
@@ -2800,7 +2803,7 @@ fun SessionScreen(
                             } else {
                                 null
                             },
-                            onOpenUsage = { onNavigate(AppRoute.Usage(host.id)) },
+                            onOpenUsage = { onNavigate(AppRoute.Usage(host.id, quota = true)) },
                             backup = limitBackup,
                             onRetryWithBackup = { account ->
                                 sessionModel.retryTurn(RetrySwitchAgent(account.agentId, account.options), retryFailure)

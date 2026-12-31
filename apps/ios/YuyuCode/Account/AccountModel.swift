@@ -89,6 +89,7 @@ final class AccountModel {
   /// The website's list of the account's signed-in devices, where one can be signed out to make
   /// room after a sign-in stopped at the plan's device limit.
   var devicesURL: URL { core.page("/account/devices/") }
+  var teamsURL: URL { core.page("/account/teams/") }
   /// The website's privacy policy.
   var privacyURL: URL { core.page("/privacy/") }
   /// The website's downloads of Kettu for computers.
@@ -372,14 +373,23 @@ final class AccountModel {
   /// Renews a company sign-in now if that is due or did not work before, as once the network is back.
   func wake() async { await core.wake() }
 
+  func hostedListing(_ id: String) async -> HostedTeamListing {
+    await TeamServer(base: instance.originURL, fetch: fetch) { [core] refused in
+      await core.teamAccess(of: id, refused: refused)
+    }.hostedListing()
+  }
+
   /// An account on this server, for its teams, which are asked for only while it is the one signed in here. Nil while
   /// teams are switched off.
-  func teamAccount(_ id: String) -> TeamAccount? {
+  func teamAccount(_ id: String, hosted: Bool, first: HostedTeamListing? = nil) -> TeamAccount? {
     let (core, discover, instance, account) = (core, discover, instance, id.lowercased())
     let api = TeamServer(base: instance.originURL, fetch: fetch) { refused in
       await core.teamAccess(of: account, refused: refused)
     }
-    return TeamAccount(server: scope.instanceKey, id: account, api: api) {
+    return TeamAccount(
+      server: scope.instanceKey, id: account, api: api.withHostedListing(first),
+      isOn: YuyuBrand.TEAM_INSTANCES || hosted
+    ) {
       // Another server in the place of this one says nothing about its teams.
       guard let found = await discover(), instance.isOfficial || found.instanceId == instance.instanceId else {
         return nil

@@ -95,7 +95,6 @@ struct NewSessionView: View {
   @State private var pluginMentions = PluginMentionSearch()
   /// The workflow chosen per project; a task starts through it instead of a session.
   @State private var workflowChoice = WorkflowChoice()
-  @State private var pace = Pace.balanced
   /// Who does steps of the task being written, for this task only, by step id.
   @State private var taskPins: [String: StepPick] = [:]
   /// Where the project's checkout is: its branch, or a detached commit; nil outside Git.
@@ -272,7 +271,9 @@ struct NewSessionView: View {
   /// The project's next session starts in a new worktree.
   private var inWorktree: Bool {
     guard workflow == nil, let place, let project else { return false }
-    return WorktreeChoice.shared.inWorktree(host: place.id, project: project)
+    // A folder without a repository or a commit works in place, so no branch name holds its send.
+    if let gitStatus, gitStatus.projectPath == project, NewSessionWorkspace.base(gitStatus) == nil { return false }
+    return WorktreeChoice.shared.inWorktree(host: place, project: project)
   }
 
   /// The first step goes to the agent the page shows, which must be one that works on steps.
@@ -1078,7 +1079,8 @@ struct NewSessionView: View {
         if gitBase != nil { workingCopy(worktree: true, picks: false) }
       } else if let host, let worktreePlace {
         Button {
-          choosingWorktree = true
+          // A session being started keeps the place it was sent with.
+          if !starting { choosingWorktree = true }
         } label: {
           workingCopy(worktree: inWorktree, picks: true)
         }
@@ -1187,16 +1189,13 @@ struct NewSessionView: View {
     }
   }
 
-  /// What the workflow chip opens: another workflow, how thorough it is, its page, or no workflow.
+  /// What the workflow chip opens: another workflow, its page, or no workflow.
   private var workflowItems: [PopItem] {
     guard let workflow, let host else { return [] }
     return [
       .row(String(localized: "No workflow"), icon: .chat) { chooseWorkflow(nil) },
       .more(String(localized: "Other workflows"), icon: .flow, workflowRows),
       .line,
-      .more(
-        String(localized: "Pace"), icon: .speed, value: pace.name,
-        Pace.allCases.map { option in .row(option.name, on: option == pace) { pace = option } }),
       .row(String(localized: "Open workflow"), icon: .settings) {
         app.open(.workflow(hostId: host.id, workflowId: workflow.entry.id))
       },
@@ -1857,14 +1856,33 @@ struct NewSessionView: View {
     let content: [UserContent] = (text.isEmpty ? [] : [.text(text)]) + (attachments?.content ?? [])
     let roleRef = role?.ref
     let base = projectPath.flatMap { WorktreeChoice.shared.base(host: host.id, project: $0) }
-    let worktree = projectPath.flatMap { path in
-      gitStatus == nil || worktreePlace != nil
-        ? WorktreeChoice.shared.request(host: host.id, project: path, current: worktreePlace?.current) : nil
+    let branch: String?
+    if let path = projectPath,
+      case .named(let name) = WorktreeChoice.shared.namedBranch(host: host.id, project: path)
+    {
+      branch = name
+    } else {
+      branch = nil
     }
+    let wantsWorktree = projectPath.map { WorktreeChoice.shared.inWorktree(host: host, project: $0) } ?? false
+    let knownStatus = projectPath.flatMap { gitStatus?.projectPath == $0 ? gitStatus : nil }
     Task {
       defer { starting = false }
       await waiting?.value
       guard key == startKey, roleRef == role?.ref else { return }
+      let worktree: NewWorktree?
+      if let path = projectPath, wantsWorktree {
+        let status: GitStatus?
+        if let knownStatus {
+          status = knownStatus
+        } else {
+          let client = host.client
+          status = try? await withTimeout(.seconds(5)) { try await client.gitStatus(path) }
+        }
+        worktree = NewSessionWorkspace.base(status).map { NewWorktree(base: base ?? $0, branch: branch) }
+      } else {
+        worktree = nil
+      }
       guard unchanged(), await finishPlacement(), unchanged(), app.lock.canProcessShares else { return }
       let revision = store.newSessionRevision(slot: app.newSessionDraftSlot)
       do {
@@ -1888,7 +1906,7 @@ struct NewSessionView: View {
         host.session(summary.id).started(summary, config: config, prompt: content)
         guard finishSubmittedDraft(submittedPrompt, unchanged: unchanged(), store: store, revision: revision)
         else { return }
-        if worktree != nil { WorktreeChoice.shared.slug = nil }
+        if let projectPath { WorktreeChoice.shared.sent(host: host.id, project: projectPath, worktree: worktree != nil) }
         appliedShares.removeAll()
         attachments?.sent()
         app.openStarted(SessionRef(hostId: host.id, sessionId: summary.id))
@@ -1924,7 +1942,7 @@ struct NewSessionView: View {
   private var taskNotes: [String] {
     var notes: [String] = []
     if firstOff {
-      notes.append(String(localized: "Only Claude Code and Codex agents work on workflow steps: choose one of them."))
+      notes.append(String(localized: "Choose an enabled agent to run workflow steps."))
     }
     if attachments.map({ !$0.isEmpty }) ?? false {
       notes.append(String(localized: "A task takes text only: remove the attachments to send it."))
@@ -1992,7 +2010,7 @@ struct NewSessionView: View {
     starting = true
     let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
     let start = TaskStart(
-      projectPath: project, workflowId: entry.id, text: text, pace: pace, agentId: agent,
+      projectPath: project, workflowId: entry.id, text: text, agentId: agent,
       options: options.filter { $0.category != .mode }.startValues(picks: values),
       pins: taskPins.isEmpty ? nil : taskPins, worktree: gitBase.map { TaskStart.Worktree(base: $0, branch: nil) })
     let waiting = optionSyncTail
@@ -2006,7 +2024,6 @@ struct NewSessionView: View {
         guard finishSubmittedDraft(submittedPrompt, unchanged: unchanged(), store: store, revision: revision)
         else { return }
         prompt = ""
-        pace = .balanced
         taskPins = [:]
         app.openStarted(TaskRef(hostId: host.id, taskId: view.id))
       } catch {

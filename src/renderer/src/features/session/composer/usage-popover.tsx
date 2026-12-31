@@ -81,8 +81,8 @@ import { cn } from '@renderer/lib/utils'
 import { rowGlide } from '@renderer/lib/row-glide'
 import { prefersReducedMotion, useSettingsStore } from '@renderer/stores/settings'
 import { useThreadsStore } from '@renderer/stores/threads'
-import { loadContext } from '@renderer/stores/usage'
-import { openMarketplace, openUsage, toggleSidePane } from '@renderer/stores/view'
+import { loadContext, openPlanQuota } from '@renderer/stores/usage'
+import { openMarketplace, toggleSidePane } from '@renderer/stores/view'
 import { itemKey } from '@renderer/features/marketplace/model'
 import { ItemTile } from '@renderer/features/marketplace/tiles'
 import { contextTone, METER, useContextEstimates, useContextRead } from './context-reading'
@@ -220,7 +220,7 @@ export function ContextPopoverBody({
           }
           onOpen={() => {
             onClose()
-            openUsage()
+            openPlanQuota()
           }}
         />
       )}

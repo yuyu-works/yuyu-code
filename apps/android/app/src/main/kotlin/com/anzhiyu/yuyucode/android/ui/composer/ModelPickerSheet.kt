@@ -2933,7 +2933,7 @@ fun SessionInfoSheet(
                                 .clip(RoundedCornerShape(12.dp))
                                 .clickable {
                                     onDismiss()
-                                    onNavigate(AppRoute.Usage(host.id))
+                                    onNavigate(AppRoute.Usage(host.id, quota = true))
                                 },
                         ) {
                             when (limitsPresentation) {

@@ -20,6 +20,8 @@ struct ScheduleEditor: View {
   }
 
   @Binding var schedule: Schedule
+  /// The clock the schedule runs by: the computer's once it is known, else this phone's.
+  var clock = RoutineScheduleClock(RoutineTrigger(schedule: .standard), host: nil)
   @State private var cronText = ""
   @FocusState private var cronFocused: Bool
 
@@ -32,19 +34,20 @@ struct ScheduleEditor: View {
       fields
       TimelineView(.periodic(from: .now, by: 60)) { context in
         let now = context.date.timeIntervalSince1970 * 1000
-        let runs = schedule.problem(now: now) == nil ? schedule.nextRuns(after: now, count: 3) : []
+        let runs = clock.problem(schedule, now: now) == nil ? clock.preview(schedule, now: now) : []
         if runs.isEmpty {
           Color.clear.frame(height: 12)
         } else {
           NextRunsRow(
             title: isOnce ? Text("Runs once") : Text("Next three runs"), icon: .calendar,
-            runs: runs.map(\.at), now: context.date
+            runs: runs.map(\.at), now: context.date, clock: clock
           )
           .padding(.horizontal, 2)
           .overlay(alignment: .top) { SchedHairline() }
         }
       }
     }
+    .environment(\.timeZone, clock.zone)
   }
 
   private var isOnce: Bool {
@@ -57,7 +60,7 @@ struct ScheduleEditor: View {
       SchedRow(icon: .calendar, title: Text("Date and time")) {
         DatePicker(
           "Date and time",
-          selection: Binding(get: { Self.date(fromOnce: at) }, set: { schedule = .once(at: Self.once($0)) }),
+          selection: Binding(get: { clock.date(once: at) }, set: { schedule = .once(at: clock.once($0)) }),
           in: Date.now...
         )
         .labelsHidden()
@@ -96,7 +99,7 @@ struct ScheduleEditor: View {
         DatePicker(
           "Time",
           selection: Binding(
-            get: { Self.date(fromClock: time) }, set: { schedule = .weekly(days: days, time: Self.clock($0)) }),
+            get: { clock.date(clock: time) }, set: { schedule = .weekly(days: days, time: clock.clock($0)) }),
           displayedComponents: .hourAndMinute
         )
         .labelsHidden()
@@ -147,23 +150,20 @@ struct ScheduleEditor: View {
         case .cron, .unknown: .cron
         }
       },
-      set: { schedule = Self.convert(schedule, to: $0) })
+      set: { schedule = Self.convert(schedule, to: $0, clock: clock) })
   }
 
-  /// The schedule as another kind, keeping what carries over: the time, the days.
-  static func convert(_ schedule: Schedule, to kind: Kind) -> Schedule {
+  /// The schedule as another kind on `clock`, keeping what carries over: the time, the days.
+  static func convert(_ schedule: Schedule, to kind: Kind, clock: RoutineScheduleClock) -> Schedule {
     var time = "09:00"
     var days = [1, 2, 3, 4, 5]
     if case .weekly(let oldDays, let oldTime) = schedule {
       time = oldTime
       if Set(oldDays).count < 7 { days = oldDays }
     }
-    let nextHour =
-      Calendar.current.nextDate(
-        after: .now, matching: DateComponents(minute: 0), matchingPolicy: .nextTime) ?? .now
     switch kind {
-    case .once: return .once(at: once(nextHour))
-    case .every: return .every(minutes: 60, from: (nextHour.timeIntervalSince1970 * 1000).rounded())
+    case .once: return .once(at: clock.once(clock.nextHour()))
+    case .every: return .every(minutes: 60, from: (clock.nextHour().timeIntervalSince1970 * 1000).rounded())
     case .daily: return .weekly(days: Array(0...6), time: time)
     case .weekly: return .weekly(days: days, time: time)
     case .cron:
@@ -209,33 +209,6 @@ struct ScheduleEditor: View {
       }
     }
   }
-
-  // MARK: Local times as the schedule writes them
-
-  static func date(fromClock time: String) -> Date {
-    let parts = time.split(separator: ":").compactMap { Int($0) }
-    guard parts.count == 2 else { return .now }
-    return Calendar.current.date(bySettingHour: parts[0], minute: parts[1], second: 0, of: .now) ?? .now
-  }
-
-  static func clock(_ date: Date) -> String {
-    let parts = Calendar.current.dateComponents([.hour, .minute], from: date)
-    return String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
-  }
-
-  static func date(fromOnce at: String) -> Date {
-    let parts = at.split(whereSeparator: { $0 == "-" || $0 == "T" || $0 == ":" }).compactMap { Int($0) }
-    guard parts.count == 5 else { return .now }
-    return Calendar.current.date(
-      from: DateComponents(year: parts[0], month: parts[1], day: parts[2], hour: parts[3], minute: parts[4])) ?? .now
-  }
-
-  static func once(_ date: Date) -> String {
-    let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: date)
-    return String(
-      format: "%04d-%02d-%02dT%02d:%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0, parts.hour ?? 0,
-      parts.minute ?? 0)
-  }
 }
 
 /// A row inside the schedule's card (`.sched .frow`): an icon, a title and its control at the end.
@@ -274,6 +247,7 @@ struct NextRunsRow: View {
   let icon: ImageResource
   let runs: [Double]
   let now: Date
+  let clock: RoutineScheduleClock
 
   var body: some View {
     HStack(alignment: .top, spacing: 12) {
@@ -289,7 +263,7 @@ struct NextRunsRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
       VStack(alignment: .trailing, spacing: 6) {
         ForEach(runs, id: \.self) { at in
-          Text(verbatim: RoutineFormat.preview(at, now: now))
+          Text(verbatim: RoutineFormat.preview(at, now: now, clock: clock))
         }
       }
       .font(Typography.scaled(15, relativeTo: .subheadline))
@@ -307,6 +281,8 @@ struct NextRunsRow: View {
 /// Under a schedule's card: whose clock it runs by, or what is wrong with it.
 struct ScheduleNote: View {
   let schedule: Schedule
+  /// The clock it is checked on, as in `ScheduleEditor`.
+  var clock = RoutineScheduleClock(RoutineTrigger(schedule: .standard), host: nil)
   /// The host the routine runs on, whose time zone the sentence names.
   var hostName: String?
   /// What follows the time zone, such as what happens to a run missed while the computer sleeps.
@@ -314,7 +290,7 @@ struct ScheduleNote: View {
 
   var body: some View {
     TimelineView(.periodic(from: .now, by: 60)) { context in
-      if let problem = schedule.problem(now: context.date.timeIntervalSince1970 * 1000) {
+      if let problem = clock.problem(schedule, now: context.date.timeIntervalSince1970 * 1000) {
         Text(RoutineFormat.problem(problem)).foregroundStyle(Palette.danger)
       } else {
         let zone = hostName.map { String(localized: "In \($0)’s time zone.") } ?? String(localized: "In local time.")

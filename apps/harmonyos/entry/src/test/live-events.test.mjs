@@ -8,7 +8,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { sameHostAccount } from '../main/ets/state/AgentSettingsModel.ts';
-import { executeRoutineFullAccessGrant } from '../main/ets/state/RoutineProtocol.ts';
+import { executeRoutineFullAccessGrant, withRoutineRuns } from '../main/ets/state/RoutineProtocol.ts';
 import * as drafts from '../main/ets/state/ComposerDrafts.ts';
 import { normalizeLoadedDraft } from '../main/ets/state/DraftTypes.ts';
 import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
@@ -180,7 +180,7 @@ function storeClass() {
   const source = stripTypeScriptTypes(storeSource.replace(/^@Observed\r?\n/gm, ''))
     .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
   const deps = {
-    ...kit, sameHostAccount, HostCallError, HostSessions, AttachmentDraft, restoredTile, withSessionChanges, withThread,
+    ...kit, sameHostAccount, HostCallError, HostSessions, AttachmentDraft, restoredTile, withRoutineRuns, withSessionChanges, withThread,
     allowsNotificationKind, SUBSCRIPTION_DATES,
     buildGlobalNeedItems, isSessionPending, pendingAskReadKey, listAllAgentProviders, listModelProviders,
     writeAppearancePref: () => {},
@@ -366,6 +366,31 @@ test('an older routine refresh keeps edits and removals while loading the other 
   assert.equal(store.routineFor('h1', 'r1').prompt, 'New');
   assert.equal(store.routineFor('h1', 'gone'), undefined);
   assert.ok(store.routineFor('h1', 'other'));
+});
+
+test('each computer’s time zone comes with its routines, even when it has none', async () => {
+  const { store, hosts } = connect('h1', 'h2');
+  hosts.h1.answers['routines.list'] = { routines: [], problem: null, timeZone: 'Asia/Tokyo' };
+  hosts.h2.answers['routines.list'] = { routines: [routine()], problem: null, timeZone: 'America/New_York' };
+  await store.refreshRoutines('h1');
+  await store.refreshRoutines('h2');
+  assert.deepEqual(store.routineZoneByHost, { h1: 'Asia/Tokyo', h2: 'America/New_York' });
+
+  // A computer can move to another zone. One that stops saying its zone has none.
+  hosts.h1.answers['routines.list'] = { routines: [], problem: null, timeZone: 'Asia/Kolkata' };
+  hosts.h2.answers['routines.list'] = { routines: [routine()], problem: null };
+  await store.refreshRoutines('h1');
+  await store.refreshRoutines('h2');
+  assert.deepEqual(store.routineZoneByHost, { h1: 'Asia/Kolkata' });
+
+  // A read that fails keeps what the last one said.
+  delete hosts.h1.answers['routines.list'];
+  await store.refreshRoutines('h1');
+  assert.deepEqual(store.routineZoneByHost, { h1: 'Asia/Kolkata' });
+
+  store.demoHosts.add('h1');
+  await store.removeHost('h1');
+  assert.deepEqual(store.routineZoneByHost, {});
 });
 
 test('changed workflows and providers are read again from the computer that changed', async () => {

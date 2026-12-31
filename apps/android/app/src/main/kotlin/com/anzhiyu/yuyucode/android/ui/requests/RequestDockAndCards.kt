@@ -135,6 +135,7 @@ import com.anzhiyu.yuyucode.android.ui.session.sshAccessHeadline
 import com.anzhiyu.yuyucode.android.ui.session.sshExecHeadline
 import com.anzhiyu.yuyucode.android.ui.session.sshRolloutHeadline
 import com.anzhiyu.yuyucode.android.ui.settings.formatByteSize
+import com.anzhiyu.yuyucode.android.ui.workflow.paceName
 import com.anzhiyu.yuyucode.android.ui.workflow.startsText
 import com.anzhiyu.yuyucode.kit.model.AgentProviderRouting
 import com.anzhiyu.yuyucode.kit.model.BotChangeEntry
@@ -2515,11 +2516,13 @@ private fun WorkflowProposalRequestBody(
             )
             YuyuTag(text = YuyuStrings.tf("%lld steps", s.workflow.steps.size))
             if (!isSave) {
-                YuyuTag(
-                    text = s.pace.rawValue.replaceFirstChar { it.uppercase() },
-                    color = colors.info,
-                    background = colors.infoTint,
-                )
+                s.pace?.let { pace ->
+                    YuyuTag(
+                        text = paceName(pace),
+                        color = colors.info,
+                        background = colors.infoTint,
+                    )
+                }
             }
         }
         val descText = s.task.ifBlank { wfDesc }

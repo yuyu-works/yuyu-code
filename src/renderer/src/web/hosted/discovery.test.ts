@@ -422,6 +422,47 @@ describe('listAccountHosts', () => {
     ).toEqual({ state: 'unavailable' })
   })
 
+  it('never borrows another login when the account changes during discovery', async () => {
+    let login = 'first'
+    const fetchJson = vi.fn(async () => {
+      login = 'second'
+      return { status: 503, body: null }
+    })
+    await listAccountHosts({
+      main: MAIN,
+      token: async () => login,
+      credentials: () => {
+        const original = login
+        return { tokenFor: () => (login === original ? login : null), refused: () => {} }
+      },
+      allowed: (urls) => urls,
+      paired: [],
+      accountId: ACCOUNT_ID,
+      fetchJson,
+    })
+    expect(fetchJson).toHaveBeenCalledTimes(1)
+  })
+
+  it('uses a separate grant for discovery and scopes a node refusal to that grant', async () => {
+    const relays = new FakeRelays()
+    relays.relay(MAIN).regions = [{ id: 'sg', url: REGION }]
+    relays.accounts.set('main', ACCOUNT_ID)
+    const refused = vi.fn()
+    const onUnauthorized = vi.fn()
+    await listAccountHosts({
+      main: MAIN,
+      token: async () => 'main',
+      credentials: () => ({ tokenFor: (url) => (url === MAIN ? 'main' : 'sg'), refused }),
+      allowed: (urls) => urls,
+      paired: [],
+      accountId: ACCOUNT_ID,
+      onUnauthorized,
+      fetchJson: relays.fetchJson,
+    })
+    expect(refused).toHaveBeenCalledWith(REGION, 'sg')
+    expect(onUnauthorized).not.toHaveBeenCalled()
+  })
+
   it('returns signed_out and notifies onUnauthorized on 401, and distinguishes offline token failure', async () => {
     const relays = new FakeRelays()
     const onUnauthorized = vi.fn()

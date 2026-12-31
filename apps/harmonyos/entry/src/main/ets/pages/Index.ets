@@ -133,6 +133,7 @@ import { hasPhoneScreen } from '../state/MainWindow';
 import { notificationPermissionOption } from '../state/NotificationActions';
 import { notificationController } from '../state/NotificationController';
 import type { NeedItem } from '../state/RequestStore';
+import { canOpenTeamInvite, finishTeamInvite, prepareTeamInvite, takeScannedDevice } from '../state/TeamState';
 import { backToMyComputers, openTeam, showComputers, takeTeamInvite, teamDesk, TEAM_INVITE_ARRIVAL_KEY, TEAM_STATE_KEY } from '../state/TeamState';
 import { NoticeSubjects, noticedRequest, noticeQuestionChoiceAnswer, resolvePendingPressEnvelope } from '../state/NotificationAnswers';
 import type { NoticePress } from '../state/NotificationAnswers';
@@ -473,6 +474,7 @@ interface NavRoute extends ReportRoute {
   teamPage?: TeamPageKind;
   /** The project, or the skill or prompt. */
   teamItemId?: string;
+  teamSourceProject?: string;
 }
 
 // Floating dock geometry (capsule + round compose button).
@@ -982,7 +984,8 @@ struct Index {
         return a.taskId === b.taskId && a.artifactId === b.artifactId && a.docVersion === b.docVersion &&
           a.reviewRoundId === b.reviewRoundId;
       case 'workflow_detail': return a.workflowId === b.workflowId;
-      case 'team_page': return a.teamId === b.teamId && a.teamPage === b.teamPage && a.teamItemId === b.teamItemId;
+      case 'team_page': return a.teamId === b.teamId && a.teamPage === b.teamPage && a.teamItemId === b.teamItemId &&
+        a.teamSourceProject === b.teamSourceProject;
       case 'routine_detail': return a.routineId === b.routineId;
       case 'artifact_viewer':
         return a.artifact?.id === b.artifact?.id && a.artifact?.version === b.artifact?.version &&
@@ -1177,7 +1180,7 @@ struct Index {
       const read = (): PickerTeamState | null => {
         if (!current() || (routeId && this.topRoute()?.id !== routeId) || this.instanceState.leavingId ||
           this.instanceState.activeId !== instanceStore.activeInstance().id) return null;
-        return { teams: teamDesk()?.state() ?? null, certId: instanceStore.currentCertAlert()?.recordId ?? '' };
+        return { teams: TEAM_INSTANCES ? teamDesk()?.state() ?? null : this.teamState, certId: instanceStore.currentCertAlert()?.recordId ?? '' };
       };
       const opened = selectPickerTeam(server, team, read,
         (origin: string): void => this.openCertVerifyOverlay(origin, true, true), this.store, this.strings().language);
@@ -1330,6 +1333,19 @@ struct Index {
       this.hostsRemoteAccessHostId = '';
     }
     return true;
+  }
+
+  /** Closes a page. What it waited for can come once it was left or covered: the page in front then stays. */
+  private closePage(route: NavRoute): void {
+    if (this.topRoute()?.id === route.id) this.popRoute();
+    else this.finishPage(route);
+  }
+
+  /** Takes a page whose work is done off the stack. Says whether it was in front, so what it made may open. */
+  private finishPage(route: NavRoute): boolean {
+    const front = this.topRoute()?.id === route.id;
+    this.navStack = this.navStack.filter((r: NavRoute): boolean => r.id !== route.id);
+    return front;
   }
 
   // Light status-bar glyphs over dark grounds, dark ones over light grounds.
@@ -1883,6 +1899,7 @@ struct Index {
           this.teamStep = view;
           if (view === null ? !this.teamFlows?.isOpen : view.id !== 'invite-entry') this.teamInviteDraft = '';
           if (view === null && this.teamFlows?.isOpen === false) {
+            if (!TEAM_INSTANCES) finishTeamInvite(false);
             this.teamFlowServerId = '';
             this.teamFlowAccountId = '';
           }
@@ -1913,7 +1930,7 @@ struct Index {
   }
 
   private openWaitingDevice(teamId: string, requestId: string): void {
-    if (!TEAM_INSTANCES || this.teamBlocked()) return;
+    if ((!TEAM_INSTANCES && !this.teamState?.hosted) || this.teamBlocked()) return;
     const open = teamInUse(teamDesk()?.state() ?? null, teamId);
     if (open === null) return;
     const stage = this.flowsForTeams();
@@ -1923,7 +1940,7 @@ struct Index {
   }
 
   private openDeviceRevoke(teamId: string, deviceId: string): void {
-    if (!TEAM_INSTANCES || this.teamBlocked()) return;
+    if ((!TEAM_INSTANCES && !this.teamState?.hosted) || this.teamBlocked()) return;
     const open = teamInUse(teamDesk()?.state() ?? null, teamId);
     if (open === null) return;
     const stage = this.flowsForTeams();
@@ -1933,7 +1950,7 @@ struct Index {
   }
 
   private teamJoinAction(teamId: string, act: string): void {
-    if (!TEAM_INSTANCES || this.teamBlocked()) return;
+    if ((!TEAM_INSTANCES && !this.teamState?.hosted) || this.teamBlocked()) return;
     const desk = teamDesk();
     const open = teamInUse(desk?.state() ?? null, teamId);
     if (open === null) return;
@@ -1957,12 +1974,18 @@ struct Index {
   }
 
   private openTeamInvite(invite: TeamInvitation | null): void {
-    if (!TEAM_INSTANCES) return;
+    if (!TEAM_INSTANCES && (invite === null ? !this.teamState?.hosted : !canOpenTeamInvite())) return;
     const stage = this.flowsForTeams();
     stage.openAfter((): TeamInviteFlow => {
       this.teamFlowServerId = '';
-      this.teamFlowAccountId = '';
+      this.teamFlowAccountId = TEAM_INSTANCES ? '' : accountSession.state.reading?.account.id ?? '';
       return new TeamInviteFlow(stage, {
+        hostedOnly: !TEAM_INSTANCES,
+        prepare: (): Promise<void> => {
+          // A link opened on the welcome page belongs to the first account that reads it.
+          this.teamFlowAccountId = accountSession.state.reading?.account.id ?? '';
+          return prepareTeamInvite();
+        },
         activeId: (): string => instanceStore.activeInstance().id,
         accountId: (): string => accountSession.state.status === 'signedIn' ?
           accountSession.state.reading?.account.id ?? '' : '',
@@ -1971,6 +1994,7 @@ struct Index {
         switchTo: (id: string): boolean => instanceStore.switchInstance(id).ok,
         checkServer: (origin: string): void => this.openCertVerifyOverlay(origin, false, false),
         joined: (teamId: string): void => {
+          if (!TEAM_INSTANCES) finishTeamInvite(true);
           this.openFlowTeam(teamId);
           this.teamJoinAction(teamId, 'open');
         },
@@ -1979,7 +2003,17 @@ struct Index {
   }
 
   consumeTeamInvite(): void {
-    if (!TEAM_INSTANCES || this.teamInviteArrival === 0 || this.teamBlocked()) return;
+    if (!this.teamInviteArrival || this.teamBlocked() || (!TEAM_INSTANCES && !canOpenTeamInvite())) return;
+    if (!TEAM_INSTANCES && this.teamState?.hosted) {
+      const device = takeScannedDevice();
+      if (device) {
+        const stage = this.flowsForTeams();
+        this.teamFlowAccountId = accountSession.state.reading?.account.id ?? '';
+        this.teamFlowServerId = this.instanceState.activeId;
+        stage.open(new TeamLetInFlow(stage, '', '', device));
+        return;
+      }
+    }
     const invite = takeTeamInvite();
     if (invite !== null) this.openTeamInvite(invite);
   }
@@ -1989,8 +2023,8 @@ struct Index {
     return this.store.globalNeedItems().length + teamOverviewRows(this.teamState, this.strings().language).length;
   }
 
-  private openTeamPage(teamId: string, teamPage: TeamPageKind, teamItemId: string = ''): void {
-    this.pushRoute({ id: this.nextRouteId(), kind: 'team_page', teamId, teamPage, teamItemId });
+  private openTeamPage(teamId: string, teamPage: TeamPageKind, teamItemId: string = '', teamSourceProject: string = ''): void {
+    this.pushRoute({ id: this.nextRouteId(), kind: 'team_page', teamId, teamPage, teamItemId, teamSourceProject });
   }
 
   private openWorkflowLibrary(hostId: string = ''): void {
@@ -2956,7 +2990,7 @@ struct Index {
     this.consumeSystemShare();
     if (this.linkHostsReady) this.consumeDeepLink();
     const accountId = accountSession.state.reading?.account.id ?? '';
-    if (this.teamFlowAccountId.length > 0 && accountId.length > 0 && this.teamFlowAccountId !== accountId) {
+    if (this.teamFlowAccountId.length > 0 && (!TEAM_INSTANCES || accountId.length > 0) && this.teamFlowAccountId !== accountId) {
       this.teamFlows?.close();
     }
   }
@@ -3034,6 +3068,7 @@ struct Index {
   }
 
   onTeamsChanged(): void {
+    if (!TEAM_INSTANCES && this.teamFlowServerId && !this.teamState?.hosted) this.teamFlows?.close();
     this.teamFlows?.update();
     if (this.teamInFrontId().length > 0 && this.store.showsOnboarding) {
       // Whoever is in a team is not new here, also without a computer.
@@ -3548,8 +3583,7 @@ struct Index {
       }
       this.shareInbox = pendingShares();
     }
-    this.navStack = this.navStack.slice(0, -1);
-    this.openSessionInStack(id);
+    if (this.finishPage(route)) this.openSessionInStack(id);
   }
 
   consumeSystemShare(): void {
@@ -4069,7 +4103,7 @@ struct Index {
       notifHostId: $settingsNotifHostId,
       scroll: this.settingsScroll,
       splitRole: !this.useShellTabs() && this.showsDockedSidebarNow() ? 'detail' : 'full',
-      onBack: (): void => { this.popRoute(); },
+      onBack: (): void => { this.closePage(route); },
       onOpenHosts: (): void => this.openHosts(),
       onOpenHost: (hId: string): void => this.openHostView(hId),
       onAddComputer: (): void => { this.store.openPairingSheet(); },
@@ -4103,7 +4137,7 @@ struct Index {
         strings: this.strings(),
         isDark: this.isDark(),
         topInset: 0,
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
         onSwitchProject: (path: string | null): boolean => this.switchDisplayedProject(route.id, path),
         onSelectSession: (sid: string): void => this.openSessionInStack(sid),
         onNewSession: (hId: string, pPath: string | null): void => this.openNewSession(hId, pPath),
@@ -4137,7 +4171,7 @@ struct Index {
         palette: this.palette(),
         language: this.strings().language,
         isDark: this.isDark(),
-        onClose: (): void => { this.popRoute(); },
+        onClose: (): void => { this.closePage(route); },
         onRemoteAccess: (): void => this.openHostManage(route.hostId ?? '', 'remoteAccess'),
       });
     } else if (route.kind === 'project_panel') {
@@ -4148,7 +4182,7 @@ struct Index {
           palette: this.palette(),
           isDark: this.isDark(),
           textStep: this.store.textSizeIndex,
-          onBack: (): void => { this.popRoute(); },
+          onBack: (): void => { this.closePage(route); },
         });
         Column() {
           SessionWorkbenchPanelContent({
@@ -4160,7 +4194,7 @@ struct Index {
             palette: this.palette(),
             strings: this.strings(),
             isDark: this.isDark(),
-            onClose: (): void => { this.popRoute(); },
+            onClose: (): void => { this.closePage(route); },
             onOpenSession: (fullId: string): void => this.openSessionInStack(fullId),
           });
         }
@@ -4183,7 +4217,7 @@ struct Index {
         initialSheet: route.artifactInitialSheet ?? '',
         initialPlace: route.artifactInitialPlace ?? '',
         openLatest: route.artifactOpenLatest === true,
-        onClose: (): void => { this.popRoute(); },
+        onClose: (): void => { this.closePage(route); },
         onOpenSession: (sid: string): void => {
           if (IOS_PARITY_UI) this.openSessionInStack(sid);
           else this.openSessionWithExternalPlan(sid);
@@ -4203,7 +4237,7 @@ struct Index {
         strings: this.strings(),
         isDark: this.isDark(),
         topInset: 0,
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
         onOpenSession: (sid: string): void => this.openSessionInStack(sid),
       });
     } else if (route.kind === 'worktreeSettings') {
@@ -4216,7 +4250,7 @@ struct Index {
         lang: this.strings().language,
         isDark: this.isDark(),
         topInset: 0,
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
       });
     } else if (route.kind === 'search') {
       GlobalSearchPage({
@@ -4224,7 +4258,7 @@ struct Index {
         palette: this.palette(),
         strings: this.strings(),
         dark: this.isDark(),
-        onCancel: (): void => { this.popRoute(); },
+        onCancel: (): void => { this.closePage(route); },
         onSession: (id: string, entryId: string): void => this.openSessionWithExternalPlan(id, entryId),
         onCreate: (): void => this.openNewSession(),
         onMarket: (hostId: string): void => {
@@ -4252,7 +4286,7 @@ struct Index {
           route.marketplaceAddress = address;
           route.hostId = hostId;
         },
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
         onOpenMcpServer: (hId: string, srvId: string): void => this.openMcpServer(hId, srvId),
         onOpenWorkflow: (hId: string, wfId: string): void => this.openWorkflowDetail(hId, wfId),
         onStartNewSession: (hId: string, prompt: string, projectPath?: string): void => {
@@ -4271,7 +4305,7 @@ struct Index {
         palette: this.palette(),
         strings: this.strings(),
         textSizeIndex: this.store.textSizeIndex,
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
         onChanged: (): void => {
           void this.store.refreshHostPlugins(route.hostId ?? '');
         },
@@ -4286,13 +4320,13 @@ struct Index {
         palette: this.palette(),
         strings: this.strings(),
         onOpenSession: (fullId: string): void => this.openSessionInStack(fullId),
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
       });
     } else if (route.kind === 'subSessions') {
       SubSessionsPage({
         store: this.store, sessionId: route.sessionId!, palette: this.palette(),
         strings: this.strings(), isDark: this.isDark(),
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
         onCreate: (): void => this.openSubSessionPage(route.sessionId!, 'newSubSession'),
         onSelectSession: (id: string): void => this.openSessionInStack(id),
       });
@@ -4300,9 +4334,9 @@ struct Index {
       NewSubSessionPage({
         store: this.store, parentId: route.sessionId!, palette: this.palette(),
         strings: this.strings(), isDark: this.isDark(), topInset: 0,
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
         onCreated: (id: string): void => {
-          this.popRoute();
+          this.closePage(route);
           this.openSessionInStack(id);
         },
       });
@@ -4326,12 +4360,10 @@ struct Index {
         onShareAgentChange: (agentId: string): boolean => this.changeShareAgent(route, agentId),
         inbox: this.shareInbox,
         onResumeShare: (id: string, hId?: string, path?: string): void => this.resumeShare(id, hId, path),
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
         onCreated: (id: string): void => this.sessionCreated(route, id),
         onCreatedTask: (hId: string, tId: string): void => {
-          const trimmed = this.navStack.slice(0, Math.max(0, this.navStack.length - 1));
-          this.navStack = trimmed;
-          this.openTask(hId, tId);
+          if (this.finishPage(route)) this.openTask(hId, tId);
         },
         onOpenWorkflowLibrary: (hId: string): void => this.openWorkflowLibrary(hId),
         onOpenSession: (sid: string, imported?: boolean): void => {
@@ -4371,7 +4403,7 @@ struct Index {
         remoteAccessHostId: $hostsRemoteAccessHostId,
         onBack: (): void => {
           this.hostsRemoteAccessHostId = '';
-          this.popRoute();
+          this.closePage(route);
         },
         onOpenHost: (hId: string): void => this.openHostView(hId),
       });
@@ -4387,7 +4419,7 @@ struct Index {
         palette: this.palette(),
         isDark: this.isDark(),
         strings: this.strings(),
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
         onNavigate: (dest: HostManageDestination, span?: RecordedSpan): void =>
           this.openHostManage(route.hostId ?? '', dest, span),
         onOpenAgent: (agentId: string): void => this.openHostAgentDetail(route.hostId ?? '', agentId),
@@ -4399,7 +4431,7 @@ struct Index {
         palette: this.palette(),
         isDark: this.isDark(),
         strings: this.strings(),
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
         projectPath: route.projectPath ?? null,
         onOpenArchived: (hostId: string, path: string | null): void => this.openArchived(hostId, path),
         onImport: (): void => this.openHostManage(route.hostId ?? '', 'importSessions'),
@@ -4411,7 +4443,7 @@ struct Index {
         palette: this.palette(),
         isDark: this.isDark(),
         strings: this.strings(),
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
       });
     } else if (route.kind === 'host_files') {
       HostFilesPage({
@@ -4423,7 +4455,7 @@ struct Index {
         palette: this.palette(),
         isDark: this.isDark(),
         strings: this.strings(),
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
       });
     } else if (route.kind === 'host_load') {
       HostLoadPage({
@@ -4432,7 +4464,7 @@ struct Index {
         palette: this.palette(),
         isDark: this.isDark(),
         strings: this.strings(),
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
       });
     } else if (route.kind === 'host_diagnostics') {
       HostDiagnosticsPage({
@@ -4441,7 +4473,7 @@ struct Index {
         palette: this.palette(),
         isDark: this.isDark(),
         strings: this.strings(),
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
         onOpenReport: (span?: RecordedSpan): void => this.openHostManage(route.hostId ?? '', 'report', span),
       });
     } else if (route.kind === 'host_report') {
@@ -4454,7 +4486,7 @@ struct Index {
         palette: this.palette(),
         isDark: this.isDark(),
         strings: this.strings(),
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
       });
     } else if (route.kind === 'host_computer_use') {
       ComputerUsePage({
@@ -4465,7 +4497,7 @@ struct Index {
         palette: this.palette(),
         isDark: this.isDark(),
         strings: this.strings(),
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
       });
     } else if (route.kind === 'host_updates') {
       HostUpdatesPage({
@@ -4474,7 +4506,7 @@ struct Index {
         palette: this.palette(),
         isDark: this.isDark(),
         strings: this.strings(),
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
       });
     } else if (route.kind === 'host_roles') {
       HostRolesPage({
@@ -4484,7 +4516,7 @@ struct Index {
         palette: this.palette(),
         strings: this.strings(),
         isDark: this.isDark(),
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
       });
     } else if (route.kind === 'host_memory') {
       HostMemoryPage({
@@ -4493,7 +4525,7 @@ struct Index {
         palette: this.palette(),
         isDark: this.isDark(),
         strings: this.strings(),
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
         onBrowseMemoryPlugins: (hId: string): void => this.openMemoryPluginsMarketplace(hId),
         onOpenPlugin: (hId: string, pId: string): void => this.openPluginHome(hId, pId),
       });
@@ -4504,7 +4536,7 @@ struct Index {
         palette: this.palette(),
         isDark: this.isDark(),
         strings: this.strings(),
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
         onOpenAgent: (agentId: string): void => this.openHostAgentDetail(route.hostId ?? '', agentId),
         onOpenHarnesses: (): void => this.openHostManage(route.hostId ?? '', 'harnesses'),
       });
@@ -4519,13 +4551,13 @@ struct Index {
         palette: this.palette(),
         isDark: this.isDark(),
         strings: this.strings(),
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
       });
     } else if (route.kind === 'host_agent_limits') {
       UsageTabView({
         store: this.store, palette: this.palette(), strings: this.strings(),
         originHost: route.hostId ?? '', originAgent: route.agentId ?? '',
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
         onOpenAgent: (hostId: string, agentId: string): void => this.openHostAgentDetail(hostId, agentId),
         onShowUsage: (hostId: string): void => this.switchToUsageForHost(hostId, route.agentId),
       });
@@ -4536,7 +4568,7 @@ struct Index {
         palette: this.palette(),
         isDark: this.isDark(),
         strings: this.strings(),
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
       });
     } else if (route.kind === 'host_general') {
       HostGeneralSettingsPage({
@@ -4546,7 +4578,7 @@ struct Index {
         palette: this.palette(),
         isDark: this.isDark(),
         strings: this.strings(),
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
       });
     } else if (route.kind === 'host_sharing') {
       HostSharingSettingsPage({
@@ -4555,7 +4587,7 @@ struct Index {
         palette: this.palette(),
         isDark: this.isDark(),
         strings: this.strings(),
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
       });
     } else if (route.kind === 'host_plugins') {
       HostPluginsSettingsPage({
@@ -4565,7 +4597,7 @@ struct Index {
         palette: this.palette(),
         isDark: this.isDark(),
         strings: this.strings(),
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
         onOpenHostMemory: (hId: string): void => this.openHostManage(hId, 'memory'),
       });
     } else if (route.kind === 'host_notifications') {
@@ -4575,7 +4607,7 @@ struct Index {
         palette: this.palette(),
         isDark: this.isDark(),
         strings: this.strings(),
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
       });
     } else if (route.kind === 'host_artifacts_permissions') {
       HostArtifactsPermissionsPage({
@@ -4583,7 +4615,7 @@ struct Index {
         hostId: route.hostId ?? '',
         palette: this.palette(),
         language: this.strings().language,
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
       });
     } else if (route.kind === 'host_device_list') {
       HostDevicesPage({
@@ -4591,7 +4623,7 @@ struct Index {
         hostId: route.hostId ?? '',
         palette: this.palette(),
         language: this.strings().language,
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
         onOpen: (sessionId: string, deviceId: string): void => {
           const session = this.store.findSession(sessionId);
           if (session && session.hostId === route.hostId) {
@@ -4611,7 +4643,7 @@ struct Index {
         palette: this.palette(),
         language: this.strings().language,
         isDark: this.isDark(),
-        onClose: (): void => { this.popRoute(); },
+        onClose: (): void => { this.closePage(route); },
       });
     } else if (route.kind === 'host_devices') {
       HostDevicesSettingsPage({
@@ -4619,7 +4651,7 @@ struct Index {
         hostId: route.hostId ?? '',
         palette: this.palette(),
         language: this.strings().language,
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
       });
     } else if (route.kind === 'host_providers') {
       ModelProvidersPage({
@@ -4629,7 +4661,7 @@ struct Index {
         lang: this.strings().language,
         isDark: this.isDark(),
         textScaleIndex: this.store.textSizeIndex,
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
       });
     } else if (route.kind === 'host_ssh') {
       SshServersPage({
@@ -4639,7 +4671,7 @@ struct Index {
         lang: this.strings().language,
         isDark: this.isDark(),
         textScaleIndex: this.store.textSizeIndex,
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
       });
     } else if (route.kind === 'host_sync') {
       CloudSyncPage({
@@ -4649,7 +4681,7 @@ struct Index {
         lang: this.strings().language,
         isDark: this.isDark(),
         textScaleIndex: this.store.textSizeIndex,
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
       });
     } else if (route.kind === 'host_remote_access') {
       RemoteAccessPage({
@@ -4658,7 +4690,7 @@ struct Index {
         palette: this.palette(),
         isDark: this.isDark(),
         strings: this.strings(),
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
       });
     } else if (route.kind === 'overview') {
       YuyuShellPage({
@@ -4670,13 +4702,13 @@ struct Index {
       Column() {
         Row({ space: 10 }) {
           Stack({ alignContent: Alignment.Center }) {
-            BackArrow({ iconSize: 18, tint: this.palette().ink, onBack: (): void => { this.popRoute(); } });
+            BackArrow({ iconSize: 18, tint: this.palette().ink, onBack: (): void => { this.closePage(route); } });
           }
           .width(36)
           .height(36)
           .borderRadius(18)
           .backgroundColor(this.palette().subtle)
-          .onClick((): void => { this.popRoute(); });
+          .onClick((): void => { this.closePage(route); });
 
           Text(this.strings().tabBots)
             .fontSize(17)
@@ -4732,7 +4764,7 @@ struct Index {
           palette: this.palette(),
           lang: this.strings().language,
           isDark: this.isDark(),
-          onBack: (): void => { this.popRoute(); },
+          onBack: (): void => { this.closePage(route); },
           onOpenSession: (sid: string): void => this.openSessionInStack(sid),
           onRepair: (host: string, projectPath: string | null): void => {
             if (!IOS_PARITY_UI || this.topRoute()?.id === route.id) this.openNewSession(host, projectPath);
@@ -4755,7 +4787,7 @@ struct Index {
           palette: this.palette(),
           lang: this.strings().language,
           isDark: this.isDark(),
-          onBack: (): void => { this.popRoute(); },
+          onBack: (): void => { this.closePage(route); },
           onOpenSession: (sid: string): void => this.openSessionInStack(sid),
           onDuplicate: (rt: Routine): void => this.openNewRoutine(undefined, rt),
         });
@@ -4770,11 +4802,9 @@ struct Index {
         bottomInset: this.bottomInset,
         palette: this.palette(),
         lang: this.strings().language,
-        onClose: (): void => { this.popRoute(); },
+        onClose: (): void => { this.closePage(route); },
         onCreated: (rt: Routine): void => {
-          const trimmed = this.navStack.slice(0, Math.max(0, this.navStack.length - 1));
-          this.navStack = trimmed;
-          this.openRoutine(rt.hostId, rt.id);
+          if (this.finishPage(route)) this.openRoutine(rt.hostId, rt.id);
         },
       });
     } else if (route.kind === 'task_detail') {
@@ -4797,7 +4827,7 @@ struct Index {
         palette: this.palette(),
         lang: this.strings().language,
         isDark: this.isDark(),
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
         onOpenSession: (sid: string): void => this.openSessionInStack(sid),
         onReturn: (sid: string): void => this.returnToSource(sid),
         onOpenFolder: (hId: string, path: string, panel: 'files' | 'changes'): void =>
@@ -4826,7 +4856,7 @@ struct Index {
         palette: this.palette(),
         lang: this.strings().language,
         isDark: this.isDark(),
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
         onOpenArtifactLink: (rawUrl: string): void => { void this.openArtifactLink(rawUrl, route.hostId); },
       });
     } else if (route.kind === 'workflow_library') {
@@ -4843,7 +4873,7 @@ struct Index {
         bottomInset: this.bottomInset,
         palette: this.palette(),
         lang: this.strings().language,
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
         onOpenWorkflow: (hId: string, wfId: string): void => this.openWorkflowDetail(hId, wfId),
       });
     } else if (route.kind === 'workflow_detail') {
@@ -4856,7 +4886,7 @@ struct Index {
         palette: this.palette(),
         lang: this.strings().language,
         isDark: this.isDark(),
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
         onStartTask: (hId: string, wfId: string): void => this.openNewSession(hId, undefined, wfId),
       });
     } else if (route.kind === 'team_page') {
@@ -4865,15 +4895,17 @@ struct Index {
         kind: route.teamPage ?? 'members',
         teamId: route.teamId ?? '',
         itemId: route.teamItemId ?? '',
+        sourceProject: route.teamSourceProject ?? '',
         palette: this.palette(),
         strings: this.strings(),
         isDark: this.isDark(),
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
         onOpenHome: (): void => {
           this.clearRoutes();
           openTeam(this.instanceState.activeId, route.teamId ?? '');
         },
-        onOpenPage: (page: TeamPageKind, id: string): void => this.openTeamPage(route.teamId ?? '', page, id),
+        onOpenPage: (page: TeamPageKind, id: string): void => this.openTeamPage(
+          route.teamId ?? '', page, id, route.teamPage === 'project' ? route.teamItemId ?? '' : ''),
         onOpenWaiting: (id: string): void => this.openWaitingDevice(route.teamId ?? '', id),
         onRevoke: (id: string): void => this.openDeviceRevoke(route.teamId ?? '', id),
       });
@@ -4898,7 +4930,7 @@ struct Index {
         showBackButton: true,
         isDark: this.isDark(),
         topInset: 0,
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
         onOpenBot: (hId: string, bId: string): void => this.openBot(hId, bId),
         onOpenChat: (hId: string, bId: string, cId: string, quote?: string): void =>
           this.openBotChat(hId, bId, cId, quote ?? ''),
@@ -4953,7 +4985,7 @@ struct Index {
         showBackButton: true,
         isDark: this.isDark(),
         topInset: 0,
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
         onOpenSession: (fullSessionId: string): void => this.openSessionInStack(fullSessionId),
         onOpenRoutine: (hId: string, rId: string): void => this.openRoutine(hId, rId),
         onOpenTask: (hId: string, tId: string): void => this.openTask(hId, tId),
@@ -4979,7 +5011,7 @@ struct Index {
         strings: this.strings(),
         isDark: this.isDark(),
         topInset: 0,
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
         onOpenSession: (fid: string, entryId?: string): void => this.openSessionInStack(fid, entryId),
         onOpenBot: (hId: string, bId: string): void => this.openBot(hId, bId),
         onOpenChat: (hId: string, bId: string, cId: string): void => this.openBotChat(hId, bId, cId),
@@ -4999,7 +5031,7 @@ struct Index {
         strings: this.strings(),
         isDark: this.isDark(),
         topInset: 0,
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
         onOpenSession: (fid: string): void => this.openSessionInStack(fid),
         onOpenArtifactLink: (rawUrl: string, hId: string): void => { void this.openArtifactLink(rawUrl, hId); },
       });
@@ -5014,16 +5046,18 @@ struct Index {
         strings: this.strings(),
         isDark: this.isDark(),
         topInset: 0,
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
         onDeleted: (): void => {
           // Pop back past the deleted Bot's routes
           const bid = route.botId;
           this.navStack = this.navStack.filter((r: NavRoute): boolean => r.botId !== bid);
-          if (this.activeBotId === bid) {
-            this.activeBotId = '';
-            this.activeBotHostId = '';
-          }
-          this.store.closeSession();
+          // Only its own chat closes. A conversation under it, or one opened since, stays.
+          if (this.activeBotId !== bid) return;
+          this.activeBotId = '';
+          this.activeBotHostId = '';
+          const top = this.topRoute();
+          if (top?.kind === 'session' && top.sessionId) void this.store.openSession(top.sessionId);
+          else this.store.closeSession();
         },
         onOpenChannel: (hId: string, bId: string, cKey: string): void => this.openBotChannelEntry(hId, bId, cKey),
         onOpenWebhook: (hId: string, bId: string, wId: string): void => this.openBotWebhook(hId, bId, wId),
@@ -5043,7 +5077,7 @@ struct Index {
         strings: this.strings(),
         isDark: this.isDark(),
         topInset: 0,
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
       });
     } else if (route.kind === 'bot_webhook' && route.botId !== undefined && route.webhookId !== undefined) {
       BotWebhookDetailPage({
@@ -5055,7 +5089,7 @@ struct Index {
         strings: this.strings(),
         isDark: this.isDark(),
         topInset: 0,
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
       });
     } else if (route.kind === 'new_bot') {
       NewBotPage({
@@ -5067,11 +5101,9 @@ struct Index {
         strings: this.strings(),
         isDark: this.isDark(),
         topInset: 0,
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
         onCreated: (hId: string, bId: string): void => {
-          const trimmed = this.navStack.slice(0, Math.max(0, this.navStack.length - 1));
-          this.navStack = trimmed;
-          this.openBot(hId, bId);
+          if (this.finishPage(route)) this.openBot(hId, bId);
         },
       });
     } else if (route.kind === 'session' && this.store.activeSessionId !== null) {
@@ -5099,7 +5131,7 @@ struct Index {
         externalActionSignal: this.sessionActionSignal,
         isDark: this.isDark(),
         topInset: this.topInset,
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
         onOpenWorkbench: (panel?: SessionPanelKind): void => this.openSessionWorkbench(panel),
         onOpenSwarm: (): void => this.openSessionWorkbenchTarget({ kind: 'swarm' }),
         onOpenSwarmApproval: (approval: SwarmPendingApproval): void => this.openSwarmWithApproval(approval),
@@ -5641,7 +5673,7 @@ struct Index {
         hostId: route.hostId ?? '',
         palette: this.palette(),
         language: this.strings().language,
-        onBack: (): void => { this.popRoute(); },
+        onBack: (): void => { this.closePage(route); },
       });
     }, (route: NavRoute): string => `${route.id}:${route.kind}`);
   }

@@ -33,6 +33,8 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { STALE_OVERVIEW_COUNTS, STALE_OVERVIEW_KEYS } from './android-overview-strings.mjs'
 import { BOT_EXTRA_TEXT } from './android-bot-strings.mjs'
+import { SETTINGS_EXTRA_TEXT } from './android-settings-strings.mjs'
+import { PLAN_ENGLISH, PLAN_TEXT } from './android-plan-strings.mjs'
 import { TEAM_EXTRA_TEXT, TEAM_OVERRIDES } from './android-team-strings.mjs'
 import { WORKFLOW_TEXT } from './android-workflow-strings.mjs'
 import {
@@ -1360,32 +1362,7 @@ function brandTable(source) {
       'Approximate dates are based on the start date. Check the provider’s website.',
       '写「约」的日期是按开通日推算的，实际以官网为准。',
     ],
-    ['1 account needs your attention', '1 个账号要你处理'],
-    ['%lld accounts need your attention', '%lld 个账号要你处理'],
-    ['Stopped %lld · Sign in %lld · Expiring %lld', '已停 %lld · 要登录 %lld · 快到期 %lld'],
-    ['Plan: Needs your attention', '要你处理'],
-    ['Plan: Other accounts', '其余'],
-    ['Plan: Open website', '打开官网'],
-    ['View usage for this account', '看这个账号的用量'],
-    ['Renews automatically', '会自动续费'],
-    ['Only remind me if renewal fails.', '到期前不提醒，没续上才告诉你。'],
-    ['Use default renewal setting', '恢复默认续费设置'],
-    ['Set date', '填日期'],
-    ['Change date', '改日期'],
-    ['Clear date', '清除手填日期'],
-    ['This date has passed. You can still save it.', '这个日期已经过了，仍可保存。'],
-    ['Saved only on %@', '只保存在 %@ 上'],
-    ['Routines · %lld', '%lld 个定时任务'],
-    ['Bots · %lld', '%lld 个 Bot'],
-    ['Will stop when the plan ends', '到期后会停下来的'],
-    ['Already stopped', '已经停下来的'],
-    [
-      'Choose a routine or Bot, then select its new account.',
-      '选择定时任务或 Bot，再为它选择新账号。',
-    ],
-    ['Routines on %@', '%@ 上的定时任务'],
-    ['Reset credits · %lld', '%lld 次重置额度'],
-    ['Reset credits', '重置额度'],
+    ...PLAN_TEXT,
     ['Could not update %@', '%@ 更新失败'],
     ['Sign in with a verifiable account to edit this plan.', '登录并确认账号归属后才能修改订阅。'],
     ['No matching computer is online', '还没有能修改这个账号的在线电脑'],
@@ -1677,6 +1654,7 @@ function brandTable(source) {
       '未能确认项目已添加。Bot 仍可访问“%1$@”（%2$@），请重试添加项目。',
     ],
     ...BOT_EXTRA_TEXT,
+    ...SETTINGS_EXTRA_TEXT,
     ["Doesn't support download only", "Doesn't support download only", '不支持仅下载'],
     [
       '%@ could not continue this session.',
@@ -1742,12 +1720,7 @@ function brandTable(source) {
     ['Plan: Sign in %lld', 'Sign in %lld'],
     ['Plan: Ending soon %lld', 'Ending soon %lld'],
     ['%@, %@ (plan impact)', '%@, %@'],
-    ['Plan: Try again', 'Try again'],
-    ['Plan: Open website', 'Open website'],
-    ['Plan: Needs your attention', 'Needs your attention'],
-    ['Plan: Other accounts', 'Other accounts'],
-    ['Plan: Expires %@', 'Expires %@'],
-    ['Plan: Sign in again', 'Sign in again'],
+    ...PLAN_ENGLISH,
     ['Run now · %@', 'By hand · %@'],
     ['Sent by %@ · Run now', 'Sent by %@ · By hand'],
     ['No runs yet. Run now tries it.', 'No runs yet. Tap “Run now” to try it.'],

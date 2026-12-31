@@ -179,18 +179,6 @@
 .k-plan-extra .k-u-qrow__p {
   font-size: calc(12px * var(--ui-scale));
 }
-.k-u-ring[data-blocked] .k-u-ring__dial {
-  border: 0;
-  box-shadow: inset 0 0 0 3px var(--k-u-track);
-  filter: grayscale(1);
-  opacity: 0.65;
-}
-.k-u-ring[data-blocked='stopped'] > b {
-  color: var(--plan-bad-text);
-}
-.k-u-ring[data-blocked='login'] > b {
-  color: var(--plan-warn-text);
-}
 
 @container plan-body (width < 31em) {
   .k-plan-main {

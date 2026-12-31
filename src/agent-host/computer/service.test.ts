@@ -130,6 +130,15 @@ interface Harness {
   notes: string[]
 }
 
+const services: ComputerUse[] = []
+
+/** One that is shut down after the test: its look for the app in front never ends by itself. */
+function computerUse(deps: ComputerUseDeps): ComputerUse {
+  const service = new ComputerUse(deps)
+  services.push(service)
+  return service
+}
+
 function harness(overrides?: Partial<ComputerUseDeps>): Harness {
   const driver = overrides?.driver instanceof FakeDriver ? overrides.driver : new FakeDriver()
   const h: Omit<Harness, 'service'> = {
@@ -172,7 +181,7 @@ function harness(overrides?: Partial<ComputerUseDeps>): Harness {
     log: () => {},
     ...overrides,
   }
-  return Object.assign(h, { service: new ComputerUse(deps) })
+  return Object.assign(h, { service: computerUse(deps) })
 }
 
 /** Runs a call that asks the user, answering the question once it shows. */
@@ -198,6 +207,7 @@ const READ = { pid: 10, window_id: 1 }
 
 afterEach(() => {
   vi.useRealTimers()
+  for (const service of services.splice(0)) void service.shutdown().catch(() => {})
 })
 
 describe('approval', () => {
@@ -1122,7 +1132,7 @@ describe('timeout recovery and call isolation', () => {
     let allowDirectly = true
     const driver = new FakeDriver()
     const asked: Array<{ sessionId: string; app: ComputerApp }> = []
-    const service = new ComputerUse({
+    const service = computerUse({
       platform: 'darwin',
       driver,
       self: { pids: [1], ids: ['sh.kettu.app'] },
@@ -1222,7 +1232,7 @@ describe('cross-host computer use (#5903)', () => {
     const holds: (ComputerHold | null)[] = []
     const localViews: { sessionId: string; view: ComputerUseView | null }[] = []
     const localStopped: string[] = []
-    const service = new ComputerUse({
+    const service = computerUse({
       platform: 'darwin',
       driver,
       self: { pids: [13], ids: ['sh.kettu.app'] },
@@ -1914,7 +1924,7 @@ describe('strict computerUse.enabled enforcement (#6145)', () => {
     const setupAsked = vi.fn()
     const holds: (ComputerHold | null)[] = []
     let enabled = false
-    const service = new ComputerUse({
+    const service = computerUse({
       platform: 'darwin',
       driver,
       self: { pids: [13], ids: ['sh.kettu.app'] },
@@ -1960,7 +1970,7 @@ describe('strict computerUse.enabled enforcement (#6145)', () => {
     // and flipping enabled back off settles that waiting setup immediately.
     const setupSettled = vi.fn()
     enabled = true
-    const service2 = new ComputerUse({
+    const service2 = computerUse({
       platform: 'darwin',
       driver,
       self: { pids: [13], ids: ['sh.kettu.app'] },
@@ -3146,7 +3156,7 @@ describe('user-blocked apps (#10200)', () => {
 
   it('cannot be bypassed by allowAppsDirectly (Full access)', async () => {
     const driver = new FakeDriver()
-    const service = new ComputerUse({
+    const service = computerUse({
       platform: 'darwin',
       driver,
       self: { pids: [13], ids: ['sh.kettu.app'] },

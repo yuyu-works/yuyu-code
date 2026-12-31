@@ -1449,7 +1449,7 @@ internal fun NeedItemMark(
                         .background(colors.subtle),
                     contentAlignment = Alignment.Center,
                 ) {
-                    AgentMark(agentId = kind.routine.agentId, size = size * 0.56f)
+                    AgentMark(agentId = item.hostState.runAgentId(kind.routine), size = size * 0.56f)
                 }
             }
         }

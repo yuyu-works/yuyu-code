@@ -1,9 +1,14 @@
 package com.anzhiyu.yuyucode.android.ui.routines
 
+import com.anzhiyu.yuyucode.android.app.AppRoute
+import com.anzhiyu.yuyucode.android.app.HostUiState
+import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.Routine
 import com.anzhiyu.yuyucode.kit.model.RoutineDraft
 import com.anzhiyu.yuyucode.kit.model.RoutineList
 import com.anzhiyu.yuyucode.kit.model.RoutineListHost
+import com.anzhiyu.yuyucode.kit.model.RoutineListPlan
 import com.anzhiyu.yuyucode.kit.model.RoutineRun
 import com.anzhiyu.yuyucode.kit.model.RoutineTrigger
 import com.anzhiyu.yuyucode.kit.model.RunPage
@@ -136,5 +141,95 @@ class RoutineCardListTest {
             "正在读…",
             routineListEmptySummary(zh = true, hasHosts = true, anyReading = true, hasReadyOnline = false, anyOnline = false),
         )
+    }
+
+    @Test
+    fun waitingRoutineShowsRunningFirstAndPlacesIdleOwedInToday() {
+        val runningOverlap = routine.copy(
+            id = "run-ov",
+            name = "A running",
+            enabled = true,
+            state = Routine.State.On,
+            nextRunAt = null,
+            waiting = Routine.Wait.OVERLAP,
+            activeRun = RoutineRun("a1", "run-ov", RunTrigger.ScheduleTrigger, status = RunStatus.Running),
+        )
+        val idleOverlap = routine.copy(
+            id = "idle-ov",
+            name = "B overlap",
+            enabled = true,
+            state = Routine.State.On,
+            nextRunAt = null,
+            waiting = Routine.Wait.OVERLAP,
+        )
+        val idleLimit = routine.copy(
+            id = "idle-pl",
+            name = "C plan",
+            enabled = true,
+            state = Routine.State.Paused,
+            nextRunAt = null,
+            waiting = Routine.Wait.PLAN_LIMIT,
+        )
+        val disabledOwed = routine.copy(
+            id = "off-ov",
+            name = "D off",
+            enabled = false,
+            state = Routine.State.Off,
+            nextRunAt = null,
+            waiting = Routine.Wait.OVERLAP,
+        )
+        val plan = routineListPlan(
+            now = 0L,
+            zone = ZoneOffset.UTC,
+            hosts = listOf(RoutineListHost("host", true)),
+            routines = listOf(idleLimit, disabledOwed, idleOverlap, runningOverlap)
+                .map { it.toRoutineListItem("host", null, emptyList()) },
+        )
+        val today = plan.sections.first { it.group == RoutineListPlan.Group.TODAY }
+        assertEquals(listOf("run-ov", "idle-ov", "idle-pl"), today.rows.map { it.id })
+        assertEquals(RoutineListPlan.Line.DOING, today.rows[0].line)
+        assertEquals(RoutineListPlan.Side.WORKING, today.rows[0].side)
+        assertEquals(RoutineListPlan.Line.OWED, today.rows[1].line)
+        assertEquals(RoutineListPlan.Side.ONCE, today.rows[1].side)
+        assertEquals(RoutineListPlan.Line.OWED, today.rows[2].line)
+        assertEquals(RoutineListPlan.Side.ONCE, today.rows[2].side)
+
+        val off = plan.sections.first { it.group == RoutineListPlan.Group.OFF }
+        assertEquals(listOf("off-ov"), off.rows.map { it.id })
+    }
+
+    @Test
+    fun owedListLineMatchesWaitReasonInBothLanguages() {
+        val savedLocale = YuyuStrings.currentLocale
+        try {
+            YuyuStrings.currentLocale = "en"
+            assertEquals("Waiting for plan limits", routineOwedListLine(routine.copy(waiting = Routine.Wait.PLAN_LIMIT), zh = false))
+            assertEquals("Waiting for last run", routineOwedListLine(routine.copy(waiting = Routine.Wait.OVERLAP), zh = false))
+            assertEquals("Waiting for its Bot", routineOwedListLine(routine.copy(waiting = Routine.Wait.BOT_SLOTS), zh = false))
+            assertEquals("Waiting for its Bot", routineOwedListLine(routine.copy(waiting = Routine.Wait.BOT_DAILY), zh = false))
+
+            YuyuStrings.currentLocale = "zh-CN"
+            assertEquals("等待套餐额度", routineOwedListLine(routine.copy(waiting = Routine.Wait.PLAN_LIMIT), zh = true))
+            assertEquals("等待上次运行结束", routineOwedListLine(routine.copy(waiting = Routine.Wait.OVERLAP), zh = true))
+            assertEquals("等待 Bot 名额", routineOwedListLine(routine.copy(waiting = Routine.Wait.BOT_SLOTS), zh = true))
+            assertEquals("等待 Bot 名额", routineOwedListLine(routine.copy(waiting = Routine.Wait.BOT_DAILY), zh = true))
+        } finally {
+            YuyuStrings.currentLocale = savedLocale
+        }
+    }
+
+    @Test
+    fun fixRouteUsesBotAgentOnlyWhenFollowingBot() {
+        val bot = BotView(id = "bot-ops", name = "Ops", handle = "ops", agentId = "claude-code")
+        val state = HostUiState(id = "host-1", name = "Mac", bots = listOf(bot))
+        val failed = RoutineRun("run-1", "r", RunTrigger.ScheduleTrigger, status = RunStatus.Failed)
+        val following = routine.copy(botId = "bot-ops", inheritBotAgent = true)
+        val fixed = routine.copy(botId = "bot-ops", inheritBotAgent = false)
+
+        val followingRoute = fixRoute("host-1", state, following, failed, zh = false) as AppRoute.NewSession
+        val fixedRoute = fixRoute("host-1", state, fixed, failed, zh = false) as AppRoute.NewSession
+
+        assertEquals("claude-code", followingRoute.target.agentId)
+        assertEquals("codex", fixedRoute.target.agentId)
     }
 }

@@ -167,7 +167,7 @@ function platformSetup(options = {}) {
   const source = readFileSync(new URL('../main/ets/state/AccountState.ets', import.meta.url), 'utf8')
     .replace(/^import[\s\S]*?from '[^']+';\r?\n/gm, '').replace(/^export /gm, '');
   const factory = new Function(...Object.keys(bindings), stripTypeScriptTypes(source) +
-    '\nreturn { accountSession, initializeAccount, signInAccount, refreshAccount, confirmAccountSignOut, openAccountDevices, openAccountManage, accountMessage, SIGN_OUT_CANCEL_COLOR, SIGN_OUT_CONFIRM_COLOR };');
+    '\nreturn { accountSession, initializeAccount, signInAccount, refreshAccount, confirmAccountSignOut, openAccountDevices, openAccountTeams, openAccountManage, accountMessage, SIGN_OUT_CANCEL_COLOR, SIGN_OUT_CONFIRM_COLOR };');
   f.platform = factory(...Object.values(bindings));
   f.session = f.platform.accountSession;
   return f;
@@ -951,11 +951,15 @@ test('platform sign-out asks once, uses valid button colors, honors cancellation
   const browser = { openLink: async (url) => opened.push(url) };
   await f.platform.openAccountDevices(browser, true);
   await f.platform.openAccountDevices(browser, false);
+  await f.platform.openAccountTeams(browser, true);
+  await f.platform.openAccountTeams(browser, false);
   await f.platform.openAccountManage(browser, true);
   await f.platform.openAccountManage(browser, false);
   assert.deepEqual(opened, [
     ACCOUNT_ORIGIN + '/account/devices/',
     ACCOUNT_ORIGIN + '/en/account/devices/',
+    ACCOUNT_ORIGIN + '/account/teams/',
+    ACCOUNT_ORIGIN + '/en/account/teams/',
     ACCOUNT_ORIGIN + '/account/',
     ACCOUNT_ORIGIN + '/en/account/',
   ]);

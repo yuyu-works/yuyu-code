@@ -24,6 +24,17 @@ class TeamInvitationTest {
     private val appLink = "yuyu://team/invite/$server"
 
     @Test
+    fun signedOutLinksReachOfficialSignInWithoutOfferingPasteOrCompanySetup() {
+        val official = ServerInstance.official()
+        assertTrue(HostedTeamGate.acceptsInvite(signedIn = false, isLink = true))
+        assertFalse(HostedTeamGate.acceptsInvite(signedIn = false, isLink = false))
+        for (text in listOf("$appLink#$code", "https://${YuyuBrand.HOST}/team/invite#$token")) {
+            assertEquals(official, HostedTeamGate.inviteServer(TeamInvitation.of(text)!!, official))
+        }
+        assertNull(HostedTeamGate.inviteServer(TeamInvitation.of("https://example.test/team/invite#$token")!!, official))
+    }
+
+    @Test
     fun `links and codes are read as they are pasted`() {
         val here = InvitedTo.Address("https://yuyu.example")
         val whole = mapOf("$appLink#$code" to InvitedTo.Server(server), code to InvitedTo.Unsaid)

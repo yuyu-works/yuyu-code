@@ -430,3 +430,12 @@ test('the home speaks English to those who read it', async () => {
   has(look(pages, page), 'Nothing needs you here', 'Projects 2', 'You’re the lead · 2 people', 'Led by 林晓 · 2 people',
     'Members & approvals 2 people', 'Team resources 0 items', 'Devices & security This phone is approved');
 });
+
+test('a hosted restore uses the team wording on the home page', async () => {
+  const { app, world, pages, page } = await chensHome(OFFICIAL);
+  world.isRestoring = true;
+  await app.desk.refresh();
+  const text = look(pages, page);
+  has(text, '团队正在恢复', '恢复好了会自动继续。');
+  hasNot(text, '公司', '内网', 'VPN');
+});

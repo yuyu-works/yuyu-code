@@ -589,6 +589,27 @@ export class ExecutableApprovalGate {
     return approved
   }
 
+  /** A staged v1 prompt needs a fresh decision under the current approval format. */
+  async refreshLegacyPrompt(candidate: ExecutableCandidate, value: unknown): Promise<void> {
+    const entry = this.entries.get(approvalIdFor(candidate.domain, candidate.itemId))
+    if (!entry || entry.fieldChecksums || entry.status === 'rejected') return
+    if (entry.checksum === legacyChecksum(candidate, value)) await this.evaluate(candidate)
+  }
+
+  /** An interrupted application still has its staged payload. Keep the same card retryable. */
+  async reopen(ids: readonly string[]): Promise<void> {
+    let changed = false
+    for (const id of ids) {
+      const entry = this.entries.get(id)
+      if (entry?.status !== 'approved') continue
+      entry.status = 'pending'
+      entry.decidedAt = null
+      entry.updatedAt = this.now()
+      changed = true
+    }
+    if (changed) await this.save()
+  }
+
   /** Rejects the specified record ids and returns the updated records. */
   async reject(ids: readonly string[]): Promise<PendingExecutableApproval[]> {
     await this.load()

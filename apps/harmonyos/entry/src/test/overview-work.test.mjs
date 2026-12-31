@@ -23,11 +23,12 @@ function fixture() {
     Scroller: class { scrollTo() {} },
     LengthMetrics: { vp: n => n },
     scaledFont: n => n,
-    stringsFor: () => ({ homeDoubleTapExpand: 'Expand', homeDoubleTapCollapse: 'Collapse', retry: 'Retry' }),
+    stringsFor: () => ({ homeDoubleTapExpand: 'Expand', homeDoubleTapCollapse: 'Collapse', retry: 'Retry', agent: '智能体' }),
     formatRelativeTimestamp: () => 'now',
+    formatRoutineSchedule: () => 'Every day',
     showAppAlert: (ctx, buttons) => { actions.push(buttons.secondaryButton.action); },
   };
-  for (const name of ['CatalogHost', 'ArchiveUndo', 'OverviewStore', 'OverviewActions', 'OverviewFlowViews',
+  for (const name of ['CatalogHost', 'ArchiveUndo', 'RoutineCardParts', 'OverviewStore', 'OverviewActions', 'OverviewFlowViews',
     'OverviewDetailPage', 'OverviewView']) {
     Object.assign(scope, load('yuyu/parity/Yuyu' + name + '.ets', scope));
   }
@@ -37,7 +38,8 @@ function fixture() {
     demoOnly: true, hostProjectsByHost: {}, dustHiddenSessionIds: [], dustHiddenTaskIds: [],
     tasks: [], sessions: [], subSessions: [], taskSessions: [], botSessions: [], archivedSessions: [], routines: [],
     artifacts: [], needs: [], threads: [], botRequests: [],
-    bots: [{ hostId: 'a', id: 'bot', name: 'Deployer' }, { hostId: 'b', id: 'bot', name: 'Impostor' }],
+    bots: [{ hostId: 'a', id: 'bot', name: 'Deployer', agentId: 'claude-code' }, { hostId: 'b', id: 'bot', name: 'Impostor', agentId: 'codex' }],
+    agentDisplayName: (_hostId, agentId) => ({ 'claude-code': 'Claude Code', codex: 'Codex' }[agentId] ?? agentId),
     generation: { a: 1, b: 1 },
     inboxThreads: () => store.threads,
     isHostConnected: id => store.hosts.some(h => h.id === id && !h.offline),
@@ -586,5 +588,30 @@ test('an empty session list does not hide a pending or failed work list on a slo
     store.homeListReads = { ['a/' + list]: 'unsupported' };
     assert.match(textOn(work), /No work in progress/, list);
     assert.doesNotMatch(textOn(work), /Loading|Some work could not be loaded/, list);
+  }
+});
+
+test('overview routine detail shows the agent display name instead of its raw id', () => {
+  for (const inheritBotAgent of [false, true]) {
+    const { store, view, inspect } = fixture();
+    store.routines = [{
+      id: 'daily', hostId: 'a', name: 'Daily check', prompt: 'Check status', agentId: 'codex',
+      botId: 'bot', inheritBotAgent, projectPath: '/repo', enabled: true, state: 'on',
+      trigger: { schedule: kit.standardRoutineSchedule() },
+      activeRun: { id: 'run-1', routineId: 'daily', status: 'running', startedAt: 100 },
+      unseen: { ended: 0, failed: 0 }, options: [], timeLimitMinutes: 30,
+      scope: { level: 'commands', web: false }, createdAt: 1, updatedAt: 2,
+    }];
+    const [row] = view().active;
+    assert.ok(row && row.routine);
+    const detailText = textOn(inspect(row));
+    if (inheritBotAgent) {
+      assert.match(detailText, /Claude Code/);
+      assert.doesNotMatch(detailText, /\bcodex\b/);
+      assert.doesNotMatch(detailText, /\bclaude-code\b/);
+    } else {
+      assert.match(detailText, /Codex/);
+      assert.doesNotMatch(detailText, /\bcodex\b/);
+    }
   }
 });

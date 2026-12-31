@@ -51,7 +51,8 @@ struct TeamApprovalPages: View {
   private func note(_ holdup: TeamObstacle) -> String {
     holdup.note(
       server: app.activeInstance.nameInText,
-      whileUpdating: yuyuText("The team’s keys are updating. Approval continues when that’s done."))
+      whileUpdating: yuyuText("The team’s keys are updating. Approval continues when that’s done."),
+      hosted: app.activeInstance.isOfficial)
   }
 
   @ViewBuilder private func page(of device: TeamWaitingDevice, in team: TeamDetail) -> some View {
@@ -60,7 +61,8 @@ struct TeamApprovalPages: View {
     let stop =
       team.pause != nil
       ? yuyuText("Team actions are paused for safety")
-      : team.isRestoring ? yuyuText("Your company is restoring the server") : nil
+      : team.isRestoring
+        ? TeamObstacle.restoring.trouble(in: team.title, hosted: app.activeInstance.isOfficial).title : nil
     let holdup = approval.holdup == .signInNeeded ? nil : approval.holdup.map { note($0) }
     if approval.holdup == .signInNeeded || team.reach == .signInNeeded {
       TeamStep(reach: .cut, other: .serverStack, title: app.words(for: .expired).title) {
@@ -612,11 +614,16 @@ private struct TeamApprovalEnd: View {
     case .notMine:
       end(
         .cut, yuyuText("Not approved"),
-        yuyuText(
-          "Someone used your company account to add a device. Change your company password, then tell your IT.")
+        app.activeInstance.isOfficial
+          ? HostedTeamWords.notMine
+          : yuyuText(
+            "Someone used your company account to add a device. Change your company password, then tell your IT.")
       ) { gotIt }
     case .mismatch:
-      end(.cut, yuyuText("The numbers don’t match. Not approved."), words?.mismatchText) {
+      end(
+        .cut, yuyuText("The numbers don’t match. Not approved."),
+        app.activeInstance.isOfficial ? HostedTeamWords.mismatch : words?.mismatchText
+      ) {
         done(kind: .primary) { go(nil) }
       }
     case .timedOut:
@@ -707,14 +714,16 @@ private struct TeamApprovalEnd: View {
     case .differs:
       end(
         .cut, yuyuText("This device doesn’t match its request"),
-        yuyuText(
-          "Not approved, and team actions are paused. Don’t try again. Send the details to your company’s IT.")
+        app.activeInstance.isOfficial
+          ? HostedTeamWords.differs
+          : yuyuText(
+            "Not approved, and team actions are paused. Don’t try again. Send the details to your company’s IT.")
       ) {
         if let team, let pause = team.pause { CopyDetailsButton(details: team.details(of: pause), kind: .primary) }
         done { go(nil) }
       }
     case .trouble(let obstacle):
-      let trouble = obstacle.trouble(in: title)
+      let trouble = obstacle.trouble(in: title, hosted: app.activeInstance.isOfficial)
       end(.cut, trouble.title, trouble.text) { gotIt }
     }
   }
@@ -819,7 +828,8 @@ private struct TeamOldPhonePage: View {
       TeamStep(
         reach: .asking, title: yuyuText("Still using your old phone?"),
         text: yuyuText("If not, revoke it, so nobody can open \(team.title) with it."),
-        note: removal.note(server: app.activeInstance.nameInText), isAsking: removal.isAsking
+        note: removal.note(server: app.activeInstance.nameInText, hosted: app.activeInstance.isOfficial),
+        isAsking: removal.isAsking
       ) {
         TeamFacts(facts: [
           TeamFact(phone.isThis ? yuyuText("This phone") : phone.model ?? phone.kind.name, phone.approved, icon: .phone)

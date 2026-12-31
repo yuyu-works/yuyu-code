@@ -1376,6 +1376,20 @@ class AccountTest {
     }
 
     @Test
+    fun teamPageFollowsTheCurrentLanguage() {
+        var language = "zh-CN"
+        val account = YuyuAccount(
+            service = FakeAccountServer().service(),
+            store = AccountStore(MemorySecretStore()),
+            client = AccountClientInfo("Pixel", "Android", "arm64", "0.1.0"),
+            language = { language },
+        )
+        assertEquals("https://www.kettu.test/account/teams/", account.page("/account/teams/"))
+        language = "en"
+        assertEquals("https://www.kettu.test/en/account/teams/", account.page("/account/teams/"))
+    }
+
+    @Test
     fun `submitReport forwards Accept-Language from active language and account errors use structured codes`() = runBlocking {
         val server = FakeAccountServer()
         var currentLang = "zh-CN"

@@ -127,7 +127,10 @@ export async function relayRequest(url: string, request: RelayRequest): Promise<
     return {
       status: response.status,
       header: (name) => response.headers.get(name),
-      text: await response.text(),
+      text: await response.text().catch((error: unknown) => {
+        if (response.status === 401) return ''
+        throw error
+      }),
     }
   }
   const target = new URL(url)
@@ -151,7 +154,7 @@ export async function relayRequest(url: string, request: RelayRequest): Promise<
           if (size > MAX_RELAY_MESSAGE) return req.destroy(new Error('The answer is too long'))
           chunks.push(chunk)
         })
-        res.on('end', () =>
+        const finish = () =>
           resolve({
             status: res.statusCode ?? 0,
             header: (name) => {
@@ -159,9 +162,13 @@ export async function relayRequest(url: string, request: RelayRequest): Promise<
               return Array.isArray(value) ? (value[0] ?? null) : (value ?? null)
             },
             text: Buffer.concat(chunks).toString('utf8'),
-          }),
-        )
-        res.on('error', reject)
+          })
+        res.on('end', finish)
+        res.on('error', (error) => {
+          if (res.statusCode !== 401) return reject(error)
+          chunks.length = 0
+          finish()
+        })
       },
     )
     req.on('timeout', () => req.destroy(new Error('The relay did not answer in time')))

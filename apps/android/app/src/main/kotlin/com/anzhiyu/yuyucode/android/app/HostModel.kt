@@ -293,6 +293,7 @@ import com.anzhiyu.yuyucode.kit.model.ProjectIcon
 import com.anzhiyu.yuyucode.kit.model.QuestionAnswer
 import com.anzhiyu.yuyucode.kit.model.Routine
 import com.anzhiyu.yuyucode.kit.model.RoutineChange
+import com.anzhiyu.yuyucode.kit.model.runAgentId
 import com.anzhiyu.yuyucode.kit.model.SessionAttention
 import com.anzhiyu.yuyucode.kit.model.SessionDraft
 import com.anzhiyu.yuyucode.kit.model.SessionOutputs
@@ -435,6 +436,10 @@ data class HostUiState(
     val cloudEnabled: Boolean = true,
     /** Host `general.defaultAgent` setting (trimmed, null when unset or before settings load). */
     val defaultAgentId: String? = null,
+    /** Host `general.defaultAgentUnset` setting (`"last"` or `"ask"`, null on older hosts or before settings load). */
+    val defaultAgentUnset: String? = null,
+    /** Host `git.newSessionWorkspace` setting (`"local"`, `"worktree"`, or `"remember"`; null before load). */
+    val newSessionWorkspace: String? = null,
     /** Host `disabledAgents` IDs from `settings.get` / `settings.changed`. */
     val disabledAgentIds: Set<String> = emptySet(),
     val agentOrder: List<String> = emptyList(),
@@ -593,6 +598,9 @@ data class HostUiState(
 
     /** Looks up a Bot by id. */
     fun bot(botId: String): BotView? = bots.firstOrNull { it.id == botId }
+
+    /** The agent a routine's next run uses, its Bot's while it follows the Bot. */
+    fun runAgentId(routine: Routine): String = routine.runAgentId(routine.botId?.let(::bot))
 
     /** The computer's Bots in the order it keeps, as Home shows them; oldest first from one that keeps none. */
     val botsInOrder: List<BotView> by lazy(LazyThreadSafetyMode.PUBLICATION) {
@@ -2164,6 +2172,7 @@ class HostModel(
                         reportsDefaultAgent = false,
                         reportsDisabledAgents = false,
                         defaultAgentId = null,
+                        defaultAgentUnset = null,
                         settingsRevision = it.settingsRevision + 1,
                         marketRoutes = MarketRouteCache(),
                     )
@@ -5270,6 +5279,7 @@ class HostModel(
     /** Updates cached host settings (`cloud.enabled`, `general.defaultAgent`, `disabledAgents`, `agentOrder`) in [HostUiState]. */
     fun applyHostSettings(settings: HostSettings, askedAt: Long? = null) {
         val normalizedDefault = settings.general.defaultAgent?.trim()?.takeIf { it.isNotEmpty() }
+        val normalizedDefaultUnset = settings.general.defaultAgentUnset?.trim()?.takeIf { it == "last" || it == "ask" }
         val normalizedDisabled = settings.disabledAgents
             .mapNotNull { it.trim().takeIf { id -> id.isNotEmpty() } }
             .toSet()
@@ -5277,6 +5287,8 @@ class HostModel(
             if (askedAt != null && cur.settingsRevision != askedAt) cur else cur.copy(
                 cloudEnabled = settings.cloudEnabled,
                 defaultAgentId = normalizedDefault,
+                defaultAgentUnset = normalizedDefaultUnset,
+                newSessionWorkspace = settings.git.newSessionWorkspace,
                 disabledAgentIds = normalizedDisabled,
                 agentOrder = settings.agentOrder,
                 hostSettingsLoaded = true,
@@ -5318,11 +5330,17 @@ class HostModel(
             if (target != null && (agentRevision() != confirmedAt || fresh == null || !target.sameRegistration(fresh))) {
                 throw AccountConfirmationChanged()
             }
+            val reportsUnset = settings.general.defaultAgentUnset?.trim()?.let { it == "last" || it == "ask" } == true
             val reply = when (action) {
                 AccountAction.Default -> {
                     check(settings.reportsDefaultAgent && settings.reportsDisabledAgents)
                     check(fresh == null || fresh.eligibleForDefault(settings.disabledAgents.toSet()))
-                    client.updateHostSettings(HostSettingsPatch().defaultAgent(id))
+                    val unset = if (id == null && reportsUnset) "ask" else null
+                    client.updateHostSettings(HostSettingsPatch().defaultAgent(id, unset = unset))
+                }
+                AccountAction.LastUsed -> {
+                    check(settings.reportsDefaultAgent && settings.reportsDisabledAgents && id == null && reportsUnset)
+                    client.updateHostSettings(HostSettingsPatch().defaultAgent(null, unset = "last"))
                 }
                 AccountAction.Enable, AccountAction.Disable -> {
                     check(settings.reportsDisabledAgents && id != null)
@@ -5355,13 +5373,22 @@ class HostModel(
             applyHostSettings(reply, revision)
             val actual = state.value
             when (action) {
-                AccountAction.Default -> check(actual.reportsDefaultAgent && actual.defaultAgentId == id)
+                AccountAction.Default -> check(
+                    actual.reportsDefaultAgent &&
+                        actual.defaultAgentId == id &&
+                        (id != null || actual.defaultAgentUnset != "last"),
+                )
+                AccountAction.LastUsed -> check(
+                    actual.reportsDefaultAgent &&
+                        actual.defaultAgentId == null &&
+                        actual.defaultAgentUnset == "last",
+                )
                 AccountAction.Enable, AccountAction.Disable -> check(actual.reportsDisabledAgents &&
                     (requireNotNull(id) in actual.disabledAgentIds) == (action == AccountAction.Disable))
                 AccountAction.Remove -> check(actual.reportsDisabledAgents && actual.defaultAgentId != id &&
                     (!settings.reportsDefaultAgent || actual.reportsDefaultAgent) && requireNotNull(id) !in actual.disabledAgentIds)
             }
-            if (action != AccountAction.Default) {
+            if (action != AccountAction.Default && action != AccountAction.LastUsed) {
                 refreshAll()
                 val remaining = client.agents().firstOrNull { it.id == id && it.registered != false }
                 check(here())
@@ -7140,5 +7167,5 @@ class HostModel(
     }
 }
 
-internal enum class AccountAction { Default, Enable, Disable, Remove }
+internal enum class AccountAction { Default, LastUsed, Enable, Disable, Remove }
 internal class AccountConfirmationChanged : IllegalStateException()

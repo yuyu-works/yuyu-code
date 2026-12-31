@@ -15,6 +15,7 @@ import com.anzhiyu.yuyucode.kit.core.jsonObj
 import com.anzhiyu.yuyucode.kit.core.obj
 import com.anzhiyu.yuyucode.kit.core.primOrNull
 import com.anzhiyu.yuyucode.kit.core.str
+import com.anzhiyu.yuyucode.kit.model.LenientOptionalBooleanSerializer
 import com.anzhiyu.yuyucode.kit.remote.Base64Url
 import com.anzhiyu.yuyucode.kit.remote.HexCodec
 import com.anzhiyu.yuyucode.kit.remote.Relay
@@ -112,6 +113,9 @@ data class NotificationChoices(
     /** 工作流需求/任务等待或结束通知（旧主机不返回时为 null）。 */
     val tasks: Boolean? = null,
     val subscriptionExpiry: Boolean? = null,
+    /** 新设备请求连接通知（旧主机不返回或非布尔时为 null）。 */
+    @Serializable(with = LenientOptionalBooleanSerializer::class)
+    val device: Boolean? = null,
 ) {
     companion object {
         const val MAX_MUTED: Int = 500
@@ -122,7 +126,7 @@ data class NotificationChoices(
             val out = LinkedHashMap<String, Any>()
             val switches = listOf(
                 "permission", "turnEnded", "errors", "routines", "onlyAway", "details",
-                "updates", "planLimits", "subscriptionExpiry", "tasks",
+                "updates", "planLimits", "subscriptionExpiry", "tasks", "device",
             )
             for (key in switches) {
                 val elem = obj[key] ?: continue
@@ -161,6 +165,7 @@ data class NotificationsUpdate(
     val planLimits: Boolean? = null,
     val tasks: Boolean? = null,
     val subscriptionExpiry: Boolean? = null,
+    val device: Boolean? = null,
 ) {
     sealed class Target {
         /** 保持原推送目标不变。 */
@@ -192,6 +197,7 @@ data class NotificationsUpdate(
             "planLimits" to planLimits,
             "subscriptionExpiry" to subscriptionExpiry,
             "tasks" to tasks,
+            "device" to device,
         )
         for ((key, value) in switches) {
             if (value != null) choices[key] = JsonPrimitive(value)

@@ -9,6 +9,7 @@ import { batchPlugin, marketBatchUpdates, skillUpdateParams } from '../main/ets/
 import { parseMarketWireEvent } from '../main/ets/state/McpProtocol.ts';
 import { parseTaskList } from '../main/ets/state/WorkflowProtocol.ts';
 import * as model from '../main/ets/yuyu/parity/YuyuLibraryModel.ts';
+import * as stopText from '../main/ets/yuyu/YuyuTaskStopText.ts';
 import { yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
 import { libraryWords } from '../main/ets/yuyu/parity/YuyuLibraryText.ts';
 
@@ -21,7 +22,7 @@ const tables = Object.assign({}, ...[
 const { PopEntry } = load('components/PopMenu.ets', { ...theme, backSteps: new BackSteps() });
 const parts = {
   ...load('state/AppAlert.ets', { backSteps: new BackSteps(), securityLock: { lockCount: 0, snapshot: () => ({}) } }),
-  ...kit, ...theme, ...tables, ...model, libraryWords, PopEntry, parseMarketWireEvent, parseTaskList,
+  ...kit, ...theme, ...tables, ...model, ...stopText, libraryWords, PopEntry, parseMarketWireEvent, parseTaskList,
   ...load('theme/WorkflowStrings.ets', load('theme/RoutineStrings.ets')),
   ...load('components/GlassParts.ets', theme), partsWords: () => ({ closeMenu: 'Close menu' }),
   emptyInstanceSnapshot: () => ({}), accountSession: { sessionGeneration: 1 }, accountScopeKey: () => 'instance',

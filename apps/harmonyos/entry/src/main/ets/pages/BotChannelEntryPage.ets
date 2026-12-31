@@ -41,6 +41,7 @@ import type {
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import { botActionFailedLead } from '../state/BotActionFeedback';
+import { botDispatchWords } from '../yuyu/YuyuBotDispatchText';
 import { friendlyErrorWords } from '../state/ErrorWords';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage, YuyuStrings } from '../theme/Strings';
@@ -1052,6 +1053,14 @@ export struct BotChannelEntryPage {
                     void this.patchBinding({ replyMode: mode }, `replyMode:${mode}`);
                   },
                 });
+                if ((this.binding()?.replyMode ?? botChannelDefaultReplyMode(this.channel())) === 'review_first' &&
+                  this.binding()?.choosesWhoAsks === true) {
+                  Text(botDispatchWords(this.lang()).reviewFirstDirectNote)
+                    .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+                    .fontColor(this.palette.ink3)
+                    .lineHeight(scaledFont(16, this.store.textSizeIndex))
+                    .width('100%');
+                }
               }
               .width('100%')
               .padding(14)

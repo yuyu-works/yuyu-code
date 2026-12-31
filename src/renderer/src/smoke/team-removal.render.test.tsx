@@ -1,10 +1,11 @@
 import { cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { TeamDeletionReport } from '@shared/teams'
+import type { TeamDeletionReport, TeamDetailSnapshot } from '@shared/teams'
 import * as notices from '@renderer/components/ui/toast'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import ServerInfoPage from '@renderer/features/team/server-info-page'
 import { showRemovalResults } from '@renderer/features/team/tasks/removal-results'
+import { shownMain } from '@renderer/features/team/team-landing'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useInstancesStore } from '@renderer/stores/instances'
 import * as view from '@renderer/stores/view'
@@ -158,4 +159,25 @@ it('shows the saved result in a new window without submitting the removal again'
     expect.objectContaining({ description: expect.stringContaining('2 worktrees to the Trash') }),
   )
   expect(finishRemoval).not.toHaveBeenCalled()
+})
+
+it('shows the removal notice when access ends on an open project', () => {
+  const main = { kind: 'team-project', teamId: 'team', projectId: 'project' } as const
+  const team = {
+    summary: { teamId: 'team', myDeviceStatus: 'removed' },
+    projects: [],
+  } as unknown as TeamDetailSnapshot
+  expect(shownMain(main, team)).toEqual({ kind: 'team-devices', teamId: 'team' })
+  expect(shownMain({ ...main, kind: 'team-resources' }, team)).toEqual({
+    kind: 'team-devices',
+    teamId: 'team',
+  })
+  const other = { ...main, teamId: 'other' }
+  expect(shownMain(other, team)).toBe(other)
+  expect(shownMain(main, null)).toBe(main)
+  const pending = {
+    ...team,
+    summary: { ...team.summary, myDeviceStatus: 'pending-enroll' as const },
+  }
+  expect(shownMain(main, pending)).toBe(main)
 })

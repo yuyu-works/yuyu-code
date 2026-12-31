@@ -45,6 +45,19 @@ import YuyuKit
     #expect(label("2027-01-03T09:00") == "1月3日 09:00")
   }
 
+  @Test func theNextHourIsAFullHourOnTheComputersClock() throws {
+    let standard = RoutineTrigger(schedule: .standard)
+    let now = Date(timeIntervalSince1970: try ms("2026-12-27T08:10:00Z") / 1000)
+    let utc = RoutineScheduleClock(standard, host: "UTC")
+    #expect(utc.once(utc.nextHour(after: now)) == "2026-12-27T09:00")
+    // 13:40 there, so its next full hour is at half past here.
+    let kolkata = RoutineScheduleClock(standard, host: "Asia/Kolkata")
+    #expect(kolkata.nextHour(after: now).timeIntervalSince1970 * 1000 == (try ms("2026-12-27T08:30:00Z")))
+    #expect(kolkata.once(kolkata.nextHour(after: now)) == "2026-12-27T14:00")
+    let sharp = Date(timeIntervalSince1970: try ms("2026-12-27T09:00:00Z") / 1000)
+    #expect(utc.once(utc.nextHour(after: sharp)) == "2026-12-27T10:00")
+  }
+
   @Test func editingOneMinutePreservesTheTasksZone() throws {
     let wire: JSONValue = [
       "kind": "schedule",

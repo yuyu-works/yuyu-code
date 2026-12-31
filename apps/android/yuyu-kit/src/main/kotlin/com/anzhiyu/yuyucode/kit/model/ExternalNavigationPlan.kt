@@ -24,7 +24,7 @@ sealed class ExternalShortcutDestination {
     data object Requests : ExternalShortcutDestination()
     data class Search(val query: String? = null) : ExternalShortcutDestination()
     data object ScanPairingCode : ExternalShortcutDestination()
-    data class Usage(val hostId: String? = null) : ExternalShortcutDestination()
+    data class Usage(val hostId: String? = null, val quota: Boolean? = null) : ExternalShortcutDestination()
     data object Home : ExternalShortcutDestination()
 }
 
@@ -322,6 +322,7 @@ object ExternalNavigationPlanner {
             )
             "pair", "scan", "add-device" -> ExternalShortcutDestination.ScanPairingCode
             "usage", "limits", "plan-limits" -> ExternalShortcutDestination.Usage(
+                quota = true.takeIf { host != "usage" },
                 hostId = params["host"] ?: params["hostId"] ?: pathSegment,
             )
             "home", "sessions" -> ExternalShortcutDestination.Home

@@ -32,7 +32,7 @@ private struct LeaveRow: View {
   var body: some View {
     Section {
       DestructiveRow(title: Text(verbatim: action)) { ask() }
-        .disabled(checking != nil || leaving || team.holdup != nil || project?.pause != nil)
+        .disabled(checking != nil || leaving || team.holdup(hosted: app.activeInstance.isOfficial) != nil || project?.pause != nil)
         .teamQuestion($question)
         .onChange(of: question == nil) {
           if question == nil, let pending {
@@ -53,8 +53,13 @@ private struct LeaveRow: View {
         } else if leaving {
           TeamStepNote(text: yuyuText("Leaving…"))
         } else if let failure {
-          TeamStepNote(text: explanation(failure), ink: Palette.danger)
-        } else if let trouble = team.holdup {
+          VStack(alignment: .leading, spacing: 8) {
+            TeamStepNote(text: explanation(failure), ink: Palette.danger)
+            if case .owner = failure, project == nil, app.activeInstance.isOfficial {
+              Link(destination: app.account.teamsURL) { Text(verbatim: yuyuText("Dissolve on the website")) }
+            }
+          }
+        } else if let trouble = team.holdup(hosted: app.activeInstance.isOfficial) {
           TeamStepNote(text: trouble.title)
         }
       }
@@ -134,7 +139,7 @@ private struct LeaveRow: View {
       }
       if !empty.isEmpty {
         lines.append(
-          yuyuText(
+          app.activeInstance.isOfficial ? HostedTeamWords.empty : yuyuText(
             "You’re the only member of these projects. After you leave, only a project recovery code or company recovery key can reopen them."
           ))
         lines.append(projectLines(empty))
@@ -157,7 +162,9 @@ private struct LeaveRow: View {
   private func explanation(_ failure: TeamLeaveError) -> String {
     switch failure {
     case .owner:
-      yuyuText("You own this team. Transfer ownership to another member or dissolve the team first.")
+      team.onlyMemberIsMe
+        ? yuyuText("You’re the only member of this team. You can dissolve it under My account › Teams on the website without transferring ownership.")
+        : yuyuText("You own this team. Transfer ownership to another member first. To dissolve the team, remove all other members, then go to My account › Teams on the website.")
     case .lastMember:
       yuyuText("You’re the only member. Add someone and make them a lead before leaving this project.")
     case .lastLead(let names):
@@ -170,8 +177,8 @@ private struct LeaveRow: View {
       yuyuText("The server can’t verify which projects you’d leave. You’re still in the team.")
     case .rateLimited:
       yuyuText("Too many requests. Wait before reviewing the projects again.")
-    case .paused: TeamObstacle.paused.trouble(in: team.title).title
-    case .restoring: TeamObstacle.restoring.trouble(in: team.title).title
+    case .paused: TeamObstacle.paused.trouble(in: team.title, hosted: app.activeInstance.isOfficial).title
+    case .restoring: TeamObstacle.restoring.trouble(in: team.title, hosted: app.activeInstance.isOfficial).title
     case .signIn:
       yuyuText("Sign in again or use another approved device to leave.")
     case .storage:

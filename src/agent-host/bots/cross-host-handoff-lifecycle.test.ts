@@ -199,6 +199,9 @@ describe('Cross-host Bot handoff lifecycle, restart reconciliation, and cancel/r
   let fakeB: ReturnType<typeof createFakeBridge>
   let eventsB: HostEvent[]
   let currentMgrB: BotManager
+  /** Host A's result reads, and what settles each handoff: a started job is read once in the background. */
+  let reads: Promise<void>[]
+  let settles: Map<string, Promise<void>>
   const managers: BotManager[] = []
 
   function makeManagerB(): BotManager {
@@ -269,6 +272,22 @@ describe('Cross-host Bot handoff lifecycle, restart reconciliation, and cancel/r
       now: () => clock,
       reportDebounceMs: 10,
     })
+    const handoffs = mgr.remoteHandoffs as unknown as Record<
+      'readResult' | 'settleOutbound',
+      (record: { id: string }, ...rest: unknown[]) => Promise<void>
+    >
+    const readResult = handoffs.readResult.bind(handoffs)
+    const settleOutbound = handoffs.settleOutbound.bind(handoffs)
+    handoffs.readResult = (record, ...rest) => {
+      const read = readResult(record, ...rest)
+      reads.push(read)
+      return read
+    }
+    handoffs.settleOutbound = (record, ...rest) => {
+      const settle = settleOutbound(record, ...rest)
+      if (!settles.has(record.id)) settles.set(record.id, settle)
+      return settle
+    }
     managers.push(mgr)
     return mgr
   }
@@ -363,6 +382,8 @@ describe('Cross-host Bot handoff lifecycle, restart reconciliation, and cancel/r
       endedAt: settled!.endedAt,
       ...(settled!.files ? { files: settled!.files } : {}),
     })
+    // On a slow machine the background read can settle the job first; the event then does nothing.
+    await settles.get(settled!.handoffId)
   }
 
   beforeEach(async () => {
@@ -372,6 +393,8 @@ describe('Cross-host Bot handoff lifecycle, restart reconciliation, and cancel/r
     fakeA = createFakeBridge('a')
     fakeB = createFakeBridge('b')
     eventsB = []
+    reads = []
+    settles = new Map()
   })
 
   afterEach(async () => {
@@ -905,6 +928,7 @@ describe('Cross-host Bot handoff lifecycle, restart reconciliation, and cancel/r
           sessionId,
           text: 'Check',
         })
+        await Promise.all(reads)
         await finishWorkTurn(mgrA, fakeA, sessionId, 'Waiting')
         await finishWorkTurn(currentMgrB, fakeB, fakeB.createdWork[0]!.sessionId, 'Completed')
         if (state === 'archived') {
@@ -917,9 +941,9 @@ describe('Cross-host Bot handoff lifecycle, restart reconciliation, and cancel/r
           expect((await mgrA.archiveRequest(parent.id)).status).toBe('paused')
         }
         const remote = mgrA['deps'].remote!
-        let reads = 0
+        let retried = 0
         mgrA['deps'].remote = async (call) => {
-          if (call.kind === 'read_remote_handoff' && ++reads === 1) {
+          if (call.kind === 'read_remote_handoff' && ++retried === 1) {
             if (state === 'running') return { ok: true, data: { found: true, status: 'running' } }
             if (state === 'offline' || state === 'unpaired') {
               return {
@@ -936,11 +960,11 @@ describe('Cross-host Bot handoff lifecycle, restart reconciliation, and cancel/r
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
         try {
           await mgrA.onRemoteEvent({ kind: 'host_online', hostId: 'host-b', hostName: 'Host B' })
-          expect(reads).toBe(1)
+          expect(retried).toBe(1)
           if (state === 'cancelled') await mgrA.cancelRequest(parent.id)
           await vi.advanceTimersByTimeAsync(120_000)
           // yuyu: An archived pause still needs its result read, but must never wake.
-          expect(reads).toBe(state === 'cancelled' || state === 'unpaired' ? 1 : 2)
+          expect(retried).toBe(state === 'cancelled' || state === 'unpaired' ? 1 : 2)
         } finally {
           vi.useRealTimers()
         }
@@ -1372,6 +1396,7 @@ describe('Cross-host Bot handoff lifecycle, restart reconciliation, and cancel/r
         sessionId: s1,
         text: 'Remote work that fails right during cancel/retry',
       })
+      await Promise.all(reads)
       const workSessionB = fakeB.createdWork[0]!.sessionId
       await failWorkTurn(currentMgrB, fakeB, workSessionB, 'Stale remote failure')
 

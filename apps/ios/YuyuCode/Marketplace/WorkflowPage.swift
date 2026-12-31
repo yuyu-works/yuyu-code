@@ -643,7 +643,7 @@ struct WorkflowPage: View {
   private func pin(_ pick: StepPick?, step: WorkflowStep, entry: WorkflowEntry) {
     let sent = phoneStepPick(pick, own: (library.entry(entry.id) ?? entry).pins[step.id])
     if let sent, !StepAgents.canDoSteps(sent.agentId) {
-      failure = String(localized: "Only Claude Code and Codex agents can do a step.")
+      failure = String(localized: "\(host.agentName(sent.agentId)) can't run workflow steps.")
       return
     }
     pinning.insert(step.id)

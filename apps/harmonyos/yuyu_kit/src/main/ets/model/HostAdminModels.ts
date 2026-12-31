@@ -240,6 +240,8 @@ export interface HostSettingsGit {
   commitStyle: string;
   prStyle: string;
   worktreeRoot: string;
+  /** Where new sessions work: `local`, `worktree` or `remember`. */
+  newSessionWorkspace?: string;
 }
 
 export interface HostSettingsMcp {

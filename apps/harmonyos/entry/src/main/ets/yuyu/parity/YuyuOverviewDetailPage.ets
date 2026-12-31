@@ -23,6 +23,7 @@ import { YuyuOverviewFlowViews } from './YuyuOverviewFlowViews';
 import { overviewBotTarget, overviewStatus, overviewStepName, overviewStepState } from './YuyuOverviewStore';
 import type { OverviewWorkItem } from './YuyuOverviewStore';
 import { overviewCount, overviewWords } from './YuyuOverviewText';
+import { routineAgentLabel } from './YuyuRoutineCardParts';
 import type { OverviewWords } from './YuyuOverviewText';
 
 @Component
@@ -362,7 +363,8 @@ export struct YuyuOverviewDetailPage {
     Column({ space: 8 }) {
       this.Property(() => this.w().computer, () => this.item.hostName);
       this.Property(() => this.w().project, () => this.item.projectName);
-      this.Property(() => this.w().agent, () => this.item.session?.agentName || this.item.routine?.agentId ||
+      this.Property(() => this.w().agent, () => this.item.session?.agentName ||
+        (this.item.routine ? routineAgentLabel(this.store, this.item.routine, this.language) : '') ||
         this.item.task?.agents.join(', ') || '');
       this.Property(() => this.w().branch, () => this.item.task?.branch || this.item.session?.branch || '');
       if (this.item.routine) {

@@ -2,6 +2,8 @@
 // account: then it pairs with a host over the relay, or opens the host it showed last. The account's
 // hosts are kept apart from any other account's that signed in on the same browser.
 
+import { HOSTED_TEAMS, TEAM_INSTANCES } from '@shared/yuyu/features'
+import { hostedWebTeams } from './team-access'
 import type { AccountStatus, SignedOutReason } from '@shared/account'
 import type { YuyuApi } from '@shared/ipc'
 import { generateKeyPair, type KeyPair } from '@shared/remote/noise'
@@ -319,6 +321,7 @@ async function showPairing(
     return listAccountHosts({
       main: relayUrl,
       token: () => relays.token(),
+      credentials: (token) => relays.credentials(token),
       allowed: (urls) => relays.allowed(urls),
       relayGroups: () => relays.entitledGroups(),
       signedRegions: (sig) => relays.ensureRegions(sig),
@@ -490,6 +493,7 @@ async function showApp(
         routeKind: relays.routeKind(end.host().relay.id, url),
         penaltyMs: relays.regionPenalty(url),
         dial: relayDial(end.host().relay, () => relays.token(), missed, {
+          credentials: (token) => relays.credentials(token),
           // Asked after the token, so a region it may not go to is never dialed.
           endpoints: (hostId, named) =>
             relays.endpoints(hostId, named).filter((endpoint) => endpoint.url === url),
@@ -660,7 +664,9 @@ async function showApp(
         })
         return {
           hosted: true,
-          account: accountApi,
+          ...(HOSTED_TEAMS && !TEAM_INSTANCES
+            ? hostedWebTeams(account, accountApi, accountUrl)
+            : { account: accountApi }),
         }
       },
       ready: () => {

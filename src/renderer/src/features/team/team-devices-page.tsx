@@ -102,10 +102,10 @@ export interface TeamDevicesPageProps {
 }
 
 export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
-  const { t } = useTeamWorkspaceText()
   const loaded = useTeamsStore((s) => s.loaded)
   const syncing = useTeamsStore((s) => s.syncing)
   const detail = useTeamDetail(teamId)
+  const { t } = useTeamWorkspaceText(detail?.summary.company === false)
   const isWebShrinkOnly = useIsWebShrinkOnly() || isWeb
 
   const officialId = useAccountStore((s) =>
@@ -563,6 +563,9 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
         <>
           <Head title={t('teamWorkspace.devices.devicesHeading')} />
           <TeamCard>
+            {!detail.summary.company && (
+              <TeamQuiet text={t('teamWorkspace.devices.deviceVisibility')} />
+            )}
             {devices.length === 0 ? (
               <TeamQuiet
                 text={emptyText(t, detail.summary, 'teamWorkspace.devices.devicesEmpty')}
@@ -675,6 +678,11 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
 
             {rotateYtrkDraft && (
               <>
+                {detail.summary.missingPreJoinKeys && (
+                  <p className="px-4 py-2 text-small text-warning">
+                    {t('teamWorkspace.errors.recoveryBeforeJoining')}
+                  </p>
+                )}
                 <RecoveryCodeConfirmPanel
                   inCard
                   prepared={rotateYtrkDraft}
@@ -698,7 +706,8 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                     size="sm"
                     disabled={
                       !recoveryAnswersMatch(rotateYtrkDraft, rotateYtrkAnswers) ||
-                      blocked ||
+                      busy !== null ||
+                      detail.summary.connection === 'signed-out' ||
                       isLocked
                     }
                     onClick={() =>
@@ -990,7 +999,7 @@ function OwnerRecovery({
   runAction: (key: string, fn: () => Promise<void>) => Promise<void>
   setError: (message: string) => void
 }) {
-  const { t } = useTeamWorkspaceText()
+  const { t } = useTeamWorkspaceText(instanceId === OFFICIAL_INSTANCE_ID)
   const { t: ty } = useTeamText()
   const [recoverCode, setRecoverCode] = useState('')
   const [recoverNewDraft, setRecoverNewDraft] = useState<PreparedRecoveryCode | null>(null)
@@ -1199,7 +1208,7 @@ function ConfirmTeamCard({
   onKeep: () => void
   onLeave: () => void
 }) {
-  const { t } = useTeamWorkspaceText()
+  const { t } = useTeamWorkspaceText(!detail.summary.company)
   const { t: ty } = useTeamText()
   const { summary } = detail
   const owner = detail.members.find((m) => m.role === 'owner')
@@ -1226,14 +1235,16 @@ function ConfirmTeamCard({
           <span className="yy-team-val">{owner.displayName}</span>
         </TeamLine>
       )}
-      <TeamLine title={ty('teamInstances.invite.recoveryLabel')}>
-        <span className="yy-team-val">
-          {joined.verifiedRecovery === 'company'
-            ? ty('teamInstances.invite.recoveryCompany')
-            : ty('teamInstances.invite.recoveryMembers')}
-        </span>
-      </TeamLine>
-      {joined.verifiedCompanyFingerprint && (
+      {summary.company && (
+        <TeamLine title={ty('teamInstances.invite.recoveryLabel')}>
+          <span className="yy-team-val">
+            {joined.verifiedRecovery === 'company'
+              ? ty('teamInstances.invite.recoveryCompany')
+              : ty('teamInstances.invite.recoveryMembers')}
+          </span>
+        </TeamLine>
+      )}
+      {summary.company && joined.verifiedCompanyFingerprint && (
         <TeamLine
           title={t('teamWorkspace.devices.method4CompanyFpLabel')}
           note={t('teamWorkspace.devices.method4CompanyFpNote')}

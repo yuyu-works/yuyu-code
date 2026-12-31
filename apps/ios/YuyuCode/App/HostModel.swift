@@ -1719,6 +1719,9 @@ final class HostModel: Identifiable {
     botById[id]
   }
 
+  /// The agent a routine's next run uses, its Bot's while it follows the Bot.
+  func runAgentId(_ routine: Routine) -> String { routine.runAgentId(bot: routine.botId.flatMap(bot)) }
+
   func botRequest(_ id: String) -> BotRequest? { botRequestById[id] }
 
   /// The request the session works on.
@@ -2998,6 +3001,8 @@ final class HostModel: Identifiable {
     switch change {
     case .use(let id):
       if let id, !agents.contains(where: { $0.id == id && canUseForSessions($0) }) { throw failed }
+    case .useLast:
+      break
     case .disableGroup(let ids):
       guard Set(confirmed.map(\.id)) == Set(ids) else { throw failed }
       let registered = agents.filter { $0.registered != false }.map(\.id)
@@ -3049,6 +3054,10 @@ final class HostModel: Identifiable {
     guard let actual = hostSettings, change.matches(actual) else { throw failed }
     if case .use(let id) = change {
       guard sessionDefault == id else { throw failed }
+      return
+    }
+    if case .useLast = change {
+      guard sessionDefault == nil else { throw failed }
       return
     }
     let accountsAt = cache.accountRevision

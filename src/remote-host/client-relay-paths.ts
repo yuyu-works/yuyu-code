@@ -3,7 +3,7 @@
 
 import { allowsOwnRelay } from '@shared/remote/own-relay'
 import { connectSocketPath, relaySocketUrl } from '@shared/remote/relay'
-import { dialRelay, type RelayEndpoint } from '@shared/remote/relay-device'
+import { dialRelay, relayGuard, type RelayEndpoint } from '@shared/remote/relay-device'
 import { webSocketTransport } from '@shared/remote/websocket-transport'
 import type { HostClient } from './client'
 import { RelayMissed, type RelayRoute } from './dial'
@@ -55,10 +55,17 @@ export class ClientRelayPaths {
     const [id, token, relays, drained, onUnreachable, options] = args
     const client = this.host.options.relay!
     const regions = client.regions
+    const account = this.host.account()
+    const login = client.peer?.(client.main).login
+    const current = () =>
+      this.host.account() === account && login === client.peer?.(client.main).login
+    const guard = new Map(relays.map((entry) => [entry.url, relayGuard(entry, client.peer)]))
+    const tokenFor =
+      client.tokenFor &&
+      ((url: string) => (current() && guard.get(url)?.() ? client.tokenFor!(url) : null))
     return async (signal) => {
       let joined: { close(): void } | null = null
       let kept: OwnRelayUse | undefined
-      let unauthorized = false
       // Watch the entire queue, including tiers whose sockets will open later.
       const own = new Map<string, OwnRelayUse>()
       const bySocket = new Map<string, OwnRelayUse>()
@@ -73,10 +80,10 @@ export class ClientRelayPaths {
             bySocket.set(relaySocketUrl(url, connectSocketPath(id)), use)
             return use.revoked ? [] : [{ ...endpoint, own: true, token: null }]
           }
-          if (regions?.barred?.(endpoint.url)) return []
-          if (!client.tokenFor) return [{ ...endpoint, own: false }]
+          if (regions?.barred?.(url) || !current() || !guard.get(url)?.()) return []
+          if (!tokenFor) return [{ ...endpoint, own: false }]
           // A node without its own token cannot use the main relay's.
-          const given = client.tokenFor(endpoint.url)
+          const given = tokenFor(url)
           if (given === null) {
             client.nodeRefused?.(endpoint.url)
             return []
@@ -98,6 +105,8 @@ export class ClientRelayPaths {
           relays: safeRelays(),
           id,
           token,
+          tokenFor,
+          peer: client.peer,
           openSocket: (url, pin) => {
             const use = bySocket.get(url)
             if (use?.revoked) throw new RelayMissed('relay_not_allowed')
@@ -121,10 +130,12 @@ export class ClientRelayPaths {
             if (outcome === 'unreachable' && !own.get(url)?.revoked) onUnreachable?.(url)
             if (!own.has(url)) regions?.dialed(url, outcome)
           },
-          refused: (url) => {
-            if (own.has(url)) return
-            if (client.tokenFor && !this.main(url)) client.nodeRefused?.(url)
-            else unauthorized = true
+          refused: (url, sent) => {
+            if (own.has(url) || !current()) return
+            const refused = sent ?? token
+            if (!refused) return
+            if (tokenFor && !this.main(url)) client.nodeRefused?.(url, refused)
+            else client.unauthorized?.(refused)
           },
           drained: (url) => {
             if (!own.has(url)) regions?.drained(url)
@@ -138,7 +149,7 @@ export class ClientRelayPaths {
         while (
           result.kind === 'joined' &&
           !own.has(result.relay) &&
-          regions?.barred?.(result.relay)
+          (regions?.barred?.(result.relay) || !current() || !guard.get(result.relay)?.())
         ) {
           result.socket.close(1000)
           result = await dial()
@@ -170,7 +181,6 @@ export class ClientRelayPaths {
         }
         if (result.kind === 'offline') throw new RelayMissed('host_offline')
         if (result.kind === 'forbidden') throw new RelayMissed('wrong_account')
-        if (unauthorized && token !== null) client.unauthorized?.(token)
         throw new RelayMissed('unreachable')
       } finally {
         for (const use of own.values()) if (use !== kept) this.release(use)

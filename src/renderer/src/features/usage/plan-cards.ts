@@ -110,6 +110,7 @@ export type CardPlace = PlanAccountPlace
 /** One account's card on the Usage page, an OpenCode provider's included. */
 export interface UsageCard {
   key: string
+  walletName?: string
   accountPlan?: AccountPlan
   /** Recovery belongs to the agent that was checked, not necessarily the card's first one. */
   failureTarget?: PlanTarget
@@ -228,6 +229,7 @@ export function usageCards(
   reads: PlanReads,
   now: number,
   subscriptions = false,
+  includeWallets = false,
 ): { cards: UsageCard[]; unreported: AgentStatus[]; limitsOff: AgentStatus[] } {
   const cards: UsageCard[] = []
   const unreportedCandidates: AgentStatus[] = []
@@ -240,6 +242,7 @@ export function usageCards(
   const accountPlaces = collectAccountPlaces(hosts)
   const keys = planAccountKeys(hosts.flatMap(({ agents }) => agents))
   const accountByCardKey = new Map<string, string>()
+  const nativeByKey = new Map<string, UsageCard>()
   const agentsByAccount = new Map<string, { hostId: string | null; agent: AgentStatus }[]>()
   for (const { hostId, agents } of hosts) {
     for (const agent of agents) {
@@ -256,9 +259,12 @@ export function usageCards(
     for (const agent of agents) {
       if (agent.officialDisabled === true) continue
       const place = { hostId, agentId: agent.id, agentName: agent.name }
-      // A provider with only a balance, such as DeepSeek's, shows it in Settings, not as a card.
+      // Standalone wallets are only included on the Usage page.
       const providers = newestProviders(readings, agent).filter(
-        (provider) => (provider.usage?.limits.length ?? 0) > 0 || provider.usage?.state === 'error',
+        (provider) =>
+          (provider.usage?.limits.length ?? 0) > 0 ||
+          provider.usage?.state === 'error' ||
+          (includeWallets && !!provider.usage?.balances.length),
       )
       if (agent.harnessId === 'opencode' && providers.length > 0) {
         for (const provider of providers) {
@@ -283,13 +289,16 @@ export function usageCards(
             rings,
             ...(unmeasured.length > 0 ? { unmeasured } : {}),
             balances: provider.usage!.balances,
+            ...(includeWallets && !limits.length && provider.usage!.balances.length
+              ? { walletName: provider.name }
+              : {}),
             state:
               provider.usage!.state === 'error'
                 ? 'failed'
                 : rings.length > 0 || unmeasured.length > 0
                   ? 'ready'
                   : 'notYet',
-            readAt: readAtOf(limits),
+            readAt: readAtOf(limits) ?? (includeWallets ? provider.usage!.observedAt : null),
             places: [place],
             resets: null,
             showHostLabel: false,
@@ -322,7 +331,7 @@ export function usageCards(
         continue
       }
       const key = account === null ? ownKey(hostId, agent.id) : accountCardKey(account)
-      const same = cards.find((card) => card.key === key)
+      const same = nativeByKey.get(key)
       if (same) {
         if (!same.places.some((p) => p.hostId === place.hostId && p.agentId === place.agentId)) {
           same.places.push(place)
@@ -384,6 +393,13 @@ export function usageCards(
         ...(unmeasured.length > 0 ? { unmeasured } : {}),
         balances,
         ...(balanceRead ? { totals: walletTotals(balances) } : {}),
+        ...(includeWallets &&
+        balanceRead &&
+        !limits.length &&
+        !plan?.subscription &&
+        !plan?.attention
+          ? { walletName: agent.harnessName }
+          : {}),
         state,
         ...(state === 'notYet' && agent.providers?.some((provider) => provider.usage !== null)
           ? { noPlanUsage: true as const }
@@ -399,6 +415,7 @@ export function usageCards(
           : {}),
       }
       cards.push(card)
+      nativeByKey.set(key, card)
       if (account === null) unidentifiedGroups.push({ card, group: agent.harnessId })
       else accountByCardKey.set(card.key, account)
     }

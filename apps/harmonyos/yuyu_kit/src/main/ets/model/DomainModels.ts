@@ -182,6 +182,8 @@ export interface Project {
   repositories?: ProjectRepository[];
   /** Found repositories left out by the user, relative to `path`. */
   ignoreRepositories?: string[];
+  /** Where its new sessions work, `local` or `worktree`; undefined follows the computer's setting. */
+  worktreeDefault?: string;
   isRepository: boolean;
 }
 

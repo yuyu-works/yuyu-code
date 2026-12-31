@@ -420,7 +420,6 @@ data class BotPermissionCapInfo(
 ) {
     sealed class DispatchBlocker {
         data object Paused : DispatchBlocker()
-        data class DailyLimitReached(val limit: Int) : DispatchBlocker()
     }
 
     constructor(bot: BotView) : this(
@@ -467,16 +466,9 @@ data class BotPermissionCapInfo(
 
     /** 阻止立即派发的主要原因（若有）。 */
     val dispatchBlocker: DispatchBlocker?
-        get() {
-            if (isPaused) return DispatchBlocker.Paused
-            val dailyCap = maxDaily
-            if (dailyCap != null && todayCount >= dailyCap) {
-                return DispatchBlocker.DailyLimitReached(limit = dailyCap)
-            }
-            return null
-        }
+        get() = if (isPaused) DispatchBlocker.Paused else null
 
-    /** True when neither pause state nor daily dispatch limits block dispatching. */
+    /** True when the Bot is not paused and can accept direct owner dispatches. */
     val canDispatch: Boolean get() = dispatchBlocker == null
 
     /** Canonical English label for the permission ceiling level. */

@@ -14,7 +14,7 @@ import {
   type UsageScope,
   type UsageSummary,
 } from '@shared/usage'
-import { partsIn } from '@shared/usage-currency'
+import { partsIn, costsOf, currenciesOf, type Amount } from '@shared/usage-currency'
 
 export type RangeKind = '1' | '7' | '30' | '90' | '365' | 'all'
 /** One of an account's plan windows: its card, its limit's id, and exactly when it runs. */
@@ -37,6 +37,22 @@ export function isSingleAgentFilter(filter: AgentFilter): filter is AgentId {
 export function matchesAgentFilter(agentId: AgentId, filter: AgentFilter): boolean {
   if (filter === 'all') return true
   return Array.isArray(filter) ? filter.includes(agentId) : filter === agentId
+}
+
+// Both the picker and charts unmount on the quota tab. Each immutable set of daily
+// readings keeps only its latest filter, so changing accounts cannot grow the cache.
+const currenciesByDays = new WeakMap<
+  UsageSummary['days'],
+  { agent: AgentFilter; values: string[] }
+>()
+export function usageCurrencies(days: UsageSummary['days'], agent: AgentFilter): string[] {
+  const previous = currenciesByDays.get(days)
+  if (previous?.agent === agent) return previous.values
+  const values = currenciesOf(
+    agent === 'all' ? days : days.filter((row) => matchesAgentFilter(row.agentId, agent)),
+  )
+  currenciesByDays.set(days, { agent, values })
+  return values
 }
 
 /** What the figures, the trend and the breakdowns count. */
@@ -384,7 +400,6 @@ export function figures(
     if (value > 0 && (!peak || value > peak.total)) peak = { day: day.day, total: value }
   }
   const activeDays = activeDates.size
-  const inputSide = parts.input + parts.cacheRead + parts.cacheWrite
   return {
     total,
     tokens,
@@ -395,7 +410,7 @@ export function figures(
     activePeriods,
     average: activeDays > 0 ? total / activeDays : null,
     peak,
-    cacheShare: inputSide > 0 ? parts.cacheRead / inputSide : null,
+    cacheShare: fromCache(parts).share,
     priced,
   }
 }
@@ -422,17 +437,17 @@ export function tokenParts(
 export interface FromCache {
   /** Tokens read from the prompt cache. */
   read: number
-  /** Every other token. */
+  /** Other input tokens, including cache writes. */
   other: number
-  /** The cache reads' share of all tokens; null without tokens. */
+  /** The cache reads' share of all input tokens; null without input. */
   share: number | null
-  /** How many of every 100 tokens came from the cache; null without tokens. */
+  /** How many of every 100 input tokens came from the cache; null without tokens. */
   perHundred: number | null
 }
 
-/** How much of the tokens the prompt cache served. */
+/** How much of the input the prompt cache served. */
 export function fromCache(parts: Pick<TokenParts, TokenPart>): FromCache {
-  const total = TOKEN_PARTS.reduce((sum, part) => sum + parts[part], 0)
+  const total = parts.input + parts.cacheRead + parts.cacheWrite
   if (total <= 0) return { read: 0, other: 0, share: null, perHundred: null }
   const share = parts.cacheRead / total
   // Never 0 while some tokens came from the cache, nor 100 while some did not.
@@ -524,6 +539,7 @@ export function trend(
   firstDay: number,
   metric: Metric = 'tokens',
   scope: UsageScope = 'computer',
+  split: 'agents' | 'total' = 'agents',
 ): { unit: Exclude<TrendUnit, 'hour'>; bars: TrendBar[] } {
   const inRange = days.filter((d) => d.day >= range.from && d.day < range.to)
   const unit = inRange.length > WEEKLY_DAYS ? 'month' : inRange.length > DAILY_BARS ? 'week' : 'day'
@@ -543,6 +559,11 @@ export function trend(
     }
     bar.to = addDays(day.day, 1)
     bar.total += metricValue(day.parts, metric, scope) ?? 0
+    if (split === 'total') continue
+    if (unit === 'day' && metric === 'tokens') {
+      bar.byAgent = day.byAgent
+      continue
+    }
     for (const [agentId, parts] of Object.entries(day.agentParts) as [AgentId, TokenParts][]) {
       bar.byAgent[agentId] = (bar.byAgent[agentId] ?? 0) + (metricValue(parts, metric, scope) ?? 0)
     }
@@ -556,12 +577,14 @@ export function hourBars(
   starts: readonly number[],
   metric: Metric = 'tokens',
   scope: UsageScope = 'computer',
+  split: 'agents' | 'total' = 'agents',
 ): TrendBar[] {
   return hours.map((hour, i) => {
     const byAgent: Partial<Record<AgentId, number>> = {}
-    for (const [agentId, parts] of Object.entries(hour.agentParts) as [AgentId, TokenParts][]) {
-      byAgent[agentId] = metricValue(parts, metric, scope) ?? 0
-    }
+    if (split === 'agents')
+      for (const [agentId, parts] of Object.entries(hour.agentParts) as [AgentId, TokenParts][]) {
+        byAgent[agentId] = metricValue(parts, metric, scope) ?? 0
+      }
     return {
       from: hour.day,
       to: starts[i + 1]!,
@@ -1024,6 +1047,7 @@ export function quietestHour(values: readonly number[]): number | null {
 
 /** What the Usage summary tile says of one day. */
 export interface UsageTileDay {
+  costs?: Amount[]
   day: number
   tokens: number
   requests: number
@@ -1059,6 +1083,7 @@ export function usageTileStats(days: readonly DayTotal[], today: number): UsageT
       tokens: total,
       requests: entry?.parts.requests ?? 0,
       cost: entry?.parts.cost ?? null,
+      ...(entry ? { costs: costsOf([entry.parts]) } : {}),
     })
     last30Tokens += total
     if (entry?.parts.cost !== null && entry?.parts.cost !== undefined) {

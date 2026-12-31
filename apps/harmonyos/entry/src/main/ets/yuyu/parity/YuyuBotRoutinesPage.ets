@@ -1,5 +1,5 @@
 import { i18n } from '@kit.LocalizationKit';
-import { isRunActive } from '@yuyu/kit';
+import { isRunActive, routineOwedWait } from '@yuyu/kit';
 import type { Routine } from '@yuyu/kit';
 import { GlassButton } from '../../components/GlassParts';
 import { TurnDots } from '../../components/TurnDots';
@@ -15,7 +15,7 @@ import type { AppLanguage } from '../../theme/Strings';
 import { scaledFont } from '../../theme/Typography';
 import { performRoutineAction, routineAt, routineRevision } from './YuyuRoutineActions';
 import { RoutineCardLine, RoutineCardSwitch, routineCadence, routineLargeText } from './YuyuRoutineCardParts';
-import { RoutineCardSize, routineCardWords, routineFresh } from './YuyuRoutineCards';
+import { RoutineCardSize, routineCardWords, routineFresh, routineWaitTitle } from './YuyuRoutineCards';
 import { routineClock, routineUnread } from './YuyuRoutineCardsModel';
 import { routinesWords } from './YuyuRoutinesText';
 
@@ -97,6 +97,8 @@ export struct YuyuBotRoutinesPage {
     if (row.state === 'done') return routineCopy(this.language).done;
     const cadence = routineCadence(row, this.language);
     if (!row.enabled || row.state === 'off') return routineCardWords(this.language).off + ' · ' + cadence;
+    const wait = routineOwedWait(row);
+    if (wait !== undefined) return cadence + ' · ' + routineWaitTitle(wait, this.language);
     const at = row.state === 'paused' ? row.pause?.resetsAt : row.nextRunAt;
     const detail = row.state === 'paused' ? routineCardWords(this.language).resumes : cadence;
     if (at === undefined) return row.state === 'paused' ? routineCardWords(this.language).nearLimit : cadence;
@@ -145,7 +147,7 @@ export struct YuyuBotRoutinesPage {
             .fontColor(this.palette.ink).maxLines(routineLargeText(this.textSizeIndex) ? 2 : 1)
             .textOverflow({ overflow: TextOverflow.Ellipsis });
           RoutineCardLine({ palette: this.palette, language: this.language, textSizeIndex: this.textSizeIndex,
-            fresh: routineUnread(row), line: this.subtitle(row), warning: row.state === 'paused' });
+            fresh: routineUnread(row), line: this.subtitle(row), warning: row.state === 'paused' || routineOwedWait(row) !== undefined });
         }.alignItems(HorizontalAlign.Start).layoutWeight(1);
         if (this.running(row)) {
           TurnDots({ color: this.palette.fox, dotGridSize: 16, reduceMotion: this.reduceMotion });

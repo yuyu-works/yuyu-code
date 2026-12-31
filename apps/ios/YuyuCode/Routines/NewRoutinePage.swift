@@ -15,11 +15,14 @@ struct NewRoutinePage: View {
   @FocusState private var focused: Field?
   @State private var creating = false
   @State private var failure: String?
+  /// This page on the stack.
+  private let page: AppRoute
 
   private enum Field { case name, prompt }
 
   /// `hostId` is the computer it starts on, such as the one the tabs are filtered to.
   init(hostId: String?, example: RoutineExample?) {
+    page = .newRoutine(hostId: hostId, example: example)
     var draft = RoutineDraft()
     if let example {
       draft.scope = example.scope
@@ -39,9 +42,15 @@ struct NewRoutinePage: View {
     ).flatMap(app.host)
   }
 
+  /// The clock the routine will run by: the computer's own, once its list has said it.
+  private var clock: RoutineScheduleClock {
+    RoutineScheduleClock(
+      RoutineTrigger(schedule: schedule), host: host.flatMap { app.requests.routines.lists[$0.id]?.timeZone })
+  }
+
   private var canCreate: Bool {
     host?.state.isConnected == true && placedHostId == host?.id && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-      && schedule.problem(now: Date.now.timeIntervalSince1970 * 1000) == nil
+      && clock.problem(schedule, now: Date.now.timeIntervalSince1970 * 1000) == nil
   }
 
   var body: some View {
@@ -100,13 +109,13 @@ struct NewRoutinePage: View {
         }
       }
       Section {
-        ScheduleEditor(schedule: $schedule)
+        ScheduleEditor(schedule: $schedule, clock: clock)
           .formRowInsets(EdgeInsets(top: 12, leading: 12, bottom: 0, trailing: 12))
       } header: {
         Text("When")
       } footer: {
         FormFootnoteMark {
-          ScheduleNote(schedule: schedule, hostName: host?.displayName)
+          ScheduleNote(schedule: schedule, clock: clock, hostName: host?.displayName)
         }
       }
       Section {
@@ -141,6 +150,11 @@ struct NewRoutinePage: View {
     .onAppear(perform: syncHost)
     .onChange(of: host?.id) { syncHost() }
     .onChange(of: host?.state.isConnected) { syncHost() }
+    .task(id: host.map { "\($0.id)/\($0.state.isConnected)" }) {
+      // A computer says its time zone with its routines, which may not have been read yet.
+      guard let host, host.state.isConnected, app.requests.routines.lists[host.id]?.timeZone == nil else { return }
+      await app.requests.routines.load(host)
+    }
     .alert("Something went wrong", isPresented: Binding(get: { failure != nil }, set: { _ in failure = nil })) {
       Button("OK", role: .cancel) {}
     } message: {
@@ -201,7 +215,7 @@ struct NewRoutinePage: View {
         app.requests.routines.put(host.id, routine)
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         // The routine's page takes this one's place.
-        app.replaceTop(.routine(hostId: host.id, routineId: routine.id))
+        app.finishPage(page) { app.replaceTop(.routine(hostId: host.id, routineId: routine.id)) }
       } catch {
         failure = host.words(for: error)
       }

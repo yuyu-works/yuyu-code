@@ -1,0 +1,1418 @@
+{
+  "about": "额度规则的共用用例，答案由桌面的 src/shared/plan-quota.ts 算出来，别手改。生成：src/rules-cases.mjs",
+  "now": 1804651200000,
+  "windows": [
+    {
+      "name": "用得少，离重置还远",
+      "limit": {
+        "window": "seven_day",
+        "label": "",
+        "usedPercent": 12,
+        "resetsAt": 1805169600000,
+        "state": "ok",
+        "observedAt": 1804651140000
+      },
+      "want": {
+        "percent": 12,
+        "reached": false,
+        "covered": false,
+        "tone": "ok",
+        "status": "reset",
+        "at": 1805169600000,
+        "passed": 0.1429,
+        "timeMark": true
+      }
+    },
+    {
+      "name": "刚到 70% 变黄，走得不快",
+      "limit": {
+        "window": "seven_day",
+        "label": "",
+        "usedPercent": 70,
+        "resetsAt": 1804780800000,
+        "state": "ok",
+        "observedAt": 1804651140000
+      },
+      "want": {
+        "percent": 70,
+        "reached": false,
+        "covered": false,
+        "tone": "warn",
+        "status": "reset",
+        "at": 1804780800000,
+        "passed": 0.7857,
+        "timeMark": true
+      }
+    },
+    {
+      "name": "69.4% 四舍五入是 69，还是绿的",
+      "limit": {
+        "window": "seven_day",
+        "label": "",
+        "usedPercent": 69.4,
+        "resetsAt": 1804737600000,
+        "state": "ok",
+        "observedAt": 1804651140000
+      },
+      "want": {
+        "percent": 69,
+        "reached": false,
+        "covered": false,
+        "tone": "ok",
+        "status": "reset",
+        "at": 1804737600000,
+        "passed": 0.8571,
+        "timeMark": true
+      }
+    },
+    {
+      "name": "69.5% 四舍五入是 70，变黄",
+      "limit": {
+        "window": "seven_day",
+        "label": "",
+        "usedPercent": 69.5,
+        "resetsAt": 1804737600000,
+        "state": "ok",
+        "observedAt": 1804651140000
+      },
+      "want": {
+        "percent": 70,
+        "reached": false,
+        "covered": false,
+        "tone": "warn",
+        "status": "reset",
+        "at": 1804737600000,
+        "passed": 0.8571,
+        "timeMark": true
+      }
+    },
+    {
+      "name": "88.5% 四舍五入是 89，不是 88",
+      "limit": {
+        "window": "seven_day",
+        "label": "",
+        "usedPercent": 88.5,
+        "resetsAt": 1804672800000,
+        "state": "ok",
+        "observedAt": 1804651140000
+      },
+      "want": {
+        "percent": 89,
+        "reached": false,
+        "covered": false,
+        "tone": "warn",
+        "status": "reset",
+        "at": 1804672800000,
+        "passed": 0.9643,
+        "timeMark": true
+      }
+    },
+    {
+      "name": "89.5% 四舍五入是 90，变红",
+      "limit": {
+        "window": "seven_day",
+        "label": "",
+        "usedPercent": 89.5,
+        "resetsAt": 1804672800000,
+        "state": "ok",
+        "observedAt": 1804651140000
+      },
+      "want": {
+        "percent": 90,
+        "reached": false,
+        "covered": false,
+        "tone": "bad",
+        "status": "reset",
+        "at": 1804672800000,
+        "passed": 0.9643,
+        "timeMark": true
+      }
+    },
+    {
+      "name": "没到 70%，照现在的用法会提前用完，变黄",
+      "limit": {
+        "window": "seven_day",
+        "label": "",
+        "usedPercent": 60,
+        "resetsAt": 1805083200000,
+        "state": "ok",
+        "observedAt": 1804651140000
+      },
+      "want": {
+        "percent": 60,
+        "reached": false,
+        "covered": false,
+        "tone": "warn",
+        "status": "paceOut",
+        "at": 1804766400000,
+        "passed": 0.2857,
+        "timeMark": true
+      }
+    },
+    {
+      "name": "90% 以上又会提前用完：颜色是红的，话还是「会提前用完」",
+      "limit": {
+        "window": "seven_day",
+        "label": "",
+        "usedPercent": 93,
+        "resetsAt": 1804824000000,
+        "state": "ok",
+        "observedAt": 1804651140000
+      },
+      "want": {
+        "percent": 93,
+        "reached": false,
+        "covered": false,
+        "tone": "bad",
+        "status": "paceOut",
+        "at": 1804683716129.0322,
+        "passed": 0.7143,
+        "timeMark": true
+      }
+    },
+    {
+      "name": "五小时窗口会提前用完",
+      "limit": {
+        "window": "five_hour",
+        "label": "",
+        "usedPercent": 55,
+        "resetsAt": 1804663800000,
+        "state": "ok",
+        "observedAt": 1804651140000
+      },
+      "want": {
+        "percent": 55,
+        "reached": false,
+        "covered": false,
+        "tone": "warn",
+        "status": "paceOut",
+        "at": 1804655618181.818,
+        "passed": 0.3,
+        "timeMark": true
+      }
+    },
+    {
+      "name": "五小时窗口刚开始，走了不到 5%，先不预测",
+      "limit": {
+        "window": "five_hour",
+        "label": "",
+        "usedPercent": 20,
+        "resetsAt": 1804668480000,
+        "state": "ok",
+        "observedAt": 1804651140000
+      },
+      "want": {
+        "percent": 20,
+        "reached": false,
+        "covered": false,
+        "tone": "ok",
+        "status": "reset",
+        "at": 1804668480000,
+        "passed": 0.04,
+        "timeMark": true
+      }
+    },
+    {
+      "name": "走了正好 5%，开始预测",
+      "limit": {
+        "window": "five_hour",
+        "label": "",
+        "usedPercent": 20,
+        "resetsAt": 1804668300000,
+        "state": "ok",
+        "observedAt": 1804651140000
+      },
+      "want": {
+        "percent": 20,
+        "reached": false,
+        "covered": false,
+        "tone": "warn",
+        "status": "paceOut",
+        "at": 1804654800000,
+        "passed": 0.05,
+        "timeMark": true
+      }
+    },
+    {
+      "name": "走了 2.9%，条上不画时间竖线",
+      "limit": {
+        "window": "five_hour",
+        "label": "",
+        "usedPercent": 1,
+        "resetsAt": 1804668678000,
+        "state": "ok",
+        "observedAt": 1804651140000
+      },
+      "want": {
+        "percent": 1,
+        "reached": false,
+        "covered": false,
+        "tone": "ok",
+        "status": "reset",
+        "at": 1804668678000,
+        "passed": 0.029,
+        "timeMark": false
+      }
+    },
+    {
+      "name": "走了 3%，条上画时间竖线",
+      "limit": {
+        "window": "five_hour",
+        "label": "",
+        "usedPercent": 1,
+        "resetsAt": 1804668660000,
+        "state": "ok",
+        "observedAt": 1804651140000
+      },
+      "want": {
+        "percent": 1,
+        "reached": false,
+        "covered": false,
+        "tone": "ok",
+        "status": "reset",
+        "at": 1804668660000,
+        "passed": 0.03,
+        "timeMark": true
+      }
+    },
+    {
+      "name": "照现在的用法刚好够用到重置，不算提前用完",
+      "limit": {
+        "window": "seven_day",
+        "label": "",
+        "usedPercent": 50,
+        "resetsAt": 1804953600000,
+        "state": "ok",
+        "observedAt": 1804651140000
+      },
+      "want": {
+        "percent": 50,
+        "reached": false,
+        "covered": false,
+        "tone": "ok",
+        "status": "reset",
+        "at": 1804953600000,
+        "passed": 0.5,
+        "timeMark": true
+      }
+    },
+    {
+      "name": "用完了，等重置",
+      "limit": {
+        "window": "five_hour",
+        "label": "",
+        "usedPercent": 100,
+        "resetsAt": 1804658400000,
+        "state": "reached",
+        "observedAt": 1804651140000
+      },
+      "want": {
+        "percent": 100,
+        "reached": true,
+        "covered": false,
+        "tone": "bad",
+        "status": "recover",
+        "at": 1804658400000,
+        "passed": 0.6,
+        "timeMark": false
+      }
+    },
+    {
+      "name": "99.6% 四舍五入到 100，当用完",
+      "limit": {
+        "window": "five_hour",
+        "label": "",
+        "usedPercent": 99.6,
+        "resetsAt": 1804658400000,
+        "state": "ok",
+        "observedAt": 1804651140000
+      },
+      "want": {
+        "percent": 100,
+        "reached": true,
+        "covered": false,
+        "tone": "bad",
+        "status": "recover",
+        "at": 1804658400000,
+        "passed": 0.6,
+        "timeMark": false
+      }
+    },
+    {
+      "name": "厂商说用完了，百分比没到 100",
+      "limit": {
+        "window": "seven_day",
+        "label": "",
+        "usedPercent": 97,
+        "resetsAt": 1804824000000,
+        "state": "reached",
+        "observedAt": 1804651140000
+      },
+      "want": {
+        "percent": 97,
+        "reached": true,
+        "covered": false,
+        "tone": "bad",
+        "status": "recover",
+        "at": 1804824000000,
+        "passed": 0.7143,
+        "timeMark": false
+      }
+    },
+    {
+      "name": "用完了，不知道什么时候重置",
+      "limit": {
+        "window": "seven_day",
+        "label": "",
+        "usedPercent": 100,
+        "resetsAt": null,
+        "state": "reached",
+        "observedAt": 1804651140000
+      },
+      "want": {
+        "percent": 100,
+        "reached": true,
+        "covered": false,
+        "tone": "bad",
+        "status": "recover",
+        "at": null,
+        "passed": null,
+        "timeMark": false
+      }
+    },
+    {
+      "name": "用完了，额外用量接着跑",
+      "limit": {
+        "window": "seven_day",
+        "label": "",
+        "usedPercent": 100,
+        "resetsAt": 1804824000000,
+        "state": "reached",
+        "observedAt": 1804651140000,
+        "extraUsage": true
+      },
+      "want": {
+        "percent": 100,
+        "reached": true,
+        "covered": true,
+        "tone": "warn",
+        "status": "covered",
+        "at": null,
+        "passed": 0.7143,
+        "timeMark": false
+      }
+    },
+    {
+      "name": "用完了，点数接着跑",
+      "limit": {
+        "window": "seven_day",
+        "label": "",
+        "usedPercent": 100,
+        "resetsAt": 1804824000000,
+        "state": "reached",
+        "observedAt": 1804651140000,
+        "extraUsage": true
+      },
+      "credits": true,
+      "want": {
+        "percent": 100,
+        "reached": true,
+        "covered": true,
+        "tone": "warn",
+        "status": "covered",
+        "at": null,
+        "passed": 0.7143,
+        "timeMark": false
+      }
+    },
+    {
+      "name": "用完了，资源包接着跑",
+      "limit": {
+        "window": "seven_day",
+        "label": "",
+        "usedPercent": 100,
+        "resetsAt": 1804824000000,
+        "state": "reached",
+        "observedAt": 1804651140000,
+        "extraUsage": true
+      },
+      "pack": true,
+      "want": {
+        "percent": 100,
+        "reached": true,
+        "covered": true,
+        "tone": "bad",
+        "status": "covered",
+        "at": null,
+        "passed": 0.7143,
+        "timeMark": false
+      }
+    },
+    {
+      "name": "重置时间已经过了：当 0%，没开始",
+      "limit": {
+        "window": "five_hour",
+        "label": "",
+        "usedPercent": 88,
+        "resetsAt": 1804650600000,
+        "state": "ok",
+        "observedAt": 1804651140000
+      },
+      "want": {
+        "percent": 0,
+        "reached": false,
+        "covered": false,
+        "tone": "idle",
+        "status": "idle",
+        "at": null,
+        "passed": null,
+        "timeMark": false
+      }
+    },
+    {
+      "name": "重置时间已经过了，原来是用完的：也当 0%",
+      "limit": {
+        "window": "five_hour",
+        "label": "",
+        "usedPercent": 100,
+        "resetsAt": 1804650600000,
+        "state": "reached",
+        "observedAt": 1804651140000
+      },
+      "want": {
+        "percent": 0,
+        "reached": false,
+        "covered": false,
+        "tone": "idle",
+        "status": "idle",
+        "at": null,
+        "passed": null,
+        "timeMark": false
+      }
+    },
+    {
+      "name": "0%，没有重置时间：没开始",
+      "limit": {
+        "window": "five_hour",
+        "label": "",
+        "usedPercent": 0,
+        "resetsAt": null,
+        "state": "ok",
+        "observedAt": 1804651140000
+      },
+      "want": {
+        "percent": 0,
+        "reached": false,
+        "covered": false,
+        "tone": "idle",
+        "status": "idle",
+        "at": null,
+        "passed": null,
+        "timeMark": false
+      }
+    },
+    {
+      "name": "0%，窗口已经在走：不算没开始",
+      "limit": {
+        "window": "seven_day",
+        "label": "",
+        "usedPercent": 0,
+        "resetsAt": 1805083200000,
+        "state": "ok",
+        "observedAt": 1804651140000
+      },
+      "want": {
+        "percent": 0,
+        "reached": false,
+        "covered": false,
+        "tone": "ok",
+        "status": "reset",
+        "at": 1805083200000,
+        "passed": 0.2857,
+        "timeMark": true
+      }
+    },
+    {
+      "name": "有百分比，没有重置时间：不预测，也没有时间竖线",
+      "limit": {
+        "window": "seven_day",
+        "label": "",
+        "usedPercent": 40,
+        "resetsAt": null,
+        "state": "ok",
+        "observedAt": 1804651140000
+      },
+      "want": {
+        "percent": 40,
+        "reached": false,
+        "covered": false,
+        "tone": "ok",
+        "status": "none",
+        "at": null,
+        "passed": null,
+        "timeMark": false
+      }
+    },
+    {
+      "name": "按金额算的额外用量",
+      "limit": {
+        "window": "overage",
+        "label": "",
+        "usedPercent": 35,
+        "resetsAt": 1805688000000,
+        "state": "ok",
+        "observedAt": 1804651140000,
+        "amount": {
+          "used": 35,
+          "total": 100,
+          "unit": "USD"
+        }
+      },
+      "want": {
+        "percent": 35,
+        "reached": false,
+        "covered": false,
+        "tone": "ok",
+        "status": "amount",
+        "at": null,
+        "passed": 0.6,
+        "timeMark": true
+      }
+    },
+    {
+      "name": "按金额算的，用完了",
+      "limit": {
+        "window": "overage",
+        "label": "",
+        "usedPercent": 100,
+        "resetsAt": 1805688000000,
+        "state": "reached",
+        "observedAt": 1804651140000,
+        "amount": {
+          "used": 100,
+          "total": 100,
+          "unit": "USD"
+        }
+      },
+      "want": {
+        "percent": 100,
+        "reached": true,
+        "covered": false,
+        "tone": "bad",
+        "status": "amount",
+        "at": null,
+        "passed": 0.6,
+        "timeMark": false
+      }
+    },
+    {
+      "name": "某个模型单独的周窗口",
+      "limit": {
+        "window": "seven_day_opus",
+        "label": "",
+        "usedPercent": 82,
+        "resetsAt": 1804910400000,
+        "state": "ok",
+        "observedAt": 1804651140000
+      },
+      "want": {
+        "percent": 82,
+        "reached": false,
+        "covered": false,
+        "tone": "warn",
+        "status": "paceOut",
+        "at": 1804727063414.634,
+        "passed": 0.5714,
+        "timeMark": true
+      }
+    },
+    {
+      "name": "每天的窗口",
+      "limit": {
+        "window": "daily",
+        "label": "",
+        "usedPercent": 66,
+        "resetsAt": 1804672800000,
+        "state": "ok",
+        "observedAt": 1804651140000
+      },
+      "want": {
+        "percent": 66,
+        "reached": false,
+        "covered": false,
+        "tone": "ok",
+        "status": "reset",
+        "at": 1804672800000,
+        "passed": 0.75,
+        "timeMark": true
+      }
+    },
+    {
+      "name": "每月的窗口，按 30 天算走了多少",
+      "limit": {
+        "window": "monthly",
+        "label": "",
+        "usedPercent": 30,
+        "resetsAt": 1805515200000,
+        "state": "ok",
+        "observedAt": 1804651140000
+      },
+      "want": {
+        "percent": 30,
+        "reached": false,
+        "covered": false,
+        "tone": "ok",
+        "status": "reset",
+        "at": 1805515200000,
+        "passed": 0.6667,
+        "timeMark": true
+      }
+    },
+    {
+      "name": "不认识长短的窗口：只有百分比和重置时间",
+      "limit": {
+        "window": "something_new",
+        "label": "",
+        "usedPercent": 75,
+        "resetsAt": 1804910400000,
+        "state": "ok",
+        "observedAt": 1804651140000
+      },
+      "want": {
+        "percent": 75,
+        "reached": false,
+        "covered": false,
+        "tone": "warn",
+        "status": "reset",
+        "at": 1804910400000,
+        "passed": null,
+        "timeMark": false
+      }
+    }
+  ],
+  "sorts": [
+    {
+      "name": "要处理的在最前，再是用完的，再是会提前用完的，再按用得多少",
+      "saved": [
+        "g",
+        "a",
+        "zz"
+      ],
+      "accounts": [
+        {
+          "key": "a",
+          "name": "Delta",
+          "tier": null,
+          "state": "ready",
+          "attention": null,
+          "expiresOn": "2027-04-02",
+          "windows": [
+            {
+              "limit": {
+                "window": "five_hour",
+                "label": "",
+                "usedPercent": 10,
+                "resetsAt": 1804662000000,
+                "state": "ok",
+                "observedAt": 1804651140000
+              },
+              "main": true
+            },
+            {
+              "limit": {
+                "window": "seven_day",
+                "label": "",
+                "usedPercent": 40,
+                "resetsAt": 1804910400000,
+                "state": "ok",
+                "observedAt": 1804651140000
+              },
+              "main": true
+            }
+          ]
+        },
+        {
+          "key": "b",
+          "name": "alpha",
+          "tier": null,
+          "state": "ready",
+          "attention": null,
+          "expiresOn": "2027-03-20",
+          "windows": [
+            {
+              "limit": {
+                "window": "five_hour",
+                "label": "",
+                "usedPercent": 100,
+                "resetsAt": 1804658400000,
+                "state": "reached",
+                "observedAt": 1804651140000
+              },
+              "main": true
+            },
+            {
+              "limit": {
+                "window": "seven_day",
+                "label": "",
+                "usedPercent": 70,
+                "resetsAt": 1804824000000,
+                "state": "ok",
+                "observedAt": 1804651140000
+              },
+              "main": true
+            }
+          ]
+        },
+        {
+          "key": "c",
+          "name": "Bravo",
+          "tier": null,
+          "state": "ready",
+          "attention": null,
+          "expiresOn": null,
+          "windows": [
+            {
+              "limit": {
+                "window": "seven_day",
+                "label": "",
+                "usedPercent": 60,
+                "resetsAt": 1805083200000,
+                "state": "ok",
+                "observedAt": 1804651140000
+              },
+              "main": true
+            }
+          ]
+        },
+        {
+          "key": "d",
+          "name": "charlie",
+          "tier": null,
+          "state": "ready",
+          "attention": "soon",
+          "expiresOn": "2027-03-12",
+          "windows": [
+            {
+              "limit": {
+                "window": "five_hour",
+                "label": "",
+                "usedPercent": 5,
+                "resetsAt": 1804665600000,
+                "state": "ok",
+                "observedAt": 1804651140000
+              },
+              "main": true
+            }
+          ]
+        },
+        {
+          "key": "e",
+          "name": "echo",
+          "tier": null,
+          "state": "ready",
+          "attention": "login",
+          "expiresOn": null,
+          "windows": []
+        },
+        {
+          "key": "f",
+          "name": "Foxtrot",
+          "tier": null,
+          "state": "ready",
+          "attention": "stopped",
+          "expiresOn": "2027-03-08",
+          "windows": [
+            {
+              "limit": {
+                "window": "seven_day",
+                "label": "",
+                "usedPercent": 20,
+                "resetsAt": 1804996800000,
+                "state": "ok",
+                "observedAt": 1804651140000
+              },
+              "main": true
+            }
+          ]
+        },
+        {
+          "key": "g",
+          "name": "golf",
+          "tier": null,
+          "state": "ready",
+          "attention": null,
+          "expiresOn": "2027-03-20",
+          "windows": [
+            {
+              "limit": {
+                "window": "seven_day",
+                "label": "",
+                "usedPercent": 88,
+                "resetsAt": 1804737600000,
+                "state": "ok",
+                "observedAt": 1804651140000
+              },
+              "main": true
+            }
+          ]
+        }
+      ],
+      "want": {
+        "risk": [
+          "f",
+          "e",
+          "d",
+          "b",
+          "g",
+          "c",
+          "a"
+        ],
+        "reset": [
+          "b",
+          "a",
+          "d",
+          "g",
+          "f",
+          "c",
+          "e"
+        ],
+        "name": [
+          "b",
+          "c",
+          "d",
+          "a",
+          "e",
+          "f",
+          "g"
+        ],
+        "expiry": [
+          "f",
+          "d",
+          "b",
+          "g",
+          "a",
+          "c",
+          "e"
+        ],
+        "custom": [
+          "g",
+          "a",
+          "b",
+          "c",
+          "f",
+          "d",
+          "e"
+        ]
+      }
+    },
+    {
+      "name": "两条都用完的排在只用完一条的前面；有额外用量兜着的排在后面",
+      "saved": [],
+      "accounts": [
+        {
+          "key": "one",
+          "name": "One",
+          "tier": null,
+          "state": "ready",
+          "attention": null,
+          "expiresOn": null,
+          "windows": [
+            {
+              "limit": {
+                "window": "five_hour",
+                "label": "",
+                "usedPercent": 100,
+                "resetsAt": 1804654800000,
+                "state": "reached",
+                "observedAt": 1804651140000
+              },
+              "main": true
+            },
+            {
+              "limit": {
+                "window": "seven_day",
+                "label": "",
+                "usedPercent": 90,
+                "resetsAt": 1804824000000,
+                "state": "ok",
+                "observedAt": 1804651140000
+              },
+              "main": true
+            }
+          ]
+        },
+        {
+          "key": "two",
+          "name": "Two",
+          "tier": null,
+          "state": "ready",
+          "attention": null,
+          "expiresOn": null,
+          "windows": [
+            {
+              "limit": {
+                "window": "five_hour",
+                "label": "",
+                "usedPercent": 100,
+                "resetsAt": 1804658400000,
+                "state": "reached",
+                "observedAt": 1804651140000
+              },
+              "main": true
+            },
+            {
+              "limit": {
+                "window": "seven_day",
+                "label": "",
+                "usedPercent": 100,
+                "resetsAt": 1804824000000,
+                "state": "reached",
+                "observedAt": 1804651140000
+              },
+              "main": true
+            }
+          ]
+        },
+        {
+          "key": "covered",
+          "name": "Covered",
+          "tier": null,
+          "state": "ready",
+          "attention": null,
+          "expiresOn": null,
+          "windows": [
+            {
+              "limit": {
+                "window": "seven_day",
+                "label": "",
+                "usedPercent": 100,
+                "resetsAt": 1804910400000,
+                "state": "reached",
+                "observedAt": 1804651140000,
+                "extraUsage": true
+              },
+              "main": true
+            }
+          ]
+        },
+        {
+          "key": "soon",
+          "name": "Soon",
+          "tier": null,
+          "state": "ready",
+          "attention": null,
+          "expiresOn": null,
+          "windows": [
+            {
+              "limit": {
+                "window": "five_hour",
+                "label": "",
+                "usedPercent": 55,
+                "resetsAt": 1804663800000,
+                "state": "ok",
+                "observedAt": 1804651140000
+              },
+              "main": true
+            }
+          ]
+        }
+      ],
+      "want": {
+        "risk": [
+          "two",
+          "one",
+          "covered",
+          "soon"
+        ],
+        "reset": [
+          "one",
+          "two",
+          "soon",
+          "covered"
+        ],
+        "name": [
+          "covered",
+          "one",
+          "soon",
+          "two"
+        ],
+        "expiry": [
+          "two",
+          "one",
+          "covered",
+          "soon"
+        ],
+        "custom": [
+          "two",
+          "one",
+          "covered",
+          "soon"
+        ]
+      }
+    },
+    {
+      "name": "排风险只看主要那组：旁边的模型用完了，不把整个账号提到前面；看哪个先重置时全都算",
+      "saved": [
+        "money"
+      ],
+      "accounts": [
+        {
+          "key": "side",
+          "name": "Side",
+          "tier": null,
+          "state": "ready",
+          "attention": null,
+          "expiresOn": null,
+          "windows": [
+            {
+              "limit": {
+                "window": "seven_day",
+                "label": "",
+                "usedPercent": 30,
+                "resetsAt": 1804996800000,
+                "state": "ok",
+                "observedAt": 1804651140000
+              },
+              "main": true
+            },
+            {
+              "limit": {
+                "window": "seven_day_opus",
+                "label": "",
+                "usedPercent": 100,
+                "resetsAt": 1804737600000,
+                "state": "reached",
+                "observedAt": 1804651140000
+              },
+              "main": false
+            }
+          ]
+        },
+        {
+          "key": "main",
+          "name": "Main",
+          "tier": null,
+          "state": "ready",
+          "attention": null,
+          "expiresOn": null,
+          "windows": [
+            {
+              "limit": {
+                "window": "seven_day",
+                "label": "",
+                "usedPercent": 75,
+                "resetsAt": 1804824000000,
+                "state": "ok",
+                "observedAt": 1804651140000
+              },
+              "main": true
+            }
+          ]
+        },
+        {
+          "key": "money",
+          "name": "Money",
+          "tier": null,
+          "state": "ready",
+          "attention": null,
+          "expiresOn": null,
+          "windows": [
+            {
+              "limit": {
+                "window": "seven_day",
+                "label": "",
+                "usedPercent": 10,
+                "resetsAt": 1805169600000,
+                "state": "ok",
+                "observedAt": 1804651140000
+              },
+              "main": true
+            },
+            {
+              "limit": {
+                "window": "overage",
+                "label": "",
+                "usedPercent": 100,
+                "resetsAt": 1805428800000,
+                "state": "reached",
+                "observedAt": 1804651140000,
+                "amount": {
+                  "used": 9,
+                  "total": 9,
+                  "unit": "USD"
+                }
+              },
+              "main": true
+            }
+          ]
+        }
+      ],
+      "want": {
+        "risk": [
+          "main",
+          "side",
+          "money"
+        ],
+        "reset": [
+          "side",
+          "main",
+          "money"
+        ],
+        "name": [
+          "main",
+          "money",
+          "side"
+        ],
+        "expiry": [
+          "main",
+          "side",
+          "money"
+        ],
+        "custom": [
+          "money",
+          "main",
+          "side"
+        ]
+      }
+    },
+    {
+      "name": "同样紧的按先重置的，再按名字，不分大小写；名字也一样看套餐，再按给出来的先后",
+      "saved": [
+        "w4",
+        "w1"
+      ],
+      "accounts": [
+        {
+          "key": "w1",
+          "name": "beta",
+          "tier": null,
+          "state": "ready",
+          "attention": null,
+          "expiresOn": null,
+          "windows": [
+            {
+              "limit": {
+                "window": "seven_day",
+                "label": "",
+                "usedPercent": 5,
+                "resetsAt": 1805160960000,
+                "state": "ok",
+                "observedAt": 1804651140000
+              },
+              "main": true
+            }
+          ]
+        },
+        {
+          "key": "w2",
+          "name": "Alpha",
+          "tier": "Pro",
+          "state": "ready",
+          "attention": null,
+          "expiresOn": null,
+          "windows": [
+            {
+              "limit": {
+                "window": "seven_day",
+                "label": "",
+                "usedPercent": 5,
+                "resetsAt": 1805160960000,
+                "state": "ok",
+                "observedAt": 1804651140000
+              },
+              "main": true
+            }
+          ]
+        },
+        {
+          "key": "w3",
+          "name": "alpha",
+          "tier": "Max",
+          "state": "ready",
+          "attention": null,
+          "expiresOn": null,
+          "windows": [
+            {
+              "limit": {
+                "window": "seven_day",
+                "label": "",
+                "usedPercent": 5,
+                "resetsAt": 1805160960000,
+                "state": "ok",
+                "observedAt": 1804651140000
+              },
+              "main": true
+            }
+          ]
+        },
+        {
+          "key": "w4",
+          "name": "Zulu",
+          "tier": null,
+          "state": "ready",
+          "attention": null,
+          "expiresOn": null,
+          "windows": [
+            {
+              "limit": {
+                "window": "seven_day",
+                "label": "",
+                "usedPercent": 5,
+                "resetsAt": 1805126400000,
+                "state": "ok",
+                "observedAt": 1804651140000
+              },
+              "main": true
+            }
+          ]
+        }
+      ],
+      "want": {
+        "risk": [
+          "w4",
+          "w2",
+          "w3",
+          "w1"
+        ],
+        "reset": [
+          "w4",
+          "w2",
+          "w3",
+          "w1"
+        ],
+        "name": [
+          "w3",
+          "w2",
+          "w1",
+          "w4"
+        ],
+        "expiry": [
+          "w4",
+          "w2",
+          "w3",
+          "w1"
+        ],
+        "custom": [
+          "w4",
+          "w1",
+          "w2",
+          "w3"
+        ]
+      }
+    },
+    {
+      "name": "没读到数的：读失败的在前，还没有数的其次，正在读的最后；重置时间过了的不参加「先重置」",
+      "saved": [
+        "failed"
+      ],
+      "accounts": [
+        {
+          "key": "reading",
+          "name": "Reading",
+          "tier": null,
+          "state": "reading",
+          "attention": null,
+          "expiresOn": null,
+          "windows": []
+        },
+        {
+          "key": "notYet",
+          "name": "Not yet",
+          "tier": null,
+          "state": "notYet",
+          "attention": null,
+          "expiresOn": null,
+          "windows": []
+        },
+        {
+          "key": "failed",
+          "name": "Failed",
+          "tier": null,
+          "state": "failed",
+          "attention": null,
+          "expiresOn": null,
+          "windows": []
+        },
+        {
+          "key": "past",
+          "name": "Past",
+          "tier": null,
+          "state": "ready",
+          "attention": null,
+          "expiresOn": null,
+          "windows": [
+            {
+              "limit": {
+                "window": "five_hour",
+                "label": "",
+                "usedPercent": 90,
+                "resetsAt": 1804650900000,
+                "state": "ok",
+                "observedAt": 1804651140000
+              },
+              "main": true
+            }
+          ]
+        },
+        {
+          "key": "some",
+          "name": "Some",
+          "tier": null,
+          "state": "ready",
+          "attention": null,
+          "expiresOn": null,
+          "windows": [
+            {
+              "limit": {
+                "window": "five_hour",
+                "label": "",
+                "usedPercent": 3,
+                "resetsAt": 1804665600000,
+                "state": "ok",
+                "observedAt": 1804651140000
+              },
+              "main": true
+            }
+          ]
+        }
+      ],
+      "want": {
+        "risk": [
+          "some",
+          "past",
+          "failed",
+          "notYet",
+          "reading"
+        ],
+        "reset": [
+          "some",
+          "past",
+          "failed",
+          "notYet",
+          "reading"
+        ],
+        "name": [
+          "failed",
+          "notYet",
+          "past",
+          "reading",
+          "some"
+        ],
+        "expiry": [
+          "some",
+          "past",
+          "failed",
+          "notYet",
+          "reading"
+        ],
+        "custom": [
+          "failed",
+          "some",
+          "past",
+          "notYet",
+          "reading"
+        ]
+      }
+    }
+  ]
+}

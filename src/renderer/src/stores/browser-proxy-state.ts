@@ -189,6 +189,7 @@ export function chooseBrowserProxyMode(
 /** What the note under the built-in browser's proxy in Settings > Advanced says in each mode. */
 export type BrowserProxyStatusNotice =
   | { kind: 'follow-global-custom'; redactedUrl: string }
+  | { kind: 'follow-off' }
   | { kind: 'follow-system' }
   | { kind: 'direct' }
   | { kind: 'custom-socks-credentials' }
@@ -210,6 +211,9 @@ export function browserProxyStatusNotice(
         kind: 'follow-global-custom',
         redactedUrl: redactProxyCredentials(globalProxy.url),
       }
+    }
+    if (globalProxy.mode === 'off') {
+      return { kind: 'follow-off' }
     }
     return { kind: 'follow-system' }
   }

@@ -3211,3 +3211,133 @@ test('only the matching Bot scope and the unique waiting widget row open in Inbo
   assert.equal(page.overviewRoute.targetId, 'a/run');
   assert.equal(page.overviewRoute.hostId, 'a');
 });
+
+/** A phone, or a tablet when `split`, whose pages hand over what they were given. */
+function heldPages(names, split = false) {
+  const shown = {};
+  const made = phone(true, { taskDocumentOwner: () => 'account',
+    ...Object.fromEntries(names.map(name => [name, props => { shown[name] = props; }])) });
+  const { page, store } = made;
+  Object.assign(store, { workflowOwner: () => 'account', newSessionText: () => '' });
+  if (split) Object.assign(page, { viewportWidth: 1280 });
+  page.build = () => split ? page.SplitDetailSlot() : page.CompactShellSlot();
+  return { ...made, show: name => { textOn(page); return shown[name]; } };
+}
+
+test('a page that hears back once it was left or covered closes only itself', () => {
+  const { page, show } = heldPages(['TaskDocumentScreen']);
+  page.openTask('a', 't1');
+  const task = page.topRoute();
+  const open = () => {
+    page.openTaskDocument('a', 't1', 'art', 1, 'Plan', 'r1');
+    return show('TaskDocumentScreen').onBack;
+  };
+
+  open()();
+  assert.deepEqual(page.navStack, [task]);
+
+  // Back while the approval was on its way.
+  const left = open();
+  page.popRoute();
+  left();
+  assert.deepEqual(page.navStack, [task]);
+
+  // A notification opened its session over the document.
+  const covered = open();
+  page.openSessionInStack('a/s1');
+  const session = page.topRoute();
+  covered();
+  assert.deepEqual(page.navStack, [task, session]);
+});
+
+test('a routine opens in place of its form, not over the page the user went on to', () => {
+  const { page, show } = heldPages(['NewRoutinePage']);
+  const routine = { hostId: 'a', id: 'r1' };
+  page.pushShell({ kind: 'routines' });
+  const list = page.topRoute();
+  const open = () => {
+    page.openNewRoutine(undefined, undefined, 'a');
+    return show('NewRoutinePage').onCreated;
+  };
+
+  const left = open();
+  page.popRoute();
+  left(routine);
+  assert.deepEqual(page.navStack, [list]);
+
+  const covered = open();
+  page.openSessionInStack('a/s1');
+  const session = page.topRoute();
+  covered(routine);
+  assert.deepEqual(page.navStack, [list, session]);
+  page.popRoute();
+
+  open()(routine);
+  assert.deepEqual(page.navStack.map(route => [route.kind, route.routineId]), [['parity', undefined], ['routine_detail', 'r1']]);
+});
+
+test('a session or task started beside a recent one does not take its place', () => {
+  for (const [name, args] of [['onCreated', ['a/new']], ['onCreatedTask', ['a', 'made']]]) {
+    const { page, store, show } = heldPages(['NewSessionPage'], true);
+    page.openNewSession('a', '/work');
+    const start = show('NewSessionPage')[name];
+    page.openSessionInStack('a/old');
+    const session = page.topRoute();
+    start(...args);
+    assert.deepEqual(page.navStack, [session], name);
+    assert.equal(store.activeSessionId, 'a/old', name);
+
+    page.openNewSession('a', '/work');
+    show('NewSessionPage')[name](...args);
+    assert.equal(page.navStack.length, 2, name);
+    assert.equal(page.topRoute().sessionId ?? page.topRoute().taskId, args.at(-1), name);
+  }
+});
+
+test('a removed Bot takes only its own chat with it', () => {
+  const { page, store, show } = heldPages(['BotSettingsPage', 'SessionDetailPage']);
+  const settings = () => {
+    page.openBotSettings('a', 'bot');
+    return show('BotSettingsPage').onDeleted;
+  };
+  page.openSessionInStack('a/s1');
+  const session = page.topRoute();
+  page.openBot('a', 'bot');
+  settings()();
+  assert.deepEqual(page.navStack, [session]);
+  assert.equal(store.activeSessionId, 'a/s1');
+
+  // Its chat was open over the session, which shows again.
+  page.openBotChat('a', 'bot');
+  store.activeSessionId = 'a/chat';
+  settings()();
+  assert.deepEqual(page.navStack, [session]);
+  assert.equal(store.activeSessionId, 'a/s1');
+
+  // Moving a Bot takes a while: the session opened since stays open.
+  const moved = settings();
+  page.popRoute();
+  page.openSessionInStack('a/s2');
+  const other = page.topRoute();
+  moved();
+  assert.equal(page.topRoute(), other);
+  assert.equal(store.activeSessionId, 'a/s2');
+
+  page.clearRoutes();
+  page.openBotChat('a', 'bot');
+  store.activeSessionId = 'a/chat';
+  settings()();
+  assert.deepEqual(page.navStack, []);
+  assert.equal(store.activeSessionId, null);
+});
+
+test('every page closes by its own route', () => {
+  const source = readFileSync(new URL('../main/ets/pages/Index.ets', import.meta.url), 'utf8');
+  for (const name of ['ShellSettings(route: NavRoute)', 'ActiveNavRoute(route: NavRoute)', 'FullScreenSlot()']) {
+    const from = source.indexOf(`  private ${name} {\n`);
+    assert.ok(from > 0, name);
+    const body = source.slice(from, source.indexOf('\n  }\n', from));
+    assert.doesNotMatch(body, /this\.popRoute\(\)/, name);
+    assert.match(body, /this\.closePage\(route\)/, name);
+  }
+});

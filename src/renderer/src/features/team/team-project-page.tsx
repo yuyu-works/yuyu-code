@@ -71,9 +71,9 @@ export interface TeamProjectPageProps {
 }
 
 export default function TeamProjectPage({ teamId, projectId }: TeamProjectPageProps) {
-  const { t } = useTeamWorkspaceText()
   const loaded = useTeamsStore((s) => s.loaded)
   const detail = useTeamDetail(teamId)
+  const { t } = useTeamWorkspaceText(detail?.summary.company === false)
   const isWebShrinkOnly = useIsWebShrinkOnly() || isWeb
 
   const [projName, setProjName] = useState('')
@@ -634,6 +634,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
       return
     }
     if (!recoveryAnswersMatch(rotatePrepared, rotateAnswers)) return
+    setError(null)
     setBusy('rot-commit')
     const res = await api.rotateProjectRecoveryCode({
       teamId,
@@ -842,6 +843,11 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
 
       {rotatePrepared && (
         <TeamCard className="mb-4">
+          {project.missingPreJoinKeys && (
+            <p className="px-4 py-2 text-small text-warning">
+              {t('teamWorkspace.errors.recoveryBeforeJoining')}
+            </p>
+          )}
           <RecoveryCodeConfirmPanel
             inCard
             prepared={rotatePrepared}
@@ -863,7 +869,8 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
             <Button
               size="sm"
               disabled={
-                readOnly ||
+                paused ||
+                detail.summary.connection === 'signed-out' ||
                 !recoveryAnswersMatch(rotatePrepared, rotateAnswers) ||
                 busy === 'rot-commit'
               }

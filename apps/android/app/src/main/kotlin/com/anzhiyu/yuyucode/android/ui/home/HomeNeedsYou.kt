@@ -670,7 +670,7 @@ private fun HomeNeedsYouRow(
                         .background(colors.subtle),
                     contentAlignment = Alignment.Center,
                 ) {
-                    AgentMark(agentId = kind.routine.agentId, size = 20.dp)
+                    AgentMark(agentId = hostState?.runAgentId(kind.routine) ?: kind.routine.agentId, size = 20.dp)
                 }
             }
         }
