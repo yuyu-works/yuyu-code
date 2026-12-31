@@ -2232,7 +2232,7 @@ describe('RoutinesManager', () => {
     const waiting: RoutineRun = { ...run, id: 'run-waiting', status: 'queued', startedAt: null }
     const routine = reopened.store.routine.bind(reopened.store)
     vi.spyOn(reopened.store, 'routine').mockImplementation(async (name, params) =>
-      name === 'active' ? ([run, waiting] as never) : routine(name, params),
+      name === 'active' ? ([run, waiting] as never) : routine(name, params as never),
     )
     await reopened.manager.load()
     await settle()
