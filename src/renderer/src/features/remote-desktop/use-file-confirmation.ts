@@ -17,9 +17,10 @@ export function useFileConfirmation(input: RefObject<HTMLTextAreaElement | null>
         if (!repeat) held.delete(code)
         const bar = root.current
         const onBar = bar?.contains(target as Node)
+        const active = onBar || bar?.hasAttribute('data-confirm-send')
+        const navigate = active && (key === 'Tab' || key === 'Escape')
         const activate = onBar && (key === 'Enter' || key === ' ')
-        if (!held.has(code) && !(bar && (key === 'Tab' || key === 'Escape' || activate)))
-          return false
+        if (!held.has(code) && !navigate && !activate) return false
         event.preventDefault()
         event.stopPropagation()
         if (repeat || !bar) return true
