@@ -146,7 +146,10 @@ describe('Bot chat unread events across windows', () => {
     const show = () => window.request('bots.show', { botId: main.bot.id, chatSessionId: sessionId })
     await show()
     expect(sessions.isSessionUnread(sessionId)).toBe(false)
-    expect(sessions.summary(sessionId)).toMatchObject({ attention: 'permission', permissionCount: 1 })
+    expect(sessions.summary(sessionId)).toMatchObject({
+      attention: 'permission',
+      permissionCount: 1,
+    })
     await vi.waitFor(() => expect(badges().at(-1)).toBe(false), patience)
     const count = badges().length
     await show()
