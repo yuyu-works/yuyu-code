@@ -127,6 +127,7 @@ function renderViewerStyles() {
 type FileSurface = 'page' | 'standalone' | 'pane'
 
 function fileSession(inspect: PageFileCall) {
+  const skip = MotionGlobalConfig.skipAnimations
   vi.mocked(sessions.attachRemoteDesktopViewer).mockRestore()
   vi.mocked(sessions.detachRemoteDesktopViewer).mockRestore()
   const writeClip = vi.fn<ClipWrite>(async () => {})
@@ -165,6 +166,7 @@ function fileSession(inspect: PageFileCall) {
 
   let seq = 0
   const mount = async (surface: FileSurface) => {
+    if (surface === 'pane') MotionGlobalConfig.skipAnimations = true
     const { container } = render(
       <TooltipProvider>
         {surface === 'pane' ? (
@@ -227,6 +229,7 @@ function fileSession(inspect: PageFileCall) {
   }
   const close = () => {
     cleanup()
+    MotionGlobalConfig.skipAnimations = skip
     sessions.resetRemoteDesktopSessionsForTest()
     Object.assign(window.kettu, { remoteDesktop: api })
     vi.unstubAllGlobals()
@@ -371,7 +374,10 @@ it('leaves composing keys to the input method while confirming a send', () => {
   const cancel = vi.fn()
   input.focus()
   patch({ clipboardNotice: { kind: 'confirmFiles', count: 1, total: 1, accept: vi.fn(), cancel } })
-  fireEvent.compositionStart(input)
+  const compose = (type: string, data: string) =>
+    fireEvent(input, Object.assign(new Event(type, { bubbles: true }), { data }))
+  compose('compositionstart', 'n')
+  expect(input.hasAttribute('data-composing')).toBe(true)
   for (const key of ['Escape', 'Tab']) {
     const event = { key, code: key, isComposing: true }
     expect.soft(fireEvent.keyDown(input, event)).toBe(true)
@@ -379,7 +385,8 @@ it('leaves composing keys to the input method while confirming a send', () => {
   }
   expect(document.activeElement).toBe(input)
   expect(cancel).not.toHaveBeenCalled()
-  fireEvent.compositionEnd(input, { data: '' })
+  compose('compositionend', '')
+  expect(input.hasAttribute('data-composing')).toBe(false)
   fireEvent.keyDown(input, { key: 'Escape', code: 'Escape' })
   fireEvent.keyUp(input, { key: 'Escape', code: 'Escape' })
   expect(cancel).toHaveBeenCalledOnce()
@@ -648,8 +655,6 @@ it.each([
 ] as const)(
   'takes files only on the controlling canvas after a handoff from %s to %s',
   async (from, to) => {
-    const skip = MotionGlobalConfig.skipAnimations
-    MotionGlobalConfig.skipAnimations = true
     const replicas = useThreadsStore.getState().replicas
     setPaneOwner('agent')
     vi.spyOn(hostApi, 'host').mockResolvedValue(undefined)
@@ -744,7 +749,6 @@ it.each([
     } finally {
       close()
       useThreadsStore.setState({ replicas })
-      MotionGlobalConfig.skipAnimations = skip
     }
   },
 )
