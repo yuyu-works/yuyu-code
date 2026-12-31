@@ -60,6 +60,7 @@ async function show(
     ],
     enrollmentRequests: [],
     projects: [],
+    resources: [],
     postRemovalChecklists: [],
     invites: [],
   }
