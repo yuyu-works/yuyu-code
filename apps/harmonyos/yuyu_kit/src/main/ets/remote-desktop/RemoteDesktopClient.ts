@@ -8,6 +8,8 @@ import type { DataLaneOptions } from './ClientDataLane';
 import { DATA_LANE_FEATURE, LaneRequestError } from './DataLane';
 import { ViewerPathLost } from './ViewerDial';
 import type { MuxStream } from './StreamMux';
+import { RemoteDesktopAudioLane } from './RemoteDesktopAudioLane';
+import type { DesktopAudioSink } from './RemoteDesktopAudioLane';
 import {
   encodeRemoteDesktopControlMessage, parseAvcConfiguration, REMOTE_DESKTOP_VIDEO_HEADER_BYTES,
   RemoteDesktopControlDecoder, RemoteDesktopFrameGate, RemoteDesktopReceiveAckScheduler,
@@ -255,6 +257,8 @@ export class RemoteDesktopBinarySession {
   private readonly lane: ClientDataLane;
   private readonly controlDecoder = new RemoteDesktopControlDecoder();
   private readonly videoDecoder = new RemoteDesktopVideoStreamDecoder();
+  private readonly audio: RemoteDesktopAudioLane;
+  private offersAudio = false;
   private gate = new RemoteDesktopFrameGate();
   private readonly acks = new RemoteDesktopReceiveAckScheduler();
   private control?: MuxStream;
@@ -269,10 +273,16 @@ export class RemoteDesktopBinarySession {
     this.viewerId = viewerId;
     this.lane = lane;
     this.sink = sink;
+    this.audio = new RemoteDesktopAudioLane(lane, viewerId);
   }
 
   get closed(): boolean { return this.ended; }
   get node(): RdNode | undefined { return this.lane.node; }
+  get canListen(): boolean { return this.offersAudio && !this.ended && !this.pending; }
+
+  listen(sink?: DesktopAudioSink): void {
+    this.audio.listen(this.canListen ? sink : undefined);
+  }
 
   static async dial(link: DesktopControlLink, options: DataLaneOptions, params: RemoteDesktopOpenParams,
     sink: RemoteDesktopSink): Promise<RemoteDesktopBinarySession> {
@@ -393,6 +403,10 @@ export class RemoteDesktopBinarySession {
         if (this.display.report(index, message.displays)) this.gate.lost(false);
       }
       if (type === 'session.ready' || type === 'mode.changed') {
+        if (type === 'session.ready') {
+          this.offersAudio = Array.isArray(message.capabilities) && message.capabilities.includes('audio.listen');
+          if (!this.offersAudio) this.audio.listen();
+        }
         this.mode = message.mode === 'control' ? 'control' : 'view';
         if (this.mode === 'view') this.keys.clear();
         // A cut or background pause closes the page before the pending video open rejects.
@@ -541,6 +555,7 @@ export class RemoteDesktopBinarySession {
   close(error?: Error, hasLine = false): void {
     if (this.ended) return;
     this.ended = true;
+    this.audio.listen();
     this.unsubscribe?.();
     this.unsubscribe = undefined;
     this.keys.clear();

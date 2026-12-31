@@ -212,6 +212,8 @@ export * from './remote-desktop/ViewerTrace';
 export * from './remote-desktop/ClientDataLane';
 export * from './remote-desktop/ComputerLive';
 export * from './remote-desktop/RemoteDesktopBinary';
+export * from './remote-desktop/RemoteDesktopAudio';
+export type { DesktopAudioError, DesktopAudioSink } from './remote-desktop/RemoteDesktopAudioLane';
 export * from './remote-desktop/RemoteDesktopInput';
 export * from './remote-desktop/TrackpadViewport';
 export * from './remote-desktop/RemoteDesktopClipboard';
