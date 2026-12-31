@@ -34,6 +34,14 @@ function teamLanding({ summary, projects }: TeamDetailSnapshot): TeamView {
 
 /** What the main area shows: a team that is open without a page of its own shows its first one. */
 export function shownMain(main: MainView, team: TeamDetailSnapshot | null): MainView {
+  // A sync can remove access while a project or its resources are still open.
+  if (
+    (main.kind === 'team-project' || main.kind === 'team-resources') &&
+    team?.summary.teamId === main.teamId &&
+    (team.summary.myDeviceStatus === 'removed' || team.summary.removedInfo)
+  ) {
+    return { kind: 'team-devices', teamId: main.teamId }
+  }
   return team && (main.kind === 'launch' || main.kind === 'new') ? teamLanding(team) : main
 }
 
