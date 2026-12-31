@@ -368,6 +368,31 @@ test('an older routine refresh keeps edits and removals while loading the other 
   assert.ok(store.routineFor('h1', 'other'));
 });
 
+test('each computer’s time zone comes with its routines, even when it has none', async () => {
+  const { store, hosts } = connect('h1', 'h2');
+  hosts.h1.answers['routines.list'] = { routines: [], problem: null, timeZone: 'Asia/Tokyo' };
+  hosts.h2.answers['routines.list'] = { routines: [routine()], problem: null, timeZone: 'America/New_York' };
+  await store.refreshRoutines('h1');
+  await store.refreshRoutines('h2');
+  assert.deepEqual(store.routineZoneByHost, { h1: 'Asia/Tokyo', h2: 'America/New_York' });
+
+  // A computer can move to another zone. One that stops saying its zone has none.
+  hosts.h1.answers['routines.list'] = { routines: [], problem: null, timeZone: 'Asia/Kolkata' };
+  hosts.h2.answers['routines.list'] = { routines: [routine()], problem: null };
+  await store.refreshRoutines('h1');
+  await store.refreshRoutines('h2');
+  assert.deepEqual(store.routineZoneByHost, { h1: 'Asia/Kolkata' });
+
+  // A read that fails keeps what the last one said.
+  delete hosts.h1.answers['routines.list'];
+  await store.refreshRoutines('h1');
+  assert.deepEqual(store.routineZoneByHost, { h1: 'Asia/Kolkata' });
+
+  store.demoHosts.add('h1');
+  await store.removeHost('h1');
+  assert.deepEqual(store.routineZoneByHost, {});
+});
+
 test('changed workflows and providers are read again from the computer that changed', async () => {
   const { store, hosts } = connect('h1', 'h2');
   hosts.h1.event({ type: 'workflows.changed' });

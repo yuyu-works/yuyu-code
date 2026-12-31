@@ -281,6 +281,8 @@ export interface RoutineListProblem {
 export interface RoutineListResult {
   routines: Routine[];
   problem?: RoutineListProblem;
+  /** The computer's own time zone, which a schedule without one runs by. */
+  timeZone?: string;
 }
 
 export interface RoutineRunPage {
