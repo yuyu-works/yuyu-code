@@ -20,7 +20,8 @@ import Testing
     mutating func send(
       _ action: Pointer.Action, at point: Point = RemoteDesktopPointerTests.center, keys: [RemoteDesktopModifier] = []
     ) -> [Event] {
-      pointer.handle(action, at: point, modifiers: keys, in: context, sticky: &sticky)
+      let sample = pointer.prepare(action, at: point, in: context)
+      return pointer.handle(sample, modifiers: keys, sticky: &sticky)
     }
 
     mutating func finger(_ action: Event.MouseAction) -> Event? {
@@ -225,6 +226,90 @@ import Testing
     #expect(screen.send(.buttons([])) == [.mouseButton(button: .right, action: .up)])
     #expect(screen.pointer.location == nil)
     #expect(screen.finger(.up) == .mouseButton(button: .left, action: .up, x: 0, y: 0, clicks: 1))
+  }
+
+  @Test(arguments: [false, true])
+  func handoffFreezesBothDesktopPointsBeforeKeyboardLift(trackpad: Bool) {
+    var screen = Screen(countsClicks: false)
+    var touch = RemoteDesktopCanvasTouch()
+    var context = RemoteDesktopCanvasTouch.Context(
+      isTrackpad: trackpad, canControl: true, videoSize: screen.context.video,
+      containerSize: screen.context.container, lift: 10, cursor: .init(x: 0.125, y: 0.375))
+    let finger = RemoteDesktopCanvasTouch.Finger(id: 1, point: .init(x: 100, y: 90))
+    _ = touch.touchesBegan([finger], at: 1, in: context)
+    #expect(touch.touchesEnded([finger], at: 1.05, in: context).isEmpty)
+    context.lift = 0
+    context.cursor = .init(x: 0.8, y: 0.9)
+    context.viewport = .init(scale: 2)
+    screen.context.viewport = context.viewport
+    let sample = screen.pointer.prepare(.buttons([.left], taps: 1), at: .init(x: 300, y: 100), in: screen.context)
+    #expect(sample.takesOver)
+    let actions = touch.handOff(in: context)
+    let first = trackpad ? Point(x: 0.125, y: 0.375) : Point(x: 0.25, y: 0.5)
+    #expect(actions == [.desktopClick(point: first)])
+    var events: [Event] = []
+    for case .desktopClick(let point) in actions {
+      if let click = screen.pointer.fingerButton(
+        .left, .click, at: point, order: .first, onKey: false, modifiers: &screen.sticky, canControl: true)
+      {
+        events.append(click)
+      }
+      screen.context.lift = 60
+    }
+    events += screen.pointer.handle(sample, modifiers: [], sticky: &screen.sticky)
+    #expect(events == [
+      .mouseButton(button: .left, action: .click, x: first.x, y: first.y),
+      .mouseButton(button: .left, action: .down, x: 0.625, y: 0.5),
+    ])
+    #expect(touch.tick(at: 2, in: context).isEmpty && !touch.needsClock)
+  }
+
+  @Test(arguments: [false, true])
+  func handoffDropsHeldFingerAndKeepsOnlyCompletedTap(trackpad: Bool) {
+    let context = RemoteDesktopCanvasTouch.Context(
+      isTrackpad: trackpad, canControl: true, cursor: .init(x: 0.5, y: 0.5))
+    let finger = RemoteDesktopCanvasTouch.Finger(id: 1, point: .init(x: 200, y: 200))
+    let second = RemoteDesktopCanvasTouch.Finger(id: 2, point: .init(x: 201, y: 201))
+    for tapped in [true, false] {
+      var touch = RemoteDesktopCanvasTouch()
+      if tapped {
+        _ = touch.touchesBegan([finger], at: 1, in: context)
+        _ = touch.touchesEnded([finger], at: 1.03, in: context)
+      }
+      _ = touch.touchesBegan([second], at: 1.1, in: context)
+      let actions = touch.handOff(in: context)
+      #expect(actions == (tapped ? [.desktopClick(point: .init(x: 0.5, y: 0.5))] : []))
+      #expect(!touch.hasActiveFingers && !touch.needsClock)
+      #expect(touch.touchesEnded([second], at: 1.12, in: context).isEmpty)
+      #expect(touch.tick(at: 2, in: context).isEmpty)
+    }
+    var buffered = RemoteDesktopCanvasTouch()
+    _ = buffered.touchesBegan([finger], at: 1, in: context)
+    _ = buffered.touchesMoved([.init(id: 1, point: .init(x: 260, y: 200))], at: 1.02, in: context)
+    #expect(buffered.handOff(in: context).isEmpty)
+    #expect(!buffered.needsClock)
+  }
+
+  @Test func handoffReleasesSentDragAndIgnoresStaleMouseEdges() {
+    var touch = RemoteDesktopCanvasTouch()
+    let context = RemoteDesktopCanvasTouch.Context(isTrackpad: false, canControl: true)
+    _ = touch.touchesBegan([.init(id: 1, point: .init(x: 200, y: 200))], at: 1, in: context)
+    let drag = touch.touchesMoved([.init(id: 1, point: .init(x: 260, y: 200))], at: 1.2, in: context)
+    #expect(drag.contains(.directDragDown(point: .init(x: 0.5, y: 0.5), order: .first)))
+    #expect(touch.handOff(in: context) == [.directDragUp(point: nil)])
+    #expect(touch.handOff(in: context).isEmpty)
+    let screen = Screen()
+    for action in [Pointer.Action.buttons([]), .scroll(dx: 0, dy: 8, discrete: false, began: false)] {
+      #expect(!screen.pointer.prepare(action, at: Self.center, in: screen.context).takesOver)
+    }
+    var key = RemoteDesktopLeftKey()
+    _ = key.down(.paired, at: 1)
+    #expect(key.handOff().isEmpty)
+    _ = key.down(.paired, at: 2)
+    _ = key.up(at: 2.05)
+    _ = key.down(.paired, at: 2.1)
+    #expect(key.handOff() == [.click])
+    #expect(key.deadline == nil)
   }
 
   @Test func aMouseMoveEndsTheFingerClickRow() {

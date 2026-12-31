@@ -191,9 +191,11 @@ final class RemoteDesktopCanvasUIView: UIView {
       pointerInput.refresh()
       stream.onStopScrollGlide = { [weak self] in self?.stopScrollGlide() }
       stream.onSettleTap = { [weak self] in self?.settleTap() }
+      stream.onHandOff = { [weak self] in self?.surfaceGesture.handOff() }
     } else {
       stream.onStopScrollGlide = nil
       stream.onSettleTap = nil
+      stream.onHandOff = nil
       releasePointer()
       surfaceGesture.tearDown()
     }
@@ -323,7 +325,8 @@ final class RemoteDesktopCanvasUIView: UIView {
       viewport: viewport,
       videoSize: video,
       containerSize: container,
-      lift: Double(lift)
+      lift: Double(lift),
+      cursor: .init(x: stream.cursor.x, y: stream.cursor.y)
     )
   }
 
@@ -444,7 +447,7 @@ final class RemoteDesktopCanvasUIView: UIView {
       let next = stream.pointer.pan(in: pointerContext, seconds: link.targetTimestamp - link.timestamp)
     else { return stopEdgeClock() }
     commitViewport(next)
-    stream.sendPointer(.hover, at: point, flags: [], in: pointerContext)
+    stream.sendPointer(.hover, at: point, flags: [], in: pointerContext, panning: true)
     syncCursorOverlayFromStream()
   }
 
@@ -481,6 +484,12 @@ final class RemoteDesktopCanvasUIView: UIView {
           .left, .click, at: CGPoint(x: point.x, y: point.y), order: order,
           haptic: hapticLight, intensity: order == .next ? 0.65 : 0.45
         )
+
+      case .desktopClick(let point):
+        guard canControl, !stream.holdsMouseKey else { continue }
+        stream.sendMouseButton(.left, action: .click, x: point.x, y: point.y)
+        syncCursorOverlayFromStream()
+        hapticLight.impactOccurred(intensity: 0.45)
 
       case .directDoubleClick(let point):
         click(.left, .doubleClick, at: CGPoint(x: point.x, y: point.y), haptic: hapticLight, intensity: 0.65)
@@ -733,6 +742,12 @@ private final class RemoteDesktopSurfaceGesture: UIGestureRecognizer {
     tell(engine.settleTap(in: contextProvider()))
   }
 
+  func handOff() {
+    let actions = engine.handOff(in: contextProvider())
+    discardTouches()
+    if !actions.isEmpty { perform(actions) }
+  }
+
   func tearDown() {
     let context = contextProvider()
     let actions = handleEnvironmentChange(
@@ -754,7 +769,6 @@ private final class RemoteDesktopSurfaceGesture: UIGestureRecognizer {
     displayChanged: Bool,
     countsClicks: Bool
   ) -> [RemoteDesktopCanvasTouch.Action] {
-    let hadTouches = !activeTouches.isEmpty
     let actions = engine.handleEnvironmentChange(
       modeChanged: modeChanged,
       countsChanged: countsChanged,
@@ -762,6 +776,12 @@ private final class RemoteDesktopSurfaceGesture: UIGestureRecognizer {
       displayChanged: displayChanged,
       countsClicks: countsClicks
     )
+    discardTouches()
+    return actions
+  }
+
+  private func discardTouches() {
+    let hadTouches = !activeTouches.isEmpty
     activeTouches.removeAll()
     fingerIds.removeAll()
     keepTime()
@@ -770,7 +790,6 @@ private final class RemoteDesktopSurfaceGesture: UIGestureRecognizer {
       isEnabled = false
       isEnabled = true
     }
-    return actions
   }
 
   override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {

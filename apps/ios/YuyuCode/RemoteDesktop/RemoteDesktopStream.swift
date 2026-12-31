@@ -81,6 +81,7 @@ final class RemoteDesktopStream {
   @ObservationIgnored var onStopScrollGlide: (() -> Void)?
   /// Flushes any waiting canvas tap or buffered pointer move before an external button or key acts.
   @ObservationIgnored var onSettleTap: (() -> Void)?
+  @ObservationIgnored var onHandOff: (() -> Void)?
 
   func stopScrollGlide() {
     onStopScrollGlide?()
@@ -223,6 +224,7 @@ final class RemoteDesktopStream {
   /// The on-screen mouse buttons a finger is on.
   @ObservationIgnored private var pressedKeys: Set<RemoteDesktopInputEvent.MouseButton> = []
   @ObservationIgnored private var leftKey = RemoteDesktopLeftKey()
+  @ObservationIgnored private var leftTapPosition: RemoteDesktopViewport.Point?
   @ObservationIgnored private var leftKeyTask: Task<Void, Never>?
   /// Synchronizes the virtual trackpad cursor with authoritative host `cursor.state` events.
   @ObservationIgnored private var cursorSync = RemoteDesktopTrackpadCursorSync()
@@ -932,27 +934,32 @@ final class RemoteDesktopStream {
     for event in pointer.release() { enqueueInput(event) }
   }
 
+  private func finishFingerInput() {
+    if leftKey.deadline != nil || !pressedKeys.isEmpty {
+      perform(leftKey.handOff())
+      for button in pressedKeys { releaseMouseKey(button) }
+    }
+    onHandOff?()
+  }
+
   func sendPointer(
     _ action: RemoteDesktopHardwarePointer.Action, at point: RemoteDesktopViewport.Point,
-    flags: UIKeyModifierFlags, in context: RemoteDesktopHardwarePointer.Context
+    flags: UIKeyModifierFlags, in context: RemoteDesktopHardwarePointer.Context, panning: Bool = false
   ) {
     guard pointerLive, canControl, hasRenderedFrame, !isSwitchingDisplay, context.region != nil else {
       releasePointer()
       return
     }
-    if context.target(at: point) != nil {
-      stopScrollGlide()
-      settleTap()
-      settleLeftKey()
-    }
+    let sample = pointer.prepare(action, at: point, in: context)
+    if sample.takesOver && !panning { finishFingerInput() }
     var keys: [RemoteDesktopModifier] = []
     if flags.contains(.command) { keys.append(.meta) }
     if flags.contains(.control) { keys.append(.ctrl) }
     if flags.contains(.alternate) { keys.append(.alt) }
     if flags.contains(.shift) { keys.append(.shift) }
-    let events = pointer.handle(action, at: point, modifiers: keys, in: context, sticky: &stickyModifiers)
+    let events = pointer.handle(sample, modifiers: keys, sticky: &stickyModifiers)
     guard !events.isEmpty else { return }
-    if let location = pointer.location, let target = context.target(at: location) {
+    if pointer.location != nil, let target = sample.target {
       cursorReconcileTask?.cancel()
       cursorReconcileTask = nil
       cursorSync.applyDirectPosition(x: target.x, y: target.y, at: Self.monotonicSeconds())
@@ -1150,14 +1157,16 @@ final class RemoteDesktopStream {
       sendTrackpadMouseButton(button, action: .up)
       return
     }
-    perform(leftKey.up(at: Self.monotonicSeconds()))
+    let actions = leftKey.up(at: Self.monotonicSeconds())
+    if leftKey.deadline != nil { leftTapPosition = .init(x: cursor.x, y: cursor.y) }
+    perform(actions)
   }
 
   /// Does what the on-screen left button comes down to.
   private func perform(_ actions: [RemoteDesktopLeftKey.Action]) {
     for action in actions {
       switch action {
-      case .click: sendLeftKey(.click)
+      case .click: sendLeftKey(.click, at: leftTapPosition)
       case .doubleClick: sendLeftKey(.doubleClick)
       case .press: sendLeftKey(.down)
       case .nextPress: sendLeftKey(.down, order: .next)
@@ -1166,7 +1175,10 @@ final class RemoteDesktopStream {
     }
     leftKeyTask?.cancel()
     leftKeyTask = nil
-    guard let deadline = leftKey.deadline else { return }
+    guard let deadline = leftKey.deadline else {
+      leftTapPosition = nil
+      return
+    }
     let delay = Duration.seconds(max(0, deadline - Self.monotonicSeconds()))
     leftKeyTask = Task { [weak self] in
       try? await Task.sleep(for: delay)
@@ -1176,9 +1188,10 @@ final class RemoteDesktopStream {
   }
 
   private func sendLeftKey(
-    _ action: RemoteDesktopInputEvent.MouseAction, order: RemoteDesktopMouseButtons.Order = .first
+    _ action: RemoteDesktopInputEvent.MouseAction, order: RemoteDesktopMouseButtons.Order = .first,
+    at point: RemoteDesktopViewport.Point? = nil
   ) {
-    postMouseButton(.left, action: action, at: .init(x: cursor.x, y: cursor.y), order: order, onKey: true)
+    postMouseButton(.left, action: action, at: point ?? .init(x: cursor.x, y: cursor.y), order: order, onKey: true)
   }
 
   /// Time is up, or something else is about to be sent, so what the left button did so far goes out.
@@ -1190,6 +1203,7 @@ final class RemoteDesktopStream {
     pointer.fingers.forget()
     pressedKeys.removeAll()
     leftKey = RemoteDesktopLeftKey()
+    leftTapPosition = nil
     leftKeyTask?.cancel()
     leftKeyTask = nil
   }

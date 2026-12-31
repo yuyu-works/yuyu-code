@@ -338,6 +338,8 @@ public struct RemoteDesktopCanvasTouch: Sendable {
     public var containerSize: RemoteDesktopViewport.Size
     /// Vertical lift applied to `stage` while the on-screen keyboard is open.
     public var lift: Double
+    /// The desktop hotspot shown when a trackpad tap lifts.
+    public var cursor: Point?
 
     public init(
       isTrackpad: Bool = true,
@@ -349,7 +351,8 @@ public struct RemoteDesktopCanvasTouch: Sendable {
       viewport: RemoteDesktopViewport = RemoteDesktopViewport(),
       videoSize: RemoteDesktopViewport.Size = .init(width: 1920, height: 1080),
       containerSize: RemoteDesktopViewport.Size = .init(width: 400, height: 400),
-      lift: Double = 0
+      lift: Double = 0,
+      cursor: Point? = nil
     ) {
       self.isTrackpad = isTrackpad
       self.canControl = canControl
@@ -361,6 +364,7 @@ public struct RemoteDesktopCanvasTouch: Sendable {
       self.videoSize = videoSize
       self.containerSize = containerSize
       self.lift = lift
+      self.cursor = cursor
     }
   }
 
@@ -368,6 +372,8 @@ public struct RemoteDesktopCanvasTouch: Sendable {
     case trackpad([RemoteDesktopTrackpadTouch.Action])
     case trackpadEnd
     case directClick(point: Point, order: RemoteDesktopMouseButtons.Order)
+    /// A completed tap already mapped to normalized desktop coordinates.
+    case desktopClick(point: Point)
     case directDoubleClick(point: Point)
     case directRightClick(point: Point, isLongPress: Bool)
     case directDragDown(point: Point, order: RemoteDesktopMouseButtons.Order)
@@ -390,6 +396,7 @@ public struct RemoteDesktopCanvasTouch: Sendable {
 
   private struct PendingTap: Sendable {
     var point: Point
+    var target: Point?
     var time: TimeInterval
   }
 
@@ -431,6 +438,7 @@ public struct RemoteDesktopCanvasTouch: Sendable {
   private var isViewOnlyPanning = false
   private var longPressDeadline: TimeInterval?
   private var pendingDirectTap: PendingTap?
+  private var pendingTrackpadTarget: Point?
 
   private var enteredMultiTouch = false
   private var singleFingerActed = false
@@ -505,6 +513,27 @@ public struct RemoteDesktopCanvasTouch: Sendable {
     return out
   }
 
+  /// A different device takes over. Keep a completed tap, discard buffered motion and long
+  /// presses, and balance only drags that actually started.
+  public mutating func handOff(in context: Context) -> [Action] {
+    tapRow.end()
+    guard hasActiveFingers || needsClock else { return [] }
+    var out: [Action] = []
+    if context.canControl && !context.holdsMouseKey {
+      if let point = pendingDirectTap?.target {
+        out.append(.desktopClick(point: point))
+      } else if trackpad.settle().contains(.click) || earlyTrackpadActions.contains(.click) {
+        if let point = pendingTrackpadTarget {
+          out.append(.desktopClick(point: point))
+        } else {
+          out.append(.trackpad([.click]))
+        }
+      }
+    }
+    out += trackingFollowing { $0.resetGestures(controlChanged: !context.canControl, countsClicks: context.countsClicks) }
+    return out
+  }
+
   /// A touch that began while waiting for a picture must never become a remote drag or tap.
   public static func controlChanged(from previous: Bool, to current: Bool) -> Bool {
     previous != current
@@ -518,29 +547,16 @@ public struct RemoteDesktopCanvasTouch: Sendable {
     displayChanged: Bool,
     countsClicks: Bool
   ) -> [Action] {
-    trackingFollowing {
-      $0.performEnvironmentChange(
-        modeChanged: modeChanged,
-        countsChanged: countsChanged,
-        controlChanged: controlChanged,
-        displayChanged: displayChanged,
-        countsClicks: countsClicks
-      )
-    }
+    guard modeChanged || countsChanged || controlChanged || displayChanged else { return [] }
+    return trackingFollowing { $0.resetGestures(controlChanged: controlChanged, countsClicks: countsClicks) }
   }
 
-  private mutating func performEnvironmentChange(
-    modeChanged: Bool,
-    countsChanged: Bool,
-    controlChanged: Bool,
-    displayChanged: Bool,
-    countsClicks: Bool
-  ) -> [Action] {
-    guard modeChanged || countsChanged || controlChanged || displayChanged else { return [] }
+  private mutating func resetGestures(controlChanged: Bool, countsClicks: Bool) -> [Action] {
     stopGlide()
     self.countsClicks = countsClicks
     tapRow.end()
     pendingDirectTap = nil
+    pendingTrackpadTarget = nil
     longPressDeadline = nil
     waitsForSecondFinger = false
     earlyTrackpadActions = []
@@ -889,6 +905,7 @@ public struct RemoteDesktopCanvasTouch: Sendable {
     if usesTrackpadForTouch {
       if waitsForSecondFinger { out += flushEarly(in: context) }
       let actions = trackpad.up(at: liftPoint, time: time)
+      pendingTrackpadTarget = !countsClicks && trackpad.deadline != nil ? context.cursor : nil
       if !actions.isEmpty { out.append(.trackpad(actions)) }
       resetActiveFingerSession()
       return out
@@ -935,7 +952,7 @@ public struct RemoteDesktopCanvasTouch: Sendable {
         if let pending = pendingDirectTap {
           out.append(.directClick(point: pending.point, order: .first))
         }
-        pendingDirectTap = PendingTap(point: liftPoint, time: time)
+        pendingDirectTap = PendingTap(point: liftPoint, target: picturePoint(at: liftPoint, in: context), time: time)
       }
     } else if let pending = pendingDirectTap {
       pendingDirectTap = nil

@@ -161,6 +161,15 @@ public struct RemoteDesktopLeftKey: Sendable {
     return again ? [.doubleClick] : []
   }
 
+  /// Only a completed tap survives another device taking over. Never turn a resting finger into a press.
+  public mutating func handOff() -> [Action] {
+    defer { phase = .settled }
+    switch phase {
+    case .tapped, .undecided(true, _): return [.click]
+    default: return []
+    }
+  }
+
   /// Time is up, or something else is about to be sent, so what the button did so far goes out.
   public mutating func settle() -> [Action] {
     defer { phase = .settled }

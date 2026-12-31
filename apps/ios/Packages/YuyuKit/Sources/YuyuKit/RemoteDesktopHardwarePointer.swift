@@ -142,14 +142,35 @@ public struct RemoteDesktopHardwarePointer: Sendable {
       canControl: canControl)
   }
 
+  /// Resolve both position and scroll scale against the picture under the mouse before a
+  /// pending finger click can move that picture to keep its cursor above the keyboard.
+  public struct Sample: Sendable {
+    fileprivate let action: Action
+    fileprivate let point: Point
+    fileprivate let context: Context
+    public let target: Point?
+    public let takesOver: Bool
+  }
+
+  public func prepare(_ action: Action, at point: Point, in context: Context) -> Sample {
+    let target = context.target(at: point)
+    let active = switch action {
+    case .hover: true
+    case .buttons(let next, let taps): taps != nil || (!mask.isEmpty && !next.isStrictSubset(of: mask))
+    case .scroll(_, _, _, let began): began || scrolling
+    }
+    return Sample(action: action, point: point, context: context, target: target, takesOver: active && target != nil)
+  }
+
   public mutating func handle(
-    _ action: Action, at point: Point, modifiers: [RemoteDesktopModifier], in context: Context,
-    sticky: inout RemoteDesktopStickyModifiers
+    _ sample: Sample, modifiers: [RemoteDesktopModifier], sticky: inout RemoteDesktopStickyModifiers
   ) -> [Event] {
+    let context = sample.context
+    let point = sample.point
     guard context.region != nil else { return release() }
-    var target = context.target(at: point)
+    var target = sample.target
     let keys = RemoteDesktopModifier.fromKeyboard(modifiers, hostIsMacOS: context.isMac)
-    switch action {
+    switch sample.action {
     case .hover:
       guard let target else {
         leave()
