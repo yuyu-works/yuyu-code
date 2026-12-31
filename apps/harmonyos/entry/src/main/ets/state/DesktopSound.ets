@@ -384,6 +384,11 @@ class DesktopPlayer implements DesktopAudioPlayer {
 
   private async play(start: PlaybackStart): Promise<void> {
     if (!this.canPlay(start)) return;
+    // A probe gets one turn to retire a failed output. Only a later probe may allocate another.
+    if (this.probeTimer !== -1 && unconfirmed.size > 0) {
+      await releaseOutput(Array.from(unconfirmed)[0]);
+      return;
+    }
     try {
       await this.focus.activateAudioSession({ concurrencyMode: audio.AudioConcurrencyMode.CONCURRENCY_MIX_WITH_OTHERS });
     } catch {

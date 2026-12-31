@@ -1319,6 +1319,58 @@ async function listening(t, setup = {}) {
   return { f, s };
 }
 
+for (const backend of ['system', 'cloud']) {
+  for (const seconds of [12, 24]) {
+    test(`${backend} starts on the first tap after ${seconds}s of rejected probe releases`, async t => {
+      const { f, s } = await listening(t, { startCode: 6800301, rejectRelease: true });
+      for (let elapsed = 0; elapsed <= seconds; elapsed += 3) {
+        if (elapsed) await f.tick(3000);
+        f.waiting();
+        assert.equal(s.renderers.filter(r => r.state !== 5).length, 1, 'at ' + elapsed + ' seconds');
+        assert.equal(s.calls.filter(c => c === 'release').length, 1 + elapsed / 3);
+      }
+      s.startCode = 0;
+      s.rejectRelease = false;
+      f.stage.aboutToDisappear();
+      const voice = recording(s, backend === 'cloud');
+      const page = newSession(t, voice);
+      await setImmediate();
+      assert.deepEqual(voice.starts, [[backend, 5]]);
+      assert.equal(s.intervals.size, 0);
+      assert.ok(s.renderers.every(r => r.state === 5));
+      controls(page).find(c => c.label === 'Cancel').press();
+    });
+  }
+
+  test(`${backend} stays blocked while the last probe release is unconfirmed`, async t => {
+    const { f, s } = await listening(t, { startCode: 6800301, rejectRelease: true });
+    await f.tick(3000);
+    f.stage.aboutToDisappear();
+    const voice = recording(s, backend === 'cloud');
+    newSession(t, voice);
+    await setImmediate();
+    assert.deepEqual(voice.starts, []);
+    assert.ok(s.renderers.some(r => r.state !== 5));
+    assert.equal(s.intervals.size, 0);
+  });
+}
+
+test('a probe that finally releases the old renderer waits another tick before creating one', async t => {
+  const { f, s } = await listening(t, { startCode: 6800301, rejectRelease: true });
+  s.startCode = 0;
+  s.rejectRelease = false;
+  await f.tick(3000);
+  f.waiting();
+  assert.equal(s.renderers[0].state, 5);
+  assert.equal(s.renderers.length, 1);
+  assert.equal(s.mixes(), 1);
+  await f.tick(2999);
+  f.waiting();
+  await f.tick(1);
+  f.resumed();
+  assert.equal(s.renderers.length, 2);
+});
+
 for (const echoRelease of [false, true]) {
   test(`STOP during creation ignores the renderer's own release (echo=${echoRelease})`, async t => {
     const pending = Promise.withResolvers();
