@@ -54,26 +54,12 @@ struct QuotaFleet {
     if let key = group.agent {
       for host in names.hosts {
         if let agent = host.agents.first(where: { ($0.harnessId ?? AgentMark.harness($0.id)) == key }) {
-          return AgentHarnessNaming.resolve(agentId: agent.id, agents: host.agents) { _ in product(key) }
+          return AgentHarnessNaming.resolve(agentId: agent.id, agents: host.agents) { _ in UsageProduct.name(key) }
         }
       }
-      return product(key)
+      return UsageProduct.name(key)
     }
     return String(localized: "\(group.kinds ?? 0) other agents", table: "Yuyu")
-  }
-
-  private static func product(_ key: String) -> String {
-    switch key {
-    case "codex": "Codex"
-    case "claude-code", "claude": "Claude Code"
-    case "google": "Google"
-    case "gemini": "Gemini CLI"
-    case "antigravity": "Antigravity"
-    case "opencode": "OpenCode"
-    case "kimi": "Kimi"
-    case "pi": "Pi"
-    default: AgentMark.harness(key)
-    }
   }
 
   static func label(_ key: String) -> String {
