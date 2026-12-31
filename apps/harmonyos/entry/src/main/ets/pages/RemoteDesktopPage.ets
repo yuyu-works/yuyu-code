@@ -553,7 +553,7 @@ struct DesktopStage {
     this.unwatchShortcuts = undefined;
     this.closeShortcuts();
     if (!this.shortcutSettings) return;
-    this.shortcutSettings.close();
+    this.shortcutSettings.close(this.showsShortcuts() && !!this.shortcutPlan.shortcuts);
     this.shortcutSettings = undefined;
     this.shortcutsLoaded = false;
     this.shortcutItems = [];

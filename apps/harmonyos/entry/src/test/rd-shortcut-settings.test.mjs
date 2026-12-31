@@ -457,3 +457,24 @@ for (const duringRead of [true, false]) {
     assert.equal(store.hostConnectionListeners.size, 0);
   });
 }
+
+test('accepted edits follow the latest broadcast even while finishing after departure', async t => {
+  const host = computer({ mac: list('copy') });
+  const device = phone(t, host);
+  const first = await device.open();
+  const other = await phone(t, host).open();
+  const delayed = gate(t);
+  device.ack = delayed.promise;
+  first.settings.update(list('copy', 'save'));
+  await setImmediate();
+  first.settings.update(list('copy', 'save', 'undo'));
+  first.settings.close();
+  const lastPageUpdate = first.seen.length;
+  other.settings.update(list('save', 'search'));
+  await setImmediate();
+  delayed.resolve();
+  await setImmediate();
+  assert.deepEqual((await phone(t, host).open()).items, list('save', 'search', 'undo'));
+  assert.equal(first.seen.length, lastPageUpdate);
+  assert.equal(device.store.hostEventListeners.size, 0);
+});

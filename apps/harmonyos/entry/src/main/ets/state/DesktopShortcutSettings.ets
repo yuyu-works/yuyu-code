@@ -144,12 +144,12 @@ export class DesktopShortcutSettings {
     }
     if (!this.unsubscribe) {
       this.unsubscribe = this.store.onHostEvent((id: string, event: HostWireEvent): void => {
-        if (id !== this.hostId || event.type !== 'settings.changed' || !this.current()) return;
+        if (id !== this.hostId || event.type !== 'settings.changed' || !this.connected()) return;
         try {
           const settings = readSettings((event.raw as SettingsChange).settings);
           if (settings) { this.receive(settings); return; }
         } catch { /* Only a successful snapshot can establish local storage. */ }
-        if (this.local !== true) void this.read();
+        if (!this.closed && this.local !== true) void this.read();
       });
     }
     if (this.writing) this.refresh = true;
@@ -228,6 +228,7 @@ export class DesktopShortcutSettings {
     const task = this.save(this.local);
     writes.set(this.writerKey, task);
     void task.finally((): void => {
+      if (this.closed) this.close(false);
       if (writes.get(this.writerKey) === task) writes.delete(this.writerKey);
     });
   }
@@ -267,8 +268,10 @@ export class DesktopShortcutSettings {
     }
   }
 
-  close(): void {
+  close(followPending: boolean = true): void {
     this.closed = true;
+    // No more page callbacks. Only queued edits can still benefit from a newer host list.
+    if (followPending && this.writing && this.pending.length && this.connected()) return;
     this.unsubscribe?.();
     this.unsubscribe = undefined;
   }
