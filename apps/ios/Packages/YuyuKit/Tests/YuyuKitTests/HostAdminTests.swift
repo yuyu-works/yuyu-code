@@ -1610,6 +1610,121 @@ private final class FakeAdminChannel: HostChannel, @unchecked Sendable {
     let saved = NewSessionChoice(id: selected.id, accountID: selected.accountID)
     #expect(NewSessionAccount(agents: [a, b], settings: nil, last: nil, explicit: saved) == nil)
   }
+
+  @MainActor @Test func newSessionUsesHostLastUsedAgentWhenUnsetIsLast() async throws {
+    let a = try account("codex~a")
+    let b = try account("codex~b")
+    let c = try account("codex~c")
+    let d = try account("codex~d")
+    let all = [a, b, c, d]
+
+    func makeSettings(
+      defaultAgent: JSONValue = .null,
+      unset: JSONValue? = .string("last"),
+      lastUsed: JSONValue? = nil,
+      disabled: [String] = []
+    ) throws -> HostSettings {
+      var general: JSONObject = ["sessionTitles": true, "defaultAgent": defaultAgent]
+      if let unset { general["defaultAgentUnset"] = unset }
+      if let lastUsed { general["lastUsedAgent"] = lastUsed }
+      var host = try settings.decode(as: HostSettings.self)
+      host.general = try JSONValue.object(general).decode(as: HostSettings.General.self)
+      host.disabledAgents = disabled
+      return host
+    }
+
+    func summary(_ id: String) -> JSONValue {
+      [
+        "id": .string("held-" + id), "agentId": .string(id), "status": "ready", "projectPath": "/test",
+        "scratch": false, "attention": "none", "permissionCount": 0, "createdAt": 1, "updatedAt": 1,
+        "origin": "user", "missing": false,
+      ]
+    }
+
+    // 1. Decode/encode lastUsedAgent and ignore empty or non-string values without failing decode.
+    let hostLastB = try makeSettings(lastUsed: .string("  codex~b  "))
+    #expect(hostLastB.general.lastUsedAgent == b.id)
+    #expect(hostLastB.general.defaultAgent == nil)
+    #expect(hostLastB.general.defaultAgentSetting == .lastUsed)
+    #expect(hostLastB.sessionDefault(in: all) == nil)
+    let encoded = try JSONEncoder().encode(hostLastB.general)
+    let decoded = try JSONDecoder().decode(HostSettings.General.self, from: encoded)
+    #expect(decoded == hostLastB.general)
+
+    for badLast in [JSONValue.int(7), .bool(false), .string(""), .string("   "), .array([]), .null] {
+      let decodedBad = try makeSettings(lastUsed: badLast)
+      #expect(decodedBad.general.lastUsedAgent == nil)
+    }
+
+    // 2. First item & phone local history are a, computer policy is last with lastUsedAgent = b -> picks & prepares b.
+    let picked = try #require(NewSessionAccount(agents: all, settings: hostLastB, last: a.id))
+    #expect(picked.id == b.id)
+    let channel = RecordingChannel(["sessions.prepare": summary(b.id)])
+    let client = HostClient(channel: channel)
+    _ = try await picked.prepare(on: client, project: nil, options: [:], provider: nil)
+    #expect(channel.requests.last?.method == "sessions.prepare")
+    #expect(channel.requests.last?.params["agentId"] == JSONValue.string(b.id))
+
+    // Fixed default c and explicit choice d each take precedence over lastUsedAgent b.
+    let pinnedC = try makeSettings(defaultAgent: .string(c.id), unset: .string("last"), lastUsed: .string(b.id))
+    #expect(NewSessionAccount(agents: all, settings: pinnedC, last: a.id)?.id == c.id)
+    #expect(NewSessionAccount(agents: all, settings: hostLastB, last: a.id, explicit: NewSessionChoice(d))?.id == d.id)
+    #expect(NewSessionAccount(agents: all, settings: pinnedC, last: a.id, explicit: NewSessionChoice(d))?.id == d.id)
+    // A disabled fixed default falls back to local/first rather than jumping to lastUsedAgent.
+    let disabledPinnedC = try makeSettings(
+      defaultAgent: .string(c.id), unset: .string("last"), lastUsed: .string(b.id), disabled: [c.id])
+    #expect(NewSessionAccount(agents: all, settings: disabledPinnedC, last: a.id)?.id == a.id)
+
+    // 3. Switching computers uses each computer's own lastUsedAgent (never leaks across hosts),
+    // and late-arriving settings update automatic picks without overriding an explicit choice.
+    var hostOneSettings = SessionAccountSettings()
+    let acceptedOne = hostOneSettings.accept(hostLastB)
+    #expect(acceptedOne)
+    #expect(NewSessionAccount(
+      agents: all, settings: hostOneSettings.value, last: a.id, waiting: hostOneSettings.waiting)?.id == b.id)
+
+    var hostTwoSettings = SessionAccountSettings()
+    #expect(NewSessionAccount(
+      agents: all, settings: hostTwoSettings.value, last: a.id, waiting: hostTwoSettings.waiting) == nil)
+    let hostTwoLastC = try makeSettings(unset: .string("last"), lastUsed: .string(c.id))
+    let acceptedTwo = hostTwoSettings.accept(hostTwoLastC)
+    #expect(acceptedTwo)
+    #expect(NewSessionAccount(
+      agents: all, settings: hostTwoSettings.value, last: a.id, waiting: hostTwoSettings.waiting)?.id == c.id)
+    #expect(NewSessionAccount(
+      agents: all, settings: hostTwoSettings.value, last: a.id, explicit: NewSessionChoice(d),
+      waiting: hostTwoSettings.waiting)?.id == d.id)
+
+    // Disconnecting clears host settings (including lastUsedAgent).
+    hostTwoSettings.disconnected()
+    #expect(hostTwoSettings.value == nil)
+    #expect(hostTwoSettings.waiting)
+
+    // Disabled, removed, or ineligible b falls back to local history / first; unavailable explicit stays nil.
+    let disabledB = try makeSettings(unset: .string("last"), lastUsed: .string(b.id), disabled: [b.id])
+    #expect(NewSessionAccount(agents: all, settings: disabledB, last: a.id)?.id == a.id)
+    #expect(NewSessionAccount(agents: [a, c], settings: hostLastB, last: a.id)?.id == a.id)
+    var stoppedB = b
+    stoppedB.uninstalled = true
+    #expect(NewSessionAccount(agents: [a, stoppedB, c], settings: hostLastB, last: a.id)?.id == a.id)
+    var replacedD = d
+    replacedD.account?.id = "different-login"
+    #expect(NewSessionAccount(
+      agents: [a, b, replacedD], settings: hostLastB, last: a.id, explicit: NewSessionChoice(d)) == nil)
+
+    // 4. Older hosts missing fields and "ask" policy keep previous behavior and never write history as fixed default.
+    let legacy = try makeSettings(defaultAgent: .null, unset: nil, lastUsed: nil)
+    #expect(legacy.general.defaultAgent == nil)
+    #expect(legacy.general.defaultAgentSetting == .ask)
+    #expect(NewSessionAccount(agents: all, settings: legacy, last: a.id)?.id == a.id)
+    #expect(NewSessionAccount(agents: all, settings: legacy, last: nil)?.id == a.id)
+
+    let askWithLast = try makeSettings(defaultAgent: .null, unset: .string("ask"), lastUsed: .string(b.id))
+    #expect(askWithLast.general.defaultAgent == nil)
+    #expect(askWithLast.general.defaultAgentSetting == .ask)
+    #expect(askWithLast.sessionDefault(in: all) == nil)
+    #expect(NewSessionAccount(agents: all, settings: askWithLast, last: a.id)?.id == a.id)
+  }
 }
 
 @Suite struct KettuToolsSettingsTests {

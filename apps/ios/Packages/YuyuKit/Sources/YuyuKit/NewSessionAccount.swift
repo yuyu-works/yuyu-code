@@ -36,6 +36,26 @@ extension HostSettings {
     else { return nil }
     return id
   }
+
+  /// The agent New session starts with automatically on this computer: the pinned default first,
+  /// else the computer's last used agent when `defaultAgentUnset == "last"`, each checked for
+  /// availability and not disabled.
+  public func startingAgent(in agents: [AgentStatus]) -> String? {
+    guard general.supportsDefaultAgent else { return nil }
+    let configured = general.defaultAgent?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let candidate: String?
+    if let configured, !configured.isEmpty {
+      candidate = configured
+    } else if general.defaultAgentUnset == "last" {
+      candidate = general.lastUsedAgent
+    } else {
+      candidate = nil
+    }
+    guard let id = candidate, !disabledAgents.contains(id),
+      agents.contains(where: { $0.id == id && $0.eligibleForDefault })
+    else { return nil }
+    return id
+  }
 }
 
 /// A saved pick must match the registration and its login, even after a restart.
@@ -96,7 +116,7 @@ public struct NewSessionAccount: Sendable, Equatable {
         previousAutomatic?.matches(first) != false
       else { return nil }
     }
-    id = settings?.sessionDefault(in: menu)
+    id = settings?.startingAgent(in: menu)
       ?? menu.first { $0.id == last }?.id ?? first.id
   }
 
