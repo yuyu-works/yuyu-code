@@ -41,6 +41,7 @@ import {
 import { syncedModelEdits } from '@shared/model-edits'
 import type { YuyuBuiltinGroup } from '@shared/yuyu-builtin'
 import { HANDLE, LISTING_ID, VERSION } from '@shared/market-publish'
+import { isLocalBundleId } from '@shared/market-server-id'
 import {
   IMAGE_AVATAR_STAND_IN,
   isLeftOutValue,
@@ -1285,7 +1286,7 @@ export function sanitizeMcpServer(
   server: MarketServer,
   normalizer: ProjectPathNormalizer = defaultProjectNormalizer,
 ): Extract<PortableMcpItem, { kind: 'server' }> | null {
-  if (server.source === 'plugin') return null
+  if (server.source === 'plugin' || isLocalBundleId(server.id)) return null
   let needsCredentials = false
   let keyLeftOut = lacksSpecKey(server)
   let sanitizedSpec: McpSpec

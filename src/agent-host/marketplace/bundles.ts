@@ -19,6 +19,7 @@ import {
   type MarketListing,
   type PublishableKind,
 } from '@shared/market-publish'
+import { isLocalBundleId } from '@shared/market-server-id'
 import type { CatalogServer, MarketServer } from '@shared/marketplace'
 import type { Platform } from '@shared/platform'
 import { hostFetch } from '../network'
@@ -60,10 +61,8 @@ export interface BundleRecords {
   servers: Record<string, BundleRecord>
 }
 
-const LOCAL_BUNDLE_ID = /^local-mcpb:[a-z0-9][a-z0-9._-]{0,63}$/
-
 function isValidBundleRecord(id: string, listingId: string): boolean {
-  if (LOCAL_BUNDLE_ID.test(id)) return listingId === id
+  if (isLocalBundleId(id)) return listingId === id
   return LISTING_ID.test(listingId) && id === kettuId(listingId)
 }
 
@@ -72,7 +71,7 @@ function localBundleServerId(manifestName: string, filePath: string): string {
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9._-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
+    .replace(/^[._-]+|-+$/g, '')
     .slice(0, 40)
   const suffix = createHash('sha256')
     .update(manifestName || filePath)

@@ -35,6 +35,7 @@ import { withProjects } from '@shared/project-scope'
 import { toggleSkillForProject } from '@shared/project-skill-view'
 import type { AgentId } from '@shared/thread'
 import { listingIdOf } from '@shared/market-community'
+import { isLocalBundleId } from '@shared/market-server-id'
 import type { MarketInspectItem } from '@shared/market-inspect'
 import type { BatchUpdateOutcome } from '@shared/marketplace-updates'
 import type { McpProjects } from '@shared/mcp-insight'
@@ -50,6 +51,7 @@ import { botToolOf, type BotToolItem } from '@shared/bot-tools'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
+import { olderHostMessage } from '@renderer/lib/older-host'
 import {
   busyKey,
   setBusy,
@@ -86,8 +88,8 @@ export interface UpdateActionOptions {
   silentSuccess?: boolean
 }
 
-/** Where a catalog server comes from: the Kettu Marketplace by its id, else the registry. */
 function sourceOf(server: CatalogServer): MarketServer['source'] {
+  if (isLocalBundleId(server.id)) return 'manual'
   return listingIdOf(server.id) ? 'kettu' : 'registry'
 }
 
@@ -204,10 +206,15 @@ export async function installServer(
       if (!scope.forBot || !had) await editServers(scope, { put: [entry] })
       await giveToBot(scope, [own])
     } catch (e) {
-      options?.onError?.(errorMessage(e))
+      const reason = errorMessage(e)
+      const error =
+        isLocalBundleId(server.id) && reason.includes('must be manual: and a UUID')
+          ? olderHostMessage()
+          : reason
+      options?.onError?.(error)
       if (!options?.silentError) {
         warnRetry(
-          t('toast.installFailed', { name: serverTitle(scope, entry), error: errorMessage(e) }),
+          t('toast.installFailed', { name: serverTitle(scope, entry), error }),
           () => void installServer(scope, server, agents, values, options),
         )
       }

@@ -569,6 +569,17 @@ describe('OAuth sign-ins in the key store', () => {
     return { store, keys, waiting }
   }
 
+  it('saves keys for the local bundle id registered by an older client', async () => {
+    const { store, keys } = await duringRecovery()
+    const id = 'local-mcpb:notes-1234abcd'
+    const put: MarketServer[] = [{ ...notes, id, source: 'registry' }]
+    store.update({ marketplace: { mcpEdit: { put } } })
+    expect(store.get().marketplace.mcp).toMatchObject([{ id, source: 'manual' }])
+    await keys.set({ serverId: id, values: { NOTES_TOKEN: TOKEN } })
+    await Promise.all([keys.flush(), store.flush()])
+    expect((await load()).values()[id]).toEqual({ NOTES_TOKEN: TOKEN })
+  })
+
   it.each([true, false])(
     'removes only the uninstalled server while settings are missing (Undo in time: %s)',
     async (inTime) => {

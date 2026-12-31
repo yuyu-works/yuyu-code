@@ -336,8 +336,7 @@ export function LocalBundleInstallDialog({
         onClose()
         void commit(scope, plan, values).then(async (made) => {
           if (!made) return
-          await installServer(scope, made.server, 'all', made.env)
-          onInstalled?.()
+          if (await installServer(scope, made.server, 'all', made.env)) onInstalled?.()
         })
       }}
     />

@@ -1,15 +1,18 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { MarketListing, PublishKind } from '@shared/market-publish'
 import type { CatalogServer, CatalogSkill } from '@shared/marketplace'
 import { Root } from '@renderer/app/root'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { emptyGetQueue } from '@shared/marketplace-get'
+import { installServer } from '@renderer/features/marketplace/actions'
+import { checkInstalledMcpUpdate } from '@renderer/features/marketplace/detail-update-check'
 import { ListedSkillPage } from '@renderer/features/marketplace/listed-skill'
 import { McpProjectsChoice } from '@renderer/features/marketplace/mcp-server-tabs'
 import { useSkillAsks } from '@renderer/features/marketplace/skill-get'
 import { itemKey } from '@renderer/features/marketplace/model'
 import { applyLanguage } from '@renderer/lib/i18n'
+import { LOCAL_SCOPE } from '@renderer/stores/host-scope'
 import { useMarketplaceStore } from '@renderer/stores/marketplace'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -190,4 +193,33 @@ it('uses the localized community skill title when queueing SkillSheet confirmati
   expect(useSkillAsks.getState().queue.entries[0]?.name).toBe('示例')
   useSkillAsks.setState({ queue: emptyGetQueue() })
   view.unmount()
+})
+
+it('registers a local bundle as manual and never looks it up in the registry', async () => {
+  applyLanguage('en')
+  seedStores()
+  const server: CatalogServer = {
+    ...SERVER,
+    id: 'local-mcpb:notes-1234abcd',
+    spec: { type: 'stdio', command: 'node', args: ['notes.js'], env: [] },
+  }
+  const settings = useSettingsStore.getState()
+  const update = vi.spyOn(settings, 'update').mockResolvedValue(settings.settings)
+  const catalog = vi.spyOn(useMarketplaceStore.getState(), 'loadCatalog').mockResolvedValue(undefined)
+  const scope = { ...LOCAL_SCOPE, request: vi.fn().mockResolvedValue(undefined) }
+  try {
+    expect(await installServer(scope, server, 'all', {}, { silentToast: true })).toBe(true)
+    const entry = update.mock.calls[0]![0].marketplace!.mcpEdit!.put![0]!
+    expect(entry).toMatchObject({ id: server.id, source: 'manual' })
+    const outcome = await checkInstalledMcpUpdate({ scope, server: entry, cloudOff: false })
+    expect(outcome).toBe('not-marketplace')
+    expect(catalog).not.toHaveBeenCalled()
+    update.mockRejectedValueOnce(new Error('"marketplace.mcpEdit.put[0].id" must be manual: and a UUID'))
+    const onError = vi.fn()
+    expect(await installServer(scope, server, 'all', {}, { silentError: true, onError })).toBe(false)
+    expect(onError).toHaveBeenCalledWith(expect.stringMatching(/update/i))
+  } finally {
+    update.mockRestore()
+    catalog.mockRestore()
+  }
 })

@@ -13,6 +13,7 @@ import path from 'node:path'
 import JSZip from 'jszip'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MarketServer } from '@shared/marketplace'
+import { DEFAULT_SETTINGS } from '@shared/settings'
 import { emptyThemeTweak } from '@shared/theme-tweaks'
 import { BUILTIN_THEME_ID } from '@shared/themes'
 import {
@@ -22,6 +23,8 @@ import {
   readThemeTweaksFolder,
   ThemeStore,
 } from '../main/themes'
+import { mergeSettings, validateSettingsPatch } from '../main/settings-schema'
+import { NamedCounts } from './marketplace/named-counts'
 import { AvatarPackStore } from './bots/avatar-packs'
 import { bundlesFile, MarketBundlesService } from './marketplace/bundles'
 import { recoverFolders, removeFolder, replacedPath, replaceFolder } from './replace-folder'
@@ -170,7 +173,7 @@ describe('what replaces its folders this way', () => {
     expect(await readdir(store.rootDir)).toEqual(['made-up'])
   })
 
-  it('keeps an MCP bundle whose reinstall fails, and finds it after a crash', async () => {
+  function localBundle() {
     const servers: MarketServer[] = []
     const make = () =>
       new MarketBundlesService({
@@ -184,7 +187,7 @@ describe('what replaces its folders this way', () => {
         servers: () => servers,
       } as unknown as ConstructorParameters<typeof MarketBundlesService>[0])
     const service = make()
-    const install = async (body: string) => {
+    const install = async (body: string, name = 'echo') => {
       const zip = new JSZip()
       const server = {
         type: 'node',
@@ -192,13 +195,76 @@ describe('what replaces its folders this way', () => {
         mcp_config: { command: 'node', args: ['${__dirname}/index.js'] },
       }
       const author = { name: 'Bea' }
-      const about = { name: 'echo', version: '1.0.0', description: 'Echo.', author }
+      const about = { name, version: '1.0.0', description: 'Echo.', author }
       zip.file('manifest.json', JSON.stringify({ manifest_version: '0.3', ...about, server }))
       zip.file('index.js', body)
       const file = path.join(root, 'echo.mcpb')
       await writeFile(file, await zip.generateAsync({ type: 'nodebuffer' }))
       return service.commit((await service.prepareLocal(file)).token!, {})
     }
+    return { servers, service, install, make }
+  }
+
+  it.each(['manual', 'registry'] as const)(
+    'keeps a local bundle sent as %s private until uninstall',
+    async (source) => {
+      const { servers, service, install } = localBundle()
+      const { id, spec, title, version } = await install('one')
+      if (spec.type !== 'stdio') throw new Error('Missing local program')
+      const program = spec.args[0]!
+      expect(await readdir(service.root)).toEqual([id.replace(':', '-')])
+      const server: MarketServer = {
+        id,
+        name: 'echo',
+        spec,
+        title,
+        source,
+        version,
+        agents: 'all',
+        on: true,
+      }
+      const edit = (mcpEdit: unknown) => validateSettingsPatch({ marketplace: { mcpEdit } })
+      const kept = mergeSettings(DEFAULT_SETTINGS, edit({ put: [server] }))
+      expect(kept.marketplace.mcp).toMatchObject([{ id, source: 'manual' }])
+      const count = vi.fn()
+      new NamedCounts(count).libraryChanged(DEFAULT_SETTINGS.marketplace, kept.marketplace)
+      expect(count).not.toHaveBeenCalled()
+      servers.push(...kept.marketplace.mcp)
+      await service.sweep()
+      const off = mergeSettings(kept, edit({ put: [{ ...servers[0], on: false }] }))
+      servers.splice(0, 1, ...off.marketplace.mcp)
+      await service.sweep()
+      expect(await readFile(program, 'utf8')).toBe('one')
+      const removed = mergeSettings(off, edit({ remove: [id] }))
+      servers.splice(0, 1, ...removed.marketplace.mcp)
+      await service.sweep()
+      await expect(readdir(path.dirname(program))).rejects.toMatchObject({ code: 'ENOENT' })
+      await service.flush()
+    },
+  )
+
+  it('accepts names starting with punctuation but rejects malformed local ids and wrong sources', async () => {
+    const { install, service } = localBundle()
+    const { id, title, version, spec } = await install('one', '._echo')
+    const put = (id: string, source: string) =>
+      validateSettingsPatch({
+        marketplace: {
+          mcp: [{ id, name: 'echo', spec, title, version, source, agents: 'all', on: true }],
+        },
+      })
+    expect(() => put(id, 'manual')).not.toThrow()
+    expect(() => put(id, 'kettu')).toThrow()
+    for (const suffix of ['', 'A', '.echo', '../echo', 'echo/a', 'a'.repeat(65)]) {
+      for (const source of ['manual', 'registry']) {
+        expect(() => put('local-mcpb:' + suffix, source)).toThrow()
+      }
+    }
+    await service.sweep()
+    await service.flush()
+  })
+
+  it('keeps an MCP bundle whose reinstall fails, and finds it after a crash', async () => {
+    const { servers, make, service, install } = localBundle()
     const added = await install('one')
     const spec = added.spec as Extract<MarketServer['spec'], { type: 'stdio' }>
     const program = spec.args[0]!
