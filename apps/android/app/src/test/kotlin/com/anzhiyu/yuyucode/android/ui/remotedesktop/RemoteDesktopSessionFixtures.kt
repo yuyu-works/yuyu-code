@@ -222,6 +222,7 @@ internal fun TestScope.createHarness(
     },
     phoneClipboard: RemoteDesktopPhoneClipboard? = null,
     mainExecutor: (() -> Unit) -> Unit = { it() },
+    attachSurface: Boolean = true,
     confirm: suspend (String) -> Boolean = { false },
 ): ControllerHarness {
     val dispatcher = StandardTestDispatcher(testScheduler)
@@ -247,7 +248,9 @@ internal fun TestScope.createHarness(
         codecFactory = codecFactory,
         phoneClipboard = phoneClipboard,
     )
-    controller.decoder.attachDecoderSurface(RemoteDesktopVideoDecoderTest.FakeSurface(), 1920, 1080)
+    if (attachSurface) {
+        controller.decoder.attachDecoderSurface(RemoteDesktopVideoDecoderTest.FakeSurface(), 1920, 1080)
+    }
     return ControllerHarness(
         host = host,
         transport = transport,

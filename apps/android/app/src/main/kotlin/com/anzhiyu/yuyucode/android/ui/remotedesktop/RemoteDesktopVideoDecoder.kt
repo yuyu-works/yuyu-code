@@ -256,6 +256,7 @@ internal class RemoteDesktopVideoDecoder internal constructor(
     private val detachTimeoutMs: Long = DEFAULT_DETACH_TIMEOUT_MS,
 ) {
     private val released = AtomicBoolean(false)
+    private val surfaceAttached = AtomicBoolean(false)
     private val pendingFrames = AtomicInteger(0)
     private val latestJpegSeq = AtomicInteger(Int.MIN_VALUE)
     private val surfaceGeneration = AtomicLong(0L)
@@ -271,6 +272,10 @@ internal class RemoteDesktopVideoDecoder internal constructor(
     /** Monotonic token bumped on [reset] so callbacks from a previous session or display are ignored. */
     val currentResetGeneration: Long
         get() = resetGeneration.get()
+
+    /** Whether a valid rendering surface is currently attached for hardware decoding. */
+    val hasSurface: Boolean
+        get() = surfaceAttached.get()
 
     private var surface: DecoderSurface? = null
     private var avccConfig: AvccConfig? = null
@@ -360,8 +365,9 @@ internal class RemoteDesktopVideoDecoder internal constructor(
             if (surface == newSurface && codec != null) return@post
             stopCodecLocked()
             surface = newSurface
+            surfaceAttached.set(newSurface.isValid)
             frameGate.onSurfaceOrCodecReset(preserveConfig = true)
-            if (avccConfig != null) {
+            if (avccConfig != null && configGeneration == resetGeneration.get()) {
                 startCodecLocked()
                 onKeyframeNeeded()
             }
@@ -380,6 +386,7 @@ internal class RemoteDesktopVideoDecoder internal constructor(
         if (executor.isCurrentThread) {
             stopCodecLocked()
             surface = null
+            surfaceAttached.set(false)
             frameGate.onSurfaceOrCodecReset(preserveConfig = true)
             return
         }
@@ -392,6 +399,7 @@ internal class RemoteDesktopVideoDecoder internal constructor(
             try {
                 stopCodecLocked()
                 surface = null
+                surfaceAttached.set(false)
                 frameGate.onSurfaceOrCodecReset(preserveConfig = true)
             } finally {
                 latch.countDown()
@@ -541,6 +549,7 @@ internal class RemoteDesktopVideoDecoder internal constructor(
             stopCodecLocked()
             avccConfig = null
             surface = null
+            surfaceAttached.set(false)
             maxInputSizeHint = 0
             maxInputSizeRejected = false
             frameGate.onSurfaceOrCodecReset(preserveConfig = false)

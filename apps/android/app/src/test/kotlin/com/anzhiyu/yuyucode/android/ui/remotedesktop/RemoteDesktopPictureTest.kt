@@ -306,7 +306,11 @@ class RemoteDesktopPictureTest {
         index: Int,
         included: Boolean? = null,
     ) {
-        val data = if (kind == RemoteDesktopFrameKind.CONFIG) buildValidAvcC() else buildAvccAccessUnit(64)
+        val data = when (kind) {
+            RemoteDesktopFrameKind.CONFIG -> buildValidAvcC()
+            RemoteDesktopFrameKind.DELTA -> buildAvccAccessUnit(64, nalHeader = 0x41)
+            else -> buildAvccAccessUnit(64)
+        }
         channel.emit(buildJsonObject {
             put("type", "remoteDesktop.frame")
             put("viewerId", "rpc")
@@ -852,6 +856,298 @@ class RemoteDesktopPictureTest {
             assertFalse(overlayDrawn())
         } finally {
             h.tearDown()
+        }
+    }
+
+    @Test
+    fun `waking with video only requests one keyframe and keeps ordinary input blocked until config and keyframe render`() = runTest {
+        for (binary in listOf(true, false)) {
+            val label = if (binary) "binary" else "legacy"
+            val rpcInputs = mutableListOf<JsonElement?>()
+            val channel = FakeHostChannel()
+                .handle("remoteDesktop.open") { _, _ -> legacyOpen("rpc") }
+                .handle("remoteDesktop.input") { _, params ->
+                    rpcInputs.add(params["event"])
+                    JsonNull
+                }
+            val h = createHarness(useBinaryTransport = binary, channel = channel)
+            try {
+                val controller = h.controller
+                controller.start()
+                runCurrent()
+                val session = if (binary) {
+                    requireNotNull(h.transport).openedSessions.single().also {
+                        bringToLive(it, RemoteDesktopRouteKind.DIRECT)
+                    }
+                } else {
+                    null
+                }
+                fun sendPacket(kind: RemoteDesktopFrameKind, seq: Int, display: Int = 0) {
+                    if (session != null) sendVideoPacket(session, kind, seq.toUInt(), display)
+                    else legacyPacket(channel, kind, seq, display)
+                }
+                fun emitNotice(code: String) {
+                    if (session != null) {
+                        notify(h, code)
+                    } else {
+                        channel.emit(buildJsonObject {
+                            put("type", "remoteDesktop.notice")
+                            put("viewerId", "rpc")
+                            put("code", code)
+                        })
+                        runCurrent()
+                    }
+                }
+                fun keyframeRequests(): Int =
+                    session?.sentMessages?.count { it === RemoteDesktopViewerToHostControl.VideoRequestKeyframe }
+                        ?: channel.count("remoteDesktop.requestKeyframe")
+                fun sentInputs(): List<JsonElement?> = session?.inputs()?.map { it.toJson() } ?: rpcInputs.toList()
+
+                sendPacket(RemoteDesktopFrameKind.CONFIG, 1)
+                sendPacket(RemoteDesktopFrameKind.KEY, 2)
+                assertTrue(controller.uiState.value.hasCurrentPicture, label)
+                assertTrue(controller.uiState.value.canControl, label)
+
+                emitNotice("display_asleep")
+                assertFalse(controller.uiState.value.hasCurrentPicture, label)
+                assertFalse(controller.uiState.value.canControl, label)
+                controller.dismissNotice()
+                assertNull(controller.uiState.value.noticeCode, label)
+                controller.wakeDisplay(localTouchLocked = false)
+                runCurrent()
+                val wakeKey = RemoteDesktopInputEvent.Key("ShiftLeft")
+                assertEquals(listOf(wakeKey.toJson()), sentInputs(), label)
+                assertEquals(0, keyframeRequests(), label)
+
+                // Wait past the 300 ms throttle gap, then deliver KEY without CONFIG and several DELTAs (no display_ready).
+                advanceTimeBy(300L)
+                runCurrent()
+                sendPacket(RemoteDesktopFrameKind.KEY, 3)
+                sendPacket(RemoteDesktopFrameKind.DELTA, 4)
+                sendPacket(RemoteDesktopFrameKind.DELTA, 5)
+                assertEquals(1, keyframeRequests(), label)
+                assertFalse(controller.uiState.value.hasCurrentPicture, label)
+                assertFalse(controller.uiState.value.canControl, label)
+
+                // Ordinary inputs stay blocked until the host answers with CONFIG + KEY.
+                controller.sendInput(RemoteDesktopInputEvent.Text("blocked"))
+                controller.sendInput(RemoteDesktopInputEvent.MouseMove(0.5, 0.5))
+                controller.sendInput(RemoteDesktopInputEvent.MouseButton(RemoteDesktopMouseButton.LEFT, RemoteDesktopMouseAction.CLICK))
+                advanceTimeBy(100L)
+                runCurrent()
+                assertEquals(listOf(wakeKey.toJson()), sentInputs(), label)
+
+                sendPacket(RemoteDesktopFrameKind.CONFIG, 6)
+                sendPacket(RemoteDesktopFrameKind.KEY, 7)
+                assertTrue(controller.uiState.value.hasCurrentPicture, label)
+                assertTrue(controller.uiState.value.canControl, label)
+                assertNull(controller.uiState.value.noticeCode, label)
+
+                val allowed = RemoteDesktopInputEvent.Text("after-wake")
+                controller.sendInput(allowed)
+                runCurrent()
+                assertEquals(listOf(wakeKey.toJson(), allowed.toJson()), sentInputs(), label)
+            } finally {
+                h.tearDown()
+            }
+        }
+    }
+
+    @Test
+    fun `locked initial connect waits quietly without video and requests a keyframe once the surface attaches`() = runTest {
+        for (binary in listOf(true, false)) {
+            val label = if (binary) "binary" else "legacy"
+            val channel = FakeHostChannel().handle("remoteDesktop.open") { _, _ -> legacyOpen("rpc") }
+            val h = createHarness(useBinaryTransport = binary, channel = channel, attachSurface = false)
+            try {
+                val controller = h.controller
+                controller.start()
+                runCurrent()
+                val session = if (binary) {
+                    requireNotNull(h.transport).openedSessions.single().also {
+                        bringToLive(it, RemoteDesktopRouteKind.DIRECT)
+                    }
+                } else {
+                    null
+                }
+                fun sendPacket(kind: RemoteDesktopFrameKind, seq: Int) {
+                    if (session != null) sendVideoPacket(session, kind, seq.toUInt())
+                    else legacyPacket(channel, kind, seq, 0)
+                }
+                fun keyframeRequests(): Int =
+                    session?.sentMessages?.count { it === RemoteDesktopViewerToHostControl.VideoRequestKeyframe }
+                        ?: channel.count("remoteDesktop.requestKeyframe")
+
+                if (session != null) {
+                    notify(h, "screen_locked")
+                } else {
+                    channel.emit(buildJsonObject {
+                        put("type", "remoteDesktop.notice")
+                        put("viewerId", "rpc")
+                        put("code", "screen_locked")
+                    })
+                    runCurrent()
+                }
+                assertFalse(controller.isFirstFrameWatchdogActive, label)
+
+                // Without any video, stay quiet and keep the session open.
+                advanceTimeBy(16_000L)
+                runCurrent()
+                assertEquals(0, keyframeRequests(), label)
+                assertEquals(RemoteDesktopSessionUiState.Phase.Live, controller.uiState.value.phase, label)
+
+                // CONFIG and KEY arrive before the Surface is mounted: no wasted request yet.
+                sendPacket(RemoteDesktopFrameKind.CONFIG, 1)
+                sendPacket(RemoteDesktopFrameKind.KEY, 2)
+                assertEquals(0, keyframeRequests(), label)
+                assertFalse(controller.uiState.value.hasCurrentPicture, label)
+
+                // Mounting the Surface starts the codec and asks once for a keyframe without starting periodic retries.
+                controller.decoder.attachDecoderSurface(RemoteDesktopVideoDecoderTest.FakeSurface(), 1920, 1080)
+                runCurrent()
+                assertEquals(1, keyframeRequests(), label)
+                advanceTimeBy(16_000L)
+                runCurrent()
+                assertEquals(1, keyframeRequests(), label)
+                assertEquals(RemoteDesktopSessionUiState.Phase.Live, controller.uiState.value.phase, label)
+
+                // Host delivers a keyframe; cached CONFIG allows immediate rendering of the lock screen.
+                sendPacket(RemoteDesktopFrameKind.KEY, 3)
+                assertTrue(controller.uiState.value.hasCurrentPicture, label)
+                assertEquals("screen_locked", controller.uiState.value.noticeCode, label)
+            } finally {
+                h.tearDown()
+            }
+        }
+    }
+
+    @Test
+    fun `decoder keyframe recovery stops after close switch or pause and late legacy failure never pauses new video`() = runTest {
+        // Part 1: no decoder-driven keyframe request after close, background pause, or display switch.
+        for (binary in listOf(true, false)) {
+            for (guard in listOf("closed", "backgrounded", "switched")) {
+                val label = "${if (binary) "binary" else "legacy"}-$guard"
+                val channel = FakeHostChannel()
+                    .handle("remoteDesktop.open") { _, _ -> legacyOpen("rpc") }
+                    .handle("remoteDesktop.selectDisplay") { _, _ ->
+                        buildJsonObject { put("activeDisplayIndex", 1) }
+                    }
+                val h = createHarness(useBinaryTransport = binary, channel = channel)
+                try {
+                    val controller = h.controller
+                    controller.start()
+                    runCurrent()
+                    val session = if (binary) {
+                        requireNotNull(h.transport).openedSessions.single().also {
+                            bringToLive(it, RemoteDesktopRouteKind.DIRECT)
+                        }
+                    } else {
+                        null
+                    }
+                    fun sendPacket(kind: RemoteDesktopFrameKind, seq: Int, display: Int = 0) {
+                        if (session != null) sendVideoPacket(session, kind, seq.toUInt(), display)
+                        else legacyPacket(channel, kind, seq, display)
+                    }
+                    fun keyframeRequests(): Int =
+                        session?.sentMessages?.count { it === RemoteDesktopViewerToHostControl.VideoRequestKeyframe }
+                            ?: channel.count("remoteDesktop.requestKeyframe")
+
+                    sendPacket(RemoteDesktopFrameKind.CONFIG, 1)
+                    sendPacket(RemoteDesktopFrameKind.KEY, 2)
+                    if (session != null) {
+                        notify(h, "display_asleep")
+                    } else {
+                        channel.emit(buildJsonObject {
+                            put("type", "remoteDesktop.notice")
+                            put("viewerId", "rpc")
+                            put("code", "display_asleep")
+                        })
+                        runCurrent()
+                    }
+                    advanceTimeBy(300L)
+                    runCurrent()
+
+                    when (guard) {
+                        "closed" -> controller.closeAndRelease()
+                        "backgrounded" -> controller.setLifecyclePaused(true)
+                        "switched" -> controller.selectDisplay(1)
+                    }
+                    runCurrent()
+                    val before = keyframeRequests()
+                    sendPacket(RemoteDesktopFrameKind.KEY, 3, display = 0)
+                    sendPacket(RemoteDesktopFrameKind.DELTA, 4, display = 0)
+                    assertEquals(before, keyframeRequests(), label)
+                } finally {
+                    h.tearDown()
+                }
+            }
+        }
+
+        // Part 2: legacy RPC decoder recovery falls back to pause/resume only if still waiting on the same display.
+        for (ending in listOf("waiting", "rendered", "closed", "switched", "backgrounded")) {
+            val reply = CompletableDeferred<Unit>()
+            val channel = FakeHostChannel()
+                .handle("remoteDesktop.open") { _, _ -> legacyOpen("rpc") }
+                .handle("remoteDesktop.selectDisplay") { _, _ ->
+                    buildJsonObject { put("activeDisplayIndex", 1) }
+                }
+                .handle("remoteDesktop.requestKeyframe") { _, _ ->
+                    reply.await()
+                    error("Unsupported keyframe request")
+                }
+            val h = createHarness(useBinaryTransport = false, channel = channel)
+            try {
+                val controller = h.controller
+                controller.start()
+                runCurrent()
+                legacyPacket(channel, RemoteDesktopFrameKind.CONFIG, 1, 0)
+                legacyPacket(channel, RemoteDesktopFrameKind.KEY, 2, 0)
+                assertTrue(controller.uiState.value.hasCurrentPicture, ending)
+
+                channel.emit(buildJsonObject {
+                    put("type", "remoteDesktop.notice")
+                    put("viewerId", "rpc")
+                    put("code", "display_asleep")
+                })
+                runCurrent()
+                controller.dismissNotice()
+                controller.wakeDisplay(localTouchLocked = false)
+                advanceTimeBy(300L)
+                runCurrent()
+
+                legacyPacket(channel, RemoteDesktopFrameKind.KEY, 3, 0)
+                legacyPacket(channel, RemoteDesktopFrameKind.DELTA, 4, 0)
+                assertEquals(1, channel.count("remoteDesktop.requestKeyframe"), ending)
+
+                when (ending) {
+                    "rendered" -> {
+                        legacyPacket(channel, RemoteDesktopFrameKind.CONFIG, 5, 0)
+                        legacyPacket(channel, RemoteDesktopFrameKind.KEY, 6, 0)
+                        assertTrue(controller.uiState.value.hasCurrentPicture, ending)
+                    }
+                    "closed" -> controller.closeAndRelease()
+                    "switched" -> {
+                        controller.selectDisplay(1)
+                        runCurrent()
+                    }
+                    "backgrounded" -> {
+                        controller.setLifecyclePaused(true)
+                        runCurrent()
+                        channel.pauseCalls.clear()
+                    }
+                }
+
+                reply.complete(Unit)
+                runCurrent()
+                val expectedPauses = if (ending == "waiting") listOf("rpc" to true, "rpc" to false) else emptyList()
+                assertEquals(expectedPauses, channel.pauseCalls.toList(), ending)
+                if (ending == "rendered") {
+                    assertTrue(controller.uiState.value.hasCurrentPicture)
+                    assertTrue(controller.uiState.value.canControl)
+                }
+            } finally {
+                h.tearDown()
+            }
         }
     }
 }

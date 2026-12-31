@@ -195,11 +195,16 @@ internal data class RemoteDesktopSessionUiState(
     val waitingForPicture: Boolean
         get() = phase is Phase.Live && !hasCurrentPicture
 
+    /** Whether controller timers or transitions may ask the host for a keyframe. */
     val canRequestPicture: Boolean
         get() = phase is Phase.Live && (hasCurrentPicture || !hostWait.active)
 
+    /** Whether an active live session may forward an explicit decoder keyframe request. */
+    val canRecoverVideo: Boolean
+        get() = phase is Phase.Live && viewerId != null
+
     val needsFirstFrame: Boolean
-        get() = waitingForPicture && canRequestPicture
+        get() = waitingForPicture && !hostWait.active
 
     private val controlsSession: Boolean
         get() = viewerId != null && phase is Phase.Live && mode == RemoteDesktopMode.CONTROL

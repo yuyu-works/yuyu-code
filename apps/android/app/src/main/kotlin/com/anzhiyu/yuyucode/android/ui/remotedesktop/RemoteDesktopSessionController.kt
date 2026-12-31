@@ -230,7 +230,8 @@ internal class RemoteDesktopSessionController(
         )
     }
 
-    private var lastKeyframeReqAtMs: Long = 0L
+    private var lastKeyframeReqAtMs: Long? = null
+    private var pictureGeneration: Long = 0L
     private var lastVideoSeq: UInt? = null
     private val recentFrameTimesMs = ArrayDeque<Long>()
     private val recentByteSamples = ArrayDeque<Pair<Long, Int>>()
@@ -263,8 +264,11 @@ internal class RemoteDesktopSessionController(
             }
         }
         val onKeyframeNeeded: () -> Unit = {
+            val resetGen = decoder.currentResetGeneration
             postToMain {
-                if (!stopped) requestFreshKeyframe()
+                if (!stopped && decoder.hasSurface && decoder.currentResetGeneration == resetGen) {
+                    requestFreshKeyframe(fromDecoder = true)
+                }
             }
         }
         return if (decoderExecutor != null) {
@@ -289,6 +293,7 @@ internal class RemoteDesktopSessionController(
 
     private fun pictureCame(frame: DecodedPicture) {
         if (stopped || _uiState.value.phase !is RemoteDesktopSessionUiState.Phase.Live) return
+        pictureGeneration++
         if (!_uiState.value.hasCurrentPicture) {
             nodeChange?.let { change ->
                 nodeChange = null
@@ -1502,10 +1507,13 @@ internal class RemoteDesktopSessionController(
     private fun awaitingFirstFrame(gen: Int): Boolean =
         !stopped && generation == gen && !pausedByLifecycle && _uiState.value.needsFirstFrame
 
-    private fun requestFreshKeyframe(force: Boolean = false) {
-        if (stopped || pausedByLifecycle || !_uiState.value.canRequestPicture) return
+    private fun requestFreshKeyframe(force: Boolean = false, fromDecoder: Boolean = false) {
+        val state = _uiState.value
+        val allowed = if (fromDecoder) state.canRecoverVideo else state.canRequestPicture
+        if (stopped || pausedByLifecycle || !allowed) return
         val now = elapsedRealtimeMs()
-        if (!force && (now - lastKeyframeReqAtMs) < RemoteDesktopBinaryConstants.KEYFRAME_RECOVERY_MIN_GAP_MS) {
+        val last = lastKeyframeReqAtMs
+        if (!force && last != null && (now - last) < RemoteDesktopBinaryConstants.KEYFRAME_RECOVERY_MIN_GAP_MS) {
             return
         }
         lastKeyframeReqAtMs = now
@@ -1514,14 +1522,28 @@ internal class RemoteDesktopSessionController(
             bin.send(RemoteDesktopViewerToHostControl.VideoRequestKeyframe)
             return
         }
-        val vid = _uiState.value.viewerId ?: return
+        val vid = state.viewerId ?: return
         if (usingLegacyRpc) {
             val gen = generation
             val display = displayGeneration
-            val first = _uiState.value.needsFirstFrame
+            val decoderReset = decoder.currentResetGeneration
+            val pictures = pictureGeneration
+            val waiting = state.waitingForPicture
+            val first = !fromDecoder && state.needsFirstFrame
             fun currentViewer() = !stopped && usingLegacyRpc && generation == gen && _uiState.value.viewerId == vid
-            fun stillNeeded() = currentViewer() && !pausedByLifecycle && displayGeneration == display &&
-                (if (first) _uiState.value.needsFirstFrame else _uiState.value.canRequestPicture)
+            fun stillNeeded(): Boolean {
+                if (!currentViewer() || pausedByLifecycle || displayGeneration != display) return false
+                val current = _uiState.value
+                return when {
+                    first -> current.needsFirstFrame
+                    fromDecoder && waiting ->
+                        decoder.hasSurface && decoder.currentResetGeneration == decoderReset && current.waitingForPicture
+                    fromDecoder ->
+                        decoder.hasSurface && decoder.currentResetGeneration == decoderReset &&
+                            current.hasCurrentPicture && pictureGeneration == pictures
+                    else -> current.canRequestPicture
+                }
+            }
             scope.launch {
                 if (!stillNeeded()) return@launch
                 val failure = runCatching { host.remoteDesktop.requestKeyframe(vid) }.exceptionOrNull() ?: return@launch
@@ -1813,7 +1835,7 @@ internal class RemoteDesktopSessionController(
         ackScheduler.reset()
         legacyAckCoalescer.reset()
         inputCoalescer.reset()
-        lastKeyframeReqAtMs = 0L
+        lastKeyframeReqAtMs = null
         lastVideoSeq = null
         recentFrameTimesMs.clear()
         recentByteSamples.clear()
