@@ -17,6 +17,14 @@ const PAGE_CLIPBOARD: RemoteDesktopOwnClipboard = {
 }
 
 export function deviceClipboard(): RemoteDesktopOwnClipboard {
-  const own = typeof window !== 'undefined' ? window.kettu?.remoteDesktop?.clipboard : undefined
-  return own ? { ...own, write: writesElsewhere(own.write) } : PAGE_CLIPBOARD
+  const own = () =>
+    typeof window !== 'undefined' ? window.kettu?.remoteDesktop?.clipboard : undefined
+  return {
+    read: () => (own() ?? PAGE_CLIPBOARD).read(),
+    write(text, signal) {
+      const clipboard = own()
+      return clipboard ? writesElsewhere(clipboard.write)(text, signal) : PAGE_CLIPBOARD.write(text)
+    },
+    writeImage: (bytes) => (own() ?? PAGE_CLIPBOARD).writeImage!(bytes),
+  }
 }

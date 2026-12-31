@@ -27,8 +27,9 @@ export function ClipboardBanner({
     return () => clearTimeout(timer)
   }, [hostId, notice])
 
+  // Keep the stage focused. Blurring it cancels the paste before the button click.
   return (
-    <div className="k-rd-banner" role="status">
+    <div className="k-rd-banner" role="status" onMouseDown={(event) => event.preventDefault()}>
       <span className="k-rd-banner__lead">
         <Icon icon={InformationCircleIcon} size={15} />
         <span>

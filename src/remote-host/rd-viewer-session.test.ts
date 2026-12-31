@@ -206,6 +206,7 @@ class Host {
   samples: number[] = []
   rate = false
   privacy = false
+  images = false
   /** Newer hosts give a viewer the control of the one it names, by the owner's leave. */
   readonly shared: boolean[] = []
   handsOver = false
@@ -224,6 +225,7 @@ class Host {
     },
   ): void {
     const id = meta.viewerId
+    if (channel === 'rd/clip') return
     if (channel !== REMOTE_DESKTOP_CONTROL_CHANNEL) {
       const viewer = this.viewers.get(id)!
       viewer.video = stream
@@ -259,10 +261,12 @@ class Host {
   /** Said at the start, and again whenever the picture is made another way. */
   ready(viewer: Viewer, codec: RemoteDesktopCodec = 'h264'): void {
     const capabilities: string[] = []
+    if (this.images) capabilities.push('clipboard.image')
     if (this.rate) capabilities.push('video.rate')
     if (this.privacy) capabilities.push(REMOTE_DESKTOP_PRIVACY_CAPABILITY)
     this.say(viewer, {
       type: 'session.ready',
+      ...(this.images ? { clipboard: true } : {}),
       viewerId: viewer.id,
       mode: viewer.mode,
       displays: this.displays,
@@ -1056,6 +1060,25 @@ describe('moving a picture from a relay to a better way', () => {
     t.session.control(click)
     await passed(500)
     expect(node.read.filter((m) => m.type === 'input')).toEqual([click])
+  })
+
+  it('lets a fresh paste use the original clipboard after a failed handover', async () => {
+    const t = open(
+      { direct: { failsAt: 50 }, p2p: { at: 3500 }, node: { at: 500 } },
+      { clipboard: true },
+    )
+    t.host.images = true
+    await until(() => frames(t).length === 4)
+    const node = t.viewers()[0]!
+    t.line('p2p')!.drop()
+    await passed(4000)
+    expect(
+      t
+        .of('clip')
+        .filter(({ message }) => message.viewerId === node.id)
+        .map(({ message }) => message.open),
+    ).toEqual([true, false, true])
+    await expect(t.session.writeClip(node.id, new Uint8Array(16))).resolves.toBeUndefined()
   })
 
   it('goes back when the new way breaks before it has the control', async () => {

@@ -753,7 +753,9 @@ export class ViewerSession {
     if (!sameDisplay(from.display, to.display)) return this.stay(from, to, 'different display')
     const before = this.route()
     const picturedAt = performance.now()
-    from.viewer.clip.close()
+    // Cancel the paste, but keep the original stream until control actually moves.
+    if (from.viewer.clip.connected)
+      this.options.send({ type: 'clip', viewerId: from.viewer.id, open: false })
     this.show(to)
     if (!(await this.handOver(from, to))) {
       if (this.over) return 'over'
@@ -787,6 +789,8 @@ export class ViewerSession {
     }
     if (back) {
       this.show(from)
+      if (from.viewer.clip.connected)
+        this.options.send({ type: 'clip', viewerId: from.viewer.id, open: true })
       if (from.display && !sameDisplay(this.display, from.display)) {
         this.fromHost(from, {
           type: 'displays.changed',
