@@ -41,7 +41,11 @@ function desktop(kept = {}, firstFrame = true, system = {}) {
     DesktopChoices, DesktopViewState, desktopKeyModifiers,
     emptySecuritySnapshot: () => ({ locked: false }), resolveProtectedPalette: () => ({}),
     TransitionEffect: { translate: () => ({ animation() {} }) },
-    RemoteDesktopVideoController: class { close() { this.closed = true; } holdPicture() { this.held = true; } },
+    RemoteDesktopVideoController: class {
+      close() { this.closed = true; }
+      holdPicture() { this.held = true; }
+      resetDisplay(draw, waking) { this.draw = draw; this.waking = waking; }
+    },
     RemoteDesktopViewer: class {
       constructor(to) { output = this.output = to; }
       start(binding, choices, retry) { starts.push(retry); }
@@ -182,6 +186,30 @@ test('a touch beside the picture and typed text end a glide', () => {
   see().panel.onInput(key);
   assert.equal(ended, 2);
   assert.deepEqual(sent, [wheel, key]);
+});
+
+test('a screen lock covers the canvas until the next draw, including across a quick unlock', () => {
+  const { stage, live, output, stop } = desktop();
+  live({ hasPicture: true });
+  live({ screenLocked: true, lockCover: true });
+  assert.match(textOn(stage), /Locked/);
+  assert.ok(all(stage, 'Column').some(t => t.backgroundColor?.[0] === 'Color.Black' &&
+    t.width?.[0] === '100%' && t.height?.[0] === '100%'));
+  assert.equal(stage.canSendInput(), false);
+  live({ screenLocked: false, lockCover: true });
+  assert.match(textOn(stage), /Locked/);
+  live({ hasPicture: true });
+  assert.doesNotMatch(textOn(stage), /Locked/);
+  assert.equal(stage.canSendInput(), true);
+  live({ screenLocked: true, lockCover: true });
+  stop();
+  stage.openViewer(true);
+  const next = stage.desktopOutput;
+  next.update({ ...new DesktopViewState(), phase: 'live', control: true, screenLocked: true, lockCover: true });
+  output.update({ ...new DesktopViewState(), phase: 'live', hasPicture: true });
+  assert.match(textOn(stage), /Locked/);
+  next.update({ ...new DesktopViewState(), phase: 'live', hasPicture: true, screenLocked: true });
+  assert.doesNotMatch(textOn(stage), /Locked/);
 });
 
 test('an automatic retry keeps the canvas, zoom and video surface', () => {
@@ -1601,6 +1629,8 @@ test('only the controller can tap Wake, once per five seconds, including over a 
   const asleep = { notice: 'display_asleep', awaitingWake: true, screenLocked: true, lockCover: true };
   f.live(asleep);
   assert.equal(f.stage.canSendInput(), false);
+  assert.equal(f.see().canvas.acceptsMouse(true), true);
+  assert.ok(textOn(f.stage).includes('The display is asleep. Tap Wake to continue.'));
   const tap = wake().press;
   const covered = () => all(f.stage, 'Column').some(node => node.backgroundColor?.[0] === 'Color.Black');
   assert.ok(covered());
@@ -1613,6 +1643,7 @@ test('only the controller can tap Wake, once per five seconds, including over a 
   wake().press();
   assert.equal(f.sent.length, 2);
   f.live({ ...asleep, control: false });
+  assert.equal(f.see().canvas.acceptsMouse(true), false);
   t.mock.timers.tick(5000);
   assert.equal(wake(), undefined);
   tap();

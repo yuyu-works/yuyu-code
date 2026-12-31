@@ -916,6 +916,20 @@ describe('remote-desktop protocol codecs & validators', () => {
     // Cmd+W / Cmd+Q / Cmd+V bypass forwarding when captureShortcuts is off, but forward when on.
     const cmdV = { ...plainKey, code: 'KeyV', metaKey: true, keyCode: 86 }
     expect(
+      planRemoteDesktopKeyEvent('down', cmdV, {
+        mode: 'control',
+        captureShortcuts: true,
+        pasteModifier: 'meta',
+      }),
+    ).toEqual({ event: null, intercept: false })
+    expect(
+      planRemoteDesktopKeyEvent('down', cmdV, {
+        mode: 'control',
+        captureShortcuts: true,
+        pasteModifier: 'ctrl',
+      }).intercept,
+    ).toBe(true)
+    expect(
       planRemoteDesktopKeyEvent('down', cmdV, { mode: 'control', captureShortcuts: false }),
     ).toEqual({ event: null, intercept: false })
     expect(

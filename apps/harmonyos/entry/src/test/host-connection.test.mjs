@@ -1473,24 +1473,34 @@ test('desktop binding only delegates to the foreground online host', () => {
   const f = storeFixture();
   const h = listHost(f, 'desktop', async () => {});
   const event = () => {};
-  const disconnected = () => {};
+  const reasons = [];
+  const disconnected = why => reasons.push(why);
   const open = () => f.store.desktopConnection(h.host.id, event, disconnected);
   let calls = 0;
+  let disconnect;
   const binding = {};
-  h.link.desktopConnection = (...args) => {
+  h.link.desktopConnection = (hostId, onEvent, onDisconnect) => {
     calls++;
-    assert.deepEqual(args, [h.host.id, event, disconnected]);
+    assert.equal(hostId, h.host.id);
+    assert.equal(onEvent, event);
+    disconnect = onDisconnect;
     return binding;
   };
   assert.equal(open(), undefined);
   f.store.savedHosts.set(h.host.id, h.host);
   f.store.hosts = [{ id: h.host.id, signal: 'connected' }];
   assert.equal(open(), binding);
+  disconnect('cut');
+  assert.deepEqual(reasons, ['cut']);
   f.store.setDesktopLocked(true);
   assert.equal(h.link.desktopLocked, true);
+  disconnect('over');
+  assert.deepEqual(reasons, ['cut', 'background']);
   assert.equal(open(), undefined);
   f.store.setDesktopLocked(false);
   assert.equal(h.link.desktopLocked, false);
+  disconnect('over');
+  assert.deepEqual(reasons, ['cut', 'background', 'over']);
   f.store.setForeground(false);
   assert.equal(open(), undefined);
   f.store.setForeground(true);

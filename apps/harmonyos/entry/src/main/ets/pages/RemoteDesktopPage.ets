@@ -1125,14 +1125,15 @@ struct DesktopStage {
 
   private notice(): string {
     const copy = this.copy();
+    if (this.info.notice === 'display_asleep') return this.info.control ? copy.asleep : copy.asleepViewOnly;
+    if (this.info.notice === 'capture_failed') return copy.captureFailed;
+    if (this.info.notice === 'no_active_display') return copy.noActiveDisplay;
+    if (this.info.lockCover) return desktopControlsStrings(this.language).locked;
     if (this.info.notice === 'display_waiting') {
       return this.reconnecting || this.info.askingHost ? '' : copy.displayWaiting;
     }
     if (this.info.notice === 'encoder_fallback') return copy.compatibility;
     if (this.info.notice === 'uipi_blocked') return copy.limited;
-    if (this.info.notice === 'display_asleep') return this.info.control ? copy.asleep : copy.asleepViewOnly;
-    if (this.info.notice === 'capture_failed') return copy.captureFailed;
-    if (this.info.notice === 'no_active_display') return copy.noActiveDisplay;
     if (this.info.notice === 'screen_locked') return copy.screenLocked.replace('%s', () => this.computerName());
     const brand = yuyuShownName(this.language.toLowerCase().startsWith('zh'));
     if (this.info.notice === 'screen_saver_view_only') {
@@ -1272,7 +1273,7 @@ struct DesktopStage {
             .fontColor(this.dark.ink).fontSize(13).maxFontScale(1.3).layoutWeight(1);
         }.padding(11).borderRadius(15).backgroundColor(this.dark.warningTint).hitTestBehavior(HitTestMode.None);
       }
-      if (this.reconnecting || this.info.askingHost) {
+      if (!this.info.lockCover && (this.reconnecting || this.info.askingHost)) {
         if (!this.showsLatency || this.waitReason) {
           Column({ space: 4 }) {
             if (!this.showsLatency) {

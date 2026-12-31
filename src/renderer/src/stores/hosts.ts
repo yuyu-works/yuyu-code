@@ -740,6 +740,7 @@ function mergeHostsStatus(prev: HostsStatus | null, incoming: HostsStatus): Host
     incoming.keyFailed === prev.keyFailed &&
     incoming.keyResettable === prev.keyResettable &&
     incoming.otherAccount === prev.otherAccount &&
+    incoming.newlyFolded === prev.newlyFolded &&
     relayNodes === prev.relayNodes
   ) {
     return prev
@@ -753,6 +754,7 @@ function mergeHostsStatus(prev: HostsStatus | null, incoming: HostsStatus): Host
     keyFailed: incoming.keyFailed,
     keyResettable: incoming.keyResettable,
     ...(incoming.otherAccount !== undefined ? { otherAccount: incoming.otherAccount } : {}),
+    ...(incoming.newlyFolded ? { newlyFolded: incoming.newlyFolded } : {}),
     ...(relayNodes !== undefined ? { relayNodes } : {}),
   }
 }

@@ -92,6 +92,15 @@ nonisolated final class DeviceDecoder: @unchecked Sendable {
     }
   }
 
+  /// Drain earlier decodes in order. Keep the format for hosts that send just a new keyframe.
+  func discardPicture() {
+    queue.async { [self] in
+      endSession()
+      queue.suspend()
+      renderer.flush(removingDisplayedImage: true) { [queue] in queue.resume() }
+    }
+  }
+
   /// Forgets the configuration, as when the stream stops; the last picture stays on screen.
   func reset() {
     queue.async { [self] in

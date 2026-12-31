@@ -180,10 +180,14 @@ internal fun resolveInboxTarget(
     return matches.firstOrNull()?.key
 }
 
-/** A muted or deferred question is still answerable when the user opens its thread. */
+private val AgentInboxItem.isOpenChoice: Boolean
+    get() = status == AgentInboxStatus.OPEN && !options.isNullOrEmpty() &&
+        (kind == AgentInboxKind.DEFAULT_CHOSEN || kind == AgentInboxKind.FAILED || kind == AgentInboxKind.REPORT)
+
+/** Muting or deferring a message does not remove its actions. */
 internal fun InboxSenderThread.opensBotChat(): Boolean =
     sender.kind == AgentInboxSenderKind.BOT && allItems.none {
-        it.kind == AgentInboxKind.HAND_OFF && it.status == AgentInboxStatus.OPEN
+        it.isOpenChoice || (it.kind == AgentInboxKind.HAND_OFF && it.status == AgentInboxStatus.OPEN)
     }
 
 /** Keep a waiting hand-off reachable when the same sender posts a later status report. */
@@ -356,7 +360,7 @@ internal fun InboxView(
     val rows = remember(requests, allMessages, threads, now) {
         val messages = allMessages.associateBy { it.host.id to it.item.id }
         requests + threads.mapNotNull { thread ->
-            val front = thread.waitingMessage(now) ?: thread.latest
+            val front = thread.waitingMessage(now) ?: thread.allItems.firstOrNull { it.isOpenChoice } ?: thread.latest
             messages[thread.hostId to front.id]
         }.sortedBy { it.deferred }
     }
@@ -380,9 +384,8 @@ internal fun InboxView(
             tracker.reset()
             return@LaunchedEffect
         }
-        // Reading an earlier notification does not expose the latest message's contents.
-        val current = if (selectedThread.latest.id == selected.item.id) selectedThread
-            else selectedThread.copy(latest = selected.item, earlier = emptyList())
+        // The sender menu needs the whole thread, but only the selected message is open.
+        val current = selectedThread.copy(latest = selected.item, earlier = emptyList())
         app.agentInbox.markVisibleSenderRead(selected.host, current, tracker, foreground)
     }
 
@@ -406,13 +409,14 @@ internal fun InboxView(
         if (!parentId.isNullOrBlank()) onBack?.invoke()
     }
     fun open(row: OverviewReviewItem) {
-        val thread = threadFor(row)
-        if (thread != null && thread.opensBotChat() && row.hostState.bot(thread.sender.id) != null) {
-            app.agentInbox.markSenderRead(row.host, thread)
-            onNavigate(AppRoute.BotPage(row.host.id, thread.sender.id))
+        val bot = threadFor(row)?.takeIf { it.opensBotChat() }?.let { row.hostState.bot(it.sender.id) }
+        if (row is OverviewReviewItem.InboxMessage && (bot != null || selectedKey == row.key)) {
+            app.agentInbox.markRead(row.host, row.item.id)
+        }
+        if (bot != null) {
+            onNavigate(AppRoute.BotPage(row.host.id, bot.id))
         } else {
             tracker.reset()
-            if (thread != null && selectedKey == row.key) app.agentInbox.markSenderRead(row.host, thread)
             initial = false
             selectedKey = row.key
         }

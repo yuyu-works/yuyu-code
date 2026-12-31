@@ -271,7 +271,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
     (reasonCode !== 'code_mismatch' &&
       reasonCode !== 'code_mismatch_approved' &&
       reasonCode !== 'approver_mismatch')
-  const isMissing = isLocked && detail.summary.lockState.reasonCode === 'team_missing'
+  const isMissing = isLocked && !detail.summary.updateRequired && reasonCode === 'team_missing'
   const wentBack = isWebShrinkOnly ? [] : rolledBackItems(detail)
   // These have a notice of their own, which says what to do about them.
   const isExplained =

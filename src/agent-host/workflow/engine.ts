@@ -263,7 +263,16 @@ import {
   samePick,
   StartupHolds,
 } from './round-state'
-import { canPinStep, heldWorking, LIVE, needsOf, summaryOf, viewOf, WORKING } from './views'
+import {
+  canPinStep,
+  heldWorking,
+  LIVE,
+  needsOf,
+  needsTold,
+  summaryOf,
+  viewOf,
+  WORKING,
+} from './views'
 
 /** Refused picks in a row before the task waits for the user. */
 export const MAX_PICK_REFUSALS = 3
@@ -7277,11 +7286,17 @@ export class TaskEngine implements TaskSessionHooks {
     expected: WorktreeInspection,
   ): Promise<TaskWorktreeRemoved> {
     const task = this.task(taskId)
+    // Older mobile clients require a view even when the task disappears during removal.
+    const before = this.view(task)
     const result = await this.branches.removeKept(task, lane, expected)
     if (!result) throw new HostError('conflict', t('worktree.changedSinceInspected'))
+    const taskRemoved = this.tasks.get(taskId) !== task
     return {
-      task: this.view(task),
+      task: taskRemoved ? before : this.view(task),
+      ...(taskRemoved ? { taskRemoved: true as const } : {}),
+      ...(result.notices ? { notices: result.notices } : {}),
       ...(result.removed ? {} : { kept: result.kept }),
+      ...(!result.removed && result.removedPaths ? { removedPaths: result.removedPaths } : {}),
       ...(result.saved ? { saved: result.saved } : {}),
     }
   }
@@ -9200,7 +9215,7 @@ export class TaskEngine implements TaskSessionHooks {
     if (options.touchUpdatedAt !== false) task.updatedAt = this.now()
     // The temporary Retry action during startup needs no user attention.
     const durable = this.startupHolds.forStorage(task)
-    const needing = needsOf(durable).some((need) => need.kind !== 'asking' || need.question)
+    const needing = needsTold(needsOf(durable))
     if (needing && !task.needing) {
       task.unread = true
       this.deps.events.attention(summaryOf(durable), 'needs-you')

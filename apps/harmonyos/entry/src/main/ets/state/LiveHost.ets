@@ -91,6 +91,7 @@ export interface StoredHosts {
 
 export interface NativeHostCallbacks extends LiveHostCallbacks {
   onState: (signal: HostSignal, reason?: string) => void;
+  onRoundMissed?: () => void;
   onConnected: (host: PairedHost, resumed: boolean, deviceId: string) => void;
   onComputerLiveReady?: () => void;
 }
@@ -516,6 +517,7 @@ export class LiveHost {
         onReceive: (raw: string): void => this.callbacks.onReceive(raw),
         onAnswering: (requestId: number): void => this.callbacks.onAnswering?.(requestId),
         onState: (signal: HostSignal, reason?: string): void => this.callbacks.onState(signal, reason),
+        onRoundMissed: (): void => this.callbacks.onRoundMissed?.(),
         onConnected: (next: PairedHost, resumed: boolean, deviceId: string): void => {
           this.callbacks.onConnected(next, resumed, deviceId);
           const encoded = JSON.stringify(next);

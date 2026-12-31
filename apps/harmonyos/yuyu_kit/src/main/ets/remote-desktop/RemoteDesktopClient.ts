@@ -122,6 +122,7 @@ export interface RemoteDesktopSink {
   waitingForDisplay?: () => boolean;
   onControl: (message: DesktopEvent) => void;
   onVideo: (packet: RemoteDesktopVideoPacket) => void;
+  afterSeq?: () => number;
   onRecoveryDelay?: (ms: number) => void;
   onClose: (error?: Error, hasLine?: boolean) => void;
   attaching?: (id: string, replacing: boolean) => void;
@@ -624,6 +625,8 @@ export class RemoteDesktopBinarySession {
 
   private present(packet: RemoteDesktopVideoPacket): void {
     if (this.ended || !this.display.accepts(packet.displayIndex)) return;
+    // An in-flight keyframe must not satisfy a pending request for a new decoder start.
+    if (packet.seq <= (this.sink.afterSeq?.() ?? -1)) return;
     if (packet.kind === 'config' && !parseAvcConfiguration(packet.payload)) {
       this.gate.lost(false);
       this.requestRecovery();

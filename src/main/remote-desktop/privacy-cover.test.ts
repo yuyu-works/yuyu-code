@@ -129,6 +129,52 @@ it('covers before allowing a controller to stream', async () => {
   expect(lock).not.toHaveBeenCalled()
 })
 
+it('requires a current cover before operating a locked screen', async () => {
+  const { a, cover, set, state, settings } = setup()
+  settings.privacyLook = 'black'
+  const first = Promise.withResolvers<CoverResult>()
+  set.mockReturnValueOnce(first.promise)
+  cover.lockChanged(true)
+  const open = cover.open(a)
+  expect(cover.canOperate).toBe(false)
+  await tick(3000)
+  await open
+  expect(cover.canOperate).toBe(false)
+  first.resolve(ok)
+  await tick()
+  expect(cover.canOperate).toBe(true)
+  state({ ...ok, ok: false })
+  expect(cover.canOperate).toBe(false)
+  state({ ...ok, displays: [1, 2], inputBlocked: false })
+  expect(cover.canOperate).toBe(true)
+  state({ ...ok, displays: [] })
+  expect(cover.canOperate).toBe(false)
+  cover.lockChanged(false)
+  expect(cover.canOperate).toBe(false)
+})
+
+it('waits for a renewed cover check and honors an explicit opt-out', async () => {
+  const { a, cover, set, state } = setup(false)
+  await cover.open(a)
+  expect(cover.canOperate).toBe(true)
+  cover.request(a, true)
+  expect(cover.canOperate).toBe(false)
+  await tick()
+  expect(cover.canOperate).toBe(true)
+  const renewed = Promise.withResolvers<CoverResult>()
+  set.mockReturnValueOnce(renewed.promise)
+  cover.refresh()
+  expect(cover.canOperate).toBe(false)
+  await tick()
+  state({ ...ok, ok: false })
+  renewed.resolve(ok)
+  await tick()
+  expect(cover.canOperate).toBe(false)
+  cover.request(a, false)
+  await tick()
+  expect(cover.canOperate).toBe(true)
+})
+
 it.each(['view', 'local', 'agent'])('leaves %s connections alone', async (kind) => {
   const { cover, a, set, lock } = setup()
   if (kind === 'view') a.mode = 'view'

@@ -76,6 +76,7 @@ final class RemoteDesktopStream {
 
   let host: HostModel
   @ObservationIgnored let decoder = DeviceDecoder()
+  @ObservationIgnored var onCoverPicture: (() -> Void)?
   /// Stops any in-flight two-finger scroll glide on the canvas.
   @ObservationIgnored var onStopScrollGlide: (() -> Void)?
   /// Flushes any waiting canvas tap or buffered pointer move before an external button or key acts.
@@ -148,6 +149,7 @@ final class RemoteDesktopStream {
   @ObservationIgnored private var privacyTask: Task<Void, Never>?
   private(set) var isTakingOver = false
   var isSwitchingDisplay: Bool { displaySwitch.awaitingFrame }
+  var visiblePicture: Int? { hasRenderedFrame && !isSwitchingDisplay ? displayGeneration : nil }
   /// The computer takes which click in a row one is, so that none has to wait for the next.
   private(set) var countsClicks = false {
     didSet { mouseButtons.countsClicks = countsClicks }
@@ -209,6 +211,7 @@ final class RemoteDesktopStream {
   @ObservationIgnored private var repeatedNotices: Set<String> = []
   @ObservationIgnored private var nextPingId = 1
   @ObservationIgnored private var pendingJpegDecodes = 0
+  @ObservationIgnored private var waitingForLayer: Int?
   @ObservationIgnored private var latestJpegSeq = 0
   @ObservationIgnored private var lastRecovery: ContinuousClock.Instant?
   @ObservationIgnored private var mouseButtons = RemoteDesktopMouseButtons()
@@ -758,6 +761,14 @@ final class RemoteDesktopStream {
 
   /// Shows what the host says, or takes away what is over.
   private func take(_ code: RemoteDesktopNoticeCode, _ rawCode: String, _ message: String) {
+    if code == .screenLocked {
+      displaySwitch.screenLocked()
+      onCoverPicture?()
+      resetDisplayInput()
+      clearPicture()
+      decoder.discardPicture()
+      requestKeyframeRecovery()
+    }
     switch code.effect(on: notice?.code, message: message) {
     case .show: notice = Notice(code: code, rawCode: rawCode, message: message)
     case .showBriefly:
@@ -1421,7 +1432,7 @@ final class RemoteDesktopStream {
         take(code, rawCode, message)
       case .show, .showBriefly:
         toldNotices.insert(rawCode)
-        if repeatedNotices.remove(rawCode) == nil {
+        if repeatedNotices.remove(rawCode) == nil || code == .screenLocked {
           take(code, rawCode, message)
         }
       case .keep:
@@ -1835,9 +1846,8 @@ final class RemoteDesktopStream {
         let decodeMs = (ContinuousClock.now - startedAt) / .milliseconds(1)
         switch outcome {
         case .shown(let size):
-          self.pictureShown()
+          self.videoShown()
           self.updateAverageDecodeMs(decodeMs)
-          self.pictureCame()
           if self.usingJpegFallback {
             self.usingJpegFallback = false
             self.fallbackImage = nil
@@ -1860,6 +1870,30 @@ final class RemoteDesktopStream {
           self.recordLegacyAck(seq: seq, decodeMs: decodeMs)
         }
       }
+    }
+  }
+
+  private func videoShown() {
+    if !displaySwitch.coveredUntilPicture || decoder.layer.isReadyForDisplay {
+      pictureShown()
+      pictureCame()
+      return
+    }
+    let token = displayGeneration
+    guard waitingForLayer != token else { return }
+    waitingForLayer = token
+    Task { [weak self] in
+      for _ in 0..<60 {
+        try? await Task.sleep(for: .milliseconds(16))
+        guard let self, self.displayGeneration == token, self.isSwitchingDisplay else { return }
+        if self.decoder.layer.isReadyForDisplay {
+          self.pictureShown()
+          self.pictureCame()
+          return
+        }
+      }
+      self?.waitingForLayer = nil
+      self?.requestKeyframeRecovery()
     }
   }
 
@@ -2164,12 +2198,16 @@ final class RemoteDesktopStream {
     resetCursorForDisplayChange()
   }
 
-  private func beginDisplaySwitch() {
-    displaySwitch.begin()
+  private func clearPicture() {
     fallbackImage = nil
     usingJpegFallback = false
     pendingJpegDecodes = 0
     gate.lost()
+  }
+
+  private func beginDisplaySwitch() {
+    displaySwitch.begin()
+    clearPicture()
     decoder.reset()
     decoder.layer.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
     // A binary display selection has no reply. Bound the wait for a matching picture,

@@ -16,6 +16,7 @@ import {
   pullRemoteArchiveToPath,
   type FileTransferOpenStreamFn,
 } from './file-transfer'
+import { clipboardPath } from './clipboard-files'
 import { transferFailureOf, type TransferRunOptions } from './transfer-run'
 
 type StartMessage = Extract<MainToRemoteHost, { type: 'remote-host:file-transfer-start' }>
@@ -135,7 +136,7 @@ export class TransferJobs {
           bytesDone: done.bytesWritten,
           bytesTotal: done.bytesWritten,
           state: 'done',
-          savedPath: op.destPath,
+          ...(!clipboardPath(op.path) ? { savedPath: op.destPath } : {}),
         })
       } else {
         const upload =
@@ -150,7 +151,7 @@ export class TransferJobs {
           bytesDone: done.bytesWritten,
           bytesTotal: done.bytesWritten,
           state: 'done',
-          savedPath: done.savedPath,
+          ...(!clipboardPath(op.targetDir) ? { savedPath: done.savedPath } : {}),
         })
       }
     } catch (error) {

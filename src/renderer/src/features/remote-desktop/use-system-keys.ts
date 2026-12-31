@@ -45,7 +45,10 @@ export function watchSystemKeys(
       if (event.type === 'accessibility') needsAccess(true)
       if (event.type === 'stopped') release()
       if (event.type === 'key' && focused()) {
-        sendRemoteDesktopKeyEvent(hostId, event.action, event, { captureShortcuts: true })
+        sendRemoteDesktopKeyEvent(hostId, event.action, event, {
+          captureShortcuts: true,
+          dom: false,
+        })
         sent = true
       }
     })

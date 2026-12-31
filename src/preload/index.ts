@@ -83,15 +83,18 @@ ipcRenderer.on('app:confirm-quit', (_, request: QuitRequest) => {
   send('app:confirm-quit-shown', request.id)
 })
 
-const beforeQuitFlushListeners = new Set<() => Promise<void> | void>()
+const beforeQuitFlushListeners = new Set<() => Promise<boolean | void> | void>()
 ipcRenderer.on('app:flush-before-quit', (_, id: number) => {
-  if (beforeQuitFlushListeners.size === 0) {
-    send('app:flush-before-quit-done', id)
-    return
-  }
-  void Promise.allSettled(
-    [...beforeQuitFlushListeners].map((listener) => Promise.resolve().then(() => listener())),
-  ).finally(() => send('app:flush-before-quit-done', id))
+  send('app:flush-before-quit-started', id)
+  // A slow write must not hide a known failure until main's deadline expires.
+  void Promise.all(
+    [...beforeQuitFlushListeners].map(async (listener) => {
+      if ((await listener()) === false) throw new Error('Pending work was not saved')
+    }),
+  ).then(
+    () => send('app:flush-before-quit-done', id, true),
+    () => send('app:flush-before-quit-done', id, false),
+  )
 })
 
 // A command can arrive before the page subscribes, for example from a notification that
@@ -233,7 +236,7 @@ const api: YuyuApi = {
         beforeQuitFlushListeners.delete(listener)
       }
     },
-    setPendingFlush: (pending) => send('app:set-pending-flush', Boolean(pending)),
+    setPendingFlush: (pending) => send('app:set-pending-flush', pending),
     onCommand: (listener) => {
       commandListeners.add(listener)
       const held = heldCommands
@@ -1050,6 +1053,7 @@ const api: YuyuApi = {
     saveCapture: (device, kind, data) => invoke('devices:save-capture', device, kind, data),
   } as YuyuApi['devices'],
   remoteDesktop: {
+    soundPreference: (hostId, value) => invoke('screen-window:sound', hostId, value),
     request: (method, params) => remoteDesktop.request(method, params),
     onEvent: (listener) => remoteDesktop.onEvent(listener),
     onConnection: (listener) => remoteDesktop.onConnection(listener),
@@ -1058,6 +1062,7 @@ const api: YuyuApi = {
     systemKeys,
   } as YuyuApi['remoteDesktop'],
   screenWindows: {
+    soundReleased: (hostId, requestId) => send('screen-window:sound-released', hostId, requestId),
     list: () => invoke('screen-windows:list'),
     onChanged: subscribe('screen-windows:changed'),
     onOpenFailed: subscribe('screen-window:open-failed'),
@@ -1065,6 +1070,8 @@ const api: YuyuApi = {
     open: (handover) => send('screen-window:open', handover),
     focus: (hostId) => send('screen-window:focus', hostId),
     askBack: (hostId) => send('screen-window:ask-back', hostId),
+    handBack: (hostId, requestId, id, cancel) =>
+      invoke('screen-window:hand-back', hostId, requestId, id, cancel),
     close: (hostId, requestId) => send('screen-window:close', hostId, requestId),
   },
   caret: { usualBlink: () => invoke('caret:usual-blink') },

@@ -1244,14 +1244,46 @@ test('network recovery cancels the old dial and resets backoff', async t => {
   assert.equal(f.link.failures, 0);
 });
 
+for (const reason of ['stopping', 'unavailable', undefined]) {
+  test(`board distinguishes a welcomed host closing (${reason ?? 'transport drop'}) during the next dial`, async t => {
+    const f = await fixture(t);
+    const { store } = openApp();
+    const host = { ...f.host, id: 'h1' };
+    store.connections.set(host.id, f.link);
+    store.syncSelection = () => {};
+    f.link.callbacks.onState = (signal, cause) => store.showHost(host, signal, cause);
+    f.link.callbacks.onRoundMissed = () => store.boardRoundMissed(host.id);
+    let rejectDial;
+    f.dialer.dialDirect = () => new Promise((_, reject) => { rejectDial = reject; });
+    if (reason) await f.rounds[0].send({ type: 'closing', reason });
+    else f.rounds[0].drop();
+    await until(() => rejectDial !== undefined);
+    const status = () => store.boardWork('h1/p').status;
+    assert.equal(f.link.signal, 'reconnecting');
+    assert.equal(status(), reason ? 'lost' : 'connecting');
+    store.hostUpdateTrackersByHost.h1 = { status: { phase: 'restarting' } };
+    assert.equal(status(), 'connecting');
+    delete store.hostUpdateTrackersByHost.h1;
+    rejectDial(new Error('No route'));
+    await until(() => f.link.failures > 0);
+    assert.equal(status(), 'lost');
+    const before = rejectDial;
+    await until(() => rejectDial !== before);
+    assert.equal(status(), 'lost');
+  });
+}
+
 test('the next try is told while the signal still says how the last one ended', async t => {
   const f = await fixture(t);
+  let missed = 0;
+  f.link.callbacks.onRoundMissed = () => { missed++; };
   const dial = f.dialer.dialDirect;
   f.dialer.dialDirect = async () => { throw new Error('No route'); };
   f.rounds[0].drop();
   await until(() => f.link.signal === 'reconnecting');
   f.link.retry();
   await until(() => f.link.signal === 'unreachable');
+  assert.ok(missed > 0);
   assert.ok(f.link.timeToDial > 0 && f.link.timeToDial <= 1000, `tries again in ${f.link.timeToDial} ms`);
 
   f.link.setForeground(false);

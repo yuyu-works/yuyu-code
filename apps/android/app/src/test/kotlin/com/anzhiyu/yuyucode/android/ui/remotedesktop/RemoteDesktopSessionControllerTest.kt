@@ -244,6 +244,7 @@ class RemoteDesktopSessionControllerTest {
         useBinaryTransport: Boolean = true,
         blockedRdRelay: Boolean = false,
         channel: FakeHostChannel = FakeHostChannel(),
+        mainExecutor: (() -> Unit) -> Unit = { it() },
         confirm: suspend (String) -> Boolean = { false },
     ): ControllerHarness {
         val dispatcher = StandardTestDispatcher(testScheduler)
@@ -262,7 +263,7 @@ class RemoteDesktopSessionControllerTest {
             onToast = {},
             confirmRdRelay = confirm,
             remoteTransport = transport,
-            mainExecutor = { it() },
+            mainExecutor = mainExecutor,
             elapsedRealtimeMs = { testScheduler.currentTime },
             elapsedRealtimeNanos = { testScheduler.currentTime * 1_000_000L },
             decoderExecutor = InlineDecoderExecutor(),
@@ -1562,6 +1563,49 @@ class RemoteDesktopSessionControllerTest {
             RemoteDesktopBinaryInbound.Control(RemoteDesktopHostToViewerControl.Notice(code = code, message = message)),
         )
         runCurrent()
+    }
+
+    @Test
+    fun `a lock covers the picture through late render and unlock until a fresh picture arrives`() = runTest {
+        val pending = ArrayDeque<() -> Unit>()
+        var defer = false
+        val h = createHarness(mainExecutor = { if (defer) pending.addLast(it) else it() })
+        try {
+            h.controller.start()
+            runCurrent()
+            val session = h.transport!!.openedSessions.single()
+            bringToLive(session, RemoteDesktopRouteKind.DIRECT)
+            h.controller.pictureCame()
+            assertTrue(h.controller.uiState.value.hasRenderedVideo)
+
+            defer = true
+            h.controller.pictureCame()
+            notify(h, "screen_locked")
+            assertFalse(h.controller.uiState.value.hasRenderedVideo)
+            assertFalse(h.controller.uiState.value.noticeMessage.isNullOrBlank())
+            assertTrue(RemoteDesktopViewerToHostControl.VideoRequestKeyframe in session.sentMessages)
+            pending.removeFirst().invoke()
+            assertFalse(h.controller.uiState.value.hasRenderedVideo)
+
+            session.sentMessages.clear()
+            advanceTimeBy(1_501L)
+            runCurrent()
+            assertTrue(RemoteDesktopViewerToHostControl.VideoRequestKeyframe in session.sentMessages)
+            assertFalse(h.controller.uiState.value.hasRenderedVideo)
+            h.controller.pictureCame()
+            pending.removeFirst().invoke()
+            assertTrue(h.controller.uiState.value.hasRenderedVideo)
+            assertEquals("screen_locked", h.controller.uiState.value.noticeCode)
+
+            notify(h, "screen_locked")
+            notify(h, "screen_unlocked")
+            assertFalse(h.controller.uiState.value.hasRenderedVideo)
+            h.controller.pictureCame()
+            pending.removeFirst().invoke()
+            assertTrue(h.controller.uiState.value.hasRenderedVideo)
+        } finally {
+            h.tearDown()
+        }
     }
 
     @Test

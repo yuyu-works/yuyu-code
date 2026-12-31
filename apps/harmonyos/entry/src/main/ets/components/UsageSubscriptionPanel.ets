@@ -18,6 +18,8 @@ export struct UsageSubscriptionPanel {
   @Prop now: number;
   @Prop refreshing: boolean = false;
   @Prop loginNote: string = '';
+  @Prop drawer: boolean = false;
+  @Prop remaining: string = '';
   @Prop embedded: boolean = false;
   @Prop deviceLogin: boolean = false;
   onLogin: () => void = () => {};
@@ -261,25 +263,82 @@ export struct UsageSubscriptionPanel {
     }
   }
 
-  build() {
+  @Builder
+  private Overview() {
     Column() {
-      if (this.card.subscription || this.card.loginRequired) {
+      if (this.card.subscription && !this.stopped() && !this.card.loginRequired) {
+        Row({ space: 6 }) {
+          Text(this.t('Subscription', '订阅')).fontSize(scaledFont(15.5, this.textSizeIndex)).fontColor(this.palette.ink);
+          Blank();
+          Text(this.card.subscription.date ? subscriptionCopy(this.card, this.now, this.language).heading :
+            this.t('Set expiry date', '填到期日')).fontWeight(FontWeight.Medium).fontColor(this.palette.ink)
+            .fontSize(scaledFont(14.5, this.textSizeIndex)).flexShrink(1);
+          if (this.remaining) {
+            Text(this.remaining).fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.ink3).flexShrink(1);
+          }
+          if (this.editable()) {
+            YuyuIcon({ icon: 'chevron-right', iconSize: 15, tint: this.palette.ink3 });
+          }
+        }.width('100%').constraintSize({ minHeight: 50 }).padding({ top: 6, bottom: 6 })
+          .accessibilityGroup(true).enabled(this.editable()).onClick((): void => this.pick());
+        if (this.pendingDay) {
+          this.DateConfirmation();
+        }
+        Divider().strokeWidth(0.5).color(this.palette.lineSubtle);
+      }
+      Row({ space: 8 }) {
+        Text(this.t('Computer', '电脑')).fontSize(scaledFont(15.5, this.textSizeIndex)).fontColor(this.palette.ink);
+        Text(Array.from(new Set(this.card.places.map(p => p.hostName))).join(this.t(', ', '、')))
+          .fontSize(scaledFont(14.5, this.textSizeIndex)).fontColor(this.palette.ink3).layoutWeight(1).textAlign(TextAlign.End);
+      }.width('100%').constraintSize({ minHeight: 50 }).padding({ top: 6, bottom: 6 }).accessibilityGroup(true);
+      if (subscriptionWebsite(this.card.agentId) && !this.stopped()) {
+        Divider().strokeWidth(0.5).color(this.palette.lineSubtle);
+        Row({ space: 6 }) {
+          Text(this.t('Website', '官网')).fontSize(scaledFont(15.5, this.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1);
+          Text(this.t('Open', '打开')).fontSize(scaledFont(14.5, this.textSizeIndex)).fontColor(this.palette.ink3);
+          YuyuIcon({ icon: 'chevron-right', iconSize: 15, tint: this.palette.ink3 });
+        }.width('100%').constraintSize({ minHeight: 50 }).accessibilityGroup(true).onClick((): void => {
+          openSubscriptionWebsite(this.getUIContext().getHostContext() as common.UIAbilityContext, this.card.agentId, this.language);
+        });
+      }
+    }.width('100%').padding({ left: 16, right: 16 }).backgroundColor(this.palette.card).borderRadius(20);
+  }
+
+  build() {
+    if (this.drawer) {
+      Column({ space: 12 }) {
+        this.Overview();
+        if (this.settings() || this.card.limitsError || this.countLine() || this.failed.length) {
+          this.Settings();
+        }
+      }.width('100%');
+    } else {
+      this.Settings();
+    }
+  }
+
+  @Builder
+  private Settings() {
+    Column() {
+      if (!this.drawer && (this.card.subscription || this.card.loginRequired)) {
         this.Header();
       }
       Column() {
         if (this.settings()) {
-          if (this.soon() && !this.pendingDay) {
+          if (!this.drawer && this.soon() && !this.pendingDay) {
             this.DateConfirmation();
           }
           this.Renewal();
-          if (!this.soon()) {
+          if (this.drawer && !this.pendingDay) {
+            this.DateConfirmation();
+          } else if (!this.drawer && !this.soon()) {
             this.SettingRow(false);
             this.DateConfirmation();
           }
         }
         if (this.stopped() || this.soon()) {
           this.Impact();
-        } else if (subscriptionWebsite(this.card.agentId) && (this.card.subscription || this.card.loginRequired)) {
+        } else if (!this.drawer && subscriptionWebsite(this.card.agentId) && (this.card.subscription || this.card.loginRequired)) {
           this.SettingRow(true);
         }
         if (this.card.limitsError) {

@@ -24,6 +24,7 @@ export type MyTeamDeviceStatus =
   | 'browser'
 
 export type TeamErrorCode =
+  | 'client_upgrade_required'
   | 'keyring_unavailable'
   | 'desktop_only'
   | 'offline_only'
@@ -181,6 +182,8 @@ export interface TeamSummary {
   deviceResetNotices: TeamDeviceResetNotice[]
   method4Confirmation: Method4PreviewConfirmation | null
   connection: TeamConnection
+  /** Only while the running version cannot use this team. */
+  updateRequired?: true
   /** The server has shut this computer out of the team until it is enrolled again. */
   deviceNotAllowed?: boolean
   /** When the server last answered, in ms; null when it never has on this computer. */
@@ -457,7 +460,9 @@ export interface TeamsSnapshot {
    * Whether each server's list of the account's teams came when last asked for. Without `read` a
    * server that has no team in `teams` may still have one.
    */
-  teamLists: Record<string, 'read' | 'failed'>
+  teamLists: Record<string, 'read' | 'failed' | 'update-required'>
+  /** Servers that asked the current account to update before creating a team. */
+  creationUpdates?: string[]
   teams: TeamSummary[]
   byTeamId: Record<string, TeamDetailSnapshot>
 }
@@ -519,11 +524,24 @@ export interface CreateInviteInput {
 
 export interface CreateProjectInput {
   teamId: string
+  /** The desktop editor's account at the time it read the draft. */
+  instanceId?: string
+  myAccountId?: string
+  /** Local identity of this project creation draft. Never part of the server request. */
+  attemptId?: string
   name: string
   description?: string
   enableProjectRecovery: boolean
   recoveryDraftToken?: string
   confirmedGroups?: Array<{ index: number; value: string }>
+}
+
+export interface CreateProjectResult {
+  projectId: string
+  /** This draft already created a project, possibly with different text or recovery. */
+  previous?: true
+  /** This recovery code was not used for the project that was found. */
+  unusedCode?: true
 }
 
 export interface UpdateProjectMetadataInput {
@@ -533,7 +551,13 @@ export interface UpdateProjectMetadataInput {
   description?: string
 }
 
+export type ResourceDraftBase = Pick<DecryptedResourceVersion, 'version' | 'digestHex'>
+
 export interface PublishResourceInput {
+  /** One desktop submission, paired with the editor's final draft read. */
+  checkId?: string
+  /** Local review of the difference against this publication. Never sent to the server. */
+  reviewed?: ResourceDraftBase
   teamId: string
   scope: TeamResourceScope
   projectId?: string | null
@@ -617,6 +641,10 @@ export type LeaveMembershipResult = TeamActionResult<EmptyProjects> & { cleanupP
 
 /** Unsubmitted desktop text only. Recovery, invitation and sign-in fields have no place here. */
 export interface TeamFormFields {
+  /** Shared across windows opening the same project creation draft. */
+  attemptId?: string
+  /** Original publication, retained in encrypted resource drafts across restarts. */
+  base?: ResourceDraftBase
   name: string
   description?: string
   kind?: TeamResourceKind
@@ -634,8 +662,12 @@ export interface TeamFormScope {
 }
 
 export interface TeamFormRequest extends TeamFormScope {
+  /** For a read before publication only. Never stored in the draft. */
+  preflight?: { id: string; values: TeamFormFields }
   /** Omitted to read. A discard compares against the submitted values before removing them. */
   values?: TeamFormFields
+  /** Per edited field, the value seen before editing. Only used by the desktop draft store. */
+  changed?: Partial<TeamFormFields>
   discard?: boolean
 }
 
@@ -647,6 +679,7 @@ export interface TeamsApi {
   setActiveTeam(teamId: string | null): Promise<TeamsSnapshot>
   prepareRecoveryCode(kind: 3 | 4): Promise<TeamActionResult<PreparedRecoveryCode>>
   cancelRecoveryDraft(draftToken: string): Promise<void>
+  /** Writes return the stored fields, or null if skipped. Storage failures reject. */
   formDraft?(input: TeamFormRequest): Promise<TeamFormFields | null>
   createTeam(input: CreateTeamInput): Promise<TeamActionResult<CreateTeamResult>>
   createInvite(input: CreateInviteInput): Promise<TeamActionResult<TeamInviteRecord>>
@@ -753,7 +786,7 @@ export interface TeamsApi {
   replayRestoreHistory(teamId: string): Promise<TeamActionResult<TeamRestoreReport>>
   /** Available in the desktop app only. */
   leave?(input: LeaveMembershipInput): Promise<LeaveMembershipResult>
-  createProject(input: CreateProjectInput): Promise<TeamActionResult<{ projectId: string }>>
+  createProject(input: CreateProjectInput): Promise<TeamActionResult<CreateProjectResult>>
   /** Only the desktop app can publish project details. */
   updateProjectMetadata?(input: UpdateProjectMetadataInput): Promise<TeamActionResult<void>>
   setProjectMemberRole(params: {

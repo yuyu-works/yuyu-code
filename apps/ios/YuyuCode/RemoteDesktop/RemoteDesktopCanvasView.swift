@@ -36,7 +36,7 @@ struct RemoteDesktopCanvasView: UIViewRepresentable {
   let activeDisplayScrollWidth: Double
   let hostIsMacOS: Bool
   let pictureSize: CGSize?
-  let hasPicture: Bool
+  let visiblePicture: Int?
   let fallbackImage: UIImage?
   let usingJpegFallback: Bool
   let cursor: RemoteDesktopCursorState
@@ -67,7 +67,7 @@ struct RemoteDesktopCanvasView: UIViewRepresentable {
       activeDisplayScrollWidth: activeDisplayScrollWidth,
       hostIsMacOS: hostIsMacOS,
       pictureSize: pictureSize,
-      hasPicture: hasPicture,
+      hasPicture: visiblePicture != nil && visiblePicture == stream.visiblePicture,
       fallbackImage: fallbackImage,
       usingJpegFallback: usingJpegFallback,
       cursor: cursor,
@@ -178,9 +178,14 @@ final class RemoteDesktopCanvasUIView: UIView {
   override func didMoveToWindow() {
     super.didMoveToWindow()
     if window != nil {
+      stream.onCoverPicture = { [weak self] in
+        self?.videoContainer.isHidden = true
+        self?.fallbackImageView.image = nil
+      }
       stream.onStopScrollGlide = { [weak self] in self?.stopScrollGlide() }
       stream.onSettleTap = { [weak self] in self?.settleTap() }
     } else {
+      stream.onCoverPicture = nil
       stream.onStopScrollGlide = nil
       stream.onSettleTap = nil
       surfaceGesture.tearDown()

@@ -3,6 +3,11 @@
 // agent host, takes each other host's session on a port of its own, and relays a pairing's
 // progress to whoever opened Add device or Add host.
 
+import {
+  reportClipboardTransfer,
+  ignoreClipboardCancel,
+  clipboardTransferEvent,
+} from './remote-desktop/clipboard-transfers'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { randomBytes } from 'node:crypto'
 import { execFile } from 'node:child_process'
@@ -36,7 +41,7 @@ import {
   type TwoWayTarget,
 } from '@shared/remote/two-way'
 import type { ActiveUserForwardTunnel, DiscoveredLoopbackPort } from '@shared/remote/user-forwards'
-import { pushedAttention } from '@shared/attention'
+import { DeviceNotices } from '@shared/attention'
 import type { BrowserForward } from '@shared/browser'
 import type { DeviceActivity } from '@shared/remote/activity'
 import { LimitActivityScope } from '@shared/remote/limit-activity'
@@ -79,6 +84,7 @@ import {
   type HostPairingState,
   type HostRelayRoute,
   type HostStatus,
+  type HostsStatus,
   type SshAddress,
   type SshManageAction,
   type SshManageResult,
@@ -409,6 +415,7 @@ export class RemoteHost {
   private paired: PairedDevice[] = []
   /** What waits for the user and whether they are at the computer, for each process to start with. */
   private waiting: Record<string, string[]> = {}
+  private readonly notices = new DeviceNotices((notice) => this.toServer(notice))
   private expiry?: Extract<HostToMain, { kind: 'subscription-expiry' }>
   private onlineExpiry?: Extract<MainToRemoteHost, { type: 'remote-host:admin-event' }>
   private liveActivity:
@@ -561,9 +568,17 @@ export class RemoteHost {
     return { hosts: hosts ?? [], knownHosts: hosts === null ? null : this.knownHosts }
   }
 
-  /** How many known hosts belong to another account than the one signed in to now. */
-  get otherAccountHosts(): number {
-    return this.hostList?.filter(folded).length ?? 0
+  /** Identify a change of account only for computers visible in the preceding list. */
+  listStatus(
+    previous?: ReadonlyMap<string, string> | null,
+  ): Pick<HostsStatus, 'hosts' | 'otherAccount' | 'newlyFolded'> {
+    const hidden = this.knownHosts.filter(folded)
+    const newlyFolded = hidden.filter((h) => previous?.has(h.id)).map((h) => h.id)
+    return {
+      hosts: this.hosts,
+      otherAccount: hidden.length,
+      ...(newlyFolded.length ? { newlyFolded } : {}),
+    }
   }
 
   /** Latest client-side relay selection snapshot from the remote host, retained while idle. */
@@ -588,7 +603,10 @@ export class RemoteHost {
   /** Serves devices while the setting is on; the changes apply in the order they come. */
   setEnabled(enabled: boolean): Promise<void> {
     this.enabled = enabled
-    if (!enabled) this.liveActivity = null
+    if (!enabled) {
+      this.liveActivity = null
+      this.notices.clear()
+    }
     return this.reconcile()
   }
 
@@ -835,6 +853,8 @@ export class RemoteHost {
 
   /** 取消正在进行的内置文件/目录传输任务。 */
   cancelFileTransfer(transferId: string): void {
+    if (ignoreClipboardCancel(transferId)) return
+    reportClipboardTransfer({ id: transferId, state: 'cancelled' })
     this.fileTransfers.delete(transferId)
     this.host?.post({ type: 'remote-host:file-transfer-cancel', transferId })
   }
@@ -1012,6 +1032,7 @@ export class RemoteHost {
     for (const pending of this.reapprovals.values()) pending.answer(false)
     this.host?.post({ type: 'remote-host:account', account, daemonEpoch: this.daemonEpoch })
     if (!switched) return
+    this.notices.clear()
     this.onlineExpiry = undefined
     this.awaitingRelayProbe = false
     this.unmeasuredRelayNodes = undefined
@@ -1297,8 +1318,7 @@ export class RemoteHost {
   attention(message: Extract<HostToMain, { type: 'host:attention' }>): void {
     if (message.kind === 'subscription-expiry')
       this.expiry = message.items.length ? message : undefined
-    const attention = pushedAttention(message)
-    if (attention) this.toServer({ type: 'remote-host:attention', attention })
+    if (this.enabled) this.notices.send(message)
   }
 
   /** What waits for the user now, by session. */
@@ -1313,6 +1333,7 @@ export class RemoteHost {
   ): void {
     if (!this.enabled) return
     this.liveActivity = this.limitScope.apply(activity, this.account)
+    this.notices.update(this.liveActivity)
     this.host?.post({ type: 'remote-host:live-activity', activity: this.liveActivity })
   }
 
@@ -2580,6 +2601,7 @@ export class RemoteHost {
       case 'remote-host:status':
         if (this.host === host && this.serving && isRemoteHostStatus(message.status)) {
           const prevKey = this.ownKey
+          if (this.enabled) this.notices.flush()
           if (!this.latest && this.expiry) this.attention(this.expiry)
           if (!this.latest && this.onlineExpiry) host.post(this.onlineExpiry)
           this.latest = message.status
@@ -2711,8 +2733,16 @@ export class RemoteHost {
         break
       case 'remote-host:file-transfer-event':
         if (this.host === host && message.item) {
-          if (message.item.state === 'done') this.fileTransfers.delete(message.item.id)
-          this.deps.fileTransferEvent?.(message.item)
+          const item = message.item
+          if (item.state === 'done') this.fileTransfers.delete(item.id)
+          if (
+            !clipboardTransferEvent(item, (update) => {
+              if (update.retryable === false || update.state === 'cancelled')
+                this.fileTransfers.delete(update.id)
+              this.deps.fileTransferEvent?.(update)
+            })
+          )
+            this.deps.fileTransferEvent?.(item)
         }
         break
       case 'remote-host:sync-peer-notify':

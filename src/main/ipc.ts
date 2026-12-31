@@ -230,7 +230,9 @@ import {
   mergeSettings,
   validateSettingsPatch,
 } from './settings-schema'
+import { registerFileClipboard } from './remote-desktop/file-clipboard-system'
 import { registerPageClipboardIpc } from './remote-desktop/clipboard'
+import { SCREEN_CHANNELS } from './remote-desktop/screen-channels'
 import { registerScreenWindowIpc, type ScreenWindows } from './remote-desktop/screen-windows'
 import { launchSystemKeys, SystemKeyCapture } from './remote-desktop/system-keys'
 import { createLocalOwnerGuard, registerDeviceKeyIpc } from './device-key-approval'
@@ -496,27 +498,6 @@ const PANEL_CHANNELS = new Set<string>([
   'tray:save-widgets',
   'tray:limits-due',
   'tray:host-agents',
-])
-
-// What the page of a window that shows a computer's screen may call: the look and the language, the
-// connection to a computer, and its own window.
-const SCREEN_CHANNELS = new Set<string>([
-  'settings:get',
-  'themes:get',
-  'themes:read-css',
-  'themes:read-components',
-  'remote-desktop:open-viewer',
-  'remote-desktop:read-clipboard',
-  'remote-desktop:write-clipboard',
-  'remote-desktop:system-keys',
-  'remote-desktop:open-accessibility',
-  'screen-window:target',
-  'screen-window:needs-consent',
-  'screen-window:taken',
-  'screen-window:failed',
-  'screen-window:last-frame',
-  'screen-window:give-back',
-  'screen-window:close-own',
 ])
 
 /** The panel is told by its window, since a page can change its URL with history.pushState. */
@@ -1227,16 +1208,16 @@ export function registerIpcHandlers({
     return new Uint8Array(image.toPNG({ scaleFactor: Math.max(1, ...image.getScaleFactors()) }))
   })
 
-  handle('app:respond-quit', 2, (_, id, answer) => {
+  handle('app:respond-quit', 2, ({ event }, id, answer) => {
+    if (!Number.isSafeInteger(id)) throw new Error('Invalid quit request id')
     if (
-      !Number.isSafeInteger(id) ||
-      (typeof answer !== 'boolean' && answer !== 'background' && answer !== 'when-idle')
-    ) {
-      throw new Error(
-        '"app:respond-quit" takes a request id and a boolean, "background" or "when-idle"',
-      )
-    }
-    quit.respond(id as number, answer)
+      typeof answer !== 'boolean' &&
+      answer !== 'save' &&
+      answer !== 'background' &&
+      answer !== 'when-idle'
+    )
+      throw new Error('Invalid quit answer')
+    quit.respond(id as number, answer, event.sender)
   })
 
   handle('app:restart', 0, () => {
@@ -1962,9 +1943,9 @@ export function registerIpcHandlers({
   handle('teams:set-active', 1, (_, teamId) =>
     requireTeams().setActiveTeam(teamId === null ? null : parseUuidField(teamId, 'teamId')),
   )
-  handle('teams:form-draft', 1, (_, raw) => {
+  handle('teams:form-draft', 1, ({ event }, raw) => {
     const input = parseTeamFormRequest(raw)
-    return requireTeams(input.form === 'team' ? 'create' : undefined).formDraft(input)
+    return requireTeams(input.form === 'team' ? 'create' : undefined).formDraft(input, event.sender)
   })
   handle('teams:prepare-recovery-code', 1, (_, kind) => {
     if (kind !== 3 && kind !== 4) throw new TypeError('Recovery code kind must be 3 or 4')
@@ -2088,9 +2069,9 @@ export function registerIpcHandlers({
     const input = parseLeaveInput(rawInput)
     return onTeam(input.teamId, (teams) => teams.leave(input))
   })
-  handle('teams:project-create', 1, (_, rawInput) => {
+  handle('teams:project-create', 1, ({ event }, rawInput) => {
     const input = parseCreateProjectInput(rawInput)
-    return onTeam(input.teamId, (teams) => teams.createProject(input))
+    return onTeam(input.teamId, (teams) => teams.createProject(input, event.sender))
   })
   handle('teams:project-update', 1, (_, rawInput) => {
     const input = parseUpdateProjectMetadataInput(rawInput)
@@ -2133,9 +2114,9 @@ export function registerIpcHandlers({
     const projectId = parseUuidField(rawProjectId, 'projectId')
     return onTeam(rawTeamId, (teams, teamId) => teams.unbindLocalRepoFolder(teamId, projectId))
   })
-  handle('teams:resource-publish', 1, (_, rawInput) => {
+  handle('teams:resource-publish', 1, ({ event }, rawInput) => {
     const input = parsePublishResourceInput(rawInput)
-    return onTeam(input.teamId, (teams) => teams.publishResourceVersion(input))
+    return onTeam(input.teamId, (teams) => teams.publishResourceVersion(input, event.sender))
   })
   handle('teams:resource-activate', 1, (_, rawParams) => {
     const params = parseActivateProjectResourcesInput(rawParams)
@@ -2285,7 +2266,6 @@ export function registerIpcHandlers({
     }
     return inspectLocalSshKeyFile(filePath)
   })
-
   handle('remote:status', 0, () => remoteStatus())
   // Each code belongs to the page that opened it, which alone hears it and answers it.
   const codeOwners = new PageOwners<WebContents>((id) => remoteHost.closePairing(id))
@@ -3245,6 +3225,7 @@ export function registerIpcHandlers({
     )
   })
   registerPageClipboardIpc(handle, clipboard)
+  registerFileClipboard(handle, remoteHost)
   const keys = new SystemKeyCapture(
     process.platform,
     () => launchSystemKeys(app),
@@ -3264,7 +3245,6 @@ export function registerIpcHandlers({
   })
 
   registerQuitConfirmationIpc(on, quit)
-
   on('app:set-unsaved', (event, files) => {
     const valid = unsavedFiles(files)
     if (valid) quit.setUnsaved(event.sender, valid)
@@ -3278,7 +3258,8 @@ export function registerIpcHandlers({
   })
 
   on('app:set-pending-flush', (event, pending) => {
-    if (typeof pending === 'boolean') quit.setPendingFlush(event.sender, pending)
+    if (typeof pending === 'boolean' || pending === 'background')
+      quit.setPendingFlush(event.sender, pending)
     else log.warn('Rejected "app:set-pending-flush" with invalid pending flag')
   })
 

@@ -23,7 +23,7 @@ export class DesktopCaptureClock {
 
 export class DisplayInterruption {
   readonly asleep: boolean;
-  readonly queuedBefore: number;
+  queuedBefore: number;
   readonly cutoffUs?: number;
   readonly untimedAfterMs: number;
   awaitingDraw = false;

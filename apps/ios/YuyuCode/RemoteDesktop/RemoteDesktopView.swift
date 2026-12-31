@@ -143,7 +143,7 @@ struct RemoteDesktopView: View {
         activeDisplayScrollWidth: stream.activeDisplayScrollWidth,
         hostIsMacOS: stream.hostIsMacOS,
         pictureSize: stream.pictureSize,
-        hasPicture: stream.hasRenderedFrame && !stream.isSwitchingDisplay,
+        visiblePicture: stream.visiblePicture,
         fallbackImage: stream.fallbackImage,
         usingJpegFallback: stream.usingJpegFallback,
         cursor: stream.cursor,

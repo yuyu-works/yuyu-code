@@ -89,24 +89,37 @@ it('limits the list without presenting an incomplete patch as exportable', async
 })
 
 describe.skipIf(process.platform === 'win32')('slow Git startup', () => {
-  let expected: Awaited<ReturnType<typeof readCopyChanges>>
-  beforeEach(async () => {
-    for (let i = 0; i < 50; i++) write('saved ' + i, 'version ' + i)
+  it('reads files in parallel with at most six Git processes and preserves order', async () => {
+    for (let i = 0; i < 12; i++) write('saved ' + i, 'version ' + i)
     git('add', '.')
     git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'save')
-    for (let i = 0; i < 50; i++) write('pending ' + i, 'draft ' + i)
-    expected = await readCopyChanges(dir, id)
-    expect(expected.fileCount).toBe(100)
-    writeFileSync(join(dir, 'git'), '#!/bin/sh\nsleep 0.15\nPATH="${PATH#*:}"\nexec git "$@"\n', {
-      mode: 0o755,
-    })
-  })
+    for (let i = 0; i < 12; i++) write('pending ' + i, 'draft ' + i)
+    const expected = await readCopyChanges(dir, id)
+    expect(expected.fileCount).toBe(24)
 
-  // Give the delayed read its own deadline, excluding setup and the reference patch.
-  it('reads 100 files in order within ten seconds', async () => {
+    const script = [
+      '#!/bin/sh',
+      'echo start >> "$0.log"',
+      'sleep 0.15',
+      'PATH="${PATH#*:}" git "$@"',
+      'status=$?',
+      'echo end >> "$0.log"',
+      'exit "$status"',
+    ].join('\n')
+    writeFileSync(join(dir, 'git'), script, { mode: 0o755 })
     const actual = await readCopyChanges(dir, id, dir + ':' + process.env.PATH)
+
+    let running = 0
+    let peak = 0
+    for (const event of readFileSync(join(dir, 'git.log'), 'utf8').trim().split('\n')) {
+      running += event === 'start' ? 1 : -1
+      peak = Math.max(peak, running)
+    }
+    expect(running).toBe(0)
+    expect(peak).toBeGreaterThan(1)
+    expect(peak).toBeLessThanOrEqual(6)
     expect(actual.committed).toEqual(expected.committed)
     expect(actual.pending).toEqual(expected.pending)
     expect(Buffer.from(actual.patch!)).toEqual(Buffer.from(expected.patch!))
-  }, 10_000)
+  }, 60_000)
 })

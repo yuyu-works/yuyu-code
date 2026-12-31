@@ -73,9 +73,11 @@ extension View {
   /// whether it stands at its tall height; `dragLocked` pauses the sheet's pull gesture while a
   /// row inside it is being dragged to reorder.
   func drawerHeight(
-    _ height: DrawerHeight, pulledUp: Binding<Bool>? = nil, dragLocked: Bool = false, fill: Color = Palette.desk
+    _ height: DrawerHeight, pulledUp: Binding<Bool>? = nil, dragLocked: Bool = false, fill: Color = Palette.desk,
+    cornerRadius: CGFloat = 38, handleTop: CGFloat = 5
   ) -> some View {
-    modifier(DrawerBody(size: height, given: pulledUp, dragLocked: dragLocked, fill: fill))
+    modifier(DrawerBody(size: height, given: pulledUp, dragLocked: dragLocked, fill: fill,
+      cornerRadius: cornerRadius, handleTop: handleTop))
   }
 
   /// Blocks tapping outside, pressing Escape, or pulling down to dismiss a custom `.drawer(...)`.
@@ -236,6 +238,8 @@ private struct DrawerBody: ViewModifier {
   let given: Binding<Bool>?
   let dragLocked: Bool
   let fill: Color
+  let cornerRadius: CGFloat
+  let handleTop: CGFloat
   @Environment(\.putAway) private var putAway
   @Environment(\.drawerStage) private var stage
   @Environment(\.colorScheme) private var scheme
@@ -264,7 +268,7 @@ private struct DrawerBody: ViewModifier {
   }
 
   func body(content: Content) -> some View {
-    let radius: CGFloat = stage.card ? 30 : 38
+    let radius: CGFloat = stage.card ? 30 : cornerRadius
     let shape = UnevenRoundedRectangle(
       topLeadingRadius: radius, bottomLeadingRadius: stage.card ? radius : 0,
       bottomTrailingRadius: stage.card ? radius : 0, topTrailingRadius: radius, style: .continuous)
@@ -274,7 +278,7 @@ private struct DrawerBody: ViewModifier {
       .background(fill)
       .overlay(alignment: .top) {
         if !stage.card {
-          DrawerHandle().frame(width: 36, height: 5).padding(.top, 5)
+          DrawerHandle().frame(width: 36, height: 5).padding(.top, handleTop)
             .allowsHitTesting(false)
         }
       }
