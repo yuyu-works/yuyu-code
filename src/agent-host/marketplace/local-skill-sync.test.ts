@@ -176,6 +176,30 @@ describe('a local skill updated by another computer', () => {
     },
   )
 
+  it.each(['alpha.zip', 'kit.ZIP/alpha'])(
+    'keeps a pull when the real folder %s returns after an offline sync',
+    async (relative) => {
+      const service = makeService()
+      const drive = path.join(root, 'drive')
+      const folder = await put(path.join(drive, relative), { 'SKILL.md': md('alpha') })
+      kept = [await service.add({ kind: 'local', path: folder })]
+      await rename(drive, drive + '-away')
+      await receive(service)
+      expect.soft(await stateOf(service)).toEqual({ state: 'missing' })
+      if (relative.includes('/')) await service.reloadSkill(kept[0]!.id, save)
+      await rename(drive + '-away', drive)
+
+      const next = makeService()
+      if (relative.includes('/')) expect.soft(await stateOf(next)).toEqual({ state: 'same' })
+      expect.soft(await syncOne(next)).toMatchObject({ status: 'same' })
+      expect(await read(next)).toContain('From another computer.')
+      await put(folder, { 'SKILL.md': md('alpha', 'New source.') })
+      expect(await stateOf(next)).toEqual({ state: 'changed' })
+      expect(await syncOne(next)).toMatchObject({ status: 'synced' })
+      expect(await read(next)).toContain('New source.')
+    },
+  )
+
   it.each(['reinstall', 'reload'])(
     'discards the previous record on an explicit %s from the available source',
     async (action) => {

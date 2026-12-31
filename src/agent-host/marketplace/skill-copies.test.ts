@@ -92,6 +92,8 @@ describe('skills in a .zip', () => {
 
     const skill = await service.add({ kind: 'local', path: preview.path })
     expect(skill).toMatchObject({ name: 'demo', source: 'local', origin: archive })
+    kept.push(skill)
+    expect((await service.localSources()).sources).toEqual({})
     expect(await stored(skill)).toContain('Checked')
     expect(await stored(skill, 'scripts/run.sh')).toContain('checked')
     expect(await left()).toEqual([])
@@ -161,6 +163,8 @@ describe('skills in a .zip', () => {
     const [one, two] = items.filter((item) => item.valid).map((item) => item.localPath!)
     const first = await service.add({ kind: 'local', path: one! })
     expect(first.origin).toBe(path.join(archive, 'skills', 'one'))
+    kept.push(first)
+    expect((await service.localSources()).sources).toEqual({})
     expect(await left()).toHaveLength(1)
     expect((await service.add({ kind: 'local', path: two! })).name).toBe('two')
     expect(await left()).toEqual([])

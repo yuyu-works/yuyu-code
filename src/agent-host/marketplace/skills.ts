@@ -122,7 +122,7 @@ import {
   type SkillsCatalogFile,
 } from './skill-catalog-file'
 import { recoverSkillFolders, writeSyncedFiles } from './skill-folders'
-import { matchesSyncedSource, saveSourceDigest } from './skill-source'
+import { hasSourceDigest, matchesSyncedSource, saveSourceDigest, sourceState } from './skill-source'
 import {
   SkillDownloads,
   copyFolder,
@@ -169,8 +169,6 @@ const COMPARES_AT_ONCE = 2
 /** How much of a source's digest its copy's folder is named after; the rest of the name is random. */
 const COPY_DIGEST = 12
 const COPY_RANDOM_BYTES = 2
-/** An archive, or a folder inside one, that a skill was added from. */
-const ARCHIVE_ORIGIN = /\.zip(?:[\\/]|$)/i
 /** Claude Code's plugins that link synced copies, by the copies they link. */
 const COPIES_PLUGIN = /-v[0-9a-f]{12}(-kettu)?$/
 /** A plugin of what a Bot's or a project's sessions get, written again when one starts. */
@@ -846,7 +844,7 @@ export class MarketSkillsService {
       await writeSyncedFiles(path.join(partial, name), files)
       await keepUnsyncedFiles(path.join(target, name), path.join(partial, name))
       if (current?.name === name && current.source === 'local') {
-        const state = await this.sourceState(current).catch(() => 'unreadable')
+        const state = await sourceState(this.store, current).catch(() => 'unreadable')
         if (state !== 'none') {
           const source = state === 'there' ? await this.readSource(current).catch(() => null) : null
           await saveSourceDigest(partial, source?.digest ?? 'pending')
@@ -1166,7 +1164,7 @@ export class MarketSkillsService {
     if (!current) {
       throw new HostError('not_found', t('marketSkills.noSuchSkill', { name: id }))
     }
-    const state = await this.sourceState(current)
+    const state = await sourceState(this.store, current)
     if (state === 'there') {
       return this.changeSkill(id, async () => {
         const read = await this.readSource(current)
@@ -1206,33 +1204,13 @@ export class MarketSkillsService {
       const info = skillInfo(skillText(files), current.name)
       reloaded = { ...current, name: info.name, description: info.description }
     }
-    if (state === 'missing' || current.copy !== undefined) {
+    if (state === 'missing' || state === 'unknown' || current.copy !== undefined) {
       // Preserve the source record while offline and any copy in use by a session.
       await this.changeSkill(id, async () => save?.(reloaded))
       return reloaded
     }
     await this.keep(current.id, reloaded.name, finalFiles, { save: () => save?.(reloaded) })
     return reloaded
-  }
-
-  /**
-   * Whether the skill has a local source folder to compare with, and whether it is there. None for
-   * one added from an archive, or whose folder is Kettu's own, as a skill synced from the user's
-   * other computers has.
-   */
-  private async sourceState(skill: MarketSkill): Promise<'none' | 'there' | 'missing'> {
-    if (skill.source !== 'local') return 'none'
-    const inStore = path.relative(this.store, path.resolve(skill.origin))
-    if (!inStore.startsWith('..') && !path.isAbsolute(inStore)) return 'none'
-    let info
-    try {
-      info = await stat(skill.origin)
-    } catch (error) {
-      const { code } = error as NodeJS.ErrnoException
-      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error
-    }
-    if (info?.isDirectory()) return 'there'
-    return ARCHIVE_ORIGIN.test(skill.origin) ? 'none' : 'missing'
   }
 
   /** A skill's local source, read whole and checked as it was when it was added. */
@@ -1275,9 +1253,10 @@ export class MarketSkillsService {
 
   private async compareSource(skill: MarketSkill): Promise<LocalSkillSource | null> {
     try {
-      const state = await this.sourceState(skill)
+      const state = await sourceState(this.store, skill)
       if (state === 'none') return null
-      if (state === 'missing') return { state: 'missing' }
+      if (state === 'unknown' && !(await hasSourceDigest(this.managedSkillDir(skill)))) return null
+      if (state !== 'there') return { state: 'missing' }
       const source = await this.readSource(skill)
       return { state: (await this.matches(skill, source)) ? 'same' : 'changed' }
     } catch (error) {
@@ -1315,7 +1294,7 @@ export class MarketSkillsService {
   ): Promise<LocalSkillSyncResult> {
     const current = this.deps.settings().find((skill) => skill.id === id)
     if (!current) throw new HostError('not_found', t('marketSkills.noSuchSkill', { name: id }))
-    const state = await this.sourceState(current)
+    const state = await sourceState(this.store, current)
     if (state !== 'there') {
       throw new HostError('not_found', t('marketSkills.sourceMissing', { folder: current.origin }))
     }
