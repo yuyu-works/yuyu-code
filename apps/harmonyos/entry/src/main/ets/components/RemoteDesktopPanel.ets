@@ -387,12 +387,14 @@ export struct RemoteDesktopPanel {
     Row({ space: SHORTCUT_GAP }) {
       this.Shortcut('KeyC', this.copy().copy);
       if (this.canPasteImage) {
-        PasteButton({ text: PasteDescription.PASTE, buttonType: ButtonType.Normal })
-          .layoutWeight(1).height(48).fontSize(13).maxFontScale(this.shortcutScale()).fontColor(this.palette.ink)
-          .borderRadius(13).backgroundColor(this.palette.raised)
-          .onClick((_event: ClickEvent, result: PasteButtonOnClickResult): void => {
-            this.pasteResult(result);
-          });
+        Row() {
+          PasteButton({ text: PasteDescription.PASTE, buttonType: ButtonType.Normal })
+            .width('100%').height(48).fontSize(13).maxFontScale(this.shortcutScale()).fontColor(this.palette.ink)
+            .borderRadius(13).backgroundColor(this.palette.raised)
+            .onClick((_event: ClickEvent, result: PasteButtonOnClickResult): void => {
+              this.pasteResult(result);
+            });
+        }.layoutWeight(1);
       } else {
         this.Shortcut('KeyV', this.copy().paste);
       }

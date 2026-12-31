@@ -72,7 +72,7 @@ export struct RemoteDesktopCanvas {
   @Prop @Watch('paintPointer') cursorShape: DesktopCursorShape = 'arrow';
   @Prop @Watch('resetView') resetId: number = 0;
   @Prop @Watch('layoutVideo') viewId: number = 0;
-  onLayout: (id: number) => void = () => {};
+  onVideoLayout: (id: number) => void = () => {};
   onInput: (event: RemoteDesktopInputEvent, releaseOnly: boolean) => void = (): void => {};
   onRelease: (lostFocus: boolean) => void = (_lostFocus: boolean): void => {};
   onKeyboardFocus: () => void = (): void => {};
@@ -142,7 +142,7 @@ export struct RemoteDesktopCanvas {
     this.gestures.layout(this.areaWidth, this.areaHeight, this.videoSize.width, this.videoSize.height,
       this.free, this.mouseArea, this.mouseBar);
     this.picture = this.gestures.picture;
-    if (this.hasVideo()) this.onLayout(this.viewId);
+    if (this.hasVideo()) this.onVideoLayout(this.viewId);
     this.syncSystemCursor(true);
   }
 

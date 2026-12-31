@@ -1497,7 +1497,7 @@ struct DesktopStage {
           },
           onToggleChrome: (): void => this.toggleChrome(),
           viewId: this.viewId,
-          onLayout: (id: number): void => {
+          onVideoLayout: (id: number): void => {
             if (this.info.hasPicture && this.gestures && id === this.viewId && id !== this.appliedView) {
               this.appliedView = id;
               this.gestures.restore(this.choices.view);
