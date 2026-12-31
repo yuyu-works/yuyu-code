@@ -6070,10 +6070,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) throw new Error('Host is offline');
     const res = await client.call(client.wire.removeTaskWorktree(taskId, lane, inspected));
-    if (res.taskView !== undefined) {
-      this.upsertTask(res.taskView.summary);
-      this.upsertTaskView(hostId, res.taskView);
-    }
+    // HostSessions already published the update. A deletion may have arrived since.
     return res.taskWorktreeRemoved ?? { kept: [], saved: [] };
   }
 

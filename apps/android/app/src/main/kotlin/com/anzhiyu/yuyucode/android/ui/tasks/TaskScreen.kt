@@ -285,9 +285,9 @@ fun TaskScreen(
     val scroll = remember(taskRef) { ScrollState(left?.scroll ?: 0) }
 
     fun show(next: TaskView) {
+        if (gone || deleted) return
         view = next
         failure = null
-        gone = false
         store.saveView(taskRef, next)
     }
 
@@ -776,7 +776,8 @@ fun TaskScreen(
                                 )
                                 WorkflowLeftovers(shown, opener) { kept ->
                                     app.worktreeQuestions.askAboutTask(
-                                        host = host, task = shown, kept = kept, updated = ::show,
+                                        host = host, task = shown, kept = kept,
+                                        updated = { next -> if (next == null) vanish() else show(next) },
                                         done = { said -> said?.let { app.showToast(it) } },
                                     )
                                 }

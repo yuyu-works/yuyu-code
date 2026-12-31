@@ -392,6 +392,30 @@ function handedOver(steps, more = {}) {
   return { ...said, summary, view, store, page, note };
 }
 
+test('a task page goes back once when the computer removes the displayed task', () => {
+  const { page, store } = handedOver([]);
+  let backs = 0;
+  page.onBack = () => { backs++; };
+  store.taskViewFor = () => undefined;
+  page.follow();
+  assert.equal(backs, 0);
+  store.tasks = [];
+  page.follow();
+  page.follow();
+  assert.equal(backs, 1);
+  page.aboutToDisappear();
+});
+
+test('a deletion while the task detail is still loading goes back from the summary', () => {
+  const { page, store } = handedOver([], { taskViewFor: () => undefined });
+  let backs = 0;
+  page.onBack = () => { backs++; };
+  store.tasks = [];
+  page.follow();
+  assert.equal(backs, 1);
+  page.aboutToDisappear();
+});
+
 test('a linked task defaults to its steps and keeps what is half typed when they move on', async () => {
   const build = { id: 'build', state: 'running', sessionId: 'build', name: 'Build', rounds: 1 };
   const { TaskScreen } = load('pages/TaskScreen.ets',

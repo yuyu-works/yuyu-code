@@ -27,7 +27,7 @@ final class TaskPageModel {
   }
 
   /// The task's row, which the list keeps current, else the view's.
-  var summary: TaskSummary? { host.tasks[taskId] ?? view?.summary }
+  var summary: TaskSummary? { removed ? nil : host.tasks[taskId] ?? view?.summary }
 
   /// Reads the task, then follows its events and the connection while the page shows.
   func start() async {
@@ -53,19 +53,28 @@ final class TaskPageModel {
   }
 
   func read() async {
-    guard host.state.isConnected else { return }
+    guard !removed, host.state.isConnected else { return }
     do {
-      view = try await host.client.task(taskId)
+      let next = try await host.client.task(taskId)
+      guard !removed else { return }
+      view = next
       failure = nil
       await host.loadTaskSessions(taskId)
     } catch let error as HostRequestError where error.code == "not_found" {
-      removed = true
+      markRemoved()
     } catch {
       if view == nil { failure = error.localizedDescription }
     }
   }
 
+  private func markRemoved() {
+    // Keep the removed page under the worktree drawer until its receipt has been read.
+    view = nil
+    removed = true
+  }
+
   private func receive(_ json: JSONValue) {
+    guard !removed else { return }
     switch json["type"]?.stringValue {
     case "task.changed":
       guard let next = try? (json["task"] ?? .null).decode(as: TaskView.self), next.id == taskId else { return }
@@ -74,7 +83,7 @@ final class TaskPageModel {
       // A step that started has a session the lists do not have yet.
       if !started.isEmpty { Task { await host.loadTaskSessions(taskId) } }
     case "task.removed":
-      if json["taskId"]?.stringValue == taskId { removed = true }
+      if json["taskId"]?.stringValue == taskId { markRemoved() }
     default: break
     }
   }
@@ -88,6 +97,7 @@ final class TaskPageModel {
     defer { busy = false }
     do {
       let next = try await request(host.client)
+      guard !removed else { return false }
       view = next
       host.applyTaskSummary(next.summary)
       return true
@@ -134,8 +144,15 @@ final class TaskPageModel {
       removal: WorktreeRemoval {
         try await host.client.inspectTaskWorktree(taskId: id, lane: kept.lane)
       } remove: { [weak self] shown in
+        let listed = host.tasks[id] != nil
         let result = try await host.client.removeTaskWorktree(taskId: id, lane: kept.lane, inspected: shown)
-        self?.view = result.task
+        let gone = self?.removed == true || (listed && host.tasks[id] == nil)
+        if let next = result.currentTask(removedLocally: gone) {
+          self?.view = next
+        } else {
+          if result.taskRemoved == true && !gone { host.applyTaskRemoval(id) }
+          self?.markRemoved()
+        }
         let left = result.kept ?? []
         // Only close the worktree's terminals after the host confirms the worktree was removed.
         if left.isEmpty {
@@ -164,7 +181,9 @@ final class TaskPageModel {
   ) async -> Bool {
     // A second tap comes after the step stopped waiting, or finds its answer on the way.
     guard !removed, let shown = view, let need = TaskDock.needs(shown).first(where: matches) else { return false }
-    switch await host.send(taskId, host.stepKey(taskId, need), expected: expected ?? shown, request) {
+    let result = await host.send(taskId, host.stepKey(taskId, need), expected: expected ?? shown, request)
+    guard !removed else { return false }
+    switch result {
     case .sent(let next):
       view = next
       return true
@@ -249,7 +268,8 @@ final class TaskPageModel {
   func addNote(_ text: String, requestId: String) async throws {
     busy = true
     defer { busy = false }
-    view = try await host.client.addTaskNote(taskId, text: text, requestId: requestId)
+    let next = try await host.client.addTaskNote(taskId, text: text, requestId: requestId)
+    if !removed { view = next }
   }
 }
 

@@ -817,6 +817,7 @@ interface PendingRequest {
   welcomeGeneration?: number;
   onRetryAck?: (failureRevision: number) => void;
   acceptTaskDelete?: () => boolean;
+  taskRemoved?: boolean;
 }
 
 interface WireThread {
@@ -5409,12 +5410,7 @@ export class LiveSessions {
         return taskView !== undefined ? { taskChanged, taskView } : { taskChanged };
       }
       if (event.type === 'task.removed') {
-        const taskId = text(event.taskId);
-        if (taskId.length === 0) return {};
-        const dropped = this.dropTaskStepSessions((id: string): boolean => id === taskId);
-        return dropped.length > 0
-          ? { taskRemovedId: taskId, taskSessions: this.partitionedLists().taskSessions, removedSessionIds: dropped }
-          : { taskRemovedId: taskId };
+        return this.taskRemovalUpdate(text(event.taskId));
       }
       if (event.type === 'attention') {
         const hostAttention = parseHostAttentionEvent(event);
@@ -5960,10 +5956,16 @@ export class LiveSessions {
     }
     if (request.method === 'tasks.removeWorktree') {
       const raw = object(result);
-      const taskView = parseTaskView(raw.task, this.hostId, this.hostName);
       const taskWorktreeRemoved: TaskWorktreeRemoved = {
         kept: parseWorktreeHolds(raw.kept), saved: parseWorktreeSaved(raw.saved),
       };
+      if (pending.taskRemoved) return { taskWorktreeRemoved };
+      if (raw.taskRemoved === true) {
+        const update = this.taskRemovalUpdate(text(request.params?.taskId));
+        update.taskWorktreeRemoved = taskWorktreeRemoved;
+        return update;
+      }
+      const taskView = parseTaskView(raw.task, this.hostId, this.hostName);
       return taskView !== undefined
         ? { taskView, taskChanged: taskView.summary, taskWorktreeRemoved } : { taskWorktreeRemoved };
     }
@@ -6008,12 +6010,7 @@ export class LiveSessions {
     if (request.method === 'tasks.delete') {
       // This response updates the task and its steps before the caller resumes.
       if (pending.acceptTaskDelete && !pending.acceptTaskDelete()) return {};
-      const taskId = text(request.params?.taskId);
-      if (taskId.length === 0) return {};
-      const dropped = this.dropTaskStepSessions((id: string): boolean => id === taskId);
-      return dropped.length > 0
-        ? { taskRemovedId: taskId, taskSessions: this.partitionedLists().taskSessions, removedSessionIds: dropped }
-        : { taskRemovedId: taskId };
+      return this.taskRemovalUpdate(text(request.params?.taskId));
     }
     if (request.method === 'tasks.sessions') {
       for (const value of array(result ?? [])) {
@@ -6921,6 +6918,20 @@ export class LiveSessions {
       current = parent;
     }
     return false;
+  }
+
+  private taskRemovalUpdate(taskId: string): LiveSessionUpdate {
+    if (taskId.length === 0) return {};
+    for (const pending of this.pending.values()) {
+      if (pending.request.params?.taskId !== taskId) continue;
+      // A removal still needs its receipt, even when its task snapshot is obsolete.
+      if (pending.request.method === 'tasks.removeWorktree') pending.taskRemoved = true;
+      if (pending.request.method === 'tasks.get') pending.removed = true;
+    }
+    const dropped = this.dropTaskStepSessions((id: string): boolean => id === taskId);
+    return dropped.length > 0
+      ? { taskRemovedId: taskId, taskSessions: this.partitionedLists().taskSessions, removedSessionIds: dropped }
+      : { taskRemovedId: taskId };
   }
 
   /** The ids of the sessions that went with their tasks. */
