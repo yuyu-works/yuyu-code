@@ -172,6 +172,8 @@ data class HostSettings(
         val defaultAgent: String? = null,
         /** Behavior when [defaultAgent] is null (`"last"` or `"ask"`); null on hosts older than 0.2.14. */
         val defaultAgentUnset: String? = null,
+        /** Most recently used agent id on this host; null when unknown or on older hosts. */
+        val lastUsedAgent: String? = null,
         /**
          * The use of a plan limit, in percent, that pauses an agent's routines, changed on the
          * computer (null on older hosts, where it is 90).

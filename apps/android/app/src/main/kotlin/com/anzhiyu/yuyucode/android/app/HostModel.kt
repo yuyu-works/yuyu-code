@@ -440,6 +440,8 @@ data class HostUiState(
     val defaultAgentId: String? = null,
     /** Host `general.defaultAgentUnset` setting (`"last"` or `"ask"`, null on older hosts or before settings load). */
     val defaultAgentUnset: String? = null,
+    /** Host `general.lastUsedAgent` setting (trimmed, null when unknown, on older hosts, or before settings load). */
+    val lastUsedAgentId: String? = null,
     /** Host `git.newSessionWorkspace` setting (`"local"`, `"worktree"`, or `"remember"`; null before load). */
     val newSessionWorkspace: String? = null,
     /** Host `disabledAgents` IDs from `settings.get` / `settings.changed`. */
@@ -2175,6 +2177,7 @@ class HostModel(
                         reportsDisabledAgents = false,
                         defaultAgentId = null,
                         defaultAgentUnset = null,
+                        lastUsedAgentId = null,
                         settingsRevision = it.settingsRevision + 1,
                         marketRoutes = MarketRouteCache(),
                     )
@@ -5292,6 +5295,7 @@ class HostModel(
     fun applyHostSettings(settings: HostSettings, askedAt: Long? = null) {
         val normalizedDefault = settings.general.defaultAgent?.trim()?.takeIf { it.isNotEmpty() }
         val normalizedDefaultUnset = settings.general.defaultAgentUnset?.trim()?.takeIf { it == "last" || it == "ask" }
+        val normalizedLastUsed = settings.general.lastUsedAgent?.trim()?.takeIf { it.isNotEmpty() }
         val normalizedDisabled = settings.disabledAgents
             .mapNotNull { it.trim().takeIf { id -> id.isNotEmpty() } }
             .toSet()
@@ -5300,6 +5304,7 @@ class HostModel(
                 cloudEnabled = settings.cloudEnabled,
                 defaultAgentId = normalizedDefault,
                 defaultAgentUnset = normalizedDefaultUnset,
+                lastUsedAgentId = normalizedLastUsed,
                 newSessionWorkspace = settings.git.newSessionWorkspace,
                 disabledAgentIds = normalizedDisabled,
                 agentOrder = settings.agentOrder,
