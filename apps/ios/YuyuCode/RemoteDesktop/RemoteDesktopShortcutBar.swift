@@ -84,7 +84,7 @@ struct RemoteDesktopShortcutBar: View {
     guard stream.shortcutInput.enabled else { return }
     stream.stopScrollGlide()
     stream.releaseHeldButtons()
-    if !stream.shortcuts.isReady { stream.shortcuts.reload() }
+    stream.shortcuts.reload()
     editing = true
   }
 }

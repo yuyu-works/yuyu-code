@@ -7,8 +7,8 @@ import Testing
 @MainActor private final class ShortcutComputer: HostChannel {
   var shortcuts: JSONObject?
   var refuse: String?
-  var hold: String?
   var rejectHeldWrite = false
+  var hold: String?
   private var held: CheckedContinuation<Void, Never>?
   private var subscribers: [AsyncStream<JSONValue>.Continuation] = []
   private(set) var reads = 0
@@ -82,7 +82,6 @@ import Testing
 }
 
 @MainActor @Suite(ShownLanguageScope("en")) final class RemoteDesktopShortcutStoreTests {
-  private let edits = RemoteDesktopShortcutEdits()
   private let domain = "DesktopShortcuts." + UUID().uuidString
   private let copy = RemoteDesktopShortcut(id: "copy")!
   private let save = RemoteDesktopShortcut(id: "save")!
@@ -94,7 +93,7 @@ import Testing
     account: @escaping () -> String? = { nil }
   ) -> RemoteDesktopShortcutStore {
     let store = RemoteDesktopShortcutStore(
-      client: HostClient(channel: host), defaults: UserDefaults(suiteName: domain)!, edits: edits,
+      client: HostClient(channel: host), defaults: UserDefaults(suiteName: domain)!,
       scope: { .init(instanceKey: site, accountID: account(), hostID: id, hostIsMacOS: mac) })
     store.start(events: host.events(), connected: true)
     return store
@@ -338,59 +337,48 @@ import Testing
     phone.setConnected(true)
     try await wait { phone.isReady && !phone.isSaving }
     #expect(phone.items == [copy] && host.writes.count == 1)
-    #expect(phone.unsaved == [])
   }
 
-  @Test(arguments: [false, true])
-  func lateSaveFailureCanBeRetriedOrDiscardedAfterLeaving(retry: Bool) async throws {
-    let host = ShortcutComputer()
-    let phone = viewer(host, account: { "first" })
+  @Test func openingTheEditorRequiresFreshSettings() async throws {
+    let host = ShortcutComputer(["mac": [copy.json]])
+    let phone = viewer(host)
+    defer {
+      host.resume()
+      phone.stop()
+    }
+    try await wait { phone.isReady }
+    host.shortcuts = ["mac": [save.json]]
+    host.hold = "settings.get"
+    phone.reload()
+    try await wait { host.waiting }
+    #expect(!phone.isReady && phone.activeItems.isEmpty)
+    phone.replace([])
+    host.resume()
+    try await wait { phone.isReady }
+    #expect(phone.items == [save] && host.writes.isEmpty)
+  }
+
+  @Test func aFailedWriteDropsQueuedEditsAndNeverResends() async throws {
+    let host = ShortcutComputer(["mac": [save.json]])
+    let phone = viewer(host)
+    defer {
+      host.resume()
+      phone.stop()
+    }
+    var failures = 0
+    phone.onFailure = { _ in failures += 1 }
     try await wait { phone.isReady }
     host.rejectHeldWrite = true
-    phone.replace([copy, save])
+    phone.replace([copy])
     try await wait { host.waiting }
+    phone.replace([])
+    host.resume()
+    try await wait { !phone.isSaving && phone.isReady }
+    #expect(phone.items == [save] && failures == 1)
     phone.stop()
-    host.resume()
-    try await wait { !phone.isSaving }
-
-    let another = viewer(host, account: { "second" })
-    let reopened = viewer(host, account: { "first" })
-    defer {
-      another.stop()
-      reopened.stop()
-    }
-    try await wait { another.isReady && reopened.isReady }
-    #expect(another.unsaved == nil && reopened.unsaved == [copy, save])
-    host.shortcuts = ["mac": [save.json]]
-    host.broadcast()
-    try await wait { reopened.items == [save] }
-    #expect(reopened.unsaved == [copy, save] && host.writes.count == 1)
-    if retry {
-      reopened.retryUnsaved()
-      try await wait { !reopened.isSaving && another.items == [copy, save] }
-    } else {
-      reopened.discardUnsaved()
-    }
-    #expect(reopened.unsaved == nil && host.writes.count == (retry ? 2 : 1))
-    #expect(reopened.items == (retry ? [copy, save] : [save]))
-  }
-
-  @Test func lateFailureCannotReplaceANewerSuccessfulEdit() async throws {
-    let host = ShortcutComputer()
-    let earlier = viewer(host)
-    try await wait { earlier.isReady }
-    host.rejectHeldWrite = true
-    earlier.replace([copy])
-    try await wait { host.waiting }
-    earlier.stop()
-    let later = viewer(host)
-    defer { later.stop() }
-    try await wait { later.isReady }
-    later.replace([save])
-    try await wait { !later.isSaving }
-    host.resume()
-    try await wait { !earlier.isSaving }
-    #expect(later.items == [save] && later.unsaved == nil)
+    phone.start(events: host.events(), connected: true)
+    try await wait { phone.isReady }
+    #expect(phone.items == [save] && host.writes.count == 1)
   }
 
   @Test func failedRequestsNeverCreateALocalCopyOrOverwriteAnotherEdit() async throws {

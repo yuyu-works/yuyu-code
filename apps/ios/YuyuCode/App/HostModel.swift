@@ -267,7 +267,6 @@ final class HostModel: Identifiable {
   @ObservationIgnored private var followers: [UUID: AsyncStream<HostUpdate>.Continuation] = [:]
   @ObservationIgnored private var terminalFeed: AsyncStream<ChannelMessage>.Continuation?
   @ObservationIgnored private var deviceFeed: AsyncStream<ChannelMessage>.Continuation?
-  let desktopShortcutEdits = RemoteDesktopShortcutEdits()
   @ObservationIgnored private var remoteDesktopFeeds: [UUID: AsyncStream<ChannelMessage>.Continuation] = [:]
   /// Where the lists and threads are saved; nil once the host is removed, so nothing is saved again.
   @ObservationIgnored private(set) var deviceCache: DeviceCache?

@@ -24,13 +24,14 @@ struct RemoteDesktopShortcutEditor: View {
   var body: some View {
     VStack(spacing: 0) {
       header
+      if store.failure == .save {
+        Text("Couldn’t save shortcuts. Try again.", tableName: "Yuyu").foregroundStyle(Palette.dangerStrong)
+      }
       if !store.isReady {
-        Button { store.reload() } label: {
-          Text("Retry").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        if store.failure != .save {
+          Text("Couldn’t read shortcuts. Try again.", tableName: "Yuyu").foregroundStyle(.secondary)
         }
         Spacer()
-      } else if let order = store.unsaved {
-        recovery(order)
       } else if making {
         composer
       } else {
@@ -48,23 +49,6 @@ struct RemoteDesktopShortcutEditor: View {
     .onChange(of: stream.shortcutInput.enabled) { if !stream.shortcutInput.enabled { dismiss() } }
     .onChange(of: stream.connectionState) { if !stream.connectionState.isConnected { dismiss() } }
     .onChange(of: mac) { dismiss() }
-    .onChange(of: store.unsaved) { if store.unsaved != nil { making = false } }
-  }
-
-  private func recovery(_ order: [Shortcut]) -> some View {
-    ScrollView {
-      VStack(spacing: 12) {
-        Text("Couldn’t update shortcuts. Try again.", tableName: "Yuyu")
-          .font(.desktop(16, .medium))
-        ForEach(order) { item in
-          VStack(spacing: 2) { description(item, title: item.title(mac: mac)) }
-        }
-        Button { store.retryUnsaved() } label: { largeButton(Text("Retry")) }
-        Button { store.discardUnsaved() } label: { largeButton(Text("Discard")) }
-      }
-      .buttonStyle(RemoteDesktopPressStyle())
-      .padding(16)
-    }
   }
 
   private var header: some View {
@@ -89,7 +73,7 @@ struct RemoteDesktopShortcutEditor: View {
         Button(action: addCustom) {
           Text("Add (shortcut)", tableName: "Yuyu").frame(minWidth: 52, minHeight: 44)
         }
-        .disabled(full || draft.key == nil)
+        .disabled(!store.isReady || full || draft.key == nil)
       } else {
         Button { dismiss() } label: { Text("Done").frame(minWidth: 52, minHeight: 44) }
       }

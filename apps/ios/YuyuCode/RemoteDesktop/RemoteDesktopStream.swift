@@ -438,7 +438,7 @@ final class RemoteDesktopStream {
   }
 
   private static func makeShortcutStore(_ host: HostModel) -> RemoteDesktopShortcutStore {
-    RemoteDesktopShortcutStore(client: host.client, edits: host.desktopShortcutEdits) {
+    RemoteDesktopShortcutStore(client: host.client) {
       let account = host.app?.account
       return .init(
         instanceKey: account?.instance.storageScope.instanceKey ?? "",
@@ -447,11 +447,15 @@ final class RemoteDesktopStream {
   }
 
   private func followShortcuts() {
-    shortcuts.onFailure = { [weak self] _ in
+    shortcuts.onFailure = { [weak self] failure in
+      let message = switch failure {
+      case .read: RemoteDesktopText.string("Couldn’t read shortcuts. Try again.")
+      case .save: RemoteDesktopText.string("Couldn’t save shortcuts. Try again.")
+      }
       self?.showBriefly(
         Notice(
           code: .unknown, rawCode: "shortcuts",
-          message: RemoteDesktopText.string("Couldn’t update shortcuts. Try again."), isOwn: true))
+          message: message, isOwn: true))
     }
     shortcuts.start(events: host.events(), connected: host.state.isConnected)
   }
