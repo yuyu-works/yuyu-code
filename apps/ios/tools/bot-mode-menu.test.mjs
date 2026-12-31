@@ -108,3 +108,15 @@ for sessionId: String? in [nil, "session"] {
   const result = spawnSync('swift', ['-'], { input, encoding: 'utf8' })
   assert.equal(result.status, 0, result.stderr)
 })
+
+test('the first-send mode prompt resolves in English and Simplified Chinese', () => {
+  const source = read('Bots/BotChatView.swift')
+  const call = source.match(/modeError:\s*String\(\s*localized:\s*"([^"]+)"(?:,\s*table:\s*"([^"]+)")?\s*\)/)
+  assert.ok(call)
+  const [, key, table = 'Localizable'] = call
+  const { strings } = JSON.parse(read(`Resources/${table}.xcstrings`))
+  const text = (language) => strings[key]?.localizations?.[language]?.stringUnit?.value ?? key
+  assert.equal(text('en'), 'This permission mode is unavailable in this chat. Choose another mode before sending.')
+  assert.equal(text('zh-Hans'), '当前对话不能使用这个权限模式，请重新选择后再发送。')
+  assert.equal(table, 'Yuyu')
+})

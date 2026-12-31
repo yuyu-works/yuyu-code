@@ -1672,7 +1672,8 @@ struct BotChatView: View {
       for: target, bot: live, start: chosenStart, hostVersion: hostVersion,
       agentOptions: host.agentOptions, modeOptionId: pendingModel?.modeOptionId,
       message: message, after: includeAttachments ? firstPending : starterPending,
-      modeError: String(localized: "This permission mode is unavailable in this chat. Choose another mode before sending."),
+      modeError: String(
+        localized: "This permission mode is unavailable in this chat. Choose another mode before sending.", table: "Yuyu"),
       items: saved.items, shareGate: app.shareGate)
     else { return }
     let taken = shouldTakeAttachments ? (attachments?.take() ?? .empty) : .empty
