@@ -18,8 +18,14 @@ public final class OverviewAnswerBatch: Identifiable {
         $0.value < 0x20 || (0x7F...0x9F).contains($0.value) || $0.value == 0x2028 || $0.value == 0x2029
       }
     }
-    guard !hasControl(tool.rawInput ?? ""), !tool.locations.contains(where: { hasControl($0.path) }) else {
-      return false
+    guard !tool.locations.contains(where: { hasControl($0.path) }) else { return false }
+    if let raw = tool.rawInput, hasControl(raw) {
+      // Claude indents the input object. Decode just its one string to reject any additional fields.
+      let prefix = "{\n  \"file_path\": "
+      guard tool.toolKind == .read, tool.locations.count == 1, raw.hasPrefix(prefix), raw.hasSuffix("\n}"),
+        let path = try? JSONDecoder().decode(String.self, from: Data(raw.dropFirst(prefix.count).dropLast(2).utf8)),
+        path.utf8.elementsEqual(tool.locations[0].path.utf8)
+      else { return false }
     }
     let subject = AskedSubject(tool)
     guard !subject.isIncomplete, let line = subject.text ?? (subject.kind == .input ? tool.title : nil),

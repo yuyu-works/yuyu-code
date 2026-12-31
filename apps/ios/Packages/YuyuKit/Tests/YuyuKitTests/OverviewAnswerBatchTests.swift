@@ -169,6 +169,21 @@ struct OverviewAnswerBatchTests {
     #expect(OverviewAnswerBatch.choices(codex, hostId: "A", filter: nil, excludedSource: false)?.deny == "decline")
   }
 
+  @Test func overviewCountsTheReadPathWithoutJSONIndentation() throws {
+    func eligible(_ path: String, input: String) throws -> Bool {
+      var raw = try #require(BatchComputer.read().objectValue)
+      raw["locations"] = [["path": .string(path), "line": 1]]
+      raw["rawInput"] = .string(input)
+      guard case .tool(let read) = ThreadEntry(json: raw) else { throw CancellationError() }
+      return OverviewAnswerBatch.choices(read, hostId: "A", filter: nil, excludedSource: false) != nil
+    }
+    let input = "{\n  \"file_path\": \"notes.txt\"\n}"
+    #expect(try eligible("notes.txt", input: input))
+    #expect(try !eligible("other.txt", input: input))
+    #expect(try !eligible("notes\n.txt", input: "{\n  \"file_path\": \"notes\\n.txt\"\n}"))
+    #expect(try !eligible("notes.txt", input: "{\n  \"file_path\": \"notes.txt\",\n  \"offset\": 1\n}"))
+  }
+
   @Test func overviewChecksUntrimmedCommandsAndCountsUnicodeScalars() async throws {
     let a = BatchComputer(), b = BatchComputer()
     let one = try a.row("A", command: String(repeating: "汉", count: 30))

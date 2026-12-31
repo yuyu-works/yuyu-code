@@ -12,8 +12,9 @@ actor Computer: HostChannel {
 
   init(_ id: String, mustAsk: Bool) {
     entry = [
-      "id": "entry", "kind": "tool", "title": "Read", "toolKind": "read", "rawInput": "notes.txt",
-      "locations": [], "content": [], "status": "pending",
+      "id": "entry", "kind": "tool", "title": "Read", "toolKind": "read",
+      "rawInput": "{\n  \"file_path\": \"notes.txt\"\n}",
+      "locations": [["path": "notes.txt", "line": 1]], "content": [], "status": "pending",
       "permission": [
         "requestId": .string("r" + id), "mustAsk": .bool(mustAsk),
         "options": [
@@ -147,6 +148,7 @@ func overviewMenuToConfirmedWrites(allow: Bool) async throws {
   ui.selectFromMenu()
   #expect(ui.batch == nil)
   b.tool = plain
+  b.tool.locations = []
   b.tool.rawInput = String(repeating: "x", count: 61)
   ui.selectFromMenu()
   #expect(ui.batch == nil)
