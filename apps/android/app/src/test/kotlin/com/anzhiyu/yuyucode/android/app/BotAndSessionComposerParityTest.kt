@@ -312,6 +312,7 @@ class BotAndSessionComposerParityTest {
         val channel = FixtureChannel()
             .handle("agents.options") { YuyuJson.encodeToJsonElement(options) }
             .handle("bots.list") { YuyuJson.encodeToJsonElement(BotList(bots = listOf(bot))) }
+            .fail("host.info", "unavailable")
             .handle("bots.sendChat") {
                 sent.add(it)
                 YuyuJson.parseToJsonElement("""{"sessionId":"s","bot":{"id":"b","name":"Dev"}}""")

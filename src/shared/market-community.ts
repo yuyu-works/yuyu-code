@@ -470,6 +470,9 @@ export interface BundleInput {
 
 /** A bundle unpacked on the host and checked, waiting for Install; nothing of it has run. */
 export interface BundlePlan {
+  /** Local file review only. The existing server, if any, is checked again at commit. */
+  serverId?: string
+  replaces?: string | null
   /** Names the unpacked folder for bundleCommit or bundleCancel; null when it cannot install. */
   token: string | null
   name: string

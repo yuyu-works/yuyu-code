@@ -180,6 +180,8 @@ export interface HostLightModelConfig {
 
 export interface HostSettingsGeneral {
   defaultAgentUnset?: string;
+  /** Most recently used agent id on this computer; omitted when unknown or on older hosts. */
+  lastUsedAgent?: string;
   strictPermissions?: boolean;
   agentPasswords?: boolean;
   locale: string;

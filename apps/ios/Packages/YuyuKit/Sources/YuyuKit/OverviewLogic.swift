@@ -38,6 +38,14 @@ public enum OverviewLink: Equatable, Sendable {
 public enum InboxDetailRoute: Hashable, Sendable {
   case sender(hostId: String, sender: AgentInboxSender)
   case message(hostId: String, itemId: String, sessionId: String? = nil, fromSender: AgentInboxSender? = nil)
+
+  /// Tapping the row again reopens the displayed message without changing the split view's route.
+  public func unreadOnReselection(of selected: Self, in thread: InboxSenderThread) -> AgentInboxItem? {
+    guard self == selected, case .message(let host, let id, let session, _) = self, host == thread.hostId else {
+      return nil
+    }
+    return thread.allItems.first { $0.unread && $0.id == id && $0.sessionId == session }
+  }
 }
 
 extension InboxSenderThread {
@@ -53,12 +61,9 @@ extension InboxSenderThread {
     }) {
       return messageRoute(for: choice)
     }
-    if sender.kind == .bot {
-      // Muted or deferred hand-offs remain accessible from the latest message.
-      guard items.contains(where: { $0.kind == .handOff && $0.status == .open }) else { return nil }
-      return messageRoute(for: latest)
-    }
-    return .sender(hostId: hostId, sender: sender)
+    if sender.kind == .bot, !items.contains(where: { $0.kind == .handOff && $0.status == .open }) { return nil }
+    // Keep history and sender actions available without marking the other messages read.
+    return messageRoute(for: latest)
   }
 
   public func messageRoute(for item: AgentInboxItem) -> InboxDetailRoute {

@@ -59,7 +59,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import com.anzhiyu.yuyucode.android.app.AppModel
@@ -92,7 +94,7 @@ import com.anzhiyu.yuyucode.kit.client.communityInstalled
 import com.anzhiyu.yuyucode.kit.client.communityListing
 import com.anzhiyu.yuyucode.kit.client.discardPlugin
 import com.anzhiyu.yuyucode.kit.client.dismissMcpNotice
-import com.anzhiyu.yuyucode.kit.client.editMarketServers
+import com.anzhiyu.yuyucode.kit.client.editExistingMarketServer
 import com.anzhiyu.yuyucode.kit.client.marketPublished
 import com.anzhiyu.yuyucode.kit.client.inspectPlugin
 import com.anzhiyu.yuyucode.kit.client.marketCommunity
@@ -116,7 +118,6 @@ import com.anzhiyu.yuyucode.kit.model.CatalogServer
 import com.anzhiyu.yuyucode.kit.model.CommunityDirectory
 import com.anzhiyu.yuyucode.kit.model.CommunityIds
 import com.anzhiyu.yuyucode.kit.model.CommunityInstalled
-import com.anzhiyu.yuyucode.kit.model.CommunityItem
 import com.anzhiyu.yuyucode.kit.model.CommunityListing
 import com.anzhiyu.yuyucode.kit.model.InstalledYuyuPlugin
 import com.anzhiyu.yuyucode.kit.model.InstalledTheme
@@ -152,7 +153,7 @@ private data class McpImportSheetState(
 private class MarketplaceModalState {
     var showHostPicker by mutableStateOf(false)
     var installFlowStage by mutableStateOf<McpInstallFlowStage?>(null)
-    var bundlePlan by mutableStateOf<Pair<CommunityItem, BundlePlan>?>(null)
+    var bundlePlan by mutableStateOf<BundlePlan?>(null)
     var pluginPlan by mutableStateOf<PluginPlan?>(null)
     var showAddMenu by mutableStateOf(false)
     var addSheetMode by mutableStateOf<String?>(null)
@@ -165,6 +166,21 @@ private class MarketplaceModalState {
     var themeConflict by mutableStateOf<ThemeConflictPrompt?>(null)
     var removingTheme by mutableStateOf<InstalledTheme?>(null)
     var reinstallingBrokenTheme by mutableStateOf(false)
+}
+
+/** Nothing to report still warrants a refresh on the computer that finished the batch. */
+internal suspend fun presentMarketUpdates(
+    result: MarketUpdateAllResult,
+    hostName: String,
+    current: () -> Boolean,
+    showToast: (String) -> Unit,
+    refresh: suspend () -> Unit,
+) {
+    if (!current()) return
+    result.summary?.let { summary ->
+        showToast("$hostName · ${formatMarketUpdateAllSummary(summary)}")
+    }
+    if (current()) refresh()
 }
 
 /**
@@ -249,10 +265,21 @@ fun MarketplaceScreen(
     val marketStore = activeHost.marketplaceState
     // Synchronously leaves out what was read before a disconnect or a change of account.
     val routes = hostUi.marketRoutes
+    val keyNames = key(routes) { routes.keyNames.collectAsState().value }
     val revision = hostUi.marketPublishedRevision
     val keptState by marketStore.state.collectAsState()
     val marketState = remember(keptState, routes) { keptState.keptFor(routes) }
     val latestActiveHostId = rememberUpdatedState(activeHost.id)
+
+    val updatePage = remember(activeHost, routes, host.id, initialTab, initialFilter) {
+        MarketUpdatePage(marketStore, routes) {
+            activeHostId == activeHost.id && latestActiveHostId.value == activeHost.id &&
+                app.hostById(activeHost.id) === activeHost && activeHost.state.value.marketRoutes === routes
+        }
+    }
+    DisposableEffect(updatePage) {
+        onDispose { updatePage.cancel() }
+    }
 
     DisposableEffect(activeHost.id) {
         onDispose {
@@ -329,8 +356,14 @@ fun MarketplaceScreen(
     suspend fun reloadInstalledState() =
         marketStore.loadInstalled(activeHost, routes) { themeStore.refresh(activeHost) }
 
-    suspend fun reloadCore(refreshRemote: Boolean = false) =
-        marketStore.loadAll(activeHost, refreshRemote, routes) { themeStore.refresh(activeHost) }
+    suspend fun reloadCore(refreshRemote: Boolean = false) {
+        val owner = currentCoroutineContext().job
+        val batch = marketStore.state.value.updateAllJob === owner
+        val current = { !batch || updatePage.isCurrent(owner) }
+        marketStore.loadAll(activeHost, refreshRemote, routes, isCurrent = current) {
+            themeStore.refresh(activeHost, isCurrent = current)
+        }
+    }
 
     LaunchedEffect(routes) {
         marketStore.keepFor(routes)
@@ -410,7 +443,7 @@ fun MarketplaceScreen(
     }
 
     // Live host events
-    LaunchedEffect(activeHost.id) {
+    LaunchedEffect(activeHost.id, routes) {
         activeHost.channel.events.collect { raw ->
             val obj = raw.payload as? JsonObject ?: return@collect
             MarketConnectionChange.fromEvent(obj)?.let { change ->
@@ -426,9 +459,7 @@ fun MarketplaceScreen(
                 return@collect
             }
             if (obj.str("type") == "plugins.changed") {
-                val refreshedPlugins = runCatching { activeHost.client.plugins() }
-                    .getOrDefault(marketStore.state.value.installedPlugins)
-                marketStore.update { it.copy(installedPlugins = refreshedPlugins) }
+                marketStore.loadChangedPlugins(activeHost, routes)
             }
         }
     }
@@ -507,7 +538,7 @@ fun MarketplaceScreen(
                                 when {
                                     detail?.bundle != null -> {
                                         val plan = activeHost.client.bundlePrepare(ci.id)
-                                        modals.bundlePlan = ci to plan
+                                        modals.bundlePlan = plan
                                     }
                                     detail?.server != null -> {
                                         val srv = detail.server!!
@@ -937,6 +968,7 @@ fun MarketplaceScreen(
                                 installedPlugins = installedPlugins,
                                 ownPlugins = ownPlugins,
                                 settings = settings,
+                                keyNames = keyNames,
                                 connections = connections,
                                 mcpStatus = mcpStatus,
                                 mcpChecks = mcpChecks,
@@ -980,15 +1012,15 @@ fun MarketplaceScreen(
                                 onUpdateAll = {
                                     if (updatingAll || updateCandidates.isEmpty()) return@installedSectionItems
                                     val initialCandidates = updateCandidates
-                                    marketStore.update { it.copy(updatingAll = true, error = null) }
-                                    scope.launch {
-                                        try {
-                                            if (initialCandidates.any { it is InstalledUpdateCandidate.PluginUpdate } &&
-                                                !activeHost.answers.verifyAllow(allows = true, grantsFullAccess = false)
-                                            ) {
-                                                return@launch
-                                            }
-                                            val result = runMarketUpdateAll(
+                                    val computer = activeHost.state.value.name
+                                    updatePage.launch(
+                                        scope = scope,
+                                        verify = {
+                                            initialCandidates.none { it is InstalledUpdateCandidate.PluginUpdate } ||
+                                                activeHost.answers.verifyAllow(allows = true, grantsFullAccess = false)
+                                        },
+                                        update = { current ->
+                                            runMarketUpdateAll(
                                                 candidates = initialCandidates,
                                                 expectedSession = routes,
                                                 checkPluginUpdates = { pluginId ->
@@ -998,14 +1030,7 @@ fun MarketplaceScreen(
                                                     activeHost.client.applyPluginUpdate(pluginId)
                                                 },
                                                 latestState = {
-                                                    val raw = marketStore.state.value
-                                                    val liveRoutes = activeHost.state.value.marketRoutes
-                                                    val activeSession = when {
-                                                        liveRoutes !== routes -> liveRoutes
-                                                        raw.routes != null && raw.routes !== routes -> raw.routes
-                                                        else -> routes
-                                                    }
-                                                    val cur = raw.keptFor(routes)
+                                                    val cur = marketStore.state.value.keptFor(routes)
                                                     val themes = themeStore.state.value
                                                     MarketUpdateAllSnapshot(
                                                         plugins = cur.installedPlugins,
@@ -1017,28 +1042,18 @@ fun MarketplaceScreen(
                                                         installingKeys = cur.installingKeys,
                                                         installingThemeListingId = themes.installingListingId,
                                                         selectedThemeId = themes.selectedId,
-                                                        session = activeSession,
+                                                        session = routes.takeIf { current() },
                                                     )
                                                 },
                                                 reloadPlugins = { activeHost.client.plugins() },
                                                 onPluginsUpdated = { incoming ->
-                                                    marketStore.updateFor(routes) { cur ->
-                                                        cur.copy(
-                                                            installedPlugins = mergeUpdatedPlugins(
-                                                                cur.installedPlugins,
-                                                                incoming,
-                                                            ),
-                                                        )
+                                                    marketStore.updatePlugins(routes) { plugins ->
+                                                        if (current()) mergeUpdatedPlugins(plugins, incoming) else plugins
                                                     }
                                                 },
                                                 onPluginUpdated = { updated ->
-                                                    marketStore.updateFor(routes) { cur ->
-                                                        cur.copy(
-                                                            installedPlugins = mergeUpdatedPlugins(
-                                                                cur.installedPlugins,
-                                                                listOf(updated),
-                                                            ),
-                                                        )
+                                                    marketStore.updatePlugins(routes) { plugins ->
+                                                        if (current()) mergeUpdatedPlugins(plugins, listOf(updated)) else plugins
                                                     }
                                                 },
                                                 addSkill = { src -> activeHost.client.addSkill(src) },
@@ -1052,19 +1067,17 @@ fun MarketplaceScreen(
                                                         host = activeHost,
                                                         update = true,
                                                         use = use,
+                                                        isCurrent = current,
                                                     )
                                                 },
                                             )
-                                            result.summary?.let { summary ->
-                                                app.showToast(formatMarketUpdateAllSummary(summary))
-                                            }
-                                            if (activeHost.state.value.marketRoutes === routes) {
+                                        },
+                                        onResult = { result, current ->
+                                            presentMarketUpdates(result, computer, current, { app.showToast(it) }) {
                                                 reloadCore(refreshRemote = true)
                                             }
-                                        } finally {
-                                            marketStore.update { it.copy(updatingAll = false) }
-                                        }
-                                    }
+                                        },
+                                    )
                                 },
                                 onOpenImportAgents = { modals.showImportAgentsSheet = true },
                                 onBrowseDiscover = { marketStore.setSelectedTab(MarketTabKind.Discover) },
@@ -1074,12 +1087,8 @@ fun MarketplaceScreen(
                                     scope.launch {
                                         runCatching {
                                             val updated = activeHost.client.setPluginEnabled(plugin.id, on)
-                                            marketStore.update { cur ->
-                                                cur.copy(
-                                                    installedPlugins = cur.installedPlugins.map {
-                                                        if (it.id == updated.id) updated else it
-                                                    },
-                                                )
+                                            marketStore.updatePlugins(routes) { plugins ->
+                                                plugins.map { if (it.id == updated.id) updated else it }
                                             }
                                         }.onFailure { err -> marketStore.showFailure(err) }
                                     }
@@ -1100,10 +1109,12 @@ fun MarketplaceScreen(
                                     val updatedSrv = srv.copy(on = on)
                                     scope.launch {
                                         runCatching {
-                                            val updatedSettings = activeHost.client.editMarketServers(
-                                                put = listOf(updatedSrv),
+                                            val updatedSettings = activeHost.client.editExistingMarketServer(
+                                                srv, updatedSrv,
+                                                isCurrent = { activeHost.state.value.marketRoutes === routes },
+                                                onRefresh = { next -> marketStore.updateFor(routes) { it.copy(settings = next) } },
                                             )
-                                            marketStore.update { it.copy(settings = updatedSettings) }
+                                            marketStore.updateFor(routes) { it.copy(settings = updatedSettings) }
                                         }.onFailure { err -> marketStore.showFailure(err) }
                                     }
                                 },
@@ -1208,6 +1219,7 @@ fun MarketplaceScreen(
         modals = modals,
         onSwitchHost = { nextHost ->
             if (nextHost.id != activeHost.id) {
+                updatePage.cancel()
                 marketStore.cancelCommunityPagination()
             }
             marketStore.saveScrollPosition(
@@ -1219,8 +1231,8 @@ fun MarketplaceScreen(
         },
         onSettingsUpdated = { nextSettings -> marketStore.updateFor(routes) { it.copy(settings = nextSettings) } },
         onPluginInstalled = { installed ->
-            marketStore.update { cur ->
-                cur.copy(installedPlugins = cur.installedPlugins.filterNot { it.id == installed.id } + installed)
+            marketStore.updatePlugins(routes) { plugins ->
+                plugins.filterNot { it.id == installed.id } + installed
             }
         },
         onReloadCore = { scope.launch { reloadCore() } },
@@ -1481,13 +1493,12 @@ private fun MarketplaceModalHost(
         }
     }
 
-    modals.bundlePlan?.let { (ci, plan) ->
+    modals.bundlePlan?.let { plan ->
         BundleConfigSheet(
             app = app,
             pageScope = scope,
             onKeysNeeded = onError,
             host = activeHost,
-            item = ci,
             plan = plan,
             currentServers = settings.mcp,
             onDismiss = {
@@ -1497,7 +1508,7 @@ private fun MarketplaceModalHost(
             onInstalled = onSettingsUpdated,
             onComplete = {
                 modals.bundlePlan = null
-                app.showToast(YuyuStrings.tf("%@ installed", ci.name))
+                app.showToast(YuyuStrings.tf("%@ installed", plan.name))
                 onReloadCore()
             },
         )
@@ -1565,7 +1576,7 @@ private fun MarketplaceModalHost(
             hostName = hostName,
             onSkillAdded = ::skillAdded,
             onPluginPlanReady = { plan -> modals.pluginPlan = plan },
-            onBundlePlanReady = { item, plan -> modals.bundlePlan = item to plan },
+            onBundlePlanReady = { plan -> modals.bundlePlan = plan },
             onWorkflowAdded = { entry ->
                 modals.showFolderAddSheet = false
                 app.showToast(YuyuStrings.tf("Added %@. Approve it in Installed to start tasks.", entry.name))

@@ -234,6 +234,7 @@ import com.anzhiyu.yuyucode.kit.model.BotDispatchParams
 import com.anzhiyu.yuyucode.kit.model.BotDraft
 import com.anzhiyu.yuyucode.kit.model.BotExportResult
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
+import com.anzhiyu.yuyucode.kit.model.BotTargetGrantPreview
 import com.anzhiyu.yuyucode.kit.model.BotHandoffResult
 import com.anzhiyu.yuyucode.kit.model.BotHostProjectMode
 import com.anzhiyu.yuyucode.kit.model.BotHostTarget
@@ -1695,7 +1696,7 @@ class HostModel(
             }
             visible
         },
-        refreshLinks = { sessionId -> app?.requests?.rereadSession(this, sessionId) },
+        refreshRequests = { sessionId -> app?.requests?.rereadSession(this, sessionId) },
         openLink = { url ->
             val owner = app
             if (owner != null && owner.hostById(id) === this && !owner.lock.locked.value) {
@@ -2558,6 +2559,14 @@ class HostModel(
     private fun observeHostEvents() {
         scope.launch {
             channel.events.collect { raw ->
+                if (raw.name == "market.keysChanged" || raw.name == "settings.changed") {
+                    val routes = state.value.marketRoutes
+                    if (routes.marketEvent(raw)) scope.launch { routes.keysChanged(client) }
+                    if (raw.name == "market.keysChanged") return@collect
+                    routes.settings.value?.let { next ->
+                        marketplaceState.updateFor(routes) { it.copy(settings = next) }
+                    }
+                }
                 if (raw.name == "market.publishedChanged") {
                     val changed = (raw.payload as? JsonObject)?.get("accountChanged") == JsonPrimitive(true)
                     _state.update { it.marketPublishedChanged(changed) }
@@ -2854,10 +2863,7 @@ class HostModel(
                         -> app?.onHostAdminPairingEvent(this@HostModel, adminEvent)
                         else -> Unit
                     }
-                    val otherEventName = (parsed.json as? JsonObject)
-                        ?.get("event")
-                        ?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
-                    if (otherEventName == "plugins.changed") {
+                    if (parsed.type == "plugins.changed") {
                         marketplaceState.markInstalledDirty()
                         scope.launch { refreshPluginRefs() }
                         scope.launch { refreshYuyuCommands() }
@@ -6904,6 +6910,8 @@ class HostModel(
         projectPaths: List<String>? = null,
         level: BotGrantLevel? = null,
         registerProject: Boolean? = null,
+        grantRevision: Long? = null,
+        preview: BotTargetGrantPreview? = null,
     ): Result<Unit>? {
         val allows = decision != BotTargetAccessDecision.DECLINE
         val grantsFull = allows && level == BotGrantLevel.FULL
@@ -6917,6 +6925,8 @@ class HostModel(
                     projectPaths = projectPaths,
                     level = level,
                     registerProject = registerProject,
+                    grantRevision = grantRevision,
+                    preview = preview,
                 )
             }
         }
