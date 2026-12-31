@@ -123,7 +123,7 @@ enum AppRoute: Hashable {
   /// New routine, on a computer or with an example filled in.
   case newRoutine(hostId: String?, example: RoutineExample?)
   /// Usage of every computer, or of one and an agent's account on it.
-  case usage(hostId: String?, agent: String? = nil)
+  case usage(hostId: String?, agent: String? = nil, request: UsageRequest? = nil)
   /// One computer's Marketplace, or every computer's without one.
   case marketplace(hostId: String?, tab: MarketTab, link: MarketplaceLink? = nil)
   /// A plugin's single home page in a host's Marketplace.
@@ -592,7 +592,8 @@ struct RouteView: View {
           RoutinePage(host: host, routineId: routineId)
         }
       }
-    case .usage(let hostId, let agent): UsageView(hostId: hostId, agent: agent)
+    case .usage(let hostId, let agent, let request):
+      UsageView(hostId: hostId, agent: agent, initial: request?.part).id(request?.id)
     case .marketplace(let hostId, let tab, let link): MarketplaceView(hostId: hostId, tab: tab, link: link)
     case .plugin(let hostId, let pluginId):
       if let host = app.host(hostId) { PluginRouteView(host: host, pluginId: pluginId) }

@@ -263,7 +263,16 @@ import {
   samePick,
   StartupHolds,
 } from './round-state'
-import { canPinStep, heldWorking, LIVE, needsOf, summaryOf, viewOf, WORKING } from './views'
+import {
+  canPinStep,
+  heldWorking,
+  LIVE,
+  needsOf,
+  needsTold,
+  summaryOf,
+  viewOf,
+  WORKING,
+} from './views'
 
 /** Refused picks in a row before the task waits for the user. */
 export const MAX_PICK_REFUSALS = 3
@@ -9200,7 +9209,7 @@ export class TaskEngine implements TaskSessionHooks {
     if (options.touchUpdatedAt !== false) task.updatedAt = this.now()
     // The temporary Retry action during startup needs no user attention.
     const durable = this.startupHolds.forStorage(task)
-    const needing = needsOf(durable).some((need) => need.kind !== 'asking' || need.question)
+    const needing = needsTold(needsOf(durable))
     if (needing && !task.needing) {
       task.unread = true
       this.deps.events.attention(summaryOf(durable), 'needs-you')

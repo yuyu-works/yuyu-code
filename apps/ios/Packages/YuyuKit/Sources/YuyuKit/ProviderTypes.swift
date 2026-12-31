@@ -298,15 +298,20 @@ public struct ProviderBalancePart: Codable, Hashable, Sendable {
 
 public struct HostProviderBalance: Codable, Hashable, Sendable {
   public var total: Double?
+  public var limit: Double?
+  public var unlimited: Bool?
   public var currency: String
   public var parts: [ProviderBalancePart]?
   public var fetchedAt: Double
   public var error: String?
 
   public init(
-    total: Double?, currency: String, parts: [ProviderBalancePart]? = nil, fetchedAt: Double = 0, error: String? = nil
+    total: Double?, currency: String, parts: [ProviderBalancePart]? = nil, fetchedAt: Double = 0, error: String? = nil,
+    limit: Double? = nil, unlimited: Bool? = nil
   ) {
     self.total = total
+    self.limit = limit
+    self.unlimited = unlimited
     self.currency = currency
     self.parts = parts
     self.fetchedAt = fetchedAt
@@ -409,6 +414,7 @@ public struct ProviderPreset: Codable, Hashable, Sendable, Identifiable {
   public var zhDescription: String?
   public var currency: String?
   public var keyUrl: String?
+  public var dashboardUrl: String?
   public var consoleName: String?
   public var zhConsoleName: String?
   public var isCodingPlan: Bool?
@@ -448,7 +454,7 @@ public struct ProviderPreset: Codable, Hashable, Sendable, Identifiable {
   }
 
   private enum CodingKeys: String, CodingKey {
-    case id, name, zhName, icon, category, description, zhDescription, currency, keyUrl, isCodingPlan
+    case id, name, zhName, icon, category, description, zhDescription, currency, keyUrl, dashboardUrl, isCodingPlan
     case consoleName, zhConsoleName, modelKeywords, endpoints, authKind, headers, balance, models
   }
 
@@ -462,6 +468,7 @@ public struct ProviderPreset: Codable, Hashable, Sendable, Identifiable {
     description = try c.decodeIfPresent(String.self, forKey: .description)
     zhDescription = try c.decodeIfPresent(String.self, forKey: .zhDescription)
     currency = try c.decodeIfPresent(String.self, forKey: .currency)
+    dashboardUrl = try c.decodeIfPresent(String.self, forKey: .dashboardUrl)
     keyUrl = try c.decodeIfPresent(String.self, forKey: .keyUrl)
     consoleName = try c.decodeIfPresent(String.self, forKey: .consoleName)
     zhConsoleName = try c.decodeIfPresent(String.self, forKey: .zhConsoleName)

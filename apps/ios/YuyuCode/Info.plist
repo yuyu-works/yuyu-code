@@ -21,6 +21,8 @@
 	<key>UIAppFonts</key>
 	<array>
 		<string>SymbolsNerdFontMono-Regular.ttf</string>
+		<string>outfit-regular.ttf</string>
+		<string>outfit-semibold.ttf</string>
 	</array>
 	<key>UIBackgroundModes</key>
 	<array>
