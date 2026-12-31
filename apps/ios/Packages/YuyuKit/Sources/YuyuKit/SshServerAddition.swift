@@ -11,18 +11,15 @@ public final class SshServerAddition {
 
   /// Only a successful sign-in with a confirmed key can mark a refreshed row as ready.
   public struct Connection: Sendable {
-    fileprivate let result: SshProbeResult
+    let result: SshProbeResult
     fileprivate let jumpServerId: String?
     fileprivate let credentialId: String?
 
-    public func apply(to probes: inout [String: SshProbeResult], after snapshot: SshVaultFullSnapshot) {
-      guard probes[result.serverId] == nil,
-        let row = snapshot.servers.first(where: { $0.id == result.serverId }), row.deletedAt == nil,
-        row.alias == result.alias, row.host == result.host, row.port == result.port, row.username == result.username,
-        row.jumpServerId == jumpServerId, row.credentialId == credentialId,
-        row.hostKey?.algorithm == result.algorithm, row.hostKey?.fingerprint == result.fingerprint
-      else { return }
-      probes[row.id] = result
+    func matches(_ row: SshVaultServer) -> Bool {
+      row.deletedAt == nil && row.id == result.serverId && row.alias == result.alias
+        && row.host == result.host && row.port == result.port && row.username == result.username
+        && row.jumpServerId == jumpServerId && row.credentialId == credentialId && row.signIn != "ssh_config"
+        && row.hostKey?.algorithm == result.algorithm && row.hostKey?.fingerprint == result.fingerprint
     }
   }
 
@@ -71,6 +68,7 @@ public final class SshServerAddition {
   private var keyCheck: Task<[SshProbeResult], any Error>?
   private var awaitingKey: (server: SshVaultServer, input: SshServerUpsertInput, reply: Reply)?
   public private(set) var phase = Phase.form
+  public private(set) var serverSaved = false
 
   public init(
     client: HostClient, snapshot: SshVaultFullSnapshot = .empty,
@@ -179,6 +177,7 @@ public final class SshServerAddition {
     }
     draft = nil
     trusted = nil
+    serverSaved = false
     phase = .form
     guard let id = requestID else { return nil }
     requestID = nil
@@ -255,11 +254,9 @@ public final class SshServerAddition {
   }
 
   private func save(_ draft: Draft, reply: Reply?) async {
+    self.draft = nil
     var connection: Connection?
-    defer {
-      self.draft = nil
-      if awaitingKey == nil { finished(phase, dismissed, connection) }
-    }
+    defer { if awaitingKey == nil { finished(phase, dismissed, connection) } }
     var input = draft.server
     var created: SshCredentialMeta?
     if let credential = draft.credential {
@@ -287,6 +284,7 @@ public final class SshServerAddition {
       phase = .unconfirmed
       return
     }
+    serverSaved = true
     guard let reply else {
       phase = .saved
       return

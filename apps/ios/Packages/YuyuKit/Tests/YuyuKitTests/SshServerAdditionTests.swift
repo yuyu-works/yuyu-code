@@ -142,6 +142,7 @@ struct SshServerAdditionTests {
     vault.result = reply(.authFailed)
     await add.trust()?.value
     #expect(add.phase == .refused(.authFailed))
+    #expect(!add.serverSaved)
     #expect(vault.calls.last?.params["trustedKey"] == key)
     #expect(vault.calls.last?.params["port"]?.intValue == port)
     #expect(vault.calls.last?.params["host"] == "target")
@@ -210,6 +211,7 @@ struct SshServerAdditionTests {
     if saved { input.credentialId = "existing" }
     await add.connect(input, credential: saved ? nil : typed)?.value
     await add.keep(input, credential: saved ? nil : typed)?.value
+    #expect(!add.serverSaved)
     #expect(vault.methods == (saved ? [probe, save] : [probe, login, save, remove]))
     if !saved { #expect(vault.calls.last?.params["id"] == "c") }
   }
@@ -330,8 +332,12 @@ struct SshServerAdditionTests {
     #expect(add.phase == .form)
     vault.result = ["status": "git_only", "latencyMs": 31]
     vault.savedProbe = [offered]
+    #expect(!add.serverSaved)
     vault.interruptOn = check
-    vault.interrupt = { _ = add.cancel() }
+    vault.interrupt = {
+      #expect(add.serverSaved)
+      _ = add.cancel()
+    }
     await add.connect(server, credential: typed)?.value
     #expect(vault.methods == [probe, probe, login, save, check])
     #expect(vault.calls.last { $0.method == probe }?.params["trustedKey"] == nil)
@@ -339,8 +345,9 @@ struct SshServerAdditionTests {
     #expect(notified)
   }
 
-  @Test(arguments: [SshProbeStatus.verified, .gitOnly])
-  func refreshedListKeepsProbe(_ status: SshProbeStatus) async throws {
+  private func savedConnection(
+    _ status: SshProbeStatus
+  ) async throws -> (SshVaultFullSnapshot, SshServerAddition.Connection) {
     let vault = Vault()
     let client = HostClient(channel: vault)
     var added: SshServerAddition.Connection?
@@ -357,24 +364,99 @@ struct SshServerAdditionTests {
       await add.connect(server, credential: typed)?.value
     }
     let snapshot = try await client.sshVaultDetails()
-    let row = try #require(snapshot.activeServers.first)
-    #expect(row.lastCheck == nil)
-    let connection = try #require(added)
-    var probes: [String: SshProbeResult] = [:]
-    var changed = snapshot
-    changed.servers[0].host = "other"
-    connection.apply(to: &probes, after: changed)
-    #expect(probes.isEmpty)
-    connection.apply(to: &probes, after: snapshot)
-    #expect(probes["s"]?.serverId == row.id)
-    #expect(probes["s"]?.latencyMs == 37)
-    let health = SshServerHealth.status(of: row, probes: probes)
-    #expect(health == (status == .verified ? .ready(ms: 37) : .gitOnly))
-    let tally = SshServerHealth.tally(snapshot.activeServers, probes: probes)
-    #expect(tally.ready == (status == .verified ? 1 : 0))
-    #expect(tally.waiting == 0)
     let attempts = status == .verified ? [probe] : [probe, probe]
     #expect(vault.methods == attempts + [login, save, trust, "sshVault.get"])
+    return (snapshot, try #require(added))
+  }
+
+  @Test(arguments: [SshProbeStatus.verified, .gitOnly])
+  func refreshedListKeepsProbe(_ status: SshProbeStatus) async throws {
+    let (snapshot, connection) = try await savedConnection(status)
+    let row = try #require(snapshot.activeServers.first)
+    #expect(row.lastCheck == nil)
+    var probes = SshServerProbes()
+    var changed = snapshot
+    changed.servers[0].host = "other"
+    probes.refresh(changed, adding: connection)
+    #expect(probes[row.id] == nil)
+    probes.refresh(snapshot, adding: connection)
+    #expect(probes[row.id]?.serverId == row.id)
+    #expect(probes[row.id]?.latencyMs == 37)
+    let expected: SshServerHealth = status == .verified ? .ready(ms: 37) : .gitOnly
+    #expect(SshServerHealth.status(of: row, probes: probes) == expected)
+    var edited = snapshot
+    edited.servers[0].note = "Updated"
+    edited.servers[0].updatedAt += 1
+    probes.refresh(edited)
+    #expect(probes[row.id]?.latencyMs == 37)
+    #expect(SshServerHealth.status(of: edited.servers[0], probes: probes) == expected)
+    let tally = SshServerHealth.tally(edited.activeServers, probes: probes)
+    #expect(tally.ready == (status == .verified ? 1 : 0))
+    #expect(tally.waiting == 0)
+  }
+
+  @Test(
+    arguments: [SshProbeStatus.verified, .gitOnly],
+    ["user", "jump", "login", "mode", "host", "port", "key", "algorithm", "noKey", "moved", "deleted", "missing"]
+  )
+  func refreshedListDropsChangedProbe(_ status: SshProbeStatus, _ edit: String) async throws {
+    let (snapshot, connection) = try await savedConnection(status)
+    let row = try #require(snapshot.activeServers.first)
+    var probes = SshServerProbes()
+    probes.refresh(snapshot, adding: connection)
+    #expect(probes[row.id]?.latencyMs == 37)
+    let initial = SshServerHealth.status(of: row, probes: probes)
+    #expect(initial == (status == .verified ? .ready(ms: 37) : .gitOnly))
+    let before = SshServerHealth.tally(snapshot.activeServers, probes: probes)
+    #expect(before.ready == (status == .verified ? 1 : 0))
+
+    var next = snapshot
+    switch edit {
+    case "user": next.servers[0].username = "another"
+    case "jump": next.servers[0].jumpServerId = nil
+    case "login": next.servers[0].credentialId = "another"
+    case "mode": next.servers[0].signIn = "ssh_config"
+    case "host": next.servers[0].host = "other"
+    case "port": next.servers[0].port += 1
+    case "key": next.servers[0].hostKey?.fingerprint = "SHA256:" + String(repeating: "B", count: 43)
+    case "algorithm": next.servers[0].hostKey?.algorithm = "other"
+    case "noKey": next.servers[0].hostKey = nil
+    case "moved":
+      next.servers[0].host = "other"
+      next.servers[0].hostKey = nil
+    case "deleted": next.servers[0].deletedAt = 1
+    default: next.servers = []
+    }
+    probes.refresh(next)
+    #expect(probes[row.id] == nil)
+    let needsKey = edit == "moved" || edit == "noKey"
+    if edit != "deleted" && edit != "missing" {
+      let current = try #require(next.activeServers.first)
+      let health = SshServerHealth.status(of: current, probes: probes)
+      #expect(health == (needsKey ? .newKey : .unknown))
+    }
+    let after = SshServerHealth.tally(next.activeServers, probes: probes)
+    #expect(after.ready == 0)
+    #expect(after.waiting == (needsKey ? 1 : 0))
+    probes.refresh(snapshot)
+    #expect(probes[row.id] == nil)
+  }
+
+  @Test func manualCheckSupersedesAddedProbe() async throws {
+    let (snapshot, connection) = try await savedConnection(.verified)
+    let row = try #require(snapshot.activeServers.first)
+    var probes = SshServerProbes()
+    probes.refresh(snapshot, adding: connection)
+    var manual = try #require(probes[row.id])
+    manual.status = .authFailed
+    manual.latencyMs = nil
+    probes[row.id] = manual
+    probes.refresh(snapshot)
+    probes.refresh(snapshot, adding: connection)
+    #expect(SshServerHealth.status(of: row, probes: probes) == .authFailed)
+    let tally = SshServerHealth.tally(snapshot.activeServers, probes: probes)
+    #expect(tally.ready == 0)
+    #expect(tally.waiting == 1)
   }
 
   @Test(arguments: [false, true])

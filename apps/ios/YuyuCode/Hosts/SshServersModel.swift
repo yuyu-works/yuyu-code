@@ -12,7 +12,7 @@ final class SshServersModel {
   private(set) var forwards: [SshPortForward] = []
   private(set) var records: [SshAuditRecord] = []
   /// What each check from this device found, newer than the server's own `lastCheck`.
-  private(set) var probes: [String: SshProbeResult] = [:]
+  private(set) var probes = SshServerProbes()
   private(set) var checking: Set<String> = []
   private(set) var loaded = false
   private(set) var unsupported = false
@@ -21,7 +21,7 @@ final class SshServersModel {
   init(host: HostModel) {
     self.host = host
     if let kept = host.admin.sshVault {
-      snapshot = kept
+      replaceSnapshot(kept)
       loaded = true
     }
   }
@@ -52,6 +52,13 @@ final class SshServersModel {
 
   // MARK: Reading
 
+  private func replaceSnapshot(
+    _ updated: SshVaultFullSnapshot, adding connection: SshServerAddition.Connection? = nil
+  ) {
+    probes.refresh(updated, adding: connection)
+    snapshot = updated
+  }
+
   func load(adding connection: SshServerAddition.Connection? = nil) async {
     guard host.state.isConnected else { return }
     do {
@@ -59,8 +66,7 @@ final class SshServersModel {
       async let held = host.client.listSshLeases()
       async let open = host.client.listSshForwards()
       async let ran = host.client.querySshAudit(SshAuditQuery(limit: 200))
-      snapshot = try await snap
-      connection?.apply(to: &probes, after: snapshot)
+      replaceSnapshot(try await snap, adding: connection)
       leases = (try? await held) ?? []
       forwards = (try? await open) ?? []
       records = (try? await ran) ?? []
@@ -86,7 +92,7 @@ final class SshServersModel {
   // MARK: Changing
 
   func take(_ updated: SshVaultFullSnapshot) {
-    snapshot = updated
+    replaceSnapshot(updated)
     Task { await host.admin.refreshSshVault() }
   }
 

@@ -25,6 +25,15 @@ struct SshServerForm: View {
   }
 
   var body: some View {
+    content.onChange(of: addition.serverSaved) {
+      guard addition.serverSaved else { return }
+      signIn.password = ""
+      signIn.keyText = ""
+      signIn.passphrase = ""
+    }
+  }
+
+  @ViewBuilder private var content: some View {
     if case .confirm(let probe) = addition.phase, let target = addition.target {
       ScrollView {
         Text(verbatim: target)
@@ -56,7 +65,9 @@ struct SshServerForm: View {
           Text(
             "You can also paste \(Text(verbatim: "root@1.2.3.4:2222")) and it is split for you."))
         SetGroupTitle(Text("Sign in with"))
-        SshSignInFields(model: model, signIn: $signIn)
+        // A file picked earlier can finish loading after the server was saved.
+        SshSignInFields(
+          model: model, signIn: Binding(get: { signIn }, set: { if !addition.serverSaved { signIn = $0 } }))
         SetFieldCard {
           SetAction(chevron: !more) {
             withAnimation(.snappy) { more.toggle() }
