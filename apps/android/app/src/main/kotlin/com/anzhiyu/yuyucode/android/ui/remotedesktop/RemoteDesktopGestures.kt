@@ -198,7 +198,13 @@ internal suspend fun PointerInputScope.detectRemoteDesktopGestures(
 
     fun rememberReleasedTap() {
         val pending = taps.last ?: return
-        if (taps.deadline == null) return
+        if (taps.deadline == null) {
+            input.finishPictureTap = {
+                input.finishPictureTap = null
+                if (taps.last === pending) taps.forget()
+            }
+            return
+        }
         input.onDeferredClick()
         // Keep the desktop coordinates from lift, before any cursor echo or relayout.
         val (x, y) = aim.at?.let(::desktopPoint) ?: getViewport().let { it.cursorX to it.cursorY }

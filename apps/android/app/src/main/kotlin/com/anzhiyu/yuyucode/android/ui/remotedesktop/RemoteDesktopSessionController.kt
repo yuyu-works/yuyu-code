@@ -580,7 +580,10 @@ internal class RemoteDesktopSessionController(
     }
 
     /** The user pasted. Gives false when the computer is to paste what its own clipboard holds. */
-    fun pasteFromPhone(physical: Boolean = false, fallback: () -> Unit = {}) = clipboard?.paste(physical, fallback) == true
+    fun pasteFromPhone(physical: Boolean = false, fallback: () -> Unit = {}): Boolean {
+        screenInput.beforePaste()
+        return clipboard?.paste(physical, fallback) == true
+    }
 
     val canPasteImages get() = clipboard?.canPasteImages == true
 

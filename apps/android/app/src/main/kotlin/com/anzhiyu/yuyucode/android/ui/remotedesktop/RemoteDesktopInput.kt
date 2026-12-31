@@ -43,7 +43,7 @@ internal class RemoteDesktopInput(
     val physicalKeys = RemoteDesktopPhysicalKeys()
     var onReset: () -> Unit = {}
 
-    /** Only a completed tap on a computer without click counts can still be waiting. */
+    /** Send the lifted tap if still waiting, or end the sequence if it was already counted. */
     var finishPictureTap: (() -> Unit)? = null
 
     /** A tap can change the paste target even while waiting for the second tap. */
@@ -237,6 +237,13 @@ internal class RemoteDesktopInput(
         held.clear()
         heldClicks.clear()
         mouse.interrupt()
+    }
+
+    /** A paste may bypass send(), but still follows earlier input and breaks a click sequence. */
+    fun beforePaste() {
+        finishPictureTap?.invoke()
+        settle()
+        presses = null
     }
 
     fun openKeyboard(releaseKeys: () -> Unit, show: () -> Unit) {

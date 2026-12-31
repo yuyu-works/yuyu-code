@@ -64,6 +64,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class, manifest = Config.NONE)
@@ -143,7 +144,11 @@ class RemoteDesktopClipEntryTest {
         }
     }
 
-    private fun desktop(images: Boolean = true, test: suspend (MuxIncomingRequest?) -> Unit) = runBlocking {
+    private fun desktop(
+        images: Boolean = true,
+        clicks: Boolean = false,
+        test: suspend (MuxIncomingRequest?) -> Unit,
+    ) = runBlocking {
         val incoming = Channel<MuxIncomingRequest>(Channel.UNLIMITED)
         val lane = createInMemoryDataLaneHarness(this, DataLaneRouteKind.DIRECT, drain = { drain() }) { incoming.trySend(it) }
         val h = ui.createHarness(phoneClipboard = phone, onToast = { notices += it })
@@ -158,7 +163,10 @@ class RemoteDesktopClipEntryTest {
                 ui.runCurrent()
                 control = incoming.receive().accept()
                 val video = incoming.receive().accept()
-                val capabilities = if (images) listOf(JsonPrimitive("clipboard.image")) else emptyList()
+                val capabilities = buildList {
+                    if (images) add(JsonPrimitive("clipboard.image"))
+                    if (clicks) add(JsonPrimitive("input.clicks"))
+                }
                 control.write(RemoteDesktopBinaryCodec.encodeControlMessage(jsonObj(
                     "type" to "session.ready", "viewerId" to session.viewerId, "mode" to "control",
                     "codec" to "h264", "width" to 1920, "height" to 1080,
@@ -291,6 +299,77 @@ class RemoteDesktopClipEntryTest {
         physical()
         assertEquals(text, nextControl().str("text"))
         assertEquals(1, reads)
+    }
+
+    private fun leftKey() {
+        val now = ui.testScheduler.currentTime
+        controller.screenInput.keyDown(RemoteDesktopMouseButton.LEFT, emptyList(), now)
+        controller.screenInput.keyUp(RemoteDesktopMouseButton.LEFT, now + 10)
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun pasteSettlesTheLeftKeyAndPictureTapBeforeTextOrImageTarget() = desktop { request ->
+        val clip = requireNotNull(request).accept()
+        val input = controller.screenInput
+        DesktopClipPicture(input).use { picture ->
+            for (touch in listOf(false, true)) {
+                for (words in listOf("words", "")) {
+                    text = words
+                    phone.stamp++
+                    if (touch) picture.tap() else leftKey()
+                    picture.advance(50)
+                    ui.testScheduler.advanceTimeBy(50)
+                    assertEquals(touch, input.finishPictureTap != null)
+                    duringRead = { assertTrue(input.finishPictureTap == null) }
+                    if (touch) panel() else physical()
+                    val point = if (touch) 0.5 else null
+                    expectInput(MouseButton(RemoteDesktopMouseButton.LEFT, RemoteDesktopMouseAction.CLICK, point, point))
+                    if (words.isEmpty()) {
+                        assertEquals("clipboard.target", nextControl().str("type"))
+                        val id = if (touch) 2 else 1
+                        assertEquals(1, expect(clip, 1, id).getShort(2).toInt())
+                        controller.cancelImage()
+                        expect(clip, 4, id)
+                    } else {
+                        assertEquals(words, nextControl().str("text"))
+                    }
+                    picture.advance(350)
+                    ui.testScheduler.advanceTimeBy(350)
+                    sendKey(RemoteKey("KeyC"))
+                    expectInput(Key("KeyC"))
+                }
+            }
+        }
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun pasteRestartsBothClickCountsAtOne() = desktop(clicks = true) { request ->
+        requireNotNull(request).accept()
+        text = "between"
+        DesktopClipPicture(controller.screenInput).use { picture ->
+            for (touch in listOf(false, true)) {
+                repeat(2) { index ->
+                    val left = RemoteDesktopMouseButton.LEFT
+                    if (touch) {
+                        picture.tap()
+                        expectInput(MouseMove(0.5, 0.5))
+                        expectInput(MouseButton(left, RemoteDesktopMouseAction.CLICK, 0.5, 0.5, clicks = 1))
+                    } else {
+                        leftKey()
+                        expectInput(MouseButton(left, RemoteDesktopMouseAction.DOWN, clicks = 1))
+                        expectInput(MouseButton(left, RemoteDesktopMouseAction.UP, clicks = 1))
+                    }
+                    if (index == 0) {
+                        physical()
+                        assertEquals(text, nextControl().str("text"))
+                        picture.advance(50)
+                        ui.testScheduler.advanceTimeBy(50)
+                    }
+                }
+            }
+        }
     }
 
     @Test
