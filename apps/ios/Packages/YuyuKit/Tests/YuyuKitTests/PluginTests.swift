@@ -690,6 +690,16 @@ private func installed(extra: JSONObject = [:]) -> JSONValue {
     #expect(plan[1].hostId == "host-b" && !plan[1].includeThemes)
   }
 
+  @Test func plansEachComputerAndEachSharedThemeOnce() {
+    let first = MarketPendingUpdates.Selection(skillIds: ["one"], themeIds: ["shared"])
+    let second = MarketPendingUpdates.Selection(pluginIds: ["one"], themeIds: ["shared", "other"])
+    let plan = MarketPendingUpdates.planHosts([
+      (hostId: "a", selection: first), (hostId: "a", selection: first), (hostId: "b", selection: second),
+    ])
+    #expect(plan.map(\.hostId) == ["a", "b"])
+    #expect(plan.map(\.includeThemes) == [true, true])
+  }
+
   @Test func workflowUpdatesNeverSendApproveAndUnapprovedStaysNeedsConfirmation() throws {
     let iosRoot = URL(fileURLWithPath: #filePath)
       .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()

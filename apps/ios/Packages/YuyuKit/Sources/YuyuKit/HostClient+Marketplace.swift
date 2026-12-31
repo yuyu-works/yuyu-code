@@ -73,6 +73,9 @@ extension HostClient {
     } catch let error as HostRequestError
       where error.code == "invalid_params" && error.message == "Unknown setting \"marketplace.\(field)\""
     {
+      if list == "skills" {
+        guard !Task.isCancelled, await canWrite() else { throw CancellationError() }
+      }
       // yuyu: Never use a cached list for an old host. Validate the fresh reply but keep
       // unedited entries verbatim, including fields this phone does not understand.
       let current = try await channel.request("settings.get", .null)["marketplace"] ?? .null

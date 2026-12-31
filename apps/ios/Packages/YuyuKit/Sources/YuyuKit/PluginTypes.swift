@@ -1228,17 +1228,20 @@ public enum MarketPendingUpdates {
     workflowName: (WorkflowEntry) -> String = { $0.name },
     themes: [InstalledTheme] = [],
     standings: [String: CommunityStanding],
-    includeThemes: Bool = true
+    includeThemes: Bool = true,
+    planned: Selection? = nil
   ) -> [String] {
     _ = servers
-    let selected = selection(
-      plugins: plugins,
-      skills: skills,
-      skillUpdates: skillUpdates,
-      workflows: workflows,
-      themes: themes,
-      standings: standings,
-      includeThemes: includeThemes)
+    let selected =
+      planned
+      ?? selection(
+        plugins: plugins,
+        skills: skills,
+        skillUpdates: skillUpdates,
+        workflows: workflows,
+        themes: themes,
+        standings: standings,
+        includeThemes: includeThemes)
     let pluginsById = Dictionary(plugins.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     let skillsById = Dictionary(skills.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     let workflowsById = Dictionary(workflows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -1279,21 +1282,32 @@ public enum MarketPendingUpdates {
     return standing.update(from: installedVersion) != nil ? .run : .skip
   }
 
-  /// Plans batch updates across multiple online hosts so shared themes are updated at most once.
+  public struct HostPlan: Sendable {
+    public let hostId: String
+    public let selection: Selection
+    public var includeThemes: Bool { !selection.themeIds.isEmpty }
+  }
+
+  /// The badge and the batch use the same host-local IDs. Only themes are shared.
   public static func planHosts(
     _ selections: [(hostId: String, selection: Selection)]
-  ) -> [(hostId: String, includeThemes: Bool)] {
-    var claimedThemes = false
-    var plan: [(hostId: String, includeThemes: Bool)] = []
-    for item in selections {
-      let includeThemes = !claimedThemes && !item.selection.themeIds.isEmpty
-      if includeThemes { claimedThemes = true }
-      let hasWork =
-        !item.selection.pluginIds.isEmpty || !item.selection.skillIds.isEmpty
-        || !item.selection.workflowIds.isEmpty || includeThemes
-      if hasWork {
-        plan.append((hostId: item.hostId, includeThemes: includeThemes))
+  ) -> [HostPlan] {
+    var hosts = Set<String>()
+    var themes = Set<String>()
+    var plan: [HostPlan] = []
+    for (hostId, selection) in selections where hosts.insert(hostId).inserted {
+      var seen = Set<BatchItem>()
+      var work = Selection()
+      for item in selection.orderedItems where seen.insert(item).inserted {
+        switch item {
+        case .plugin(let id): work.pluginIds.append(id)
+        case .skill(let id): work.skillIds.append(id)
+        case .workflow(let id): work.workflowIds.append(id)
+        case .theme(let id):
+          if themes.insert(id).inserted { work.themeIds.append(id) }
+        }
       }
+      if !work.isEmpty { plan.append(HostPlan(hostId: hostId, selection: work)) }
     }
     return plan
   }

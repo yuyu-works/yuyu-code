@@ -702,7 +702,7 @@ struct MarketToastView: View {
         ToastPill(
           icon: toast.waiting ? .clock : toast.ok ? .checkCircle : .alert,
           iconTint: toast.waiting ? Palette.ink3 : toast.ok ? Palette.online : Palette.limitBad,
-          text: Text(toast.text),
+          text: Text(toast.text), showAllLines: toast.text.contains("\n"),
           actionTitle: toast.actionTitle.map { Text(verbatim: $0) },
           action: toast.action.map { act in
             {
@@ -718,7 +718,7 @@ struct MarketToastView: View {
     }
     .task(id: toast.id) {
       AccessibilityNotification.Announcement(toast.text).post()
-      try? await Task.sleep(for: .seconds(toast.action != nil ? 5.5 : 4))
+      guard (try? await Task.sleep(for: .seconds(toast.action != nil ? 5.5 : 4))) != nil else { return }
       close()
     }
   }
