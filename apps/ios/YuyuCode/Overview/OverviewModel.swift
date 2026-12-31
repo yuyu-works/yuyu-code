@@ -1,12 +1,6 @@
 import SwiftUI
 import YuyuKit
 
-/// Navigation payload pushed when tapping a row in Inbox (or selected beside the list on iPad).
-enum InboxDetailRoute: Hashable {
-  case sender(hostId: String, sender: AgentInboxSender)
-  case message(hostId: String, itemId: String, sessionId: String? = nil)
-}
-
 /// Home still uses the same classification for its greeting and totals.
 enum OverviewRow {
   enum State { case ready, you, running, stopped }

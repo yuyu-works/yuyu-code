@@ -110,6 +110,12 @@ final class AgentInboxStore {
     )
   }
 
+  func detail(for route: InboxDetailRoute) -> InboxDetail? {
+    state.detail(
+      for: route, isSessionArchived: isSessionArchived, isTaskArchived: isTaskArchived,
+      taskIdForSession: taskIdForSession)
+  }
+
   /// When the newest reply on this thread left this device, in ms of its clock; nil without one.
   func lastReplySentAt(for thread: InboxSenderThread) -> Double? {
     sentReplies["\(thread.hostId)/\(thread.latest.id)"]?.map(\.at).max()
@@ -179,7 +185,7 @@ final class AgentInboxStore {
     errors = errors.filter { !$0.key.hasPrefix("\(hostId)/") }
     sentReplies = sentReplies.filter { !$0.key.hasPrefix("\(hostId)/") }
     drafts = drafts.filter { route, _ in
-      guard case .message(let owner, _, _) = route else { return false }
+      guard case .message(let owner, _, _, _) = route else { return false }
       return owner != hostId
     }
   }
@@ -285,7 +291,9 @@ final class AgentInboxStore {
 
   func markRead(host: HostModel, item: AgentInboxItem, unread: Bool = false) {
     let snapshot = ScopedAgentInboxItem(hostId: host.id, item: item)
-    guard owns(host), item.unread != unread, state.items[snapshot.id] == snapshot else { return }
+    guard owns(host), item.unread != unread, state.items[snapshot.id] == snapshot,
+      !unread || pendingItemActions[snapshot.id] == nil
+    else { return }
     errors[snapshot.id] = nil
     if unread {
       guard host.state.isConnected else {
@@ -456,72 +464,13 @@ final class AgentInboxStore {
     state.isSending(hostId: hostId, itemId: itemId) || pendingItemActions["\(hostId)/\(itemId)"] != nil
   }
 
-  /// Defers an open message for an hour (`agentInbox.later`), leaving any unsent draft intact.
-  @discardableResult
-  func later(host: HostModel, item: AgentInboxItem) async -> Bool {
-    await updateSingleItem(host: host, item: item, expectedStatus: .open, clearNotifications: true) { previous in
-      var optimistic = previous
-      optimistic.unread = false
-      optimistic.laterAt = Date.now.timeIntervalSince1970 * 1000 + 60 * 60_000
-      return optimistic
-    } request: {
-      try await host.client.agentInboxLater(id: item.id)
-    }
-  }
-
-  /// Archives a single open message (`agentInbox.archive`), leaving any unsent draft intact.
-  @discardableResult
-  func archive(host: HostModel, item: AgentInboxItem) async -> Bool {
-    await updateSingleItem(
-      host: host, item: item, expectedStatus: .open, clearNotifications: true, requireArchivedResult: true
-    ) { previous in
-      var optimistic = previous
-      optimistic.status = .done
-      optimistic.unread = false
-      optimistic.laterAt = nil
-      optimistic.done = AgentInboxDone(
-        answer: .archive,
-        at: Date.now.timeIntervalSince1970 * 1000,
-        label: "Archived",
-        outcome: ["Archived"],
-        artifacts: previous.artifacts?.isEmpty == false ? previous.artifacts : nil
-      )
-      return optimistic
-    } request: {
-      try await host.client.agentInboxArchive(id: item.id)
-    }
-  }
-
-  /// Reopens a completed message back to open status (`agentInbox.reopen`), leaving drafts intact.
-  @discardableResult
-  func reopen(host: HostModel, item: AgentInboxItem) async -> Bool {
-    await updateSingleItem(host: host, item: item, expectedStatus: .done, clearNotifications: false) { previous in
-      var optimistic = previous
-      optimistic.status = .open
-      optimistic.done = nil
-      optimistic.laterAt = nil
-      return optimistic
-    } request: {
-      try await host.client.agentInboxReopen(id: item.id)
-    }
-  }
-
-  private func updateSingleItem(
-    host: HostModel,
-    item: AgentInboxItem,
-    expectedStatus: AgentInboxStatus,
-    clearNotifications: Bool,
-    requireArchivedResult: Bool = false,
-    makeOptimistic: (AgentInboxItem) -> AgentInboxItem,
-    request: @MainActor () async throws -> AgentInboxItem
-  ) async -> Bool {
+  func updateSingleItem(_ action: InboxItemAction, host: HostModel, item: AgentInboxItem) async -> Bool {
     let key = "\(host.id)/\(item.id)"
-    errors[key] = nil
     guard owns(host), app?.lock.locked == false, !isSending(hostId: host.id, itemId: item.id),
-      let previous = state.items[key]?.item, previous.id == item.id,
-      previous.status == expectedStatus, previous.answerTarget == item.answerTarget,
-      previous.autoArchiveSummary != true, !isArchived(previous, on: host)
+      let previous = state.items[key]?.item, previous.id == item.id, previous.answerTarget == item.answerTarget,
+      archiveState(previous, on: host).allowsItemActions, let optimistic = action.optimisticUpdate(of: previous)
     else { return false }
+    errors[key] = nil
     guard host.state.isConnected else {
       errors[key] = host.words(for: HostRequestError(code: "offline", message: ""))
         ?? String(localized: "Computer is offline")
@@ -532,10 +481,9 @@ final class AgentInboxStore {
     defer {
       if pendingItemActions[key] == token { pendingItemActions[key] = nil }
     }
-    let optimistic = makeOptimistic(previous)
     state.applyEvent(hostId: host.id, event: AgentInboxChangedEvent(item: optimistic))
     do {
-      let updated = try await request()
+      let updated = try await action.request(client: host.client, itemId: item.id)
       guard owns(host) else { return false }
       guard updated.id == item.id else {
         _ = state.replaceItem(hostId: host.id, expected: optimistic, with: previous)
@@ -544,10 +492,10 @@ final class AgentInboxStore {
       if !state.replaceItem(hostId: host.id, expected: optimistic, with: updated) {
         _ = state.replaceItem(hostId: host.id, expected: previous, with: updated)
       }
-      if requireArchivedResult, updated.status != .done || (updated.done != nil && !updated.isArchivedInInbox) {
+      if action == .archive, updated.status != .done || (updated.done != nil && !updated.isArchivedInInbox) {
         return false
       }
-      if clearNotifications {
+      if action != .reopen {
         await NotificationsModel.shared.clearMessageNotifications(hostId: host.id, sessionId: item.sessionId)
       }
       return true
@@ -615,12 +563,19 @@ final class AgentInboxStore {
     }
   }
 
-  func isArchived(_ item: AgentInboxItem, on host: HostModel) -> Bool {
-    let summary = host.summary(item.sessionId)
+  func archiveState(_ item: AgentInboxItem, on host: HostModel?) -> InboxArchiveState {
+    let summary = host?.summary(item.sessionId)
     let taskId = item.taskId ?? summary?.task?.taskId
-    return item.isArchivedInInbox || InboxArchiveState.isSessionArchived(summary: summary, item: item)
-      || host.isArchived(item.sessionId) || host.archivedProject(for: summary) != nil
-      || taskId.flatMap { host.tasks[$0]?.archivedAt } != nil
+    return .resolve(
+      item: item,
+      sessionArchived: InboxArchiveState.isSessionArchived(summary: summary, item: item)
+        || host?.isArchived(item.sessionId) == true,
+      containerArchived: host?.archivedProject(for: summary) != nil
+        || taskId.flatMap { host?.tasks[$0]?.archivedAt } != nil)
+  }
+
+  func isArchived(_ item: AgentInboxItem, on host: HostModel) -> Bool {
+    archiveState(item, on: host) != .active
   }
 
   /// Submits an answer immediately (no 1.2s undo hold on mobile). Returns true on success.

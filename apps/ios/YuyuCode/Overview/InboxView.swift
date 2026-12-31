@@ -146,7 +146,7 @@ struct InboxSenderInfo {
 }
 
 /// The Inbox tab: one row per sender across all paired computers, newest first.
-/// Tapping a Bot opens its main chat; tapping any other sender pushes its message page.
+/// Bot conversations with an open hand-off stay in the Inbox.
 /// Requests stay in the request bar and are not mixed into this list.
 struct InboxView: View {
   @Environment(AppModel.self) private var app
@@ -227,8 +227,10 @@ struct InboxView: View {
     switch first {
     case .inboxDetail(.sender(let hostId, let sender)):
       return hostId == thread.hostId && sender == thread.sender
-    case .inboxDetail(.message(let hostId, let itemId, _)):
-      return hostId == thread.hostId && thread.allItems.contains { $0.id == itemId }
+    case .inboxDetail(.message(let hostId, let itemId, _, let sender)):
+      guard hostId == thread.hostId else { return false }
+      if let sender { return sender == thread.sender }
+      return thread.allItems.contains { $0.id == itemId }
     case .bot(let ref):
       return thread.sender.kind == .bot && ref.hostId == thread.hostId && ref.botId == thread.sender.id
     case .botChat(let route):
@@ -240,28 +242,18 @@ struct InboxView: View {
 
   private func open(_ thread: InboxSenderThread) {
     let route: AppRoute
-    if thread.latest.autoArchiveSummary == true {
-      route = .inboxDetail(
-        .message(hostId: thread.hostId, itemId: thread.latest.id, sessionId: thread.latest.sessionId))
-    } else if let waiting = thread.waitingMessage() {
-      route = .inboxDetail(
-        .message(hostId: thread.hostId, itemId: waiting.id, sessionId: waiting.sessionId))
-    } else if thread.opensBotPage {
+    if let detail = thread.inboxRoute() {
+      route = .inboxDetail(detail)
+      if case .sender = detail, inSplitList, app.paths[.home]?.first == route,
+        thread.allItems.contains(where: \.unread), let host = app.host(thread.hostId)
+      {
+        app.agentInbox.markSenderRead(host: host, sender: thread.sender, unread: false)
+      }
+    } else {
       if let host = app.host(thread.hostId) {
         app.agentInbox.markSenderRead(host: host, sender: thread.sender, unread: false)
       }
       route = .bot(BotRef(hostId: thread.hostId, botId: thread.sender.id))
-    } else if thread.sender.kind == .bot {
-      route = .inboxDetail(
-        .message(hostId: thread.hostId, itemId: thread.latest.id, sessionId: thread.latest.sessionId))
-    } else {
-      if inSplitList && isSelected(thread),
-        thread.allItems.contains(where: \.unread),
-        let host = app.host(thread.hostId)
-      {
-        app.agentInbox.markSenderRead(host: host, sender: thread.sender, unread: false)
-      }
-      route = .inboxDetail(.sender(hostId: thread.hostId, sender: thread.sender))
     }
     if inSplitList {
       app.openInPlace(route)
@@ -397,6 +389,7 @@ private struct InboxSenderRow: View {
           Image(icon: indicator == .unread ? .circle : .mailOpen)
         }
       }
+      .disabled(indicator != .unread && app.agentInbox.isSending(hostId: thread.hostId, itemId: thread.latest.id))
       if thread.supportsSenderActions {
         Button(action: onToggleMute) {
           Label {

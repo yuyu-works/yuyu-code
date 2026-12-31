@@ -371,7 +371,7 @@ public final class InboxDeferralClock {
 }
 
 /// Pure read-state tracker for an open Inbox message page:
-/// - Automatically marks the entire sender read when the page is visible and the app is active.
+/// - Marks only the read target (one message or an unpinned sender) while visible and active.
 /// - Does not mark newly arrived messages read while the app is backgrounded or the page is obscured;
 ///   marks them once the app returns to the foreground and the page is visible.
 /// - Preserves an explicit "Mark as unread" action when staying on the page (e.g. iPad split view)
@@ -398,7 +398,16 @@ public struct InboxDetailReadTracker: Equatable, Sendable {
     attemptedUnreadIds.removeAll()
   }
 
-  /// Evaluates whether the detail page should mark the entire sender as read right now.
+  public mutating func automaticReads(
+    thread: InboxSenderThread?, isPageVisible: Bool, isAppForeground: Bool
+  ) -> [ScopedAgentInboxItem] {
+    guard shouldAutoMarkSenderRead(thread: thread, isPageVisible: isPageVisible, isAppForeground: isAppForeground),
+      let thread
+    else { return [] }
+    return thread.allItems.filter(\.unread).map { ScopedAgentInboxItem(hostId: thread.hostId, item: $0) }
+  }
+
+  /// Evaluates whether the visible read target should be marked as read right now.
   public mutating func shouldAutoMarkSenderRead(
     thread: InboxSenderThread?,
     isPageVisible: Bool,
@@ -1183,6 +1192,7 @@ public struct InboxReplyDraft: Sendable, Equatable {
   }
 
   public var reply: String { suggestion ?? text }
+  public var unsentText: String { text.isEmpty ? reply : text }
   public var hasNote: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
   public func activeOption(for item: AgentInboxItem) -> AgentInboxOption? {
@@ -1619,9 +1629,59 @@ public enum OverviewRunningNowLogic {
 
 // MARK: - Auto-Archive Summary Attachments & PR Deduplication
 
+public enum InboxItemAction: Equatable, Sendable {
+  case later, archive, reopen
+
+  public func optimisticUpdate(
+    of previous: AgentInboxItem, nowMs: Double = Date.now.timeIntervalSince1970 * 1000
+  ) -> AgentInboxItem? {
+    guard previous.status == (self == .reopen ? .done : .open), previous.autoArchiveSummary != true else { return nil }
+    var item = previous
+    switch self {
+    case .later:
+      item.unread = false
+      item.laterAt = nowMs + 60 * 60_000
+    case .archive:
+      item.status = .done
+      item.unread = false
+      item.laterAt = nil
+      item.done = AgentInboxDone(
+        answer: .archive, at: nowMs, label: "Archived", outcome: ["Archived"],
+        artifacts: previous.artifacts?.isEmpty == false ? previous.artifacts : nil)
+    case .reopen:
+      item.status = .open
+      item.done = nil
+      item.laterAt = nil
+    }
+    return item
+  }
+
+  public func request(client: HostClient, itemId: String) async throws -> AgentInboxItem {
+    switch self {
+    case .later: try await client.agentInboxLater(id: itemId)
+    case .archive: try await client.agentInboxArchive(id: itemId)
+    case .reopen: try await client.agentInboxReopen(id: itemId)
+    }
+  }
+
+  public func shouldDismiss(draft: InboxReplyDraft, inSplitView: Bool) -> Bool {
+    !inSplitView && (self == .later || (self == .archive && draft.unsentText.isEmpty))
+  }
+}
+
 /// Resolves whether an Inbox message's backing session is currently archived, preferring live
 /// `SessionSummary.archivedAt` over the snapshot recorded on the Inbox item.
-public enum InboxArchiveState {
+public enum InboxArchiveState: Equatable, Sendable {
+  case active, message, session, container
+
+  public var allowsItemActions: Bool { self == .active || self == .message }
+
+  public static func resolve(item: AgentInboxItem, sessionArchived: Bool, containerArchived: Bool) -> Self {
+    if sessionArchived { return .session }
+    if containerArchived { return .container }
+    return item.isArchivedInInbox ? .message : .active
+  }
+
   public static func isSessionArchived(summary: SessionSummary?, item: AgentInboxItem) -> Bool {
     if let summary {
       return summary.archivedAt != nil
