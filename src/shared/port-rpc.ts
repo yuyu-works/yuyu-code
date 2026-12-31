@@ -2,6 +2,7 @@
 // host and the terminal host), and on a paired device's channel to the agent host.
 
 export type PortErrorCode =
+  | import('./remote-desktop-audio').AudioFailure
   | 'invalid_params'
   | 'unknown_method'
   | 'unsupported' // the peer does not support this feature, target, or protocol extension

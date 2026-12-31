@@ -12,6 +12,7 @@ import {
   decodeOpenPayload,
   encodeAckPayload,
   encodeBusFrame,
+  encodeErrorPayload,
   PluginStreamFrameDecoder,
   PluginStreamFrameType,
 } from '@shared/plugin-stream-bus'
@@ -121,6 +122,7 @@ class MockPluginBridge implements RemoteDesktopPluginBridge {
     capabilities: [],
   }
   readonly viewerHandles = new Map<string, MockViewerHandle>()
+  openAudio?: NonNullable<RemoteDesktopPluginBridge['openAudio']>
   disconnectAllCalls = 0
   stopCalls = 0
 
@@ -545,6 +547,80 @@ describe('what the owner did to a viewer whose line broke', () => {
       }
     return { bridge, service, rpc, lane, lockScreen }
   }
+
+  it('starts a shared tap only after video, replaces a listener and stops on control loss', async () => {
+    const { service, bridge, lane } = setupOwner()
+    onTestFinished(() => service.dispose())
+    const cancel = vi.fn(async () => {})
+    let emit = (_chunk: Uint8Array) => {}
+    bridge.openAudio = vi.fn(async () => ({
+      cancel,
+      consume: vi.fn(),
+      onClose: () => () => {},
+      onEnd: () => () => {},
+      onData: (fn: typeof emit) => {
+        emit = fn
+        return () => {}
+      },
+    }))
+    const attach = async (viewerId: string, channel = 'rd/audio', v = 1) => {
+      const { client, host } = createMemoryPortPair()
+      const messages: unknown[] = []
+      const ack = new Promise<unknown>((resolve) =>
+        client.onMessage((msg) => {
+          messages.push(msg)
+          resolve(msg)
+        }),
+      )
+      service.connectDataLanePort(
+        { deviceId: PHONE, deviceName: 'Viewer', role: 'owner', via: 'direct' },
+        channel,
+        { viewerId, v },
+        host as never,
+      )
+      return { client, messages, ack: await ack }
+    }
+    const open = lane({ via: 'direct' })
+    const first = await open({ mode: 'view' })
+    await attach(first.viewerId, 'rd/video')
+    expect((await attach(first.viewerId)).ack).toMatchObject({
+      ok: false,
+      error: { code: 'audio_unsupported' },
+    })
+    first.end()
+    bridge.state.capabilities = ['audio.capture']
+    const a = await open({ mode: 'view' })
+    const b = await open({ mode: 'view' })
+    expect((await attach(a.viewerId)).ack).toMatchObject({ ok: false })
+    await attach(a.viewerId, 'rd/video')
+    await attach(b.viewerId, 'rd/video')
+    expect((await attach(a.viewerId, 'rd/audio', 2)).ack).toMatchObject({ ok: false })
+    expect(bridge.openAudio).not.toHaveBeenCalled()
+    const old = await attach(a.viewerId)
+    const second = await attach(b.viewerId)
+    const current = await attach(a.viewerId)
+    expect(current.ack).toMatchObject({ ok: true })
+    expect(old.messages.at(-1)).toMatchObject({ type: 'lane.close' })
+    expect(bridge.openAudio).toHaveBeenCalledTimes(1)
+    emit(Buffer.from('01000003000000000000000000000000fcfffe', 'hex'))
+    expect(current.messages.at(-1)).toMatchObject({ type: 'lane.data' })
+    expect(second.messages.at(-1)).toMatchObject({ type: 'lane.data' })
+    second.client.close()
+    expect(cancel).not.toHaveBeenCalled()
+    a.end()
+    expect(current.messages.at(-1)).toMatchObject({ type: 'lane.close' })
+    expect(cancel).toHaveBeenCalledTimes(1)
+    b.end()
+  })
+
+  it('only advertises listening when the helper can capture', async () => {
+    const { service, bridge, rpc } = setupOwner()
+    onTestFinished(() => service.dispose())
+    bridge.state.capabilities = ['audio.listen']
+    expect(await rpc({ mode: 'view' })).toMatchObject({ capabilities: [] })
+    bridge.state.capabilities = ['audio.capture']
+    expect(await rpc({ mode: 'view' })).toMatchObject({ capabilities: ['audio.listen'] })
+  })
 
   const refusal = {
     code: 'forbidden',
@@ -1733,11 +1809,12 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
     await service.dispose()
   })
 
-  async function socketHost() {
+  async function socketHost(capabilities: string[] = []) {
     const socketDir = await makeTempDir()
     let socketPathFromHandshake = ''
     let pluginSocket: net.Socket | null = null
     const controls = new Map<string, number>()
+    const taps: number[] = []
     const videos = new Map<string, number>()
     const keys: [number, string, string][] = []
     const send = (
@@ -1792,6 +1869,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
                 hardwareEncoder: true,
                 permissions: { screenRecording: true, accessibility: true },
                 displays: TEST_DISPLAYS,
+                capabilities,
               })
             })
             pluginSocket = sock
@@ -1808,6 +1886,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
                       payload: encodeAckPayload({ ok: true, initWindow: 262_144 }),
                     }),
                   )
+                  if (open?.channel === 'rd/audio' && open.meta?.v === 1) taps.push(frame.streamId)
                   const viewerId = String(open?.meta?.viewerId)
                   if (open?.channel === REMOTE_DESKTOP_VIDEO_CHANNEL) {
                     videos.set(viewerId, frame.streamId)
@@ -1883,8 +1962,57 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
         socketPathFromHandshake,
       }
     }
-    return { service, open, send, videoPacket, keys }
+    return { service, open, send, videoPacket, keys, taps }
   }
+
+  it('passes split audio and a denial through a real local socket without closing video', async () => {
+    const { service, send, taps } = await socketHost(['audio.capture'])
+    const caller = {
+      deviceId: '6'.repeat(32),
+      deviceName: 'Reader',
+      via: 'direct',
+      role: 'owner',
+    } as const
+    const connect = async (channel: string) => {
+      const { client, host } = createMemoryPortPair()
+      const messages: unknown[] = []
+      const ack = new Promise<unknown>((resolve) =>
+        client.onMessage((msg) => {
+          messages.push(msg)
+          resolve(msg)
+        }),
+      )
+      service.connectDataLanePort(
+        caller,
+        channel,
+        { viewerId: 'audio_1', mode: 'view', v: 1 },
+        host as never,
+      )
+      expect(await ack).toMatchObject({ ok: true })
+      return messages
+    }
+    const control = await connect('rd/control')
+    const video = await connect('rd/video')
+    expect(taps).toHaveLength(0)
+    const sound = await connect('rd/audio')
+    await vi.waitFor(() => expect(taps).toHaveLength(1))
+    const wire = Buffer.from('01000003000000000000000000000000fcfffe', 'hex')
+    send(PluginStreamFrameType.DATA, taps[0]!, wire.subarray(0, 5))
+    send(PluginStreamFrameType.DATA, taps[0]!, wire.subarray(5))
+    await vi.waitFor(() =>
+      expect(sound[1]).toEqual({ type: 'lane.data', data: Uint8Array.from(wire) }),
+    )
+    send(
+      PluginStreamFrameType.CANCEL,
+      taps[0]!,
+      encodeErrorPayload({ code: 'audio_denied', message: 'Denied' }),
+    )
+    await vi.waitFor(() =>
+      expect(sound.at(-1)).toMatchObject({ type: 'lane.close', error: { code: 'audio_denied' } }),
+    )
+    expect(video).toHaveLength(1)
+    expect(control.at(-1)).toMatchObject({ type: 'lane.data' })
+  })
 
   it.each(['video', 'control'] as const)(
     'drops only the timed-out controller when the helper ends %s first',

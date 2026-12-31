@@ -3,7 +3,7 @@
 // 即时取消与可选发送端温和限速钩子。仅使用跨平台运行时原语，不依赖 Node.js。
 
 import { PortRequestError, type PortError } from '../port-rpc'
-import { BYTES_PER_FRAME, type ChannelMessage } from './channel'
+import { BYTES_PER_FRAME, streamBytesWithin, type ChannelMessage } from './channel'
 import {
   DEFAULT_STREAM_WINDOW_BYTES,
   LANE_CREDIT_THRESHOLD,
@@ -32,6 +32,8 @@ const MAX_STREAM_ID = 0xffffffff
 const DEFAULT_OPEN_TIMEOUT_MS = 15_000
 /** 底层传输缓冲超过该字节数时等待 drain，避免写满内存缓冲区。 */
 const TRANSPORT_HIGH_WATER = BYTES_PER_FRAME * 4
+// Keep at most two small video fragments ahead of a listening viewer's next audio packet.
+const VIDEO_FRAGMENT = streamBytesWithin(8192)
 
 /** 底层通道适配接口，可对接 `Channel`、`DeviceChannel` 或内存测试管道。 */
 export interface StreamMuxTransport {
@@ -412,7 +414,16 @@ class MuxStreamImpl implements MuxStream {
           continue
         }
 
-        let chunkLen = Math.min(data.length - offset, this._sendCredit, this.mux.maxFrameBytes)
+        const splitVideo =
+          this.target.kind === 'plugin' &&
+          this.target.channel === 'rd/video' &&
+          this.mux.carriesAudio(this.target.pluginId)
+        let chunkLen = Math.min(
+          data.length - offset,
+          this._sendCredit,
+          this.mux.maxFrameBytes,
+          splitVideo ? VIDEO_FRAGMENT : Infinity,
+        )
         if (this.mux.rateLimiter) {
           const allowed = await this.mux.rateLimiter.acquire(chunkLen, signal, this.target)
           if (allowed) chunkLen = Math.min(chunkLen, allowed)
@@ -429,9 +440,14 @@ class MuxStreamImpl implements MuxStream {
         if (
           this.mux.transport.buffered &&
           this.mux.transport.drained &&
-          this.mux.transport.buffered() > TRANSPORT_HIGH_WATER
+          this.mux.transport.buffered() > (splitVideo ? 8192 : TRANSPORT_HIGH_WATER)
         ) {
           await this.waitForDrain(signal)
+          // Some transports resolve drain at 64 KiB. Yield until there is space for this slice.
+          if (splitVideo && this.mux.transport.buffered() > 8192) {
+            await new Promise((resolve) => setTimeout(resolve, 3))
+            continue
+          }
           if (this._closed) {
             throw new PortRequestError(
               this.closeError ?? { code: 'unavailable', message: `Stream ${this.id} is closed` },
@@ -795,6 +811,14 @@ export class StreamMux {
   /** 当前活跃逻辑流数量（含已打开及正在等待 `lane.ack` / 入站审批的流）。 */
   get activeCount(): number {
     return this.streams.size + this.pendingOpens.size + this.incomingPending.size
+  }
+
+  carriesAudio(pluginId: string): boolean {
+    for (const { target } of this.streams.values()) {
+      if (target.kind === 'plugin' && target.pluginId === pluginId && target.channel === 'rd/audio')
+        return true
+    }
+    return false
   }
 
   /** Whether every stream open or opening here belongs to `service`, and there is one. */

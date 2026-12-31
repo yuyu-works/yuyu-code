@@ -1,3 +1,4 @@
+import { AUDIO_ERRORS } from './remote-desktop-audio'
 // 插件流总线（Plugin Stream Bus）共享协议定义：
 // - Tier 3 本地 Unix Domain Socket / Windows Named Pipe 的 32 字节一次性会话认证与紧凑二进制帧编解码
 //   （大块数据零 JSON、零 base64 编码，严格校验魔数、版本、帧类型与载荷上限）；
@@ -62,6 +63,7 @@ const MAX_HOST_ID_CHARS = 128
 const MAX_DEVICE_FIELD_CHARS = 128
 
 const KNOWN_PORT_ERROR_CODES: ReadonlySet<string> = new Set<PortErrorCode>([
+  ...AUDIO_ERRORS,
   'invalid_params',
   'unknown_method',
   'unsupported',

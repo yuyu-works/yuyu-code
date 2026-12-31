@@ -18,6 +18,7 @@ export type RemoteDesktopLanePortMessage =
   | { type: 'lane.ack'; ok: false; error: PortError }
 
 export interface DataLaneOutputSink {
+  laneId?: symbol | undefined
   delivery?: VideoDelivery
   media?: boolean
   limits?(quality: RemoteDesktopQuality): void
@@ -46,8 +47,11 @@ export function viewerCapabilities(
     (name) =>
       name !== REMOTE_DESKTOP_PRIVACY_CAPABILITY &&
       name !== 'screen.cover' &&
+      name !== 'audio.capture' &&
+      name !== 'audio.listen' &&
       (name !== 'video.rate' || sink?.media),
   )
+  if (capabilities.includes('audio.capture')) offered.push('audio.listen')
   if (sink && privacy) offered.push(REMOTE_DESKTOP_PRIVACY_CAPABILITY)
   return offered
 }

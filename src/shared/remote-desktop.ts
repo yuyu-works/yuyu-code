@@ -119,6 +119,8 @@ export const REMOTE_DESKTOP_CAPABILITIES = [
   'input.zoom',
   'cursor.image',
   'video.rate',
+  'audio.capture',
+  'audio.listen',
 ] as const
 /**
  * A host names this in `welcome.features` when it reads `replaces` on an open request, over RPC and

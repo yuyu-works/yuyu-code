@@ -458,7 +458,9 @@ export class HostDataLane {
     const target = this.mux.getStream(stream)?.target
     return target?.kind === 'plugin' &&
       target.pluginId === REMOTE_DESKTOP_ID &&
-      (target.channel === REMOTE_DESKTOP_CONTROL_CHANNEL || target.channel === MEDIA_CHANNEL)
+      (target.channel === REMOTE_DESKTOP_CONTROL_CHANNEL ||
+        target.channel === MEDIA_CHANNEL ||
+        target.channel === 'rd/audio')
       ? { priority: 'high' }
       : undefined
   }

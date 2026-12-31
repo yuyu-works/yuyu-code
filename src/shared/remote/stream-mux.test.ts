@@ -1,3 +1,4 @@
+import { REMOTE_DESKTOP_ID } from '../remote-desktop'
 // Data Lane 线缆消息严格校验器与 StreamMux 单流信用流控多路复用器单元测试。
 
 import { describe, expect, it, vi } from 'vitest'
@@ -1386,4 +1387,57 @@ describe('StreamMux 单流信用流控与多路复用', () => {
       process.off('unhandledRejection', onUnhandled)
     }
   })
+})
+
+it('lets audio pass a 512 KiB key frame within 100 ms at 2 Mbps', async () => {
+  const target = { kind: 'plugin', pluginId: REMOTE_DESKTOP_ID, channel: 'rd/video' } as const
+  let queued = 0
+  let ahead = 0
+  let maximum = 0
+  let resume = () => {}
+  const mux = new StreamMux({
+    role: 'initiator',
+    transport: {
+      async sendJson(msg) {
+        if (msg.type === 'lane.open')
+          queueMicrotask(() =>
+            mux.handleJson({
+              type: 'lane.ack',
+              stream: msg.stream,
+              ok: true,
+              initWindow: DEFAULT_STREAM_WINDOW_BYTES,
+            }),
+          )
+      },
+      async sendBytes(id, data) {
+        if (id === audio.id) ahead = queued
+        else {
+          queued += data.length + 32
+          maximum = Math.max(maximum, queued)
+        }
+      },
+      buffered: () => queued,
+      drained: () =>
+        new Promise<void>((resolve) => {
+          resume = () => {
+            queued = 0
+            resolve()
+          }
+        }),
+    },
+  })
+  const video = await mux.openStream(target)
+  const audio = await mux.openStream({ ...target, channel: 'rd/audio' })
+  const picture = video.write(new Uint8Array(512 * 1024))
+  await vi.waitFor(() => expect(queued).toBeGreaterThan(0))
+  const sound = audio.write(new Uint8Array(240))
+  for (let i = 0; i < 300; i++) {
+    await Promise.resolve()
+    if (i > 1) resume()
+  }
+  await Promise.all([sound, picture])
+  expect(ahead).toBe(8217)
+  expect(maximum).toBe(8217)
+  expect((maximum * 8) / 2000).toBeLessThan(100)
+  mux.close()
 })

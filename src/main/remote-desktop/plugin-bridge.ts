@@ -132,6 +132,9 @@ export interface RemoteDesktopPluginBridge {
   ensureStarted(binaryPath: string, assertAllowed?: () => void): Promise<RemoteDesktopPluginState>
   probe(): Promise<RemoteDesktopPluginState>
   requestPermission(permission: RemoteDesktopPermissionKind): Promise<RemoteDesktopPluginState>
+  openAudio?(
+    params: Parameters<RemoteDesktopPluginBridge['openViewerStreams']>[0],
+  ): Promise<Pick<MuxStream, 'cancel' | 'onClose' | 'onEnd' | 'onData' | 'consume'>>
   openViewerStreams(params: {
     viewerId: string
     peerDeviceId: string
@@ -576,12 +579,22 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
     return this.state
   }
 
-  async openViewerStreams(params: {
-    viewerId: string
-    peerDeviceId: string
-    peerDeviceName: string
-    via: 'direct' | 'relay' | 'local'
-  }): Promise<RemoteDesktopPluginViewerStreams> {
+  async openAudio(
+    params: Parameters<RemoteDesktopPluginBridge['openViewerStreams']>[0],
+  ): Promise<MuxStream> {
+    const { device, via } = await this.viewerDevice(params)
+    return this.openLocalBusStream(
+      'rd/audio',
+      CONTROL_INIT_WINDOW,
+      { viewerId: params.viewerId, v: 1 },
+      device,
+      via,
+    )
+  }
+
+  private async viewerDevice(
+    params: Parameters<RemoteDesktopPluginBridge['openViewerStreams']>[0],
+  ) {
     if (!this.proc || !this.binding) {
       throw new PortRequestError({
         code: 'unavailable',
@@ -591,7 +604,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
     }
     await this.waitForSocketConnected()
 
-    const via: 'direct' | 'relay' = params.via === 'relay' ? 'relay' : 'direct'
+    const via = params.via === 'relay' ? ('relay' as const) : ('direct' as const)
     const device: PairedDevice = {
       id: params.peerDeviceId,
       publicKey: '',
@@ -604,6 +617,16 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
       account: null,
     }
 
+    return { device, via }
+  }
+
+  async openViewerStreams(params: {
+    viewerId: string
+    peerDeviceId: string
+    peerDeviceName: string
+    via: 'direct' | 'relay' | 'local'
+  }): Promise<RemoteDesktopPluginViewerStreams> {
+    const { device, via } = await this.viewerDevice(params)
     const controlStream = await this.openLocalBusStream(
       REMOTE_DESKTOP_CONTROL_CHANNEL,
       CONTROL_INIT_WINDOW,

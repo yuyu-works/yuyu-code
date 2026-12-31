@@ -113,7 +113,8 @@ function isLive(target: LaneTarget): boolean {
   return target.kind === 'core'
     ? target.service === 'computer-live'
     : target.channel === REMOTE_DESKTOP_CONTROL_CHANNEL ||
-        target.channel === REMOTE_DESKTOP_VIDEO_CHANNEL
+        target.channel === REMOTE_DESKTOP_VIDEO_CHANNEL ||
+        target.channel === 'rd/audio'
 }
 
 /** The pace of one connection through a relay, for everything on it but what is live. */
