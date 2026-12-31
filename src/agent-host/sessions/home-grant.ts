@@ -8,19 +8,25 @@ const VALID_MS = 15_000
 // Another tool (including one running concurrently in the same session) cannot borrow it.
 const active = new AsyncLocalStorage<{
   current: (id: string) => boolean
-  refresh: (upload: boolean) => Promise<void>
+  refresh: () => Promise<void>
+  upload: (id: string, gate: () => boolean) => Promise<boolean>
 } | null>()
+
+/** Only remote work with a grant at tool entry needs a fresh answer at the file gate. */
+export function checkUpload(id: string, gate: () => boolean): boolean | Promise<boolean> {
+  const call = active.getStore()
+  return call ? call.upload(id, gate) : gate()
+}
 
 /** Refresh before a pending decision, never delay a final result for the next call's grant. */
 export function afterPreflight<T>(
   result: Promise<T>,
-  needsDecision?: (value: T) => boolean | 'upload',
+  needsDecision?: (value: T) => boolean,
 ): Promise<T> {
   const call = active.getStore()
   if (!call) return result
   return result.then(async (value) => {
-    const decision = needsDecision ? needsDecision(value) : true
-    if (decision) await call.refresh(decision === 'upload')
+    if (!needsDecision || needsDecision(value)) await call.refresh()
     return value
   })
 }
@@ -38,9 +44,10 @@ interface Check {
   }
 }
 
-/** One outstanding question per session. Concurrent calls can share the same answer. */
+/** Ordinary calls can share a question. Each upload must receive its own answer. */
 export class HomeGrant {
   private readonly checks = new Map<string, Check>()
+  private readonly uploads = new Map<string, Promise<boolean>>()
   private readonly timedOut = new Set<string>()
 
   constructor(
@@ -60,22 +67,30 @@ export class HomeGrant {
     let allowed = true
     const current = (sessionId: string) =>
       allowed && id === sessionId && sameTurn() && this.scope(id) === scope
-    const refresh = async (upload: boolean) => {
-      if (upload) {
-        // Only one question fits in the session summary. Wait for our own turn to ask.
-        while (current(id)) {
-          const pending = this.checks.get(id)?.pending
-          if (!pending) {
-            if (!(await this.ask(id, true))) allowed = false
-            return
-          }
-          if (!(await pending.result)) break
+    const refresh = async () => {
+      if (current(id) && !this.holds(id) && !(await this.ask(id))) allowed = false
+    }
+    const upload = async (sessionId: string, gate: () => boolean) => {
+      // The session summary has one slot. Consume each answer at the gate before
+      // another upload can replace it, leaving the transfer itself outside the wait.
+      while (current(sessionId)) {
+        const prior = this.uploads.get(id) ?? this.checks.get(id)?.pending?.result
+        if (prior) {
+          await prior
+          continue
         }
-        allowed = false
-      } else if (current(id) && !this.holds(id) && !(await this.ask(id))) allowed = false
+        const decision = this.ask(id, true).then((yes) => yes && current(sessionId) && gate())
+        this.uploads.set(id, decision)
+        try {
+          return await decision
+        } finally {
+          this.uploads.delete(id)
+        }
+      }
+      return false
     }
     try {
-      return await active.run({ current, refresh }, run)
+      return await active.run({ current, refresh, upload }, run)
     } finally {
       allowed = false
     }
