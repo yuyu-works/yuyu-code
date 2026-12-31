@@ -88,7 +88,9 @@ internal class DesktopMouseSurface(
     private var pad = false
     private var indirectFinger = false
     private var pinch: Float? = null
+    private var pinchOffset = Offset.Zero
     private var swipe: DesktopMouseWheel? = null
+    private var swipeStart: Offset? = null
 
     fun layout(next: DesktopMouseArea, scale: Float, config: ViewConfiguration) {
         if (area != next || density != scale) {
@@ -122,6 +124,7 @@ internal class DesktopMouseSurface(
 
     fun stop(keepPosition: Boolean = false) {
         pan?.cancel()
+        swipeStart = null
         if (keepPosition) mouse.cancel() else mouse.reset()
         overPicture = false
     }
@@ -131,6 +134,7 @@ internal class DesktopMouseSurface(
     fun observe(event: MotionEvent) {
         nativeDevice = event.deviceId
         pinch = null
+        pinchOffset = Offset.Zero
         swipe = null
         indirectFinger = event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER &&
             (event.isFromSource(InputDevice.SOURCE_MOUSE) || event.isFromSource(InputDevice.SOURCE_TOUCHPAD))
@@ -146,6 +150,10 @@ internal class DesktopMouseSurface(
                     factor *= event.getHistoricalAxisValue(axis, i).takeIf { it > 0f } ?: 1f
                 }
                 pinch = factor * (event.getAxisValue(axis).takeIf { it > 0f } ?: 1f)
+                // Use the native span even if Compose only hit-tests the first virtual contact.
+                if (event.pointerCount >= 2) {
+                    pinchOffset = Offset(event.getX(1) - event.x, event.getY(1) - event.y) / 2f
+                }
             }
             event.classification == MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE -> {
                 fun sum(axis: Int): Float {
@@ -159,6 +167,7 @@ internal class DesktopMouseSurface(
                 )
             }
         }
+        if (swipe == null || event.actionMasked == MotionEvent.ACTION_DOWN) swipeStart = null
     }
 
     fun pointer(event: PointerEvent) {
@@ -175,8 +184,6 @@ internal class DesktopMouseSurface(
         if (deviceId != null && deviceId != nativeDevice) stop()
         deviceId = nativeDevice
         connected = true
-        val x = change.position.x / density
-        val y = change.position.y / density
         val kind = when (event.type) {
             PointerEventType.Exit -> Kind.EXIT
             PointerEventType.Enter -> Kind.ENTER
@@ -185,12 +192,23 @@ internal class DesktopMouseSurface(
             PointerEventType.Move -> Kind.MOVE
             else -> return
         }
+        // Android adds scroll distance to a virtual finger. The pointer stays where it started.
+        val position = if (swipe != null && kind != Kind.EXIT) {
+            val start = swipeStart ?: (origin + change.position)
+            swipeStart = start.takeIf { change.pressed }
+            start - origin
+        } else {
+            swipeStart = null
+            change.position + pinchOffset
+        }
+        val x = position.x / density
+        val y = position.y / density
         if (kind != Kind.EXIT) pinch?.let { factor ->
             val view = viewport()
             if (area.contains(x, y, view)) {
                 scroll.stop()
                 mouse.touch()
-                show(view.applyPinchZoom(factor, (x - area.left) / area.width, (y - area.top) / area.height))
+                if (factor != 1f) show(view.applyPinchZoom(factor, (x - area.left) / area.width, (y - area.top) / area.height))
             }
             return
         }
@@ -235,12 +253,12 @@ internal class DesktopMouseSurface(
         val before = mouse.revision
         val view = viewport()
         val next = mouse.handle(kind, buttons, x, y, time, view, area, allowed(), input.takesClicks(),
-            (modifiers + armed()).distinct(), wheel)
+            (modifiers + armed()).distinct(), wheel, onWheel = consume)
         overPicture = mouse.overPicture
         if (!overPicture) pan?.cancel()
         if (before == mouse.revision) return
         scroll.stop()
-        if (kind == Kind.BUTTON || kind == Kind.SCROLL) consume()
+        if (kind == Kind.BUTTON) consume()
         if (next != view) show(next)
         if (next.zoom <= 1f || pan?.isActive == true) return
         pan = scope.launch {

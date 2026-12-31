@@ -21,9 +21,11 @@ import androidx.compose.ui.layout.positionInWindow
 import androidx.fragment.app.FragmentActivity
 import com.anzhiyu.yuyucode.kit.model.DesktopMouseArea
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent.Key
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent.MouseButton
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent.MouseMove
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent.Wheel
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopKeyAction
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopModifier
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouse.Kind
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseAction.DOWN
@@ -42,12 +44,26 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.annotation.RealObject
+import org.robolectric.shadows.ShadowMotionEvent
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w600dp-h900dp-mdpi", application = Application::class, manifest = Config.NONE)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class RemoteDesktopMouseSurfaceTest {
+    // Robolectric drops classification in nativeInitialize. Carry it with the test event instead.
+    @Implements(MotionEvent::class)
+    class ClassifiedMotion : ShadowMotionEvent() {
+        @RealObject lateinit var event: MotionEvent
+
+        @Implementation
+        protected fun getClassification(): Int = event.getAxisValue(MotionEvent.AXIS_GENERIC_1).toInt()
+    }
+
     private val sent = mutableListOf<RemoteDesktopInputEvent>()
+    private var armed = emptyList<RemoteDesktopModifier>()
     private var view = TrackpadViewportState()
     private var origin = Offset.Zero
     private val allowed = mutableStateOf(true)
@@ -65,7 +81,7 @@ class RemoteDesktopMouseSurfaceTest {
                 val scroll = remember { RemoteDesktopScroll(FloatExponentialDecaySpec()) }
                 surface = rememberDesktopMouse(
                     input, scroll, DesktopMouseArea(0f, 0f, 400f, 400f, 0f, 0f, 400f, 400f),
-                    allowed.value, "viewer", 0, { allowed.value }, { view }, { view = it }, { emptyList() }, {},
+                    allowed.value, "viewer", 0, { allowed.value }, { view }, { view = it }, { armed }, { armed = emptyList() },
                 )
                 Box(Modifier.fillMaxSize().onGloballyPositioned { origin = it.positionInWindow() }
                     .desktopMouse(surface)
@@ -88,16 +104,28 @@ class RemoteDesktopMouseSurfaceTest {
         action: Int, x: Float, mask: Int = 0, meta: Int = 0,
         tool: Int = MotionEvent.TOOL_TYPE_MOUSE, generic: Boolean = false,
         touchpad: Boolean = false, pinch: Float = 0f, device: Int = 2,
+        y: Float = 200f, classification: Int = MotionEvent.CLASSIFICATION_NONE,
+        distance: Offset = Offset.Zero, second: Offset? = null,
     ) {
         val now = SystemClock.uptimeMillis()
-        val props = MotionEvent.PointerProperties().apply { id = 0; toolType = tool }
-        val coords = MotionEvent.PointerCoords().apply {
-            this.x = x + origin.x
-            y = 200f + origin.y
-            if (pinch > 0f) setAxisValue(MotionEvent.AXIS_GESTURE_PINCH_SCALE_FACTOR, pinch)
-            if (action == MotionEvent.ACTION_SCROLL) {
-                setAxisValue(MotionEvent.AXIS_VSCROLL, 1f)
-                setAxisValue(MotionEvent.AXIS_HSCROLL, -1f)
+        val points = listOfNotNull(Offset(x, y), second)
+        val props = Array(points.size) { index ->
+            MotionEvent.PointerProperties().apply { id = index; toolType = tool }
+        }
+        val coords = Array(points.size) { index ->
+            MotionEvent.PointerCoords().apply {
+                this.x = points[index].x + origin.x
+                this.y = points[index].y + origin.y
+                if (classification != MotionEvent.CLASSIFICATION_NONE) {
+                    setAxisValue(MotionEvent.AXIS_GENERIC_1, classification.toFloat())
+                    setAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_X_DISTANCE, distance.x)
+                    setAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_Y_DISTANCE, distance.y)
+                }
+                if (pinch > 0f) setAxisValue(MotionEvent.AXIS_GESTURE_PINCH_SCALE_FACTOR, pinch)
+                if (action == MotionEvent.ACTION_SCROLL) {
+                    setAxisValue(MotionEvent.AXIS_VSCROLL, 1f)
+                    setAxisValue(MotionEvent.AXIS_HSCROLL, -1f)
+                }
             }
         }
         val source = when {
@@ -105,9 +133,10 @@ class RemoteDesktopMouseSurfaceTest {
             tool == MotionEvent.TOOL_TYPE_STYLUS -> InputDevice.SOURCE_STYLUS
             else -> InputDevice.SOURCE_TOUCHSCREEN
         }
-        val event = MotionEvent.obtain(now, now, action, 1, arrayOf(props), arrayOf(coords), meta, mask,
+        val event = MotionEvent.obtain(now, now, action, points.size, props, coords, meta, mask,
             1f, 1f, device, 0, source, 0)
         try {
+            if (classification != MotionEvent.CLASSIFICATION_NONE) assertEquals(classification, event.classification)
             when {
                 generic -> assertTrue(surface.buttonEvent(event))
                 action == MotionEvent.ACTION_SCROLL || action == MotionEvent.ACTION_HOVER_MOVE ||
@@ -225,6 +254,73 @@ class RemoteDesktopMouseSurfaceTest {
         assertFalse(surface.overPicture)
         assertEquals(listOf(DOWN, UP, DOWN, UP), sent.filterIsInstance<MouseButton>().map { it.action })
         assertTrue(sent.none { it is Wheel })
+    }
+
+    @Test
+    @Config(shadows = [ClassifiedMotion::class])
+    fun classifiedSwipeStaysInTheOriginalPaneEvenWhenTheContactLeavesThePicture() = scene {
+        fun swipe(action: Int, x: Float, y: Float, dx: Float = 0f, dy: Float = 0f) =
+            dispatch(action, x, tool = MotionEvent.TOOL_TYPE_FINGER, touchpad = true, y = y,
+                classification = MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE, distance = Offset(dx, dy))
+        swipe(MotionEvent.ACTION_DOWN, 100f, 195f)
+        swipe(MotionEvent.ACTION_MOVE, 75f, 225f, 25f, -30f)
+        swipe(MotionEvent.ACTION_MOVE, 50f, 425f, 25f, -200f)
+        swipe(MotionEvent.ACTION_UP, 50f, 425f)
+        val wheels = sent.filterIsInstance<Wheel>()
+        assertEquals(2, wheels.size)
+        assertEquals(96.0, wheels.sumOf { it.deltaX }, 0.0)
+        assertEquals(-441.0, wheels.sumOf { it.deltaY }, 0.0)
+        for (wheel in wheels) {
+            assertEquals(0.25, requireNotNull(wheel.x), 0.0001)
+            assertEquals(0.4875, requireNotNull(wheel.y), 0.0001)
+        }
+        assertTrue(surface.overPicture)
+        dispatch(MotionEvent.ACTION_SCROLL, 300f)
+        assertEquals(Wheel(-40.0, -40.0, 0.75, 0.5), sent.filterIsInstance<Wheel>().last())
+        swipe(MotionEvent.ACTION_DOWN, 200f, 300f)
+        swipe(MotionEvent.ACTION_MOVE, 200f, 320f, dy = -20f)
+        swipe(MotionEvent.ACTION_CANCEL, 200f, 320f)
+        assertEquals(0.75, requireNotNull(sent.filterIsInstance<Wheel>().last().y), 0.0001)
+    }
+
+    @Test
+    @Config(shadows = [ClassifiedMotion::class])
+    fun aOneShotModifierWaitsForTheFirstWholeWheelUnit() = scene {
+        armed = listOf(RemoteDesktopModifier.SHIFT)
+        fun swipe(action: Int, y: Float, dy: Float) =
+            dispatch(action, 100f, tool = MotionEvent.TOOL_TYPE_FINGER, touchpad = true, y = y,
+                classification = MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE, distance = Offset(0f, dy))
+        swipe(MotionEvent.ACTION_DOWN, 200f, 0f)
+        swipe(MotionEvent.ACTION_MOVE, 200.25f, -0.25f)
+        assertTrue(sent.none { it is Key || it is Wheel })
+        assertEquals(listOf(RemoteDesktopModifier.SHIFT), armed)
+        swipe(MotionEvent.ACTION_MOVE, 201f, -0.75f)
+        swipe(MotionEvent.ACTION_UP, 201f, 0f)
+        assertEquals(listOf(
+            Key("ShiftLeft", RemoteDesktopKeyAction.DOWN), Wheel(0.0, -1.0, 0.25, 0.5),
+            Key("ShiftLeft", RemoteDesktopKeyAction.UP),
+        ), sent.filter { it is Key || it is Wheel })
+        assertTrue(armed.isEmpty())
+    }
+
+    @Test
+    @Config(shadows = [ClassifiedMotion::class])
+    fun classifiedPinchKeepsTheDesktopPointUnderTheTwoFingerCenter() = scene {
+        fun pinch(action: Int, spread: Float, scale: Float = 1f, two: Boolean = true) =
+            dispatch(action, 150f - spread, tool = MotionEvent.TOOL_TYPE_FINGER, touchpad = true, pinch = scale,
+                y = 250f - spread, classification = MotionEvent.CLASSIFICATION_PINCH,
+                second = if (two) Offset(150f + spread, 250f + spread) else null)
+        val second = 1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT
+        pinch(MotionEvent.ACTION_DOWN, 20f, two = false)
+        pinch(MotionEvent.ACTION_POINTER_DOWN or second, 20f)
+        pinch(MotionEvent.ACTION_MOVE, 40f, 2f)
+        pinch(MotionEvent.ACTION_POINTER_UP or second, 40f)
+        pinch(MotionEvent.ACTION_UP, 40f, two = false)
+        assertEquals(2f, view.zoom, 0.0001f)
+        val focus = view.desktopToViewportNormalized(150f / 400f, 250f / 400f)
+        assertEquals(150f, focus.first * 400f, 0.001f)
+        assertEquals(250f, focus.second * 400f, 0.001f)
+        assertTrue(sent.none { it is MouseButton || it is Wheel })
     }
 
     @Test

@@ -100,6 +100,7 @@ class RemoteDesktopMouse(private val send: (RemoteDesktopInputEvent) -> Unit) {
         viewport: TrackpadViewportState, area: DesktopMouseArea,
         enabled: Boolean, takesClicks: Boolean,
         modifiers: List<RemoteDesktopModifier> = emptyList(), wheel: DesktopMouseWheel? = null,
+        onWheel: () -> Unit = {},
     ): TrackpadViewportState {
         if (!enabled) {
             reset()
@@ -140,7 +141,7 @@ class RemoteDesktopMouse(private val send: (RemoteDesktopInputEvent) -> Unit) {
         if (press?.let { hypot(it.x - x, it.y - y) > 16f } == true) press = null
         if (kind == Kind.SCROLL && wheel != null) {
             press = null
-            scroll(wheel, area, view, modifiers)
+            if (scroll(wheel, area, view, modifiers)) onWheel()
         } else if (kind != Kind.BUTTON) {
             send(MouseMove(cx, cy))
         }
@@ -186,8 +187,8 @@ class RemoteDesktopMouse(private val send: (RemoteDesktopInputEvent) -> Unit) {
     private fun scroll(
         wheel: DesktopMouseWheel, area: DesktopMouseArea, view: TrackpadViewportState,
         modifiers: List<RemoteDesktopModifier>,
-    ) {
-        if (!wheel.x.isFinite() || !wheel.y.isFinite()) return
+    ): Boolean {
+        if (!wheel.x.isFinite() || !wheel.y.isFinite()) return false
         if (lastModifiers != modifiers) clearWheel()
         lastModifiers = modifiers
         val distance = area.mac || wheel.continuous
@@ -196,7 +197,7 @@ class RemoteDesktopMouse(private val send: (RemoteDesktopInputEvent) -> Unit) {
         restY += wheel.y * if (distance) wheel.verticalDp * scale else 40.0
         val dx = restX.toInt()
         val dy = restY.toInt()
-        if (dx == 0 && dy == 0) return
+        if (dx == 0 && dy == 0) return false
         restX -= dx
         restY -= dy
         // Wheel has no modifier field, including on older computers.
@@ -204,6 +205,7 @@ class RemoteDesktopMouse(private val send: (RemoteDesktopInputEvent) -> Unit) {
         send(Wheel(dx.coerceIn(-10000, 10000).toDouble(), dy.coerceIn(-10000, 10000).toDouble(),
             view.cursorX.toDouble(), view.cursorY.toDouble()))
         for (key in modifiers.asReversed()) send(Key(key.code, RemoteDesktopKeyAction.UP))
+        return true
     }
 
     private val RemoteDesktopModifier.code get() = when (this) {
