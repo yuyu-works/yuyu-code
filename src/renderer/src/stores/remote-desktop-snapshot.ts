@@ -33,7 +33,7 @@ export interface RemoteDesktopSessionSnapshot {
   ownLane: boolean
   viewerId: string | null
   mode: RemoteDesktopMode
-  quality: RemoteDesktopQuality
+  quality?: RemoteDesktopQuality
   codec: RemoteDesktopCodec
   displays: RemoteDesktopDisplay[]
   activeDisplayIndex: number
@@ -97,7 +97,6 @@ export function createEmptySnapshot(
     ownLane: false,
     viewerId: null,
     mode: 'control',
-    quality: 'auto',
     codec,
     displays: [],
     activeDisplayIndex: 0,

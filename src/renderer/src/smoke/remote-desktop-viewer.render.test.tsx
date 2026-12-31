@@ -1103,6 +1103,32 @@ it('uses the toolbar icon size for the shortcut permission button', () => {
   expect(getComputedStyle(access).height).toBe('28px')
 })
 
+it.each(['toolbar', 'More'])(
+  'leaves quality unchecked until Auto is chosen via %s',
+  async (where) => {
+    const pick = vi.spyOn(sessions, 'changeRemoteDesktopQuality').mockResolvedValue()
+    mount()
+    const trigger = button('Quality')
+    expect(trigger.textContent).toBe('Quality')
+    const menu = async () => {
+      if (where === 'More') return within(await narrow())
+      fireEvent.keyDown(trigger, { key: 'ArrowDown' })
+      await settle()
+      return within(screen.getByRole('menu'))
+    }
+    const items = await menu()
+    for (const name of ['Auto', 'Smooth', 'Crisp', 'Native'])
+      expect(items.getByRole('menuitemradio', { name, checked: false })).toBeTruthy()
+    fireEvent.click(items.getByRole('menuitemradio', { name: 'Auto' }))
+    expect(pick).toHaveBeenCalledExactlyOnceWith('studio', 'auto')
+    patch({ quality: 'auto' })
+    await settle()
+    expect(trigger.textContent).toBe('Auto')
+    fireEvent.click((await menu()).getByRole('menuitemradio', { name: 'Auto', checked: true }))
+    expect(pick).toHaveBeenCalledOnce()
+  },
+)
+
 it('keeps the shortcut permission, quality and displays reachable from More with the keyboard', async () => {
   vi.spyOn(systemKeys, 'useSystemKeys').mockReturnValue(true)
   const select = vi.spyOn(sessions, 'selectRemoteDesktopDisplay').mockResolvedValue()

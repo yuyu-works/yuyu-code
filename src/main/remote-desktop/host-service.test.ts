@@ -492,14 +492,14 @@ describe('what the owner did to a viewer whose line broke', () => {
     input(event: RemoteDesktopInputEvent): unknown
   }
 
-  function setupOwner() {
+  function setupOwner(settings: RemoteDesktopSettings = DEFAULT_REMOTE_DESKTOP_SETTINGS) {
     const bridge = new MockPluginBridge()
     const lockScreen = vi.fn(async () => true)
     const service = new RemoteDesktopHostService({
       supported: true,
       platform: 'darwin',
       getSettings: () => ({
-        ...DEFAULT_REMOTE_DESKTOP_SETTINGS,
+        ...settings,
         enabled: true,
         autoLockOnDisconnect: true,
       }),
@@ -555,6 +555,44 @@ describe('what the owner did to a viewer whose line broke', () => {
       }
     return { bridge, service, rpc, lane, lockScreen }
   }
+
+  it.each(['rpc', 'lane'])(
+    'uses each current host default for an unchosen %s stream',
+    async (path) => {
+      for (const first of ['native', 'smooth'] as const) {
+        const settings = {
+          ...DEFAULT_REMOTE_DESKTOP_SETTINGS,
+          enabled: true,
+          defaultQuality: first,
+        }
+        const { service, bridge, rpc, lane } = setupOwner(settings)
+        onTestFinished(() => service.dispose())
+        const open = path === 'rpc' ? rpc : lane({ via: 'direct' })
+        const start = async (params: RemoteDesktopOpenParams, expected: string) => {
+          const { viewerId, end } = await open({ mode: 'view', ...params })
+          if (path === 'lane') {
+            const { client, host } = createMemoryPortPair()
+            const ack = new Promise<void>((done) => client.onMessage(() => done()))
+            service.connectDataLanePort(
+              { deviceId: PHONE, deviceName: 'Viewer', role: 'owner', via: 'direct' },
+              'rd/video',
+              { viewerId, v: 1 },
+              host as never,
+            )
+            await ack
+          }
+          expect(bridge.viewerHandles.get(viewerId)?.sentControls).toContainEqual(
+            expect.objectContaining({ type: 'session.start', quality: expected }),
+          )
+          end()
+        }
+        await start({}, first)
+        settings.defaultQuality = first === 'smooth' ? 'native' : 'smooth'
+        await start({}, settings.defaultQuality)
+        await start({ quality: 'auto' }, 'auto')
+      }
+    },
+  )
 
   it('starts a shared tap only after video, replaces a listener and stops on control loss', async () => {
     const { service, bridge, lane } = setupOwner()

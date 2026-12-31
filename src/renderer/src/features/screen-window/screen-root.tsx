@@ -66,13 +66,14 @@ export function ScreenRoot({ target }: { target: ScreenHandover }) {
   const giveBack = useCallback(() => {
     const session = useRemoteDesktopSessionsStore.getState().byKey[key]
     if (session?.lastFrameDataUrl) screenApi.screen.saveLastFrame(session.lastFrameDataUrl)
+    const quality = session ? session.quality : target.quality
     screenApi.screen.giveBack({
       hostId,
       hostName,
       ...(session
         ? remoteDesktopHandover(session)
         : { mode: target.mode, watchOnly: target.watchOnly, choiceAt: target.choiceAt }),
-      quality: session?.quality ?? target.quality,
+      ...(quality ? { quality } : {}),
       routeKind: session?.routeKind ?? target.routeKind,
     })
   }, [hostId, hostName, key, target])
@@ -82,7 +83,7 @@ export function ScreenRoot({ target }: { target: ScreenHandover }) {
   const attach = useMemo(
     () => ({
       initialMode: target.mode,
-      quality: target.quality,
+      ...(target.quality ? { quality: target.quality } : {}),
       handover: true,
       watchOnly: target.watchOnly,
       choiceAt: target.choiceAt,

@@ -864,6 +864,11 @@ export interface SystemKeys {
 export interface RemoteDesktopApi {
   /** Null reads the local choice once this window owns the screen. A retired window gets null. */
   soundPreference?(hostId: string, value: boolean | null): Promise<boolean | null>
+  /** Null reads the local viewer's choice without starting a remote request. */
+  qualityPreference?(
+    hostId: string,
+    value: RemoteDesktopQuality | null,
+  ): Promise<RemoteDesktopQuality | null>
   request<M extends RemoteDesktopMethod>(
     method: M,
     params?: RemoteDesktopParams<M>,

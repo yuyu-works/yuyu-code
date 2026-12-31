@@ -65,7 +65,7 @@ export interface RemoteDesktopSessionSnapshot {
   ownLane: boolean
   viewerId: string | null
   mode: RemoteDesktopMode
-  quality: RemoteDesktopQuality
+  quality?: RemoteDesktopQuality
   codec: RemoteDesktopCodec
   displays: RemoteDesktopDisplay[]
   activeDisplayIndex: number
@@ -114,6 +114,7 @@ interface DeferredVideoAck {
 }
 
 export interface ManagedSession {
+  qualityKey?: string | null
   key: string
   hostId: string | null
   hostName: string
@@ -262,7 +263,6 @@ export function createEmptyRemoteDesktopSnapshot(
     ownLane: false,
     viewerId: null,
     mode: 'control',
-    quality: 'auto',
     codec,
     displays: [],
     activeDisplayIndex: 0,
