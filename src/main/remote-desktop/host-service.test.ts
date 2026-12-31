@@ -8248,10 +8248,17 @@ describe('media controls on the video port', () => {
   it.each(['direct', 'rd-relay'] as const)(
     'capture gate keeps partial video and late acknowledgements separate over %s',
     async (via) => {
-      const { service, video, send, handle, replace } = await start(true, true, via, undefined, true)
+      const { service, video, send, handle, replace } = await start(
+        true,
+        true,
+        via,
+        undefined,
+        true,
+      )
       onTestFinished(() => service.dispose())
       const frames = () => video.sent.flatMap((m) => (m.type === 'lane.data' ? [m.data] : []))
-      const key = () => send({ type: 'input', event: { kind: 'key', code: 'Enter', action: 'press' } })
+      const key = () =>
+        send({ type: 'input', event: { kind: 'key', code: 'Enter', action: 'press' } })
       const sent = () => handle.sentControls.filter((m) => m.type === 'input')
       const ackFrame = (seq: number) => send({ type: 'video.ack', seq })
       handle.emitControl({ type: 'capture.paused', reason: 'unlocked' })
@@ -8637,10 +8644,14 @@ describe('media controls on the video port', () => {
       handle.emitControl({ type: 'capture.resumed', seq, locked: false })
       send({ type: 'video.ack', seq })
     }
-    const key = (code: string, action: string) => ({ type: 'input', event: { kind: 'key', code, action } })
-    const inputs = () => handle.sentControls.flatMap((m) =>
-      m.type === 'input' && m.event.kind === 'key' ? [[m.event.code, m.event.action]] : [],
-    )
+    const key = (code: string, action: string) => ({
+      type: 'input',
+      event: { kind: 'key', code, action },
+    })
+    const inputs = () =>
+      handle.sentControls.flatMap((m) =>
+        m.type === 'input' && m.event.kind === 'key' ? [[m.event.code, m.event.action]] : [],
+      )
     present(1)
     send(key('ShiftLeft', 'down'))
     const writes = service['viewers'].get('rd_media')!.writes
@@ -8653,7 +8664,10 @@ describe('media controls on the video port', () => {
     present(2)
     barrier.resolve()
     await writes.drain()
-    expect(inputs()).toEqual([['ShiftLeft', 'down'], ['ShiftLeft', 'up']])
+    expect(inputs()).toEqual([
+      ['ShiftLeft', 'down'],
+      ['ShiftLeft', 'up'],
+    ])
     send(key('KeyD', 'press'))
     expect(inputs().at(-1)).toEqual(['KeyD', 'press'])
   })
@@ -8698,7 +8712,10 @@ describe('media controls on the video port', () => {
       const frames = () => video.sent.flatMap((m) => (m.type === 'lane.data' ? [m.data] : []))
       expect(frames()).toEqual([picture('jpeg', 1), picture('jpeg', 2)])
       if (first === 'system') service.onScreenLockChanged(true)
-      handle.emitControl({ type: 'capture.paused', reason: first === 'restart pair' ? 'interrupted' : 'locked' })
+      handle.emitControl({
+        type: 'capture.paused',
+        reason: first === 'restart pair' ? 'interrupted' : 'locked',
+      })
       handle.emitControl({ type: 'capture.resumed', seq: 4, locked: true })
       handle.emitVideo(picture('config', 3))
       handle.emitVideo(picture('key', 4))
@@ -8739,19 +8756,32 @@ describe('media controls on the video port', () => {
     const open = async (deviceId: string, mode: 'control' | 'view') => {
       const port = createMemoryPortPair()
       service.connectRemotePort({ deviceId, deviceName: 'Phone', via: 'direct' }, port.host)
-      const { viewerId } = (await port.rpc('remoteDesktop.open', { mode, codec: 'jpeg' })) as { viewerId: string }
+      const { viewerId } = (await port.rpc('remoteDesktop.open', { mode, codec: 'jpeg' })) as {
+        viewerId: string
+      }
       const handle = bridge.viewerHandles.get(viewerId)!
       handle.emitControl({
-        type: 'session.ready', viewerId, displays: TEST_DISPLAYS, activeDisplayIndex: 0,
-        codec: 'jpeg', hardware: false, width: 640, height: 480,
+        type: 'session.ready',
+        viewerId,
+        displays: TEST_DISPLAYS,
+        activeDisplayIndex: 0,
+        codec: 'jpeg',
+        hardware: false,
+        width: 640,
+        height: 480,
       })
       return {
         handle,
-        frames: () => port.clientEvents.flatMap((m) => m.type === 'remoteDesktop.frame' ? [m.seq] : []),
+        frames: () =>
+          port.clientEvents.flatMap((m) => (m.type === 'remoteDesktop.frame' ? [m.seq] : [])),
         inputs: () => handle.sentControls.filter((m) => m.type === 'input'),
         ack: (seq: number) => port.rpc('remoteDesktop.ack', { viewerId, seq }),
-        key: () => port.rpc('remoteDesktop.input', { viewerId, event: { kind: 'text', text: 'x' } }),
-        locks: () => port.clientEvents.filter((m) => m.type === 'remoteDesktop.notice' && m.code === 'screen_locked'),
+        key: () =>
+          port.rpc('remoteDesktop.input', { viewerId, event: { kind: 'text', text: 'x' } }),
+        locks: () =>
+          port.clientEvents.filter(
+            (m) => m.type === 'remoteDesktop.notice' && m.code === 'screen_locked',
+          ),
       }
     }
     const a = await open('controller', 'control')
@@ -9795,13 +9825,21 @@ describe('input and cursor copies across the desktop bridge', () => {
     expect(s.held.last).toBe('paste')
     expect(pasteKeys(s)).toHaveLength(1)
   })
+  function startCopyClock() {
+    vi.useFakeTimers()
+    onTestFinished(() => {
+      vi.useRealTimers()
+    })
+  }
+
   it('samples only changed boards after a screenshot shortcut on a live image stream', async () => {
     const s = await setup()
     await vi.waitFor(() => expect(s.client.connected).toBe(true))
     expect(s.held.read).toHaveBeenCalledTimes(1)
     const before = s.held.sequence.mock.calls.length
+    startCopyClock()
     s.viewer.write({ type: 'input', event: { kind: 'key', action: 'press', code: 'KeyS' } })
-    await new Promise((resolve) => setTimeout(resolve, 180))
+    await vi.advanceTimersByTimeAsync(180)
     expect(s.held.sequence).toHaveBeenCalledTimes(before)
     s.held.image = sample()
     s.viewer.write({
@@ -9810,7 +9848,7 @@ describe('input and cursor copies across the desktop bridge', () => {
     })
     await vi.waitFor(() => expect(s.received).toHaveLength(1))
     s.viewer.write(key)
-    await new Promise((resolve) => setTimeout(resolve, 360))
+    await vi.advanceTimersByTimeAsync(360)
     expect(s.held.readImage).toHaveBeenCalledTimes(1)
   })
   it('skips its own reencoded image without reading its contents', async () => {
@@ -9819,9 +9857,10 @@ describe('input and cursor copies across the desktop bridge', () => {
     s.held.reencode = true
     await s.client.pasteImage(new Blob([sample()]))
     await vi.waitFor(() => expect(pasteKeys(s)).toHaveLength(1))
+    startCopyClock()
     s.viewer.write(down)
     s.viewer.write(up)
-    await new Promise((resolve) => setTimeout(resolve, 450))
+    await vi.advanceTimersByTimeAsync(450)
     expect(s.held.readImage).not.toHaveBeenCalled()
     expect(s.received).toHaveLength(0)
   })
@@ -9836,9 +9875,10 @@ describe('input and cursor copies across the desktop bridge', () => {
     expect(await s.viewer.readUp(1000)).toBe(true)
     finish.resolve()
     await s.service['clipboard']!.enqueue(async () => {})
+    startCopyClock()
     s.viewer.write(down)
     s.viewer.write(up)
-    await new Promise((resolve) => setTimeout(resolve, 450))
+    await vi.advanceTimersByTimeAsync(450)
     expect(s.received).toHaveLength(0)
     expect(pasteKeys(s)).toHaveLength(0)
   })
@@ -9903,7 +9943,8 @@ describe('input and cursor copies across the desktop bridge', () => {
     await vi.waitFor(() => expect(s.client.connected).toBe(true))
     await s.client.pasteImage(new Blob([sample()]))
     await vi.waitFor(() => expect(pasteKeys(s)).toHaveLength(1))
-    await new Promise((resolve) => setTimeout(resolve, 75))
+    startCopyClock()
+    await vi.advanceTimersByTimeAsync(75)
     s.held.image = sample()
     s.held.image[40] = 42
     s.viewer.write({ type: 'input', event: { kind: 'key', action: 'press', code: 'PrintScreen' } })
@@ -9981,8 +10022,9 @@ describe('input and cursor copies across the desktop bridge', () => {
     await vi.waitFor(() => expect(client.connected).toBe(true))
     await client.pasteImage(new Blob([sample()]))
     await vi.waitFor(() => expect(images.length).toBe(1))
+    startCopyClock()
     viewer.write({ type: 'input', event: { kind: 'key', action: 'press', code: 'KeyC' } })
-    await new Promise((resolve) => setTimeout(resolve, 360))
+    await vi.advanceTimersByTimeAsync(360)
     expect(received).toHaveLength(0)
     held.image = sample()
     held.image[40] = 42
@@ -9992,20 +10034,11 @@ describe('input and cursor copies across the desktop bridge', () => {
   it.each(['key', 'mouse', 'lock', 'switch', 'takeover', 'cancel'] as const)(
     'handles %s during transfer without a stray paste',
     async (why) => {
-      const { viewer, client, capture, images, clip, notices, service } = await setup()
-      await vi.waitFor(() => expect(client.connected).toBe(true))
-      const resume = Promise.withResolvers<void>()
-      const sending = Promise.withResolvers<void>()
-      const send = clip.viewer.write.bind(clip.viewer)
-      clip.viewer.write = async (bytes) => {
-        if (bytes[1] === 3) {
-          sending.resolve()
-          await resume.promise
-        }
-        await send(bytes)
-      }
+      const s = await setup()
+      const { viewer, client, capture, images, notices, service } = s
+      const hold = await holdChunk(s)
       await client.pasteImage(new Blob([sample()]))
-      await sending.promise
+      await hold.stopped
       expect(client.pending).toBeNull()
       if (why === 'key') viewer.write(key)
       if (why === 'mouse') viewer.write(down)
@@ -10028,12 +10061,13 @@ describe('input and cursor copies across the desktop bridge', () => {
         const n = notices.at(-1)
         if (n?.kind === 'progress') n.cancel()
       }
-      resume.resolve()
+      hold.resume()
+      await hold.drain()
       if (why === 'key' || why === 'mouse') {
         await vi.waitFor(() => expect(notices).toContainEqual({ kind: 'stored' }))
         expect(images).toEqual([sample()])
       } else {
-        await new Promise((resolve) => setTimeout(resolve, 50))
+        await service['clipboard']?.enqueue(async () => {})
         expect(images).toHaveLength(0)
       }
       expect(capture.sentControls).not.toContainEqual(
@@ -10083,6 +10117,7 @@ describe('input and cursor copies across the desktop bridge', () => {
         const content = lane === clip.viewer && data[1] === 3
         if (content) highWater = Math.max(highWater, ++queued)
         return (tail = tail.then(async () => {
+          // real-time: serialize lane writes while measuring actual input queue latency.
           await new Promise((resolve) => setTimeout(resolve, 1))
           if (lane === video.host) frames++
           if (content) {
@@ -10125,6 +10160,7 @@ describe('input and cursor copies across the desktop bridge', () => {
       due = performance.now() + 30
     }
     // The mouse runs independently, including while the last chunk is being committed.
+    // real-time: hold the native commit across independent mouse samples.
     held.beforeImage = () => new Promise<void>((resolve) => setTimeout(resolve, 70))
     const timer = setInterval(move, 30)
     try {
@@ -10942,11 +10978,6 @@ describe('controller-state change notifications across transports', () => {
     }
   }
 
-  async function settle(): Promise<void> {
-    for (let i = 0; i < 8; i++) await Promise.resolve()
-    await new Promise((r) => setTimeout(r, 15))
-  }
-
   async function createMultiViewerHarness() {
     const bridge = new MockPluginBridge()
     const settings: RemoteDesktopSettings = {
@@ -10975,7 +11006,9 @@ describe('controller-state change notifications across transports', () => {
         { viewerId, mode, takeOver },
         harness.port,
       )
-      await settle()
+      await vi.waitFor(() =>
+        expect(harness.controlMessages.some((m) => m.type === 'session.ready')).toBe(true),
+      )
       return harness
     }
 
@@ -11031,7 +11064,7 @@ describe('controller-state change notifications across transports', () => {
 
       // Table case 1: rd_b takes over while three viewers + RPC viewer are connected.
       b.sendControl({ type: 'session.takeOver' })
-      await settle()
+      await vi.waitFor(() => expect(c.modeChanges()).toHaveLength(1))
 
       expect(a.modeChanges()).toEqual([
         expect.objectContaining({
@@ -11065,7 +11098,7 @@ describe('controller-state change notifications across transports', () => {
       // Permission check: passive viewer rd_c requesting setMode control while rd_b holds control
       // must be denied without changing controller or emitting notifications.
       c.sendControl({ type: 'session.setMode', mode: 'control' })
-      await settle()
+      await new Promise<void>((resolve) => setImmediate(resolve))
       expect(h.service.getStatus().activeController?.viewerId).toBe('rd_b')
       expect(a.modeChanges()).toHaveLength(1)
       expect(b.modeChanges()).toHaveLength(1)
@@ -11077,7 +11110,11 @@ describe('controller-state change notifications across transports', () => {
       a.sendControl({ type: 'input', event: keyEvent })
       c.sendControl({ type: 'input', event: keyEvent })
       b.sendControl({ type: 'input', event: keyEvent })
-      await settle()
+      await vi.waitFor(() =>
+        expect(
+          h.bridge.viewerHandles.get('rd_b')!.sentControls.some((m) => m.type === 'input'),
+        ).toBe(true),
+      )
       expect(
         h.bridge.viewerHandles.get('rd_a')!.sentControls.filter((m) => m.type === 'input'),
       ).toHaveLength(0)
@@ -11102,7 +11139,7 @@ describe('controller-state change notifications across transports', () => {
 
       // Table case 2a: rd_a releases control via setMode view.
       a.sendControl({ type: 'session.setMode', mode: 'view' })
-      await settle()
+      await vi.waitFor(() => expect(c.modeChanges()).toHaveLength(1))
 
       expect(a.modeChanges()).toEqual([
         expect.objectContaining({ viewerId: 'rd_a', mode: 'view', activeController: null }),
@@ -11124,7 +11161,7 @@ describe('controller-state change notifications across transports', () => {
         type: 'input',
         event: { kind: 'key', code: 'KeyR', action: 'press' },
       })
-      await settle()
+      await new Promise<void>((resolve) => setImmediate(resolve))
       expect(
         h.bridge.viewerHandles.get('rd_a')!.sentControls.filter((m) => m.type === 'input'),
       ).toHaveLength(0)
@@ -11135,7 +11172,7 @@ describe('controller-state change notifications across transports', () => {
 
       // Table case 2b: with no controller, rd_b requests control via setMode control.
       b.sendControl({ type: 'session.setMode', mode: 'control' })
-      await settle()
+      await vi.waitFor(() => expect(c.modeChanges()).toHaveLength(2))
 
       expect(a.modeChanges()).toHaveLength(2)
       expect(a.modeChanges()[1]).toMatchObject({
@@ -11166,7 +11203,7 @@ describe('controller-state change notifications across transports', () => {
       // mode: 'control' when no controller exists notifies existing viewers without duplicating
       // mode.changed to the newly opened viewer.
       await h.service.demoteActiveControllerToReadOnly()
-      await settle()
+      await vi.waitFor(() => expect(c.modeChanges()).toHaveLength(3))
       expect(a.modeChanges()).toHaveLength(3)
       expect(a.modeChanges()[2]).toMatchObject({ mode: 'view', activeController: null })
       expect(b.modeChanges()).toHaveLength(3)
@@ -11222,7 +11259,7 @@ describe('controller-state change notifications across transports', () => {
 
       // Table case 3: active controller rd_a disconnects cleanly via lane.close.
       a.sendLaneClose()
-      await settle()
+      await vi.waitFor(() => expect(c.modeChanges()).toHaveLength(1))
 
       expect(h.service.getStatus().activeController).toBeNull()
       expect(a.modeChanges()).toEqual([])
@@ -11238,7 +11275,7 @@ describe('controller-state change notifications across transports', () => {
 
       // Grant control to rd_b, then drop rd_b's transport abnormally (no lane.close).
       b.sendControl({ type: 'session.setMode', mode: 'control' })
-      await settle()
+      await vi.waitFor(() => expect(c.modeChanges()).toHaveLength(2))
       expect(a.modeChanges()).toEqual([])
       expect(b.modeChanges()).toHaveLength(2)
       expect(c.modeChanges()).toHaveLength(2)
@@ -11246,7 +11283,7 @@ describe('controller-state change notifications across transports', () => {
 
       const bChangesBeforeDrop = b.modeChanges().length
       b.dropAbnormally()
-      await settle()
+      await vi.waitFor(() => expect(c.modeChanges()).toHaveLength(3))
 
       expect(h.service.getStatus().activeController).toBeNull()
       expect(b.modeChanges()).toHaveLength(bChangesBeforeDrop)
@@ -11266,7 +11303,7 @@ describe('controller-state change notifications across transports', () => {
 
       // Also verify abnormal disconnect of an RPC controller notifies remaining Data Lane viewers.
       await rpc.pair.rpc('remoteDesktop.setMode', { viewerId: rpc.viewerId, mode: 'control' })
-      await settle()
+      await vi.waitFor(() => expect(c.modeChanges()).toHaveLength(4))
       expect(c.modeChanges()).toHaveLength(4)
       expect(c.modeChanges()[3]).toMatchObject({
         viewerId: 'rd_c',
@@ -11276,7 +11313,7 @@ describe('controller-state change notifications across transports', () => {
 
       const rpcChangesBeforeDrop = rpc.modeChanges().length
       rpc.pair.client.close()
-      await settle()
+      await vi.waitFor(() => expect(c.modeChanges()).toHaveLength(5))
 
       expect(h.service.getStatus().activeController).toBeNull()
       expect(rpc.modeChanges()).toHaveLength(rpcChangesBeforeDrop)
@@ -11519,9 +11556,7 @@ describe('Data Lane initial packet ordering (#11615)', () => {
         { viewerId: 'rd_port_order', mode: 'control', codec: 'h264' },
         ctrl.port,
       )
-      await new Promise((r) => setTimeout(r, 15))
-
-      expect(ctrl.sent.length).toBeGreaterThanOrEqual(2)
+      await vi.waitFor(() => expect(ctrl.sent.length).toBeGreaterThanOrEqual(2))
       expect(ctrl.sent[0]).toEqual({ type: 'lane.ack', ok: true })
       expect(ctrl.sent[1]?.type).toBe('lane.data')
       const ctrlDecoder = new RemoteDesktopControlDecoder()
@@ -11554,9 +11589,7 @@ describe('Data Lane initial packet ordering (#11615)', () => {
         { viewerId: 'rd_port_order' },
         vid.port,
       )
-      await new Promise((r) => setTimeout(r, 15))
-
-      expect(vid.sent.length).toBeGreaterThanOrEqual(2)
+      await vi.waitFor(() => expect(vid.sent.length).toBeGreaterThanOrEqual(2))
       expect(vid.sent[0]).toEqual({ type: 'lane.ack', ok: true })
       expect(vid.sent[1]?.type).toBe('lane.data')
     } finally {

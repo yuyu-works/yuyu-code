@@ -1,3 +1,4 @@
+import { randomId } from '@shared/random-id'
 import type {
   RemoteDesktopKeyboardInputLike,
   RemoteDesktopKeyTracker,
@@ -43,7 +44,7 @@ export function deviceClipboard(): RemoteDesktopOwnClipboard {
         bytes = new Uint8Array(await png.arrayBuffer())
         if (signal?.aborted) return
       }
-      const token = crypto.randomUUID()
+      const token = randomId()
       const cancel = () => void desktop.image!({ cancel: token }).catch(() => {})
       signal?.addEventListener('abort', cancel, { once: true })
       try {
