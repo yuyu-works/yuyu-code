@@ -16,6 +16,23 @@ extension AgentStatus {
     return "legacy:" + Data(SHA256.hash(data: Data((id + "\n" + login).utf8))).base64EncodedString()
   }
 
+  /// Removing an added Codex registration requires a login or an explicit signed-out state.
+  public var removalLoginID: String? {
+    guard id.hasPrefix("codex~") else { return sessionLoginID }
+    guard let account else { return nil }
+    if account.kind == "none" {
+      guard signIn == "required", account.id == nil, account.email == nil else { return nil }
+      return "signed-out:\(id)"
+    }
+    guard account.kind == "account", signIn != "unknown", signIn != "required" else { return nil }
+    if let login = account.id, !login.isEmpty {
+      guard !login.hasPrefix("signed-out:"), !login.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+      return login
+    }
+    guard let email = account.email, !email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+    return sessionLoginID
+  }
+
   public func sameRegistration(as status: AgentStatus) -> Bool {
     id == status.id && name == status.name && account == status.account && configDir == status.configDir
       && signIn == status.signIn && status.registered != false
@@ -119,7 +136,7 @@ public enum AccountChange: Sendable {
 
   public func accepts(_ targets: [AgentStatus], in agents: [AgentStatus]) -> Bool {
     if case .remove(let id) = self, id.hasPrefix("codex~") {
-      guard targets.count == 1, targets.first?.id == id,
+      guard targets.count == 1, targets.first?.id == id, targets.first?.removalLoginID != nil,
         agents.first(where: { $0.id == id })?.canVerifyLogin == true else { return false }
     }
     if case .use(let id) = self, let id {

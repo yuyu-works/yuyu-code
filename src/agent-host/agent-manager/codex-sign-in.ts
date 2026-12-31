@@ -143,9 +143,10 @@ export class CodexSignIns {
     // A terminal outside the app can update the folder without notifying this process.
     const read = this.readOnce(slot, slot.added.configDir)
     const account = await trackAccountRefresh(slot, read).catch(() => null)
-    if (!current() || account?.kind !== 'account' || (!account.id && !account.email?.trim())) {
-      return []
-    }
+    if (!current() || !account) return []
+    const signedOut = account.kind === 'none' && !account.id && !account.email
+    const identified = account.kind === 'account' && (account.id || account.email?.trim())
+    if (!signedOut && !identified) return []
     if (before?.id && !account.id && sameAccount(before, account)) return []
     if (runtime && (!sameAccount(before, account) || before?.id !== account.id)) {
       // Use the usual idle handoff and ask the user to confirm the new account separately.

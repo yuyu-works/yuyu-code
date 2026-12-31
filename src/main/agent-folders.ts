@@ -358,26 +358,28 @@ export class AgentFolders {
     if (!agent && !isHarnessId(agentId)) throw new SettingsError(`No added agent "${agentId}"`)
     const codex = agent && harnessOf(agentId) === 'codex'
     const confirmed = expectedLoginId !== undefined
-    // A legacy phone can remove a signed-out registration, but cannot confirm a login.
     if (confirmed || (codex && statuses)) {
       const changed = new SettingsError('The account changed. Refresh and confirm again.')
-      if (codex && (trash || permanent)) throw changed
-      const list = codex
-        ? await statuses?.(confirmed ? agentId : undefined).catch(() => [])
-        : await statuses?.()
+      if (codex && (trash || permanent || !confirmed)) throw changed
+      const list = codex ? await statuses?.(agentId).catch(() => []) : await statuses?.()
       const status = list?.find((item) => item.id === agentId)
       if (!status || this.settings.get() !== before) throw changed
       if (codex && status.configDir && status.configDir.runs !== agent.configDir) throw changed
-      if (confirmed) {
+      if (codex && expectedLoginId === `signed-out:${agentId}`) {
+        if (
+          !status.registered ||
+          status.signInPending ||
+          status.signInWaits ||
+          status.signIn !== 'required' ||
+          status.account?.kind !== 'none' ||
+          status.account.id ||
+          status.account.email
+        ) {
+          throw changed
+        }
+      } else {
         if (codex && !status.account?.id && !status.account?.email?.trim()) throw changed
         if (!matchesLogin(status, expectedLoginId)) throw changed
-      } else if (
-        !status.registered ||
-        status.signInPending ||
-        status.signInWaits ||
-        status.account?.kind !== 'none'
-      ) {
-        throw changed
       }
     }
     if (!trash || !agent?.created || !this.inRoot(agent.configDir)) {

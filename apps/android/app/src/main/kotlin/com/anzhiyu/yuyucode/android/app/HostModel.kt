@@ -53,7 +53,7 @@ import com.anzhiyu.yuyucode.android.ui.home.HomeBotOrder
 import com.anzhiyu.yuyucode.android.share.isTransientShareError
 import com.anzhiyu.yuyucode.android.ui.files.FileEditorDraftStore
 import com.anzhiyu.yuyucode.android.ui.marketplace.MarketplaceStateHolder
-import com.anzhiyu.yuyucode.android.ui.newsession.sessionLoginId
+import com.anzhiyu.yuyucode.android.ui.newsession.removalLoginId
 import com.anzhiyu.yuyucode.kit.account.DaemonDelegationMode
 import com.anzhiyu.yuyucode.android.ui.session.sessionBlobCache
 import com.anzhiyu.yuyucode.kit.client.BotScreens
@@ -5368,10 +5368,7 @@ class HostModel(
                 }
                 AccountAction.Remove -> {
                     check(settings.reportsDisabledAgents)
-                    val login = target?.sessionLoginId() ?: throw AccountConfirmationChanged()
-                    if (target.id.startsWith("codex~") && fresh?.canVerifyLogin != true) {
-                        throw AccountConfirmationChanged()
-                    }
+                    val login = fresh?.removalLoginId() ?: throw AccountConfirmationChanged()
                     try {
                         client.removeAgent(requireNotNull(id), trash = false, expectedLoginId = login)
                     } catch (error: HostRpcException) {

@@ -20850,8 +20850,16 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
           throw new Error('stale');
         }
         if (action === 'remove' && agentId.startsWith('codex~')) {
-          if (fresh?.canVerifyLogin !== true || !valid()) throw new Error('stale');
-          expectedLoginId = this.sessionLoginId(hostId, agentId, true);
+          if (!target?.canVerifyLogin || !fresh?.canVerifyLogin || !valid()) throw new Error('stale');
+          const account = fresh.account;
+          if (account?.kind === 'none') {
+            if (fresh.signIn !== 'required' || account.id || account.email || account.signedIn) throw new Error('stale');
+            expectedLoginId = 'signed-out:' + agentId;
+          } else {
+            if (fresh.signIn === 'required' || fresh.signIn === 'unknown' ||
+              account?.id?.startsWith('signed-out:')) throw new Error('stale');
+            expectedLoginId = this.sessionLoginId(hostId, agentId, true);
+          }
           if (!expectedLoginId) throw new Error('stale');
         }
       }

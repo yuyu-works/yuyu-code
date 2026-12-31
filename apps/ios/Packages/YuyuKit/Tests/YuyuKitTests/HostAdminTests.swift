@@ -1489,17 +1489,63 @@ private final class FakeAdminChannel: HostChannel, @unchecked Sendable {
     #expect(AccountChange.disabled(shown.id, true).accepts([shown], in: [shown]))
   }
 
+  @Test func removalRejectsUnknownOrConflictingCodexLogins() throws {
+    var target = try account("codex~work")
+    target.canVerifyLogin = true
+    let removal = AccountChange.remove(target.id)
+    target.account?.id = "signed-out:codex~work"
+    #expect(!removal.accepts([target], in: [target]))
+    target.account?.id = nil
+    #expect(!removal.accepts([target], in: [target]))
+    target.account?.kind = "none"
+    #expect(!removal.accepts([target], in: [target]))
+    target.signIn = nil
+    #expect(!removal.accepts([target], in: [target]))
+    target.signIn = "required"
+    target.account?.email = "work@example.test"
+    #expect(!removal.accepts([target], in: [target]))
+    target.account?.email = nil
+    target.account?.id = "login"
+    #expect(!removal.accepts([target], in: [target]))
+    target.account = nil
+    #expect(!removal.accepts([target], in: [target]))
+  }
+
+  @Test func removalConfirmsOnlyTheShownSignedOutCodexRegistration() async throws {
+    var signedIn = try account("codex~work")
+    signedIn.canVerifyLogin = true
+    var target = signedIn
+    target.account?.kind = "none"
+    target.account?.id = nil
+    target.signIn = "required"
+    let removal = AccountChange.remove(target.id)
+    #expect(removal.accepts([target], in: [target]))
+    #expect(!removal.accepts([target], in: [signedIn]))
+    #expect(!AccountChange.remove("codex~other").accepts([target], in: [target]))
+    var older = target
+    older.canVerifyLogin = nil
+    #expect(!removal.accepts([target], in: [older]))
+    let channel = RecordingChannel(["settings.get": settings])
+    let current = try settings.decode(as: HostSettings.self)
+    _ = try await HostClient(channel: channel).changeAccount(removal, from: current, expectedLoginId: target.removalLoginID)
+    #expect(channel.requests.first?.params == [
+      "agentId": "codex~work", "trash": false, "expectedLoginId": "signed-out:codex~work",
+    ])
+  }
+
   @Test func removalCarriesTheConfirmedLoginAndRequiresReviewIfItChanged() async throws {
     var target = try account("codex~work")
     let current = try settings.decode(as: HostSettings.self)
     let channel = RecordingChannel(["settings.get": settings])
     let client = HostClient(channel: channel)
-    _ = try await client.changeAccount(.remove(target.id), from: current, expectedLoginId: target.sessionLoginID)
+    _ = try await client.changeAccount(.remove(target.id), from: current, expectedLoginId: target.removalLoginID)
     #expect(channel.requests.first?.params == [
       "agentId": "codex~work", "trash": false, "expectedLoginId": "login-codex~work",
     ])
     target.account?.id = nil
-    let legacy = try #require(target.sessionLoginID)
+    target.account?.email = "work@example.test"
+    let legacy = try #require(target.removalLoginID)
+    #expect(legacy == target.sessionLoginID)
     #expect(legacy.hasPrefix("legacy:"))
     let refused = RecordingChannel(failure: "invalid_params")
     do {

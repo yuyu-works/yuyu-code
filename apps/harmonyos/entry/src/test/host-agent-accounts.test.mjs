@@ -204,6 +204,42 @@ test('a computer without login verification keeps the added Codex account', asyn
   assert.deepEqual(mac.writes(), []);
 });
 
+test('an explicitly signed-out Codex removal confirms only the selected registration', async () => {
+  const mac = await paired();
+  mac.agents[1] = { ...account(B), signIn: 'required', account: { kind: 'none', label: 'Signed out', email: null } };
+  await mac.store.refreshHostAgents('h1');
+  const current = mac.store.hostAccountGuard('h1', B, () => true);
+  await mac.store.removeHostAgent('h1', B, current);
+  assert.deepEqual(mac.writes(), [['settings.removeAgent', { agentId: B, trash: false, expectedLoginId: 'signed-out:' + B }]]);
+  assert.deepEqual(mac.agents.map(a => a.id), [A, C]);
+});
+
+test('an added Codex needs a verified signed-out state or a login identity for removal', async () => {
+  const mac = await paired();
+  const none = { kind: 'none', label: 'Signed out' };
+  for (const change of [
+    { canVerifyLogin: undefined }, { signIn: 'unknown' }, { signIn: 'signed-in' }, { account: null },
+    { account: { label: none.label } }, { account: { kind: 'account', label: 'Work' }, signIn: 'signed-in' },
+    { account: { ...none, signedIn: true } }, { account: { ...none, id: 'other' } },
+    { account: { ...none, email: 'other@example.invalid' } },
+  ]) {
+    mac.agents[1] = { ...account(B), account: none, signIn: 'required', ...change };
+    await mac.store.refreshHostAgents('h1');
+    await assert.rejects(mac.store.removeHostAgent('h1', B));
+    assert.deepEqual(mac.writes(), []);
+  }
+});
+
+test('a signed-out state must match the confirmation even when the label stays the same', async () => {
+  const mac = await paired();
+  mac.agents[1] = { ...account(B), signIn: 'required', account: { label: 'Work', signedIn: false } };
+  await mac.store.refreshHostAgents('h1');
+  const current = mac.store.hostAccountGuard('h1', B, () => true);
+  mac.agents[1].account.kind = 'none';
+  await assert.rejects(mac.store.removeHostAgent('h1', B, current));
+  assert.deepEqual(mac.writes(), []);
+});
+
 test('confirmation expires on navigation, reconnection or sign-in change and rejects repeated taps', async () => {
   const mac = await paired();
   const { store } = mac;

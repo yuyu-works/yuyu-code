@@ -77,7 +77,8 @@ function parseAccount(v: unknown): AgentAccountInfo | undefined {
   if (o === undefined) return undefined;
   return {
     id: optStr(o.id),
-    signedIn: bool(o.signedIn, optStr(o.email) !== undefined || optStr(o.label) !== undefined),
+    kind: optStr(o.kind),
+    signedIn: bool(o.signedIn, o.kind !== 'none' && (optStr(o.email) !== undefined || optStr(o.label) !== undefined)),
     email: optStr(o.email),
     plan: optStr(o.tier),
     label: optStr(o.label) ?? optStr(o.name),

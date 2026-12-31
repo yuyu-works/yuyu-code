@@ -873,6 +873,7 @@ export interface AgentApiKeyInfo {
 
 export interface AgentAccountInfo {
   id?: string;
+  kind?: string;
   signedIn: boolean;
   email?: string;
   plan?: string;

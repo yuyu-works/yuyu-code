@@ -800,6 +800,44 @@ describe('host-admin-remote', () => {
     await settings.flush()
   })
 
+  it('requires explicit confirmation even when the cached login is signed out', async () => {
+    const settings = await SettingsStore.load(dir)
+    const agentFolders = new AgentFolders(settings, join(dir, 'agents'), vi.fn())
+    const agentId = await agentFolders.add('codex', 'Work', null)
+    const none = { kind: 'none', label: 'Signed out', email: null } as const
+    const current = {
+      id: agentId,
+      registered: true,
+      signIn: 'required',
+      account: none,
+    } as AgentStatus
+    const agentStatuses = vi.fn(async () => [current])
+    const { admin } = createAdmin(settings, {}, { agentFolders, agentStatuses })
+    for (const phone of [OTHER_ID, ANDROID_ID, HARMONY_ID]) {
+      const result = await admin.answer(phone, 'settings.removeAgent', { agentId, trash: false })
+      expect(result).toHaveProperty('error.code', 'invalid_params')
+    }
+    expect(agentStatuses).not.toHaveBeenCalled()
+    const remove = (expectedLoginId: string) =>
+      admin.answer(OTHER_ID, 'settings.removeAgent', { agentId, trash: false, expectedLoginId })
+    const expected = 'signed-out:' + agentId
+    expect(await remove('signed-out:other')).toHaveProperty('error.code', 'invalid_params')
+    current.signInPending = true
+    expect(await remove(expected)).toHaveProperty('error.code', 'invalid_params')
+    delete current.signInPending
+    current.account = { kind: 'account', id: expected, label: 'Work', email: null }
+    expect(await remove(expected)).toHaveProperty('error.code', 'invalid_params')
+    current.account = none
+    current.signIn = 'unknown'
+    expect(await remove(expected)).toHaveProperty('error.code', 'invalid_params')
+    expect(settings.get().addedAgents).toMatchObject([{ id: agentId }])
+    current.signIn = 'required'
+    expect(await remove(expected)).toEqual({ result: null })
+    expect(agentStatuses).toHaveBeenLastCalledWith(agentId)
+    expect(settings.get().addedAgents).toEqual([])
+    await settings.flush()
+  })
+
   it('checks older phones separately from web registration management', async () => {
     const settings = await SettingsStore.load(dir)
     const agentFolders = new AgentFolders(settings, join(dir, 'agents'), vi.fn())

@@ -51,6 +51,8 @@ interface CodexProcess {
 class CodexCli {
   /** The account the last `codex login` left for the next process to read. */
   stored = ADA
+  signedOut = false
+  beforeAuthenticate?: () => Promise<void>
   beforeAccountRead?: () => Promise<void>
   /** The account whose turns are refused from now on. */
   ended: string | null = null
@@ -65,7 +67,11 @@ class CodexCli {
     ...CODEX_DRIVER,
     connect: (transport, options) =>
       Object.assign(CODEX_DRIVER.connect(transport, options), {
-        authenticate: async () => void (this.stored = GRACE),
+        authenticate: async () => {
+          await this.beforeAuthenticate?.()
+          this.signedOut = false
+          this.stored = GRACE
+        },
       }),
   }
 
@@ -98,10 +104,12 @@ class CodexCli {
 
   private start(proxy: string | undefined): CodexProcess {
     const account = this.stored
+    const signedOut = this.signedOut
     const asked: string[] = []
     const server = new FakeAppServer()
       .on('account/read', async () => {
         await this.beforeAccountRead?.()
+        if (signedOut) return { account: null, requiresOpenaiAuth: true }
         return {
           account: { type: 'chatgpt', email: account, planType: 'plus' },
           requiresOpenaiAuth: true,
@@ -249,6 +257,70 @@ it.each(['terminal', 'external'])('verifies the login during a busy %s change', 
   expect(await readFile(marker, 'utf8')).toBe('keep')
   await store.flush()
 })
+
+it.each(['still out', 'failed', 'signing in', 'changed'])(
+  'checks an explicitly signed-out registration when the login is %s',
+  async (scenario) => {
+    const root = await mkdtemp(join(tmpdir(), 'codex-signed-out-'))
+    roots.push(root)
+    const store = await SettingsStore.load(root)
+    const folders = new AgentFolders(store, join(root, 'agents'), vi.fn(), () => {}, root)
+    const id = await folders.add('codex', 'Work', null)
+    const { configDir } = store.get().addedAgents[0]!
+    const marker = join(configDir, 'marker')
+    await writeFile(marker, 'keep')
+    await writeFile(join(configDir, 'auth.json'), '{}')
+    const cli = new CodexCli()
+    cli.signedOut = true
+    const { window, signIn, host } = await start(store, cli)
+    const read = (verifyLogin?: AgentId) =>
+      window.request('agents.list', verifyLogin ? { verifyLogin } : undefined)
+    const remove = () => folders.remove(id, false, undefined, 'signed-out:' + id, read)
+    const [shown] = await read(id)
+    expect(shown).toMatchObject({ signIn: 'required', account: { kind: 'none' } })
+    const count = cli.processes.length
+    if (scenario === 'still out') {
+      await remove()
+      expect(store.get().addedAgents).toEqual([])
+      expect(cli.processes).toHaveLength(count + 1)
+      expect(cli.processes.at(-1)!.server.closed).toBe(true)
+    } else {
+      if (scenario === 'signing in') {
+        const started = Promise.withResolvers<void>()
+        const finish = Promise.withResolvers<void>()
+        cli.beforeAuthenticate = async () => {
+          started.resolve()
+          await finish.promise
+        }
+        const signingIn = signIn()
+        await started.promise
+        try {
+          await expect(folders.remove(id, false, undefined, undefined, read)).rejects.toThrow(
+            'confirm again',
+          )
+          await expect(remove()).rejects.toThrow('confirm again')
+        } finally {
+          finish.resolve()
+          await signingIn
+        }
+      } else {
+        if (scenario === 'failed') {
+          cli.beforeAccountRead = async () => {
+            throw new Error('unavailable')
+          }
+        } else {
+          cli.signedOut = false
+          cli.stored = GRACE
+        }
+        await expect(remove()).rejects.toThrow('confirm again')
+        if (scenario === 'changed') expect(host.host.agents.status(id).account?.email).toBe(GRACE)
+      }
+      expect(store.get().addedAgents).toMatchObject([{ id }])
+    }
+    expect(await readFile(marker, 'utf8')).toBe('keep')
+    await store.flush()
+  },
+)
 
 it.each(['restart', 'disable'])('checks the added Codex login after %s', async (mode) => {
   const root = await mkdtemp(join(tmpdir(), 'codex-registration-'))

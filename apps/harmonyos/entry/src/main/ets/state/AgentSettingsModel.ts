@@ -44,7 +44,7 @@ export function eligibleForSession(agent: RichAgentStatus): boolean {
 export function sameHostAccount(before: RichAgentStatus | undefined, after: RichAgentStatus | undefined): boolean {
   return before !== undefined && after !== undefined && before.registered !== false && after.registered !== false &&
     before.id === after.id && before.name === after.name && before.configDir === after.configDir &&
-    before.signIn === after.signIn && before.account?.id === after.account?.id &&
+    before.signIn === after.signIn && before.account?.kind === after.account?.kind && before.account?.id === after.account?.id &&
     before.account?.email === after.account?.email && before.account?.label === after.account?.label &&
     before.account?.signedIn === after.account?.signedIn;
 }
