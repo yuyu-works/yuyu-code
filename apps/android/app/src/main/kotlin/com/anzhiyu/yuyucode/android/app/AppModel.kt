@@ -3266,6 +3266,11 @@ class AppModel(val context: Context) {
             alerts.matches(route.hostId ?: return false, tag, subscriptionHosts())
     }
 
+    internal fun openLimitNotice(sender: String) {
+        val id = subscriptionHosts().hosts.singleOrNull { it.id == sender }?.appId
+        openExternalUsage(id, quota = true)
+    }
+
     /** Opens Usage tab (pushing a host-scoped page when the active computer filter points elsewhere). */
     fun openExternalUsage(hostId: String? = null, quota: Boolean? = null) {
         if (_state.value.phase == AppPhase.Welcome && hostModels.isNotEmpty()) {

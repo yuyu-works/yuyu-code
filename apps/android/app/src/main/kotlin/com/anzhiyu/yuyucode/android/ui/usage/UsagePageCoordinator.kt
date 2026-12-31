@@ -6,6 +6,13 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import java.util.concurrent.ConcurrentLinkedQueue
+import com.anzhiyu.yuyucode.kit.client.refreshLimits
+import com.anzhiyu.yuyucode.kit.client.syncUsage
+import com.anzhiyu.yuyucode.kit.model.listedAgents
+import com.anzhiyu.yuyucode.kit.model.needsPlanLogin
+import com.anzhiyu.yuyucode.kit.model.subscriptionPlansEnabled
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -493,6 +500,25 @@ internal class UsagePageCoordinator(
         }
     }
 
+    suspend fun refreshUsage(hosts: List<HostModel>, pinned: String?, visible: Set<Pair<String, String>>) {
+        coroutineScope {
+            hosts.map { host -> async {
+                syncNow(host.id) { runSuspendCatching { host.client.syncUsage() } }
+            } }.awaitAll()
+        }
+        val jobs = hosts.flatMap { host ->
+            host.state.value.agents.listedAgents().filter { agent ->
+                (pinned == null || pinned == agent.id) && (agent.limits.isNotEmpty() ||
+                    agent.account?.kind == "account" || (subscriptionPlansEnabled &&
+                    (agent.subscription != null || agent.limitsError != null || agent.needsPlanLogin)))
+            }.map { host to it.id }
+        }
+        refreshVisibleFirst(jobs, { (host, id) -> (host.id to id) in visible }) { (host, id) ->
+            runSuspendCatching { host.client.refreshLimits(id) }
+        }
+        coroutineScope { hosts.map { host -> async { runSuspendCatching { host.refreshAll() } } }.awaitAll() }
+    }
+
     /** A sync can broadcast usage.changed before the reply. Both signals need one read. */
     suspend fun syncNow(hostId: String, sync: suspend () -> Unit) {
         val refresh = synchronized(stateLock) {
@@ -864,5 +890,21 @@ internal class UsagePageCoordinator(
             page = finalPage,
             error = lastErr,
         )
+    }
+}
+
+// Bound the whole refresh, including pages spanning several computers.
+internal suspend fun <T : Any> refreshVisibleFirst(
+    jobs: List<T>, visible: (T) -> Boolean, read: suspend (T) -> Unit,
+) = coroutineScope {
+    val (first, rest) = jobs.partition(visible)
+    val queue = ConcurrentLinkedQueue(first + rest)
+    repeat(minOf(8, jobs.size)) {
+        launch {
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                read(queue.poll() ?: break)
+            }
+        }
     }
 }

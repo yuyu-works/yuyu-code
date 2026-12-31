@@ -2,7 +2,11 @@ package com.anzhiyu.yuyucode.android.ui.usage
 
 import androidx.compose.runtime.*
 import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
-import com.anzhiyu.yuyucode.android.ui.common.collectSliceAsState
+import com.anzhiyu.yuyucode.android.app.HostUiState
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import com.anzhiyu.yuyucode.kit.model.listedAgents
 import android.content.SharedPreferences
 import com.anzhiyu.yuyucode.android.app.HostModel
@@ -37,11 +41,14 @@ private data class UsageIdentity(val key: String, val id: String, val name: Stri
 
 // Slots are never recycled. Persist only opaque identity and family digests, even for retired accounts.
 @Composable
-internal fun usageAliases(prefs: SharedPreferences, hosts: List<HostModel>, history: List<String>): UsageAliases {
+internal fun usageAliases(
+    prefs: SharedPreferences, hosts: List<HostModel>, history: List<String>,
+    states: Map<String, HostUiState>,
+): UsageAliases {
     val language = LocalLanguageVersion.current
     val known = hosts.flatMap { host ->
-        val agents by key(host) { host.state.collectSliceAsState { it.agents } }
-        remember(agents, language) {
+        val agents = states[host.id]?.agents.orEmpty()
+        remember(host.id, agents, language) {
             agents.listedAgents().map { agent ->
                 val family = agent.harnessName?.trim()?.takeIf { it.isNotEmpty() && '@' !in it }
                     ?: usageHarness(agent.harnessId ?: agent.id)
@@ -68,7 +75,7 @@ internal fun usageAliases(prefs: SharedPreferences, hosts: List<HostModel>, hist
                 changed = true
                 ((last[group] ?: 0) + 1).also { last[group] = it }
             }
-            identity.key to if (totals[identity.name] == 1) identity.name else "${identity.name} $number"
+            identity.key to if (totals[identity.name] == 1) identity.name else words("${identity.name} account $number", "${identity.name} 账号 $number")
         }
         val aliases = UsageAliases(names, all.associate { it.id to names.getValue(it.key) })
         aliases to if (changed) Json.encodeToString(slots) else null
@@ -77,4 +84,21 @@ internal fun usageAliases(prefs: SharedPreferences, hosts: List<HostModel>, hist
         result.second?.let { prefs.edit().putString("usageAccountNumbers", it).apply() }
     }
     return result.first
+}
+
+@Composable
+internal fun usageHostStates(hosts: List<HostModel>): Map<String, HostUiState> = key(hosts) {
+    val batch by produceState(hosts.associate { it.id to it.state.value }, hosts) {
+        if (hosts.isEmpty()) return@produceState
+        combine(hosts.map { host ->
+            host.state.distinctUntilChangedBy { h ->
+                listOf(h.agents, h.agentsEpoch, h.linkVisual, h.providers, h.agentProviders, h.name, h.platform)
+            }
+        }) { states -> hosts.indices.associate { hosts[it].id to states[it] } }
+            .conflate().collect { latest ->
+                value = latest
+                delay(240)
+            }
+    }
+    batch
 }

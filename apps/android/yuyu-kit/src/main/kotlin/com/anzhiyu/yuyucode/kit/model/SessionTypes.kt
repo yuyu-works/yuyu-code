@@ -1425,7 +1425,15 @@ data class AgentStatus(
      */
     val subscription: Subscription? = null,
     val limitsError: String? = null,
+    val limitsErrorAction: LimitsErrorAction? = null,
 ) {
+    @Serializable
+    data class LimitsErrorAction(
+        val kind: String = "",
+        val url: String? = null,
+        val learnMoreUrl: String? = null,
+    )
+
     val shownDetail: String? get() = detailTemplate?.text ?: detail
 
     @Serializable

@@ -213,6 +213,7 @@ internal data class PlanCardHostRef(
     val deviceCode: Boolean,
 )
 
+@androidx.compose.runtime.Immutable
 internal data class PlanCardItem(
     val cardKey: String,
     val agentId: String,
@@ -230,6 +231,8 @@ internal data class PlanCardItem(
     val harness: String,
     val color: String? = null,
     val listAccountLabel: String? = null,
+    val staleLimits: List<PlanLimit> = emptyList(),
+    val verification: AgentStatus.LimitsErrorAction? = null,
 ) {
     val balanceTotal: BalanceTotal? get() = balances.total
 
@@ -241,16 +244,29 @@ internal data class PlanCardItem(
 }
 
 /** 跨筛选主机收集并归并套餐限额卡片（复用共享 `summarizePlanLimitSources`，与设置页预览严格同源）。 */
-internal fun buildPlanCards(hosts: List<HostModel>): List<PlanCardItem> {
+internal fun buildPlanCards(
+    hosts: List<HostModel>,
+    states: Map<String, com.anzhiyu.yuyucode.android.app.HostUiState> = hosts.associate { it.id to it.state.value },
+): List<PlanCardItem> {
     val hostsById = hosts.associateBy { it.id }
+    val lookup = hosts.associate { it.id to states.getValue(it.id).agents.associateBy { agent -> agent.id } }
+    val families = lookup.values.flatMap { it.values }.filter { it.harnessName != null }
+        .associate { (it.harnessId ?: it.id.substringBefore('~')) to it.harnessName }
     val sources = summarizePlanLimitSources(
-        hosts = hosts.map { HostPlanSnapshot(hostId = it.id, agents = it.state.value.agents) },
+        hosts = hosts.map { HostPlanSnapshot(hostId = it.id, agents = states.getValue(it.id).agents) },
+        includeUnreported = true,
     )
     return sources.map { source ->
-        val primary = hostsById[source.primaryHostId]?.state?.value?.agents?.firstOrNull { it.id == source.agentId }
+        val primary = lookup[source.primaryHostId]?.get(source.agentId)
         PlanCardItem(
             cardKey = if (subscriptionPlansEnabled) planRouteKey(source.cardKey) else source.cardKey,
             status = source.status,
+            staleLimits = primary?.limits.orEmpty().takeIf {
+                source.status.errors.isNotEmpty() && source.limits.isEmpty() && !source.status.unavailable
+            }.orEmpty(),
+            verification = source.hostAgentRefs.firstNotNullOfOrNull { (h, a) ->
+                lookup[h]?.get(a)?.limitsErrorAction?.takeIf { it.kind == "verify-account" }
+            },
             harness = primary?.harnessId ?: source.agentId.substringBefore('~'),
             color = if (subscriptionPlansEnabled) primary?.color else null,
             agentId = source.agentId,
@@ -266,18 +282,10 @@ internal fun buildPlanCards(hosts: List<HostModel>): List<PlanCardItem> {
             isProvider = source.cardKey.startsWith("provider:"),
             hosts = source.hostAgentRefs.mapNotNull { (hostId, agentId) ->
                 val host = hostsById[hostId] ?: return@mapNotNull null
-                val hState = host.state.value
-                val agentStatus = hState.agents.firstOrNull { it.id == agentId }
+                val hState = states.getValue(host.id)
+                val agentStatus = lookup[hostId]?.get(agentId)
                 val harnessKey = agentStatus?.harnessId ?: agentId.substringBefore('~')
-                // 优先取该智能体自身上报的 harnessName，避免默认智能体改名后丢失原 Harness 名称。
-                val harnessName = agentStatus?.harnessName
-                    ?: hState.agents.firstOrNull { (it.harnessId ?: it.id.substringBefore('~')) == harnessKey }?.harnessName
-                    ?: hosts.firstNotNullOfOrNull { candidate ->
-                        candidate.state.value.agents.firstOrNull {
-                            (it.harnessId ?: it.id.substringBefore('~')) == harnessKey
-                        }?.harnessName
-                    }
-                    ?: hState.agents.firstOrNull { it.id == harnessKey }?.name
+                val harnessName = agentStatus?.harnessName ?: families[harnessKey] ?: lookup[hostId]?.get(harnessKey)?.name
                 PlanCardHostRef(
                     hostId = host.id,
                     hostName = hState.name,
@@ -314,16 +322,18 @@ fun UsageTabScreen(
     val langVersion = LocalLanguageVersion.current
     val isZh = remember(langVersion) { YuyuStrings.isChinese() }
     val colors = Palette.colors
-    val appState by app.state.collectAsState()
+    val knownHosts by app.state.collectSliceAsState { it.hosts }
+    val currentHost by app.state.collectSliceAsState { it.hostFilter }
+    val displayMode by app.state.collectSliceAsState { it.planLimitDisplayMode }
     val scope = rememberCoroutineScope()
     var zone by remember { mutableStateOf(ZoneId.systemDefault()) }
     val cal = remember(zone) { UsageCalendar(zoneId = zone) }
 
     // Filter state: computer, agent, scope, time range, metric (persisted across visits)
-    val effectiveHostId = hostIdFilter ?: appState.hostFilter
+    val effectiveHostId = hostIdFilter ?: currentHost
     // An earlier login can have cached usage for the same host ID.
     val usageCache = if (fromSubscription) remember(app.usageCache) { UsageSessionCacheStore() } else app.usageCache
-    val allHosts = if (fromSubscription) appState.hosts.filter { it.id == hostIdFilter } else appState.hosts
+    val allHosts = if (fromSubscription) knownHosts.filter { it.id == hostIdFilter } else knownHosts
     val targetHosts = remember(allHosts, effectiveHostId) {
         if (effectiveHostId == null) allHosts else allHosts.filter { it.id == effectiveHostId }
     }
@@ -405,15 +415,14 @@ fun UsageTabScreen(
     val todayMs = remember(cal, nowMs) { cal.day(nowMs) }
     val readClock = rememberUsageReadClock(nowMs)
     // Observe each target host's state stream for live plan limits and connectivity changes
-    val hostStatesKey = targetHosts.map { host ->
-        key(host.id) { host.state.collectAsState().value }
-    }
+    val states = usageHostStates(knownHosts)
+    val hostStatesKey = targetHosts.map { states.getValue(it.id) }
     val pinnedAccount = if (pinnedAgent != null) hostStatesKey.singleOrNull()?.agents?.singleOrNull {
         it.id == pinnedAgent && it.planKey(effectiveHostId.orEmpty()) == accountPlanKey
     } else null
-    val aliases = usageAliases(prefs, appState.hosts, pageState.pageSnapshot?.summary?.agents.orEmpty())
+    val aliases = usageAliases(prefs, knownHosts, pageState.pageSnapshot?.summary?.agents.orEmpty(), states)
     val planCards = remember(targetHosts, hostStatesKey, pinnedAgent, accountPlanKey, hidden, aliases) {
-        buildPlanCards(targetHosts).filter { pinnedAgent == null || it.cardKey == accountPlanKey }
+        buildPlanCards(targetHosts, states).filter { pinnedAgent == null || it.cardKey == accountPlanKey }
             .let { if (hidden) it.map(aliases::mask) else it }
     }
     val anyOnline = targetHosts.any { it.isOnline }
@@ -481,8 +490,8 @@ fun UsageTabScreen(
         val hostsByAgent = hostStatesKey.flatMap { it.agents }.associateBy { it.id }
         agentOrder.associateWith { id -> hostsByAgent[id]?.harnessId ?: id.substringBefore('~') }
     }
-    val seen = remember(appState.hosts, harnesses) {
-        (prefs.getString("seenHarnesses", null)?.lines().orEmpty() + appState.hosts.flatMap { it.state.value.agents }.map { it.harnessId ?: it.id.substringBefore('~') } +
+    val seen = remember(knownHosts, harnesses) {
+        (prefs.getString("seenHarnesses", null)?.lines().orEmpty() + knownHosts.flatMap { it.state.value.agents }.map { it.harnessId ?: it.id.substringBefore('~') } +
             harnesses.values).distinct()
     }
     LaunchedEffect(seen) { prefs.edit().putString("seenHarnesses", seen.joinToString("\n")).apply() }
@@ -516,28 +525,14 @@ fun UsageTabScreen(
         currentSnapshot?.dayTotals(pinnedAgent)?.filter { it.total > 0L }?.map { it.day }?.toSet().orEmpty()
     }
 
+    val visiblePlans = remember { mutableSetOf<Pair<String, String>>() }
     fun triggerManualSync() {
         val online = targetHosts.filter { it.isOnline }
         if (online.isEmpty() || syncing) return
         syncing = true
         scope.launch {
             try {
-                coroutineScope {
-                    online.map { h ->
-                        async {
-                            coordinator.syncNow(h.id) { runSuspendCatching { h.client.syncUsage() } }
-                            h.state.value.agents.listedAgents().forEach { ag ->
-                                if (pinnedAgent != null && ag.id != pinnedAgent) return@forEach
-                                if (ag.limits.isNotEmpty() || ag.account?.kind == "account" ||
-                                    (subscriptionPlansEnabled && (ag.subscription != null || ag.limitsError != null || ag.needsPlanLogin))
-                                ) {
-                                    runSuspendCatching { h.client.refreshLimits(ag.id) }
-                                }
-                            }
-                            runSuspendCatching { h.refreshAll() }
-                        }
-                    }.awaitAll()
-                }
+                coordinator.refreshUsage(online, pinnedAgent, visiblePlans.toSet())
                 app.showToast(trU(isZh, "Usage synced", "已同步最新用量与限额"))
             } finally {
                 syncing = false
@@ -712,14 +707,14 @@ fun UsageTabScreen(
                                 title = YuyuStrings.t("Plan limits"),
                                 count = planCards.size,
                                 subtitle = latestPlan?.lastRead(readClock),
-                                displayMode = appState.planLimitDisplayMode,
+                                displayMode = displayMode,
                                 onSelectDisplayMode = { app.setPlanLimitDisplayMode(it) },
                             )
                             PlanLimitsGrid(
                                 app = app,
                                 cards = planCards,
                                 nowMs = nowMs,
-                                displayMode = appState.planLimitDisplayMode,
+                                displayMode = displayMode,
                                 isZh = isZh,
                                 onOpenCard = { card ->
                                     onNavigate(AppRoute.PlanLimits(card.primaryHostId, card.cardKey))
@@ -1694,12 +1689,12 @@ fun PlanLimitsDetailScreen(
 
     // 实时监听所有主机状态，以便跨主机账号归并与刷新即时生效
     val allHosts = appState.hosts.ifEmpty { listOf(host) }
-    val hostSnapshots = allHosts.map { it.state.collectAsState().value }
+    val hostSnapshots = usageHostStates(allHosts)
     val prefs = remember(app) { app.context.getSharedPreferences("usage", 0) }
     val hidden = prefs.getBoolean("usageHideAccountNames", false)
-    val aliases = usageAliases(prefs, allHosts, emptyList())
+    val aliases = usageAliases(prefs, allHosts, emptyList(), hostSnapshots)
     val cards = remember(allHosts, hostSnapshots, hidden, aliases) {
-        buildPlanCards(allHosts).let { if (hidden) it.map(aliases::mask) else it }
+        buildPlanCards(allHosts, hostSnapshots).let { if (hidden) it.map(aliases::mask) else it }
     }
     val card = remember(cards, cardKey, host.id) {
         if (subscriptionPlansEnabled) return@remember cards.singleOrNull {

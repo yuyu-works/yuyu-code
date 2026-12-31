@@ -1489,3 +1489,23 @@ class UsagePageCoordinatorTest {
         }
     }
 }
+
+class UsageRefreshTest {
+    @Test
+    fun refreshOrdersVisibleAccountsFirstAndSharesEightSlots() = runTest {
+        val jobs = (1..1000).toList()
+        val reads = mutableListOf<Int>()
+        var active = 0
+        var peak = 0
+        refreshVisibleFirst(jobs, { it > 990 }) { id ->
+            reads += id
+            active++
+            peak = maxOf(peak, active)
+            delay(10)
+            active--
+        }
+        assertEquals(jobs.takeLast(10), reads.take(10))
+        assertEquals(jobs, reads.sorted())
+        assertEquals(8, peak)
+    }
+}

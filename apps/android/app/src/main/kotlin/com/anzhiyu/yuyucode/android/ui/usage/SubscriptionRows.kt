@@ -42,12 +42,14 @@ import com.anzhiyu.yuyucode.android.ui.common.*
 import com.anzhiyu.yuyucode.kit.model.*
 import java.time.LocalDate
 
-internal fun PlanReadError.description(): String = t(when (this) {
-    PlanReadError.TIMEOUT -> "Reading limits timed out"
-    PlanReadError.OFFLINE -> "Could not reach the provider"
-    PlanReadError.DENIED -> "Access to limits was denied"
-    PlanReadError.OTHER -> "Could not read plan limits"
-})
+internal fun PlanReadError.description(): String = when (this) {
+    PlanReadError.TIMEOUT -> t("Reading limits timed out")
+    PlanReadError.OFFLINE -> t("Could not reach the provider")
+    PlanReadError.DENIED -> t("Access to limits was denied")
+    PlanReadError.SIGN_IN -> t("Plan: Sign in again")
+    PlanReadError.VERIFY -> words("Verify your account", "要验证账号")
+    PlanReadError.OTHER -> t("Could not read plan limits")
+}
 
 @Composable
 internal fun PlanAttentionSummary(cards: List<PlanCardItem>, today: LocalDate) {

@@ -245,7 +245,7 @@ class MainActivity : AppCompatActivity() {
                 return
             }
             if (notice?.kind == PushNotice.Kind.PLAN_LIMIT) {
-                appModel.openExternalUsage(notice.host, quota = true)
+                appModel.openLimitNotice(notice.host)
                 return
             }
             if (notice?.kind == PushNotice.Kind.DISCOVERY_REQUEST) {
