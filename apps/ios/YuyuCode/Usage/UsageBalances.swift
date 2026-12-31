@@ -79,6 +79,7 @@ struct UsageBalanceTile: View {
     }
     if balances.hasSeparateBalances { return Text("Shown separately", tableName: "Yuyu") }
     switch title.kind {
+    case "keys": return Text("Available key quota", tableName: "Yuyu")
     case "reading": return Text("Reading…")
     case "failed": return Text("Couldn’t read balance", tableName: "Yuyu")
     case "need": return Text("Balance unavailable", tableName: "Yuyu")
@@ -296,6 +297,10 @@ private struct UsageBalanceCard: View {
   @ViewBuilder private var content: some View {
     if reading.kind == "quota", let percent = reading.percent, let limit = reading.limit {
       keyRing(percent, limit)
+    } else if reading.kind == "keyQuota", let left = reading.left {
+      message(
+        Text(verbatim: money(left)), Text("Available key quota", tableName: "Yuyu"),
+        ink: reading.out ? Palette.usageBad : Palette.ink)
     } else if reading.kind == "key" {
       message(Text("Invalid API key", tableName: "Yuyu"),
         Text("\(item.provider.name) doesn’t recognize this key", tableName: "Yuyu"), ink: Palette.usageWarn)
@@ -394,7 +399,7 @@ private struct UsageBalanceCard: View {
       retryRow
     } else {
       HStack(spacing: 3) {
-        if let left = reading.left {
+        if reading.kind == "quota", let left = reading.left {
           Text("\(UsageNumber.text(money(left), compact ? 12 : 12.5, relativeTo: .footnote)) left", tableName: "Yuyu")
             .foregroundStyle(reading.tone == "warn" ? Palette.usageWarn : Palette.ink2)
         } else if item.agents.isEmpty {

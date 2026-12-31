@@ -28,7 +28,7 @@ extension UsagePageRules {
     public var tone, currency: String?
 
     var blind: Bool { kind == "unsupported" || kind == "unknown" }
-    public var out: Bool { kind == "out" || (kind == "quota" && tone == "bad") }
+    public var out: Bool { kind == "out" || ((kind == "quota" || kind == "keyQuota") && tone == "bad") }
     var rank: Int {
       if out { return 0 }
       if kind == "key" { return 1 }
@@ -52,11 +52,14 @@ extension UsagePageRules {
     }
     if balance.unlimited == true { return Money(kind: "unlimited") }
     guard let amount else { return Money(kind: "unknown") }
-    if let limit = balance.limit, limit.isFinite, limit > 0 {
+    if balance.scope != "account", let limit = balance.limit, limit.isFinite, limit > 0 {
       let percent = Int((min(max(limit - amount, 0), limit) / limit * 100).rounded())
       return Money(
         kind: "quota", left: amount, limit: limit, percent: percent,
         tone: amount <= 0 ? "bad" : percent >= 80 ? "warn" : "ok", currency: balance.currency)
+    }
+    if balance.scope == "key" {
+      return Money(kind: "keyQuota", left: amount, tone: amount <= 0 ? "bad" : "ok", currency: balance.currency)
     }
     return Money(kind: amount <= 0 ? "out" : "amount", amount: amount, currency: balance.currency)
   }
@@ -111,7 +114,7 @@ extension UsagePageRules {
     }
     func title() -> BalanceTitle {
       let balances = sums { $0.amount ?? $0.old }
-      let limits = balances.isEmpty ? sums { $0.left } : []
+      let limits = balances.isEmpty ? sums { $0.kind == "quota" ? $0.left : nil } : []
       if out + keys > 0 {
         let amounts = balances.isEmpty ? limits : balances
         return BalanceTitle(
@@ -120,6 +123,7 @@ extension UsagePageRules {
       if !balances.isEmpty { return BalanceTitle(kind: "sum", sums: balances, failed: failed) }
       if !limits.isEmpty { return BalanceTitle(kind: "keys", sums: limits, failed: failed) }
       let kinds = Set(values.map(\.kind))
+      if kinds.contains("keyQuota") { return BalanceTitle(kind: "keys", failed: failed) }
       let kind =
         kinds.contains("unlimited")
         ? "unlimited"

@@ -494,6 +494,23 @@
         }
       }
     },
+    "Available key quota": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Available key quota"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "密钥可用额度"
+          }
+        }
+      }
+    },
     "Read failed": {
       "extractionState": "manual",
       "localizations": {
