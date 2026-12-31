@@ -6,7 +6,7 @@ import Testing
 
 @Suite struct FileDownloadTests {
   private actor DownloadChannel: HostChannel {
-    enum Scenario { case missing, empty, disconnected, legacy, complete, growing }
+    enum Scenario { case missing, empty, disconnected, legacy, complete, growing, rewritten, replaced, conflict }
 
     let scenario: Scenario
     let name: String
@@ -41,13 +41,16 @@ import Testing
         case .missing, .legacy: return ["kind": "not_found"]
         case .empty: return ["kind": "granted", "size": 5, "offset": 2, "length": 0, "bytes": .bytes(Data())]
         case .disconnected: throw HostRequestError(code: "offline", message: "Disconnected")
-        case .complete, .growing: break
+        case .conflict: throw HostRequestError(code: "conflict", message: "Changed")
+        case .complete, .growing, .rewritten, .replaced: break
         }
       }
       let source = Data((scenario == .growing && offset > 0 ? "abcdef" : "abcde").utf8)
       let bytes = Data(source.dropFirst(offset).prefix(length))
       return [
         "kind": "granted", "name": .string(name), "size": .int(source.count),
+        "mtimeMs": .int(offset > 0 && (scenario == .rewritten || scenario == .growing) ? 200 : 100),
+        "fileId": .string(offset > 0 && scenario == .replaced ? "second" : "first"),
         "offset": .int(offset), "length": .int(bytes.count), "bytes": .bytes(bytes),
       ]
     }
@@ -93,7 +96,13 @@ import Testing
     }
   }
 
-  private func checkFailure(_ scenario: DownloadChannel.Scenario) async throws {
+  @Test func changedDownloadDiscardsTemporaryFile() async throws {
+    for scenario in [DownloadChannel.Scenario.rewritten, .replaced, .conflict] {
+      try await checkFailure(scenario, expected: "conflict")
+    }
+  }
+
+  private func checkFailure(_ scenario: DownloadChannel.Scenario, expected: String = "incomplete_download") async throws {
     let channel = DownloadChannel(scenario)
     let client = HostClient(channel: channel)
     do {
@@ -106,7 +115,7 @@ import Testing
       }
       Issue.record("Returned a partial file")
     } catch let error as HostRequestError {
-      #expect(error.code == (scenario == .disconnected ? "offline" : "incomplete_download"))
+      #expect(error.code == (scenario == .disconnected ? "offline" : expected))
     }
     let folder = try #require(await channel.folder)
     defer { try? FileManager.default.removeItem(at: folder) }

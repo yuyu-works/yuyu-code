@@ -546,6 +546,27 @@ for (const action of ['share', 'save', 'preview']) {
   });
 }
 
+test('a file conflict discards the partial download and Retry starts the same action at zero', async () => {
+  const f = transfers();
+  const page = f.host();
+  await settle();
+  const task = page.download(page.files.entries[0], 'save');
+  await settle();
+  f.reply();
+  await settle();
+  f.client.receive({ type: 'response', id: f.pending.at(-1).id, error: { code: 'conflict', message: 'changed' } });
+  await task;
+  assert.deepEqual(f.ops, ['close', 'unlink', 'rmdir']);
+  assert.equal(page.errorText(), fileExportError('en', 'fileChanged'));
+  controls(page).find(b => b.label === 'Retry').press();
+  await settle();
+  assert.equal(f.pending.at(-1).params.offset, 0);
+  f.reply({ size: 3 });
+  await settle();
+  assert.ok(f.ops.includes('save:file.bin'));
+  page.aboutToDisappear();
+});
+
 test('cancel stops the pending request and removes the partial file without handing it off', async () => {
   const f = transfers();
   const page = f.host();

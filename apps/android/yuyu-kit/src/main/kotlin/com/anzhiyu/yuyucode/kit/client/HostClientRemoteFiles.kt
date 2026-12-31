@@ -39,7 +39,7 @@ import kotlin.coroutines.coroutineContext
 
 private const val DEFAULT_RAW_CHUNK_BYTES = 2 * 1024 * 1024
 
-class RemoteFileChangedException : IOException("The file changed on the computer")
+class RemoteFileChangedException : IOException("The file changed during download. Try again.")
 
 /** Reads a chunk of raw bytes from any remote file (`file.read`). */
 suspend fun HostClient.readRawFile(
@@ -82,6 +82,7 @@ suspend fun HostClient.readRawFile(
         length = result.int("length") ?: bytes.size,
         bytes = bytes,
         mtimeMs = result.double("mtimeMs"),
+        fileId = result.str("fileId"),
     )
 }
 
@@ -127,7 +128,17 @@ suspend fun HostClient.downloadFileToDir(
         }
     }
 
-    val first = readRawFile(path = path, projectPath = projectPath, offset = 0L, length = chunkSize)
+    suspend fun chunk(offset: Long, length: Int): RawFileRead = try {
+        readRawFile(path, projectPath, offset, length)
+    } catch (error: HostRpcException) {
+        // A truncated file may now end before this range starts.
+        if (error.code == "conflict" ||
+            (error.code == "invalid_params" && error.hostMessage == "offset is past the end of the file")
+        ) throw RemoteFileChangedException()
+        throw error
+    }
+
+    val first = chunk(0L, chunkSize)
     val safeName = sanitizeDownloadedFileName(first.name)
     val totalSize = first.size
     if (totalSize < 0L) {
@@ -177,20 +188,16 @@ suspend fun HostClient.downloadFileToDir(
             FileOutputStream(stagingFile).use { fos ->
                 if (first.bytes.isNotEmpty()) fos.write(first.bytes)
                 onProgress?.invoke(received, totalSize)
+                var previousSize = totalSize
+                var stamp = first.mtimeMs
                 while (received < totalSize) {
                     coroutineContext.ensureActive()
-                    val next = try {
-                        readRawFile(path, projectPath, offset = received, length = chunkSize)
-                    } catch (error: HostRpcException) {
-                        // A file shortened past this offset has no second metadata response.
-                        if (error.code == "invalid_params" && error.hostMessage == "offset is past the end of the file") {
-                            throw RemoteFileChangedException()
-                        }
-                        throw error
-                    }
-                    if (next.size != totalSize || next.mtimeMs != first.mtimeMs) {
-                        throw RemoteFileChangedException()
-                    }
+                    val next = chunk(received, minOf(totalSize - received, chunkSize.toLong()).toInt())
+                    if (next.fileId != first.fileId || next.size < previousSize ||
+                        (next.size == previousSize && next.mtimeMs != stamp)
+                    ) throw RemoteFileChangedException()
+                    previousSize = next.size
+                    stamp = next.mtimeMs
                     if (next.bytes.isEmpty()) break
                     fos.write(next.bytes)
                     received += next.bytes.size.toLong()

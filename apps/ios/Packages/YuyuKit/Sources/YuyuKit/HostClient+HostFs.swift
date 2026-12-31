@@ -208,11 +208,25 @@ extension HostClient {
   public func readRawFile(
     path: String, projectPath: String? = nil, offset: Int? = nil, length: Int? = nil
   ) async throws -> RawFileRead {
+    try await fileChunk(path: path, projectPath: projectPath, offset: offset, length: length).read
+  }
+
+  private typealias FileChunk = (read: RawFileRead, stamp: Double?, id: String?)
+
+  private func fileChunk(
+    path: String, projectPath: String?, offset: Int?, length: Int?
+  ) async throws -> FileChunk {
     var params: JSONObject = ["path": .string(path)]
     if let projectPath { params["projectPath"] = .string(projectPath) }
     if let offset { params["offset"] = .int(offset) }
     if let length { params["length"] = .int(length) }
-    return try RawFileRead(json: try await channel.request("file.read", .object(params)))
+    do {
+      let json = try await channel.request("file.read", .object(params))
+      return (try RawFileRead(json: json), json["mtimeMs"]?.numberValue, json["fileId"]?.stringValue)
+    } catch let error as HostRequestError where error.code == "conflict"
+      || (error.code == "invalid_params" && error.message == "offset is past the end of the file") {
+      throw changedDownload()
+    }
   }
 
   /// Downloads an entire file to a temporary local URL by chunked `file.read` calls, with progress.
@@ -220,7 +234,7 @@ extension HostClient {
     path: String, projectPath: String? = nil, chunkSize: Int = 2 * 1024 * 1024,
     onProgress: (@Sendable (_ received: Int, _ total: Int) -> Void)? = nil
   ) async throws -> (url: URL, name: String, size: Int) {
-    let first = try await readRawFile(path: path, projectPath: projectPath, offset: 0, length: chunkSize)
+    let first = try await fileChunk(path: path, projectPath: projectPath, offset: 0, length: chunkSize)
     return try await downloadFileToTemp(
       first: first, path: path, projectPath: projectPath, chunkSize: chunkSize, onProgress: onProgress)
   }
@@ -230,9 +244,9 @@ extension HostClient {
     path: String, projectPath: String?, onProgress: (@Sendable (Int, Int) -> Void)? = nil
   ) async throws -> URL? {
     let chunkSize = 2 * 1024 * 1024
-    let first: RawFileRead
+    let first: FileChunk
     do {
-      first = try await readRawFile(path: path, projectPath: projectPath, offset: 0, length: chunkSize)
+      first = try await fileChunk(path: path, projectPath: projectPath, offset: 0, length: chunkSize)
     } catch let error as HostRequestError where error.unknownMethod {
       try Task.checkCancellation()
       return nil
@@ -244,18 +258,25 @@ extension HostClient {
   }
 
   private func downloadFileToTemp(
-    first: RawFileRead, path: String, projectPath: String?, chunkSize: Int,
+    first: FileChunk, path: String, projectPath: String?, chunkSize: Int,
     onProgress: (@Sendable (Int, Int) -> Void)?
   ) async throws -> (url: URL, name: String, size: Int) {
-    guard case .granted(let name, let totalSize, _, _, let firstBytes) = first else { throw first.failure }
+    guard case .granted(let name, let totalSize, _, _, let firstBytes) = first.read else { throw first.read.failure }
+    var previousSize = totalSize
+    var stamp = first.stamp
     let fallback = FilePath.name(path.replacingOccurrences(of: "\\", with: "/"))
     let url = try await saveDownload(
       name: name, fallback: fallback, prefix: "kettu-dl-", size: totalSize, chunkSize: chunkSize, first: firstBytes,
       onProgress: onProgress
     ) { offset, length in
-      let next = try await readRawFile(path: path, projectPath: projectPath, offset: offset, length: length)
-      if case .notFound = next { throw incompleteDownload() }
-      guard case .granted(_, _, _, _, let bytes) = next else { throw next.failure }
+      let next = try await fileChunk(path: path, projectPath: projectPath, offset: offset, length: length)
+      if case .notFound = next.read { throw incompleteDownload() }
+      guard case .granted(_, let size, _, _, let bytes) = next.read else { throw next.read.failure }
+      guard next.id == first.id, size > previousSize || (size == previousSize && next.stamp == stamp) else {
+        throw changedDownload()
+      }
+      previousSize = size
+      stamp = next.stamp
       return bytes
     }
     return (url, url.lastPathComponent, totalSize)
@@ -356,6 +377,10 @@ extension MediaRangeReader {
     }
     return data
   }
+}
+
+private func changedDownload() -> HostRequestError {
+  HostRequestError(code: "conflict", message: ty("The file changed during download. Try again."))
 }
 
 private func incompleteDownload() -> HostRequestError {

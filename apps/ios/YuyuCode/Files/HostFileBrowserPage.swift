@@ -25,6 +25,7 @@ struct HostFileBrowserPage: View {
   @State private var gaveUp = false
   @State private var error: String?
   @State private var downloadingPath: String?
+  @State private var retryDownload: (entry: HostFsEntry, shareOnly: Bool, message: String)?
   @State private var previewItem: SharedFileItem?
   @State private var shareItem: SharedFileItem?
   @State private var editingEntry: HostFsEntry?
@@ -198,6 +199,16 @@ struct HostFileBrowserPage: View {
     } message: {
       Text("\(host.displayName) couldn't move it to the Trash. Deleting it for good can't be undone.")
     }
+    .alert(
+      "Couldn't read file",
+      isPresented: Binding(get: { retryDownload != nil }, set: { if !$0 { retryDownload = nil } }),
+      presenting: retryDownload
+    ) { retry in
+      Button("Retry") { Task { await downloadAndOpen(retry.entry, shareOnly: retry.shareOnly) } }
+      Button("Cancel", role: .cancel) {}
+    } message: { retry in
+      Text(retry.message)
+    }
     .failureAlert($error)
     .stillWaitingAlert(asksToWait, host: host, keepWaiting: { load.keepWaiting() }, cancel: cancelLoad)
   }
@@ -206,7 +217,7 @@ struct HostFileBrowserPage: View {
   private var asksToWait: Bool {
     load.asks && host.state.isConnected && error == nil && !newFolderPrompt && renameTarget == nil
       && deleteTarget == nil && permanentDeleteTarget == nil && editingEntry == nil && previewItem == nil
-      && shareItem == nil && !picking
+      && shareItem == nil && retryDownload == nil && !picking
   }
 
   // MARK: The way here
@@ -520,6 +531,8 @@ struct HostFileBrowserPage: View {
       } else {
         previewItem = item
       }
+    } catch let error as HostRequestError where error.code == "conflict" {
+      retryDownload = (entry, shareOnly, error.localizedDescription)
     } catch {
       self.error = error.localizedDescription
     }

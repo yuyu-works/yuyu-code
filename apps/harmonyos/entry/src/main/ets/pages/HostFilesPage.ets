@@ -77,11 +77,13 @@ export struct HostFilesPage {
   @State private progressValue: number = -1;
   @State private packing: boolean = false;
   private exporter?: HostFileExport;
+  private retryDownload?: () => void;
   @State private localError: string = '';
 
   aboutToAppear(): void { this.openHost(); }
 
   private closeExports(): void {
+    this.retryDownload = undefined;
     this.exporter?.close();
     this.exporter = undefined;
     this.progressValue = -1;
@@ -224,6 +226,7 @@ export struct HostFilesPage {
     const path = files.path;
     const exporter = this.exporter ?? new HostFileExport();
     this.exporter = exporter;
+    this.retryDownload = undefined;
     const current = (): boolean => this.exporter === exporter && files === this.files && files.path === path &&
       (!entry || files.entries.includes(entry));
     this.localError = '';
@@ -239,6 +242,9 @@ export struct HostFilesPage {
         const guard = this.store.hostWriteGuard(this.hostId);
         error = await exporter.run(context, entry.name, action, (): boolean => current() && guard(), progress,
           (task: HostFileDownload, sink: HostFileSink): Promise<boolean> => files.download(entry, sink, task));
+        if (current() && files.error === 'fileChanged') {
+          this.retryDownload = (): void => { if (current()) void this.download(entry, action); };
+        }
       }
       if (current()) this.localError = error;
     } catch {
@@ -510,6 +516,10 @@ export struct HostFilesPage {
           }
           if (this.errorText()) {
             Text(this.errorText()).fontColor(this.palette.dangerStrong).fontSize(14).width('100%');
+            if (!this.localError && this.model().error === 'fileChanged' && this.retryDownload) {
+              Button(hostAdminStrings(this.strings.language).retry)
+                .onClick((): void => this.retryDownload?.());
+            }
           }
           if (this.progressValue < 0 && (this.model().loading || this.model().busy || this.reading)) {
             Text(this.model().loading ? hostAdminStrings(this.strings.language).loading : hostFilesCopy(this.strings.language).hostWorking)

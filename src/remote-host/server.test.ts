@@ -1,7 +1,17 @@
 // The remote host's side of device connections, against an in-process agent host running the
 // fake agent: handshake, pairing, hello and welcome, the session passed through, and what ends it.
 
-import { chmod, symlink, mkdir, readFile, writeFile } from 'node:fs/promises'
+import {
+  appendFile,
+  chmod,
+  mkdir,
+  readFile,
+  rename,
+  symlink,
+  truncate,
+  utimes,
+  writeFile,
+} from 'node:fs/promises'
 import net from 'node:net'
 import path from 'node:path'
 import JSZip from 'jszip'
@@ -39,6 +49,7 @@ import { TerminalManager } from '../terminal-host/terminals'
 import { validators } from '../terminal-host/validate'
 import { ActivityLog } from './activity'
 import { DeviceStore } from './devices'
+import { Downloads } from './downloads'
 import { HostStore } from './hosts'
 import { TwoWayPairing } from './two-way'
 import { DiscoveryRequests } from './discovery'
@@ -4318,6 +4329,71 @@ describe('a device of another account', () => {
 })
 
 describe('control lane file.read and file.archive', () => {
+  it.each(['replace', 'truncate', 'append', 'rewrite', 'touch', 'middle'])(
+    'checks each file.read frame before delivery: %s',
+    async (change) => {
+      const t = await setup()
+      const device = await t.connect()
+      await device.first
+      const dir = await tempFolder('file-read-')
+      const file = path.join(dir, 'sample.bin')
+      const original = Buffer.alloc(128 * 1024 + 9, 1)
+      const replacement = Buffer.alloc(original.length, 2)
+      const stamp = 1_700_000_000
+      await writeFile(file, original)
+      await utimes(file, stamp, stamp)
+
+      // Split a read without relying on the speed of the disk or the transport.
+      let lastOffset = 0
+      const open = Downloads.prototype.open
+      const spy = vi.spyOn(Downloads.prototype, 'open').mockImplementationOnce(function (
+        this: Downloads,
+        source,
+        options,
+      ) {
+        if (source.size !== null) {
+          const read = source.read
+          source.read = async (offset, count) => {
+            const target = change === 'middle' ? offset > 0 : offset + count === original.length
+            if (!target || lastOffset) return read(offset, count)
+            lastOffset = offset
+            const first = await read(offset, 1)
+            if (change === 'replace') {
+              const other = path.join(dir, 'other')
+              await writeFile(other, replacement)
+              await utimes(other, stamp, stamp)
+              await rename(other, file)
+            } else if (change === 'truncate') await truncate(file, offset)
+            else if (change === 'append') await appendFile(file, 'log')
+            else {
+              if (change === 'rewrite') await writeFile(file, replacement)
+              await utimes(file, stamp, stamp + 1)
+            }
+            return Buffer.concat([first, await read(offset + 1, count - 1)])
+          }
+        }
+        return open.call(this, source, options)
+      })
+      try {
+        const req = device.port.request.bind(device.port) as (m: string, p: unknown) => Promise<unknown>
+        const result = (await req('file.read', { path: file })) as { bytes: { $stream: number } }
+        const stream = result.bytes.$stream
+        if (change === 'append') {
+          expect(Buffer.from(await device.download(stream)).equals(original)).toBe(true)
+        } else {
+          await expect(device.download(stream).then((bytes) => bytes.length)).rejects.toMatchObject({
+            type: 'stream.cancel',
+            error: { code: 'conflict', message: 'The file changed during download. Try again.' },
+          })
+          expect(device.streams.get(stream)).toMatchObject({ received: lastOffset, ended: false })
+        }
+        expect(lastOffset).toBeGreaterThan(0)
+      } finally {
+        spy.mockRestore()
+      }
+    },
+  )
+
   it('streams arbitrary files with byte ranges and directories as live ZIP archives', async () => {
     const t = await setup()
     const device = await t.connect()

@@ -53,6 +53,7 @@ type Confirm = (action: FileQuestion, path: string, reason?: string, drafts?: Fi
 
 interface CallFailure {
   code?: string;
+  message?: string;
 }
 
 interface ArchiveReceipt {
@@ -67,6 +68,7 @@ interface HostChunk {
   length: number;
   bytes: string;
   mtimeMs?: number;
+  fileId?: string;
 }
 
 export function downloadFailure(error: Error): string {
@@ -167,15 +169,25 @@ export class HostFileDownload {
     const valid = (): boolean => !this.cancelled && current() && this.allowed();
     let offset = 0;
     let stamp: number | undefined;
+    let fileId: string | undefined;
+    let previousSize: number = 0;
     let total = size;
     do {
       if (!valid()) throw new Error('hostChanged');
-      const request = client.wire.readRawFile(path, projectPath, offset);
+      const length = total === undefined ? undefined : Math.min(total - offset, 2 * 1024 * 1024);
+      const request = client.wire.readRawFile(path, projectPath, offset, length);
       this.stop = (): void => client.cancelRequest(request.id);
       const timer = setTimeout((): void => client.cancelRequest(request.id, 'Request timed out'), 120000);
       let update: LiveSessionUpdate;
       try {
         update = await client.call(request, undefined, valid, 'noReplay');
+      } catch (error) {
+        const failure = error as CallFailure;
+        if (failure.code === 'conflict' ||
+          (failure.code === 'invalid_params' && failure.message === 'offset is past the end of the file')) {
+          throw new Error('fileChanged');
+        }
+        throw error;
       } finally {
         clearTimeout(timer);
         this.stop = undefined;
@@ -184,10 +196,13 @@ export class HostFileDownload {
       const chunk = update.result as HostChunk;
       if (!chunk || chunk.kind !== 'granted') throw new Error(chunk?.kind ?? 'incomplete');
       if (total === undefined) total = chunk.size;
-      if (!Number.isSafeInteger(total) || total < 0 || chunk.offset !== offset ||
+      if (!Number.isSafeInteger(total) || total < 0 || !Number.isSafeInteger(chunk.size) || chunk.offset !== offset ||
         typeof chunk.bytes !== 'string') throw new Error('incomplete');
-      if (total !== chunk.size || (offset > 0 && stamp !== chunk.mtimeMs)) throw new Error('fileChanged');
+      if (chunk.size < total || (offset > 0 && (fileId !== chunk.fileId || chunk.size < previousSize ||
+        (chunk.size === previousSize && stamp !== chunk.mtimeMs)))) throw new Error('fileChanged');
+      previousSize = chunk.size;
       stamp = chunk.mtimeMs;
+      fileId = chunk.fileId;
       const bytes = decodeFlexibleBase64(chunk.bytes);
       if (!bytes || bytes.length !== chunk.length || offset + bytes.length > total ||
         (bytes.length === 0 && total !== 0)) throw new Error('incomplete');
@@ -588,7 +603,7 @@ export class HostFilesState {
     this.changed();
     let complete = false;
     try {
-      await task.receive(this.store.requireHostClient(this.host), entry.path, undefined, entry.size, sink,
+      await task.receive(this.store.requireHostClient(this.host), entry.path, undefined, undefined, sink,
         (): boolean => this.current(visit));
       complete = true;
       return true;

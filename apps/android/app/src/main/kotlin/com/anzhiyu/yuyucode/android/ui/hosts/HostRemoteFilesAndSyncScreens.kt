@@ -214,10 +214,50 @@ internal fun HostFileBrowserScreen(
         else -> directory.error?.message?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Could not open folder")
     }
 
-    fun fileError(failure: Throwable) {
-        error = when (failure) {
-            is RemoteFileChangedException -> YuyuStrings.t("The file changed on the computer")
-            else -> failure.message
+    var retryDownload by remember(host, startPath, epoch, revision) {
+        mutableStateOf<Pair<HostFsEntry, Boolean>?>(null)
+    }
+
+    fun download(entry: HostFsEntry, preferOpen: Boolean) {
+        if (busy) return
+        busy = true
+        error = null
+        retryDownload = null
+        scope.launch {
+            runCatching {
+                if (entry.isDirectory) {
+                    val zip = host.client.archiveFiles(paths = listOf(entry.path), filename = "${entry.name}.zip")
+                    shareArchiveBytes(context, zip.filename, zip.bytes)
+                    return@runCatching
+                }
+                if (preferOpen) {
+                    val content = host.client.fsRead(entry.path)
+                    if (content is FileContent.Text) {
+                        viewingTextFile = entry.name to content.text
+                        return@runCatching
+                    }
+                }
+                val (file, _, mime) = host.client.downloadFileToDir(
+                    cacheRoot = context.serverCacheDir,
+                    path = entry.path,
+                    hostId = host.id,
+                    expectedSize = entry.size,
+                    expectedMtimeMs = entry.mtimeMs,
+                )
+                if (ApkInstaller.isApkFile(file.name, mime)) {
+                    app.apkInstaller.presentDownloadedApk(file = file, displayName = entry.name, mimeType = mime)
+                } else {
+                    shareOrOpenExportedFile(context, file, mime, preferOpen = preferOpen)
+                }
+            }.onFailure {
+                if (it is RemoteFileChangedException) {
+                    retryDownload = entry to preferOpen
+                    error = YuyuStrings.t("The file changed during download. Try again.")
+                } else {
+                    error = it.message
+                }
+            }
+            busy = false
         }
     }
 
@@ -292,7 +332,14 @@ internal fun HostFileBrowserScreen(
                     }
                 }
             } else if (!error.isNullOrBlank()) {
-                item { HostBanner(text = error!!, tone = "danger") }
+                item {
+                    HostBanner(
+                        text = error.orEmpty(),
+                        tone = "danger",
+                        actionLabel = if (retryDownload != null) YuyuStrings.t("Try again") else null,
+                        onAction = { retryDownload?.let { (entry, open) -> download(entry, open) } },
+                    )
+                }
             }
 
             if (roots.isNotEmpty()) {
@@ -354,34 +401,7 @@ internal fun HostFileBrowserScreen(
                                         if (entry.isDirectory) {
                                             openDir(entry.path)
                                         } else {
-                                            scope.launch {
-                                                busy = true
-                                                error = null
-                                                runCatching {
-                                                    when (val content = host.client.fsRead(entry.path)) {
-                                                        is FileContent.Text -> viewingTextFile = entry.name to content.text
-                                                        else -> {
-                                                            val (file, _, mime) = host.client.downloadFileToDir(
-                                                                cacheRoot = context.serverCacheDir,
-                                                                path = entry.path,
-                                                                hostId = host.id,
-                                                                expectedSize = entry.size,
-                                                                expectedMtimeMs = entry.mtimeMs,
-                                                            )
-                                                            if (ApkInstaller.isApkFile(file.name, mime)) {
-                                                                app.apkInstaller.presentDownloadedApk(
-                                                                    file = file,
-                                                                    displayName = entry.name,
-                                                                    mimeType = mime,
-                                                                )
-                                                            } else {
-                                                                shareOrOpenExportedFile(context, file, mime, preferOpen = true)
-                                                            }
-                                                        }
-                                                    }
-                                                }.onFailure { fileError(it) }
-                                                busy = false
-                                            }
+                                            download(entry, preferOpen = true)
                                         }
                                     },
                                 verticalAlignment = Alignment.CenterVertically,
@@ -417,37 +437,7 @@ internal fun HostFileBrowserScreen(
                                         .size(32.dp)
                                         .clip(RoundedCornerShape(8.dp))
                                         .clickable(enabled = !busy) {
-                                            scope.launch {
-                                                busy = true
-                                                error = null
-                                                runCatching {
-                                                    if (entry.isDirectory) {
-                                                        val zip = host.client.archiveFiles(
-                                                            paths = listOf(entry.path),
-                                                            filename = "${entry.name}.zip",
-                                                        )
-                                                        shareArchiveBytes(context, zip.filename, zip.bytes)
-                                                    } else {
-                                                        val (file, _, mime) = host.client.downloadFileToDir(
-                                                            cacheRoot = context.serverCacheDir,
-                                                            path = entry.path,
-                                                            hostId = host.id,
-                                                            expectedSize = entry.size,
-                                                            expectedMtimeMs = entry.mtimeMs,
-                                                        )
-                                                        if (ApkInstaller.isApkFile(file.name, mime)) {
-                                                            app.apkInstaller.presentDownloadedApk(
-                                                                file = file,
-                                                                displayName = entry.name,
-                                                                mimeType = mime,
-                                                            )
-                                                        } else {
-                                                            shareOrOpenExportedFile(context, file, mime, preferOpen = false)
-                                                        }
-                                                    }
-                                                }.onFailure { fileError(it) }
-                                                busy = false
-                                            }
+                                            download(entry, preferOpen = false)
                                         },
                                     contentAlignment = Alignment.Center,
                                 ) {

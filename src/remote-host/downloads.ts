@@ -4,7 +4,8 @@
 // What waits in memory goes one at a time, an answer before a picture, so a slow link finishes
 // some of it instead of carrying a little of everything.
 
-import type { FileHandle } from 'node:fs/promises'
+import type { Stats } from 'node:fs'
+import { stat, type FileHandle } from 'node:fs/promises'
 import { words } from '@shared/hosts-text'
 import type { PortError } from '@shared/port-rpc'
 import { streamBytesWithin, type Channel } from '@shared/remote/channel'
@@ -21,6 +22,7 @@ export interface DownloadSource {
   readonly held?: boolean
   /** `length` bytes from `offset`; fewer only when a file ends early. */
   read(offset: number, length: number): Promise<Uint8Array>
+  verify?(): Promise<void>
   close(): Promise<void>
 }
 
@@ -62,9 +64,33 @@ export function bytesSource(data: Uint8Array): DownloadSource {
 }
 
 /** `length` bytes of an open file from `start`, read as they go; the file closes with it. */
-export function fileSource(handle: FileHandle, start: number, length: number): DownloadSource {
+export function fileSource(
+  handle: FileHandle,
+  start: number,
+  length: number,
+  path: string,
+  initial: Stats,
+): DownloadSource {
+  let previous = initial
   return {
     size: length,
+    async verify() {
+      // A rename can leave the open handle pointing at an unchanged, unlinked file.
+      const current = await stat(path).catch((error) => {
+        if (error.code === 'ENOENT' || error.code === 'ENOTDIR') throw new FileChanged()
+        throw error
+      })
+      if (
+        current.dev !== previous.dev ||
+        current.ino !== previous.ino ||
+        current.size < previous.size ||
+        (current.size === previous.size && current.mtimeMs !== previous.mtimeMs)
+      ) {
+        throw new FileChanged()
+      }
+      // Appends advance the comparison point but never extend the requested range.
+      previous = current
+    },
     read: async (offset, count) => {
       const buffer = Buffer.allocUnsafe(count)
       let filled = 0
@@ -75,7 +101,7 @@ export function fileSource(handle: FileHandle, start: number, length: number): D
           count - filled,
           start + offset + filled,
         )
-        if (bytesRead === 0) break
+        if (bytesRead === 0) throw new FileChanged()
         filled += bytesRead
       }
       return buffer.subarray(0, filled)
@@ -112,6 +138,7 @@ export interface DownloadsOptions {
 
 /** A file that is shorter than when it was opened. */
 class EndedEarly extends Error {}
+class FileChanged extends Error {}
 
 /** What went wrong, as a system error's code or an error's name, which hold no path. */
 function errorCode(error: unknown): string {
@@ -221,6 +248,13 @@ export class Downloads {
       } else if (transport.buffered() > this.highWater()) {
         await Promise.race([transport.drained(), download.cancelled])
       } else {
+        const { source } = download
+        if (source.size !== null && source.verify) {
+          // Check after any backpressure wait, before handing even the last frame to the channel.
+          await source.verify()
+          if (download.over) return
+          if (this.isBehind(download) || transport.buffered() > this.highWater()) continue
+        }
         download.left -= data.length
         return channel.send({ kind: 'bytes', stream: download.stream, data })
       }
@@ -257,15 +291,18 @@ export class Downloads {
       if (download.over) return
       const ended = error instanceof EndedEarly
       // Never the error's own message, which may name the file.
-      const key = ended
-        ? 'remote.fileShort'
-        : isZipGrownError(error)
-          ? 'remote.archiveFileGrew'
-          : 'remote.bytesUnreadable'
+      const changed = error instanceof FileChanged
+      const key = changed
+        ? 'remote.fileChanged'
+        : ended
+          ? 'remote.fileShort'
+          : isZipGrownError(error)
+            ? 'remote.archiveFileGrew'
+            : 'remote.bytesUnreadable'
       const { message, log } = words(key, { size: source.size ?? 0 })
-      const failed: PortError = { code: 'internal', message }
+      const failed: PortError = { code: changed ? 'conflict' : 'internal', message }
       this.options.send({ type: 'stream.cancel', stream, error: failed })
-      this.options.failed(ended ? log : `${log} (${errorCode(error)})`)
+      this.options.failed(ended || changed ? log : `${log} (${errorCode(error)})`)
     } finally {
       download.over = true
       await this.settle(download)

@@ -35,6 +35,7 @@
     "streamShort": "A stream from the host ended short",
     "streamGivenUp": "The host gave up a stream",
     "fileShort": "The file ended before its {{size}} bytes",
+    "fileChanged": "The file changed during download. Try again.",
     "bytesUnreadable": "The bytes could not be read",
     "archiveFileGrew": "A file grew past 4 GiB while it was being packed. Download it again.",
     "sshTooSlow": "ssh: the command took too long and was stopped",

@@ -305,7 +305,7 @@ test('the host editor requires a version, keeps conflicts and consumes explicit 
 });
 
 test('downloads discard short, empty, failed, changed or stale streams before export', async () => {
-  for (const mode of ['failed', 'empty', 'size', 'offset', 'short', 'disk', 'stale', 'ok', 'zero']) {
+  for (const mode of ['append', 'rewrite', 'replace', 'conflict', 'failed', 'empty', 'size', 'offset', 'short', 'disk', 'stale', 'ok', 'zero']) {
     const f = phone();
     await f.state.start();
     const entry = f.state.entries[0];
@@ -315,13 +315,16 @@ test('downloads discard short, empty, failed, changed or stale streams before ex
     const base = f.answer;
     f.answer = async (m, p) => {
       if (m !== 'file.read') return base(m, p);
-      assert.equal(p.length, 2 * 1024 * 1024);
+      assert.equal(p.length, p.offset ? 2 : 2 * 1024 * 1024);
       if (p.offset > 0) {
+        if (mode === 'conflict') throw fail('conflict');
         if (mode === 'failed') throw fail('offline');
         if (mode === 'stale') await f.state.list('/new');
       }
       const count = mode === 'zero' ? 0 : p.offset === 0 ? 3 : mode === 'empty' ? 0 : 2;
-      return { kind: 'granted', size: p.offset && mode === 'size' ? 4 : entry.size,
+      return { kind: 'granted', size: p.offset && mode === 'size' ? 4 : entry.size + (p.offset && mode === 'append' ? 1 : 0),
+        fileId: p.offset && mode === 'replace' ? 'next' : 'first',
+        mtimeMs: p.offset && ['append', 'rewrite'].includes(mode) ? 200 : 100,
         offset: p.offset && mode === 'offset' ? 1 : p.offset, length: count,
         bytes: Buffer.alloc(count, 7).toString('base64url') };
     };
@@ -330,10 +333,11 @@ test('downloads discard short, empty, failed, changed or stale streams before ex
       async finish() { return mode === 'disk' ? 4 : parts.reduce((a, b) => a + b, 0); },
       async discard() { discarded = true; },
     });
-    assert.equal(ok, mode === 'ok' || mode === 'zero', mode);
+    assert.equal(ok, ['ok', 'zero', 'append'].includes(mode), mode);
     assert.equal(discarded, !ok, mode);
-    if (mode === 'ok') assert.deepEqual(parts, [3, 2]);
-    const reasons = { failed: 'offline', size: 'fileChanged', short: 'localWrite', disk: 'localWrite' };
+    if (mode === 'ok' || mode === 'append') assert.deepEqual(parts, [3, 2]);
+    const reasons = { rewrite: 'fileChanged', replace: 'fileChanged', conflict: 'fileChanged',
+      failed: 'offline', size: 'fileChanged', short: 'localWrite', disk: 'localWrite' };
     if (!ok && mode !== 'stale') assert.equal(f.state.error, reasons[mode] ?? 'incomplete', mode);
   }
 });

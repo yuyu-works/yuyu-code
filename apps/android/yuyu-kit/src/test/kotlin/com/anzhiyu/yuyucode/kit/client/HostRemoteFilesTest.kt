@@ -68,6 +68,7 @@ class HostRemoteFilesTest {
         mtimeMs: Double? = 1_734_192_837_123.5,
         kind: String? = "granted",
         reportedSize: Long = fullBytes.size.toLong(),
+        fileId: String? = null,
     ): JsonObject {
         val start = offset.toInt().coerceIn(0, fullBytes.size)
         val end = (start + length).coerceIn(start, fullBytes.size)
@@ -76,6 +77,7 @@ class HostRemoteFilesTest {
             if (kind != null) put("kind", kind)
             put("name", name)
             put("size", reportedSize)
+            if (fileId != null) put("fileId", fileId)
             if (mimeType != null) put("mimeType", mimeType)
             put("offset", offset)
             put("length", slice.size)
@@ -435,6 +437,27 @@ class HostRemoteFilesTest {
     }
 
     @Test
+    fun `appends stop at the original length and stream conflicts discard the partial file`(@TempDir tempDir: Path) = runTest {
+        for (cancel in listOf(false, true)) {
+            val root = tempDir.resolve(cancel.toString()).toFile()
+            val client = HostClient(RecordingHostChannel { _, params ->
+                val offset = params.long("offset")!!
+                if (cancel && offset == 4L) throw HostRpcException("conflict", "File changed")
+                val log = if (offset == 0L) "abcde" else "abcdef"
+                fileReadResponse("log", log.toByteArray(), offset, params.int("length")!!,
+                    mtimeMs = if (offset == 0L) 100.0 else 200.0)
+            })
+            val result = runCatching { client.downloadFileToDir(root, "/log", chunkSize = 2) }
+            if (cancel) {
+                assertTrue(result.exceptionOrNull() is RemoteFileChangedException)
+                assertFalse(root.walkTopDown().any { it.isFile })
+            } else {
+                assertEquals("abcde", result.getOrThrow().first.readText())
+            }
+        }
+    }
+
+    @Test
     fun `a change between chunks aborts the export and retry starts at zero`(@TempDir tempDir: Path) = runTest {
         for (sameSize in listOf(true, false)) {
             val root = tempDir.resolve(if (sameSize) "mtime" else "size").toFile()
@@ -451,6 +474,7 @@ class HostRemoteFilesTest {
                     offset = offset,
                     length = params.int("length")!!,
                     mtimeMs = if (firstRead || !sameSize) 100.0 else 200.0,
+                    fileId = if (firstRead || sameSize) "old" else "replacement",
                 )
             }
             val client = HostClient(channel)
