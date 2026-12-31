@@ -17,6 +17,27 @@ import YuyuKit
     return Source(hostId: host, provider: provider, online: online, agents: agents)
   }
 
+  @Test func syncedCappedKeyWithAndWithoutScopeCountsOnce() {
+    var legacy = source("old", 8).provider
+    legacy.balance?.limit = 20
+    var current = source("new", 7, at: 2).provider
+    current.balance?.limit = 20
+    current.balance?.scope = "key"
+    var unread = source("waiting", 0).provider
+    unread.balance = nil
+    unread.currency = "USD"
+    for providers in [[legacy, current], [legacy, current, unread]] {
+      let result = UsageBalanceAccounts(
+        providers.map {
+          Source(hostId: $0.id, provider: $0, online: true, agents: [])
+        })
+      #expect(result.cards.count == 1)
+      #expect(result.cards.first?.reading.left == 7)
+      #expect(result.page.title.sums?.map(\.amount) == [7])
+      #expect(result.accountCount == 1)
+    }
+  }
+
   @Test func unknownWalletsWithDifferentKeysHaveNoCombinedTotal() {
     for amount in [30.0, 25.0] {
       let result = UsageBalanceAccounts([

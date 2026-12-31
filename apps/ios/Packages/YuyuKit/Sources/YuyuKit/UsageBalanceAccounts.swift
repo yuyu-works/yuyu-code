@@ -39,11 +39,10 @@ public struct UsageBalanceAccounts: Sendable {
 
     fileprivate var account: Account {
       if case .custom("", _) = service { return .separate(id) }
-      let keyQuota = provider.balance?.scope == "key"
-      if !keyQuota, let walletID { return .wallet(service, walletID) }
+      if let walletID { return .wallet(service, walletID) }
       guard let suffix = provider.key.last4?.trimmingCharacters(in: .whitespacesAndNewlines), !suffix.isEmpty
       else { return .separate(id) }
-      return keyQuota ? .key(service, suffix) : .copy(service, suffix)
+      return .copy(service, suffix)
     }
 
     /// A failed refresh may still carry a stale amount. Prefer any successful reading.
@@ -63,7 +62,6 @@ public struct UsageBalanceAccounts: Sendable {
 
   fileprivate enum Account: Hashable {
     case wallet(Service, String)
-    case key(Service, String)
     case copy(Service, String)
     case separate(String)
   }
