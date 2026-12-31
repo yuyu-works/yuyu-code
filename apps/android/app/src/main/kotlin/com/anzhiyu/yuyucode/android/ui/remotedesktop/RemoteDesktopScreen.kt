@@ -135,7 +135,6 @@ import com.anzhiyu.yuyucode.android.voice.LocalDesktopPlayback
 import com.anzhiyu.yuyucode.android.voice.VoicePreview
 import com.anzhiyu.yuyucode.android.voice.VoiceRecordingBar
 import com.anzhiyu.yuyucode.android.voice.rememberVoiceInput
-import com.anzhiyu.yuyucode.kit.model.DesktopMouseArea
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopCodec
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
@@ -482,13 +481,11 @@ fun RemoteDesktopScreen(
         }
         val videoRect = fittedRect.copy(top = fittedRect.top - shift)
         val latestVideoRect = rememberUpdatedState(videoRect)
-        val clear = layout.mouseClear(placement, toolbarVisible = !keyboardOpen, covered = covered)
         val mouse = rememberDesktopMouse(
             input, scroll,
-            area = DesktopMouseArea(
-                videoRect.left / density.density, videoRect.top / density.density,
-                videoRect.width / density.density, videoRect.height / density.density,
-                clear.left, clear.top, clear.right, clear.bottom, session.activeDisplay, isMacHost,
+            area = layout.mouseArea(
+                placement, !keyboardOpen, covered, layout.picture.translate(0f, -shift / density.density),
+                session.activeDisplay, isMacHost,
             ),
             enabled = canControl && !panelOpen && !voiceShown,
             wake = if (session.canWake(localTouchLocked) && !panelOpen && !voiceShown) {

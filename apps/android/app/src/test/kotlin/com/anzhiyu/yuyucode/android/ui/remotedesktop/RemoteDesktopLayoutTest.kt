@@ -2,6 +2,7 @@ package com.anzhiyu.yuyucode.android.ui.remotedesktop
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouse
 import com.anzhiyu.yuyucode.kit.model.TrackpadViewportState
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -280,6 +281,33 @@ class RemoteDesktopLayoutTest {
         // Half on the black bar beside the picture is not on the picture.
         val turned = remoteDesktopLayout(input(914f, 411f))
         assertEquals(all - RemoteDesktopControl.WHEEL, turned.floating(turned.picture))
+    }
+
+    @Test
+    fun tabletMousePansToTheToolbarOnlyDirectlyAboveIt() {
+        val window = RemoteDesktopLayoutInput(
+            1000f, 700f, Rect(0f, 0f, 1000f, 700f), insetBottom = 16f, tablet = true,
+        )
+        val layout = remoteDesktopLayout(window)
+        val area = layout.mouseArea(window, toolbarVisible = true, covered = 0f, video = window.picture)
+        val bar = layout.toolbar
+        val safe = window.height - window.insetBottom
+        for (x in listOf(bar.center.x, bar.left - 10f, bar.right + 10f)) {
+            val middle = x == bar.center.x
+            val mouse = RemoteDesktopMouse {}
+            var view = TrackpadViewportState(zoom = 2f)
+            fun aim(y: Float) {
+                view = mouse.handle(RemoteDesktopMouse.Kind.MOVE, 0, x, y, 0, view, area, true, true)
+                repeat(120) { view = mouse.step(view, area, 0.016f) }
+            }
+            aim(bar.top - 4f)
+            assertEquals(middle, view.panY > 0.5f)
+            if (!middle) aim(safe - 4f)
+            val bottom = view.desktopToViewportNormalized(0.5f, 1f).second * window.height
+            assertEquals(if (middle) bar.top else safe, bottom, 0.001f)
+            assertEquals(!middle, area.contains(x, bar.top + 3f, view))
+            assertFalse(area.contains(x, safe + 1f, view))
+        }
     }
 
     @Test

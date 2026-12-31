@@ -6,6 +6,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import com.anzhiyu.yuyucode.kit.model.DesktopMouseArea
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopDisplay
 import com.anzhiyu.yuyucode.kit.model.TrackpadViewportArea
 import com.anzhiyu.yuyucode.kit.model.TrackpadViewportState
 import kotlin.math.abs
@@ -94,10 +96,16 @@ internal data class RemoteDesktopLayout(
     val panel: Rect,
 ) {
     /** Only the visible toolbar or keyboard row obscures the desktop under the mouse. */
-    fun mouseClear(window: RemoteDesktopLayoutInput, toolbarVisible: Boolean, covered: Float): Rect {
-        val right = if (toolbarVisible) clear.right else window.width - window.insetRight
-        val bottom = if (toolbarVisible) clear.bottom else window.height
-        return Rect(clear.left, clear.top, right, min(bottom, window.height - covered))
+    fun mouseArea(
+        window: RemoteDesktopLayoutInput, toolbarVisible: Boolean, covered: Float, video: Rect,
+        display: RemoteDesktopDisplay? = null, mac: Boolean = false,
+    ): DesktopMouseArea {
+        val right = if (toolbarVisible && sideways) clear.right else window.width - window.insetRight
+        val bottom = window.height - max(covered, window.insetBottom)
+        val bar = if (toolbarVisible && !sideways) DesktopMouseArea.Toolbar(toolbar.left, toolbar.right, toolbar.top) else null
+        return DesktopMouseArea(
+            video.left, video.top, video.width, video.height, clear.left, clear.top, right, bottom, display, mac, bar,
+        )
     }
 
     /** [clear] in the terms of a zoomed picture, which can bring each of its edges there. */

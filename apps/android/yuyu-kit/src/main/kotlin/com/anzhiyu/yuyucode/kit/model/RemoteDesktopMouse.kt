@@ -14,9 +14,15 @@ data class DesktopMouseArea(
     val clearLeft: Float, val clearTop: Float, val clearRight: Float, val clearBottom: Float,
     val display: RemoteDesktopDisplay? = null,
     val mac: Boolean = false,
+    val toolbar: Toolbar? = null,
 ) {
+    data class Toolbar(val left: Float, val right: Float, val top: Float)
+
+    internal fun bottomAt(x: Float): Float =
+        if (toolbar != null && x in toolbar.left..<toolbar.right) min(clearBottom, toolbar.top) else clearBottom
+
     fun contains(x: Float, y: Float, view: TrackpadViewportState): Boolean {
-        if (width <= 0 || height <= 0 || x !in clearLeft..<clearRight || y !in clearTop..<clearBottom) return false
+        if (width <= 0 || height <= 0 || x !in clearLeft..<clearRight || y !in clearTop..<bottomAt(x)) return false
         val start = view.desktopToViewportNormalized(0f, 0f)
         val end = view.desktopToViewportNormalized(1f, 1f)
         return x >= left + width * start.first && x < left + width * end.first &&
@@ -24,20 +30,21 @@ data class DesktopMouseArea(
     }
 
     // The keyboard both shifts the fitted picture and shortens the visible window.
-    internal fun bounded(view: TrackpadViewportState): TrackpadViewportState {
-        if (view.zoom <= 1f || width <= 0f || height <= 0f || clearBottom <= clearTop) return view
+    internal fun bounded(view: TrackpadViewportState, x: Float): TrackpadViewportState {
+        val bottom = bottomAt(x)
+        if (view.zoom <= 1f || width <= 0f || height <= 0f || bottom <= clearTop) return view
         val bounds = view.area.copy(
             left = (clearLeft - left) / width,
             right = (clearRight - left) / width,
             top = (clearTop - top) / height,
-            bottom = (clearBottom - top) / height,
+            bottom = (bottom - top) / height,
             exactVerticalBounds = true,
         )
         return if (bounds == view.area) view else view.copy(area = bounds).normalized()
     }
 
     fun aim(x: Float, y: Float, view: TrackpadViewportState): TrackpadViewportState {
-        val visible = bounded(view)
+        val visible = bounded(view, x)
         val (cx, cy) = visible.screenToDesktopNormalized(x, y, left, top, width, height)
         return visible.withRemoteCursor(cx, cy, edgeFollow = false)
     }
@@ -212,7 +219,7 @@ class RemoteDesktopMouse(
     fun relayout(atX: Float, atY: Float, view: TrackpadViewportState, area: DesktopMouseArea): TrackpadViewportState {
         x = atX
         y = atY
-        val visible = if (pointing) area.bounded(view) else view
+        val visible = if (pointing) area.bounded(view, x) else view
         if (!area.contains(x, y, visible)) leave()
         if (!pointing) return view
         val aimed = area.aim(x, y, visible)
@@ -227,9 +234,9 @@ class RemoteDesktopMouse(
         if (!pointing || view.zoom <= 1f || !area.contains(x, y, view)) return view
         val dt = seconds.coerceIn(0f, 0.05f)
         val dx = edge(x, area.clearLeft, area.clearRight) * dt
-        val dy = edge(y, area.clearTop, area.clearBottom) * dt
+        val dy = edge(y, area.clearTop, area.bottomAt(x)) * dt
         if (dx == 0f && dy == 0f) return view
-        val moved = area.bounded(view).applyDirectPan(-dx / area.width, -dy / area.height)
+        val moved = area.bounded(view, x).applyDirectPan(-dx / area.width, -dy / area.height)
         if (moved == view) return view
         // Edge panning drags the desktop under a stationary pressed button.
         val left = RemoteDesktopMouseButton.LEFT

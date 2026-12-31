@@ -398,8 +398,7 @@ class RemoteDesktopMouseSurfaceTest {
         val layout = remoteDesktopLayout(window)
         assertTrue(layout.sideways)
         fun place(toolbar: Boolean) {
-            val clear = layout.mouseClear(window, toolbar, if (toolbar) 0f else 100f)
-            area.value = DesktopMouseArea(0f, 0f, 400f, 300f, clear.left, clear.top, clear.right, clear.bottom)
+            area.value = layout.mouseArea(window, toolbar, if (toolbar) 0f else 100f, window.picture)
             idle()
         }
         fun click(x: Float, y: Float) {
