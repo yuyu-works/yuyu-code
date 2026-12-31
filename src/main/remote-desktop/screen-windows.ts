@@ -24,7 +24,8 @@ import { broadcast, limitBroadcasts, sendCommand, sendEvent } from '../events'
 import { liveContents } from '../live-contents'
 import { createLogger } from '../log'
 import { loadRenderer, rendererPage } from '../renderer'
-import { createScreenWindow, currentWindow } from '../window'
+import { createScreenWindow, currentWindow, showMainWindow } from '../window'
+import { openSmallWindow, prepareSmallWindow } from './small-window'
 
 const log = createLogger('screen-window')
 
@@ -39,6 +40,7 @@ interface Entry {
   taken: boolean
   deferred: boolean
   readyToShow: boolean
+  small?: BrowserWindow
   pendingMark?: { id: string; done: () => void }
 }
 
@@ -48,7 +50,8 @@ export class ScreenWindows {
   constructor(private readonly deps: { systemLocale: Locale }) {}
 
   list(): ScreenWindowState[] {
-    return [...this.byHost.values()].map(({ target, taken }) => ({
+    return [...this.byHost.values()].map(({ target, taken, small }) => ({
+      ...(small ? { small: true } : {}),
       hostId: target.hostId,
       requestId: target.requestId,
       hostName: target.hostName,
@@ -87,7 +90,8 @@ export class ScreenWindows {
   }
 
   focus(hostId: string): void {
-    const window = this.byHost.get(hostId)?.window
+    const entry = this.byHost.get(hostId)
+    const window = entry?.small ?? entry?.window
     if (!window || window.isDestroyed()) return
     if (window.isMinimized()) window.restore()
     window.show()
@@ -200,7 +204,7 @@ export class ScreenWindows {
 
   closeOf(contents: WebContents): void {
     const entry = this.entryOf(contents)
-    if (entry) this.close(entry.target.hostId)
+    if (entry) this.close(entry.target.hostId, entry.target.requestId)
   }
 
   private entryOf(contents: WebContents): Entry | null {
@@ -242,7 +246,16 @@ export class ScreenWindows {
     })
     const contents = window.webContents
     limitBroadcasts(contents, ['settings:changed', 'themes:changed'])
-    contents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    contents.setWindowOpenHandler(
+      (details) =>
+        openSmallWindow(window, details, createScreenWindow, (child) => {
+          if (window.isDestroyed() || this.byHost.get(target.hostId) !== entry) return
+          entry.small = child ?? undefined
+          if (child) window.hide()
+          else window.show()
+          this.changed()
+        }) ?? { action: 'deny' },
+    )
     // Its own page may reload, as the dev server asks after some changes; it goes nowhere else.
     contents.on('will-navigate', (event, url) => {
       if (rendererPage(url) !== 'screen') event.preventDefault()
@@ -277,6 +290,10 @@ export function registerScreenWindowIpc(
   screenWindows: ScreenWindows,
 ): void {
   handle('screen-windows:list', 0, () => screenWindows.list())
+  on('screen-window:show-main', () => {
+    showMainWindow()
+  })
+  handle('screen-window:small', 1, ({ event }, ratio) => prepareSmallWindow(event.sender, ratio))
   handle('screen-window:hand-back', 4, (_, host, request, token, cancel) => {
     const hostId = screenHostId(host)
     const requestId = screenHostId(request)

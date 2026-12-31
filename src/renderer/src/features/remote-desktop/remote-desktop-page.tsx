@@ -29,7 +29,13 @@ import {
   useScreenWindow,
   useScreenWindowOpening,
 } from '@renderer/stores/screen-window-list'
-import { openRemoteDesktopHub } from '@renderer/stores/view'
+import {
+  guardViewChange,
+  openRemoteDesktop,
+  openRemoteDesktopHub,
+  useViewStore,
+} from '@renderer/stores/view'
+import { useSmallScreen } from './small-screen'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { RemoteDesktopViewer } from './remote-desktop-viewer'
 import { preloadRemoteDesktopViews, transitionRemoteDesktopScreen } from './screen-transition'
@@ -77,13 +83,15 @@ function BarStart({
 
 /** What the page shows while a window of its own has the screen. */
 function InItsWindow({
+  small,
   hostId,
   name,
   barStart,
   barEnd,
   cornered,
 }: {
-  hostId: string
+  small?: { restore: () => void }
+  hostId: string | null
   name: string
   barStart: ReactNode
   barEnd: ReactNode
@@ -109,21 +117,38 @@ function InItsWindow({
           <div className="k-rd-away__frame" aria-hidden>
             <Icon icon={LinkSquare02Icon} size={24} stroke={1.6} />
           </div>
-          <h2>{t('viewer.ownWindow.title')}</h2>
-          <p>{t('viewer.ownWindow.summary', { host: name })}</p>
-          <div className="k-rd-empty__actions">
-            <button type="button" className="k-rd-btn" onClick={() => bringScreenBack(hostId)}>
-              {t('viewer.ownWindow.back')}
-            </button>
-            <button
-              type="button"
-              className="k-rd-btn"
-              data-v="primary"
-              onClick={() => showScreenWindow(hostId)}
-            >
-              {t('viewer.ownWindow.show')}
-            </button>
-          </div>
+          {small ? (
+            <>
+              <h2>{t('viewer.smallWindow.title')}</h2>
+              <button type="button" className="k-rd-btn" data-v="primary" onClick={small.restore}>
+                {t('viewer.smallWindow.back')}
+              </button>
+            </>
+          ) : (
+            hostId !== null && (
+              <>
+                <h2>{t('viewer.ownWindow.title')}</h2>
+                <p>{t('viewer.ownWindow.summary', { host: name })}</p>
+                <div className="k-rd-empty__actions">
+                  <button
+                    type="button"
+                    className="k-rd-btn"
+                    onClick={() => bringScreenBack(hostId)}
+                  >
+                    {t('viewer.ownWindow.back')}
+                  </button>
+                  <button
+                    type="button"
+                    className="k-rd-btn"
+                    data-v="primary"
+                    onClick={() => showScreenWindow(hostId)}
+                  >
+                    {t('viewer.ownWindow.show')}
+                  </button>
+                </div>
+              </>
+            )
+          )}
         </div>
       </div>
     </div>
@@ -142,6 +167,7 @@ export function RemoteDesktopPage({
   const cornered = useCornered()
   const captioned = useCaptioned()
   const own = useScreenWindow(hostId)
+  const small = useSmallScreen(hostId)
   const opening = useScreenWindowOpening(hostId)
   const returning = useScreenReturn(hostId)
   const movable = useRemoteDesktopSessionsStore((s) => {
@@ -188,9 +214,13 @@ export function RemoteDesktopPage({
 
   const barEnd = captioned && <CaptionSpace />
 
-  if (hostId !== null && own?.taken && !returning) {
+  if (small || (hostId !== null && own?.taken && !returning)) {
     return (
       <InItsWindow
+        small={
+          small ??
+          (own?.small && hostId !== null ? { restore: () => bringScreenBack(hostId) } : undefined)
+        }
         hostId={hostId}
         name={displayName}
         barStart={<BarStart hostId={hostId} cornered={cornered} divided={false} animate={false} />}
@@ -221,6 +251,20 @@ export function RemoteDesktopPage({
       cornered={cornered}
       attach={returning ?? undefined}
       move={move}
+      smallWindow={{
+        restore(show) {
+          window.kettu.screenWindows?.showMain()
+          guardViewChange(() => {
+            openRemoteDesktop(hostId, displayName)
+            show()
+          })
+        },
+        close() {
+          const { main } = useViewStore.getState()
+          if (main.kind === 'remote-desktop' && main.hostId === hostId)
+            openRemoteDesktopHub({ forceList: true })
+        },
+      }}
     />
   )
 }

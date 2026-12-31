@@ -182,7 +182,7 @@ function syncNativeCursor(entry: ManagedSession): void {
 }
 
 export function setRemoteDesktopCanvasInteractive(
-  hostId: string,
+  hostId: string | null,
   canvas: RemoteDesktopCanvasSink['canvas'],
   interactive: boolean,
 ): void {
@@ -1440,6 +1440,17 @@ export function attachRemoteDesktopViewer(
   options?: RemoteDesktopAttachOptions,
 ): void {
   const entry = getOrCreateEntry(hostId, hostName)
+  // A small window borrows the picture. Swapping canvases must never renegotiate access.
+  if (sink.small || entry.sink?.small) {
+    if (entry.sink?.small && options?.initialMode && !options.handover) return
+    releaseEntryInputs(entry)
+    entry.probe = undefined
+    entry.sink = sink
+    entry.documentHidden = false
+    syncNativeCursor(entry)
+    if (entry.snapshot.phase === 'live') requestFreshKeyframe(entry, true)
+    return
+  }
   entry.sink = sink
   entry.pendingIntent = false
   clearIdleTimer(entry)
@@ -1727,7 +1738,7 @@ export function toggleRemoteDesktopPrivacy(hostId: string | null): void {
 /** Pauses or resumes video delivery when the browser tab or Electron window hides/shows. */
 export function setRemoteDesktopDocumentHidden(hostId: string | null, hidden: boolean): void {
   const entry = managed.get(remoteDesktopSessionKey(hostId))
-  if (!entry) return
+  if (!entry || entry.sink?.small) return
   entry.documentHidden = hidden
   // Somebody looks again: the next try need not wait for its turn.
   if (!hidden && entry.returnTimer !== null) startConnection(entry, { automatic: true })
@@ -1800,6 +1811,7 @@ function controlled(
 ): ManagedSession | null {
   const entry = managed.get(remoteDesktopSessionKey(hostId))
   if (!entry || entry.documentHidden || entry.target.selecting) return null
+  if (entry.sink?.small && !entry.sink.interactive) return null
   const { phase, mode, hasFirstFrame, notice, attached } = entry.snapshot
   if (
     phase !== 'live' ||

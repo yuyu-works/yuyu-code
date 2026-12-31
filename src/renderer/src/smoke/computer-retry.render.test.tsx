@@ -1,5 +1,8 @@
-import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, within } from '@testing-library/react'
+import { RemoteDesktopPage } from '@renderer/features/remote-desktop/remote-desktop-page'
+import { ScreenRoot } from '@renderer/features/screen-window/screen-root'
 import { MotionGlobalConfig } from 'motion/react'
+import { Window as TestWindow } from 'happy-dom'
 import { afterEach, expect, it, vi } from 'vitest'
 import type {
   RemoteDesktopControllerInfo,
@@ -35,6 +38,11 @@ import {
 import { seedStores } from './fixtures'
 
 MotionGlobalConfig.skipAnimations = true
+vi.mock('@renderer/features/screen-window/api', () => ({
+  get screenApi() {
+    return window.kettu
+  },
+}))
 
 afterEach(async () => {
   if (getUnsavedGuardSnapshot().pending) await act(() => answerUnsavedGuard('cancel'))
@@ -60,7 +68,11 @@ const page = (
     <RemoteDesktopViewer hostId="host" name="Remote" routeKind="lan-direct" />
   </TooltipProvider>
 )
-function mountPane(control: 'agent' | 'you' | 'asks', request = vi.fn().mockResolvedValue(idle)) {
+function mountPane(
+  control: 'agent' | 'you' | 'asks',
+  request = vi.fn().mockResolvedValue(idle),
+  initial = pane,
+) {
   applyLanguage('en')
   seedStores()
   const computer = {
@@ -105,7 +117,7 @@ function mountPane(control: 'agent' | 'you' | 'asks', request = vi.fn().mockReso
     .spyOn(HTMLCanvasElement.prototype, 'getContext')
     .mockReturnValue({ drawImage } as never)
   vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/jpeg;base64,AA==')
-  const view = render(pane)
+  const view = render(initial)
   const ready = (
     mode: 'view' | 'control',
     activeController: RemoteDesktopControllerInfo | null = null,
@@ -557,7 +569,7 @@ const target: ScreenHandover = {
   routeKind: 'direct',
   replaces: 'main',
 }
-function windowBridge() {
+function windowBridge(standalone = false) {
   let update!: (list: ScreenWindowState[]) => void
   let back!: () => void
   let signal: ((intent: { id: string; cancel: boolean }) => void) | undefined
@@ -565,6 +577,7 @@ function windowBridge() {
   const current = (watchOnly?: ScreenHandover['watchOnly']) =>
     update([{ ...target, taken: true, watchOnly }])
   const screenWindows = {
+    showMain: vi.fn(),
     list: async () => [],
     onChanged: (listener: typeof update) => {
       update = listener
@@ -577,7 +590,7 @@ function windowBridge() {
     },
   }
   const screen = {
-    taken: current,
+    taken: standalone ? vi.fn() : current,
     failed: vi.fn(),
     saveLastFrame: vi.fn(),
     giveBack: (value: ScreenHandover) => takeScreenBack({ ...value, requestId: 'win' }),
@@ -591,12 +604,14 @@ function windowBridge() {
         signal = undefined
       }
     },
+    close: vi.fn(),
   }
   Object.defineProperty(window, 'kettu', {
     configurable: true,
     value: Object.create(originalApi, {
       screenWindows: { value: screenWindows },
       screen: { value: screen },
+      smallScreen: { value: async () => 'app-small' },
     }),
   })
   initScreenWindows()
@@ -825,3 +840,188 @@ it.each(['before attach', 'before ready', 'after ready', 'owner'] as const)(
     expect(t.opens.at(-1)).toBe('view')
   },
 )
+
+function SmallWindowPage() {
+  const hub = useViewStore((s) => s.main.kind === 'remote-desktop-hub')
+  return hub ? null : <RemoteDesktopPage hostId="host" hostName="Remote" />
+}
+
+it.each([
+  'main',
+  'standalone',
+  'standalone close',
+  'fullscreen',
+  'read only',
+  'close',
+  'taken',
+  'lost',
+  'reconnecting',
+  'screen_locked',
+  'screen_saver_protected',
+] as const)('uses the original desktop connection in a small window: %s', async (kind) => {
+  const bridge = windowBridge(kind.startsWith('standalone'))
+  const stop = vi.fn()
+  const capture = vi.fn(() => stop)
+  if (kind === 'fullscreen') {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    Object.defineProperty(window.kettu, 'remoteDesktop', {
+      value: Object.create(originalApi.remoteDesktop, { systemKeys: { value: { capture } } }),
+    })
+  }
+  const child = new TestWindow() as unknown as Window & typeof globalThis
+  const move = vi.fn()
+  Object.defineProperty(child, 'moveTo', { value: move })
+  const open = vi.spyOn(window, 'open').mockReturnValue(child)
+  vi.spyOn(child, 'close').mockImplementation(() => {})
+  vi.spyOn(child.HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+    drawImage: vi.fn(),
+  } as never)
+  const original = Object.getOwnPropertyDescriptor(document, 'fullscreenElement')
+  const originalExit = Object.getOwnPropertyDescriptor(document, 'exitFullscreen')
+  const full = (value: Element | null) => {
+    Object.defineProperty(document, 'fullscreenElement', { configurable: true, value })
+    fireEvent(document, new Event('fullscreenchange'))
+  }
+  const exit = vi.fn(async () => full(null))
+  const stand = kind.startsWith('standalone')
+  const mode = kind === 'read only' ? 'view' : 'control'
+  const t = mountPane(
+    'you',
+    undefined,
+    <TooltipProvider>
+      {stand ? <ScreenRoot target={target} /> : <SmallWindowPage />}
+    </TooltipProvider>,
+  )
+  try {
+    if (!stand)
+      act(() =>
+        useViewStore.setState({
+          main: { kind: 'remote-desktop', hostId: 'host', hostName: 'Remote' },
+        }),
+      )
+    t.ready(mode, mode === 'control' ? myself : other)
+    await t.live()
+    if (kind === 'fullscreen') {
+      Object.defineProperty(document, 'exitFullscreen', { value: exit, configurable: true })
+      full(t.view.container.querySelector('.k-rd-page'))
+      expect(capture).toHaveBeenCalledOnce()
+    }
+    const before = useRemoteDesktopSessionsStore.getState().byKey.host!
+    if (mode === 'control') {
+      fireEvent.keyDown(t.view.container.querySelector('.k-rd-stage')!, {
+        code: 'ArrowLeft',
+        key: 'ArrowLeft',
+      })
+      expect(t.send).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'input',
+          event: expect.objectContaining({ code: 'ArrowLeft', action: 'down' }),
+        }),
+      )
+    }
+    t.send.mockClear()
+    await act(async () => {
+      fireEvent.click(t.view.getByRole('button', { name: 'Shrink to a small window' }))
+    })
+    if (kind === 'fullscreen') {
+      expect(exit).toHaveBeenCalledOnce()
+      expect(stop).toHaveBeenCalledOnce()
+    }
+    expect(open).toHaveBeenCalledWith('about:blank', 'app-small')
+    const mini = within(child.document.body)
+    const picture = child.document.querySelector('canvas')!
+    expect(picture).toBeTruthy()
+    act(() =>
+      t.emit({
+        type: 'control',
+        message: { type: 'cursor.state', shape: 'arrow', x: 0.4, y: 0.6, visible: true },
+      }),
+    )
+    expect(Boolean(child.document.querySelector('.k-rd-cursor'))).toBe(mode === 'view')
+    if (!stand) expect(t.view.getByText('Watching in a small window')).toBeTruthy()
+    if (mode === 'control') {
+      expect(t.send).toHaveBeenCalledWith({ type: 'input.releaseAll' })
+      expect(
+        t.send.mock.calls.some(
+          ([m]) => m.type === 'input' && m.event.kind === 'key' && m.event.action === 'up',
+        ),
+      ).toBe(true)
+    }
+    t.send.mockClear()
+    const press = () => fireEvent.keyDown(picture, { code: 'ArrowLeft', key: 'ArrowLeft' })
+    press()
+    fireEvent.pointerDown(picture, { pointerId: 1, button: 0 })
+    fireEvent.pointerMove(picture, { pointerId: 1 })
+    fireEvent.pointerUp(picture, { pointerId: 1, button: 0 })
+    fireEvent.wheel(picture, { deltaY: 5 })
+    expect(move).toHaveBeenCalledOnce()
+    expect(t.send).not.toHaveBeenCalled()
+    if (kind.endsWith('close')) {
+      fireEvent.click(mini.getByRole('button', { name: 'Close remote desktop' }))
+      expect(useRemoteDesktopSessionsStore.getState().byKey.host?.phase).toBe('closed')
+      expect(t.opens).toHaveLength(1)
+      return
+    }
+    if (kind === 'taken') t.change('view', other)
+    if (kind === 'lost')
+      act(() => t.emit({ type: 'error', error: { code: 'unavailable', message: 'Offline' } }))
+    if (kind === 'reconnecting') act(() => t.emit({ type: 'phase', phase: 'connecting' }))
+    if (kind === 'screen_locked' || kind === 'screen_saver_protected')
+      act(() =>
+        t.emit({ type: 'control', message: { type: 'notice', code: kind, message: 'Test' } }),
+      )
+    if (
+      [
+        'read only',
+        'taken',
+        'lost',
+        'reconnecting',
+        'screen_locked',
+        'screen_saver_protected',
+      ].includes(kind)
+    ) {
+      expect(mini.queryByRole('button', { name: 'Control here' })).toBeNull()
+      expect(mini.getByRole('status').textContent).toBeTruthy()
+      expect(mini.getByRole('status').textContent).not.toBe('Test')
+    } else {
+      fireEvent.click(mini.getByRole('button', { name: 'Control here' }))
+      press()
+      expect(t.send.mock.calls.some(([m]) => m.type === 'input')).toBe(true)
+      act(() => {
+        child.dispatchEvent(new Event('blur'))
+      })
+      t.send.mockClear()
+      press()
+      expect(t.send).not.toHaveBeenCalled()
+      act(() => {
+        child.dispatchEvent(new Event('focus'))
+      })
+      press()
+      expect(t.send.mock.calls.some(([m]) => m.type === 'input')).toBe(true)
+      fireEvent.click(mini.getByRole('button', { name: 'Read-only' }))
+    }
+    expect(t.modes()).toEqual([])
+    if (kind === 'main') fireEvent.click(t.view.getByRole('button', { name: 'Bring back' }))
+    else if (kind === 'standalone') fireEvent.doubleClick(picture)
+    else fireEvent.click(mini.getByRole('button', { name: 'Back to large window' }))
+    expect(child.close).toHaveBeenCalledOnce()
+    if (!stand) expect(window.kettu.screenWindows!.showMain).toHaveBeenCalledOnce()
+    expect(t.opens).toHaveLength(1)
+    if (kind !== 'lost' && kind !== 'reconnecting')
+      expect(useRemoteDesktopSessionsStore.getState().byKey.host).toMatchObject({
+        viewerId: before.viewerId,
+        mode: kind === 'taken' ? 'view' : mode,
+        quality: before.quality,
+        routeKind: before.routeKind,
+      })
+    expect(bridge.close).not.toHaveBeenCalled()
+  } finally {
+    if (original) Object.defineProperty(document, 'fullscreenElement', original)
+    else Reflect.deleteProperty(document, 'fullscreenElement')
+    if (originalExit) Object.defineProperty(document, 'exitFullscreen', originalExit)
+    else Reflect.deleteProperty(document, 'exitFullscreen')
+    act(() => {
+      child.dispatchEvent(new Event('pagehide'))
+    })
+  }
+})

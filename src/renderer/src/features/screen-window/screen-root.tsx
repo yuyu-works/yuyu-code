@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { PictureInPictureExitIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ScreenHandover } from '@shared/screen-window'
@@ -11,11 +11,14 @@ import {
   useRemoteDesktopSessionsStore,
 } from '@renderer/stores/remote-desktop-sessions'
 import { screenApi } from './api'
+import { useSmallScreen } from '@renderer/features/remote-desktop/small-screen'
 
 export function ScreenRoot({ target }: { target: ScreenHandover }) {
   const { t } = useTranslation('remoteDesktop')
   const { hostId, hostName } = target
   const key = remoteDesktopSessionKey(hostId)
+  const small = useSmallScreen(hostId)
+  const [closing, setClosing] = useState(false)
   const phase = useRemoteDesktopSessionsStore((s) => s.byKey[key]?.phase ?? null)
   const watchOnly = useRemoteDesktopSessionsStore((s) => s.byKey[key]?.watchOnly)
   const reported = useRef(watchOnly)
@@ -71,7 +74,7 @@ export function ScreenRoot({ target }: { target: ScreenHandover }) {
       routeKind: session?.routeKind ?? target.routeKind,
     })
   }, [hostId, hostName, key, target])
-  useEffect(() => screenApi.screen.onAskedBack(giveBack), [giveBack])
+  useEffect(() => screenApi.screen.onAskedBack(small?.restore ?? giveBack), [small, giveBack])
   useEffect(() => screenApi.screen.onHandBack((intent) => markHandBack(hostId, intent)), [hostId])
 
   const attach = useMemo(
@@ -84,6 +87,7 @@ export function ScreenRoot({ target }: { target: ScreenHandover }) {
     }),
     [target],
   )
+  if (small || closing) return null
   return (
     <div className="k-screen-window">
       <RemoteDesktopViewer
@@ -94,6 +98,13 @@ export function ScreenRoot({ target }: { target: ScreenHandover }) {
         attach={attach}
         cornered={isMac}
         hideRouteTools
+        smallWindow={{
+          restore: (show) => show(),
+          close: () => {
+            setClosing(true)
+            screenApi.screen.close()
+          },
+        }}
         onThumbnail={sendLastFrame}
         barEnd={
           hasCaptionButtons && (

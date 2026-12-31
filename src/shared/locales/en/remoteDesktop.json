@@ -45,6 +45,16 @@
     "more": "More",
     "fullscreen": "Full screen",
     "exitFullscreen": "Exit full screen",
+    "smallWindow": {
+      "shrink": "Shrink to a small window",
+      "control": "Control here",
+      "watch": "Read-only",
+      "restore": "Back to large window",
+      "title": "Watching in a small window",
+      "back": "Bring back",
+      "password": "Sign in on the other computer",
+      "taken": "Another device is in control"
+    },
     "ownWindow": {
       "open": "Open in its own window",
       "opening": "Opening in its own window…",

@@ -17,6 +17,7 @@ import { holdUnread } from './unread-files'
 import type { StartMode } from './login-item'
 import { revivePage, watchPage } from './page-recovery'
 import { loadRenderer, rendererPage } from './renderer'
+import { openSmallWindow } from './remote-desktop/small-window'
 import { isSafeThemeInput } from './theme-safe-mode'
 import { resolveWindowMaterial, type ResolvedWindowMaterial } from './theme-window'
 import { windowColors, type WindowColors } from './themes'
@@ -255,7 +256,8 @@ export function createScreenWindow(
       if (window.isDestroyed()) return
       const next = effectiveColorMode()
       window.setBackgroundColor(colors(next).background)
-      if (process.platform !== 'darwin') window.setTitleBarOverlay(titleBarOverlay(next))
+      if (process.platform !== 'darwin' && windowOptions.frame !== false)
+        window.setTitleBarOverlay(titleBarOverlay(next))
     }
     nativeTheme.on('updated', followColors)
     window.once('closed', () => nativeTheme.off('updated', followColors))
@@ -921,8 +923,12 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
   })
 
   const contents = window.webContents
-  contents.setWindowOpenHandler(({ url }) => {
-    if (mayOpenWindow(contents, url)) openIfExternal(url)
+  contents.setWindowOpenHandler((details) => {
+    if (mayOpenWindow(contents, details.url)) {
+      const small = openSmallWindow(window, details, createScreenWindow)
+      if (small) return small
+      openIfExternal(details.url)
+    }
     return { action: 'deny' }
   })
 

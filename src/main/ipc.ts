@@ -510,6 +510,7 @@ const SCREEN_CHANNELS = new Set<string>([
   'remote-desktop:system-keys',
   'remote-desktop:open-accessibility',
   'screen-window:target',
+  'screen-window:small',
   'screen-window:needs-consent',
   'screen-window:taken',
   'screen-window:failed',

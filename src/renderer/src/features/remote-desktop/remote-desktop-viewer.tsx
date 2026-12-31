@@ -30,6 +30,7 @@ import {
   InformationCircleIcon,
   MinimizeScreenIcon,
   MoreHorizontalIcon,
+  PictureInPictureOnIcon,
   SquareLock02Icon,
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
@@ -102,6 +103,7 @@ import { ShortcutAccess } from './shortcut-access'
 import { useSystemKeys } from './use-system-keys'
 import { useViewerBarFold } from './viewer-bar-fold'
 import { useViewerFullscreen } from './viewer-fullscreen'
+import { shrinkScreen, type SmallScreenOrigin } from './small-screen'
 import './remote-desktop-viewer.css'
 
 export interface RemoteDesktopViewerProps {
@@ -128,6 +130,7 @@ export interface RemoteDesktopViewerProps {
   }
   /** How to connect, when this viewer is the one that does. */
   attach?: RemoteDesktopAttachOptions
+  smallWindow?: SmallScreenOrigin
   /** The standalone window has no route settings or topology page. */
   hideRouteTools?: boolean
   /** Called with the last captured JPEG frame before disconnect/unload (used by standalone windows). */
@@ -247,6 +250,7 @@ export function RemoteDesktopViewer({
   barEnd,
   cornered = false,
   move,
+  smallWindow,
   attach,
   hideRouteTools = false,
   onThumbnail,
@@ -874,6 +878,7 @@ export function RemoteDesktopViewer({
       fullscreen.active,
       showShortcutAccess,
       Boolean(move),
+      Boolean(smallWindow),
     ].join('|'),
     privacyControl?.visible ?? false,
   )
@@ -1334,6 +1339,35 @@ export function RemoteDesktopViewer({
 
             <i className="k-rd-div" aria-hidden />
 
+            {!isWeb && smallWindow && window.kettu.smallScreen && (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <button
+                      type="button"
+                      className="k-rd-t k-rd-i"
+                      aria-label={t('viewer.smallWindow.shrink')}
+                      disabled={phase !== 'live' || !hasFirstFrame || switching}
+                      onClick={async () => {
+                        if (!session || !canvasRef.current) return
+                        const source = canvasRef.current
+                        setSwitching(true)
+                        try {
+                          if (fullscreen.active) await fullscreen.toggle()
+                          if (source.isConnected)
+                            await shrinkScreen(session, source, hostPlatform, smallWindow)
+                        } finally {
+                          setSwitching(false)
+                        }
+                      }}
+                    />
+                  }
+                >
+                  <Icon icon={PictureInPictureOnIcon} size={17} stroke={1.7} />
+                </TooltipTrigger>
+                <TooltipContent side="bottom">{t('viewer.smallWindow.shrink')}</TooltipContent>
+              </Tooltip>
+            )}
             {move && (
               <Tooltip>
                 <TooltipTrigger

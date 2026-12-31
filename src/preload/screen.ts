@@ -20,6 +20,7 @@ function systemLocale(): Locale {
 }
 
 const api: ScreenWindowApi = {
+  smallScreen: (ratio) => invoke('screen-window:small', ratio),
   platform: process.platform,
   client: 'desktop',
   systemLocale: systemLocale(),

@@ -96,6 +96,7 @@ export interface RemoteDesktopSessionSnapshot {
 }
 
 export interface RemoteDesktopCanvasSink {
+  small?: boolean
   canvas?: { style: Pick<CSSStyleDeclaration, 'cursor'> } | null
   cursorStyle?: Pick<CSSStyleDeclaration, 'transform'>
   interactive?: boolean

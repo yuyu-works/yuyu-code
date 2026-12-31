@@ -1,0 +1,92 @@
+.k-rd-small {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  isolation: isolate;
+  background: var(--night);
+  border-radius: var(--radius-xl);
+  user-select: none;
+}
+.k-rd-small canvas {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  cursor: grab;
+  outline: none;
+  touch-action: none;
+}
+.k-rd-small[data-active] canvas {
+  cursor: default;
+}
+.k-rd-small header,
+.k-rd-small footer {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  inset-inline: 8px;
+  opacity: 0;
+  transition: opacity var(--duration-fast) ease 600ms;
+  pointer-events: none;
+}
+.k-rd-small header {
+  top: 8px;
+  justify-content: space-between;
+}
+.k-rd-small footer {
+  bottom: 10px;
+  justify-content: center;
+}
+.k-rd-small:is(:hover, :has(:focus-visible), [data-status]) :is(header, footer) {
+  opacity: 1;
+  transition-delay: 0ms;
+}
+.k-rd-small :is(button, header span, [role='status']) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--rd-tag-bg);
+  color: var(--rd-on-dark);
+  height: 28px;
+  padding: 0 11px;
+  font-size: var(--ui-size);
+  font-weight: 500;
+  line-height: 20px;
+  border-radius: var(--button-radius-sm);
+  white-space: nowrap;
+}
+.k-rd-small :is(header span, [role='status']) {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 28px;
+}
+.k-rd-small button {
+  pointer-events: auto;
+  flex: none;
+  cursor: pointer;
+  app-region: no-drag;
+}
+.k-rd-small header button {
+  width: 28px;
+  padding: 0;
+}
+.k-rd-small button:hover {
+  background: var(--night);
+}
+.k-rd-small button:focus-visible {
+  outline: 2px solid var(--rd-on-dark);
+  outline-offset: 1px;
+}
+.k-rd-small[data-active] header {
+  app-region: drag;
+  pointer-events: auto;
+}
+.k-rd-small [role='status'] {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  max-width: calc(100% - 16px);
+  pointer-events: none;
+}

@@ -5,17 +5,30 @@ import type { RemoteDesktopViewerInbound } from '@shared/remote-desktop'
 import type { ScreenWindowApi } from '@shared/screen-window'
 import { registerScreenWindowIpc, ScreenWindows } from './screen-windows'
 
-const fake = vi.hoisted(() => ({
+const fake = await vi.hoisted(async () => ({
   expose: vi.fn(),
   event: vi.fn(),
   create: vi.fn(),
   send: vi.fn(),
   open: vi.fn(),
+  screen: Object.assign(new (await import('node:events')).EventEmitter(), {
+    getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1200, height: 800 } }),
+    getDisplayMatching: vi.fn(),
+    getAllDisplays: vi.fn(),
+  }),
+  saved: vi.fn(),
 }))
 
 vi.mock('electron', () => ({
   contextBridge: { exposeInMainWorld: fake.expose },
-  screen: { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1200, height: 800 } }) },
+  screen: fake.screen,
+  app: { getPath: () => '/fake' },
+}))
+vi.mock('../json-file', () => ({
+  readJsonFile: async () => ({ kind: 'missing' }),
+  JsonFileWriter: class {
+    schedule = fake.saved
+  },
 }))
 vi.mock('../events', () => ({
   broadcast: vi.fn(),
@@ -170,4 +183,97 @@ it('delivers a hand-back only to the matching window and waits for that sender',
     id: 'intent',
     cancel: true,
   })
+})
+
+it('keeps a small window on screen and restores the original standalone window', async () => {
+  const displays = [
+    fake.screen.getPrimaryDisplay(),
+    { workArea: { x: 1200, y: 24, width: 1600, height: 900 } },
+  ]
+  fake.screen.getDisplayMatching.mockImplementation(() => displays.at(-1))
+  fake.screen.getAllDisplays.mockImplementation(() => displays)
+  const contents = Object.assign(new EventEmitter(), { setWindowOpenHandler: vi.fn() })
+  const owner = Object.assign(new EventEmitter(), {
+    webContents: contents,
+    isDestroyed: () => false,
+    getBounds: () => ({ x: 1250, y: 30, width: 800, height: 600 }),
+    show: vi.fn(),
+    hide: vi.fn(),
+    focus: vi.fn(),
+  })
+  fake.create.mockReturnValueOnce(owner)
+  const windows = new ScreenWindows({ systemLocale: 'en' })
+  windows.open({
+    hostId: 'host',
+    hostName: 'Studio',
+    requestId: 'source',
+    mode: 'control',
+    quality: 'auto',
+    routeKind: 'direct',
+  })
+  const sender = contents as unknown as IpcMainEvent['sender']
+  windows.setTaken(sender)
+  const handle = vi.fn()
+  registerScreenWindowIpc(handle, vi.fn(), windows)
+  const prepare = handle.mock.calls.find(([name]) => name === 'screen-window:small')?.[2]
+  expect(prepare).toBeDefined()
+  const caller = { event: { sender }, window: owner }
+  expect(await prepare(caller, NaN)).toBeNull()
+  const open = contents.setWindowOpenHandler.mock.calls[0]![0]
+  const frameName = await prepare(caller, 2)
+  expect(open({ url: 'https://example.org/', frameName }).action).toBe('deny')
+  const respond = open({ url: 'about:blank', frameName })
+  expect(respond.action).toBe('allow')
+  expect(open({ url: 'about:blank', frameName }).action).toBe('deny')
+  let rect = { x: 2362, y: 42, width: 420, height: 210 }
+  const child = Object.assign(new EventEmitter(), {
+    webContents: Object.assign(new EventEmitter(), { setWindowOpenHandler: vi.fn() }),
+    isDestroyed: () => false,
+    setAlwaysOnTop: vi.fn(),
+    setVisibleOnAllWorkspaces: vi.fn(),
+    setAspectRatio: vi.fn(),
+    show: vi.fn(),
+    getBounds: () => rect,
+    setBounds: (value: typeof rect) => {
+      rect = value
+    },
+  })
+  fake.create.mockReturnValueOnce(child)
+  respond.createWindow({})
+  expect(fake.create.mock.calls.at(-1)?.[0]).toMatchObject({
+    ...rect,
+    frame: false,
+    minWidth: 280,
+    maxWidth: 720,
+  })
+  expect(child.setAspectRatio).toHaveBeenCalledWith(2)
+  expect(child.setAlwaysOnTop).toHaveBeenCalledWith(true, 'floating')
+  expect(child.setVisibleOnAllWorkspaces).toHaveBeenCalledWith(
+    true,
+    expect.objectContaining({ visibleOnFullScreen: true }),
+  )
+  expect(owner.hide).toHaveBeenCalledOnce()
+  expect(windows.list()[0]?.small).toBe(true)
+  rect = { x: 1240, y: 100, width: 560, height: 280 }
+  child.emit('resize')
+  expect(fake.saved).toHaveBeenCalledWith(rect)
+  displays.pop()
+  fake.screen.emit('display-removed')
+  expect(rect.x + rect.width).toBeLessThanOrEqual(1200)
+  expect(rect.width).toBe(560)
+  child.emit('closed')
+  expect(owner.show).toHaveBeenCalledOnce()
+  expect(windows.list()[0]?.small).toBeFalsy()
+  expect(fake.screen.listenerCount('display-removed')).toBe(0)
+  const next = await prepare(caller, 2)
+  fake.create.mockReturnValueOnce(child)
+  open({ url: 'about:blank', frameName: next }).createWindow({})
+  expect(fake.create.mock.calls.at(-1)?.[0]).toMatchObject(rect)
+  fake.screen.getAllDisplays.mockReturnValue([
+    { workArea: { x: 0, y: 0, width: 800, height: 450 } },
+  ])
+  fake.screen.emit('display-metrics-changed')
+  expect(rect.x + rect.width).toBeLessThanOrEqual(800)
+  expect(rect.y + rect.height).toBeLessThanOrEqual(450)
+  child.emit('closed')
 })

@@ -62,16 +62,20 @@ export interface ScreenWindowState {
   hostName: string
   /** Whether it has connected, so the main window lets go of the computer. */
   taken: boolean
+  small?: boolean
   watchOnly?: ScreenHandover['watchOnly']
 }
 
 export interface ScreenWindowsPart {
+  /** Prepare one same-renderer window for the current picture. */
+  smallScreen?(ratio: number): Promise<string | null>
   /** Computers' screens in windows of their own, which only the desktop app has. */
   screenWindows?: ScreenWindowsApi
 }
 
 /** What the main window does with these windows, as `window.kettu.screenWindows`. */
 export interface ScreenWindowsApi {
+  showMain(): void
   list(): Promise<ScreenWindowState[]>
   onChanged(listener: (windows: ScreenWindowState[]) => void): () => void
   onOpenFailed(listener: (event: ScreenWindowFailure) => void): () => void
@@ -88,6 +92,7 @@ export interface ScreenWindowsApi {
 
 /** Their part of the calls a page makes to main. */
 export interface ScreenWindowInvokes {
+  'screen-window:small': { args: [ratio: number]; result: string | null }
   'screen-windows:list': { args: []; result: ScreenWindowState[] }
   'screen-window:hand-back': {
     args: [hostId: string, requestId: string, id: string, cancel: boolean]
@@ -115,6 +120,7 @@ export interface ScreenWindowEvents {
 
 /** Their part of what a page sends main without an answer. */
 export interface ScreenWindowSends {
+  'screen-window:show-main': []
   /** Opens a computer's screen in a window of its own, or shows the one it has. */
   'screen-window:open': [handover: ScreenHandover]
   'screen-window:focus': [hostId: string]
@@ -132,6 +138,7 @@ export interface ScreenWindowSends {
 
 /** What the preload of such a window exposes as `window.kettu`. */
 export interface ScreenWindowApi {
+  smallScreen(ratio: number): Promise<string | null>
   platform: NodeJS.Platform
   client: 'desktop'
   systemLocale: Locale
