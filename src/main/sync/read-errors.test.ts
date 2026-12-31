@@ -491,6 +491,47 @@ describe('custom skills sync read error isolation (#12438)', () => {
     return { ...pair, folder, peerFolder, own }
   }
 
+  it('ignores a queued skill choice made before the latest save', async () => {
+    const { a, restartA, settle, folder, own } = await incomingNotes()
+    const main = join(folder, 'SKILL.md')
+    const initial = await readFile(main, 'utf8')
+    await writeFile(main, initial.replace('Initial body.', 'First draft.'))
+    await a.manager.sync()
+    const [first] = await a.manager.listConflicts()
+    const service = a.skills as unknown as { readSource(skill: typeof own): Promise<unknown> }
+    const read = service.readSource.bind(service)
+    const entered = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    let writes = 0
+    service.readSource = async (skill) => {
+      writes++
+      entered.resolve()
+      await resume.promise
+      return read(skill)
+    }
+    const choice = a.manager.resolveConflict(first!.id, 'remote')
+    await entered.promise
+    const queued = a.manager.resolveConflict(first!.id, 'remote')
+    const latest = initial.replace('Initial body.', 'Second draft.')
+    try {
+      await writeFile(main, latest)
+    } finally {
+      resume.resolve()
+    }
+    const [refreshed, stale] = await Promise.all([choice, queued])
+    expect(refreshed.resolved).toBe(false)
+    expect.soft(stale).toEqual(refreshed)
+    expect.soft(writes).toBe(1)
+    expect.soft(await readFile(main, 'utf8')).toBe(latest)
+    const next = await restartA()
+    await settle(next)
+    expect(await next.manager.listConflicts()).toEqual([refreshed])
+    expect((await next.manager.resolveConflict(first!.id, 'remote')).resolved).toBe(true)
+    await settle(next)
+    expect(await readFile(main, 'utf8')).toBe(initial)
+    expect(await next.manager.listConflicts()).toEqual([])
+  })
+
   it.each(['local', 'remote'] as const)(
     'keeps a new save after choosing the other computer until choosing %s again',
     async (choice) => {

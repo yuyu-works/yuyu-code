@@ -77,7 +77,7 @@ import {
   type Exchanges,
 } from './back-and-forth'
 import { SyncBackendError, type SyncBackendErrorCode } from './cloud-backend'
-import { canCopyConflictValue, syncedCopyIds } from './conflict-copy'
+import { canCopyConflictValue, skillChoiceId, syncedCopyIds } from './conflict-copy'
 import {
   decodeKeyHandoff,
   decodeRecoveryCode,
@@ -2168,11 +2168,16 @@ export class ConfigSyncManager {
     strategy: ConfigSyncConflictStrategy | 'custom',
     customValue?: unknown,
     pluginChoiceCurrent?: PluginChoiceCheck | null,
+    // The service pins the visible pair. Direct callers pin it before entering the queue.
+    choiceId = skillChoiceId(this.state.conflicts.find((c) => c.id === conflictId)),
   ): Promise<SyncConflictCopy> {
     const resolve = this.conflictResolution(conflictId, strategy, customValue, pluginChoiceCurrent)
     return this.runSerialized(async () => {
       if (!this.disposed) await this.ensureLoaded()
       const asked = this.state.conflicts.find((c) => c.id === conflictId)
+      if (asked?.domain === 'skills' && choiceId && choiceId !== skillChoiceId(asked)) {
+        return this.publicConflictCopy(asked)
+      }
       const twin = asked && twinConflict(this.state.conflicts, asked)
       const resolved = await resolve()
       // The user sees a bookmark once. What was chosen is here now, so the other of its two
