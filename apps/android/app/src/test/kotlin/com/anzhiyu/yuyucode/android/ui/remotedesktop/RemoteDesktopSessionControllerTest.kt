@@ -2211,6 +2211,7 @@ class RemoteDesktopSessionControllerTest {
             runCurrent()
             val sessions = requireNotNull(h.transport).openedSessions
             val first = sessions.single()
+            assertTrue(first.openParams.localCursor == true)
             val displays = listOf(
                 RemoteDesktopDisplay(id = 1, index = 0, name = "Main", width = 1920, height = 1080, primary = true),
                 RemoteDesktopDisplay(id = 2, index = 1, name = "Side", width = 2560, height = 1440, primary = false),
@@ -2304,7 +2305,7 @@ class RemoteDesktopSessionControllerTest {
             first.emit(RemoteDesktopBinaryInbound.Closed(null, transportDropped = true, RemoteDesktopRouteKind.DIRECT))
             runCurrent()
             val second = sessions.last()
-            assertFalse(second.openParams.localCursor)
+            assertTrue(second.openParams.localCursor == false)
             bringToLive(second, RemoteDesktopRouteKind.DIRECT)
             frame(second, seq = 1u, displayIndex = 1, cursorIncluded = true)
             h.controller.pictureCame()
