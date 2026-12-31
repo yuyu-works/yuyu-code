@@ -652,6 +652,92 @@ describe('QuitFlow pre-shutdown window flush', () => {
     },
   )
 
+  it.each([false, true])(
+    'asks only about a new file in another window before flushing (pending: %s)',
+    async (pending) => {
+      const a = new FakeWindow()
+      const b = new FakeWindow(2)
+      mockState.windows = [a, b]
+      mockState.currentWindow = a
+      const { quit, shutDown } = makeQuitFlow({ busySessions: async () => [] })
+      const first = { projectPath: '/one', path: 'first.ts' }
+      const second = { projectPath: '/two', path: 'second.ts' }
+      quit.setUnsaved(a.webContents as never, [first])
+      if (pending) quit.setPendingFlush(a.webContents as never, true)
+      quit.request('quit')
+      await flushMicrotasks()
+      const prompt = mockState.sendEvent.mock.lastCall![2] as { id: number; unsaved: unknown[] }
+      expect(prompt.unsaved).toEqual([first])
+      quit.setUnsaved(b.webContents as never, [second])
+      mockState.showMessageBox.mockResolvedValueOnce({ response: 1 })
+      quit.respond(prompt.id, true)
+      await flushMicrotasks()
+      expect(mockState.showMessageBox).toHaveBeenCalledExactlyOnceWith(
+        b,
+        expect.objectContaining({ detail: expect.stringContaining('second.ts') }),
+      )
+      expect(
+        (mockState.showMessageBox.mock.lastCall![1] as { detail: string }).detail,
+      ).not.toContain('first.ts')
+      if (pending) {
+        expect(shutDown).not.toHaveBeenCalled()
+        const [, channel, id] = mockState.sendEvent.mock.lastCall!
+        expect(channel).toBe('app:flush-before-quit')
+        quit.setUnsaved(b.webContents as never, [second, { ...second, path: 'third.ts' }])
+        quit.setPendingFlush(a.webContents as never, false)
+        mockState.showMessageBox.mockResolvedValueOnce({ response: 1 })
+        quit.flushedBeforeQuit(id as number, a.webContents as never)
+        await flushMicrotasks()
+        const detail = (mockState.showMessageBox.mock.lastCall![1] as { detail: string }).detail
+        expect(detail).toContain('third.ts')
+        expect(detail).not.toContain('second.ts')
+      }
+      expect(shutDown).toHaveBeenCalledOnce()
+    },
+  )
+
+  it('counts repeated editor names per window and honors cancelling the additional prompt', async () => {
+    const a = new FakeWindow()
+    const b = new FakeWindow(2)
+    mockState.windows = [a, b]
+    mockState.currentWindow = a
+    const { quit, shutDown } = makeQuitFlow({ busySessions: async () => [] })
+    quit.setUnsavedGuards(a.webContents as never, ['Notes', 'Settings'])
+    quit.setUnsavedGuards(b.webContents as never, ['Settings', 'Notes'])
+    quit.request('quit')
+    await flushMicrotasks()
+    quit.respond((mockState.sendEvent.mock.lastCall![2] as { id: number }).id, true)
+    await flushMicrotasks()
+    quit.setUnsavedGuards(a.webContents as never, ['Settings', 'Notes', 'Notes'])
+    quit.setUnsavedGuards(b.webContents as never, ['Settings'])
+    quit.respond((mockState.sendEvent.mock.lastCall![2] as { id: number }).id, true)
+    await flushMicrotasks()
+    expect(shutDown).not.toHaveBeenCalled()
+    expect(mockState.showMessageBox).toHaveBeenCalledExactlyOnceWith(
+      a,
+      expect.objectContaining({ detail: expect.stringContaining('Notes') }),
+    )
+    const detail = (mockState.showMessageBox.mock.lastCall![1] as { detail: string }).detail
+    expect(detail.match(/Notes/g)).toHaveLength(1)
+    expect(detail).not.toContain('Settings')
+  })
+
+  it('does not repeat reordered or saved files during confirmation', async () => {
+    const win = new FakeWindow()
+    mockState.windows = [win]
+    mockState.currentWindow = win
+    const { quit, shutDown } = makeQuitFlow({ busySessions: async () => [] })
+    const files = ['one', 'two', 'three'].map((path) => ({ projectPath: '/project', path }))
+    quit.setUnsaved(win.webContents as never, files)
+    quit.request('quit')
+    await flushMicrotasks()
+    quit.setUnsaved(win.webContents as never, files.slice(1).reverse())
+    quit.respond((mockState.sendEvent.mock.lastCall![2] as { id: number }).id, true)
+    await flushMicrotasks()
+    expect(mockState.showMessageBox).not.toHaveBeenCalled()
+    expect(shutDown).toHaveBeenCalledOnce()
+  })
+
   it('warns about a new file with the same relative path in another project', async () => {
     const win = new FakeWindow()
     const page = win.webContents as never
