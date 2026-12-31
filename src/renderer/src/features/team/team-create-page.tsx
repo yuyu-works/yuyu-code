@@ -122,9 +122,12 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
     () => signedInServers.find((s) => s.id === selectedServerId) ?? signedInServers[0] ?? null,
     [selectedServerId, signedInServers],
   )
-  const myAccountId = currentServer?.id === OFFICIAL_INSTANCE_ID
-    ? officialStatus?.state === 'signed-in' ? officialStatus.account.id : null
-    : currentServer && instancesSnap?.accounts[currentServer.id]?.account?.id
+  const myAccountId =
+    currentServer?.id === OFFICIAL_INSTANCE_ID
+      ? officialStatus?.state === 'signed-in'
+        ? officialStatus.account.id
+        : null
+      : currentServer && instancesSnap?.accounts[currentServer.id]?.account?.id
   const draft = useTeamDraft(
     currentServer && myAccountId && teamsLoaded && teamsSnap?.keyringAvailable
       ? { form: 'team', instanceId: currentServer.id, myAccountId }
@@ -148,7 +151,7 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
   }, [companyOrigin])
 
   const leave = useCallback(() => {
-    if (prepared?.draftToken) {
+    if (!submitting && prepared?.draftToken) {
       void window.kettu?.teams?.cancelRecoveryDraft(prepared.draftToken)
     }
     if (useViewStore.getState().history.back.length > 0) {
@@ -156,7 +159,7 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
       return
     }
     openNewSession(null, null)
-  }, [prepared])
+  }, [prepared, submitting])
 
   useEffect(() => {
     nameInputRef.current?.focus()
@@ -204,16 +207,27 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
     recoveryAnswersMatch(prepared, answers) &&
     !submitting
 
-  const openCreatedTeam = async (teamId: string) => {
-    await syncAllTeams()
-    await selectActiveTeam(teamId)
-    openTeamMembers(teamId)
+  const openCreatedTeam = async (teamId: string, page = useViewStore.getState().main) => {
+    if (page !== useViewStore.getState().main) return
+    setSubmitting(true)
+    try {
+      await syncAllTeams()
+      if (page !== useViewStore.getState().main) return
+      if (!(await selectActiveTeam(teamId))) {
+        setError(formatTeamError(t, 'service'))
+        return
+      }
+      if (page === useViewStore.getState().main) openTeamMembers(teamId)
+    } finally {
+      setSubmitting(false)
+    }
   }
 
   const handleCreate = async () => {
     if (!canCreate || !currentServer || !prepared) return
     const api = window.kettu?.teams
     if (!api) return
+    const page = useViewStore.getState().main
     setSubmitting(true)
     setEarlier(null)
     setError(null)
@@ -238,7 +252,8 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
       }
       if (res.data.previous) {
         // An earlier submission may have used a different name from the one still being edited.
-        if (res.data.previous.usedCurrentCode && res.data.previous.name === name.trim()) draft.discard()
+        if (res.data.previous.usedCurrentCode && res.data.previous.name === name.trim())
+          draft.discard()
         setEarlier(res.data)
         if (res.data.previous.usedCurrentCode) {
           setPrepared(null)
@@ -247,7 +262,7 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
         return
       }
       draft.discard()
-      await openCreatedTeam(res.data.teamId)
+      await openCreatedTeam(res.data.teamId, page)
     } catch {
       setError(t('teamWorkspace.create.errCreateFailed'))
     } finally {
@@ -492,10 +507,15 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
                     : t('teamWorkspace.create.nextReady')}
           </span>
           <span className="yy-team-dock-actions">
-            <Button size="md" variant="secondary" onClick={() => {
+            <Button
+              size="md"
+              variant="secondary"
+              disabled={submitting}
+              onClick={() => {
                 draft.discard()
                 leave()
-              }}>
+              }}
+            >
               {t('teamWorkspace.common.cancel')}
             </Button>
             <Button size="md" disabled={!canCreate} onClick={() => void handleCreate()}>
@@ -599,7 +619,7 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
           >
             <Button
               size="md"
-              disabled={preparing}
+              disabled={preparing || submitting}
               icon={<TeamIcon icon={Key01Icon} size={14} />}
               onClick={() => void handleGenerateCode()}
             >

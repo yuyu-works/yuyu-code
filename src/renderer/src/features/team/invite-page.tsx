@@ -432,7 +432,8 @@ function InviteFlow({ initialLink }: InvitePageProps) {
   }
 
   const handleClaim = async (alarmId?: string) => {
-    if (flow.kind !== 'preview' || isWeb) return
+    if (flow.kind !== 'preview' || isWeb || submitting) return
+    const page = useViewStore.getState().main
     const teamsApi = window.kettu?.teams
     const instancesApi = window.kettu?.instances
     setSubmitting('claim')
@@ -442,13 +443,21 @@ function InviteFlow({ initialLink }: InvitePageProps) {
         const joined = await teamsApi.joinAndEnrollFromInvite(link.trim(), chosenInstance, alarmId)
         if (joined.ok && joined.data) {
           await syncAllTeams()
+          if (page !== useViewStore.getState().main) return
           await selectActiveTeam(joined.data.teamId)
-          openTeamDevices(joined.data.teamId)
+          if (page === useViewStore.getState().main) openTeamDevices(joined.data.teamId)
           return
         }
         if (!joined.ok && joined.code === 'scope_locked') {
-          applyTeamsSnapshot(await teamsApi.snapshot())
-          return
+          const current = await teamsApi.snapshot()
+          applyTeamsSnapshot(current)
+          // Only an alarm offers a confirmation on the preview itself.
+          const summary = current.byTeamId[flow.preview.teamId]?.summary
+          if (
+            summary?.instanceId === flow.preview.instanceId &&
+            summary.lockState.level === 'alarm'
+          )
+            return
         }
         // Never fall back to legacy claimInvite when chain verification or enrollment failed.
         const mapped = mapTeamErrorToInviteError(joined.ok ? 'service' : joined.code)

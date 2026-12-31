@@ -35,7 +35,7 @@ import {
   useTeamPolling,
   useTeamsStore,
 } from '@renderer/stores/teams'
-import { openNewSession, openSettings } from '@renderer/stores/view'
+import { openNewSession, openSettings, useViewStore } from '@renderer/stores/view'
 import { useConfirmDialog } from './confirm-dialog'
 import { OwnDeviceCard } from './own-device-card'
 import { RecoveryCodeConfirmPanel } from './recovery-code-panel'
@@ -160,21 +160,26 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
   }
 
   const runAction = async (key: string, fn: () => Promise<void>) => {
+    if (busy) return
     setBusy(key)
     setError(null)
     setInfoNotice(null)
     try {
       await fn()
+    } catch {
+      setError(formatTeamError(t, 'service'))
     } finally {
       setBusy(null)
     }
   }
 
   const dismissTeam = async () => {
+    const page = useViewStore.getState().main
     const res = await window.kettu?.teams?.dismissRemovedTeam(teamId)
     if (res && !res.ok) return setError(formatTeamError(t, res))
+    if (page !== useViewStore.getState().main) return
     await selectActiveTeam(null)
-    openNewSession(null, null)
+    if (page === useViewStore.getState().main) openNewSession(null, null)
   }
   const { instanceId, myAccountId } = detail.summary
   // Sign-in can change the account before the team snapshot catches up.
@@ -524,7 +529,8 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
               action: t('teamWorkspace.devices.method4LeaveBtn'),
               run: () =>
                 void runAction('m4-reject', async () => {
-                  await window.kettu?.teams?.confirmMethod4Join(teamId, false)
+                  const res = await window.kettu?.teams?.confirmMethod4Join(teamId, false)
+                  if (res && !res.ok) setError(formatTeamError(t, res))
                 }),
             })
           }
@@ -695,6 +701,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                   <Button
                     size="sm"
                     variant="secondary"
+                    disabled={busy !== null}
                     onClick={() => {
                       void window.kettu?.teams?.cancelRecoveryDraft(rotateYtrkDraft.draftToken)
                       setRotateYtrkDraft(null)
@@ -825,7 +832,8 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                     disabled={blocked}
                     onClick={() =>
                       void runAction('revoke-ta', async () => {
-                        await window.kettu?.teams?.revokeTransferAccept(teamId)
+                        const res = await window.kettu?.teams?.revokeTransferAccept(teamId)
+                        if (res && !res.ok) setError(formatTeamError(t, res))
                       })
                     }
                   >
@@ -870,6 +878,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                         <Button
                           size="sm"
                           variant="secondary"
+                          disabled={busy !== null}
                           onClick={() => {
                             void window.kettu?.teams?.cancelRecoveryDraft(
                               transferAcceptDraft.draftToken,

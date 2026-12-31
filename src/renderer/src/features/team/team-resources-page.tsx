@@ -59,12 +59,18 @@ function utf8Bytes(text: string): number {
 export default function TeamResourcesPage(props: TeamResourcesPageProps) {
   const detail = useTeamDetail(props.teamId)
   // An open editor, including the version it started from, belongs to this account alone.
-  const key = JSON.stringify([props.teamId, detail?.summary.instanceId, detail?.summary.myAccountId])
+  const key = JSON.stringify([
+    props.teamId,
+    detail?.summary.instanceId,
+    detail?.summary.myAccountId,
+  ])
   return <Resources key={key} {...props} detail={detail} />
 }
 
 function Resources({
-  teamId, initialProjectId, detail,
+  teamId,
+  initialProjectId,
+  detail,
 }: TeamResourcesPageProps & { detail: TeamDetailSnapshot | null }) {
   const loaded = useTeamsStore((s) => s.loaded)
   const { t } = useTeamWorkspaceText(detail?.summary.company === false)
@@ -89,7 +95,12 @@ function Resources({
           resourceId: editingResourceId,
         }
       : null,
-    { name: source?.name ?? '', kind: source?.kind ?? 'skill', summary: '', body: source?.body ?? '' },
+    {
+      name: source?.name ?? '',
+      kind: source?.kind ?? 'skill',
+      summary: '',
+      body: source?.body ?? '',
+    },
   )
   const { name, summary = '', body = '', kind = 'skill' } = draft.values
   const [editorTab, setEditorTab] = useState<'edit' | 'preview' | 'diff'>('edit')
@@ -238,6 +249,8 @@ function Resources({
       }
       draft.discard()
       setSource(undefined)
+    } catch {
+      setError(formatTeamError(t, 'service'))
     } finally {
       setBusy(null)
     }
@@ -280,6 +293,8 @@ function Resources({
         ],
       })
       if (!res.ok) setError(formatTeamError(t, res))
+    } catch {
+      setError(formatTeamError(t, 'service'))
     } finally {
       setBusy(null)
     }
@@ -305,6 +320,8 @@ function Resources({
         entries: remaining,
       })
       if (!res.ok) setError(formatTeamError(t, res))
+    } catch {
+      setError(formatTeamError(t, 'service'))
     } finally {
       setBusy(null)
     }
@@ -336,6 +353,8 @@ function Resources({
       setWithdrawing(null)
       setWithdrawReason('superseded')
       setWithdrawMode('block-new')
+    } catch {
+      setError(formatTeamError(t, 'service'))
     } finally {
       setBusy(null)
     }
@@ -379,6 +398,7 @@ function Resources({
           align="start"
           className="k-select--wide"
           label={t('teamWorkspace.resources.withdrawReasonLabel')}
+          disabled={busy !== null}
           value={withdrawReason}
           options={[
             { value: 'superseded', label: t('teamWorkspace.common.reasonSuperseded') },
@@ -391,9 +411,15 @@ function Resources({
       </div>
       <div className="yy-team-radio-group p-0!" role="radiogroup">
         {(['block-new', 'security-stop'] as const).map((mode) => (
-          <label key={mode} className="yy-team-radio-option" data-checked={withdrawMode === mode}>
+          <label
+            key={mode}
+            className="yy-team-radio-option"
+            data-disabled={busy !== null}
+            data-checked={withdrawMode === mode}
+          >
             <input
               type="radio"
+              disabled={busy !== null}
               checked={withdrawMode === mode}
               onChange={() => setWithdrawMode(mode)}
             />
@@ -408,7 +434,12 @@ function Resources({
         ))}
       </div>
       <div className="yy-team-buttons justify-end">
-        <Button size="sm" variant="secondary" onClick={() => setWithdrawing(null)}>
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={busy !== null}
+          onClick={() => setWithdrawing(null)}
+        >
           {t('teamWorkspace.common.cancel')}
         </Button>
         <Button size="sm" disabled={blocked || busy !== null} onClick={() => void handleWithdraw()}>
@@ -427,7 +458,7 @@ function Resources({
           <SettingSelect
             label={t('teamWorkspace.resources.scopeLabel')}
             value={selectedProjectId ?? ''}
-            disabled={busy === 'publish'}
+            disabled={busy !== null}
             options={[
               { value: '', label: t('teamWorkspace.resources.scopeTeam') },
               ...detail.projects.map((p) => ({
@@ -774,7 +805,7 @@ function Resources({
                       <Button
                         size="sm"
                         variant="secondary"
-                        disabled={blocked}
+                        disabled={blocked || busy !== null}
                         onClick={() => {
                           setWithdrawing(res)
                           setWithdrawReason('superseded')
