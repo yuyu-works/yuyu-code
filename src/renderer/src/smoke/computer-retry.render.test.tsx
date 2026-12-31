@@ -1769,7 +1769,15 @@ describe.each(['window', 'web', 'pane'] as const)('reconnecting in the %s', (sur
         // Thumbnail generation copies the visible canvas into an offscreen one.
         const paints = () => t.drawImage.mock.calls.filter(([source]) => source !== canvas)
         expect(paints()).toHaveLength(1)
-        act(() => setRemoteDesktopLastFrame(hostId, 'Remote', 'data:image/jpeg;base64,AA=='))
+        const original = 'data:image/jpeg;base64,AA=='
+        const blank = 'data:image/jpeg;base64,AQ=='
+        if (thumbnail) {
+          expect(thumbnail).toHaveBeenLastCalledWith(original)
+          vi.mocked(HTMLCanvasElement.prototype.toDataURL).mockImplementation(() =>
+            t.clearRect.mock.calls.length ? blank : original,
+          )
+        }
+        act(() => setRemoteDesktopLastFrame(hostId, 'Remote', original))
         expect(current().lastFrameDataUrl).toBeTruthy()
         const locked = state !== 'unlocked'
         if (locked) {
@@ -1804,6 +1812,7 @@ describe.each(['window', 'web', 'pane'] as const)('reconnecting in the %s', (sur
           expect(paints()).toHaveLength(1)
           expect(t.view.container.querySelector('.k-rd-poster')).toBeNull()
           expect(current()).toMatchObject({ hasFirstFrame: false, heldFrame: !locked })
+          if (thumbnail) expect(thumbnail).toHaveBeenLastCalledWith(locked ? blank : original)
           if (locked) expect(current().lastFrameDataUrl).toBeNull()
           else expect(t.clearRect).not.toHaveBeenCalled()
         }

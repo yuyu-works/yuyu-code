@@ -356,6 +356,14 @@ export function lockedPicture(entry: ManagedSession, afterSeq: number): Partial<
   }
 }
 
+/** Clear a covered canvas before the window switches to its reconnecting view. */
+export function reconnectingPicture(entry: ManagedSession): Partial<LiveSnapshot> {
+  const { locked, hasFirstFrame, heldFrame } = entry.snapshot
+  if (locked !== 'dark') return { heldFrame: hasFirstFrame || heldFrame }
+  entry.sink?.cover?.()
+  return { heldFrame: false, lastFrameDataUrl: null }
+}
+
 export function closeDecoder(entry: ManagedSession): void {
   const decoder = entry.decoder
   entry.decoder = null

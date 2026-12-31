@@ -17,6 +17,7 @@ import {
   closeDecoder,
   fitCanvas,
   lockedPicture,
+  reconnectingPicture,
   syncNativeCursor,
   pictureSuspended,
   waitingForPicture,
@@ -820,7 +821,7 @@ function teardownTransport(entry: ManagedSession, notifyRemoteClose: boolean): v
   }
 }
 
-/** Opens a picture again whose line broke. Until it is there, the window keeps the last one. */
+/** Keep the last visible picture while reopening a broken line. */
 function comeBack(entry: ManagedSession, immediate = false): void {
   entry.returning = true
   commitSnapshot(entry, {
@@ -828,7 +829,7 @@ function comeBack(entry: ManagedSession, immediate = false): void {
     relayConsent: undefined,
     phase: 'reconnecting',
     ...updatePrivacy(entry, { type: 'reconnecting' }),
-    heldFrame: entry.snapshot.hasFirstFrame || entry.snapshot.heldFrame,
+    ...reconnectingPicture(entry),
     hasFirstFrame: false,
     fps: 0,
     rttMs: null,
