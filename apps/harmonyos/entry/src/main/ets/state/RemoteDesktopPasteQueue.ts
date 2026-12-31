@@ -63,14 +63,6 @@ export class RemoteDesktopPasteQueue {
     return this.waiting.some(item => item.kind === 'paste' && item.image());
   }
 
-  // A local paste advances the transfer ID without retiring later taps.
-  // A remote clipboard change or a cancellation still invalidates them.
-  advance(previous: number, revision: number): void {
-    for (const item of this.waiting) {
-      if (item.kind === 'paste' && item.revision === previous) item.revision = revision;
-    }
-  }
-
   input(value: RemoteDesktopInputEvent): void {
     const event = sanitizeRemoteDesktopInputEvent(value);
     if (!event) return;

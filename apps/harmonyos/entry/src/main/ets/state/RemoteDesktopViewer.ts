@@ -1156,8 +1156,8 @@ export class RemoteDesktopViewer {
     if (revision === undefined || this.images.revision === revision) this.images.cancel();
   }
 
-  private resetClipboard(): void {
-    this.images.reset();
+  private resetClipboard(scope: 'current' | 'all' = 'all'): void {
+    this.images.reset(scope);
     this.resetText();
   }
 
@@ -1268,10 +1268,8 @@ export class RemoteDesktopViewer {
             this.output.clipboardNotice('imageFailed');
             continue;
           }
-          const previous = this.images.revision;
           this.images.paste(data.change, data.image, next.target, next.revision,
             () => this.send(this.writeInput(toolbarMacro(next.platform, 'KeyV'))));
-          queue.advance(previous, this.images.revision);
         } else if (current() && data.keyboardDenied) {
           if (next.target !== this.images.target) continue;
           const change = this.output.clipboardChange?.();
@@ -1304,9 +1302,7 @@ export class RemoteDesktopViewer {
         await this.writeInput(event);
       }
     } else if (session) {
-      const previous = this.images.revision;
-      this.resetClipboard();
-      this.pasting?.advance(previous, this.images.revision);
+      this.resetClipboard('current');
       const revision = this.clipboardRevision;
       for (const part of paste) {
         if (!current()) return;

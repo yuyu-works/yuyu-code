@@ -1373,17 +1373,19 @@ for (const end of ['new', 'same', 'blur', 'switch', 'text']) {
 }
 
 test('a later image read can replace an earlier offer but cannot revive a cancelled queue', async t => {
-  for (const cancel of [false, true]) {
+  for (const first of ['offered', 'failed', 'cancelled', 'remote']) {
     const f = await desktop(t);
     const a = Promise.withResolvers(), b = Promise.withResolvers();
     f.viewer.paste('darwin', () => a.promise);
     f.viewer.paste('darwin', () => b.promise);
-    if (cancel) f.viewer.cancelImage();
-    a.resolve(local(1));
+    if (first === 'cancelled') f.viewer.cancelImage();
+    if (first === 'remote') await f.write(offer(42));
+    a.resolve(first === 'failed' ? { ...local(1), image: async () => undefined } : local(1));
     await setImmediate();
     b.resolve(local(2, largerPng()));
     await setImmediate();
-    assert.deepEqual(f.frames(OFFER).map(frame => frame.value), cancel ? [] : [png.length, 11723]);
-    assert.equal(f.frames(CANCEL).length, cancel ? 0 : 1);
+    const sizes = first === 'offered' ? [png.length, 11723] : first === 'failed' ? [11723] : [];
+    assert.deepEqual(f.frames(OFFER).map(frame => frame.value), sizes, first);
+    assert.equal(f.frames(CANCEL).length, first === 'offered' ? 1 : 0);
   }
 });

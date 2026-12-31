@@ -79,6 +79,7 @@ export class DesktopClipboardImage implements DesktopClipSink {
   private both?: number;
   private offeredChange?: number;
   private generation = 0;
+  private retiredBefore = 0;
   private blurredAt = 0;
   private focus = 0;
   private unwatch?: () => void;
@@ -134,6 +135,7 @@ export class DesktopClipboardImage implements DesktopClipSink {
       (before !== undefined && this.destination.change() === before));
     imageQueue.cancel(this);
     this.generation++;
+    this.retiredBefore = this.generation;
     this.offeredChange = undefined;
     this.both = undefined;
     this.destination.invalidateText();
@@ -199,44 +201,46 @@ export class DesktopClipboardImage implements DesktopClipSink {
   paste(change: number | undefined, read: DesktopImageRead, target: number, revision: number,
     shortcut: () => void): void {
     const link = this.link;
-    if (!link || !this.active() || revision !== this.generation) return;
+    if (!link || !this.active() || revision < this.retiredBefore) return;
     if (change !== undefined && change === this.offeredChange) return;
     if (change && change === this.both) {
       if (target === this.focus) shortcut();
       return;
     }
-    this.cancel();
+    this.reset('current');
     this.destination.invalidateText();
-    this.both = undefined;
     const id = this.generation;
     const current = (): boolean => id === this.generation && this.active();
     this.offeredChange = change;
     this.progress(0);
     const failed = (): void => {
       if (!current()) return;
-      this.cancel();
+      this.cancel('current');
       this.destination.notice('imageFailed');
     };
     void this.process(async (): Promise<void> => {
       if (!current()) return;
       const image = await read(current);
       if (!current()) return;
-      if (image === 'large') { this.cancel(); this.large(); return; }
+      if (image === 'large') { this.cancel('current'); this.large(); return; }
       if (!image) { failed(); return; }
-      if (link.offer(image.bytes, true, () => target === this.focus) === undefined) this.cancel();
+      if (link.offer(image.bytes, true, () => target === this.focus) === undefined) this.cancel('current');
     }).then(started => {
-      if (!started && current()) this.cancel();
+      if (!started && current()) this.cancel('current');
     }).catch(failed);
   }
 
-  cancel(): void {
+  // Replacing a local copy or failing to decode it leaves later gestures valid.
+  // An explicit cancellation or an incoming copy retires their reads too.
+  cancel(scope: 'current' | 'all' = 'all'): void {
     this.generation++;
+    if (scope === 'all') this.retiredBefore = this.generation;
     this.link?.cancel();
     this.progress(null);
   }
 
-  reset(): void {
-    this.cancel();
+  reset(scope: 'current' | 'all' = 'all'): void {
+    this.cancel(scope);
     this.both = undefined;
   }
 }
