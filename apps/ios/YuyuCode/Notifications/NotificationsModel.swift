@@ -468,6 +468,7 @@ final class NotificationsModel {
         states[id] = nil
       }
       keepPushHosts()
+      app.agentInbox.syncClocks(app.hosts)
       await app.nextChange {
         for host in app.hosts { _ = host.clock.measured }
       }

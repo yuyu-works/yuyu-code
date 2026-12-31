@@ -153,6 +153,12 @@ final class AgentInboxStore {
 
   // MARK: - Sync & Live Events
 
+  /// Follow the current computer objects, including replacements with the same ID.
+  func syncClocks(_ hosts: [HostModel]) {
+    let offsets = Dictionary(hosts.map { ($0.id, $0.clock.offset) }, uniquingKeysWith: { first, _ in first })
+    if offsets != state.clockOffsets { state.clockOffsets = offsets }
+  }
+
   private func offlineReads(_ id: String) -> InboxReadCache? {
     guard let app, !app.isSample else { return nil }
     return InboxReadCache(site: app.account.scope.instanceKey, account: app.account.signedInId.value, hostId: id)
