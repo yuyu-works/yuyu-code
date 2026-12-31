@@ -77,6 +77,8 @@ export interface DirectDialOptions {
 export interface RelayDialOptions {
   /** Checked again after the socket opens, immediately before sending the credential. */
   canSend?: () => boolean;
+  /** Resolve a rotation on this socket, without giving an owner relay a credential. */
+  credential?: () => string | null;
   timeoutMs?: number;
   signal?: CancelSignal;
   /** Official SPKI pin from a verified signed region list (allows scoped relay token). */

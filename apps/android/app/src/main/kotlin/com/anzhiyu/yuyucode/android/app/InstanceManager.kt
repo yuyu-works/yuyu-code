@@ -180,7 +180,8 @@ class InstanceScope internal constructor(
      * [keepSignIn] is for a new scope of the same server, which goes on with the same sign-in.
      */
     suspend fun deactivateForSwitch(keepSignIn: Boolean = false, onSignedOut: () -> Unit = {}) {
-        runCatching { regions.setActive(false) }
+        // The account below retires the grant on a server change, but keeps it on a scope rebuild.
+        runCatching { regions.setActive(false, keepRelay = true) }
         runCatching { regions.setForeground(false) }
         runCatching { siteIcons.clear() }
         if (instance.isSelfHosted && !keepSignIn) deviceCache.clearUsage()
@@ -355,6 +356,12 @@ class InstanceManager(
     }
 
     /** Builds a fully isolated [InstanceScope] bound strictly to [instance]. */
+    private val bootCount by lazy {
+        runCatching {
+            android.provider.Settings.Global.getInt(context.contentResolver, android.provider.Settings.Global.BOOT_COUNT)
+        }.getOrNull()
+    }
+
     fun createScope(instance: ServerInstance): InstanceScope {
         val layout = layoutFor(instance.key)
         layout.ensurePrivateDirectories()
@@ -462,7 +469,11 @@ class InstanceManager(
 
         val account = YuyuAccount(
             service = accountService,
-            store = AccountStore(secretStore, voiceSecrets) {
+            store = AccountStore(
+                secretStore,
+                voiceSecrets,
+                relayVault = if (instance.isSelfHosted) null else vaultFactory.relayStoreFor(layout),
+            ) {
                 resetVoiceEngine()
             },
             clientProvider = {
@@ -560,10 +571,14 @@ class InstanceManager(
             ),
             file = layout.relayRegionsFile,
             accessToken = { refused -> account.accessToken(refused) },
-            exchangeRelayToken = { account.relayToken(rd = true) },
+            exchangeRelayToken = { account.relayToken() },
+            exchangeRdToken = { account.relayToken(rd = true) },
             fetcher = guardedRelayFetcher,
             rdAccount = { (account.status.value as? AccountStatus.SignedIn)?.account?.profile?.id },
             accountSession = { account.sessionGeneration },
+            relayAccount = account,
+            elapsedMs = SystemClock::elapsedRealtime,
+            bootId = { bootCount },
             initialPreference = initialRelayPreferenceProvider(),
             readRelayRest = { relayPrefs.getString("relayRest", null) },
             writeRelayRest = { relayPrefs.edit().putString("relayRest", it).apply() },

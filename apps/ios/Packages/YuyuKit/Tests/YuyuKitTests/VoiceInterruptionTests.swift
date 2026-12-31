@@ -246,8 +246,7 @@ import Testing
     let target = DraftStore.VoiceTarget.session("thread", on: "host")
     let capture = try #require(store.voiceDraft(target, owner: account.pairingAccount, text: "", caret: 0))
     for id in ["account-b", "account-a"] {
-      setup.service.state.withLock { $0.id = id }
-      try #require(await account.check().account?.profile.id == id)
+      try await setup.changeProfile(to: id, on: account)
     }
     #expect(!capture.belongs(to: account.pairingAccount))
     let receipt = try #require(capture.keep("heard"))
@@ -282,13 +281,11 @@ import Testing
     let target = BotFirstMessageTarget(hostId: "host", botId: "bot", chatId: "chat")
     let address = try #require(
       store.voiceDraft(.session(target.draftKey, on: target.hostId), owner: account.pairingAccount, text: "", caret: 0))
-    setup.service.state.withLock { $0.id = "account-b" }
-    _ = await account.check()
+    try await setup.changeProfile(to: "account-b", on: account)
     let receipt = try #require(address.keep("first words"))
     #expect(await receipt.value)
     #expect(store.draft(target.draftKey, on: target.hostId)?.text != "first words")
-    setup.service.state.withLock { $0.id = "account-a" }
-    _ = await account.check()
+    try await setup.changeProfile(to: "account-a", on: account)
     let draft = try #require(store.draft(target.draftKey, on: target.hostId, opening: true))
     #expect(draft.text == "first words")
     #expect(draft.firstMessage == nil)

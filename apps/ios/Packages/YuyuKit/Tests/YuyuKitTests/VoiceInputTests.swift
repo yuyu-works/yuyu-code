@@ -736,11 +736,9 @@ private final class FakeVolcengineWebSocketServer: Sendable {
         pcmAudio: VolcengineTestAudio.generateSamplePcm(durationMs: 2400))
     }
     try await waitFor { heard.withLock { $0 } == "partial" && test.captured.frames.count >= 2 }
-    setup.service.state.withLock { $0.id = "account-b" }
-    try #require(await account.check().account?.profile.id == "account-b")
+    try await setup.changeProfile(to: "account-b", on: account)
     #expect(!owner.isCurrent)
-    setup.service.state.withLock { $0.id = "account-a" }
-    try #require(await account.check().account?.profile.id == "account-a")
+    try await setup.changeProfile(to: "account-a", on: account)
     #expect(owner !== account.pairingAccount)
     #expect(!owner.allowsCloudVoice)
     try await client.appendPcm(pcm)

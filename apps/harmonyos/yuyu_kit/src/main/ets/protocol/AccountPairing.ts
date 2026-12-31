@@ -15,7 +15,7 @@ import type { DiscoveryPairGroup, DiscoveryTranscript, GroupTranscriptInput } fr
 import { DISCOVER_PROLOGUE, groupCodeOf, pairCode, pairCommit } from './Discovery';
 import { isOwnRelayDiscoveredHost } from './AccountDevices';
 import type { AccountHost, AccountHostRelay } from './AccountDevices';
-import { HostClosedError, dialRelays, RelayDialCancelledError, waitForRelayToken } from './RelayDial';
+import { HostClosedError, dialRelays, RelayDialCancelledError, RelayDialCredentials, waitForRelayToken } from './RelayDial';
 import type { RelayAttempt, RelayCredentialCheck, RelayEndpoint } from './RelayDial';
 import { parseHostWelcome } from './HostConnection';
 import { isRelayHostId, parseHttpOrigin, RELAY_STAGGER_MS, RELAY_URL, trustedRelay } from './Relay';
@@ -644,22 +644,27 @@ export async function dialAccountHost(
     return value;
   };
   const token = await credential('');
+  let rejectedToken = token;
   const attempt = async (usedToken: string): Promise<{ transport: FrameTransport; origin: string }> => {
-    const check = options.relayCredentialCheck?.(usedToken);
+    const grants = new RelayDialCredentials(usedToken, options.relayCredentialCheck?.(usedToken));
     const result = await dialRelays({
       endpoints,
       timeoutMs: remaining(),
       staggerMs: stagger,
       signal: options.signal,
-      credentialRefused: check?.refused,
+      credentialRefused: (target: RelayEndpoint): void => {
+        grants.refuse(target);
+        rejectedToken = grants.rejected ?? usedToken;
+      },
       open: (endpoint: RelayEndpoint, signal: CancelSignal): Promise<FrameTransport> => {
-        const canSend = (): boolean => check?.canSend(endpoint.origin) !== false &&
+        const canSend = (): boolean => grants.value(endpoint) !== null &&
           (!endpoint.pin || !options.getRelayPin || options.getRelayPin(endpoint.origin) === endpoint.pin);
         if (!canSend()) throw new RelayDialCancelledError();
         return dialer.dialRelay(endpoint.origin, host.relayId, usedToken, undefined, undefined, {
           timeoutMs: remaining(),
           signal,
           canSend,
+          credential: (): string | null => grants.value(endpoint),
           officialPin: endpoint.pin ?? undefined,
         });
       },
@@ -690,8 +695,8 @@ export async function dialAccountHost(
     firstFailure = error.failure;
   }
   // Every relay refused the token (4401 unauthorized or 4403 forbidden): one retry with a fresh one.
-  const fresh = await credential(token);
-  if (fresh === token) {
+  const fresh = await credential(rejectedToken);
+  if (fresh === rejectedToken) {
     throw new AccountPairingUnreached(firstFailure);
   }
   return attempt(fresh);

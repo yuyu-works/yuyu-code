@@ -374,7 +374,7 @@ public struct AccountService: Sendable {
     _ = try await send(request, path: "/api/v1/me/clients/current")
   }
 
-  /// A relay token for the access token: only the relays take it, and only for about an hour, so
+  /// A relay token for the access token: only the relays take it, so
   /// the relays never hold anything that can act on the account.
   public func relayToken(_ accessToken: String, remoteDesktop: Bool = false) async throws -> RelayToken {
     let url = base.appending(path: "api/v1/relay/token")
@@ -382,8 +382,9 @@ public struct AccountService: Sendable {
       url: remoteDesktop ? url.appending(queryItems: [URLQueryItem(name: "rd", value: "1")]) : url)
     request.httpMethod = "POST"
     request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
-    let body = try await send(request, path: "/api/v1/relay/token")
+    let (body, response) = try await sendResponse(request, path: "/api/v1/relay/token")
     guard let token = body?["token"]?.stringValue, (1...Relay.maxAccessToken).contains(token.utf8.count),
+      remoteDesktop || !token.hasPrefix("kr2."),
       let expiresAt = body?["expiresAt"]?.intValue, expiresAt >= 0
     else { throw unexpected("/api/v1/relay/token") }
     let parsedGroups =
@@ -391,11 +392,21 @@ public struct AccountService: Sendable {
       ?? Relay.parseRelayGroups(body?["relay_groups"])
       ?? Relay.relayTokenGroups(token)
     let groups = parsedGroups.flatMap { $0.isEmpty ? nil : $0 }
-    return RelayToken(
-      token: token,
-      expiresAt: Date(timeIntervalSince1970: Double(expiresAt) / 1000),
+    let serverDate = remoteDesktop ? nil : Self.httpDate(response.value(forHTTPHeaderField: "Date"))
+    let received = remoteDesktop ? nil : (serverDate ?? now())
+    let expiry = Date(timeIntervalSince1970: Double(expiresAt) / 1000)
+    var grant = RelayToken(
+      token: token, expiresAt: expiry,
+      validUntil: RelayToken.deadline(body?["validUntil"], expiry: expiry, received: received),
       relayGroups: groups,
-      nodeTokens: RelayToken.nodeTokens(body?["nodeTokens"]))
+      nodeTokens: RelayToken.nodeTokens(body?["nodeTokens"], received: received, remoteDesktop: remoteDesktop))
+    if !remoteDesktop {
+      grant.emptyNodeList = body?["nodeTokens"]?.objectValue?.isEmpty ?? (body?["nodeTokens"] == nil)
+      if grant.validUntil != nil || grant.nodeTokens.values.contains(where: { $0.validUntil != nil }) {
+        grant.serverDate = serverDate
+      }
+    }
+    return grant
   }
 
   /// The active app language as an `Accept-Language` tag (`zh-CN` or `en`).
@@ -508,9 +519,34 @@ public struct AccountService: Sendable {
     return try await send(request, path: path)
   }
 
+  private static func httpDate(_ value: String?) -> Date? {
+    guard let value else { return nil }
+    let format = DateFormatter()
+    format.locale = Locale(identifier: "en_US_POSIX")
+    format.timeZone = TimeZone(secondsFromGMT: 0)
+    format.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+    return format.date(from: value)
+  }
+
+  private func retryDelay(_ response: HTTPURLResponse, path: String) -> TimeInterval? {
+    guard let value = response.value(forHTTPHeaderField: "Retry-After") else { return nil }
+    if let seconds = TimeInterval(value) { return seconds.isFinite && seconds > 0 ? seconds : nil }
+    guard path == "/api/v1/relay/token", response.statusCode == 429, let until = Self.httpDate(value) else {
+      return nil
+    }
+    let delay = until.timeIntervalSince(Self.httpDate(response.value(forHTTPHeaderField: "Date")) ?? now())
+    return delay > 0 ? delay : nil
+  }
+
   /// The answer's JSON, nil for an empty one; any error the service gives as
   /// `AccountServiceError`, and no answer as `AccountNetworkError`.
   private func send(_ request: URLRequest, path: String, expectedStatus: Int? = nil) async throws -> JSONValue? {
+    try await sendResponse(request, path: path, expectedStatus: expectedStatus).0
+  }
+
+  private func sendResponse(_ request: URLRequest, path: String, expectedStatus: Int? = nil) async throws
+    -> (JSONValue?, HTTPURLResponse)
+  {
     var request = request
     request.setValue("application/json", forHTTPHeaderField: "Accept")
     request.timeoutInterval = Self.timeout
@@ -537,11 +573,15 @@ public struct AccountService: Sendable {
     if (200..<300).contains(response.statusCode) {
       if let expectedStatus, response.statusCode != expectedStatus { throw unexpected(path) }
       if !data.isEmpty && body?.objectValue == nil { throw unexpected(path) }
-      return body
+      return (body, response)
     }
     guard let code = body?["error"]?.stringValue, !code.isEmpty else {
-      throw AccountServiceError(
+      var error = AccountServiceError(
         unread: t("\(path) answered \(response.statusCode)"), status: response.statusCode)
+      if path == "/api/v1/relay/token", response.statusCode == 429 {
+        error.retryAfter = retryDelay(response, path: path)
+      }
+      throw error
     }
     // The report quota's error_description only spells out the code. Only message is localized.
     let description = code == "report_quota_exceeded" ? nil : body?["error_description"]?.stringValue
@@ -551,8 +591,7 @@ public struct AccountService: Sendable {
       reason: body?["reason"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 },
       devices: body?["devices"]?.intValue,
       maxDevices: body?["maxDevices"]?.intValue)
-    error.retryAfter = response.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init)
-      .flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+    error.retryAfter = retryDelay(response, path: path)
     error.serverTime = body?["serverTime"]?.intValue.map(Int64.init)
       .flatMap { ServerClock.plausible.contains($0) ? $0 : nil }
     error.minimumClientVersion =
@@ -594,42 +633,78 @@ final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
   }
 }
 
-/// A token only the relays take, in place of the access token, until `expiresAt`.
-public struct RelayToken: Hashable, Sendable {
+/// Renew at the usual time even when a relay accepts its credential for longer.
+public struct RelayToken: Hashable, Codable, Sendable, CustomStringConvertible {
+  public var description: String { "RelayToken" }
   public var token: String
   public var expiresAt: Date
+  public var validUntil: Date?
+  /// The account service's clock for the ordinary grant, when returned with a validity deadline.
+  var serverDate: Date?
+  /// An empty list on the wire differs from a nonempty list with no usable entries.
+  var emptyNodeList: Bool?
+  var deadline: Date { validUntil ?? expiresAt }
   /// Cloud relay groups authorized for this token (from response `relayGroups` or `kr1.` `g` claim).
   public var relayGroups: [RelayGroup]?
   /// The tokens one listed node alone takes each, by region id; `token` never goes to a node.
   public var nodeTokens: [String: NodeToken]
 
-  public struct NodeToken: Hashable, Sendable {
+  public struct NodeToken: Hashable, Codable, Sendable, CustomStringConvertible {
+    public var description: String { "NodeToken" }
     public var token: String
     public var expiresAt: Date
 
-    public init(token: String, expiresAt: Date) {
+    public var validUntil: Date?
+    var deadline: Date { validUntil ?? expiresAt }
+
+    public init(token: String, expiresAt: Date, validUntil: Date? = nil) {
+      self.validUntil = validUntil
       self.token = token
       self.expiresAt = expiresAt
     }
   }
 
+  static let maximumLife: TimeInterval = 24 * 60 * 60
+
+  static func deadline(_ value: JSONValue?, expiry: Date, received: Date?) -> Date? {
+    guard let received, let ms = value?.intValue else { return nil }
+    let date = Date(timeIntervalSince1970: Double(ms) / 1000)
+    return date >= expiry && date.timeIntervalSince(received) <= maximumLife ? date : nil
+  }
+
+  /// A desktop grant carries a generation that must never enter the ordinary credential store.
+  static func ordinaryNode(_ token: String, id: String) -> Bool {
+    guard token.hasPrefix("kr2.") else { return false }
+    let parts = token.dropFirst(4).split(separator: ".", omittingEmptySubsequences: false)
+    guard parts.count == 2, !parts[1].isEmpty, let payload = Data(base64URL: String(parts[0])),
+      let claims = try? JSONDecoder().decode(JSONValue.self, from: payload)
+    else { return false }
+    return claims["n"]?.stringValue == id && claims["rd"] == nil
+  }
+
   /// The node tokens of an answer; one that is not its node's own is left out.
-  static func nodeTokens(_ json: JSONValue?) -> [String: NodeToken] {
+  static func nodeTokens(_ json: JSONValue?, received: Date? = nil, remoteDesktop: Bool = false) -> [String: NodeToken]
+  {
     guard case .object(let entries)? = json else { return [:] }
     var kept: [String: NodeToken] = [:]
     for (id, entry) in entries where kept.count < RelayRegions.maxListed {
       guard RelayRegions.isRegionId(id), let token = entry["token"]?.stringValue,
         token.utf8.count <= Relay.maxAccessToken, let expiresAt = entry["expiresAt"]?.intValue,
-        Relay.nodeOfToken(token) == id
+        remoteDesktop ? Relay.nodeOfToken(token) == id : ordinaryNode(token, id: id)
       else { continue }
-      kept[id] = NodeToken(token: token, expiresAt: Date(timeIntervalSince1970: Double(expiresAt) / 1000))
+      let expiry = Date(timeIntervalSince1970: Double(expiresAt) / 1000)
+      kept[id] = NodeToken(
+        token: token, expiresAt: expiry,
+        validUntil: deadline(entry["validUntil"], expiry: expiry, received: received))
     }
     return kept
   }
 
   public init(
-    token: String, expiresAt: Date, relayGroups: [RelayGroup]? = nil, nodeTokens: [String: NodeToken] = [:]
+    token: String, expiresAt: Date, validUntil: Date? = nil, relayGroups: [RelayGroup]? = nil,
+    nodeTokens: [String: NodeToken] = [:]
   ) {
+    self.validUntil = validUntil
     self.nodeTokens = nodeTokens
     self.token = token
     self.expiresAt = expiresAt

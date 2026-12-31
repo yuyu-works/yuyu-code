@@ -620,6 +620,34 @@ class PairingAndDiscoveryTest {
     }
 
     @Test
+    fun `account discovery rechecks authorization after connecting and before writing headers`() = runBlocking {
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            server.soTimeout = 3_000
+            val received = AtomicReference<String?>("not connected")
+            val peer = thread(isDaemon = true) {
+                server.accept().use { socket ->
+                    socket.soTimeout = 3_000
+                    val line = socket.getInputStream().bufferedReader().readLine()
+                    received.set(line)
+                    if (line != null) {
+                        socket.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".toByteArray())
+                    }
+                }
+            }
+            // The initial permission to start the request does not survive the handshake.
+            val allowed = AtomicBoolean(true)
+            val result = Discovery.accountHosts(
+                endpoints = listOf(RelayEndpoint("http://127.0.0.1:${server.localPort}")),
+                token = "fixture", pairedPublicKeys = emptySet(), signedIn = true,
+                current = { allowed.getAndSet(false) },
+            )
+            peer.join(4_000)
+            assertEquals(AccountHosts.Unavailable, result)
+            assertNull(received.get())
+        }
+    }
+
+    @Test
     fun `missing discovery credentials use the current sign-in and never query own relays`() = runBlocking {
         val calls = AtomicInteger()
         val main = RelayEndpoint(Relay.MAIN)

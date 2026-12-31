@@ -1633,6 +1633,33 @@ test('dialRelays fails over immediately, staggers silent endpoints, cancels lose
   assert.equal(closedB, true);
 });
 
+test('dialRelays keeps a late credential refusal without changing the winner or reporting owner failures', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const official = { origin: MAIN, pin: null, sendsToken: true };
+  const sponsor = { origin: 'https://node.example', pin: 'node-pin', sendsToken: true, node: 'node' };
+  const own = { origin: 'https://own.example', pin: 'own-pin', sendsToken: false, own: true };
+  const winner = { origin: 'https://joined.example', pin: null, sendsToken: true };
+  for (const reason of ['unauthorized', 'forbidden', 'offline']) {
+    const replies = new Map([official, sponsor, own].map(endpoint => [endpoint, Promise.withResolvers()]));
+    const reports = [];
+    const joined = fakeTransport();
+    const result = dialRelays({
+      endpoints: [official, sponsor, own, winner], timeoutMs: 1000, staggerMs: 10,
+      open: endpoint => endpoint === winner ? Promise.resolve(joined) : replies.get(endpoint).promise,
+      credentialRefused: endpoint => reports.push([endpoint.origin, 'rejected']),
+      attempted: (origin, attempt) => reports.push([origin, attempt]),
+    });
+    for (let i = 0; i < 3; i++) t.mock.timers.tick(10);
+    assert.equal((await result).transport, joined);
+    for (const reply of replies.values()) reply.reject(new HostClosedError(reason));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(reports, [
+      [winner.origin, 'joined'],
+      ...(reason === 'offline' ? [] : [[official.origin, 'rejected'], [sponsor.origin, 'refusedNodeToken']]),
+    ]);
+  }
+});
+
 test('dialRelays verdict prefers forbidden > refusal > offline > unreachable and isolates own-relay 4403', async () => {
   const own = { origin: 'https://own.example', pin: null, sendsToken: false };
   const off1 = { origin: 'https://a.yuyu-code-relay.anzhiyu.com', pin: null, sendsToken: true };
@@ -3002,6 +3029,68 @@ test('a signed-in connection distinguishes token outages from sign-out', async (
     }, { onDisconnect() {}, onReceive() {}, onVerificationCode() {} });
     await assert.rejects(link.connect(host, deviceKey), signedIn ? /unreachable/i : /signed out/i);
   }
+});
+
+for (const pending of [true, false]) {
+  test(`a node with its own credential answers before a main token outage (pending=${pending})`, async t => {
+    const { HostConnection, host, deviceKey } = await connectionFixture();
+    const origin = 'https://203.0.113.21:7443';
+    const pin = encodeBase64Url(new Uint8Array(32).fill(9));
+    const token = 'kr2.' + encodeBase64Url(utf8Encode('{"n":"s-1"}')) + '.AA';
+    const renewal = Promise.withResolvers();
+    if (!pending) renewal.resolve(null);
+    const { calls, dialer } = dialerFixture(() => new HostClosedError('offline'));
+    const link = new HostConnection(dialer, {
+      getAccount: () => 'account',
+      prepareRelayToken: () => renewal.promise,
+      getSponsorNode: url => url === origin ? { id: 's-1', pin, token, independent: true } : null,
+      resolveRelayTargets: (_, options) => options.includeOfficial
+        ? [{ origin: MAIN, sendsToken: true, pin: null }, { origin, sendsToken: true, isSponsor: true, pin }] : [],
+    }, { onDisconnect() {}, onReceive() {}, onVerificationCode() {} });
+    t.after(() => link.disconnect());
+    const result = link.prepareRelay(host, deviceKey, { timeoutMs: 2000 }).catch(error => error);
+    await new Promise(resolve => setImmediate(resolve));
+    const beforeRenewal = calls.slice();
+    renewal.resolve(null);
+    const failure = await result;
+    assert.deepEqual(beforeRenewal, [{ origin, hostId: host.relay.id, token }]);
+    assert.equal(failure.reason, 'offline', 'the node answered, so a missing main token is not the failure');
+    assert.equal(calls.length, 1);
+  });
+}
+
+test('a silent independent node leaves time for exactly one main dial in the same round', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100000 });
+  const { HostConnection, host, deviceKey } = await connectionFixture();
+  const origin = 'https://203.0.113.21:7443';
+  const pin = encodeBase64Url(new Uint8Array(32).fill(9));
+  const token = 'kr2.' + encodeBase64Url(utf8Encode('{"n":"s-1"}')) + '.AA';
+  const calls = [];
+  const link = new HostConnection({
+    async dialRelay(url, _id, value, _drain, _pin, options) {
+      calls.push({ url, value, until: Date.now() + options.timeoutMs, signal: options.signal });
+      if (url === origin) return new Promise(() => {});
+      throw new HostClosedError('offline');
+    },
+  }, {
+    prepareRelayToken: async () => 'access',
+    relayCredentialCheck: () => ({ canSend: url => url === MAIN, refused() {} }),
+    getSponsorNode: url => url === origin ? { id: 's-1', pin, token, independent: true } : null,
+    resolveRelayTargets: (_, options) => options.includeOfficial
+      ? [{ origin: MAIN, sendsToken: true, pin: null }, { origin, sendsToken: true, isSponsor: true, pin }] : [],
+  }, { onDisconnect() {}, onReceive() {}, onVerificationCode() {} });
+  t.after(() => link.disconnect());
+  const pending = link.prepareRelay(host, deviceKey, { timeoutMs: 1000 }).catch(error => error);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls.map(call => call.url), [origin]);
+  t.mock.timers.tick(500);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls.map(call => [call.url, call.value]), [[origin, token], [MAIN, 'access']]);
+  assert.equal(calls[0].signal.aborted, false, 'the slow node can still join');
+  assert.ok(calls[1].until <= 101000);
+  t.mock.timers.tick(500);
+  assert.equal((await pending).reason, 'offline');
+  assert.equal(calls.length, 2);
 });
 
 test('a delayed relay rechecks authorization and never gets main-only access', async () => {
