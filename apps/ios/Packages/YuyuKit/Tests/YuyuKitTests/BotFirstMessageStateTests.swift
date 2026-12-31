@@ -166,6 +166,33 @@ struct BotFirstMessageStateTests {
   }
 
   @Test(arguments: [false, true])
+  func aModelPickInAnotherWindowDoesNotLoseTyping(pickFirst: Bool) throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = DraftStore(folder: folder)
+    let first = SessionDraft(text: "Sent", firstStart: .init(agentId: "codex", model: "original"))
+    let send = PendingSend(scope: mainTarget.botId, message: first.message, options: "original")
+    let base = first.sendingFirst(send).editingFirst(SessionDraft(text: "Draft"))
+    try #require(store.saveFirstDraft(base, for: mainTarget, replacing: SessionDraft(text: "")))
+    var picked = base
+    picked.firstStart = .init(agentId: "codex", model: "new")
+    var typed = base
+    typed.text += " continued"
+    typed.items = [.init(attachment: .init(id: "photo", type: "image", name: "photo.png"))]
+    for edit in pickFirst ? [picked, typed] : [typed, picked] {
+      try #require(store.saveFirstDraft(edit, for: mainTarget, replacing: base))
+    }
+    var stale = picked
+    stale.text = "Different text"
+    #expect(!store.saveFirstDraft(stale, for: mainTarget, replacing: picked))
+    store.flushNow()
+    let saved = DraftStore(folder: folder).draft(mainTarget.draftKey, on: mainTarget.hostId)
+    typed.firstStart = picked.firstStart
+    #expect(saved == typed)
+    #expect(saved?.firstMessage == first)
+  }
+
+  @Test(arguments: [false, true])
   func firstSendSurvivesEditingAndClearingBeforeRestart(clear: Bool) async throws {
     let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: folder) }
@@ -530,6 +557,33 @@ struct BotFirstMessageStateTests {
       id: id, name: "Mode", description: nil, category: .mode, type: "select", value: .string(values.first ?? ""),
       choices: values.map { ConfigOption.Choice(value: $0, name: $0) }, idleOnly: nil)
     return AgentOptions(agentId: agent, config: [option], remembered: [:], observedAt: 1)
+  }
+
+  @Test func restoredFirstStartRequiresTheCurrentModeAndCanRetryTheSameRequest() throws {
+    let json: JSONValue = [
+      "text": "Review", "items": [], "surfaces": [],
+      "firstStart": [
+        "agentId": "codex", "model": "custom", "effort": "high", "mode": "workspace-write", "modeOptionId": "access",
+      ],
+    ]
+    let draft = try json.decode(as: SessionDraft.self)
+    var state = BotFirstMessageState(target: mainTarget)
+    let bot = BotView(id: mainTarget.botId, name: "Dev", handle: "dev", agentId: "codex")
+    func send(_ editor: SessionDraft, modes: [String], after pending: PendingSend? = nil) -> PendingSend? {
+      state.beginFirstMessage(
+        for: mainTarget, bot: bot, start: editor.firstStart?.chatStart, hostVersion: "0.2.19",
+        agentOptions: [modeOptions("codex", modes, id: "access")], modeOptionId: editor.firstStart?.modeOptionId,
+        message: editor.message, after: pending, modeError: "Choose another permission mode")?.1
+    }
+    #expect(send(draft, modes: ["read-only"]) == nil)
+    #expect(state.sendError(for: mainTarget) == "Choose another permission mode")
+    let sent = try #require(send(draft, modes: ["workspace-write"]))
+    let expected = BotChatStart(agentId: "codex", model: "custom", effort: "high", mode: "workspace-write")
+    #expect(sent.options == PendingSend.fingerprint(expected))
+    let saved = try JSONValue(encoding: draft.sendingFirst(sent)).decode(as: SessionDraft.self)
+    state.switchTarget(to: mainTarget)
+    let original = try #require(saved.firstMessage)
+    #expect(send(original, modes: ["workspace-write"], after: saved.pending)?.requestId == sent.requestId)
   }
 
   @Test @MainActor func firstSendRequiresTheSelectedAgentsCurrentModeChoice() async throws {
