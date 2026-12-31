@@ -1696,13 +1696,15 @@ test('project titles offer search above six choices and keep the selected projec
   const type = text => all(drawer, 'TextInput')[0].onChange[0](text);
   type(' oThEr ');
   assert.doesNotMatch(textOn(drawer), /App|More|Test 1/);
-  const old = button(drawer, 'Other');
+  // The drawer's outer tap handler also contains all the labels in its content.
+  const otherRow = () => controls(drawer).findLast(row => row.label.includes('Other'));
+  const old = otherRow();
   type('missing');
   assert.match(textOn(drawer), /No results for/);
   old.press();
   assert.equal(page.activePath, '/app');
   type('Other');
-  button(drawer, 'Other').press();
+  otherRow().press();
   drawer.aboutToDisappear();
   assert.equal(page.activePath, '/other');
   assert.equal(screen.pickingProject, false);
