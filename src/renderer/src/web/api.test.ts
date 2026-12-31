@@ -1094,7 +1094,9 @@ describe('webApi avatars and resync recovery', () => {
       onClose: (listener: (error?: PortError) => void) => void closing.push(listener),
       cancel: async () => {},
     }
-    const api = webApi(createFakeLink(async () => null).link, fakeSettings, {
+    const { link, setState } = createFakeLink(async () => null)
+    setState({ kind: 'connected', welcome: { ...hostWelcome(), features: [DATA_LANE_FEATURE] } })
+    const api = webApi(link, fakeSettings, {
       id: 'host-1',
       address: null,
       known: { name: 'Mac', deviceName: 'Chrome' },
