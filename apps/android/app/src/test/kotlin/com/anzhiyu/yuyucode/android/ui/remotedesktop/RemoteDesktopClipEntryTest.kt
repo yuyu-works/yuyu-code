@@ -557,6 +557,61 @@ class RemoteDesktopClipEntryTest {
     }
 
     @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun deferredClicksKeepEarlierTextAndPasteKeysOnEitherSideOfTheTimer() = desktop { request ->
+        requireNotNull(request).accept()
+        DesktopClipPicture(controller.screenInput).use { picture ->
+            for (touch in listOf(false, true)) {
+                for (timerFirst in listOf(false, true)) {
+                    val blocked = CompletableDeferred<Unit>()
+                    val release = CompletableDeferred<Unit>()
+                    drain = { blocked.complete(Unit); release.await() }
+                    text = "before click"
+                    phone.stamp++
+                    if (touch) physical() else panel()
+                    until { blocked.isCompleted }
+                    denied = true
+                    physical()
+                    physical(action = KeyEvent.ACTION_UP)
+                    denied = false
+                    if (touch) picture.tap() else leftKey()
+                    fun expire() {
+                        picture.advance(350)
+                        ui.testScheduler.advanceTimeBy(350)
+                        ui.runCurrent()
+                    }
+                    if (timerFirst) expire()
+                    release.complete(Unit)
+                    assertEquals(text, nextControl().str("text"))
+                    expectInput(shortcutKey(RemoteDesktopShortcut.PASTE, false).press())
+                    if (!timerFirst) expire()
+                    if (touch) expectInput(MouseMove(0.5, 0.5))
+                    val point = if (touch) 0.5 else null
+                    expectInput(MouseButton(RemoteDesktopMouseButton.LEFT, RemoteDesktopMouseAction.CLICK, point, point))
+                    sendKey(RemoteKey("KeyC"))
+                    expectInput(Key("KeyC"))
+                }
+            }
+        }
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun liftedPictureTapMakesALoadingImageStoreOnlyBeforeTheClickFires() = desktop { request ->
+        val clip = requireNotNull(request).accept()
+        DesktopClipPicture(controller.screenInput).use { picture ->
+            loading = CompletableDeferred()
+            physical()
+            until { opens == 1 }
+            picture.tap()
+            assertTrue(controller.screenInput.finishPictureTap != null)
+            loading!!.complete(Unit)
+            assertEquals("clipboard.target", nextControl().str("type"))
+            assertEquals(0, expect(clip, 1, 1).getShort(2).toInt())
+        }
+    }
+
+    @Test
     fun returningFocusDoesNotReleaseQueuedPasteKeysOrText() = desktop { request ->
         requireNotNull(request).accept()
         sendKey(RemoteKey("KeyA"))

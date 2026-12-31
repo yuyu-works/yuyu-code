@@ -156,8 +156,11 @@ class RemoteDesktopClipboardShare(
     fun loseFocus() {
         focus++
         forgetPendingText()
-        images?.loseFocus()
+        cancelImagePaste()
     }
+
+    /** A pending click changes where an image would land. Earlier text and keys still precede it. */
+    fun cancelImagePaste() { images?.loseFocus() }
 
     fun cancelImage() { images?.cancel() }
 

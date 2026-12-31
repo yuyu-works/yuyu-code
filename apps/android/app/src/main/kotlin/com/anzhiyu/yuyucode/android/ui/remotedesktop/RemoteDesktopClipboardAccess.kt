@@ -11,7 +11,7 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
 
 internal class RemoteDesktopClipboardAccess(
     private val releaseInputs: () -> Unit,
-    val loseFocus: () -> Unit,
+    private val loseFocus: () -> Unit,
     private val interrupt: () -> Unit,
 ) : ViewTreeObserver.OnWindowFocusChangeListener {
     private var focused = true

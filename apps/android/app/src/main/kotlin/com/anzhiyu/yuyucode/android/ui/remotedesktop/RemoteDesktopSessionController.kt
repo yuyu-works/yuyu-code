@@ -251,7 +251,7 @@ internal class RemoteDesktopSessionController(
 
     val clipboardAccess = RemoteDesktopClipboardAccess(::releaseHeldInputs, { clipboard?.loseFocus() }) { clipboard?.interrupt() }
     val screenInput = RemoteDesktopInput(scope, { uiState.value.takesClicks }, ::sendScreenInput).apply {
-        onDeferredClick = clipboardAccess.loseFocus
+        onDeferredClick = { clipboard?.cancelImagePaste() }
     }
 
     private var lastKeyframeReqAtMs: Long? = null
