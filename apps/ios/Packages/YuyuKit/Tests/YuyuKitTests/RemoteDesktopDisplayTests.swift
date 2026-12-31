@@ -113,13 +113,28 @@ import Testing
     #expect(!screen.needsPicture)
   }
 
+  @Test(arguments: [false, true])
+  func earlyConfigCannotHideAnotherDisplaysPicture(alreadyShown: Bool) throws {
+    var screen = RemoteDesktopDisplaySwitch()
+    var gate = RemoteDesktopFrameGate()
+    let jpeg = gate.receive(try frame(0), display: screen, showingJPEG: false)
+    let old = try #require(jpeg)
+    if alreadyShown { screen.rendered() }
+    _ = gate.receive(try frame(1, kind: .config), display: screen, showingJPEG: alreadyShown)
+    if alreadyShown { gate.lost() }
+    let ready = screen.receive(
+      try binary("session.ready", index: 1, id: 5), foreground: true, earlyIndices: gate.earlyIndices)
+    #expect(ready.clearPicture && ready.armWatchdog && ready.requestPicture)
+    #expect(!screen.accepts(old) && screen.needsPicture)
+  }
+
   @Test func lateRepliesAndOtherScreensCannotUndoTheLatestSelection() throws {
     var screen = RemoteDesktopDisplaySwitch()
     var gate = RemoteDesktopFrameGate()
     let early = gate.receive(try frame(1, kind: .config), display: screen, showingJPEG: false)
     let config = try #require(early)
     let ready = screen.receive(
-      try binary("session.ready", index: 1, id: 5), foreground: true, lastFrameIndex: gate.lastFrameIndex)
+      try binary("session.ready", index: 1, id: 5), foreground: true, earlyIndices: gate.earlyIndices)
     #expect(!ready.clearPicture && screen.accepts(config))
     screen.begin(index: 0)
     let first = screen.generation

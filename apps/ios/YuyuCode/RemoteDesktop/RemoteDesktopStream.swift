@@ -1399,7 +1399,7 @@ final class RemoteDesktopStream {
     ):
       sharesClipboard = readyClipboard
       let update = displaySwitch.receive(
-        control, foreground: sceneActive && !pausedByScene, lastFrameIndex: gate.lastFrameIndex)
+        control, foreground: sceneActive && !pausedByScene, earlyIndices: gate.earlyIndices)
       if mode == .control && readyMode == .view && !update.releaseInput { releaseInput() }
       applyDisplaysUpdate(update, readyViewer: readyViewerId)
       if let readyMode { mode = readyMode }
@@ -1430,7 +1430,7 @@ final class RemoteDesktopStream {
 
     case .displaysChanged:
       let update = displaySwitch.receive(
-        control, foreground: sceneActive && !pausedByScene, lastFrameIndex: gate.lastFrameIndex)
+        control, foreground: sceneActive && !pausedByScene, earlyIndices: gate.earlyIndices)
       applyDisplaysUpdate(update)
 
     case .cursorState(let nextCursor):
@@ -2051,7 +2051,7 @@ final class RemoteDesktopStream {
     openBuffer.clear()
     acks.reset()
     ackScheduler.reset()
-    gate.lost()
+    gate = RemoteDesktopFrameGate()
     privacyTask?.cancel()
     privacy.reconnecting()
     countsClicks = false

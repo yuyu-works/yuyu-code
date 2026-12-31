@@ -1015,7 +1015,8 @@ public struct RemoteDesktopFrameGate: Sendable {
   }
 
   public private(set) var waitingForKey = true
-  public private(set) var lastFrameIndex: Int?
+  /// Configuration or a failed decode must not hide another display's queued or shown frame.
+  public private(set) var earlyIndices: Set<Int> = []
 
   public init() {}
 
@@ -1030,7 +1031,7 @@ public struct RemoteDesktopFrameGate: Sendable {
     _ frame: RemoteDesktopFrame, display: RemoteDesktopDisplaySwitch, showingJPEG: Bool
   ) -> Job? {
     guard display.accepts(frame) else { return nil }
-    lastFrameIndex = frame.displayIndex
+    if !display.hasTarget { earlyIndices.insert(frame.displayIndex) }
     // A skipped enqueue still reports a successful decode. The first H.264 image must actually
     // replace what is on screen, including a JPEG covering the video layer.
     return Job(
@@ -1055,7 +1056,6 @@ public struct RemoteDesktopFrameGate: Sendable {
   /// Marks decoder state lost (e.g. after a decode failure, resume, or display switch).
   public mutating func lost() {
     waitingForKey = true
-    lastFrameIndex = nil
   }
 }
 
