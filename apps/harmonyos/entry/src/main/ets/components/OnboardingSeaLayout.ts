@@ -51,7 +51,8 @@ export function computeSeaFrame(scene: SeaScene, stageW: number, stageH: number)
   const minCoverW = Math.max(w, h * SEA_ASPECT);
 
   if (scene === 'arrive') {
-    const width = minCoverW;
+    // Leave enough sea to the right of the boat to center it even in a wide, short card.
+    const width = Math.max(minCoverW, w * 0.5 / (1 - 0.663));
     const height = width / SEA_ASPECT;
     // Orange-sail paper boat sits at x = 0.663, sail tip y = 0.512, waterline y = 0.61.
     const x = clamp(w * 0.5 - width * 0.663, w - width, 0);
@@ -62,7 +63,7 @@ export function computeSeaFrame(scene: SeaScene, stageW: number, stageH: number)
   if (scene === 'light') {
     // Lighthouse at x = 0.159, white sailboat at x = 0.38, y = 0.55..0.59.
     // Width ~1.72x places the lighthouse near the left third and the white boat around 59%.
-    const width = Math.max(w * 1.72, minCoverW);
+    const width = Math.max(Math.min(w * 1.72, h * 6), minCoverW);
     const height = width / SEA_ASPECT;
     const x = clamp(w * 0.59 - width * 0.38, w - width, 0);
     const y = clamp(h * 0.635 - height * 0.57, h - height, 0);
@@ -71,7 +72,7 @@ export function computeSeaFrame(scene: SeaScene, stageW: number, stageH: number)
 
   if (scene === 'harbor') {
     // Five-boat harbor fleet spans x = 0.155..0.46 with the orange sail at x = 0.305, y = 0.53..0.573.
-    const width = Math.max(w * 1.67, minCoverW);
+    const width = Math.max(Math.min(w * 1.67, h * 5), minCoverW);
     const height = width / SEA_ASPECT;
     const x = clamp(w * 0.49 - width * 0.305, w - width, 0);
     const targetY = h < 200 ? h * 0.62 : h * 0.51;

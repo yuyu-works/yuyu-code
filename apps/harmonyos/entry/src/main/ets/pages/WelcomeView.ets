@@ -1,5 +1,5 @@
 // First-run onboarding aligned 1:1 with g13-system & iOS PR #222 + Duo foldable/tablet adaptation:
-// - Welcome stage (preserving exact LaunchSplash fox touchdown at 340 vp on phones; responsive on foldables/tablets)
+// - Welcome stage (340 vp on phones; responsive on foldables/tablets)
 // - Choose way: With a Kettu account (Free, 4 steps) vs Local (3 steps)
 // - Account route: Sign in / Device limit -> Add your computers (or Install guide) -> Notifications (4 of 4)
 // - Local route: Local network note -> Scan & paste (`Settings › Remote access › Add device`, `kettu pair`)
@@ -92,6 +92,7 @@ export struct WelcomeView {
 
   @State stageWidth: number = 360;
   @State viewportHeight: number = 840;
+  @State private pictureLimit: number = 340;
   @State bubbleWidth: number = 120;
   @State stepStack: WelcomeStageStep[] = ['welcome'];
   @State chosenWay: WelcomeWay | '' = '';
@@ -234,7 +235,7 @@ export struct WelcomeView {
   ];
 
   private welcomeStageHeight(): number {
-    return this.isCompactHeight() ? 220 : 340;
+    return this.isCompactHeight() ? Math.min(220, this.pictureLimit) : 340;
   }
 
   private compactStageHeight(base: number): number {
@@ -434,6 +435,8 @@ export struct WelcomeView {
         onEnable: (): void => { void this.enableNotificationsAndFinish(); },
         onAddServer: this.onOpenAddCompanyServer, onTeamInvite: this.onTeamInvite,
         heightVp: this.viewportHeight,
+        pictureLimit: this.pictureLimit,
+        onPictureLimit: (limit: number): void => { this.pictureLimit = limit; },
       }).onAreaChange((_old: Area, area: Area): void => { this.viewportHeight = Number(area.height); });
     } else {
       this.OriginalWelcome();
@@ -655,6 +658,9 @@ export struct WelcomeView {
     const padX = Math.max(20, Math.min(48, Math.round((w - 360) * 0.35 + 24)));
     const minLeft = this.isCompactHeight() ? 16 : Math.max(16, padX - 2) + TILE_SIZE + 12;
     const boatX = arriveBoatCenterX(w, this.welcomeStageHeight());
+    if (this.welcomeStageHeight() < 150 && boatX - width > 48) {
+      return Math.round(boatX - width - 40);
+    }
     const left = Math.max(minLeft, Math.round(boatX - width * 0.62));
     return Math.max(10, Math.min(left, w - width - 10));
   }
@@ -669,6 +675,7 @@ export struct WelcomeView {
       OnboardingSeaStage({
         scene: seaSceneForStep('welcome'),
         dark: this.isDark,
+        initialWidth: this.stageWidth,
         stageHeight: this.welcomeStageHeight(),
         alignContent: Alignment.TopStart,
       }) {
@@ -695,7 +702,8 @@ export struct WelcomeView {
           })
           .position({
             x: this.greetingLeft(),
-            y: Math.round(this.welcomeStageHeight() * (this.isCompactHeight() ? 0.24 : 0.33)),
+            y: this.isCompactHeight() ? Math.max(6, Math.round(this.welcomeStageHeight() * 0.4 - 38)) :
+              Math.round(this.welcomeStageHeight() * 0.29),
           });
       }
     }

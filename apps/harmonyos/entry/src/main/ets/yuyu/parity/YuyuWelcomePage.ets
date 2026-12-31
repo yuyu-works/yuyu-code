@@ -56,6 +56,9 @@ export struct YuyuWelcomePage {
   @Prop permissionGranted: boolean = false;
   @Prop permissionRequested: boolean = false;
   @Prop heightVp: number = 840;
+  @Prop pictureLimit: number = 340;
+  @State private pictureWidth: number = 0;
+  onPictureLimit: (limit: number) => void = () => {};
   @BuilderParam languageButton: () => void;
   @BuilderParam welcomeArt: () => void;
   @BuilderParam fields: () => void;
@@ -161,7 +164,7 @@ export struct YuyuWelcomePage {
   }
 
   private pictureHeight(): number {
-    if (this.heightVp < COMPACT_HEIGHT_MAX_VP) return 110;
+    if (this.heightVp < COMPACT_HEIGHT_MAX_VP) return Math.min(110, this.pictureLimit);
     switch (this.step()) {
       case 'choose': return TEAM_INSTANCES ? Math.min(165, Math.max(90, this.heightVp - 684)) : 165;
       case 'signIn': return 250;
@@ -181,19 +184,19 @@ export struct YuyuWelcomePage {
         this.welcomeArt();
       } else if (this.step() === 'choose') {
         OnboardingSeaStage({ scene: seaSceneForStep('choose'), dark: this.isDark,
-          stageHeight: this.pictureHeight(), alignContent: Alignment.TopStart,
+          initialWidth: this.pictureWidth, stageHeight: this.pictureHeight(), alignContent: Alignment.TopStart,
         }) {
           OnboardingChooseTiles({ stageHeight: this.pictureHeight(), dark: this.isDark, palette: this.palette });
         }
       } else if (this.step() === 'computers') {
         OnboardingSeaStage({ scene: seaSceneForStep('computers'), dark: this.isDark,
-          stageHeight: this.pictureHeight(), alignContent: Alignment.TopEnd,
+          initialWidth: this.pictureWidth, stageHeight: this.pictureHeight(), alignContent: Alignment.TopEnd,
         }) {
           OnboardingHarborTile({ stageHeight: this.pictureHeight(), dark: this.isDark, palette: this.palette });
         }
       } else {
         OnboardingSeaStage({ scene: seaSceneForStep(this.step()), dark: this.isDark,
-          stageHeight: this.pictureHeight(),
+          initialWidth: this.pictureWidth, stageHeight: this.pictureHeight(),
         }) {
           Stack() {
             YuyuIcon({ icon: this.pictureIcon(), iconSize: 31, tint: this.palette.ink });
@@ -206,7 +209,8 @@ export struct YuyuWelcomePage {
     }
     .width('100%').borderRadius(28).clip(true).border({ width: 0.5, color: this.palette.line })
     .shadow({ radius: 18, color: this.isDark ? '#24000000' : '#101E325A', offsetY: 10 })
-    .margin({ bottom: 26 });
+    .margin({ bottom: 26 })
+    .onAreaChange((_old: Area, area: Area): void => { this.pictureWidth = Number(area.width) - 1; });
   }
 
   private positionInWay(): number {
@@ -386,7 +390,11 @@ export struct YuyuWelcomePage {
       ForEach([this.step()], (_step: WelcomeStageStep) => {
         Scroll() {
           this.Contents();
-        }.width('100%').layoutWeight(1).align(Alignment.Center).scrollBar(BarState.Off);
+        }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
+        .onAreaChange((_old: Area, area: Area): void => {
+          // Leave the top padding and a gap above the actions, even when their text wraps.
+          this.onPictureLimit(Math.max(84, Math.floor(Number(area.height)) - 14 - 8));
+        });
         Scroll() {
           this.Actions();
         }.width('100%').constraintSize({ maxHeight: '45%' }).scrollBar(BarState.Auto);

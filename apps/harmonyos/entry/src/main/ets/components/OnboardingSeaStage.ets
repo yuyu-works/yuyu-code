@@ -28,6 +28,7 @@ export struct OnboardingSeaStage {
   @Prop @Watch('reframe') scene: SeaScene = 'calm';
   @Prop dark: boolean = false;
   @Prop @Watch('reframe') stageHeight: number = 340;
+  @Prop initialWidth: number = 0;
   @Prop alignContent: Alignment = Alignment.Center;
   @BuilderParam content: () => void = this.emptyContent;
   @State private measuredW: number = 0;
@@ -39,6 +40,14 @@ export struct OnboardingSeaStage {
 
   @Builder
   emptyContent() {
+  }
+
+  aboutToAppear(): void {
+    // A new step shares the previous card's width. Avoid painting a centered cover crop first.
+    if (this.initialWidth > 0) {
+      this.measuredW = this.initialWidth;
+      this.reframe();
+    }
   }
 
   private reframe(): void {
