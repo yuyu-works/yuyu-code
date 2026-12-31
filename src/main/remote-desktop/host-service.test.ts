@@ -8432,6 +8432,38 @@ describe('media controls on the video port', () => {
     },
   )
 
+  it.each(['none', 'asleep', 'restored', 'denied'] as const)(
+    'rechecks a sleeping Mac after the last display goes away (%s)',
+    async (outcome) => {
+      const t = await openPictureViewer()
+      t.sleep()
+      t.displays(false)
+      t.handle.emitControl({ type: 'capture.paused', reason: 'waiting' })
+      t.handle.emitControl({ type: 'notice', code: 'display_waiting', message: '' })
+      if (outcome === 'asleep') t.inspectDisplayState.mockResolvedValue('asleep')
+      const causes = () =>
+        t
+          .notices()
+          .map((n) => n.code)
+          .filter((c) => c !== 'display_waiting')
+      await vi.advanceTimersByTimeAsync(3499)
+      expect(causes()).toEqual(['display_asleep'])
+      if (outcome === 'restored') t.displays(true)
+      if (outcome === 'denied') {
+        t.bridge.state.permissions.screenRecording = false
+        t.handle.emitControl({ type: 'notice', code: 'permission_lost', message: 'Denied' })
+      }
+      await vi.advanceTimersByTimeAsync(1)
+      if (outcome === 'none') {
+        expect(causes()).toEqual(['display_asleep', 'no_active_display'])
+        await t.key()
+        expect(t.wakeDisplay).not.toHaveBeenCalled()
+      } else if (outcome === 'denied')
+        expect(causes()).toEqual(['display_asleep', 'permission_lost'])
+      else expect(causes()).toEqual(['display_asleep'])
+    },
+  )
+
   it('keeps a permission notice when a Mac also reports zero displays', async () => {
     const t = await openPictureViewer()
     t.bridge.state.permissions.screenRecording = false

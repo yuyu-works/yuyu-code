@@ -6,9 +6,11 @@ const asleep = 'Host display is asleep and could not be woken.'
 
 export async function missingDisplay(inspect?: DisplayStateInspector) {
   const state = inspect && (await Promise.resolve(inspect(0)).catch(() => 'unknown'))
-  return state === 'asleep'
-    ? (['display_asleep', asleep] as const)
-    : (['no_active_display', 'No active display is available on the host computer.'] as const)
+  return {
+    code: state === 'asleep' ? 'display_asleep' : 'no_active_display',
+    message: state === 'asleep' ? asleep : 'No active display is available on the host computer.',
+    empty: state === 'none',
+  } as const
 }
 
 export class NoPicture {
@@ -24,8 +26,8 @@ export class NoPicture {
     private readonly send: (code: RemoteDesktopNoticeCode, message: string) => void,
   ) {}
 
-  get hasDisplayCause(): boolean {
-    return this.denied || this.asleep
+  ignoreProbe(confirmedEmpty: boolean): boolean {
+    return this.denied || (this.asleep && !confirmedEmpty)
   }
 
   cancel(): void {
@@ -49,7 +51,7 @@ export class NoPicture {
 
   notice(code: RemoteDesktopNoticeCode, message: string, capturePause = false): void {
     if (code === 'display_waiting') {
-      if (this.timer || this.hasDisplayCause || this.locked || !this.available()) return
+      if (this.timer || this.denied || this.asleep || this.locked || !this.available()) return
       // Keep the handle until recovery so another wait cannot repeat the notice.
       this.timer = setTimeout(() => {
         if (this.available()) this.send('capture_failed', '')

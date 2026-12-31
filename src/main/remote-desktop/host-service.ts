@@ -4364,7 +4364,7 @@ export class RemoteDesktopHostService {
 
     const permsOk = freshState.permissions.screenRecording && freshState.permissions.accessibility
     if (permsOk && freshState.displays.length === 0) {
-      const [code, message] = await missingDisplay(this.inspectDisplayState)
+      const { code, message } = await missingDisplay(this.inspectDisplayState)
       if (!this.disposed && !viewer.closing && !this.pluginState.displays.length)
         this.emitNoticeToViewer(viewer, code, message)
     } else this.emitNoticeToViewer(viewer, 'permission_lost', originalMessage)
@@ -4390,14 +4390,14 @@ export class RemoteDesktopHostService {
     if ((!mac && this.platform !== 'win32') || this.disposed || this.noActiveDisplayTimer) return
     if (![...this.viewers.values()].some((v) => !v.noActiveDisplayNotified)) return
     const timer = setTimeout(async () => {
-      const [code, message] = await missingDisplay(mac ? this.inspectDisplayState : undefined)
+      const result = await missingDisplay(mac ? this.inspectDisplayState : undefined)
       if (this.noActiveDisplayTimer !== timer) return
       this.noActiveDisplayTimer = null
       if (this.disposed || this.pluginState.displays.length > 0) return
-      for (const viewer of this.viewers.values()) {
-        if (viewer.noActiveDisplayNotified || viewer.closing || viewer.noPicture?.hasDisplayCause)
+      for (const v of this.viewers.values()) {
+        if (v.noActiveDisplayNotified || v.closing || v.noPicture?.ignoreProbe(result.empty))
           continue
-        this.emitNoticeToViewer(viewer, code, message)
+        this.emitNoticeToViewer(v, result.code, result.message)
       }
     }, NO_ACTIVE_DISPLAY_CONFIRM_MS)
     this.noActiveDisplayTimer = timer
