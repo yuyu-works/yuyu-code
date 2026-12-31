@@ -76,20 +76,16 @@ export function createShortcutList(
   async function save(edit: Edit, base: List, key: string, local: boolean) {
     const id = ++revision
     store.setState({ saving: true, error: undefined })
-    if (typeof scope === 'function') {
-      try {
+    try {
+      if (typeof scope === 'function') {
         const value = await source.get()
         const owner = await scope()
         if (id !== revision) return
+        if (owner === undefined) throw new Error('Shortcut account unavailable')
         if (owner !== key) return store.setState({ scope: owner, error: 'read' }, true)
         base = read(value, key)
         local = value === undefined
-      } catch {
-        if (id === revision) store.setState({ error: 'read' }, true)
-        return
       }
-    }
-    try {
       const next = apply(base, edit)
       if (next.length > MAX_SHORTCUTS) throw new Error('Shortcut list is full')
       if (local) localStorage.setItem(key, JSON.stringify({ [os]: next }))

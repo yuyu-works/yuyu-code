@@ -259,7 +259,7 @@ export function ShortcutEditor({
   if (!os) return null
   const available = SHORTCUT_IDS.filter((id) => !items.some((item) => item.id === id))
   const full = items.length >= MAX_SHORTCUTS
-  const canAdd = !full && !saving
+  const canAdd = !!settings.items && !full && !saving
   const move = (from: number, to: number) => {
     if (!items[from] || !items[to] || from === to) return
     update({ kind: 'move', item: items[from], target: items[to].id, after: from < to })
@@ -275,7 +275,7 @@ export function ShortcutEditor({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-1.5">
             {saving && <Spinner />}
-            {creating && settings.items && (
+            {creating && (
               <Button
                 variant="ghost"
                 size="icon-sm"
@@ -285,7 +285,7 @@ export function ShortcutEditor({
                 <Icon icon={ArrowLeft01Icon} size={16} />
               </Button>
             )}
-            {t(creating && settings.items ? 'shortcuts.create' : 'shortcuts.title')}
+            {t(creating ? 'shortcuts.create' : 'shortcuts.title')}
           </DialogTitle>
         </DialogHeader>
         {local && <p className="text-small text-muted-foreground">{t('shortcuts.local')}</p>}
@@ -305,11 +305,12 @@ export function ShortcutEditor({
           </Button>
         ) : !settings.items ? (
           <Spinner className="mx-auto" />
-        ) : creating ? (
+        ) : null}
+        {creating ? (
           <CreateShortcut
             os={os}
             literal={literal}
-            send={send}
+            send={settings.items && send}
             add={
               !canAdd
                 ? undefined
@@ -319,7 +320,7 @@ export function ShortcutEditor({
                   }
             }
           />
-        ) : (
+        ) : settings.items ? (
           <>
             {items.length > 0 && (
               <DragDropProvider
@@ -385,7 +386,7 @@ export function ShortcutEditor({
               {t('shortcuts.create')}
             </Button>
           </>
-        )}
+        ) : null}
       </DialogContent>
     </Dialog>
   )

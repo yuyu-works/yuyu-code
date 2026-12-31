@@ -454,52 +454,103 @@ it('sends intercepted keys and reorders the primary web host list through WebSet
   expect(button('Remove Search')).toBeTruthy()
 })
 
-it.each([true, false])(
-  'R4 primary settings changed after a direct read (original cache matches=%s)',
-  async (matches) => {
-    vi.stubGlobal('__KETTU_HOSTED__', false)
-    for (const key of ['__KETTU_ACCOUNT_URL__', '__KETTU_RELAY_URL__', '__KETTU_REGION_KEYS__'])
-      vi.stubGlobal(key, '')
-    const { webApi } = await import('@renderer/web/api')
-    const web = new WebSettings(null)
-    const table = (...ids: ShortcutPreset[]) => {
-      const part = structuredClone(hostSettingsPart(DEFAULT_SETTINGS))
-      part.remoteDesktop!.shortcuts = macFile(...ids).remoteDesktop.shortcuts
-      return part
-    }
-    const request = vi
-      .fn()
-      .mockRejectedValueOnce(new Error('Offline'))
-      .mockResolvedValue(table('copy', 'save'))
-    const onState = vi.fn<SettingsLink['onState']>(() => () => {})
-    const onAdminEvent = vi.fn<SettingsLink['onAdminEvent']>(() => () => {})
-    const link = { request, onState, onAdminEvent, onMessage: () => () => {} }
-    web.attach(link)
-    const admin = onAdminEvent.mock.lastCall![0]
-    admin({ type: 'settings.changed', settings: matches ? table('copy') : table('copy', 'search') })
-    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
-    onState.mock.lastCall![0]({ kind: 'connected', welcome: {} as never })
-    await settle()
-    log.mockRestore()
-    const { settings, remoteDesktop } = webApi(link as never, web, {
-      id: 'primary',
-      address: null,
-      known: { name: 'Computer', deviceName: 'Browser' },
-      storage: null,
-      forget: async () => {},
-    })
-    webHost('primary')
-    mockApi({ client: 'web', hosted: false, settings, remoteDesktop })
-    mount({ viewerId: 'web' }, { hostId: null, hostPlatform: 'darwin', routeKind: 'direct' })
+async function webShortcutViewer(...cached: ShortcutPreset[]) {
+  vi.stubGlobal('__KETTU_HOSTED__', false)
+  for (const key of ['__KETTU_ACCOUNT_URL__', '__KETTU_RELAY_URL__', '__KETTU_REGION_KEYS__'])
+    vi.stubGlobal(key, '')
+  const { webApi } = await import('@renderer/web/api')
+  const web = new WebSettings(null)
+  const table = (...ids: ShortcutPreset[]) => {
+    const part = structuredClone(hostSettingsPart(DEFAULT_SETTINGS))
+    part.remoteDesktop!.shortcuts = macFile(...ids).remoteDesktop.shortcuts
+    return part
+  }
+  const request = vi.fn().mockResolvedValue(table('copy'))
+  const onState = vi.fn<SettingsLink['onState']>(() => () => {})
+  const onAdminEvent = vi.fn<SettingsLink['onAdminEvent']>(() => () => {})
+  const link = { request, onState, onAdminEvent, onMessage: () => () => {} }
+  web.attach(link)
+  const admin = onAdminEvent.mock.lastCall![0]
+  const state = onState.mock.lastCall![0]
+  const change = (...ids: ShortcutPreset[]) =>
+    admin({ type: 'settings.changed', settings: table(...ids) })
+  change(...cached)
+  const { settings, remoteDesktop } = webApi(link as never, web, {
+    id: 'primary',
+    address: null,
+    known: { name: 'Computer', deviceName: 'Browser' },
+    storage: null,
+    forget: async () => {},
+  })
+  webHost('primary')
+  mockApi({ client: 'web', hosted: false, settings, remoteDesktop })
+  mount({ viewerId: 'web' }, { hostId: null, hostPlatform: 'darwin', routeKind: 'direct' })
+  return { request, table, change, state, settings }
+}
+
+it.each(['same', 'changed', 'normal', 'both fail'])(
+  'R5 web recovery %s reads once',
+  async (mode) => {
+    const { request, table } = await webShortcutViewer('copy')
     await editList()
-    expect(button('Remove Save')).toBeTruthy()
-    request.mockClear().mockResolvedValue(table('copy'))
-    act(() => admin({ type: 'settings.changed', settings: table('copy') }))
-    await settle()
-    const reads = request.mock.calls.map(([method]) => method)
-    await click('Undo')
-    expect(writes(request)).toEqual([['copy', 'undo']])
-    expect(reads).toEqual(['settings.get'])
+    expect(button('Remove Copy')).toBeTruthy()
+    request.mockClear().mockRejectedValueOnce(new Error('Write failed'))
+    const host = mode === 'same' ? table('copy') : table('copy', 'search')
+    request.mockResolvedValue(host)
+    if (mode === 'both fail') request.mockRejectedValueOnce(new Error('Read failed'))
+    else request.mockResolvedValueOnce(host)
+    if (mode !== 'normal') request.mockRejectedValueOnce(new Error('Unexpected second read'))
+    await click('Save')
+    expect(request.mock.calls.map(([method]) => method)).toEqual([
+      'settings.update',
+      'settings.get',
+    ])
+    if (mode === 'both fail') {
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(button(/Couldn’t load shortcuts.*Retry/)).toBeTruthy()
+    } else {
+      expect(screen.getByRole('alert').textContent).toContain('Couldn’t save')
+      expect(button('Remove Copy')).toBeTruthy()
+      if (mode !== 'same') expect(button('Remove Search')).toBeTruthy()
+    }
+  },
+)
+
+it.each([true, false])('R5 web menu after background failure (changed=%s)', async (changed) => {
+  const cached: ShortcutPreset[] = changed ? ['copy'] : ['copy', 'save']
+  const { request, table, state } = await webShortcutViewer(...cached)
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+  request.mockRejectedValueOnce(new Error('Offline'))
+  state({ kind: 'connected', welcome: {} as never })
+  await settle()
+  log.mockRestore()
+  request
+    .mockClear()
+    .mockResolvedValueOnce(table('copy', 'save'))
+    .mockRejectedValueOnce(new Error('Unexpected second read'))
+  const menu = await shortcutMenu()
+  expect(request.mock.calls).toEqual([['settings.get', undefined]])
+  expect(menu.getByText('Save')).toBeTruthy()
+  expect(menu.queryByText(/Retry/)).toBeNull()
+})
+
+it.each(['first get fails', 'second get fails', 'success'])(
+  'R5 foreground web editor %s',
+  async (mode) => {
+    const { request, table } = await webShortcutViewer('copy')
+    await editList()
+    request.mockClear().mockResolvedValue(table('copy', 'search'))
+    if (mode === 'first get fails') request.mockRejectedValueOnce(new Error('Read failed'))
+    if (mode === 'second get fails')
+      request
+        .mockResolvedValueOnce(table('copy', 'search'))
+        .mockRejectedValueOnce(new Error('Unexpected second read'))
+    await focusScreen()
+    expect(request.mock.calls).toEqual([['settings.get', undefined]])
+    expect(!!screen.queryByRole('button', { name: /Retry/ })).toBe(mode === 'first get fails')
+    expect(!!screen.queryByRole('button', { name: 'Remove Search' })).toBe(
+      mode !== 'first get fails',
+    )
   },
 )
 
@@ -1209,6 +1260,179 @@ it('releases the keyboard when the second display disappears with its menu open'
   expect(screen.queryByRole('menu')).toBeNull()
 })
 
+async function startCustom() {
+  await click('Create shortcut')
+  const record = button('Record shortcut')
+  fireEvent.click(record)
+  fireEvent.keyDown(record, { code: 'KeyK', key: 'K', shiftKey: true, metaKey: true })
+  const field = screen.getByRole('textbox') as HTMLInputElement
+  field.focus()
+  fireEvent.change(field, { target: { value: 'Commit' } })
+  function check(enabled: boolean) {
+    expect(screen.queryByRole('textbox')).toBe(field)
+    expect(field.value).toBe('Commit')
+    expect(button('Record shortcut').textContent).toBe('⇧⌘K')
+    for (const mod of ['⇧', '⌘']) expect(button(mod).getAttribute('aria-pressed')).toBe('true')
+    expect(button('Add').hasAttribute('disabled')).toBe(!enabled)
+  }
+  check(true)
+  return check
+}
+
+it.each([
+  'main focus',
+  'web focus',
+  'standalone focus',
+  'main push',
+  'web preference',
+  'web push',
+  'main control',
+  'main focus retry',
+])('R5 custom draft %s', async (mode) => {
+  const web = mode.startsWith('web') ? await webShortcutViewer('copy') : undefined
+  const separate = mode === 'standalone focus'
+  const current = macFile('copy')
+  const request =
+    web?.request ??
+    (separate
+      ? standalone.shortcuts.mockResolvedValue(current.remoteDesktop.shortcuts)
+      : mockShortcutHost(current.remoteDesktop.shortcuts))
+  if (separate) mountScreen()
+  else if (!web) mount({}, { hostPlatform: 'darwin' })
+  await editList()
+  const check = await startCustom()
+  const gate = Promise.withResolvers<object>()
+  request.mockClear().mockReturnValueOnce(gate.promise)
+  if (mode === 'main push') publishShortcuts(['copy', 'search'])
+  else if (mode === 'web push') act(() => web!.change('copy', 'search'))
+  else if (mode === 'web preference')
+    await act(async () => {
+      await web!.settings.update({ appearance: { zoom: 1.1 } })
+    })
+  else if (mode !== 'main control') {
+    fireEvent.blur(window)
+    await focusScreen()
+  }
+  await settle()
+  const idle = mode === 'main control'
+  expect(request).toHaveBeenCalledTimes(idle ? 0 : 1)
+  check(idle)
+  if (!idle) fireEvent.click(button('Add'))
+  if (mode.endsWith('retry')) {
+    await act(async () => gate.reject(new Error('Read failed')))
+    check(false)
+    await click(button(/Retry/))
+  } else {
+    const result = mode.endsWith('push') ? macFile('copy', 'search') : current
+    await act(async () => gate.resolve(separate ? result.remoteDesktop.shortcuts : result))
+  }
+  await settle()
+  check(true)
+  expect(separate ? request.mock.calls.filter(([items]) => items) : writes(request)).toEqual([])
+  if (mode.endsWith('push')) {
+    await click('Add')
+    expect(writes(request)).toEqual([['copy', 'search', expect.stringMatching(/^u-/)]])
+  }
+})
+
+it.each(['account', 'computer', 'disconnect', 'close'])(
+  'clears a custom shortcut on %s during a refresh',
+  async (change) => {
+    const { request, viewer } = await editMac('copy')
+    await startCustom()
+    const gate = Promise.withResolvers<object>()
+    request.mockReturnValueOnce(gate.promise)
+    await focusScreen()
+    if (change === 'account') account('other')
+    else if (change === 'computer')
+      viewer.rerender(
+        <TooltipProvider>
+          <RemoteDesktopViewer
+            hostId="build"
+            name="Build"
+            hostPlatform="darwin"
+            routeKind="relay"
+          />
+        </TooltipProvider>,
+      )
+    else if (change === 'disconnect') patch({ phase: 'reconnecting', viewerId: null })
+    else await click('Close')
+    await act(async () => gate.resolve(macFile('copy')))
+    await settle()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(writes(request)).toHaveLength(0)
+    if (change === 'close' || change === 'account') {
+      await editList()
+      await click('Create shortcut')
+      expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('')
+      expect(button('Add').hasAttribute('disabled')).toBe(true)
+    }
+  },
+)
+
+it.each([
+  'read',
+  'account',
+  'read no focus',
+  'account no focus',
+  'read double failure',
+  'unknown account',
+])('R5 preflight %s', async (mode) => {
+  const gate = Promise.withResolvers<undefined>()
+  standalone.shortcuts.mockResolvedValue(macFile('copy').remoteDesktop.shortcuts)
+  mountScreen()
+  await editList()
+  standalone.shortcuts.mockClear()
+  const target = mode.startsWith('read') ? standalone.shortcuts : standalone.shortcutAccount
+  target.mockReturnValueOnce(gate.promise)
+  await click('Undo')
+  expect(button('Remove Copy').hasAttribute('disabled')).toBe(true)
+  if (!mode.endsWith('no focus')) await focusScreen()
+  if (mode.endsWith('double failure'))
+    standalone.shortcuts.mockRejectedValueOnce(new Error('Unavailable'))
+  standalone.shortcuts.mockResolvedValue(macFile('copy', 'search').remoteDesktop.shortcuts)
+  await act(async () => {
+    if (mode === 'unknown account') gate.resolve(undefined)
+    else gate.reject(new Error('Read failed'))
+  })
+  await settle()
+  expect(standalone.shortcuts.mock.calls).toEqual([[], []])
+  expect(screen.getByRole('dialog')).toBeTruthy()
+  if (mode.endsWith('double failure')) await retryShortcutRead()
+  else expect(screen.getByRole('alert').textContent).toContain('Couldn’t save. Try again.')
+  expect(button('Remove Search')).toBeTruthy()
+  expect(standalone.shortcuts.mock.calls.every(([items]) => items === undefined)).toBe(true)
+})
+
+it.each(['skip', 'focus', 'focus no failure'])(
+  'R5 preflight custom in standalone %s',
+  async (mode) => {
+    const base = macFile('copy').remoteDesktop.shortcuts
+    const gate = Promise.withResolvers<object>()
+    standalone.shortcuts.mockResolvedValue(base)
+    mountScreen()
+    await editList()
+    await startCustom()
+    standalone.shortcuts.mockClear().mockReturnValueOnce(gate.promise)
+    await click('Add')
+    expect(standalone.shortcuts.mock.calls).toEqual([[]])
+    if (mode !== 'skip') await focusScreen()
+    const success = mode === 'focus no failure'
+    await act(async () => {
+      if (success) gate.resolve(base)
+      else gate.reject(new Error('Read failed'))
+    })
+    await settle()
+    expect(screen.getByRole('dialog')).toBeTruthy()
+    const names = standalone.shortcuts.mock.calls.flatMap(([items]) =>
+      items ? [items.at(-1).name] : [],
+    )
+    expect(names).toEqual(success ? ['Commit'] : [])
+    expect(!!screen.queryByRole('alert')).toBe(!success)
+    expect(button('Remove Copy')).toBeTruthy()
+  },
+)
+
 it.each(['edit account', 'edit list', 'focus account', 'focus list', 'save account', 'save list'])(
   'keeps a retry in the standalone editor on a failed %s read',
   async (action) => {
@@ -1218,6 +1442,7 @@ it.each(['edit account', 'edit list', 'focus account', 'focus list', 'save accou
     if (!action.startsWith('edit')) await click(edit)
     const source = action.endsWith('account') ? standalone.shortcutAccount : standalone.shortcuts
     source.mockRejectedValueOnce(new Error('Offline'))
+    if (action.startsWith('save')) source.mockRejectedValueOnce(new Error('Still offline'))
     if (action.startsWith('focus')) await focusScreen()
     else await click(action.startsWith('edit') ? edit : 'Remove Copy')
     const dialog = within(screen.getByRole('dialog'))
