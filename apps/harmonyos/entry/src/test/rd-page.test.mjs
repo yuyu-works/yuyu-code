@@ -279,6 +279,105 @@ function desktopPage() {
     notify: (id = 'h1') => listeners.forEach(fn => fn(id)) };
 }
 
+const corner = { zoom: 3, x: 0.72, y: 0.61 };
+
+for (const last of ['picture', 'size', 'layout']) {
+  test('desktop return waits for the first draw and geometry, last is ' + last, () => {
+    const { stage, live, see, output } = desktop({}, false);
+    stage.choices.view = corner;
+    const canvas = open(RemoteDesktopCanvas, {
+      ...see().canvas, getUIContext: () => ({ animateTo: (_, change) => change() }),
+    });
+    const area = all(canvas, 'Stack')[0].onAreaChange[0];
+    const draw = () => {
+      const props = see().canvas;
+      for (const [name, watch] of RemoteDesktopCanvas.struct.watches) {
+        if (!(name in props) || canvas[name] === props[name]) continue;
+        canvas[name] = props[name];
+        canvas[watch]();
+      }
+    };
+    const actions = {
+      picture() { live({ screen: 3, hasPicture: true }); draw(); },
+      size() { stage.video.onVideoSizeChanged(1440, 1440); draw(); },
+      layout() { area({}, { width: 390, height: 840 }); },
+    };
+    for (const action of Object.keys(actions)) if (action !== last) actions[action]();
+    assert.equal(canvas.viewport.zoom, 1);
+    assert.deepEqual(stage.choices.view, corner);
+    actions[last]();
+    assert.equal(canvas.viewport.zoom, 3);
+    const before = canvas.gestures.zoomed();
+    output.cursor(0, 0, true, 'arrow');
+    draw();
+    assert.deepEqual(canvas.gestures.zoomed(), before);
+    canvas.gestures.pinch({ x: 195, y: 420 }, 0.7);
+    actions.picture();
+    assert.ok(Math.abs(stage.choices.view.zoom - 2.1) < 1e-6);
+    assert.equal(canvas.viewport.zoom, stage.choices.view.zoom);
+    see().controls.onPanel();
+    see().panel.onFit();
+    draw();
+    assert.equal(canvas.viewport.zoom, 1);
+    assert.equal(stage.choices.view.zoom, 1);
+    canvas.aboutToDisappear();
+  });
+}
+
+function visitSide(f) {
+  const page = f.enter();
+  Object.assign(page.choices, {
+    screen: 2, displayId: 12, view: corner, quality: 'smooth', lastRoute: 'direct',
+    lostId: 'previous', replaces: 'previous', viewOnly: true,
+  });
+  return page;
+}
+
+for (const seconds of [299, 300, 301]) {
+  test('desktop return expires from exit at ' + seconds + ' seconds and cannot retain authority', t => {
+    t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+    const f = desktopPage();
+    const first = visitSide(f);
+    t.mock.timers.tick(600000);
+    first.aboutToDisappear();
+    t.mock.timers.tick(100000);
+    const failed = f.enter();
+    assert.deepEqual(failed.choices.view, corner);
+    failed.aboutToDisappear(); // no draw, so do not extend the deadline
+    t.mock.timers.tick((seconds - 100) * 1000);
+    const next = f.enter().choices;
+    assert.deepEqual([next.screen, next.displayId, next.view, next.quality], seconds < 300 ?
+      [2, 12, corner, 'smooth'] : [undefined, undefined, undefined, 'auto']);
+    assert.deepEqual([next.viewOnly, next.lostId, next.replaces, next.lastRoute], [false, '', undefined, undefined]);
+    assert.equal(desktopPage().enter().choices.view, undefined, 'a new process starts fresh');
+  });
+}
+
+test('desktop return ignores an older page that disappears after the next desktop opens', () => {
+  const f = desktopPage();
+  const earlier = visitSide(f);
+  const next = f.enter('h2');
+  Object.assign(next.choices, { screen: 1, displayId: 11, lastRoute: 'direct' });
+  next.aboutToDisappear();
+  earlier.aboutToDisappear();
+  assert.equal(f.enter('h2').choices.screen, 1);
+});
+
+test('desktop return cannot cross an account, pairing or computer, even on the way back', () => {
+  for (const change of ['account', 'pairing', 'host', 'unpair']) {
+    const f = desktopPage();
+    visitSide(f).aboutToDisappear();
+    if (change === 'account') f.store.account = 'b';
+    if (change === 'pairing') f.store.pairing = 'new';
+    if (change === 'unpair') f.store.pairing = '';
+    const other = f.enter(change === 'host' ? 'h2' : 'h1');
+    assert.deepEqual([other.choices.screen, other.choices.view], [undefined, undefined]);
+    other.aboutToDisappear();
+    Object.assign(f.store, { account: 'a', pairing: 'pair' });
+    assert.equal(f.enter().choices.view, undefined, change);
+  }
+});
+
 test('a desktop without a binding wakes once on its own welcome and never after exit or a host ending', t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const f = desktopPage();

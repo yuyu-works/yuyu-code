@@ -14,6 +14,7 @@ import type { DesktopImageRead } from './DesktopClipboardImage';
 import { DesktopListening } from './DesktopListening';
 import type { DesktopAudioOutput } from './DesktopListening';
 import { desktopCursorShape } from './RemoteDesktopPointer';
+import type { DesktopView } from './RemoteDesktopGestures';
 import type { DesktopCursorShape } from './RemoteDesktopPointer';
 import { toolbarMacro, toolbarText } from './RemoteDesktopToolbarInput';
 
@@ -125,6 +126,7 @@ export class DesktopChoices {
   viewOnly = false;
   screen?: number;
   displayId?: number;
+  view?: DesktopView;
   /** The desktop that was in control when its connection failed. */
   lostId = '';
   replaces?: string;
@@ -787,7 +789,7 @@ export class RemoteDesktopViewer {
         if (!this.ready) this.awaitPicture();
         if (!this.ready) this.trace?.mark('ready');
         this.ready = true;
-        this.correctScreen(screens);
+        this.correctScreen(Array.from(this.displays.keys()));
         const pending = this.earlyVideo;
         this.earlyVideo = [];
         const before = this.interruption?.queuedBefore ?? 0;
@@ -1684,11 +1686,14 @@ export class RemoteDesktopViewer {
       }
       this.clearDecodeRetry();
       this.presentation = undefined;
+      const id = this.selectedId ?? displayId(this.displays.get(this.state.screen));
+      const unique = Array.from(this.displays.values()).filter(row => displayId(row) === id).length > 1 ?
+        undefined : id;
+      if (unique !== this.choices.displayId || (this.returning ? unique === undefined :
+        this.state.screen !== this.choices.screen)) this.choices.view = undefined;
       this.returning = false;
       this.choices.screen = this.state.screen;
-      const id = this.selectedId ?? displayId(this.displays.get(this.state.screen));
-      this.choices.displayId = Array.from(this.displays.values()).filter(row => displayId(row) === id).length > 1 ?
-        undefined : id;
+      this.choices.displayId = unique;
       if (this.streaming() && !this.initialPicture) {
         clearTimeout(this.timeout);
         this.publish();

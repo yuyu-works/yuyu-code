@@ -828,6 +828,59 @@ test('a zoomed picture fills the screen, and each of its edges can be moved clea
   assert.equal(Math.round(g.cursor().y), 340);
 });
 
+test('desktop view keeps the window center across 4K to 1080p and rotation, ignoring keyboard lift', t => {
+  const { g } = setup(t);
+  g.layout(1024, 768, 3840, 2160, { x: 0, y: 0, width: 1024, height: 576 });
+  g.pinch(point(704, 360), 3);
+  const before = g.zoomed();
+  g.raise(200);
+  assert.ok(g.lift > 0);
+  const view = g.view();
+  assert.equal(view.zoom, 3);
+  assert.ok(Math.abs(view.x - (512 - before.x) / before.width) < 1e-9);
+  assert.ok(Math.abs(view.y - (384 - before.y) / before.height) < 1e-9);
+  g.lift = 0;
+  for (const [width, height, videoWidth, videoHeight, free] of [
+    [800, 450, 1920, 1080],
+    [600, 800, 1024, 768, { x: 0, y: 0, width: 540, height: 800 }],
+  ]) {
+    g.reset();
+    g.layout(width, height, videoWidth, videoHeight, free);
+    g.restore(view);
+    const picture = g.zoomed();
+    assert.equal(g.viewport.zoom, 3);
+    assert.ok(Math.abs((width / 2 - picture.x) / picture.width - view.x) < 1e-9);
+    assert.ok(Math.abs((height / 2 - picture.y) / picture.height - view.y) < 1e-9);
+  }
+});
+
+test('desktop view clamps to the new frame and manual reset returns to the whole screen', t => {
+  const { g } = setup(t);
+  g.layout(400, 800, 1920, 1080);
+  g.restore({ zoom: 2, x: 0.75, y: 0.75 });
+  assert.deepEqual(g.zoomed(), { x: -400, y: 175, width: 800, height: 450 });
+  g.reset();
+  assert.deepEqual(g.view(), { zoom: 1, x: 0.5, y: 0.5 });
+  assert.deepEqual(g.zoomed(), g.picture);
+});
+
+test('desktop view ignores initial cursor panning and follows the cursor again after a slide', t => {
+  const { g, wait, slide } = setup(t);
+  g.layout(400, 400, 400, 400);
+  g.restore({ zoom: 3, x: 0.75, y: 0.75 });
+  const before = g.zoomed();
+  g.remote(0.1, 0.1);
+  wait(1300);
+  assert.deepEqual(g.zoomed(), before);
+  g.touch([center], true);
+  slide(center, 60, 300);
+  g.touch([], false);
+  wait(1300);
+  g.remote(0, 0);
+  assert.ok(g.cursor());
+  assert.ok(g.viewport.panX < 0.25 && g.viewport.panY < 0.25);
+});
+
 test('turning the phone keeps the pointer of a zoomed picture in sight', t => {
   const { g } = setup(t);
   g.layout(400, 800, 1920, 1080);

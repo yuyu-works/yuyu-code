@@ -2349,6 +2349,19 @@ for (const lane of [false, true]) {
     });
   }
 
+  test('display return keeps the current status when a ' + path + ' receipt has only an index', async t => {
+    const choices = await watchedSide(t);
+    const corner = choices.view = { zoom: 2, x: 0.7, y: 0.6 };
+    const f = await reopenScreen(t, lane, choices, afterMove, undefined, 0, Promise.withResolvers());
+    await setImmediate();
+    assert.deepEqual(f.selections(), [3]);
+    f.report(3, undefined);
+    f.picture(1, 3);
+    f.presented();
+    assert.equal(choices.view, corner);
+    f.viewer.close('paused');
+  });
+
   test('display return ignores a late draw from a lost ' + path + ' selection', async t => {
     const choices = await watchedSide(t);
     const f = await reopenScreen(t, lane, choices, beforeMove, beforeMove, 2);
@@ -2390,6 +2403,29 @@ test('display return honors a manual choice ahead of the automatic correction re
   f.viewer.lose();
   const next = await reopenScreen(t, false, f.choices, afterMove, afterMove, 2);
   assert.equal(next.openIndex, 2);
+});
+
+test('a presented matching ID alone inherits the old view across display renumbering', async t => {
+  for (const [rows, active, same] of [[afterMove, 3, true], [[zero, primary, reused], 1, false],
+    [[{ ...side, primary: true }, movedSide], 2, false], [undefined, 0, false]]) {
+    const choices = await watchedSide(t);
+    const corner = choices.view = { zoom: 2, x: 0.7, y: 0.6 };
+    const f = await reopenScreen(t, true, choices, rows, rows, active);
+    f.picture(1, active);
+    assert.deepEqual([choices.screen, choices.displayId, choices.view], [2, 12, corner]);
+    f.presented();
+    assert.equal(choices.screen, active);
+    assert.equal(choices.view, same ? corner : undefined);
+    if (same) {
+      f.viewer.selectDisplay(2);
+      f.report(2, afterMove);
+      f.picture(2, 2);
+      assert.equal(choices.view, corner);
+      f.presented();
+      assert.equal(choices.view, undefined);
+    }
+    f.viewer.close('paused');
+  }
 });
 
 test('display return accepts the default of an old host with no screen fields', async t => {

@@ -33,7 +33,7 @@ import { DesktopMouseDevices } from '../state/DesktopMouseDevices';
 import { DesktopSound } from '../state/DesktopSound';
 import { hasPhoneScreen, readOrientation, writeOrientation } from '../state/MainWindow';
 import { emptyRelaySnapshot, relayRegions, RelayRegionSnapshot, RELAY_REGION_STATE_KEY } from '../state/RelayRegionStore';
-import type { RemoteDesktopGestures } from '../state/RemoteDesktopGestures';
+import type { DesktopView, RemoteDesktopGestures } from '../state/RemoteDesktopGestures';
 import { desktopKeyModifiers } from '../state/RemoteDesktopKeyboard';
 import type { DesktopCursorShape } from '../state/RemoteDesktopPointer';
 import { DESKTOP_KEY_ROW, desktopHeight, desktopLayout, desktopNoticeBounds, overlaps } from '../state/RemoteDesktopLayout';
@@ -84,6 +84,18 @@ function showStatusBar(shown: boolean): void {
   }
 }
 
+// Keep just the last picture placement. Viewer IDs, permissions and input never cross a page exit.
+interface DesktopReturn {
+  scope: string;
+  until: number;
+  screen: number;
+  displayId?: number;
+  quality: RemoteDesktopQuality;
+  view?: DesktopView;
+}
+let lastDesktop: DesktopReturn | undefined;
+let latestVisit = 0;
+
 @Component
 export struct RemoteDesktopPage {
   @ObjectLink store: AppStore;
@@ -101,6 +113,7 @@ export struct RemoteDesktopPage {
   @State private reconnecting: boolean = false;
   // Only an explicit restart replaces the canvas.
   private choices: DesktopChoices = new DesktopChoices();
+  private visit = 0;
   private unwatchHost?: () => void;
   private reconnect: DesktopReconnect = new DesktopReconnect(
     (): boolean => {
@@ -129,7 +142,15 @@ export struct RemoteDesktopPage {
 
   aboutToAppear(): void {
     this.syncOrientation();
+    this.visit = ++latestVisit;
     this.choices.scope = this.store.overviewResolutionScope(this.hostId);
+    const saved = lastDesktop;
+    if (saved && saved.scope === this.choices.scope && systemDateTime.getUptime(systemDateTime.TimeType.STARTUP) < saved.until) {
+      this.choices.screen = saved.screen;
+      this.choices.displayId = saved.displayId;
+      this.choices.quality = saved.quality;
+      this.choices.view = saved.view;
+    } else lastDesktop = undefined;
     this.unwatchHost = this.store.onHostConnectionChange((id: string): void => {
       if ((!id || id === this.hostId) && !this.choices.allowed) this.reconnect.sessionConnected();
     });
@@ -137,6 +158,14 @@ export struct RemoteDesktopPage {
 
   aboutToDisappear(): void {
     this.unwatchHost?.();
+    const shown = this.choices;
+    if (this.visit === latestVisit && shown.lastRoute && shown.scope && shown.screen !== undefined &&
+      shown.scope === this.store.overviewResolutionScope(this.hostId)) {
+      lastDesktop = {
+        scope: shown.scope, until: systemDateTime.getUptime(systemDateTime.TimeType.STARTUP) + 300000,
+        screen: shown.screen, displayId: shown.displayId, quality: shown.quality, view: shown.view,
+      };
+    }
     this.reconnect.stop();
     this.orientation.leave();
     this.statusBar.hide(false);
@@ -237,6 +266,8 @@ struct DesktopStage {
     desktopLayout({ width: 390, height: 840, top: 0, bottom: 0, side: 0, aspect: 0 });
   @State private stickyRevision: number = 0;
   @State private resetId: number = 0;
+  @State private viewId: number = 0;
+  private appliedView = 0;
   @State private zoom: number = 1;
   @State private zoomed: boolean = false;
   @State private shaded: boolean = false;
@@ -359,6 +390,7 @@ struct DesktopStage {
         }
         // Edge pan and tap timers can fire before the canvas receives its new props.
         if (this.info.hasPicture && !state.hasPicture) this.gestures?.displayLost();
+        if (!this.info.hasPicture && state.hasPicture) this.viewId++;
         this.info = state;
         if (state.phase === 'live' && !this.streamed) {
           this.streamed = true;
@@ -1385,7 +1417,17 @@ struct DesktopStage {
             this.viewer?.blurClipboard();
           },
           onToggleChrome: (): void => this.toggleChrome(),
+          viewId: this.viewId,
+          onLayout: (id: number): void => {
+            if (this.info.hasPicture && this.gestures && id === this.viewId && id !== this.appliedView) {
+              this.appliedView = id;
+              this.gestures.restore(this.choices.view);
+            }
+          },
           onView: (zoom: number, picture: DesktopRect): void => {
+            if (this.visible && this.info.hasPicture && this.appliedView > 0 && this.appliedView === this.viewId && this.gestures) {
+              this.choices.view = this.gestures.view(picture);
+            }
             this.zoom = zoom;
             this.zoomed = zoom > 1;
             this.shaded = overlaps(picture, this.plan.bar);

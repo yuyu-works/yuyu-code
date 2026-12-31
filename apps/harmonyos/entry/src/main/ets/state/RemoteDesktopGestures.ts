@@ -13,6 +13,7 @@ import type { DesktopTrackpadAction } from './RemoteDesktopTrackpadTouch';
 import { RemoteDesktopScroll, RemoteDesktopTwoFingers, desktopScrollScale } from './RemoteDesktopTwoFingers';
 
 export type DesktopRelease = 'keyboard' | 'cancel' | 'blur';
+export interface DesktopView extends TrackpadPoint { zoom: number; }
 
 export interface DesktopGestureSink {
   // Adds the modifiers that the keys on the screen hold to the event itself.
@@ -88,6 +89,7 @@ export class RemoteDesktopGestures {
   private readonly buttons = new Map<RemoteDesktopMouseButton, number>();
   private readonly pressed = new Set<RemoteDesktopMouseButton>();
   private width = 1;
+  private keepView = false;
   private height = 1;
   private desktopWidth = 1;
   private desktopHeight = 1;
@@ -205,7 +207,7 @@ export class RemoteDesktopGestures {
       this.viewport = viewport;
       this.limitMouseLift();
       this.reprojectMouse();
-    } else this.update(!stays && this.pad && this.control ? viewport.withEdgeFollowPan() : viewport);
+    } else this.update(!stays && this.pad && this.control && !this.keepView ? viewport.withEdgeFollowPan() : viewport);
   }
 
   private framed(): TrackpadViewport {
@@ -288,7 +290,7 @@ export class RemoteDesktopGestures {
       this.sink.changed();
       return;
     }
-    this.update(this.viewport.withRemoteCursor(this.told.x, this.told.y, this.pad && this.control));
+    this.update(this.viewport.withRemoteCursor(this.told.x, this.told.y, this.pad && this.control && !this.keepView));
   }
 
   // Keeps the pointer in the part of the screen that the keyboard leaves. A finger that points at the
@@ -312,6 +314,22 @@ export class RemoteDesktopGestures {
     const start = this.project(0, 0);
     const zoom = this.viewport.zoom;
     return { x: start.x, y: start.y, width: this.picture.width * zoom, height: this.picture.height * zoom };
+  }
+
+  // The center of the window can differ from the center of the fitted picture.
+  view(box: DesktopRect = this.zoomed()): DesktopView {
+    return { zoom: this.viewport.zoom, x: (this.width / 2 - box.x) / box.width, y: (this.height / 2 - box.y) / box.height };
+  }
+
+  restore(view?: DesktopView): void {
+    const zoom = view?.zoom ?? 1;
+    const box = this.picture;
+    this.keepView = zoom > 1;
+    this.update(new TrackpadViewport({
+      zoom, frame: this.viewport.frame, cursorX: this.viewport.cursorX, cursorY: this.viewport.cursorY,
+      panX: (view?.x ?? 0.5) + (box.x + (box.width - this.width) / 2) / (box.width * zoom),
+      panY: (view?.y ?? 0.5) + (box.y + (box.height - this.height) / 2) / (box.height * zoom),
+    }));
   }
 
   // Counts from the picture's own place, before it moves up for the keyboard.
@@ -522,6 +540,7 @@ export class RemoteDesktopGestures {
   }
 
   private takeMouse(point: TrackpadPoint, device: number): TrackpadPoint {
+    this.keepView = false;
     // Flushing a tap can synchronously update keyboard avoidance. Resolve the
     // mouse against the visible picture and keep that picture still through release.
     const target = this.target(point);
@@ -643,6 +662,7 @@ export class RemoteDesktopGestures {
   // its own, so a quick pair on the left button goes out as one double click, and a press held longer as
   // a press.
   press(button: RemoteDesktopMouseButton, down: boolean): void {
+    if (down) this.keepView = false;
     if (!down) {
       if (!this.pressed.delete(button)) return;
       if (button === 'left' && this.buttonTimer !== -1) this.clickButton();
@@ -734,6 +754,7 @@ export class RemoteDesktopGestures {
   }
 
   pinch(point: TrackpadPoint, factor: number, dx = 0, dy = 0): void {
+    this.keepView = false;
     this.mouseClick = undefined;
     this.update(this.viewport.applyPinchZoom(factor,
       (point.x - this.picture.x) / this.picture.width, (point.y - this.picture.y + this.lift) / this.picture.height,
@@ -775,6 +796,7 @@ export class RemoteDesktopGestures {
   }
 
   reset(): void {
+    this.keepView = false;
     this.cancel();
     this.lastMouse = undefined;
     this.ignoreEcho = false;
@@ -885,6 +907,7 @@ export class RemoteDesktopGestures {
   }
 
   private begin(point: TrackpadPoint, caught: boolean): void {
+    this.keepView = false;
     // Dropping the mouse synchronously projects the cursor. Protect the picture before that callback.
     this.fingers = 1;
     if (this.lastMouse || this.hardware.size) this.takeTouch();
