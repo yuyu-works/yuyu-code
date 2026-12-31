@@ -47,6 +47,11 @@ const context = { ...projectToolsText, ...workflowParts(), ...kit, ...metrics, .
 };
 Object.assign(context, load('components/GlassParts.ets', context));
 
+function appStorage() {
+  const values = new Map();
+  return { get: key => values.get(key), setOrCreate: (key, value) => values.set(key, value) };
+}
+
 function fixture(enabled = kit.IOS_PARITY_UI, initialPath = '/app') {
   const backSteps = new BackSteps();
   const calls = [];
@@ -65,7 +70,7 @@ function fixture(enabled = kit.IOS_PARITY_UI, initialPath = '/app') {
     EditProjectSheet: props => { view.editor = props; }, sessionWorktreeQuestion: (_, id) => ({ id }),
     askWorktreeRemoval: question => calls.push(['inspect', question.id]),
     primaryPullRequestOf: () => undefined, resumeCommandOf: () => null,
-    ...load('components/PinPlaceSheet.ets', { ...parts, AppStorage: { setOrCreate() {} } }),
+    ...load('components/PinPlaceSheet.ets', { ...parts, AppStorage: appStorage() }),
     PinPlaceSheet: props => { view.pin = props; }, RenameSessionModal: props => { view.rename = props; },
     ...load('yuyu/parity/YuyuArchiveBar.ets', parts) });
   Object.assign(parts, projectList, homeModel, homeText, listText, {
@@ -1026,7 +1031,7 @@ test('project and session pin undo expire when the connection, pairing or result
     for (const change of ['client', 'pairing', 'pin', 'none']) {
       const { store, requests, parts, selected, client } = archiveHarness();
       const deps = { ...parts, setTimeout: () => 0, friendlyToastErrorWords: message => message,
-        AppStorage: { setOrCreate() {} } };
+        AppStorage: appStorage() };
       const toast = load('components/ToastOverlay.ets', deps);
       store.showToast = toast.showAppToast;
       const pin = load('components/PinPlaceSheet.ets', deps);
@@ -1042,7 +1047,9 @@ test('project and session pin undo expire when the connection, pairing or result
         store.hostProjectsByHost.a = [{ ...project, pinnedAt: 55 }];
         store.sessions = [{ ...selected, pinnedAt: 60, pinScope: 'global' }];
       }
+      assert.ok(deps.AppStorage.get(toast.APP_TOAST_KEY).id > 0);
       toast.runAppToastAction();
+      assert.equal(deps.AppStorage.get(toast.APP_TOAST_KEY), toast.emptyAppToast());
       assert.equal(requests.length, change === 'none' ? 2 : 1, kind + ' ' + change);
       if (change === 'none') {
         assert.equal(requests[1].params.pinned, kind === 'session');
@@ -1163,7 +1170,7 @@ test('rename and pin sheets keep the original session after the long-press menu 
       requests[0]?.resolve({});
       await saving;
     } else {
-      const { PinPlaceSheet } = load('components/PinPlaceSheet.ets', { ...parts, AppStorage: { setOrCreate() {} } });
+      const { PinPlaceSheet } = load('components/PinPlaceSheet.ets', { ...parts, AppStorage: appStorage() });
       const sheet = open(PinPlaceSheet, { ...view.pin, getUIContext: () => ui });
       sheet.chooseUnpin();
       requests[0]?.resolve({});
