@@ -1,0 +1,174 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import * as kit from '@yuyu/kit';
+import { all, controls, load, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+
+const words = load('yuyu/DesktopShortcutStrings.ets', kit);
+
+function fixture(props = {}) {
+  const edits = [];
+  const sent = [];
+  const focused = [];
+  const closed = [];
+  let serial = 0;
+  const { DesktopShortcutSheet } = load('components/DesktopShortcutSheet.ets', {
+    ...kit, ...words,
+    LengthMetrics: { vp: value => value },
+    newShortcutId: () => 'u-' + (++serial).toString(36).padStart(8, '0'),
+  });
+  const sheet = open(DesktopShortcutSheet, {
+    palette: {}, language: 'zh-CN', os: 'mac', height: 874, bottom: 34,
+    items: kit.shortcutsFor(undefined, 'mac'),
+    getUIContext: () => ({ getFocusController: () => ({ requestFocus: id => focused.push(id) }) }),
+    onEdit: items => {
+      edits.push(items);
+      sheet.items = items;
+    },
+    onTry: item => sent.push(item),
+    onClose: () => closed.push(true),
+    ...props,
+  });
+  const press = label => {
+    const button = controls(sheet).find(button => button.label === label);
+    assert.ok(button, 'missing control ' + label + ' in ' + textOn(sheet));
+    button.press();
+  };
+  const disabled = label => !controls(sheet).some(button => button.label === label);
+  const tagged = (kind, label) => all(sheet, kind).find(node => node.accessibilityText?.[0] === label);
+  return { sheet, edits, sent, focused, closed, press, disabled, tagged };
+}
+
+test('shortcuts update immediately through remove, reorder and add, preserving previous snapshots', () => {
+  const { sheet, edits, sent, closed, press, tagged } = fixture();
+  const initial = sheet.items;
+  assert.equal(all(sheet, 'Column')[0].height[0], 752);
+  assert.ok(tagged('Row', '快捷键，复制'));
+  const removeCopy = tagged('Stack', '去掉复制');
+  assert.ok(removeCopy.width[0] >= 44 && removeCopy.height[0] >= 44);
+  removeCopy.onClick[0]();
+  assert.deepEqual(edits[0], initial.slice(1));
+  assert.equal(initial.length, 5);
+  const addCopy = tagged('Row', '快捷键，复制');
+  assert.ok(addCopy.constraintSize[0].minHeight >= 44);
+  addCopy.onClick[0]();
+  addCopy.onClick[0]();
+  assert.equal(edits.length, 2);
+  assert.equal(edits[1].at(-1).id, 'copy');
+  const grip = tagged('Stack', '调整顺序，复制');
+  assert.ok(grip.width[0] >= 44 && grip.height[0] >= 44);
+  const [up, down] = grip.bindMenu[0];
+  assert.equal(down.enabled, false);
+  up.action();
+  assert.equal(edits[2].at(-2).id, 'copy');
+  // The page harness discards ForEach.onMove. Dispatch the same move used by the list and its menu.
+  sheet.move(3, 0);
+  assert.deepEqual(edits[3].map(item => item.id), ['copy', 'paste', 'undo', 'switchApp', 'screenshot']);
+  assert.equal(edits[2].at(-2).id, 'copy');
+  up.action();
+  assert.equal(edits.length, 4);
+  press('plus 保存 ⌘S');
+  assert.deepEqual(edits[4].at(-1), { id: 'save' });
+  press('完成');
+  assert.deepEqual(closed, [true]);
+  assert.equal(edits.length, 5);
+  assert.deepEqual(sent, []);
+});
+
+test('the system keyboard replaces the main key and only Try sends the draft', () => {
+  const { sheet, press, focused, disabled, edits, sent, tagged } = fixture();
+  press('自己拼一个');
+  assert.equal(all(sheet, 'Column')[0].height[0], 800);
+  const [key, name] = all(sheet, 'TextInput');
+  key.onAppear[0]();
+  assert.equal(focused.at(-1), key.id[0]);
+  assert.equal(name.maxLength[0], 16);
+  assert.ok(disabled('加上') && disabled('在电脑上试一下'));
+  press('⌘ Command');
+  press('⇧ Shift');
+  press('⌃ Control');
+  press('⌃ Control');
+  assert.equal(tagged('Column', 'Control').accessibilitySelected[0], false);
+  assert.equal(tagged('Column', 'Shift').accessibilitySelected[0], true);
+  assert.ok(disabled('加上'));
+  key.onChange[0]('7');
+  assert.ok(!disabled('加上'));
+  assert.equal(key.onWillDelete[0](), false);
+  assert.ok(disabled('加上'));
+  assert.equal(key.onWillInsert[0]({ insertValue: 'Kettle' }), false);
+  assert.ok(disabled('加上'));
+  assert.equal(key.onWillInsert[0]({ insertValue: 'k' }), false);
+  name.onChange[0]('  提交代码  ');
+  assert.deepEqual([edits, sent], [[], []]);
+  press('在电脑上试一下');
+  assert.deepEqual(sent, [{
+    id: 'u-00000001', name: '提交代码', key: { code: 'KeyK', modifiers: ['shift', 'meta'] },
+  }]);
+  assert.deepEqual(edits, []);
+  press('加上');
+  assert.deepEqual(edits[0].at(-1), sent[0]);
+  assert.ok(textOn(sheet).includes('提交代码 ⇧⌘K'));
+  assert.equal(all(sheet, 'TextInput').length, 0);
+  assert.equal(sent.length, 1);
+});
+
+test('the maker handles special keys, unnamed Windows shortcuts and cancelled drafts', () => {
+  const { sheet, press, disabled, sent, edits, tagged } = fixture({
+    language: 'en', os: 'windows', height: 320, items: [],
+  });
+  press('Create a shortcut');
+  assert.equal(all(sheet, 'Column')[0].height[0], 320);
+  press('Win');
+  press('Space');
+  press('arrow-left');
+  assert.deepEqual([edits, sent], [[], []]);
+  press('Create a shortcut');
+  assert.ok(disabled('Add'));
+  assert.equal(tagged('Column', 'Win').accessibilitySelected[0], false);
+  press('Ctrl');
+  press('Alt');
+  press('↑');
+  assert.equal(tagged('Text', 'Up arrow').accessibilitySelected[0], true);
+  press('↑');
+  assert.ok(disabled('Try on computer'));
+  press('F12');
+  press('Try on computer');
+  assert.deepEqual(sent[0].key, { code: 'F12', modifiers: ['ctrl', 'alt'] });
+  press('Delete');
+  press('Add');
+  assert.deepEqual(edits[0], [{ id: 'u-00000002', key: { code: 'Delete', modifiers: ['ctrl', 'alt'] } }]);
+  assert.equal(textNodes(sheet).filter(node => node.text === 'Ctrl+Alt+Del').length, 1);
+  assert.ok(tagged('Row', 'Shortcut, Ctrl+Alt+Del'));
+  assert.equal(sent.length, 1);
+});
+
+test('a live language, OS or settings change refreshes labels without stale rows or exceeding 24 items', () => {
+  const { sheet, press, edits, disabled, tagged } = fixture();
+  assert.ok(textOn(sheet).includes('聚焦搜索 ⌘空格'));
+  sheet.os = 'windows';
+  assert.ok(textOn(sheet).includes('任务管理器 Ctrl+Shift+Esc'));
+  sheet.language = 'en-US';
+  assert.ok(tagged('Row', 'Shortcut, Copy'));
+  assert.ok(textOn(sheet).includes('Search Win+S'));
+  assert.ok(textOn(sheet).includes('Task Manager Ctrl+Shift+Esc'));
+  const save = tagged('Row', 'Shortcut, Save').onClick[0];
+  press('Create a shortcut');
+  const [key, name] = all(sheet, 'TextInput');
+  key.onWillInsert[0]({ insertValue: '9' });
+  name.onChange[0]('x'.repeat(17));
+  assert.ok(disabled('Add'));
+  name.onChange[0]('x'.repeat(16));
+  assert.ok(!disabled('Add'));
+  sheet.items = Array.from({ length: 24 }, (_, i) => ({
+    id: 'u-' + String(i + 100).padStart(8, '0'), key: { code: 'KeyA', modifiers: [] },
+  }));
+  assert.ok(disabled('Add'));
+  press('arrow-left');
+  assert.ok(disabled('Create a shortcut'));
+  save();
+  assert.deepEqual(edits, []);
+  sheet.items = [{ ...sheet.items[0], name: 'Revised' }];
+  assert.ok(tagged('Row', 'Shortcut, Revised'));
+  tagged('Stack', 'Remove Revised').onClick[0]();
+  assert.deepEqual(edits, [[]]);
+  assert.ok(!disabled('Create a shortcut'));
+});
