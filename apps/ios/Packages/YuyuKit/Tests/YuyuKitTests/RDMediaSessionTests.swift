@@ -9,6 +9,7 @@ import Testing
       (DataLaneRouteKind.lanDirect, true, true, true), (.direct, true, true, true), (.p2p, true, true, true),
       (.ownRelay, true, true, false), (.officialRelay, true, true, false), (.ssh, true, true, false),
       (.direct, false, true, false), (.direct, true, false, false),
+      (.rdRelay, true, true, true), (.rdRelay, false, true, false),
     ] {
       let host = try RDMediaDesktop(route: route, advertised: advertised, native: native)
       defer { host.close() }
@@ -83,5 +84,21 @@ import Testing
     try await waitForMedia { host.pictures.last?.seq == 5 }
     #expect(host.pictures.map(\.seq) == [1, 2, 3, 5])
     #expect(!peer.usedMain)
+  }
+
+  @Test func losingAllProbeRepliesStillTriesOneTrack() async throws {
+    let host = try RDMediaDesktop()
+    defer { host.close() }
+    try await host.ready()
+    try await host.picture(1)
+    for n in 1...3 {
+      try await waitForMedia { host.pings.count == n && host.time.isSlept }
+      try await host.say(["type": "session.pong", "id": .int(-100 - n)])
+      try await host.barrier()
+      try await host.time.pass(.seconds(2))
+      if n < 3 { try await host.time.pass(.milliseconds(200)) }
+    }
+    _ = try await host.openTrack()
+    #expect(host.pings == [-1, -2, -3])
   }
 }

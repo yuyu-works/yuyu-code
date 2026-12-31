@@ -969,17 +969,17 @@ public final class RemoteDesktopBinarySession: Sendable {
     params: RemoteDesktopBinaryOpenParams = RemoteDesktopBinaryOpenParams(),
     ownsLane: Bool = false
   ) -> RemoteDesktopBinarySession {
-    attach(lane: lane, params: params, ownsLane: ownsLane, mediaSystem: nil, mediaClock: .continuous)
+    let path = RDViewerDial.Path(way: lane.routeKind.way, viewerId: generateViewerId(), lane: lane)
+    return attach(on: path, params: params, ownsLane: ownsLane, mediaSystem: nil, mediaClock: .continuous)
   }
 
   static func attach(
-    lane: ClientDataLane, params: RemoteDesktopBinaryOpenParams, ownsLane: Bool = false,
+    on path: RDViewerDial.Path, params: RemoteDesktopBinaryOpenParams, ownsLane: Bool,
     mediaSystem: (any RDMediaSystem)?, mediaClock: RemoteDesktopWatchdogClock
   ) -> RemoteDesktopBinarySession {
     let session = RemoteDesktopBinarySession(log: { $0.write() }, mediaSystem: mediaSystem, mediaClock: mediaClock)
     let task = Task<Void, Never> { [weak session] in
       guard let session else { return }
-      let path = RDViewerDial.Path(way: lane.routeKind.way, viewerId: generateViewerId(), lane: lane)
       do {
         try await session.open(on: path, ownsLane: ownsLane, params: params)
       } catch let closing as Closing {

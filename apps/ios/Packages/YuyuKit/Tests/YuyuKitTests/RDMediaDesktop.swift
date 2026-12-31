@@ -115,12 +115,21 @@ func rdMediaFrame(_ seq: UInt32, kind: RemoteDesktopFrame.Kind = .key, display: 
   ) throws {
     let (device, computer) = MemoryTransport.pair()
     let ciphers = try connectedCiphers()
+    var features: Set<String> = [dataLaneFeature]
+    if advertised { features.insert("remote-desktop-media") }
+    if route == .rdRelay { features.insert(rdRelayFeature) }
     lane = ClientDataLane(
       transport: device, channel: NoiseChannel(ciphers: ciphers.device), routeKind: route,
-      welcomeVersion: 1, welcomeFeatures: advertised ? [dataLaneFeature, "remote-desktop-media"] : [dataLaneFeature])
+      welcomeVersion: 1, welcomeFeatures: features)
+    var path = RDViewerDial.Path(way: route.way, viewerId: RemoteDesktopBinarySession.generateViewerId(), lane: lane)
+    if route == .rdRelay {
+      path.node = RDNode(
+        id: "node", name: "Example", origin: "https://example.invalid", pin: "sample", generation: 1, maxStreams: 3)
+      lane.restrictDesktop(to: path.viewerId)
+    }
     system = MediaPeers(viaNode: viaNode)
     session = RemoteDesktopBinarySession.attach(
-      lane: lane, params: params, mediaSystem: native ? system : nil,
+      on: path, params: params, ownsLane: route == .rdRelay, mediaSystem: native ? system : nil,
       mediaClock: time.clock)
     Task { [weak self, session] in
       for await event in session.events {
