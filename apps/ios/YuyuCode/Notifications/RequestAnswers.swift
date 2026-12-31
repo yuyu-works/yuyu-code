@@ -541,7 +541,9 @@ extension NotificationsModel {
       return
     case .turnEnded:
       if let inboxItemId = notice.inboxItemId, !inboxItemId.isEmpty {
-        if app.agentInbox.item(hostId: host.id, itemId: inboxItemId) == nil {
+        if app.agentInbox.state.loadedHosts.contains(host.id),
+          app.agentInbox.item(hostId: host.id, itemId: inboxItemId) == nil
+        {
           let owner = app.account.pairingAccount
           let store = app.knownHosts
           await app.agentInbox.refresh(hosts: [host])
@@ -549,9 +551,10 @@ extension NotificationsModel {
             self.host(signedAs: notice.host) === host
           else { return }
         }
-        let scoped = app.agentInbox.item(hostId: host.id, itemId: inboxItemId)
-        if let item = notice.inboxSummary(scoped, on: host.id) {
-          app.openExternalInboxItem(hostId: host.id, itemId: item.id, sessionId: item.sessionId)
+        if let route = notice.inboxRoute(on: host.id, in: app.agentInbox.state) {
+          guard app.pairedBotHomeHost(host.id) === host else { return }
+          app.showOverview(.inbox)
+          app.open(.inboxDetail(route))
           return
         }
       }

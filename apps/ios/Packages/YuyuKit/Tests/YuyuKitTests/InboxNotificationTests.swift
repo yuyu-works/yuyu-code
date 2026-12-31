@@ -19,6 +19,31 @@ struct InboxNotificationTests {
 
   private var routine: PushNotice { notice(nil, kind: .routineEnded) }
 
+  @Test func coldTapWaitsForItsOwnListBeforeOpeningTheSession() throws {
+    let tap = notice(second.id)
+    var state = AgentInboxReducerState()
+    var summary = second
+    summary.autoArchiveSummary = true
+    state.applyList(hostId: "other", items: [summary])
+    let route = try #require(tap.inboxRoute(on: "mac", in: state))
+    #expect(state.detail(for: route) == nil)
+    state.applyEvent(hostId: "mac", event: AgentInboxChangedEvent(item: first))
+    #expect(tap.inboxRoute(on: "mac", in: state) == route)
+    state.applyList(hostId: "mac", items: [first, summary])
+    let ready = try #require(tap.inboxRoute(on: "mac", in: state))
+    let detail = try #require(state.detail(for: ready))
+    var tracker = InboxDetailReadTracker()
+    let reads = tracker.automaticReads(thread: detail.thread, isPageVisible: true, isAppForeground: true)
+    #expect(reads.map(\.item.id) == [second.id])
+    state.applyList(hostId: "mac", items: [first])
+    #expect(tap.inboxRoute(on: "mac", in: state) == nil)
+    state.applyList(hostId: "mac", items: [second])
+    #expect(tap.inboxRoute(on: "mac", in: state) == nil)
+    summary.sessionId = "different"
+    state.applyList(hostId: "mac", items: [summary])
+    #expect(tap.inboxRoute(on: "mac", in: state) == nil)
+  }
+
   @Test func lastConfirmedReadClearsOnlyOlderRoutineNotificationsInItsSession() throws {
     var state = AgentInboxReducerState()
     var unrelated = second

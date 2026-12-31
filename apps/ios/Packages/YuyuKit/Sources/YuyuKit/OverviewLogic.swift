@@ -36,6 +36,7 @@ public enum OverviewLink: Equatable, Sendable {
 
 /// Only a list selection carries its sender. Notifications and review links stay single-message.
 public enum InboxDetailRoute: Hashable, Sendable {
+  case pendingSummary(hostId: String, notice: PushNotice)
   case sender(hostId: String, sender: AgentInboxSender)
   case message(hostId: String, itemId: String, sessionId: String? = nil, fromSender: AgentInboxSender? = nil)
 
@@ -45,6 +46,17 @@ public enum InboxDetailRoute: Hashable, Sendable {
       return nil
     }
     return thread.allItems.first { $0.unread && $0.id == id && $0.sessionId == session }
+  }
+}
+
+extension PushNotice {
+  /// Keep the signed target until the corresponding computer has supplied its inbox.
+  public func inboxRoute(on hostId: String, in state: AgentInboxReducerState) -> InboxDetailRoute? {
+    guard kind == .turnEnded, let id = inboxItemId, !id.isEmpty, sessionId?.isEmpty == false else { return nil }
+    if let item = inboxSummary(state.items["\(hostId)/\(id)"], on: hostId) {
+      return .message(hostId: hostId, itemId: item.id, sessionId: item.sessionId)
+    }
+    return state.loadedHosts.contains(hostId) ? nil : .pendingSummary(hostId: hostId, notice: self)
   }
 }
 
@@ -104,6 +116,7 @@ extension AgentInboxReducerState {
         taskIdForSession: taskIdForSession)
     }
     switch route {
+    case .pendingSummary: return nil
     case .sender(let hostId, let sender):
       guard let row = source(hostId, sender) else { return nil }
       return InboxDetail(thread: row, source: row, pinnedRoute: row.messageRoute(for: row.latest))
