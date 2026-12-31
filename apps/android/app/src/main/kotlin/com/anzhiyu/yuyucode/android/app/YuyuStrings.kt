@@ -1342,7 +1342,7 @@ object YuyuStrings {
     }
 
     private val zh: Map<String, String> by lazy {
-        HashMap<String, String>(28980).apply {
+        HashMap<String, String>(28984).apply {
             fillChunk0(this)
             fillChunk1(this)
             fillChunk2(this)
@@ -14350,6 +14350,7 @@ object YuyuStrings {
         m["This restarts the usage windows of %@ now. It can’t be undone."] = "这会立刻重置 %@ 的用量窗口，不能撤销。"
         m["This restarts the usage windows of %@ now. It can’t be undone. It uses the reset that runs out %@."] = "这会立刻重置 %1\$@ 的用量窗口，不能撤销。会用掉%2\$@到期的那次重置。"
         m["This review step cannot reuse %@ (%@) from the reviewed step, and no other usable candidate exists in this task's Auto candidate pool."] = "该审查步骤不能复用被审步骤使用的 %1\$@（%2\$@），且本次任务的 Auto 候选池中没有其他可用组合。"
+        m["This round is no longer waiting for a send-back."] = "这一轮已经不在等退回了。"
         m["This routine changed. Review it and confirm again."] = "任务已被修改，请重新确认"
         m["This routine isn’t here"] = "找不到这个定时任务"
         m["This saved relay no longer exists."] = "该已保存的中继已不存在。"
@@ -14390,6 +14391,7 @@ object YuyuStrings {
         m["This spreadsheet could not be parsed."] = "无法解析此电子表格。"
         m["This spreadsheet has no sheets yet."] = "这个表格还没有工作表。"
         m["This step can't start yet."] = "此步骤暂无法开始。"
+        m["This step changed. Review it before allowing another round."] = "步骤有变化，请核对后再允许退回。"
         m["This step is blocked"] = "此步骤受阻"
         m["This step is pinned to %@ (%@), which is outside this task's locked Auto candidate pool. Adjust the pool, pin an in-pool model, or switch this step back to Auto."] = "该步骤固定了 %1\$@（%2\$@），但不在本次任务锁定的 Auto 候选池中。请调整候选池、改选池内模型或切回 Auto。"
         m["This step is stuck"] = "此步骤已卡住"
@@ -14556,11 +14558,11 @@ object YuyuStrings {
         m["Too many reports for now. Try again later, or share the file."] = "现在报告太多了。稍后再试，或分享文件。"
         m["Too many reports for now. Try again later."] = "报告发得太多了，稍后再试。"
         m["Too many requests. Wait before reviewing the projects again."] = "请求过于频繁，请稍后重新核对项目。"
-        m["Too many tries at once. Wait a moment and try again."] = "短时间内尝试过多，请稍后再试。"
-        m["Too many wrong codes were entered, so the page takes none for now. A new code lets people in again."] = "输错访问密码的次数太多，页面暂时不再接受访问密码。换一个访问密码就能让大家重新进入。"
     }
 
     private fun fillChunk52(m: MutableMap<String, String>) {
+        m["Too many tries at once. Wait a moment and try again."] = "短时间内尝试过多，请稍后再试。"
+        m["Too many wrong codes were entered, so the page takes none for now. A new code lets people in again."] = "输错访问密码的次数太多，页面暂时不再接受访问密码。换一个访问密码就能让大家重新进入。"
         m["Too old (needs %@)"] = "版本过旧（需要 %@）"
         m["Took"] = "用时"
         m["took %@"] = "用了 %@"
@@ -14809,11 +14811,11 @@ object YuyuStrings {
         m["Unlist %@?"] = "下架 %@？"
         m["Unlist from Marketplace"] = "从市场下架"
         m["Unlist…"] = "下架…"
-        m["Unlisted"] = "已下架"
-        m["Unlisted %@"] = "已下架 %@"
     }
 
     private fun fillChunk53(m: MutableMap<String, String>) {
+        m["Unlisted"] = "已下架"
+        m["Unlisted %@"] = "已下架 %@"
         m["Unlisted %@."] = "已下架 %@。"
         m["Unlisting %@…"] = "正在下架 %@…"
         m["Unlisting…"] = "正在下架…"
@@ -15062,11 +15064,11 @@ object YuyuStrings {
         m["Use iOS size"] = "使用 iOS 的大小"
         m["Use it"] = "使用"
         m["Use it instead"] = "改用它"
-        m["Use it now"] = "立即使用"
-        m["Use Kettu"] = "使用鱼鱼 Code"
     }
 
     private fun fillChunk54(m: MutableMap<String, String>) {
+        m["Use it now"] = "立即使用"
+        m["Use Kettu"] = "使用鱼鱼 Code"
         m["Use Kettu connector"] = "使用鱼鱼 Code 连接器"
         m["Use Kettu’s MCP servers in %@"] = "在 %@ 里用鱼鱼 Code 的 MCP 服务器"
         m["Use Kettu’s MCP servers in %@’s terminal"] = "在 %@ 的终端里用鱼鱼 Code 的 MCP 服务器"
@@ -15315,11 +15317,11 @@ object YuyuStrings {
         m["Waiting for approval on %@…"] = "正在等待 %@ 完成确认…"
         m["Waiting for authorization…"] = "正在等待授权…"
         m["Waiting for background task…"] = "等待后台任务…"
-        m["Waiting for checks"] = "等待检查"
-        m["Waiting for computer"] = "等待电脑在线"
     }
 
     private fun fillChunk55(m: MutableMap<String, String>) {
+        m["Waiting for checks"] = "等待检查"
+        m["Waiting for computer"] = "等待电脑在线"
         m["Waiting for computer (assistant)"] = "等电脑"
         m["Waiting for confirmation"] = "等待确认"
         m["Waiting for confirmation on %@ or %@."] = "正在等待在 %1\$@ 或 %2\$@ 上确认更新时机。"
@@ -15568,11 +15570,11 @@ object YuyuStrings {
         m["When an agent in this session uses an app on %@, that one window shows here live, and you can take over."] = "当这个会话里的智能体使用 %@ 上的应用时，那个窗口会实时显示在这里，你可以接管。"
         m["When an agent needs a decision, approval, or hands something back, it lands here."] = "需要你决定、批准，或交回给你处理的事，都会出现在这里。"
         m["When an agent pauses and needs your approval or answer"] = "当智能体暂停并等待你批准或回答时"
-        m["When an installed theme includes sounds, unchanged categories follow the theme by default."] = "安装含音效的主题时，未改选的档位默认跟随主题；单档手动改选后以自选为准。"
-        m["When idle"] = "完成后重启"
     }
 
     private fun fillChunk56(m: MutableMap<String, String>) {
+        m["When an installed theme includes sounds, unchanged categories follow the theme by default."] = "安装含音效的主题时，未改选的档位默认跟随主题；单档手动改选后以自选为准。"
+        m["When idle"] = "完成后重启"
         m["When it doesn’t get done"] = "没做成时"
         m["When it finishes"] = "做完时"
         m["When it is back"] = "恢复后可用"
@@ -15821,11 +15823,11 @@ object YuyuStrings {
         m["yesterday %@"] = "昨天 %@"
         m["Yesterday %@"] = "昨天 %@"
         m["yesterday, %@"] = "昨天 %@"
-        m["Yesterday, %@"] = "昨天 %@"
-        m["you"] = "你"
     }
 
     private fun fillChunk57(m: MutableMap<String, String>) {
+        m["Yesterday, %@"] = "昨天 %@"
+        m["you"] = "你"
         m["You"] = "你"
         m["You › App lock, biometrics and approvals"] = "你 › 应用锁、生物识别与审批确认"
         m["You › Choose Kettu icon style"] = "你 › 选择鱼鱼 Code 图标样式"
