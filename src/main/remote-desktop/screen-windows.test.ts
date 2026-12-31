@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events'
 import type { IpcMainEvent } from 'electron'
+import type { AppState } from '../app-state'
 import { expect, it, vi } from 'vitest'
 import type { RemoteDesktopViewerInbound } from '@shared/remote-desktop'
 import type { ScreenWindowApi } from '@shared/screen-window'
@@ -8,6 +9,7 @@ import { registerScreenWindowIpc, ScreenWindows } from './screen-windows'
 const fake = vi.hoisted(() => ({
   expose: vi.fn(),
   event: vi.fn(),
+  command: vi.fn(),
   create: vi.fn(),
   send: vi.fn(),
   open: vi.fn(),
@@ -23,6 +25,7 @@ vi.mock('../events', () => ({
   broadcast: vi.fn(),
   limitBroadcasts: vi.fn(),
   sendEvent: fake.event,
+  sendCommand: fake.command,
 }))
 vi.mock('../window', () => ({
   createScreenWindow: fake.create,
@@ -183,6 +186,70 @@ it('delivers a hand-back only to the matching window and waits for that sender',
     id: 'intent',
     cancel: true,
   })
+})
+
+it('shares explicit quality across trusted windows without waiting for sound release', async () => {
+  const main = new EventEmitter()
+  const contents = Object.assign(new EventEmitter(), { setWindowOpenHandler: vi.fn() })
+  const own = Object.assign(new EventEmitter(), {
+    webContents: contents,
+    close: vi.fn(),
+    isDestroyed: () => false,
+  })
+  fake.main.mockReturnValue([{ webContents: main }])
+  fake.create.mockReturnValueOnce(own)
+  let owner: string | null = 'first'
+  const state: Partial<AppState> = {}
+  const windows = new ScreenWindows({
+    systemLocale: 'en',
+    account: { signedIn: () => (owner ? { id: owner } : null) },
+    appState: { get: () => state, update: (patch) => Object.assign(state, patch) },
+  })
+  const invoke = vi.fn()
+  registerScreenWindowIpc(invoke, vi.fn(), windows)
+  const call = invoke.mock.calls.find(([name]) => name === 'screen-window:quality')![2]
+  const quality = (id: string, value: unknown = null, sender = main) =>
+    call({ event: { sender } }, id, value)
+  fake.invoke.mockImplementation((name, ...args) => {
+    expect(name).toBe('screen-window:quality')
+    return call({ event: { sender: contents } }, ...args)
+  })
+  const local = api.remoteDesktop.qualityPreference!
+  expect(await quality('studio')).toBeNull()
+  expect(await quality('studio', 'crisp')).toBe('crisp')
+  expect(await quality('studio', 'ultra')).toBeNull()
+  expect(await quality('studio', 'native', new EventEmitter())).toBeNull()
+  expect(await quality('office')).toBeNull()
+  windows.open({
+    hostId: 'studio',
+    hostName: 'Studio',
+    mode: 'view',
+    quality: 'crisp',
+    routeKind: 'direct',
+  })
+  expect(await local('studio', null)).toBe('crisp')
+  expect(await local('studio', 'auto')).toBeNull()
+  windows.setTaken(contents as never)
+  expect(await local('office', 'native')).toBeNull()
+  expect(await local('studio', 'auto')).toBe('auto')
+  expect(await quality('studio', 'smooth')).toBeNull()
+  const current = windows.targetOf(contents as never)!
+  expect(current.quality).toBe('auto')
+  owner = 'second'
+  expect(windows.targetOf(contents as never)).not.toHaveProperty('quality')
+  windows.giveBack(contents as never, current)
+  expect(fake.command.mock.lastCall?.[0].handover).not.toHaveProperty('quality')
+  expect(await local('studio', 'native')).toBeNull()
+  expect(await quality('studio')).toBeNull()
+  own.emit('closed')
+  expect(await local('studio', 'native')).toBeNull()
+  expect(await quality('studio', 'smooth')).toBe('smooth')
+  owner = 'first'
+  expect(await quality('studio')).toBe('auto')
+  owner = null
+  expect(await quality('studio')).toBeNull()
+  expect(await quality('studio', 'native')).toBeNull()
+  fake.main.mockReturnValue([])
 })
 
 it('hands over the last local choice only after release, and waits for the actual close on return', async () => {

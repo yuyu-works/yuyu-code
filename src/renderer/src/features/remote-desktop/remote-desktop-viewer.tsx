@@ -340,7 +340,7 @@ export function RemoteDesktopViewer({
   }, [sound, canListen, listenDisabled])
   const reconnecting = phase === 'reconnecting' || phase === 'reconnecting-p2p'
   const mode = session?.mode ?? 'control'
-  const quality = session?.quality ?? 'auto'
+  const quality = session?.quality ?? null
   const codec = session?.codec ?? (webCodecsAvailable ? 'h264' : 'jpeg')
   const displays = session?.displays ?? []
   const activeDisplayIndex = session?.activeDisplayIndex ?? 0
@@ -846,7 +846,7 @@ export function RemoteDesktopViewer({
     (hostStats && hostStats.decodeMs > 0 ? Math.max(1, Math.round(hostStats.decodeMs)) : null)
   const effectiveFps =
     (session?.fps ?? 0) > 0 ? (session?.fps ?? 0) : hostStats ? Math.round(hostStats.fps) : 0
-  const headlineLatency = effectiveRttMs ?? effectiveDecodeMs
+  const headlineLatency = effectiveRttMs
   const hasBlankOverlay =
     noActiveDisplay ||
     displayAsleep ||
@@ -927,7 +927,7 @@ export function RemoteDesktopViewer({
     { value: 'native', label: t('viewer.quality.native') },
   ]
   const currentQualityLabel =
-    qualityOptions.find((o) => o.value === quality)?.label ?? t('viewer.quality.auto')
+    qualityOptions.find((o) => o.value === quality)?.label ?? t('viewer.quality.label')
   const currentDisplayLabel = t('viewer.displayIndex', { index: activeDisplayIndex + 1 })
 
   const { barRef, folded } = useViewerBarFold(

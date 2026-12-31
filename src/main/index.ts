@@ -3921,7 +3921,7 @@ async function start(): Promise<void> {
       sender.postMessage('remote-desktop:port', null, [port2])
       closePortWithPage(sender, port1)
     },
-    screenWindows: new ScreenWindows({ systemLocale, appState }),
+    screenWindows: new ScreenWindows({ systemLocale, appState, account, remoteHost }),
     artifacts,
     resultFiles,
     genUiFrames,

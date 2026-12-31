@@ -31,10 +31,11 @@ import { useViewStore, guardViewChange } from '@renderer/stores/view'
 import { useScreenWindowsStore } from '@renderer/stores/screen-window-list'
 import {
   initScreenWindows,
+  moveScreenOut,
   takeScreenBack,
   resetScreenWindowsForTest,
 } from '@renderer/stores/screen-windows'
-import { seedStores } from './fixtures'
+import { seedStores, settle } from './fixtures'
 
 MotionGlobalConfig.skipAnimations = true
 
@@ -94,10 +95,12 @@ function mountPane(
   let rpc: ((event: RemoteDesktopEvent) => void) | undefined
   const send = vi.fn()
   const opens: (string | undefined)[] = []
+  const qualities: ScreenHandover['quality'][] = []
   const command = vi.spyOn(hostApi, 'host').mockResolvedValue(undefined)
   resetRemoteDesktopSessionsForTest({
     openBinaryViewer: (_, params) => {
       opens.push(params?.mode)
+      qualities.push(params?.quality)
       return {
         send,
         close() {},
@@ -224,6 +227,7 @@ function mountPane(
     ready,
     change,
     opens,
+    qualities,
     command,
     dock,
     request,
@@ -1169,13 +1173,18 @@ const target: ScreenHandover = {
   replaces: 'main',
 }
 function windowBridge() {
+  let destination = target
+  const open = vi.fn((next: ScreenHandover) => {
+    destination = next
+  })
   let update!: (list: ScreenWindowState[]) => void
   let back!: () => void
   let signal: ((intent: { id: string; cancel: boolean }) => void) | undefined
   const close = vi.fn()
   const current = (watchOnly?: ScreenHandover['watchOnly'], choiceAt?: number) =>
-    update([{ ...target, taken: true, watchOnly, choiceAt }])
+    update([{ ...destination, taken: true, watchOnly, choiceAt }])
   const screenWindows = {
+    open,
     list: async () => [],
     onChanged: (listener: typeof update) => {
       update = listener
@@ -1191,7 +1200,8 @@ function windowBridge() {
     taken: current,
     failed: vi.fn(),
     saveLastFrame: vi.fn(),
-    giveBack: (value: ScreenHandover) => takeScreenBack({ ...value, requestId: 'win' }),
+    giveBack: (value: ScreenHandover) =>
+      takeScreenBack({ ...value, requestId: destination.requestId }),
     onAskedBack: (listener: () => void) => {
       back = listener
       return () => {}
@@ -1211,8 +1221,115 @@ function windowBridge() {
     }),
   })
   initScreenWindows()
-  return { current, close, back: () => back(), closed: () => update([]) }
+  return { current, open, close, back: () => back(), closed: () => update([]) }
 }
+
+it.each(['return', 'close', 'unchosen'])(
+  'carries manual quality across a separate renderer: %s',
+  async (way) => {
+    let saved: ScreenHandover['quality']
+    const bridge = windowBridge()
+    const preference = vi.fn(async (_host: string, value: ScreenHandover['quality'] | null) => {
+      if (value) saved = value
+      return saved ?? null
+    })
+    Object.defineProperty(window.kettu, 'remoteDesktop', {
+      value: { qualityPreference: preference },
+    })
+    const t = mountPane('agent', undefined, page)
+    await act(async () => {})
+    t.ready('control', myself)
+    await t.live()
+    const choose = async (name: string) => {
+      fireEvent.keyDown(within(document.body).getByRole('button', { name: 'Quality' }), {
+        key: 'ArrowDown',
+      })
+      await settle()
+      await act(async () =>
+        fireEvent.click(within(document.body).getByRole('menuitemradio', { name })),
+      )
+    }
+    if (way !== 'unchosen') await choose('Crisp')
+    act(() => moveScreenOut('host'))
+    const next = bridge.open.mock.calls[0]![0]
+    if (way === 'unchosen') expect(next).not.toHaveProperty('quality')
+    else expect(next.quality).toBe('crisp')
+    t.view.rerender(<></>)
+    vi.resetModules()
+    const second = await import('@renderer/stores/remote-desktop-sessions')
+    const { ScreenRoot } = await import('@renderer/features/screen-window/screen-root')
+    const { TooltipProvider: Tips } = await import('@renderer/components/ui/tooltip')
+    const { applyLanguage: language } = await import('@renderer/lib/i18n')
+    language('en')
+    let emit!: (m: RemoteDesktopViewerInbound) => void
+    const send = vi.fn()
+    second.resetRemoteDesktopSessionsForTest({
+      openBinaryViewer: (_, params) => {
+        expect(params?.quality).toBe(next.quality)
+        return {
+          send,
+          close() {},
+          onMessage(fn) {
+            emit = fn
+            return () => {}
+          },
+        }
+      },
+      request: vi.fn().mockResolvedValue(idle),
+    })
+    const separate = render(
+      <Tips>
+        <ScreenRoot target={next} />
+      </Tips>,
+    )
+    try {
+      await act(async () => {})
+      act(() => {
+        emit({
+          type: 'control',
+          message: {
+            type: 'session.ready',
+            mode: 'control',
+            viewerId: 'second',
+            codec: 'jpeg',
+            width: 300,
+            height: 150,
+            displays: [],
+            activeDisplayIndex: 0,
+            hardware: false,
+          },
+        })
+        emit({ type: 'phase', phase: 'live', routeKind: 'direct' })
+      })
+      if (way !== 'unchosen') await choose('Auto')
+      expect(saved).toBe(way === 'unchosen' ? undefined : 'auto')
+      if (way === 'close') {
+        separate.unmount()
+        act(() => bridge.closed())
+        await act(async () => t.view.rerender(pane))
+      } else {
+        act(() => bridge.back())
+        const attach = useScreenWindowsStore.getState().returning.host
+        expect(attach?.quality).toBe(saved)
+        await act(async () =>
+          t.view.rerender(
+            <TooltipProvider>
+              <RemoteDesktopViewer hostId="host" name="Remote" routeKind="direct" attach={attach} />
+            </TooltipProvider>,
+          ),
+        )
+      }
+      expect(t.qualities).toEqual([undefined, saved])
+      expect(t.modes()).toEqual([])
+      expect(preference.mock.calls.filter(([, value]) => value)).toHaveLength(
+        way === 'unchosen' ? 0 : 2,
+      )
+    } finally {
+      separate.unmount()
+      second.resetRemoteDesktopSessionsForTest()
+    }
+  },
+)
 
 it.each(['Hand back', 'Done', 'owner', 'failed', 'close', 'return', 'resume', 'retry'] as const)(
   'keeps the hand-back local to the controlling window: %s',

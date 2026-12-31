@@ -11,7 +11,9 @@ import {
 } from 'electron'
 import type { IpcInvokeChannel, IpcInvokeResult, IpcSendContract } from '@shared/ipc'
 import type { Locale } from '@shared/locale'
+import { isRemoteDesktopQuality, type RemoteDesktopQuality } from '@shared/remote-desktop'
 import {
+  desktopQualityKey,
   parseScreenHandover,
   parseScreenLastFrameDataUrl,
   parseScreenWindowError,
@@ -20,6 +22,7 @@ import {
   type ScreenWindowError,
   type ScreenWindowState,
 } from '@shared/screen-window'
+import type { AppState } from '../app-state'
 import { broadcast, limitBroadcasts, sendCommand, sendEvent } from '../events'
 import { liveContents } from '../live-contents'
 import { createLogger } from '../log'
@@ -33,7 +36,10 @@ const MIN_SIZE = { width: 480, height: 320 }
 /** How far the next window sits from the one opened before it. */
 const STEP = 28
 
+type ViewerPreferences = Pick<AppState, 'desktopSound' | 'desktopQuality'>
+
 interface Entry {
+  qualityKey: string | null
   window: BrowserWindow
   target: ScreenHandover
   taken: boolean
@@ -49,16 +55,57 @@ export class ScreenWindows {
   private readonly byHost = new Map<string, Entry>()
 
   private readonly readers = new WeakMap<WebContents, Set<string>>()
+  private readonly qualityReaders = new WeakMap<WebContents, Map<string, string>>()
 
   constructor(
     private readonly deps: {
       systemLocale: Locale
+      account?: { signedIn(): { id: string } | null }
+      remoteHost?: { readonly deviceId: string | null }
       appState?: {
-        get(): { desktopSound?: Record<string, boolean> }
-        update(patch: { desktopSound: Record<string, boolean> }): void
+        get(): ViewerPreferences
+        update(patch: ViewerPreferences): void
       }
     },
   ) {}
+
+  private qualityKey(hostId: string) {
+    const { account, remoteHost } = this.deps
+    return desktopQualityKey(account?.signedIn()?.id, remoteHost?.deviceId, hostId)
+  }
+
+  private currentChoice(target: ScreenHandover, key: string | null) {
+    if (!target.quality || key === this.qualityKey(target.hostId)) return target
+    const next = { ...target }
+    delete next.quality
+    return next
+  }
+
+  quality(sender: WebContents, hostId: string, value: RemoteDesktopQuality | null) {
+    const state = this.deps.appState
+    const key = this.qualityKey(hostId)
+    if (!state || !key) return null
+    const entry = this.entryOf(sender)
+    if (entry) {
+      if (entry.target.hostId !== hostId || entry.qualityKey !== key) return null
+      if (value && !entry.taken) return null
+    } else {
+      if (!appWindows().some((win) => liveContents(win) === sender)) return null
+      if (value && this.byHost.get(hostId)?.taken) return null
+    }
+    const choices = state.get().desktopQuality
+    // Bind a main-window click to the identity that opened this computer.
+    if (value === null) {
+      const readers = this.qualityReaders.get(sender) ?? new Map<string, string>()
+      readers.set(hostId, key)
+      this.qualityReaders.set(sender, readers)
+      return choices?.[key] ?? null
+    }
+    if (this.qualityReaders.get(sender)?.get(hostId) !== key) return null
+    if (entry) entry.target = { ...entry.target, quality: value }
+    if (choices?.[key] !== value) state.update({ desktopQuality: { ...choices, [key]: value } })
+    return value
+  }
 
   // Screen and main use different origins. Read only on takeover, after the
   // outgoing player stops, so a last click in the old window is honored.
@@ -106,15 +153,18 @@ export class ScreenWindows {
   }
 
   /** Shows the computer's window, which there is only one of. */
-  open(target: ScreenHandover): void {
+  open(target: ScreenHandover, sender?: WebContents): void {
     const open = this.byHost.get(target.hostId)
     if (open) {
       if (!open.deferred) this.focus(target.hostId)
       return
     }
     const entry: Entry = {
+      qualityKey: this.qualityKey(target.hostId),
       window: null as unknown as BrowserWindow,
-      target,
+      target: sender
+        ? this.currentChoice(target, this.qualityReaders.get(sender)?.get(target.hostId) ?? null)
+        : target,
       taken: false,
       deferred: target.deferShow === true,
       readyToShow: false,
@@ -165,7 +215,8 @@ export class ScreenWindows {
 
   /** What the page of `contents` is to show. */
   targetOf(contents: WebContents): ScreenHandover | null {
-    return this.entryOf(contents)?.target ?? null
+    const entry = this.entryOf(contents)
+    return entry ? this.currentChoice(entry.target, entry.qualityKey) : null
   }
 
   /** The page of `contents` is connected, so the main window lets go of the computer. */
@@ -270,7 +321,10 @@ export class ScreenWindows {
     if (!entry || handover.hostId !== entry.target.hostId) return
     sendCommand({
       kind: 'show-screen',
-      handover: { ...handover, requestId: entry.target.requestId },
+      handover: {
+        ...this.currentChoice(handover, entry.qualityKey),
+        requestId: entry.target.requestId,
+      },
     })
   }
 
@@ -364,6 +418,11 @@ export function registerScreenWindowIpc(
     const id = screenHostId(value)
     if (id) screenWindows.handBackMarked(event.sender, id)
   })
+  handle('screen-window:quality', 2, ({ event }, id, value) => {
+    const hostId = screenHostId(id)
+    if (!hostId || (value !== null && !isRemoteDesktopQuality(value))) return null
+    return screenWindows.quality(event.sender, hostId, value)
+  })
   handle('screen-window:sound', 2, ({ event }, id, value) => {
     const hostId = screenHostId(id)
     if (!hostId || (value !== null && typeof value !== 'boolean')) return null
@@ -374,9 +433,9 @@ export function registerScreenWindowIpc(
     if (hostId) screenWindows.releaseSound(event.sender, hostId, requestId)
   })
   handle('screen-window:target', 0, ({ event }) => screenWindows.targetOf(event.sender))
-  on('screen-window:open', (_, value) => {
+  on('screen-window:open', (event, value) => {
     const handover = parseScreenHandover(value)
-    if (handover) screenWindows.open(handover)
+    if (handover) screenWindows.open(handover, event.sender)
   })
   on('screen-window:focus', (_, value) => {
     const hostId = screenHostId(value)

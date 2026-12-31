@@ -35,6 +35,7 @@ const api: ScreenWindowApi = {
   },
   window: { onFullScreen: subscribe('window:fullscreen') },
   remoteDesktop: {
+    qualityPreference: (hostId, value) => invoke('screen-window:quality', hostId, value),
     soundPreference: (hostId, value) => invoke('screen-window:sound', hostId, value),
     clipboard: ownClipboard,
     systemKeys,

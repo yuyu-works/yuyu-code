@@ -16,6 +16,7 @@ import { audioPair } from '@shared/remote/testing/audio-pair'
 import {
   REMOTE_DESKTOP_ERROR_REASONS,
   type SystemKeyEvent,
+  type RemoteDesktopQuality,
   type RemoteDesktopBinaryViewerHandle,
   type RemoteDesktopBinaryViewerOpenParams,
   type RemoteDesktopEvent,
@@ -32,6 +33,7 @@ import { applyLanguage, currentLocale, i18n } from '@renderer/lib/i18n'
 import { formatRemoteDesktopRequestError, formatRemoteDesktopViewerError } from './viewer-error'
 import {
   attachRemoteDesktopViewer,
+  changeRemoteDesktopQuality,
   attachRemoteDesktopWheel,
   connectRemoteDesktopSession,
   detachRemoteDesktopViewer,
@@ -61,6 +63,7 @@ import {
   toggleRemoteDesktopReadOnly,
   useRemoteDesktopSessionsStore,
   type RemoteDesktopCanvasSink,
+  type RemoteDesktopTransportAdapter,
 } from '@renderer/stores/remote-desktop-sessions'
 import { RemoteDesktopMousePresses, type RemoteDesktopPress } from './mouse-presses'
 import { watchSystemKeys } from './use-system-keys'
@@ -976,6 +979,250 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     resetRemoteDesktopSessionsForTest()
     vi.unstubAllGlobals()
     vi.useRealTimers()
+  })
+
+  function readyForQuality(viewer: ReturnType<typeof createFakeBinaryHandle>) {
+    viewer.emit({
+      type: 'control',
+      message: {
+        type: 'session.ready',
+        viewerId: 'viewer',
+        mode: 'control',
+        displays: [],
+        codec: 'jpeg',
+        activeDisplayIndex: 0,
+        width: 300,
+        height: 150,
+        hardware: false,
+      },
+    })
+    viewer.emit({ type: 'phase', phase: 'live', routeKind: 'p2p', viewerId: 'viewer' })
+  }
+
+  it.each(['binary', 'RPC'])(
+    'omits unchosen quality and sends the first Auto on %s',
+    async (path) => {
+      const viewer = createFakeBinaryHandle()
+      const open = vi.fn<RemoteDesktopTransportAdapter['openBinaryViewer']>(() =>
+        path === 'binary' ? viewer.handle : null,
+      )
+      const request = vi.fn().mockResolvedValue({
+        viewerId: 'viewer',
+        mode: 'control',
+        displays: [],
+        codec: 'jpeg',
+        activeDisplayIndex: 0,
+        width: 300,
+        height: 150,
+        activeController: null,
+      })
+      resetRemoteDesktopSessionsForTest({
+        openBinaryViewer: open,
+        request,
+        subscribe: () => () => {},
+      })
+      attachRemoteDesktopViewer('studio', 'Studio', noopCanvasSink)
+      await flushMicrotasks()
+      if (path === 'binary') readyForQuality(viewer)
+      const opens =
+        path === 'binary'
+          ? open.mock.calls.map(([, p]) => p)
+          : request.mock.calls.filter(([, m]) => m === 'remoteDesktop.open').map(([, , p]) => p)
+      expect(opens).toHaveLength(1)
+      expect(opens[0]).not.toHaveProperty('quality')
+      const changes = () =>
+        path === 'binary'
+          ? viewer.sent.filter((m) => m.type === 'session.setQuality')
+          : request.mock.calls
+              .filter(([, m]) => m === 'remoteDesktop.setQuality')
+              .map(([, , p]) => p)
+      expect(changes()).toEqual([])
+      await changeRemoteDesktopQuality('studio', 'auto')
+      await changeRemoteDesktopQuality('studio', 'auto')
+      expect(changes()).toMatchObject([{ quality: 'auto' }])
+      detachRemoteDesktopViewer('studio')
+      await changeRemoteDesktopQuality('studio', 'crisp')
+      expect(changes()).toHaveLength(1)
+    },
+  )
+
+  it('keeps web quality with the viewing identity and actual host across restarts', async () => {
+    const { useAccountStore } = await import('@renderer/stores/account')
+    const account = useAccountStore.getState().status
+    const home = useWebHostStore.getState().host
+    const data = new Map<string, string>()
+    const setItem = vi.fn((key: string, value: string) => data.set(key, value))
+    vi.stubGlobal('localStorage', { getItem: (key: string) => data.get(key) ?? null, setItem })
+    vi.stubGlobal('window', { kettu: { client: 'web', hosted: true } })
+    const login = (id: string) =>
+      useAccountStore.setState({
+        status: { state: 'signed-in', account: { id } } as NonNullable<typeof account>,
+      })
+    const connect = (id: string, device = 'browser') => {
+      useWebHostStore.setState({
+        host: {
+          id,
+          name: 'Studio',
+          platform: null,
+          version: null,
+          address: null,
+          connection: { state: 'online', peer: true },
+          lastOnlineAt: null,
+          device: { id: device, name: 'Here' },
+        },
+      })
+      const viewer = createFakeBinaryHandle()
+      const open = vi.fn<RemoteDesktopTransportAdapter['openBinaryViewer']>(() => viewer.handle)
+      resetRemoteDesktopSessionsForTest({
+        openBinaryViewer: open,
+        request: vi.fn().mockResolvedValue(makeStatus()),
+      })
+      attachRemoteDesktopViewer(null, 'Studio', noopCanvasSink)
+      readyForQuality(viewer)
+      expect(open).toHaveBeenCalledOnce()
+      return open.mock.calls[0]![1]
+    }
+    try {
+      login('first')
+      expect(connect('a')).not.toHaveProperty('quality')
+      await changeRemoteDesktopQuality(null, 'crisp')
+      await changeRemoteDesktopQuality(null, 'auto')
+      await changeRemoteDesktopQuality(null, 'auto')
+      expect(setItem).toHaveBeenCalledTimes(2)
+      expect(connect('b')).not.toHaveProperty('quality')
+      expect(connect('a')).toMatchObject({ quality: 'auto' })
+      expect(connect('a', 'other browser')).not.toHaveProperty('quality')
+      login('second')
+      expect(connect('a')).not.toHaveProperty('quality')
+      await changeRemoteDesktopQuality(null, 'native')
+      login('first')
+      expect(connect('a')).toMatchObject({ quality: 'auto' })
+      for (const k of data.keys()) data.set(k, JSON.stringify('broken'))
+      expect(connect('a')).not.toHaveProperty('quality')
+      expect(connect('')).not.toHaveProperty('quality')
+      await changeRemoteDesktopQuality(null, 'smooth')
+      expect(setItem).toHaveBeenCalledTimes(3)
+    } finally {
+      useWebHostStore.setState({ host: home })
+      useAccountStore.setState({ status: account })
+    }
+  })
+
+  it('does not carry a web choice to another identity on RPC fallback', async () => {
+    const { useAccountStore } = await import('@renderer/stores/account')
+    const account = useAccountStore.getState().status
+    const viewer = createFakeBinaryHandle()
+    const request = vi.fn().mockResolvedValue(makeStatus())
+    vi.stubGlobal('window', { kettu: { client: 'web', hosted: true } })
+    vi.stubGlobal('localStorage', { getItem: () => JSON.stringify('crisp'), setItem: vi.fn() })
+    try {
+      useAccountStore.setState({
+        status: { state: 'signed-in', account: { id: 'first' } } as NonNullable<typeof account>,
+      })
+      resetRemoteDesktopSessionsForTest({
+        openBinaryViewer: () => viewer.handle,
+        subscribe: () => () => {},
+        request,
+      })
+      attachRemoteDesktopViewer('studio', 'Studio', noopCanvasSink)
+      expect(useRemoteDesktopSessionsStore.getState().byKey.studio?.quality).toBe('crisp')
+      useAccountStore.setState({ status: null })
+      viewer.emit({ type: 'fallback-rpc', routeKind: 'direct' })
+      const open = request.mock.calls.find(([, m]) => m === 'remoteDesktop.open')
+      expect(open).toBeDefined()
+      expect(open![2]).not.toHaveProperty('quality')
+    } finally {
+      useAccountStore.setState({ status: account })
+    }
+  })
+
+  it('preserves the last manual RPC quality across late replies, expiry and a new route', async () => {
+    let choice: RemoteDesktopQuality | null = null
+    const preference = vi.fn(async (_id: string, value: RemoteDesktopQuality | null) => {
+      if (value) choice = value
+      return choice
+    })
+    vi.stubGlobal('window', {
+      kettu: { client: 'desktop', remoteDesktop: { qualityPreference: preference } },
+    })
+    const late = Promise.withResolvers<unknown>()
+    const request = vi.fn().mockImplementation(async (_host, method, params) => {
+      if (method === 'remoteDesktop.open')
+        return {
+          viewerId: 'v',
+          mode: 'control',
+          codec: 'jpeg',
+          width: 100,
+          height: 100,
+          displays: [],
+          activeDisplayIndex: 0,
+        }
+      if (method === 'remoteDesktop.setQuality' && params.quality === 'crisp') return late.promise
+      return {}
+    })
+    const viewer = createFakeBinaryHandle()
+    const open = vi.fn<RemoteDesktopTransportAdapter['openBinaryViewer']>(() => viewer.handle)
+    resetRemoteDesktopSessionsForTest({
+      openBinaryViewer: open,
+      request,
+      subscribe: () => () => {},
+    })
+    attachRemoteDesktopViewer('a', 'Studio', noopCanvasSink)
+    await flushMicrotasks()
+    viewer.emit({ type: 'fallback-rpc', routeKind: 'direct' })
+    await flushMicrotasks()
+    const first = changeRemoteDesktopQuality('a', 'crisp')
+    await changeRemoteDesktopQuality('a', 'auto')
+    late.resolve({ quality: 'crisp' })
+    await first
+    expect(useRemoteDesktopSessionsStore.getState().byKey.a?.quality).toBe('auto')
+    detachRemoteDesktopViewer('a')
+    vi.advanceTimersByTime(300001)
+    attachRemoteDesktopViewer('a', 'Renamed', noopCanvasSink)
+    await flushMicrotasks()
+    expect(open.mock.calls.map(([, args]) => args?.quality)).toEqual([undefined, 'auto'])
+    viewer.emit({ type: 'fallback-rpc', routeKind: 'p2p' })
+    await flushMicrotasks()
+    const methods = request.mock.calls.map(([, m]) => m)
+    expect(methods.filter((m) => m === 'remoteDesktop.setQuality')).toHaveLength(2)
+    expect(methods).not.toContain('remoteDesktop.takeOver')
+    expect(methods).not.toContain('remoteDesktop.setMode')
+    expect(
+      request.mock.calls.filter(([, m]) => m === 'remoteDesktop.open').at(-1)?.[2],
+    ).toMatchObject({ quality: 'auto' })
+    expect(preference.mock.calls.flatMap(([, v]) => (v ? [v] : []))).toEqual(['crisp', 'auto'])
+  })
+
+  it('drops a stale desktop preference read without opening a second viewer', async () => {
+    const stale = Promise.withResolvers<string | null>()
+    const preference = vi
+      .fn()
+      .mockReturnValueOnce(stale.promise)
+      .mockResolvedValueOnce('native')
+      .mockRejectedValueOnce(new Error('no local state'))
+    vi.stubGlobal('window', {
+      kettu: { client: 'desktop', remoteDesktop: { qualityPreference: preference } },
+    })
+    const viewer = createFakeBinaryHandle()
+    const open = vi.fn<RemoteDesktopTransportAdapter['openBinaryViewer']>(() => viewer.handle)
+    resetRemoteDesktopSessionsForTest({
+      openBinaryViewer: open,
+      request: vi.fn().mockResolvedValue(makeStatus()),
+    })
+    attachRemoteDesktopViewer('a', 'Studio', noopCanvasSink)
+    disconnectRemoteDesktopSession('a', 'user')
+    attachRemoteDesktopViewer('a', 'Studio', noopCanvasSink)
+    await flushMicrotasks()
+    stale.resolve('crisp')
+    await flushMicrotasks()
+    expect(open).toHaveBeenCalledExactlyOnceWith(
+      'a',
+      expect.objectContaining({ quality: 'native' }),
+    )
+    attachRemoteDesktopViewer('b', 'Studio', noopCanvasSink)
+    await flushMicrotasks()
+    expect(open).toHaveBeenCalledTimes(2)
+    expect(open.mock.calls[1]![1]).not.toHaveProperty('quality')
   })
 
   it('pauses just the picture on a hidden connection, move and listening retry', () => {
@@ -7311,7 +7558,6 @@ describe('last-frame memory lifecycle, hub connect, and card-to-window handover'
         requestId: expect.any(String),
         hostName: 'Studio Mac',
         mode: 'control',
-        quality: 'auto',
         routeKind: 'lan-direct',
         deferShow: true,
       })
@@ -7345,7 +7591,6 @@ describe('last-frame memory lifecycle, hub connect, and card-to-window handover'
         requestId: expect.any(String),
         hostName: 'Paused Mac',
         mode: 'control',
-        quality: 'auto',
         routeKind: 'p2p',
         deferShow: true,
       })

@@ -82,6 +82,7 @@ import {
 } from './remote-desktop-timers'
 import { remoteDesktopStop, waitForRemoteDesktopReturn } from './remote-desktop-return'
 import { useWebHostStore } from './web-host'
+import { loadQuality, qualityParams, rememberQuality, sendQuality } from './remote-desktop-quality'
 import { togglePrivacy, updatePrivacy } from './remote-desktop-privacy'
 import {
   createEmptySnapshot,
@@ -946,18 +947,16 @@ function recoverDisplay(entry: ManagedSession, force = true): void {
   if (!entry.target.selecting) requestFreshKeyframe(entry, force)
 }
 
-function startConnection(
-  entry: ManagedSession,
-  options?: RemoteDesktopAttachOptions & {
-    bypassP2pBackoff?: boolean
-    /** Continues the dropped connection: its activity entry, start time and last picture stay. */
-    automatic?: boolean
-    retry?: boolean
-  },
-): void {
+type ConnectionOptions = RemoteDesktopAttachOptions & {
+  bypassP2pBackoff?: boolean
+  /** Continues the dropped connection: its activity entry, start time and last picture stay. */
+  automatic?: boolean
+  retry?: boolean
+}
+
+function startConnection(entry: ManagedSession, options?: ConnectionOptions): void {
   if (entry.hostId === null && remoteDesktopStop(null)) return forgetRemoteDesktopHost(null)
   const { mode: requestedMode, ...selection } = entry.access.open(entry.snapshot, options)
-  const continuing = !!(options?.automatic || options?.replaces)
   const lastFrameDataUrl = thumbnail(entry)
   const previous = options?.automatic ? {} : lastConnectionPatch(entry)
   teardownTransport(entry, true)
@@ -975,6 +974,7 @@ function startConnection(
   entry.afterSeq = entry.drawnSeq = undefined
 
   const requestedCodec: RemoteDesktopCodec = transport.supportsWebCodecs() ? 'h264' : 'jpeg'
+  const quality = loadQuality(entry, options?.quality)
   commitSnapshot(
     entry,
     {
@@ -985,6 +985,7 @@ function startConnection(
       privacy: options?.automatic ? entry.snapshot.privacy : null,
       relayConsent: undefined,
       mode: requestedMode,
+      quality: quality instanceof Promise ? undefined : quality,
       ...selection,
       cursor: { x: 0.5, y: 0.5, visible: false, shape: 'arrow' },
       cursorIncluded: true,
@@ -1013,6 +1014,17 @@ function startConnection(
     { setLastActive: true },
   )
   scheduleConnectTimeout(entry, epoch)
+  if (!(quality instanceof Promise)) return openViewer(entry, epoch, options)
+  void quality.then((selected) => {
+    if (entry.connectEpoch !== epoch) return
+    if (selected) commitSnapshot(entry, { quality: selected })
+    openViewer(entry, epoch, options)
+  })
+}
+
+function openViewer(entry: ManagedSession, epoch: number, options?: ConnectionOptions): void {
+  const { mode: requestedMode, codec: requestedCodec } = entry.snapshot
+  const continuing = !!(options?.automatic || options?.replaces)
 
   const startLegacyRpc = (fallbackRoute?: RemoteDesktopRouteKind): void => {
     if (entry.connectEpoch !== epoch) return
@@ -1106,7 +1118,7 @@ function startConnection(
     void transport
       .request(entry.hostId, 'remoteDesktop.open', {
         mode: requestedMode,
-        quality: entry.snapshot.quality,
+        ...qualityParams(entry),
         ...(options?.replaces ? { replaces: options.replaces } : {}),
         codec: requestedCodec,
         localCursor: true,
@@ -1236,7 +1248,7 @@ function startConnection(
 
   const binary = transport.openBinaryViewer(entry.hostId, {
     mode: requestedMode,
-    quality: entry.snapshot.quality,
+    ...qualityParams(entry),
     codec: requestedCodec,
     localCursor: true,
     cursorImages: true,
@@ -1465,6 +1477,10 @@ export function attachRemoteDesktopViewer(
     )
   }
   if (reuse && isRemoteDesktopSessionAlive(phase) && entry.connectEpoch > 0) {
+    if (options?.handover && options.quality && options.quality !== entry.snapshot.quality) {
+      commitSnapshot(entry, { quality: options.quality })
+      void sendQuality(entry, options.quality, transport.request)
+    }
     const selection = entry.access.attach(entry.snapshot, options)
     const resume = phase === 'paused'
     const { hasFirstFrame, lastFrameDataUrl, resumingPreview } = entry.snapshot
@@ -1492,11 +1508,7 @@ export function attachRemoteDesktopViewer(
     return
   }
 
-  commitSnapshot(
-    entry,
-    { attached: true, ...(options?.quality ? { quality: options.quality } : {}) },
-    { setLastActive: true },
-  )
+  commitSnapshot(entry, { attached: true }, { setLastActive: true })
   startConnection(entry, options)
   attached()
 }
@@ -1936,22 +1948,9 @@ export async function changeRemoteDesktopQuality(
   quality: RemoteDesktopQuality,
 ): Promise<void> {
   const entry = managed.get(remoteDesktopSessionKey(hostId))
-  if (!entry) return
+  if (!entry || !rememberQuality(entry, quality)) return
   commitSnapshot(entry, { quality })
-  if (entry.binary) {
-    entry.binary.send({ type: 'session.setQuality', quality })
-    return
-  }
-  const id = entry.snapshot.viewerId
-  if (!id) return
-  try {
-    await transport.request(entry.hostId, 'remoteDesktop.setQuality', {
-      viewerId: id,
-      quality,
-    })
-  } catch {
-    // Ignore transient quality failures.
-  }
+  await sendQuality(entry, quality, transport.request)
 }
 
 /** Returns the best live/paused session for smart re-entry when clicking the sidebar nav item. */

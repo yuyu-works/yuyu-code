@@ -1053,6 +1053,7 @@ const api: YuyuApi = {
     saveCapture: (device, kind, data) => invoke('devices:save-capture', device, kind, data),
   } as YuyuApi['devices'],
   remoteDesktop: {
+    qualityPreference: (hostId, value) => invoke('screen-window:quality', hostId, value),
     soundPreference: (hostId, value) => invoke('screen-window:sound', hostId, value),
     request: (method, params) => remoteDesktop.request(method, params),
     onEvent: (listener) => remoteDesktop.onEvent(listener),
