@@ -37,6 +37,7 @@ import com.anzhiyu.yuyucode.kit.model.TrackpadViewportState
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -260,6 +261,30 @@ class RemoteDesktopMouseSurfaceTest {
         assertEquals(listOf(DOWN, UP), edges.map { it.action })
         assertTrue(edges.last().x == null && edges.last().y == null)
         assertEquals(0.75f, view.cursorX, 0.0001f)
+    }
+
+    @Test
+    fun physicalModifiersAreReleasedBeforeTheKeyboardCanCoverThePicture() = scene {
+        val mods = KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON
+        for (code in listOf(KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.KEYCODE_SHIFT_LEFT)) {
+            val down = KeyEvent(1L, 2L, KeyEvent.ACTION_DOWN, code, 0, mods, 3, 0, 0, InputDevice.SOURCE_KEYBOARD)
+            assertNull(externalKey(down, mac = false))
+        }
+        dispatch(MotionEvent.ACTION_SCROLL, 200f, meta = mods)
+        assertEquals(listOf(
+            Key("ControlLeft", RemoteDesktopKeyAction.DOWN), Key("ShiftLeft", RemoteDesktopKeyAction.DOWN),
+            Wheel(-40.0, -40.0, 0.5, 0.5),
+            Key("ShiftLeft", RemoteDesktopKeyAction.UP), Key("ControlLeft", RemoteDesktopKeyAction.UP),
+        ), sent.filter { it is Key || it is Wheel })
+        sent.clear()
+        area.value = area.value.copy(clearBottom = 250f)
+        idle()
+        dispatch(MotionEvent.ACTION_DOWN, 200f, MotionEvent.BUTTON_PRIMARY)
+        dispatch(MotionEvent.ACTION_UP, 200f)
+        dispatch(MotionEvent.ACTION_SCROLL, 200f)
+        assertTrue(sent.none { it is Key })
+        assertTrue(sent.filterIsInstance<MouseButton>().first().modifiers.isEmpty())
+        assertEquals(1, sent.filterIsInstance<Wheel>().size)
     }
 
     @Test
