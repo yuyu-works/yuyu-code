@@ -527,6 +527,7 @@ public struct AgentInboxReducerState: Equatable, Sendable {
     }
   }
   private var localReads: [String: LocalRead] = [:]
+  var pendingItemActions: [String: PendingItemAction] = [:]
   private struct AllReadBatch: Equatable, Sendable {
     let token = UUID()
     let reads: Set<UUID>
@@ -617,38 +618,29 @@ public struct AgentInboxReducerState: Equatable, Sendable {
     applyList(hostId: hostId, items: newItems, muted: nil)
   }
 
-  /// Only confirmed changes retire notifications. A push can settle a sender read before its RPC returns.
-  public mutating func applyHostEvent(
-    hostId: String, event: AgentInboxChangedEvent, through: Date = .now
-  ) -> InboxReadNotifications? {
-    let batch = event.allRead == true ? notificationsForMarkAllRead(hostId: hostId, through: through) : nil
-    let cutoff = event.item.flatMap { notificationCutoff(hostId: hostId, item: $0, through: through) }
-    let senderRead = event.item.flatMap { localReads["\(hostId)/\($0.id)"]?.senderReadThrough }
-    if applyEvent(hostId: hostId, event: event) { return batch }
-    guard let item = event.item else { return nil }
-    return notificationsForRead(hostId: hostId, item: item, through: cutoff, senderReadThrough: senderRead)
+  func pendingReadDates(hostId: String, item: AgentInboxItem) -> (through: Date, sender: Date?)? {
+    guard let read = localReads["\(hostId)/\(item.id)"], read.phase != .unverified,
+      read.original.item.sessionId == item.sessionId, read.original.item.createdAt == item.createdAt
+    else { return nil }
+    return (read.through, read.senderReadThrough)
   }
 
-  /// Capture the original action time before an event, receipt or list consumes its reservation.
+  /// Capture the original action time before an event or receipt consumes its reservation.
   public func notificationCutoff(hostId: String, item: AgentInboxItem, through: Date = .now) -> Date? {
     let key = "\(hostId)/\(item.id)"
-    guard let current = items[key], current.item.sessionId == item.sessionId, current.item.createdAt == item.createdAt
-    else { return nil }
-    if let read = localReads[key] { return read.through }
-    guard current.item.unread else { return nil }
+    guard let current = items[key]?.item else { return loadedHosts.contains(hostId) ? nil : through }
+    guard current.sessionId == item.sessionId, current.createdAt == item.createdAt else { return nil }
+    if item.laterAt != nil || item.isArchivedInInbox {
+      if let action = pendingItemActions[key] { return action.through }
+      if item.laterAt != current.laterAt || item.isArchivedInInbox != current.isArchivedInInbox { return through }
+    }
+    if let read = pendingReadDates(hostId: hostId, item: item) { return read.through }
+    guard current.unread else { return nil }
     return pendingReplies[key]?.startedAt ?? through
   }
 
   func hasOutstandingRead(_ scoped: ScopedAgentInboxItem) -> Bool {
     scoped.item.unread || localReads[scoped.id] != nil
-  }
-
-  /// Later and Archive also change the unread bit before the computer confirms the action.
-  public mutating func stageItemAction(hostId: String, item: AgentInboxItem, through: Date = .now) {
-    let scoped = ScopedAgentInboxItem(hostId: hostId, item: item)
-    guard let current = items[scoped.id] else { return }
-    if current.item.unread && !item.unread { markRead(current, through: through) }
-    items[scoped.id] = scoped
   }
 
   /// A failed action cannot confirm a separate read that was already in flight.
@@ -706,7 +698,8 @@ public struct AgentInboxReducerState: Equatable, Sendable {
   }
 
   public func isSending(hostId: String, itemId: String) -> Bool {
-    pendingReplies["\(hostId)/\(itemId)"] != nil
+    let key = "\(hostId)/\(itemId)"
+    return pendingReplies[key] != nil || pendingItemActions[key] != nil
   }
 
   /// Reserve only the exact message the user saw. Read receipts do not change that message.
@@ -767,6 +760,7 @@ public struct AgentInboxReducerState: Equatable, Sendable {
     clearPendingReads(hostId: hostId)
     loadedHosts.remove(hostId)
     readsBeforeFirstList[hostId] = nil
+    pendingItemActions = pendingItemActions.filter { !$0.key.hasPrefix("\(hostId)/") }
     pendingReplies = pendingReplies.filter { !$0.key.hasPrefix("\(hostId)/") }
     mutedByHost.removeValue(forKey: hostId)
     supportsSenderActionsHosts.remove(hostId)

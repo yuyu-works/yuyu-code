@@ -50,8 +50,6 @@ final class AgentInboxStore {
 
   /// yuyu: Answering can dismiss the detail page. Keep any unsent note with its original message.
   private var drafts: [InboxDetailRoute: InboxReplyDraft] = [:]
-  /// Single-item status actions (`later`, `archive`, `reopen`) currently in flight.
-  private var pendingItemActions: [String: UUID] = [:]
 
   subscript(draft route: InboxDetailRoute) -> InboxReplyDraft {
     get { drafts[route] ?? InboxReplyDraft() }
@@ -178,7 +176,6 @@ final class AgentInboxStore {
     loadingHosts.removeValue(forKey: hostId)?.task.cancel()
     lastRemovals = lastRemovals.filter { !$0.key.hasPrefix("\(hostId)/") }
     state.removeHost(hostId)
-    pendingItemActions = pendingItemActions.filter { !$0.key.hasPrefix("\(hostId)/") }
     errors = errors.filter { !$0.key.hasPrefix("\(hostId)/") }
     sentReplies = sentReplies.filter { !$0.key.hasPrefix("\(hostId)/") }
     drafts = drafts.filter { route, _ in
@@ -222,14 +219,13 @@ final class AgentInboxStore {
       let generation = host.welcomeGeneration
       loadingHosts[id]?.generation = generation
       let start = state
-      let through = Date.now
       let response = try? await host.client.agentInboxListResponse(status: .all, finished: true)
       guard !Task.isCancelled, loadingHosts[id]?.request == request, owns(host), host.state.isConnected else { return }
       if host.welcomeGeneration != generation { continue }
       guard let response else { return }
       let previous = state
       state.applyRefresh(hostId: id, response: response, since: start)
-      let read = state.confirmedNotifications(hostId: id, since: previous, through: through)
+      let read = state.confirmedNotifications(hostId: id, since: previous)
       if !read.isEmpty {
         Task { await NotificationsModel.shared.clearMessageNotifications(hostId: id, matching: read) }
       }
@@ -295,7 +291,7 @@ final class AgentInboxStore {
   func markRead(host: HostModel, item: AgentInboxItem, unread: Bool = false, senderReadThrough: Date? = nil) {
     let snapshot = ScopedAgentInboxItem(hostId: host.id, item: item)
     guard owns(host), item.unread != unread, state.items[snapshot.id] == snapshot,
-      !unread || pendingItemActions[snapshot.id] == nil
+      !unread || !isSending(hostId: host.id, itemId: item.id)
     else { return }
     errors[snapshot.id] = nil
     if unread {
@@ -462,10 +458,10 @@ final class AgentInboxStore {
   // MARK: - Reply & Message Actions
 
   func isSending(hostId: String, itemId: String) -> Bool {
-    state.isSending(hostId: hostId, itemId: itemId) || pendingItemActions["\(hostId)/\(itemId)"] != nil
+    state.isSending(hostId: hostId, itemId: itemId)
   }
 
-  func updateSingleItem(_ action: InboxItemAction, host: HostModel, item: AgentInboxItem) async -> Bool {
+  func updateSingleItem(_ action: InboxItemAction, host: HostModel, item: AgentInboxItem, through: Date) async -> Bool {
     let key = "\(host.id)/\(item.id)"
     guard owns(host), app?.lock.locked == false, !isSending(hostId: host.id, itemId: item.id),
       let previous = state.items[key]?.item, previous.id == item.id, previous.answerTarget == item.answerTarget,
@@ -477,12 +473,8 @@ final class AgentInboxStore {
         ?? String(localized: "Computer is offline")
       return false
     }
-    let token = UUID()
-    pendingItemActions[key] = token
-    defer {
-      if pendingItemActions[key] == token { pendingItemActions[key] = nil }
-    }
-    state.stageItemAction(hostId: host.id, item: optimistic)
+    guard let token = state.stageItemAction(hostId: host.id, item: optimistic, through: through) else { return false }
+    defer { state.finishItemAction(hostId: host.id, itemId: item.id, token: token) }
     @MainActor func rollback() {
       state.rollbackItemAction(hostId: host.id, expected: optimistic, previous: previous)
       refreshDeferredReads(on: host)
@@ -494,7 +486,6 @@ final class AgentInboxStore {
         rollback()
         return false
       }
-      let through = state.notificationCutoff(hostId: host.id, item: updated)
       if !state.replaceItem(hostId: host.id, expected: optimistic, with: updated) {
         _ = state.replaceItem(hostId: host.id, expected: previous, with: updated)
       }

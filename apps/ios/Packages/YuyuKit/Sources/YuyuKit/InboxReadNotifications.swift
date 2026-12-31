@@ -1,19 +1,19 @@
 import Foundation
 
-/// Identified messages match exactly. Legacy notifications need a confirmed read cutoff for their session.
+/// Identified messages match exactly. Only unnumbered routine alerts use a session cutoff.
 public struct InboxReadNotifications: Sendable {
   fileprivate var items: [String: Set<String>] = [:]
-  fileprivate var legacyThrough: [String: Date] = [:]
+  fileprivate var routineThrough: [String: Date] = [:]
   fileprivate var batchThrough: Date?
 
-  public var isEmpty: Bool { items.isEmpty }
+  public var isEmpty: Bool { items.isEmpty && routineThrough.isEmpty }
 
   public static func message(_ item: AgentInboxItem) -> Self {
     Self(items: [item.sessionId: [item.id]])
   }
 
   public static func batch(through: Date, items: [String: Set<String>]) -> Self {
-    Self(items: items, legacyThrough: items.mapValues { _ in through }, batchThrough: through)
+    Self(items: items, routineThrough: items.mapValues { _ in through }, batchThrough: through)
   }
 
   public func includes(_ notice: PushNotice, signingId: String, deliveredAt: Date) -> Bool {
@@ -26,7 +26,7 @@ public struct InboxReadNotifications: Sendable {
       if let batchThrough, deliveredAt > batchThrough { return false }
       return items[session]?.contains(id) == true
     }
-    guard let cutoff = legacyThrough[session] else { return false }
+    guard notice.kind == .routineEnded, let cutoff = routineThrough[session] else { return false }
     return deliveredAt <= cutoff
   }
 
@@ -52,9 +52,38 @@ public struct InboxReadNotifications: Sendable {
 }
 
 extension AgentInboxReducerState {
-  /// Session attention still covers ordinary turns. Inbox alerts use confirmed reads and their timestamps.
-  public func usesSessionAttention(hostId: String, sessionId: String) -> Bool {
-    loadedHosts.contains(hostId) && !items.values.contains { $0.hostId == hostId && $0.item.sessionId == sessionId }
+  struct PendingItemAction: Equatable, Sendable {
+    let token = UUID()
+    let through: Date
+  }
+
+  /// A later or archive can follow a read whose own receipt is still in flight.
+  @discardableResult
+  public mutating func stageItemAction(hostId: String, item: AgentInboxItem, through: Date = .now) -> UUID? {
+    let scoped = ScopedAgentInboxItem(hostId: hostId, item: item)
+    guard let current = items[scoped.id], !isSending(hostId: hostId, itemId: item.id) else { return nil }
+    let action = PendingItemAction(through: through)
+    pendingItemActions[scoped.id] = action
+    if current.item.unread && !item.unread { markRead(current, through: through) }
+    items[scoped.id] = scoped
+    return action.token
+  }
+
+  public mutating func finishItemAction(hostId: String, itemId: String, token: UUID) {
+    let key = "\(hostId)/\(itemId)"
+    if pendingItemActions[key]?.token == token { pendingItemActions[key] = nil }
+  }
+
+  /// The live change can confirm an action before its request returns.
+  public mutating func applyHostEvent(
+    hostId: String, event: AgentInboxChangedEvent, through: Date = .now
+  ) -> InboxReadNotifications? {
+    let batch = event.allRead == true ? notificationsForMarkAllRead(hostId: hostId, through: through) : nil
+    let cutoff = event.item.flatMap { notificationCutoff(hostId: hostId, item: $0, through: through) }
+    let senderRead = event.item.flatMap { pendingReadDates(hostId: hostId, item: $0)?.sender }
+    if applyEvent(hostId: hostId, event: event) { return batch }
+    guard let item = event.item else { return nil }
+    return notificationsForRead(hostId: hostId, item: item, through: cutoff, senderReadThrough: senderRead)
   }
 
   private func isSessionRead(hostId: String, sessionId: String) -> Bool {
@@ -68,10 +97,13 @@ extension AgentInboxReducerState {
   }
 
   /// Recheck after awaiting Notification Center. A new message or a manual unread wins.
-  public func canClearNotification(_ notice: PushNotice, hostId: String) -> Bool {
-    guard let session = notice.sessionId else { return false }
+  public func canClearNotification(
+    _ notice: PushNotice, hostId: String, attention: SessionAttention? = nil
+  ) -> Bool {
+    guard !notice.keepsAnswerFeedback, let session = notice.sessionId else { return false }
     if let id = notice.inboxItemId { return isConfirmedRead(hostId: hostId, sessionId: session, itemId: id) }
-    return isSessionRead(hostId: hostId, sessionId: session)
+    if notice.kind == .routineEnded { return isSessionRead(hostId: hostId, sessionId: session) }
+    return (notice.kind == .turnEnded || notice.kind == .error) && attention == SessionAttention.none
   }
 
   public mutating func notificationsForRead(
@@ -82,9 +114,10 @@ extension AgentInboxReducerState {
     read.batchThrough = senderReadThrough
     guard let through else { return read }
     if !loadedHosts.contains(hostId) {
-      readsBeforeFirstList[hostId, default: [:]][item.sessionId] = through
+      let earlier = readsBeforeFirstList[hostId]?[item.sessionId]
+      readsBeforeFirstList[hostId, default: [:]][item.sessionId] = max(earlier ?? through, through)
     } else if isSessionRead(hostId: hostId, sessionId: item.sessionId) {
-      read.legacyThrough[item.sessionId] = through
+      read.routineThrough[item.sessionId] = through
     }
     return read
   }
@@ -99,11 +132,10 @@ extension AgentInboxReducerState {
     return .batch(through: through, items: ids)
   }
 
-  /// A full list can recover missed receipts. Only a transition to read can retire a legacy notice.
-  public func confirmedNotifications(
-    hostId: String, since previous: Self? = nil, through: Date = .now
-  ) -> InboxReadNotifications {
+  /// A refresh only settles earlier actions. A withdrawal can query all known IDs.
+  public func confirmedNotifications(hostId: String, since previous: Self? = nil) -> InboxReadNotifications {
     var read = InboxReadNotifications()
+    if loadedHosts.contains(hostId) { read.routineThrough = previous?.readsBeforeFirstList[hostId] ?? [:] }
     var outstanding: Set<String> = []
     for scoped in items.values where scoped.hostId == hostId {
       let item = scoped.item
@@ -111,14 +143,15 @@ extension AgentInboxReducerState {
         outstanding.insert(item.sessionId)
         continue
       }
-      read.items[item.sessionId, default: []].insert(item.id)
-      if let cutoff = previous?.notificationCutoff(hostId: hostId, item: item, through: through)
-        ?? previous?.readsBeforeFirstList[hostId]?[item.sessionId]
-      {
-        read.legacyThrough[item.sessionId] = max(cutoff, read.legacyThrough[item.sessionId] ?? cutoff)
+      if let previous {
+        guard previous.pendingItemActions[scoped.id] == nil,
+          let cutoff = previous.pendingReadDates(hostId: hostId, item: item)?.through
+        else { continue }
+        read.routineThrough[item.sessionId] = max(cutoff, read.routineThrough[item.sessionId] ?? cutoff)
       }
+      read.items[item.sessionId, default: []].insert(item.id)
     }
-    for session in outstanding { read.legacyThrough[session] = nil }
+    for session in outstanding { read.routineThrough[session] = nil }
     return read
   }
 }

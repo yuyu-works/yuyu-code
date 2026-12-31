@@ -343,6 +343,7 @@ struct InboxDetailPage: View {
   // MARK: - More Menu
 
   private func perform(_ action: InboxItemAction, detail: InboxDetail, host: HostModel?) {
+    let through = Date.now
     let item = detail.thread.latest
     guard let host, isPageVisible, host.id == detail.thread.hostId,
       let shown = resolvedDetail, shown.pinnedRoute == detail.pinnedRoute,
@@ -355,7 +356,7 @@ struct InboxDetailPage: View {
       app.replaceTop(.inboxDetail(current))
     }
     Task { @MainActor in
-      guard await app.agentInbox.updateSingleItem(action, host: host, item: item),
+      guard await app.agentInbox.updateSingleItem(action, host: host, item: item, through: through),
         isPageVisible, current == detail.pinnedRoute, resolvedDetail?.draftKey == detail.draftKey,
         action.shouldDismiss(draft: app.agentInbox[draft: detail.draftKey], inSplitView: embedded || isSplitRoot),
         app.paths[.home]?.last == .inboxDetail(initialRoute)
