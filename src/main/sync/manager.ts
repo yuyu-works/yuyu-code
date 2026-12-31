@@ -2524,6 +2524,7 @@ export class ConfigSyncManager {
               ),
             })
           : undefined
+      const beforeChoice = conflict.localChecksum
       if (
         domain === 'skills' &&
         local.exported.skills[itemId]?.kind === 'custom' &&
@@ -2537,6 +2538,9 @@ export class ConfigSyncManager {
       ) {
         delete conflict.pendingChoice
         await this.saveState()
+        if (conflict.localChecksum === beforeChoice) {
+          throw new SyncBackendError('write_failed', 'The skill could not be saved here')
+        }
         return this.publicConflictCopy(conflict)
       }
       if (batch.expectedPluginSecrets && (batch.upserts.length || batch.deletes.length)) {

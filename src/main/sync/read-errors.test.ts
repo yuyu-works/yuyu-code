@@ -509,6 +509,60 @@ describe('custom skills sync read error isolation (#12438)', () => {
     expect(await readFile(main, 'utf8')).toBe(initial)
   })
 
+  it.each(['pre-write check', 'read after a failed write'])(
+    'reports a failed remote skill choice and allows a retry (%s)',
+    async (failure) => {
+      const { a, folder, own } = await incomingNotes()
+      const itemId = `custom:${own.id}`
+      const notes = join(folder, 'notes.md')
+      await writeFile(notes, 'local draft')
+      await a.manager.sync()
+      const [conflict] = await a.manager.listConflicts()
+      expect(conflict).toMatchObject({ itemId })
+
+      const service = a.skills as unknown as {
+        readCustomSkillFiles(dir: string): Promise<unknown>
+        moveFolders(): Promise<void>
+      }
+      const apply = a.adapter.applyRemoteChanges.bind(a.adapter)
+      let failedRead = false
+      // Let the manager read the current version before failing the actual folder replacement.
+      vi.spyOn(a.adapter, 'applyRemoteChanges').mockImplementationOnce(async (...args) => {
+        const checking = failure === 'pre-write check'
+        const reason = checking ? 'EPERM' : 'ENOSPC'
+        if (checking) {
+          vi.spyOn(service, 'readCustomSkillFiles').mockRejectedValueOnce(errnoError(reason))
+        } else {
+          vi.spyOn(service, 'moveFolders').mockRejectedValueOnce(errnoError(reason))
+        }
+        const result = await apply(...args)
+        expect(result.upserts).toMatchObject([{ itemId, status: 'failed', reason }])
+        if (!checking) {
+          a.setSkillFsOps({
+            readFile: async (path) => {
+              if (path !== notes) return readFile(path)
+              failedRead = true
+              throw errnoError('EPERM')
+            },
+          })
+        }
+        return result
+      })
+
+      await expect(a.manager.resolveConflict(conflict!.id, 'remote')).rejects.toMatchObject({
+        code: 'write_failed',
+      })
+      expect(failedRead).toBe(failure === 'read after a failed write')
+      expect(await a.manager.listConflicts()).toEqual([conflict])
+      expect(await readFile(notes, 'utf8')).toBe('local draft')
+
+      a.setSkillFsOps(undefined)
+      expect((await a.manager.resolveConflict(conflict!.id, 'remote')).resolved).toBe(true)
+      expect(await readFile(notes, 'utf8')).toBe('updated elsewhere')
+      expect(await a.manager.listConflicts()).toEqual([])
+    },
+  )
+
   it('ignores a queued skill choice made before the latest save', async () => {
     const { a, restartA, settle, folder, own } = await incomingNotes()
     const main = join(folder, 'SKILL.md')
