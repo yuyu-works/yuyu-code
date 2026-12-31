@@ -1,7 +1,7 @@
 // A Remote Desktop window against a host that answers as `host-service` does, over ways that open,
 // fail and break on the test's clock.
 
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RemoteDesktopBinaryViewerOpenParams } from '@shared/remote-desktop'
 import { clipboardParts } from '@shared/remote-desktop-clipboard'
 import { HostViewer } from './rd-viewer-lane'
@@ -13,6 +13,8 @@ import {
   passed,
   passing,
   reconnect,
+  pendingHandover,
+  completeHandover,
   sharing,
   moving,
   until,
@@ -312,23 +314,14 @@ describe('clipboard sharing across a route change', () => {
     it.each(['owner', 'other', 'other left', 'pause', 'host first', 'viewer first', 'still held'])(
       'reconnects with the lost controller and never replays input (%s)',
       async (order) => {
-        const t = await moving(relay, direct)
-        const old = t.viewers()[0]!
-        const next = t.viewers()[1]!
-        const start = performance.now()
-        t.type('KeyA')
-        t.type('ControlLeft', 'up')
-        await passed(5)
-        await t.offer('new')
-        t.type('KeyB', 'down')
-        t.type('KeyB', 'up')
-        await passed(2 * relay + direct - 5)
-        expect(t.service.getStatus().activeController?.viewerId).toBe(next.id)
-        const closeAtHost = next.control.separateClose()
+        const t = await pendingHandover(relay, direct)
+        await t.at(t.grantAt)
+        expect(t.holder()).toBe(t.next.id)
+        const closeAtHost = t.next.control.separateClose()
         if (order === 'host first') closeAtHost()
         await passed(Math.min(10, direct - 1))
-        t.line('direct')!.drop()
-        await passed(start + 500 - performance.now())
+        await t.drop('direct')
+        await t.at(500)
         if (order === 'owner') await t.service.demoteActiveControllerToReadOnly()
         if (order === 'pause') {
           t.session.control(release)
@@ -336,44 +329,57 @@ describe('clipboard sharing across a route change', () => {
         }
         const leave = order.startsWith('other') ? await takeFromAnotherDevice(t.service) : null
         if (order === 'other left') await leave!()
-        await passed(300)
+        await t.at(800)
         if (order !== 'host first' && order !== 'still held') closeAtHost()
-        await passed(2500)
-        expect(t.writes).toEqual([])
-        expect(t.keys).toEqual(['ControlLeft', 'KeyA', 'ControlLeft'])
-        expect(
-          old.read.some((m) => m.type === 'session.takeOver' || m.type === 'session.setMode'),
-        ).toBe(false)
-        expect(t.of('closed').map(({ message }) => message)).toEqual([
-          { type: 'closed', transportDropped: true, routeKind: 'lan-direct' },
-        ])
-        expect(t.ended()).toBe(1)
-        const back = reconnect(t)
-        onTestFinished(() => back.session.close())
+        await t.at(3300)
+        const back = t.reopen()
         await passed(500)
-        const fresh = back.viewers()[0]!
-        expect(fresh.replaces).toBe(next.id)
-        const readOnly = order === 'owner' || order === 'other'
         if (order === 'still held') closeAtHost()
         if (order === 'other') {
           expect(t.service.getStatus().activeController?.deviceName).toBe('Other')
           await leave!()
         }
-        await passed(start + 4000 - performance.now())
-        back.type('KeyC')
-        await passed(500)
-        expect(t.service.getStatus().activeController?.viewerId).toBe(
-          readOnly ? undefined : fresh.id,
-        )
-        expect(
-          fresh.read.some((m) => m.type === 'session.takeOver' || m.type === 'session.setMode'),
-        ).toBe(false)
-        expect(t.writes).toEqual([])
-        expect(t.keys.filter((k) => k === 'KeyA')).toHaveLength(1)
-        expect(t.keys).not.toContain('KeyB')
-        expect(t.keys.filter((k) => k === 'KeyC')).toHaveLength(readOnly ? 0 : 1)
+        await t.check(back, order === 'owner' || order === 'other' ? 'view' : 'control')
       },
     )
+
+    describe.each(['fast', 'slow'])('%s reconnect before confirmation', (speed) => {
+      it.each([
+        ['relay', 'direct', 'owner', 'view'],
+        ['relay', 'direct', 'owner later', 'view'],
+        ['direct', 'relay', 'owner', 'view'],
+        ['direct', 'direct', 'released', 'control'],
+        ['relay', 'direct', 'held', 'control'],
+        ['direct', 'relay', 'held', 'control'],
+        ['relay', 'direct', 'other left', 'control'],
+        ['relay', 'direct', 'other stays', 'other'],
+      ] as const)('%s holds, %s drops, %s', async (holding, broken, order, expected) => {
+        const t = await pendingHandover(relay, direct)
+        const close = await t.interrupt(holding, broken, order)
+        if (order === 'owner later') {
+          if (speed === 'fast') await passed(30)
+          else await t.at(500)
+          expect(t.holder()).toBe(t.old.id)
+          await t.service.demoteActiveControllerToReadOnly()
+        }
+        const leave = order.startsWith('other') ? await takeFromAnotherDevice(t.service) : null
+        if (order === 'other left') await leave!()
+        const fast = speed === 'fast' ? t.reopen() : null
+        await t.at(800)
+        close?.()
+        await t.at(3300)
+        await t.check(fast ?? t.reopen(), expected)
+        if (order === 'other stays') await leave!()
+      })
+    })
+
+    it('keeps input and video in order and reopens the confirmed direct viewer', async () => {
+      const { t, next, back } = await completeHandover(relay, direct)
+      expect(back.viewers()[0]?.replaces).toBe(next.id)
+      expect(t.service.getStatus().activeController?.viewerId).toBe(back.viewers()[0]!.id)
+      expect(t.keys).toEqual(['ControlLeft', 'KeyA', 'ControlLeft', 'KeyB', 'KeyB', 'KeyD', 'KeyE'])
+      expect(t.buttons).toEqual(['down', 'up', 'down', 'up'])
+    })
 
     it('keeps a queued clipboard sync across display selection', async () => {
       const t = await moving(relay, direct)
@@ -704,7 +710,6 @@ describe('clipboard sharing across a route change', () => {
           ),
         ).toBe(false)
         const back = reconnect(t)
-        onTestFinished(() => back.session.close())
         await passed(500)
         expect(back.viewers()[0]?.replaces).toBe(old.id)
         return
@@ -801,7 +806,6 @@ describe('clipboard sharing across a route change', () => {
       routeKind: 'own-relay',
     })
     const back = reconnect(t)
-    onTestFinished(() => back.session.close())
     await passed(500)
     expect(back.viewers()[0]?.replaces).toBe(t.viewers()[0]!.id)
     back.type('KeyB')
@@ -886,7 +890,7 @@ describe('clipboard sharing across a route change', () => {
           transportDropped: true,
           routeKind: 'lan-direct',
         })
-        expect(t.of('phase').at(-1)?.message.viewerId).toBe(t.viewers()[1]!.id)
+        expect(t.of('phase').at(-1)?.message.viewerId).toBe(t.viewers()[0]!.id)
         expect(t.writes).toEqual([])
         expect(t.keys).toEqual(['ControlLeft', 'KeyA', 'ControlLeft'])
         return
@@ -1734,6 +1738,7 @@ describe('a window that comes back', () => {
   it('leaves it with anybody else', async () => {
     const t = await back('another')
     expect(t.host.controller).toBe('another')
+    expect(t.viewers()[0]!.read).toEqual([])
     expect(t.of('control')[0]!.message.message).toMatchObject({ mode: 'view' })
   })
 })
