@@ -60,6 +60,7 @@ import {
   setRemoteDesktopMode,
   alignComputerPane,
   paneMode,
+  canControlPane,
   takeOverComputer,
   handBackComputer,
   useRemoteDesktopSessionsStore,
@@ -291,13 +292,15 @@ function RemoteScreenWatch({
   const [intrinsicSize, setIntrinsicSize] = useState<{ width: number; height: number } | null>(null)
 
   const [paintedMirror, setPaintedMirror] = useState<typeof small>()
+  const askId = control.kind === 'asks' ? control.ask.id : undefined
   const interactive =
     (!small || paintedMirror === small) &&
     !readOnly &&
     (control.kind === 'you' || control.kind === 'asks') &&
     session?.phase === 'live' &&
     session.mode === 'control' &&
-    session.hasFirstFrame
+    session.hasFirstFrame &&
+    canControlPane(hostId, pointer.id, turn, askId)
   const interactiveRef = useRef(interactive)
   const bindCanvas = useCallback(
     (canvas: HTMLCanvasElement | null) => {
@@ -317,12 +320,10 @@ function RemoteScreenWatch({
   const { handlers, onPointerDown, blur } = useRemotePointer(hostId, interactive, canvasRef)
 
   const initialModeRef = useRef<RemoteDesktopMode>('view')
-  useEffect(() => {
-    initialModeRef.current =
-      readOnly || control.kind === 'agent'
-        ? 'view'
-        : paneMode(hostId, pointer.id, turn, control.kind === 'asks' ? control.ask.id : undefined)
-  }, [control, hostId, pointer.id, readOnly, session, turn])
+  useLayoutEffect(() => {
+    const mode = paneMode(hostId, pointer.id, turn, askId)
+    initialModeRef.current = readOnly || control.kind === 'agent' ? 'view' : mode
+  }, [askId, control.kind, hostId, pointer.id, readOnly, session, turn])
 
   const drawFrameToCanvas = useCallback(
     (source: VideoFrame | ImageBitmap, width: number, height: number) => {
@@ -424,17 +425,11 @@ function RemoteScreenWatch({
     wasOperating.current = control.kind !== 'agent' && (!small || interactive)
     if (!session || session.phase !== 'live') return
     if (!readOnly && (control.kind === 'you' || control.kind === 'asks')) {
-      alignComputerPane(
-        hostId,
-        canvasRef.current,
-        pointer.id,
-        turn,
-        control.kind === 'asks' ? control.ask.id : undefined,
-      )
+      alignComputerPane(hostId, canvasRef.current, pointer.id, turn, askId)
     } else if (control.kind === 'agent' && previous) {
       void setRemoteDesktopMode(hostId, 'view')
     }
-  }, [control, hostId, interactive, pointer.id, readOnly, session, turn, small])
+  }, [askId, control, hostId, interactive, pointer.id, readOnly, session, turn, small])
 
   const resolutionWidth = session?.resolution?.width ?? intrinsicSize?.width ?? 1600
   const resolutionHeight = session?.resolution?.height ?? intrinsicSize?.height ?? 1000
@@ -978,7 +973,16 @@ export default function ComputerPane({ panel }: { panel: string }) {
           <p className="kp-cnote">
             <PaneIcon icon={ViewIcon} size={13} />
             {remoteHost
-              ? !readOnly && paused && rdSession?.mode === 'control'
+              ? !readOnly &&
+                paused &&
+                rdSession?.mode === 'control' &&
+                sessionId &&
+                canControlPane(
+                  remoteHost.hostId,
+                  sessionId,
+                  session?.turnStartedAt,
+                  activeControl.kind === 'asks' ? activeControl.ask.id : undefined,
+                )
                 ? t('computerPane.remoteInteractiveNote', { host: remoteHost.hostName })
                 : t('computerPane.remoteWatchNote', { host: remoteHost.hostName })
               : t('computerPane.note', { agent })}

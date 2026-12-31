@@ -71,6 +71,8 @@ export interface RemoteDesktopSessionSnapshot {
   activeController: RemoteDesktopControllerInfo | null
   agentOperator: RemoteDesktopAgentOperator | null
   hasFirstFrame: boolean
+  /** A paused picture can remain clear while the new canvas is still input-locked. */
+  resumingPreview?: boolean
   cursorIncluded: boolean
   cursor: RemoteDesktopCursorState
   notice: { code: RemoteDesktopNoticeCode; message: string } | null

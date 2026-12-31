@@ -91,6 +91,7 @@ function mountPane(
     useThreadsStore.setState({
       replicas: {
         running: { state: { session: { computer: value, turnStartedAt }, order: [], byId: {} } },
+        waiting: { state: { session: { computer: value, turnStartedAt }, order: [], byId: {} } },
       } as never,
     })
   }
@@ -127,6 +128,7 @@ function mountPane(
     activeController: RemoteDesktopControllerInfo | null = null,
     agentOperator?: typeof scout,
     clipboard = false,
+    capabilities?: string[],
   ) =>
     act(() =>
       emit({
@@ -138,6 +140,7 @@ function mountPane(
           activeController,
           agentOperator,
           clipboard,
+          capabilities,
           codec: 'jpeg',
           hardware: false,
           width: 300,
@@ -350,7 +353,9 @@ it.each(['you', 'asks'] as const)(
     vi.useFakeTimers()
     try {
       const t = await controlledPane(kind === 'asks')
-      t.change('view', kind === 'asks' ? other : null)
+      const activeController = kind === 'asks' ? other : null
+      t.change('view', activeController)
+      t.request.mockResolvedValue({ ...idle, activeController })
       t.view.rerender(<></>)
       t.view.rerender(pane)
       expect.soft(t.modes()).toEqual([])
@@ -763,7 +768,7 @@ function windowBridge(standalone = false, smallScreen = async () => 'app-small')
   return { current, close, back: () => back(), closed: () => update([]) }
 }
 
-it.each(['Hand back', 'Done', 'owner', 'failed', 'close', 'return', 'resume'] as const)(
+it.each(['Hand back', 'Done', 'owner', 'failed', 'close', 'return', 'resume', 'retry'] as const)(
   'keeps the hand-back local to the controlling window: %s',
   async (kind) => {
     const t = await controlledPane(kind === 'Done')
@@ -778,18 +783,23 @@ it.each(['Hand back', 'Done', 'owner', 'failed', 'close', 'return', 'resume'] as
     const fixtures = await import('./fixtures')
     fixtures.seedStores()
     let emit!: (msg: RemoteDesktopViewerInbound) => void
+    const modes: (string | undefined)[] = []
+    const sent = vi.fn()
     second.resetRemoteDesktopSessionsForTest({
-      openBinaryViewer: () => ({
-        send() {},
-        close() {},
-        onMessage(cb) {
-          emit = cb
-          return () => {}
-        },
-      }),
+      openBinaryViewer: (_, params) => {
+        modes.push(params?.mode)
+        return {
+          send: sent,
+          close() {},
+          onMessage(cb) {
+            emit = cb
+            return () => {}
+          },
+        }
+      },
       request: vi.fn().mockResolvedValue(idle),
     })
-    const watching = kind === 'close' || kind === 'return' || kind === 'resume'
+    const watching = kind === 'retry' || kind === 'close' || kind === 'return' || kind === 'resume'
     const separate = render(
       <WindowTips>
         <ScreenRoot target={watching ? { ...target, mode: 'view', replaces: undefined } : target} />
@@ -822,6 +832,24 @@ it.each(['Hand back', 'Done', 'owner', 'failed', 'close', 'return', 'resume'] as
         await t.live()
         t.change('view')
         expect(useRemoteDesktopSessionsStore.getState().byKey.host?.watchOnly).toBe('owner')
+        if (kind === 'retry') {
+          for (let attempt = 0; attempt < 2; attempt++) {
+            act(() =>
+              emit({ type: 'error', error: { code: 'unavailable', message: 'Disconnected' } }),
+            )
+            fireEvent.click(within(separate.container).getByRole('button', { name: 'Reconnect' }))
+            expect(modes.at(-1)).toBe('view')
+          }
+          expect(modes).toEqual(['view', 'view', 'view'])
+          expect(
+            sent.mock.calls.filter(
+              ([m]) =>
+                m.type === 'session.takeOver' ||
+                (m.type === 'session.setMode' && m.mode === 'control'),
+            ),
+          ).toEqual([])
+          return
+        }
         if (kind === 'resume') {
           await act(async () => {
             fireEvent.click(separate.container.querySelector('.k-rd-bar-readonly')!)
@@ -1058,7 +1086,9 @@ it.each([
   'shared paste',
   'watch clipboard',
   'blur clipboard',
+  'return clipboard',
   'double click',
+  'counted double click',
   'hidden during shrink',
   'small watchdog',
   'restore watchdog',
@@ -1138,7 +1168,13 @@ it.each([
           main: { kind: 'remote-desktop', hostId: 'host', hostName: 'Remote' },
         }),
       )
-    t.ready(mode, mode === 'control' ? myself : other, undefined, sharing)
+    t.ready(
+      mode,
+      mode === 'control' ? myself : other,
+      undefined,
+      sharing,
+      kind === 'counted double click' ? ['input.clicks'] : undefined,
+    )
     await t.live()
     if (kind === 'fullscreen') {
       Object.defineProperty(document, 'exitFullscreen', { value: exit, configurable: true })
@@ -1242,7 +1278,7 @@ it.each([
     const clickPicture = (canvas: HTMLCanvasElement, detail = 1) => {
       canvas.setPointerCapture = vi.fn()
       canvas.releasePointerCapture = vi.fn()
-      const point = { pointerId: 1, button: 0, clientX: 20, clientY: 15 }
+      const point = { pointerId: 1, pointerType: 'mouse', button: 0, clientX: 20, clientY: 15 }
       fireEvent.pointerDown(canvas, point)
       fireEvent.mouseDown(canvas, { ...point, detail })
       fireEvent.pointerUp(canvas, point)
@@ -1256,7 +1292,7 @@ it.each([
           message: { type: 'clipboard', id, part: 0, parts: 1, text: 'Remote ' + id },
         })
       })
-    if (kind === 'watch clipboard' || kind === 'blur clipboard') {
+    if (kind.endsWith('clipboard')) {
       await receive(1)
       expect.soft(clipboard.write).not.toHaveBeenCalled()
       expect(clipboard.read).not.toHaveBeenCalled()
@@ -1267,6 +1303,15 @@ it.each([
       expect(clipboard.write.mock.calls.at(-1)?.[0]).toBe('Remote 2')
       clipboard.write.mockClear()
       clipboard.read.mockClear()
+      if (kind === 'return clipboard') {
+        fireEvent.click(mini.getByRole('button', { name: 'Back to large window' }))
+        await receive(3)
+        expect(clipboard.write).not.toHaveBeenCalled()
+        await t.live()
+        await receive(4)
+        expect(clipboard.write.mock.calls.at(-1)?.[0]).toBe('Remote 4')
+        return
+      }
       if (kind === 'watch clipboard')
         fireEvent.click(mini.getByRole('button', { name: 'Read-only' }))
       else
@@ -1406,9 +1451,10 @@ it.each([
       expect(mini.getByRole('status').textContent).toBeTruthy()
       expect(mini.getByRole('status').textContent).not.toBe('Test')
     } else {
-      fireEvent.click(mini.getByRole('button', { name: 'Control here' }))
+      await act(async () => {
+        fireEvent.click(mini.getByRole('button', { name: 'Control here' }))
+      })
       if (kind === 'paste' || kind === 'shared paste') {
-        await act(async () => {})
         if (sharing)
           expect
             .soft(t.send.mock.calls.map(([m]) => m))
@@ -1427,12 +1473,31 @@ it.each([
         ])
         return
       }
-      if (kind === 'double click') {
+      if (kind.endsWith('double click')) {
         clickPicture(picture)
         clickPicture(picture, 2)
         fireEvent.doubleClick(picture)
         expect(child.close).not.toHaveBeenCalled()
-        expect(inputs()).toEqual(Array(4).fill('mouseButton'))
+        const presses = t.send.mock.calls.flatMap(([m]) =>
+          m.type === 'input' ? [[m.event.action, m.event.clicks]] : [],
+        )
+        expect(presses).toEqual(
+          kind === 'counted double click'
+            ? [
+                ['down', 1],
+                ['up', 1],
+                ['down', 2],
+                ['up', 2],
+              ]
+            : [
+                ['down', undefined],
+                ['up', undefined],
+                ['down', undefined],
+                ['up', undefined],
+                ['doubleClick', undefined],
+              ],
+        )
+
         fireEvent.click(mini.getByRole('button', { name: 'Back to large window' }))
         expect(child.close).toHaveBeenCalledOnce()
         return
@@ -1510,5 +1575,87 @@ it.each([
     act(() => {
       child.dispatchEvent(new Event('pagehide'))
     })
+  }
+})
+
+it.each([
+  ['session', false],
+  ['session', true],
+  ['turn', false],
+  ['turn', true],
+] as const)('revokes a shared canvas when the %s changes (late grant: %s)', async (what, late) => {
+  const t = mountPane('agent')
+  t.ready('view')
+  await t.live()
+  await act(async () => fireEvent.click(t.view.getAllByRole('button', { name: 'Take over' })[0]!))
+  t.setControl('you')
+  expect(t.modes()).toEqual([{ type: 'session.setMode', mode: 'control' }])
+  const canvas = t.canvas()
+  if (!late) {
+    t.change('control', myself)
+    t.input()
+  }
+  t.send.mockClear()
+  if (what === 'session')
+    t.view.rerender(
+      <TooltipProvider>
+        <ComputerPane panel="waiting" />
+      </TooltipProvider>,
+    )
+  else t.setControl('you', 2)
+  if (late) t.change('control', myself)
+  expect(t.canvas()).toBe(canvas)
+  if (!late)
+    expect(t.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'input',
+        event: expect.objectContaining({ code: 'ArrowLeft', action: 'up' }),
+      }),
+    )
+  expect(t.modes()).toEqual([{ type: 'session.setMode', mode: 'view' }])
+  t.send.mockClear()
+  fireEvent.keyDown(canvas, { code: 'ArrowLeft', key: 'ArrowLeft' })
+  canvas.setPointerCapture = vi.fn()
+  canvas.releasePointerCapture = vi.fn()
+  const point = { button: 0, pointerId: 1, clientX: 25, clientY: 10 }
+  fireEvent.pointerDown(canvas, point)
+  fireEvent.mouseDown(canvas, { ...point, detail: 1 })
+  fireEvent.pointerUp(canvas, point)
+  expect(t.send.mock.calls.filter(([m]) => m.type === 'input')).toEqual([])
+})
+
+it('resumes a paused page with a clear poster but waits for a real frame before input', async () => {
+  vi.useFakeTimers()
+  try {
+    const t = mountPane('agent', undefined, page)
+    t.ready('control', myself)
+    await t.live()
+    const open = async () => {
+      t.view.rerender(<></>)
+      await act(async () => t.view.rerender(page))
+      expect(t.view.container.querySelector('.k-rd-poster')).toBeTruthy()
+      expect(t.view.container.querySelector('.k-rd-viewport[data-waiting]')).toBeNull()
+      expect(t.view.container.querySelector('.k-rd-overlay[data-soft]')).toBeNull()
+    }
+    const press = () =>
+      fireEvent.keyDown(t.view.container.querySelector('.k-rd-stage')!, {
+        key: 'ArrowLeft',
+        code: 'ArrowLeft',
+      })
+    const inputs = () => t.send.mock.calls.filter(([m]) => m.type === 'input')
+    await open()
+    press()
+    expect(inputs()).toEqual([])
+    await t.live()
+    press()
+    expect(inputs()).toHaveLength(1)
+    expect(t.view.container.querySelector('.k-rd-poster, .k-rd-cursor')).toBeNull()
+    await open()
+    act(() => vi.advanceTimersByTime(1600))
+    expect(t.view.container.querySelector('.k-rd-overlay[data-soft]')).toBeTruthy()
+    expect(t.opens).toEqual(['control'])
+    expect(t.modes()).toEqual([])
+  } finally {
+    vi.useRealTimers()
   }
 })

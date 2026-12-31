@@ -2,15 +2,10 @@
 
 import { create } from 'zustand'
 import { inputCanvas, setCanvasInteractive, syncNativeCursor } from './remote-desktop-canvas'
-import {
-  createViewerControl,
-  ViewerAccess,
-  handoverMode,
-  latestChoice,
-} from './remote-desktop-control'
+import { createViewerControl, ViewerAccess, latestChoice } from './remote-desktop-control'
 import { useScreenWindowsStore } from './screen-window-list'
 import type { HostConnection } from '@shared/remote/hosts'
-import type { ScreenChoice, ScreenHandover } from '@shared/screen-window'
+import type { ScreenChoice } from '@shared/screen-window'
 import {
   isLostRemoteDesktopHost,
   isRemoteDesktopSessionAlive as isAlive,
@@ -152,9 +147,11 @@ const { applyHandoff, probe, ...viewerControl } = createViewerControl(
 )
 export const {
   prepareCardWindow,
+  remoteDesktopHandover,
   alignComputerPane,
   takeOverComputer,
   paneMode,
+  canControlPane,
   mergeWindowChoice,
   markHandBack,
   handBackComputer,
@@ -537,6 +534,7 @@ function scheduleFirstFrameWatchdog(entry: ManagedSession, epoch: number): void 
   const trigger = (): void => {
     if (entry.connectEpoch !== epoch) return
     if (entry.snapshot.phase !== 'live' || entry.snapshot.hasFirstFrame) return
+    if (entry.snapshot.resumingPreview) commitSnapshot(entry, { resumingPreview: false })
     recoverDisplay(entry, false)
   }
   const timeout = (): void => {
@@ -621,6 +619,7 @@ function recordFrameMetrics(
     return
   commitSnapshot(entry, {
     hasFirstFrame: true,
+    resumingPreview: false,
     heldFrame: false,
     lastFrameDataUrl: null,
     ...(awake || entry.snapshot.notice?.code === 'display_waiting' ? { notice: null } : {}),
@@ -953,6 +952,7 @@ function startConnection(
     bypassP2pBackoff?: boolean
     /** Continues the dropped connection: its activity entry, start time and last picture stay. */
     automatic?: boolean
+    retry?: boolean
   },
 ): void {
   const { mode: requestedMode, ...selection } = entry.access.open(entry.snapshot, options)
@@ -989,6 +989,7 @@ function startConnection(
       viewerId: null,
       codec: requestedCodec,
       hasFirstFrame: false,
+      resumingPreview: false,
       notice: null,
       locked: null,
       closedReason: null,
@@ -1466,7 +1467,13 @@ export function attachRemoteDesktopViewer(
       {
         attached: true,
         ...selection,
-        ...(changed ? { hasFirstFrame: false } : {}),
+        ...(changed
+          ? {
+              hasFirstFrame: false,
+              resumingPreview:
+                resume && !!entry.snapshot.lastFrameDataUrl && entry.snapshot.hasFirstFrame,
+            }
+          : {}),
         heldFrame: false,
         ...(resume ? { phase: 'live' as const, pausedAt: null, pauseExpiresAt: null } : {}),
       },
@@ -1625,14 +1632,6 @@ export function setRemoteDesktopLastFrame(
   commitSnapshot(entry, { lastFrameDataUrl: dataUrl })
 }
 
-/** Only replace our own controller. An ordinary open must never steal another device's. */
-export function remoteDesktopHandover(
-  session: RemoteDesktopSessionSnapshot,
-  fromCard = false,
-): Pick<ScreenHandover, 'mode' | 'watchOnly' | 'choiceAt' | 'replaces'> {
-  return handoverMode(session, managed.get(session.key), fromCard)
-}
-
 /** Records that a screen window session ended, updating the card's last-connection summary. */
 export function recordRemoteDesktopWindowClosed(
   hostId: string,
@@ -1719,7 +1718,11 @@ export function reconnectRemoteDesktopSession(
   options?: { initialMode?: RemoteDesktopMode },
 ): void {
   const entry = getOrCreateEntry(hostId, hostName ?? '')
-  startConnection(entry, { bypassP2pBackoff: true, initialMode: options?.initialMode })
+  startConnection(entry, {
+    bypassP2pBackoff: true,
+    initialMode: options?.initialMode,
+    retry: entry.snapshot.attached && !options?.initialMode,
+  })
 }
 
 export function toggleRemoteDesktopPrivacy(hostId: string | null): void {
