@@ -700,6 +700,29 @@ import Testing
   }
 
   @Test(arguments: [false, true])
+  func pointerMotionKeepsWakeAndRetryOnTheSleepCard(legacy: Bool) throws {
+    var screen = try shownSide()
+    _ = try notice(.displayAsleep, rpc: legacy, screen: &screen)
+    let tap = screen.wake(hasControl: true, foreground: true, now: .zero)
+    #expect(tap == .key(code: "ShiftLeft", action: .press) && !screen.offersWakeRetry)
+    screen.allowWakeRetry(at: .seconds(5))
+    #expect(screen.canWake(hasControl: true, foreground: true) && screen.offersWakeRetry)
+
+    let delta = RemoteDesktopViewport.Point(x: 2, y: 1)
+    let moved = screen.wake(hasControl: true, foreground: true, motion: delta, now: .seconds(5))
+    #expect(moved == .mouseMoveRel(dx: 2, dy: 1))
+    #expect(screen.pictureNotice(.displayAsleep).card == .displayAsleep && screen.offersWakeRetry)
+    #expect(!screen.canWake(hasControl: true, foreground: true))
+    let repeated = screen.wake(hasControl: true, foreground: true, motion: delta, now: .seconds(6))
+    let early = screen.wake(hasControl: true, foreground: true, now: .milliseconds(9999))
+    #expect(repeated == nil && early == nil && screen.offersWakeRetry)
+    screen.allowWakeRetry(at: .seconds(10))
+    #expect(screen.canWake(hasControl: true, foreground: true) && screen.offersWakeRetry)
+    screen.rendered()
+    #expect(!screen.offersWakeRetry && screen.pictureNotice(nil).card == nil)
+  }
+
+  @Test(arguments: [false, true])
   func movementAndExpiredWakeTimersDoNotOfferRetry(legacy: Bool) throws {
     var screen = try shownSide()
     _ = try notice(.displayAsleep, rpc: legacy, screen: &screen)

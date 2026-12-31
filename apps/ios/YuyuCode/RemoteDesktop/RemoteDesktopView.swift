@@ -239,7 +239,7 @@ struct RemoteDesktopView: View {
 
   /// The panel can stay open after a display selection. Its dismissal surface then covers the wake card.
   @ViewBuilder private func wakeSurface<Content: View>(_ surface: Content) -> some View {
-    if stream.canWake {
+    if stream.showsWake {
       surface
         .gesture(RemoteDesktopWakeHover(stream: stream))
         .gesture(RemoteDesktopWakeDrag(stream: stream))
@@ -488,9 +488,11 @@ struct RemoteDesktopView: View {
       cardButton(Text("Retry")) { stream.reconnect(bypassBackoff: true) }
     } else if let code = stream.pictureNotice.card, let text = code.pictureMessage(hasControl: stream.waitingWithControl) {
       stateText(Text(verbatim: text))
-      if stream.canWake {
+      if stream.showsWake {
         HStack(spacing: 12) {
           cardButton(Text("Wake", tableName: "Yuyu"), prominent: true) { stream.sendWake() }
+            .disabled(!stream.canWake)
+            .opacity(stream.canWake ? 1 : 0.55)
           if stream.offersWakeRetry {
             cardButton(Text("Retry")) { stream.reconnect(bypassBackoff: true) }
           }

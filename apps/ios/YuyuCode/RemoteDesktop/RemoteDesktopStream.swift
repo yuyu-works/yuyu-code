@@ -323,6 +323,7 @@ final class RemoteDesktopStream {
     displaySwitch.pictureNotice(notices.current?.code)
   }
 
+  var showsWake: Bool { waitingWithControl && pictureNotice.card == .displayAsleep }
   var offersWakeRetry: Bool { displaySwitch.offersWakeRetry }
 
   var canWake: Bool {
@@ -331,7 +332,7 @@ final class RemoteDesktopStream {
 
   /// A real pointer movement or the explicit Wake button can wake a confirmed display before its first frame.
   func sendWake(motion: RemoteDesktopViewport.Point? = nil) {
-    guard let viewerId,
+    guard canWake, let viewerId,
       let event = displaySwitch.wake(hasControl: waitingWithControl, foreground: foreground, motion: motion)
     else { return }
     let token = displayGeneration

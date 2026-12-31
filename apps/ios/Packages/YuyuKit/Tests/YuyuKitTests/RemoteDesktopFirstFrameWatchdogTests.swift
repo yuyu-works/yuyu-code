@@ -299,6 +299,47 @@ private final class VirtualWatchdogClock: Sendable {
     #expect(waking.failures == [.seconds(15)])
   }
 
+  @MainActor @Test(arguments: [false, true], [false, true])
+  func permissionBannerWaitsForTheDisplaySwitchDeadline(rpc: Bool, renders: Bool) async throws {
+    let wait = Waiting(rpc)
+    try wait.ready("viewer", rpc: rpc)
+    let displays = try #require(RemoteDesktopHostToViewerControl(json: [
+      "type": "displays.changed", "activeDisplayIndex": 1, "displays": [["index": 1, "id": 42], ["index": 2, "id": 43]],
+    ]))
+    _ = wait.screen.receive(displays, foreground: true)
+    wait.screen.rendered()
+    wait.watch.markFirstFrameReceived()
+    try wait.send(.permissionLost)
+    let banner = try #require(wait.screen.pictureNotice(.permissionLost).banner)
+    wait.screen.begin(index: 2)
+    wait.arm()
+    let switching = wait.screen.pictureNotice(.permissionLost)
+    #expect(switching.banner == banner && switching.card == nil && wait.screen.needsPicture)
+    if rpc {
+      let reply = try JSONValue.object(["activeDisplayIndex": 2]).decode(as: RemoteDesktopSelectDisplayResult.self)
+      _ = wait.screen.selected(reply, foreground: true)
+    } else {
+      let ack = try #require(RemoteDesktopHostToViewerControl(json: [
+        "type": "session.ready", "viewerId": "viewer", "activeDisplayIndex": 2,
+      ]))
+      _ = wait.screen.receive(ack, foreground: true)
+    }
+    #expect(wait.screen.active?.id == 43 && !wait.screen.acceptsReply(wait.screen.generation))
+    await wait.clock.advance(by: .milliseconds(14999))
+    #expect(wait.screen.pictureNotice(.permissionLost).banner == banner && wait.failures.isEmpty)
+    #expect(wait.requests == [.milliseconds(1500), .seconds(4)])
+    if renders {
+      wait.screen.rendered()
+      wait.watch.markFirstFrameReceived()
+    }
+    await wait.clock.advance(by: .milliseconds(1))
+    #expect(wait.failures == (renders ? [] : [.seconds(15)]))
+    if !wait.failures.isEmpty { wait.screen.reset() }
+    let result = wait.screen.pictureNotice(.permissionLost)
+    #expect(result.banner == (renders ? banner : nil))
+    #expect(result.card == (renders ? nil : .permissionLost))
+  }
+
   @Test @MainActor func switchingAgainRestartsTheFirstPictureDeadline() async {
     let clock = VirtualWatchdogClock()
     let watchdog = clock.makeWatchdog()
