@@ -2,19 +2,21 @@ package com.anzhiyu.yuyucode.android.ui.routines.cards
 
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.ui.routines.routineWaitNote
+import com.anzhiyu.yuyucode.android.ui.routines.routineWaitTitle
+import com.anzhiyu.yuyucode.android.ui.routines.sameSettings
 import com.anzhiyu.yuyucode.kit.model.AgentOptions
 import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
-import com.anzhiyu.yuyucode.kit.model.RoutineOption
-import java.time.Instant
-import java.time.ZoneId
-import com.anzhiyu.yuyucode.android.ui.routines.sameSettings
 import com.anzhiyu.yuyucode.kit.model.PermissionScope
 import com.anzhiyu.yuyucode.kit.model.Routine
 import com.anzhiyu.yuyucode.kit.model.RoutineChange
+import com.anzhiyu.yuyucode.kit.model.RoutineOption
 import com.anzhiyu.yuyucode.kit.model.RoutineTrigger
 import com.anzhiyu.yuyucode.kit.model.Schedule
+import java.time.Instant
+import java.time.ZoneId
 import kotlinx.serialization.json.JsonNull
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse

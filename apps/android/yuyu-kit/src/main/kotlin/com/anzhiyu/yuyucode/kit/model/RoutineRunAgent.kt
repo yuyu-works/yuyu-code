@@ -33,7 +33,7 @@ fun routineRunAgent(
     val inheritsAgent = inheritBotAgent == true
     val agentId = if (inheritsAgent) botAgentId else routineAgentId
 
-    val knownOptions = buildList {
+    val knownOptions = buildList<ConfigOption> {
         agentOptions?.config?.let(::addAll)
         agentOptions?.levels?.values?.let(::addAll)
     }

@@ -1,9 +1,9 @@
 package com.anzhiyu.yuyucode.android.ui.routines
 
+import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.kit.model.Routine
 import com.anzhiyu.yuyucode.kit.model.RoutineDraft
 import com.anzhiyu.yuyucode.kit.model.RoutineList
-import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.kit.model.RoutineListHost
 import com.anzhiyu.yuyucode.kit.model.RoutineListPlan
 import com.anzhiyu.yuyucode.kit.model.RoutineRun
