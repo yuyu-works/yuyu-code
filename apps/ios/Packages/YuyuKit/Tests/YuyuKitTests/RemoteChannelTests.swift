@@ -1557,6 +1557,13 @@ private var shortSessionTiming: RemoteChannel.Timing {
       narrow: ["botId": "bot", "baseGrants": exec, "changes": ["grants": read]])
   }
 
+  @Test func resumeDoesNotResendAnUnreadRemoteDesktopShortcutOrder() async throws {
+    try await checkResumedEdit(
+      "settings.update",
+      widen: ["patch": ["remoteDesktop": ["shortcuts": ["mac": [["id": "copy"]]]]]],
+      narrow: ["patch": ["remoteDesktop": ["defaultQuality": "smooth"]]])
+  }
+
   @Test func resumeDoesNotEnableAnAccountDisabledAgain() async throws {
     try await checkResumedEdit(
       "settings.update",

@@ -4259,6 +4259,7 @@ public actor RemoteChannel: HostChannel {
     switch method {
     case "settings.removeAgent": return true
     case "settings.update":
+      if params["patch"]?["remoteDesktop"]?["shortcuts"] != nil { return true }
       guard case .array(let targets)? = params["disabledAgentIds"],
         case .array(let disabled)? = params["patch"]?["disabledAgents"]
       else { return false }

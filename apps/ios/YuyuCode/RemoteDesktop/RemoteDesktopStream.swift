@@ -424,7 +424,7 @@ final class RemoteDesktopStream {
       }
     #endif
     connectionState = host.state
-    followShortcuts()
+    shortcutScopeChanged()
     let messages = host.remoteDesktopMessages()
     messagesTask = Task { [weak self] in
       for await message in messages {
@@ -437,16 +437,33 @@ final class RemoteDesktopStream {
     }
   }
 
-  private static func makeShortcutStore(_ host: HostModel) -> RemoteDesktopShortcutStore {
-    RemoteDesktopShortcutStore(client: host.client) {
-      let account = host.app?.account
-      return .init(
-        instanceKey: account?.instance.storageScope.instanceKey ?? "",
-        accountID: account?.signedInId.value, hostID: host.id, hostIsMacOS: isMac(host))
-    }
+  var shortcutScope: RemoteDesktopShortcutStore.Scope? { Self.shortcutScope(for: host) }
+
+  private static func shortcutScope(for host: HostModel) -> RemoteDesktopShortcutStore.Scope? {
+    #if DEBUG
+      if RemoteDesktopGallery.isOn {
+        return .init(instanceKey: "", accountID: nil, hostID: host.id, hostIsMacOS: isMac(host))
+      }
+    #endif
+    guard let app = host.app, app.host(host.id) === host, !host.wasRemoved, host.state.isConnected else { return nil }
+    let account = app.account
+    let owner = account.pairingAccount
+    guard !account.isSigningIn, !account.signInUnread, owner.isCurrent,
+      account.account?.profile.id == account.signedInId.value
+    else { return nil }
+    return .init(
+      instanceKey: account.instance.storageScope.instanceKey, accountID: account.account?.profile.id,
+      hostID: host.id, hostIsMacOS: isMac(host), connection: host.welcomeGeneration, owner: ObjectIdentifier(owner))
   }
 
-  private func followShortcuts() {
+  private static func makeShortcutStore(_ host: HostModel) -> RemoteDesktopShortcutStore {
+    RemoteDesktopShortcutStore(client: host.client) { shortcutScope(for: host) }
+  }
+
+  func showShortcuts(_ visible: Bool) {
+    #if DEBUG
+      if RemoteDesktopGallery.isOn { return }
+    #endif
     shortcuts.onFailure = { [weak self] failure in
       let message = switch failure {
       case .read: RemoteDesktopText.string("Couldn’t read shortcuts. Try again.")
@@ -457,7 +474,7 @@ final class RemoteDesktopStream {
           code: .unknown, rawCode: "shortcuts",
           message: message, isOwn: true))
     }
-    shortcuts.start(events: host.events(), connected: host.state.isConnected)
+    shortcuts.setVisible(visible, events: host.events(), connected: host.state.isConnected)
   }
 
   /// Replace the subscription and editor together on a change of account, site or platform.
@@ -466,7 +483,6 @@ final class RemoteDesktopStream {
     shortcuts.setConnected(false)
     shortcuts.stop()
     shortcuts = Self.makeShortcutStore(host)
-    followShortcuts()
   }
 
   #if DEBUG

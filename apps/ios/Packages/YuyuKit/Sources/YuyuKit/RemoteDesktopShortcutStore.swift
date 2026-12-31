@@ -21,8 +21,16 @@ private extension HostClient {
     private let accountID: String?
     private let hostID: String
     fileprivate let platform: String
+    // A replacement connection or sign-in invalidates outstanding work, not local preferences.
+    private let connection: Int
+    private let owner: ObjectIdentifier?
 
-    public init(instanceKey: String, accountID: String?, hostID: String, hostIsMacOS: Bool) {
+    public init(
+      instanceKey: String, accountID: String?, hostID: String, hostIsMacOS: Bool,
+      connection: Int = 0, owner: ObjectIdentifier? = nil
+    ) {
+      self.connection = connection
+      self.owner = owner
       self.instanceKey = instanceKey
       self.accountID = accountID
       self.hostID = hostID
@@ -39,7 +47,7 @@ private extension HostClient {
 
   public private(set) var items = RemoteDesktopShortcut.defaults
   private var loaded = false
-  public var isCurrent: Bool { scope == currentScope() }
+  public var isCurrent: Bool { scope != nil && scope == currentScope() }
   public var isReady: Bool { loaded && isCurrent }
   /// An unconfirmed order must not dispatch a shortcut another viewer may have removed.
   public var activeItems: [RemoteDesktopShortcut] { isReady ? items : [] }
@@ -51,8 +59,8 @@ private extension HostClient {
   @ObservationIgnored public var onFailure: ((Failure) -> Void)?
 
   private let client: HostClient
-  private let scope: Scope
-  private let currentScope: () -> Scope
+  private let scope: Scope?
+  private let currentScope: () -> Scope?
   private let defaults: UserDefaults
   private var connected = false
   private var local = false
@@ -93,7 +101,7 @@ private extension HostClient {
   @ObservationIgnored private var reader: Task<Void, Never>?
   @ObservationIgnored private var observer: Task<Void, Never>?
 
-  public init(client: HostClient, defaults: UserDefaults = .standard, scope: @escaping () -> Scope) {
+  public init(client: HostClient, defaults: UserDefaults = .standard, scope: @escaping () -> Scope?) {
     self.client = client
     self.defaults = defaults
     self.scope = scope()
@@ -103,6 +111,16 @@ private extension HostClient {
   isolated deinit {
     observer?.cancel()
     reader?.cancel()
+  }
+
+  /// A hidden strip needs neither a settings subscription nor a settings request.
+  public func setVisible(_ visible: Bool, events: @autoclosure () -> AsyncStream<JSONValue>, connected: Bool) {
+    guard visible, isCurrent else { return stop() }
+    if observer == nil {
+      start(events: events(), connected: connected)
+    } else {
+      setConnected(connected)
+    }
   }
 
   /// Subscribe before the first request so an edit made on another device cannot fall in between.
@@ -131,7 +149,8 @@ private extension HostClient {
   }
 
   public func setConnected(_ connected: Bool) {
-    guard self.connected != connected else { return }
+    guard !connected || observer != nil else { return }
+    guard self.connected != connected || (!connected && isSaving) else { return }
     self.connected = connected
     reader?.cancel()
     loaded = false
@@ -147,6 +166,9 @@ private extension HostClient {
   }
 
   public func reload() {
+    #if DEBUG
+      if !connected && loaded && local { return }
+    #endif
     failure = nil
     readSettings()
   }
@@ -180,7 +202,8 @@ private extension HostClient {
   #endif
 
   public func replace(_ items: [RemoteDesktopShortcut], moving: Set<String> = []) {
-    guard isReady, let next = RemoteDesktopShortcut.read(.array(items.map(\.json))), next != self.items else { return }
+    guard let scope, isReady, let next = RemoteDesktopShortcut.read(.array(items.map(\.json))), next != self.items
+    else { return }
     reader?.cancel()
     failure = nil
     if local {
@@ -208,7 +231,7 @@ private extension HostClient {
   // Keep one write in flight and only the latest order behind it.
   private func save() async {
     var reconcile = false
-    while !Task.isCancelled, isCurrent, let next = pending {
+    while !Task.isCancelled, let scope, isCurrent, let next = pending {
       pending = nil
       let before = revision
       do {
@@ -248,7 +271,7 @@ private extension HostClient {
   }
 
   private func localList() -> [RemoteDesktopShortcut] {
-    guard let data = defaults.data(forKey: scope.localKey),
+    guard let scope, let data = defaults.data(forKey: scope.localKey),
       let json = try? JSONDecoder().decode(JSONValue.self, from: data),
       let saved = RemoteDesktopShortcut.read(json)
     else { return RemoteDesktopShortcut.defaults }
@@ -260,7 +283,7 @@ private extension HostClient {
   }
 
   private func sharedList(_ settings: JSONValue) throws -> [RemoteDesktopShortcut]? {
-    guard case .object = settings else { throw invalidReply }
+    guard let scope, case .object = settings else { throw invalidReply }
     guard let desktop = settings["remoteDesktop"] else { return nil }
     guard case .object = desktop else { throw invalidReply }
     guard let shortcuts = desktop["shortcuts"] else { return nil }

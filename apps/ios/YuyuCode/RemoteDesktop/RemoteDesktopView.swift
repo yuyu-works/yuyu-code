@@ -50,6 +50,9 @@ struct RemoteDesktopView: View {
       GeometryReader { proxy in
         let layout = layout(in: proxy)
         screen(layout)
+          .onChange(of: layout.shortcuts != nil || editingShortcuts, initial: true) { _, visible in
+            stream.showShortcuts(visible)
+          }
           .frame(width: layout.size.width, height: layout.size.height, alignment: .topLeading)
           .ignoresSafeArea()
       }
@@ -88,10 +91,8 @@ struct RemoteDesktopView: View {
     }
     .onChange(of: host.app?.account.account?.profile.id) { _, _ in
       if stream.nodePrompt != nil { disconnectAndClose() }
-      refreshShortcuts()
     }
-    .onChange(of: host.app?.account.instance.storageScope.instanceKey) { refreshShortcuts() }
-    .onChange(of: stream.hostIsMacOS) { refreshShortcuts() }
+    .onChange(of: stream.shortcutScope) { refreshShortcuts() }
     .onChange(of: stream.activeDisplayIndex) { _, _ in
       stream.stopScrollGlide()
       viewport.reset()

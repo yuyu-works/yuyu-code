@@ -13,6 +13,7 @@ import Testing
   private var subscribers: [AsyncStream<JSONValue>.Continuation] = []
   private(set) var reads = 0
   private(set) var writes: [JSONValue] = []
+  var subscriptions: Int { subscribers.count }
   var waiting: Bool { held != nil }
 
   init(_ shortcuts: JSONObject? = [:]) {
@@ -50,6 +51,11 @@ import Testing
     case "settings.get":
       #expect(params == .null)
       reads += 1
+      if hold == method && refuse == method {
+        hold = nil
+        await withCheckedContinuation { held = $0 }
+        throw refused
+      }
       if refuse == method { throw refused }
     case "settings.update":
       writes.append(params)
@@ -387,6 +393,74 @@ import Testing
     phone.setConnected(true)
     try await wait { phone.isReady && !phone.isSaving }
     #expect(phone.items == [copy] && host.writes.count == 1)
+  }
+
+  @Test func hiddenShortcutsNeverSubscribeOrReportALateReadFailure() async throws {
+    let host = ShortcutComputer()
+    let phone = RemoteDesktopShortcutStore(client: .init(channel: host)) {
+      .init(instanceKey: "site", accountID: nil, hostID: "one", hostIsMacOS: false)
+    }
+    defer {
+      host.resume()
+      phone.stop()
+    }
+    var failures = 0
+    phone.onFailure = { _ in failures += 1 }
+    func show(_ visible: Bool) {
+      phone.setVisible(visible, events: host.events(), connected: true)
+    }
+    show(false)
+    phone.setConnected(true)
+    show(false)
+    await Task.yield()
+    #expect(host.subscriptions == 0 && host.reads == 0)
+    host.refuse = "settings.get"
+    host.hold = host.refuse
+    show(true)
+    show(true)
+    try await wait { host.waiting }
+    show(false)
+    host.resume()
+    host.refuse = nil
+    show(true)
+    try await wait { phone.isReady }
+    #expect(host.subscriptions == 2 && host.reads == 2 && failures == 0)
+  }
+
+  @Test func unknownOwnerCannotReadOrEditAndAChangedConnectionDropsQueuedWork() async throws {
+    let host = ShortcutComputer()
+    var connection: Int?
+    func make() -> RemoteDesktopShortcutStore {
+      let phone = RemoteDesktopShortcutStore(client: .init(channel: host)) {
+        guard let connection else { return nil }
+        return .init(instanceKey: "site", accountID: nil, hostID: "one", hostIsMacOS: true, connection: connection)
+      }
+      phone.setVisible(true, events: host.events(), connected: true)
+      return phone
+    }
+    let unknown = make()
+    unknown.replace([])
+    await Task.yield()
+    #expect(!unknown.isCurrent && !unknown.isReady && host.reads == 0 && host.subscriptions == 0)
+    connection = 1
+    let phone = make()
+    defer { host.resume() }
+    try await wait { phone.isReady }
+    host.hold = "settings.update"
+    phone.replace([copy])
+    try await wait { host.waiting }
+    phone.replace([save])
+    phone.stop()
+    connection = 2
+    host.resume()
+    try await wait { !phone.isSaving }
+    #expect(host.writes.count == 1 && host.shortcuts == ["mac": [copy.json]])
+    let next = make()
+    defer { next.stop() }
+    try await wait { next.isReady }
+    connection = nil
+    next.replace([])
+    #expect(!next.isCurrent && next.activeItems.isEmpty && host.writes.count == 1)
   }
 
   @Test func openingTheEditorRequiresFreshSettings() async throws {
