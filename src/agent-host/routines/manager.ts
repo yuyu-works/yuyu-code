@@ -1188,16 +1188,17 @@ export class RoutinesManager {
    */
   private async stopRun(routine: Routine, live: LiveRun): Promise<void> {
     live.intent ??= 'cancelled'
-    this.stopClock(live)
+    this.pauseWorking(live)
     try {
-      await stopForSync(live, this.deps.sessions, (error) => {
-        this.deps.log('warn', `Could not stop the run's turn: ${messageOf(error)}`)
-      })
+      await stopForSync(live, this.deps.sessions, this.deps.log)
     } catch (error) {
+      live.ended = true
       // Shutdown writes its own interrupted record. Otherwise leave this run for the next sync.
       if (!this.stopped)
         this.publishRunState({ ...live.run, status: 'interrupted', endedAt: this.now() })
       throw error
+    } finally {
+      this.stopClock(live)
     }
     const run: RoutineRun = { ...live.run, status: 'cancelled', endedAt: this.now() }
     this.persist(run)
@@ -2573,6 +2574,7 @@ export class RoutinesManager {
 
   private async reachLimit(live: LiveRun): Promise<void> {
     if (this.runs.get(live.run.id) !== live) return
+    if (live.deletedElsewhere && live.creating && live.intent) return live.abort?.abort()
     if (!isTimedStatus(live.run.status) || live.intent) return
     const starting = live.run.status === 'starting'
     live.intent = 'timed_out'

@@ -4,6 +4,8 @@ import { revisedAt, RUNS_PAGE, type Routine, type RoutineRun } from '@shared/rou
 import { withoutWait } from '@shared/routine-wait'
 import { mapLimit } from '../map-limit'
 import { raceAbort } from '../race-abort'
+import type { LogFn } from '../storage'
+import { messageOf } from './helpers'
 import type { RoutineSessions } from './hooks'
 import type { LiveRun } from './live-run'
 
@@ -53,17 +55,17 @@ export function haltPendingRunsForDelete<T extends DeletableLiveRun>(
 export async function stopForSync(
   live: LiveRun,
   sessions: RoutineSessions,
-  onStopError: (error: unknown) => void,
+  log: LogFn,
 ): Promise<void> {
   const { sessionId } = live.run
   if (!sessionId) return live.abort?.abort()
   const creating = live.creating
-  await sessions.stop?.(sessionId)?.catch(onStopError)
-  if (creating)
-    await raceAbort(
-      creating.catch(() => {}),
-      live.abort?.signal,
-    )
+  const stopping = sessions.stop?.(sessionId)?.catch((error: unknown) => {
+    log('warn', `Could not stop the run's turn: ${messageOf(error)}`)
+  })
+  if (!creating) return stopping
+  // Keep the original startup clock running until both operations settle.
+  await raceAbort(Promise.all([stopping, creating.catch(() => {})]), live.abort?.signal)
 }
 
 /** Aborts and clears all live/queued run entries and session mappings belonging to `routineId`. */
