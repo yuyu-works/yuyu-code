@@ -7,6 +7,7 @@ import Testing
 @MainActor
 struct SshServerAdditionTests {
   private let probe = "ssh.probeDraft"
+  private let check = "ssh.probeServers"
   private let login = "sshVault.upsertCredential"
   private let save = "sshVault.upsertServer"
   private let trust = "sshVault.trustHostKeys"
@@ -21,6 +22,7 @@ struct SshServerAdditionTests {
     var calls: [(method: String, params: JSONValue)] = []
     var methods: [String] { calls.map(\.method) }
     var result: JSONValue = ["status": "unreachable"]
+    var savedProbe: JSONValue = []
     var lostReply = false
     var skipTrust = false
     var changeTarget = false
@@ -40,6 +42,7 @@ struct SshServerAdditionTests {
       switch method {
       case "ssh.probeDraft": return result
       case "ssh.cancelDraftProbe": return .null
+      case "ssh.probeServers": return savedProbe
       case "sshVault.upsertCredential": return ["id": "c"]
       case "sshVault.upsertServer":
         var row = try #require(params["input"]?.objectValue)
@@ -71,7 +74,7 @@ struct SshServerAdditionTests {
     .object((key.objectValue ?? [:]).merging(["status": .string(status.rawValue)]) { _, new in new })
   }
 
-  @Test(arguments: [SshProbeStatus.authFailed, .unreachable, .mismatch, .newFingerprint, .error])
+  @Test(arguments: [SshProbeStatus.authFailed, .unreachable, .newFingerprint, .error])
   func closeWithoutWriting(_ status: SshProbeStatus) async {
     let vault = Vault()
     let add = vault.start()
@@ -231,17 +234,133 @@ struct SshServerAdditionTests {
     }
   }
 
-  @Test func declineThenTryGitOnly() async {
+  @Test(arguments: ["existing", "changed", "empty"])
+  func keepUsesEditedForm(_ edit: String) async {
     let vault = Vault()
     let add = vault.start()
-    vault.result = reply(.newFingerprint)
+    vault.result = reply(.authFailed)
+    var input = server
+    await add.connect(input, credential: typed)?.value
+    switch edit {
+    case "existing": input.credentialId = "existing"
+    case "changed":
+      input.host = "other"
+      input.port = 2222
+      input.jumpServerId = nil
+    default: input.username = ""
+    }
+    await add.keep()?.value
+    if edit == "empty" {
+      #expect(vault.methods == [probe])
+    } else {
+      #expect(vault.methods == (edit == "existing" ? [probe, save] : [probe, login, save]))
+      input.credentialId = input.credentialId ?? "c"
+      #expect(vault.calls.last?.params["input"] == input.json)
+    }
+  }
+
+  private var offered: JSONValue {
+    ["serverId": "s", "alias": "draft", "host": "target", "port": 22, "username": "user",
+     "status": "new_fingerprint", "algorithm": "ssh-ed25519", "fingerprint": key["fingerprint"] ?? .null]
+  }
+
+  @Test(arguments: ["trust", "decline", "close", "empty", "wrong"])
+  func gitOnlyNeedsConfirmationWithoutKey(_ action: String) async {
+    let vault = Vault()
+    let add = vault.start()
+    vault.result = ["status": "git_only", "latencyMs": 31]
+    var answer = offered.objectValue ?? [:]
+    if action == "wrong" { answer["host"] = "other" }
+    vault.savedProbe = action == "empty" ? [] : [.object(answer)]
     await add.connect(server, credential: typed)?.value
-    add.refuse()
+    #expect(vault.methods == [probe, login, save, check])
+    #expect(vault.calls.last?.params["serverIds"] == ["s"])
+    if action == "empty" || action == "wrong" {
+      #expect(add.phase == .trustFailed)
+      return
+    }
+    guard case .confirm(let result) = add.phase else {
+      Issue.record("The saved server needs a fingerprint check")
+      return
+    }
+    #expect(add.target == "target:22")
+    #expect(result.serverId == "s")
+    #expect(result.fingerprint == key["fingerprint"]?.stringValue)
+    if action == "trust" {
+      let first = add.trust()
+      #expect(add.trust() == nil)
+      await first?.value
+      #expect(vault.methods == [probe, login, save, check, "sshVault.get", trust])
+      #expect(add.phase == .saved)
+    } else {
+      if action == "close" { await add.cancel()?.value } else { add.refuse() }
+      #expect(add.phase == .trustFailed)
+      #expect(vault.methods == [probe, login, save, check])
+    }
+  }
+
+  @Test(arguments: [SshProbeStatus.verified, .gitOnly])
+  func refreshedListKeepsProbe(_ status: SshProbeStatus) async throws {
+    let vault = Vault()
+    let client = HostClient(channel: vault)
+    let add = SshServerAddition(client: client)
+    var response = reply(status).objectValue ?? [:]
+    response["latencyMs"] = 37
+    vault.result = .object(response)
+    await add.connect(server, credential: typed)?.value
+    let snapshot = try await client.sshVaultDetails()
+    let row = try #require(snapshot.activeServers.first)
+    #expect(row.lastCheck?.status == (status == .verified ? "ready" : "git_only"))
+    #expect(row.lastCheck?.latencyMs == 37)
+    #expect(snapshot.activeServers.count { $0.lastCheck?.status == "ready" } == (status == .verified ? 1 : 0))
+    #expect(vault.methods == [probe, login, save, trust, "sshVault.get"])
+  }
+
+  @Test(arguments: [false, true])
+  func compareChangedKey(afterTrust: Bool) async {
+    let vault = Vault()
+    let add = vault.start()
+    let before = key["fingerprint"] ?? .null
+    let now = JSONValue.string("SHA256:" + String(repeating: "B", count: 43))
+    let mismatch: JSONValue = [
+      "status": "mismatch", "expectedAlgorithm": "ssh-ed25519", "expectedFingerprint": before,
+      "algorithm": "ssh-ed25519", "fingerprint": now, "errorCode": "host_key_changed",
+    ]
+    vault.result = afterTrust ? reply(.newFingerprint) : mismatch
+    var input = server
+    input.port = 2222
+    let first = add.connect(input, credential: typed)
+    input.host = "other"
+    await first?.value
+    if afterTrust {
+      vault.result = mismatch
+      await add.trust()?.value
+    }
+    guard case .confirm(let result) = add.phase else {
+      Issue.record("Both fingerprints should be available for comparison")
+      return
+    }
+    #expect(add.target == "target:2222")
+    #expect(result.status == .mismatch)
+    #expect(result.expectedFingerprint == before.stringValue)
+    #expect(result.fingerprint == now.stringValue)
+    #expect(add.trust() == nil)
+    if afterTrust { add.refuse() } else { await add.cancel()?.value }
     #expect(add.phase == .form)
-    vault.result = ["status": "git_only"]
+    #expect(vault.methods == (afterTrust ? [probe, probe] : [probe]))
+  }
+
+  @Test(arguments: ["changed", "unverified", "unreachable"])
+  func jumpFailureIsNotTargetTrust(_ reason: String) async {
+    let vault = Vault()
+    let add = vault.start()
+    var failure: JSONObject = ["status": "unreachable", "errorCode": "jump_host_failed", "error": "raw"]
+    if reason != "unreachable" { failure["jumpKey"] = ["reason": .string(reason)] }
+    vault.result = .object(failure)
     await add.connect(server, credential: typed)?.value
-    #expect(vault.methods == [probe, probe, login, save])
-    #expect(vault.calls.last { $0.method == probe }?.params["trustedKey"] == nil)
-    #expect(add.phase == .saved)
+    #expect(add.phase != .refused(.unreachable))
+    #expect(add.target == nil)
+    #expect(add.trust() == nil)
+    #expect(vault.methods == [probe])
   }
 }
