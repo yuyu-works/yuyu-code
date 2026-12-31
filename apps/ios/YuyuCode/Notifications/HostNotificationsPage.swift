@@ -16,7 +16,7 @@ struct HostNotificationsPage: View {
     Form {
       if let state {
         Section {
-          ForEach(NotificationKind.offered(state.choices)) { kind in
+          ForEach(NotificationKind.offered(state)) { kind in
             Toggle(isOn: binding(kind, state)) {
               TwoLineLabel(title: Text(kind.title), note: kind.note(host), icon: kind.icon)
             }
@@ -158,12 +158,13 @@ enum NotificationKind: CaseIterable, Identifiable {
     [.permission, .turnEnded, .routines, .errors, .updates, .planLimits, .subscriptionExpiry, .tasks, .devices]
   }
 
-  /// The kinds this host sends: the newer ones only when its choices carry them.
-  static func offered(_ choices: NotificationChoices) -> [NotificationKind] {
-    allCases.filter { kind in
+  /// The kinds this host supports, including switches omitted until first set.
+  static func offered(_ state: NotificationsState) -> [NotificationKind] {
+    let choices = state.choices
+    return allCases.filter { kind in
       switch kind {
       case .updates: choices.updates != nil
-      case .planLimits: choices.planLimits != nil
+      case .planLimits: state.offersPlanLimits
       case .subscriptionExpiry: YuyuBrand.SUBSCRIPTION_NOTICES && choices.subscriptionExpiry != nil
       case .tasks: choices.tasks != nil
       case .devices: choices.device != nil
@@ -173,8 +174,8 @@ enum NotificationKind: CaseIterable, Identifiable {
   }
 
   /// "Needs approval, Turn finished, +3": the kinds turned on, two by name.
-  static func summary(_ choices: NotificationChoices) -> String {
-    let on = offered(choices).filter { $0.isOn(in: choices) }
+  static func summary(_ state: NotificationsState) -> String {
+    let on = offered(state).filter { $0.isOn(in: state.choices) }
     guard !on.isEmpty else { return String(localized: "Off") }
     let names = on.prefix(2).map(\.title).joined(separator: ", ")
     return on.count > 2 ? "\(names), +\(on.count - 2)" : names

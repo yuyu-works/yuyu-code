@@ -198,7 +198,7 @@ struct ConnectionPage: View {
   /// "All on" when every kind the host sends is on, else how many.
   private var notifications: Text? {
     NotificationsModel.shared.states[host.id].map { state in
-      let kinds = NotificationKind.offered(state.choices)
+      let kinds = NotificationKind.offered(state)
       let on = kinds.count { $0.isOn(in: state.choices) }
       return on == kinds.count ? Text("All on") : on == 0 ? Text("Off") : Text("\(on) of \(kinds.count)")
     }

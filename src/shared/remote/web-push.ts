@@ -174,6 +174,7 @@ export type WebPushContent = PushContent &
   (
     | { kind: 'permission' | 'turn-ended' | 'error' | 'routine-ended'; sessionId: string }
     | ExpiryEvent
+    | { kind: 'plan-limit'; agentId: string }
     | { kind: 'routine-paused'; agentId: string }
     | { kind: 'device-request'; requestId: number }
     | { kind: 'device-joined'; deviceId: string }
@@ -214,6 +215,14 @@ function parseContent(value: unknown): WebPushContent | null {
       return isId(content.sessionId) ? (content as WebPushContent) : null
     case 'subscription-expiry':
       return validExpiryEvent(value as ExpiryEvent) ? (content as WebPushContent) : null
+    case 'plan-limit':
+      return isId(content.agentId) &&
+        (content.limitLevel === undefined ||
+          content.limitLevel === 'warning' ||
+          content.limitLevel === 'reached' ||
+          content.limitLevel === 'reset')
+        ? (content as WebPushContent)
+        : null
     case 'routine-paused':
       return isId(content.agentId) ? (content as WebPushContent) : null
     case 'device-request':

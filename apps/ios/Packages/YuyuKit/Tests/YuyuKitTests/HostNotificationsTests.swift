@@ -4,6 +4,48 @@ import Testing
 @testable import YuyuKit
 
 @Suite struct HostNotificationsTests {
+  @Test func planAlertsAreOffUntilChosenAndSurviveTheMasterSwitch() throws {
+    let key = Data(repeating: 1, count: 32)
+    func read(_ version: String?, _ saved: Bool?) throws -> NotificationsState {
+      var choices: JSONObject = [
+        "permission": true, "turnEnded": false, "errors": true, "routines": false, "onlyAway": true,
+        "details": true, "muted": [],
+      ]
+      if let saved { choices["planLimits"] = .bool(saved) }
+      let reply: JSONValue = [
+        "choices": .object(choices),
+        "target": ["apns": true, "activityStart": false, "activityUpdate": false],
+        "signedIn": true,
+        "host": ["id": .string(Relay.hostId(publicKey: key)), "key": .string(key.base64URL)],
+      ]
+      return try #require(NotificationsState(json: reply, hostVersion: version))
+    }
+    for version: String? in [nil, "0.0.0", "development", "0.2.13", "0.2.14-beta"] {
+      let old = try read(version, nil)
+      #expect(!old.offersPlanLimits)
+      for saved in [true, false] {
+        let explicit = try read(version, saved)
+        #expect(explicit.offersPlanLimits)
+        #expect(explicit.choices.planLimits == saved)
+      }
+    }
+    for version in ["0.2.14", "0.2.18", "0.2.19"] {
+      let fresh = try read(version, nil)
+      #expect(fresh.offersPlanLimits)
+      #expect(fresh.choices.planLimits == nil)
+      #expect(NotificationsUpdate(planLimits: true).json == ["choices": ["planLimits": true]])
+      for saved: Bool? in [nil, true, false] {
+        let before = try read(version, saved)
+        let off = before.masterSwitchUpdate(NotificationsUpdate(permission: false, planLimits: false))
+        #expect(off.json["choices"]?["planLimits"] == saved.map { _ in JSONValue.bool(false) })
+        let disabled = try read(version, off.planLimits)
+        let restored = disabled.masterSwitchUpdate(NotificationsUpdate(permission: true, planLimits: saved == true))
+        #expect(restored.json["choices"]?["planLimits"] == saved.map { JSONValue.bool($0) })
+        #expect(restored.permission == true)
+      }
+    }
+  }
+
   @Test func subscriptionAlertsRespectTheHostOfferExceptOnDisabledRelease() throws {
     let key = Data(repeating: 1, count: 32)
     let disabled: [String?] = ["0.2.14", "0.2.15", "0.2.16", "0.2.17", "v0.2.17+2550"]

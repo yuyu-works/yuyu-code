@@ -48,6 +48,8 @@ function commandOf(content: WebPushContent): AppCommand {
       return { kind: 'open-subscription', agentId: content.agentId, group: content.route }
     case 'routine-paused':
       return { kind: 'open-routines' }
+    case 'plan-limit':
+      return { kind: 'open-usage' }
     // A request's card shows once the page is connected; Remote access lists the devices.
     case 'device-request':
     case 'device-joined':

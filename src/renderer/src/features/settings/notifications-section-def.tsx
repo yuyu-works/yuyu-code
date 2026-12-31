@@ -5,6 +5,7 @@ import { Notification01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useHostContext } from '@renderer/lib/host-features'
 import { isMac, isWeb } from '@renderer/lib/platform'
+import { usePlanLimitNotices } from '@renderer/web/push'
 import { IslandManageRow } from './island-row'
 import { NotificationSoundRow } from './notification-sound-row'
 import { usePluginChannelRows } from './plugin-channels'
@@ -17,6 +18,7 @@ import {
   NotificationSwitch,
   NotificationToastDuration,
   WebNotificationsNote,
+  WebPlanLimitSwitch,
 } from './notification-controls'
 import { PromptCacheDropNotice, PromptCacheExpiryNotice } from './conversation-controls'
 import { group } from './section-group'
@@ -30,6 +32,18 @@ export function useNotificationsSection(): SectionDef {
   const islandDescription = useIslandDescription()
   const channelRows = usePluginChannelRows()
   const noticeRows = usePluginNoticeRows()
+  const offersPlanLimits = usePlanLimitNotices((hosts) => hosts.size > 0)
+  const planLimits: RowDef = {
+    id: 'plan-limits',
+    setting: 'notifications.plan-limits',
+    group: when,
+    render: () =>
+      isWeb ? (
+        <WebPlanLimitSwitch label={t('notifications.planLimits.name')} />
+      ) : (
+        <NotificationSwitch field="planLimits" label={t('notifications.planLimits.name')} />
+      ),
+  }
   const rows: RowDef[] = [
     {
       id: 'preview',
@@ -92,9 +106,10 @@ export function useNotificationsSection(): SectionDef {
       group: when,
       render: () => <NotificationSwitch field="botWork" label={t('notifications.botWork.name')} />,
     },
-    // Kettu's own update, the agents' plan limits and plugins' are the desktop app's to say.
     ...(isWeb
-      ? []
+      ? offersPlanLimits
+        ? [planLimits]
+        : []
       : [
           {
             id: 'updates',
@@ -104,14 +119,7 @@ export function useNotificationsSection(): SectionDef {
               <NotificationSwitch field="updates" label={t('notifications.updates.name')} />
             ),
           },
-          {
-            id: 'plan-limits',
-            setting: 'notifications.plan-limits' as const,
-            group: when,
-            render: () => (
-              <NotificationSwitch field="planLimits" label={t('notifications.planLimits.name')} />
-            ),
-          },
+          planLimits,
           ...(SUBSCRIPTION_NOTICES
             ? [
                 {
