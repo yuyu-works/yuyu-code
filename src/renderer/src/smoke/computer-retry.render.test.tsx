@@ -228,8 +228,13 @@ function mountPane(
         : send.mock.calls.map(([msg]) => msg).filter((m) => m.type === 'input')
       expect(inputs).toMatchObject(allowed ? [{ event: { kind: 'key', code: 'ArrowLeft' } }] : [])
     },
-    legacy: () => {
-      request.mockResolvedValueOnce({ ...screen, mode: 'view', codec: 'jpeg' })
+    legacy: (mode: 'view' | 'control' = 'view') => {
+      request.mockResolvedValueOnce({
+        ...screen,
+        mode,
+        activeController: mode === 'control' ? myself : null,
+        codec: 'jpeg',
+      })
       return act(async () => emit({ type: 'fallback-rpc', routeKind: 'lan-direct' }))
     },
     ready,
@@ -256,6 +261,13 @@ function mountPane(
 async function takePane(t: ReturnType<typeof mountPane>) {
   await act(async () => fireEvent.click(t.view.getAllByRole('button', { name: 'Take over' })[0]!))
   t.setControl('you')
+}
+
+function clickDockTakeover(t: ReturnType<typeof mountPane>) {
+  const button = t.view
+    .getAllByRole('button', { name: 'Take over' })
+    .find((b) => b.closest('.ks-tray__section'))!
+  fireEvent.click(button)
 }
 
 function clickCanvas(canvas: HTMLCanvasElement) {
@@ -547,13 +559,7 @@ it.each(['no click', 'owner release', 'failure', 'next turn', 'wrong host'] as c
     if (reason === 'failure' || reason === 'next turn' || reason === 'wrong host') {
       if (reason === 'failure') t.command.mockRejectedValueOnce(new Error('failed'))
       if (reason === 'wrong host') t.dock('other', true)
-      await act(async () => {
-        fireEvent.click(
-          t.view
-            .getAllByRole('button', { name: 'Take over' })
-            .find((b) => b.closest('.ks-tray__section'))!,
-        )
-      })
+      await act(async () => clickDockTakeover(t))
     }
     t.setControl('you', reason === 'next turn' ? 2 : 1)
     await t.live()
@@ -755,6 +761,135 @@ it.each(['early', 'late', 'other holder', 'denied'])(
 )
 
 for (const path of ['binary', 'RPC']) {
+  const rpc = path === 'RPC'
+  const requests = (t: ReturnType<typeof mountPane>) =>
+    rpc ? t.request.mock.calls.filter(([, m]) => /\.(setMode|takeOver)$/.test(m)) : t.modes()
+  function expectOneRequest(t: ReturnType<typeof mountPane>) {
+    if (rpc)
+      expect(requests(t)).toMatchObject([['host', 'remoteDesktop.setMode', { mode: 'control' }]])
+    else expect(t.modes()).toEqual([{ type: 'session.setMode', mode: 'control' }])
+  }
+
+  async function readOnlyPage(user = false) {
+    const t = mountPane('agent', undefined, page)
+    if (rpc) await t.legacy('control')
+    else t.ready('control', myself)
+    await t.live()
+    if (user) {
+      if (rpc) t.request.mockResolvedValueOnce({ ...idle, mode: 'view' })
+      await act(async () => fireEvent.click(t.view.container.querySelector('.k-rd-bar-readonly')!))
+    }
+    t.change('view')
+    expect(useRemoteDesktopSessionsStore.getState().byKey.host?.watchOnly).toBe(
+      user ? 'user' : 'owner',
+    )
+    t.request.mockClear()
+    t.send.mockClear()
+    return t
+  }
+
+  it.each(['connecting pane', 'live dock'])(
+    `requests control after an earlier owner demotion via the ${path} %s`,
+    async (source) => {
+      vi.useFakeTimers()
+      try {
+        const t = await readOnlyPage()
+        const previous = useRemoteDesktopSessionsStore.getState().byKey.host!.choiceAt!
+        act(() => vi.advanceTimersByTime(1))
+        const grant = Promise.withResolvers<unknown>()
+        if (rpc)
+          t.request.mockImplementation(async (_, method) =>
+            method === 'remoteDesktop.setMode' ? grant.promise : idle,
+          )
+        if (source === 'connecting pane') {
+          t.view.rerender(<></>)
+          act(() => vi.advanceTimersByTime(60001))
+          t.view.rerender(pane)
+          expect(t.opens).toEqual(['control', 'view'])
+          await takePane(t)
+          if (rpc) await t.legacy()
+          else t.ready('view')
+          await t.live()
+        } else {
+          t.dock('host', true)
+          await t.live()
+          await act(async () => clickDockTakeover(t))
+          t.setControl('you')
+        }
+        expect(t.command).toHaveBeenCalledExactlyOnceWith('computer.takeOver', {
+          sessionId: 'running',
+        })
+        t.input(false)
+        expectOneRequest(t)
+        expect(useRemoteDesktopSessionsStore.getState().byKey.host?.watchOnly).toBeUndefined()
+        expect(useRemoteDesktopSessionsStore.getState().byKey.host?.choiceAt).toBeGreaterThan(
+          previous,
+        )
+        if (rpc) await act(async () => grant.resolve({ mode: 'control', activeController: myself }))
+        else t.change('control', myself)
+        t.input()
+        expect(requests(t)).toHaveLength(1)
+      } finally {
+        vi.useRealTimers()
+      }
+    },
+  )
+
+  it.each([
+    'new owner choice',
+    'new task',
+    'new turn',
+    'new holder',
+    'busy',
+    'failure',
+    'user',
+    'label only',
+  ])(`keeps the ${path} dock from taking control after read-only: %s`, async (scenario) => {
+    const t = await readOnlyPage(scenario === 'user')
+    t.dock('host', true)
+    await t.live()
+    if (scenario === 'busy') t.change('view', other)
+    const reply = Promise.withResolvers<void>()
+    if (scenario !== 'label only') {
+      t.command.mockReturnValueOnce(reply.promise)
+      clickDockTakeover(t)
+      expect(t.command).toHaveBeenCalledWith('computer.takeOver', { sessionId: 'running' })
+    }
+    if (scenario === 'new owner choice') {
+      t.change('control', myself)
+      t.change('view')
+    }
+    if (scenario === 'new task')
+      t.view.rerender(
+        <TooltipProvider>
+          <ComputerPane panel="waiting" />
+        </TooltipProvider>,
+      )
+    if (scenario === 'new turn') {
+      t.dock()
+      t.setControl('agent', 2)
+    }
+    if (scenario === 'new holder') t.change('view', other)
+    const before = useRemoteDesktopSessionsStore.getState().byKey.host
+    await act(async () => {
+      if (scenario === 'failure') reply.reject(new Error('failed'))
+      else reply.resolve()
+    })
+    t.setControl('you', scenario === 'new turn' ? 2 : 1)
+    if (scenario === 'new turn') {
+      t.view.rerender(pane)
+      await t.live()
+    }
+    if (scenario === 'busy' || scenario === 'new holder') t.change('view')
+    if (scenario !== 'busy')
+      expect(useRemoteDesktopSessionsStore.getState().byKey.host).toMatchObject({
+        watchOnly: scenario === 'user' ? 'user' : 'owner',
+        choiceAt: before?.choiceAt,
+      })
+    expect(requests(t)).toEqual([])
+    t.input(false)
+  })
+
   it.each([
     ['before', 0],
     ['during', 0],
@@ -772,7 +907,6 @@ for (const path of ['binary', 'RPC']) {
       try {
         const t = mountPane('agent')
         const reply = Promise.withResolvers<unknown>()
-        const rpc = path === 'RPC'
         if (rpc) await t.legacy()
         else t.ready('view')
         await t.live()
@@ -795,11 +929,7 @@ for (const path of ['binary', 'RPC']) {
         if (when === 'frame first') await grant()
         else await t.live()
         expect(t.opens).toEqual(['view'])
-        if (rpc)
-          expect(
-            t.request.mock.calls.filter(([, m]) => /\.(setMode|takeOver)$/.test(m)),
-          ).toMatchObject([['host', 'remoteDesktop.setMode', { mode: 'control' }]])
-        else expect(t.modes()).toEqual([{ type: 'session.setMode', mode: 'control' }])
+        expectOneRequest(t)
         t.input()
       } finally {
         vi.useRealTimers()
