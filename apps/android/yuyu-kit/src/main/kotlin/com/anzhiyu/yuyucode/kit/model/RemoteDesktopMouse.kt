@@ -30,8 +30,10 @@ data class DesktopMouseArea(
     }
 
     // The keyboard both shifts the fitted picture and shortens the visible window.
-    internal fun bounded(view: TrackpadViewportState, x: Float): TrackpadViewportState {
-        val bottom = bottomAt(x)
+    internal fun bounded(view: TrackpadViewportState): TrackpadViewportState {
+        // Only hit testing and edge speed vary across the toolbar. A horizontal drag must
+        // keep the same desktop row when it crosses from above the bar to either side.
+        val bottom = toolbar?.top ?: clearBottom
         if (view.zoom <= 1f || width <= 0f || height <= 0f || bottom <= clearTop) return view
         val bounds = view.area.copy(
             left = (clearLeft - left) / width,
@@ -224,7 +226,7 @@ class RemoteDesktopMouse(
     fun relayout(atX: Float, atY: Float, view: TrackpadViewportState, area: DesktopMouseArea): TrackpadViewportState {
         x = atX
         y = atY
-        val visible = if (pointing) area.bounded(view, x) else view
+        val visible = if (pointing) area.bounded(view) else view
         if (!area.contains(x, y, visible)) leave()
         if (!pointing) return view
         val aimed = area.aim(x, y, visible)
@@ -242,7 +244,7 @@ class RemoteDesktopMouse(
         val dx = edge(x, area.clearLeft, area.clearRight) * dt
         val dy = edge(y, area.clearTop, area.bottomAt(x)) * dt
         if (dx == 0f && dy == 0f) return view
-        val moved = area.bounded(view, x).applyDirectPan(-dx / area.width, -dy / area.height)
+        val moved = area.bounded(view).applyDirectPan(-dx / area.width, -dy / area.height)
         if (moved.panX == view.panX && moved.panY == view.panY) return view
         // Edge panning moves the desktop even if the mouse stays still.
         if (press?.legacy == true) press = null
