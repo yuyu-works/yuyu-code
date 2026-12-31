@@ -999,6 +999,72 @@ class RemoteDesktopPictureTest {
     }
 
     @Test
+    fun sleepingViewersCoalesceRejectedPicturesAndRecheckTheDisplayBeforeRetrying() = runTest {
+        for (binary in listOf(true, false)) for (end in listOf("still", "gap", "picture", "closed", "paused", "switch")) {
+            val channel = FakeHostChannel().handle("remoteDesktop.open") { _, _ -> buildJsonObject {
+                legacyWithScreens().forEach { (key, value) -> put(key, value) }
+                put("mode", "view")
+            } }.handle("remoteDesktop.selectDisplay") { _, _ -> buildJsonObject { put("activeDisplayIndex", 1) } }
+            val h = createHarness(useBinaryTransport = binary, channel = channel)
+            val c = h.controller
+            try {
+                c.start()
+                runCurrent()
+                val stream = h.transport?.openedSessions?.single()
+                if (stream != null) bringToLive(stream, RemoteDesktopRouteKind.DIRECT,
+                    ready = sampleSessionReady(stream.viewerId, RemoteDesktopMode.VIEW).withSideDisplay())
+                fun video(seq: Int, captured: Long) {
+                    val kind = if (seq == 1 || seq == 3) RemoteDesktopFrameKind.CONFIG else RemoteDesktopFrameKind.KEY
+                    if (stream != null) sendVideoPacket(stream, kind, seq.toUInt(), capturedUs = captured)
+                    else legacyPacket(channel, kind, seq, 0, capturedUs = captured)
+                }
+                fun requests() = stream?.sentMessages?.count { it === RemoteDesktopViewerToHostControl.VideoRequestKeyframe }
+                    ?: channel.count("remoteDesktop.requestKeyframe")
+                video(1, 0)
+                video(2, 5_000_000)
+                assertTrue(c.uiState.value.hasCurrentPicture)
+                assertFalse(c.uiState.value.canControl)
+                advanceTimeBy(500)
+                if (binary) notify(h, "display_asleep") else channel.emit(buildJsonObject {
+                    put("type", "remoteDesktop.notice")
+                    put("viewerId", "rpc")
+                    put("code", "display_asleep")
+                })
+                runCurrent()
+                video(3, 0)
+                video(4, 0)
+                advanceTimeBy(100)
+                video(5, 0)
+                video(6, 0)
+                assertEquals(1, requests())
+                assertTrue(c.uiState.value.waitingForPicture)
+                when (end) {
+                    "picture" -> video(7, 5_600_000)
+                    "paused" -> c.setLifecyclePaused(true)
+                    "closed" -> c.closeAndRelease()
+                    "switch" -> c.selectDisplay(1)
+                }
+                advanceTimeBy(2800)
+                if (end == "gap") video(7, 5_480_000)
+                val before = if (end == "gap") 2 else 1
+                advanceTimeBy(if (end == "gap") 300L else 100L)
+                assertEquals(before, requests(), end)
+                runCurrent()
+                val waiting = end == "still" || end == "gap"
+                assertEquals(if (waiting) before + 1 else before, requests(), end)
+                if (waiting) {
+                    video(8, 0)
+                    assertTrue(c.uiState.value.hasCurrentPicture)
+                }
+                advanceTimeBy(4000)
+                assertEquals(if (waiting) before + 1 else before, requests(), end)
+            } finally {
+                h.tearDown()
+            }
+        }
+    }
+
+    @Test
     fun lateCapturesCannotRestoreASleepingOrMissingDisplay() = checkLateCaptures("no_active_display", "display_asleep")
 
     @Test

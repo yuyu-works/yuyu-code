@@ -37,7 +37,6 @@ import com.anzhiyu.yuyucode.android.app.RelayDisplay
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopAckCoalescer
-import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryConstants
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopAudioPath
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopClipPath
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopSound
@@ -256,7 +255,7 @@ internal class RemoteDesktopSessionController(
         onDeferredClick = { clipboard?.cancelImagePaste() }
     }
 
-    private var lastKeyframeReqAtMs: Long? = null
+    private val keyframes = DesktopKeyframes(scope, elapsedRealtimeMs)
     private var pictureGeneration: Long = 0L
     private var lastVideoSeq: UInt? = null
     private val recentFrameTimesMs = ArrayDeque<Long>()
@@ -1242,6 +1241,12 @@ internal class RemoteDesktopSessionController(
         }
     }
 
+    private fun acceptsCapture(kind: RemoteDesktopFrameKind, timestampUs: Long): Boolean {
+        if (captures.accepts(kind, timestampUs)) return true
+        if (_uiState.value.waitingForPicture) requestFreshKeyframe(recovery = true)
+        return false
+    }
+
     private fun handleBinaryVideo(
         packet: RemoteDesktopVideoPacket,
         session: RemoteDesktopBinarySessionHandle,
@@ -1272,7 +1277,7 @@ internal class RemoteDesktopSessionController(
         }
 
         if ((place.probe != null && packet.kind != RemoteDesktopFrameKind.CONFIG) || !_uiState.value.acceptsFrame(packet.displayIndex) ||
-            !captures.accepts(packet.kind, packet.timestampUs.toLong())
+            !acceptsCapture(packet.kind, packet.timestampUs.toLong())
         ) return
 
         // Track sequence gaps and rolling local FPS / bitrate / IDR/min telemetry.
@@ -1364,7 +1369,7 @@ internal class RemoteDesktopSessionController(
                     is RemoteDesktopEvent.Frame -> {
                         val frame = ev.frame
                         if (frame.viewerId != currentId) return
-                        if (!_uiState.value.acceptsFrame(frame.displayIndex) || !captures.accepts(frame.kind, frame.timestampUs)) {
+                        if (!_uiState.value.acceptsFrame(frame.displayIndex) || !acceptsCapture(frame.kind, frame.timestampUs)) {
                             if (legacyAckCoalescer.record(frame.seq, null)) {
                                 postToMain { scheduleLegacyAckDrain(gen) }
                             }
@@ -1580,6 +1585,7 @@ internal class RemoteDesktopSessionController(
     }
 
     private fun cancelFirstFrameWatchdog() {
+        keyframes.cancel()
         watchdogJob?.cancel()
         watchdogJob = null
     }
@@ -1618,16 +1624,20 @@ internal class RemoteDesktopSessionController(
     private fun awaitingFirstFrame(gen: Int): Boolean =
         !stopped && generation == gen && !pausedByLifecycle && _uiState.value.needsFirstFrame
 
-    private fun requestFreshKeyframe(force: Boolean = false, fromDecoder: Boolean = false) {
+    private fun requestFreshKeyframe(force: Boolean = false, fromDecoder: Boolean = false, recovery: Boolean = false) {
         val state = _uiState.value
-        val allowed = if (fromDecoder) state.canRecoverVideo else state.canRequestPicture
-        if (stopped || pausedByLifecycle || !allowed) return
-        val now = elapsedRealtimeMs()
-        val last = lastKeyframeReqAtMs
-        if (!force && last != null && (now - last) < RemoteDesktopBinaryConstants.KEYFRAME_RECOVERY_MIN_GAP_MS) {
-            return
+        val allowed = if (fromDecoder || recovery) state.canRecoverVideo else state.canRequestPicture
+        if (!canView || !allowed) return
+        val wake = recovery || fromDecoder && state.waitingForPicture && state.hostWait.display == "display_asleep"
+        val screen = displayGeneration
+        val viewer = state.viewerId
+        val permitted = keyframes.permit(force, if (wake) captures.retryAtMs else null) {
+            val current = _uiState.value
+            if (screen == displayGeneration && viewer == current.viewerId && current.waitingForPicture) {
+                requestFreshKeyframe(recovery = true)
+            }
         }
-        lastKeyframeReqAtMs = now
+        if (!permitted) return
         val bin = binarySession
         if (bin != null && !bin.isClosed) {
             bin.send(RemoteDesktopViewerToHostControl.VideoRequestKeyframe)
@@ -1646,6 +1656,7 @@ internal class RemoteDesktopSessionController(
                 if (!currentViewer() || pausedByLifecycle || displayGeneration != display) return false
                 val current = _uiState.value
                 return when {
+                    recovery -> current.waitingForPicture && canView
                     first -> current.needsFirstFrame
                     fromDecoder && waiting ->
                         decoder.hasSurface && decoder.currentResetGeneration == decoderReset && current.waitingForPicture
@@ -1923,7 +1934,7 @@ internal class RemoteDesktopSessionController(
         ackScheduler.reset()
         legacyAckCoalescer.reset()
         inputCoalescer.reset()
-        lastKeyframeReqAtMs = null
+        keyframes.reset()
         lastVideoSeq = null
         recentFrameTimesMs.clear()
         recentByteSamples.clear()
