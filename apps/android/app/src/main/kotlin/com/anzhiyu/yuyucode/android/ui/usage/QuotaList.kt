@@ -4,6 +4,7 @@ import android.content.SharedPreferences
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
@@ -63,7 +64,7 @@ internal fun orderedAccounts(rows: List<AccountRow>, state: QuotaListState, now:
 
 internal fun LazyListScope.quotaTiles(
     app: AppModel, rows: List<AccountRow>, state: QuotaListState, now: Double, left: Boolean,
-    maxColumns: Int, reset: (PlanCardItem) -> Unit, navigate: (AppRoute) -> Unit,
+    maxColumns: Int, list: LazyListState, reset: (PlanCardItem) -> Unit, navigate: (AppRoute) -> Unit,
 ) {
     val columns = if (rows.size <= 3) 1 else maxColumns
     val title = pageTitle(rows.map { it.account }, left)
@@ -78,7 +79,9 @@ internal fun LazyListScope.quotaTiles(
                         VisiblePlan(row, state.visible)
                         val modifier = Modifier.weight(1f)
                         val tile = if (state.sort == QuotaSort.CUSTOM)
-                            modifier.reorderAccount(i * columns + j, columns, rows.size) { from, to -> state.move(rows, from, to) }
+                            modifier.reorderAccount(i * columns + j, columns, rows.size, list, "quota-row-$i", 10.dp) { from, to ->
+                                state.move(rows, from, to)
+                            }
                         else modifier
                         QuotaTile(app, row, now, left, columns == 1, narrow, tile, state::open, reset, navigate)
                     }

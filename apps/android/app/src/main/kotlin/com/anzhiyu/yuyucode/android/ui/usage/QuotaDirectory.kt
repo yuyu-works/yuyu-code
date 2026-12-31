@@ -14,6 +14,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
+import com.anzhiyu.yuyucode.android.app.CountForms
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.*
 import com.anzhiyu.yuyucode.android.ui.common.*
@@ -64,11 +65,14 @@ private fun DirectoryEntry(
 
 private fun LazyListScope.entries(
     app: AppModel, items: List<AccountRow>, state: QuotaListState, left: Boolean, navigate: (AppRoute) -> Unit,
+    list: LazyListState? = null,
 ) {
     itemsIndexed(items, key = { _, row -> "entry-${row.id}" }, contentType = { _, _ -> "account" }) { i, row ->
-        val modifier = if (!state.searching && state.sort == QuotaSort.CUSTOM)
-            Modifier.reorderAccount(i, 1, items.size) { from, to -> state.move(items, from, to) }
-        else Modifier
+        val modifier = if (list != null && !state.searching && state.sort == QuotaSort.CUSTOM) {
+            Modifier.reorderAccount(i, 1, items.size, list, "entry-${row.id}", 0.dp) { from, to ->
+                state.move(items, from, to)
+            }
+        } else Modifier
         DirectoryEntry(app, row, left, i == 0, i == items.lastIndex, state, modifier, navigate)
     }
 }
@@ -87,7 +91,7 @@ internal fun AccountSearch(
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(Modifier.fillMaxSize().background(usageColors.page).safeDrawingPadding().imePadding()) {
             Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                UsageSearch(term, searchHint(rows.size), { term = it }, Modifier.weight(1f), autofocus = true)
+                UsageSearch(term, accountSearchHint(rows.size), { term = it }, Modifier.weight(1f), autofocus = true)
                 Text(YuyuStrings.t("Cancel"), Modifier.clickable(onClick = close).padding(start = 12.dp),
                     color = usageColors.blue)
             }
@@ -97,7 +101,8 @@ internal fun AccountSearch(
     }
 }
 
-private fun searchHint(count: Int) = words("Search $count accounts", "搜 $count 个账号")
+internal fun accountSearchHint(count: Int) =
+    words(CountForms.english("Search %lld {account|accounts}", count), "搜 $count 个账号")
 
 @OptIn(ExperimentalFoundationApi::class)
 internal fun LazyListScope.quotaDirectory(
@@ -115,7 +120,7 @@ internal fun LazyListScope.quotaDirectory(
             .clickable { state.searching = true }.heightIn(min = 38.dp).padding(horizontal = 13.dp),
             horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
             YuyuIconView(YuyuIcon.Search, size = 16.dp, tint = Palette.colors.ink3)
-            UsageCaption(searchHint(rows.size), size = 15)
+            UsageCaption(accountSearchHint(rows.size), size = 15)
         }
     }
     item("quota-map") { QuotaMap(original, current, state::open) }
@@ -170,7 +175,7 @@ internal fun LazyListScope.quotaDirectory(
                 only != null -> group.filter { it.account.agent == only }
                 else -> group
             }
-            entries(app, visible, state, left, navigate)
+            entries(app, visible, state, left, navigate, list)
             if (visible.size < group.size) item("more-$kind") {
                 Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp)
                     .background(usageColors.card, RoundedCornerShape(14.dp))

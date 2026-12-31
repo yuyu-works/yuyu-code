@@ -64,13 +64,15 @@ fun currencyRank(code: String) = when (code) {
     else -> 2
 }
 
-fun balancePage(providers: Map<String, UsageMoney>): BalancePage {
+fun balancePage(providers: Map<String, UsageMoney>): BalancePage =
+    balancePage(providers, providers.values.filterNot { it.kind == "local" })
+
+internal fun balancePage(providers: Map<String, UsageMoney>, readings: List<UsageMoney>): BalancePage {
     val entries = providers.entries.filter { it.value.kind != "local" }
     val order = BalanceOrder(
         entries.filterNot { it.value.blind }.sortedBy { it.value.priority }.map { it.key },
         entries.filter { it.value.blind }.map { it.key },
     )
-    val readings = entries.map { it.value }
     fun count(kind: String) = readings.count { it.kind == kind }
     val out = readings.count { it.out }
     val key = count("key")

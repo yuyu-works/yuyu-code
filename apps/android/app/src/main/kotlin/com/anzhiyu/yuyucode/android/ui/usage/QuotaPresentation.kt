@@ -3,6 +3,7 @@ package com.anzhiyu.yuyucode.android.ui.usage
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
+import com.anzhiyu.yuyucode.android.app.CountForms
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.*
 import com.anzhiyu.yuyucode.android.ui.common.*
@@ -123,15 +124,15 @@ internal fun TitlePart.headline(now: Double, left: Boolean): String {
     val back = time?.let { words("One back in $it", "${it}后恢复一个") }
     fun join(vararg parts: String?) = parts.filterNotNull().joinToString(words(", ", "，"))
     return when (kind) {
-        "need" -> if (count != null) words("$count need attention", "$count 个要你处理")
+        "need" -> if (count != null) words(CountForms.english("%lld {needs|need} attention", count), "$count 个要你处理")
             else join(if (stopped > 0) words("$stopped ended", "$stopped 个停了") else null,
-                if (login > 0) words("$login need sign-in", "$login 个要重新登录") else null,
+                if (login > 0) words(CountForms.english("%lld {needs|need} sign-in", login), "$login 个要重新登录") else null,
                 if (soon > 0) words("$soon ending soon", "$soon 个快到期") else null)
         "used" -> join(words("$count used up", "$count 个用完了"), back)
         "usable" -> words("$count ready", "$count 个能用")
         "allUsed" -> words("All used up", "都用完了")
         "back" -> back.orEmpty()
-        "early" -> join(words("$count run out early", "$count 个会提前用完"),
+        "early" -> join(words(CountForms.english("%lld {runs|run} out early", count), "$count 个会提前用完"),
             time?.let { words("first in $it", "最早${it}后") })
         "fine" -> words("All have enough", "都够用")
         "tightest" -> join(if (left) words("Lowest has $percent% left", "最紧的剩 $percent%")
@@ -141,7 +142,7 @@ internal fun TitlePart.headline(now: Double, left: Boolean): String {
             if (reading > 0) words("$reading reading", "$reading 个正在读") else null)
         "reading" -> words("Reading…", "正在读")
         "failed" -> words("Couldn’t read", "没读到")
-        "accounts" -> words("$count accounts", "$count 个账号")
+        "accounts" -> words(CountForms.english("%lld {account|accounts}", count), "$count 个账号")
         else -> words("No plans", "没有套餐账号")
     }
 }

@@ -133,9 +133,12 @@ internal fun UsageDetails(
         if (rows.size > 5) {
             val n = rows.size - 5
             val noun = labels[groups.indexOf(type)]
-            val text = if (expanded) words("Show less", "收起") else words("$n more ${noun.lowercase()}s ⌄", "另外 $n 个$noun ⌄")
-            Box(Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(top = 6.dp), contentAlignment = Alignment.Center) {
-                UsageCaption(text)
+            val more = if (n == 1) "1 more ${noun.lowercase()}" else "$n more ${noun.lowercase()}s"
+            Row(Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(top = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically) {
+                UsageCaption(if (expanded) words("Show less", "收起") else words(more, "另外 $n 个$noun"))
+                if (!expanded) YuyuIconView(YuyuIcon.ChevronDown, size = 14.dp, tint = colors.ink3)
             }
         }
     }

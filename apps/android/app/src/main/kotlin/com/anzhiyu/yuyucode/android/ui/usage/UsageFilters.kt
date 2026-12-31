@@ -131,7 +131,7 @@ internal fun UsageChooser(
                 Text("×", Modifier.align(Alignment.CenterEnd).clickable(onClick = dismiss).padding(8.dp), color = Palette.colors.ink2)
             }
             if (choices.size > 7) UsageSearch(search,
-                if (account) words("Search ${choices.size} accounts", "搜 ${choices.size} 个账号") else YuyuStrings.t("Search"),
+                if (account) accountSearchHint(choices.size) else YuyuStrings.t("Search"),
                 { search = it }, Modifier.fillMaxWidth().padding(vertical = 8.dp))
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 460.dp).navigationBarsPadding()) {
                 item {

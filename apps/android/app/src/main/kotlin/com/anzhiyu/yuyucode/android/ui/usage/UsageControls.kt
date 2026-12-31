@@ -211,8 +211,18 @@ internal fun UsageTitle(
         Text(title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Palette.colors.ink,
             modifier = Modifier.clickable(onClick = scrollTop), maxLines = 1)
         val label: @Composable () -> Unit = {
-            Text(computer + (if (locked) "" else " ⌄") + subtitle, fontSize = 12.sp, lineHeight = 16.sp,
-                color = Palette.colors.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                val ink = Palette.colors.ink3
+                Row(Modifier.weight(1f, fill = false), verticalAlignment = Alignment.CenterVertically) {
+                    Text(computer, Modifier.weight(1f, fill = false), fontSize = 12.sp, lineHeight = 16.sp,
+                        color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (!locked) YuyuIconView(YuyuIcon.ChevronDown, size = 12.dp, tint = ink)
+                }
+                if (subtitle.isNotEmpty()) {
+                    Text(subtitle, Modifier.weight(1f, fill = false), fontSize = 12.sp, lineHeight = 16.sp,
+                        color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
         }
         if (locked) label() else ComputerScopeCapsule(app, navigate, label = label)
     }

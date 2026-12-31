@@ -27,6 +27,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import com.anzhiyu.yuyucode.android.app.CountForms
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.*
 import com.anzhiyu.yuyucode.android.ui.common.*
@@ -88,6 +89,8 @@ internal fun UsageTiles(
     choose: (UsageMeasure) -> Unit,
 ) {
     val bucket = data.buckets.getOrNull(held ?: -1)
+    val heldDay = held.takeIf { data.unit == TrendUnit.DAY }
+    val today = data.days.indexOfFirst { it.day == data.today }
     val haptic = rememberYuyuHaptics()
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val columns = if (largeUsageText) 1 else if (maxWidth >= 680.dp) 4 else 2
@@ -111,7 +114,8 @@ internal fun UsageTiles(
                                 if (item == UsageMeasure.CACHE) words(" pt", " 点") else "%"
                         }
                         val description = listOf(name, value, if (held == null && focus == null && side.isNotEmpty())
-                            words("versus previous ${data.days.size} days $side", "比前 ${data.days.size} 天 $side") else side)
+                            words(CountForms.english("versus previous %lld {day|days} %@", data.days.size, side),
+                                "比前 ${data.days.size} 天 $side") else side)
                             .joinToString(", ")
                         UsageSurface(Modifier.weight(1f).clip(RoundedCornerShape(18.dp))
                             .semantics(mergeDescendants = true) { contentDescription = description; this.selected = picked }
@@ -137,8 +141,15 @@ internal fun UsageTiles(
                                     data.days.map { it.parts.measure(item, data.scope, currency) }
                                 }
                                 BoxWithConstraints(Modifier.weight(1f).height(28.dp), contentAlignment = Alignment.CenterEnd) {
-                                    if (maxWidth >= 34.dp) MiniTrend(spark, item == UsageMeasure.CACHE,
-                                        picked, data.days.indexOfFirst { it.day == data.today }, held)
+                                    if (maxWidth >= 34.dp) {
+                                        val cache = item == UsageMeasure.CACHE
+                                        val mark = when {
+                                            held != null -> heldDay
+                                            cache -> spark.indexOfLast { it != null }
+                                            else -> today
+                                        }
+                                        MiniTrend(spark, cache, picked, mark)
+                                    }
                                 }
                             }
                         }
@@ -154,7 +165,7 @@ private fun DrawScope.rateLine(values: List<Double?>, low: Double, color: Color,
     val step = size.width / values.size
     fun point(i: Int) = Offset((i + .5f) * step,
         (size.height - 6.dp.toPx()) * ((100 - values[i]!!) / (100 - low)).toFloat() + 3.dp.toPx())
-    val mark = at ?: values.indexOfLast { it != null }
+    val mark = if (mini) at else at ?: values.indexOfLast { it != null }
     for (i in values.indices) {
         if (values[i] == null) continue
         val p = point(i)
@@ -166,19 +177,19 @@ private fun DrawScope.rateLine(values: List<Double?>, low: Double, color: Color,
 }
 
 @Composable
-internal fun MiniTrend(values: List<Double?>, cache: Boolean, picked: Boolean, today: Int, held: Int? = null) {
+private fun MiniTrend(values: List<Double?>, cache: Boolean, picked: Boolean, mark: Int?) {
     val colors = usageColors
     val ink = if (picked) colors.blue.copy(.46f) else colors.gray
     Canvas(Modifier.padding(start = 4.dp).widthIn(max = 76.dp).fillMaxSize()) {
         if (values.isEmpty()) return@Canvas
         if (cache) {
-            rateLine(values, minOf(80.0, values.filterNotNull().minOrNull() ?: 80.0), ink, colors.blue, held, true)
+            rateLine(values, minOf(80.0, values.filterNotNull().minOrNull() ?: 80.0), ink, colors.blue, mark, true)
         } else {
             val max = values.filterNotNull().maxOrNull()?.coerceAtLeast(.0001) ?: 1.0
             val w = size.width / values.size
             values.forEachIndexed { i, value ->
                 val h = size.height * ((value ?: 0.0) / max).toFloat()
-                drawRect(if (i == (held ?: today)) colors.blue else ink,
+                drawRect(if (i == mark) colors.blue else ink,
                     Offset(i * w, size.height - h), Size(w * .68f, h))
             }
         }

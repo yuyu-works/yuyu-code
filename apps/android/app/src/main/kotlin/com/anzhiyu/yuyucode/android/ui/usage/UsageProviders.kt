@@ -24,6 +24,7 @@ import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
+import com.anzhiyu.yuyucode.android.app.CountForms
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.*
 import com.anzhiyu.yuyucode.android.ui.common.*
@@ -33,30 +34,25 @@ import com.anzhiyu.yuyucode.kit.model.*
 import java.util.Locale
 import kotlinx.coroutines.launch
 
-@Immutable
-internal data class ProviderRow(
-    val hostId: String, val provider: HostModelProvider, val users: List<String>, val online: Boolean,
-) {
-    val key = "$hostId/${provider.id}"
-    val reading = usageMoney(provider.isLocal, provider.balanceSpec?.reader, provider.balance)
-}
-
 internal class UsageProviders(hosts: List<HostModel>, states: Map<String, HostUiState>) {
-    val rows = hosts.flatMap { host ->
+    private val balances = usageBalances(hosts.flatMap { host ->
         val state = states.getValue(host.id)
         val users = state.agentProviders.flatMap { (agent, config) ->
             config.bindings.map { it.providerId to agent }
         }.groupBy({ it.first }, { it.second })
-        state.providers.filterNot { it.isLocal }.map {
-            ProviderRow(host.id, it, users[it.id].orEmpty().distinct(), host.isOnline)
+        state.providers.map {
+            BalanceSource(host.id, state.name, it, users[it.id].orEmpty(), host.isOnline)
         }
-    }.associateBy { it.key }
-    val page = balancePage(rows.mapValues { it.value.reading })
+    })
+    val rows = balances.rows
+    val page = balances.page
+    val contributingAccounts = balances.contributingAccounts
     val lastRead = rows.values.mapNotNull { it.provider.balance?.fetchedAt?.takeIf { t -> t > 0 } }.maxOrNull()
 
     suspend fun refresh(app: AppModel, one: ProviderRow? = null) {
-        val targets = (one?.let(::listOf) ?: rows.values).filter { it.online && it.provider.balanceSpec != null &&
-            it.reading.kind != "unsupported" }
+        val targets = (one?.let(::listOf) ?: rows.values).map { it.target }.filter {
+            it.online && it.provider.balanceSpec != null && it.reading.kind != "unsupported"
+        }
         refreshVisibleFirst(targets, { it.reading.priority < 3 }) { row ->
             app.hostById(row.hostId)?.let { host -> runSuspendCatching { host.client.refreshProviderBalance(row.provider.id) } }
         }
@@ -83,22 +79,19 @@ private fun ProviderHeader(data: UsageProviders, page: UsagePageSnapshot?, showU
             ?.mapNotNull { part -> part.parts.cost?.let { money(it / 7, part.currency) } }?.joinToString(" + ").orEmpty()
     }
     val caption = when (title.kind) {
-        "need" -> words("${title.count} need attention", "${title.count} 家要你处理")
+        "need" -> words(CountForms.english("%lld {needs|need} attention", title.count), "${title.count} 家要你处理")
         "metered" -> words("Pay as you go", "按用量付费")
         "unlimited" -> words("Unlimited", "不限额")
         "failed" -> words("Couldn’t read balances", "没读到余额")
         "reading" -> words("Reading balances…", "正在读余额")
         else -> ""
     }
-    val count = data.rows.values.count { row ->
-        val r = row.reading
-        if (title.kind == "keys") (r.left ?: 0.0) > 0 else (r.amount ?: r.old ?: 0.0) > 0
-    }
+    val count = data.contributingAccounts
     val subtitle = listOfNotNull(
         if (title.out > 0) words("${title.out} used up", "${title.out} 家用完了") else null,
-        if (title.key > 0) words("${title.key} invalid keys", "${title.key} 家密钥失效") else null,
+        if (title.key > 0) words(CountForms.english("%lld invalid {key|keys}", title.key), "${title.key} 家密钥失效") else null,
         if (title.failed > 0) words("${title.failed} unavailable", "${title.failed} 家没读到") else null,
-        if (totals.isNotEmpty()) words("Across $count accounts", "$count 个账户加起来") else null,
+        if (totals.isNotEmpty()) words(CountForms.english("Across %lld {account|accounts}", count), "$count 个账户加起来") else null,
         if (cost.isNotEmpty()) words("7-day daily average $cost", "最近 7 天平均每天花 $cost") else null,
     ).joinToString(" · ")
     Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
@@ -125,8 +118,11 @@ private fun ProviderName(row: ProviderRow, modifier: Modifier = Modifier) {
     val provider = row.provider
     Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         AgentMark(provider.icon.ifBlank { provider.presetId ?: provider.name }, size = 18.dp)
-        Text(provider.name, Modifier.weight(1f), color = Palette.colors.ink, fontSize = 15.sp,
-            fontWeight = FontWeight.SemiBold, maxLines = usageLineLimit, overflow = TextOverflow.Ellipsis)
+        Column(Modifier.weight(1f)) {
+            Text(provider.name, color = Palette.colors.ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                maxLines = usageLineLimit, overflow = TextOverflow.Ellipsis)
+            row.computer?.let { UsageCaption(it, size = 12) }
+        }
     }
 }
 
@@ -198,7 +194,7 @@ private fun BalanceCard(
         if (row.users.isNotEmpty()) {
             Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                UsageCaption(words("${row.users.size} agents", "${row.users.size} 个智能体在用"), Modifier.weight(1f), 12)
+                UsageCaption(words(CountForms.english("%lld {agent|agents}", row.users.size), "${row.users.size} 个智能体在用"), Modifier.weight(1f), 12)
                 row.users.take(3).forEach { AgentMark(it, size = 13.dp) }
             }
         }
@@ -214,9 +210,9 @@ internal fun LazyListScope.balances(
         if (only) ProviderHeader(data, snapshot, showUsage)
         else UsageHeading(words("Model providers", "模型服务商"), Modifier.padding(20.dp))
     }
-    fun edit(row: ProviderRow) = navigate(AppRoute.ModelProviders(row.hostId, row.provider.id))
+    fun edit(row: ProviderRow) = navigate(AppRoute.ModelProviders(row.target.hostId, row.target.provider.id))
     suspend fun website(row: ProviderRow, context: android.content.Context) {
-        val host = app.hostById(row.hostId) ?: return
+        val host = app.hostById(row.target.hostId) ?: return
         val id = row.provider.presetId
         val url = if (id == null || !host.isOnline) null else runSuspendCatching {
             host.client.providerPresets().presets.find { it.id == id }?.keyUrl

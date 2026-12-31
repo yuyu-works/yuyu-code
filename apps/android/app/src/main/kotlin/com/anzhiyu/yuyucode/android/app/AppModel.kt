@@ -3255,7 +3255,7 @@ class AppModel(val context: Context) {
         if (!alerts.isCurrent(subscriptionLogin())) return
         val hostId = alerts.target(notice, subscriptionHosts()) ?: return
         val route = AppRoute.Usage(hostId, subscriptionTag = notice.tag, quota = true)
-        _externalNavQueue.value = ExternalNavCommand(section = AppSection.Usage, stack = listOf(route))
+        _externalNavQueue.value = ExternalNavCommand(section = AppSection.Computers, stack = listOf(route))
     }
 
     // A tap can wait behind the app lock or come back in a restored navigation stack.
@@ -3271,13 +3271,13 @@ class AppModel(val context: Context) {
         openExternalUsage(id, quota = true)
     }
 
-    /** Opens Usage tab (pushing a host-scoped page when the active computer filter points elsewhere). */
+    /** Open a single usage page over Computers so Back returns there. */
     fun openExternalUsage(hostId: String? = null, quota: Boolean? = null) {
         if (_state.value.phase == AppPhase.Welcome && hostModels.isNotEmpty()) {
             finishWelcome()
         }
         _externalNavQueue.value = ExternalNavCommand(
-            section = AppSection.Usage,
+            section = AppSection.Computers,
             stack = listOf(AppRoute.Usage(hostId, quota = quota)),
         )
     }

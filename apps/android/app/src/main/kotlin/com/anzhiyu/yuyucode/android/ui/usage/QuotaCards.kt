@@ -3,6 +3,7 @@ package com.anzhiyu.yuyucode.android.ui.usage
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -23,6 +24,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -78,20 +80,23 @@ internal fun QuotaOrder(sort: QuotaSort, left: Boolean, choose: (QuotaSort) -> U
     val labels = listOf(words("Highest risk", "风险最高"), words("First to reset", "最快恢复"),
         words("Earliest expiry", "最早到期"), words("Account name", "账号名称"), words("Custom order", "自定义顺序"))
     Box {
-        Text(labels[sort.ordinal] + " ⌄", Modifier.clickable { expanded = true }.padding(6.dp),
-            fontSize = 14.sp, color = Palette.colors.ink2)
+        Row(Modifier.clickable { expanded = true }.padding(6.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(labels[sort.ordinal], Modifier.weight(1f, fill = false), fontSize = 14.sp, color = Palette.colors.ink2)
+            YuyuIconView(YuyuIcon.ChevronDown, size = 14.dp, tint = Palette.colors.ink2)
+        }
         DropdownMenu(expanded, { expanded = false }, containerColor = usageColors.card,
             shape = RoundedCornerShape(20.dp)) {
             QuotaSort.entries.forEach { mode ->
                 DropdownMenuItem(text = { Text(labels[mode.ordinal], color = Palette.colors.ink) },
-                    trailingIcon = { if (mode == sort) Text("✓", color = usageColors.blue) },
+                    trailingIcon = { if (mode == sort) YuyuIconView(YuyuIcon.Check, size = 16.dp, tint = usageColors.blue) },
                     onClick = { expanded = false; choose(mode) })
             }
             HorizontalDivider(color = Palette.colors.line)
             PlanLimitDisplayMode.entries.forEach { mode ->
                 DropdownMenuItem(text = { Text(if (mode.showsRemaining) words("Left", "剩余")
                     else words("Used", "已使用"), color = Palette.colors.ink) },
-                    trailingIcon = { if (left == mode.showsRemaining) Text("✓", color = usageColors.blue) },
+                    trailingIcon = { if (left == mode.showsRemaining) YuyuIconView(YuyuIcon.Check, size = 16.dp, tint = usageColors.blue) },
                     onClick = { expanded = false; display(mode) })
             }
         }
@@ -190,7 +195,8 @@ internal fun Recovery(app: AppModel, row: AccountRow, navigate: (AppRoute) -> Un
 
 @Composable
 internal fun Modifier.reorderAccount(
-    index: Int, columns: Int, count: Int, move: (Int, Int) -> Unit,
+    index: Int, columns: Int, count: Int, list: LazyListState, rowKey: String, gap: Dp,
+    move: (Int, Int) -> Unit,
 ): Modifier {
     var offset by remember { mutableStateOf(Offset.Zero) }
     val reorder by rememberUpdatedState(move)
@@ -204,10 +210,25 @@ internal fun Modifier.reorderAccount(
                 reorder(index, index + 1); true
             })
         }
-    }.pointerInput(index, columns, count) {
+    }.pointerInput(index, columns, count, list, rowKey, gap) {
         detectDragGesturesAfterLongPress(onDragEnd = {
-            val x = (index % columns + (offset.x / (size.width + 10.dp.toPx())).roundToInt()).coerceIn(0, columns - 1)
-            val y = index / columns + (offset.y / (size.height + 10.dp.toPx())).roundToInt()
+            val x = (index % columns + (offset.x / (size.width + gap.toPx())).roundToInt()).coerceIn(0, columns - 1)
+            val row = index / columns
+            val visible = list.layoutInfo.visibleItemsInfo
+            val origin = visible.find { it.key == rowKey }
+            val y = if (origin == null) {
+                row + (offset.y / (size.height + gap.toPx())).roundToInt()
+            } else {
+                // Rows of this group are contiguous. Use the measured bounds, including wrapped labels.
+                val first = origin.index - row
+                val center = origin.offset + origin.size / 2f + offset.y
+                val target = visible.filter { it.index - first in 0..(count - 1) / columns }
+                    .minByOrNull { item ->
+                        val end = item.offset + item.size
+                        maxOf(item.offset - center, center - end, 0f)
+                    }
+                (target ?: origin).index - first
+            }
             offset = Offset.Zero
             reorder(index, (y * columns + x).coerceIn(0, count - 1))
         }, onDragCancel = { offset = Offset.Zero }) { change, delta ->

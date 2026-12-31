@@ -447,7 +447,7 @@ fun UsageTabScreen(
     val accounts = accountRows(planCards, nowMs, targetHosts.any { it.isOnline && !it.hasAuthoritativeAgents } || syncing)
     val rows = orderedAccounts(accounts, plans, nowMs)
     val maxColumns = usageColumns()
-    val providers = remember(targetHosts, hostStatesKey, pinnedAgent) {
+    val providers = remember(targetHosts, hostStatesKey, onlineKey, pinnedAgent) {
         UsageProviders(if (pinnedAgent == null) targetHosts else emptyList(), states)
     }
     val knownCount = planCards.size.takeIf { it > 0 || targetHosts.all { host -> host.hasAuthoritativeAgents } }
@@ -482,7 +482,9 @@ fun UsageTabScreen(
             else -> prefs.getBoolean("quota", false)
         })
     }
-    LaunchedEffect(quota) { prefs.edit().putBoolean("quota", quota).apply() }
+    if (accountAgentId == null && accountPlanKey == null && !fromSubscription) {
+        LaunchedEffect(quota) { prefs.edit().putBoolean("quota", quota).apply() }
+    }
     val statsList = rememberLazyListState()
     val quotaList = rememberLazyListState()
     val listState = if (quota) quotaList else statsList
@@ -628,7 +630,7 @@ fun UsageTabScreen(
                 if (quota) {
                 if (rows.isNotEmpty()) {
                     if (rows.size > 16) quotaDirectory(app, rows, accounts, plans, displayMode.showsRemaining, nowMs, listState, onNavigate)
-                    else quotaTiles(app, rows, plans, nowMs, displayMode.showsRemaining, maxColumns,
+                    else quotaTiles(app, rows, plans, nowMs, displayMode.showsRemaining, maxColumns, listState,
                         { activeResetCard = it }, onNavigate)
                     if (planCards.any { !it.status.unavailable && it.status.subscription?.date?.source == "estimated" }) {
                         item("approximate") {
