@@ -142,6 +142,7 @@ import type { PublishedNotice, WaitingPlace } from '../state/PublishedNotices';
 import { THEME_PINNED_MODE_KEY, THEME_REVISION_KEY, themeStore } from '../state/ThemeStore';
 import { pairingText } from '../yuyu/YuyuPairingText';
 import { MONO_FONT_FAMILY, scaledFont, SERIF_FONT_FAMILY } from '../theme/Typography';
+import { registerUsageNumbers } from '../theme/UsageNumbers';
 import { resolvePalette, resolveProtectedPalette, ThemePalette } from '../theme/Palette';
 import { YuyuStrings, stringsFor } from '../theme/Strings';
 import type { BotPanelTab, BotSettingsTab, NewBotPrefill } from '../theme/BotV2Strings';
@@ -1044,6 +1045,8 @@ struct Index {
       existing.fromParitySearch = next.fromParitySearch;
       existing.revealRequestId = next.revealRequestId;
     }
+    const quota = next.parity?.kind === 'usage' && next.parity.openQuota === true;
+    if (quota) existing.parity = { kind: 'usage', hostId: next.hostId, openQuota: true, visit: next.id };
     const overview = next.parity?.kind === 'overview' || next.parity?.kind === 'need';
     if (overview && next.parity) {
       existing.parity = { kind: next.parity.kind, hostId: next.parity.hostId, targetId: next.parity.targetId,
@@ -1058,7 +1061,7 @@ struct Index {
       existing.taskActions = next.taskActions;
       existing.initialConsumed = false;
     }
-    if (overview || locate || next.draftQuote || next.botAction || next.taskActions || existing.id !== this.topRoute()?.id) {
+    if (quota || overview || locate || next.draftQuote || next.botAction || next.taskActions || existing.id !== this.topRoute()?.id) {
       this.bringForward(existing);
     }
     return true;
@@ -2603,9 +2606,11 @@ struct Index {
     });
   }
 
-  private switchToUsageForHost(hostId: string, usageAgentId?: string): void {
+  private switchToUsageForHost(hostId: string, usageAgentId?: string, openQuota: boolean = true): void {
     if (IOS_PARITY_UI) {
-      this.pushShell(usageAgentId ? { kind: 'usage', hostId, usageAgentId } : { kind: 'usage', hostId });
+      if (usageAgentId) this.pushShell({ kind: 'usage', hostId, usageAgentId });
+      else if (openQuota) this.pushShell({ kind: 'usage', hostId, openQuota: true });
+      else this.pushShell({ kind: 'usage', hostId });
       return;
     }
     this.clearRoutes();
@@ -2685,6 +2690,7 @@ struct Index {
     const font = this.getUIContext().getFont();
     font.registerFont({ familyName: SERIF_FONT_FAMILY, familySrc: $rawfile('fonts/frost_ui_serif.ttf') });
     font.registerFont({ familyName: MONO_FONT_FAMILY, familySrc: $rawfile('fonts/jetbrains_mono.ttf') });
+    registerUsageNumbers(this.getUIContext());
     themeStore.attachUIContext(this.getUIContext());
     themeStore.initialize();
     this.store.deviceCache = deviceCache() ?? null;
@@ -3543,7 +3549,8 @@ struct Index {
       this.store.dropArtifactLink();
       const retryHost = target.retryHostId;
       if (IOS_PARITY_UI && !retryHost && (target.usage || target.overview)) {
-        if (target.usage) this.switchToUsageForHost(target.hostId ?? this.store.selectedHostId ?? '');
+        if (target.usage) this.switchToUsageForHost(target.hostId ?? this.store.selectedHostId ?? '', undefined,
+          target.openQuota === true || !!target.hostId);
         else this.pushShell({ kind: 'overview' });
         return;
       }
@@ -3751,7 +3758,7 @@ struct Index {
         (this.store.hosts.length === 0 && this.store.pairing.active))) return;
       if (IOS_PARITY_UI && link.kind === 'usage' && top?.parity?.kind === 'usage' &&
         top.parity.hostId === (link.hostId ?? this.store.selectedHostId ?? '') &&
-        !top.parity.usageAgentId && top.parity.agentId === link.agentId) return;
+        !top.parity.usageAgentId && !!top.parity.agentId && top.parity.agentId === link.agentId) return;
       // Show the empty page without persisting a server choice on behalf of an external caller.
       if ((link.kind === 'overview' || link.kind === 'usage') && this.store.showsOnboarding) {
         this.store.onboardingFinished = true;
@@ -3843,7 +3850,7 @@ struct Index {
       const page = externalPage(link, this.store.selectedHostId ?? '');
       if (!page) return;
       if (page.agentId && (!SUBSCRIPTION_DATES || !page.hostId || !this.store.hostById(page.hostId))) {
-        this.pushShell({ kind: 'usage', hostId: page.hostId ?? '' });
+        this.pushShell({ kind: 'usage', hostId: page.hostId ?? '', openQuota: true });
       } else {
         this.pushShell(page);
       }
@@ -6650,7 +6657,7 @@ struct Index {
       }).layoutWeight(1);
       GlassButton({
         icon: 'usage', label: this.strings().tabUsage, palette: this.palette(), isDark: this.isDark(),
-        onTap: (): void => this.switchToUsageForHost(this.store.selectedHostId ?? ''),
+        onTap: (): void => this.switchToUsageForHost(this.store.selectedHostId ?? '', undefined, false),
       });
     }.width('100%').padding({ right: 12 }).height(TAB_TOP_BAR_HEIGHT);
   }

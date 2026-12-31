@@ -59,7 +59,18 @@ export class UsageWords {
   clearFailed: string = "Couldn't clear usage record.";
   clearUnknown: string = "Couldn't confirm whether the usage record was cleared. Check usage first.";
 
-  requests(count: number): string { return count + (this === zh ? ' 次请求' : ' requests'); }
+  hide(hidden: boolean): string {
+    return this === zh ? (hidden ? '显示账号名' : '隐藏账号名') : (hidden ? 'Show account names' : 'Hide account names');
+  }
+
+  balance(): string { return this === zh ? '余额' : 'Balance'; }
+  accounts(n: number): string { return this === zh ? n + ' 个账号' : n + (n === 1 ? ' account' : ' accounts'); }
+  needsAttention(n: number): string {
+    return this === zh ? n + ' 个账号要你处理' : this.accounts(n) + (n === 1 ? ' needs attention' : ' need attention');
+  }
+  search(n: number): string { return this === zh ? '搜 ' + n + ' 个账号' : 'Search ' + n + (n === 1 ? ' account' : ' accounts'); }
+
+  requests(count: number): string { return count + (this === zh ? ' 次请求' : count === 1 ? ' request' : ' requests'); }
 
   confirmClear(name: string): string {
     return this === zh ?
@@ -82,6 +93,7 @@ export class UsageWords {
 
   order(sort: QuotaSort): string {
     if (sort === 'custom') return this.custom;
+    if (sort === 'expiry') return this === zh ? '最早到期' : 'Soonest expiry';
     if (sort === 'reset') return this.reset;
     return sort === 'name' ? this.name : this.risk;
   }

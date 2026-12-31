@@ -1,3 +1,6 @@
+import { openGuardedExternalLink } from '../../state/ExternalLinkGuard';
+import { listProviderPresets, refreshModelProviderBalance } from '../../state/ProvidersProtocol';
+import type { ProviderRow } from './ProviderBoard';
 import { common } from '@kit.AbilityKit';
 import { i18n } from '@kit.LocalizationKit';
 import { initialAccountState } from '@yuyu/kit';
@@ -13,7 +16,8 @@ import { UsageFeed } from '../../state/UsageFeed';
 import { reportedPlans, UsageLimitsFeed } from '../../state/UsageLimitsFeed';
 import type { UsageLimitsFeedState } from '../../state/UsageLimitsFeed';
 import { refreshUsageLimits, usageLimitsTitle } from '../../state/UsageLimitsModel';
-import type { PlanLimitDisplayMode, UsageLimitsCard } from '../../state/UsageLimitsModel';
+import type { SubscriptionChange } from '../../state/UsageSubscriptions';
+import type { PlanLimitDisplayMode, UsageLimitsCard, UsageLimitsPlace } from '../../state/UsageLimitsModel';
 import type { UsageHost, UsageRange, UsageScope, UsageState } from '../../state/UsageTypes';
 import type { ThemePalette } from '../../theme/Palette';
 import type { AppLanguage } from '../../theme/Strings';
@@ -35,6 +39,8 @@ export struct YuyuUsageRoute {
   @ObjectLink @Watch('syncHosts') store: AppStore;
   @StorageProp(ACCOUNT_STATE_KEY) @Watch('syncHosts') account: AccountViewState = initialAccountState();
   @Prop @Watch('targetChanged') hostId: string = '';
+  @Prop quotaVisit: number = 0;
+  @Prop openQuota: boolean = false;
   @Prop usageAgentId: string = '';
   @Prop providerCardId: string = '';
   @Prop palette: ThemePalette;
@@ -46,6 +52,8 @@ export struct YuyuUsageRoute {
   @Prop bottomInset: number = 0;
   onLeave: () => void = () => {};
   onOpenCard: (card: UsageLimitsCard) => void = () => {};
+  onProviders: (host: string) => void = () => {};
+  @State private balanceBusy: boolean = false;
   onOpenAgent: (hostId: string, agentId?: string) => void = () => {};
 
   @State private target: UsageTarget | null = null;
@@ -58,7 +66,27 @@ export struct YuyuUsageRoute {
   private reimport?: ReimportAttempt;
   @State private selected: string = '';
   @State private focus: UsageFocus | null = null;
-  @State private input: UsageInput | null = null;
+  @State private revision: number = 0;
+  @State @Watch('publish') private input: UsageInput | null = null;
+  private paint: number = -1;
+  private lastPaint: number = 0;
+
+  private publish(): void {
+    const wait = this.lastPaint + 240 - Date.now();
+    if (!this.input || this.input.limits.cards.length < 17 || wait <= 0) {
+      clearTimeout(this.paint);
+      this.paint = -1;
+      this.lastPaint = Date.now();
+      this.revision++;
+    } else if (this.paint === -1) {
+      this.paint = setTimeout((): void => {
+        this.paint = -1;
+        this.lastPaint = Date.now();
+        this.revision++;
+      }, wait);
+    }
+  }
+
   private feed?: UsageFeed;
   private limits?: UsageLimitsFeed;
   private owner: string = '';
@@ -106,7 +134,10 @@ export struct YuyuUsageRoute {
   }
 
   private stop(): void {
+    clearTimeout(this.paint);
+    this.paint = -1;
     this.epoch++;
+    this.balanceBusy = false;
     this.dismiss();
     this.exporting = false;
     this.feed?.close();
@@ -333,8 +364,112 @@ export struct YuyuUsageRoute {
     this.feed?.open(this.hosts.filter(h => !this.selected || h.id === this.selected), this.hosts);
   }
 
+  private availableProvider(item: ProviderRow): boolean {
+    return this.active() && this.current(item.host, this.epoch) && (!this.selected || this.selected === item.host) &&
+      this.store.providersForHost(item.host).some(p => p.id === item.key && p.enabled &&
+        (p.presetId ?? '') === item.preset && (p.balanceReader ?? '') === item.reader);
+  }
+
+  private async website(item: ProviderRow): Promise<void> {
+    if (!this.availableProvider(item)) return;
+    const epoch = this.epoch;
+    if (item.preset) {
+      try {
+        const presets = await listProviderPresets((method: string, params: Object | null) =>
+          this.read(item.host, method, params, epoch));
+        if (!this.current(item.host, epoch) || !this.availableProvider(item)) return;
+        const address = presets.find(p => p.id === item.preset)?.website;
+        if (address?.startsWith('https://')) {
+          openGuardedExternalLink(this.getUIContext().getHostContext() as common.UIAbilityContext,
+            address, this.language, { appLinkingOnly: false });
+          return;
+        }
+      } catch {
+        // Older computers may only have provider settings.
+      }
+    }
+    if (this.current(item.host, epoch) && this.availableProvider(item)) this.onProviders(item.host);
+  }
+
+  private async readBalances(rows: ProviderRow[]): Promise<void> {
+    if (this.balanceBusy || !rows.length || !this.active()) return;
+    const epoch = this.epoch;
+    const selected = this.selected;
+    const active = (): boolean => this.epoch === epoch && this.selected === selected && this.active();
+    const queue = rows.filter(item => item.reader && item.online && this.availableProvider(item));
+    const remaining = new Map<string, number>();
+    const received = new Set<string>();
+    const generations = new Map<string, number>();
+    for (const row of queue) {
+      remaining.set(row.host, (remaining.get(row.host) ?? 0) + 1);
+      generations.set(row.host, this.store.hostConnectionGeneration(row.host));
+    }
+    let next = 0;
+    let failed = false;
+    const worker = async (): Promise<void> => {
+      while (active() && next < queue.length) {
+        const item = queue[next++];
+        const id = item.host;
+        const current = (): boolean => active() && this.current(id, epoch) &&
+          this.store.hostConnectionGeneration(id) === generations.get(id);
+        try {
+          if (current() && this.availableProvider(item)) {
+            const result = await refreshModelProviderBalance((method: string, params: Object | null) =>
+              this.read(id, method, params, epoch), item.key);
+            received.add(id);
+            if (!result || result.error) failed = true;
+          }
+        } catch {
+          failed = true;
+        }
+        // Publish each computer once, as soon as its last balance settles.
+        const left = remaining.get(id)! - 1;
+        remaining.set(id, left);
+        if (!left && received.has(id) && current()) await this.store.refreshHostProviders(id, current);
+      }
+    };
+    this.balanceBusy = true;
+    try {
+      const workers: Promise<void>[] = [];
+      for (let i = 0; i < Math.min(4, queue.length); i++) workers.push(worker());
+      await Promise.all(workers);
+      if (failed && active()) showAppToast(usageWords(this.language).failed);
+    } finally {
+      if (this.epoch === epoch && this.active()) this.balanceBusy = false;
+    }
+  }
+
   private active(): boolean {
     return this.stopConnections !== undefined && this.owner === this.ownerKey();
+  }
+
+  private async savePlan(key: string, change: SubscriptionChange, retry?: UsageLimitsPlace[]): Promise<UsageLimitsPlace[]> {
+    if (!this.active() || !this.limits || !this.input?.limits.cards.some(card => card.key === key)) {
+      throw new Error('Subscription unavailable');
+    }
+    return this.store.saveUsageSubscription(key, change, retry, this.limits);
+  }
+
+  private async readPlan(key: string): Promise<boolean> {
+    const limits = this.limits;
+    const card = this.input?.limits.cards.find(item => item.key === key);
+    if (!this.active() || !limits || !card) return false;
+    const epoch = this.epoch;
+    return refreshUsageLimits(card, (host: string, agent: string): Promise<void> => {
+      if (!this.current(host, epoch) || this.limits !== limits ||
+        !this.input?.limits.cards.some(item => item.key === key &&
+          item.places.some(place => place.hostId === host && place.agentId === agent))) {
+        return Promise.reject(new Error('Account unavailable'));
+      }
+      return limits.refreshAgent(host, agent);
+    });
+  }
+
+  private openPlace(key: string, host: string, agent: string): void {
+    if (this.active() && this.current(host, this.epoch) && this.input?.limits.cards.some(card => card.key === key &&
+      !card.provider && card.places.some(place => place.hostId === host && place.agentId === agent && place.connected))) {
+      this.onOpenAgent(host, agent);
+    }
   }
 
   private openAgent(link: UsageAgentLink): void {
@@ -537,7 +672,13 @@ export struct YuyuUsageRoute {
       YuyuUsagePage({
         store: this.store, palette: this.palette, language: this.language, textSizeIndex: this.textSizeIndex,
         topInset: this.topInset, bottomInset: this.bottomInset, isDark: this.isDark, reduceMotion: this.reduceMotion,
-        input: this.input, initialHostId: this.selected, focus: this.focus, onLeave: this.onLeave,
+        onVisibleCard: (key: string, visible: boolean): void => this.limits?.setVisible(key, visible),
+        readInput: (): UsageInput | null => this.input, revision: this.revision, quotaVisit: this.quotaVisit,
+        openQuota: this.openQuota, initialHostId: this.selected, focus: this.focus, onLeave: this.onLeave,
+        balanceBusy: this.balanceBusy,
+        onBalances: (rows: ProviderRow[]): void => { void this.readBalances(rows); },
+        onProviderSite: (item: ProviderRow): void => { void this.website(item); },
+        onProviderSettings: (item: ProviderRow): void => { if (this.availableProvider(item)) this.onProviders(item.host); },
         onOpenFilters: (): void => this.feed?.readTodayForFilters(),
         onRefresh: (id: string): void => {
           if (id !== this.selected || !this.stopConnections) return;
@@ -555,6 +696,9 @@ export struct YuyuUsageRoute {
         onFocusChange: (focus: UsageFocus | null): void => this.showFocus(focus),
         onDisplayModeChange: (mode: PlanLimitDisplayMode): void => this.display(mode),
         onOpenCard: this.onOpenCard,
+        onOpenPlace: (key: string, host: string, agent: string): void => this.openPlace(key, host, agent),
+        onSavePlan: (key: string, change: SubscriptionChange, retry?: UsageLimitsPlace[]) => this.savePlan(key, change, retry),
+        onReadPlan: (key: string) => this.readPlan(key),
         onOpenAgent: (link: UsageAgentLink): void => this.openAgent(link),
         onSpendReset: (card: UsageLimitsCard): void => this.present(card.resets?.hostId ?? '', 'reset', card),
         onOpenRecords: (id: string, kind: 'logs' | 'clear'): void => this.present(id, kind),
