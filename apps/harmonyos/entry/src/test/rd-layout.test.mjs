@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   DESKTOP_KEY_ROW, desktopHeight, desktopKeyStep, desktopLayout, desktopLift, desktopPicture, desktopTextScale,
-  desktopNoticeBounds, desktopTileWidth, overlaps, within,
+  desktopNoticeBounds, desktopTileWidth, overlaps, within, shortcutWidths,
 } from '../main/ets/state/RemoteDesktopLayout.ts';
 
 const PHONES = [[320, 640], [360, 640], [360, 780], [390, 844], [430, 932]];
@@ -25,6 +25,71 @@ function spaces(sizes) {
 
 const targets = l => [['windows', l.cells[0]], ['desktop', l.cells[1]], ['keyboard', l.cells[2]],
   ['controls', l.cells[3]], ['left', l.left], ['right', l.right], ['middle', l.middle], ['wheel', l.wheel]];
+
+test('shortcut targets clear the fitted picture, toolbar and mouse on SE, phones, folds and tablets', () => {
+  const sizes = [[320, 568], [402, 874], ...PHONES, ...TABLETS, [640, 700], [1280, 800]];
+  for (const space of spaces(sizes)) {
+    const base = desktopLayout(space);
+    const plan = desktopLayout({ ...space, shortcuts: true, showsLatency: true });
+    const strip = plan.shortcuts;
+    if (base.sideways && base.picture.x - space.side < 66) {
+      assert.equal(strip, undefined);
+      continue;
+    }
+    const where = JSON.stringify(space);
+    assert.ok(strip, where);
+    if (plan.sideways) {
+      assert.equal(strip.width, 58);
+      assert.ok(strip.x >= space.side && strip.x + 58 <= plan.picture.x, where);
+    } else if (plan.aside) {
+      assert.ok(strip.x + strip.width <= plan.bar.x, where);
+      assert.equal(strip.y + 22, plan.bar.y + 32);
+    } else {
+      assert.equal(strip.x, 8);
+      assert.equal(strip.height, 44);
+      assert.equal(plan.left.y, base.left.y - 52);
+      assert.equal(plan.right.y, base.right.y - 52);
+    }
+    assert.deepEqual(plan.picture, desktopPicture(space.width, space.height, space.aspect, plan.free));
+    const boxes = [...targets(plan), ['shortcuts', strip], ['picture', plan.picture]];
+    for (const [name, spot] of boxes) {
+      if (name !== 'picture') assert.ok(spot.width >= 44 && spot.height >= 44, where + name);
+      assert.ok(within(spot, { ...space, x: 0, y: 0 }), where + name);
+      for (const [other, rest] of boxes) {
+        if (other !== name) assert.ok(!overlaps(spot, rest), where + name + other);
+      }
+    }
+  }
+});
+
+test('the portrait reference keeps the middle button and wheel and puts shortcuts 10 vp above controls', () => {
+  const space = { width: 402, height: 874, top: 54, bottom: 34, side: 0, aspect: 402 / 261 };
+  const base = desktopLayout(space);
+  const plan = desktopLayout({ ...space, shortcuts: true });
+  assert.deepEqual(plan.shortcuts, { x: 8, y: 722, width: 386, height: 44 });
+  assert.deepEqual(plan.middle, base.middle);
+  assert.deepEqual(plan.wheel, base.wheel);
+  assert.equal(plan.left.y + 32, 664);
+});
+
+test('large shortcut labels keep their width and the last visible key peeks halfway into the strip', () => {
+  const labels = ['复制', '粘贴', '撤销', '切换应用', '截图'];
+  assert.deepEqual(shortcutWidths(labels, 386, 1), [53, 53, 53, 82, 53, 48]);
+  for (const room of [304, 360, 386, 430]) {
+    for (const scale of [1, 1.3, 2]) {
+      const widths = shortcutWidths([...labels, '提交代码', '保存', '搜索'], room, scale);
+      let used = 0;
+      for (const width of widths) {
+        assert.ok(width >= 44);
+        if (used + width > room) {
+          assert.ok(Math.abs(used + width / 2 - room) < 0.01);
+          break;
+        }
+        used += width + 6;
+      }
+    }
+  }
+});
 
 test('notices stay centered in the free area beside the toolbar, latency and open side panel', () => {
   for (const space of spaces([...PHONES, ...TABLETS])) {

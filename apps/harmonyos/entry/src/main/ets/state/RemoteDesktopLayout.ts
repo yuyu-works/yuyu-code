@@ -6,6 +6,7 @@ export interface DesktopSize {
 export interface DesktopRect extends DesktopSize {
   x: number;
   y: number;
+  fit?: boolean;
 }
 
 // Sizes are in vp. The insets are the system areas a finger cannot use.
@@ -17,6 +18,10 @@ export interface DesktopSpace {
   side: number;
   aspect: number;
   showsLatency?: boolean;
+  shortcuts?: boolean;
+  forceSideColumn?: boolean;
+  buttons?: boolean;
+  shortcutCount?: number;
 }
 
 export interface DesktopLayout {
@@ -36,6 +41,7 @@ export interface DesktopLayout {
   panel: DesktopRect;
   // The panel comes from the right instead of the bottom.
   aside: boolean;
+  shortcuts?: DesktopRect;
 }
 
 export const DESKTOP_DISC = 52;
@@ -102,7 +108,7 @@ export function desktopPicture(
 ): DesktopRect {
   const ratio = Number.isFinite(aspect) && aspect > 0 ? aspect : 16 / 9;
   // A tablet can do with a little less and keep a Dock or a taskbar clear of the toolbar.
-  const room = isPhone(width, height) ? rect(0, 0, width, height) : free;
+  const room = isPhone(width, height) && !free.fit ? rect(0, 0, width, height) : free;
   const w = Math.min(room.width, room.height * ratio);
   const h = Math.min(room.height, room.width / ratio);
   return rect(place(w, width, free.x, free.x + free.width), place(h, height, free.y, free.y + free.height), w, h);
@@ -186,9 +192,98 @@ export function desktopLayout(space: DesktopSpace): DesktopLayout {
     const panelHeight = Math.min(height * 0.45, bar.y);
     panel = rect(0, bar.y - panelHeight, width, panelHeight);
   }
-  return {
+  const layout: DesktopLayout = {
     sideways, free, picture, bar, latency, cells, left, right, middle, wheel, panel, aside: !phone || sideways,
   };
+  if (space.shortcuts) reserveShortcuts(layout, space);
+  return layout;
+}
+
+function reserveShortcuts(plan: DesktopLayout, space: DesktopSpace): void {
+  const width = space.width;
+  const height = space.height;
+  const side = space.side;
+  const bar = plan.bar;
+  const free = plan.free;
+  if (plan.sideways) {
+    // Measure the original gutter, before reserving space for either column.
+    if (plan.picture.x - side < 66 && !space.forceSideColumn) return;
+    const room = height - space.bottom;
+    const count = (space.shortcutCount ?? 5) + 1;
+    const stripHeight = Math.min(room - 12, count * 54 - 6);
+    if (stripHeight < 48 || bar.x - side < 200) return;
+    free.x = side + 66;
+    free.width = bar.x - free.x;
+    if (space.buttons !== false) {
+      // Keep the full height of the picture. The two thumbs can reach the
+      // keys and the mouse independently, including on a short phone.
+      const size = clamp((room - WHEEL_HEIGHT - 12) / 3, 52, TARGET);
+      const gap = Math.min(8, Math.max(0, (room - WHEEL_HEIGHT - 3 * size) / 3));
+      const x = bar.x - TARGET / 2;
+      const y = (room - WHEEL_HEIGHT - 3 * (size + gap)) / 2;
+      plan.wheel = rect(x - WHEEL_WIDTH / 2, y, WHEEL_WIDTH, WHEEL_HEIGHT);
+      const first = y + WHEEL_HEIGHT + gap + size / 2;
+      plan.middle = around(x, first, size, size);
+      plan.left = around(x, first + size + gap, size, size);
+      plan.right = around(x, first + 2 * (size + gap), size, size);
+      free.width -= TARGET + 4;
+    }
+    free.fit = true;
+    plan.picture = desktopPicture(width, height, space.aspect, free);
+    plan.shortcuts = rect(plan.picture.x - 62, Math.floor((room - stripHeight) / 2), 58, stripHeight);
+    return;
+  }
+  if (plan.aside) {
+    // Narrow tablets still leave a scrollable strip and four full toolbar targets.
+    if (bar.x - side < 160) {
+      bar.x = side + 160;
+      bar.width = Math.min(BAR_MAX, width - side - bar.x);
+      for (let i = 0; i < 4; i++) plan.cells[i] = rect(bar.x + bar.width * i / 4, bar.y, bar.width / 4, bar.height);
+    }
+    plan.shortcuts = rect(side + 8, bar.y + 10, bar.x - side - 16, 44);
+    plan.latency.y = space.top;
+  } else {
+    const strip = rect(side + 8, bar.y - 54, width - 2 * side - 16, 44);
+    plan.shortcuts = strip;
+    plan.left.y -= 52;
+    plan.right.y -= 52;
+    if (overlaps(plan.right, plan.middle)) plan.middle.y = plan.right.y - TARGET;
+    plan.wheel.y = Math.min(plan.wheel.y, strip.y - WHEEL_HEIGHT - 4);
+    free.height = strip.y - free.y;
+  }
+  if (space.buttons !== false) {
+    const bottom = Math.min(plan.left.y, plan.middle.y, plan.wheel.y);
+    free.height = Math.min(free.height, Math.max(1, bottom - free.y - 4));
+  }
+  free.fit = true;
+  plan.picture = desktopPicture(width, height, space.aspect, free);
+}
+
+// Widen complete buttons just enough to show half of the next one. A long
+// custom name can scroll by itself. It must not squeeze another key.
+export function shortcutWidths(labels: string[], room: number, textScale: number): number[] {
+  const scale = clamp(textScale, 1, 1.5);
+  const widths = labels.map(label => {
+    let ems = 0;
+    for (const ch of label) ems += /[a-z0-9 ]/.test(ch) ? 0.66 : 1;
+    return Math.max(52, Math.ceil(24 + ems * 14.5 * scale));
+  });
+  widths.push(48);
+  if (widths.reduce((sum, value) => sum + value + 6, -6) <= room) return widths;
+  let used = 0;
+  let last = -1;
+  let extra = 0;
+  for (let i = 0; i < widths.length; i++) {
+    const remaining = room - used - widths[i] / 2;
+    if (remaining < 0) break;
+    last = i;
+    extra = remaining;
+    used += widths[i] + 6;
+  }
+  if (last > 0) {
+    for (let i = 0; i < last; i++) widths[i] += extra / last;
+  }
+  return widths;
 }
 
 // The top inset depends on whether the latency label is visible above the picture.
