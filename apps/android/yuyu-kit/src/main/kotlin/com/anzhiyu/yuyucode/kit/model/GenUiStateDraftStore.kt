@@ -285,13 +285,7 @@ class GenUiStateDraftStore(
 
     /** Finishes a submit or dismiss RPC for [key], clearing and locking the draft on success. */
     fun endTerminalAction(key: GenUiCardKey, succeeded: Boolean) {
-        val (snapshot, listeners) = synchronized(lock) {
-            val record = cards[key] ?: return
-            endTerminalActionLocked(record, succeeded)
-        }
-        if (snapshot != null && listeners.isNotEmpty()) {
-            listeners.forEach { it(snapshot) }
-        }
+        finishTerminalAction(key = key, expected = null, succeeded = succeeded)
     }
 
     fun currentDraft(key: GenUiCardKey): GenUiState? = synchronized(lock) {
@@ -671,13 +665,29 @@ class GenUiStateDraftStore(
     }
 
     internal fun endTerminalAction(record: CardRecord, succeeded: Boolean) {
+        finishTerminalAction(key = record.key, expected = record, succeeded = succeeded)
+    }
+
+    private fun finishTerminalAction(key: GenUiCardKey, expected: CardRecord?, succeeded: Boolean) {
+        var recordToFlush: CardRecord? = null
         val (snapshot, listeners) = synchronized(lock) {
-            if (cards[record.key] !== record) return
-            endTerminalActionLocked(record, succeeded)
+            val record = cards[key] ?: return
+            if (expected != null && record !== expected) return
+            val result = endTerminalActionLocked(record, succeeded)
+            if (
+                !succeeded &&
+                record.owedSave &&
+                !record.terminalSettled &&
+                !record.status.isSettled
+            ) {
+                recordToFlush = record
+            }
+            result
         }
         if (snapshot != null && listeners.isNotEmpty()) {
             listeners.forEach { it(snapshot) }
         }
+        recordToFlush?.let { flushIfOwed(it) }
     }
 
     internal fun attach(record: CardRecord, listener: (GenUiDraftSnapshot) -> Unit) {
@@ -898,6 +908,8 @@ class GenUiStateDraftStore(
         }
 
         val job = scope.launch {
+            var failedRetryably = false
+            var cancelled = false
             try {
                 while (true) {
                     val step: SendStep? = synchronized(lock) {
@@ -951,6 +963,7 @@ class GenUiStateDraftStore(
                     val result = try {
                         saveState(record.key, step.state)
                     } catch (e: CancellationException) {
+                        cancelled = true
                         throw e
                     } catch (e: Throwable) {
                         classifyGenUiSaveFailure(e)
@@ -985,6 +998,7 @@ class GenUiStateDraftStore(
                                 }
                             }
                             GenUiSaveResult.RETRYABLE_FAILURE -> {
+                                failedRetryably = true
                                 removeUnackedByIdLocked(record, step.saveId)
                                 if (
                                     !record.terminalSettled &&
@@ -1028,15 +1042,27 @@ class GenUiStateDraftStore(
                         record.inFlight = false
                         record.inFlightJob = null
                         if (
+                            !cancelled &&
                             cards[record.key] === record &&
                             !record.terminalSettled &&
                             !record.terminalActionInFlight &&
-                            !record.status.isSettled &&
-                            record.pendingSave != null &&
-                            record.pendingReadyToSend &&
-                            !record.owedSave
+                            !record.status.isSettled
                         ) {
-                            restartDrain = true
+                            restartDrain = if (
+                                record.pendingSave != null &&
+                                record.pendingReadyToSend &&
+                                !record.owedSave
+                            ) {
+                                true
+                            } else if (
+                                !failedRetryably &&
+                                record.owedSave &&
+                                isHostOnline(record.key.hostId)
+                            ) {
+                                prepareOwedDrainLocked(record)
+                            } else {
+                                false
+                            }
                         }
                     }
                 }
