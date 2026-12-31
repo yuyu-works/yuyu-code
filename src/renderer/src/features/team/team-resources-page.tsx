@@ -19,6 +19,7 @@ import { mediumAgo, storageBytes } from '@renderer/lib/format'
 import { isWeb } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { useIsWebShrinkOnly, useTeamDetail, useTeamsStore } from '@renderer/stores/teams'
+import { ResourceActions } from './use-resource'
 import { OwnDeviceGate } from './own-device-card'
 import { TeamConnectionNotice } from './team-connection'
 import { TeamPausedNotice } from './team-notices'
@@ -761,6 +762,11 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
                   inspecting.version === res.version && (
                     <div className="pb-3">
                       <div className="yy-team-preview-box">{res.body}</div>
+                      <ResourceActions
+                        detail={detail}
+                        projectId={selectedProjectId}
+                        resource={res}
+                      />
                       <div className="px-4">
                         <details className="yy-team-details">
                           <summary>{t('teamWorkspace.common.details')}</summary>

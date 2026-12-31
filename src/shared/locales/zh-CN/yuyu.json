@@ -1471,6 +1471,8 @@
       "bodyLabel": "内容",
       "bodyPlaceholder": "写给智能体看的内容，纯文本或 Markdown",
       "sizeMeter": "已用 {{used}}，最多 {{limit}}",
+      "addToDraft": "放进新会话",
+      "modelNotice": "发出去以后，内容会到你在会话里选的模型那里。",
       "previewTab": "预览",
       "editTab": "编辑",
       "diffTab": "与上一版对比",

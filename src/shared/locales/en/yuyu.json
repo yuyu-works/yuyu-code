@@ -1500,6 +1500,8 @@
       "bodyLabel": "Content",
       "bodyPlaceholder": "What agents should read, as plain text or Markdown",
       "sizeMeter": "{{used}} of {{limit}}",
+      "addToDraft": "Add to new session",
+      "modelNotice": "When you send the message, the model you choose in the session will receive this content.",
       "previewTab": "Preview",
       "editTab": "Edit",
       "diffTab": "Compare with previous",
