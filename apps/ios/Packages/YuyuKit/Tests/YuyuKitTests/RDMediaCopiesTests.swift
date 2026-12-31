@@ -83,7 +83,8 @@ struct RDMediaCopiesTests {
 
   @Test func onlyAbsoluteMovesCanSkipAndAllBarriersStayReliable() throws {
     let barriers = [
-      "clipboard", "input.releaseAll", "session.setMode", "session.takeOver", "session.selectDisplay", "video.pause",
+      "clipboard", "clipboard.target", "clipboard.cancel", "input.releaseAll",
+      "session.setMode", "session.takeOver", "session.selectDisplay", "video.pause",
     ]
     let relative = RemoteDesktopViewerToHostControl.input(.mouseMoveRel(dx: 1, dy: 2)).json
     for type in barriers {

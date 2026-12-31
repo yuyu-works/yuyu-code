@@ -141,6 +141,146 @@ import Testing
     #expect(host.pendingVideo == nil && host.video === original && !original.isClosed)
   }
 
+  @Test(arguments: [false, true])
+  func reliableWakeDeltasRequestOneKeyframe(stale: Bool) async throws {
+    let host = try RDMediaDesktop()
+    defer { host.close() }
+    try await host.ready()
+    try await host.picture(20_000)
+    try await host.probe(rtts: [24, 50, 100])
+    #expect(!host.session.legacyVideo && host.media.isEmpty)
+    let original = try #require(host.video)
+    let time = DesktopClock()
+    let recovery = RemoteDesktopKeyframeRecovery(clock: time.clock)
+    var screen = RemoteDesktopDisplaySwitch()
+    var gate = RemoteDesktopFrameGate()
+    func request(_ delay: Duration?) {
+      recovery.request(binary: true, retryAfter: delay, stillWaiting: { screen.needsPicture },
+        send: { host.session.send(.videoRequestKeyframe) })
+    }
+    func receive(_ packet: RemoteDesktopVideoPacket) -> RemoteDesktopFrameGate.Step? {
+      let job = gate.receive(packet.asFrame(viewerId: "viewer"), display: screen, showingJPEG: false,
+        atUs: Int64(time.now / .microseconds(1)), requestKeyframe: { request($0) })
+      if job?.step == .skip { request(nil) }
+      return job?.step
+    }
+    _ = screen.receive(try #require(host.controls.first), foreground: true)
+    time.skip(.milliseconds(120))
+    let initial = receive(try #require(host.pictures.first))
+    try #require(initial == .decode)
+    screen.rendered()
+    let count = host.controls.count
+    time.skip(.milliseconds(40))
+    try await host.say(["type": "notice", "code": "display_asleep", "message": "asleep"])
+    try await waitForMedia { host.controls.count > count }
+    let loss = screen.receive(host.controls[count], foreground: true, atUs: 160_000)
+    try #require(loss.lostPicture && !loss.armWatchdog)
+    gate.lost()
+    time.skip(.milliseconds(40))
+    // The fixture uses the sequence as capture time. The cutoff is 60,000 on the host clock.
+    let first: UInt32 = stale ? 50_000 : 70_000
+    for seq in first..<(first + 5) { try await host.picture(seq, kind: .delta) }
+    try await waitForMedia { host.pictures.count + host.acks.count == 6 }
+    try #require(host.pictures.dropFirst().map(\.seq) == Array(first..<(first + 5)))
+    let expected: RemoteDesktopFrameGate.Step? = stale ? nil : .skip
+    for packet in host.pictures.dropFirst() {
+      let step = receive(packet)
+      #expect(step == expected)
+    }
+    #expect(screen.needsPicture && gate.waitingForKey && recovery.isPending == stale)
+    try await waitForMedia { host.messages.contains { $0["type"] == "video.requestKeyframe" } }
+    time.skip(.milliseconds(10))
+    try await host.picture(90_000)
+    try await waitForMedia { host.pictures.last?.seq == 90_000 }
+    let reply = receive(try #require(host.pictures.last))
+    try #require(reply == .decode)
+    screen.rendered()
+    time.skip(.seconds(1))
+    try await waitForMedia { !recovery.isPending }
+    host.session.send(.sessionPing(id: 99, sentAtMs: 0))
+    try await waitForMedia { host.pings.last == 99 }
+    #expect(host.messages.filter { $0["type"] == "video.requestKeyframe" }.count == 1)
+    #expect(!screen.needsPicture && host.video === original && host.media.isEmpty && host.acks.isEmpty)
+  }
+
+  @Test func sleepAfterMediaRejectsReliableDeltasUntilTheNextKeyframe() async throws {
+    let host = try RDMediaDesktop()
+    defer { host.close() }
+    let peer = try await host.start()
+    try peer.picture(2)
+    try await waitForMedia { host.pictures.last?.seq == 2 }
+    let original = try #require(host.video)
+    try await host.say(["type": "notice", "code": "display_asleep", "message": "asleep"])
+    try await host.barrier()
+    try await waitForMedia { peer.closed }
+    for seq: UInt32 in 3...7 { try await host.picture(seq, kind: .delta) }
+    try await waitForMedia { host.acks.count + host.pictures.count == 7 }
+    #expect(host.pictures.map(\.seq) == [1, 2])
+    #expect(host.acks.compactMap { $0["seq"]?.intValue } == Array(3...7))
+    try await host.picture(8, kind: .config)
+    try await host.picture(9)
+    try await host.picture(10, kind: .delta)
+    try await waitForMedia { host.pictures.last?.seq == 10 }
+    #expect(host.pictures.map(\.seq) == [1, 2, 8, 9, 10])
+    #expect(host.video === original && host.session.videoRoute == .direct)
+  }
+
+  @Test(arguments: [true, false])
+  func legacyVideoKeepsPlayingUntilTheRemainingDisplayIsSelected(metadata: Bool) async throws {
+    let host = try RDMediaDesktop(advertised: false)
+    defer { host.close() }
+    try await waitForMedia { host.video != nil }
+    var screen = RemoteDesktopDisplaySwitch()
+    var gate = RemoteDesktopFrameGate()
+    var ready: JSONObject = ["type": "session.ready", "viewerId": host.viewer, "activeDisplayIndex": 1]
+    if metadata { ready["displays"] = [["index": 0, "id": 10], ["index": 1, "id": 11]] }
+    try await host.say(.object(ready))
+    try await waitForMedia { host.controls.count == 1 }
+    _ = screen.receive(host.controls[0], foreground: true, legacyVideo: host.session.legacyVideo)
+    @MainActor func receive(_ seq: UInt32, _ display: Int, _ kind: RemoteDesktopFrame.Kind) async throws
+      -> RemoteDesktopFrameGate.Job?
+    {
+      try await host.picture(seq, kind: kind, display: display)
+      try await waitForMedia { host.pictures.last?.seq == seq }
+      let packet = try #require(host.pictures.last)
+      return gate.receive(packet.asFrame(viewerId: "viewer"), display: screen, showingJPEG: false)
+    }
+    let first = try await receive(1, 1, .key)
+    try #require(first?.step == .decode)
+    screen.rendered()
+    try await host.say(["type": "displays.changed", "activeDisplayIndex": 1, "displays": [["index": 0, "id": 10]]])
+    try await waitForMedia { host.controls.count == 2 }
+    let change = screen.receive(host.controls[1], foreground: true, legacyVideo: host.session.legacyVideo)
+    #expect(change.select == nil && !change.clearPicture && !screen.needsPicture && !screen.missing)
+    host.time.skip(.seconds(60))
+    let next = try await receive(2, 1, .delta)
+    #expect(next?.step == .decode && screen.canSwitchDisplay)
+    let choice = try #require(screen.displays.first { $0.index != screen.activeIndex })
+    screen.begin(index: choice.index)
+    gate.lost()
+    host.session.send(.sessionSelectDisplay(displayIndex: choice.index))
+    try await waitForMedia { host.messages.last?["type"] == "session.selectDisplay" }
+    let stale = try await receive(3, 1, .key)
+    let selected = try await receive(4, 0, .key)
+    #expect(stale == nil && selected?.step == .decode)
+    #expect(host.messages.filter { $0["type"] == "session.selectDisplay" }.map { $0["displayIndex"] } == [0])
+    screen.rendered()
+    #expect(!screen.canSwitchDisplay && screen.shown?.id == 10)
+    let partial = RemoteDesktopEvent.displays(viewerId: "viewer", displays: [
+      .init(id: 11, index: 1, name: "", width: 640, height: 480)
+    ], activeDisplayIndex: 0)
+    let rpc = screen.receive(partial, foreground: true)
+    #expect(!rpc.clearPicture && rpc.select == nil && screen.canSwitchDisplay)
+    var reused = screen
+    let replacement = RemoteDesktopEvent.displays(viewerId: "viewer", displays: [
+      .init(id: 20, index: 0, name: "", width: 640, height: 480)
+    ], activeDisplayIndex: 0)
+    let swap = reused.receive(replacement, foreground: true, atUs: 300_000)
+    #expect(swap.clearPicture && reused.lostAtUs == 300_000)
+    let empty = screen.receive(.displays(viewerId: "viewer", displays: [], activeDisplayIndex: 0), foreground: true)
+    #expect(empty.clearPicture && screen.missing && !screen.canSwitchDisplay)
+  }
+
   @Test(arguments: ["session.ready", "displays.changed"], [24, 25])
   func replacingAnUnpluggedDisplayRenewsOnlyVideo(_ type: String, rtt: Int) async throws {
     let host = try RDMediaDesktop()

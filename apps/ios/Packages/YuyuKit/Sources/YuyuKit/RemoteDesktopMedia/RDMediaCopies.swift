@@ -5,7 +5,8 @@ private let copyLimit = 1000
 /// One instance per reliable control stream, including across media retries.
 struct RDMediaInputCopies {
   private static let barriers: Set<String> = [
-    "clipboard", "input.releaseAll", "session.setMode", "session.takeOver", "session.selectDisplay", "video.pause",
+    "clipboard", "clipboard.target", "clipboard.cancel", "input.releaseAll",
+    "session.setMode", "session.takeOver", "session.selectDisplay", "video.pause",
   ]
   private static let delays: [Double] = [20, 50, 100]
   private struct Recent {

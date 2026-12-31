@@ -126,6 +126,7 @@ final class RemoteDesktopStream {
   private(set) var quality: RemoteDesktopQuality = .auto
   private(set) var codec: RemoteDesktopCodec = .h264
   var displays: [RemoteDesktopDisplay] { displaySwitch.displays }
+  var canSwitchDisplay: Bool { displaySwitch.canSwitchDisplay }
   var activeDisplayIndex: Int { displaySwitch.activeIndex }
   private(set) var activeController: RemoteDesktopControllerInfo?
   private(set) var agentOperator: RemoteDesktopAgentOperator?
@@ -1603,7 +1604,8 @@ final class RemoteDesktopStream {
       let capabilities
     ):
       let update = displaySwitch.receive(
-        control, foreground: sceneActive && !pausedByScene, earlyIndices: gate.earlyIndices, atUs: Self.monotonicMicros())
+        control, foreground: sceneActive && !pausedByScene, earlyIndices: gate.earlyIndices, atUs: Self.monotonicMicros(),
+        legacyVideo: binarySession?.legacyVideo == true)
       if mode == .control && readyMode == .view && !update.releaseInput { releaseInput() }
       applyDisplaysUpdate(update, readyViewer: readyViewerId)
       if let readyMode { mode = readyMode }
@@ -1635,7 +1637,8 @@ final class RemoteDesktopStream {
 
     case .displaysChanged:
       let update = displaySwitch.receive(
-        control, foreground: sceneActive && !pausedByScene, earlyIndices: gate.earlyIndices, atUs: Self.monotonicMicros())
+        control, foreground: sceneActive && !pausedByScene, earlyIndices: gate.earlyIndices, atUs: Self.monotonicMicros(),
+        legacyVideo: binarySession?.legacyVideo == true)
       applyDisplaysUpdate(update)
 
     case .cursorState(let nextCursor):

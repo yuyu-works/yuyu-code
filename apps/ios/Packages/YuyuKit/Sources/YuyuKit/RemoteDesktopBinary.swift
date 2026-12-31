@@ -980,6 +980,11 @@ public final class RemoteDesktopBinarySession: Sendable {
 
   public var rdNodeName: String? { state.withLock { $0.route?.node?.name } }
 
+  /// Check the host's offer, independent of which route is currently carrying video.
+  public var legacyVideo: Bool {
+    state.withLock { $0.viewer?.path.lane.welcomeFeatures.contains(RemoteDesktopBinaryConstants.mediaFeature) == false }
+  }
+
   /// The media viewer receipts a configuration before holding it for a matching keyframe.
   public var acknowledgesConfiguration: Bool { state.withLock { $0.viewer?.media != nil } }
 

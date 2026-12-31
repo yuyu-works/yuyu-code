@@ -196,7 +196,8 @@ final class RDMediaSession: @unchecked Sendable {
     let known = displays.hasTarget
     let change = displays.receive(message, foreground: visible)
     if change.clearPicture || change.lostPicture {
-      viewer.forgetDisplay()
+      // A reliable delta can be the first wake signal. Disconnect already drops a media source.
+      if !change.lostPicture { viewer.forgetDisplay() }
       changed()
       // Sleep clears the picture too, but only a removed or recycled monitor needs a new port.
       if !change.lostPicture, known, previous == displays.activeIndex || displays.missing {

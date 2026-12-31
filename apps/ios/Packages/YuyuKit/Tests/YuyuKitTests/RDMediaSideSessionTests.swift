@@ -59,6 +59,31 @@ import Testing
     }
   }
 
+  @Test func clickCopyWaitsForTheImagePasteTarget() async throws {
+    let host = try RDMediaDesktop(params: .init(clipboard: true))
+    defer { host.device.resume(); host.close() }
+    let peer = try await host.start(sharing: true)
+    let id = try #require(host.viewer.stringValue)
+    let clip = try await host.session.openClipboard(for: id)
+    host.session.send(.input(.text("first")))
+    try await waitForMedia { host.messages.last?["n"] == 1 }
+    host.device.pause()
+    host.session.targetClipboard(1, on: clip) { sent in #expect(sent) }
+    try await waitForMedia { host.device.waitingForDrain }
+    host.session.send(.input(.mouseButton(button: .left, action: .down)))
+    try await host.barrier()
+    #expect(peer.copies.isEmpty)
+    host.device.resume()
+    try await waitForMedia { host.messages.last?["event"]?["kind"] == "mouseButton" && !peer.copies.isEmpty }
+    let marker = try #require(host.messages.first { $0["type"] == "clipboard.target" })
+    let number = try #require(marker["n"])
+    #expect(number == 2 && marker["id"] == 1 && host.messages.last?["n"] == 3)
+    let packet = try #require(peer.copies.first)
+    let batch = try JSONValue(parsing: packet).decode(as: [JSONValue].self)
+    #expect(batch.count == 1 && batch.first?["event"] == host.messages.last?["event"])
+    #expect(batch.first?["n"] == 3 && batch.first?["after"] == number)
+  }
+
   @Test func inputsStayReliableAcrossAttemptsAndCopiesRepeat() async throws {
     let host = try RDMediaDesktop()
     defer { host.close() }

@@ -241,7 +241,7 @@ struct RemoteDesktopPanel: View {
           id: .sound, icon: .volumeUp, name: Text("Sound", tableName: "Yuyu"),
           isOn: sound.selected, action: sound.toggle))
     }
-    if stream.displays.count > 1 {
+    if stream.canSwitchDisplay {
       tiles.append(Tile(id: .display, icon: .computer, name: Text("Switch display", tableName: "Yuyu")))
     }
     if stream.phase == .live, !stream.availableNodes.isEmpty {

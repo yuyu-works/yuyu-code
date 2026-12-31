@@ -100,6 +100,9 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
   public private(set) var displays: [RemoteDesktopDisplay] = []
   public private(set) var activeIndex = 0
   public var active: RemoteDesktopDisplay? { displays.first { $0.index == activeIndex } }
+  public var canSwitchDisplay: Bool {
+    displays.count > 1 || (!needsPicture && displays.contains { $0.index >= 0 && $0.index != activeIndex })
+  }
 
   public init() {}
 
@@ -133,15 +136,17 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
   }
 
   public mutating func receive(
-    _ control: RemoteDesktopHostToViewerControl, foreground: Bool, earlyIndices: Set<Int> = [], atUs: Int64 = 0
+    _ control: RemoteDesktopHostToViewerControl, foreground: Bool, earlyIndices: Set<Int> = [], atUs: Int64 = 0,
+    legacyVideo: Bool = false
   ) -> Change {
     switch control {
     case .sessionReady(_, _, let displays, let index, _, _, _, _, _, _, _, _):
       return update(displays ?? [], index: index, foreground: foreground, earlyIndices: earlyIndices,
-        atUs: atUs, explicitList: displays != nil)
+        atUs: atUs, explicitList: displays != nil, legacyVideo: legacyVideo)
     case .displaysChanged(let displays, let index):
       return update(
-        displays, index: index, foreground: foreground, earlyIndices: earlyIndices, atUs: atUs, explicitList: true)
+        displays, index: index, foreground: foreground, earlyIndices: earlyIndices, atUs: atUs, explicitList: true,
+        legacyVideo: legacyVideo)
     case .notice(let code, _, _): return notice(code, foreground: foreground, atUs: atUs)
     default: return Change()
     }
@@ -169,7 +174,7 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
   public mutating func receive(_ event: RemoteDesktopEvent, foreground: Bool, atUs: Int64 = 0) -> Change {
     switch event {
     case .displays(_, let displays, let index):
-      return update(displays, index: index, foreground: foreground, atUs: atUs, explicitList: true)
+      return update(displays, index: index, foreground: foreground, atUs: atUs, explicitList: true, legacyVideo: true)
     case .notice(_, let code, _, _): return notice(code, foreground: foreground, atUs: atUs)
     default: return Change()
     }
@@ -222,10 +227,17 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
 
   private mutating func update(
     _ list: [RemoteDesktopDisplay], index: Int, foreground: Bool, earlyIndices: Set<Int> = [],
-    atUs: Int64 = 0, explicitList: Bool = false
+    atUs: Int64 = 0, explicitList: Bool = false, legacyVideo: Bool = false
   ) -> Change {
     let first = !hasTarget
-    let previous = active
+    let previous = active ?? (legacyVideo && !needsPicture ? shown : nil)
+    // An older host can keep streaming the current index after omitting it from the menu.
+    let next = list.first { $0.index == index }
+    if legacyVideo, !first, !needsPicture, index == activeIndex, next == nil, list.contains(where: { $0.index >= 0 }) {
+      let changed = displays != list
+      displays = list
+      return Change(releaseInput: changed)
+    }
     // An index-only confirmation neither replaces the known list nor recovers a missing screen.
     if !first, !explicitList, list.isEmpty {
       if !missing, index == activeIndex, awaitingFrame { hostConfirmed() }
@@ -242,7 +254,6 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
       displays = list
       return Change()
     }
-    let next = list.first { $0.index == index }
     // Some older viewers get no monitor metadata at open. An explicit removal is different.
     let removed = next == nil && (explicitList || !list.isEmpty || (!first && (previous != nil || missing)))
     // An empty list can precede the no-display notice or be the only indication of loss.
