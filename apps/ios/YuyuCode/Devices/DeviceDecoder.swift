@@ -87,9 +87,11 @@ nonisolated final class DeviceDecoder: @unchecked Sendable {
   }
 
   /// Forgets the configuration, as when the stream stops; the last picture stays on screen.
-  func reset() {
+  func reset(clearPicture: Bool = false) {
     queue.async { [self] in
       endSession()
+      // Flush after any queued samples for the previous monitor, before decoding its replacement.
+      if clearPicture { renderer.flush(removingDisplayedImage: true, completionHandler: nil) }
       video = nil
       format = nil
     }

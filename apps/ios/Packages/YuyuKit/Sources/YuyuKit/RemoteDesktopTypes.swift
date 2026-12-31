@@ -1013,6 +1013,7 @@ public struct RemoteDesktopFrameGate: Sendable {
   }
 
   public private(set) var waitingForKey = true
+  public private(set) var lastFrameIndex: Int?
 
   public init() {}
 
@@ -1026,9 +1027,12 @@ public struct RemoteDesktopFrameGate: Sendable {
   public mutating func receive(
     _ frame: RemoteDesktopFrame, display: RemoteDesktopDisplaySwitch, showingJPEG: Bool
   ) -> Job? {
+    guard display.accepts(frame) else { return nil }
+    lastFrameIndex = frame.displayIndex
     // A skipped enqueue still reports a successful decode. The first H.264 image must actually
     // replace what is on screen, including a JPEG covering the video layer.
-    Job(step: admit(frame.kind), generation: display.generation, dropStaleDisplay: !display.needsPicture && !showingJPEG)
+    return Job(
+      step: admit(frame.kind), generation: display.generation, dropStaleDisplay: !display.needsPicture && !showingJPEG)
   }
 
   public mutating func admit(_ kind: RemoteDesktopFrame.Kind) -> Step {
@@ -1049,6 +1053,7 @@ public struct RemoteDesktopFrameGate: Sendable {
   /// Marks decoder state lost (e.g. after a decode failure, resume, or display switch).
   public mutating func lost() {
     waitingForKey = true
+    lastFrameIndex = nil
   }
 }
 
