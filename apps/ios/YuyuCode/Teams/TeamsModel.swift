@@ -442,7 +442,7 @@ final class TeamsModel {
 
   private func go(after wait: Double) {
     stop()
-    guard canRead, !listNeedsUpdate, all.isEmpty || all.contains(where: { !$0.requiresUpdate }) else { return }
+    guard canRead, !listNeedsUpdate else { return }
     loop = Task { [weak self] in
       var next: Double? = wait
       while let wait = next {
@@ -490,7 +490,6 @@ final class TeamsModel {
     case .signInNeeded: break
     }
     failures = 0
-    if !all.isEmpty, all.allSatisfy(\.requiresUpdate) { return nil }
     return all.isEmpty ? 600 : 60
   }
 
