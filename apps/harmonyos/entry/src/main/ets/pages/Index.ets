@@ -924,6 +924,11 @@ struct Index {
     return this.navStack[this.navStack.length - 1];
   }
 
+  private isTaskInFront(hostId: string, taskId: string): boolean {
+    const top = this.topRoute();
+    return top?.kind === 'task_detail' && top.hostId === hostId && top.taskId === taskId;
+  }
+
   private nextRouteId(): number {
     return backSteps.tick();
   }
@@ -2689,12 +2694,14 @@ struct Index {
       if (!quiet && foreground && activeSessionId !== null && ev.sessionId === activeSessionId) {
         return;
       }
+      if (foreground && ev.taskId !== undefined && this.isTaskInFront(ev.hostId, ev.taskId)) return;
       const lang = resolveLanguage(this.store.languagePreference, this.systemLanguage);
       void notificationController.publishTurnEvent({
         hostId: ev.hostId,
         botHomeHostId: ev.botHomeHostId,
         hostName: ev.hostName,
         sessionId: ev.sessionId,
+        taskId: ev.taskId,
         sessionTitle: ev.sessionTitle,
         agentName: ev.agentName,
         summaryText: ev.summaryText,

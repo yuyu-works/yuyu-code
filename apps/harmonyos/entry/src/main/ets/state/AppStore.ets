@@ -919,7 +919,9 @@ import type { AnswerCheck } from '@yuyu/kit';
 import {
   EmptyReplyRetries, hasOpenTurn, hostSupportsAttentionEvents, isQuietTurnNotice, resolveRunningSendMode, turnNotice,
 } from '@yuyu/kit';
-import type { HostAttentionNotice, NotificationSoundScenario, RunningSendMode, TurnNoticeKind } from '@yuyu/kit';
+import type {
+  HostAttentionNotice, NotificationSoundScenario, RunningSendMode, TaskEndedNotice, TurnNoticeKind,
+} from '@yuyu/kit';
 import {
   decodeProviderModelChoice, isBooleanOption, modelLine, modelWords, namedModelChoices, providerModelWords, ranModel,
   shownEffortName, subagentRanModel,
@@ -1029,6 +1031,8 @@ export interface AppTurnCompletedEvent {
   botHomeHostId?: string | null;
   hostName: string;
   sessionId: string;
+  /** The workflow that ended, instead of a session's turn. */
+  taskId?: string;
   sessionTitle: string;
   agentName?: string;
   summaryText: string;
@@ -15033,6 +15037,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       this.attentionEventHosts.add(hostId);
       this.emitHostAttentionTurn(hostId, update.hostAttention);
     }
+    if (update.taskEnded !== undefined) this.emitTaskEnded(hostId, update.taskEnded);
     if (update.hostEvent !== undefined) {
       const ev = update.hostEvent;
       if (ev.type === 'attention') {
@@ -15171,6 +15176,20 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private hostUsesAttentionEvents(hostId: string): boolean {
     const version = this.hostById(hostId)?.version;
     return hostSupportsAttentionEvents(version, this.attentionEventHosts.has(hostId));
+  }
+
+  private emitTaskEnded(hostId: string, ended: TaskEndedNotice): void {
+    const hook = this.onTurnCompleted;
+    if (hook === null || !this.allowsLocalNotification(hostId, 'turnEnded')) return;
+    hook({
+      hostId,
+      hostName: this.hostById(hostId)?.name ?? hostId,
+      sessionId: '',
+      taskId: ended.taskId,
+      sessionTitle: ended.title,
+      summaryText: ended.body,
+      isError: false,
+    }, this.foreground, this.activeSessionId);
   }
 
   private emitHostAttentionTurn(hostId: string, attention: HostAttentionNotice): void {

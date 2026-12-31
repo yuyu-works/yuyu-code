@@ -37,6 +37,7 @@ import {
   notificationToneFile,
   parseNotificationSounds,
   unifiedWaitingCount,
+  workflowEndedText,
 } from '@yuyu/kit';
 import type {
   NotificationActionKind,
@@ -123,6 +124,8 @@ export interface TurnEventNoticeInput {
   botHomeHostId?: string | null;
   hostName: string;
   sessionId: string;
+  /** The workflow that ended, instead of a session's turn. */
+  taskId?: string;
   sessionTitle: string;
   agentName?: string;
   summaryText: string;
@@ -516,7 +519,8 @@ class NotificationController implements SubscriptionDelivery {
       input.supportsPersonalAgent === true && input.requestId !== undefined;
     const notifId = stableNotificationId(isPersonalAgentCompletion
       ? `bot-done:${input.botHomeHostId ?? input.hostId}:${input.requestId}:${input.isError ? 'err' : 'done'}`
-      : `turn:${input.hostId}:${input.sessionId}:${input.isError ? 'err' : 'done'}`);
+      : input.taskId !== undefined ? `turn:${input.hostId}:task:${input.taskId}:done`
+        : `turn:${input.hostId}:${input.sessionId}:${input.isError ? 'err' : 'done'}`);
     const quiet = !isPersonalAgentCompletion && input.notice !== undefined && isQuietTurnNotice(input.notice);
     if (quiet && !(await this.isShown(notifId))) return;
     if (!isPersonalAgentCompletion && input.notice === 'resumed') {
@@ -584,8 +588,9 @@ class NotificationController implements SubscriptionDelivery {
         : input.hostName;
       const prefix = input.isError
         ? copy.notifError
-        : waitsOnTasks ? repliedText(input.backgroundTasks, language)
-          : (input.isRoutine === true ? copy.notifRoutineFinished : copy.notifTurnFinished);
+        : input.taskId !== undefined ? workflowEndedText(language)
+          : waitsOnTasks ? repliedText(input.backgroundTasks, language)
+            : (input.isRoutine === true ? copy.notifRoutineFinished : copy.notifTurnFinished);
       meta = input.agentName !== undefined && input.agentName.length > 0
         ? `${prefix} · ${input.hostName} · ${input.agentName}`
         : `${prefix} · ${input.hostName}`;
@@ -593,26 +598,30 @@ class NotificationController implements SubscriptionDelivery {
         ? `${prefix} · ${input.summaryText}` : input.summaryText;
       body = this.prefs.showDetails
         ? (summary.length > 0 ? summary : meta)
-        : (waitsOnTasks ? prefix : copy.notifHiddenBody);
+        : prefix;
 
-      const openLink: NotificationDeepLinkParams = input.isRoutine === true
-        ? { kind: 'routine', hostId: input.hostId, routineId: input.routineId, sessionId: input.sessionId }
-        : { kind: 'session', hostId: input.hostId, sessionId: input.sessionId };
+      const openLink: NotificationDeepLinkParams = input.taskId !== undefined
+        ? { kind: 'task', hostId: input.hostId, taskId: input.taskId }
+        : input.isRoutine === true
+          ? { kind: 'routine', hostId: input.hostId, routineId: input.routineId, sessionId: input.sessionId }
+          : { kind: 'session', hostId: input.hostId, sessionId: input.sessionId };
       tapAgent = await this.createWantAgent(openLink, notifId);
       if (tapAgent !== undefined) {
         buttons.push({ title: copy.notifActionOpen, wantAgent: tapAgent });
       }
       // Turn Mute uses the persisted NoticeSubjects token path (`takePress` -> `handleNoticePress`).
-      const notice = this.subjects.keep({
-        id: notifId, sessionId: input.sessionId, requestId: '', entryId: '', actions: ['mute'],
-      });
-      const muteAgent = await this.createWantAgent({
-        kind: 'session',
-        hostId: input.hostId,
-        sessionId: input.sessionId,
-      }, notifId + 1, { notice, action: 'mute' });
-      if (muteAgent !== undefined) {
-        buttons.push({ title: copy.notifActionMute, wantAgent: muteAgent });
+      if (input.taskId === undefined) {
+        const notice = this.subjects.keep({
+          id: notifId, sessionId: input.sessionId, requestId: '', entryId: '', actions: ['mute'],
+        });
+        const muteAgent = await this.createWantAgent({
+          kind: 'session',
+          hostId: input.hostId,
+          sessionId: input.sessionId,
+        }, notifId + 1, { notice, action: 'mute' });
+        if (muteAgent !== undefined) {
+          buttons.push({ title: copy.notifActionMute, wantAgent: muteAgent });
+        }
       }
     }
 

@@ -3,6 +3,7 @@
 
 import type { SessionPhase, SessionStatus, SessionSummary } from './DomainModels';
 import type { NotificationSoundScenario } from './ThemePackage';
+import { parseHostMessage, shownLanguage, wordedText } from '../yuyu/HostMessage';
 
 /** What a session left running, as its summary counts it. */
 export interface StillRunning {
@@ -118,6 +119,10 @@ export function repliedText(tasks: number | undefined, language: 'en' | 'zh-CN')
   return tasks === 1 ? 'Replied, 1 background task still running' : `Replied, ${tasks} background tasks still running`;
 }
 
+export function workflowEndedText(language: 'en' | 'zh-CN'): string {
+  return language === 'zh-CN' ? '工作流已结束' : 'Workflow ended';
+}
+
 export function waitingOnBackgroundText(language: 'en' | 'zh-CN'): string {
   return language === 'zh-CN' ? '等待后台任务' : 'Waiting on background tasks';
 }
@@ -136,6 +141,13 @@ export interface HostAttentionNotice {
 
 // Yuyu Code release carrying the Kettu 0.1.109 host changes.
 export const SINCE_KETTU_0_1_109: string = '0.2.18';
+
+/** A workflow that ended, in its computer's words. */
+export interface TaskEndedNotice {
+  taskId: string;
+  title: string;
+  body: string;
+}
 
 function isNotificationSoundScenario(value: unknown): value is NotificationSoundScenario {
   return value === 'approval' || value === 'turnEnded' || value === 'bot' ||
@@ -170,6 +182,25 @@ export function parseHostAttentionEvent(raw: unknown): HostAttentionNotice | nul
     notice.soundScenario = att.soundScenario;
   }
   return notice;
+}
+
+/**
+ * A workflow that ended, from a live `attention` event; null for any other. One that waits for the
+ * user is told from the list of what waits.
+ */
+export function parseTaskEndedEvent(raw: unknown): TaskEndedNotice | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const event = raw as Record<string, unknown>;
+  const attention = event.attention;
+  if (event.type !== 'attention' || typeof attention !== 'object' || attention === null || Array.isArray(attention)) return null;
+  const ended = attention as Record<string, unknown>;
+  const taskId = typeof ended.taskId === 'string' ? ended.taskId.trim() : '';
+  if (ended.kind !== 'task-ended' || !taskId) return null;
+  return {
+    taskId,
+    title: wordedText(parseHostMessage(ended.titleTemplate), typeof ended.title === 'string' ? ended.title : '', shownLanguage()),
+    body: wordedText(parseHostMessage(ended.bodyTemplate), typeof ended.body === 'string' ? ended.body : '', shownLanguage()),
+  };
 }
 
 /**
