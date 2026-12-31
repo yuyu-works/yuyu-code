@@ -18,7 +18,7 @@ export interface DesktopSpace {
   side: number;
   aspect: number;
   showsLatency?: boolean;
-  avoidLatencyOverlap?: boolean;
+  shortcutToolbar?: boolean;
   shortcuts?: boolean;
   buttons?: boolean;
   shortcutCount?: number;
@@ -124,6 +124,7 @@ export function desktopLayout(space: DesktopSpace): DesktopLayout {
   const height = Math.max(1, space.height);
   const phone = isPhone(width, height);
   const sideways = phone && width > height;
+  const fixedToolbar = space.shortcutToolbar || space.shortcuts;
   const cells: DesktopRect[] = [];
   let free: DesktopRect;
   let picture: DesktopRect;
@@ -134,19 +135,21 @@ export function desktopLayout(space: DesktopSpace): DesktopLayout {
   let wheel: DesktopRect;
   let step = BUTTON_STEP;
   if (sideways) {
-    // It gets narrower before the picture has to move for it.
-    const barWidth = clamp(desktopPicture(width, height, space.aspect).x - space.side, BAR_NARROW, BAR_WIDTH);
+    // Reserve the same toolbar before and after the first frame, even with latency hidden.
+    const reserveLabel = fixedToolbar || space.showsLatency;
+    const barWidth = clamp(desktopPicture(width, height, fixedToolbar ? 0 : space.aspect).x - space.side,
+      BAR_NARROW, BAR_WIDTH);
     bar = rect(width - barWidth - space.side, 0, barWidth + space.side, height);
     // The status bar is hidden, and the camera is at one of the sides.
     free = rect(space.side, 0, bar.x - space.side, height - space.bottom);
     picture = desktopPicture(width, height, space.aspect, free);
-    const top = space.showsLatency ? Math.max(8, space.side / 2) + 44 : 0;
-    const bottom = space.showsLatency ? space.bottom / 2 : space.bottom;
+    const top = reserveLabel ? Math.max(8, space.side / 2) + 44 : 0;
+    const bottom = reserveLabel ? space.bottom / 2 : space.bottom;
     latency = rect(bar.x, 0, barWidth, top);
     const cell = (height - top - bottom) / 4;
     // Turning the phone puts what was at the right end at the top.
     for (let i = 3; i >= 0; i--) {
-      const extra = i === 3 && space.showsLatency ? bottom : 0;
+      const extra = i === 3 && reserveLabel ? bottom : 0;
       cells.push(rect(bar.x, top + cell * i, barWidth, cell + extra));
     }
     left = around(width / 2 - step / 2, height - Math.max(64, space.bottom + TARGET / 2 + 4), TARGET, TARGET);
@@ -196,7 +199,7 @@ export function desktopLayout(space: DesktopSpace): DesktopLayout {
     sideways, free, picture, bar, latency, cells, left, right, middle, wheel, panel, aside: !phone || sideways,
   };
   if (space.shortcuts) reserveShortcuts(layout, space);
-  if ((space.shortcuts || space.avoidLatencyOverlap) && !sideways && space.showsLatency) {
+  if (fixedToolbar && !sideways && space.showsLatency) {
     // The label starts 8 vp inside this slot and can grow to its full width on a poor connection.
     const hit = rect(latency.x + 8, latency.y, latency.width, latency.height);
     if (overlaps(hit, layout.picture) || overlaps(hit, bar) ||
@@ -216,7 +219,7 @@ function reserveShortcuts(plan: DesktopLayout, space: DesktopSpace): void {
   const free = plan.free;
   if (plan.sideways) {
     // Measure the original gutter, before reserving space for either column.
-    if (plan.picture.x - side < 66) return;
+    if (desktopPicture(width, height, space.aspect).x - side < 66) return;
     const room = height - space.bottom;
     if (plan.cells[0].y + 44 > room || (space.buttons !== false && room < WHEEL_HEIGHT + 3 * DESKTOP_DISC)) return;
     const count = (space.shortcutCount ?? 5) + 1;

@@ -481,7 +481,7 @@ struct DesktopStage {
     const space: DesktopSpace = {
       width: this.areaWidth, height: this.fullHeight, top: this.top, bottom: this.bottom, side: this.side,
       showsLatency: this.showsLatency, buttons: this.buttons(),
-      avoidLatencyOverlap: this.areaWidth > this.fullHeight ? this.landscapeKeys : this.portraitKeys,
+      shortcutToolbar: this.showsShortcuts(),
       aspect: this.videoSize.height > 0 ? this.videoSize.width / this.videoSize.height : 0,
     };
     const base = desktopLayout(space);
@@ -573,7 +573,7 @@ struct DesktopStage {
 
   private showsShortcuts(): boolean {
     if (this.areaWidth <= this.fullHeight) return this.portraitKeys;
-    return this.landscapeKeys && !!this.shortcutPlan.shortcuts;
+    return this.landscapeKeys;
   }
 
   private showShortcuts(shown: boolean): void {

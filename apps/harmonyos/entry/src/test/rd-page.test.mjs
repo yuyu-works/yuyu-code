@@ -1641,3 +1641,37 @@ test('switching computers closes the open shortcut editor immediately', () => {
   assert.equal(f.stage.shortcutStep, 0);
   assert.equal(f.stage.shortcutSettings, undefined);
 });
+
+for (const [width, height, side] of [[874, 402, 0], [844, 390, 38], [640, 700, 0],
+  [744, 1024, 0], [640, 640, 0], [1152, 800, 0]]) {
+  test('toolbar depends on window and switch, including changes inside Controls ' + width + 'x' + height, () => {
+    const f = desktop({ desktopLatency: false });
+    Object.assign(f.stage, { areaWidth: width, windowWidth: width, areaHeight: height, windowHeight: height,
+      videoSize: { width: 0, height: 0 }, showsLatency: false, side, bottom: 14 });
+    f.stage.arrange();
+    const cells = () => f.see().controls.plan.cells;
+    const first = cells();
+    if (width > height && height < 600) assert.ok(first[3].y >= 44);
+    f.live({ hasPicture: true, poor: true, rtt: 320 });
+    for (const aspect of [4 / 3, 21 / 9, 16 / 9]) {
+      f.stage.video.onVideoSizeChanged(aspect, 1);
+      assert.deepEqual(cells(), first);
+      f.see().controls.onPanel();
+      assert.equal(f.see().panel.showsShortcuts, true);
+      f.see().panel.onLatency(true);
+      assert.deepEqual(cells(), first);
+      f.see().panel.onLatency(false);
+      assert.deepEqual(cells(), first);
+      f.see().panel.onShortcuts(false);
+      const off = layout.desktopLayout({ width, height, side, aspect, top: 0, bottom: 14, showsLatency: false });
+      assert.deepEqual(f.see().controls.plan, off);
+      f.see().controls.onPanel();
+      assert.deepEqual(f.see().controls.plan, off);
+      f.see().controls.onPanel();
+      f.see().panel.onShortcuts(true);
+      assert.deepEqual(cells(), first);
+      f.see().controls.onPanel();
+      assert.deepEqual(cells(), first);
+    }
+  });
+}

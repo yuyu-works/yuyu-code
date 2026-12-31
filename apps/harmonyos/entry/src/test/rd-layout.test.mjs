@@ -94,10 +94,10 @@ test('short landscape panes only reserve columns that fit inside the usable heig
     for (const buttons of [true, false]) {
       for (const showsLatency of [true, false]) {
         const space = { width: 640, height: room + 14, top: 0, side: 0, bottom: 14, aspect: 16 / 9, buttons, showsLatency };
-        const plain = desktopLayout(space);
+        const plain = desktopLayout({ ...space, showsLatency: true });
         const plan = desktopLayout({ ...space, shortcuts: true });
         const where = JSON.stringify(space);
-        if ((buttons && room < 268) || (showsLatency && room === 226)) {
+        if ((buttons && room < 268) || room === 226) {
           assert.deepEqual(plan, plain, where);
           continue;
         }
@@ -403,4 +403,19 @@ test('latency reserves the top of the landscape toolbar even without a reading',
 test('the ordinary desktop keeps the original latency slot when shortcut display is off', () => {
   const wide = desktopLayout({ width: 640, height: 640, top: 0, bottom: 28, side: 0, aspect: 1, showsLatency: true });
   assert.deepEqual(wide.latency, { x: 4, y: 0, width: 212, height: 48 });
+});
+
+test('an enabled sideways toolbar keeps its latency slot and width for every picture', () => {
+  for (const side of [0, 38]) {
+    const space = { width: 874, height: 402, top: 0, side, bottom: 14, shortcuts: true };
+    const first = desktopLayout({ ...space, aspect: 0, showsLatency: true });
+    for (const aspect of [4 / 3, 16 / 9, 21 / 9]) {
+      for (const showsLatency of [false, true]) {
+        const next = desktopLayout({ ...space, aspect, showsLatency });
+        assert.deepEqual(next.cells, first.cells);
+        assert.deepEqual(next.latency, first.latency);
+        assert.deepEqual(next.bar, first.bar);
+      }
+    }
+  }
 });
