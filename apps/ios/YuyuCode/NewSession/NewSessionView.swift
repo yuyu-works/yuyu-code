@@ -271,7 +271,7 @@ struct NewSessionView: View {
   /// The project's next session starts in a new worktree.
   private var inWorktree: Bool {
     guard workflow == nil, let place, let project else { return false }
-    return WorktreeChoice.shared.inWorktree(host: place.id, project: project)
+    return WorktreeChoice.shared.inWorktree(host: place, project: project)
   }
 
   /// The first step goes to the agent the page shows, which must be one that works on steps.
@@ -1853,14 +1853,33 @@ struct NewSessionView: View {
     let content: [UserContent] = (text.isEmpty ? [] : [.text(text)]) + (attachments?.content ?? [])
     let roleRef = role?.ref
     let base = projectPath.flatMap { WorktreeChoice.shared.base(host: host.id, project: $0) }
-    let worktree = projectPath.flatMap { path in
-      gitStatus == nil || worktreePlace != nil
-        ? WorktreeChoice.shared.request(host: host.id, project: path, current: worktreePlace?.current) : nil
+    let branch: String?
+    if let path = projectPath,
+      case .named(let name) = WorktreeChoice.shared.namedBranch(host: host.id, project: path)
+    {
+      branch = name
+    } else {
+      branch = nil
     }
+    let wantsWorktree = projectPath.map { WorktreeChoice.shared.inWorktree(host: host, project: $0) } ?? false
+    let knownStatus = projectPath.flatMap { gitStatus?.projectPath == $0 ? gitStatus : nil }
     Task {
       defer { starting = false }
       await waiting?.value
       guard key == startKey, roleRef == role?.ref else { return }
+      let worktree: NewWorktree?
+      if let path = projectPath, wantsWorktree {
+        let status: GitStatus?
+        if let knownStatus {
+          status = knownStatus
+        } else {
+          let client = host.client
+          status = try? await withTimeout(.seconds(5)) { try await client.gitStatus(path) }
+        }
+        worktree = NewSessionWorkspace.base(status).map { NewWorktree(base: base ?? $0, branch: branch) }
+      } else {
+        worktree = nil
+      }
       guard unchanged(), await finishPlacement(), unchanged(), app.lock.canProcessShares else { return }
       let revision = store.newSessionRevision(slot: app.newSessionDraftSlot)
       do {
@@ -1884,7 +1903,7 @@ struct NewSessionView: View {
         host.session(summary.id).started(summary, config: config, prompt: content)
         guard finishSubmittedDraft(submittedPrompt, unchanged: unchanged(), store: store, revision: revision)
         else { return }
-        if worktree != nil { WorktreeChoice.shared.slug = nil }
+        if let projectPath { WorktreeChoice.shared.sent(host: host.id, project: projectPath, worktree: worktree != nil) }
         appliedShares.removeAll()
         attachments?.sent()
         app.openStarted(SessionRef(hostId: host.id, sessionId: summary.id))
