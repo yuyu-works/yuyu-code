@@ -483,6 +483,9 @@ struct RemoteDesktopView: View {
       nodeConsent(prompt)
     } else if stream.isWaitingForHost && !showsRouteCard {
       progress(Text(verbatim: host.statusLabel))
+    } else if stream.pictureNotice.card == .displayWaiting {
+      progress(Text("Waiting for this display's picture…"))
+      cardButton(Text("Retry")) { stream.reconnect(bypassBackoff: true) }
     } else if let code = stream.pictureNotice.card, let text = code.pictureMessage(hasControl: stream.waitingWithControl) {
       stateText(Text(verbatim: text))
       if stream.canWake {
@@ -735,6 +738,7 @@ struct RemoteDesktopView: View {
       if notice.afterSeq != nil { return String(localized: "\(host.displayName) is locked") }
       return String(localized: "\(host.displayName) is locked. Unlock it at the computer itself.")
     case .displayWaiting:
+      if stream.pictureNotice.card == .displayWaiting { return nil }
       return String(localized: "Waiting for this display's picture…")
     case .unknown where !notice.isOwn:
       return String(

@@ -203,7 +203,7 @@ import Testing
       ack = screen.selected(reply, foreground: true)
     } else {
       let ready = try #require(RemoteDesktopHostToViewerControl(json: [
-        "type": "session.ready", "viewerId": "v", "activeDisplayIndex": .int(index),
+        "type": "session.ready", "viewerId": "viewer", "activeDisplayIndex": .int(index),
       ]))
       ack = screen.receive(ready, foreground: true, atUs: 180_000)
     }
@@ -457,6 +457,62 @@ import Testing
     ])
     let change = screen.receive(missing, foreground: true)
     #expect(change.clearPicture && screen.active == nil)
+  }
+
+  @Test(arguments: [false, true])
+  func unlockOffersRetryUntilTheNewPictureRenders(legacy: Bool) throws {
+    var screen = try shownSide()
+    _ = try notice(.screenLocked, rpc: legacy, screen: &screen, afterSeq: 1)
+    #expect(screen.pictureNotice(.screenLocked).card == nil)
+    _ = try notice(.screenUnlocked, rpc: legacy, screen: &screen)
+    #expect(screen.pictureNotice(nil).card == .displayWaiting && screen.coveredUntilPicture)
+    var gate = RemoteDesktopFrameGate()
+    let next = gate.receive(try frame(2, kind: .key, rpc: legacy), display: screen, showingJPEG: false)
+    #expect(next?.step == .decode && screen.pictureNotice(nil).card == .displayWaiting && screen.needsPicture)
+    screen.rendered()
+    #expect(screen.pictureNotice(nil).card == nil && !screen.coveredUntilPicture)
+  }
+
+  @Test(arguments: [false, true], [false, true])
+  func emptyListAndSleepStillAllowWake(legacy: Bool, sleepFirst: Bool) throws {
+    var screen = try shownSide()
+    if sleepFirst { _ = try notice(.displayAsleep, rpc: legacy, screen: &screen) }
+    if legacy {
+      _ = screen.receive(try rpc(2, id: nil), foreground: true)
+    } else {
+      _ = screen.receive(try binary("displays.changed", index: 2, id: nil), foreground: true)
+    }
+    if !sleepFirst { _ = try notice(.displayAsleep, rpc: legacy, screen: &screen) }
+    _ = try notice(.screenLocked, rpc: legacy, screen: &screen)
+    #expect(screen.missing && screen.needsPicture && screen.pictureNotice(.screenLocked).card == .displayAsleep)
+    #expect(!screen.canWake(hasControl: false, foreground: true))
+    #expect(screen.canWake(hasControl: true, foreground: true))
+    let event = screen.wake(hasControl: true, foreground: true)
+    #expect(event == .key(code: "ShiftLeft", action: .press) && screen.needsPicture)
+    _ = try notice(.noActiveDisplay, rpc: legacy, screen: &screen)
+    #expect(screen.pictureNotice(nil).card == .noActiveDisplay && !screen.canWake(hasControl: true, foreground: true))
+  }
+
+  @Test(arguments: [false, true], [false, true])
+  func noDisplayKeepsRetryThroughLockAndUnlock(legacy: Bool, sequenced: Bool) throws {
+    var screen = try shownSide()
+    _ = try notice(.noActiveDisplay, rpc: legacy, screen: &screen)
+    for code in [RemoteDesktopNoticeCode.screenLocked, .screenUnlocked] {
+      _ = try notice(code, rpc: legacy, screen: &screen, afterSeq: code == .screenLocked && sequenced ? 1 : nil)
+      let card = try #require(screen.pictureNotice(code == .screenLocked ? code : nil).card)
+      #expect(card == .noActiveDisplay && card.offersRetry && card.pictureMessage(hasControl: false) != nil)
+      #expect(!screen.canTimeout && !screen.canWake(hasControl: true, foreground: true))
+    }
+    let restored: RemoteDesktopDisplaySwitch.Change
+    if legacy {
+      restored = screen.receive(try rpc(2, id: 12), foreground: true)
+    } else {
+      restored = screen.receive(try binary("displays.changed", index: 2, id: 12), foreground: true)
+    }
+    #expect(restored.recovered && screen.pictureNotice(nil).card != .noActiveDisplay)
+    #expect(screen.coveredUntilPicture && screen.needsPicture)
+    screen.rendered()
+    #expect(!screen.coveredUntilPicture && screen.pictureNotice(nil).card == nil)
   }
 
   @Test(arguments: [false, true])

@@ -1627,7 +1627,7 @@ final class RemoteDesktopStream {
     ):
       let update = displaySwitch.receive(
         control, foreground: sceneActive && !pausedByScene, earlyIndices: gate.earlyIndices, atUs: Self.monotonicMicros(),
-        legacyVideo: binarySession?.legacyVideo == true)
+        legacyVideo: binarySession?.legacyVideo == true, onViewerReplacement: resetPictureRequests)
       if mode == .control && readyMode == .view && !update.releaseInput { releaseInput() }
       applyDisplaysUpdate(update, readyViewer: readyViewerId)
       if let readyMode { mode = readyMode }
@@ -1860,7 +1860,8 @@ final class RemoteDesktopStream {
         self.ownViewerIds.insert(result.viewerId)
         self.mode = result.mode
         let update = self.displaySwitch.open(
-          result, foreground: self.sceneActive && !self.pausedByScene, atUs: Self.monotonicMicros())
+          result, foreground: self.sceneActive && !self.pausedByScene, atUs: Self.monotonicMicros(),
+          onViewerReplacement: self.resetPictureRequests)
         self.applyDisplaysUpdate(update, readyViewer: result.viewerId)
         if let next = self.quality, next != desiredQuality { self.sendLegacyQuality(next) }
         self.codec = result.codec
@@ -2507,12 +2508,16 @@ final class RemoteDesktopStream {
     if let viewerId { scheduleFirstFrameWatchdog(for: viewerId, generation: generation) }
   }
 
-  private func clearDisplayPicture(keepingFormat: Bool = false) {
+  private func resetPictureRequests() {
     firstFrameWatchdog.close()
+    recovery.reset()
+  }
+
+  private func clearDisplayPicture(keepingFormat: Bool = false) {
+    resetPictureRequests()
     fallbackImage = nil
     usingJpegFallback = false
     pendingJpegDecodes = 0
-    recovery.reset()
     gate.lost()
     if keepingFormat { decoder.discardPicture() } else { decoder.reset(clearPicture: true) }
   }

@@ -29,14 +29,14 @@ private final class VirtualWatchdogClock: Sendable {
 
   @MainActor private weak var watchdog: RemoteDesktopFirstFrameWatchdog?
 
+  var time: RemoteDesktopWatchdogClock {
+    RemoteDesktopWatchdogClock(now: { self.now }, sleep: { try await self.sleep(for: $0) })
+  }
+
   /// The one watchdog that goes by this clock.
   @MainActor
   func makeWatchdog() -> RemoteDesktopFirstFrameWatchdog {
-    let watchdog = RemoteDesktopFirstFrameWatchdog(
-      clock: RemoteDesktopWatchdogClock(
-        now: { [self] in self.now },
-        sleep: { [self] delay in try await self.sleep(for: delay) }
-      ))
+    let watchdog = RemoteDesktopFirstFrameWatchdog(clock: time)
     self.watchdog = watchdog
     return watchdog
   }
@@ -132,25 +132,57 @@ private final class VirtualWatchdogClock: Sendable {
   @MainActor private final class Waiting {
     let clock = VirtualWatchdogClock()
     lazy var watch = clock.makeWatchdog()
+    lazy var recovery = RemoteDesktopKeyframeRecovery(clock: clock.time)
     var screen = RemoteDesktopDisplaySwitch()
     var requests: [Duration] = []
     var failures: [Duration] = []
-    let rpc: Bool
+    var rpc: Bool
+    var viewer = "viewer"
 
     init(_ rpc: Bool) { self.rpc = rpc }
 
+    func resetRequests() {
+      watch.close()
+      recovery.reset()
+    }
+
+    func request() {
+      recovery.request(binary: !rpc, stillWaiting: { self.screen.needsPicture }, send: {
+        self.requests.append(self.clock.now)
+      })
+    }
+
     func arm(recovered: Bool = false) {
-      guard watch.prepareToArm(for: screen, viewerId: "viewer", generation: 1, recovered: recovered) else { return }
+      guard watch.prepareToArm(for: screen, viewerId: viewer, generation: 1, recovered: recovered) else { return }
       watch.arm(
-        viewerId: "viewer", generation: 1, isStillValid: { self.screen.needsPicture },
+        viewerId: viewer, generation: 1, isStillValid: { [viewer] in self.viewer == viewer && self.screen.needsPicture },
         canTimeout: { self.screen.canTimeout },
-        onRequestKeyframe: { self.requests.append(self.clock.now) },
+        onRequestKeyframe: request,
         onTimeout: { _ in self.failures.append(self.clock.now) })
+    }
+
+    func ready(_ id: String, rpc: Bool = false) throws {
+      let json: JSONValue = [
+        "type": "session.ready", "viewerId": .string(id), "activeDisplayIndex": 1,
+        "displays": [["index": 1, "id": 42]],
+      ]
+      let change: RemoteDesktopDisplaySwitch.Change
+      if rpc {
+        change = screen.open(
+          try json.decode(as: RemoteDesktopOpenResult.self), foreground: true, onViewerReplacement: resetRequests)
+      } else {
+        let control = try #require(RemoteDesktopHostToViewerControl(json: json))
+        change = screen.receive(control, foreground: true, onViewerReplacement: resetRequests)
+      }
+      viewer = id
+      self.rpc = rpc
+      arm(recovered: change.recovered)
+      if change.requestPicture || screen.coveredUntilPicture { request() }
     }
 
     func send(_ code: RemoteDesktopNoticeCode, afterSeq: Int? = nil) throws {
       var fields: JSONObject = [
-        "type": .string(rpc ? "remoteDesktop.notice" : "notice"), "viewerId": "viewer",
+        "type": .string(rpc ? "remoteDesktop.notice" : "notice"), "viewerId": .string(viewer),
         "code": .string(code.rawValue), "message": "",
       ]
       if let afterSeq { fields["afterSeq"] = .int(afterSeq) }
@@ -162,13 +194,14 @@ private final class VirtualWatchdogClock: Sendable {
         let control = try #require(RemoteDesktopHostToViewerControl(json: json))
         change = screen.receive(control, foreground: true)
       }
-      if change.coverPicture || change.clearPicture { watch.close() }
+      if change.coverPicture || change.clearPicture { resetRequests() }
+      if change.recovered { recovery.reset() }
       if change.armWatchdog { arm(recovered: change.recovered) }
-      if change.requestPicture { requests.append(clock.now) }
+      if change.requestPicture { request() }
     }
 
     func wake() {
-      let event = screen.wake(hasControl: true, foreground: true)
+      let event = screen.wake(hasControl: true, foreground: true, now: clock.now)
       #expect(event == .key(code: "ShiftLeft", action: .press))
       arm()
     }
@@ -427,6 +460,83 @@ private final class VirtualWatchdogClock: Sendable {
     await clock.advance(by: .seconds(30))
     #expect(keyframeRequests == 2)
     #expect(timeouts.count == 1)
+  }
+
+  @MainActor @Test(arguments: [false, true])
+  func replacementLeavesTheOldLockBehind(rpc: Bool) async throws {
+    let wait = Waiting(false)
+    try wait.ready("A")
+    try wait.send(.screenLocked, afterSeq: 90)
+    await wait.clock.advance(by: .milliseconds(100))
+    try wait.ready("B", rpc: rpc)
+    #expect(wait.screen.active?.id == 42 && wait.screen.coveredUntilPicture)
+    #expect(wait.watch.isArmed(viewerId: "B", generation: 1))
+    let start = wait.clock.now
+    let generation = wait.screen.generation
+    await wait.clock.advance(by: .milliseconds(100))
+    try wait.ready("B", rpc: rpc)
+    #expect(wait.screen.generation == generation)
+    await wait.clock.advance(by: .milliseconds(1399))
+    #expect(wait.requests == [.zero, start])
+    await wait.clock.advance(by: .milliseconds(1))
+    #expect(wait.requests == [.zero, start, start + .milliseconds(1500)])
+    await wait.clock.advance(by: .milliseconds(2500))
+    #expect(wait.requests == [.zero, start, start + .milliseconds(1500), start + .seconds(4)])
+    await wait.clock.advance(by: .milliseconds(10999))
+    #expect(wait.failures.isEmpty)
+    await wait.clock.advance(by: .milliseconds(1))
+    #expect(wait.failures == [start + .seconds(15)])
+    await wait.clock.advance(by: .seconds(20))
+    #expect(wait.failures.count == 1)
+  }
+
+  @MainActor @Test(arguments: [false, true], [false, true])
+  func replacementHonorsOnlyItsOwnLockAndSequence(rpc: Bool, locksAgain: Bool) async throws {
+    let wait = Waiting(false)
+    try wait.send(.screenLocked, afterSeq: 90)
+    try wait.ready("A")
+    #expect(wait.screen.afterSeq == 90 && !wait.screen.canTimeout)
+    try wait.ready("B", rpc: rpc)
+    #expect(wait.screen.afterSeq == nil && wait.screen.coveredUntilPicture)
+    var gate = RemoteDesktopFrameGate()
+    var picture = RemoteDesktopFrame(
+      viewerId: "B", kind: .key, displayIndex: 1, seq: 2, timestampUs: 1, width: 640, height: 480, data: Data([1]))
+    if locksAgain {
+      try wait.send(.screenLocked, afterSeq: 2)
+      try wait.ready("B", rpc: rpc)
+      await wait.clock.advance(by: .seconds(20))
+      #expect(wait.failures.isEmpty && wait.screen.afterSeq == 2)
+      let stale = gate.receive(picture, display: wait.screen, showingJPEG: false)
+      #expect(stale == nil)
+    }
+    picture.seq = 3
+    let next = gate.receive(picture, display: wait.screen, showingJPEG: false)
+    let job = try #require(next)
+    #expect(job.step == .decode && wait.screen.accepts(job) && wait.screen.coveredUntilPicture)
+    wait.screen.rendered()
+    wait.watch.markFirstFrameReceived()
+    #expect(!wait.screen.coveredUntilPicture && !wait.screen.needsPicture)
+  }
+
+  @MainActor @Test(arguments: [false, true], [false, true])
+  func replacementDoesNotInheritSleepOrWakeDelay(rpc: Bool, woke: Bool) async throws {
+    let wait = Waiting(false)
+    try wait.ready("A")
+    try wait.send(.displayAsleep)
+    if woke {
+      wait.wake()
+      #expect(wait.screen.nextWakeAt == .seconds(5))
+    }
+    await wait.clock.advance(by: .seconds(2))
+    try wait.ready("B", rpc: rpc)
+    #expect(wait.screen.unavailable == nil && !wait.screen.wakeSent && wait.screen.nextWakeAt == nil)
+    #expect(wait.watch.isArmed(viewerId: "B", generation: 1))
+    try wait.send(.displayAsleep)
+    #expect(!wait.watch.isArmed && wait.screen.canWake(hasControl: true, foreground: true))
+    await wait.clock.advance(by: .seconds(3))
+    wait.wake()
+    #expect(wait.screen.nextWakeAt == .seconds(10))
+    wait.watch.close()
   }
 
   @Test(arguments: [("B", 1), ("A", 2)])

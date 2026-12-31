@@ -84,6 +84,7 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
   public private(set) var gotPicture = false
   public var needsPicture: Bool { awaitingFrame || !gotPicture }
   public private(set) var coveredUntilPicture = false
+  private var viewerId: String?
   private var hostLocked = false
   private(set) var afterSeq: Int?
   private var pendingReply: Int?
@@ -147,12 +148,24 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
     public var recovered = false
   }
 
+  // One dial can get a ready on several routes before it opens video. Process the new
+  // display list only after retiring the previous viewer's lock and wake state.
+  private mutating func ready(_ id: String, onReplacement: () -> Void) {
+    guard !id.isEmpty else { return }
+    if let viewerId, viewerId != id {
+      reset()
+      onReplacement()
+    }
+    viewerId = id
+  }
+
   public mutating func receive(
     _ control: RemoteDesktopHostToViewerControl, foreground: Bool, earlyIndices: Set<Int> = [], atUs: Int64 = 0,
-    legacyVideo: Bool = false
+    legacyVideo: Bool = false, onViewerReplacement: () -> Void = {}
   ) -> Change {
     switch control {
-    case .sessionReady(_, _, let displays, let index, _, _, _, _, _, _, _, _):
+    case .sessionReady(let id, _, let displays, let index, _, _, _, _, _, _, _, _):
+      ready(id, onReplacement: onViewerReplacement)
       return update(displays ?? [], index: index, foreground: foreground, earlyIndices: earlyIndices,
         atUs: atUs, explicitList: displays != nil, legacyVideo: legacyVideo)
     case .displaysChanged(let displays, let index):
@@ -165,7 +178,10 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
     }
   }
 
-  public mutating func open(_ result: RemoteDesktopOpenResult, foreground: Bool, atUs: Int64 = 0) -> Change {
+  public mutating func open(
+    _ result: RemoteDesktopOpenResult, foreground: Bool, atUs: Int64 = 0, onViewerReplacement: () -> Void = {}
+  ) -> Change {
+    ready(result.viewerId, onReplacement: onViewerReplacement)
     var change = update(
       result.displays, index: result.activeDisplayIndex, foreground: foreground, atUs: atUs,
       explicitList: result.hasDisplayList)
@@ -204,8 +220,11 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
 
   /// Losing input permission can leave the video running. Keep that warning dismissible.
   public func pictureNotice(_ code: RemoteDesktopNoticeCode?) -> (card: RemoteDesktopNoticeCode?, banner: String?) {
-    guard code == .permissionLost else { return (unavailable, nil) }
-    return needsPicture ? (code, nil) : (nil, code?.pictureMessage(hasControl: false))
+    if code == .permissionLost {
+      return needsPicture ? (code, nil) : (nil, code?.pictureMessage(hasControl: false))
+    }
+    if unavailable == nil, coveredUntilPicture, !hostLocked, viewerId != nil { return (.displayWaiting, nil) }
+    return (unavailable, nil)
   }
 
   public func canWake(hasControl: Bool, foreground: Bool) -> Bool {
@@ -401,6 +420,7 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
   }
 
   public mutating func reset() {
+    viewerId = nil
     selection = nil
     displays = []
     lostAtUs = nil
