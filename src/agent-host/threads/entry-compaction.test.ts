@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ThreadEntry } from '@shared/thread'
 import { inThreadWorker } from '../testing/thread-worker'
 import { ThreadDb, ThreadDbError } from './db'
@@ -275,6 +275,18 @@ describe('resumable entry rewrites', () => {
       return null
     })
     expect(visited).toEqual(['small'])
+  })
+
+  it('seeks by both key columns when resuming inside a long session', () => {
+    const { legacy } = fixture()
+    const connection = (legacy as unknown as { db: DatabaseSync }).db
+    const prepare = vi.spyOn(connection, 'prepare')
+    legacy.compactEntryBatch(1)
+    const scan = prepare.mock.calls.find(([sql]) => sql.includes('FROM entries'))?.[0]
+    prepare.mockRestore()
+    expect(scan).toBeDefined()
+    const plan = connection.prepare(`EXPLAIN QUERY PLAN ${scan}`).all()
+    expect(plan.map((row) => row.detail).join(' ')).toContain('(session_id,pos)>(?,?)')
   })
 
   it('bounds the scan even when no rows qualify and yields after one large entry', () => {

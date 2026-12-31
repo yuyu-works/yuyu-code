@@ -44,7 +44,9 @@ function cursor(value: unknown): Cursor {
           (typeof state.sessionId?.hex === 'string' &&
             /^(?:[a-f0-9]{2})+$/.test(state.sessionId.hex))) &&
         (Number.isSafeInteger(state.pos) ||
-          (typeof state.pos === 'string' && /^-?\d{1,19}$/.test(state.pos))) &&
+          (typeof state.pos === 'string' &&
+            /^-?\d{1,19}$/.test(state.pos) &&
+            BigInt.asIntN(64, BigInt(state.pos)).toString() === state.pos)) &&
         [state.scanned, state.compressed, state.storedBytesSaved].every(
           (n) => Number.isSafeInteger(n) && n >= 0,
         )
@@ -117,11 +119,12 @@ export function compactEntryBatch(
     if (state.status !== 'running') return state
     const before = state.scanned
     const start = performance.now()
+    // Casting the position in SQL prevents a two-column seek inside long sessions.
     const scan = db.prepare(`
       SELECT CAST(session_id AS BLOB) AS id, pos, entry_id, kind,
         CASE WHEN kind IN ('tool', 'thought', 'agent') AND json_zstd IS NULL
           AND octet_length(json) BETWEEN 1 AND ? THEN json END AS source
-      FROM entries WHERE (session_id, pos) > (CAST(? AS TEXT), CAST(? AS INTEGER))
+      FROM entries WHERE (session_id, pos) > (CAST(? AS TEXT), ?)
       ORDER BY session_id, pos LIMIT ?`)
     scan.setReadBigInts(true)
     const after =
@@ -131,7 +134,7 @@ export function compactEntryBatch(
     const updates: Rewrite[] = []
     let bytes = 0
     let exhausted = true
-    for (const row of scan.iterate(ENTRY_BACKFILL_MAX_BYTES, after, state.pos, limit)) {
+    for (const row of scan.iterate(ENTRY_BACKFILL_MAX_BYTES, after, BigInt(state.pos), limit)) {
       // Seek past even a damaged primary key exactly, without using it to rewrite a row.
       const id = Buffer.from(row.id as Uint8Array)
       state.sessionId = isUtf8(id) ? id.toString() : { hex: id.toString('hex') }
