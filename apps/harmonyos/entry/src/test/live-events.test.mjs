@@ -569,6 +569,47 @@ test('finished and failed turn notifications follow host attention events, with 
   );
 });
 
+test('a workflow that ended is told as a finished turn is, and one that waits is left to the waiting list', () => {
+  const { store, hosts } = connect('modern');
+  store.hosts[0].version = '0.2.17';
+  const told = [];
+  store.onTurnCompleted = (event) => told.push(event);
+  const send = (kind) => hosts.modern.event({
+    type: 'attention', attention: { kind, taskId: 't1', title: 'Ship it is done', body: 'Review · 3 steps' },
+  });
+  send('task-needs-you');
+  assert.deepEqual(told, []);
+
+  send('task-ended');
+  assert.deepEqual(
+    told.map((e) => [e.hostId, e.sessionId, e.taskId, e.sessionTitle, e.summaryText, e.isError]),
+    [['modern', '', 't1', 'Ship it is done', 'Review · 3 steps', false]],
+  );
+
+  const choices = { permission: true, turnEnded: true, errors: true, routines: false, onlyAway: false, details: true, muted: [] };
+  store.hostNotificationsByHost = { modern: { choices: { ...choices, turnEnded: false }, hasTarget: true, signedIn: true } };
+  send('task-ended');
+  assert.equal(told.length, 1, 'finished turns are off for this computer');
+  store.hostNotificationsByHost = { modern: { choices, hasTarget: true, signedIn: true } };
+  send('task-ended');
+  assert.equal(told.length, 2);
+  const previous = kit.shownLanguage();
+  try {
+    kit.setShownLanguage('zh-CN');
+    hosts.modern.event({ type: 'attention', attention: {
+      kind: 'task-ended', taskId: 't1', sessionId: 'step', title: 'Review was cancelled', body: 'Ship · 2 steps',
+      titleTemplate: { key: 'tasks.cancelled', params: { title: 'Review' } },
+      bodyTemplate: { key: 'tasks.endedBody', params: { workflow: 'Ship', steps: 2 } },
+    } });
+    assert.deepEqual([told[2].sessionTitle, told[2].summaryText], ['Review 已取消', 'Ship · 2 步']);
+  } finally {
+    kit.setShownLanguage(previous);
+  }
+  choices.details = false;
+  send('task-ended');
+  assert.deepEqual([told[3].taskId, told[3].sessionTitle, told[3].summaryText], ['t1', '', '']);
+});
+
 test('routine board uses its own connected host, ready thread and separate summary', async () => {
   const { store, hosts } = connect('h1', 'h2');
   const id = 'h2/run';

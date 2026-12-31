@@ -3,7 +3,7 @@ package com.anzhiyu.yuyucode.android.ui.usage
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
@@ -18,12 +18,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.unit.Density
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.app.AppModel
@@ -31,7 +28,6 @@ import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.CountForms
-import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.*
 import com.anzhiyu.yuyucode.android.ui.common.*
 import com.anzhiyu.yuyucode.kit.client.providerPresets
@@ -52,8 +48,27 @@ internal class UsageProviders(hosts: List<HostModel>, states: Map<String, HostUi
     })
     val rows = balances.rows
     val page = balances.page
-    val contributingAccounts = balances.contributingAccounts
     val lastRead = rows.values.mapNotNull { it.provider.balance?.fetchedAt?.takeIf { t -> t > 0 } }.maxOrNull()
+
+    private val total = page.totals.joinToString(" + ") { money(it.amount, it.currency) }
+
+    fun headline(): String = total.ifEmpty {
+        when (page.title.kind) {
+            "need" -> words(CountForms.english("%lld {needs|need} attention", page.needs), "${page.needs} 家要处理")
+            "metered" -> words("Pay as you go", "按用量付费")
+            "unlimited" -> words("Unlimited", "不限额")
+            "failed" -> words("Couldn’t read balances", "没读到余额")
+            else -> words("Reading balances…", "正在读余额")
+        }
+    }
+
+    fun subtitle(): String {
+        if (rows.isEmpty()) return ""
+        val count = words(CountForms.english("%lld {provider|providers}", rows.size), "${rows.size} 家模型服务商")
+        if (page.needs == 0 || total.isEmpty()) return count
+        val action = words(CountForms.english("%lld {needs|need} attention", page.needs), "${page.needs} 家要处理")
+        return "$count · $action"
+    }
 
     suspend fun refresh(app: AppModel, one: ProviderRow? = null) {
         val targets = (one?.let(::listOf) ?: rows.values).map { it.target }.filter {
@@ -69,75 +84,41 @@ internal class UsageProviders(hosts: List<HostModel>, states: Map<String, HostUi
 private fun money(value: Double?, currency: String?) = if (value == null) "—" else
     usageCurrency(currency ?: "USD") + "%,.2f".format(Locale.US, value)
 
-private fun UsagePageSnapshot.recentDays(n: Int): List<DayTotal> {
-    val start = calendar.addDays(1 - n, todayMs)
-    return dayTotals(null).filter { it.day in start..todayMs }.takeIf { it.size == n }.orEmpty()
-}
-
-private fun List<DayTotal>.costs() = fold(TokenParts()) { sum, day -> sum + day.parts }.pricedCurrencies
-
 @Composable
-private fun ProviderHeader(data: UsageProviders, page: UsagePageSnapshot?, showUsage: () -> Unit) {
-    val title = data.page.title
-    val totals = title.sums.map { money(it.amount, it.currency) }
-    val cost = remember(page, title.sums) {
-        page?.recentDays(7)?.costs()?.filter { part -> title.sums.any { it.currency == part.currency } }
-            ?.mapNotNull { part -> part.parts.cost?.let { money(it / 7, part.currency) } }?.joinToString(" + ").orEmpty()
+private fun MeteredSpendCard(page: UsagePageSnapshot, showUsage: () -> Unit) {
+    val days = remember(page) {
+        val start = page.calendar.addDays(-29, page.todayMs)
+        page.dayTotals(null).filter { it.day in start..page.todayMs }
     }
-    val caption = when (title.kind) {
-        "need" -> words(CountForms.english("%lld {needs|need} attention", title.count), "${title.count} 家要你处理")
-        "metered" -> words("Pay as you go", "按用量付费")
-        "unlimited" -> words("Unlimited", "不限额")
-        "failed" -> words("Couldn’t read balances", "没读到余额")
-        "reading" -> words("Reading balances…", "正在读余额")
-        else -> ""
-    }
-    val count = data.contributingAccounts
-    val subtitle = listOfNotNull(
-        if (title.kind == "metered") words("No plan limit", "用多少扣多少，没有套餐额度") else null,
-        if (title.out > 0) words("${title.out} used up", "${title.out} 家用完了") else null,
-        if (title.key > 0) words(CountForms.english("%lld invalid {key|keys}", title.key), "${title.key} 家密钥失效") else null,
-        if (title.failed > 0) words("${title.failed} unavailable", "${title.failed} 家没读到") else null,
-        if (totals.isNotEmpty()) words(CountForms.english("Across %lld {account|accounts}", count), "$count 个账户加起来") else null,
-        if (cost.isNotEmpty()) words("7-day daily average $cost", "最近 7 天平均每天花 $cost") else null,
-    ).joinToString(" · ")
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
-        val inset = Modifier.padding(horizontal = 4.dp)
-        if (totals.isNotEmpty()) {
-            val secondary = Palette.colors.ink2
-            Text(buildAnnotatedString {
-                append(totals.first())
-                withStyle(SpanStyle(fontSize = 19.sp, color = secondary)) {
-                    totals.drop(1).forEach { append(" + $it") }
+    if (days.size != 30) return
+    val amounts = remember(days) { days.fold(TokenParts()) { sum, day -> sum + day.parts }.pricedCurrencies }
+    if (amounts.isEmpty()) return
+    UsageSurface(Modifier.padding(horizontal = 16.dp).clip(RoundedCornerShape(20.dp)).clickable(onClick = showUsage)) {
+        UsageRow(verticalAlignment = Alignment.Bottom) {
+            Column(Modifier.weight(1f)) {
+                UsageCaption(words("Estimated spend over 30 days", "最近 30 天约花了"))
+                UsageValue(amounts.joinToString(" + ") { money(it.parts.cost, it.currency) }, 27)
+            }
+            amounts.singleOrNull()?.let { amount ->
+                val values = remember(days, amount.currency) {
+                    days.map { it.parts.measure(UsageMeasure.COST, UsageScope.COMPUTER, amount.currency) ?: 0.0 }
                 }
-            }, inset, style = usageNumber(27), color = Palette.colors.ink)
-            UsageCaption(subtitle, inset)
-        } else UsageHeadline(caption, subtitle, inset)
-        if (title.kind == "metered") {
-            val days = remember(page) { page?.recentDays(30).orEmpty() }
-            val amounts = remember(days) { days.costs() }
-            if (amounts.isNotEmpty()) {
-                Spacer(Modifier.height(14.dp))
-                UsageSurface(Modifier.clickable(onClick = showUsage)) {
-                    UsageRow(verticalAlignment = Alignment.Bottom) {
-                        Column(Modifier.weight(1f)) {
-                            UsageCaption(words("Estimated spend over 30 days", "最近 30 天约花了"))
-                            UsageValue(amounts.joinToString(" + ") { money(it.parts.cost, it.currency) }, 27)
-                        }
-                        amounts.singleOrNull()?.let { amount ->
-                            val values = days.map { it.parts.measure(UsageMeasure.COST, UsageScope.COMPUTER, amount.currency) }
-                            Box(Modifier.weight(2f).height(38.dp), contentAlignment = Alignment.CenterEnd) {
-                                MiniTrend(values, false, false, values.lastIndex, 240)
-                            }
-                        }
-                    }
-                    HorizontalDivider(Modifier.padding(vertical = 12.dp), color = Palette.colors.lineSubtle)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        UsageCaption(words("View usage", "看用量统计"), Modifier.weight(1f), color = usageColors.blue)
-                        YuyuIconView(YuyuIcon.ChevronRight, size = 14.dp, tint = usageColors.blue)
+                val colors = usageColors
+                Canvas(Modifier.weight(2f).height(38.dp).padding(start = 4.dp)) {
+                    val peak = values.maxOrNull()?.coerceAtLeast(.0001) ?: 1.0
+                    val w = size.width / values.size
+                    values.forEachIndexed { i, value ->
+                        val h = size.height * (value / peak).toFloat()
+                        drawRect(if (i == values.lastIndex) colors.blue else colors.gray,
+                            Offset(i * w, size.height - h), Size(w * .68f, h))
                     }
                 }
             }
+        }
+        HorizontalDivider(Modifier.padding(vertical = 12.dp), color = Palette.colors.lineSubtle)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            UsageCaption(words("View usage", "看用量统计"), Modifier.weight(1f), color = usageColors.blue)
+            YuyuIconView(YuyuIcon.ChevronRight, size = 14.dp, tint = usageColors.blue)
         }
     }
 }
@@ -218,8 +199,8 @@ private fun BalanceCard(
 ) {
     val r = row.reading
     val colors = usageColors
-    UsageSurface(modifier.heightIn(min = 158.dp).clip(RoundedCornerShape(18.dp)).clickable(onClick = edit),
-        18, PaddingValues(13.dp, 14.dp)) {
+    UsageSurface(modifier.heightIn(min = 149.dp).clip(RoundedCornerShape(20.dp)).clickable(onClick = edit),
+        20, PaddingValues(13.dp, 14.dp)) {
         ProviderName(row)
         Spacer(Modifier.height(12.dp))
         when (r.kind) {
@@ -267,7 +248,7 @@ private fun BalanceCard(
                         "warn" -> colors.warn
                         else -> Palette.colors.ink2
                     }
-                    UsageCaption(if (r.out) words("Used up", "已用完") else words("$left left", "还剩 $left"),
+                    UsageCaption(usageFigures(if (r.out) words("Used up", "已用完") else words("$left left", "还剩 $left")),
                         Modifier.weight(1f), 13, color)
                 } else if (row.users.isNotEmpty()) {
                     UsageCaption(words(CountForms.english("%lld {agent|agents}", row.users.size), "${row.users.size} 个智能体在用"),
@@ -284,9 +265,14 @@ internal fun LazyListScope.balances(
     navigate: (AppRoute) -> Unit, showUsage: () -> Unit,
 ) {
     if (data.rows.isEmpty()) return
-    item("balance-title") {
-        if (only) ProviderHeader(data, snapshot, showUsage)
-        else UsageHeading(words("Model providers", "模型服务商"), Modifier.padding(20.dp))
+    if (!only) item("balance-title") {
+        UsageRow(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(top = 16.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            UsageHeading(words("Model providers", "模型服务商"), Modifier.weight(1f))
+            UsageCaption(words("Pay as you go", "按用量付费"))
+        }
+    } else if (data.page.title.kind == "metered" && snapshot != null) {
+        item("metered-spend") { MeteredSpendCard(snapshot, showUsage) }
     }
     fun edit(row: ProviderRow) = navigate(AppRoute.ModelProviders(row.target.hostId, row.target.provider.id))
     suspend fun website(row: ProviderRow, context: android.content.Context) {
@@ -300,10 +286,10 @@ internal fun LazyListScope.balances(
             } }.getOrDefault(false)) openExternalUrl(context, url)
         else edit(row)
     }
-    items(data.page.order.cards.chunked(columns), key = { "balance-${it.first()}" }) { keys ->
+    itemsIndexed(data.page.order.cards.chunked(columns), key = { _, keys -> "balance-${keys.first()}" }) { i, keys ->
         val scope = rememberCoroutineScope()
         val context = LocalContext.current
-        val base = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)
+        val base = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = if (i == 0) 0.dp else 10.dp)
         Row(if (columns == 1) base else base.height(IntrinsicSize.Min),
             horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             for (key in keys) {
@@ -325,27 +311,30 @@ internal fun LazyListScope.balances(
                 UsageCaption(words("No balance API", "这几家没有查询接口"), size = 13)
             }
         }
-        item("provider-links") {
+        val links = data.page.order.none
+        itemsIndexed(links, key = { _, key -> "link-$key" }) { index, key ->
             val scope = rememberCoroutineScope()
             val context = LocalContext.current
-            UsageSurface(Modifier.padding(horizontal = 16.dp), 18, PaddingValues(horizontal = 15.dp)) {
-                data.page.order.none.forEachIndexed { index, key ->
-                    val row = data.rows.getValue(key)
-                    if (index > 0) HorizontalDivider(thickness = .5.dp, color = Palette.colors.lineSubtle)
-                    UsageRow(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        ProviderName(row, Modifier.weight(1f).clickable { edit(row) }, list = true)
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Users(row)
-                            val web = row.provider.presetId != null && row.online
-                            Row(Modifier.clickable {
-                                if (web) scope.launch { website(row, context) } else edit(row)
-                            }.heightIn(min = 34.dp), verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text(if (web) words("Website", "去官网看") else words("Provider settings", "服务商设置"),
-                                    fontSize = 14.sp, color = usageColors.blue)
-                                if (web) YuyuIconView(YuyuIcon.External, size = 13.dp, tint = usageColors.blue)
-                            }
+            val row = data.rows.getValue(key)
+            val top = if (index == 0) 20.dp else 0.dp
+            val bottom = if (index == links.lastIndex) 20.dp else 0.dp
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+                .background(usageColors.card, RoundedCornerShape(top, top, bottom, bottom))
+                .padding(horizontal = 15.dp)) {
+                if (index > 0) HorizontalDivider(thickness = .5.dp, color = Palette.colors.lineSubtle)
+                UsageRow(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    ProviderName(row, Modifier.weight(1f).clickable { edit(row) }, list = true)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Users(row)
+                        val web = row.provider.presetId != null && row.online
+                        Row(Modifier.clickable {
+                            if (web) scope.launch { website(row, context) } else edit(row)
+                        }.heightIn(min = 34.dp), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(if (web) words("Website", "去官网看") else words("Provider settings", "服务商设置"),
+                                fontSize = 14.sp, color = usageColors.blue)
+                            if (web) YuyuIconView(YuyuIcon.External, size = 13.dp, tint = usageColors.blue)
                         }
                     }
                 }
