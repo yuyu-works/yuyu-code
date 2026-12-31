@@ -151,7 +151,7 @@ export class RemoteDesktopGestures {
     free: DesktopRect = { x: 0, y: 0, width, height },
   ): void {
     if (width <= 0 || height <= 0) return;
-    const place = [width, height, free.x, free.y, free.width, free.height, free.fit].join();
+    const place = [width, height, free.x, free.y, free.width, free.height].join();
     const videoWidth = desktopWidth > 0 ? desktopWidth : 16;
     const videoHeight = desktopHeight > 0 ? desktopHeight : 9;
     if (place === this.place && videoWidth === this.desktopWidth && videoHeight === this.desktopHeight) return;

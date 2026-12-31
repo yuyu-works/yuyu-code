@@ -64,6 +64,7 @@ export type DesktopIssue = 'offline' | 'unsupported' | 'install' | 'enable' | 'p
 export type DesktopPhase = 'checking' | 'opening' | 'live' | 'stopped';
 
 export class DesktopViewState {
+  hasPicture = false;
   phase: DesktopPhase = 'checking';
   issue: DesktopIssue = 'offline';
   /** The connection failed, and neither side chose to end the desktop. */
@@ -391,6 +392,8 @@ export class RemoteDesktopViewer {
   }
 
   private publish(): void {
+    this.state.hasPicture = this.streaming() && !this.initialPicture && !this.presentation && !this.sleep &&
+      this.state.notice !== 'no_active_display';
     this.state.canListen = this.audio !== undefined;
     this.state.listening = this.audio?.listening ?? false;
     this.state.canPasteImage = this.images.enabled;

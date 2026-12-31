@@ -187,6 +187,30 @@ test('the name of the controlling device goes away when that device leaves', asy
   assert.deepEqual([f.state.owner, f.state.control], ['', false]);
 });
 
+test('mouse readiness requires a presented picture from the current display, even after a live wake', async t => {
+  const f = await binary(t);
+  f.ready();
+  f.control('notice', { code: 'display_asleep' });
+  assert.equal(f.state.phase, 'live');
+  assert.equal(f.state.hasPicture, false);
+  f.video(1);
+  assert.equal(f.state.hasPicture, false);
+  f.presented();
+  assert.equal(f.state.hasPicture, true);
+  const old = f.presented;
+  f.viewer.selectDisplay(1);
+  assert.equal(f.state.hasPicture, false);
+  await setImmediate();
+  f.control('displays.changed', { activeDisplayIndex: 1, displays });
+  f.video(2, 1);
+  old();
+  assert.equal(f.state.hasPicture, false);
+  f.presented();
+  assert.equal(f.state.hasPicture, true);
+  f.control('notice', { code: 'no_active_display' });
+  assert.equal(f.state.hasPicture, false);
+});
+
 test('legacy desktop mouse holds are released before retirement and never replayed on reconnect', async t => {
   for (const how of ['background', 'cut', 'view']) {
     const f = fixture(t, 'direct', '1.1.0');
@@ -203,7 +227,9 @@ test('legacy desktop mouse holds are released before retirement and never replay
     mouse.wheel(at, 0, 40);
     assert.deepEqual(f.sent('input'), []);
     f.frame(1);
+    assert.equal(f.state.hasPicture, false);
     f.presented();
+    assert.equal(f.state.hasPicture, true);
     mouse.mouse(at, 'right', true);
     mouse.mouse(at, 'middle', true);
     mouse.wheel(at, -40, 40);
