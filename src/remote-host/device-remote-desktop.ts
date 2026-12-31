@@ -596,6 +596,7 @@ export function bridgeRemoteDesktopDataLane(
             port.send({ type: 'lane.data', data: chunk })
           })
           stream.onEnd(() => {
+            if (audio) return void stream?.cancel().catch(() => {})
             // The peer only closed its sending half. Main can still have replies in transit.
             active.delete(request)
             if (media) closeMedia()

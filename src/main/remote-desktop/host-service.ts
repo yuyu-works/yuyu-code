@@ -2008,10 +2008,9 @@ export class RemoteDesktopHostService {
         acceptedStream?.consume(chunk.byteLength)
         for (const listener of [...dataListeners]) listener(chunk)
       })
-      if (channel === AUDIO) acceptedStream.onEnd(notifyClosed)
-      acceptedStream.onClose(() => {
-        notifyClosed()
-      })
+      acceptedStream.onClose(notifyClosed)
+      if (channel === AUDIO)
+        acceptedStream.onEnd(() => void acceptedStream?.cancel().catch(() => {}))
       attached.afterAccept()
     } catch (error) {
       closeWrites()

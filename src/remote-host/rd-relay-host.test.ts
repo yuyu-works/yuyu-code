@@ -380,10 +380,14 @@ describe('Paired Remote Desktop relay admission', () => {
     await open(23, audio, true)
     await lane.send({ type: 'stream.cancel', stream: 23 })
     await open(25, audio, true)
+    await lane.send({ type: 'stream.end', stream: 25 })
+    await received(lane, expect.objectContaining({ type: 'stream.cancel', stream: 25 }))
+    await open(29, audio, true)
     await open(27, { ...controlTarget, channel: 'rd/other' }, false)
     expect(env.opens.map((p) => p.channel)).toEqual([
       'rd/control',
       'rd/video',
+      'rd/audio',
       'rd/audio',
       'rd/audio',
     ])
