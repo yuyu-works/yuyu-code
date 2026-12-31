@@ -1,14 +1,30 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { TaskSummary } from '@shared/workflow'
 import { taskHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isHostOnline, otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { useTasksStore } from '@renderer/stores/tasks'
-import { sameTaskRound } from './same-task-round'
 
 interface StopTarget {
   task: TaskSummary
   hostId: string | null
+}
+
+// A first round and its session can arrive separately as the workflow advances.
+function sameStopRun(task: TaskSummary, live: TaskSummary): boolean {
+  if (task === live) return true
+  if (task.id !== live.id || task.steps.length !== live.steps.length) return false
+  const steps = new Map(live.steps.map((step) => [step.id, step]))
+  return task.steps.every((step) => {
+    const next = steps.get(step.id)
+    return (
+      next &&
+      (step.rounds === next.rounds || (step.rounds === 0 && next.rounds === 1)) &&
+      (step.sessionId == null || step.sessionId === next.sessionId) &&
+      (step.startedAt == null || step.startedAt === next.startedAt) &&
+      (step.roundStartedAt == null || step.roundStartedAt === next.roundStartedAt)
+    )
+  })
 }
 
 function canStop({ task, hostId }: StopTarget): boolean {
@@ -23,17 +39,24 @@ function canStop({ task, hostId }: StopTarget): boolean {
       isHostOnline(
         otherHosts(useHostsStore.getState()).find((host) => host.id === hostId)?.connection,
       )) &&
-    sameTaskRound(task, live)
+    sameStopRun(task, live)
   )
 }
 
 /** Only watch while open. A brief disconnect must invalidate the confirmation even between renders. */
 export function useTaskStop(task: TaskSummary) {
-  const [target, setTarget] = useState<StopTarget | null>(null)
+  const [open, setOpen] = useState(false)
+  const target = useRef<StopTarget | null>(null)
   useEffect(() => {
-    if (!target) return
+    if (!open) return
     const check = () => {
-      if (target.task.id !== task.id || !canStop(target)) setTarget(null)
+      const shown = target.current
+      if (!shown || shown.task.id !== task.id || !canStop(shown)) {
+        target.current = null
+        setOpen(false)
+      } else {
+        shown.task = useTasksStore.getState().summaries[task.id]!
+      }
     }
     check()
     const offTasks = useTasksStore.subscribe(check)
@@ -42,24 +65,31 @@ export function useTaskStop(task: TaskSummary) {
       offTasks()
       offHosts()
     }
-  }, [target, task.id])
+  }, [open, task.id])
 
   const request = () => {
     const shown = {
       task,
       hostId: useTasksStore.getState().hosts[task.id] ?? hostOfPath(task.projectPath),
     }
-    if (task.status === 'running' && canStop(shown)) setTarget(shown)
+    if (task.status === 'running' && canStop(shown)) {
+      target.current = shown
+      setOpen(true)
+    }
   }
   return {
     request,
     dialog: {
-      task: target?.task ?? task,
-      open: target !== null,
-      onOpenChange: (open: boolean) => {
-        if (!open) setTarget(null)
+      task,
+      open,
+      onOpenChange: (next: boolean) => {
+        if (!next) target.current = null
+        setOpen(next)
       },
-      onCancelStart: () => target !== null && target.task.id === task.id && canStop(target),
+      onCancelStart: () => {
+        const shown = target.current
+        return shown !== null && shown.task.id === task.id && canStop(shown)
+      },
     },
   }
 }

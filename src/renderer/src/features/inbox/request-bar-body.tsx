@@ -220,7 +220,11 @@ export default function RequestBarBody({
             className="k-ib-bar"
             data-on={open ? '' : undefined}
             aria-expanded={open}
-            onClick={() => toggleRequestCard(requests[0]?.key ?? null)}
+            onClick={() =>
+              toggleRequestCard(
+                requests.find((item) => item.key === activeKey)?.key ?? requests[0]?.key,
+              )
+            }
           >
             <span className="k-ib-bar__marks" aria-hidden="true">
               {marks.map((m) => {

@@ -2941,9 +2941,27 @@ describe('OverviewPage render smoke', () => {
       expect(card()?.textContent).toContain('1 / 2')
       fireEvent.click(screen.getByLabelText('Next'))
       expect(card()?.textContent).toContain('Last review')
-      mockAnswerClock()()
+      const advance = mockAnswerClock()
+      advance()
       fireEvent.click(screen.getByLabelText('Next'))
       expect(card()?.textContent).toContain('Local review')
+      advance()
+      fireEvent.click(screen.getByLabelText('Next'))
+      fireEvent.keyDown(document, { key: 'Escape' })
+      expect(card()).toBeNull()
+      fireEvent.click(bar()!)
+      await settle()
+      expect(card()?.textContent).toContain('Last review')
+      expect(card()?.textContent).toContain('2 / 2')
+      fireEvent.keyDown(document, { key: 'Escape' })
+      const done = { ...last, needsYou: false, needKinds: [] }
+      act(() =>
+        useTasksStore.setState({ summaries: { first: remote, second: local, third: done } }),
+      )
+      fireEvent.click(bar()!)
+      await settle()
+      expect(card()?.textContent).toContain('Local review')
+      expect(useInboxUiStore.getState().activeRequestKey).toBe('task:second')
     } finally {
       act(() => useInboxUiStore.getState().closeRequestCard())
     }

@@ -283,8 +283,7 @@ describe('completing one of two parallel steps (#9813)', () => {
   const stopConfirmation = () =>
     overlayButton('[data-slot="alert-dialog-content"]:not([data-closed]) button', 'Stop workflow')
 
-  it.each(['page', 'sidebar'])('dismisses a stale Stop confirmation on the %s', async (source) => {
-    const view = openTask('running')
+  async function openStop(view: TaskView, source: string) {
     if (source === 'sidebar') {
       function Row() {
         const task = useTasksStore((state) => state.summaries[view.id])
@@ -306,6 +305,43 @@ describe('completing one of two parallel steps (#9813)', () => {
     }
     await settle()
     expect(stopConfirmation()).toBeDefined()
+  }
+
+  it.each(['page', 'sidebar', 'session'])(
+    'keeps Stop through normal progress (%s)',
+    async (source) => {
+      const view = structuredClone(openTask('running'))
+      view.from = { sessionId: 'running' }
+      const next = structuredClone(view)
+      next.steps[1]!.sessionId = 'pinned'
+      view.steps[1]!.startedAt = null
+      if (source === 'session') {
+        view.rounds[1]!.sessionId = null
+      } else {
+        view.steps[0]!.state = 'running'
+        view.rounds[0]!.state = 'working'
+        view.steps[1]!.state = 'not_reached'
+        view.steps[1]!.rounds = 0
+        view.rounds.pop()
+      }
+      act(() => useTasksStore.getState().receive(view, null))
+      await openStop(view, source)
+      act(() => useTasksStore.getState().receive(next, null))
+      await settle()
+      const confirm = stopConfirmation()!
+      expect(confirm.closest('[data-slot="alert-dialog-content"]')?.textContent).toContain(
+        'Backend',
+      )
+      const cancel = vi.spyOn(rpc, 'host').mockResolvedValue(next)
+      fireEvent.click(confirm)
+      await settle()
+      expect(cancel).toHaveBeenCalledWith('tasks.cancel', { taskId: view.id })
+    },
+  )
+
+  it.each(['page', 'sidebar'])('dismisses a stale Stop confirmation on the %s', async (source) => {
+    const view = openTask('running')
+    await openStop(view, source)
     const next = structuredClone(view)
     next.steps[1]!.rounds++
     act(() => useTasksStore.getState().receive(next, null))
