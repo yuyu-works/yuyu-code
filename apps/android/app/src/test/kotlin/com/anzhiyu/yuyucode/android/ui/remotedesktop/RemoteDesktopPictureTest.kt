@@ -18,6 +18,7 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinarySession
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopCursorState
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopDisplay
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopFrameKind
@@ -379,7 +380,8 @@ class RemoteDesktopPictureTest {
                 fun ready() {
                     runCurrent()
                     val session = h.transport?.openedSessions?.last() ?: return
-                    requested = session.openParams.displayIndex
+                    requested = RemoteDesktopBinarySession.buildControlMeta(session.viewerId, session.openParams)
+                        .get("displayIndex")?.toString()?.toInt()
                     bringToLive(session, RemoteDesktopRouteKind.DIRECT, ready = sampleSessionReady(session.viewerId)
                         .copy(displays = available, activeDisplayIndex = reported))
                 }
@@ -478,7 +480,7 @@ class RemoteDesktopPictureTest {
             controller.reconnect()
             runCurrent()
             val second = sessions[1]
-            assertNull(second.openParams.displayIndex)
+            assertNull(RemoteDesktopBinarySession.buildControlMeta(second.viewerId, second.openParams)["displayIndex"])
             second.emit(RemoteDesktopBinaryInbound.PhaseChanged(RemoteDesktopBinaryInbound.Phase.LIVE, RemoteDesktopRouteKind.DIRECT))
             renderVideo(second)
             assertFalse(controller.uiState.value.canControl)

@@ -852,7 +852,10 @@ internal class RemoteDesktopSessionController(
         if (!tearDownSession(closeRemoteViewer = true, resetPhase = false)) return
         if (!automatic) claim.openedByUser()
         captures.reset()
-        place.open(scope, host.remoteDesktop)
+        val hint = place.open()
+        place.probe = if (place.shown == null) null else scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            runCatching { host.remoteDesktop.status() }.onSuccess { hint.value = place.target(it.displays, -1).takeIf { i -> i >= 0 } }
+        }
         trace = newTrace(automatic)
         displayGeneration++
         wasActiveOrConnectingBeforePause = pausedByLifecycle
@@ -915,8 +918,7 @@ internal class RemoteDesktopSessionController(
             takeOver = false,
             quality = current.quality,
             codec = preferredCodec,
-            displayIndex = place.hint.value,
-            displayHint = place.hint::value,
+            displayHint = hint::value,
             mapPrimaryModifier = MAP_PRIMARY_MODIFIER,
             localCursor = current.localCursorPreferred,
             clipboard = clipboard != null,
