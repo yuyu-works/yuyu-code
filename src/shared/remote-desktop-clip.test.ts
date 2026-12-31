@@ -174,13 +174,35 @@ describe('rd/clip', () => {
       lane.close()
     }
   })
+  it('does not echo cancellation onto the opposite direction with the same number', async () => {
+    const gate = Promise.withResolvers<void>()
+    const chunks: number[] = []
+    const host = new ClipTransfer({
+      write: async (bytes, localOnly) => {
+        if (!localOnly) chunks.push(bytes[1]!)
+        if (bytes[1] === 3) await gate.promise
+      },
+      image: async () => {},
+    })
+    try {
+      host.offer(png)
+      host.read(clipFrame(2, 1))
+      await vi.waitFor(() => expect(chunks).toEqual([1, 3]))
+      host.read(clipFrame(4, 1))
+      host.read(offer(1))
+      expect(chunks).toEqual([1, 3, 2])
+    } finally {
+      gate.resolve()
+      host.close()
+    }
+  })
   it.each(['cancel', 'stall'])('withdraws a blocked sender on peer %s', async (reason) => {
     vi.useFakeTimers()
     const gate = Promise.withResolvers<void>()
     const chunks: number[] = []
     const link = new ClipTransfer({
-      write: async (bytes) => {
-        chunks.push(bytes[1]!)
+      write: async (bytes, localOnly) => {
+        chunks.push(localOnly ? -bytes[1]! : bytes[1]!)
         if (bytes[1] === 3) await gate.promise
       },
       image: async () => {},
@@ -191,7 +213,7 @@ describe('rd/clip', () => {
       await vi.advanceTimersByTimeAsync(10)
       if (reason === 'stall') await vi.advanceTimersByTimeAsync(30001)
       else link.read(clipFrame(4, 1))
-      expect(chunks).toEqual([1, 3, 4])
+      expect(chunks).toEqual([1, 3, reason === 'stall' ? 4 : -4])
       expect(link.sending).toBeUndefined()
     } finally {
       gate.resolve()

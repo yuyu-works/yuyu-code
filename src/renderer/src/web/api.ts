@@ -1903,9 +1903,9 @@ function openWebRemoteDesktopBinaryViewer(
   })()
 
   return {
-    async writeClip(id, data) {
+    async writeClip(id, data, localOnly) {
       if (!clip) throw new Error('Clipboard lane closed')
-      await clip.write(id, data)
+      await clip.write(id, data, localOnly)
     },
     send(message) {
       writeControl(message)

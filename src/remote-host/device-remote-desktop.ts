@@ -464,10 +464,19 @@ export function bridgeRemoteDesktopDataLane(
               },
             )
           : undefined
-      const write = (to: NonNullable<typeof stream>, data: Uint8Array): void => {
+      const write = (
+        to: NonNullable<typeof stream>,
+        data: Uint8Array,
+        localOnly?: boolean,
+      ): void => {
         if (!pictures) {
           if (extra) {
-            void writeClipFrame(to, data, (id) => port.send({ type: 'lane.clipSent', id }))
+            void writeClipFrame(
+              to,
+              data,
+              (id) => port.send({ type: 'lane.clipSent', id }),
+              localOnly,
+            )
               .then(() => {
                 if (!ended) port.send({ type: 'lane.written' })
               })
@@ -633,7 +642,7 @@ export function bridgeRemoteDesktopDataLane(
             reportBackpressure()
           } else if (stream) {
             reportBackpressure()
-            write(stream, msg.data)
+            write(stream, msg.data, msg.localOnly)
           } else {
             pendingFromMain.push(msg.data)
           }

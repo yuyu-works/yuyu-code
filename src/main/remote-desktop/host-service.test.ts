@@ -8830,6 +8830,22 @@ describe('input and cursor copies across the desktop bridge', () => {
     s.viewer.write(key)
     await vi.waitFor(() => expect(s.received).toEqual([other]))
   })
+  it('does not paste a newer host copy after waiting in the control queue', async () => {
+    const s = await setup()
+    await vi.waitFor(() => expect(s.client.connected).toBe(true))
+    const gate = Promise.withResolvers<void>()
+    const viewer = s.service['viewers'].get(s.viewer.id)!
+    const wait = viewer.writes.send(async () => {}, gate.promise)
+    onTestFinished(() => gate.resolve())
+    await s.client.pasteImage(new Blob([sample()]))
+    await vi.waitFor(() => expect(s.images).toHaveLength(1))
+    s.held.image = null
+    gate.resolve()
+    await wait
+    await s.service['clipboard']!.enqueue(async () => {})
+    expect(pasteKeys(s)).toHaveLength(0)
+    expect(s.shown).not.toContainEqual({ type: 'clipboard.image', status: 'pasted', id: 1 })
+  })
   it('preserves a host copy between request and last chunk', async () => {
     const s = await setup()
     const hold = await holdChunk(s)

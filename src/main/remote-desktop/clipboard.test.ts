@@ -1,3 +1,4 @@
+import { clipFrame } from '@shared/remote-desktop-clip'
 import { randomFillSync } from 'node:crypto'
 import { imageInfo } from '@shared/remote-desktop-clip'
 import { convertToPng } from './clipboard-png'
@@ -98,10 +99,79 @@ describe('ClipboardShare', () => {
       async () => {},
     )
     clip.start()
+    share.noteInput({ kind: 'mouseButton', action: 'up', button: 'left' })
     await vi.advanceTimersByTimeAsync(1600)
     expect(send).toHaveBeenCalledExactlyOnceWith(viewer, clipboardParts(0, 'just copied')[0])
     clip.close()
   })
+  it.each(['same', 'changed', 'disconnect'])(
+    'keeps only the pending new host copy across an interrupted frame, %s',
+    async (state) => {
+      const first = Uint8Array.from(encodeBgraToPng(Uint8Array.of(0, 0, 0, 255), 1, 1))
+      const second = Uint8Array.from(encodeBgraToPng(Uint8Array.of(1, 0, 0, 255), 1, 1))
+      let stamp = 1
+      const share = new ClipboardShare(
+        {
+          read: async () => ({ kind: 'none' }),
+          write: async () => {},
+          sequence: async () => stamp,
+          readImage: async () => (stamp === 2 ? first : second),
+          writeImage: async () => {},
+        },
+        vi.fn(),
+      )
+      const viewer = {
+        viewerId: 'v',
+        clipboard: true,
+        mode: 'control',
+        caller: { via: 'direct' },
+        dataLaneControl: { id: 1 },
+        dataLaneVideo: { controlId: 1 },
+      } as unknown as Parameters<ClipboardShare['attach']>[0]
+      share.followViewer(viewer, vi.fn())
+      const open = (sink: Parameters<ClipboardShare['attach']>[2]) => {
+        const clip = share.attach(
+          viewer,
+          1,
+          sink,
+          () => {},
+          () => true,
+          async () => {},
+        )
+        clip.start()
+        return clip
+      }
+      const gate = Promise.withResolvers<void>()
+      const sink = {
+        clipReset: false,
+        close() {},
+        async write(b: Uint8Array) {
+          if (b[1] === 3) await gate.promise
+          if (b[1] === 4) {
+            sink.clipReset = state !== 'disconnect'
+            old.close()
+            gate.resolve()
+          }
+        },
+      }
+      const old = open(sink)
+      await vi.advanceTimersByTimeAsync(0)
+      stamp++
+      share.noteInput(COPY)
+      await vi.advanceTimersByTimeAsync(120)
+      old.link.read(clipFrame(2, 1))
+      await vi.advanceTimersByTimeAsync(10)
+      stamp++
+      share.noteInput(COPY)
+      await vi.advanceTimersByTimeAsync(120)
+      expect(viewer.clip).toBeUndefined()
+      if (state === 'changed') stamp++
+      const next = open({ write: async () => {}, close() {} })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(next.link.sending).toBe(state === 'same' ? second : undefined)
+      next.close()
+    },
+  )
   it('does not probe for screenshots without an image stream', async () => {
     const { clipboard, share } = await setUp()
     for (const code of ['KeyS', 'Digit3', 'Digit4', 'PrintScreen']) {

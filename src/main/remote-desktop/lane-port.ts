@@ -11,7 +11,7 @@ import type { RemoteDesktopHostToPluginControl, RemoteDesktopQuality } from '@sh
 
 /** Messages carried over a cross-process binary Data Lane bridge port (`remote-host` <-> `main`). */
 export type RemoteDesktopLanePortMessage =
-  | { type: 'lane.data'; data: Uint8Array }
+  | { type: 'lane.data'; data: Uint8Array; localOnly?: boolean }
   | { type: 'lane.written' }
   | { type: 'lane.clipSent'; id: number }
   | { type: 'lane.picture'; bytes: number }
@@ -29,10 +29,11 @@ export interface DataLaneOutputSink {
   delivery?: VideoDelivery
   picture?(bytes: number): void
   clipSent?(id: number): void
+  clipReset?: boolean
   media?: boolean
   limits?(quality: RemoteDesktopQuality): void
   side?(data: Uint8Array): void
-  write(data: Uint8Array): Promise<void>
+  write(data: Uint8Array, localOnly?: boolean): Promise<void>
   close(error?: PortError): void
   bufferedBytes?(): number
 }
@@ -148,13 +149,13 @@ export function connectLanePort(
       return pacing === 'media' && active?.current() ? sendSide : undefined
     },
     media,
-    write: async (data) => {
+    write: async (data, localOnly) => {
       if (closed) return
       if (media && !handshakeAckSent) pending.push(data)
       else if (waitForWrite)
         await new Promise<void>((resolve) => {
           writes.push(resolve)
-          port.send({ type: 'lane.data', data })
+          port.send({ type: 'lane.data', data, ...(localOnly ? { localOnly } : {}) })
         })
       else port.send({ type: 'lane.data', data })
     },
@@ -218,6 +219,7 @@ export function connectLanePort(
       reportedBufferedBytes = msg.bufferedBytes
       if (typeof msg.stalled === 'boolean') sink.delivery?.pressure(msg.stalled, msg.startedSeq)
     } else if (msg.type === 'lane.end' || msg.type === 'lane.close') {
+      sink.clipReset = msg.type === 'lane.close' && msg.error?.code === 'conflict'
       notifyClosed()
       if (waitForWrite && msg.type === 'lane.close') port.close()
     }

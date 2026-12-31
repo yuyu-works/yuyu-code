@@ -136,7 +136,7 @@ export function openRemoteDesktopBinaryViewer(
   }
 
   return {
-    writeClip(viewerId, data) {
+    writeClip(viewerId, data, localOnly) {
       return new Promise<void>((resolve, reject) => {
         if (closed || !port) return reject(new Error('Clipboard lane closed'))
         pending.set(++serial, (ok) =>
@@ -147,6 +147,7 @@ export function openRemoteDesktopBinaryViewer(
           viewerId,
           data,
           serial,
+          ...(localOnly ? { localOnly } : {}),
         } satisfies RemoteDesktopViewerOutbound)
       })
     },

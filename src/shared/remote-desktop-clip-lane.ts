@@ -11,7 +11,7 @@ export type ClipEvent = {
   data?: Uint8Array
 }
 
-export type ClipWrite = (viewerId: string, data: Uint8Array) => Promise<void>
+export type ClipWrite = (viewerId: string, data: Uint8Array, localOnly?: boolean) => Promise<void>
 
 // Both ends pass complete frames through here, including cancellation from another
 // process. Keep the guard next to the mux: it may still be waiting for credit or drain.
@@ -23,6 +23,7 @@ export async function writeClipFrame(
   stream: MuxStream,
   bytes: Uint8Array,
   progress?: (id: number) => void,
+  localOnly?: boolean,
 ): Promise<void> {
   if (bytes.length < 16) return stream.write(bytes)
   const id = new DataView(bytes.buffer, bytes.byteOffset).getUint32(4)
@@ -35,7 +36,8 @@ export async function writeClipFrame(
         return stream.cancel({ code: 'conflict', message: 'Interrupted clipboard frame' })
       }
     }
-    return stream.write(bytes)
+    if (!localOnly) return stream.write(bytes)
+    return
   }
   const item = { id, stop: new AbortController(), started: false, sent: 0, length: bytes.length }
   pending.set(stream, item)
@@ -140,7 +142,7 @@ export class ViewerClipLane {
       })
       .catch(() => this.close())
   }
-  async write(id: string, data: Uint8Array): Promise<void> {
+  async write(id: string, data: Uint8Array, localOnly?: boolean): Promise<void> {
     if (this.resetting) await this.resetting.promise
     if (
       !this.stream ||
@@ -152,7 +154,12 @@ export class ViewerClipLane {
       throw new Error('Clipboard stream unavailable')
     const stream = this.stream
     try {
-      await writeClipFrame(stream, data, (sent) => this.emit({ type: 'clip', viewerId: id, sent }))
+      await writeClipFrame(
+        stream,
+        data,
+        (sent) => this.emit({ type: 'clip', viewerId: id, sent }),
+        localOnly,
+      )
       if (this.resetting) await this.resetting.promise
     } catch (error) {
       if (this.stream !== stream) return

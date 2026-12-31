@@ -152,7 +152,7 @@ export interface IncomingClip {
 }
 
 interface ClipOptions {
-  write(bytes: Uint8Array): Promise<void>
+  write(bytes: Uint8Array, localOnly?: boolean): Promise<void>
   image(bytes: Uint8Array, offer: IncomingClip): Promise<void>
   nextId?(): number
   offered?(id: number): void
@@ -268,9 +268,9 @@ export class ClipTransfer {
     }
     if (kind === CANCEL) {
       const out = this.outgoing
-      // Also withdraw a write stuck in the local transport. The peer has already
-      // cleared that id and will not answer another cancellation.
-      if (out?.id === id && out.offset !== 0 && out.offset < out.bytes.length) this.cancel()
+      // A number may also belong to a new paste in the other direction. Never
+      // echo the peer's cancellation back across the wire.
+      if (out?.id === id && out.offset !== 0 && out.offset < out.bytes.length) this.stop(true)
       else if (this.incoming?.id === id || out?.id === id) this.clear()
       return
     }
@@ -363,10 +363,15 @@ export class ClipTransfer {
     if (notify) this.options.progress?.(null)
   }
   cancel(): void {
+    this.stop(false)
+  }
+  private stop(localOnly: boolean): void {
     const item = this.incoming ?? this.outgoing
     this.clear()
     if (item && !this.closed) {
-      const done = this.options.write(clipFrame(CANCEL, item.id)).catch(() => this.fail())
+      const done = this.options
+        .write(clipFrame(CANCEL, item.id), localOnly)
+        .catch(() => this.fail())
       this.withdrawn = done
       void done.then(() => {
         if (this.withdrawn === done) this.withdrawn = undefined

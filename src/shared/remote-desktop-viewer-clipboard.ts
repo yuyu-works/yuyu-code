@@ -82,7 +82,7 @@ export class ViewerClipboard {
         offered: () => {
           this.reading++
         },
-        write: async (bytes) => write(event.viewerId, bytes),
+        write: async (bytes, localOnly) => write(event.viewerId, bytes, localOnly),
         progress: (part) => this.progress(part),
         large: () => this.deps.say({ kind: 'large' }),
         failed: () => this.disconnect(),
