@@ -1309,6 +1309,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           customSkillUpserts.push({
             kind: 'custom',
             id: skillItem.id,
+            ...(upsert.expectedSkillDigest && { expectedSkillDigest: upsert.expectedSkillDigest }),
             name: skillItem.name,
             description: skillItem.description,
             agents: skillItem.agents === 'all' ? 'all' : [...skillItem.agents],
