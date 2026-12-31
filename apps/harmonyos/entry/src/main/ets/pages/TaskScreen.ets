@@ -2,7 +2,7 @@
 // cards or as a chart, and over them what waits for the user or a line to the step at work.
 
 import {
-  archivedRoot, currentWorkflowStep, phoneStepPick, saveStepNote, stepNoteKey, workflowLocaleName,
+  archivedRoot, currentWorkflowStep, phoneStepPick, saveStepNote, stepNoteKey, stepNoteSent, workflowLocaleName,
   workflowNoteSession, workflowSourceId, workflowStepDisplayName, DockPlace, effectiveSessionPinScope,
 } from '@yuyu/kit';
 import type {
@@ -1015,6 +1015,10 @@ export struct TaskScreen {
             },
             onDraftChange: (need: string, text: string): void => {
               saveStepNote(this.store.inboxNotes, this.stepNoteKeyFor(need), text);
+            },
+            onNoteGoes: (need: string, text: string): (() => void) => {
+              const key = this.stepNoteKeyFor(need);
+              return (): void => stepNoteSent(this.store.inboxNotes, key, text);
             },
             agentNameOf: (id: string): string => this.store.agentDisplayName(this.hostId, id),
             onReview: (roundId: string, approve: boolean, note?: string): Promise<boolean> => {

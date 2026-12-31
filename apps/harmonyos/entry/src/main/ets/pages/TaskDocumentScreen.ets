@@ -454,6 +454,8 @@ export struct TaskDocumentScreen {
       if (noteKey.length > 0) {
         stepNoteSent(this.store.inboxNotes, noteKey, sentNote);
         this.noteTouched = true;
+        // Left before the answer: the page below has already read the note again.
+        if (!this.opened) this.flushNoteRevision();
       }
       if (this.onReviewed !== undefined) this.onReviewed();
       this.onBack();

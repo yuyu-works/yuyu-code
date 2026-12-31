@@ -710,6 +710,7 @@ struct NeedTask {
       TaskDock({
         taskView: this.view, shownNeed: this.shown, hostId: this.item.hostId, hostOnline: this.item.hostOnline,
         busy: this.busy, palette: this.palette, lang: this.language, isDark: this.isDark,
+        notesRevision: this.store.workflowNoteRevision,
         readDraft: (need: string): string => this.store.inboxNotes.get(this.noteKey(need))?.text ?? '',
         onDraftChange: (need: string, text: string): void => this.saveNote(need, text),
         onReview: (round, approve, note) => this.answer(round, approve, '', note),

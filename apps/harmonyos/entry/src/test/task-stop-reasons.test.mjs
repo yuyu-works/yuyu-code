@@ -781,6 +781,66 @@ test('TaskScreen preserves step notes across step switches, page reopens, and fa
   }
 });
 
+test('a note that went is dropped from its own task and step, whatever the page shows by then', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const blocked = { kind: 'blocked', stepId: 'build', reason: { kind: 'tools', missing: ['mcp-git'] } };
+  const person = { kind: 'person', stepId: 'build', roundId: 'r2' };
+  const kept = store => [...store.inboxNotes.values()].map(({ text }) => text);
+  const type = (dock, text) => all(dock, 'TextInput')[0].onChange[0](text);
+  // A field reports the words it is given, too, which nobody typed.
+  const echo = dock => type(dock, dock.noteText);
+  const retry = async dock => {
+    controls(dock).find(c => c.label.includes('Retry step')).press();
+    await settle();
+  };
+
+  // Looked at another step and came back while the answer was in flight.
+  const steps = await screenWithNeeds([blocked, person], { holdReply: true });
+  t.mock.timers.tick(kit.OPEN_PAUSE_MS + 10);
+  type(steps.dock, 'use the new token');
+  await retry(steps.dock);
+  assert.equal(steps.sent.at(-1).params.note, 'use the new token');
+  steps.dock.stepByHand(1);
+  echo(steps.dock);
+  steps.dock.stepByHand(-1);
+  echo(steps.dock);
+  assert.equal(steps.dock.noteText, 'use the new token');
+  steps.pending[0]();
+  await settle();
+  assert.deepEqual(kept(steps.store), []);
+  assert.equal(steps.dock.noteText, '');
+
+  // Another step keeps what was typed there meanwhile.
+  const other = await screenWithNeeds([blocked, person], { holdReply: true });
+  t.mock.timers.tick(kit.OPEN_PAUSE_MS + 10);
+  type(other.dock, 'sent');
+  await retry(other.dock);
+  other.dock.stepByHand(1);
+  type(other.dock, 'for the person step');
+  other.pending[0]();
+  await settle();
+  assert.deepEqual(kept(other.store), ['for the person step']);
+  assert.equal(other.dock.noteText, 'for the person step');
+
+  // Moved on to another task, which waits on a step of the same name.
+  const tasks = await screenWithNeeds([blocked], { holdReply: true });
+  tasks.store.taskViews['h1/t2'] = parseTaskView({ ...rawTask([blocked]), id: 't2' }, 'h1', 'Mac');
+  t.mock.timers.tick(kit.OPEN_PAUSE_MS + 10);
+  type(tasks.dock, 'sent');
+  await retry(tasks.dock);
+  tasks.screen.taskId = 't2';
+  const second = mountedComponent(tasks.screen, TaskDock);
+  assert.equal(second.noteText, '');
+  type(second, 'for the other task');
+  tasks.pending[0]();
+  await settle();
+  assert.deepEqual(kept(tasks.store), ['for the other task']);
+  assert.equal(second.noteText, 'for the other task');
+  tasks.store.taskViews['h1/t1'] = parseTaskView(rawTask([blocked]), 'h1', 'Mac');
+  tasks.screen.taskId = 't1';
+  assert.equal(mountedComponent(tasks.screen, TaskDock).noteText, '');
+});
+
 test('TaskDock and TaskDocumentScreen share review notes, survive failure, sync on close, and do not resend sent notes', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const reviewNeed = { kind: 'review', stepId: 'plan', roundId: 'r1' };
@@ -806,6 +866,7 @@ test('TaskDock and TaskDocumentScreen share review notes, survive failure, sync 
 
   const reviews = [];
   let failReview = true;
+  let holdReview;
   let reviewReturnsNeeds = [reviewNeed];
   const link = store.connections.get('h1');
   link.send = async raw => {
@@ -826,6 +887,7 @@ test('TaskDock and TaskDocumentScreen share review notes, survive failure, sync 
     }
     if (req.method === 'tasks.review') {
       reviews.push(req);
+      await holdReview;
       if (failReview) {
         return client.receive({
           type: 'response',
@@ -913,4 +975,19 @@ test('TaskDock and TaskDocumentScreen share review notes, survive failure, sync 
   await settle();
   assert.equal(reviews.length, 3);
   assert.equal(reviews[2].params.note, undefined);
+
+  // A page left before its answer went still tells the dock once it did.
+  all(dockAfter, 'TextInput')[0].onChange[0]('Last words');
+  const gate = Promise.withResolvers();
+  holdReview = gate.promise;
+  const doc3 = openDoc();
+  await settle();
+  t.mock.timers.tick(kit.OPEN_PAUSE_MS + 10);
+  controls(doc3).find(c => c.label.includes('Send back')).press();
+  await settle();
+  doc3.aboutToDisappear();
+  assert.equal(mountedComponent(screen, TaskDock).noteText, 'Last words');
+  gate.resolve();
+  await settle();
+  assert.equal(mountedComponent(screen, TaskDock).noteText, '');
 });
