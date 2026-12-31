@@ -640,9 +640,9 @@
     },
     "apps/harmonyos/yuyu_kit/src/main/ets/model/PermissionTarget.ts": {
       "reads": {
-        "permission.title": 8
+        "permission.title": 9
       },
-      "reason": "Reviewed across all four platforms in #2227."
+      "reason": "Reviewed across all four platforms in #2227. Overview also checks the original title for controls and width without displaying it."
     },
     "apps/harmonyos/yuyu_kit/src/main/ets/model/PersonalAgentJobs.ts": {
       "reads": {

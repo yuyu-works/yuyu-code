@@ -51,9 +51,9 @@ export function overviewAnswerTarget(item: NeedItem, filter: string | null, allo
   const permission = request?.entry?.permission;
   const session = item.sessionId;
   if (!item.hostOnline || !item.hostId || !item.id || !session || !session.startsWith(item.hostId + '/') ||
-    (filter && item.hostId !== filter) || (item.kind !== 'session' && item.kind !== 'routine_run') ||
+    (filter && item.hostId !== filter) || item.kind !== 'session' || item.session?.origin === 'routine' ||
     item.session?.origin === 'bot_main' || item.session?.origin === 'bot_work' || item.session?.bot ||
-    item.botId || item.botWork || item.botHomeHostId || item.routine?.botId ||
+    item.botId || item.botWork || item.botHomeHostId ||
     request?.kind !== 'permission' || !request.id || request.asks || request.entry?.botWorkRequest || !permission ||
     !permission.sessionId || (permission.sessionId !== session && item.hostId + '/' + permission.sessionId !== session) ||
     !permission.requestId || !permission.requestId.trim() || permission.resolvedOptionId !== undefined ||

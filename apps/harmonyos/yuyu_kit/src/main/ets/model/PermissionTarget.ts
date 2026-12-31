@@ -742,18 +742,15 @@ function legacyTargetLine(target: PermissionTarget, legacyTitle: string): string
   return `${line} · ${detailLine(target.detail)}`;
 }
 
-// Count full-width characters and emoji as two columns, including surrogate pairs.
+// Check the original input before the one-line preview normalizes whitespace.
+const OVERVIEW_CONTROL = /[\p{Cc}\p{Cf}\u2028\u2029]/u;
+
 function overviewColumns(text: string): number {
   let width = 0;
   for (let i = 0; i < text.length && width <= TARGET_LINE_UNITS; i++) {
     const c = text.codePointAt(i) ?? 0;
     if (c > 0xffff) i++;
-    const wide = (c >= 0x1100 && c <= 0x115f) || (c >= 0x2e80 && c <= 0xa4cf) ||
-      (c >= 0xa960 && c <= 0xa97f) || (c >= 0xac00 && c <= 0xd7a3) || (c >= 0xf900 && c <= 0xfaff) ||
-      (c >= 0xfe10 && c <= 0xfe19) || (c >= 0xfe30 && c <= 0xfe6f) || (c >= 0xff01 && c <= 0xff60) ||
-      (c >= 0xffe0 && c <= 0xffe6) || (c >= 0x16fe0 && c <= 0x18dff) || (c >= 0x1aff0 && c <= 0x1b2ff) ||
-      (c >= 0x1f000 && c <= 0x3fffd);
-    width += wide ? 2 : 1;
+    width += (c >= 0x20 && c <= 0x7e) || (c >= 0xa0 && c <= 0x24f) ? 1 : 2;
   }
   return width;
 }
@@ -768,8 +765,15 @@ export function permissionFitsLine(
   if (permission.mustAsk || permission.commandInput !== undefined || !permissionArrivedWhole(permission)) return false;
   const target = permissionTarget(permission, folder);
   if (target.missing || target.inputMissing) return false;
-  if (layout === 'overview' && (permission.description || permission.summary ||
-    target.detail.length > 0 || target.text.includes(' '.repeat(16)))) return false;
+  if (layout === 'overview') {
+    const original = target.kind === 'tool' ? permission.title : target.text;
+    if (permission.description || permission.summary || target.detail.length > 0 || target.text.includes(' '.repeat(16)) ||
+      OVERVIEW_CONTROL.test(permission.rawInput ?? '') || OVERVIEW_CONTROL.test(permission.command ?? '') ||
+      OVERVIEW_CONTROL.test(permission.filePath ?? '') || permission.locationPaths?.some(path => OVERVIEW_CONTROL.test(path)) ||
+      OVERVIEW_CONTROL.test(original) || overviewColumns(original) > TARGET_LINE_UNITS) return false;
+    if (original !== target.text && (OVERVIEW_CONTROL.test(target.text) ||
+      overviewColumns(target.text) > TARGET_LINE_UNITS)) return false;
+  }
   const measure = layout === 'overview' ? overviewColumns : widthUnits;
   const text = lineSource(target.text);
   if (target.kind === 'command' && SEVERAL_STEPS.test(text)) return false;

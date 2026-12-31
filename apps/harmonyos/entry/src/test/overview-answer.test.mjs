@@ -551,17 +551,82 @@ test('Overview checks the wire question, label and options before offering a sec
   assert.equal(shows({}, { commandPreview: 'ls' }), false)
 })
 
-test('Overview excludes forwarded Bot work and linked routine runs', () => {
-  const { scope, rows } = fixture()
+function commandRequest(line) {
+  return decodedRequest(
+    { title: 'Run', toolKind: 'execute', locations: [], rawInput: line },
+    { risky: false },
+  )
+}
+
+test('Overview counts the original command in columns before showing the menu', () => {
+  for (const [line, expected] of [
+    ['x'.repeat(58) + '\u2705', true],
+    ['x'.repeat(59) + '\u2705', false],
+    ['x'.repeat(59) + '\u024f', true],
+    ['x'.repeat(59) + '\u0250', false],
+    ['宽'.repeat(30), true],
+    ['宽'.repeat(31), false],
+    ['x'.repeat(60) + ' ', false],
+  ]) {
+    const { page } = fixture('en', true, (rows) => {
+      rows[2].request = commandRequest(line)
+    })
+    assert.equal(offered(page), expected, JSON.stringify(line))
+  }
+})
+
+test('Overview rejects line breaks, tabs and controls before trimming the command', () => {
+  for (const line of ['\nls', 'ls\n', 'ls\t-a', 'ls\u0007', 'ls\u0085', 'ls\u2028']) {
+    const { page } = fixture('en', true, (rows) => {
+      rows[2].request = commandRequest(line)
+    })
+    assert.equal(offered(page), false, JSON.stringify(line))
+  }
+})
+
+test('Overview skips a command that grew from 60 to 61 columns during confirmation', async () => {
+  const { select, press, alerts, rows, sent } = fixture('en', true, (items) => {
+    items[2].request = commandRequest('x'.repeat(58) + '\u2705')
+  })
+  select()
+  press('Allow once')
+  rows[2].request = commandRequest('x'.repeat(59) + '\u2705')
+  alerts[0].secondaryButton.action()
+  await tick()
+  assert.deepEqual(sent, [answer('a', 'yes')])
+})
+
+test('Overview excludes routine runs with or without a Bot and sessions started by routines', () => {
+  const { scope, rows, store, page } = fixture()
   const second = rows[2]
+  for (const routine of [{}, { botId: 'bot' }]) {
+    assert.equal(
+      scope.overviewAnswerTarget({ ...second, kind: 'routine_run', routine }, null, true),
+      undefined,
+    )
+  }
   assert.equal(
-    scope.overviewAnswerTarget(
-      { ...second, kind: 'routine_run', routine: { botId: 'bot' } },
-      null,
-      true,
-    ),
+    scope.overviewAnswerTarget({ ...second, session: { origin: 'routine' } }, null, false),
     undefined,
   )
+  store.sessions = store.sessions.map((s) => (s.hostId === 'b' ? { ...s, origin: 'routine' } : s))
+  page.sync()
+  assert.equal(offered(page), false)
+})
+
+test('Overview rechecks routine origin before sending each confirmed answer', async () => {
+  const { select, press, store, alerts, sent } = fixture()
+  select()
+  press('Allow once')
+  store.sessions = store.sessions.map((s) => (s.hostId === 'b' ? { ...s, origin: 'routine' } : s))
+  alerts[0].secondaryButton.action()
+  await tick()
+  assert.deepEqual(sent, [answer('a', 'yes')])
+})
+
+test('Overview excludes forwarded Bot work', () => {
+  const { scope, rows } = fixture()
+  const second = rows[2]
   assert.equal(scope.overviewAnswerTarget({ ...second, kind: 'bot_work' }, null, false), undefined)
   assert.equal(
     scope.overviewAnswerTarget(
