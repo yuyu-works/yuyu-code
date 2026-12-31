@@ -1116,6 +1116,6 @@ test('external mouse omits click counts when the host does not count clicks', t 
   wait(30);
   g.mouse(center, 'left', false);
   const buttons = events.filter(e => e.kind === 'mouseButton');
-  assert.equal(buttons.length, 4);
+  assert.deepEqual(buttons.map(e => e.action), ['down', 'up', 'down', 'up', 'doubleClick']);
   assert.ok(buttons.every(e => e.clicks === undefined));
 });

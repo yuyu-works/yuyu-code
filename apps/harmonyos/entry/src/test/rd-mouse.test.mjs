@@ -146,6 +146,61 @@ test('three buttons release independently on drag, unplug and control loss, even
   assert.equal(g.mouseOver, false);
 });
 
+test('an old Mac gets each left press and release, then a doubleClick on every even release', t => {
+  const { g, wait, buttons } = fixture(t, false, false);
+  g.mac = true;
+  const pair = ['down', 'up', 'down', 'up', 'doubleClick'];
+  for (let i = 0; i < 5; i++) {
+    for (const point of [a, { x: a.x + 4, y: a.y }]) {
+      g.mouse(point, 'left', true);
+      g.mouse(point, 'left', false);
+      wait(100);
+    }
+    assert.deepEqual(buttons().slice(i * pair.length).map(e => e.action), pair);
+    assert.deepEqual(buttons().at(-1), { ...buttons().at(-2), action: 'doubleClick' });
+    assert.ok(Math.abs(buttons().at(-1).x * 400 - a.x - 4) < 1e-6);
+  }
+  assert.ok(buttons().every(e => e.button === 'left' && !('clicks' in e)));
+  assert.deepEqual(buttons().map(sanitizeRemoteDesktopInputEvent), buttons());
+});
+
+test('dragging back, changing buttons, scrolling or missing the click window breaks an old Mac pair', t => {
+  const { g, wait, buttons } = fixture(t, false, false);
+  g.mac = true;
+  const click = (button = 'left', point = a) => {
+    g.mouse(point, button, true);
+    g.mouse(point, button, false);
+  };
+  for (const interrupt of [
+    () => { g.mouse(a, 'left', true); g.mouse(b); g.mouse(a, 'left', false); },
+    () => { click('right'); click('right'); },
+    () => { click('middle'); click('middle'); },
+    () => g.wheel(a, 0, 1),
+    () => wait(501),
+    () => click('left', { x: a.x + 5, y: a.y }),
+  ]) {
+    click();
+    wait(80);
+    interrupt();
+    click();
+    wait(501);
+  }
+  assert.ok(buttons().every(e => ['down', 'up'].includes(e.action) && !('clicks' in e)));
+});
+
+test('a host with input.clicks gets only the counted presses and releases', t => {
+  const { g, wait, buttons } = fixture(t);
+  g.mac = true;
+  const expected = [];
+  for (let i = 1; i <= 10; i++) {
+    g.mouse(a, 'left', true);
+    g.mouse(a, 'left', false);
+    expected.push(['down', Math.min(i, 9)], ['up', Math.min(i, 9)]);
+    wait(100);
+  }
+  assert.deepEqual(buttons().map(e => [e.action, e.clicks]), expected);
+});
+
 test('a hardware modifier belongs to its key and a pointer-only modifier brackets just the wheel', t => {
   const { g, sent, buttons } = fixture(t);
   g.mac = true;

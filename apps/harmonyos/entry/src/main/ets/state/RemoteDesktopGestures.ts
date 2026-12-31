@@ -486,6 +486,9 @@ export class RemoteDesktopGestures {
     if (button && !down && (device !== this.mouseDevice || !this.hardware.has(button))) return;
     if (!button && this.ignoreEcho && this.mouseDevice === device && this.lastMouse &&
         distance(this.lastMouse, point) < 0.5) return;
+    // A drag can return to its starting point before the button comes up.
+    if (!this.counts && this.mouseClick && device === this.mouseDevice &&
+      distance(this.mouseClick.at, point) > MOUSE_ROW_DISTANCE) this.mouseClick = undefined;
     // A second button can change during a drag without another press
     // callback. Never begin a drag from a hover over a new target.
     const snapshot = device === this.mouseDevice && this.hardware.size ? pressed : undefined;
@@ -493,6 +496,7 @@ export class RemoteDesktopGestures {
       for (const held of Array.from(this.hardware)) {
         if (snapshot.includes(held)) continue;
         this.hardware.delete(held);
+        if (!this.counts) this.mouseClick = undefined;
         this.button(held, 'up');
       }
     }
@@ -511,6 +515,9 @@ export class RemoteDesktopGestures {
     if (!down) {
       this.hardware.delete(button);
       this.button(button, 'up');
+      if (!this.counts && button === 'left' && this.mouseClick && this.mouseClick.count % 2 === 0) {
+        this.button(button, 'doubleClick', 0, false, desktopMouseModifiers(this.keys.pressedCodes(), flags, this.mac));
+      }
       return;
     }
     this.mouseDown(point, button, flags);
@@ -520,7 +527,8 @@ export class RemoteDesktopGestures {
     if (this.hardware.has(button)) return;
     this.hardware.add(button);
     const modifiers = desktopMouseModifiers(this.keys.pressedCodes(), flags, this.mac);
-    if (!this.counts) {
+    if (!this.counts && (button !== 'left' || this.hardware.size > 1)) {
+      this.mouseClick = undefined;
       this.button(button, 'down', 0, false, modifiers);
       return;
     }
@@ -529,14 +537,16 @@ export class RemoteDesktopGestures {
     const follows = prev !== undefined && prev.button === button &&
       now >= prev.time && now - prev.time <= BUTTON_ROW &&
       distance(prev.at, point) <= MOUSE_ROW_DISTANCE;
-    const count = follows ? Math.min(REMOTE_DESKTOP_MAX_CLICKS, prev.count + 1) : 1;
+    const count = follows ? prev.count + 1 : 1;
     this.mouseClick = {
       button,
       at: follows ? prev.at : { x: point.x, y: point.y },
       time: now,
       count,
     };
-    this.button(button, 'down', count, follows, modifiers);
+    // Only the wire count is capped. Legacy hosts still need every even release.
+    this.button(button, 'down', this.counts ? Math.min(REMOTE_DESKTOP_MAX_CLICKS, count) : 0,
+      this.counts && follows, modifiers);
   }
 
   wheel(point: TrackpadPoint, deltaX: number, deltaY: number, device = -1,
