@@ -27,6 +27,36 @@ import {
   RELAY_URL,
 } from '../../../yuyu_kit/src/main/ets/index.ts';
 
+test('custom proxy exceptions can be cleared and untouched fields follow the latest computer settings', async () => {
+  const { HostDiagnosticsPage } = load('pages/HostDiagnosticsPage.ets', {
+    ...load('theme/HostAdminStrings.ets'), scaledFont: n => n, MONO_FONT_FAMILY: 'mono', showAppToast() {},
+  });
+  const writes = [];
+  const proxy = { mode: 'custom', url: 'http://local', noProxy: 'localhost', applyToBrowser: true };
+  const store = {
+    hostSettingsByHost: { a: { proxy } }, textSizeIndex: 2, loadHostAdminCore: async () => {},
+    updateHostSettingsPatch: async (host, patch) => { writes.push([host, encodeHostSettingsPatch(patch).proxy]); },
+  };
+  const page = open(HostDiagnosticsPage, { store, hostId: 'a', palette: {}, strings: { language: 'en' } });
+  await noticeTick();
+  assert.match(textOn(page), /Not through the proxy/);
+  const inputs = () => all(page, 'TextInput');
+  assert.equal(page.proxyExceptions(), 'localhost');
+  inputs()[0].onChange[0](' http://next ');
+  proxy.noProxy = 'changed';
+  await page.saveProxyUrl();
+  assert.deepEqual(writes[0], ['a', { ...proxy, url: 'http://next' }]);
+  page.strings = { language: 'zh-CN' };
+  assert.match(textOn(page), /不经过代理/);
+  inputs()[1].onChange[0]('   ');
+  proxy.url = 'http://latest';
+  await page.saveProxyUrl();
+  assert.deepEqual(writes[1], ['a', { ...proxy, noProxy: '' }]);
+  inputs()[1].onChange[0](' localhost, .internal ');
+  await page.saveProxyUrl();
+  assert.equal(writes[2][1].noProxy, 'localhost, .internal');
+});
+
 test('LiveSessions parses image-refs, decodes sessions.blob base64url, and hydrates tool-digests via sessions.entry', () => {
   const wire = new LiveSessions('h1', 'Mac');
   const [, openReq] = wire.openSession('s1');
