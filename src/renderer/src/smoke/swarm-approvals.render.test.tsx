@@ -316,6 +316,66 @@ describe('Swarm member approval binding', () => {
     }
   })
 
+  it.each(['sessionId', 'conversationId'])(
+    'rejects a worker using the coordinator %s',
+    async (field) => {
+      const tool = makeTool({})
+      seedSwarm({})
+      const sessions = useSessionsStore.getState()
+      const root = sessions.byId[COORD_ID]!
+      sessions.upsertMany([{ ...root, permissionCount: 1 }])
+      const state = useThreadsStore.getState().replicas[COORD_ID]!.state!
+      state.byId[tool.id] = tool
+      state.order = [tool.id]
+      const snapshot = state.session.swarm!
+      const member = snapshot.members[1]!
+      snapshot.members = [member]
+      if (field === 'sessionId') {
+        member.sessionId = COORD_ID
+        member.conversationId = ''
+      } else {
+        delete member.sessionId
+        if (!root.acpSessionId) throw new Error('Missing coordinator conversation')
+        member.conversationId = root.acpSessionId
+      }
+      const { result } = renderHook(() => useSwarmApprovals(COORD_ID, snapshot))
+      const open = vi.fn()
+      await answerSwarmApproval(
+        {
+          memberName: member.name,
+          sessionId: COORD_ID,
+          entryId: tool.id,
+          requestId: tool.permission!.requestId,
+          title: tool.title,
+          requestedAt: 1,
+          approveOptionId: 'once',
+          rejectOptionId: 'deny',
+        },
+        true,
+        COORD_ID,
+        open,
+      )
+      expect.soft(answers).toEqual([])
+      expect.soft(open).toHaveBeenCalledOnce()
+      expect.soft(result.current.approvals).toEqual([])
+      expect(resolveMemberSessionId(member, COORD_ID, useSessionsStore.getState().byId)).toBeNull()
+    },
+  )
+
+  it('rejects a child carrying the coordinator conversation even with its own session ID', () => {
+    seedSwarm({})
+    const { byId } = useSessionsStore.getState()
+    const conversationId = byId[COORD_ID]!.acpSessionId
+    if (!conversationId) throw new Error('Missing coordinator conversation')
+    const worker = { ...byId[WORKER_ID]!, acpSessionId: conversationId }
+    expect(
+      resolveMemberSessionId({ ...makeSnapshot().members[1]!, conversationId }, COORD_ID, {
+        ...byId,
+        [WORKER_ID]: worker,
+      }),
+    ).toBeNull()
+  })
+
   it('uses only the unique worker on this host under this coordinator', () => {
     seedSwarm({ [WORKER_ID]: [makeTool({})] })
     const { byId } = useSessionsStore.getState()

@@ -85,7 +85,12 @@ export function resolveMemberSessionId(
   if (!nameKey) return null
   const host = hostOfSession(coordinator)
   const matches = (summary: SessionSummary | undefined): boolean => {
-    if (!summary || (member.conversationId && summary.acpSessionId !== member.conversationId))
+    if (
+      !summary ||
+      summary.id === coordinatorSessionId ||
+      (summary.acpSessionId && summary.acpSessionId === coordinator.acpSessionId) ||
+      (member.conversationId && summary.acpSessionId !== member.conversationId)
+    )
       return false
     const replica = replicas[summary.id]
     const info = replica?.state?.session.subagent?.swarmMember
