@@ -116,13 +116,13 @@ export class DesktopListening {
   }
 
   private playbackFailed(): void {
-    this.ended('audio_failed', false);
+    if (this.receiving) this.ended('audio_failed');
   }
 
-  private ended(code?: DesktopAudioError, remote = true): void {
+  private ended(code?: DesktopAudioError): void {
     if (!this.wanted || !this.session.canListen) return;
     this.release();
-    if (remote && code === 'audio_failed' && !this.retried) {
+    if (code === 'audio_failed' && !this.retried) {
       this.retried = true;
       this.retry = setTimeout(() => {
         this.retry = undefined;

@@ -29,7 +29,7 @@ async function untilCancelled(write) {
 async function desktop(t, {
   hostId = 'one', saved = new Map(), choices = new DesktopChoices(), retry = false,
   capabilities = ['audio.listen'], supported = () => true, mode = 'control',
-  node, route = node ? 'rdRelay' : 'direct', early = false, output = true, system,
+  node, route = node ? 'rdRelay' : 'direct', early = false, asleep = false, output = true, system,
 } = {}) {
   const f = { opens: [], controls: [], frames: [], players: [], notices: [], upstream: [], held: [], peak: 0 };
   const decoder = new RemoteDesktopControlDecoder();
@@ -92,9 +92,17 @@ async function desktop(t, {
   f.channels = () => f.opens.map(open => open.target.channel);
   f.playing = () => f.players.filter(player => player.active && !player.closed);
   f.controlMessage = message => f.control.write(encodeRemoteDesktopControlMessage(message));
-  f.ready = caps => f.controlMessage({
-    type: 'session.ready', viewerId: f.id, mode, activeDisplayIndex: 0, displays, capabilities: caps ?? undefined,
-  });
+  f.ready = caps => {
+    const ready = {
+      type: 'session.ready', viewerId: f.id, mode, activeDisplayIndex: 0, displays, capabilities: caps ?? undefined,
+    };
+    if (!asleep) return f.controlMessage(ready);
+    // Keep the notice with ready so both can arrive before open() returns.
+    return f.control.write(Buffer.concat([
+      encodeRemoteDesktopControlMessage(ready),
+      encodeRemoteDesktopControlMessage({ type: 'notice', viewerId: f.id, code: 'display_asleep' }),
+    ]));
+  };
   f.draw = async (displayIndex = 0) => {
     const seq = f.frames.length + 1;
     await f.video.write(encodeRemoteDesktopVideoFrame({
@@ -176,7 +184,7 @@ async function desktop(t, {
       systemDateTime: { getUptime: view.nowMs, TimeType: {} }, showAppToast: text => f.notices.push(text),
     });
     const store = { hostById: () => ({ name: 'Test' }), hostPlugins: () => [], desktopConnection: () => binding };
-    f.stage = open(DesktopStage, { store, hostId, language: 'en', palette: {}, phone: true });
+    f.stage = open(DesktopStage, { store, hostId, language: 'en', palette: {}, phone: true, choices, retry });
     f.stage.build = () => f.stage.Panel();
     f.viewer = f.stage.viewer;
     Object.defineProperty(f, 'state', { get: () => f.stage.info });
@@ -188,7 +196,8 @@ async function desktop(t, {
   }
   dial.mock.restore();
   if (!early) await f.ready(capabilities);
-  await f.draw();
+  if (asleep) await setImmediate();
+  else await f.draw();
   assert.equal(f.state.route, route);
   assert.equal(f.opens[1].meta.viewerId, f.id);
   if (node) assert.equal(f.id, phone.nodeViewerId);
@@ -294,6 +303,65 @@ test('audio returns receive credit and stale player failures cannot stop a repla
   assert.equal(f.opens.length, 4);
   f.check(false);
 });
+
+for (const second of ['local', 'remote']) {
+  test(`empty PCM retries after one second and a second ${second} failure exhausts that retry`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+    const system = soundSystem();
+    const f = await desktop(t, { system });
+    soundTile(f.stage).onClick[0]();
+    await setImmediate();
+    const first = system.decoders[0];
+    // Hold the real packet's completion until after the mux has acknowledged the write.
+    let submitted;
+    first.submit = (seq, flags, arrival) => { submitted = [seq, flags, arrival]; return true; };
+    await f.sendVector('single');
+    assert.deepEqual(submitted, [0, 0, 3456]);
+    const fail = () => first.output(...submitted, new Int16Array());
+    fail();
+    await setImmediate();
+    assert.ok(first.closed && f.sound.closed);
+    assert.equal(system.renderers[0].state, 5);
+    const selected = on => {
+      assert.equal(soundTile(f.stage).accessibilitySelected[0], on);
+      assert.equal(system.output().load('one'), on);
+    };
+    selected(true);
+    assert.deepEqual(f.notices, []);
+    await f.draw();
+    await f.checkInput();
+    t.mock.timers.tick(999);
+    await setImmediate();
+    assert.deepEqual(f.channels(), [...pair, 'rd/audio']);
+    selected(true);
+    assert.deepEqual(f.notices, []);
+    t.mock.timers.tick(1);
+    await setImmediate();
+    const retried = [...pair, 'rd/audio', 'rd/audio'];
+    assert.deepEqual(f.channels(), retried);
+    assert.equal(system.renderers[1].state, 2);
+    fail(); // A late completion from the closed decoder must not consume the new stream.
+    await setImmediate();
+    assert.equal(f.sound.closed, false);
+    selected(true);
+    assert.deepEqual(f.notices, []);
+    if (second === 'local') {
+      system.decoders[1].submit = () => false;
+      const packet = vectors.cases.find(c => c.name === 'single').chunks[0];
+      await untilCancelled(f.sound.write(Buffer.from(packet, 'hex')));
+    } else await f.sound.cancel(reason('audio_failed'));
+    await setImmediate();
+    assert.ok(system.decoders[1].closed && f.sound.closed);
+    assert.equal(system.renderers[1].state, 5);
+    selected(false);
+    t.mock.timers.tick(10000);
+    await setImmediate();
+    assert.deepEqual(f.channels(), retried);
+    assert.deepEqual(f.notices, ['The sound stopped. Tap to try again']);
+    await f.draw();
+    await f.checkInput();
+  });
+}
 
 for (const code of ['audio_denied', 'audio_unsupported', 'audio_failed']) {
   for (const when of ['refused', 'cancelled']) {
@@ -461,6 +529,67 @@ for (const on of [true, false]) {
       if (!on) assert.deepEqual(session.channels(), pair);
     }
   });
+}
+
+for (const mode of ['view', 'control']) {
+  for (const on of [false, true]) {
+    test(`a sleeping ${mode} desktop restores Sound ${on ? 'on' : 'off'} before the first picture`, async t => {
+      t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+      const system = soundSystem();
+      const choices = new DesktopChoices();
+      let previous = await desktop(t, { system, mode, choices });
+      if (on) {
+        soundTile(previous.stage).onClick[0]();
+        await setImmediate();
+      }
+      for (const early of [true, false]) {
+        previous.stage.foreground = false;
+        previous.stage.checkVisibility();
+        await setImmediate();
+        assert.equal(previous.state.phase, 'stopped');
+        if (on) assert.ok(previous.sound.closed);
+        const route = early ? 'p2p' : 'rdRelay';
+        const f = await desktop(t, {
+          system, mode, choices, route, node: early ? undefined : { id: 'next' }, early, retry: true, asleep: true,
+        });
+        assert.notEqual(f.id, previous.id);
+        const channels = on ? [...pair, 'rd/audio'] : pair;
+        const checkSound = () => {
+          assert.equal(soundTile(f.stage).accessibilitySelected[0], on);
+          assert.deepEqual(f.channels(), channels);
+          if (on) {
+            assert.deepEqual(f.opens[2].meta, { ...vectors.meta, viewerId: f.id });
+            assert.equal(f.sound.closed, false);
+            assert.equal(system.renderers.at(-1).state, 2);
+          }
+          assert.deepEqual(f.notices, []);
+        };
+        checkSound();
+        t.mock.timers.tick(16000);
+        await setImmediate();
+        assert.equal(f.state.phase, 'live');
+        assert.equal(f.state.notice, 'display_asleep');
+        assert.equal(f.state.control, mode === 'control');
+        assert.deepEqual(f.frames, []);
+        assert.equal(choices.lastRoute, previous.state.route);
+        checkSound();
+        const text = { kind: 'text', text: 'hidden' };
+        const inputs = () => f.controls.filter(m => m.type === 'input').map(m => m.event);
+        f.viewer.input(move);
+        f.viewer.input(text);
+        await setImmediate();
+        assert.deepEqual(inputs(), mode === 'control' ? [move] : []);
+        await f.draw();
+        assert.equal(f.state.notice, '');
+        assert.equal(choices.lastRoute, route);
+        checkSound();
+        f.viewer.input(text);
+        await setImmediate();
+        assert.deepEqual(inputs(), mode === 'control' ? [move, text] : []);
+        previous = f;
+      }
+    });
+  }
 }
 
 test('voice and exclusive audio must both finish before listening resumes', async t => {
