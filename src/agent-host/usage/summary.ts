@@ -37,41 +37,109 @@ export type PricedBucket = [
   saved: number,
 ]
 
-function parts(row: PricedBucket, byModel: boolean): TokenParts {
-  const sum: TokenParts = {
-    requests: row[6],
-    turns: byModel ? row[9] : row[8],
-    input: row[10],
-    output: row[11],
-    reasoning: row[12],
-    cacheRead: row[13],
-    cacheWrite: row[14],
-    cost: row[15],
-    unpricedTokens: row[16],
-    cacheSaved: row[17],
+// Match SQLite SUM's compensated addition inside each original GROUP BY. Across groups
+// the old host added the rounded subtotals in key order. Both steps matter on the wire.
+class Amount {
+  private sum = 0
+  private correction = 0
+
+  add(n: number): void {
+    const sum = this.sum
+    const next = sum + n
+    this.correction += Math.abs(sum) >= Math.abs(n) ? sum - next + n : n - next + sum
+    this.sum = next
   }
-  if (row[7]) sum.unknownRequests = row[7]
-  const currency = row[5]
-  if (currency !== DOLLARS)
-    sum.currencies = [{ ...sum, currency, cost: row[18], cacheSaved: row[19], unpricedTokens: 0 }]
-  return sum
+
+  value(): number {
+    return this.sum + this.correction
+  }
 }
 
-// The common one-currency case needs no per-field lookup or currency array.
-function add(sum: TokenParts, value: TokenParts): void {
-  if (sum.currencies || value.currencies) return addUsageParts(sum, value)
-  sum.input += value.input
-  sum.output += value.output
-  sum.reasoning += value.reasoning
-  sum.cacheRead += value.cacheRead
-  sum.cacheWrite += value.cacheWrite
-  sum.requests += value.requests
-  if (value.unknownRequests)
-    sum.unknownRequests = (sum.unknownRequests ?? 0) + value.unknownRequests
-  sum.turns += value.turns
-  if (value.cost !== null) sum.cost = (sum.cost ?? 0) + value.cost
-  sum.cacheSaved += value.cacheSaved
-  sum.unpricedTokens += value.unpricedTokens
+class Group {
+  private readonly cost = new Amount()
+  private readonly saved = new Amount()
+  private readonly foreign: { cost: Amount; saved: Amount } | null
+  private priced = false
+  private readonly parts: TokenParts = {
+    requests: 0,
+    turns: 0,
+    input: 0,
+    output: 0,
+    reasoning: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    cost: null,
+    unpricedTokens: 0,
+    cacheSaved: 0,
+  }
+
+  constructor(
+    readonly agentId: AgentId,
+    readonly currency: string,
+    readonly name: string,
+  ) {
+    this.foreign = currency === DOLLARS ? null : { cost: new Amount(), saved: new Amount() }
+  }
+
+  add(row: PricedBucket, byModel: boolean): void {
+    const sum = this.parts
+    sum.requests += row[6]
+    if (row[7]) sum.unknownRequests = (sum.unknownRequests ?? 0) + row[7]
+    sum.turns += byModel ? row[9] : row[8]
+    sum.input += row[10]
+    sum.output += row[11]
+    sum.reasoning += row[12]
+    sum.cacheRead += row[13]
+    sum.cacheWrite += row[14]
+    if (row[15] !== null) {
+      this.cost.add(row[15])
+      this.priced = true
+    }
+    sum.unpricedTokens += row[16]
+    this.saved.add(row[17])
+    if (this.foreign) {
+      this.foreign.cost.add(row[18])
+      this.foreign.saved.add(row[19])
+    }
+  }
+
+  finish(): TokenParts {
+    const sum = this.parts
+    if (this.priced) sum.cost = this.cost.value()
+    sum.cacheSaved = this.saved.value()
+    if (this.foreign)
+      sum.currencies = [
+        {
+          ...sum,
+          currency: this.currency,
+          cost: this.foreign.cost.value(),
+          cacheSaved: this.foreign.saved.value(),
+          unpricedTokens: 0,
+        },
+      ]
+    return sum
+  }
+}
+
+type Groups = Map<string, Group>
+
+function accumulate(
+  groups: Groups,
+  key: string,
+  name: string,
+  row: PricedBucket,
+  byModel: boolean,
+): void {
+  let group = groups.get(key)
+  if (!group) {
+    group = new Group(row[2], row[5], name)
+    groups.set(key, group)
+  }
+  group.add(row, byModel)
+}
+
+function ordered(groups: Groups): Group[] {
+  return [...groups.keys()].sort().map((key) => groups.get(key)!)
 }
 
 export function collectSummary(
@@ -84,87 +152,90 @@ export function collectSummary(
   byModel: boolean,
 ): DbSummary {
   type Project = DbSummary['projects'][number]
-  const agents = new Map<
-    AgentId,
-    {
-      days: Map<number, DayUsage>
-      hours: Map<number, HourUsage>
-      models: Map<string, ModelUsage>
-      projects: Map<string, Project>
-    }
-  >()
-  const days: DayUsage[] = []
-  const hours: HourUsage[] = []
-  const models: ModelUsage[] = []
-  const projects: Project[] = []
-  const names = new Map<string, string>()
+  const days = new Map<string, DayUsage>()
+  const hours = new Map<string, HourUsage>()
+  const models = new Map<string, ModelUsage>()
+  const projects = new Map<string, Project>()
+  const dayGroups: Groups = new Map()
+  const hourGroups: Groups = new Map()
+  const modelGroups: Groups = new Map()
+  const projectGroups: Groups = new Map()
   const zones =
     clock?.zones.map((z) => ({ from: Math.floor(z.from / QUARTER_MS), offset: z.offset / 15 })) ??
     []
   const clockFrom = clock ? Math.floor(clock.from / QUARTER_MS) : 0
   const clockTo = clock ? Math.floor(clock.to / QUARTER_MS) : 0
   let day = -1,
-    zone = -1
+    zone = -1,
+    previous: number | undefined
+  const flushQuarter = () => {
+    for (const group of ordered(dayGroups)) {
+      const { agentId } = group
+      const key = day + '\n' + agentId
+      const sum = days.get(key)
+      if (sum) addUsageParts(sum, group.finish())
+      else days.set(key, { day, agentId, ...group.finish() })
+    }
+    dayGroups.clear()
+  }
+  const flushZone = () => {
+    for (const group of ordered(hourGroups)) {
+      const { agentId, name } = group
+      const key = name + '\n' + agentId
+      const sum = hours.get(key)
+      if (sum) addUsageParts(sum, group.finish())
+      else hours.set(key, { hour: Number(name), agentId, ...group.finish() })
+    }
+    hourGroups.clear()
+  }
   for (const row of rows) {
-    const [quarter, source, agentId, rawModel, folder] = row
+    const [quarter, source, agentId, rawModel, folder, currency] = row
     if (sources[agentId] !== source) continue
-    let sums = agents.get(agentId)
-    if (!sums) {
-      sums = { days: new Map(), hours: new Map(), models: new Map(), projects: new Map() }
-      agents.set(agentId, sums)
+    if (quarter !== previous) {
+      flushQuarter()
+      previous = quarter
+      while (day + 1 < quarters.length && quarter >= quarters[day + 1]!) day++
     }
-    const value = parts(row, byModel)
-    while (day + 1 < quarters.length && quarter >= quarters[day + 1]!) day++
-    if (day >= 0 && day < quarters.length - 1) {
-      const sum = sums.days.get(day)
-      if (sum) add(sum, value)
-      else {
-        const item = { day, agentId, ...value }
-        sums.days.set(day, item)
-        days.push(item)
-      }
-    }
+    const modelKey = agentId + '\0' + rawModel + '\0' + currency
+    if (day >= 0 && day < quarters.length - 1) accumulate(dayGroups, modelKey, '', row, byModel)
     if (quarter >= from && quarter < to) {
-      let model = names.get(rawModel)
-      if (model === undefined) {
-        model = canonicalModel(rawModel)
-        names.set(rawModel, model)
-      }
-      const total = sums.models.get(model)
-      const modelValue = byModel || row[8] === row[9] ? value : parts(row, true)
-      if (total) add(total, modelValue)
-      else {
-        const item = { agentId, model, ...modelValue }
-        sums.models.set(model, item)
-        models.push(item)
-      }
-      const project = sums.projects.get(folder)
-      if (project) add(project, value)
-      else {
-        const item = { agentId, project: folder || null, ...value }
-        sums.projects.set(folder, item)
-        projects.push(item)
-      }
+      accumulate(modelGroups, modelKey, rawModel, row, true)
+      const key = agentId + '\0' + folder + '\0' + rawModel + '\0' + currency
+      accumulate(projectGroups, key, folder, row, byModel)
     }
     if (quarter >= clockFrom && quarter < clockTo) {
-      while (zone + 1 < zones.length && quarter >= zones[zone + 1]!.from) zone++
-      if (zone < 0) continue
-      // Euclidean modulo keeps both negative epochs and western offsets in [0, 23].
-      const hour = Math.floor(((((quarter + zones[zone]!.offset) % 96) + 96) % 96) / 4)
-      const sum = sums.hours.get(hour)
-      if (sum) add(sum, value)
-      else {
-        const item = { hour, agentId, ...value }
-        sums.hours.set(hour, item)
-        hours.push(item)
+      while (zone + 1 < zones.length && quarter >= zones[zone + 1]!.from) {
+        flushZone()
+        zone++
       }
+      if (zone < 0) continue
+      const hour = Math.floor(((((quarter + zones[zone]!.offset) % 96) + 96) % 96) / 4)
+      const key = String(hour).padStart(2, '0') + '\0' + agentId + '\0' + currency
+      accumulate(hourGroups, key, String(hour), row, byModel)
     }
   }
+  flushQuarter()
+  flushZone()
+  for (const group of ordered(modelGroups)) {
+    const { agentId, name } = group
+    const model = canonicalModel(name)
+    const key = agentId + '\n' + model
+    const sum = models.get(key)
+    if (sum) addUsageParts(sum, group.finish())
+    else models.set(key, { agentId, model, ...group.finish() })
+  }
+  for (const group of ordered(projectGroups)) {
+    const { agentId, name } = group
+    const key = agentId + '\n' + name
+    const sum = projects.get(key)
+    if (sum) addUsageParts(sum, group.finish())
+    else projects.set(key, { agentId, project: name || null, ...group.finish() })
+  }
   return {
-    days,
-    clock: hours.sort((a, b) => a.hour - b.hour),
-    models,
-    projects,
+    days: [...days.values()],
+    clock: [...hours.values()],
+    models: [...models.values()],
+    projects: [...projects.values()],
     pricesAsOf: PRICES.asOf,
   }
 }
