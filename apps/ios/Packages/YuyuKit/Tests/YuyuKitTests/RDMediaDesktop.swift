@@ -54,7 +54,8 @@ final class TestMediaPeer: RDMediaPeer {
 
   func receive(_ payload: Data) throws {
     var line = RDMediaLine()
-    event(.packet(try #require(line.wrap(payload, now: 1))))
+    let wrapped = line.wrap(payload, now: 1)
+    event(.packet(try #require(wrapped)))
   }
 
   func picture(_ seq: UInt32, frame: UInt32 = 1, kind: RemoteDesktopFrame.Kind = .key, display: Int = 0) throws {

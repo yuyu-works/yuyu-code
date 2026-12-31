@@ -40,7 +40,7 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
   public var needsPicture: Bool { awaitingFrame || !gotPicture }
   private var confirmed = false
   private(set) var hasTarget = false
-  private var missing = false
+  public private(set) var missing = false
   /// The host's condition survives dismissing or replacing the banner.
   public private(set) var unavailable: RemoteDesktopNoticeCode?
   public private(set) var wakeSent = false

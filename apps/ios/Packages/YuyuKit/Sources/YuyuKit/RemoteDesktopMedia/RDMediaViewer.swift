@@ -30,7 +30,8 @@ final class RDMediaViewer {
     if source == .media { source = nil }
   }
 
-  func forgetDisplay() {
+  func forgetDisplay(newPort: Bool = false) {
+    if newPort { last = nil }
     config = nil
     source = nil
   }

@@ -12,18 +12,18 @@ struct RDMediaDecodeQueueTests {
 
   @Test func capsFramesThroughCompletionAndReleasesExactlyOnce() throws {
     let queue = RDMediaDecodeQueue()
-    var jobs = try (0..<12).map { index in try #require(queue.append(packet(UInt32(index)))) }
+    var jobs = try (0..<64).map { index in try #require(queue.append(packet(UInt32(index)))) }
     #expect(jobs.allSatisfy { $0.isCurrent && $0.packet != nil })
-    #expect(queue.append(packet(12)) == nil)
+    #expect(queue.append(packet(64)) == nil)
     let first = jobs.removeFirst()
     first.finish()
     first.finish()
     #expect(!first.isCurrent && first.packet == nil)
-    let next = try #require(queue.append(packet(12)))
-    #expect(queue.append(packet(13)) == nil)
+    let next = try #require(queue.append(packet(64)))
+    #expect(queue.append(packet(65)) == nil)
     jobs.removeAll()
-    let replacement = try #require(queue.append(packet(13)))
-    #expect(replacement.packet?.seq == 13)
+    let replacement = try #require(queue.append(packet(65)))
+    #expect(replacement.packet?.seq == 65)
     #expect(next.isCurrent)
   }
 
@@ -46,7 +46,7 @@ struct RDMediaDecodeQueueTests {
     queue.invalidate()
     #expect(stale.packet == nil)
     #expect(!stale.isCurrent)
-    let jobs = try (0..<12).map { _ in try #require(queue.append(packet(1))) }
+    let jobs = try (0..<64).map { _ in try #require(queue.append(packet(1))) }
     stale.finish()
     #expect(queue.append(packet(1)) == nil)
     #expect(jobs.allSatisfy { $0.isCurrent && $0.packet?.seq == 1 })

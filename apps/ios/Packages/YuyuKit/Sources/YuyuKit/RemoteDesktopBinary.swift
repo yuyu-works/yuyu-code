@@ -611,6 +611,8 @@ public enum RemoteDesktopHostToViewerControl: Hashable, Sendable {
 /// Schedules immediate receive-acks on video packet arrival and defers only when decoder queue
 /// backlog exceeds `maxQueueDepth` (default 2 frames).
 public struct RemoteDesktopReceiveAckScheduler: Sendable {
+  public static let timeOrigin = ContinuousClock.now
+
   public struct Ack: Hashable, Sendable {
     public var seq: Int
     public var recvAtUs: Int64
@@ -914,6 +916,9 @@ public final class RemoteDesktopBinarySession: Sendable {
   }
 
   public var rdNodeName: String? { state.withLock { $0.route?.node?.name } }
+
+  /// The media viewer receipts a configuration before holding it for a matching keyframe.
+  public var acknowledgesConfiguration: Bool { state.withLock { $0.viewer?.media != nil } }
 
   /// The way it got through, once it has.
   public var route: Route? { state.withLock { $0.route } }
@@ -1221,12 +1226,15 @@ public final class RemoteDesktopBinarySession: Sendable {
       replaceDisplay: { [weak self] in self?.refreshVideo(forDisplayOf: path.viewerId) },
       emit: { [weak self] event in
         guard let self else { return }
-        self.state.withLock { state in
+        let firstPicture = self.state.withLock { state -> Bool in
           guard !state.closed, !state.receivedServerClose, state.viewer?.path.viewerId == path.viewerId,
             state.viewer?.closing == nil
-          else { return }
+          else { return false }
           self.eventContinuation.yield(event)
+          if state.pictureAt == nil, case .video(let packet) = event { return packet.kind != .config }
+          return false
         }
+        if firstPicture { self.tracePicture() }
       },
       route: { [weak self] route in
         self?.state.withLock { state in
@@ -1526,7 +1534,7 @@ public final class RemoteDesktopBinarySession: Sendable {
           return end(.error(HostRequestError(code: "internal", message: "Malformed rd/video binary packet")))
         }
         for packet in packets {
-          if !hasPicture, packet.kind != .config {
+          if media == nil, !hasPicture, packet.kind != .config {
             hasPicture = true
             tracePicture()
           }

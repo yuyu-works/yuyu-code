@@ -72,7 +72,7 @@ final class RemoteDesktopStream {
     var isReturnFailure = false
   }
 
-  private static let monotonicOrigin = ContinuousClock.now
+  private static let monotonicOrigin = RemoteDesktopReceiveAckScheduler.timeOrigin
 
   let host: HostModel
   @ObservationIgnored let decoder = DeviceDecoder()
@@ -1563,7 +1563,9 @@ final class RemoteDesktopStream {
     // Record local rolling FPS, bitrate, and IDR/min telemetry.
     recordPacketMetrics(kind: packet.kind, wireBytes: wireBytes, at: now)
 
-    if mediaJob == nil, mediaRoute == nil, let session = binarySession {
+    if mediaJob == nil, mediaRoute == nil, let session = binarySession,
+      packet.kind != .config || !session.acknowledgesConfiguration
+    {
       let queueDepth = decoder.pendingDecodeCount + pendingJpegDecodes
       let immediateAcks = ackScheduler.onPacketReceived(
         seq: Int(packet.seq), recvAtUs: recvAtUs, bytes: wireBytes, decoderQueueDepth: queueDepth)
@@ -2066,7 +2068,7 @@ final class RemoteDesktopStream {
   }
 
   private func scheduleFirstFrameWatchdog(for targetViewerId: String, generation gen: Int) {
-    guard sceneActive, !pausedByScene, displaySwitch.needsPicture, !firstFrameWatchdog.isArmed,
+    guard sceneActive, !pausedByScene, displaySwitch.needsPicture, !displaySwitch.missing, !firstFrameWatchdog.isArmed,
       displaySwitch.unavailable == nil || displaySwitch.wakeSent
     else { return }
     firstFrameWatchdog.arm(

@@ -23,7 +23,8 @@ struct RDMediaPeerTests {
         #expect(sdp.contains("a=sendrecv"))
         peer.close()
         var line = RDMediaLine(ssrc: 1234)
-        let ping = try #require(line.wrap(Data([3, 0, 0, 0, 0]), now: 1))
+        let wrapped = line.wrap(Data([3, 0, 0, 0, 0]), now: 1)
+        let ping = try #require(wrapped)
         #expect(!peer.send(ping))
         return
       }

@@ -33,6 +33,6 @@ struct RDMediaPicture: Sendable {
     return RemoteDesktopVideoPacket(
       kind: h.kind, displayIndex: Int(h.displayIndex), cursorIncluded: h.cursorIncluded,
       hardwareEncoded: h.hardwareEncoded, seq: h.seq, timestampUs: h.timestampUs,
-      width: h.width, height: h.height, payload: payload.prefix(Int(h.payloadLen)))
+      width: Int(h.width), height: Int(h.height), payload: payload.prefix(Int(h.payloadLen)))
   }
 }

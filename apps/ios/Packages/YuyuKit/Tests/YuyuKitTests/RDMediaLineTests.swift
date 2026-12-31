@@ -39,7 +39,8 @@ struct RDMediaLineTests {
   @Test func rawTrackFramingAndWrap() throws {
     var line = RDMediaLine(ssrc: 1, sequence: 65535)
     let payload = Data(repeating: 9, count: 1100)
-    let first = try #require(line.wrap(payload, now: 2))
+    let wrapped = line.wrap(payload, now: 2)
+    let first = try #require(wrapped)
     #expect(first.prefix(12) == Data([128, 96, 255, 255, 0, 0, 0, 180, 0, 0, 0, 1]))
     #expect(RDMediaLine.unwrap(first) == payload)
     #expect(line.wrap(payload, now: 3)?.prefix(4) == Data([128, 96, 0, 0]))

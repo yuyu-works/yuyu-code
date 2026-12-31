@@ -21,6 +21,7 @@ final class RDMediaSession: @unchecked Sendable {
   private var canSetRate = false
   private var trackAllowed = true
   private var videoPort: UInt32?
+  private var needsVideoPort = false
   private var needsConfig = false
   private var hasPicture = false
   private let stopping = Mutex(false)
@@ -87,8 +88,9 @@ final class RDMediaSession: @unchecked Sendable {
 
   func bindVideo(_ id: UInt32, allowTrack: Bool) {
     queue.async { [self] in
+      guard !needsVideoPort else { return }
       if videoPort != id {
-        viewer.forgetDisplay()
+        viewer.forgetDisplay(newPort: true)
         changed()
       }
       videoPort = id
@@ -106,15 +108,26 @@ final class RDMediaSession: @unchecked Sendable {
 
   func video(_ packet: RemoteDesktopVideoPacket, from port: UInt32) {
     queue.async { [self] in
-      guard videoPort == port, !paused, displays.accepts(packet.asFrame(viewerId: path.viewerId)) else { return }
+      guard !stopped else { return }
+      guard videoPort == port, !paused, displays.accepts(packet.asFrame(viewerId: path.viewerId)) else {
+        return acknowledge(packet)
+      }
       let accepted = viewer.video(packet, requireConfig: needsConfig)
-      if !accepted.isEmpty { needsConfig = false }
+      guard !accepted.isEmpty else { return acknowledge(packet) }
+      needsConfig = false
       for frame in accepted { emit(.video(frame)) }
-      if visible && !hasPicture && !accepted.isEmpty {
+      if visible && !hasPicture {
         hasPicture = true
         tryMedia()
       }
     }
+  }
+
+  // A withheld packet still occupies a slot in the host's reliable video window.
+  private func acknowledge(_ packet: RemoteDesktopVideoPacket) {
+    let elapsed = ContinuousClock.now - RemoteDesktopReceiveAckScheduler.timeOrigin
+    writer.yield(RemoteDesktopViewerToHostControl.videoAck(
+      seq: Int(packet.seq), recvAtUs: max(0, Int64(elapsed / .microseconds(1))), bytes: packet.wireByteCount).json)
   }
 
   func write(_ message: RemoteDesktopViewerToHostControl) {
@@ -172,15 +185,19 @@ final class RDMediaSession: @unchecked Sendable {
       viewer.forgetDisplay()
       changed()
       // A recycled index cannot distinguish late packets from the removed monitor.
-      if change.clearPicture, known, previous == displays.activeIndex {
+      if change.clearPicture, known, previous == displays.activeIndex || displays.missing {
         if path.node == nil {
+          needsVideoPort = true
           videoPort = nil
-          if displays.active != nil { replaceDisplay() }
         } else {
           needsConfig = true
           writer.yield(RemoteDesktopViewerToHostControl.videoRequestKeyframe.json)
         }
       }
+    }
+    if needsVideoPort, displays.active != nil, !displays.missing {
+      needsVideoPort = false
+      replaceDisplay()
     }
   }
 

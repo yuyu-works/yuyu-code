@@ -13,7 +13,8 @@ final class RDMediaDecodeQueue: Sendable {
 
   func append(_ packet: RemoteDesktopVideoPacket) -> RDMediaDecodeJob? {
     state.withLock { state in
-      guard state.packets.count < 12, packet.wireByteCount <= 8 * 1024 * 1024 - state.bytes else { return nil }
+      // Repairing one gap can release the receiver's entire 64-frame window at once.
+      guard state.packets.count < 64, packet.wireByteCount <= 8 * 1024 * 1024 - state.bytes else { return nil }
       // A wire sequence can repeat on a new track while callbacks from the previous one are pending.
       state.nextID &+= 1
       state.packets[state.nextID] = packet
