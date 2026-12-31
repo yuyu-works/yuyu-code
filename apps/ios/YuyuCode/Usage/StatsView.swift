@@ -269,7 +269,7 @@ struct UsageRangeBar: View {
       .accessibilityAddTraits(custom ? .isSelected : [])
       .accessibilityIdentifier("usage-dates")
     }
-    .padding(.bottom, 4)
+    .padding(.bottom, 8)
   }
 }
 
@@ -350,9 +350,9 @@ struct UsageMixBar: View {
       let shown = values.enumerated().filter { $0.element > 0 }
       let total = shown.reduce(0) { $0 + $1.element }
       guard total > 0 else { return }
-      let gap: CGFloat = 1.5
+      let gap: CGFloat = 2
       let room = size.width - gap * CGFloat(shown.count - 1) - 2 * CGFloat(shown.count)
-      context.clip(to: Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 3))
+      context.clip(to: Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 5))
       var x: CGFloat = 0
       for (index, value) in shown {
         let width = 2 + max(0, room) * CGFloat(value / total)
@@ -361,7 +361,7 @@ struct UsageMixBar: View {
         x += width + gap
       }
     }
-    .frame(height: 8)
+    .frame(height: 10)
     .accessibilityHidden(true)
   }
 }

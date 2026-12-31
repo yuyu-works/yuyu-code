@@ -137,33 +137,43 @@ struct UsageFigureGrid: View {
   private func figure(_ option: UsageMeasure) -> some View {
     let bar = picked.flatMap { board.buckets.indices.contains($0) ? board.buckets[$0] : nil }
     let name = option.title(board.ask.scope)
-    let amount = board.amountText(option, bar?.parts ?? board.allParts)
+    let parts = bar?.parts ?? board.allParts
+    let amount = board.amountText(option, parts)
+    let selected = option == measure
     let delta = bar == nil ? board.delta(option) : nil
-    return VStack(alignment: .leading, spacing: 6) {
-      HStack(spacing: 4) {
-        Image(icon: option.icon).font(Typography.icon(16))
-        Text(verbatim: name).font(Typography.scaled(14, .medium, relativeTo: .body))
+    let side = delta ?? (selected ? bar.map { UsageWords.bar($0, board.calendar) } : nil)
+    let value = option == .cost ? cost(amount, parts) : number(amount)
+    return VStack(alignment: .leading, spacing: 7) {
+      HStack(spacing: 6) {
+        Image(icon: option.icon).font(Typography.icon(16)).foregroundStyle(Palette.ink2)
+        Text(verbatim: name).font(Typography.scaled(14, relativeTo: .body))
+          .foregroundStyle(selected ? Palette.ink : Palette.ink2)
         Spacer(minLength: 0)
-        if let delta {
-          UsageNumber.text(delta, 13).foregroundStyle(Palette.ink3)
-        } else if let bar, option == measure {
-          Text(verbatim: UsageWords.bar(bar, board.calendar)).font(Typography.facts)
-            .foregroundStyle(Palette.ink3).minimumScaleFactor(0.55)
+        if let side {
+          Text(verbatim: side).font(Typography.scaled(13, relativeTo: .footnote))
+            .foregroundStyle(Palette.ink3).multilineTextAlignment(.trailing)
         }
-      }.foregroundStyle(Palette.ink2)
-      HStack(spacing: 5) {
-        number(amount).lineLimit(1).minimumScaleFactor(0.55).layoutPriority(1)
+      }
+      .frame(minHeight: 20)
+      ViewThatFits(in: .horizontal) {
         if !type.isAccessibilitySize {
-          GeometryReader { geo in
-            if geo.size.width >= 34 {
-              UsageSparkline(
-                values: board.buckets.map { board.amount(option, $0.parts) }, cache: option == .cache,
-                highlight: picked ?? board.currentIndex)
-            }
-          }.frame(maxWidth: 76).frame(height: 28)
+          HStack(spacing: 0) {
+            value.fixedSize()
+            Spacer(minLength: 10)
+            UsageSparkline(
+              values: board.buckets.map { board.amount(option, $0.parts) }, cache: option == .cache,
+              selected: selected, highlight: picked ?? board.currentIndex
+            )
+            .frame(minWidth: 34, idealWidth: 34, maxWidth: 76).frame(height: 28)
+            .layoutPriority(1)
+          }
         }
-      }.frame(maxWidth: .infinity, alignment: .leading)
+        value.fixedSize(horizontal: false, vertical: true)
+      }
+      .foregroundStyle(Palette.ink)
+      .frame(maxWidth: .infinity, alignment: .leading)
     }
+    .lineLimit(nil).minimumScaleFactor(1).multilineTextAlignment(.leading)
     .padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 9)
     .frame(maxWidth: .infinity, minHeight: 82, maxHeight: .infinity)
     .usageSurface()
@@ -177,6 +187,20 @@ struct UsageFigureGrid: View {
     return String(localized: "\(value), \(delta) versus the previous \(board.dayCount) days", table: "Yuyu")
   }
 
+  private func cost(_ amount: String, _ parts: TokenParts) -> Text {
+    let currencies = parts.pricedCurrencies
+    guard currencies.count > 1 else { return number(amount) }
+    let items = UsageWords.ordered(currencies).compactMap { entry -> String? in
+      guard let value = entry.parts.cost else { return nil }
+      if value >= 100 && value < 10_000 {
+        return board.currencySymbols.amount(value, entry.currency, digits: 0)
+      }
+      return UsageFormat.compactCost(value, entry.currency, symbols: board.currencySymbols)
+    }
+    guard let first = items.first, items.count > 1 else { return number(amount) }
+    return number(first) + UsageNumber.text(" + " + items.dropFirst().joined(separator: " + "), 15)
+  }
+
   private func number(_ amount: String) -> Text {
     let suffix = amount.reversed().prefix { $0.isLetter || $0 == "%" }.count
     let size: CGFloat = width < 360 ? 25 : 28
@@ -188,12 +212,14 @@ struct UsageFigureGrid: View {
 private struct UsageSparkline: View {
   let values: [Double?]
   let cache: Bool
+  let selected: Bool
   let highlight: Int?
 
   var body: some View {
     Canvas { context, size in
       guard !values.isEmpty else { return }
       let step = size.width / CGFloat(values.count)
+      let ink = selected ? UsageStyle.blue.opacity(cache ? 0.60 : 0.46) : UsageStyle.quiet
       let low = cache ? min(0.8, values.compactMap { $0 }.min() ?? 0.8) : 0
       let high = cache ? 1 : max(0.000001, values.compactMap { $0 }.max() ?? 0)
       var path = Path()
@@ -213,10 +239,10 @@ private struct UsageSparkline: View {
           let rect = CGRect(x: x - step / 3, y: size.height - h, width: step * 0.66, height: h)
           context.fill(
             Path(roundedRect: rect, cornerRadius: 0.7),
-            with: .color(i == highlight ? UsageStyle.blue : UsageStyle.quiet))
+            with: .color(i == highlight ? UsageStyle.blue : ink))
         }
       }
-      context.stroke(path, with: .color(UsageStyle.quiet), lineWidth: 1.7)
+      context.stroke(path, with: .color(ink), style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
       if let dot {
         context.fill(
           Path(ellipseIn: CGRect(x: dot.x - 2.7, y: dot.y - 2.7, width: 5.4, height: 5.4)),

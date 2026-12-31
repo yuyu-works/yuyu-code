@@ -1,18 +1,43 @@
 import SwiftUI
 import YuyuKit
 
+nonisolated enum UsageProduct {
+  static func name(_ id: String) -> String {
+    let harness = AgentProviderRouting.harnessId(of: id)
+    return switch harness {
+    case "codex": "Codex"
+    case "claude", "claude-code": "Claude"
+    case "google": String(localized: "Google", table: "Yuyu")
+    case "gemini": "Gemini CLI"
+    case "antigravity": "Antigravity"
+    case "opencode": "OpenCode"
+    case "kimi": "Kimi"
+    case "pi": "Pi"
+    default: harness
+    }
+  }
+}
+
 struct UsageTrendCard: View {
   let board: UsageBoard
   let names: UsageNames
   let model: UsagePageModel
   @Binding var picked: Int?
   @Environment(\.dynamicTypeSize) private var type
-  @State private var width: CGFloat = 340
 
   private var measure: UsageMeasure { model.measure }
 
   private var heading: String {
     let metric = measure.title(board.ask.scope)
+    if ShownLanguage.locale.language.languageCode == "zh" {
+      let name = measure == .tokens ? " " + metric : metric
+      return switch board.unit {
+      case .hour: "每小时的" + name
+      case .day: "每天的" + name
+      case .week: "每周的" + name
+      case .month: "每月的" + name
+      }
+    }
     switch board.unit {
     case .hour: return String(localized: "\(metric) per hour")
     case .day: return String(localized: "\(metric) per day")
@@ -33,94 +58,129 @@ struct UsageTrendCard: View {
 
   var body: some View {
     let plot = UsagePlot(board: board, measure: measure)
-    UsageCard(title: Text(verbatim: heading)) {
+    UsageCard(title: Text(verbatim: heading), inlineHead: true) {
       if measure == .cost && board.currencies.count > 1 {
-        Segmented(
+        UsageSegments(
           selection: Binding(get: { board.currency }, set: { model.choose(currency: $0) }),
-          options: board.currencies, small: true, track: UsageStyle.track(),
-          thumb: UsageStyle.pair(0xffffff, 0x4b4b50)
+          options: board.currencies, height: 26, inset: 10
         ) { code in
           Text(verbatim: board.currencySymbols.symbol(code))
-        }.frame(maxWidth: 120)
+        }
       }
+      Spacer(minLength: 0)
       if let average = plot.average {
-        HStack(spacing: 4) {
-          Text(verbatim: averageName).font(Typography.facts)
-          UsageNumber.text(board.format(average, measure), 15)
-        }.foregroundStyle(Palette.ink2).lineLimit(1).minimumScaleFactor(0.65)
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+          Text(verbatim: averageName).font(Typography.scaled(13, relativeTo: .footnote))
+            .foregroundStyle(Palette.ink3)
+          UsageNumber.text(board.format(average, measure), 14).foregroundStyle(Palette.ink)
+        }
       }
     } content: {
       UsagePlotView(board: board, plot: plot, picked: $picked)
         .padding(.top, 18)
       if !board.series.isEmpty { legend.padding(.top, 10) }
     }
-    .onGeometryChange(for: CGFloat.self) {
-      $0.size.width
-    } action: {
-      width = $0
-    }
     .onChange(of: board.range) { picked = nil }
     .onDisappear { picked = nil }
   }
 
   private var legend: some View {
-    let n = board.series.count
-    let columns = type.isAccessibilitySize ? 1 : (width < 360 || n > 3 ? 2 : max(1, n))
     let bucket = picked.flatMap { board.buckets.indices.contains($0) ? board.buckets[$0] : nil }
-    return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: columns), spacing: 6) {
-      ForEach(board.series) { series in
-        let selected = model.focus.map { series.ids.contains($0.agentId) } ?? false
-        let total =
-          bucket.map { series.sum($0.legend) }
-          ?? board.buckets.reduce(into: TokenParts()) {
-            $0.add(series.sum($1.legend))
-          }
-        let value = board.format(board.amount(measure, total), measure)
-        Group {
-          if series.key == "other" {
-            PopButton {
-              series.ids.map { id in
-                .row(names.agentName(id), art: AgentMark(id, size: 18), on: model.focus?.agentId == id) {
-                  model.choose(focus: model.focus?.agentId == id ? nil : .agent(id, hosts: names.hosts))
-                }
-              }
-            } label: {
-              item(series, value)
-            }
-          } else {
-            Button {
-              if selected {
-                model.choose(focus: nil)
-              } else {
-                var focus = UsageFocus.agent(series.id, hosts: names.hosts)
-                focus.places = focus.places.mapValues { _ in Set(series.ids) }
-                model.choose(focus: focus)
-              }
-            } label: {
-              item(series, value)
-            }
+    let values = board.series.map { series in
+      let total =
+        bucket.map { series.sum($0.legend) }
+        ?? board.buckets.reduce(into: TokenParts()) {
+          $0.add(series.sum($1.legend))
+        }
+      return board.format(board.amount(measure, total), measure)
+    }
+    return ViewThatFits(in: .horizontal) {
+      if board.series.count <= 4 {
+        HStack(spacing: 0) {
+          ForEach(Array(board.series.enumerated()), id: \.element.id) { index, series in
+            if index > 0 { Spacer(minLength: 6) }
+            legendButton(series, values[index], grid: false)
           }
         }
-        .opacity(model.focus == nil || selected ? 1 : 0.35)
-        .accessibilityAddTraits(selected ? .isSelected : [])
+      }
+      let column = GridItem(.flexible(), spacing: 26)
+      LazyVGrid(columns: Array(repeating: column, count: type.isAccessibilitySize ? 1 : 2), spacing: 1) {
+        ForEach(Array(board.series.enumerated()), id: \.element.id) { index, series in
+          legendButton(series, values[index], grid: true)
+        }
       }
     }.buttonStyle(.plain)
   }
 
-  private func item(_ series: UsageSeries, _ value: String) -> some View {
-    HStack(spacing: 4) {
+  private func legendButton(_ series: UsageSeries, _ value: String, grid: Bool) -> some View {
+    let selected = model.focus.map { series.ids.contains($0.agentId) } ?? false
+    return Group {
       if series.key == "other" {
-        Image(systemName: "ellipsis").foregroundStyle(Palette.ink3)
+        PopButton {
+          otherAgents(series.ids)
+        } label: {
+          item(series, value, grid: grid)
+        }
+      } else {
+        Button {
+          if selected {
+            model.choose(focus: nil)
+          } else {
+            var focus = UsageFocus.agent(series.id, hosts: names.hosts)
+            focus.places = focus.places.mapValues { _ in Set(series.ids) }
+            model.choose(focus: focus)
+          }
+        } label: {
+          item(series, value, grid: grid)
+        }
+      }
+    }
+    .opacity(model.focus == nil || selected ? 1 : 0.35)
+    .accessibilityAddTraits(selected ? .isSelected : [])
+  }
+
+  private func otherAgents(_ ids: [String]) -> [PopItem] {
+    let products = Dictionary(grouping: ids, by: UsageProduct.name)
+    var indices: [String: Int] = [:]
+    return ids.map { id in
+      let product = UsageProduct.name(id)
+      var detail: String?
+      if let group = products[product], group.count > 1 {
+        indices[product, default: 0] += 1
+        let account = names.agentName(id)
+        let unknown = account == id || account == product || account == String(localized: "Agent")
+        detail = unknown ? "#\(indices[product, default: 0])" : account
+      }
+      return .row(product, art: AgentMark(id, size: 18), value: detail, on: model.focus?.agentId == id) {
+        model.choose(focus: model.focus?.agentId == id ? nil : .agent(id, hosts: names.hosts))
+      }
+    }
+  }
+
+  private func item(_ series: UsageSeries, _ value: String, grid: Bool) -> some View {
+    let name = HStack(spacing: 6) {
+      if series.key == "other" {
+        Image(icon: .more).font(Typography.icon(15)).foregroundStyle(Palette.ink3)
         Text("Other agents", tableName: "Yuyu")
       } else {
         AgentMark(series.id, size: 15)
-        Text(verbatim: series.key == "google" ? String(localized: "Google", table: "Yuyu") : names.agentName(series.id))
-          .truncationMode(.middle)
+        Text(verbatim: UsageProduct.name(series.key))
       }
-      UsageNumber.text(value, 14).foregroundStyle(series.color).layoutPriority(1)
     }
-    .font(Typography.scaled(13, relativeTo: .body)).lineLimit(1).minimumScaleFactor(0.7)
-    .frame(maxWidth: .infinity, minHeight: 32).contentShape(Rectangle())
+    .font(Typography.scaled(13.5, relativeTo: .body)).foregroundStyle(Palette.ink2)
+    let number = UsageNumber.text(value, 14).foregroundStyle(Palette.ink)
+    return ViewThatFits(in: .horizontal) {
+      HStack(spacing: 0) {
+        name
+        if grid { Spacer(minLength: 6) }
+        number.padding(.leading, grid ? 0 : 6)
+      }
+      VStack(alignment: .leading, spacing: 2) {
+        name
+        number
+      }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+    .frame(minHeight: 26).contentShape(Rectangle())
   }
 }
 
@@ -164,8 +224,8 @@ private struct UsagePlotView: View {
   @State private var width: CGFloat = 280
 
   var body: some View {
-    VStack(spacing: 7) {
-      HStack(spacing: 4) {
+    HStack(alignment: .top, spacing: 6) {
+      VStack(spacing: 10) {
         GeometryReader { geo in
           ZStack(alignment: .bottomLeading) {
             VStack(spacing: 0) {
@@ -177,15 +237,17 @@ private struct UsagePlotView: View {
             if plot.measure == .cache { curve } else { bars(geo.size) }
             if let avg = plot.average, picked == nil {
               Path { path in
-                path.move(to: .zero)
-                path.addLine(to: CGPoint(x: geo.size.width, y: 0))
+                path.move(to: CGPoint(x: 0, y: 1))
+                path.addLine(to: CGPoint(x: geo.size.width, y: 1))
               }
-              .stroke(Palette.ink3, style: StrokeStyle(lineWidth: 1, dash: [4, 4])).frame(height: 1)
-              .offset(y: -plot.fraction(avg) * geo.size.height)
+              .stroke(Palette.ink.opacity(0.45), style: StrokeStyle(lineWidth: 1.3, dash: [3, 3]))
+              .frame(height: 2)
+              .offset(y: 1 - plot.fraction(avg) * geo.size.height)
             }
           }
           .animation(still ? nil : .timingCurve(0.22, 1, 0.36, 1, duration: 0.42), value: plot.amounts)
         }
+        .frame(height: 150)
         .contentShape(Rectangle())
         .onGeometryChange(for: CGFloat.self) {
           $0.size.width
@@ -193,23 +255,22 @@ private struct UsagePlotView: View {
           width = $0
         }
         .usageReading($picked, count: board.buckets.count, width: width, inset: 0)
-        VStack(alignment: .trailing, spacing: 0) {
-          ForEach(0..<3, id: \.self) { index in
-            if index > 0 { Spacer() }
-            let value = plot.high - Double(index) * (plot.high - plot.low) / 2
-            UsageNumber.text(board.format(value, plot.measure), 11, regular: true)
-              .foregroundStyle(Palette.ink3).lineLimit(1).minimumScaleFactor(0.55)
-          }
-        }.frame(width: 38)
-      }.frame(height: 150)
-      HStack(spacing: 2) {
-        ForEach(labels, id: \.self) { index in
-          if index != 0 { Spacer(minLength: 0) }
-          Text(verbatim: label(index)).font(Typography.scaled(11, relativeTo: .caption2))
-            .foregroundStyle(Palette.ink3).lineLimit(1).minimumScaleFactor(0.65)
+        ViewThatFits(in: .horizontal) {
+          dates(labels)
+          if let end = labels.last, end > 1 { dates([0, end]) }
+          if let end = labels.last { dates([end]) }
         }
-      }.padding(.trailing, 42)
+      }
+      VStack(alignment: .trailing, spacing: 0) {
+        ForEach(0..<3, id: \.self) { index in
+          if index > 0 { Spacer() }
+          let value = plot.high - Double(index) * (plot.high - plot.low) / 2
+          UsageNumber.text(tick(value), 11.5, regular: true)
+            .fixedSize().frame(height: 0)
+        }
+      }.frame(minWidth: 28, alignment: .trailing).frame(height: 150)
     }
+    .foregroundStyle(Palette.ink3)
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(Text(verbatim: plot.measure.title(board.ask.scope)))
     .accessibilityValue(Text(verbatim: spoken))
@@ -235,6 +296,27 @@ private struct UsagePlotView: View {
     return [0, count / 4, count / 2, count * 3 / 4, count - 1]
   }
 
+  private func dates(_ indices: [Int]) -> some View {
+    HStack(spacing: 0) {
+      ForEach(indices, id: \.self) { index in
+        if index != indices.first { Spacer(minLength: 6) }
+        Text(verbatim: label(index)).font(Typography.scaled(11.5, relativeTo: .caption2))
+      }
+    }
+  }
+
+  private func tick(_ value: Double) -> String {
+    if value == 0 && plot.measure != .cache { return "0" }
+    let text =
+      plot.measure == .cost
+      ? UsageFormat.compactCost(value, board.currency, symbols: board.currencySymbols)
+      : board.format(value, plot.measure)
+    guard let point = text.range(of: Locale.current.decimalSeparator ?? ".") else { return text }
+    let fraction = text[point.upperBound...].prefix(while: \.isNumber)
+    guard !fraction.isEmpty, fraction.allSatisfy({ $0 == "0" }) else { return text }
+    return String(text[..<point.lowerBound]) + String(text[fraction.endIndex...])
+  }
+
   private func label(_ index: Int) -> String {
     let start = board.buckets[index].from
     switch board.unit {
@@ -247,15 +329,22 @@ private struct UsagePlotView: View {
 
   private func bars(_ size: CGSize) -> some View {
     let step = size.width / CGFloat(max(1, plot.stacks.count))
+    let gap = min(3, step / 2)
     return HStack(alignment: .bottom, spacing: 0) {
       ForEach(plot.stacks.indices, id: \.self) { index in
+        let stack = plot.stacks[index]
+        let top = stack.lastIndex { $0 > 0 }
         VStack(spacing: 0) {
           ForEach(board.series.indices.reversed().map { $0 }, id: \.self) { n in
-            let h = plot.fraction(plot.stacks[index][n]) * size.height
-            Rectangle().fill(board.series[n].color).frame(height: h > 0 ? max(0.5, h - 1.5) : 0)
-              .padding(.top, h > 0 ? min(1.5, h) : 0)
+            let h = plot.fraction(stack[n]) * size.height
+            let space = n == top ? 0 : min(1.5, h * 0.6)
+            let radius: CGFloat = n == top ? 2.8 : 0.5
+            UnevenRoundedRectangle(
+              topLeadingRadius: radius, bottomLeadingRadius: 0.5, bottomTrailingRadius: 0.5, topTrailingRadius: radius
+            )
+            .fill(board.series[n].color).frame(height: h - space).padding(.top, space)
           }
-        }.frame(width: step * 0.72).clipShape(RoundedRectangle(cornerRadius: 2))
+        }.frame(width: step - gap)
           .frame(width: step).opacity(picked == nil || picked == index ? 1 : 0.25)
       }
     }.frame(height: size.height, alignment: .bottom)
@@ -287,7 +376,9 @@ private struct UsagePlotView: View {
       context.stroke(path, with: .color(UsageStyle.plot[0].opacity(picked == nil ? 1 : 0.5)), lineWidth: 2.2)
       if let dot {
         context.fill(
-          Path(ellipseIn: CGRect(x: dot.x - 4, y: dot.y - 4, width: 8, height: 8)), with: .color(UsageStyle.blue))
+          Path(ellipseIn: CGRect(x: dot.x - 6.5, y: dot.y - 6.5, width: 13, height: 13)), with: .color(UsageStyle.card))
+        context.fill(
+          Path(ellipseIn: CGRect(x: dot.x - 4, y: dot.y - 4, width: 8, height: 8)), with: .color(UsageStyle.plot[0]))
       }
     }
   }
