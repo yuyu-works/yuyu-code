@@ -17087,6 +17087,83 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       },
     })
 
+    const notesSkill: import('@shared/marketplace').MarketSkill = {
+      id: 'local:notes',
+      name: 'notes',
+      displayName: 'Notes Helper',
+      description: '',
+      source: 'local',
+      origin: '/notes',
+      version: null,
+      agents: ['codex'],
+      on: false,
+    }
+
+    it.each([
+      ['server', true],
+      ['skill', true],
+      ['server', false],
+      ['skill', false],
+    ] as const)('undoes a remote %s install and warns only on failure (%s)', async (kind, fail) => {
+      const { hostScope } = await import('./host-scope')
+      const { hostSettingsPart } = await import('@shared/remote/host-admin')
+      const { DEFAULT_SETTINGS, applyListEdit } = await import('@shared/settings')
+      const { installServer, installSkill } = await import('@renderer/features/marketplace/actions')
+      const server = makeOAuthCatalogServer()
+      const state = hostSettingsPart(structuredClone(DEFAULT_SETTINGS))
+      let writes = 0
+      hostAtMock.mockImplementation(async (_, method) => {
+        if (method === 'market.addSkill') return notesSkill
+        if (method === 'agents.list') return []
+        if (method === 'git.tools') return { git: { installed: false }, gh: { state: 'missing' } }
+        if (method === 'market.plugins') return { plugins: [] }
+      })
+      Object.assign(window.kettu, {
+        hosts: {
+          request: async (_host: string, method: string, params: unknown) => {
+            if (method === 'settings.get') return structuredClone(state)
+            if (method === 'host.info') return { name: 'Other', sharing: false }
+            if (method !== 'settings.update') return
+            if (++writes === 2 && fail) throw new Error('remote write failed')
+            const { patch } = params as { patch: import('@shared/settings').SettingsPatch }
+            const { mcpEdit, skillsEdit } = patch.marketplace!
+            const market = state.marketplace
+            if (mcpEdit) market.mcp = applyListEdit(market.mcp, mcpEdit)
+            if (skillsEdit) market.skills = applyListEdit(market.skills, skillsEdit)
+            return structuredClone(state)
+          },
+        },
+      })
+      const scope = hostScope('other')
+      await flushMicrotasks()
+      const installed =
+        kind === 'server'
+          ? await installServer(scope, server, 'all', {})
+          : await installSkill(
+              scope,
+              { kind: 'local', path: notesSkill.origin },
+              'all',
+              notesSkill.id,
+            )
+      expect(installed).toBe(true)
+      const items = () => (kind === 'server' ? state.marketplace.mcp : state.marketplace.skills)
+      expect(items()).toHaveLength(1)
+      expect(toastMock).toHaveBeenCalledTimes(1)
+      const notice = toastMock.mock.calls[0]![2]
+      expect(notice.tone).toBe('success')
+      notice.secondaryAction.onClick()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(writes).toBe(2)
+      expect(items()).toHaveLength(fail ? 1 : 0)
+      expect(toastMock).toHaveBeenCalledTimes(fail ? 2 : 1)
+      if (fail) {
+        const [message, , options] = toastMock.mock.calls[1]!
+        expect(options.tone).toBe('warning')
+        expect(message).toContain(kind === 'server' ? server.title : notesSkill.displayName!)
+        expect(message).toContain('remote write failed')
+      }
+    })
+
     async function restoreReservedServer(
       editProjects: boolean,
       failure?:

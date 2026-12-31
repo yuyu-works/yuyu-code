@@ -264,11 +264,15 @@ export async function installServer(
         tone: 'success',
       })
     } else if (stored && !options?.silentToast) {
+      const name = serverTitle(scope, entry)
       agentItemReady(
         scope,
-        serverTitle(scope, entry),
+        name,
         agents,
-        () => void uninstallServer(scope, server.id, { quiet: true }).catch(() => {}),
+        () =>
+          void uninstallServer(scope, server.id, { quiet: true }).catch((e: unknown) =>
+            warn(t('toast.changeFailed', { name, error: errorMessage(e) })),
+          ),
         // Nothing of a remote one was installed here.
         server.spec.type === 'http',
       )
@@ -488,11 +492,15 @@ export async function installSkill(
         if (!had) await removeSkill(scope, entry.id, { quiet: true })
       })
     } else if (!options?.silentToast) {
+      const name = skillName(scope, entry)
       agentItemReady(
         scope,
-        skillName(scope, entry),
+        name,
         agents,
-        () => void removeSkill(scope, entry.id, { quiet: true }).catch(() => {}),
+        () =>
+          void removeSkill(scope, entry.id, { quiet: true }).catch((e: unknown) =>
+            warn(t('toast.changeFailed', { name, error: errorMessage(e) })),
+          ),
       )
     }
     return true
