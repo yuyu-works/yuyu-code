@@ -1,17 +1,28 @@
 import { ProtocolError } from '@shared/team-crypto/cbor'
 import { manager as isTeamManager, type State } from '@shared/team-crypto/chain'
-import { verifyEnrollment } from '@shared/team-crypto/identity'
+import {
+  confirmCode,
+  fingerprint,
+  safetyCode,
+  verifyEnrollment,
+} from '@shared/team-crypto/identity'
 import { deviceID } from '@shared/team-crypto/suite'
 import {
   bytesToUuid,
   fromBase64,
   type TeamMemberRecord,
+  type TeamSasChallengeView,
   type TeamProjectSummary,
   type TeamsApi,
 } from '@shared/teams'
-import type { TeamHttpClient, WireDeviceRequest, WireInviteRecord } from './http'
+import type {
+  TeamHttpClient,
+  WireDeviceRequest,
+  WireDeviceRequestDetail,
+  WireInviteRecord,
+} from './http'
 import type { TeamTransportContext } from './manager'
-import type { StoredTeamSecrets } from './storage'
+import type { StoredPendingEnrollment, StoredTeamSecrets } from './storage'
 
 /** A request's own signed words. The server only passes them on, so what it adds must agree. */
 export function readEnrollment(ctx: TeamTransportContext, teamId: string, wire: WireDeviceRequest) {
@@ -106,5 +117,68 @@ export async function notePendingInvitees(
       roster.data.members.some((p) => p.accountId === m.accountId),
     )
     if (pending.length) project.pendingInvitees = pending.map((m) => m.accountId)
+  }
+}
+
+/** The last live check can reject a typo, never authorize a device. Always re-read before approval. */
+export function mismatchedGroups(
+  ctx: TeamTransportContext,
+  secrets: StoredTeamSecrets,
+  wire: WireDeviceRequestDetail,
+  params: Parameters<TeamsApi['approveDeviceRequest']>[0],
+  now: number,
+): boolean {
+  const device = secrets.device
+  const local = secrets.approverChallenges[params.requestId]
+  const mine = wire.challenges.find((c) => c.approverDeviceId === device?.deviceId)
+  if (
+    !device ||
+    !local ||
+    !mine ||
+    !wire.revealedNonce ||
+    wire.status !== 'pending' ||
+    wire.requestId !== params.requestId ||
+    !(Date.parse(mine.expiresAt) > now) ||
+    !(Date.parse(wire.expiresAt) > now) ||
+    (params.method === 'own-sas') !== (ctx.accountId === wire.accountId)
+  )
+    return false
+  let expected: string
+  try {
+    const request = readEnrollment(ctx, params.teamId, wire)
+    expected = safetyCode(
+      request,
+      fromBase64(wire.revealedNonce),
+      { sign: fromBase64(device.signB64), kem: fromBase64(device.kemB64) },
+      fromBase64(local.approverNonceB64),
+      fromBase64(mine.nonce),
+    )
+  } catch {
+    return false
+  }
+  try {
+    confirmCode(expected, params.confirmedSafetyCodeGroups ?? [])
+    return false
+  } catch {
+    return true
+  }
+}
+
+/** The check that this computer has locked, from what it saved of it. */
+export function lockedChallenge(pe: StoredPendingEnrollment): TeamSasChallengeView | null {
+  const { lockedApproverDeviceId, lockedApproverNonceB64, lockedCheck } = pe
+  const { lockedApproverSignB64, lockedApproverKemB64 } = pe
+  if (!lockedCheck || !lockedApproverDeviceId || !lockedApproverNonceB64) return null
+  if (!lockedApproverSignB64 || !lockedApproverKemB64) return null
+  return {
+    approverAccountId: lockedCheck.approverAccountId,
+    approverName: lockedCheck.approverName,
+    approverDeviceId: lockedApproverDeviceId,
+    approverFingerprint: fingerprint({
+      sign: fromBase64(lockedApproverSignB64),
+      kem: fromBase64(lockedApproverKemB64),
+    }),
+    nonceBase64: lockedApproverNonceB64,
+    expiresAt: lockedCheck.expiresAt,
   }
 }

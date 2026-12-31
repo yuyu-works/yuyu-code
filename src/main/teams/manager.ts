@@ -118,7 +118,6 @@ import {
   type TeamRestoreReport,
   type TeamRole,
   type TeamRolledBackItem,
-  type TeamSasChallengeView,
   type TeamScopeLockState,
   type TeamsApi,
   type TeamsSnapshot,
@@ -139,7 +138,14 @@ import {
 import { openEnvelopes, readProjectKeys } from './envelope-pages'
 import { heldTeamEpochs, ownDeviceBatch } from './own-device-backfill'
 import { noteRotations, removalChecklist } from './removal-checklist'
-import { approvalError, inviteOf, notePendingInvitees, readEnrollment } from './enrollment'
+import {
+  approvalError,
+  lockedChallenge,
+  mismatchedGroups,
+  inviteOf,
+  notePendingInvitees,
+  readEnrollment,
+} from './enrollment'
 import {
   TeamHttpClient,
   type TeamHttpError,
@@ -775,25 +781,6 @@ function safetyChecks(
   })
 }
 
-/** The check that this computer has locked, from what it saved of it. */
-function lockedChallenge(pe: StoredPendingEnrollment): TeamSasChallengeView | null {
-  const { lockedApproverDeviceId, lockedApproverNonceB64, lockedCheck } = pe
-  const { lockedApproverSignB64, lockedApproverKemB64 } = pe
-  if (!lockedCheck || !lockedApproverDeviceId || !lockedApproverNonceB64) return null
-  if (!lockedApproverSignB64 || !lockedApproverKemB64) return null
-  return {
-    approverAccountId: lockedCheck.approverAccountId,
-    approverName: lockedCheck.approverName,
-    approverDeviceId: lockedApproverDeviceId,
-    approverFingerprint: fingerprint({
-      sign: fromBase64(lockedApproverSignB64),
-      kem: fromBase64(lockedApproverKemB64),
-    }),
-    nonceBase64: lockedApproverNonceB64,
-    expiresAt: lockedCheck.expiresAt,
-  }
-}
-
 /** The content of the newest version in force, or null when none is. */
 function newest<T>(read: (plain: Uint8Array) => T) {
   return (contents: Contents) => {
@@ -851,6 +838,10 @@ export class TeamManager {
   /** Why the alarms that stand were raised, by team and project. */
   private readonly alarms = new Map<string, Set<string | undefined>>()
   private readonly details = new Map<string, TeamDetailSnapshot>()
+  private readonly observedChecks = new WeakMap<
+    TeamEnrollmentRequestView,
+    WireDeviceRequestDetail
+  >()
   private readonly awaitingSignIn = new Set<string>()
   private readonly deferredLists = new Set<string>()
   private teamLists = new Map<string, 'read' | 'failed'>()
@@ -3431,10 +3422,10 @@ export class TeamManager {
           linkMacVerified = false
         }
       }
-      const check = await this.readOwnCheck(pass, secrets, row)
+      const { observed, ...check } = await this.readOwnCheck(pass, secrets, row)
       const account = bytesToHex(request.account)
       const theirs = teamDevices.filter((d) => d.kind <= 2 && d.account === account)
-      views.push({
+      const view: TeamEnrollmentRequestView = {
         requestId: row.requestId,
         accountId: row.accountId,
         accountName: names.get(row.accountId) ?? nameIn(row.displayName),
@@ -3452,7 +3443,9 @@ export class TeamManager {
         isAllDevicesLostReset: theirs.length > 0 && theirs.every((d) => d.revoked),
         ...check,
         expiresAt: row.expiresAt,
-      })
+      }
+      if (observed) this.observedChecks.set(view, observed)
+      views.push(view)
     }
     return views
   }
@@ -3463,7 +3456,9 @@ export class TeamManager {
     secrets: StoredTeamSecrets | null,
     row: WireDeviceRequest,
   ): Promise<
-    Pick<TeamEnrollmentRequestView, 'approverChallengeSent' | 'checkTimedOut' | 'revealed'>
+    Pick<TeamEnrollmentRequestView, 'approverChallengeSent' | 'checkTimedOut' | 'revealed'> & {
+      observed?: WireDeviceRequestDetail
+    }
   > {
     const { ctx, http, teamId, localState } = pass
     const own = secrets?.device
@@ -3504,6 +3499,7 @@ export class TeamManager {
       }
     }
     return {
+      observed: mine && !checkTimedOut && revealedNonce ? res.data : undefined,
       approverChallengeSent: Boolean(mine) || checkTimedOut,
       checkTimedOut,
       revealed: Boolean(revealedNonce),
@@ -5044,6 +5040,20 @@ export class TeamManager {
     const team = await this.openToSign(params.teamId)
     if (!team.ok) return team
     const { ctx, http, secrets, localState } = team
+
+    if (params.method === 'own-sas' || params.method === 'admin-sas') {
+      const detail = this.details.get(params.teamId)
+      const view = detail?.enrollmentRequests.find((r) => r.requestId === params.requestId)
+      const observed = view && this.observedChecks.get(view)
+      if (
+        observed &&
+        detail &&
+        sameMembership(detail.summary, ctx) &&
+        mismatchedGroups(ctx, secrets, observed, params, this.now())
+      ) {
+        return { ok: false, code: 'sas_mismatch' }
+      }
+    }
 
     // Fetch exact device request detail directly (`GET T/devices/requests/{id}`).
     const read = await this.readRequest(ctx, http, params.teamId, params.requestId)

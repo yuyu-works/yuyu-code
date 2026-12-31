@@ -4890,6 +4890,38 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     expect(await readCode(owner, teamId, first)).toEqual({ ok: true, data: undefined })
   })
 
+  it('reports a first mistyped group before a busy request read and still checks a correction online', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const member = makeManager(memberDir, memberId)
+    const { teamId, requestId, approverDeviceId } = await startedCheck(owner, member)
+    const shown = await member.lockAndRevealSas(teamId, approverDeviceId)
+    if (!shown.ok) throw new Error(shown.code)
+    await owner.syncTeam(server.instanceId, teamId)
+    const right = shown.data.safetyCode.split(' ')
+    const wrong = [...right]
+    wrong[0] = right[0] === '11111' ? '22222' : '11111'
+    const submit = (confirmedSafetyCodeGroups: string[]) =>
+      owner.act(teamId, () =>
+        owner.approveDeviceRequest({
+          teamId,
+          requestId,
+          method: 'admin-sas',
+          confirmedSafetyCodeGroups,
+        }),
+      )
+    drop = {
+      path: new RegExp(requestId + '$'),
+      how: { status: 503, body: '{"error":"service_unavailable"}' },
+    }
+    sent.length = 0
+    expect(await submit(wrong)).toMatchObject({ ok: false, code: 'sas_mismatch' })
+    expect(sent).toEqual([])
+    expect(await submit(right)).toMatchObject({ ok: false, code: 'service' })
+    expect(server.confirmOpenInviteCalls).toBe(0)
+    drop = null
+    expect((await submit(right)).ok).toBe(true)
+  })
+
   it('4 does not call a timed out check a mismatch', async () => {
     const owner = makeManager(ownerDir, ownerId)
     const member = makeManager(memberDir, memberId)
