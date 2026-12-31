@@ -1384,6 +1384,9 @@ final class RemoteDesktopStream {
     case .video(let packet):
       receiveBinaryVideo(packet, generation: gen)
 
+    case .videoEnded:
+      sound?.update(session: binarySession)
+
     case .fallbackRpc(let route):
       // Strict defense-in-depth: NEVER fall back to legacy RPC over community or main relays.
       guard !isControlLaneOnBlockedRdRelay, route != .relay, route != .rdRelay else {

@@ -115,6 +115,7 @@ import Testing
         switch event {
         case .phase(.live, _): live = true
         case .control(.sessionReady): ready = true
+        case .videoEnded: break
         case .video(let packet):
           pictures.append(packet)
           continue
@@ -164,6 +165,11 @@ import Testing
     try await video.write(RemoteDesktopBinaryCodec.encodeVideoPacket(picture))
     try await until { self.messages.dropFirst(sent).contains(input.json) && self.pictures.contains(picture) }
     #expect(!session.isClosed && !lane.isClosed)
+  }
+
+  func endVideo(cancel: Bool) async throws {
+    let video = try #require(self.video)
+    if cancel { video.cancel() } else { try await video.end() }
   }
 
   func close() {
@@ -331,6 +337,26 @@ import Testing
     #expect(phone.selected == listen && next.attempts == (listen ? 1 : 0))
     phone.update(session: nil)
     try await until { next.lane.activeStreams == 2 }
+  }
+
+  @Test(arguments: [false, true])
+  func losingOnlyThePictureStopsSoundAndKeepsTheChoice(cancel: Bool) async throws {
+    let phone = listener()
+    let first = try AudioDesktop()
+    defer { first.close() }
+    try await first.open(phone)
+    phone.toggle()
+    let stream = try await first.listening(1)
+    try await first.endVideo(cancel: cancel)
+    try await until { stream.isClosed && !phone.visible }
+    #expect(!first.session.isClosed && !first.lane.isClosed && first.failures.isEmpty)
+    #expect(first.attempts == 1 && first.session.audioPath == nil)
+    let next = try AudioDesktop()
+    defer { next.close() }
+    try await next.open(phone)
+    _ = try await next.listening(1)
+    #expect(phone.selected)
+    phone.update(session: nil)
   }
 
   @Test func endingSoundBeforeThePicturePreservesTheChoiceForTheNextViewer() async throws {

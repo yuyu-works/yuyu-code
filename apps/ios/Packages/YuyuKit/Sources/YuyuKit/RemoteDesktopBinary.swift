@@ -725,6 +725,8 @@ public enum RemoteDesktopBinaryInbound: Sendable {
   case phase(Phase, routeKind: RemoteDesktopRouteKind?)
   case control(RemoteDesktopHostToViewerControl)
   case video(RemoteDesktopVideoPacket)
+  /// Stop optional sound even if control is still open and has not said why the picture ended.
+  case videoEnded
   /// Older host without `"data-lane"` on a non-official-relay route; caller may fall back to legacy RPC.
   case fallbackRpc(routeKind: RemoteDesktopRouteKind)
   /// The picture has stopped, and the computer is asked whether it ended it. `closed` says what came of it.
@@ -972,7 +974,7 @@ public final class RemoteDesktopBinarySession: Sendable {
   var audioPath: RDViewerDial.Path? {
     guard let viewer = state.withLock({ $0.closed || $0.receivedServerClose ? nil : $0.viewer }),
       viewer.isLive, viewer.offersAudio, viewer.closing == nil, !viewer.path.lane.isClosed,
-      viewer.control?.isClosed == false, viewer.video?.isClosed == false
+      viewer.control?.isClosed == false, viewer.video?.isClosed == false, viewer.video?.isRemoteEnded == false
     else { return nil }
     return viewer.path
   }
@@ -1353,9 +1355,10 @@ public final class RemoteDesktopBinarySession: Sendable {
           }
           emit(.video(packet))
         }
-      case .end:
-        continue
-      case .closed:
+      case .end, .closed:
+        if state.withLock({ $0.viewer?.video === stream && $0.viewer?.offersAudio == true }) {
+          emit(.videoEnded)
+        }
         return
       }
     }
@@ -1464,7 +1467,7 @@ extension RemoteDesktopBinaryInbound {
     case .closed: "ended_there"
     case .error(let error): error.trace
     case .fallbackRpc: "left to the session's connection"
-    case .phase, .control, .video, .asking: "closed"
+    case .phase, .control, .video, .videoEnded, .asking: "closed"
     }
   }
 }
