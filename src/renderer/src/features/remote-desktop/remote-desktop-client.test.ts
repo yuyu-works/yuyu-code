@@ -5804,6 +5804,38 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
         },
       )
 
+      it('draws the first replacement frame while an old one is still decoding', async () => {
+        const t = replay()
+        t.live('rd-relay')
+        await t.picture()
+        const decodes: ((bitmap: ImageBitmap) => void)[] = []
+        vi.stubGlobal(
+          'createImageBitmap',
+          () => new Promise<ImageBitmap>((resolve) => decodes.push(resolve)),
+        )
+        const bitmap = (width: number) => ({ width, height: 480, close() {} }) as ImageBitmap
+        const frame = (seq: number) => t.last().emit({ type: 'video', packet: { ...jpeg(0), seq } })
+        t.sink.drawFrame.mockClear()
+        frame(2)
+        t.move()
+        // The picture already on the canvas stays until the new line brings one.
+        expect(t.session()).toMatchObject({ phase: 'live', hasFirstFrame: true })
+        frame(3)
+        expect(decodes).toHaveLength(2)
+        decodes[0]!(bitmap(640))
+        await flushMicrotasks()
+        expect(t.sink.drawFrame).not.toHaveBeenCalled()
+        decodes[1]!(bitmap(800))
+        await flushMicrotasks()
+        expect(t.sink.drawFrame).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ width: 800 }),
+          800,
+          480,
+        )
+        frame(4)
+        expect(decodes).toHaveLength(3)
+      })
+
       it('draws the first replacement frame with its own sequence after a lock', async () => {
         const t = replay()
         t.live('rd-relay')
