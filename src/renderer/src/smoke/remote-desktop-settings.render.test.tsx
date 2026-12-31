@@ -168,6 +168,65 @@ it.each(['login', 'desktop'])(
   },
 )
 
+function desktopOff() {
+  keepAwake()
+  useSettingsStore.setState(({ settings }) => ({
+    settings: { ...settings, remoteDesktop: { ...settings.remoteDesktop, enabled: false } },
+  }))
+  status.enabled = false
+}
+
+const noProgram = 'This build of Yuyu Code cannot share this computer’s screen.'
+function expectDesktop(text: string) {
+  const row = within(screen.getByText('Remote Desktop').closest<HTMLElement>('[data-setting-row]')!)
+  expect(!!row.getByText(text).closest('.text-warning')).toBe(text !== 'Checking…')
+  expect(!!row.queryByRole('button', { name: 'Go to setting' })).toBe(text === 'Off')
+  expect(screen.queryByText(connected)).toBeNull()
+}
+
+for (const first of ['login', 'desktop']) {
+  it.each(['installed', 'missing', 'failed'])(
+    `checks the program before offering to turn on Remote Desktop (${first} first, %s)`,
+    async (result) => {
+      desktopOff()
+      const startup = Promise.withResolvers<LoginItemStatus>()
+      const probe = Promise.withResolvers<RemoteDesktopHostStatus>()
+      login.mockReturnValueOnce(startup.promise)
+      request.mockReturnValueOnce(probe.promise)
+      openSettings('remote')
+      render(<Readiness />)
+      expectDesktop('Checking…')
+      const readLogin = () => act(async () => startup.resolve(approved))
+      const readDesktop = () =>
+        act(async () => {
+          if (result === 'failed') probe.reject(new Error('Unavailable'))
+          else probe.resolve({ ...status, installed: result === 'installed' })
+        })
+      const final =
+        result === 'failed' ? 'Couldn’t check' : result === 'missing' ? noProgram : 'Off'
+      await (first === 'login' ? readLogin() : readDesktop())
+      expectDesktop(first === 'login' ? 'Checking…' : final)
+      await (first === 'login' ? readDesktop() : readLogin())
+      expectDesktop(final)
+      expect(request).toHaveBeenCalledExactlyOnceWith('remoteDesktop.probePermissions', {})
+    },
+  )
+}
+
+it('waits on reentry after Remote Desktop was not installed', async () => {
+  desktopOff()
+  request.mockResolvedValueOnce({ ...status, installed: false })
+  await showReadiness()
+  expectDesktop(noProgram)
+  act(() => openSettings('general'))
+  const probe = Promise.withResolvers<RemoteDesktopHostStatus>()
+  request.mockReturnValueOnce(probe.promise)
+  act(() => openSettings('remote'))
+  expectDesktop('Checking…')
+  await act(async () => probe.resolve(status))
+  expectDesktop('Off')
+})
+
 it('discards an old desktop success on reopening the page and on reenabling the switch', async () => {
   keepAwake()
   const group = await showReadiness()
@@ -290,7 +349,13 @@ function GeneralLogin() {
   )
 }
 
-it('keeps the last General login item during a language change, focus and a failed read', async () => {
+function missLoginRead(failure: string) {
+  if (failure === 'rejected') login.mockRejectedValueOnce(new Error('Read failed'))
+  else login.mockResolvedValueOnce({ ...approved, enabled: null })
+  fireEvent.focus(window)
+}
+
+it.each(['rejected', 'null'])('keeps General approval after a %s login read', async (failure) => {
   openSettings('general')
   login.mockResolvedValueOnce({ ...approved, requiresApproval: true })
   render(<GeneralLogin />)
@@ -311,8 +376,7 @@ it('keeps the last General login item during a language change, focus and a fail
     expect(screen.getByText(/系统设置.*登录项/)).toBeTruthy()
   }
   stillAwaitingApproval()
-  login.mockRejectedValueOnce(new Error('Read failed'))
-  fireEvent.focus(window)
+  missLoginRead(failure)
   await settle()
   stillAwaitingApproval()
   login.mockResolvedValueOnce({ ...approved, enabled: false })
@@ -323,6 +387,62 @@ it('keeps the last General login item during a language change, focus and a fail
   expect(toggle().hasAttribute('disabled')).toBe(false)
   expect(screen.queryByText(/系统设置.*登录项/)).toBeNull()
   expect(login).toHaveBeenCalledTimes(4)
+})
+
+it.each(['rejected', 'null'])('keeps General off after a %s login read', async (failure) => {
+  const settings = structuredClone(useSettingsStore.getState().settings)
+  settings.general.openAtLogin = true
+  useSettingsStore.setState({ settings })
+  openSettings('general')
+  login.mockResolvedValueOnce({ ...approved, enabled: false })
+  render(<GeneralLogin />)
+  await settle()
+  const toggle = () => screen.getByRole('switch', { name: 'Open at login' })
+  expect(toggle().getAttribute('aria-checked')).toBe('false')
+  missLoginRead(failure)
+  await settle()
+  expect(toggle().getAttribute('aria-checked')).toBe('false')
+  expect(toggle().hasAttribute('disabled')).toBe(false)
+  fireEvent.focus(window)
+  await settle()
+  expect(toggle().getAttribute('aria-checked')).toBe('true')
+})
+
+it('keeps General usable on an initial null and disables it when unavailable', async () => {
+  openSettings('general')
+  login.mockResolvedValueOnce({ ...approved, enabled: null })
+  render(<GeneralLogin />)
+  await settle()
+  const toggle = () => screen.getByRole('switch', { name: 'Open at login' })
+  expect(toggle().hasAttribute('disabled')).toBe(false)
+  login.mockResolvedValueOnce({ ...approved, available: false, enabled: null })
+  fireEvent.focus(window)
+  await settle()
+  expect(toggle().hasAttribute('disabled')).toBe(true)
+})
+
+it('keeps the login write error when the next system value is null', async () => {
+  openSettings('general')
+  render(<GeneralLogin />)
+  await settle()
+  update.mockRejectedValueOnce(new Error('Write failed'))
+  login.mockResolvedValueOnce({ ...approved, enabled: null, error: 'Cannot change the login item' })
+  fireEvent.click(screen.getByRole('switch', { name: 'Open at login' }))
+  await settle()
+  expect(screen.getByRole('alert').textContent).toBe('Cannot change the login item')
+  expect(screen.getByRole('switch', { name: 'Open at login' }).getAttribute('aria-checked')).toBe(
+    'true',
+  )
+})
+
+it('reports a null login read in the summary after a success', async () => {
+  keepAwake()
+  const group = await showReadiness()
+  expect(group.getByText(connected)).toBeTruthy()
+  missLoginRead('null')
+  await settle()
+  expect(group.getByText('Couldn’t check').closest('.text-warning')).toBeTruthy()
+  expect(group.queryByText(connected)).toBeNull()
 })
 
 it.each([true, false])(

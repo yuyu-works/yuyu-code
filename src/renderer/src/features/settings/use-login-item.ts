@@ -31,8 +31,16 @@ export function useLoginItemStatus(
       // General keeps the last known value while the summary reports this read's failure.
     }
     if (seq.current === id) {
-      if (next) setStatus(next)
-      setPhase(next ? 'read' : 'failed')
+      const unreadable = next?.available && next.enabled === null
+      if (next) {
+        // Keep the last OS value and approval state, but show the latest write error.
+        setStatus((last) =>
+          unreadable && last?.available && last.enabled !== null
+            ? { ...last, error: next.error }
+            : next,
+        )
+      }
+      setPhase(next && !unreadable ? 'read' : 'failed')
     }
     return next
   }, [])

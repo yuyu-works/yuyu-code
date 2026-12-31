@@ -132,10 +132,10 @@ export function useReadinessRows(
     }
   }
 
-  let desktopText = enabled && desktop === undefined ? undefined : unknown
+  let desktopText = enabled !== undefined && desktop === undefined ? undefined : unknown
   let target: string | undefined
   if (!available) desktopText = t('remote.remoteDesktop.noProgram')
-  else if (enabled === false) {
+  else if (enabled === false && desktop?.installed) {
     desktopText = off
     target = 'remote-desktop'
   } else if (desktopOn) desktopText = on
