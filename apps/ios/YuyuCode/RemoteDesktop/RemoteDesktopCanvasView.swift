@@ -224,7 +224,7 @@ final class RemoteDesktopCanvasUIView: UIView {
       needsRelayout = true
     }
     let countsChanged = self.countsClicks != countsClicks
-    let controlLost = self.canControl && !canControl
+    let controlChanged = RemoteDesktopCanvasTouch.controlChanged(from: self.canControl, to: canControl)
     let displayChanged = self.activeDisplayIndex != activeDisplayIndex
     self.activeDisplayIndex = activeDisplayIndex
     self.activeDisplayScrollWidth = activeDisplayScrollWidth
@@ -236,11 +236,11 @@ final class RemoteDesktopCanvasUIView: UIView {
       surfaceGesture.stopGlide()
     }
     let wasFollowing = isPanTrackingTrackpad || surfaceGesture.isTrackpadFollowing
-    if modeChanged || countsChanged || controlLost || displayChanged {
+    if modeChanged || countsChanged || controlChanged || displayChanged {
       let actions = surfaceGesture.handleEnvironmentChange(
         modeChanged: modeChanged,
         countsChanged: countsChanged,
-        controlLost: controlLost,
+        controlChanged: controlChanged,
         displayChanged: displayChanged,
         countsClicks: countsClicks
       )
@@ -662,7 +662,7 @@ private final class RemoteDesktopSurfaceGesture: UIGestureRecognizer {
     let actions = handleEnvironmentChange(
       modeChanged: false,
       countsChanged: false,
-      controlLost: !context.canControl,
+      controlChanged: !context.canControl,
       displayChanged: true,
       countsClicks: context.countsClicks
     )
@@ -674,7 +674,7 @@ private final class RemoteDesktopSurfaceGesture: UIGestureRecognizer {
   func handleEnvironmentChange(
     modeChanged: Bool,
     countsChanged: Bool,
-    controlLost: Bool,
+    controlChanged: Bool,
     displayChanged: Bool,
     countsClicks: Bool
   ) -> [RemoteDesktopCanvasTouch.Action] {
@@ -685,7 +685,7 @@ private final class RemoteDesktopSurfaceGesture: UIGestureRecognizer {
     let actions = engine.handleEnvironmentChange(
       modeChanged: modeChanged,
       countsChanged: countsChanged,
-      controlLost: controlLost,
+      controlChanged: controlChanged,
       displayChanged: displayChanged,
       countsClicks: countsClicks
     )

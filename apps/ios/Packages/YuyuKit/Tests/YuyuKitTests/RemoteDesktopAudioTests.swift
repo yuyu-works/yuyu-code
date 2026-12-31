@@ -80,28 +80,41 @@ import Testing
   }
 
   /// The payload names the level of both channels. Read in the middle, away from fades.
-  @MainActor private final class Sound: RemoteDesktopAudioDecoding, RemoteDesktopAudioPlaying {
+  @MainActor final class Sound: RemoteDesktopAudioDecoding, RemoteDesktopAudioPlaying {
     enum Failure: Error, Equatable { case decode, play }
     var failure: Failure?
     var decoded: [UInt8] = []
     var played: [[Float]] = []
+    var delayRendering = false
+    var pending: [[Float]] = []
+    var pendingPackets: Int { pending.count }
     var resets = 0
     var stops = 0
     var levels: [Int] { played.map { Int($0[960] * 128) } }
 
     func decode(_ payload: Data) throws -> [Float] {
-      guard failure != .decode, let level = payload.first else { throw Failure.decode }
+      guard failure != .decode, let level = payload.first, level != 255 else { throw Failure.decode }
       decoded.append(level)
       return Array(repeating: Float(level) / 128, count: 1_920)
     }
 
     func play(_ samples: [Float]) throws {
       if failure == .play { throw Failure.play }
-      played.append(samples)
+      pending.append(samples)
+      if !delayRendering { render() }
     }
 
+    func render() {
+      played.append(contentsOf: pending)
+      pending.removeAll()
+    }
+
+    func discardPending() { pending.removeAll() }
     func reset() { resets += 1 }
-    func stop() { stops += 1 }
+    func stop() {
+      stops += 1
+      discardPending()
+    }
   }
 
   @Test func waitsForSixtyMillisecondsAndStaysIdleWithoutPackets() throws {
@@ -119,6 +132,27 @@ import Testing
     #expect(sound.levels == [10, 20, 30])
     #expect(sound.stops == 0)
     #expect(sound.played.allSatisfy { $0.count == 1_920 })
+  }
+
+  @Test(arguments: [false, true])
+  func unstartedOutputCountsTowardTwoHundredMilliseconds(afterUnderrun: Bool) throws {
+    let sound = Sound()
+    sound.delayRendering = true
+    let buffer = RemoteDesktopAudioBuffer(decoder: sound, player: sound)
+    try buffer.receive(packet(0, 0) + packet(1, 10) + packet(2, 20), atMs: 0)
+    let pending = afterUnderrun ? 3 : 1
+    for _ in 0..<pending { try buffer.tick() }
+    #expect(sound.pending.count == pending)
+    for seq in 3...11 {
+      try buffer.receive(packet(UInt32(seq), UInt8(seq * 10)), atMs: afterUnderrun ? 300 : 20)
+      #expect(buffer.bufferedFrames + sound.pending.count <= 10)
+    }
+    #expect(buffer.bufferedFrames == 10 - pending)
+    sound.render()
+    sound.delayRendering = false
+    for _ in pending..<10 { try buffer.tick() }
+    let first = afterUnderrun ? [0, 10, 20] : [0, 30, 40]
+    #expect(sound.levels == first + [50, 60, 70, 80, 90, 100, 110])
   }
 
   @Test func delayedPacketsRaiseTheTargetButNeverPastTwoHundredMilliseconds() throws {
@@ -207,6 +241,74 @@ import Testing
     #expect(sound.levels == [10, 40, 50, 60])
   }
 
+  @Test func discontinuityDropsScheduledSoundAndKeepsTheSplitPacket() throws {
+    let sound = Sound()
+    sound.delayRendering = true
+    let buffer = RemoteDesktopAudioBuffer(decoder: sound, player: sound)
+    try buffer.receive(packet(0, 10) + packet(1, 20) + packet(2, 30), atMs: 0)
+    try buffer.tick()
+    #expect(sound.pending.count == 1)
+    let fifth = packet(5, 60)
+    try buffer.receive(packet(3, 40, flags: 1) + packet(4, 50) + fifth.prefix(9), atMs: 20)
+    try buffer.tick()
+    sound.render()
+    #expect(sound.played.isEmpty && sound.stops == 0)
+    try buffer.receive(fifth.dropFirst(9), atMs: 40)
+    for _ in 0..<3 { try buffer.tick() }
+    sound.render()
+    #expect(sound.levels == [40, 50, 60])
+  }
+
+  @Test(arguments: [true, false])
+  func onlyDecodesTheLastSegmentEvenWhenItsPayloadIsSplit(split: Bool) throws {
+    let sound = Sound()
+    let buffer = RemoteDesktopAudioBuffer(decoder: sound, player: sound)
+    // 255 throws if the obsolete packet reaches the decoder.
+    let old = packet(0, 10) + packet(1, 255, flags: 1) + packet(2, 30)
+    let fresh = packet(3, 40, flags: 129) + packet(4, 50) + packet(5, 60)
+    let count = split ? 16 : fresh.count
+    try buffer.receive(old + fresh.prefix(count), atMs: 0)
+    try buffer.receive(fresh.dropFirst(count), atMs: 20)
+    for _ in 0..<3 { try buffer.tick() }
+    #expect(sound.decoded == [40, 50, 60] && sound.resets == 1)
+    #expect(sound.levels == [40, 50, 60])
+  }
+
+  @Test func invalidHeaderBeforeDiscontinuityStillFailsTheStream() throws {
+    let sound = Sound()
+    let buffer = RemoteDesktopAudioBuffer(decoder: sound, player: sound)
+    let bad = packet(0, 10) + Data(repeating: 0, count: 16) + packet(2, 30, flags: 1)
+    #expect(throws: RemoteDesktopAudioStreamDecoder.Failure.failed) { try buffer.receive(bad, atMs: 0) }
+    #expect(sound.decoded.isEmpty && sound.resets == 0)
+  }
+
+  @Test func rendererFinishesOnlyThePacketAlreadyInProgress() throws {
+    var queue = RemoteDesktopAudioRenderQueue()
+    for level in 1...5 {
+      let queued = queue.enqueue(Array(repeating: Float(level), count: 1_920))
+      try #require(queued)
+    }
+    let full = queue.enqueue(Array(repeating: 6, count: 1_920))
+    #expect(!full)
+    #expect(queue.pendingPackets == 5)
+    var heard: [Float] = []
+    // Cross a packet boundary, leaving 720 stereo frames of packet 2.
+    _ = queue.render(1_200) { _, left, _ in heard.append(left) }
+    #expect(queue.pendingPackets == 3)
+    queue.discardPending()
+    #expect(queue.pendingPackets == 0)
+    let queued = queue.enqueue(Array(repeating: 7, count: 1_920))
+    try #require(queued)
+    let written = queue.render(2_000) { _, _, right in heard.append(right) }
+    #expect(written == 720 + 960)
+    #expect(heard == [Float(1), 2, 7].flatMap { Array(repeating: $0, count: 960) })
+    let next = queue.enqueue(Array(repeating: 8, count: 1_920))
+    try #require(next)
+    queue.discardPending()
+    let empty = queue.render(960) { _, _, _ in Issue.record("Played a discarded packet") }
+    #expect(empty == 0)
+  }
+
   @Test func resetDropsSplitPacketsAndStopsThePlayer() throws {
     let sound = Sound()
     let buffer = RemoteDesktopAudioBuffer(decoder: sound, player: sound)
@@ -231,12 +333,13 @@ import Testing
     }
     try buffer.tick()
     #expect(sound.played.isEmpty)
-    for failure in [Sound.Failure.decode, .play] {
-      buffer.reset()
-      sound.failure = failure
-      try buffer.receive(bytes, atMs: 0)
-      #expect(throws: failure) { try buffer.tick() }
-      #expect(sound.played.isEmpty)
-    }
+    buffer.reset()
+    sound.failure = .decode
+    #expect(throws: Sound.Failure.decode) { try buffer.receive(bytes, atMs: 0) }
+    buffer.reset()
+    sound.failure = .play
+    try buffer.receive(bytes, atMs: 0)
+    #expect(throws: Sound.Failure.play) { try buffer.tick() }
+    #expect(sound.played.isEmpty)
   }
 }

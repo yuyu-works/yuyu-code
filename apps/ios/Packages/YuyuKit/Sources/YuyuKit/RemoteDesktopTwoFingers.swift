@@ -509,11 +509,16 @@ public struct RemoteDesktopCanvasTouch: Sendable {
     return out
   }
 
+  /// A touch that began while waiting for a picture must never become a remote drag or tap.
+  public static func controlChanged(from previous: Bool, to current: Bool) -> Bool {
+    previous != current
+  }
+
   /// Resets gesture state on mode, control, click-counting, or display changes.
   public mutating func handleEnvironmentChange(
     modeChanged: Bool,
     countsChanged: Bool,
-    controlLost: Bool,
+    controlChanged: Bool,
     displayChanged: Bool,
     countsClicks: Bool
   ) -> [Action] {
@@ -521,7 +526,7 @@ public struct RemoteDesktopCanvasTouch: Sendable {
       $0.performEnvironmentChange(
         modeChanged: modeChanged,
         countsChanged: countsChanged,
-        controlLost: controlLost,
+        controlChanged: controlChanged,
         displayChanged: displayChanged,
         countsClicks: countsClicks
       )
@@ -531,11 +536,11 @@ public struct RemoteDesktopCanvasTouch: Sendable {
   private mutating func performEnvironmentChange(
     modeChanged: Bool,
     countsChanged: Bool,
-    controlLost: Bool,
+    controlChanged: Bool,
     displayChanged: Bool,
     countsClicks: Bool
   ) -> [Action] {
-    guard modeChanged || countsChanged || controlLost || displayChanged else { return [] }
+    guard modeChanged || countsChanged || controlChanged || displayChanged else { return [] }
     stopGlide()
     self.countsClicks = countsClicks
     tapRow.end()
@@ -552,13 +557,13 @@ public struct RemoteDesktopCanvasTouch: Sendable {
     }
     if isDirectDragging {
       isDirectDragging = false
-      if !controlLost {
+      if !controlChanged {
         out.append(.directDragUp(point: nil))
       }
     }
     if trackpad.isFollowing {
       let cancelled = trackpad.cancel()
-      if !cancelled.isEmpty, !controlLost {
+      if !cancelled.isEmpty, !controlChanged {
         out.append(.trackpad(cancelled))
       }
     }

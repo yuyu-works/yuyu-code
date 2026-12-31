@@ -531,7 +531,7 @@ final class RemoteDesktopStream {
   func setSceneActive(_ active: Bool, foreground: Bool) {
     if active && self.foreground && !foreground { clipboard.lostFocus() }
     self.foreground = foreground
-    sound?.setActive(foreground)
+    sound?.setWindowActive(foreground)
     guard sceneActive != active else { return }
     sceneActive = active
     clipboard.setActive(active && !touchLocked)
@@ -748,10 +748,12 @@ final class RemoteDesktopStream {
   }
 
   private func prepareSound(_ capabilities: RemoteDesktopCapabilities) {
-    if sound == nil, capabilities.names.contains(RemoteDesktopCapabilities.audioListen) {
+    if sound == nil, capabilities.names.contains(RemoteDesktopCapabilities.audioListen),
+      let access = host.app?.lock.desktopAudio
+    {
       let listener = RemoteDesktopAudioListener(
-        hostID: host.id, decoder: RemoteDesktopOpusDecoder(), player: RemoteDesktopAudioOutput())
-      listener.setActive(foreground)
+        hostID: host.id, access: access, decoder: RemoteDesktopOpusDecoder(), player: RemoteDesktopAudioOutput())
+      listener.setWindowActive(foreground)
       listener.onFailure = { [weak self] error in
         self?.showBriefly(
           Notice(code: .unknown, rawCode: error.rawValue, message: RemoteDesktopText.string(error.message), isOwn: true))
@@ -1506,7 +1508,7 @@ final class RemoteDesktopStream {
       privacy.changed(state, removable: removable)
 
     case .notice(let code, let rawCode, let message):
-      let update = displaySwitch.receive(control, foreground: sceneActive && !pausedByScene)
+      let update = displaySwitch.receive(control, foreground: sceneActive && !pausedByScene, atUs: Self.monotonicMicros())
       applyDisplayNotice(update)
       switch code.effect(on: notice?.code, message: message) {
       case .clear:
@@ -1564,7 +1566,7 @@ final class RemoteDesktopStream {
     }
 
     let frame = packet.asFrame(viewerId: viewerId ?? "")
-    receiveFrame(frame, generation: gen, binaryMode: true)
+    receiveFrame(frame, generation: gen, binaryMode: true, atUs: recvAtUs)
   }
 
   /// Ends the stream. One whose connection went is opened again; `show` has the user see how it
@@ -1791,7 +1793,7 @@ final class RemoteDesktopStream {
         wireBytes: RemoteDesktopBinaryConstants.videoHeaderBytes + frame.data.count,
         at: .now
       )
-      receiveFrame(frame, generation: generation, binaryMode: false)
+      receiveFrame(frame, generation: generation, binaryMode: false, atUs: Self.monotonicMicros())
 
     case .cursor(let eventViewerId, let nextCursor):
       guard eventViewerId == viewerId else { return }
@@ -1812,7 +1814,7 @@ final class RemoteDesktopStream {
 
     case .notice(let eventViewerId, let code, let rawCode, let message):
       guard eventViewerId == viewerId else { return }
-      let update = displaySwitch.receive(event, foreground: sceneActive && !pausedByScene)
+      let update = displaySwitch.receive(event, foreground: sceneActive && !pausedByScene, atUs: Self.monotonicMicros())
       applyDisplayNotice(update)
       take(code, rawCode, message)
 
@@ -1833,10 +1835,9 @@ final class RemoteDesktopStream {
 
   // MARK: - Decode & Latest-Frame Rendering
 
-  private func receiveFrame(_ frame: RemoteDesktopFrame, generation gen: Int, binaryMode: Bool) {
-    guard let job = gate.receive(frame, display: displaySwitch, showingJPEG: usingJpegFallback) else {
-      // Ignore stale in-flight frames from the previous display so they cannot render or
-      // overwrite the new display's aspect ratio / `pictureSize`.
+  private func receiveFrame(_ frame: RemoteDesktopFrame, generation gen: Int, binaryMode: Bool, atUs: Int64) {
+    guard let job = gate.receive(frame, display: displaySwitch, showingJPEG: usingJpegFallback, atUs: atUs) else {
+      // Binary receipt was already recorded. A stale picture still needs its legacy acknowledgement.
       if !binaryMode {
         recordLegacyAck(seq: frame.seq, decodeMs: nil)
       }
@@ -1854,7 +1855,11 @@ final class RemoteDesktopStream {
     switch job.step {
     case .configure:
       decoder.configure(record: frame.data, codec: .h264) { [weak self] size in
-        guard let self, self.generation == gen, self.displaySwitch.accepts(job) else { return }
+        guard let self, self.generation == gen else { return }
+        guard self.displaySwitch.accepts(job) else {
+          if binaryMode { self.flushBinaryReceiveAcks() }
+          return
+        }
         if let size, size.width > 0, size.height > 0 {
           if self.pictureSize != size { self.pictureSize = size }
         } else if size == nil {
@@ -1875,7 +1880,11 @@ final class RemoteDesktopStream {
         let image = await Task.detached(priority: .userInitiated) {
           UIImage(data: data)?.preparingForDisplay()
         }.value
-        guard let self, self.generation == gen, self.displaySwitch.accepts(job) else { return }
+        guard let self, self.generation == gen else { return }
+        guard self.displaySwitch.accepts(job) else {
+          if binaryMode { self.flushBinaryReceiveAcks() }
+          return
+        }
         self.pendingJpegDecodes = max(0, self.pendingJpegDecodes - 1)
         let decodeMs = (ContinuousClock.now - startedAt) / .milliseconds(1)
         // Render only the latest JPEG frame when bursts queue up.
@@ -1911,7 +1920,11 @@ final class RemoteDesktopStream {
     case .decode:
       let startedAt = ContinuousClock.now
       decoder.decode(frame.data, dropStaleDisplay: job.dropStaleDisplay) { [weak self] outcome in
-        guard let self, self.generation == gen, self.displaySwitch.accepts(job) else { return }
+        guard let self, self.generation == gen else { return }
+        guard self.displaySwitch.accepts(job) else {
+          if binaryMode { self.flushBinaryReceiveAcks() }
+          return
+        }
         let decodeMs = (ContinuousClock.now - startedAt) / .milliseconds(1)
         switch outcome {
         case .shown(let size):
@@ -1963,15 +1976,19 @@ final class RemoteDesktopStream {
     reconnection.pictureCame()
   }
 
-  private func sendBinaryDecodeFollowUp(seq: Int, decodeMs: Double) {
+  /// Even a decode invalidated by another loss can unblock earlier receive acknowledgements.
+  private func flushBinaryReceiveAcks() {
     guard let session = binarySession else { return }
-    // Flush any deferred receive-acks now that decoder backlog decreased.
     let queueDepth = decoder.pendingDecodeCount + pendingJpegDecodes
     for ack in ackScheduler.onDecoderQueueDrained(decoderQueueDepth: queueDepth) {
       session.send(.videoAck(seq: ack.seq, recvAtUs: ack.recvAtUs, bytes: ack.bytes))
     }
+  }
+
+  private func sendBinaryDecodeFollowUp(seq: Int, decodeMs: Double) {
+    flushBinaryReceiveAcks()
     if decodeMs.isFinite, decodeMs >= 0 {
-      session.send(.videoAck(seq: seq, decodeMs: decodeMs))
+      binarySession?.send(.videoAck(seq: seq, decodeMs: decodeMs))
     }
   }
 
@@ -2277,9 +2294,11 @@ final class RemoteDesktopStream {
     if let readyViewer { viewerId = readyViewer }
     if update.clearPicture { clearDisplayPicture() }
     if update.lostPicture {
-      firstFrameWatchdog.close()
+      // Repeated notices invalidate pending frames without extending a wake already in progress.
+      if update.releaseInput { firstFrameWatchdog.close() }
       gate.lost()
       pendingJpegDecodes = 0
+      flushBinaryReceiveAcks()
     }
     if update.recovered {
       if notice?.code == .displayAsleep || notice?.code == .noActiveDisplay { dismissNotice() }

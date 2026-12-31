@@ -15,9 +15,12 @@ struct RemoteDesktopAudioStreamDecoder: Sendable {
   private var bytes = Data()
   private var needed = header
   private var failed = false
+  /// Index in the latest batch, including a restart whose payload is still incomplete.
+  private(set) var segmentStart: Int?
 
   mutating func push(_ chunk: Data) throws -> [Packet] {
     guard !failed else { throw Failure.failed }
+    segmentStart = nil
     var packets: [Packet] = []
     var rest = chunk
     while !rest.isEmpty {
@@ -32,6 +35,7 @@ struct RemoteDesktopAudioStreamDecoder: Sendable {
           failed = true
           throw Failure.failed
         }
+        if bytes[start + 1] & 1 != 0 { segmentStart = packets.count }
         needed += size
         continue
       }
@@ -54,8 +58,54 @@ struct RemoteDesktopAudioStreamDecoder: Sendable {
 }
 
 @MainActor public protocol RemoteDesktopAudioPlaying: AnyObject {
+  var pendingPackets: Int { get }
   func play(_ samples: [Float]) throws
+  func discardPending()
   func stop()
+}
+
+/// Up to 100 ms of PCM. Only the producer replaces storage, never the render callback.
+public struct RemoteDesktopAudioRenderQueue: Sendable {
+  private var packets = Array(repeating: [Float](), count: 5)
+  private var head = 0
+  private var count = 0
+  private var offset = 0
+
+  public init() {}
+
+  /// A packet already playing no longer counts toward the waiting time.
+  public var pendingPackets: Int { count - (offset == 0 ? 0 : 1) }
+
+  public mutating func enqueue(_ samples: [Float]) -> Bool {
+    guard samples.count == 1_920, count < packets.count else { return false }
+    packets[(head + count) % packets.count] = samples
+    count += 1
+    return true
+  }
+
+  public mutating func discardPending() {
+    count = offset == 0 ? 0 : 1
+  }
+
+  /// A device render request may end anywhere inside a stereo packet.
+  public mutating func render(_ frames: Int, write: (Int, Float, Float) -> Void) -> Int {
+    var written = 0
+    while count > 0 && written < frames {
+      let packet = packets[head]
+      let end = min(frames, written + (packet.count - offset) / 2)
+      while written < end {
+        write(written, packet[offset], packet[offset + 1])
+        offset += 2
+        written += 1
+      }
+      if offset == packet.count {
+        head = (head + 1) % packets.count
+        count -= 1
+        offset = 0
+      }
+    }
+    return written
+  }
 }
 
 /// The listener supplies a monotonic arrival time and one tick per 20 ms of sound.
@@ -66,8 +116,13 @@ struct RemoteDesktopAudioStreamDecoder: Sendable {
   private let decoder: any RemoteDesktopAudioDecoding
   private let player: any RemoteDesktopAudioPlaying
   private var stream = RemoteDesktopAudioStreamDecoder()
-  /// Missing packets occupy their own slots. Decode only what still has a chance to play.
-  private var queue: [Data?] = []
+  private struct Frame {
+    let samples: [Float]
+    let quiet: Bool
+    let missing: Bool
+  }
+  private var queue: [Frame] = []
+  var bufferedFrames: Int { queue.count }
   private var next: UInt32?
   private var lastArrival: Int64?
   private var target = initial
@@ -82,8 +137,12 @@ struct RemoteDesktopAudioStreamDecoder: Sendable {
   }
 
   public func receive(_ chunk: Data, atMs: Int64) throws {
-    for packet in try stream.push(chunk) {
-      if packet.flags & 1 != 0 { restart() }
+    let packets = try stream.push(chunk)
+    if stream.segmentStart != nil {
+      player.discardPending()
+      restart()
+    }
+    for packet in packets.dropFirst(stream.segmentStart ?? 0) {
       let missing = packet.seq &- (next ?? packet.seq)
       // Sequence numbers wrap. A duplicate or late packet must not create a long silence.
       guard missing < 0x8000_0000 else { continue }
@@ -105,38 +164,56 @@ struct RemoteDesktopAudioStreamDecoder: Sendable {
         }
       }
       lastArrival = atMs
-      queue.append(contentsOf: repeatElement(Data?.none, count: min(Int(missing), Self.limit - 1)))
-      queue.append(packet.payload)
-      // Even a single burst of old packets must fit in the 200 ms playback window.
-      if queue.count > Self.limit {
-        queue.removeFirst(queue.count - Self.limit)
+      // Opus is stateful. Advance it once per received packet even if playback must skip it.
+      let samples = try decoder.decode(packet.payload)
+      guard samples.count == Self.silence.count else { throw RemoteDesktopAudioStreamDecoder.Failure.failed }
+      for _ in 0..<min(Int(missing), Self.limit - 1) {
+        enqueue(Frame(samples: Self.silence, quiet: true, missing: true))
+      }
+      enqueue(Frame(samples: samples, quiet: samples.allSatisfy { abs($0) < 0.005 }, missing: false))
+    }
+  }
+
+  private func enqueue(_ frame: Frame) {
+    let capacity = Self.limit - player.pendingPackets
+    guard capacity > 0 else { return }
+    if queue.count >= capacity {
+      // The incoming frame can itself be the only quiet one.
+      if let index = queue.firstIndex(where: { $0.quiet }) {
+        queue.remove(at: index)
+      } else if frame.quiet {
+        return
+      } else {
+        queue.removeFirst()
         fadeIn = true
       }
     }
+    queue.append(frame)
+    // A full buffer must start even if the output drains before the first tick.
+    if queue.count == capacity { playing = true }
   }
 
   var canPlay: Bool { queue.count >= (playing ? 1 : target) }
 
   public func tick() throws {
     guard canPlay else { return }
-    var payload = queue.removeFirst()
-    var samples = try decode(payload)
+    var frame = queue.removeFirst()
     // Catch up at quiet points only, leaving at least four ticks between skips.
     if skipCooldown > 0 {
       skipCooldown -= 1
-    } else if payload != nil, queue.count >= target, samples.allSatisfy({ abs($0) < 0.005 }) {
+    } else if frame.quiet, !frame.missing, queue.count >= target {
       skipCooldown = 4
-      payload = queue.removeFirst()
-      samples = try decode(payload)
+      frame = queue.removeFirst()
       fadeIn = true
     }
     playing = !queue.isEmpty
-    let fadeOut = queue.isEmpty || queue[0] == nil
-    if payload != nil {
+    let fadeOut = queue.isEmpty || queue[0].missing
+    var samples = frame.samples
+    if !frame.missing {
       if fadeIn { Self.fade(&samples, fromStart: true) }
       if fadeOut { Self.fade(&samples, fromStart: false) }
     }
-    fadeIn = payload == nil || fadeOut
+    fadeIn = frame.missing || fadeOut
     try player.play(samples)
   }
 
@@ -156,13 +233,6 @@ struct RemoteDesktopAudioStreamDecoder: Sendable {
     playing = false
     fadeIn = true
     skipCooldown = 0
-  }
-
-  private func decode(_ payload: Data?) throws -> [Float] {
-    guard let payload else { return Self.silence }
-    let samples = try decoder.decode(payload)
-    guard samples.count == Self.silence.count else { throw RemoteDesktopAudioStreamDecoder.Failure.failed }
-    return samples
   }
 
   /// Ramp both channels together for 2 ms where a packet meets silence.
