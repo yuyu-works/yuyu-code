@@ -327,8 +327,8 @@ fun applyAgentInboxArchiveReports(
 }
 
 /** Whether an open non-blocking item is currently deferred via `Later`. */
-fun isAgentInboxDeferred(item: AgentInboxItem, nowMs: Long): Boolean =
-    item.laterAt != null && item.laterAt > nowMs.toDouble()
+fun isAgentInboxDeferred(item: AgentInboxItem, nowMs: Long, clockOffsetMs: Long = 0L): Boolean =
+    item.laterAt != null && item.laterAt + clockOffsetMs > nowMs
 
 /**
  * Selects open non-blocking `agentInbox` items scoped to [hostFilter]:
@@ -339,14 +339,17 @@ fun selectOpenAgentInboxItems(
     state: AgentInboxStoreState,
     nowMs: Long,
     hostFilter: String? = null,
+    clockOffsetMs: (String) -> Long = { 0L },
 ): List<HostedAgentInboxItem> = state.byKey.values
     .filter { (hostFilter == null || it.hostId == hostFilter) && it.item.status == AgentInboxStatus.OPEN }
     .sortedWith { a, b ->
-        val aDef = isAgentInboxDeferred(a.item, nowMs)
-        val bDef = isAgentInboxDeferred(b.item, nowMs)
+        val aOffset = clockOffsetMs(a.hostId)
+        val bOffset = clockOffsetMs(b.hostId)
+        val aDef = isAgentInboxDeferred(a.item, nowMs, aOffset)
+        val bDef = isAgentInboxDeferred(b.item, nowMs, bOffset)
         when {
             aDef != bDef -> if (aDef) 1 else -1
-            aDef && bDef -> (a.item.laterAt ?: 0.0).compareTo(b.item.laterAt ?: 0.0)
+            aDef && bDef -> (a.item.laterAt!! + aOffset).compareTo(b.item.laterAt!! + bOffset)
                 .let { if (it != 0) it else a.item.updatedAt.compareTo(b.item.updatedAt) }
                 .let { if (it != 0) it else a.compositeKey.compareTo(b.compositeKey) }
             else -> b.item.createdAt.compareTo(a.item.createdAt)

@@ -27,6 +27,20 @@ class AgentInboxTest {
     """.trimIndent()
 
     @Test
+    fun laterOrdersByEachComputersDeadline() {
+        val a = notice("a", 100.0).copy(laterAt = 80_000.0)
+        val b = notice("b", 200.0).copy(laterAt = 20_100.0)
+        val first = applyAgentInboxList(AgentInboxStoreState(), "fast", listOf(a))
+        val state = applyAgentInboxList(first, "slow", listOf(b, notice("c", 300.0)))
+        fun order(now: Long) = selectOpenAgentInboxItems(state, now) {
+            if (it == "fast") -30_000L else 30_000L
+        }.map { it.item.id }
+        assertEquals(listOf("c", "a", "b"), order(49_900))
+        assertEquals(listOf("c", "a", "b"), order(50_000))
+        assertEquals(listOf("c", "b", "a"), order(50_100))
+    }
+
+    @Test
     fun decodesAndEncodesFullAgentInboxItemWithAllPreviewKinds() {
         val item = ModelJson.decodeFromString<AgentInboxItem>(
             """{"id":"m","sessionId":"s","taskId":"t","kind":"default_chosen","renderKind":"pick","title":"Choose",
