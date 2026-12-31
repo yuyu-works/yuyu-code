@@ -35,6 +35,20 @@ class BalanceRefreshTest {
     private val host = MutableStateFlow(HostUiState("host", "Mac", linkVisual = HostLinkVisual.Online, providers = original))
 
     @Test
+    fun newerPhoneTimeWinsOnlyWhenBalanceContentMatches() {
+        val phone = HostProviderBalance(total = 30.0, fetchedAt = 300.0)
+        val listed = phone.copy(fetchedAt = 100.0)
+        val changed = listed.copy(total = 7.0)
+        val failed = listed.copy(error = "timeout")
+        fun merge(next: HostProviderBalance, old: HostProviderBalance = phone) =
+            listOf(first.copy(balance = next)).mergingBalances(listOf(first.copy(balance = old))).single().balance
+        assertEquals(phone, merge(listed))
+        assertEquals(changed, merge(changed))
+        assertEquals(failed, merge(failed))
+        assertEquals(changed, merge(changed, phone.copy(error = "timeout", phoneRefreshFailed = true)))
+    }
+
+    @Test
     fun retrySpinnerBelongsToThePageAndSurvivesRowRemoval() = runTest {
         val job = Job()
         val busy = mutableSetOf<String>()

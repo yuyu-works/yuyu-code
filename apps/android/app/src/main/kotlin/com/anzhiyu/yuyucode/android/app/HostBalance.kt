@@ -44,7 +44,7 @@ internal fun HostModelProvider.mergingBalance(previous: HostModelProvider?): Hos
     val old = previous?.balance ?: return this
     val next = balance ?: return this
     if (!sameConfiguration(previous)) return this
-    if (old.fetchedAt > next.fetchedAt) return copy(balance = old)
+    if (old.fetchedAt > next.fetchedAt && next.copy(fetchedAt = old.fetchedAt) == old) return copy(balance = old)
     if (old.fetchedAt != next.fetchedAt || !old.phoneRefreshFailed) return this
     return copy(balance = next.copy(error = next.error?.takeIf { it.isNotEmpty() } ?: old.error, phoneRefreshFailed = true))
 }
