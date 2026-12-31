@@ -7975,6 +7975,7 @@ describe('media controls on the video port', () => {
     media = true,
     rate = true,
     via: 'direct' | 'p2p' | 'relay' | 'rd-relay' = 'p2p',
+    maxBitrateBps?: unknown,
   ) {
     const bridge = new MockPluginBridge()
     if (rate) bridge.state.capabilities = ['video.rate']
@@ -7999,7 +8000,13 @@ describe('media controls on the video port', () => {
             ...(via === 'rd-relay' ? { via: 'relay' as const, rdSessionId: 'session' } : { via }),
           },
           channel,
-          { viewerId: id, mode: 'view', quality: 'auto', ...(media ? { media: true } : {}) },
+          {
+            viewerId: id,
+            mode: 'view',
+            quality: 'auto',
+            ...(media ? { media: true } : {}),
+            ...(channel === 'rd/video' && maxBitrateBps !== undefined ? { maxBitrateBps } : {}),
+          },
           {
             send(msg) {
               sent.push(msg)
@@ -8146,6 +8153,34 @@ describe('media controls on the video port', () => {
       expect(bridge.disconnectAllCalls).toBe(1)
     } finally {
       held.resolve()
+      await service.dispose()
+    }
+  })
+
+  it.each<[unknown, number]>([
+    [4_000_000, 4_000_000],
+    [1, 500_000],
+    [32_000_000, 12_000_000],
+    [0, 12_000_000],
+    [-2, 12_000_000],
+    [1.25, 12_000_000],
+    ['500000', 12_000_000],
+  ])('applies a video ceiling of %j to limits and rate changes', async (cap, expected) => {
+    const { service, video, handle, send } = await start(true, true, 'p2p', cap)
+    try {
+      expect(video.sent).toEqual([ack, { type: 'lane.limits', bitrateBps: expected, fps: 60 }])
+      video.receive({ ...rate, bitrateBps: expected + 1 })
+      video.receive({ ...rate, bitrateBps: expected })
+      expect(handle.sentControls.filter((m) => m.type === 'video.rate')).toEqual([
+        { type: 'video.rate', bitrateBps: expected, fps: 0 },
+      ])
+      send({ type: 'session.setQuality', quality: 'smooth' })
+      expect(video.sent.at(-1)).toEqual({
+        type: 'lane.limits',
+        bitrateBps: Math.min(expected, 2_500_000),
+        fps: 30,
+      })
+    } finally {
       await service.dispose()
     }
   })
