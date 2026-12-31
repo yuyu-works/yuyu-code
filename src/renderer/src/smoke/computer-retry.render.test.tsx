@@ -2181,6 +2181,17 @@ const displayChanges = [
   'pane takeover with newer owner',
   'dock takeover with old owner',
   'dock takeover with newer owner',
+  ...['pane', 'connecting pane', 'dock'].flatMap((source) =>
+    [
+      'new before reply',
+      'new after reply',
+      'new after grant',
+      'old before reply',
+      'old after reply',
+      'equal before reply',
+      'equal after reply',
+    ].map((order) => source + ' takeover with owner timing: ' + order),
+  ),
   'return A first',
   'return B first',
   'hidden',
@@ -2365,6 +2376,110 @@ it.each(['clicks', 'old host', 'declined', 'small', 'paused', ...displayChanges]
       if (takeover) {
         const session = () => useRemoteDesktopSessionsStore.getState().byKey.host!
         const dock = kind.startsWith('dock')
+        const clickTakeover = () => {
+          const reply = Promise.withResolvers<void>()
+          t.command.mockReturnValueOnce(reply.promise)
+          if (dock) clickDockTakeover(t)
+          else
+            fireEvent.click(
+              within(t.view.container).getAllByRole('button', { name: 'Take over' })[0]!,
+            )
+          expect(t.command).toHaveBeenCalledExactlyOnceWith('computer.takeOver', {
+            sessionId: 'running',
+          })
+          return reply
+        }
+        if (kind.includes('owner timing:')) {
+          vi.useFakeTimers()
+          const advance = (ms = 10) =>
+            act(() => {
+              vi.advanceTimersByTime(ms)
+            })
+          const connecting = kind.startsWith('connecting')
+          const old = kind.includes('timing: old')
+          const equal = kind.includes('timing: equal')
+          const before = kind.endsWith('before reply')
+          const afterGrant = kind.endsWith('after grant')
+          // Keep the host's holder changes in order. Only delay B's window report.
+          const demoteB = () => {
+            connect('window')
+            changed('control', peer)
+            if (!connecting || old) t.change('view', peer)
+            changed('view')
+            if (!connecting || old) t.change('view')
+            connect('main')
+          }
+          advance()
+          if (old) {
+            click(second)
+            expect(modes()).toEqual([request('v')])
+            demoteB()
+            expect(session().watchOnly).toBeUndefined()
+          } else {
+            connect('main')
+            t.change('view')
+            changed('view')
+            expect(session().watchOnly).toBe('owner')
+            advance()
+            connect('window')
+            await toggle(second)
+            expect(modes()).toEqual([{ type: 'session.setMode', mode: 'control' }])
+            connect('main')
+          }
+          if (connecting) {
+            t.view.rerender(<></>)
+            advance(60001)
+            t.view.rerender(pane)
+            expect(t.opens).toEqual(['control', 'view'])
+          } else {
+            if (dock) t.dock('host', true)
+            else t.view.rerender(pane)
+            await t.live(0, 'v')
+          }
+          advance()
+          const previous = session().choiceAt
+          const clicked = performance.timeOrigin + performance.now()
+          const reply = clickTakeover()
+          expect(session().choiceAt).toBe(previous)
+          if (!old) {
+            if (!equal) advance()
+            demoteB()
+          }
+          const [watch, at] = reports.mock.lastCall!
+          expect(watch).toBe('owner')
+          if (old) expect(at).toBeLessThan(clicked)
+          else expect(at).toBe(clicked + (equal ? 0 : 10))
+          const deliver = () => act(() => bridge.extra(watch, at))
+          if (before) {
+            deliver()
+            expect(session()).toMatchObject({ watchOnly: 'owner', choiceAt: at })
+          }
+          expect(t.modes()).toEqual([])
+          t.input(false)
+          advance()
+          await act(async () => reply.resolve())
+          t.setControl('you')
+          if (connecting) {
+            t.ready('view', null, undefined, true, sharedControl, twoDisplays)
+            await t.live(0, 'again')
+          }
+          const control = { type: 'session.setMode', mode: 'control' }
+          const cancelled = before && !old
+          expect(t.modes()).toEqual(cancelled ? [] : [control])
+          expect(session().choiceAt).toBe(cancelled ? at : clicked)
+          t.input(false)
+          if (!before && !afterGrant) deliver()
+          if (!cancelled) t.change('control', myself)
+          if (afterGrant) deliver()
+          t.input(old)
+          expect(session().mode).toBe(old ? 'control' : 'view')
+          expect(session().watchOnly).toBe(old ? undefined : 'owner')
+          expect(session().choiceAt).toBe(old ? clicked : at)
+          expect(t.modes()).toEqual(
+            cancelled ? [] : old ? [control] : [control, { type: 'session.setMode', mode: 'view' }],
+          )
+          return
+        }
         const newer = kind.endsWith('newer owner')
         connect('main')
         t.change('view')
@@ -2374,16 +2489,7 @@ it.each(['clicks', 'old host', 'declined', 'small', 'paused', ...displayChanges]
         if (dock) t.dock('host', true)
         else t.view.rerender(pane)
         await t.live(0, 'v')
-        const reply = Promise.withResolvers<void>()
-        t.command.mockReturnValueOnce(reply.promise)
-        if (dock) clickDockTakeover(t)
-        else
-          fireEvent.click(
-            within(t.view.container).getAllByRole('button', { name: 'Take over' })[0]!,
-          )
-        expect(t.command).toHaveBeenCalledExactlyOnceWith('computer.takeOver', {
-          sessionId: 'running',
-        })
+        const reply = clickTakeover()
         expect(session()).toMatchObject({ watchOnly: 'owner', choiceAt: original })
         expect(t.modes()).toEqual([])
         await act(async () => reply.resolve())

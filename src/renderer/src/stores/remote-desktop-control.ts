@@ -19,6 +19,7 @@ type Reason = 'desktop' | 'open' | 'temporary' | 'pane-watch' | 'pane-control' |
 type PaneAction = {
   task: string
   askId?: number
+  clickedAt?: number
   sentAt?: number
   state: 'done' | 'awaiting-release' | 'pending' | 'ready' | 'checking' | 'sent' | 'granted'
 }
@@ -28,7 +29,7 @@ function markSent(action: PaneAction) {
   action.sentAt = performance.now()
 }
 
-function choice(watchOnly?: ScreenChoice['watchOnly']): ScreenChoice {
+function choice(watchOnly?: ScreenChoice['watchOnly']) {
   // Comparable across the two renderers, even though their performance clocks start apart.
   return { watchOnly, choiceAt: performance.timeOrigin + performance.now() }
 }
@@ -42,6 +43,10 @@ export function latestChoice(
   const { watchOnly, choiceAt } =
     after > before || (after === before && incoming.watchOnly) ? incoming : (local ?? {})
   return { watchOnly, choiceAt }
+}
+
+function ownerBlocksTakeover({ watchOnly, choiceAt }: ScreenChoice, clickedAt = 0) {
+  return watchOnly === 'owner' && (choiceAt ?? 0) >= clickedAt
 }
 
 function mayControl(session: Snapshot): boolean {
@@ -441,26 +446,31 @@ export function createViewerControl(
     if (!hostId) return host('computer.takeOver', { sessionId })
     const entry = getEntry(hostId, '')
     const { access, sink, connectEpoch } = entry
-    const { activeController, watchOnly, choiceAt } = entry.snapshot
-    const action: PaneAction = { task: taskKey(sessionId, turn), state: 'pending' }
+    const { activeController } = entry.snapshot
+    const click = choice()
+    const action: PaneAction = {
+      task: taskKey(sessionId, turn),
+      state: 'pending',
+      clickedAt: click.choiceAt,
+    }
     access.action = action
     try {
       await host('computer.takeOver', { sessionId })
       if (access.action !== action) return
       const current = currentSession()
       const now = entry.snapshot.activeController?.viewerId
-      const ownerReadOnly = entry.snapshot.watchOnly === 'owner'
+      const { watchOnly } = entry.snapshot
       if (
         current?.turnStartedAt !== turn ||
         current?.computer?.remoteHost?.hostId !== hostId ||
         (now && now !== activeController?.viewerId) ||
-        (ownerReadOnly && (watchOnly !== 'owner' || entry.snapshot.choiceAt !== choiceAt))
+        ownerBlocksTakeover(entry.snapshot, click.choiceAt)
       ) {
         access.action = undefined
         return
       }
       // The click supersedes only the owner's read-only decision that preceded it.
-      if (ownerReadOnly && access.intent === 'demoted') access.intent = 'pane-watch'
+      if (watchOnly === 'owner' && access.intent === 'demoted') access.intent = 'pane-watch'
       // Only the pane's explicit button can replace another viewer.
       const direct =
         source === 'pane' &&
@@ -470,7 +480,8 @@ export function createViewerControl(
       const requestControl = direct && entry.snapshot.mode !== 'control'
       if (requestControl) markSent(action)
       else action.state = direct ? 'granted' : 'ready'
-      if (ownerReadOnly || !requestControl) commitSnapshot(entry, ownerReadOnly ? choice() : {})
+      if (watchOnly !== 'user') commitSnapshot(entry, click)
+      else if (!requestControl) commitSnapshot(entry, {})
       if (requestControl) await setRemoteDesktopMode(hostId, 'control')
     } catch (error) {
       if (access.action === action) access.action = undefined
@@ -751,7 +762,10 @@ export function createViewerControl(
         return
       if (merged.watchOnly) {
         entry.access.cancelRequest()
-        entry.access.finishAction()
+        const { action } = entry.access
+        const clickedAt = action?.state === 'pending' ? action.clickedAt : undefined
+        if (merged.watchOnly === 'user' || ownerBlocksTakeover(merged, clickedAt))
+          entry.access.finishAction()
       }
       commitSnapshot(entry, merged)
       if (merged.watchOnly === 'owner') applyHandoff(entry)
