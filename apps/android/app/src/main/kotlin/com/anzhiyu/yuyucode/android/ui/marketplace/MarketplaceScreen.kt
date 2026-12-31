@@ -106,6 +106,7 @@ import com.anzhiyu.yuyucode.kit.client.mcpToolChanges
 import com.anzhiyu.yuyucode.kit.client.ownPlugins
 import com.anzhiyu.yuyucode.kit.client.plugins
 import com.anzhiyu.yuyucode.kit.client.reloadSkill
+import com.anzhiyu.yuyucode.kit.client.skillFiles
 import com.anzhiyu.yuyucode.kit.client.setBuiltInSkillsOff
 import com.anzhiyu.yuyucode.kit.client.editMarketSkills
 import com.anzhiyu.yuyucode.kit.client.setPluginEnabled
@@ -1058,6 +1059,7 @@ fun MarketplaceScreen(
                                                 },
                                                 addSkill = { src -> activeHost.client.addSkill(src) },
                                                 reloadSkill = { skillId -> activeHost.client.reloadSkill(skillId) },
+                                                skillFiles = { id -> activeHost.client.skillFiles(id, "installed") },
                                                 addCommunityWorkflow = { listingId ->
                                                     activeHost.client.addCommunityWorkflow(listingId)
                                                 },

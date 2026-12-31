@@ -27,6 +27,7 @@ import com.anzhiyu.yuyucode.kit.model.PluginAvailableUpdate
 import com.anzhiyu.yuyucode.kit.model.PluginContents
 import com.anzhiyu.yuyucode.kit.model.PluginHeldUpdate
 import com.anzhiyu.yuyucode.kit.model.PluginSource
+import com.anzhiyu.yuyucode.kit.model.SkillFilesResult
 import com.anzhiyu.yuyucode.kit.model.SkillSource
 import com.anzhiyu.yuyucode.kit.model.SkillUpdateInfo
 import com.anzhiyu.yuyucode.kit.model.ThemeInstallResponse
@@ -1197,6 +1198,35 @@ class MarketUpdateAllTest {
     }
 
     @Test
+    fun unchangedOrdinarySkillDoesNotCountAsAnUpdate() = runTest {
+        val skills = listOf("same", "changed").map { sampleSkill().copy(id = "catalog:$it", source = "catalog") }
+        val infos = skills.map { SkillUpdateInfo(id = it.id, current = it.version, latest = "2", hasUpdate = true) }
+        val applied = mutableSetOf<String>()
+        val result = runMarketUpdateAll(
+            candidates = skills.mapIndexed { i, skill -> InstalledUpdateCandidate.SkillUpdate(skill, infos[i], "2") },
+            latestState = {
+                MarketUpdateAllSnapshot(emptyList(), skills, infos, null, emptyList(), emptyList())
+            },
+            checkPluginUpdates = { error("unexpected") },
+            applyPluginUpdate = { error("unexpected") },
+            reloadPlugins = { emptyList() },
+            addSkill = { source ->
+                val skill = skills.single { SkillSource.Catalog(it.id) == source }
+                applied += skill.id
+                skill
+            },
+            skillFiles = { id ->
+                SkillFilesResult(skillMd = if (id in applied && id == "catalog:changed") "new" else "old")
+            },
+            reloadSkill = { error("unexpected") },
+            addCommunityWorkflow = { error("unexpected") },
+            installTheme = { _, _ -> error("unexpected") },
+        )
+        assertEquals(listOf(MarketUpdateOutcome.NO_UPDATE, MarketUpdateOutcome.UPDATED), result.outcomes)
+        assertEquals(1, result.summary?.updated)
+    }
+
+    @Test
     fun communitySkillWithInfoNeverCallsAddSkillWhenStandingsClearWhileGithubSkillStillUpdates() = runTest {
         val communitySkill = sampleSkill(listingId = "bbbbbbbbbb", version = "1.0.0")
         val communityInfo = SkillUpdateInfo(
@@ -1240,7 +1270,7 @@ class MarketUpdateAllTest {
             reloadPlugins = { emptyList() },
             addSkill = { src ->
                 calledSources += src
-                githubSkill
+                githubSkill.copy(version = "bbb")
             },
             reloadSkill = { error("unexpected reloadSkill") },
             addCommunityWorkflow = { error("unexpected") },
