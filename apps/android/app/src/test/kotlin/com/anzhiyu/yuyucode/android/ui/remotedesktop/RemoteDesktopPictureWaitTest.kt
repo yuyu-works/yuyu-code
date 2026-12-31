@@ -659,6 +659,57 @@ class RemoteDesktopPictureWaitTest {
         }
     }
 
+    @Test
+    fun aFrameLostBeforeTheSurfaceReturnsIsAskedForOnceTheSurfaceIsThere() = runTest {
+        for (binary in listOf(true, false)) for (video in listOf(true, false)) {
+            val case = "binary=$binary video=$video"
+            val channel = FakeHostChannel().handle("remoteDesktop.open") { _, _ -> buildJsonObject {
+                legacyOpen("rpc").forEach { (key, value) -> put(key, value) }
+                put("displays", displayTable(sampleSessionReady().displays))
+            } }
+            val h = createHarness(useBinaryTransport = binary, channel = channel)
+            try {
+                val c = h.controller
+                c.start()
+                runCurrent()
+                val session = h.transport?.openedSessions?.single()
+                if (session != null) bringToLive(session, RemoteDesktopRouteKind.DIRECT)
+                fun requests() = session?.requests() ?: channel.count("remoteDesktop.requestKeyframe")
+                fun packet(kind: RemoteDesktopFrameKind, seq: Int) {
+                    if (session != null) sendVideoPacket(session, kind, seq.toUInt())
+                    else legacyPacket(channel, kind, seq, 0, capturedUs = testScheduler.currentTime * 1_000 + seq)
+                }
+                packet(RemoteDesktopFrameKind.CONFIG, 1)
+                packet(RemoteDesktopFrameKind.KEY, 2)
+                assertTrue(c.uiState.value.hasCurrentPicture, case)
+                if (session != null) notify(h, "display_asleep") else {
+                    channel.emit(buildJsonObject {
+                        put("type", "remoteDesktop.notice")
+                        put("viewerId", "rpc")
+                        put("code", "display_asleep")
+                    })
+                    runCurrent()
+                }
+                // Sleep dropped the config, and the page is being laid out again when the display wakes.
+                c.detachSurfaceBlocking()
+                advanceTimeBy(1_000)
+                if (video) packet(RemoteDesktopFrameKind.KEY, 3)
+                assertEquals(0, requests(), case)
+                c.decoder.attachDecoderSurface(RemoteDesktopVideoDecoderTest.FakeSurface(), 1920, 1080)
+                runCurrent()
+                assertEquals(if (video) 1 else 0, requests(), case)
+                advanceTimeBy(16_000)
+                runCurrent()
+                assertEquals(if (video) 1 else 0, requests(), case)
+                packet(RemoteDesktopFrameKind.CONFIG, 4)
+                packet(RemoteDesktopFrameKind.KEY, 5)
+                assertTrue(c.uiState.value.hasCurrentPicture, case)
+            } finally {
+                h.tearDown()
+            }
+        }
+    }
+
     private enum class AfterPermission { NOTHING, LOCK, EMPTY_LIST, SLEEP }
 
     @Test

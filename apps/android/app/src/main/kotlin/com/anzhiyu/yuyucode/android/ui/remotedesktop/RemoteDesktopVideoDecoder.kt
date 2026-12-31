@@ -293,6 +293,9 @@ internal class RemoteDesktopVideoDecoder internal constructor(
         get() = surfaceAttached.get()
 
     private var surface: DecoderSurface? = null
+
+    /** Video came while there was no surface to draw on, so the next one asks for a keyframe. */
+    private var missedFrame = false
     private var avccConfig: AvccConfig? = null
     private var codec: VideoCodecInstance? = null
     private var widthHint: Int = 1280
@@ -382,10 +385,11 @@ internal class RemoteDesktopVideoDecoder internal constructor(
             surface = newSurface
             surfaceAttached.set(newSurface.isValid)
             frameGate.onSurfaceOrCodecReset(preserveConfig = true)
-            if (avccConfig != null && configGeneration == resetGeneration.get()) {
-                startCodecLocked()
-                onKeyframeNeeded()
-            }
+            val configured = avccConfig != null && configGeneration == resetGeneration.get()
+            val missed = missedFrame
+            missedFrame = false
+            if (configured) startCodecLocked()
+            if (configured || missed) onKeyframeNeeded()
         }
     }
 
@@ -498,6 +502,7 @@ internal class RemoteDesktopVideoDecoder internal constructor(
                 }
 
                 RemoteDesktopFrameKind.KEY, RemoteDesktopFrameKind.DELTA -> {
+                    if (surface == null) missedFrame = true
                     if (!frameGate.shouldDecode(frame.kind)) {
                         onProcessed(frame.seq, null, false)
                         onKeyframeNeeded()
@@ -543,6 +548,7 @@ internal class RemoteDesktopVideoDecoder internal constructor(
             if (released.get()) return@post
             stopCodecLocked()
             if (preserveConfig) configGeneration = generation else avccConfig = null
+            missedFrame = false
             outputWidth = 0
             outputHeight = 0
             maxInputSizeHint = 0

@@ -848,7 +848,7 @@ fun RemoteDesktopScreen(
 
 /** The computer's screen, over the whole of this one when zoomed, and its pointer on top. */
 @Composable
-private fun RemoteDesktopPicture(
+internal fun RemoteDesktopPicture(
     session: RemoteDesktopSessionUiState,
     controller: RemoteDesktopSessionController,
     hostName: String,
@@ -866,7 +866,8 @@ private fun RemoteDesktopPicture(
             .absoluteOffset { IntOffset(videoRect.left.roundToInt(), videoRect.top.roundToInt()) }
             .size(with(density) { videoRect.width.toDp() }, with(density) { videoRect.height.toDp() }),
     ) {
-        if (session.activeCodec == RemoteDesktopCodec.H264 && session.fallbackBitmap == null) {
+        // Video needs the surface before its first picture can take the last still away from above it.
+        if (session.activeCodec == RemoteDesktopCodec.H264) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
