@@ -326,11 +326,12 @@ export function RemoteDesktopViewer({
       disposed = true
     }
   }, [offersAudio])
-  const canListen = offersAudio && opus && !speaker.pending
+  const canListen = offersAudio && opus
+  const listenDisabled = phase !== 'live' || !!speaker.pending
   const listenTitle = speaker.on ? t('viewer.stopListening') : t('viewer.listen')
   useEffect(() => {
-    sound.available(canListen && phase === 'live')
-  }, [sound, canListen, phase])
+    sound.available(canListen && !listenDisabled)
+  }, [sound, canListen, listenDisabled])
   const reconnecting = phase === 'reconnecting' || phase === 'reconnecting-p2p'
   const mode = session?.mode ?? 'control'
   const quality = session?.quality ?? 'auto'
@@ -1254,7 +1255,7 @@ export function RemoteDesktopViewer({
                       className="k-rd-t k-rd-i k-rd-bar-sound"
                       aria-pressed={speaker.on}
                       aria-label={listenTitle}
-                      disabled={phase !== 'live'}
+                      disabled={listenDisabled}
                       onClick={sound.toggle}
                     />
                   }
@@ -1366,7 +1367,7 @@ export function RemoteDesktopViewer({
                 {canListen && folded.includes('sound') && (
                   <DropdownMenuCheckboxItem
                     checked={speaker.on}
-                    disabled={phase !== 'live'}
+                    disabled={listenDisabled}
                     onCheckedChange={sound.toggle}
                   >
                     <Icon icon={speaker.on ? VolumeHighIcon : VolumeOffIcon} size={15} />
