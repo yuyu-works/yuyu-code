@@ -580,7 +580,7 @@ test('AppUpdateStore, SiteIconStore, RelayRegionStore, and AccountState emit ZER
   const acctMod = new Function(
     ...Object.keys(acctBindings),
     stripTypeScriptTypes(accountSrc) +
-      '\nreturn { applyAccountInstanceBinding, accountTransport, openAccountDevices, openAccountManage, accountMessage };',
+      '\nreturn { applyAccountInstanceBinding, accountTransport, openAccountDevices, openAccountTeams, openAccountManage, accountMessage };',
   )(...Object.values(acctBindings));
 
   acctMod.applyAccountInstanceBinding({
@@ -610,6 +610,7 @@ test('AppUpdateStore, SiteIconStore, RelayRegionStore, and AccountState emit ZER
   assert.deepEqual(officialHttpCalls, []);
   assert.deepEqual(pinnedCalls, []);
   await assert.rejects(acctMod.openAccountDevices({ openLink: async () => {} }, true), (e) => e.code === 'policy_blocked');
+  await assert.rejects(acctMod.openAccountTeams({ openLink: async () => {} }, false), (e) => e.code === 'policy_blocked');
   await assert.rejects(acctMod.openAccountManage({ openLink: async () => {} }, true), (e) => e.code === 'policy_blocked');
   assert.equal(acctMod.accountMessage({ status: 'signedOut', busy: false, reading: null, error: 'account_disabled', reason: '', mode: 'self-hosted' }, true).includes('anzhiyu.com'), false);
 });

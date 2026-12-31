@@ -18,6 +18,7 @@ export interface TeamLeaveText {
   message: string;
   action: string;
   cancel: string;
+  dissolve?: string;
 }
 
 export function teamLeaveScope(open: OpenTeam, projectId: string | null): string {
@@ -45,7 +46,7 @@ export function teamLeaveUnconfirmed(language: string): string {
       'Check your membership with a project lead.';
 }
 
-function why(problem: TeamObstacle, zh: boolean, team: boolean, hosted: boolean): string {
+function why(problem: TeamObstacle, zh: boolean, team: boolean, hosted: boolean, onlyMember: boolean): string {
   switch (problem.reason) {
     case 'leave-unsupported':
       if (hosted) return zh ? '暂时无法在手机上退出团队。请在电脑上退出。' : 'You can’t leave from this phone yet. Leave from a computer.';
@@ -53,8 +54,12 @@ function why(problem: TeamObstacle, zh: boolean, team: boolean, hosted: boolean)
         'This server doesn’t support leaving a team from your phone yet. ' +
         'Leave from your computer, or ask an admin to update the server.';
     case 'team-owner':
-      return zh ? '你是团队所有者。请先把团队转让给另一位成员，或解散团队。' :
-        'You own this team. Transfer ownership to another member or dissolve the team first.';
+      if (onlyMember) {
+        return zh ? '团队里只有你一个人，不用转让。到官网「我的账号 › 团队」里解散它就行。' :
+          'You’re the only member of this team. You can dissolve it under My account › Teams on the website without transferring ownership.';
+      }
+      return zh ? '你是团队所有者。先把团队转让给另一位成员；想解散，先移出其他成员，再到官网「我的账号 › 团队」里解散。' :
+        'You own this team. Transfer ownership to another member first. To dissolve the team, remove all other members, then go to My account › Teams on the website.';
     case 'last-member':
       return zh ? '项目里只剩你一人。请先添加其他成员并指定负责人，或退出整个团队。' :
         'You’re the only member. Add another member and make them a lead first, or leave the whole team.';
@@ -98,7 +103,16 @@ export function teamLeaveText(
   const action = teamLeaveAction(projectId !== null, language);
   const cancel = zh ? '取消' : 'Cancel';
   if (step.problem !== null) {
-    return { title: action, message: why(step.problem, zh, projectId === null, hosted), action: '', cancel: zh ? '返回' : 'Back' };
+    const people = open.team.content?.people;
+    const onlyMember = people?.length === 1 && people[0].accountId === open.server.accountId;
+    const text: TeamLeaveText = {
+      title: action, message: why(step.problem, zh, projectId === null, hosted, onlyMember),
+      action: '', cancel: zh ? '返回' : 'Back',
+    };
+    if (hosted && projectId === null && step.problem.reason === 'team-owner') {
+      text.dissolve = zh ? '去官网解散' : 'Dissolve on the website';
+    }
+    return text;
   }
   if (step.stage === 'waiting') {
     const message = zh ? '请求较多，约一分钟后继续核对成员。' :

@@ -53,7 +53,12 @@ private struct LeaveRow: View {
         } else if leaving {
           TeamStepNote(text: yuyuText("Leaving…"))
         } else if let failure {
-          TeamStepNote(text: explanation(failure), ink: Palette.danger)
+          VStack(alignment: .leading, spacing: 8) {
+            TeamStepNote(text: explanation(failure), ink: Palette.danger)
+            if case .owner = failure, project == nil, app.activeInstance.isOfficial {
+              Link(destination: app.account.teamsURL) { Text(verbatim: yuyuText("Dissolve on the website")) }
+            }
+          }
         } else if let trouble = team.holdup(hosted: app.activeInstance.isOfficial) {
           TeamStepNote(text: trouble.title)
         }
@@ -157,7 +162,9 @@ private struct LeaveRow: View {
   private func explanation(_ failure: TeamLeaveError) -> String {
     switch failure {
     case .owner:
-      yuyuText("You own this team. Transfer ownership to another member or dissolve the team first.")
+      team.onlyMemberIsMe
+        ? yuyuText("You’re the only member of this team. You can dissolve it under My account › Teams on the website without transferring ownership.")
+        : yuyuText("You own this team. Transfer ownership to another member first. To dissolve the team, remove all other members, then go to My account › Teams on the website.")
     case .lastMember:
       yuyuText("You’re the only member. Add someone and make them a lead before leaving this project.")
     case .lastLead(let names):

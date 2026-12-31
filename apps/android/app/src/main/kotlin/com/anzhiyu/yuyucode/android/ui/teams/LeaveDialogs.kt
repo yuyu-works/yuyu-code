@@ -8,19 +8,23 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.LeaveTarget
 import com.anzhiyu.yuyucode.android.app.YuyuInstanceStrings
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.YuyuTeamStrings
+import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
 import com.anzhiyu.yuyucode.android.ui.common.StepAction
 import com.anzhiyu.yuyucode.android.ui.common.StepDialog
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.collectSliceAsState
+import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import com.anzhiyu.yuyucode.kit.teams.TeamLeave
 import com.anzhiyu.yuyucode.kit.teams.TeamProjectView
 import com.anzhiyu.yuyucode.kit.teams.TeamTrouble
@@ -131,6 +135,18 @@ internal fun rememberLeaveButton(
             }
         }
 
+        var openingWebsite by remember { mutableStateOf(false) }
+        if (openingWebsite && server.isOfficial) {
+            val url = app.account.page("/account/teams/")
+            LinkConfirmationDialog(
+                url = url,
+                onConfirm = {
+                    openingWebsite = false
+                    if (isCurrent() && app.state.value.activeInstance.isOfficial) openExternalUrl(activity, url)
+                },
+                onDismiss = { openingWebsite = false },
+            )
+        }
         val busy = request.busy
         val cancel = StepAction(YuyuStrings.t("Cancel"), isEnabled = !busy, settles = false) {
             if (!request.busy) {
@@ -162,8 +178,15 @@ internal fun rememberLeaveButton(
             is TeamLeave.Blocked -> StepDialog(
                 activity = activity,
                 title = action,
-                text = result.message(wholeTeam = project == null, hosted = server.isOfficial),
-                confirm = StepAction(
+                text = result.message(wholeTeam = project == null, hosted = server.isOfficial, onlyMember = view.onlyMemberIsMe),
+                confirm = if (project == null && result.reason == TeamTrouble.TEAM_OWNER && server.isOfficial) {
+                    StepAction(t("Dissolve on the website"), style = YuyuButtonStyle.Primary, isEnabled = !busy) {
+                        if (isCurrent()) {
+                            cancel.run()
+                            openingWebsite = true
+                        }
+                    }
+                } else StepAction(
                     // A changed scope requires a fresh project review before another confirmation.
                     if (project == null && result.reason == TeamTrouble.CHANGED) action else t("Try again"),
                     style = YuyuButtonStyle.Primary,
@@ -206,7 +229,7 @@ private fun TeamLeave.Confirmation.projectList(view: TeamView, hosted: Boolean):
     }.joinToString("\n\n")
 }
 
-private fun TeamLeave.Blocked.message(wholeTeam: Boolean, hosted: Boolean): String {
+private fun TeamLeave.Blocked.message(wholeTeam: Boolean, hosted: Boolean, onlyMember: Boolean): String {
     val t = YuyuTeamStrings::t
     if (wholeTeam) {
         when {
@@ -224,7 +247,7 @@ private fun TeamLeave.Blocked.message(wholeTeam: Boolean, hosted: Boolean): Stri
         }
     }
     return when (reason) {
-        TeamTrouble.TEAM_OWNER -> t("You own this team. Transfer ownership to another member or dissolve the team first.")
+        TeamTrouble.TEAM_OWNER -> t(if (onlyMember) YuyuTeamStrings.ownerOnly else YuyuTeamStrings.owner)
         TeamTrouble.LAST_LEAD -> (listOf(t("You’re the only lead. Make another member a lead on each affected project first.")) + projects)
             .joinToString("\n")
         TeamTrouble.LAST_MEMBER -> t("You’re the only member. Add another member and make them a lead, or leave the whole team.")

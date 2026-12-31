@@ -416,6 +416,7 @@ data class TeamView(
     /** Hidden locally while the outcome or cleanup is still pending. */
     @kotlinx.serialization.Transient val pendingProjectLeaves: Set<String> = emptySet(),
 ) {
+    val onlyMemberIsMe: Boolean get() = members.singleOrNull()?.isMe == true
     val isManagedByMe: Boolean get() = role != TeamRole.MEMBER
 
     /** The user's other devices that can let one in. */
