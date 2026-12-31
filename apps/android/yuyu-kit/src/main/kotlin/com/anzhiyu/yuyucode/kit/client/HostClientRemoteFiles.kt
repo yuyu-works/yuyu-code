@@ -39,6 +39,8 @@ import kotlin.coroutines.coroutineContext
 
 private const val DEFAULT_RAW_CHUNK_BYTES = 2 * 1024 * 1024
 
+class RemoteFileChangedException : IOException("The file changed on the computer")
+
 /** Reads a chunk of raw bytes from any remote file (`file.read`). */
 suspend fun HostClient.readRawFile(
     path: String,
@@ -170,7 +172,6 @@ suspend fun HostClient.downloadFileToDir(
         }
     }
     var received = first.bytes.size.toLong()
-    var remoteMutated = false
     try {
         withContext(Dispatchers.IO) {
             FileOutputStream(stagingFile).use { fos ->
@@ -178,16 +179,17 @@ suspend fun HostClient.downloadFileToDir(
                 onProgress?.invoke(received, totalSize)
                 while (received < totalSize) {
                     coroutineContext.ensureActive()
-                    val next = readRawFile(
-                        path = path,
-                        projectPath = projectPath,
-                        offset = received,
-                        length = chunkSize,
-                    )
-                    if (next.size != totalSize ||
-                        (first.mtimeMs != null && next.mtimeMs != null && next.mtimeMs != first.mtimeMs)
-                    ) {
-                        remoteMutated = true
+                    val next = try {
+                        readRawFile(path, projectPath, offset = received, length = chunkSize)
+                    } catch (error: HostRpcException) {
+                        // A file shortened past this offset has no second metadata response.
+                        if (error.code == "invalid_params" && error.hostMessage == "offset is past the end of the file") {
+                            throw RemoteFileChangedException()
+                        }
+                        throw error
+                    }
+                    if (next.size != totalSize || next.mtimeMs != first.mtimeMs) {
+                        throw RemoteFileChangedException()
                     }
                     if (next.bytes.isEmpty()) break
                     fos.write(next.bytes)
@@ -200,7 +202,7 @@ suspend fun HostClient.downloadFileToDir(
         if (received != totalSize) {
             throw IOException("Incomplete download for $safeName: expected $totalSize bytes, received $received")
         }
-        if (useCacheCommit && !remoteMutated) {
+        if (useCacheCommit) {
             val committed = withContext(Dispatchers.IO) {
                 cache!!.commit(
                     version = commitVersion!!,
@@ -212,12 +214,7 @@ suspend fun HostClient.downloadFileToDir(
             return Triple(committed.file, committed.fileName, committed.mimeType)
         }
         val outFile = withContext(Dispatchers.IO) {
-            val outDir = if (useCacheCommit) {
-                File(cacheRoot, "kettu-dl-${UUID.randomUUID()}").apply { mkdirs() }
-            } else {
-                stagingFile.parentFile ?: cacheRoot
-            }
-            val target = File(outDir, safeName)
+            val target = File(stagingFile.parentFile ?: cacheRoot, safeName)
             atomicMoveFile(stagingFile, target)
             target
         }
@@ -301,6 +298,35 @@ suspend fun HostClient.fsListDir(
         put("includeHidden", includeHidden)
     },
 )
+
+/** Keep the attempted path even when no directory listing could be obtained. */
+data class HostDirectoryRead(
+    val path: String?,
+    val roots: HostFsRootsResult? = null,
+    val listing: HostFsListDirResult? = null,
+    val error: Exception? = null,
+)
+
+suspend fun HostClient.readHostDirectory(
+    path: String?,
+    includeHidden: Boolean = false,
+    roots: HostFsRootsResult? = null,
+): HostDirectoryRead {
+    var resolvedRoots = roots
+    var target = path
+    return try {
+        val available = roots ?: fsRoots()
+        resolvedRoots = available
+        target = path ?: available.roots.firstOrNull()?.path ?: available.home.takeIf { it.isNotBlank() }
+        coroutineContext.ensureActive()
+        val listing = fsListDir(target ?: return HostDirectoryRead(null), includeHidden)
+        coroutineContext.ensureActive()
+        HostDirectoryRead(listing.path, available, listing)
+    } catch (error: Exception) {
+        coroutineContext.ensureActive()
+        HostDirectoryRead(target, resolvedRoots, error = error)
+    }
+}
 
 suspend fun HostClient.fsRead(path: String, asText: Boolean = false): FileContent =
     call("fs.read", buildJsonObject {

@@ -8,6 +8,34 @@ class SentFileTest {
     private val file = Attachment("id", "file", "notes.md", uri = "docs/notes.md")
 
     @Test
+    fun twoGiBLinkKeepsItsNameSizeAndHostAction() {
+        val ref = ModelJson.decodeFromString<ContentRef>(
+            """{"kind":"attachment","attachment":{"id":"a","type":"file","name":"notes.txt",
+                "uri":"/tmp/notes.txt","size":2147483648,"mimeType":"text/plain"}}""",
+        ) as ContentRef.AttachmentRef
+        val attachment = ref.attachment
+        assertEquals(2147483648L, attachment.size)
+        assertEquals("notes.txt", attachment.name)
+        assertEquals("text/plain", attachment.mimeType)
+        assertEquals(SentFile.Host("/tmp/notes.txt"), attachment.sentFile(listOf("/work")))
+    }
+
+    @Test
+    fun exportUsesOnlyTheAttachmentTypeOrTheActualFileExtension() {
+        fun resolve(attachment: String?, name: String) =
+            sentFileMimeType(attachment, name) { if (it == "txt") "text/plain" else null }
+
+        assertEquals("text/csv", resolve("text/csv; charset=utf-8", "notes.txt"))
+        assertEquals("application/pdf", resolve("application/pdf", "no-extension"))
+        assertEquals("text/plain", resolve(null, "notes.TXT"))
+        assertEquals("text/plain", resolve("application/octet-stream", "notes.txt"))
+        assertNull(resolve(null, "no-extension"))
+        assertNull(resolve("*/*", "unknown.zzz"))
+        assertNull(resolve("application/octet-stream", "unknown.zzz"))
+        assertNull(resolve("invalid", "no-extension"))
+    }
+
+    @Test
     fun localFilesKeepTheirOriginalPathForTheSessionRouter() {
         for (uri in listOf("docs/notes.md", "file:///tmp/a%20b.wav", "C:\\docs\\demo.mp4", "a#b%20c.txt")) {
             assertEquals(uri, file.copy(uri = uri).sentFileTarget())

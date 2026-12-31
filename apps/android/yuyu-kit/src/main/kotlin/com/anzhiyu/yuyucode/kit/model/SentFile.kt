@@ -54,3 +54,18 @@ private fun safeAttachmentPath(target: String): String? {
     ) return null
     return path
 }
+
+private val concreteMime = Regex("[a-z0-9!#\$&^_.+-]+/[a-z0-9!#\$&^_.+-]+")
+
+/** The host can omit the MIME type from file.read. An unknown type cannot select a viewer. */
+fun sentFileMimeType(
+    attachmentType: String?,
+    fileName: String,
+    fromExtension: (String) -> String?,
+): String? {
+    fun concrete(value: String?) = value?.substringBefore(';')?.trim()?.lowercase()?.takeIf {
+        it != "application/octet-stream" && it != "binary/octet-stream" && concreteMime.matches(it)
+    }
+    return concrete(attachmentType) ?: fileName.substringAfterLast('.', "")
+        .takeIf { it.isNotBlank() }?.let { concrete(fromExtension(it.lowercase())) }
+}

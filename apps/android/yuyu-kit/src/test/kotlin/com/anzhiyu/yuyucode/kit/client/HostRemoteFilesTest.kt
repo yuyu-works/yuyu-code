@@ -372,6 +372,89 @@ class HostRemoteFilesTest {
     }
 
     @Test
+    fun `failed roots and list requests retain the requested folder for retry`() = runTest {
+        var failRoots = true
+        var failList = true
+        val channel = RecordingHostChannel { method, params ->
+            when (method) {
+                "fs.roots" -> {
+                    if (failRoots) throw HostRpcException("disconnected", "Offline")
+                    buildJsonObject { put("home", "/home") }
+                }
+                "fs.listDir" -> {
+                    assertEquals("/sent", params.str("path"))
+                    if (failList) throw HostRpcException("forbidden", "Access denied")
+                    buildJsonObject {
+                        put("path", "/sent")
+                        put("entries", JsonArray(emptyList()))
+                    }
+                }
+                else -> error(method)
+            }
+        }
+        val client = HostClient(channel)
+        val offline = client.readHostDirectory("/sent")
+        assertEquals("/sent", offline.path)
+        assertNull(offline.listing)
+        assertTrue(offline.error is HostRpcException)
+        failRoots = false
+        val denied = client.readHostDirectory(offline.path, roots = offline.roots)
+        assertEquals("/sent", denied.path)
+        assertNull(denied.listing)
+        assertTrue(denied.error is HostRpcException)
+        failList = false
+        val success = client.readHostDirectory(denied.path, roots = denied.roots)
+        assertNull(success.error)
+        assertTrue(success.listing!!.entries.isEmpty())
+        assertEquals(listOf("fs.roots", "fs.roots", "fs.listDir", "fs.listDir"), channel.requests.map { it.first })
+    }
+
+    @Test
+    fun `a file truncated below the next offset also aborts the export`(@TempDir tempDir: Path) = runTest {
+        val client = HostClient(RecordingHostChannel { _, params ->
+            if (params.long("offset") != 0L) {
+                throw HostRpcException("invalid_params", "offset is past the end of the file")
+            }
+            fileReadResponse("sent.txt", "abc".toByteArray(), 0L, 2)
+        })
+        val failure = runCatching { client.downloadFileToDir(tempDir.toFile(), "/sent.txt", chunkSize = 2) }
+        assertTrue(failure.exceptionOrNull() is RemoteFileChangedException)
+        assertTrue(tempDir.toFile().listFiles().orEmpty().isEmpty())
+    }
+
+    @Test
+    fun `a change between chunks aborts the export and retry starts at zero`(@TempDir tempDir: Path) = runTest {
+        for (sameSize in listOf(true, false)) {
+            val root = tempDir.resolve(if (sameSize) "mtime" else "size").toFile()
+            val old = "abcdef".toByteArray()
+            val updated = (if (sameSize) "ABCDEF" else "ABCDEFG").toByteArray()
+            val offsets = mutableListOf<Long>()
+            val channel = RecordingHostChannel { _, params ->
+                val offset = params.long("offset")!!
+                val firstRead = offsets.isEmpty()
+                offsets.add(offset)
+                fileReadResponse(
+                    name = "sent.txt",
+                    fullBytes = if (firstRead) old else updated,
+                    offset = offset,
+                    length = params.int("length")!!,
+                    mtimeMs = if (firstRead || !sameSize) 100.0 else 200.0,
+                )
+            }
+            val client = HostClient(channel)
+            val hostId = if (sameSize) null else "host"
+            suspend fun download() = client.downloadFileToDir(root, "/sent.txt", chunkSize = 2, hostId = hostId)
+            val failure = runCatching { download() }.exceptionOrNull()
+            assertTrue(failure is RemoteFileChangedException)
+            assertEquals(listOf(0L, 2L), offsets)
+            assertFalse(root.walkTopDown().any { it.isFile })
+            if (hostId == null) assertTrue(root.listFiles().orEmpty().isEmpty())
+            assertArrayEquals(updated, download().first.readBytes())
+            assertEquals(0L, offsets[2])
+        }
+    }
+
+    @Test
     fun `partial or failed transfers are cleaned up and never indexed as completed`(@TempDir tempDir: Path) = runTest {
         val cacheRoot = tempDir.toFile()
         val payload = ByteArray(90) { (it + 1).toByte() }

@@ -1,5 +1,7 @@
 package com.anzhiyu.yuyucode.android.ui.session
 
+import android.content.ClipData
+import android.content.Intent
 import android.text.format.Formatter
 import android.webkit.MimeTypeMap
 import androidx.compose.foundation.layout.*
@@ -14,6 +16,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
@@ -25,26 +28,25 @@ import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.YuyuMarkdown
 import com.anzhiyu.yuyucode.android.ui.common.writeExportFileSafely
 import com.anzhiyu.yuyucode.android.ui.hosts.HostFileBrowserScreen
-import com.anzhiyu.yuyucode.android.ui.hosts.shareArchiveBytes
 import com.anzhiyu.yuyucode.android.ui.hosts.shareOrOpenExportedFile
-import com.anzhiyu.yuyucode.kit.client.archiveFiles
+import com.anzhiyu.yuyucode.kit.client.RemoteFileChangedException
 import com.anzhiyu.yuyucode.kit.client.blob
 import com.anzhiyu.yuyucode.kit.client.downloadFileToDir
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.Attachment
 import com.anzhiyu.yuyucode.kit.model.SentFile
 import com.anzhiyu.yuyucode.kit.model.sentFile
+import com.anzhiyu.yuyucode.kit.model.sentFileMimeType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
 internal val LocalSentFiles = staticCompositionLocalOf<SentFiles?> { null }
 
-private data class Document(val session: String, val name: String, val target: SentFile)
+private data class Document(val session: String, val name: String, val target: SentFile, val mimeType: String?)
 private class TooLarge(val size: Long) : Exception()
 
 /** Keep the preview open even when the tapped row has scrolled out of the composition. */
@@ -56,7 +58,7 @@ internal class SentFiles(private val host: HostModel, private val roots: List<St
         val target = attachment.sentFile(roots) ?: return null
         if (target is SentFile.Local) return { open(target.target) }
         val name = attachment.name.substringAfterLast('/').substringAfterLast('\\').trim()
-        return { document = Document(session, name.ifBlank { YuyuStrings.t("Attachment") }, target) }
+        return { document = Document(session, name.ifBlank { YuyuStrings.t("Attachment") }, target, attachment.mimeType) }
     }
 
     @OptIn(ExperimentalMaterial3Api::class)
@@ -77,11 +79,9 @@ internal class SentFiles(private val host: HostModel, private val roots: List<St
 @Composable
 private fun DocumentPreview(app: AppModel, host: HostModel, doc: Document, close: () -> Unit) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val colors = Palette.colors
     val folder = doc.target as? SentFile.Folder
     var browsing by remember { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var attempt by remember { mutableIntStateOf(0) }
     var download by remember { mutableStateOf(false) }
@@ -94,14 +94,28 @@ private fun DocumentPreview(app: AppModel, host: HostModel, doc: Document, close
     val epoch = state.onlineEpoch
 
     if (folder != null && browsing) {
-        HostFileBrowserScreen(app, host, onBack = { browsing = false }, startPath = folder.path)
+        HostFileBrowserScreen(
+            app, host, onBack = { browsing = false }, startPath = folder.path, allowArchive = false,
+        )
         return
     }
 
-    fun share(file: File, open: Boolean) {
-        runCatching { shareOrOpenExportedFile(context, file, type, preferOpen = open) }
+    fun share(file: File) {
+        runCatching { shareOrOpenExportedFile(context, file, type, preferOpen = false) }
             .onSuccess { shared = true }
             .onFailure { app.showToast(YuyuStrings.t("Couldn't share file")) }
+    }
+
+    fun open(file: File, mime: String) {
+        runCatching {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            context.startActivity(Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mime)
+                clipData = ClipData.newRawUri(file.name, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            })
+        }.onSuccess { shared = true }
+            .onFailure { app.showToast(YuyuStrings.t("Couldn't open this file")) }
     }
 
     DisposableEffect(Unit) {
@@ -115,33 +129,38 @@ private fun DocumentPreview(app: AppModel, host: HostModel, doc: Document, close
         error = null
         size = null
         runCatchingActive {
+            val mimeTypes = MimeTypeMap.getSingleton()
+            fun resolveType(name: String) = sentFileMimeType(doc.mimeType, name) {
+                mimeTypes.getMimeTypeFromExtension(it)
+            }
             val (file, mime) = when (val target = doc.target) {
                 is SentFile.Saved -> {
                     val blob = host.client.blob(doc.session, target.hash)
+                    val mime = resolveType(doc.name)
                     val ext = doc.name.substringAfterLast('.', "").ifBlank {
-                        MimeTypeMap.getSingleton().getExtensionFromMimeType(blob.mimeType) ?: "bin"
+                        mime?.let { mimeTypes.getExtensionFromMimeType(it) } ?: "bin"
                     }
                     withContext(Dispatchers.IO) {
                         writeExportFileSafely(
                             File(context.serverCacheDir, "kettu-dl-" + UUID.randomUUID()),
                             doc.name, ext, "attachment", blob.bytes,
                         )
-                    } to blob.mimeType
+                    } to mime
                 }
                 is SentFile.Host -> {
-                    val (file, _, mime) = host.client.downloadFileToDir(
+                    val (file, name) = host.client.downloadFileToDir(
                         cacheRoot = context.serverCacheDir,
                         path = target.path,
                         onProgress = { _, total -> if (!download && total > 64L * 1024 * 1024) throw TooLarge(total) },
                     )
-                    file to mime
+                    file to resolveType(name)
                 }
                 else -> return@LaunchedEffect
             }
             currentCoroutineContext().ensureActive()
             copy = file
             type = mime
-            if (download) share(file, false)
+            if (download) share(file)
             if (file.length() <= 1024 * 1024) {
                 text = withContext(Dispatchers.IO) {
                     runCatching { file.readBytes().decodeToString(throwOnInvalidSequence = true) }
@@ -151,6 +170,7 @@ private fun DocumentPreview(app: AppModel, host: HostModel, doc: Document, close
         }.onFailure {
             when (it) {
                 is TooLarge -> size = it.size
+                is RemoteFileChangedException -> error = "The file changed on the computer"
                 else -> error = when ((it as? HostRpcException)?.code) {
                     "not_found" -> "File not found on the host."
                     "forbidden" -> "Access denied"
@@ -170,29 +190,15 @@ private fun DocumentPreview(app: AppModel, host: HostModel, doc: Document, close
         when {
             folder != null -> {
                 Text(folder.path, style = YuyuType.facts, color = colors.ink2)
-                Row {
-                    TextButton(onClick = { browsing = true }) { Text(YuyuStrings.t("Browse folder")) }
-                    TextButton(enabled = !busy, onClick = {
-                        busy = true
-                        scope.launch {
-                            try {
-                                runCatchingActive {
-                                    val zip = host.client.archiveFiles(listOf(folder.path), filename = doc.name + ".zip")
-                                    currentCoroutineContext().ensureActive()
-                                    shareArchiveBytes(context, zip.filename, zip.bytes)
-                                }.onFailure { app.showToast(YuyuStrings.t("Couldn't share file")) }
-                            } finally {
-                                busy = false
-                            }
-                        }
-                    }) { Text(YuyuStrings.t("Save as ZIP…")) }
-                }
+                TextButton(onClick = { browsing = true }) { Text(YuyuStrings.t("Browse folder")) }
             }
             copy != null -> {
                 val file = copy!!
                 Row {
-                    TextButton(onClick = { share(file, true) }) { Text(YuyuStrings.t("Open")) }
-                    TextButton(onClick = { share(file, false) }) { Text(YuyuStrings.t("Share")) }
+                    type?.let { mime ->
+                        TextButton(onClick = { open(file, mime) }) { Text(YuyuStrings.t("Open")) }
+                    }
+                    TextButton(onClick = { share(file) }) { Text(YuyuStrings.t("Share")) }
                 }
                 val body = text
                 Column(Modifier.verticalScroll(rememberScrollState())) {

@@ -2654,7 +2654,7 @@ data class Attachment(
     val name: String,
     val uri: String? = null,
     val mimeType: String? = null,
-    val size: Int? = null,
+    val size: Long? = null,
     val sent: String? = null,
     val thumb: String? = null,
     val blob: String? = null,
