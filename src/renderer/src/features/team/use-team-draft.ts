@@ -43,6 +43,7 @@ function createEditor(key: string, request: NonNullable<TeamsApi['formDraft']>) 
   let writing: Promise<boolean> | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   let pending: Edit | undefined
+  let displayed: Partial<TeamFormFields> = {}
   let written: Partial<TeamFormFields> = {}
   let revision = 0
   const read = () => {
@@ -95,9 +96,22 @@ function createEditor(key: string, request: NonNullable<TeamsApi['formDraft']>) 
     const saved = read()
     return enqueue(async () => {
       const original = (await saved) ?? edit.initial
-      const before = { ...original, ...written }
+      const before = { ...original, ...displayed, ...written }
       const values = { ...original, ...edit.edits }
-      const fields = fieldsOf(edit.edits).filter((k) => (values[k] ?? '') !== (before[k] ?? ''))
+      const touched = fieldsOf(edit.edits)
+      // A late read (including a retry) is not the text the user edited.
+      if (
+        touched.some(
+          (k) =>
+            !Object.hasOwn(written, k) &&
+            (original[k] ?? '') !== (before[k] ?? '') &&
+            (original[k] ?? '') !== (values[k] ?? ''),
+        )
+      ) {
+        notify(original)
+        return false
+      }
+      const fields = touched.filter((k) => (values[k] ?? '') !== (before[k] ?? ''))
       if (fields.length) {
         const changed = Object.fromEntries(fields.map((k) => [k, before[k] ?? '']))
         const stored = await request({ ...scope, values, changed })
@@ -110,13 +124,16 @@ function createEditor(key: string, request: NonNullable<TeamsApi['formDraft']>) 
           return false
         }
         // The other window's fields have not been displayed in this editor.
-        written = edit.edits
+        for (const key of fields) Object.assign(written, { [key]: stored[key] })
       }
       notify(null)
       return true
     }, edit)
   }
   const change = (initial: TeamFormFields, edits: Partial<TeamFormFields>) => {
+    for (const field of fieldsOf(edits)) {
+      if (!Object.hasOwn(displayed, field)) Object.assign(displayed, { [field]: initial[field] })
+    }
     revision++
     pending = { initial, edits }
     lastEdit = pending
@@ -130,6 +147,7 @@ function createEditor(key: string, request: NonNullable<TeamsApi['formDraft']>) 
     issue = null
     pending = undefined
     writing = undefined
+    displayed = {}
     written = {}
     loaded = fields
     reading = Promise.resolve(fields)
@@ -164,7 +182,7 @@ function createEditor(key: string, request: NonNullable<TeamsApi['formDraft']>) 
     resolve(fields: TeamFormFields, keep: boolean) {
       if (writing && !pending) return
       const edit = pending
-      const before = { ...(loaded ?? edit?.initial), ...written }
+      const before = { ...displayed, ...written }
       const local = Object.fromEntries(
         fieldsOf(edit?.edits ?? {})
           .filter((k) => (edit?.edits[k] ?? '') !== (before[k] ?? ''))
@@ -250,7 +268,7 @@ export function useTeamDraft(scope: TeamFormScope | null, initial: TeamFormField
     change(patch: Partial<TeamFormFields>) {
       const next = { ...edits, ...patch }
       setEdits(next)
-      editor?.change(initial, next)
+      editor?.change(saved ?? initial, next)
     },
     retry: () => editor?.retry(),
     resolve: (fields: TeamFormFields, keep: boolean) => editor?.resolve(fields, keep),

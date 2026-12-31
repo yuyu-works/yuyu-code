@@ -322,8 +322,41 @@ it.each(['skip', 'error'])(
   },
 )
 
+it.each(['delayed', 'retried'])('asks before replacing unseen edits on a %s read', async (mode) => {
+  const read = Promise.withResolvers<TeamFormFields>()
+  const saved = { name: 'From another window', kind: 'skill' as const, body: 'Their text' }
+  const formDraft = vi.fn(({ values }: TeamFormRequest) =>
+    values ? Promise.resolve(values) : read.promise,
+  )
+  if (mode === 'retried') formDraft.mockRejectedValueOnce(new Error('offline'))
+  const view = await openPage({ formDraft }, null)
+  showSharedResource('admin')
+  fireEvent.click(view.getByRole('button', { name: 'Edit' }))
+  await settle()
+  const body = view.getByRole('textbox', { name: 'Content' })
+  expect(view.getByDisplayValue('Original')).toBeTruthy()
+  fireEvent.change(body, { target: { value: 'My' } })
+  fireEvent.change(body, { target: { value: 'My text' } })
+  window.dispatchEvent(new Event('pagehide'))
+  read.resolve(saved)
+  await settle()
+  expect(view.getByDisplayValue(saved.name)).toBeTruthy()
+  expect(view.getByDisplayValue('My text')).toBeTruthy()
+  expect(formDraft.mock.calls.some(([request]) => request.values)).toBe(false)
+  expect(view.getByRole('alert').textContent).toContain(saved.body)
+  fireEvent.click(view.getByRole('button', { name: 'Keep my edits' }))
+  window.dispatchEvent(new Event('pagehide'))
+  await settle()
+  expect(formDraft).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      changed: { body: saved.body },
+      values: { ...saved, body: 'My text' },
+    }),
+  )
+})
+
 it('retries a failed read before writing and omits edits undone before saving', async () => {
-  const saved = { name: 'Guide', kind: 'skill' as const, body: 'Old text' }
+  const saved = { name: '', kind: 'skill' as const, body: '' }
   const formDraft = vi
     .fn<NonNullable<TeamsApi['formDraft']>>()
     .mockRejectedValueOnce(new Error('unavailable'))
@@ -332,15 +365,14 @@ it('retries a failed read before writing and omits edits undone before saving', 
   fireEvent.click(view.getByText('Publish…'))
   await settle()
   fireEvent.change(view.getByLabelText('Resource name'), { target: { value: 'Guide' } })
+  fireEvent.change(view.getByLabelText('Resource name'), { target: { value: '' } })
   fireEvent.change(view.getByRole('textbox', { name: 'Content' }), {
     target: { value: 'New text' },
   })
   window.dispatchEvent(new Event('pagehide'))
   await settle()
   expect(formDraft).toHaveBeenCalledTimes(3)
-  expect(formDraft).toHaveBeenLastCalledWith(
-    expect.objectContaining({ changed: { body: 'Old text' } }),
-  )
+  expect(formDraft).toHaveBeenLastCalledWith(expect.objectContaining({ changed: { body: '' } }))
 })
 
 it('ignores a late read when moving from a new draft to an existing resource', async () => {
@@ -393,11 +425,11 @@ it('keeps saved fields when typing before the draft arrives and leaving', async 
   fireEvent.click(view.getByText('Publish…'))
   fireEvent.change(view.getByLabelText('Resource name'), { target: { value: 'New name' } })
   view.unmount()
-  const saved = { name: 'Old', kind: 'prompt' as const, body: 'Saved work', summary: 'Outline' }
+  const saved = { name: '', kind: 'prompt' as const, body: 'Saved work', summary: 'Outline' }
   read.resolve(saved)
   await settle()
   expect(formDraft).toHaveBeenLastCalledWith(
-    expect.objectContaining({ values: { ...saved, name: 'New name' }, changed: { name: 'Old' } }),
+    expect.objectContaining({ values: { ...saved, name: 'New name' }, changed: { name: '' } }),
   )
 })
 
