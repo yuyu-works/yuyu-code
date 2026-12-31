@@ -120,7 +120,7 @@ export class RemoteDesktopGestures {
   private steering = false;
   // Runs while another click can follow the last one. That one waits for it, unless it was counted.
   private clickTimer = -1;
-  // Where the waiting click goes. An on-screen button clicks at the pointer.
+  // Normalized desktop position at lift. An on-screen button clicks at the pointer.
   private clickAt: TrackpadPoint | undefined = undefined;
   private clickByButton = false;
   // How many clicks there were in a row, and the first of them.
@@ -208,19 +208,19 @@ export class RemoteDesktopGestures {
   mode(trackpad: boolean, control: boolean, ime: boolean, buttons = false, counts = false): void {
     if (this.pad === trackpad && this.control === control && this.ime === ime && this.shown === buttons &&
       this.counts === counts) return;
-    if (this.control && control && ime && !this.ime) this.releaseHardwareKeys();
     if (this.control && control && (this.mouseOver || (ime === this.ime && !this.pressed.size)) &&
       trackpad === this.pad && counts === this.counts) {
+      if (ime && !this.ime) this.releaseHardwareKeys();
       this.ime = ime;
       this.shown = buttons;
       this.sink.changed();
       return;
     }
-    // Opening the keyboard right after a tap must not lose the click.
+    // The host must see a completed tap while its physical modifiers are still down.
     if (this.control && control) {
-      this.dropEarly();
       this.flushClick();
-      this.perform(this.trackpad.cancel());
+      this.finishPreviousTap();
+      if (ime && !this.ime) this.releaseHardwareKeys();
     }
     this.cancel();
     if (this.pad !== trackpad || this.control !== control) {
@@ -316,7 +316,10 @@ export class RemoteDesktopGestures {
   }
 
   private absolute(point: TrackpadPoint): void {
-    const p = this.target(point);
+    this.moveCursor(this.target(point));
+  }
+
+  private moveCursor(p: TrackpadPoint): void {
     this.positioned = true;
     this.update(this.viewport.withRemoteCursor(p.x, p.y, false));
     this.sink.input({ kind: 'mouseMove', x: p.x, y: p.y });
@@ -460,19 +463,24 @@ export class RemoteDesktopGestures {
     this.ignoreEcho = previous !== undefined;
   }
 
-  private takeMouse(point: TrackpadPoint, device: number): void {
+  private takeMouse(point: TrackpadPoint, device: number): TrackpadPoint {
+    // Flushing a tap can synchronously update keyboard avoidance. Resolve the
+    // mouse against the visible picture and keep that picture still through release.
+    const target = this.target(point);
     if (this.mouseDevice !== device) this.mouseGone();
-    if (!this.mouseOver && !this.hardware.size) {
+    const takeover = !this.mouseOver && !this.hardware.size;
+    this.mousePoint = this.hit(point) ? point : undefined;
+    if (takeover) {
       this.cancelTouch(true);
       for (const held of Array.from(this.buttons.keys())) this.button(held, 'up');
     }
     this.mouseDevice = device;
     this.ignoreEcho = false;
     this.lastMouse = point;
-    this.mousePoint = this.hit(point) ? point : undefined;
     this.axisAnchored = false;
     if (!this.mousePoint) this.stopEdge();
     this.stopGlide();
+    return target;
   }
 
   mouse(point: TrackpadPoint, button?: RemoteDesktopMouseButton, down?: boolean, device = -1,
@@ -495,8 +503,7 @@ export class RemoteDesktopGestures {
       if (this.mouseDevice === device) this.mouseLeave();
       return;
     }
-    this.takeMouse(point, device);
-    this.absolute(point);
+    this.moveCursor(this.takeMouse(point, device));
     this.followEdge();
     if (!button) {
       if (snapshot && this.mouseOver) {
@@ -538,9 +545,8 @@ export class RemoteDesktopGestures {
   wheel(point: TrackpadPoint, deltaX: number, deltaY: number, device = -1,
     flags: RemoteDesktopModifier[] = []): void {
     if (!this.control || !this.hit(point) || (!deltaX && !deltaY)) return;
-    this.takeMouse(point, device);
+    const p = this.takeMouse(point, device);
     this.mouseClick = undefined;
-    const p = this.target(point);
     this.positioned = true;
     this.push(this.viewport.withRemoteCursor(p.x, p.y, false));
     const codes = this.keys.pressedCodes();
@@ -704,7 +710,7 @@ export class RemoteDesktopGestures {
 
   // Direct touch clicks where the finger is. Everything else clicks at the pointer.
   private click(action: 'click' | 'doubleClick', at?: TrackpadPoint, right = false): void {
-    if (at) this.absolute(at);
+    if (at) this.moveCursor(at);
     this.button(right ? 'right' : 'left', action);
   }
 
@@ -802,7 +808,7 @@ export class RemoteDesktopGestures {
     this.holdTimer = setTimeout((): void => {
       this.holdTimer = -1;
       this.held = true;
-      this.click('click', this.origin, true);
+      this.click('click', this.target(this.origin), true);
       this.sink.held();
     }, HOLD);
   }
@@ -988,16 +994,17 @@ export class RemoteDesktopGestures {
       if (count === 3 && quick) {
         this.sink.toggleChrome();
       } else if (count === 2 && this.control && quick && (this.pad || this.inside(this.origin))) {
-        this.click('click', this.pad ? undefined : this.origin, true);
+        this.click('click', this.pad ? undefined : this.target(this.origin), true);
       } else if (count === 1 && !this.control) {
         this.sink.toggleChrome();
       } else if (count === 1 && !this.pad && this.inside(this.origin)) {
+        const at = this.target(this.origin);
         if (this.counts) {
-          if (!this.second) this.absolute(this.origin);
+          if (!this.second) this.moveCursor(at);
           this.count('click', this.second);
         }
-        if (this.second && !this.counts) this.click('doubleClick', this.origin);
-        else this.clickLater(this.origin, false, DESKTOP_TAP_WINDOW);
+        if (this.second && !this.counts) this.click('doubleClick', at);
+        else this.clickLater(at, false, DESKTOP_TAP_WINDOW);
       }
     }
     this.steering = false;

@@ -206,6 +206,80 @@ async function connected(t) {
   return f;
 }
 
+function tap(f, x, y) {
+  const finger = { id: 2, x, y };
+  for (const type of ['Down', 'Up']) {
+    f.stack().onTouch[0]({ type: 'TouchType.' + type, touches: type === 'Up' ? [] : [finger],
+      changedTouches: [finger], stopPropagation() {} });
+  }
+}
+
+for (const action of ['click', 'wheel']) {
+  for (const report of [false, true]) {
+    test(`keyboard avoidance preserves both the pending touch and the ${action} target (cursor report=${report})`, async t => {
+      t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10000 });
+      const f = await connected(t);
+      f.frame(1);
+      f.present();
+      f.stage.trackpad = false;
+      f.resize(800, 450, 1600, 900);
+      f.controls.onKeyboard();
+      f.stage.areaHeight = 306;
+      const y = report ? 100 : 240;
+      assert.equal(f.canvas().lift, 0);
+      tap(f, 160, y);
+      t.mock.timers.tick(40);
+      if (report) {
+        f.emit('cursor', { x: 0.2, y: 300 / 450, visible: true });
+        assert.equal(f.canvas().lift, 98);
+      }
+      t.mock.timers.tick(10);
+      f[action](480, 100);
+      t.mock.timers.tick(500);
+      const events = f.sent.filter(e => e.kind === 'mouseButton' || e.kind === 'wheel');
+      assert.deepEqual(events.map(e => e.action ?? e.kind),
+        action === 'click' ? ['click', 'down', 'up'] : ['click', 'wheel']);
+      for (const [i, event] of events.entries()) {
+        assert.ok(Math.abs(event.x - (i ? 480 : 160) / 800) < 1e-6);
+        const expectedY = i ? 100 + (report ? 98 : 0) : y;
+        assert.ok(Math.abs(event.y * 450 - expectedY) < 1e-6, `${event.kind} ${event.y * 450} vs ${expectedY}`);
+      }
+    });
+  }
+}
+
+for (const pad of [false, true]) {
+  test('opening the keyboard sends the completed tap before Shift up in ' + (pad ? 'pointer' : 'direct') + ' mode', async t => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10000 });
+    const f = await connected(t);
+    f.frame(1);
+    f.present();
+    f.stage.trackpad = pad;
+    const shift = down => f.stack().onKeyEvent[0]({
+      keyCode: 2047, type: down ? 'KeyType.Down' : 'KeyType.Up',
+      getModifierKeyState: ([name]) => down && name === 'Shift',
+    });
+    shift(true);
+    tap(f, 160, 420);
+    t.mock.timers.tick(100);
+    f.controls.onKeyboard();
+    f.stack().onBlur[0]();
+    shift(false);
+    t.mock.timers.tick(500);
+    assert.deepEqual(f.sent.filter(e => e.kind !== 'mouseMove').map(e => [e.code ?? e.button, e.action]),
+      [['ShiftLeft', 'down'], ['left', 'click'], ['ShiftLeft', 'up']]);
+    f.keys.onClose();
+    shift(false);
+    f.click();
+    f.wheel();
+    assert.deepEqual(f.buttons(), ['left click', 'left down', 'left up']);
+    assert.equal(f.sent.at(-1).kind, 'wheel');
+    assert.equal(f.sent.filter(e => e.kind === 'key').length, 2);
+    assert.deepEqual(f.sent[0].modifiers, ['shift']);
+    assert.ok(f.sent.slice(1).every(e => !e.modifiers?.includes('shift')));
+  });
+}
+
 test('a lock and unlock cannot restore a missing monitor before a new draw at the same index', async t => {
   const f = await connected(t);
   f.frame(1);
