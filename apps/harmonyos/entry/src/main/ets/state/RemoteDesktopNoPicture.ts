@@ -1,4 +1,5 @@
 import type { DesktopEvent, RemoteDesktopInputEvent } from '../../../../../yuyu_kit/src/main/ets/index';
+import type { DisplayInterruption } from './DesktopCaptureClock';
 
 export function desktopSetup(status: DesktopEvent): 'unsupported' | 'install' | 'enable' | 'permission' | undefined {
   if (status.supported !== true) return 'unsupported';
@@ -19,6 +20,7 @@ export class DesktopPictureDeadline {
   private timeout?: ReturnType<typeof setTimeout>;
   private retries: ReturnType<typeof setTimeout>[] = [];
   requestAfterUnlock?: () => void;
+  permissionCheck?: DisplayInterruption;
 
   clearStartup(): void {
     this.startupRevision++;
@@ -42,15 +44,28 @@ export class DesktopPictureDeadline {
     if (retry) {
       // A late display confirmation restarts the requests for that screen, never the deadline.
       this.requestAfterUnlock = (): void => {
-        this.retries.forEach(timer => clearTimeout(timer));
-        this.retries = [setTimeout(retry, 1500), setTimeout(retry, 4000)];
+        this.scheduleRetries(retry);
         retry();
       };
       this.requestAfterUnlock();
     }
   }
 
+  waitForPermissionPicture(check: DisplayInterruption, locked: boolean, retry: () => void, expired: () => void): void {
+    this.stop();
+    this.permissionCheck = check;
+    if (locked) return;
+    this.start(15000, expired);
+    this.scheduleRetries(retry);
+  }
+
+  private scheduleRetries(retry: () => void): void {
+    this.retries.forEach(timer => clearTimeout(timer));
+    this.retries = [setTimeout(retry, 1500), setTimeout(retry, 4000)];
+  }
+
   stop(): void {
+    this.permissionCheck = undefined;
     this.requestAfterUnlock = undefined;
     clearTimeout(this.timeout);
     this.retries.forEach(timer => clearTimeout(timer));

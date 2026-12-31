@@ -557,6 +557,23 @@ test('Wake on an empty screen list reaches the computer until it confirms there 
   }
 });
 
+test('rd/control permission: a frozen display gets the permission card and Retry without a status push', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10000 });
+  const f = await connected(t, true);
+  await f.frame(1);
+  f.present();
+  await f.control('notice', { code: 'permission_lost' });
+  let retried = false;
+  f.stage.onRetry = () => { retried = true; };
+  const retry = () => controls(f.stage).find(c => c.label === 'Retry');
+  assert.equal(retry(), undefined);
+  f.now += 15000;
+  t.mock.timers.tick(15000);
+  assert.match(textOn(f.stage), /hasn’t allowed Screen Recording/);
+  retry().press();
+  assert.equal(retried, true);
+});
+
 test('an explicit recording denial replaces the live banner with the permission retry card', async t => {
   const f = await connected(t, true);
   await f.frame(1);

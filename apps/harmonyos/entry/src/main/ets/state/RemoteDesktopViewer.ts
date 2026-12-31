@@ -790,13 +790,16 @@ export class RemoteDesktopViewer {
         this.recoverPicture(this.pendingRecovery);
       }
       if (e.code === 'no_active_display') this.loseDisplay();
-      if (e.code === 'permission_lost' && !this.state.hasPicture) { this.close('permission'); return; }
+      if (e.code === 'permission_lost') {
+        if (!this.state.hasPicture) { this.close('permission'); return; }
+        this.checkPermissionPicture();
+      }
     }
     this.publish();
   }
 
   private coverDisplay(afterSeq: unknown): void {
-    if (this.state.lockCover && !this.state.screenLocked) this.timeout.stop();
+    if (this.timeout.permissionCheck || (this.state.lockCover && !this.state.screenLocked)) this.timeout.stop();
     this.state.screenLocked = true;
     this.state.lockCover = true;
     this.state.numberedLock = false;
@@ -833,6 +836,10 @@ export class RemoteDesktopViewer {
     this.state.screenLocked = false;
     this.state.numberedLock = false;
     this.updateNotice('screen_unlocked');
+    if (waiting && this.timeout.permissionCheck) {
+      this.timeout.stop();
+      this.checkPermissionPicture();
+    }
     if (!waiting || this.state.hasPicture || (this.missingDisplay && !this.state.screens.length)) return;
     this.timeout.clearStartup();
     this.clearDecodeRetry();
@@ -844,6 +851,22 @@ export class RemoteDesktopViewer {
     this.deadline(15000, () => {
       if (!this.state.screenLocked && this.binding?.allowed() && this.output.watching?.() !== false) this.recoverPicture('refresh');
     });
+  }
+
+  // rd/control carries the same notice for both permissions. Status pushes only reach legacy viewers.
+  private checkPermissionPicture(): void {
+    const session = this.binary;
+    if (!session || this.timeout.permissionCheck) return;
+    const check = this.capture.interrupt(false, this.output.nowMs(), 0);
+    this.timeout.waitForPermissionPicture(check, this.state.screenLocked, () => {
+      if (this.binding?.allowed() && this.output.watching?.() !== false) session.requestPicture();
+    }, () => this.close('permission'));
+    // The main connection can move independently of the video lane. A newer draw wins over a late reply.
+    void this.client?.status().then(status => {
+      if (this.timeout.permissionCheck === check && record(record(status)?.permissions)?.screenRecording === false) {
+        this.close('permission');
+      }
+    }).catch(() => {});
   }
 
   dismissPermission(): void {
@@ -982,7 +1005,15 @@ export class RemoteDesktopViewer {
   private watchCapture(captureUs: number): void {
     const now = this.output.nowMs();
     const gap = this.interruption;
-    const fresh = this.capture.watch(captureUs, now, gap);
+    const check = this.timeout.permissionCheck;
+    const fresh = this.capture.watch(captureUs, now, gap ?? check);
+    if (check && fresh && !check.awaitingDraw) {
+      check.awaitingDraw = true;
+      // Keep the live surface and H.264 references, but exclude output queued before this packet.
+      this.output.resetDisplay(() => {
+        if (this.timeout.permissionCheck === check) this.timeout.stop();
+      }, true);
+    }
     if (!gap || gap.awaitingDraw) return;
     if (!fresh) {
       gap.blocked(now, captureUs === 0, this.legacy ? 1000 : 300, () => this.recoverPicture('capture'));
