@@ -919,8 +919,9 @@ private func pendingReadJSON(
     #expect(channel.requests.isEmpty)
   }
 
-  @Test func readableWorkflowStillUsesWholeRemoval() async throws {
-    let entry = try entryJSON().decode(as: WorkflowEntry.self)
+  @Test(arguments: ["pending", "approved"])
+  func readableWorkflowStillUsesWholeRemoval(approval: String) async throws {
+    let entry = try entryJSON(approval: approval).decode(as: WorkflowEntry.self)
     let removal = WorkflowRemoval(hostID: "desk", entry: entry)
     let channel = CallRecorder()
     let outcome = try await removal.confirm(on: HostClient(channel: channel), hostID: "desk", current: entry)

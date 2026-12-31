@@ -11,6 +11,21 @@ import Testing
     return try String(contentsOf: root.appending(path: "YuyuCode/" + path), encoding: .utf8)
   }
 
+  @Test func workflowApprovalAndMenuShareRemovalConfirmation() throws {
+    let page = try appSource("Marketplace/WorkflowPage.swift")
+    for name in ["approvalBar", "menu"] {
+      let start = try #require(page.range(of: "private func " + name + "("))
+      let action = page[start.upperBound...].components(separatedBy: "private func ").first ?? ""
+      #expect(action.contains("openRemoval(entry)"))
+      #expect(action.contains("removalDisabled"))
+    }
+    #expect(page.contains("guard !removalDisabled"))
+    #expect(page.contains("removing = WorkflowRemoval(hostID: host.id, entry: entry)"))
+    #expect(!page.contains("removing = true"))
+    #expect(page.contains("presenting: removing"))
+    #expect(page.contains("target.confirm(on: host.client"))
+  }
+
   @Test func sidebarRefreshCachesOnlyTheCurrentRoute() throws {
     var connection = HostConnectionRecovery()
     connection.channelStateChanged(.connected, resuming: false)

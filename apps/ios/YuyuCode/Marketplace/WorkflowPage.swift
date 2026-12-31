@@ -319,11 +319,12 @@ struct WorkflowPage: View {
   private func approvalBar(_ entry: WorkflowEntry) -> some View {
     MarketBar {
       Button {
-        removing = true
+        openRemoval(entry)
       } label: {
         Text("Delete").foregroundStyle(Palette.danger).frame(maxWidth: .infinity)
       }
       .buttonStyle(.secondary(.large, fill: true))
+      .disabled(removalDisabled)
       Button {
         approve(entry)
       } label: {
@@ -340,7 +341,7 @@ struct WorkflowPage: View {
         .frame(maxWidth: .infinity)
       }
       .buttonStyle(ApproveButtonStyle())
-      .disabled(approving || !host.state.isConnected)
+      .disabled(approving || !host.state.isConnected || removalTask != nil)
     }
     .yuyuProtectedSurface()
   }
@@ -690,10 +691,8 @@ struct WorkflowPage: View {
     items.append(
       .row(
         String(localized: "Delete…"), icon: .trash, danger: true,
-        disabled: !host.state.isConnected || removalTask != nil
-      ) {
-        removing = WorkflowRemoval(hostID: host.id, entry: entry)
-      })
+        disabled: removalDisabled
+      ) { openRemoval(entry) })
     return items
   }
 
@@ -730,6 +729,15 @@ struct WorkflowPage: View {
         failure = error.localizedDescription
       }
     }
+  }
+
+  private var removalDisabled: Bool {
+    !host.state.isConnected || host.wasRemoved || approving || removalTask != nil || removing != nil
+  }
+
+  private func openRemoval(_ entry: WorkflowEntry) {
+    guard !removalDisabled, entry.id == workflowId else { return }
+    removing = WorkflowRemoval(hostID: host.id, entry: entry)
   }
 
   private func cancelRemoval() {
