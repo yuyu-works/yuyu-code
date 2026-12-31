@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { isDeepStrictEqual } from 'node:util';
 import { setImmediate as settle } from 'node:timers/promises';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load } from '../../../yuyu_kit/src/test/ets-page.mjs';
@@ -192,6 +193,83 @@ test('cancel, closing the sheet and failed sign-in restore the original raw entr
     assert.deepEqual(s.writes, ['B', 'B']);
     assert.deepEqual(s.done, []);
   }
+});
+
+async function replaceForSignIn({ legacy = false, different = false } = {}) {
+  const spec = {
+    type: 'http', transport: 'streamable-http', url: old.spec.url,
+    headers: [{ name: 'Workspace', input: true, required: false, secret: false }],
+    oauth: { flow: 'device' },
+  };
+  const original = {
+    id: old.id, name: old.name, title: 'New', version: '2', source: 'registry',
+    spec, on: false, agents: ['codex'],
+  };
+  const s = install([original]);
+  s.noRevision = legacy;
+  // The host compares the entire spec, independent of object key order.
+  s.page.item.specRaw = { oauth: spec.oauth, ...spec, transport: different ? 'sse' : spec.transport };
+  const request = s.page.store.requestHost;
+  const writes = [];
+  let held = false;
+  let reads = 0;
+  s.page.store.requestHost = async (...args) => {
+    if (args[1] === 'settings.get') reads++;
+    if (args[1] === 'settings.update') {
+      const patch = args[2].patch.marketplace;
+      const next = patch.mcpEdit?.put?.[0];
+      if (!s.writes.length) {
+        held = next?.spec.type === 'http' && !!next.spec.oauth &&
+          !isDeepStrictEqual(s.B[0].spec, next.spec);
+      } else {
+        writes.push({ patch, replay: args[5], reads });
+        if (patch.mcpExpectedRevision !== undefined && !held) {
+          throw new HostCallError('invalid_params', 'No pending replacement');
+        }
+      }
+    }
+    return request(...args);
+  };
+  await replace(s);
+  assert.equal(s.page.stage, 'device', s.page.errorText);
+  assert.deepEqual(s.B, [{ ...original, spec: s.page.item.specRaw, on: true, agents: 'all' }]);
+  assert.equal(held, different);
+  reads = 0;
+  return { s, original, writes };
+}
+
+test('cancel restores disabled state and agent scope without a held replacement', async () => {
+  for (const legacy of [false, true]) {
+    const { s, original, writes } = await replaceForSignIn({ legacy });
+    await s.page.cancelAndRollback();
+    assert.deepEqual(s.B, [original]);
+    assert.deepEqual(writes, [{ patch: { mcpEdit: { put: [original] } }, replay: 'noReplay', reads: 1 }]);
+    assert.deepEqual(s.messages, []);
+  }
+});
+
+test('cancel leaves an edited or removed server alone even with the same sign-in spec', async () => {
+  for (const edit of ['scope', 'delete', 'revision']) {
+    const { s, writes } = await replaceForSignIn();
+    if (edit === 'scope') s.B[0].agents = ['claude'];
+    if (edit === 'delete') s.B = [];
+    if (edit === 'revision') s.revision = '3'.repeat(64);
+    const current = structuredClone(s.B);
+    await s.page.cancelAndRollback();
+    assert.deepEqual(writes, [], edit);
+    assert.deepEqual(s.B, current);
+    assert.match(s.messages.at(-1), /computer/i);
+  }
+});
+
+test('a transport change at the same URL still requires the installation revision', async () => {
+  const { s, original, writes } = await replaceForSignIn({ different: true });
+  const revision = s.revision;
+  await s.page.cancelAndRollback();
+  assert.deepEqual(s.B, [original]);
+  assert.deepEqual(writes, [{
+    patch: { mcpEdit: { put: [original] }, mcpExpectedRevision: revision }, replay: 'noReplay', reads: 1,
+  }]);
 });
 
 test('cancel checks the installation revision even if the computer changes after the last read', async () => {

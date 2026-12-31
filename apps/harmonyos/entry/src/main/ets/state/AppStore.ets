@@ -22430,14 +22430,22 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const revision = change.writtenRevision;
     const changed = orderedContents(found) !== orderedContents(change.written) ||
       (revision !== undefined && row?.serverRevision !== undefined && row.serverRevision !== revision);
-    if (changed || !revision || !row?.serverRevision) {
+    // The computer holds a replacement for conditional restore only when the raw spec changes.
+    const beforeSpec = (change.previous as Record<string, Object>)['spec'];
+    const afterSpec = (change.written as Record<string, Object>)['spec'];
+    let params: Object;
+    if (!changed && change.verified && row && row.serverRevision === revision &&
+      beforeSpec && afterSpec && orderedContents(beforeSpec) === orderedContents(afterSpec)) {
+      params = buildRawMcpEditPutParams([change.previous]);
+    } else if (!changed && revision && row?.serverRevision) {
+      params = buildMcpRestoreParams(change.previous, revision);
+    } else {
       this.finishMcpInstall(change);
       this.showToast(changed ? copy.restoreChanged : copy.restoreUnverified, '', undefined, 'alert');
       return;
     }
     try {
-      await this.requestHost(change.hostId, 'settings.update',
-        buildMcpRestoreParams(change.previous, revision), undefined,
+      await this.requestHost(change.hostId, 'settings.update', params, undefined,
         (): boolean => current() && !this.isAppLocked(), 'noReplay');
     } catch (err) {
       if (!(err instanceof HostCallError) || (!this.mcpWriteNotApplied(err) && err.code !== 'conflict')) {
