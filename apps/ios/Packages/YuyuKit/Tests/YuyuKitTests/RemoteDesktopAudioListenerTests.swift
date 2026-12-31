@@ -19,6 +19,26 @@ import Testing
   func stop() { stopped += 1 }
 }
 
+/// Stand in only for the system audio session. Events and ownership use the app's coordinator.
+@MainActor private final class AudioSessionDevice {
+  var busy = false
+  var calling = false
+  var recording = false
+  var route = MediaAudioPlaybackCoordinator.Output.headphones
+  var activations = 0
+  lazy var coordinator = MediaAudioPlaybackCoordinator(
+    microphoneInUse: { [unowned self] in recording },
+    callInProgress: { [unowned self] in calling },
+    output: { [unowned self] in route },
+    apply: { [unowned self] action, _ in
+      if action == .activatePlayback(mode: .mixWithOthers) {
+        activations += 1
+        return !busy
+      }
+      return true
+    })
+}
+
 @MainActor private func until(_ place: SourceLocation = #_sourceLocation, _ ready: () -> Bool) async throws {
   let deadline = ContinuousClock.now + patience
   while !ready(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
@@ -423,6 +443,95 @@ import Testing
     try await reopened.open(sameComputer)
     _ = try await reopened.listening(1)
     sameComputer.update(session: nil)
+  }
+
+  @Test(arguments: [true, false])
+  func foregroundRechecksAMissingInterruptionEndOnce(viewerFirst: Bool) async throws {
+    let phone = listener()
+    let system = AudioSessionDevice()
+    let audio = system.coordinator
+    audio.registerDesktop(phone, owner: .remoteDesktop(UUID()))
+    let first = try AudioDesktop()
+    defer { first.close() }
+    try await first.open(phone)
+    phone.toggle()
+    let old = try await first.listening(1)
+    try await until { audio.hasActivePlayback }
+    audio.interruptionBegan()
+    try await until { old.isClosed }
+    phone.setActive(false)
+    phone.update(session: nil)
+    let next = try AudioDesktop(route: .p2p)
+    defer { next.close() }
+    if !viewerFirst { phone.setActive(true) }
+    try await next.open(phone)
+    if viewerFirst {
+      try await next.exchange()
+      #expect(next.attempts == 0 && system.activations == 1)
+      phone.setActive(true)
+    }
+    phone.setActive(true)
+    phone.update(session: next.session)
+    let resumed = try await next.listening(1)
+    try await next.exchange()
+    #expect(next.viewer != first.viewer && resumed.meta?["viewerId"] == next.viewer)
+    #expect(next.attempts == 1 && system.activations == 2 && audio.hasActivePlayback)
+    audio.interruptionEnded(shouldResume: false)
+    try await until { resumed.isClosed }
+    #expect(!phone.selected && !audio.hasActivePlayback)
+    phone.update(session: nil)
+  }
+
+  @Test(arguments: ["busy", "call", "voice", "denied", "unplugged", "speaker"])
+  func interruptionRecheckHonorsSystemAndManualChoice(_ condition: String) async throws {
+    let phone = listener()
+    let system = AudioSessionDevice()
+    let audio = system.coordinator
+    audio.registerDesktop(phone, owner: .remoteDesktop(UUID()))
+    let host = try AudioDesktop()
+    defer { host.close() }
+    try await host.open(phone)
+    phone.toggle()
+    let old = try await host.listening(1)
+    try await until { audio.hasActivePlayback }
+    audio.interruptionBegan()
+    try await until { old.isClosed }
+    phone.setActive(false)
+    switch condition {
+    case "busy": system.busy = true
+    case "call": system.calling = true
+    case "voice":
+      system.recording = true
+      audio.voiceInputChanged(true)
+    case "denied": audio.interruptionEnded(shouldResume: false)
+    case "unplugged": audio.routeUnavailable()
+    default: system.route = .speaker
+    }
+    phone.setActive(true)
+    phone.setActive(true)
+    try await host.exchange()
+    let temporary = ["busy", "call", "voice"].contains(condition)
+    #expect(host.attempts == 1 && !audio.hasActivePlayback && host.failures.isEmpty)
+    #expect(system.activations == (["busy", "speaker"].contains(condition) ? 2 : 1))
+    #expect(phone.selected == temporary)
+    let saved = UserDefaults(suiteName: domain)!.bool(forKey: "remoteDesktop.sound.first")
+    #expect(saved == (condition != "unplugged" && condition != "speaker"))
+    if !temporary { return }
+    system.busy = false
+    system.calling = false
+    if condition == "voice" {
+      system.recording = false
+      audio.voiceInputChanged(false)
+    } else {
+      phone.toggle()
+      phone.toggle()
+    }
+    _ = try await host.listening(2)
+    try await until { audio.hasActivePlayback }
+    #expect(system.activations == (condition == "busy" ? 3 : 2))
+    #expect(phone.selected && host.attempts == 2)
+    phone.update(session: nil)
+    #expect(!audio.hasActivePlayback)
   }
 
   @Test func losingHeadphonesWhileInterruptedCancelsAutoResume() async throws {
