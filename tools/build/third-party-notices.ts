@@ -237,7 +237,6 @@ export function rendererNotices(root: string): Notice[] {
     font('jetbrains-mono'),
     font('manrope'),
     serif,
-    source('Outfit', 'OFL-1.1', 'src/renderer/src/features/usage/outfit-OFL.txt'),
     source(
       'Harness artwork',
       'Apache-2.0, MIT and third-party brand assets (see index)',

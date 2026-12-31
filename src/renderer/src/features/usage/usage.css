@@ -1537,7 +1537,6 @@ button.k-u-fig:focus-visible {
   min-width: 0;
   flex: 0 0 auto;
   max-width: 100%;
-  letter-spacing: -0.02em;
   overflow: hidden;
   font-size: calc(28px * var(--type-scale-display) * var(--ui-scale));
   line-height: calc(30px * var(--ui-scale));
@@ -1618,7 +1617,6 @@ button.k-u-fig:focus-visible {
   line-height: 32px;
   text-overflow: ellipsis;
   font-weight: var(--weight-semibold);
-  letter-spacing: -0.02em;
   white-space: nowrap;
   color: var(--strong);
 }
