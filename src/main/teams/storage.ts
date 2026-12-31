@@ -18,6 +18,7 @@ import type {
   TeamPostRemovalChecklist,
   TeamRecoveryMode,
   TeamScopeLockState,
+  TeamSummary,
   WithdrawalEntry,
 } from '@shared/teams'
 import { quarantineFile, readJsonFile, writeFileAtomic } from '../json-file'
@@ -258,7 +259,7 @@ export interface StoredTeamState {
   projectLockStates: Record<string, TeamScopeLockState>
   method4Confirmation: Method4PreviewConfirmation | null
   deviceResetNotices: TeamDeviceResetNotice[]
-  removedInfo: { byName: string | null; at: number | null; keysCleared: boolean } | null
+  removedInfo: NonNullable<TeamSummary['removedInfo']> | null
   /** A voluntary departure keeps the task run directory but has no removal notice. */
   leftVoluntarily?: true
   /** Written before sending a leave. Null scopes it to the team. No receipt is implied. */
@@ -707,7 +708,11 @@ async function wipeTeamSecretsAndCacheOnDisk(
   const nextState: StoredTeamState = {
     ...(stopped ?? emptyTeamState()),
     safetyCodeOnly: true,
-    removedInfo: removedInfo && (previous.removedInfo ?? removedInfo),
+    // A later membership removal supersedes a notice about just this computer.
+    removedInfo:
+      removedInfo && previous.removedInfo?.deviceRevoked === removedInfo.deviceRevoked
+        ? (previous.removedInfo ?? removedInfo)
+        : removedInfo,
     ...(previous.cachedTeamName ? { cachedTeamName: previous.cachedTeamName } : {}),
   }
   await writeTeamState(...path, { ...nextState, clearingKeys: true })

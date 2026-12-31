@@ -316,6 +316,7 @@ data class AppUiState(
     /** Opens the scanner over onboarding without carrying pairing material. */
     val scannerRequest: Long? = null,
     val hosts: List<HostModel> = emptyList(),
+    val visibleHostsInitialized: Boolean = false,
     val otherAccountHostCount: Int = 0,
     val activeInstance: ServerInstance = ServerInstance.official(),
     val instances: List<ServerInstance> = listOf(ServerInstance.official()),
@@ -417,6 +418,7 @@ class AppModel(val context: Context) {
         saveState = { key, state -> saveGenUiDraftState(key, state) },
     )
     private val prefs = context.getSharedPreferences("kettu_app_prefs", Context.MODE_PRIVATE)
+        .also(ReadingStore::bind)
     internal val newSessionWorkspaces = NewSessionWorkspaces(
         read = { prefs.getStringSet(KEY_NEW_SESSION_WORKSPACES, emptySet())?.toSet() ?: emptySet() },
         write = { keys -> prefs.edit().putStringSet(KEY_NEW_SESSION_WORKSPACES, HashSet(keys)).apply() },
@@ -749,8 +751,7 @@ class AppModel(val context: Context) {
     private val backgroundTaskHold = BackgroundTaskHold()
     private var backgroundHoldTimerJob: Job? = null
     /** True once visible host models have been populated from [knownHostStore] or demo fixtures. */
-    @Volatile
-    private var visibleHostsInitialized: Boolean = false
+    private val visibleHostsInitialized: Boolean get() = _state.value.visibleHostsInitialized
     private var visibleHostsAccountId: String? = null
 
     private data class PendingWidgetSync(
@@ -1881,7 +1882,7 @@ class AppModel(val context: Context) {
         subscriptionAlerts?.clear(hostModels.keys)
         pendingExpiry = null
         pendingSessionNotice = null
-        visibleHostsInitialized = false
+        _state.update { it.copy(visibleHostsInitialized = false) }
         val previousHostIds = hostModels.keys.toList()
         for (id in previousHostIds) {
             pairingRequests.onHostDropped(id)
@@ -2115,11 +2116,11 @@ class AppModel(val context: Context) {
             }
             cur.copy(
                 hosts = orderedVisibleHosts(cur.hostOrder),
+                visibleHostsInitialized = true,
                 hostFilter = validFilter,
                 otherAccountHostCount = otherCount,
             )
         }
-        visibleHostsInitialized = true
         visibleHostsAccountId = currentAccountId
         typedAnswers.syncIfNeeded()
         resumeSessionNotice()
@@ -2428,11 +2429,11 @@ class AppModel(val context: Context) {
             hostModels[offlineModel.id] = offlineModel
         }
 
-        visibleHostsInitialized = true
         _state.update {
             it.copy(
                 phase = AppPhase.Main,
                 hosts = orderedVisibleHosts(it.hostOrder),
+                visibleHostsInitialized = true,
             )
         }
     }

@@ -44,8 +44,18 @@ it('withdraws queued writes and isolates their completions after a capture pause
   await vi.advanceTimersByTimeAsync(0)
   expect(sent).toEqual([2])
   expect(writes.discard()).toBe(false)
-  writes.push(frame(3).subarray(0, 25), async (_, start) => {
-    expect(start()).toBe(true)
+  const complete = frame(3)
+  const drain = Promise.withResolvers<void>()
+  writes.push(complete, async (_, start) => {
+    if (start()) await drain.promise
+  })
+  expect(writes.discard()).toBe(false)
+  expect(writes).toMatchObject({ pending: complete.length })
+  drain.resolve()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(writes).toMatchObject({ pending: 0 })
+  writes.push(frame(4).subarray(0, 25), async (_, start) => {
+    start()
   })
   await vi.advanceTimersByTimeAsync(0)
   expect(writes.discard()).toBe(true)
@@ -445,21 +455,22 @@ it('keeps forwarding deltas from a fixed encoder after a three second outage', a
   expect(received.filter((seq) => seq * 67 > 13000)).toHaveLength(900 - Math.floor(13000 / 67))
 })
 
+const restartFrame = (kind: 'config' | 'key', seq: number, size: number) =>
+  encodeRemoteDesktopVideoFrame({
+    kind,
+    seq,
+    displayIndex: 0,
+    width: 2560,
+    height: 1440,
+    timestampUs: 0,
+    cursorIncluded: false,
+    hardwareEncoded: true,
+    payload: new Uint8Array(size),
+  })
+
 it('does not put a large restart back into a loop when its config is still queued', async () => {
   const writes = new PictureWrites(() => 0, vi.fn())
-  const frame = (kind: 'config' | 'key', size: number) =>
-    encodeRemoteDesktopVideoFrame({
-      kind,
-      seq: 1,
-      displayIndex: 0,
-      width: 2560,
-      height: 1440,
-      timestampUs: 0,
-      cursorIncluded: false,
-      hardwareEncoded: true,
-      payload: new Uint8Array(size),
-    })
-  const pair = Buffer.concat([frame('config', 40), frame('key', 4194304)])
+  const pair = Buffer.concat([restartFrame('config', 1, 40), restartFrame('key', 2, 4194304)])
   let sent = 0
   writes.push(pair, async (data, begin) => {
     if (begin()) sent += data.length
@@ -494,6 +505,37 @@ it('allows a burst larger than one payload limit within a single round trip', ()
   receiver.ack(3)
   expect(request).not.toHaveBeenCalled()
   receiver.close()
+})
+
+it('admits a new config and key while a started picture over budget finishes', async () => {
+  const pressure = vi.fn()
+  const writes = new PictureWrites(() => 0, pressure)
+  const drain = Promise.withResolvers<void>()
+  let tail = Promise.resolve()
+  const sequences: number[] = []
+  function send(data: Uint8Array) {
+    writes.push(data, (part, start) => {
+      tail = tail.then(async () => {
+        if (!start()) return
+        sequences.push(new DataView(part.buffer, part.byteOffset).getUint32(4))
+        await drain.promise
+      })
+      return tail
+    })
+  }
+  send(restartFrame('key', 1, REMOTE_DESKTOP_SCTP_MAX_BUFFERED_BYTES))
+  await vi.advanceTimersByTimeAsync(0)
+  expect(writes.discard()).toBe(false)
+  expect(writes.discard()).toBe(false)
+  send(restartFrame('config', 2, 40))
+  send(restartFrame('key', 3, 300000))
+  await vi.advanceTimersByTimeAsync(2000)
+  drain.resolve()
+  await tail
+  expect(sequences).toEqual([1, 2, 3])
+  expect(writes).toMatchObject({ pending: 0 })
+  expect(pressure).not.toHaveBeenCalled()
+  writes.close()
 })
 
 it('does not replace a lone key that has already started writing', async () => {

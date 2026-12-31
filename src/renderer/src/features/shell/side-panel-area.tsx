@@ -18,7 +18,7 @@ import {
   type Layout,
   type LayoutChangedMeta,
 } from 'react-resizable-panels'
-import { lazyPart } from '@renderer/components/lazy-part'
+import { lazyPart, lazySoon } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import { onAppEvent } from '@renderer/app/events'
 import {
@@ -68,7 +68,7 @@ import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useNarrowWindow, usePhoneWindow } from './narrow'
 import { OverlayBoundaryContext } from './overlay-boundary'
 import { RowEndContext } from './corner'
-import { SHEET, SHEET_PANEL } from './sheet'
+import { SHEET, SHEET_HEAD, SHEET_PANEL } from './sheet'
 import { beginShellResize, createShellResizeDeferrer } from './shell-resize'
 import {
   buildSidePanelLayout,
@@ -89,7 +89,13 @@ import {
 } from './side-panel-glide'
 import { PaneBody, PaneEmpty, PaneIcon } from './panel-button'
 import { SURFACE_ICON } from './surface-rows'
-import { SurfacesPane, SurfaceTabs } from './surface-tabs'
+
+const SurfaceTabs = lazySoon(() =>
+  import('./surface-tabs').then((module) => ({ default: module.SurfaceTabs })),
+)
+const SurfacesPane = lazySoon(() =>
+  import('./surface-tabs').then((module) => ({ default: module.SurfacesPane })),
+)
 
 const TerminalBottomDock = lazyPart(() =>
   import('@renderer/features/terminal/terminal-bottom-dock').then((module) => ({
@@ -924,11 +930,17 @@ export function SidePanelArea({
                     onWheelCapture={touched}
                     onDropCapture={touched}
                   >
-                    <SurfaceTabs
-                      panel={renderPanel}
-                      projectPath={renderProjectPath}
-                      maximized={maximized}
-                    />
+                    <PartBoundary
+                      fallback={
+                        <div className={cn('kp-head kp-head--tabs app-region-drag', SHEET_HEAD)} />
+                      }
+                    >
+                      <SurfaceTabs
+                        panel={renderPanel}
+                        projectPath={renderProjectPath}
+                        maximized={maximized}
+                      />
+                    </PartBoundary>
                     {held === 'terminal' ? (
                       renderProjectPath ? (
                         <PartBoundary fallback={<div className="min-h-0 flex-1" />}>

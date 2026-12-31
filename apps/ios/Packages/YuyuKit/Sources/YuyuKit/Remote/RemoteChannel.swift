@@ -331,6 +331,7 @@ public actor RemoteChannel: HostChannel {
     let pending: Pending
     let shareGate: ShareRequestGate?
     let notificationAnswer: NotificationAnswerScope.Pending?
+    let batchAnswer = BatchAnswerScope.active
     /// Said among the messages where its answer starts, for a caller that asked for its place.
     var mark: UUID?
     let asked = ContinuousClock.now
@@ -817,7 +818,7 @@ public actor RemoteChannel: HostChannel {
     return try await withTaskCancellationHandler {
       try Task.checkCancellation()
       return try await withCheckedThrowingContinuation { pending in
-        if (session == nil || holdsRequests) && Self.needsReconfirmation(method, params) {
+        if (session == nil || holdsRequests) && (BatchAnswerScope.active || Self.needsReconfirmation(method, params)) {
           pending.resume(throwing: HostRequestError.staleConfirmation)
           return
         }
@@ -4290,7 +4291,7 @@ public actor RemoteChannel: HostChannel {
         finish(id, .failure(CancellationError()))
         continue
       }
-      if Self.needsReconfirmation(call.method, call.params) {
+      if call.batchAnswer || Self.needsReconfirmation(call.method, call.params) {
         finish(id, .failure(HostRequestError.staleConfirmation))
         continue
       }

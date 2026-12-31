@@ -43,6 +43,7 @@ import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotHostProjectMode
 import com.anzhiyu.yuyucode.kit.model.BotSshAccessDecision
 import com.anzhiyu.yuyucode.kit.model.BotSshGrantLevel
+import com.anzhiyu.yuyucode.android.ui.requests.buildBotTargetAccessCardSummary
 import com.anzhiyu.yuyucode.kit.model.BotTargetAccessDecision
 import com.anzhiyu.yuyucode.kit.model.BotTargetAccessEntry
 import com.anzhiyu.yuyucode.kit.model.DecisionAnswerKind
@@ -437,6 +438,103 @@ class RequestAnswererTest {
 
         YuyuStrings.currentLocale = "zh-CN"
         checkFailure(handoff.copy(handoff = ask.copy(textLength = 501)), restricted, "转交给 Bot 失败。请重新核对任务全文。")
+    }
+
+    @Test
+    fun `target grant revisions follow the reviewed registration and migration in both send paths`() = runBlocking {
+        val channel = FixtureChannel().respondOk("sessions.answerBotTargetAccess")
+        val host = HostModel(
+            knownHost = KnownHost(name = "Studio", publicKey = ByteArray(32) { 9 }),
+            channel = channel, deviceCache = null, dispatcher = Dispatchers.Unconfined,
+            mayAllowOverride = { true }, mayChooseFullAccessOverride = { true },
+        )
+        try {
+            for (register in listOf(true, false)) {
+                fun card(revision: String): ThreadRequest.BotTargetAccess {
+                    val raw = Json.parseToJsonElement(
+                        """{"id":"target","kind":"bot_target_access","requestedProjectPath":"/repo","level":"write",
+                            "requestedFolder":$register,"registerProjectOnly":$register,
+                            "existingFolderGrantLevel":${if (register) "null" else "\"write\""},"grantRevision":$revision}""",
+                    )
+                    return ThreadEntry.fromJson(raw.jsonObject).toPendingRequest() as ThreadRequest.BotTargetAccess
+                }
+                for (invalid in listOf("0", "-1", "1.5", "\"1\"", "true", "9007199254740992")) {
+                    assertNull(card(invalid).entry.grantRevision)
+                }
+                val payload = mapOf(
+                    "level" to BotGrantLevel.WRITE, "registerProject" to register,
+                    "projectMode" to BotHostProjectMode.SELECTED_PROJECTS, "projectPaths" to listOf("/repo"),
+                )
+                for (revision in listOf(null, 1L, 2L)) {
+                    val request = card(revision.toString())
+                    val entry = request.entry
+                    val expected = revision?.let { Json.parseToJsonElement(it.toString()) }
+                    host.answerBotTargetAccess(
+                        "s", entry.id, BotTargetAccessDecision.ALLOW_PERMANENT,
+                        BotHostProjectMode.SELECTED_PROJECTS, listOf("/repo"), BotGrantLevel.WRITE,
+                        registerProject = register, grantRevision = entry.grantRevision,
+                    )!!.getOrThrow()
+                    assertEquals(expected, channel.lastRequest!!.params["grantRevision"])
+                    requireNotNull(answerCall("s", request, "allow_permanent", payload))(HostClient(channel))
+                    assertEquals(expected, channel.lastRequest!!.params["grantRevision"])
+                }
+                val gate = CompletableDeferred<Boolean>()
+                var current = card("1")
+                val answers = RequestAnswerer(
+                    client = HostClient(channel), scope = scope, computerName = { "Studio" },
+                    mayAuthorize = { _, _ -> gate.await() }, currentRequest = { _, _ -> current },
+                )
+                val count = channel.recorded.size
+                assertTrue(answers.answer("s", current, "allow_permanent", payload))
+                current = card("2")
+                gate.complete(true)
+                assertEquals(count, channel.recorded.size)
+                assertTrue(answers.answer("s", current, "allow_permanent", payload))
+                assertEquals("2", channel.lastRequest!!.params["grantRevision"]?.jsonPrimitive?.content)
+            }
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `target grant preview binds the displayed outcome to the selection and revision`() = runBlocking {
+        val channel = FixtureChannel().respondOk("sessions.answerBotTargetAccess")
+        val client = HostClient(channel)
+        for (register in listOf(true, false)) {
+            val one = BotTargetAccessEntry(
+                id = "target", requestedProjectPath = "/repo", level = BotGrantLevel.COMMANDS,
+                requestedFolder = register, registerProjectOnly = register, grantRevision = 1,
+                grantsChecked = true, existingFolderGrantLevel = BotGrantLevel.WRITE,
+                existingComputerGrantLevel = BotGrantLevel.FULL,
+            )
+            val old = buildBotTargetAccessCardSummary(one, BotGrantLevel.READ)
+            assertTrue(old.displayLines.any { it.contains("Full access") && it.contains("computer grant") })
+            val two = one.copy(grantRevision = 2, existingComputerGrantLevel = null)
+            val selected = buildBotTargetAccessCardSummary(two)
+            val lower = buildBotTargetAccessCardSummary(two, BotGrantLevel.READ)
+            assertTrue(lower.displayLines.any { it.contains("Write") && it.contains("path grant") })
+            val request = ThreadRequest.BotTargetAccess(two)
+            val payload = mapOf(
+                "projectMode" to BotHostProjectMode.SELECTED_PROJECTS, "projectPaths" to listOf("/repo"),
+                "level" to BotGrantLevel.READ, "registerProject" to register,
+            )
+            val first = payload + ("grantPreview" to old.preview)
+            requireNotNull(answerCall("s", ThreadRequest.BotTargetAccess(one), "allow_permanent", first))(client)
+            assertTrue(channel.lastRequest!!.params["shown"].toString().contains("grantOutcome"))
+            for (review in listOf(null, old.preview, selected.preview, lower.preview)) {
+                val params = if (review == null) payload else payload + ("grantPreview" to review)
+                requireNotNull(answerCall("s", request, "allow_permanent", params))(client)
+                val sent = channel.lastRequest!!.params
+                assertEquals("2", sent["grantRevision"]?.jsonPrimitive?.content)
+                assertEquals(review == lower.preview, sent["shown"].toString().contains("grantOutcome"))
+            }
+            for (decision in listOf("allow_once", "decline", "allow_permanent")) {
+                val same = payload + mapOf("level" to BotGrantLevel.COMMANDS, "grantPreview" to selected.preview)
+                requireNotNull(answerCall("s", request, decision, same))(client)
+                assertFalse(channel.lastRequest!!.params["shown"].toString().contains("grantOutcome"))
+            }
+        }
     }
 
     @Test

@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
+import { parseBotTemplateSummary, parseRoleSummary } from './market-template-summary'
 import { guardYuyuFetch } from '@shared/yuyu-hosts'
 import { marketplaceWebPage } from '@shared/marketplace-links'
 import { listingField } from '@shared/listing-locale'
-import type { PublishManifest } from '@shared/market-publish'
+import { PUBLISHABLE_KINDS, type PublishManifest } from '@shared/market-publish'
 import {
   MarketApi,
   MarketUnauthorized,
@@ -647,6 +648,172 @@ describe('MarketApi directory', () => {
           },
         },
       ],
+    })
+  })
+
+  it('parses template metadata but excludes templates from discovery, links and publishing', async () => {
+    for (const kind of PUBLISHABLE_KINDS) {
+      expect(marketCallOf({ kind: 'directory', listingKind: kind })).toEqual({
+        kind: 'directory',
+        listingKind: kind,
+      })
+    }
+
+    const staticUrl = '/api/v1/marketplace/listings/botaaaaaaa/versions/1.0.0/files/assets/idle.png'
+    const badStaticUrl =
+      'https://evil.example/api/v1/marketplace/listings/botaaaaaaa/versions/1.0.0/files/assets/idle.png'
+
+    const botItem = {
+      ...LISTING,
+      id: 'botaaaaaaa',
+      slug: 'release-bot',
+      name: 'Release Bot',
+      kind: 'bot-template',
+      version: '1.0.0',
+      versions: ['1.0.0'],
+      installs: 7,
+      botTemplate: {
+        handle: 'release-bot',
+        avatar: {
+          mode: 'static',
+          idlePath: 'assets/idle.png',
+          idleUrl: staticUrl,
+          idleType: 'image/png',
+          idleSha256: 'A'.repeat(64),
+          palette: 'amber',
+        },
+        rolePreview: 'Coordinates release checklists.',
+        hasDeliveryRule: true,
+        grantsCount: 2,
+        skillsCount: 3,
+        mcpCount: 1,
+        routinesCount: 1,
+        starters: ['Prepare v1.0 release notes'],
+      },
+    }
+    const botBadAvatar = {
+      ...botItem,
+      id: 'botbbbbbbb',
+      botTemplate: {
+        ...botItem.botTemplate,
+        avatar: {
+          ...botItem.botTemplate.avatar,
+          idleUrl: badStaticUrl,
+        },
+      },
+    }
+    const roleItem = {
+      ...LISTING,
+      id: 'roleaaaaaa',
+      slug: 'code-reviewer',
+      name: 'Code Reviewer',
+      kind: 'role',
+      version: '1.2.0',
+      versions: ['1.2.0'],
+      installs: 12,
+      role: {
+        suggests: { agent: 'codex', model: 'gpt-5', effort: 'high' },
+        skills: ['review-pr'],
+        mcp: ['github'],
+        bodyPreview: 'Review diffs for bugs and regressions.',
+      },
+    }
+
+    const { fetch: dirFetch, sent } = fake(() =>
+      json(200, {
+        items: [botItem, { ...botItem, kind: 'skill' }, roleItem],
+        next: null,
+        total: 3,
+      }),
+    )
+    const client = api(dirFetch)
+    for (const kind of ['bot-template', 'role'] as const) {
+      const manifest = { kind } as PublishManifest
+      const source = { repository: 'ada/kit', ref: 'a'.repeat(40) }
+      expect(marketCallOf({ kind: 'directory', listingKind: kind })).toBeNull()
+      expect(marketCallOf({ kind: 'publish', manifest, files: [] })).toBeNull()
+      expect(marketCallOf({ kind: 'publish-github', manifest, source })).toBeNull()
+      expect(marketCallOf({ kind: 'publish-draft', id: 'x', draft: 'y', manifest })).toBeNull()
+      await expect(client.directory({ kind })).rejects.toThrow()
+      await expect(client.publish(manifest, [])).rejects.toThrow()
+      await expect(client.publishGithub(manifest, source)).rejects.toThrow()
+      await expect(client.publishDraft('x', 'y', manifest)).rejects.toThrow()
+    }
+    expect(sent).toHaveLength(0)
+    const page = await client.directory({})
+    expect(page.items.map((item) => item.kind)).toEqual(['skill'])
+    expect(page.total).toBeUndefined()
+    expect(sent).toHaveLength(1)
+
+    const parseBot = (value: unknown) =>
+      parseBotTemplateSummary(value, (url) => iconPath(url) !== null).botTemplate
+    expect(parseBot(botItem.botTemplate)).toEqual({
+      handle: 'release-bot',
+      avatar: {
+        mode: 'static',
+        idlePath: 'assets/idle.png',
+        idleUrl: staticUrl,
+        idleType: 'image/png',
+        idleSha256: 'a'.repeat(64),
+        palette: 'amber',
+      },
+      rolePreview: 'Coordinates release checklists.',
+      hasDeliveryRule: true,
+      grantsCount: 2,
+      skillsCount: 3,
+      mcpCount: 1,
+      routinesCount: 1,
+      starters: ['Prepare v1.0 release notes'],
+    })
+    expect(parseBot(botBadAvatar.botTemplate)?.avatar).toBeUndefined()
+    expect(parseRoleSummary(roleItem.role).role).toEqual({
+      suggests: { agent: 'codex', model: 'gpt-5', effort: 'high' },
+      skills: ['review-pr'],
+      mcp: ['github'],
+      bodyPreview: 'Review diffs for bugs and regressions.',
+    })
+
+    const { fetch: detailFetch } = fake(() => json(200, { listing: botItem }))
+    await expect(api(detailFetch).listing('botaaaaaaa')).rejects.toThrow()
+
+    const { fetch: mineFetch } = fake(() =>
+      json(200, {
+        publisher: { handle: 'amigoer', since: '2026-11-14' },
+        listings: [
+          LISTING,
+          { ...LISTING, id: 'botaaaaaaa', kind: 'bot-template', botTemplate: botItem.botTemplate },
+          { ...LISTING, id: 'roleaaaaaa', kind: 'role', role: roleItem.role },
+        ],
+        storage: { bytes: 100, limit: 1000 },
+      }),
+    )
+    const mine = await api(mineFetch).mine()
+    expect(mine.listings.map((item) => item.kind)).toEqual(['skill'])
+
+    const { fetch: sharedFetch } = fake((req) =>
+      json(200, {
+        listing: req.url.includes('release-bot')
+          ? {
+              id: 'botaaaaaaa',
+              kind: 'bot-template',
+              name: 'Release Bot',
+              handle: 'amigoer',
+              version: '1.0.0',
+            }
+          : {
+              id: 'roleaaaaaa',
+              kind: 'role',
+              name: 'Code Reviewer',
+              handle: 'amigoer',
+              version: '1.2.0',
+            },
+      }),
+    )
+    expect(await api(sharedFetch).shared('@amigoer/release-bot')).toEqual({
+      state: 'gone',
+    })
+    expect(await api(sharedFetch).shared('@amigoer/code-reviewer')).toEqual({
+      state: 'gone',
     })
   })
 

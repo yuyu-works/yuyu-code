@@ -201,6 +201,8 @@
     "name": "Routine name",
     "rename": "Rename",
     "create": "Create routine",
+    "createNoReply": "No reply from that computer, so the routine may already exist. Check the list before you create it again.",
+    "openList": "Open the list",
     "createdToast": "Created “{{name}}”",
     "cancel": "Cancel",
     "runNow": "Run now",

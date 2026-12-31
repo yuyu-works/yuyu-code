@@ -1,0 +1,457 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { sanitizeRemoteDesktopInputEvent } from '@yuyu/kit';
+import { RemoteDesktopGestures } from '../main/ets/state/RemoteDesktopGestures.ts';
+
+function fixture(t, trackpad = false, counts = true) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 10000 });
+  const sent = [];
+  const g = new RemoteDesktopGestures({
+    input(e) { sent.push(e); }, release() {}, toggleChrome() {}, changed() {}, held() {},
+  });
+  g.layout(400, 400, 800, 800);
+  g.mode(trackpad, true, false, false, counts);
+  const wait = ms => t.mock.timers.tick(ms);
+  const buttons = () => sent.filter(e => e.kind === 'mouseButton');
+  t.after(() => g.cancel());
+  return { g, sent, wait, buttons };
+}
+
+const a = { x: 80, y: 100 };
+const b = { x: 240, y: 200 };
+const center = { x: 200, y: 200 };
+
+test('touch takes over a mouse drag without jumping back on a late release or synthetic enter', t => {
+  const { g, sent, buttons } = fixture(t);
+  g.mouse(a, 'right', true);
+  g.touch([b], true);
+  g.touch([], false, b);
+  const after = sent.length;
+  g.mouse(a, 'right', false);
+  g.mouse(a);
+  assert.equal(sent.length, after);
+  assert.deepEqual(buttons().map(e => e.action), ['down', 'up', 'click']);
+  assert.equal(buttons()[2].x, 0.6);
+  g.mouse(center);
+  assert.equal(sent.at(-1).x, 0.5);
+});
+
+for (const pad of [true, false]) {
+  const mode = pad ? 'pointer' : 'touch';
+  for (const counts of [false, true]) {
+    test('mouse takeover preserves only a completed tap in ' + mode + ' mode, counts=' + counts, t => {
+      const { g, sent, wait, buttons } = fixture(t, pad, counts);
+      g.remote(0.2, 0.25);
+      g.touch([a], true);
+      g.touch([], false, a);
+      wait(50);
+      assert.equal(buttons().length, counts ? 1 : 0);
+      g.mouse(b);
+      assert.deepEqual(buttons().map(e => [e.action, e.x, e.y]), [['click', 0.2, 0.25]]);
+      assert.equal(sent.at(-1).kind, 'mouseMove');
+      assert.equal(sent.at(-1).x, 0.6);
+      const n = sent.length;
+      wait(500);
+      assert.equal(sent.length, n);
+      g.touch([a], true);
+      wait(50);
+      g.mouse(center);
+      g.touch([], false, a);
+      wait(500);
+      assert.equal(buttons().length, 1);
+      assert.deepEqual(g.cursor(), center);
+    });
+  }
+
+  test('only the first tap survives a mouse move during a second press in ' + mode + ' mode', t => {
+    const { g, sent, wait, buttons } = fixture(t, pad, false);
+    g.remote(0.2, 0.25);
+    g.touch([a], true);
+    g.touch([], false, a);
+    wait(50);
+    g.touch([{ x: 82, y: 100 }], true);
+    wait(20);
+    g.mouse(b);
+    g.touch([], false, a);
+    wait(500);
+    assert.deepEqual(buttons().map(e => [e.action, e.x, e.y]), [['click', 0.2, 0.25]]);
+    assert.equal(sent.at(-1).x, 0.6);
+  });
+
+  test('cancellation and losing control discard a waiting tap in ' + mode + ' mode', t => {
+    const { g, wait, buttons } = fixture(t, pad, false);
+    for (const end of [() => g.cancel(), () => g.mode(pad, false, false)]) {
+      g.touch([a], true);
+      g.touch([], false, a);
+      wait(50);
+      end();
+      g.mode(pad, true, false);
+      g.mouse(b);
+      wait(500);
+      assert.deepEqual(buttons(), []);
+    }
+  });
+
+  test('mouse takes over even a jittering old finger in ' + (pad ? 'pointer' : 'touch') + ' mode', t => {
+    const { g, sent, wait, buttons } = fixture(t, pad);
+    for (const hold of [1, 700]) {
+      g.touch([a], true);
+      const next = { x: b.x + hold / 10, y: b.y };
+      g.mouse(next);
+      g.touch([{ x: 81, y: 100 }], false);
+      wait(hold);
+      g.touch([], false, a);
+      wait(501);
+      assert.deepEqual(buttons(), []);
+      assert.equal(sent.at(-1).x, next.x / 400);
+    }
+  });
+}
+
+test('a delayed host cursor cannot relocate a completed pointer tap during mouse takeover', t => {
+  const { g, sent, buttons, wait } = fixture(t, true, false);
+  g.remote(0.2, 0.25);
+  g.touch([a], true);
+  g.touch([], false, a);
+  wait(40);
+  g.remote(0.75, 0.75);
+  wait(10);
+  g.mouse(b);
+  wait(500);
+  assert.deepEqual(buttons().map(e => [e.action, e.x, e.y]), [['click', 0.2, 0.25]]);
+  assert.equal(sent.at(-1).x, 0.6);
+});
+
+test('three buttons release independently on drag, unplug and control loss, even on old hosts', t => {
+  const { g, sent, wait, buttons } = fixture(t, true, false);
+  g.mouse(a, 'right', true);
+  wait(800);
+  g.mouse(b);
+  g.mouse(b, 'left', true);
+  g.mouse(b, 'middle', true);
+  g.mouse({ x: 450, y: 390 }, 'left', false);
+  g.mouseGone();
+  g.mouse(b, 'middle', false);
+  g.mouse(b, 'left', true);
+  g.mode(true, false, false);
+  g.mouse(a);
+  g.wheel(a, 2, 3);
+  assert.deepEqual(buttons().map(e => [e.button, e.action]), [
+    ['right', 'down'], ['left', 'down'], ['middle', 'down'], ['left', 'up'],
+    ['right', 'up'], ['middle', 'up'], ['left', 'down'], ['left', 'up'],
+  ]);
+  assert.equal(buttons()[3].x, 1);
+  assert.ok(buttons().every(e => e.clicks === undefined));
+  assert.deepEqual(sent.map(sanitizeRemoteDesktopInputEvent), sent);
+  assert.equal(g.mouseOver, false);
+});
+
+test('an old Mac gets each left press and release, then a doubleClick on every even release', t => {
+  const { g, wait, buttons } = fixture(t, false, false);
+  g.mac = true;
+  const pair = ['down', 'up', 'down', 'up', 'doubleClick'];
+  for (let i = 0; i < 5; i++) {
+    for (const point of [a, { x: a.x + 4, y: a.y }]) {
+      g.mouse(point, 'left', true);
+      g.mouse(point, 'left', false);
+      wait(100);
+    }
+    assert.deepEqual(buttons().slice(i * pair.length).map(e => e.action), pair);
+    assert.deepEqual(buttons().at(-1), { ...buttons().at(-2), action: 'doubleClick' });
+    assert.ok(Math.abs(buttons().at(-1).x * 400 - a.x - 4) < 1e-6);
+  }
+  assert.ok(buttons().every(e => e.button === 'left' && !('clicks' in e)));
+  assert.deepEqual(buttons().map(sanitizeRemoteDesktopInputEvent), buttons());
+});
+
+test('an old Mac ignores slow short drags but keeps quick jitter through the hold threshold', t => {
+  const { g, wait, buttons } = fixture(t, false, false);
+  g.mac = true;
+  const press = (ms, dx = 0) => {
+    g.mouse(a, 'left', true);
+    for (let i = 1; i <= dx; i++) {
+      wait(Math.floor(ms / dx));
+      g.mouse({ x: a.x + i, y: a.y });
+    }
+    wait(dx ? ms % dx : ms);
+    g.mouse({ x: a.x + dx, y: a.y }, 'left', false);
+  };
+  const pair = ['down', 'up', 'down', 'up'];
+  for (const dx of [0, 1, 2, 3, 4]) {
+    wait(501);
+    const before = buttons().length;
+    press(30);
+    press(1000, dx);
+    assert.deepEqual(buttons().slice(before).map(e => e.action), pair);
+  }
+  for (const ms of [40, 420, 421]) {
+    wait(501);
+    const before = buttons().length;
+    press(ms, 4);
+    press(30, 2);
+    assert.deepEqual(buttons().slice(before).map(e => e.action), ms > 420 ? pair : [...pair, 'doubleClick']);
+  }
+  assert.ok(buttons().every(e => !('clicks' in e)));
+});
+
+function offsetMacPair(t, downX, movedX, duration, counts = false) {
+  const f = fixture(t, false, counts);
+  const { g, wait } = f;
+  g.layout(800, 700, 800, 700);
+  g.mac = true;
+  const first = { x: 300, y: 350 };
+  const second = { x: downX, y: 350 };
+  g.mouse(first, 'left', true);
+  g.mouse(first, 'left', false);
+  wait(100);
+  g.mouse(second, 'left', true);
+  wait(20);
+  g.mouse({ x: movedX, y: 350 });
+  wait(20);
+  g.mouse(second);
+  wait(duration - 40);
+  g.mouse(second, 'left', false);
+  return f;
+}
+
+test('an old Mac measures outward jitter from the second press, not the first click', t => {
+  const { buttons } = offsetMacPair(t, 303, 306, 80);
+  assert.deepEqual(buttons().map(e => e.action), ['down', 'up', 'down', 'up', 'doubleClick']);
+  assert.deepEqual(buttons().at(-1), { ...buttons().at(-2), action: 'doubleClick' });
+  assert.ok(buttons().every(e => !('clicks' in e)));
+});
+
+test('an old Mac rejects a five point drag back across the first click and starts a fresh pair', t => {
+  const { g, wait, buttons } = offsetMacPair(t, 304, 299, 80);
+  const pair = ['down', 'up', 'down', 'up'];
+  assert.deepEqual(buttons().map(e => e.action), pair);
+  // Stay inside the time window. The next pair is close to its own start but not to x=300.
+  for (const x of [304, 308]) {
+    wait(40);
+    g.mouse({ x, y: 350 }, 'left', true);
+    g.mouse({ x, y: 350 }, 'left', false);
+  }
+  assert.deepEqual(buttons().map(e => e.action), [...pair, ...pair, 'doubleClick']);
+  assert.ok(buttons().every(e => !('clicks' in e)));
+});
+
+for (const ms of [420, 421]) {
+  test('an old Mac measures the four point jitter hold from the second press at ' + ms + ' ms', t => {
+    const { buttons } = offsetMacPair(t, 303, 307, ms);
+    const pair = ['down', 'up', 'down', 'up'];
+    assert.deepEqual(buttons().map(e => e.action), ms === 420 ? [...pair, 'doubleClick'] : pair);
+  });
+}
+
+test('an old Mac checks the release position even without an intervening move', t => {
+  const { g, wait, buttons } = fixture(t, false, false);
+  g.layout(800, 700, 800, 700);
+  g.mac = true;
+  for (const x of [308, 299]) {
+    const before = buttons().length;
+    g.mouse({ x: 300, y: 350 }, 'left', true);
+    g.mouse({ x: 300, y: 350 }, 'left', false);
+    wait(100);
+    g.mouse({ x: 304, y: 350 }, 'left', true);
+    wait(80);
+    g.mouse({ x, y: 350 }, 'left', false);
+    const pair = ['down', 'up', 'down', 'up'];
+    assert.deepEqual(buttons().slice(before).map(e => e.action), x === 308 ? [...pair, 'doubleClick'] : pair);
+    wait(501);
+  }
+});
+
+for (const [downX, movedX] of [[303, 306], [304, 299]]) {
+  test('input.clicks keeps the second press count through a move from ' + downX + ' to ' + movedX, t => {
+    const { buttons } = offsetMacPair(t, downX, movedX, 80, true);
+    assert.deepEqual(buttons().map(e => [e.action, e.clicks]), [
+      ['down', 1], ['up', 1], ['down', 2], ['up', 2],
+    ]);
+  });
+}
+
+test('dragging back, changing buttons, scrolling or missing the click window breaks an old Mac pair', t => {
+  const { g, wait, buttons } = fixture(t, false, false);
+  g.mac = true;
+  const click = (button = 'left', point = a) => {
+    g.mouse(point, button, true);
+    g.mouse(point, button, false);
+  };
+  for (const interrupt of [
+    () => { g.mouse(a, 'left', true); g.mouse(b); g.mouse(a, 'left', false); },
+    () => { click('right'); click('right'); },
+    () => { click('middle'); click('middle'); },
+    () => g.wheel(a, 0, 1),
+    () => wait(501),
+    () => click('left', { x: a.x + 5, y: a.y }),
+  ]) {
+    click();
+    wait(80);
+    interrupt();
+    click();
+    wait(501);
+  }
+  assert.ok(buttons().every(e => ['down', 'up'].includes(e.action) && !('clicks' in e)));
+});
+
+test('a host with input.clicks gets only the counted presses and releases', t => {
+  const { g, wait, buttons } = fixture(t);
+  g.mac = true;
+  const expected = [];
+  for (let i = 1; i <= 10; i++) {
+    g.mouse(a, 'left', true);
+    g.mouse(a, 'left', false);
+    expected.push(['down', Math.min(i, 9)], ['up', Math.min(i, 9)]);
+    wait(100);
+  }
+  assert.deepEqual(buttons().map(e => [e.action, e.clicks]), expected);
+});
+
+test('a hardware modifier belongs to its key and a pointer-only modifier brackets just the wheel', t => {
+  const { g, sent, buttons } = fixture(t);
+  g.mac = true;
+  g.key(2072, true, true, false, false, false);
+  g.mouse(b, 'left', true, 3, ['ctrl', 'shift']);
+  assert.deepEqual(buttons()[0].modifiers, ['meta', 'shift']);
+  g.wheel(b, -10, 24, 3, ['ctrl', 'shift']);
+  assert.deepEqual(sent.slice(-3).map(e => e.code ?? e.kind), ['ShiftLeft', 'wheel', 'ShiftLeft']);
+  assert.equal(sent.at(-1).action, 'up');
+  g.mouse(b, 'left', false, 3);
+  g.key(2072, false, false, false, false, false);
+  assert.deepEqual(sent.filter(e => e.code === 'MetaLeft').map(e => e.action), ['down', 'up']);
+});
+
+test('a second click after lifting physical Shift no longer carries Shift', t => {
+  const { g, wait, buttons } = fixture(t);
+  g.key(2047, true, false, false, true, false);
+  g.mouse(a, 'left', true);
+  g.mouse(a, 'left', false);
+  g.key(2047, false, false, false, false, false);
+  wait(110);
+  g.mouse(a, 'left', true);
+  assert.deepEqual(buttons()[0].modifiers, ['shift']);
+  assert.equal(buttons()[2].clicks, 2);
+  assert.equal(buttons()[2].modifiers, undefined);
+});
+
+test('hover uses the visible zoom, ignores finger speed and rejects delayed cursor reports', t => {
+  const { g, sent, wait } = fixture(t, true);
+  g.speed = 8;
+  g.pinch(center, 2);
+  g.mouse(a);
+  assert.deepEqual(sent.at(-1), { kind: 'mouseMove', x: 0.35, y: 0.375 });
+  g.remote(0.9, 0.9);
+  wait(2000);
+  assert.deepEqual(g.cursor(), a);
+  assert.equal(g.mouseOver, true);
+  g.layout(400, 400, 400, 40);
+  assert.equal(g.mouseOver, false);
+});
+
+test('eight millisecond drag events cannot starve the pan frame or make it use an old point', t => {
+  const { g, sent, wait, buttons } = fixture(t);
+  g.pinch(b, 2);
+  const start = g.viewport.panX;
+  g.mouse({ x: 395, y: 100 }, 'left', true);
+  for (let i = 1; i <= 70; i++) {
+    wait(8);
+    if (i === 2) {
+      assert.ok(g.viewport.panX > start);
+      assert.equal(sent.filter(e => e.kind === 'mouseMove').length, 3);
+      assert.equal(sent.at(-1).y, (101 + 200) / 800);
+    }
+    g.mouse({ x: 395, y: 100 + i });
+  }
+  assert.equal(g.zoomed().x + g.zoomed().width, 400);
+  const size = sent.length;
+  wait(80);
+  assert.equal(sent.length, size);
+  g.mouse({ x: 395, y: 170 }, 'left', false);
+  assert.deepEqual(buttons().map(e => e.action), ['down', 'up']);
+});
+
+test('one notch at a stationary edge keeps the pan running until the last column', t => {
+  const { g, sent, wait } = fixture(t);
+  const edge = { x: 395, y: 200 };
+  g.pinch(b, 2);
+  g.mouse(edge);
+  wait(16);
+  const before = g.viewport.panX;
+  g.wheel(edge, 0, 40);
+  for (let i = 0; i < 63; i++) wait(16);
+  assert.ok(g.viewport.panX > before);
+  assert.equal(g.zoomed().x + g.zoomed().width, 400);
+  assert.equal(sent.filter(e => e.kind === 'wheel').length, 1);
+  const count = sent.length;
+  wait(100);
+  assert.equal(sent.length, count);
+});
+
+test('an edge frame cannot outlive the pointer, a touch handoff or control', t => {
+  const { g, sent, wait } = fixture(t);
+  g.pinch(b, 2);
+  for (const stop of [() => g.mouseLeave(), () => g.touch([a], true), () => g.mode(false, false, false)]) {
+    g.mouse({ x: 395, y: 220 });
+    wait(8);
+    stop();
+    const x = g.viewport.panX;
+    const n = sent.length;
+    wait(48);
+    assert.equal(sent.length, n);
+    assert.equal(g.viewport.panX, x);
+  }
+});
+
+test('edge pan continues under a stationary mouse through a keyboard lift and stops at the limit', t => {
+  const { g, sent, wait } = fixture(t);
+  g.pinch(center, 2);
+  const edge = { x: 200, y: 291 };
+  g.mouse(edge);
+  g.mode(false, true, true, false, true);
+  g.keyboardArea(352);
+  assert.ok(g.lift > 0);
+  const start = g.viewport.panY;
+  wait(16);
+  assert.ok(g.viewport.panY > start);
+  for (let i = 0; i < 100; i++) wait(16);
+  assert.ok(g.viewport.cursorY > 0.98);
+  const count = sent.length;
+  wait(64);
+  assert.equal(sent.length, count);
+  assert.equal(g.cursor().y - g.lift, edge.y);
+  assert.equal(g.mouseOver, true);
+});
+
+test('edge speed increases toward the edge and a resize can end it without another move', t => {
+  const { g, sent, wait } = fixture(t);
+  g.pinch(center, 2);
+  g.mouse({ x: 380, y: 200 });
+  wait(16);
+  const first = g.viewport.panX;
+  assert.ok(first > 0.5);
+  g.mouse({ x: 398, y: 200 });
+  wait(16);
+  assert.ok(g.viewport.panX - first > first - 0.5);
+  g.layout(600, 400, 800, 800);
+  const before = sent.length;
+  wait(64);
+  assert.equal(sent.length, before);
+  assert.equal(g.mouseOver, true);
+});
+
+test('closing the keyboard restores the pan limits after chasing the bottom edge', t => {
+  const { g, wait } = fixture(t);
+  g.pinch(center, 2);
+  const edge = { x: 200, y: 293 };
+  g.mouse(edge);
+  g.mode(false, true, true, false, true);
+  g.keyboardArea(352);
+  for (let i = 0; i < 50; i++) wait(16);
+  assert.ok(g.viewport.panY > 0.75);
+  g.mode(false, true, false, false, true);
+  g.keyboardArea(400);
+  assert.equal(g.lift, 0);
+  assert.equal(g.viewport.panY, 0.75);
+  assert.deepEqual(g.cursor(), edge);
+  assert.equal(g.zoomed().y + g.zoomed().height, 400);
+});

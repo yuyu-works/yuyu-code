@@ -101,6 +101,8 @@ struct InboxChoiceTests {
     draft.text = note
     let submission = AgentInboxApprovalSubmission.resolve(
       action: .primary, note: draft.reply, selectedOption: draft.activeOption(for: choice))
+    #expect(submission.sendsReply)
+    #expect(submission.consumesNote == !note.isEmpty)
     let recorder = CallRecorder(["agentInbox.answer": ["item": try JSONValue(encoding: choice)]])
     _ = try await HostClient(channel: recorder).agentInboxAnswer(
       id: choice.id, answer: submission.answer, label: submission.label?.rawValue)
@@ -109,6 +111,18 @@ struct InboxChoiceTests {
       note.isEmpty ? ["option": .string(option)] : ["option": .string(option), "text": "Add details"]
     #expect(recorder.requests.first?.params["answer"] == expected)
     #expect(recorder.requests.first?.params["label"] == nil)
+  }
+
+  @Test func plainApprovalStillApprovesUnlessThereIsAReply() {
+    let approve = AgentInboxApprovalSubmission.resolve(action: .primary, note: "  ")
+    #expect(!approve.sendsReply)
+    #expect(approve.answer == .approve)
+    let note = AgentInboxApprovalSubmission.resolve(action: .primary, note: "Details")
+    #expect(note.sendsReply)
+    #expect(note.answer == .reply(option: nil, text: "Details"))
+    let decline = AgentInboxApprovalSubmission.resolve(action: .decline, note: "Details", selectedOption: options[1])
+    #expect(!decline.sendsReply)
+    #expect(decline.answer == .decline)
   }
 
   @Test(arguments: ["a", "b"])

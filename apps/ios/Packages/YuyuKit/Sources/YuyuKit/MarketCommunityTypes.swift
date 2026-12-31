@@ -558,6 +558,7 @@ public struct BundleInput: Hashable, Sendable, Codable {
 
 /// A bundle unpacked on the host and checked, waiting for Install; nothing of it has run.
 public struct BundlePlan: Hashable, Sendable, Codable {
+  public var localFile: Bool?
   /// Names the unpacked folder for commit or cancel; nil when it cannot install.
   public var token: String?
   public var name: String
@@ -582,6 +583,21 @@ public struct BundlePlan: Hashable, Sendable, Codable {
       if input.args { args[input.key] = value }
     }
     return (args, env)
+  }
+}
+
+/// One form owns the receipt. A retry can register it without consuming the token again.
+@MainActor
+public final class BundleSubmission {
+  public private(set) var committed: CatalogServer?
+
+  public init() {}
+
+  public func commit(_ client: HostClient, token: String, args: [String: String]) async throws -> CatalogServer {
+    if let committed { return committed }
+    let result = try await client.bundleCommit(token: token, values: args)
+    committed = result
+    return result
   }
 }
 

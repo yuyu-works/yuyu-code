@@ -283,7 +283,9 @@
     "workflow": "工作流",
     "theme": "主题",
     "avatarPack": "Bot 头像包",
-    "card": "卡片"
+    "card": "卡片",
+    "botTemplate": "Bot 模板",
+    "role": "角色"
   },
   "toolbar": {
     "search": "搜索",
@@ -1301,6 +1303,10 @@
     "remove": {
       "menu": "删除",
       "title": "删除「{{name}}」？",
+      "brokenFile": "只删除损坏的文件「{{file}}」，工作流库里的其他副本会保留。",
+      "remaining": "已删除损坏的文件，工作流库里还有「{{name}}」的其他副本。",
+      "unsupported": "这台电脑还不支持单独删除损坏的工作流文件。请先更新那台电脑上的鱼鱼 Code，再试一次。",
+      "unidentified": "电脑无法核对这份文件的内容。请在那台电脑上检查文件，再刷新列表。",
       "confirm": "删除"
     },
     "approval": {
@@ -4090,6 +4096,7 @@
       "done": "已卸载 {{name}}",
       "doneNote": "{{what}} 10 分钟内都能恢复",
       "doneSettings": "设置",
+      "reinstallFromFile": "如需重新安装，请打开原来的 .mcpb 文件。",
       "doneNoteHeld": "10 分钟内能撤销，原样恢复",
       "restored": "已恢复 {{name}}",
       "restoreFailed": "没能恢复 {{name}}：{{error}}",
@@ -4430,7 +4437,9 @@
       "plugin": "插件",
       "theme": "主题",
       "avatarPack": "Bot 头像",
-      "card": "卡片"
+      "card": "卡片",
+      "botTemplate": "Bot 模板",
+      "role": "角色"
     },
     "do": {
       "connect": "连接",
@@ -5234,7 +5243,10 @@
       "panels": "面板",
       "desktop": "桌面",
       "theme": "主题",
-      "avatarPack": "Bot 头像"
+      "avatarPack": "Bot 头像",
+      "card": "卡片",
+      "botTemplate": "Bot 模板",
+      "role": "角色模板"
     },
     "empty": {
       "kind": "这里还没有东西",

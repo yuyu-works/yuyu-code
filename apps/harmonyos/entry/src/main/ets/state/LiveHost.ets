@@ -10,6 +10,7 @@ import {
 import type { ArchiveWriter, ComputerLiveConnection, ComputerLiveStatus, DesktopConnection, DesktopEnd, DesktopEvent, HostSendCheck, HostSendMode, UploadGate } from '@yuyu/kit';
 import { LibDataChannelPeerSystem } from './LibDataChannelPeerSystem';
 import { removeCompanyAliases } from './CompanyAssets';
+import { forgetDesktopSound } from './AppearancePrefs';
 import { relayRegions } from './RelayRegionStore';
 import { HostSessions } from './HostSessions';
 import type { LiveSessionRequest, LiveSessionUpdate } from './LiveSessions';
@@ -334,6 +335,7 @@ export class LiveHost {
   }
 
   static async forgetHost(id: string, samePairing?: () => boolean): Promise<boolean> {
+    const scope = activeHostScopeKey;
     const key = LiveHost.pairingKey(id);
     let removed = false;
     await serializeHostWrite(async (): Promise<void> => {
@@ -344,6 +346,7 @@ export class LiveHost {
       } catch (error) {
         if ((error as BusinessError).code !== asset.ErrorCode.NOT_FOUND) throw error as Error;
       }
+      forgetDesktopSound(scope, id);
       removed = true;
     });
     return removed;
@@ -358,6 +361,7 @@ export class LiveHost {
     await serializeHostWrite(async (): Promise<void> => {
       try {
         await removeHostAssets(assetQuery(undefined, scopeKey));
+        forgetDesktopSound(scopeKey);
       } finally {
         await removeCompanyAliases(scopeKey, 'damaged-host');
       }

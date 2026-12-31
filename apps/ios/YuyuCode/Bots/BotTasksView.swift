@@ -264,10 +264,11 @@ struct BotTasksView: View {
   /// Where the card does not show all it would allow, only Deny is here, with the way to the chat
   /// that does.
   @ViewBuilder private func answers(
-    _ ask: OpenRequest, _ answerer: RequestAnswerer, allows: Bool = true, review: @escaping () -> Void = {}
+    _ ask: OpenRequest, _ answerer: RequestAnswerer, allows: Bool = true,
+    preview: BotTargetGrantPreview? = nil, review: @escaping () -> Void = {}
   ) -> some View {
     let removal = if case .botTargetAccess(let entry) = ask { entry.unregisterProjectOnly } else { false }
-    let all = ask.answers(answerer).filter { allows || $0.role == .decline }
+    let all = ask.answers(answerer, preview: preview).filter { allows || $0.role == .decline }
     let order =
       all.filter { $0.role == .decline } + all.filter { $0.role == .main }
       + all.filter { $0.role != .decline && $0.role != .main }
@@ -280,6 +281,7 @@ struct BotTasksView: View {
         Button("Review", action: review).buttonStyle(.secondary(.small))
       }
     }
+    .id(ask.targetRevision)
     .disabled(!online)
     .padding(.top, 5)
   }
@@ -322,7 +324,9 @@ struct BotTasksView: View {
           AgentWords(words: [entry.reason])
         }
         let canAllow = BotTargetAccessCopy.allowsInlineApproval(entry)
-        answers(request, asks.answerer(host, ask.sessionId, entryId: entry.id), allows: canAllow) {
+        let preview = canAllow ? entry.projectGrantPreview(at: entry.requestedLevel) : nil
+        if let preview { BotProjectGrantNote(preview: preview) }
+        answers(request, asks.answerer(host, ask.sessionId, entryId: entry.id), allows: canAllow, preview: preview) {
           openChat(bot.chat(forSessionId: ask.sessionId)?.id)
         }
         if let failure = asks.failure(host, ask.sessionId, entryId: entry.id) {

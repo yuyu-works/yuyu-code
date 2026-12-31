@@ -267,6 +267,15 @@ export function buildWorkflowEnabledParams(workflowId: string, enabled: boolean)
   return { workflowId, enabled };
 }
 
+export function localBundleReview(path: string): Object {
+  return { path, review: true };
+}
+
+/** The host recognizes a local reinstall before it normalizes the source to manual. */
+export function localBundleRegistration(entry: Object): Object {
+  return { ...(entry as WireObject), source: 'registry' };
+}
+
 export function buildPathParams(path: string): Object {
   return { path };
 }
@@ -322,7 +331,11 @@ export function buildNewMcpServerEntry(
   specRaw: Object,
   agents: 'all' | string[],
   terminal?: boolean,
+  previous?: Object | null,
 ): Object {
+  if (previous && id.startsWith('local-mcpb:')) {
+    return { ...(previous as WireObject), title, version, spec: specRaw };
+  }
   const out: WireObject = {
     id,
     name,

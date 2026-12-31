@@ -675,6 +675,7 @@ internal fun greetingForNow(name: String?): String {
 
 /** [away] is a computer out of reach, whose step at work may have moved on. */
 internal fun TaskSummary.toSegmentStates(away: Boolean = false): List<SegmentStepState> = steps.map { step ->
+    if (step.heldByUser != null) return@map SegmentStepState.Pending
     when (look(step, away)) {
         StepLook.DONE -> SegmentStepState.Done
         StepLook.NOW -> SegmentStepState.Running

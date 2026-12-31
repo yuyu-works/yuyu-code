@@ -89,6 +89,7 @@ struct McpServerPage: View {
       }
     }
     .task(id: host.id) { await library.follow() }
+    .task(id: host.id) { await model.followKeys() }
   }
 
   private func loadLastCall() async {
@@ -434,8 +435,11 @@ struct McpServerPage: View {
           LabeledContent {
             let saved = model.savedInputs(server.id)
             let stored = server.spec.inputs.count { saved.contains($0.name) }
-            Text(stored > 0 ? "\(stored) saved" : "Set up")
-              .foregroundStyle(Palette.ink3)
+            if model.keys == nil {
+              Text("Not checked yet").foregroundStyle(Palette.ink3)
+            } else {
+              Text(stored > 0 ? "\(stored) saved" : "Set up").foregroundStyle(Palette.ink3)
+            }
           } label: {
             Label("Keys & environment", image: .key)
           }
@@ -529,7 +533,9 @@ struct McpServerPage: View {
   // MARK: Toolbar & actions
 
   private func handlePrimaryFix(server: MarketServer, check: McpCheck?, toolChanges: McpToolChanges?) {
-    if case .needsSignIn? = check {
+    if server.missingRequiredInputs(in: model.keys) == true && check != .keysHeld {
+      sheet = model.keysSheet(server)
+    } else if case .needsSignIn? = check {
       sheet = .connect(nil, server)
     } else if toolChanges != nil {
       sheet = .toolReview(serverId: server.id, title: server.title)
@@ -545,10 +551,12 @@ struct McpServerPage: View {
           Task { await model.changeServer(server.id) { $0.on = !server.on } }
         },
         .row(String(localized: "Check connection"), icon: .refresh) { Task { await recheck(server) } },
-        .row(String(localized: "Check for updates"), icon: .download) {
-          Task { await model.checkSingleServerUpdate(server) }
-        },
       ]
+      if server.canCheckForUpdates {
+        items.append(.row(String(localized: "Check for updates"), icon: .download) {
+          Task { await model.checkSingleServerUpdate(server) }
+        })
+      }
       if !server.spec.inputs.isEmpty {
         items.append(.row(String(localized: "Change keys…"), icon: .key) { sheet = model.keysSheet(server) })
       }
@@ -606,6 +614,13 @@ private struct McpInstalledHero: View {
     if !server.on {
       return (String(localized: "Off"), .neutral, nil)
     }
+    if check != .keysHeld {
+      switch server.missingRequiredInputs(in: model.keys) {
+      case true?: return (String(localized: "Needs setup"), .warn, .alert)
+      case nil: return (String(localized: "Not checked yet"), .neutral, nil)
+      case false?: break
+      }
+    }
     switch check {
     case .needsSignIn?:
       return (String(localized: "Sign in expired"), .warn, .alert)
@@ -640,6 +655,9 @@ private struct McpInstalledHero: View {
   }
 
   private var fixCTA: (title: LocalizedStringKey, note: String?)? {
+    if server.missingRequiredInputs(in: model.keys) == true && check != .keysHeld {
+      return ("Change keys…", nil)
+    }
     if case .needsSignIn? = check {
       let note =
         server.spec.oauthFlow == "device"
@@ -848,10 +866,22 @@ struct McpOverviewTab: View {
 
   // MARK: Status
 
+  private var statusTitle: String {
+    if !server.on { return String(localized: "Off") }
+    if check != .keysHeld {
+      switch server.missingRequiredInputs(in: model.keys) {
+      case true?: return String(localized: "Needs setup")
+      case nil: return String(localized: "Not checked yet")
+      case false?: break
+      }
+    }
+    return McpWords.state(check, spec: server.spec)
+  }
+
   private var status: some View {
     Section {
       HStack(spacing: 10) {
-        Text(verbatim: McpWords.state(check, spec: server.spec))
+        Text(verbatim: statusTitle)
           .font(Typography.scaled(16, .medium, relativeTo: .body))
           .foregroundStyle(Palette.ink)
           .frame(maxWidth: .infinity, alignment: .leading)
@@ -877,7 +907,9 @@ struct McpOverviewTab: View {
         .buttonStyle(.secondary(.small))
         .disabled(check == .checking)
       }
-      if case .connected(let tools, let start, let initialize, let list)? = check {
+      if server.on, server.missingRequiredInputs(in: model.keys) == false,
+        case .connected(let tools, let start, let initialize, let list)? = check
+      {
         step(Text("Start or connect"), Text(McpWords.seconds(start)))
         step(Text("Initialize"), Text(McpWords.seconds(initialize)))
         step(Text("List tools"), Text("\(McpWords.seconds(list)) · \(tools) tools"))

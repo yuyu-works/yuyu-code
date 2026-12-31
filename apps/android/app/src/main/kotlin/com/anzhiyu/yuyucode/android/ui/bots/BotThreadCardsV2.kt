@@ -31,6 +31,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -817,14 +818,25 @@ fun BotTargetAccessCard(
         BotTargetAccessLine(entry = entry, outcome = outcome, modifier = modifier)
         return
     }
+    key(host, sessionId, entry) {
+        PendingBotTargetCard(entry, sessionId, host, modifier)
+    }
+}
 
+@Composable
+private fun PendingBotTargetCard(
+    entry: BotTargetAccessEntry,
+    sessionId: String,
+    host: HostModel,
+    modifier: Modifier,
+) {
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
-    var selectedLevel by remember(entry.id) { mutableStateOf(entry.requestedLevel) }
+    var selectedLevel by remember { mutableStateOf(entry.requestedLevel) }
     var levelMenuOpen by remember { mutableStateOf(false) }
-    var busy by remember(entry.id) { mutableStateOf(false) }
-    var error by remember(entry.id) { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
 
     val registerOnly = entry.registerProjectOnly
     val canPromoteProject = entry.requestedFolder == true &&
@@ -844,7 +856,7 @@ fun BotTargetAccessCard(
         else -> YuyuIcon.Computer
     }
 
-    val folds = remember(entry.id) { RequestFolds() }
+    val folds = remember { RequestFolds() }
 
     val isHandoff = summary.isHandoff
     val review = remember(host, sessionId, entry) { if (isHandoff) HandoffReview(entry) else null }
@@ -872,6 +884,7 @@ fun BotTargetAccessCard(
             return
         }
         busy = true
+        val reviewedLevel = selectedLevel
         scope.launch {
             val paths = entry.requestedProjectPath?.let { listOf(it) }
             val mode = if (paths != null) {
@@ -885,7 +898,9 @@ fun BotTargetAccessCard(
                 decision = decision,
                 projectMode = if (decision != BotTargetAccessDecision.DECLINE) mode else null,
                 projectPaths = if (decision != BotTargetAccessDecision.DECLINE) paths else null,
-                level = if (decision != BotTargetAccessDecision.DECLINE) selectedLevel else null,
+                level = if (decision != BotTargetAccessDecision.DECLINE) reviewedLevel else null,
+                grantRevision = entry.grantRevision,
+                preview = summary.preview,
                 registerProject = if (decision == BotTargetAccessDecision.ALLOW_PERMANENT && registerProject) true else null,
             )?.onSuccess {
                 haptic.performHapticFeedback(HapticFeedbackType.Confirm)
@@ -995,6 +1010,12 @@ fun BotTargetAccessCard(
                 }
             }
 
+            summary.projectNote?.let {
+                Text(
+                    text = it, style = YuyuType.facts,
+                    color = if (summary.preview?.level == BotGrantLevel.FULL) colors.dangerStrong else colors.ink,
+                )
+            }
             if (isHandoff) {
                 summary.handoffText?.let { handoffBody ->
                     Box(

@@ -403,6 +403,15 @@ struct HomeNoComputer: View {
       Button("Other ways to connect") { app.open(.addComputer) }
         .font(Typography.scaled(16, relativeTo: .callout)).foregroundStyle(Palette.control)
         .buttonStyle(.plain).frame(minHeight: 44).padding(.top, 6)
+      if app.teamInstancesEnabled && app.teams.all.isEmpty {
+        Button {
+          app.openInvite()
+        } label: {
+          Text("Join with invite link…", tableName: "Yuyu")
+        }
+        .font(Typography.scaled(16, relativeTo: .callout)).foregroundStyle(Palette.control)
+        .buttonStyle(.plain).frame(minHeight: 44)
+      }
     }
     .padding(.horizontal, 44)
     .frame(maxWidth: 480)

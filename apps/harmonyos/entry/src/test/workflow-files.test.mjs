@@ -19,7 +19,7 @@ function entry(id) {
 }
 
 function broken() {
-  return { ...entry('draft'), workflow: null, approval: 'pending', file: '/private/location/plan.yaml',
+  return { ...entry('draft'), workflow: null, approval: 'pending', hash: 'a'.repeat(64), file: '/private/location/plan.yaml',
     problems: [{ at: 'line 4', message: 'Missing step name' }, { at: 'line 9', message: 'Missing prompt' }] };
 }
 
@@ -60,7 +60,7 @@ function library(raw = broken(), options = {}) {
         result: [entry('before'), listRaw, entry('after')] });
     }
     writes.push({ req, current, mode });
-    return client.wire.receive({ type: 'response', id: req.id, result: null });
+    return client.wire.receive({ type: 'response', id: req.id, result: { remaining: false } });
   };
   const parts = { ...kit, ...words, HostCallError, ...load('theme/Strings.ets'), ...load('theme/WorkflowStrings.ets', kit) };
   Object.assign(parts, load('pages/WorkflowFileProblem.ets', parts));
@@ -126,8 +126,10 @@ test('a confirmation cannot remove a repaired, replaced or newly paired file', a
       assert.equal(reads[0].req.method, 'workflows.read');
       assert.deepEqual(reads[0].req.params, { workflowId: 'draft' });
       assert.equal(writes[0].mode, 'noReplay');
-      assert.equal(writes[0].req.method, 'workflows.remove');
-      assert.deepEqual(writes[0].req.params, { workflowId: 'draft' });
+      assert.equal(writes[0].req.method, 'workflows.removeBroken');
+      assert.deepEqual(writes[0].req.params, {
+        workflowId: 'draft', file: broken().file, hash: broken().hash,
+      });
     }
   }
 });
@@ -171,9 +173,9 @@ test('confirming re-reads the broken workflow and stops if it changed, recovered
 
     if (scenario === 'unchanged') {
       assert.equal(app.writes.length, 1, scenario);
-      assert.equal(app.writes[0].req.method, 'workflows.remove');
+      assert.equal(app.writes[0].req.method, 'workflows.removeBroken');
       assert.equal(app.writes[0].mode, 'noReplay');
-      assert.equal(app.refreshes.length, 0);
+      assert.equal(app.refreshes.length, 1);
     } else {
       assert.equal(app.writes.length, 0, scenario);
       if (['repaired', 'replaced_file', 'changed_problems', 'file_gone', 'not_found'].includes(scenario)) {
@@ -218,7 +220,7 @@ test('a queued removal checks the connection again and an unsupported removal di
   await tick();
   assert.equal(button('Remove'), undefined);
   assert.ok(button('Show reason'));
-  assert.match(String(textOn(page)), /Removal not confirmed/);
+  assert.match(String(textOn(page)), /on that computer/);
 });
 
 test('older or unversioned computers hide broken-file removal while keeping the reason visible', async () => {
@@ -236,6 +238,7 @@ test('older or unversioned computers hide broken-file removal while keeping the 
     assert.match(String(textOn(page)), /plan\.yaml.*Missing step name/s);
     assert.ok(button('Show reason'));
     assert.equal(button('Remove'), undefined, String(version));
+    assert.match(String(textOn(page)), /on that computer/);
     assert.deepEqual(reads, []);
     assert.deepEqual(writes, []);
   }
@@ -268,12 +271,12 @@ test('a broken workflow whose file is already gone does not offer removal', () =
 
 test('confirming stops when a broken workflow file has the same name and problems but a new hash or path', async () => {
   for (const [label, replacement] of [
-    ['changed_hash', { ...broken(), hash: 'replacement-hash' }],
+    ['changed_hash', { ...broken(), hash: 'b'.repeat(64) }],
     ['moved_path', { ...broken(), file: '/other/location/plan.yaml' }],
   ]) {
     const app = library();
     const row = app.store.unreadableWorkflows[0];
-    assert.equal(row.hash, 'current', label);
+    assert.equal(row.hash, broken().hash, label);
     assert.equal(row.filePath, '/private/location/plan.yaml', label);
 
     app.button('Remove')();
@@ -287,5 +290,46 @@ test('confirming stops when a broken workflow file has the same name and problem
     assert.equal(app.writes.length, 0, label);
     assert.equal(app.refreshes.length, 1, label);
     assert.match(String(textOn(app.page)), /This workflow file has changed\. Check it again\./, label);
+  }
+});
+
+test('the library needs a full path and hash, even with recognizable diagnostics', () => {
+  for (const invalid of [{ hash: '' }, { hash: 'short' }, { file: 'plan.yaml' }, { file: '' }]) {
+    const app = library({ ...broken(), ...invalid });
+    assert.equal(app.button('Remove'), undefined);
+    assert.match(String(textOn(app.page)), /on that computer/);
+    assert.deepEqual(app.writes, []);
+  }
+});
+
+test('library removal refreshes the surviving copy after confirmation', async () => {
+  const app = library();
+  const call = app.client.call;
+  app.client.call = async (req, upload, current, mode) => {
+    if (req.method === 'workflows.removeBroken') {
+      assert.equal(mode, 'noReplay');
+      app.receive(entry('draft'));
+      return app.client.wire.receive({ type: 'response', id: req.id, result: { remaining: true } });
+    }
+    return call(req, upload, current, mode);
+  };
+  app.button('Remove')();
+  app.button('Remove file')();
+  await tick();
+  assert.equal(app.refreshes.length, 1);
+  assert.equal(app.store.workflowFor('h1', 'draft')?.workflow?.name, 'draft');
+  assert.deepEqual(app.writes, []);
+});
+
+test('library confirmation names only the damaged workflow file in both languages', () => {
+  for (const [lang, remove, message] of [
+    ['en', 'Remove', 'Only this damaged workflow file will be removed.'],
+    ['zh-CN', '移除', '只移除这份损坏的工作流文件。'],
+  ]) {
+    const { page, writes, button } = library();
+    page.lang = lang;
+    button(remove)();
+    assert.ok(String(textOn(page)).includes(message));
+    assert.equal(writes.length, 0);
   }
 });

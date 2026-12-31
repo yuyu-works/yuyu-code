@@ -36,8 +36,10 @@ hvigorw assembleHap --mode module -p module=entry@default -p product=default
 
 The first HAP build downloads the source archives pinned in
 [PeerSources.cmake](../entry/src/main/cpp/cmake/PeerSources.cmake) from GitHub and verifies
-their SHA-256 digests. CMake builds libdatachannel 0.25.0 with Mbed TLS 3.6.8, libjuice,
-usrsctp and plog for each ABI (arm64-v8a and x86_64). Only the data channel is enabled.
+their SHA-256 digests. CMake 3.21 or later builds libdatachannel 0.25.0 with libSRTP 2.8.0,
+libjuice, usrsctp and plog for each ABI (arm64-v8a and x86_64). Both libdatachannel and
+libSRTP use the same Mbed TLS 3.6.8 build. The peer supports an H.264 media track for
+remote desktop video and keeps the data channel available for fallback.
 The native module links the libraries statically. [Licenses and source links](../entry/src/main/resources/rawfile/licenses/Peer-LICENSES.txt)
 ship in the HAP.
 

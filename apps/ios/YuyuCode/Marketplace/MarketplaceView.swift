@@ -187,6 +187,7 @@ private struct MarketplacePage: View {
   @Environment(AppModel.self) private var app
   @State private var open: MarketOpen?
   @State private var opened = false
+  @State private var updatePage = MarketFleet.UpdatePage()
   @State private var showingYou: MarketAccount?
   @State private var didHandleLaunchYou = false
   @State private var showingThemes = false
@@ -218,11 +219,13 @@ private struct MarketplacePage: View {
           ForEach(online, id: \.host.id) { MarketFinishingBanners(model: $0) }
           switch allowsDiscover ? model.space : .installed {
           case .discover: MarketDiscoverBody(model: model, library: library, open: $open)
-          case .installed: InstalledShelf(models: online, query: model.query, open: $open)
+          case .installed:
+            InstalledShelf(models: online, query: model.query, updatePage: updatePage, open: $open)
           }
         }
       }
       .onChange(of: model.space) { _, _ in
+        updatePage.invalidate()
         var still = Transaction()
         still.disablesAnimations = true
         withTransaction(still) { reader.scrollTo("market-top", anchor: .top) }
@@ -297,6 +300,8 @@ private struct MarketplacePage: View {
       host.admin.start()
       await model.open(allowPublic: allowsDiscover)
     }
+    .onDisappear { updatePage.invalidate() }
+    .onChange(of: hosts.map(\.id)) { updatePage.invalidate() }
     .task(id: hosts.map(\.id)) { await fleet.follow() }
     .task(id: online.map(\.host.id)) {
       await withTaskGroup(of: Void.self) { group in

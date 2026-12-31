@@ -1,6 +1,8 @@
 import { commonEventManager } from '@kit.BasicServicesKit';
 import { APP_INACTIVE_PRIVACY_KEY, HOST_FOREGROUND_KEY } from '../entryability/EntryAbility';
 import { backSteps } from '../state/BackSteps';
+import { holdDesktopPlayback, lockDesktopPlayback } from '../state/DesktopSound';
+import type { DesktopPlaybackHold } from '../state/DesktopSound';
 import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot } from '../state/SecurityLockStore';
 import { createVoiceEngine, requestMicrophone, supportsVoiceInput } from '../state/SystemVoiceInput';
 import { KeepAccountVoice, KeepVoice, VoiceDraft, VoiceInputController, VoiceIssue, VoicePhase } from '../state/VoiceInputController';
@@ -109,6 +111,9 @@ export struct VoiceRecordingBar {
   private draftCurrent: () => boolean = (): boolean => true;
   private cloud?: VolcengineVoiceInput;
   private cloudSelected: boolean = false;
+  desktopSilence?: Promise<void>;
+  private silenceFailed: boolean = false;
+  private playback?: DesktopPlaybackHold;
   private backStep: number = 0;
   private controller: VoiceInputController = new VoiceInputController({
     supported: supportsVoiceInput() || AppStorage.get<boolean>(VOLCENGINE_SELECTED) === true,
@@ -116,8 +121,18 @@ export struct VoiceRecordingBar {
       const context = this.getUIContext().getHostContext();
       return context !== undefined && await requestMicrophone(context);
     },
+    beforeCapture: async (): Promise<void> => {
+      this.playback = holdDesktopPlayback();
+      try {
+        await Promise.all([this.playback.ready, this.desktopSilence ?? Promise.resolve()]);
+      } catch {
+        this.silenceFailed = true;
+        throw new Error('Playback did not stop');
+      }
+    },
     create: () => this.cloud ? Promise.resolve(this.cloud) : createVoiceEngine(),
-    canCapture: (): boolean => !this.screenLocked && !backSteps.covered &&
+    canCapture: (): boolean => this.backStep !== 0 && this.foreground && !this.inactive && !this.security.locked &&
+      !this.screenLocked && !backSteps.covered &&
       this.cloudSelected === (AppStorage.get<boolean>(VOLCENGINE_SELECTED) === true) &&
       AppStorage.get<boolean>(HOST_FOREGROUND_KEY) === true &&
       AppStorage.get<boolean>(APP_INACTIVE_PRIVACY_KEY) === false &&
@@ -163,7 +178,8 @@ export struct VoiceRecordingBar {
     if (this.controller.active) return;
     this.stopWatching();
     if (this.phase === 'failed') {
-      this.showFailure({ kind: this.cloud ? 'cloud' : 'system', reason: this.controller.failure });
+      if (this.silenceFailed) this.toast(voiceText(this.language).failed);
+      else this.showFailure({ kind: this.cloud ? 'cloud' : 'system', reason: this.controller.failure });
     } else if (this.phase === 'denied' || this.phase === 'empty') {
       const copy = voiceText(this.language);
       this.toast(this.phase === 'denied' ? copy.denied : copy.empty);
@@ -216,7 +232,10 @@ export struct VoiceRecordingBar {
       this.screens = commonEventManager.createSubscriberSync({
         events: [commonEventManager.Support.COMMON_EVENT_SCREEN_OFF, commonEventManager.Support.COMMON_EVENT_SCREEN_LOCKED],
       });
-      commonEventManager.subscribe(this.screens, (): void => {
+      const screens = this.screens;
+      commonEventManager.subscribe(screens, (): void => {
+        if (this.screens !== screens) return;
+        lockDesktopPlayback();
         this.screenLocked = true;
         this.controller.interrupt('locked');
       });
@@ -241,6 +260,8 @@ export struct VoiceRecordingBar {
   }
 
   private stopWatching(): void {
+    this.playback?.release();
+    this.playback = undefined;
     this.unwatchAccount?.();
     this.unwatchAccount = undefined;
     if (this.backStep !== 0) {
@@ -275,8 +296,8 @@ export struct VoiceRecordingBar {
   }
 
   aboutToDisappear(): void {
-    this.stopWatching();
     this.leave();
+    this.stopWatching();
   }
 
   private canFinishAndSend(): boolean {

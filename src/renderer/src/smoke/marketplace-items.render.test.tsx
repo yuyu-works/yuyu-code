@@ -1,16 +1,26 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { MarketListing, PublishKind } from '@shared/market-publish'
 import type { CatalogServer, CatalogSkill } from '@shared/marketplace'
 import { Root } from '@renderer/app/root'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { emptyGetQueue } from '@shared/marketplace-get'
+import * as notifications from '@renderer/components/ui/toast'
+import { installServer, uninstallServer } from '@renderer/features/marketplace/actions'
+import { UninstallDialog } from '@renderer/features/marketplace/dialogs'
+import { checkInstalledMcpUpdate } from '@renderer/features/marketplace/detail-update-check'
 import { ListedSkillPage } from '@renderer/features/marketplace/listed-skill'
 import { McpProjectsChoice } from '@renderer/features/marketplace/mcp-server-tabs'
 import { useSkillAsks } from '@renderer/features/marketplace/skill-get'
 import { itemKey } from '@renderer/features/marketplace/model'
 import { applyLanguage } from '@renderer/lib/i18n'
-import { useMarketplaceStore } from '@renderer/stores/marketplace'
+import { getProtectedOverlayRoots } from '@renderer/lib/protected-surface'
+import { LOCAL_SCOPE } from '@renderer/stores/host-scope'
+import {
+  createMarketplaceStore,
+  marketKeysChanged,
+  useMarketplaceStore,
+} from '@renderer/stores/marketplace'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openMarketplace } from '@renderer/stores/view'
@@ -190,4 +200,162 @@ it('uses the localized community skill title when queueing SkillSheet confirmati
   expect(useSkillAsks.getState().queue.entries[0]?.name).toBe('示例')
   useSkillAsks.setState({ queue: emptyGetQueue() })
   view.unmount()
+})
+
+it('marks local bundle installs on the wire and skips registry lookup', async () => {
+  applyLanguage('en')
+  seedStores()
+  const server: CatalogServer = {
+    ...SERVER,
+    id: 'local-mcpb:notes-1234abcd',
+    spec: { type: 'stdio', command: 'node', args: ['notes.js'], env: [] },
+  }
+  const settings = useSettingsStore.getState()
+  const read = vi.fn().mockResolvedValue(settings.settings)
+  vi.stubGlobal('kettu', { ...window.kettu, settings: { ...window.kettu?.settings, get: read } })
+  const update = vi.spyOn(settings, 'update').mockResolvedValue(undefined)
+  const market = useMarketplaceStore.getState()
+  const catalog = vi.spyOn(market, 'loadCatalog').mockResolvedValue(undefined)
+  const scope = { ...LOCAL_SCOPE, request: vi.fn().mockResolvedValue(undefined) }
+  try {
+    expect(await installServer(scope, server, 'all', {}, { silentToast: true })).toBe(true)
+    const sent = update.mock.calls[0]![0].marketplace!.mcpEdit!.put![0]!
+    expect(sent).toMatchObject({ id: server.id, source: 'registry' })
+    const entry = { ...sent, source: 'manual' as const }
+    const outcome = await checkInstalledMcpUpdate({ scope, server: entry, cloudOff: false })
+    expect(outcome).toBe('not-marketplace')
+    expect(catalog).not.toHaveBeenCalled()
+    const existing = {
+      ...entry,
+      name: 'private-notes',
+      on: false,
+      agents: [],
+      toolsOff: ['remove'],
+      run: { idleMinutes: 20 },
+      terminal: false,
+    }
+    read.mockResolvedValue({
+      ...settings.settings,
+      marketplace: { ...settings.settings.marketplace, mcp: [existing] },
+    })
+    const newer = { ...server, version: '2.0.0' }
+    expect(await installServer(scope, newer, 'all', {}, { silentToast: true })).toBe(true)
+    expect(update.mock.calls[1]![0].marketplace!.mcpEdit!.put).toEqual([
+      { ...existing, source: 'registry', version: '2.0.0' },
+    ])
+    expect(await installServer(scope, server, 'all', {}, { silentToast: true })).toBe(true)
+    expect(update).toHaveBeenCalledTimes(2)
+    const write = vi.spyOn(useMarketplaceStore.getState(), 'setKeys').mockResolvedValue(undefined)
+    try {
+      await installServer(scope, server, 'all', { TOKEN: 'test' }, { silentToast: true })
+      expect(write).toHaveBeenCalledWith(expect.objectContaining({ target: expect.any(String) }))
+    } finally {
+      write.mockRestore()
+    }
+    read.mockResolvedValue(settings.settings)
+    const refusal = '"marketplace.mcpEdit.put[0].id" must be manual: and a UUID'
+    update.mockRejectedValueOnce(new Error(refusal))
+    const options = { silentError: true, onError: vi.fn() }
+    expect(await installServer(scope, server, 'all', {}, options)).toBe(false)
+    expect(options.onError).toHaveBeenCalledWith(expect.stringMatching(/update/i))
+  } finally {
+    vi.unstubAllGlobals()
+    update.mockRestore()
+    catalog.mockRestore()
+  }
+})
+
+it('discards stale key names when an event refresh fails and retries on the next event', async () => {
+  const request = vi.fn().mockResolvedValue({})
+  const store = createMarketplaceStore(request, vi.fn())
+  request.mockResolvedValueOnce({ notes: ['TOKEN'] })
+  await store.getState().loadKeys()
+  expect(store.getState().keys).toEqual({ notes: ['TOKEN'] })
+  request.mockRejectedValueOnce(new Error('offline'))
+  marketKeysChanged(store)
+  await vi.waitFor(() => expect(store.getState().keysError).toBe('offline'))
+  expect(store.getState().keys).toBeNull()
+  request.mockResolvedValueOnce({ notes: [] })
+  marketKeysChanged(store)
+  await vi.waitFor(() => expect(store.getState().keys).toEqual({ notes: [] }))
+})
+
+it.each([true, false])('explains local uninstall before confirmation (keys: %s)', async (keys) => {
+  applyLanguage('en')
+  seedStores()
+  const server = {
+    ...SERVER,
+    id: 'local-mcpb:notes',
+    source: 'manual' as const,
+    name: 'notes',
+    on: true,
+    agents: 'all' as const,
+    spec: {
+      type: 'stdio' as const,
+      command: 'node',
+      args: ['notes.js'],
+      env: keys ? [{ name: 'TOKEN', input: true as const, required: true, secret: true }] : [],
+    },
+  }
+  const { rerender } = render(
+    <TooltipProvider>
+      <UninstallDialog open server={server} onOpenChange={() => {}} />
+    </TooltipProvider>,
+  )
+  await settle()
+  const body = () =>
+    [document, ...getProtectedOverlayRoots()]
+      .find((root) => root.querySelector('.mkt-box__b'))
+      ?.querySelector('.mkt-box__b')?.textContent
+  expect(body()).toMatch(/original \.mcpb file/)
+  expect(body()).not.toMatch(/undo|10 minutes/i)
+  expect(body()?.includes('Its keys')).toBe(keys)
+  rerender(
+    <TooltipProvider>
+      <UninstallDialog
+        open
+        server={{ ...server, id: SERVER.id, source: 'registry' }}
+        onOpenChange={() => {}}
+      />
+    </TooltipProvider>,
+  )
+  await settle()
+  expect(body()).toMatch(/undo it for 10 minutes/i)
+  expect(body()?.includes('Undo within 10 minutes')).toBe(keys)
+})
+
+it('offers file reinstall instead of undo after removing a local bundle', async () => {
+  applyLanguage('en')
+  seedStores()
+  const state = useSettingsStore.getState()
+  const local = {
+    ...SERVER,
+    id: 'local-mcpb:notes',
+    source: 'manual' as const,
+    name: 'notes',
+    on: true,
+    agents: 'all' as const,
+    spec: { type: 'stdio' as const, command: 'node', args: ['notes.js'], env: [] },
+  }
+  const registry = { ...local, id: SERVER.id, source: 'registry' as const }
+  const update = vi.fn().mockResolvedValue(undefined)
+  useSettingsStore.setState({
+    settings: {
+      ...state.settings,
+      marketplace: { ...state.settings.marketplace, mcp: [local, registry] },
+    },
+    update,
+  })
+  const notice = vi.spyOn(notifications, 'toast').mockImplementation(() => {})
+  try {
+    await uninstallServer(LOCAL_SCOPE, local.id)
+    expect(update).toHaveBeenCalledWith({ marketplace: { mcpEdit: { remove: [local.id] } } })
+    expect(notice.mock.calls[0]![1]).toBeUndefined()
+    expect(notice.mock.calls[0]![2]?.description).toMatch(/\.mcpb/)
+    await uninstallServer(LOCAL_SCOPE, registry.id)
+    expect(notice.mock.calls[1]![1]?.onClick).toBeTypeOf('function')
+  } finally {
+    useSettingsStore.setState(state)
+    notice.mockRestore()
+  }
 })

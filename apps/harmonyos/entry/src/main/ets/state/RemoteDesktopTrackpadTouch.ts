@@ -168,7 +168,7 @@ export class RemoteDesktopTrackpadTouch {
   }
 
   // Nothing follows the last tap any more, so the click it waited with goes out.
-  private settle(): DesktopTrackpadAction[] {
+  settle(): DesktopTrackpadAction[] {
     const waited = this.tap !== undefined && !this.counts;
     this.tap = undefined;
     return waited ? [{ kind: 'click', again: false }] : [];

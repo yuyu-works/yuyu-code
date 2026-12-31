@@ -110,9 +110,12 @@ struct RequestCard: View {
           onWholeChange: { wholeRequestKey = $0 ? request.scrollKey : nil }
         )
         .id(request.scrollKey)
+        let preview = request.projectGrantPreview(drafts)
+        if let preview { BotProjectGrantNote(preview: preview) }
         RequestAnswers(
-          answers: request.answers(answerer, drafts: drafts), askedEveryTime: request.asksEveryTime,
+          answers: request.answers(answerer, drafts: drafts, preview: preview), askedEveryTime: request.asksEveryTime,
           given: { answered += 1 }, open: request.isMissing ? open : nil, showsFirst: showsFirst)
+        .id(request.targetRevision)
       }
     }
   }
@@ -589,7 +592,7 @@ struct RequestAsk: View {
         PopButton {
           levels.map { level in
             .row(BotV2Labels.grantLevelTitle(level), on: level == drafts.botTargetLevel(for: e)) {
-              drafts.botTargetLevels[e.id] = level
+              drafts.botTargetLevels[e] = level
             }
           }
         } label: {
