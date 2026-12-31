@@ -18,6 +18,8 @@ internal fun reconcileRoutineAgent(
     host: HostUiState?,
     selection: RoutineAgentSelection,
     followingBot: Boolean,
+    stagedHostId: String? = null,
+    initialSelection: RoutineAgentSelection? = null,
     onChange: (RoutineAgentSelection) -> Unit,
 ): RoutineAgentState {
     val ids = remember(host?.agents) { host?.agents.orEmpty().menuAgents().map { it.id } }
@@ -26,10 +28,19 @@ internal fun reconcileRoutineAgent(
     val available = followingBot || selection.agentId in ids
     LaunchedEffect(host?.id, ids, followingBot, selection.agentId) {
         previousHostId = host?.id
-        val nextId = if (!available && ids.isNotEmpty()) ids.first() else selection.agentId
-        if (switched || nextId != selection.agentId) {
-            onChange(selection.copy(agentId = nextId, options = emptyList()))
+        val candidate = when {
+            !switched -> selection
+            stagedHostId != null && stagedHostId == host?.id && initialSelection != null &&
+                !followingBot && !selection.agentChanged -> initialSelection
+            else -> selection.copy(options = emptyList())
         }
+        // The original ID can be unchanged on return, so validate it in this same effect.
+        val next = if (!followingBot && ids.isNotEmpty() && candidate.agentId !in ids) {
+            candidate.copy(agentId = ids.first(), options = emptyList())
+        } else {
+            candidate
+        }
+        if (next != selection) onChange(next)
     }
     return RoutineAgentState(
         ready = available && !switched,

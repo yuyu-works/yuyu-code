@@ -124,6 +124,61 @@ class RoutinesHostStateTest {
     }
 
     @Test
+    fun routineCopyRestoresOriginalAgentModelAndEffortOnReturn() = runTest {
+        val codex = AgentStatus("codex", "Codex", "ready")
+        val claude = AgentStatus("claude-code", "Claude Code", "ready")
+        val source = hostState("a", "A", HostLinkVisual.Online).copy(agents = listOf(claude, codex))
+        val other = hostState("b", "B", HostLinkVisual.Online).copy(agents = listOf(claude))
+        val original = RoutineAgentSelection(codex.id, listOf(
+            RoutineOption("model", ConfigValue.Text("gpt-5")),
+            RoutineOption("reasoning_effort", ConfigValue.Text("high")),
+        ))
+        var host by mutableStateOf(source)
+        var selection by mutableStateOf(original)
+        var ready = false
+        withComposition(content = {
+            ready = reconcileRoutineAgent(host, selection, false, source.id, original) { selection = it }.ready
+        }) { driver ->
+            host = other
+            driver.settleFrames()
+            assertEquals(RoutineAgentSelection(claude.id, emptyList()), selection)
+            host = source
+            driver.settleFrames()
+            assertTrue(ready)
+            assertEquals(original, selection)
+
+            host = other.copy(agents = listOf(codex))
+            driver.settleFrames()
+            assertEquals(RoutineAgentSelection(codex.id, emptyList()), selection)
+            host = source.copy(agents = listOf(claude))
+            driver.settleFrames()
+            assertTrue(ready)
+            assertEquals(RoutineAgentSelection(claude.id, emptyList()), selection)
+        }
+    }
+
+    @Test
+    fun routineCopyKeepsAnExplicitAgentOnReturn() = runTest {
+        val codex = AgentStatus("codex", "Codex", "ready")
+        val claude = AgentStatus("claude-code", "Claude Code", "ready")
+        val source = hostState("a", "A", HostLinkVisual.Online).copy(agents = listOf(codex, claude))
+        val original = RoutineAgentSelection(codex.id, listOf(RoutineOption("model", ConfigValue.Text("gpt-5"))))
+        var host by mutableStateOf(source)
+        var selection by mutableStateOf(original)
+        withComposition(content = {
+            reconcileRoutineAgent(host, selection, false, source.id, original) { selection = it }
+        }) { driver ->
+            host = source.copy(id = "b")
+            driver.settleFrames()
+            selection = selection.onPickerResult(claude.id, followingBot = false)
+            driver.settleFrames()
+            host = source
+            driver.settleFrames()
+            assertEquals(RoutineAgentSelection(claude.id, emptyList(), agentChanged = true), selection)
+        }
+    }
+
+    @Test
     fun onlySyncedSourceCanConfirmBotDeletion() {
         val host = hostState("h1", "Office", HostLinkVisual.Online)
         assertFalse(host.routineBotGone("h1", "bot-1"))

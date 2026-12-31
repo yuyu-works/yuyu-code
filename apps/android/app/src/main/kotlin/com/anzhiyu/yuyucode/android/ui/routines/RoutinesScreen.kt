@@ -2831,12 +2831,16 @@ fun NewRoutineScreen(
     var name by remember { mutableStateOf(stagedDraft?.name ?: "") }
     var prompt by remember { mutableStateOf(stagedDraft?.prompt ?: "") }
     var projectPath by remember { mutableStateOf(stagedDraft?.projectPath) }
-    var selection by remember {
+    val initialSelection = remember {
         val initialAgent = stagedDraft?.agentId
             ?: selectedHost?.state?.value?.agents?.menuAgents()?.firstOrNull()?.id
             ?: "claude-code"
-        val options = stagedDraft?.options.takeIf { stagedHostId == selectedHost?.id }.orEmpty()
-        mutableStateOf(RoutineAgentSelection(initialAgent, options))
+        RoutineAgentSelection(initialAgent, stagedDraft?.options.orEmpty())
+    }
+    var selection by remember {
+        mutableStateOf(
+            if (stagedHostId == selectedHost?.id) initialSelection else initialSelection.copy(options = emptyList()),
+        )
     }
     val agentId = selection.agentId
     var schedule by remember { mutableStateOf(stagedDraft?.schedule ?: Schedule.STANDARD) }
@@ -2863,7 +2867,9 @@ fun NewRoutineScreen(
         }
     }
 
-    val agentState = reconcileRoutineAgent(hState, selection, followingBot) { selection = it }
+    val agentState = reconcileRoutineAgent(hState, selection, followingBot, stagedHostId, initialSelection) {
+        selection = it
+    }
     LaunchedEffect(selectedHost?.id, hState?.agents?.size) {
         val projects = hState?.projects.orEmpty()
         if (projectPath != null && projects.none { it.path == projectPath }) {
