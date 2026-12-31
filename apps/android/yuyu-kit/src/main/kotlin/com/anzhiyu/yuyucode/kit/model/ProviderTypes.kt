@@ -379,6 +379,8 @@ data class HostProviderBalance(
     val parts: List<ProviderBalancePart>? = null,
     val fetchedAt: Double = 0.0,
     val error: String? = null,
+    val limit: Double? = null,
+    val unlimited: Boolean? = null,
 )
 
 @Serializable

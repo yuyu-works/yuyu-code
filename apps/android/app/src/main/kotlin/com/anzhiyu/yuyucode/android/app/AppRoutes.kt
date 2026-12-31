@@ -258,7 +258,7 @@ sealed interface AppRoute {
     @SerialName(LEGACY_ROUTE_PREFIX + "HarnessLog")
     @Serializable data class HarnessLog(val hostId: String, val harnessId: String) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "ModelProviders")
-    @Serializable data class ModelProviders(val hostId: String) : AppRoute
+    @Serializable data class ModelProviders(val hostId: String, val providerId: String? = null) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "SshServers")
     @Serializable data class SshServers(val hostId: String) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "HostNotifications")
@@ -289,6 +289,7 @@ sealed interface AppRoute {
         val agentId: String? = null,
         val planKey: String? = null,
         val subscriptionTag: String? = null,
+        val quota: Boolean? = null,
     ) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "PlanLimits")
     @Serializable data class PlanLimits(val hostId: String, val cardKey: String) : AppRoute

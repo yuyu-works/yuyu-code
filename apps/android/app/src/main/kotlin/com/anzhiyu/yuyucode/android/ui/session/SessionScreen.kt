@@ -1948,7 +1948,7 @@ fun SessionScreen(
                                             { sessionModel.retryTurn(RetrySwitchAgent(account.agentId, account.options), retryFailure) }
                                         },
                                         onResume = { sessionModel.resumeTurn() },
-                                        onOpenUsage = { onNavigate(AppRoute.Usage(host.id)) },
+                                        onOpenUsage = { onNavigate(AppRoute.Usage(host.id, quota = true)) },
                                         onLinkClick = { url -> handleMarkdownLink(url) },
                                         onOpenMcpServer = { serverId -> onNavigate(AppRoute.McpServerDetail(host.id, serverId)) },
                                     )
@@ -2803,7 +2803,7 @@ fun SessionScreen(
                             } else {
                                 null
                             },
-                            onOpenUsage = { onNavigate(AppRoute.Usage(host.id)) },
+                            onOpenUsage = { onNavigate(AppRoute.Usage(host.id, quota = true)) },
                             backup = limitBackup,
                             onRetryWithBackup = { account ->
                                 sessionModel.retryTurn(RetrySwitchAgent(account.agentId, account.options), retryFailure)

@@ -132,6 +132,7 @@ fun ModelProvidersScreen(
     host: HostModel,
     onBack: () -> Unit,
     onNavigate: (AppRoute) -> Unit,
+    initialProviderId: String? = null,
     onOpenDetail: ((String) -> Unit)? = null,
 ) {
     val _lang = LocalLanguageVersion.current
@@ -139,7 +140,7 @@ fun ModelProvidersScreen(
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
 
-    var selectedProviderId by remember(host.id) { mutableStateOf<String?>(null) }
+    var selectedProviderId by remember(host.id, initialProviderId) { mutableStateOf(initialProviderId) }
     var providers by remember(host.id) { mutableStateOf<List<HostModelProvider>>(emptyList()) }
     var discovered by remember(host.id) { mutableStateOf<List<DiscoveredConfigProvider>>(emptyList()) }
     var presets by remember(host.id) { mutableStateOf<ProviderPresetsState?>(null) }

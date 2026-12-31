@@ -920,12 +920,16 @@ suspend fun HostClient.usageSummary(
     to: Double,
     scope: UsageScope,
     clock: ClockRequest? = null,
+    model: String? = null,
+    project: String? = null,
 ): UsageSummary = call("usage.summary", buildJsonObject {
     put("dayStarts", JsonArray(dayStarts.map { JsonPrimitive(it) }))
     put("from", from)
     put("to", to)
     put("scope", scope.rawValue)
     if (clock != null) put("clock", ModelJson.encodeToJsonElement(clock))
+    model?.let { put("model", it) }
+    project?.let { put("project", it) }
 })
 
 suspend fun HostClient.usageTotal(from: Double, to: Double): UsageTotal =

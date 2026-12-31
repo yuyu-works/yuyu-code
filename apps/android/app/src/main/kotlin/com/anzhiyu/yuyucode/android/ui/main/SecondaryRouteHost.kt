@@ -606,6 +606,7 @@ fun SecondaryRouteHost(
             val host = resolveHost(route.hostId)
             if (host != null) {
                 ModelProvidersScreen(
+                    initialProviderId = route.providerId,
                     app = app,
                     host = host,
                     onBack = onBack,
@@ -749,6 +750,7 @@ fun SecondaryRouteHost(
                 androidx.compose.runtime.key(route.subscriptionTag) {
                     UsageTabScreen(
                         app = app,
+                        initialQuota = route.quota,
                         accountAgentId = route.agentId,
                         accountPlanKey = route.planKey,
                         hostIdFilter = route.hostId,

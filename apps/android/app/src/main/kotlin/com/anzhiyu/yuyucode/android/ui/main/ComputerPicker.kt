@@ -276,6 +276,7 @@ fun ComputerScopeCapsule(
     app: AppModel,
     onNavigate: (AppRoute) -> Unit,
     modifier: Modifier = Modifier,
+    label: (@Composable () -> Unit)? = null,
 ) {
     val colors = Palette.colors
     val haptic = LocalHapticFeedback.current
@@ -300,11 +301,11 @@ fun ComputerScopeCapsule(
         Box(
             modifier = Modifier
                 .yuyuPressScale(pressedScale = 0.95f)
-                .yuyuGlass(
+                .then(if (label != null) Modifier else Modifier.yuyuGlass(
                     shape = CircleShape,
                     style = YuyuGlassStyle.Surface,
                     shadowElevation = 4.dp,
-                )
+                ))
                 .combinedClickable(
                     onClick = { sheetOpen = true },
                     onLongClick = {
@@ -314,7 +315,7 @@ fun ComputerScopeCapsule(
                     },
                 ),
         ) {
-            Row(
+            if (label != null) label() else Row(
                 modifier = Modifier
                     .height(38.dp)
                     .padding(start = 11.dp, end = 10.dp),

@@ -1549,6 +1549,7 @@ fun summarizePlanLimitSources(
     hosts: List<HostPlanSnapshot>,
     hostFilter: String? = null,
     subscriptions: Boolean = subscriptionPlansEnabled,
+    includeUnreported: Boolean = false,
 ): List<PlanLimitSource> {
     val scopedHosts = if (hostFilter == null) {
         hosts
@@ -1573,7 +1574,8 @@ fun summarizePlanLimitSources(
             val resolvedBalances = agent.balances.orEmpty().ifEmpty { agent.balance?.balances.orEmpty() }
 
             // 1. 常规 Agent（带限额、余额或 Reset Credits）
-            val hasStatus = subscriptions && (agent.subscription != null || agent.needsPlanLogin ||
+            val hasStatus = subscriptions && ((includeUnreported && agent.account?.kind == "account") ||
+                agent.subscription != null || agent.needsPlanLogin ||
                 agent.limitsError != null || (accKey != null && accKey in planKeys))
             if (hasStatus || resolvedLimits.isNotEmpty() || resolvedBalances.isNotEmpty() || resolvedResets != null) {
                 val cardKey = if (accKey != null) "account:$accKey" else "agent:$hostId:${agent.id}"

@@ -1241,6 +1241,9 @@ fun sessionTitle(summary: SessionSummary?, session: SessionView?): String? =
 
 /** Agent 套餐限额窗口。 */
 @Serializable
+data class PlanAmount(val used: Double, val total: Double, val unit: String)
+
+@Serializable
 data class PlanLimit(
     val window: String,
     val label: String,
@@ -1252,6 +1255,7 @@ data class PlanLimit(
     val models: List<String>? = null,
     /** True while extra usage lets turns through past the window's quota, so it holds nothing back. */
     val extraUsage: Boolean? = null,
+    val amount: PlanAmount? = null,
 ) {
     @Serializable(with = PlanLimitStateSerializer::class)
     enum class State(val rawValue: String) {
@@ -1425,7 +1429,15 @@ data class AgentStatus(
      */
     val subscription: Subscription? = null,
     val limitsError: String? = null,
+    val limitsErrorAction: LimitsErrorAction? = null,
 ) {
+    @Serializable
+    data class LimitsErrorAction(
+        val kind: String = "",
+        val url: String? = null,
+        val learnMoreUrl: String? = null,
+    )
+
     val shownDetail: String? get() = detailTemplate?.text ?: detail
 
     @Serializable

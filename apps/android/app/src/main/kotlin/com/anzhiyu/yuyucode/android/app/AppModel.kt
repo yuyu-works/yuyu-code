@@ -3280,7 +3280,7 @@ class AppModel(val context: Context) {
         }
         if (!alerts.isCurrent(subscriptionLogin())) return
         val hostId = alerts.target(notice, subscriptionHosts()) ?: return
-        val route = AppRoute.Usage(hostId, subscriptionTag = notice.tag)
+        val route = AppRoute.Usage(hostId, subscriptionTag = notice.tag, quota = true)
         _externalNavQueue.value = ExternalNavCommand(section = AppSection.Computers, stack = listOf(route))
     }
 
@@ -3292,14 +3292,19 @@ class AppModel(val context: Context) {
             alerts.matches(route.hostId ?: return false, tag, subscriptionHosts())
     }
 
-    /** Opens Usage tab (pushing a host-scoped page when the active computer filter points elsewhere). */
-    fun openExternalUsage(hostId: String? = null) {
+    internal fun openLimitNotice(sender: String) {
+        val id = subscriptionHosts().hosts.singleOrNull { it.id == sender }?.appId
+        openExternalUsage(id, quota = true)
+    }
+
+    /** Open a single usage page over Computers so Back returns there. */
+    fun openExternalUsage(hostId: String? = null, quota: Boolean? = null) {
         if (_state.value.phase == AppPhase.Welcome && hostModels.isNotEmpty()) {
             finishWelcome()
         }
         _externalNavQueue.value = ExternalNavCommand(
             section = AppSection.Computers,
-            stack = listOf(AppRoute.Usage(hostId)),
+            stack = listOf(AppRoute.Usage(hostId, quota = quota)),
         )
     }
 
@@ -3743,7 +3748,7 @@ class AppModel(val context: Context) {
     private fun applyExternalShortcutPlan(plan: ExternalShortcutPlan) {
         when (val dest = plan.destination) {
             is ExternalShortcutDestination.Usage -> {
-                openExternalUsage(dest.hostId)
+                openExternalUsage(dest.hostId, dest.quota)
             }
             ExternalShortcutDestination.ScanPairingCode -> {
                 if (_state.value.phase == AppPhase.Welcome) {
