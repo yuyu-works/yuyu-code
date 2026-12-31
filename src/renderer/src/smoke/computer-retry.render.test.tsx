@@ -1577,6 +1577,40 @@ it.each([true, false])(
   },
 )
 
+it.each(['page', 'pane'])(
+  'offers reconnect under a dark cover after unlock in the %s',
+  async (surface) => {
+    const t = surface === 'pane' ? await controlledPane(false) : mountPane('agent', undefined, page)
+    if (surface === 'page') {
+      t.ready('control', myself)
+      await t.live()
+    }
+    const notify = (code: 'screen_locked' | 'screen_unlocked' | 'capture_failed') =>
+      act(() =>
+        t.emit({
+          type: 'control',
+          message: {
+            type: 'notice',
+            code,
+            message: '',
+            afterSeq: code === 'screen_locked' ? t.lastSeq() : undefined,
+          },
+        }),
+      )
+    notify('screen_locked')
+    notify('capture_failed')
+    expect(t.view.queryByText(/Retrying automatically/)).toBeNull()
+    notify('screen_unlocked')
+    notify('capture_failed')
+    const cover = t.view.container.querySelector('.k-rd-overlay[data-locked]')
+    expect(cover?.textContent).toMatch(/Retrying automatically/)
+    expect(cover?.hasAttribute('data-soft')).toBe(false)
+    expect(t.view.queryByText('The other computer is locked')).toBeNull()
+    fireEvent.click(t.view.getByRole('button', { name: 'Reconnect' }))
+    expect(t.opens).toHaveLength(2)
+  },
+)
+
 it('offers to reconnect over the last picture in the computer pane', async () => {
   const t = mountPane('you')
   t.ready('control', myself)

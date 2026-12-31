@@ -1,17 +1,27 @@
-import type { HostConnection } from '@shared/remote/hosts'
+import type { StoreApi } from 'zustand'
+import type { HostConnection, HostsStatus, HostStop } from '@shared/remote/hosts'
 import type { RemoteDesktopViewerError } from '@shared/remote-desktop'
 import type { RemoteDesktopComeback } from '@shared/remote-desktop-comeback'
-import { useHostsStore } from './hosts'
 import { remoteDesktopLoss, type ManagedSession } from './remote-desktop-session-model'
 import { useWebHostStore } from './web-host'
 
+type PairedHosts = Pick<StoreApi<{ status: HostsStatus | null }>, 'getState' | 'subscribe'>
+let pairedHosts: PairedHosts | undefined
+
+// The session store also loads in clients without the desktop host list or window.
+export function registerRemoteDesktopHosts(hosts: PairedHosts): void {
+  pairedHosts = hosts
+}
+
 /** No list yet, including a failed read, cannot establish loss of a pairing. */
-export function remoteDesktopStop(hostId: string | null) {
+export function remoteDesktopStop(
+  hostId: string | null,
+): HostStop | 'unknown_host' | 'wrong_account' | 'signed_out' | null {
   if (hostId === null) {
     const connection = useWebHostStore.getState().host?.connection
     return connection?.state === 'stopped' ? connection.reason : null
   }
-  const status = useHostsStore.getState().status
+  const status = pairedHosts?.getState().status
   if (!status?.hosts || status.hostsReadFailed) return null
   const host = status.hosts.find((h) => h.id === hostId)
   if (host) return remoteDesktopLoss(host.connection)
@@ -32,8 +42,9 @@ function onReturn(hostId: string | null, online: () => void, changed?: () => voi
       check(previous.host?.connection, next.host?.connection)
     })
   }
-  const initial = useHostsStore.getState()
-  return useHostsStore.subscribe((next, previous) => {
+  if (!pairedHosts) return () => {}
+  const initial = pairedHosts.getState()
+  return pairedHosts.subscribe((next, previous) => {
     if (next === initial || next.status === previous.status) return
     check(
       previous.status?.hosts?.find((h) => h.id === hostId)?.connection,

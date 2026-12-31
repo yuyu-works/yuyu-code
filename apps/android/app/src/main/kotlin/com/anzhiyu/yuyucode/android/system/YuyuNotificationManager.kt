@@ -1375,6 +1375,17 @@ class YuyuNotificationManager(
         }
     }
 
+    internal fun removeHost(hostId: String) {
+        tasks.removeHost(hostId)
+        val manager = NotificationManagerCompat.from(context)
+        for (posted in runCatching { manager.activeNotifications }.getOrNull().orEmpty()) {
+            val tag = posted.tag ?: continue
+            if (posted.id == 0 && (tag.startsWith("limit:$hostId:") || tag.startsWith("routine-paused:$hostId:"))) {
+                manager.cancel(tag, 0)
+            }
+        }
+    }
+
     internal fun showAgentNotification(
         hostId: String,
         hostName: String,
@@ -1383,7 +1394,8 @@ class YuyuNotificationManager(
     ) {
         when (attention) {
             is AgentAttention.PlanLimit -> {
-                if (choices.planLimits != true) return
+                val sessionId = attention.sessionId
+                if (choices.planLimits != true || (sessionId != null && sessionId in choices.muted)) return
                 postTaggedNotification(
                     tag = "limit:$hostId:${attention.key}",
                     hostName = hostName,
@@ -1392,7 +1404,6 @@ class YuyuNotificationManager(
                     details = choices.details,
                     kind = if (attention.level == "reached") HostAttention.Kind.ERROR else HostAttention.Kind.TURN_ENDED,
                 ) {
-                    val sessionId = attention.sessionId
                     if (sessionId != null) {
                         // One window can switch between usage and different affected sessions.
                         addCategory("limit-session/${Uri.encode(sessionId)}")

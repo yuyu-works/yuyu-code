@@ -1,5 +1,8 @@
-import { REMOTE_DESKTOP_PICTURELESS_NOTICES } from '@shared/remote-desktop'
-import type { ManagedSession } from './remote-desktop-session-model'
+import {
+  displayUnavailable,
+  waitingForPicture,
+  type ManagedSession,
+} from './remote-desktop-session-model'
 
 export function clearPing(entry: ManagedSession): void {
   if (entry.pingTimer !== null) clearInterval(entry.pingTimer)
@@ -55,10 +58,8 @@ export function watchFirstFrame(entry: ManagedSession, retry: () => void, fail: 
     if (entry.connectEpoch === epoch && !entry.snapshot.hasFirstFrame) retry()
   }
   const timeout = (): void => {
-    if (entry.connectEpoch !== epoch) return
-    const { phase, hasFirstFrame, attached, notice, locked } = entry.snapshot
-    if (phase !== 'live' || hasFirstFrame || !attached || entry.documentHidden || locked) return
-    if (notice && REMOTE_DESKTOP_PICTURELESS_NOTICES.has(notice.code) && !entry.sleep.waking) {
+    if (entry.connectEpoch !== epoch || !waitingForPicture(entry)) return
+    if (displayUnavailable(entry)) {
       entry.watchdogTimers = [setTimeout(timeout, FIRST_FRAME_TIMEOUT_MS)]
       return
     }

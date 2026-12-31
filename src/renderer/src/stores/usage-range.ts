@@ -1,6 +1,7 @@
 // One set of quarter-aligned boundaries serves the heatmap, trend and same-time comparison.
 // Older hosts already bucket by these boundaries independently of the model/project range.
 import { addTokenParts, type DayUsage, type UsageSummary } from '@shared/usage'
+import { mergeSummaries } from '@shared/usage-merge'
 import { comparison, oneDay, rangeOf } from '@renderer/features/usage/model'
 import type { UsageFilters, UsagePage } from './usage'
 
@@ -80,20 +81,30 @@ export function dailyPreview(
     !page ||
     page.today !== today ||
     page.firstDay !== firstDay ||
-    hosts.length !== page.byHost.summaries.size ||
+    !hosts.length ||
     !hosts.every((h) => page.byHost.summaries.has(h)) ||
+    [...page.byHost.summaries.keys()].some(
+      (h) => !hosts.includes(h) && !page.missing.includes(h),
+    ) ||
     page.filters.scope !== filters.scope ||
     page.filters.model !== filters.model ||
     page.filters.project !== filters.project ||
     filters.range.kind === 'window'
   )
     return null
-  const range = rangeOf(filters.range, today, page.summary.first)
+  // The last page can include a disconnected host's cached breakdown for the old range.
+  // Preview only the computers that can answer the new query.
+  const daily = (s: UsageSummary): UsageSummary => ({ ...s, models: [], projects: [], clock: [] })
+  const summaries = new Map(hosts.map((host) => [host, daily(page.byHost.summaries.get(host)!)]))
+  const summary =
+    summaries.size === page.byHost.summaries.size
+      ? daily(page.summary)
+      : mergeSummaries([...summaries.values()])
+  const range = rangeOf(filters.range, today, summary.first)
   if (oneDay(range)) return null
   const compare = comparison(filters.range, range, today, now)
   const from = compare.kind === 'before' ? compare.range.from : range.from
   if (from < page.starts[0]! || range.to > page.starts.at(-1)!) return null
-  const daily = (s: UsageSummary): UsageSummary => ({ ...s, models: [], projects: [], clock: [] })
   return {
     ...page,
     generation,
@@ -108,9 +119,10 @@ export function dailyPreview(
     hours: null,
     sameTime: null,
     clock: range,
-    summary: daily(page.summary),
+    summary,
+    used: Object.fromEntries([...summaries].map(([host, answer]) => [host ?? '', answer.agents])),
     byHost: {
-      summaries: new Map([...page.byHost.summaries].map(([h, s]) => [h, daily(s)])),
+      summaries,
       hours: new Map(),
       sameTime: new Map(),
     },

@@ -12,9 +12,13 @@ import { useScreenWindowsStore } from './screen-window-list'
 import type { HostConnection } from '@shared/remote/hosts'
 import type { ScreenChoice, ScreenHandover } from '@shared/screen-window'
 import {
+  awaitingUnlockPicture,
+  canReportCaptureFailure,
   closeDecoder,
   fitCanvas,
   lockedPicture,
+  pictureSuspended,
+  waitingForPicture,
   remoteDesktopLoss,
   isRemoteDesktopSessionAlive as isAlive,
   remoteDesktopRouteCopyKey,
@@ -34,7 +38,6 @@ import {
   knownRemoteDesktopCapabilities,
   REMOTE_DESKTOP_CLICKS_CAPABILITY,
   REMOTE_DESKTOP_IDLE_SUSPEND_MS,
-  REMOTE_DESKTOP_PICTURELESS_NOTICES,
   REMOTE_DESKTOP_VIDEO_HEADER_BYTES,
   RemoteDesktopKeyTracker,
   RemoteDesktopOpenEventBuffer,
@@ -214,6 +217,7 @@ function commitSnapshot(
   patch: Partial<RemoteDesktopSessionSnapshot>,
   options?: { setLastActive?: boolean; confirmingSelection?: boolean },
 ): void {
+  if (patch.locked !== undefined) patch.unlocking = false
   const index = patch.activeDisplayIndex ?? entry.snapshot.activeDisplayIndex
   const switched = index !== entry.snapshot.activeDisplayIndex
   const replaced = patch.displays && entry.target.replaced(index, patch.displays)
@@ -526,7 +530,6 @@ function applyNotice(entry: ManagedSession, event: Omit<ViewerNotice, 'type'>): 
   // Apart from the other notices: a display can fall asleep, and wake, while the computer is locked.
   if (code === 'screen_locked') {
     entry.afterSeq = afterSeq
-    entry.unlocking = false
     if (afterSeq === undefined) {
       entry.lockedAt = transport.monotonicMs()
       entry.clipboard.cancelInput(true)
@@ -537,17 +540,21 @@ function applyNotice(entry: ManagedSession, event: Omit<ViewerNotice, 'type'>): 
     return commitSnapshot(entry, lockedPicture(entry, afterSeq))
   }
   if (code === 'screen_unlocked') {
-    if (entry.afterSeq !== undefined && entry.snapshot.locked === 'dark') entry.unlocking = true
-    else commitSnapshot(entry, { locked: null })
-    return
+    if (entry.afterSeq === undefined || entry.snapshot.locked !== 'dark')
+      return commitSnapshot(entry, { locked: null })
+    if (entry.snapshot.unlocking) return
+    commitSnapshot(entry, { unlocking: true })
+    clearWatchdogs(entry)
+    return recoverDisplay(entry)
   }
   const shown = entry.snapshot.notice
   const notice = remoteDesktopNoticeAfter(shown, { code, message }, entry.snapshot.hasFirstFrame)
   if (notice === shown) return
-  if (code === 'capture_failed' && (!entry.snapshot.attached || entry.documentHidden)) return
+  if (code === 'capture_failed' && !canReportCaptureFailure(entry)) return
   if (code === 'display_asleep' || code === 'capture_failed') {
     releaseEntryInputs(entry)
-    clearPictureRetry(entry)
+    if (awaitingUnlockPicture(entry)) clearWatchdogs(entry)
+    else clearPictureRetry(entry)
     entry.jpeg = null
     entry.decodeStartByTs.clear()
     if (code === 'display_asleep') entry.sleep.start(nowMonotonicUs())
@@ -558,7 +565,10 @@ function applyNotice(entry: ManagedSession, event: Omit<ViewerNotice, 'type'>): 
   if (code === 'permission_lost' || code === 'no_active_display') releaseEntryInputs(entry)
   entry.sleep.clear()
   commitSnapshot(entry, { notice })
-  if (code === 'display_ready' && shown?.code === 'capture_failed')
+  if (awaitingUnlockPicture(entry)) {
+    if (pictureSuspended(entry)) clearWatchdogs(entry)
+    else if (!entry.watchdogTimers.length) recoverDisplay(entry)
+  } else if (code === 'display_ready' && shown?.code === 'capture_failed')
     scheduleFirstFrameWatchdog(entry)
 }
 
@@ -603,7 +613,7 @@ function recordFrameMetrics(
     heldFrame: false,
     lastFrameDataUrl: null,
     ...(awake || entry.snapshot.notice?.code === 'display_waiting' ? { notice: null } : {}),
-    ...(pictured ? { locked: entry.unlocking ? null : ('pictured' as const) } : {}),
+    ...(pictured ? { locked: entry.snapshot.unlocking ? null : ('pictured' as const) } : {}),
     resolution,
     ...metrics,
   })
@@ -915,16 +925,10 @@ function applyDisplays(
 }
 
 function recoverDisplay(entry: ManagedSession, force = true): void {
-  if (entry.target.selecting) return
-  const { notice, phase, attached, locked, hasFirstFrame } = entry.snapshot
-  if (phase !== 'live' || !attached || entry.documentHidden || locked || hasFirstFrame) return
-  if (
-    notice &&
-    (notice.code === 'permission_lost' ||
-      (REMOTE_DESKTOP_PICTURELESS_NOTICES.has(notice.code) && !entry.sleep.waking))
-  )
-    return
-  requestFreshKeyframe(entry, force)
+  if (!waitingForPicture(entry) || pictureSuspended(entry)) return
+  if (awaitingUnlockPicture(entry) && !entry.watchdogTimers.length)
+    scheduleFirstFrameWatchdog(entry)
+  if (!entry.target.selecting) requestFreshKeyframe(entry, force)
 }
 
 function startConnection(
@@ -1471,7 +1475,7 @@ export function attachRemoteDesktopViewer(
       if (entry.documentHidden) clearWatchdogs(entry)
       else {
         if (resume || wasHidden) sendPause(entry, false)
-        requestFreshKeyframe(entry, true)
+        if (!awaitingUnlockPicture(entry)) requestFreshKeyframe(entry, true)
       }
       watchLive(entry)
     }
@@ -1500,6 +1504,7 @@ function watchLive(entry: ManagedSession): void {
   startPingLoop(entry, () => transport.monotonicMs())
   const { hasFirstFrame, resumingPreview } = entry.snapshot
   if (entry.documentHidden) sendPause(entry, true)
+  else if (awaitingUnlockPicture(entry)) recoverDisplay(entry)
   else if (!hasFirstFrame && !(resumingPreview && entry.watchdogTimers.length))
     scheduleFirstFrameWatchdog(entry)
 }
@@ -1752,6 +1757,7 @@ export function setRemoteDesktopDocumentHidden(
   }
   sendPause(entry, hidden)
   if (!hidden) {
+    if (awaitingUnlockPicture(entry)) return recoverDisplay(entry)
     requestFreshKeyframe(entry, true)
     // A hidden page pauses the watchdog; re-arm it on return if no picture has arrived yet.
     if (!entry.snapshot.hasFirstFrame) {

@@ -269,6 +269,7 @@ import { NewRoutinePage } from './NewRoutinePage';
 import { SubSessionsPage } from '../components/SubagentViews';
 import { SubagentsListOverlay } from '../components/SubagentRows';
 import { NewSubSessionPage } from './NewSubSessionPage';
+import type { SubSessionForm } from './NewSubSessionPage';
 import { NewSessionPage } from './NewSessionPage';
 import type { CarriedDocument, CarriedWork, SessionRoleDraft, SessionTrial } from '../state/SessionRoles';
 import type { ReadingPlace } from '../state/ThreadPlace';
@@ -2966,7 +2967,14 @@ struct Index {
     this.syncActiveMainTab();
   }
 
+  private childForms: Map<number, SubSessionForm> = new Map();
+
   onNavStackChanged(): void {
+    this.childForms.forEach((form: SubSessionForm, id: number): void => {
+      if (this.navStack.some((route: NavRoute): boolean => route.id === id)) return;
+      this.childForms.delete(id);
+      form.discard();
+    });
     if (IOS_PARITY_UI) {
       // Direct stack edits (for example removing an unavailable page) bypass replaceRoutes.
       backSteps.page = this.topRoute()?.id;
@@ -4391,6 +4399,11 @@ struct Index {
         store: this.store, parentId: route.sessionId!, palette: this.palette(),
         strings: this.strings(), isDark: this.isDark(), topInset: 0,
         onBack: (): void => { this.closePage(route); },
+        formForRoute: (initial: SubSessionForm): SubSessionForm => {
+          const form = this.childForms.get(route.id) ?? initial;
+          this.childForms.set(route.id, form);
+          return form;
+        },
         onVisit: (): number => {
           const visit = (route.childVisit ?? 0) + 1;
           route.childVisit = visit;

@@ -303,7 +303,9 @@ export function RemoteDesktopViewer({
         computer,
         undefined,
         hostId === null,
-        hostId === null ? undefined : globalThis.window?.kettu?.remoteDesktop?.soundPreference,
+        hostId === null || typeof window === 'undefined'
+          ? undefined
+          : window.kettu?.remoteDesktop?.soundPreference,
       ),
     [computer, hostId],
   )
@@ -354,10 +356,11 @@ export function RemoteDesktopViewer({
   const displayAsleep = phase === 'live' && notice?.code === 'display_asleep'
   const displayWaiting = phase === 'live' && notice?.code === 'display_waiting'
   const locked = phase === 'live' ? (session?.locked ?? null) : null
-  const captureFailed = phase === 'live' && !locked && notice?.code === 'capture_failed'
+  const captureFailed =
+    phase === 'live' && (!locked || session?.unlocking) && notice?.code === 'capture_failed'
   const pictureReason = captureFailed ? 'captureFailed' : 'noActiveDisplay'
   // A display that is asleep, or not there, is the nearer reason for having no picture.
-  const lockedDark = locked === 'dark' && !displayAsleep && !noActiveDisplay
+  const lockedDark = locked === 'dark' && !displayAsleep && !noActiveDisplay && !captureFailed
   const screenSaver =
     phase === 'live' && !locked && notice && notice.code in SCREEN_SAVER_COPY
       ? SCREEN_SAVER_COPY[notice.code as keyof typeof SCREEN_SAVER_COPY]
@@ -1761,7 +1764,12 @@ export function RemoteDesktopViewer({
           )}
 
           {(noActiveDisplay || captureFailed) && (
-            <div className="k-rd-overlay" data-soft={captureFailed || undefined} role="status">
+            <div
+              className="k-rd-overlay"
+              data-locked={locked === 'dark' || undefined}
+              data-soft={(captureFailed && !locked) || undefined}
+              role="status"
+            >
               <div className="k-rd-empty">
                 <span className="k-rd-empty__icon" aria-hidden>
                   <Icon icon={ComputerIcon} size={18} />

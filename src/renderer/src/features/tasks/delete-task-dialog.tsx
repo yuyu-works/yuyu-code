@@ -22,11 +22,12 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { useHiddenWork } from '@renderer/features/worktrees/hidden-work'
 import { toastRemoval } from '@renderer/features/worktrees/remove-worktree-model'
 import { WorktreeStake } from '@renderer/features/worktrees/worktree-stake'
-import { errorMessage, host } from '@renderer/lib/host'
+import { errorMessage, hostAt, taskHost } from '@renderer/lib/host'
 import { tooOldForTask } from '@renderer/lib/older-host'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { archiveTask } from './actions'
 import {
+  assertTaskHost,
   holdReasons,
   isRemovable,
   readLeftWorktrees,
@@ -93,6 +94,7 @@ function DeleteForm({
   // As they were when the question came up; what happens to them meanwhile asks nothing new.
   const { reviewed, dialog } = useHiddenWork()
   const [tasks, setTasks] = useState(asked)
+  const [owners] = useState(() => new Map(asked.map((task) => [task.id, taskHost(task.id)])))
   const [read, setRead] = useState<Read>({ state: 'reading' })
   const [attempt, setAttempt] = useState(0)
   const [along, setAlong] = useState(false)
@@ -100,14 +102,14 @@ function DeleteForm({
 
   useEffect(() => {
     let live = true
-    readLeftWorktrees(tasks).then(
+    readLeftWorktrees(tasks, owners).then(
       (left) => live && setRead({ state: 'read', left }),
       (error: unknown) => live && setRead({ state: 'failed', message: errorMessage(error) }),
     )
     return () => {
       live = false
     }
-  }, [tasks, attempt])
+  }, [tasks, attempt, owners])
 
   const left = useMemo(() => (read.state === 'read' ? (read.left ?? []) : []), [read])
   const removable = left.filter(isRemovable)
@@ -144,8 +146,10 @@ function DeleteForm({
             removedWorktree = true
           }
         }
-        await host('tasks.delete', { taskId: task.id })
-        useTasksStore.getState().removed(task.id)
+        const owner = owners.get(task.id) ?? null
+        assertTaskHost(task.id, owner)
+        await hostAt(owner, 'tasks.delete', { taskId: task.id })
+        if (taskHost(task.id) === owner) useTasksStore.getState().removed(task.id)
         deleted.add(task.id)
       }
       if (going.length > 0) close()

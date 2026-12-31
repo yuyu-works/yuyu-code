@@ -51,6 +51,8 @@ export interface RemoteDesktopSessionSnapshot {
   clipboardNotice: ClipboardNotice | null
   /** The computer is locked: with pictures of it still coming, or with none since. */
   locked: 'pictured' | 'dark' | null
+  /** The host unlocked, but its next picture has not reached the canvas. */
+  unlocking?: boolean
   closedReason: ViewerCloseReason | null
   viewerError: RemoteDesktopViewerError | null
   fps: number
