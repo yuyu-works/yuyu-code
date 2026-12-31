@@ -5029,7 +5029,8 @@ export class AgentHost {
           this.scheduleActivity()
         },
         seen: (sessionId) => {
-          options.send({ type: 'host:seen', sessionId })
+          const inboxItemId = this.inboxController.readingItemId
+          options.send({ type: 'host:seen', sessionId, inboxItemId })
           this.scheduleActivity()
           this.inboxController.onSessionSeen(sessionId)
           void this.bots.onSessionSeen(sessionId)

@@ -564,6 +564,33 @@ struct InboxNotificationTests {
     #expect(!clears(other))
   }
 
+  @Test func numberedWithdrawalKeepsTheOtherMessageUnderTheSameTag() throws {
+    let signer = Relay.hostId(publicKey: Data(repeating: 1, count: 32))
+    let push = try #require(
+      PushContent(localJSON: [
+        "v": 1, "host": .string(signer), "hostName": "Mac", "at": 100, "tag": "same", "kind": "withdraw",
+        "sessionId": "same", "inboxItemId": .string(first.id),
+      ]))
+    #expect(push.facts.inboxItemId == first.id)
+    var a = notice(first.id)
+    var b = notice(second.id)
+    a.host = signer
+    b.host = signer
+    func withdraw(_ items: [(String, PushNotice?)], _ id: String?) -> [String] {
+      InboxReadNotifications.withdrawnIdentifiers(
+        tag: push.tag, signingId: push.host, delivered: items, known: nil, inboxItemId: id)
+    }
+    let id = push.facts.inboxItemId
+    #expect(withdraw([("b", b)], id).isEmpty)
+    #expect(withdraw([("a", a)], id) == ["a"])
+    #expect(withdraw([("a", a), ("b", b)], id) == ["a"])
+    #expect(withdraw([("b", b)], nil) == ["b"])
+    #expect(withdraw([("a", a), ("b", b)], nil).isEmpty)
+    #expect(withdraw([("a", a.unanswered(typed: "Draft"))], id).isEmpty)
+    #expect(withdraw([("a", a.unanswered(gone: true))], id).isEmpty)
+    #expect(withdraw([("same", nil)], id) == ["same"])
+  }
+
   @Test func backgroundWithdrawalRemovesOneNoticeWithoutWaitingForTheApp() {
     let single = [(identifier: "one", notice: Optional(notice(first.id)))]
     let ids = InboxReadNotifications.withdrawnIdentifiers(

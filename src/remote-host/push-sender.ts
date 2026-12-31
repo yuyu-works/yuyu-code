@@ -442,12 +442,16 @@ export class PushSender {
   }
 
   /** Immediately cancels queued and in-flight entries matching `key` for a device. */
-  cancel(deviceId: string, key: string): void {
+  cancel(deviceId: string, key: string, inboxItemId?: string): void {
+    const matches = ({ job }: Entry) => {
+      const id = 'event' in job && 'inboxItemId' in job.event && job.event.inboxItemId
+      return !inboxItemId || !id || id === inboxItemId
+    }
     this.dropDeferredKey(deviceId, key)
     const queue = this.queues.get(deviceId)
     if (queue) {
       for (const entry of queue) {
-        if (entry.key === key && !entry.cancelled) {
+        if (entry.key === key && !entry.cancelled && matches(entry)) {
           entry.cancelled = true
           entry.abort.abort()
           // Queued entries have never started a gateway request, so unsent starts can be cleared now.
@@ -463,7 +467,7 @@ export class PushSender {
       }
     }
     const current = this.active.get(deviceId)
-    if (current?.key === key && !current.cancelled) {
+    if (current?.key === key && !current.cancelled && matches(current)) {
       current.cancelled = true
       current.abort.abort()
     }
@@ -499,7 +503,7 @@ export class PushSender {
       }
     } else {
       key = `tag:${job.subject}`
-      this.cancel(deviceId, key)
+      this.cancel(deviceId, key, job.event.kind === 'withdraw' ? job.event.inboxItemId : undefined)
     }
     const queue = this.queues.get(deviceId) ?? []
     queue.push({

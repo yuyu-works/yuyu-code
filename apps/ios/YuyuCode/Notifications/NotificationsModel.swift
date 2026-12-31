@@ -822,7 +822,8 @@ final class NotificationsModel {
     guard let sealed = userInfo["sealed"] as? String, let opener = PushOpener.shared(), let push = opener.open(sealed)
     else { return false }
     guard case .withdraw(let sessionId) = push.kind else { return false }
-    let removedNotice = await withdrawDelivered(tag: push.tag, signingId: push.host)
+    let removedNotice = await withdrawDelivered(
+      tag: push.tag, signingId: push.host, inboxItemId: push.facts.inboxItemId)
     guard opener.withdrawsWaitingActivity(push) else { return removedNotice }
     var clearedActivity = false
     if let host = host(signedAs: push.host), app?.foreground == true, host.isLive {
@@ -837,7 +838,7 @@ final class NotificationsModel {
     return removedNotice || clearedActivity
   }
 
-  private func withdrawDelivered(tag: String, signingId: String) async -> Bool {
+  private func withdrawDelivered(tag: String, signingId: String, inboxItemId: String?) async -> Bool {
     let center = UNUserNotificationCenter.current()
     let opener = PushOpener.shared()
     let delivered = await center.deliveredNotifications().map {
@@ -845,7 +846,7 @@ final class NotificationsModel {
     }
     let known = host(signedAs: signingId).flatMap { app?.agentInbox.state.confirmedNotifications(hostId: $0.id) }
     let ids = InboxReadNotifications.withdrawnIdentifiers(
-      tag: tag, signingId: signingId, delivered: delivered, known: known)
+      tag: tag, signingId: signingId, delivered: delivered, known: known, inboxItemId: inboxItemId)
     if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
     return !ids.isEmpty
   }

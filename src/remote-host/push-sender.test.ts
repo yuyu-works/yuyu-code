@@ -108,6 +108,34 @@ async function opened(t: Awaited<ReturnType<typeof setup>>, body: string): Promi
 }
 
 describe('sending a push', () => {
+  it('sends a newer inbox alert while withdrawing an earlier one for the same session', async () => {
+    const t = await setup([200], { choices: { ...DEFAULT_CHOICES, details: true } })
+    t.sender.send({
+      deviceId: 'phone',
+      subject: 's1',
+      type: 'alert',
+      event: { kind: 'turn-ended', sessionId: 's1', inboxItemId: 'b' },
+      title: 'Build',
+      body: 'Finished',
+    })
+    t.sender.send({
+      deviceId: 'phone',
+      subject: 's1',
+      type: 'background',
+      event: { kind: 'withdraw', sessionId: 's1', inboxItemId: 'a' },
+    })
+    await t.finished
+    expect(await opened(t, t.requests[0]!.body)).toMatchObject({
+      kind: 'turn-ended',
+      inboxItemId: 'b',
+    })
+    await vi.waitFor(() => expect(t.requests).toHaveLength(2), { timeout: 2000 })
+    expect(await opened(t, t.requests[1]!.body)).toMatchObject({
+      kind: 'withdraw',
+      inboxItemId: 'a',
+    })
+  })
+
   it('posts the content sealed to the device, the request signed with the host key', async () => {
     const t = await setup([200])
     t.sender.send(job)

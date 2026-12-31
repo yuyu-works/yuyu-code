@@ -236,7 +236,7 @@ export interface AgentHostDeps {
   /** What waits for the user by session, and a session seen, for the devices' notifications. */
   onWaiting?(sessions: Record<string, string[]>): void
   onLiveActivity?(activity: Extract<HostToMain, { type: 'host:live-activity' }>['activity']): void
-  onSeen?(sessionId: string): void
+  onSeen?(sessionId: string, inboxItemId?: string): void
   onBadge(count: number): void
   onBusy(counts: BusyCounts): void
   onProjects(paths: string[], mappedRoots?: MappedDriveRoot[]): void
@@ -2063,7 +2063,8 @@ export class AgentHost {
         }
         break
       case 'host:seen':
-        if (typeof message.sessionId === 'string') this.deps.onSeen?.(message.sessionId)
+        if (typeof message.sessionId === 'string')
+          this.deps.onSeen?.(message.sessionId, message.inboxItemId)
         break
       case 'host:busy-changed':
         if (isCount(message.running) && isCount(message.waiting)) {

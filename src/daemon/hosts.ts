@@ -3005,7 +3005,8 @@ export class Hosts {
         break
       case 'host:seen':
         if (typeof message.sessionId === 'string') {
-          this.remote.post({ type: 'remote-host:seen', sessionId: message.sessionId })
+          const { sessionId, inboxItemId } = message
+          this.remote.post({ type: 'remote-host:seen', sessionId, inboxItemId })
         }
         break
       case 'host:report':
