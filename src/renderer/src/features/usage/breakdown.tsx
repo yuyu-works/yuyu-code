@@ -28,7 +28,7 @@ import {
   type MetricKind,
   type ShownCurrency,
 } from './model'
-import { useAgentColor, usageAgentName } from './series'
+import { useUsageName } from './yuyu-names'
 import { shareWhole } from './text'
 
 type Grouping = 'model' | 'project' | 'agent' | 'type'
@@ -72,6 +72,7 @@ interface Line {
  * Model, project and agent rows support hover drill-down hints and click-to-filter across the page.
  */
 export function BreakdownCard({
+  color,
   summary,
   facts,
   agent,
@@ -93,6 +94,7 @@ export function BreakdownCard({
   onDrillAgent,
   className,
 }: {
+  color: (id: AgentId) => string
   summary: PageData['summary']
   /** The range's figures in tokens, for the kinds of token and the cost. */
   facts: Figures
@@ -117,8 +119,9 @@ export function BreakdownCard({
   className?: string
 }) {
   const { t } = useTranslation('usage')
+  const { t: pageText } = useTranslation('yuyu')
   const tokenUnit = useTokenUnit()
-  const color = useAgentColor()
+  const usageAgentName = useUsageName()
   const groupings: Grouping[] =
     agent === 'all' || (Array.isArray(agent) && agent.length > 1)
       ? ['model', 'project', 'agent', 'type']
@@ -219,7 +222,7 @@ export function BreakdownCard({
       })
     }
     return { donutLines: top, allLines: full, canExpand: hasRest, all: rows.length }
-  }, [grouping, summary, agent, metric, scope, facts.parts, currencies, color, t])
+  }, [grouping, summary, agent, metric, scope, facts.parts, currencies, color, t, usageAgentName])
 
   const showAll = expanded && canExpand
   const visibleLines = useMemo(
@@ -364,8 +367,8 @@ export function BreakdownCard({
                 {grouping === 'type' ? (
                   cache.share !== null && (
                     <Trans
-                      t={t}
-                      i18nKey="breakdown.fromCache"
+                      t={pageText}
+                      i18nKey="usagePage.cacheSummary"
                       values={{ share: percent(cache.share) }}
                       components={{ b: <b /> }}
                     />

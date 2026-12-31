@@ -1,0 +1,7087 @@
+{
+ "about": "「套餐额度」「余额」两页的共用用例。答案由 src/accounts.mjs 算出来，别手改；生成：src/accounts-cases.mjs。时间是毫秒，offset 是时区（分钟）。",
+ "now": 1804660500000,
+ "offset": 480,
+ "accounts": [
+  {
+   "name": "两个窗口都有富余",
+   "account": {
+    "id": "x",
+    "agent": "codex",
+    "attention": null,
+    "state": "ready",
+    "days": null,
+    "groups": [
+     {
+      "kind": "plan",
+      "name": null,
+      "windows": [
+       {
+        "name": "5 小时",
+        "minutes": 300,
+        "percent": 24,
+        "reached": false,
+        "covered": false,
+        "money": false,
+        "resetsAt": 1804671300000,
+        "runsOutAt": null
+       },
+       {
+        "name": "7 天",
+        "minutes": 10080,
+        "percent": 38,
+        "reached": false,
+        "covered": false,
+        "money": false,
+        "resetsAt": 1805006100000,
+        "runsOutAt": null
+       }
+      ]
+     }
+    ]
+   },
+   "want": {
+    "kind": "ok",
+    "cell": 2,
+    "rings": {
+     "show": [
+      {
+       "window": "7 天",
+       "label": "7 天",
+       "percent": 38
+      },
+      {
+       "window": "5 小时",
+       "label": "5 小时",
+       "percent": 24
+      }
+     ],
+     "more": 0
+    },
+    "line": {
+     "kind": "reset",
+     "window": "7 天",
+     "at": 1805006100000
+    },
+    "back": null
+   }
+  },
+  {
+   "name": "五小时的更满：格子和那句都看它",
+   "account": {
+    "id": "x",
+    "agent": "codex",
+    "attention": null,
+    "state": "ready",
+    "days": null,
+    "groups": [
+     {
+      "kind": "plan",
+      "name": null,
+      "windows": [
+       {
+        "name": "7 天",
+        "minutes": 10080,
+        "percent": 34,
+        "reached": false,
+        "covered": false,
+        "money": false,
+        "resetsAt": 1805006100000,
+        "runsOutAt": null
+       },
+       {
+        "name": "5 小时",
+        "minutes": 300,
+        "percent": 62,
+        "reached": false,
+        "covered": false,
+        "money": false,
+        "resetsAt": 1804665900000,
+        "runsOutAt": null
+       }
+      ]
+     }
+    ]
+   },
+   "want": {
+    "kind": "ok",
+    "cell": 3,
+    "rings": {
+     "show": [
+      {
+       "window": "7 天",
+       "label": "7 天",
+       "percent": 34
+      },
+      {
+       "window": "5 小时",
+       "label": "5 小时",
+       "percent": 62
+      }
+     ],
+     "more": 0
+    },
+    "line": {
+     "kind": "reset",
+     "window": "5 小时",
+     "at": 1804665900000
+    },
+    "back": null
+   }
+  },
+  {
+   "name": "一样满：看先重置的",
+   "account": {
+    "id": "x",
+    "agent": "codex",
+    "attention": null,
+    "state": "ready",
+    "days": null,
+    "groups": [
+     {
+      "kind": "plan",
+      "name": null,
+      "windows": [
+       {
+        "name": "7 天",
+        "minutes": 10080,
+        "percent": 30,
+        "reached": false,
+        "covered": false,
+        "money": false,
+        "resetsAt": 1805006100000,
+        "runsOutAt": null
+       },
+       {
+        "name": "5 小时",
+        "minutes": 300,
+        "percent": 30,
+        "reached": false,
+        "covered": false,
+        "money": false,
+        "resetsAt": 1804667700000,
+        "runsOutAt": null
+       }
+      ]
+     }
+    ]
+   },
+   "want": {
+    "kind": "ok",
+    "cell": 2,
+    "rings": {
+     "show": [
+      {
+       "window": "7 天",
+       "label": "7 天",
+       "percent": 30
+      },
+      {
+       "window": "5 小时",
+       "label": "5 小时",
+       "percent": 30
+      }
+     ],
+     "more": 0
+    },
+    "line": {
+     "kind": "reset",
+     "window": "5 小时",
+     "at": 1804667700000
+    },
+    "back": null
+   }
+  },
+  {
+   "name": "一样满，有一个不知道什么时候重置：看知道的",
+   "account": {
+    "id": "x",
+    "agent": "codex",
+    "attention": null,
+    "state": "ready",
+    "days": null,
+    "groups": [
+     {
+      "kind": "plan",
+      "name": null,
+      "windows": [
+       {
+        "name": "7 天",
+        "minutes": 10080,
+        "percent": 30,
+        "reached": false,
+        "covered": false,
+        "money": false,
+        "resetsAt": null,
+        "runsOutAt": null
+       },
+       {
+        "name": "5 小时",
+        "minutes": 300,
+        "percent": 30,
+        "reached": false,
+        "covered": false,
+        "money": false,
+        "resetsAt": 1804667700000,
+        "runsOutAt": null
+       }
+      ]
+     }
+    ]
+   },
+   "want": {
+    "kind": "ok",
+    "cell": 2,
+    "rings": {
+     "show": [
+      {
+       "window": "7 天",
+       "label": "7 天",
+       "percent": 30
+      },
+      {
+       "window": "5 小时",
+       "label": "5 小时",
+       "percent": 30
+      }
+     ],
+     "more": 0
+    },
+    "line": {
+     "kind": "reset",
+     "window": "5 小时",
+     "at": 1804667700000
+    },
+    "back": null
+   }
+  },
+  {
+   "name": "用完了一个窗口",
+   "account": {
+    "id": "x",
+    "agent": "codex",
+    "attention": null,
+    "state": "ready",
+    "days": null,
+    "groups": [
+     {
+      "kind": "plan",
+      "name": null,
+      "windows": [
+       {
+        "name": "7 天",
+        "minutes": 10080,
+        "percent": 40,
+        "reached": false,
+        "covered": false,
+        "money": false,
+        "resetsAt": 1805006100000,
+        "runsOutAt": null
+       },
+       {
+        "name": "5 小时",
+        "minutes": 300,
+        "percent": 100,
+        "reached": true,
+        "covered": false,
+        "money": false,
+        "resetsAt": 1804667700000,
+        "runsOutAt": null
+       }
+      ]
+     }
+    ]
+   },
+   "want": {
+    "kind": "used",
+    "cell": "used",
+    "rings": {
+     "show": [
+      {
+       "window": "7 天",
+       "label": "7 天",
+       "percent": 40
+      },
+      {
+       "window": "5 小时",
+       "label": "5 小时",
+       "percent": 100
+      }
+     ],
+     "more": 0
+    },
+    "line": {
+     "kind": "back",
+     "window": "5 小时",
+     "at": 1804667700000
+    },
+    "back": 1804667700000
+   }
+  },
+  {
+   "name": "两个窗口都用完：等晚的那个",
+   "account": {
+    "id": "x",
+    "agent": "codex",
+    "attention": null,
+    "state": "ready",
+    "days": null,
+    "groups": [
+     {
+      "kind": "plan",
+      "name": null,
+      "windows": [
+       {
+        "name": "5 小时",
+        "minutes": 300,
+        "percent": 100,
+        "reached": true,
+        "covered": false,
+        "money": false,
+        "resetsAt": 1804667700000,
+        "runsOutAt": null
+       },
+       {
+        "name": "7 天",
+        "minutes": 10080,
+        "percent": 100,
+        "reached": true,
+        "covered": false,
+        "money": false,
+        "resetsAt": 1804804500000,
+        "runsOutAt": null
+       }
+      ]
+     }
+    ]
+   },
+   "want": {
+    "kind": "used",
+    "cell": "used",
+    "rings": {
+     "show": [
+      {
+       "window": "7 天",
+       "label": "7 天",
+       "percent": 100
+      },
+      {
+       "window": "5 小时",
+       "label": "5 小时",
+       "percent": 100
+      }
+     ],
+     "more": 0
+    },
+    "line": {
+     "kind": "back",
+     "window": "7 天",
+     "at": 1804804500000
+    },
+    "back": 1804804500000
+   }
+  },
+  {
+   "name": "用完了，不知道什么时候恢复",
+   "account": {
+    "id": "x",
+    "agent": "codex",
+    "attention": null,
+    "state": "ready",
+    "days": null,
+    "groups": [
+     {
+      "kind": "plan",
+      "name": null,
+      "windows": [
+       {
+        "name": "7 天",
+        "minutes": 10080,
+        "percent": 100,
+        "reached": true,
+        "covered": false,
+        "money": false,
+        "resetsAt": null,
+        "runsOutAt": null
+       }
+      ]
+     }
+    ]
+   },
+   "want": {
+    "kind": "used",
+    "cell": "used",
+    "rings": {
+     "show": [
+      {
+       "window": "7 天",
+       "label": "7 天",
+       "percent": 100
+      }
+     ],
+     "more": 0
+    },
+    "line": {
+     "kind": "back",
+     "window": "7 天",
+     "at": null
+    },
+    "back": null
+   }
+  },
+  {
+   "name": "厂商说用完了，百分比没到 100",
+   "account": {
+    "id": "x",
+    "agent": "codex",
+    "attention": null,
+    "state": "ready",
+    "days": null,
+    "groups": [
+     {
+      "kind": "plan",
+      "name": null,
+      "windows": [
+       {
+        "name": "7 天",
+        "minutes": 10080,
+        "percent": 97,
+        "reached": true,
+        "covered": false,
+        "money": false,
+        "resetsAt": 1804833300000,
+        "runsOutAt": null
+       }
+      ]
+     }
+    ]
+   },
+   "want": {
+    "kind": "used",
+    "cell": "used",
+    "rings": {
+     "show": [
+      {
+       "window": "7 天",
+       "label": "7 天",
+       "percent": 97
+      }
+     ],
+     "more": 0
+    },
+    "line": {
+     "kind": "back",
+     "window": "7 天",
+     "at": 1804833300000
+    },
+    "back": 1804833300000
+   }
+  },
+  {
+   "name": "会提前用完",
+   "account": {
+    "id": "x",
+    "agent": "codex",
+    "attention": null,
+    "state": "ready",
+    "days": null,
+    "groups": [
+     {
+      "kind": "plan",
+      "name": null,
+      "windows": [
+       {
+        "name": "7 天",
+        "minutes": 10080,
+        "percent": 60,
+        "reached": false,
+        "covered": false,
+        "money": false,
+        "resetsAt": 1804919700000,
+        "runsOutAt": 1804768500000
+       },
+       {
+        "name": "5 小时",
+        "minutes": 300,
+        "percent": 41,
+        "reached": false,
+        "covered": false,
+        "money": false,
+        "resetsAt": 1804667700000,
+        "runsOutAt": null
+       }
+      ]
+     }
+    ]
+   },
+   "want": {
+    "kind": "early",
+    "cell": "early",
+    "rings": {
+     "show": [
+      {
+       "window": "7 天",
+       "label": "7 天",
+       "percent": 60
+      },
+      {
+       "window": "5 小时",
+       "label": "5 小时",
+       "percent": 41
+      }
+     ],
+     "more": 0
+    },
+    "line": {
+     "kind": "early",
+     "window": "7 天",
+     "at": 1804768500000
+    },
+    "back": null
+   }
+  },
+  {
+   "name": "两个窗口都会提前用完：说先用完的",
+   "account": {
+    "id": "x",
+    "agent": "codex",
+    "attention": null,
+    "state": "ready",
+    "days": null,
+    "groups": [
+     {
+      "kind": "plan",
+      "name": null,
+      "windows": [
+       {
+        "name": "7 天",
+        "minutes": 10080,
+        "percent": 74,
+        "reached": false,
+        "covered": false,
+        "money": false,
+        "resetsAt": 1804919700000,
+        "runsOutAt": 1804768500000
+       },
+       {
+        "name": "5 小时",
+        "minutes": 300,
+        "percent": 55,
+        "reached": false,
+        "covered": false,
+        "money": false,
+        "resetsAt": 1804673100000,
+        "runsOutAt": 1804667700000
+       }
+      ]
+     }
+    ]
+   },
+   "want": {
+    "kind": "early",
+    "cell": "early",
+    "rings": {
+     "show": [
+      {
+       "window": "7 天",
+       "label": "7 天",
+       "percent": 74
+      },
+      {
+       "window": "5 小时",
+       "label": "5 小时",
+       "percent": 55
+      }
+     ],
+     "more": 0
+    },
+    "line": {
+     "kind": "early",
+     "window": "5 小时",
+     "at": 1804667700000
+    },
+    "back": null
+   }
+  },
+  {
+   "name": "用掉九成，不会提前用完：也算快用完",
+   "account": {
+    "id": "x",
+    "agent": "codex",
+    "attention": null,
+    "state": "ready",
+    "days": null,
+    "groups": [
+     {
+      "kind": "plan",
+      "name": null,
+      "windows": [
+       {
+        "name": "7 天",
+        "minutes": 10080,
+        "percent": 90,
+        "reached": false,
+        "covered": false,
+        "money": false,
+        "resetsAt": 1804682100000,
+        "runsOutAt": null
+       }
+      ]
+     }
+    ]
+   },
+   "want": {
+    "kind": "early",
+    "cell": "early",
+    "rings": {
+     "show": [
+      {
+       "window": "7 天",
+       "label": "7 天",
+       "percent": 90
+      }
+     ],
+     "more": 0
+    },
+    "line": {
+     "kind": "reset",
+     "window": "7 天",
+     "at": 1804682100000
+    },
+    "back": null
+   }
+  },
+  {
+   "name": "89%：还是够用，最深的蓝",
+   "account": {
+    "id": "x",
+    "agent": "codex",
+    "attention": null,
+    "state": "ready",
+    "days": null,
+    "groups": [
+     {
+      "kind": "plan",
+      "name": null,
+      "windows": [
+       {
+        "name": "7 天",
+        "minutes": 10080,
+        "percent": 89,
+        "reached": false,
+        "covered": false,
+        "money": false,
+        "resetsAt": 1804682100000,
+        "runsOutAt": null
+       }
+      ]
+     }
+    ]
+   },
+   "want": {
+    "kind": "ok",
+    "cell": 4,
+    "rings": {
+     "show": [
+      {
+       "window": "7 天",
+       "label": "7 天",
+       "percent": 89
+      }
+     ],
+     "more": 0
+    },
+    "line": {
+     "kind": "reset",
+     "window": "7 天",
+     "at": 1804682100000
+    },
+    "back": null
+   }
+  },
+  {
+   "name": "套餐用完了，靠积分接着跑：算快用完，不算用完",
+   "account": {
+    "id": "x",
+    "agent": "codex",
+    "attention": null,
+    "state": "ready",
+    "days": null,
+    "groups": [
+     {
+      "kind": "plan",
+      "name": null,
+      "windows": [
+       {
+        "name": "7 天",
+        "minutes": 10080,
+        "percent": 100,
+        "reached": true,
+        "covered": true,
+        "money": false,
+        "resetsAt": 1804833300000,
+        "runsOutAt": null
+       }
+      ]
+     }
+    ]
+   },
+   "want": {
+    "kind": "early",
+    "cell": "early",
+    "rings": {
+     "show": [
+      {
+       "window": "7 天",
+       "label": "7 天",
+       "percent": 100
+      }
+     ],
+     "more": 0
+    },
+    "line": {
+     "kind": "covered",
+     "window": "7 天",
+     "at": 1804833300000
+    },
+    "back": null
+   }
+  },
+  {
+   "name": "一个靠积分兜着，另一个真用完了：算用完",
+   "account": {
+    "id": "x",
+    "agent": "codex",
+    "attention": null,
+    "state": "ready",
+    "days": null,
+    "groups": [
+     {
+      "kind": "plan",
+      "name": null,
+      "windows": [
+       {
+        "name": "7 天",
+        "minutes": 10080,
+        "percent": 100,
+        "reached": true,
+        "covered": true,
+        "money": false,
+        "resetsAt": 1804833300000,
+        "runsOutAt": null
+       },
+       {
+        "name": "5 小时",
+        "minutes": 300,
+        "percent": 100,
+        "reached": true,
+        "covered": false,
+        "money": false,
+        "resetsAt": 1804664100000,
+        "runsOutAt": null
+       }
+      ]
+     }
+    ]
+   },
+   "want": {
+    "kind": "used",
+    "cell": "used",
+    "rings": {
+     "show": [
+      {
+       "window": "7 天",
+       "label": "7 天",
+       "percent": 100
+      },
+      {
+       "window": "5 小时",
+       "label": "5 小时",
+       "percent": 100
+      }
+     ],
+     "more": 0
+    },
+    "line": {
+     "kind": "back",
+     "window": "5 小时",
+     "at": 1804664100000
+    },
+    "back": 1804664100000
+   }
+  },
+  {
+   "name": "停了的：不管用了多少都算要处理",
+   "account": {
+    "id": "x",
+    "agent": "codex",
+    "attention": "stopped",
+    "state": "ready",
+    "days": -2,
+    "groups": [
+     {
+      "kind": "plan",
+      "name": null,
+      "windows": [
+       {
+        "name": "7 天",
+        "minutes": 10080,
+        "percent": 11,
+        "reached": false,
+        "covered": false,
+        "money": false,
+        "resetsAt": 1804919700000,
+        "runsOutAt": null
+       }
+      ]
+     }
+    ]
+   },
+   "want": {
+    "kind": "need",
+    "cell": "need",
+    "rings": {
+     "show": [
+      {
+       "window": "7 天",
+       "label": "7 天",
+       "percent": 11
+      }
+     ],
+     "more": 0
+    },
+    "line": {
+     "kind": "reset",
+     "window": "7 天",
+     "at": 1804919700000
+    },
+    "back": null
+   }
+  },
+  {
+   "name": "要登录的",
+   "account": {
+    "id": "x",
+    "agent": "codex",
+    "attention": "login",
+    "state": "failed",
+    "days": null,
+    "groups": []
+   },
+   "want": {
+    "kind": "need",
+    "cell": "need",
+    "rings": {
+     "show": [],
+     "more": 0
+    },
+    "line": {
+     "kind": "none",
+     "window": null,
+     "at": null
+    },
+    "back": null
+   }
+  },
+  {
+   "name": "快到期又用完了：算要处理",
+   "account": {
+    "id": "x",
+    "agent": "codex",
+    "attention": "soon",
+    "state": "ready",
+    "days": 3,
+    "groups": [
+     {
+      "kind": "plan",
+      "name": null,
+      "windows": [
+       {
+        "name": "7 天",
+        "minutes": 10080,
+        "percent": 100,
+        "reached": true,
+        "covered": false,
+        "money": false,
+        "resetsAt": 1804692900000,
+        "runsOutAt": null
+       }
+      ]
+     }
+    ]
+   },
+   "want": {
+    "kind": "need",
+    "cell": "need",
+    "rings": {
+     "show": [
+      {
+       "window": "7 天",
+       "label": "7 天",
+       "percent": 100
+      }
+     ],
+     "more": 0
+    },
+    "line": {
+     "kind": "back",
+     "window": "7 天",
+     "at": 1804692900000
+    },
+    "back": null
+   }
+  },
+  {
+   "name": "正在读，还没有数",
+   "account": {
+    "id": "x",
+    "agent": "codex",
+    "attention": null,
+    "state": "reading",
+    "days": null,
+    "groups": []
+   },
+   "want": {
+    "kind": "blank",
+    "cell": "blank",
+    "rings": {
+     "show": [],
+     "more": 0
+    },
+    "line": {
+     "kind": "none",
+     "window": null,
+     "at": null
+    },
+    "back": null
+   }
+  },
+  {
+   "name": "正在重读，旧数还在：照旧数算",
+   "account": {
+    "id": "x",
+    "agent": "codex",
+    "attention": null,
+    "state": "reading",
+    "days": null,
+    "groups": [
+     {
+      "kind": "plan",
+      "name": null,
+      "windows": [
+       {
+        "name": "7 天",
+        "minutes": 10080,
+        "percent": 30,
+        "reached": false,
+        "covered": false,
+        "money": false,
+        "resetsAt": 1804919700000,
+        "runsOutAt": null
+       }
+      ]
+     }
+    ]
+   },
+   "want": {
+    "kind": "ok",
+    "cell": 2,
+    "rings": {
+     "show": [
+      {
+       "window": "7 天",
+       "label": "7 天",
+       "percent": 30
+      }
+     ],
+     "more": 0
+    },
+    "line": {
+     "kind": "reset",
+     "window": "7 天",
+     "at": 1804919700000
+    },
+    "back": null
+   }
+  },
+  {
+   "name": "没读到，也没有旧数",
+   "account": {
+    "id": "x",
+    "agent": "codex",
+    "attention": null,
+    "state": "failed",
+    "days": null,
+    "groups": []
+   },
+   "want": {
+    "kind": "blank",
+    "cell": "blank",
+    "rings": {
+     "show": [],
+     "more": 0
+    },
+    "line": {
+     "kind": "none",
+     "window": null,
+     "at": null
+    },
+    "back": null
+   }
+  },
+  {
+   "name": "没读到，旧数还在：照旧数算",
+   "account": {
+    "id": "x",
+    "agent": "codex",
+    "attention": null,
+    "state": "failed",
+    "days": null,
+    "groups": [
+     {
+      "kind": "plan",
+      "name": null,
+      "windows": [
+       {
+        "name": "7 天",
+        "minutes": 10080,
+        "percent": 100,
+        "reached": true,
+        "covered": false,
+        "money": false,
+        "resetsAt": 1804692900000,
+        "runsOutAt": null
+       }
+      ]
+     }
+    ]
+   },
+   "want": {
+    "kind": "used",
+    "cell": "used",
+    "rings": {
+     "show": [
+      {
+       "window": "7 天",
+       "label": "7 天",
+       "percent": 100
+      }
+     ],
+     "more": 0
+    },
+    "line": {
+     "kind": "back",
+     "window": "7 天",
+     "at": 1804692900000
+    },
+    "back": 1804692900000
+   }
+  },
+  {
+   "name": "还没报告过：算够用，最浅",
+   "account": {
+    "id": "x",
+    "agent": "codex",
+    "attention": null,
+    "state": "notYet",
+    "days": null,
+    "groups": []
+   },
+   "want": {
+    "kind": "ok",
+    "cell": 0,
+    "rings": {
+     "show": [],
+     "more": 0
+    },
+    "line": {
+     "kind": "none",
+     "window": null,
+     "at": null
+    },
+    "back": null
+   }
+  },
+  {
+   "name": "两组模型：看第一组，第二组用完也不算",
+   "account": {
+    "id": "x",
+    "agent": "codex",
+    "attention": null,
+    "state": "ready",
+    "days": null,
+    "groups": [
+     {
+      "kind": "models",
+      "name": "Gemini",
+      "windows": [
+       {
+        "name": "7 天",
+        "minutes": 10080,
+        "percent": 36,
+        "reached": false,
+        "covered": false,
+        "money": false,
+        "resetsAt": 1804833300000,
+        "runsOutAt": null
+       },
+       {
+        "name": "5 小时",
+        "minutes": 300,
+        "percent": 58,
+        "reached": false,
+        "covered": false,
+        "money": false,
+        "resetsAt": 1804665900000,
+        "runsOutAt": null
+       }
+      ]
+     },
+     {
+      "kind": "models",
+      "name": "Claude",
+      "windows": [
+       {
+        "name": "7 天",
+        "minutes": 10080,
+        "percent": 100,
+        "reached": true,
+        "covered": false,
+        "money": false,
+        "resetsAt": 1804833300000,
+        "runsOutAt": null
+       },
+       {
+        "name": "5 小时",
+        "minutes": 300,
+        "percent": 9,
+        "reached": false,
+        "covered": false,
+        "money": false,
+        "resetsAt": 1804665900000,
+        "runsOutAt": null
+       }
+      ]
+     }
+    ]
+   },
+   "want": {
+    "kind": "ok",
+    "cell": 3,
+    "rings": {
+     "show": [
+      {
+       "window": "7 天",
+       "label": "7 天",
+       "percent": 36
+      },
+      {
+       "window": "5 小时",
+       "label": "5 小时",
+       "percent": 58
+      },
+      {
+       "window": "7 天",
+       "label": "Claude",
+       "percent": 100
+      }
+     ],
+     "more": 1
+    },
+    "line": {
+     "kind": "reset",
+     "window": "5 小时",
+     "at": 1804665900000
+    },
+    "back": null
+   }
+  },
+  {
+   "name": "第一组用完：算用完，别的组照样画",
+   "account": {
+    "id": "x",
+    "agent": "codex",
+    "attention": null,
+    "state": "ready",
+    "days": null,
+    "groups": [
+     {
+      "kind": "models",
+      "name": "Gemini",
+      "windows": [
+       {
+        "name": "7 天",
+        "minutes": 10080,
+        "percent": 100,
+        "reached": true,
+        "covered": false,
+        "money": false,
+        "resetsAt": 1804833300000,
+        "runsOutAt": null
+       },
+       {
+        "name": "5 小时",
+        "minutes": 300,
+        "percent": 30,
+        "reached": false,
+        "covered": false,
+        "money": false,
+        "resetsAt": 1804664100000,
+        "runsOutAt": null
+       }
+      ]
+     },
+     {
+      "kind": "models",
+      "name": "Claude",
+      "windows": [
+       {
+        "name": "5 小时",
+        "minutes": 300,
+        "percent": 4,
+        "reached": false,
+        "covered": false,
+        "money": false,
+        "resetsAt": 1804664100000,
+        "runsOutAt": null
+       },
+       {
+        "name": "7 天",
+        "minutes": 10080,
+        "percent": 12,
+        "reached": false,
+        "covered": false,
+        "money": false,
+        "resetsAt": 1804833300000,
+        "runsOutAt": null
+       }
+      ]
+     }
+    ]
+   },
+   "want": {
+    "kind": "used",
+    "cell": "used",
+    "rings": {
+     "show": [
+      {
+       "window": "7 天",
+       "label": "7 天",
+       "percent": 100
+      },
+      {
+       "window": "5 小时",
+       "label": "5 小时",
+       "percent": 30
+      },
+      {
+       "window": "7 天",
+       "label": "Claude",
+       "percent": 12
+      }
+     ],
+     "more": 1
+    },
+    "line": {
+     "kind": "back",
+     "window": "7 天",
+     "at": 1804833300000
+    },
+    "back": 1804833300000
+   }
+  },
+  {
+   "name": "套餐加一个单独的模型",
+   "account": {
+    "id": "x",
+    "agent": "codex",
+    "attention": null,
+    "state": "ready",
+    "days": null,
+    "groups": [
+     {
+      "kind": "plan",
+      "name": null,
+      "windows": [
+       {
+        "name": "5 小时",
+        "minutes": 300,
+        "percent": 41,
+        "reached": false,
+        "covered": false,
+        "money": false,
+        "resetsAt": 1804667700000,
+        "runsOutAt": null
+       },
+       {
+        "name": "7 天",
+        "minutes": 10080,
+        "percent": 74,
+        "reached": false,
+        "covered": false,
+        "money": false,
+        "resetsAt": 1804919700000,
+        "runsOutAt": 1804768500000
+       }
+      ]
+     },
+     {
+      "kind": "models",
+      "name": "Fable",
+      "windows": [
+       {
+        "name": "7 天",
+        "minutes": 10080,
+        "percent": 18,
+        "reached": false,
+        "covered": false,
+        "money": false,
+        "resetsAt": 1804919700000,
+        "runsOutAt": null
+       }
+      ]
+     }
+    ]
+   },
+   "want": {
+    "kind": "early",
+    "cell": "early",
+    "rings": {
+     "show": [
+      {
+       "window": "7 天",
+       "label": "7 天",
+       "percent": 74
+      },
+      {
+       "window": "5 小时",
+       "label": "5 小时",
+       "percent": 41
+      },
+      {
+       "window": "7 天",
+       "label": "Fable",
+       "percent": 18
+      }
+     ],
+     "more": 0
+    },
+    "line": {
+     "kind": "early",
+     "window": "7 天",
+     "at": 1804768500000
+    },
+    "back": null
+   }
+  },
+  {
+   "name": "超过三圈：先画三圈，记还有几个",
+   "account": {
+    "id": "x",
+    "agent": "codex",
+    "attention": null,
+    "state": "ready",
+    "days": null,
+    "groups": [
+     {
+      "kind": "plan",
+      "name": null,
+      "windows": [
+       {
+        "name": "5 小时",
+        "minutes": 300,
+        "percent": 41,
+        "reached": false,
+        "covered": false,
+        "money": false,
+        "resetsAt": 1804667700000,
+        "runsOutAt": null
+       },
+       {
+        "name": "7 天",
+        "minutes": 10080,
+        "percent": 74,
+        "reached": false,
+        "covered": false,
+        "money": false,
+        "resetsAt": 1804919700000,
+        "runsOutAt": null
+       }
+      ]
+     },
+     {
+      "kind": "models",
+      "name": "Fable",
+      "windows": [
+       {
+        "name": "7 天",
+        "minutes": 10080,
+        "percent": 18,
+        "reached": false,
+        "covered": false,
+        "money": false,
+        "resetsAt": 1804919700000,
+        "runsOutAt": null
+       }
+      ]
+     },
+     {
+      "kind": "models",
+      "name": "Opus",
+      "windows": [
+       {
+        "name": "7 天",
+        "minutes": 10080,
+        "percent": 9,
+        "reached": false,
+        "covered": false,
+        "money": false,
+        "resetsAt": 1804919700000,
+        "runsOutAt": null
+       },
+       {
+        "name": "5 小时",
+        "minutes": 300,
+        "percent": 3,
+        "reached": false,
+        "covered": false,
+        "money": false,
+        "resetsAt": 1804664100000,
+        "runsOutAt": null
+       }
+      ]
+     }
+    ]
+   },
+   "want": {
+    "kind": "ok",
+    "cell": 4,
+    "rings": {
+     "show": [
+      {
+       "window": "7 天",
+       "label": "7 天",
+       "percent": 74
+      },
+      {
+       "window": "5 小时",
+       "label": "5 小时",
+       "percent": 41
+      },
+      {
+       "window": "7 天",
+       "label": "Fable",
+       "percent": 18
+      }
+     ],
+     "more": 2
+    },
+    "line": {
+     "kind": "reset",
+     "window": "7 天",
+     "at": 1804919700000
+    },
+    "back": null
+   }
+  },
+  {
+   "name": "额外用量是钱：不画圈，不当百分比",
+   "account": {
+    "id": "x",
+    "agent": "codex",
+    "attention": null,
+    "state": "ready",
+    "days": null,
+    "groups": [
+     {
+      "kind": "plan",
+      "name": null,
+      "windows": [
+       {
+        "name": "7 天",
+        "minutes": 10080,
+        "percent": 20,
+        "reached": false,
+        "covered": false,
+        "money": false,
+        "resetsAt": 1804919700000,
+        "runsOutAt": null
+       }
+      ]
+     },
+     {
+      "kind": "extra",
+      "name": null,
+      "windows": [
+       {
+        "name": "月",
+        "minutes": 43200,
+        "percent": 90,
+        "reached": false,
+        "covered": false,
+        "money": true,
+        "resetsAt": 1805438100000,
+        "runsOutAt": null
+       }
+      ]
+     }
+    ]
+   },
+   "want": {
+    "kind": "ok",
+    "cell": 1,
+    "rings": {
+     "show": [
+      {
+       "window": "7 天",
+       "label": "7 天",
+       "percent": 20
+      }
+     ],
+     "more": 0
+    },
+    "line": {
+     "kind": "reset",
+     "window": "7 天",
+     "at": 1804919700000
+    },
+    "back": null
+   }
+  },
+  {
+   "name": "只有额外用量，用完了：没有百分比，算够用",
+   "account": {
+    "id": "x",
+    "agent": "codex",
+    "attention": null,
+    "state": "ready",
+    "days": null,
+    "groups": [
+     {
+      "kind": "extra",
+      "name": null,
+      "windows": [
+       {
+        "name": "月",
+        "minutes": 43200,
+        "percent": 100,
+        "reached": true,
+        "covered": false,
+        "money": true,
+        "resetsAt": 1805438100000,
+        "runsOutAt": null
+       }
+      ]
+     }
+    ]
+   },
+   "want": {
+    "kind": "ok",
+    "cell": 0,
+    "rings": {
+     "show": [],
+     "more": 0
+    },
+    "line": {
+     "kind": "none",
+     "window": null,
+     "at": null
+    },
+    "back": null
+   }
+  },
+  {
+   "name": "额外用量排在前面：主要的还是套餐那组",
+   "account": {
+    "id": "x",
+    "agent": "codex",
+    "attention": null,
+    "state": "ready",
+    "days": null,
+    "groups": [
+     {
+      "kind": "extra",
+      "name": null,
+      "windows": [
+       {
+        "name": "月",
+        "minutes": 43200,
+        "percent": 95,
+        "reached": false,
+        "covered": false,
+        "money": true,
+        "resetsAt": 1805438100000,
+        "runsOutAt": null
+       }
+      ]
+     },
+     {
+      "kind": "plan",
+      "name": null,
+      "windows": [
+       {
+        "name": "7 天",
+        "minutes": 10080,
+        "percent": 20,
+        "reached": false,
+        "covered": false,
+        "money": false,
+        "resetsAt": 1804919700000,
+        "runsOutAt": null
+       }
+      ]
+     }
+    ]
+   },
+   "want": {
+    "kind": "ok",
+    "cell": 1,
+    "rings": {
+     "show": [
+      {
+       "window": "7 天",
+       "label": "7 天",
+       "percent": 20
+      }
+     ],
+     "more": 0
+    },
+    "line": {
+     "kind": "reset",
+     "window": "7 天",
+     "at": 1804919700000
+    },
+    "back": null
+   }
+  },
+  {
+   "name": "每天的窗口、不知道长短的窗口",
+   "account": {
+    "id": "x",
+    "agent": "codex",
+    "attention": null,
+    "state": "ready",
+    "days": null,
+    "groups": [
+     {
+      "kind": "plan",
+      "name": null,
+      "windows": [
+       {
+        "name": "特别的",
+        "minutes": null,
+        "percent": 12,
+        "reached": false,
+        "covered": false,
+        "money": false,
+        "resetsAt": 1804919700000,
+        "runsOutAt": null
+       },
+       {
+        "name": "1 天",
+        "minutes": 1440,
+        "percent": 14,
+        "reached": false,
+        "covered": false,
+        "money": false,
+        "resetsAt": 1804710900000,
+        "runsOutAt": null
+       }
+      ]
+     }
+    ]
+   },
+   "want": {
+    "kind": "ok",
+    "cell": 1,
+    "rings": {
+     "show": [
+      {
+       "window": "1 天",
+       "label": "1 天",
+       "percent": 14
+      },
+      {
+       "window": "特别的",
+       "label": "特别的",
+       "percent": 12
+      }
+     ],
+     "more": 0
+    },
+    "line": {
+     "kind": "reset",
+     "window": "1 天",
+     "at": 1804710900000
+    },
+    "back": null
+   }
+  },
+  {
+   "name": "0%，没有重置时间",
+   "account": {
+    "id": "x",
+    "agent": "codex",
+    "attention": null,
+    "state": "ready",
+    "days": null,
+    "groups": [
+     {
+      "kind": "plan",
+      "name": null,
+      "windows": [
+       {
+        "name": "7 天",
+        "minutes": 10080,
+        "percent": 0,
+        "reached": false,
+        "covered": false,
+        "money": false,
+        "resetsAt": null,
+        "runsOutAt": null
+       }
+      ]
+     }
+    ]
+   },
+   "want": {
+    "kind": "ok",
+    "cell": 0,
+    "rings": {
+     "show": [
+      {
+       "window": "7 天",
+       "label": "7 天",
+       "percent": 0
+      }
+     ],
+     "more": 0
+    },
+    "line": {
+     "kind": "reset",
+     "window": "7 天",
+     "at": null
+    },
+    "back": null
+   }
+  }
+ ],
+ "titles": [
+  {
+   "name": "一个账号都没有",
+   "left": false,
+   "accounts": [],
+   "want": {
+    "big": {
+     "kind": "none"
+    },
+    "small": null
+   }
+  },
+  {
+   "name": "都够用：写最紧的",
+   "left": false,
+   "accounts": [
+    {
+     "id": "a",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 49,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "b",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "5 小时",
+         "minutes": 300,
+         "percent": 62,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804665900000,
+         "runsOutAt": null
+        },
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 34,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1805006100000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "want": {
+    "big": {
+     "kind": "fine"
+    },
+    "small": {
+     "kind": "tightest",
+     "percent": 62,
+     "at": 1804665900000
+    }
+   }
+  },
+  {
+   "name": "看剩余时反过来",
+   "left": true,
+   "accounts": [
+    {
+     "id": "a",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 49,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "b",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 62,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "want": {
+    "big": {
+     "kind": "fine"
+    },
+    "small": {
+     "kind": "tightest",
+     "percent": 38,
+     "at": 1804919700000
+    }
+   }
+  },
+  {
+   "name": "两个一样紧：写先重置的",
+   "left": false,
+   "accounts": [
+    {
+     "id": "a",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 62,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "b",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "5 小时",
+         "minutes": 300,
+         "percent": 62,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804667700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "want": {
+    "big": {
+     "kind": "fine"
+    },
+    "small": {
+     "kind": "tightest",
+     "percent": 62,
+     "at": 1804667700000
+    }
+   }
+  },
+  {
+   "name": "最紧的不知道什么时候重置",
+   "left": false,
+   "accounts": [
+    {
+     "id": "a",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 62,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": null,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "want": {
+    "big": {
+     "kind": "fine"
+    },
+    "small": {
+     "kind": "tightest",
+     "percent": 62,
+     "at": null
+    }
+   }
+  },
+  {
+   "name": "有用完的",
+   "left": false,
+   "accounts": [
+    {
+     "id": "a",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 30,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "b",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 30,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "c",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 100,
+         "reached": true,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804775700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "d",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 100,
+         "reached": true,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804694400000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "want": {
+    "big": {
+     "kind": "usable",
+     "count": 2
+    },
+    "small": {
+     "kind": "used",
+     "count": 2,
+     "at": 1804694400000
+    }
+   }
+  },
+  {
+   "name": "有用完的，一个都不知道什么时候恢复",
+   "left": false,
+   "accounts": [
+    {
+     "id": "a",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 30,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "c",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 100,
+         "reached": true,
+         "covered": false,
+         "money": false,
+         "resetsAt": null,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "want": {
+    "big": {
+     "kind": "usable",
+     "count": 1
+    },
+    "small": {
+     "kind": "used",
+     "count": 1,
+     "at": null
+    }
+   }
+  },
+  {
+   "name": "有一个两个窗口都用完：按晚的那个算",
+   "left": false,
+   "accounts": [
+    {
+     "id": "a",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 30,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "c",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "5 小时",
+         "minutes": 300,
+         "percent": 100,
+         "reached": true,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804664100000,
+         "runsOutAt": null
+        },
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 100,
+         "reached": true,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804804500000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "d",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 100,
+         "reached": true,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804840500000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "want": {
+    "big": {
+     "kind": "usable",
+     "count": 1
+    },
+    "small": {
+     "kind": "used",
+     "count": 2,
+     "at": 1804804500000
+    }
+   }
+  },
+  {
+   "name": "全用完",
+   "left": false,
+   "accounts": [
+    {
+     "id": "c",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 100,
+         "reached": true,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804775700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "d",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 100,
+         "reached": true,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804694400000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "want": {
+    "big": {
+     "kind": "allUsed"
+    },
+    "small": {
+     "kind": "back",
+     "at": 1804694400000
+    }
+   }
+  },
+  {
+   "name": "全用完，不知道什么时候恢复",
+   "left": false,
+   "accounts": [
+    {
+     "id": "c",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 100,
+         "reached": true,
+         "covered": false,
+         "money": false,
+         "resetsAt": null,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "want": {
+    "big": {
+     "kind": "allUsed"
+    },
+    "small": null
+   }
+  },
+  {
+   "name": "别的都用完，还有一个没读到：不说都用完",
+   "left": false,
+   "accounts": [
+    {
+     "id": "c",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 100,
+         "reached": true,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804692900000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "d",
+     "agent": "codex",
+     "attention": null,
+     "state": "failed",
+     "days": null,
+     "groups": []
+    }
+   ],
+   "want": {
+    "big": {
+     "kind": "usable",
+     "count": 0
+    },
+    "small": {
+     "kind": "used",
+     "count": 1,
+     "at": 1804692900000
+    }
+   }
+  },
+  {
+   "name": "会提前用完",
+   "left": false,
+   "accounts": [
+    {
+     "id": "a",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 30,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "b",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 74,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": 1804768500000
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "c",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 80,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804833300000,
+         "runsOutAt": 1804804500000
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "want": {
+    "big": {
+     "kind": "usable",
+     "count": 3
+    },
+    "small": {
+     "kind": "early",
+     "count": 2,
+     "at": 1804768500000
+    }
+   }
+  },
+  {
+   "name": "用完的和会提前用完的都有：先说用完的",
+   "left": false,
+   "accounts": [
+    {
+     "id": "a",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 30,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "b",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 74,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": 1804768500000
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "c",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 100,
+         "reached": true,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804692900000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "want": {
+    "big": {
+     "kind": "usable",
+     "count": 2
+    },
+    "small": {
+     "kind": "used",
+     "count": 1,
+     "at": 1804692900000
+    }
+   }
+  },
+  {
+   "name": "有一个用掉九成：不说都够用",
+   "left": false,
+   "accounts": [
+    {
+     "id": "a",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 30,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "b",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 95,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "want": {
+    "big": {
+     "kind": "usable",
+     "count": 2
+    },
+    "small": {
+     "kind": "tightest",
+     "percent": 95,
+     "at": 1804919700000
+    }
+   }
+  },
+  {
+   "name": "靠积分接着跑的：算能用",
+   "left": false,
+   "accounts": [
+    {
+     "id": "a",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 30,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "b",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 100,
+         "reached": true,
+         "covered": true,
+         "money": false,
+         "resetsAt": 1804833300000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "want": {
+    "big": {
+     "kind": "usable",
+     "count": 2
+    },
+    "small": {
+     "kind": "tightest",
+     "percent": 100,
+     "at": 1804833300000
+    }
+   }
+  },
+  {
+   "name": "有没读到的、正在读的",
+   "left": false,
+   "accounts": [
+    {
+     "id": "a",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 30,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "b",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 30,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "c",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 30,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "d",
+     "agent": "codex",
+     "attention": null,
+     "state": "failed",
+     "days": null,
+     "groups": []
+    },
+    {
+     "id": "e",
+     "agent": "codex",
+     "attention": null,
+     "state": "reading",
+     "days": null,
+     "groups": []
+    }
+   ],
+   "want": {
+    "big": {
+     "kind": "usable",
+     "count": 3
+    },
+    "small": {
+     "kind": "unread",
+     "failed": 1,
+     "reading": 1
+    }
+   }
+  },
+  {
+   "name": "没读到但旧数还在：也说没读到，还算能用",
+   "left": false,
+   "accounts": [
+    {
+     "id": "a",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 30,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "b",
+     "agent": "codex",
+     "attention": null,
+     "state": "failed",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 40,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "want": {
+    "big": {
+     "kind": "usable",
+     "count": 2
+    },
+    "small": {
+     "kind": "unread",
+     "failed": 1,
+     "reading": 0
+    }
+   }
+  },
+  {
+   "name": "两个没读到，一个正在读，一个数都没有",
+   "left": false,
+   "accounts": [
+    {
+     "id": "a",
+     "agent": "codex",
+     "attention": null,
+     "state": "failed",
+     "days": null,
+     "groups": []
+    },
+    {
+     "id": "b",
+     "agent": "codex",
+     "attention": null,
+     "state": "failed",
+     "days": null,
+     "groups": []
+    },
+    {
+     "id": "c",
+     "agent": "codex",
+     "attention": null,
+     "state": "reading",
+     "days": null,
+     "groups": []
+    }
+   ],
+   "want": {
+    "big": {
+     "kind": "reading"
+    },
+    "small": {
+     "kind": "unread",
+     "failed": 2,
+     "reading": 1
+    }
+   }
+  },
+  {
+   "name": "全都没读到",
+   "left": false,
+   "accounts": [
+    {
+     "id": "a",
+     "agent": "codex",
+     "attention": null,
+     "state": "failed",
+     "days": null,
+     "groups": []
+    }
+   ],
+   "want": {
+    "big": {
+     "kind": "failed"
+    },
+    "small": {
+     "kind": "accounts",
+     "count": 1
+    }
+   }
+  },
+  {
+   "name": "全都正在读",
+   "left": false,
+   "accounts": [
+    {
+     "id": "a",
+     "agent": "codex",
+     "attention": null,
+     "state": "reading",
+     "days": null,
+     "groups": []
+    },
+    {
+     "id": "b",
+     "agent": "codex",
+     "attention": null,
+     "state": "reading",
+     "days": null,
+     "groups": []
+    }
+   ],
+   "want": {
+    "big": {
+     "kind": "reading"
+    },
+    "small": {
+     "kind": "accounts",
+     "count": 2
+    }
+   }
+  },
+  {
+   "name": "还没报告过的不耽误说都够用",
+   "left": false,
+   "accounts": [
+    {
+     "id": "a",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 30,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "b",
+     "agent": "codex",
+     "attention": null,
+     "state": "notYet",
+     "days": null,
+     "groups": []
+    }
+   ],
+   "want": {
+    "big": {
+     "kind": "fine"
+    },
+    "small": {
+     "kind": "tightest",
+     "percent": 30,
+     "at": 1804919700000
+    }
+   }
+  },
+  {
+   "name": "全都没报告过：没有小字",
+   "left": false,
+   "accounts": [
+    {
+     "id": "b",
+     "agent": "codex",
+     "attention": null,
+     "state": "notYet",
+     "days": null,
+     "groups": []
+    }
+   ],
+   "want": {
+    "big": {
+     "kind": "fine"
+    },
+    "small": null
+   }
+  },
+  {
+   "name": "要处理的三种：先说这个",
+   "left": false,
+   "accounts": [
+    {
+     "id": "a",
+     "agent": "codex",
+     "attention": "stopped",
+     "state": "ready",
+     "days": -2,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 11,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "b",
+     "agent": "codex",
+     "attention": "login",
+     "state": "ready",
+     "days": null,
+     "groups": []
+    },
+    {
+     "id": "c",
+     "agent": "codex",
+     "attention": "soon",
+     "state": "ready",
+     "days": 3,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 16,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "d",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 100,
+         "reached": true,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804692900000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "e",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 30,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "want": {
+    "big": {
+     "kind": "need",
+     "count": 3
+    },
+    "small": {
+     "kind": "need",
+     "stopped": 1,
+     "login": 1,
+     "soon": 1
+    }
+   }
+  },
+  {
+   "name": "只有要登录的",
+   "left": false,
+   "accounts": [
+    {
+     "id": "b",
+     "agent": "codex",
+     "attention": "login",
+     "state": "failed",
+     "days": null,
+     "groups": []
+    },
+    {
+     "id": "e",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 30,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "want": {
+    "big": {
+     "kind": "need",
+     "count": 1
+    },
+    "small": {
+     "kind": "need",
+     "stopped": 0,
+     "login": 1,
+     "soon": 0
+    }
+   }
+  }
+ ],
+ "orders": [
+  {
+   "name": "各种都有",
+   "accounts": [
+    {
+     "id": "ok-30",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 30,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ok-71",
+     "agent": "claude-code",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 71,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "back-late",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 100,
+         "reached": true,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804804500000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "soon-5",
+     "agent": "claude-code",
+     "attention": "soon",
+     "state": "ready",
+     "days": 5,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 16,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "back-early",
+     "agent": "claude-code",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 100,
+         "reached": true,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804692900000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "out-late",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 74,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": 1804768500000
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "reading",
+     "agent": "codex",
+     "attention": null,
+     "state": "reading",
+     "days": null,
+     "groups": []
+    },
+    {
+     "id": "out-early",
+     "agent": "claude-code",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "5 小时",
+         "minutes": 300,
+         "percent": 55,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804671300000,
+         "runsOutAt": 1804667700000
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ninety",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 95,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "credits",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 100,
+         "reached": true,
+         "covered": true,
+         "money": false,
+         "resetsAt": 1804833300000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "back-unknown",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 100,
+         "reached": true,
+         "covered": false,
+         "money": false,
+         "resetsAt": null,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "stopped",
+     "agent": "codex",
+     "attention": "stopped",
+     "state": "ready",
+     "days": -3,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 40,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "failed",
+     "agent": "claude-code",
+     "attention": null,
+     "state": "failed",
+     "days": null,
+     "groups": []
+    },
+    {
+     "id": "login",
+     "agent": "gemini",
+     "attention": "login",
+     "state": "ready",
+     "days": null,
+     "groups": []
+    },
+    {
+     "id": "soon-1",
+     "agent": "codex",
+     "attention": "soon",
+     "state": "ready",
+     "days": 1,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 88,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "not-yet",
+     "agent": "gemini",
+     "attention": null,
+     "state": "notYet",
+     "days": null,
+     "groups": []
+    },
+    {
+     "id": "ok-30-b",
+     "agent": "gemini",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 30,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "soon-none",
+     "agent": "codex",
+     "attention": "soon",
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 3,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "want": {
+    "ids": [
+     "stopped",
+     "login",
+     "soon-1",
+     "soon-5",
+     "soon-none",
+     "back-early",
+     "back-late",
+     "back-unknown",
+     "credits",
+     "out-early",
+     "out-late",
+     "ninety",
+     "ok-71",
+     "ok-30",
+     "ok-30-b",
+     "not-yet",
+     "failed",
+     "reading"
+    ],
+    "count": {
+     "need": 5,
+     "used": 3,
+     "early": 4,
+     "ok": 4,
+     "blank": 2
+    }
+   }
+  },
+  {
+   "name": "一样的照传进来的先后",
+   "accounts": [
+    {
+     "id": "b",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 30,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "a",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 30,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "c",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 31,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "want": {
+    "ids": [
+     "c",
+     "b",
+     "a"
+    ],
+    "count": {
+     "need": 0,
+     "used": 0,
+     "early": 0,
+     "ok": 3,
+     "blank": 0
+    }
+   }
+  },
+  {
+   "name": "一个都没有",
+   "accounts": [],
+   "want": {
+    "ids": [],
+    "count": {
+     "need": 0,
+     "used": 0,
+     "early": 0,
+     "ok": 0,
+     "blank": 0
+    }
+   }
+  }
+ ],
+ "agents": [
+  {
+   "name": "各种都有：平均不算停了的、要登录的、没有百分比的",
+   "max": 4,
+   "accounts": [
+    {
+     "id": "ok-30",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 30,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ok-71",
+     "agent": "claude-code",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 71,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "back-late",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 100,
+         "reached": true,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804804500000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "soon-5",
+     "agent": "claude-code",
+     "attention": "soon",
+     "state": "ready",
+     "days": 5,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 16,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "back-early",
+     "agent": "claude-code",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 100,
+         "reached": true,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804692900000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "out-late",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 74,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": 1804768500000
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "reading",
+     "agent": "codex",
+     "attention": null,
+     "state": "reading",
+     "days": null,
+     "groups": []
+    },
+    {
+     "id": "out-early",
+     "agent": "claude-code",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "5 小时",
+         "minutes": 300,
+         "percent": 55,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804671300000,
+         "runsOutAt": 1804667700000
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ninety",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 95,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "credits",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 100,
+         "reached": true,
+         "covered": true,
+         "money": false,
+         "resetsAt": 1804833300000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "back-unknown",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 100,
+         "reached": true,
+         "covered": false,
+         "money": false,
+         "resetsAt": null,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "stopped",
+     "agent": "codex",
+     "attention": "stopped",
+     "state": "ready",
+     "days": -3,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 40,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "failed",
+     "agent": "claude-code",
+     "attention": null,
+     "state": "failed",
+     "days": null,
+     "groups": []
+    },
+    {
+     "id": "login",
+     "agent": "gemini",
+     "attention": "login",
+     "state": "ready",
+     "days": null,
+     "groups": []
+    },
+    {
+     "id": "soon-1",
+     "agent": "codex",
+     "attention": "soon",
+     "state": "ready",
+     "days": 1,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 88,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "not-yet",
+     "agent": "gemini",
+     "attention": null,
+     "state": "notYet",
+     "days": null,
+     "groups": []
+    },
+    {
+     "id": "ok-30-b",
+     "agent": "gemini",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 30,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "soon-none",
+     "agent": "codex",
+     "attention": "soon",
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 3,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "want": [
+    {
+     "agent": "codex",
+     "count": 10,
+     "average": 74,
+     "ids": [
+      "stopped",
+      "soon-1",
+      "soon-none",
+      "back-late",
+      "back-unknown",
+      "credits",
+      "out-late",
+      "ninety",
+      "ok-30",
+      "reading"
+     ]
+    },
+    {
+     "agent": "claude-code",
+     "count": 5,
+     "average": 61,
+     "ids": [
+      "soon-5",
+      "back-early",
+      "out-early",
+      "ok-71",
+      "failed"
+     ]
+    },
+    {
+     "agent": "gemini",
+     "count": 3,
+     "average": 30,
+     "ids": [
+      "login",
+      "ok-30-b",
+      "not-yet"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "四种：各占一行，多的在前，一样多照先后",
+   "max": 4,
+   "accounts": [
+    {
+     "id": "gemini-1",
+     "agent": "gemini",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 10,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "codex-1",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 20,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "codex-2",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 31,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "claude-code-1",
+     "agent": "claude-code",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 40,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "claude-code-2",
+     "agent": "claude-code",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 50,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "opencode-1",
+     "agent": "opencode",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 5,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "want": [
+    {
+     "agent": "codex",
+     "count": 2,
+     "average": 26,
+     "ids": [
+      "codex-2",
+      "codex-1"
+     ]
+    },
+    {
+     "agent": "claude-code",
+     "count": 2,
+     "average": 45,
+     "ids": [
+      "claude-code-2",
+      "claude-code-1"
+     ]
+    },
+    {
+     "agent": "gemini",
+     "count": 1,
+     "average": 10,
+     "ids": [
+      "gemini-1"
+     ]
+    },
+    {
+     "agent": "opencode",
+     "count": 1,
+     "average": 5,
+     "ids": [
+      "opencode-1"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "五种：留前三种，剩下的并成一行",
+   "max": 4,
+   "accounts": [
+    {
+     "id": "codex-1",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 1,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "codex-2",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 2,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "codex-3",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 3,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "claude-code-1",
+     "agent": "claude-code",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 4,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "claude-code-2",
+     "agent": "claude-code",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 5,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "claude-code-3",
+     "agent": "claude-code",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 6,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "gemini-1",
+     "agent": "gemini",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 7,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "gemini-2",
+     "agent": "gemini",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 8,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "opencode-1",
+     "agent": "opencode",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 9,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "opencode-2",
+     "agent": "opencode",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 70,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "qwen-1",
+     "agent": "qwen",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 80,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "want": [
+    {
+     "agent": "codex",
+     "count": 3,
+     "average": 2,
+     "ids": [
+      "codex-3",
+      "codex-2",
+      "codex-1"
+     ]
+    },
+    {
+     "agent": "claude-code",
+     "count": 3,
+     "average": 5,
+     "ids": [
+      "claude-code-3",
+      "claude-code-2",
+      "claude-code-1"
+     ]
+    },
+    {
+     "agent": "gemini",
+     "count": 2,
+     "average": 8,
+     "ids": [
+      "gemini-2",
+      "gemini-1"
+     ]
+    },
+    {
+     "agent": null,
+     "count": 3,
+     "average": 53,
+     "ids": [
+      "qwen-1",
+      "opencode-2",
+      "opencode-1"
+     ],
+     "kinds": 2
+    }
+   ]
+  },
+  {
+   "name": "平均逢 .5 往上进",
+   "max": 4,
+   "accounts": [
+    {
+     "id": "codex-1",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 2,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "codex-2",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 3,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "want": [
+    {
+     "agent": "codex",
+     "count": 2,
+     "average": 3,
+     "ids": [
+      "codex-2",
+      "codex-1"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "全停了：没有平均",
+   "max": 4,
+   "accounts": [
+    {
+     "id": "s",
+     "agent": "codex",
+     "attention": "stopped",
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 40,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "want": [
+    {
+     "agent": "codex",
+     "count": 1,
+     "average": null,
+     "ids": [
+      "s"
+     ]
+    }
+   ]
+  }
+ ],
+ "steps": [
+  {
+   "percent": null,
+   "want": 0
+  },
+  {
+   "percent": 0,
+   "want": 0
+  },
+  {
+   "percent": 11,
+   "want": 0
+  },
+  {
+   "percent": 12,
+   "want": 1
+  },
+  {
+   "percent": 29,
+   "want": 1
+  },
+  {
+   "percent": 30,
+   "want": 2
+  },
+  {
+   "percent": 49,
+   "want": 2
+  },
+  {
+   "percent": 50,
+   "want": 3
+  },
+  {
+   "percent": 69,
+   "want": 3
+  },
+  {
+   "percent": 70,
+   "want": 4
+  },
+  {
+   "percent": 89,
+   "want": 4
+  }
+ ],
+ "fits": [
+  {
+   "name": "手机，17 个",
+   "counts": [
+    9,
+    5,
+    3
+   ],
+   "width": 372,
+   "height": 212,
+   "from": 18,
+   "min": 0,
+   "between": 0,
+   "want": {
+    "size": 18,
+    "gap": 4,
+    "columns": 17
+   }
+  },
+  {
+   "name": "手机，100 个",
+   "counts": [
+    52,
+    40,
+    8
+   ],
+   "width": 372,
+   "height": 212,
+   "from": 18,
+   "min": 0,
+   "between": 0,
+   "want": {
+    "size": 18,
+    "gap": 4,
+    "columns": 17
+   }
+  },
+  {
+   "name": "手机，1000 个",
+   "counts": [
+    510,
+    420,
+    70
+   ],
+   "width": 372,
+   "height": 212,
+   "from": 18,
+   "min": 0,
+   "between": 0,
+   "want": {
+    "size": 6,
+    "gap": 2,
+    "columns": 46
+   }
+  },
+  {
+   "name": "手机，3000 个：放不下，改画条",
+   "counts": [
+    1530,
+    1260,
+    210
+   ],
+   "width": 372,
+   "height": 212,
+   "from": 18,
+   "min": 0,
+   "between": 0,
+   "want": null
+  },
+  {
+   "name": "电脑，17 个",
+   "counts": [
+    9,
+    5,
+    3
+   ],
+   "width": 660,
+   "height": 178,
+   "from": 20,
+   "min": 33,
+   "between": 13,
+   "want": {
+    "size": 20,
+    "gap": 4,
+    "columns": 27
+   }
+  },
+  {
+   "name": "电脑，100 个",
+   "counts": [
+    52,
+    40,
+    8
+   ],
+   "width": 660,
+   "height": 178,
+   "from": 20,
+   "min": 33,
+   "between": 13,
+   "want": {
+    "size": 20,
+    "gap": 4,
+    "columns": 27
+   }
+  },
+  {
+   "name": "电脑，1000 个",
+   "counts": [
+    510,
+    420,
+    70
+   ],
+   "width": 660,
+   "height": 178,
+   "from": 20,
+   "min": 33,
+   "between": 13,
+   "want": {
+    "size": 7,
+    "gap": 2,
+    "columns": 73
+   }
+  },
+  {
+   "name": "电脑，4000 个",
+   "counts": [
+    2040,
+    1680,
+    280
+   ],
+   "width": 660,
+   "height": 178,
+   "from": 20,
+   "min": 33,
+   "between": 13,
+   "want": null
+  },
+  {
+   "name": "窄到只放得下一列",
+   "counts": [
+    3
+   ],
+   "width": 10,
+   "height": 212,
+   "from": 18,
+   "min": 0,
+   "between": 0,
+   "want": {
+    "size": 18,
+    "gap": 4,
+    "columns": 1
+   }
+  }
+ ],
+ "resetSlots": [
+  {
+   "name": "已经过了一分钟",
+   "now": 1804660500000,
+   "at": 1804660440000,
+   "want": 0
+  },
+  {
+   "name": "正好一小时",
+   "now": 1804660500000,
+   "at": 1804664100000,
+   "want": 0
+  },
+  {
+   "name": "一小时多一点",
+   "now": 1804660500000,
+   "at": 1804664100001,
+   "want": 1
+  },
+  {
+   "name": "正好三小时",
+   "now": 1804660500000,
+   "at": 1804671300000,
+   "want": 1
+  },
+  {
+   "name": "今晚 23:59",
+   "now": 1804660500000,
+   "at": 1804694340000,
+   "want": 2
+  },
+  {
+   "name": "明天 0:00",
+   "now": 1804660500000,
+   "at": 1804694400000,
+   "want": 3
+  },
+  {
+   "name": "明天 23:59",
+   "now": 1804660500000,
+   "at": 1804780740000,
+   "want": 3
+  },
+  {
+   "name": "后天 0:00",
+   "now": 1804660500000,
+   "at": 1804780800000,
+   "want": 4
+  },
+  {
+   "name": "大后天 0:00",
+   "now": 1804660500000,
+   "at": 1804867200000,
+   "want": 5
+  },
+  {
+   "name": "不知道",
+   "now": 1804660500000,
+   "at": null,
+   "want": 5
+  },
+  {
+   "name": "夜里 23:30，40 分钟后已经是明天：还算一小时内",
+   "now": 1804692600000,
+   "at": 1804695000000,
+   "want": 0
+  },
+  {
+   "name": "夜里 23:30，两个半小时后：还算一到三小时",
+   "now": 1804692600000,
+   "at": 1804701600000,
+   "want": 1
+  },
+  {
+   "name": "夜里 23:30，四小时后：算明天",
+   "now": 1804692600000,
+   "at": 1804707000000,
+   "want": 3
+  }
+ ],
+ "resetRows": [
+  {
+   "name": "只数用完了的，按智能体分开",
+   "accounts": [
+    {
+     "id": "ok-30",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 30,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ok-71",
+     "agent": "claude-code",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 71,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "back-late",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 100,
+         "reached": true,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804804500000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "soon-5",
+     "agent": "claude-code",
+     "attention": "soon",
+     "state": "ready",
+     "days": 5,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 16,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "back-early",
+     "agent": "claude-code",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 100,
+         "reached": true,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804692900000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "out-late",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 74,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": 1804768500000
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "reading",
+     "agent": "codex",
+     "attention": null,
+     "state": "reading",
+     "days": null,
+     "groups": []
+    },
+    {
+     "id": "out-early",
+     "agent": "claude-code",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "5 小时",
+         "minutes": 300,
+         "percent": 55,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804671300000,
+         "runsOutAt": 1804667700000
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ninety",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 95,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "credits",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 100,
+         "reached": true,
+         "covered": true,
+         "money": false,
+         "resetsAt": 1804833300000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "back-unknown",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 100,
+         "reached": true,
+         "covered": false,
+         "money": false,
+         "resetsAt": null,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "stopped",
+     "agent": "codex",
+     "attention": "stopped",
+     "state": "ready",
+     "days": -3,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 40,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "failed",
+     "agent": "claude-code",
+     "attention": null,
+     "state": "failed",
+     "days": null,
+     "groups": []
+    },
+    {
+     "id": "login",
+     "agent": "gemini",
+     "attention": "login",
+     "state": "ready",
+     "days": null,
+     "groups": []
+    },
+    {
+     "id": "soon-1",
+     "agent": "codex",
+     "attention": "soon",
+     "state": "ready",
+     "days": 1,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 88,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "not-yet",
+     "agent": "gemini",
+     "attention": null,
+     "state": "notYet",
+     "days": null,
+     "groups": []
+    },
+    {
+     "id": "ok-30-b",
+     "agent": "gemini",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 30,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "soon-none",
+     "agent": "codex",
+     "attention": "soon",
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 3,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "u1",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 100,
+         "reached": true,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804662300000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "u2",
+     "agent": "gemini",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 100,
+         "reached": true,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804667700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "u3",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 100,
+         "reached": true,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1805092500000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "u4",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 100,
+         "reached": true,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804663200000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "want": [
+    {
+     "total": 2,
+     "by": {
+      "codex": 2
+     }
+    },
+    {
+     "total": 1,
+     "by": {
+      "gemini": 1
+     }
+    },
+    {
+     "total": 1,
+     "by": {
+      "claude-code": 1
+     }
+    },
+    {
+     "total": 0,
+     "by": {}
+    },
+    {
+     "total": 1,
+     "by": {
+      "codex": 1
+     }
+    },
+    {
+     "total": 2,
+     "by": {
+      "codex": 2
+     }
+    }
+   ]
+  },
+  {
+   "name": "没有用完的：六行都是 0",
+   "accounts": [
+    {
+     "id": "a",
+     "agent": "codex",
+     "attention": null,
+     "state": "ready",
+     "days": null,
+     "groups": [
+      {
+       "kind": "plan",
+       "name": null,
+       "windows": [
+        {
+         "name": "7 天",
+         "minutes": 10080,
+         "percent": 30,
+         "reached": false,
+         "covered": false,
+         "money": false,
+         "resetsAt": 1804919700000,
+         "runsOutAt": null
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "want": [
+    {
+     "total": 0,
+     "by": {}
+    },
+    {
+     "total": 0,
+     "by": {}
+    },
+    {
+     "total": 0,
+     "by": {}
+    },
+    {
+     "total": 0,
+     "by": {}
+    },
+    {
+     "total": 0,
+     "by": {}
+    },
+    {
+     "total": 0,
+     "by": {}
+    }
+   ]
+  }
+ ],
+ "dueSlots": [
+  {
+   "attention": null,
+   "days": null,
+   "want": 5
+  },
+  {
+   "attention": null,
+   "days": -1,
+   "want": 0
+  },
+  {
+   "attention": null,
+   "days": 0,
+   "want": 1
+  },
+  {
+   "attention": null,
+   "days": 3,
+   "want": 1
+  },
+  {
+   "attention": null,
+   "days": 4,
+   "want": 2
+  },
+  {
+   "attention": null,
+   "days": 7,
+   "want": 2
+  },
+  {
+   "attention": null,
+   "days": 8,
+   "want": 3
+  },
+  {
+   "attention": null,
+   "days": 30,
+   "want": 3
+  },
+  {
+   "attention": null,
+   "days": 31,
+   "want": 4
+  },
+  {
+   "attention": "stopped",
+   "days": null,
+   "want": 0
+  },
+  {
+   "attention": "soon",
+   "days": 5,
+   "want": 2
+  }
+ ],
+ "balances": [
+  {
+   "name": "剩多少",
+   "provider": {
+    "id": "x",
+    "local": false,
+    "reader": "deepseek",
+    "balance": {
+     "total": 86.4,
+     "currency": "CNY",
+     "fetchedAt": 1804653300000,
+     "error": null
+    }
+   },
+   "want": {
+    "kind": "amount",
+    "amount": 86.4,
+    "currency": "CNY"
+   }
+  },
+  {
+   "name": "美元",
+   "provider": {
+    "id": "x",
+    "local": false,
+    "reader": "openrouter",
+    "balance": {
+     "total": 12.3,
+     "currency": "USD",
+     "fetchedAt": 1804653300000,
+     "error": null
+    }
+   },
+   "want": {
+    "kind": "amount",
+    "amount": 12.3,
+    "currency": "USD"
+   }
+  },
+  {
+   "name": "用完了",
+   "provider": {
+    "id": "x",
+    "local": false,
+    "reader": "deepseek",
+    "balance": {
+     "total": 0,
+     "currency": "CNY",
+     "fetchedAt": 1804653300000,
+     "error": null
+    }
+   },
+   "want": {
+    "kind": "out",
+    "amount": 0,
+    "currency": "CNY"
+   }
+  },
+  {
+   "name": "欠着",
+   "provider": {
+    "id": "x",
+    "local": false,
+    "reader": "moonshot",
+    "balance": {
+     "total": -1.2,
+     "currency": "CNY",
+     "fetchedAt": 1804653300000,
+     "error": null
+    }
+   },
+   "want": {
+    "kind": "out",
+    "amount": -1.2,
+    "currency": "CNY"
+   }
+  },
+  {
+   "name": "密钥有上限",
+   "provider": {
+    "id": "x",
+    "local": false,
+    "reader": "auto",
+    "balance": {
+     "total": 128.5,
+     "currency": "CNY",
+     "fetchedAt": 1804653300000,
+     "error": null,
+     "limit": 150
+    }
+   },
+   "want": {
+    "kind": "quota",
+    "left": 128.5,
+    "limit": 150,
+    "percent": 14,
+    "tone": "ok",
+    "currency": "CNY"
+   }
+  },
+  {
+   "name": "密钥用过八成",
+   "provider": {
+    "id": "x",
+    "local": false,
+    "reader": "new-api",
+    "balance": {
+     "total": 16.5,
+     "currency": "CNY",
+     "fetchedAt": 1804653300000,
+     "error": null,
+     "limit": 150
+    }
+   },
+   "want": {
+    "kind": "quota",
+    "left": 16.5,
+    "limit": 150,
+    "percent": 89,
+    "tone": "warn",
+    "currency": "CNY"
+   }
+  },
+  {
+   "name": "正好八成",
+   "provider": {
+    "id": "x",
+    "local": false,
+    "reader": "new-api",
+    "balance": {
+     "total": 20,
+     "currency": "CNY",
+     "fetchedAt": 1804653300000,
+     "error": null,
+     "limit": 100
+    }
+   },
+   "want": {
+    "kind": "quota",
+    "left": 20,
+    "limit": 100,
+    "percent": 80,
+    "tone": "warn",
+    "currency": "CNY"
+   }
+  },
+  {
+   "name": "79.5% 往上进是 80",
+   "provider": {
+    "id": "x",
+    "local": false,
+    "reader": "new-api",
+    "balance": {
+     "total": 20.5,
+     "currency": "CNY",
+     "fetchedAt": 1804653300000,
+     "error": null,
+     "limit": 100
+    }
+   },
+   "want": {
+    "kind": "quota",
+    "left": 20.5,
+    "limit": 100,
+    "percent": 80,
+    "tone": "warn",
+    "currency": "CNY"
+   }
+  },
+  {
+   "name": "密钥用完",
+   "provider": {
+    "id": "x",
+    "local": false,
+    "reader": "sub2api",
+    "balance": {
+     "total": 0,
+     "currency": "CNY",
+     "fetchedAt": 1804653300000,
+     "error": null,
+     "limit": 150
+    }
+   },
+   "want": {
+    "kind": "quota",
+    "left": 0,
+    "limit": 150,
+    "percent": 100,
+    "tone": "bad",
+    "currency": "CNY"
+   }
+  },
+  {
+   "name": "密钥透支",
+   "provider": {
+    "id": "x",
+    "local": false,
+    "reader": "sub2api",
+    "balance": {
+     "total": -3,
+     "currency": "CNY",
+     "fetchedAt": 1804653300000,
+     "error": null,
+     "limit": 150
+    }
+   },
+   "want": {
+    "kind": "quota",
+    "left": -3,
+    "limit": 150,
+    "percent": 100,
+    "tone": "bad",
+    "currency": "CNY"
+   }
+  },
+  {
+   "name": "剩的比上限多：当没用过",
+   "provider": {
+    "id": "x",
+    "local": false,
+    "reader": "sub2api",
+    "balance": {
+     "total": 160,
+     "currency": "CNY",
+     "fetchedAt": 1804653300000,
+     "error": null,
+     "limit": 150
+    }
+   },
+   "want": {
+    "kind": "quota",
+    "left": 160,
+    "limit": 150,
+    "percent": 0,
+    "tone": "ok",
+    "currency": "CNY"
+   }
+  },
+  {
+   "name": "上限是 0：当余额",
+   "provider": {
+    "id": "x",
+    "local": false,
+    "reader": "sub2api",
+    "balance": {
+     "total": 5,
+     "currency": "CNY",
+     "fetchedAt": 1804653300000,
+     "error": null,
+     "limit": 0
+    }
+   },
+   "want": {
+    "kind": "amount",
+    "amount": 5,
+    "currency": "CNY"
+   }
+  },
+  {
+   "name": "不限额",
+   "provider": {
+    "id": "x",
+    "local": false,
+    "reader": "new-api",
+    "balance": {
+     "total": null,
+     "currency": "CNY",
+     "fetchedAt": 1804653300000,
+     "error": null,
+     "unlimited": true
+    }
+   },
+   "want": {
+    "kind": "unlimited"
+   }
+  },
+  {
+   "name": "密钥失效",
+   "provider": {
+    "id": "x",
+    "local": false,
+    "reader": "siliconflow",
+    "balance": {
+     "total": 14.02,
+     "currency": "CNY",
+     "fetchedAt": 1804653300000,
+     "error": "Balance request failed (HTTP 401)."
+    }
+   },
+   "want": {
+    "kind": "key"
+   }
+  },
+  {
+   "name": "自动认的 401：只当没读到",
+   "provider": {
+    "id": "x",
+    "local": false,
+    "reader": "auto",
+    "balance": {
+     "total": null,
+     "currency": "CNY",
+     "fetchedAt": 1804653300000,
+     "error": "Balance request failed (HTTP 401)."
+    }
+   },
+   "want": {
+    "kind": "failed",
+    "old": null,
+    "currency": "CNY",
+    "at": 1804653300000
+   }
+  },
+  {
+   "name": "自己填地址的 401：只当没读到",
+   "provider": {
+    "id": "x",
+    "local": false,
+    "reader": "custom",
+    "balance": {
+     "total": 3,
+     "currency": "CNY",
+     "fetchedAt": 1804653300000,
+     "error": "Balance request failed (HTTP 401)."
+    }
+   },
+   "want": {
+    "kind": "failed",
+    "old": 3,
+    "currency": "CNY",
+    "at": 1804653300000
+   }
+  },
+  {
+   "name": "403：只当没读到",
+   "provider": {
+    "id": "x",
+    "local": false,
+    "reader": "deepseek",
+    "balance": {
+     "total": 3,
+     "currency": "CNY",
+     "fetchedAt": 1804653300000,
+     "error": "Balance request failed (HTTP 403)."
+    }
+   },
+   "want": {
+    "kind": "failed",
+    "old": 3,
+    "currency": "CNY",
+    "at": 1804653300000
+   }
+  },
+  {
+   "name": "没读到，旧数还在",
+   "provider": {
+    "id": "x",
+    "local": false,
+    "reader": "moonshot",
+    "balance": {
+     "total": 23.15,
+     "currency": "CNY",
+     "fetchedAt": 1804653300000,
+     "error": "Balance request failed (HTTP 502)."
+    }
+   },
+   "want": {
+    "kind": "failed",
+    "old": 23.15,
+    "currency": "CNY",
+    "at": 1804653300000
+   }
+  },
+  {
+   "name": "没读到，没有旧数",
+   "provider": {
+    "id": "x",
+    "local": false,
+    "reader": "moonshot",
+    "balance": {
+     "total": null,
+     "currency": "CNY",
+     "fetchedAt": 1804653300000,
+     "error": "Balance response format was not recognized."
+    }
+   },
+   "want": {
+    "kind": "failed",
+    "old": null,
+    "currency": "CNY",
+    "at": 1804653300000
+   }
+  },
+  {
+   "name": "认过了，没有查询接口",
+   "provider": {
+    "id": "x",
+    "local": false,
+    "reader": "auto",
+    "balance": {
+     "total": null,
+     "currency": "CNY",
+     "fetchedAt": 1804653300000,
+     "error": "No supported balance endpoint was detected."
+    }
+   },
+   "want": {
+    "kind": "unsupported"
+   }
+  },
+  {
+   "name": "指定了接口却说没有：当没读到",
+   "provider": {
+    "id": "x",
+    "local": false,
+    "reader": "new-api",
+    "balance": {
+     "total": null,
+     "currency": "CNY",
+     "fetchedAt": 1804653300000,
+     "error": "No supported balance endpoint was detected."
+    }
+   },
+   "want": {
+    "kind": "failed",
+    "old": null,
+    "currency": "CNY",
+    "at": 1804653300000
+   }
+  },
+  {
+   "name": "没有查询接口",
+   "provider": {
+    "id": "x",
+    "local": false,
+    "reader": null,
+    "balance": null
+   },
+   "want": {
+    "kind": "unsupported"
+   }
+  },
+  {
+   "name": "还没读过",
+   "provider": {
+    "id": "x",
+    "local": false,
+    "reader": "deepseek",
+    "balance": null
+   },
+   "want": {
+    "kind": "unread"
+   }
+  },
+  {
+   "name": "读到了，没有数",
+   "provider": {
+    "id": "x",
+    "local": false,
+    "reader": "deepseek",
+    "balance": {
+     "total": null,
+     "currency": "CNY",
+     "fetchedAt": 1804653300000,
+     "error": null
+    }
+   },
+   "want": {
+    "kind": "unknown"
+   }
+  },
+  {
+   "name": "本机的模型",
+   "provider": {
+    "id": "x",
+    "local": true,
+    "reader": null,
+    "balance": null
+   },
+   "want": {
+    "kind": "local"
+   }
+  }
+ ],
+ "balancePages": [
+  {
+   "name": "六家都好",
+   "providers": [
+    {
+     "id": "deepseek",
+     "local": false,
+     "reader": "deepseek",
+     "balance": {
+      "total": 86.4,
+      "currency": "CNY",
+      "fetchedAt": 1804653300000,
+      "error": null
+     }
+    },
+    {
+     "id": "kimi",
+     "local": false,
+     "reader": "moonshot",
+     "balance": {
+      "total": 23.15,
+      "currency": "CNY",
+      "fetchedAt": 1804653300000,
+      "error": null
+     }
+    },
+    {
+     "id": "siliconflow",
+     "local": false,
+     "reader": "siliconflow",
+     "balance": {
+      "total": 14.02,
+      "currency": "CNY",
+      "fetchedAt": 1804653300000,
+      "error": null
+     }
+    },
+    {
+     "id": "openrouter",
+     "local": false,
+     "reader": "openrouter",
+     "balance": {
+      "total": 12.3,
+      "currency": "USD",
+      "fetchedAt": 1804653300000,
+      "error": null
+     }
+    },
+    {
+     "id": "relay",
+     "local": false,
+     "reader": "sub2api",
+     "balance": {
+      "total": 128.5,
+      "currency": "CNY",
+      "fetchedAt": 1804653300000,
+      "error": null,
+      "limit": 150
+     }
+    },
+    {
+     "id": "company",
+     "local": false,
+     "reader": "new-api",
+     "balance": {
+      "total": null,
+      "currency": "CNY",
+      "fetchedAt": 1804653300000,
+      "error": null,
+      "unlimited": true
+     }
+    },
+    {
+     "id": "glm",
+     "local": false,
+     "reader": null,
+     "balance": null
+    },
+    {
+     "id": "local",
+     "local": true,
+     "reader": null,
+     "balance": null
+    }
+   ],
+   "want": {
+    "title": {
+     "kind": "sum",
+     "sums": [
+      {
+       "currency": "CNY",
+       "amount": 123.57
+      },
+      {
+       "currency": "USD",
+       "amount": 12.3
+      }
+     ],
+     "failed": 0
+    },
+    "needs": 0,
+    "order": {
+     "cards": [
+      "deepseek",
+      "kimi",
+      "siliconflow",
+      "openrouter",
+      "relay",
+      "company"
+     ],
+     "none": [
+      "glm"
+     ]
+    }
+   }
+  },
+  {
+   "name": "有用完的、失效的、没读到的",
+   "providers": [
+    {
+     "id": "openrouter",
+     "local": false,
+     "reader": "openrouter",
+     "balance": {
+      "total": 12.3,
+      "currency": "USD",
+      "fetchedAt": 1804653300000,
+      "error": null
+     }
+    },
+    {
+     "id": "relay",
+     "local": false,
+     "reader": "sub2api",
+     "balance": {
+      "total": 16.5,
+      "currency": "CNY",
+      "fetchedAt": 1804653300000,
+      "error": null,
+      "limit": 150
+     }
+    },
+    {
+     "id": "kimi",
+     "local": false,
+     "reader": "moonshot",
+     "balance": {
+      "total": 23.15,
+      "currency": "CNY",
+      "fetchedAt": 1804653300000,
+      "error": "Balance request failed (HTTP 502)."
+     }
+    },
+    {
+     "id": "siliconflow",
+     "local": false,
+     "reader": "siliconflow",
+     "balance": {
+      "total": null,
+      "currency": "CNY",
+      "fetchedAt": 1804653300000,
+      "error": "Balance request failed (HTTP 401)."
+     }
+    },
+    {
+     "id": "deepseek",
+     "local": false,
+     "reader": "deepseek",
+     "balance": {
+      "total": 0,
+      "currency": "CNY",
+      "fetchedAt": 1804653300000,
+      "error": null
+     }
+    },
+    {
+     "id": "company",
+     "local": false,
+     "reader": "new-api",
+     "balance": {
+      "total": null,
+      "currency": "CNY",
+      "fetchedAt": 1804653300000,
+      "error": null,
+      "unlimited": true
+     }
+    },
+    {
+     "id": "capped",
+     "local": false,
+     "reader": "new-api",
+     "balance": {
+      "total": 0,
+      "currency": "CNY",
+      "fetchedAt": 1804653300000,
+      "error": null,
+      "limit": 20
+     }
+    }
+   ],
+   "want": {
+    "title": {
+     "kind": "need",
+     "count": 3,
+     "out": 2,
+     "key": 1,
+     "failed": 1
+    },
+    "needs": 3,
+    "order": {
+     "cards": [
+      "deepseek",
+      "capped",
+      "siliconflow",
+      "kimi",
+      "relay",
+      "openrouter",
+      "company"
+     ],
+     "none": []
+    }
+   }
+  },
+  {
+   "name": "只有没读到的：旧数照样加进去",
+   "providers": [
+    {
+     "id": "deepseek",
+     "local": false,
+     "reader": "deepseek",
+     "balance": {
+      "total": 86.4,
+      "currency": "CNY",
+      "fetchedAt": 1804653300000,
+      "error": null
+     }
+    },
+    {
+     "id": "kimi",
+     "local": false,
+     "reader": "moonshot",
+     "balance": {
+      "total": 23.15,
+      "currency": "CNY",
+      "fetchedAt": 1804653300000,
+      "error": "Balance request failed (HTTP 502)."
+     }
+    }
+   ],
+   "want": {
+    "title": {
+     "kind": "sum",
+     "sums": [
+      {
+       "currency": "CNY",
+       "amount": 109.55
+      }
+     ],
+     "failed": 1
+    },
+    "needs": 0,
+    "order": {
+     "cards": [
+      "kimi",
+      "deepseek"
+     ],
+     "none": []
+    }
+   }
+  },
+  {
+   "name": "一家也查不到",
+   "providers": [
+    {
+     "id": "glm",
+     "local": false,
+     "reader": null,
+     "balance": null
+    },
+    {
+     "id": "relay",
+     "local": false,
+     "reader": "auto",
+     "balance": {
+      "total": null,
+      "currency": "CNY",
+      "fetchedAt": 1804653300000,
+      "error": "No supported balance endpoint was detected."
+     }
+    }
+   ],
+   "want": {
+    "title": {
+     "kind": "metered",
+     "failed": 0
+    },
+    "needs": 0,
+    "order": {
+     "cards": [],
+     "none": [
+      "glm",
+      "relay"
+     ]
+    }
+   }
+  },
+  {
+   "name": "只有密钥额度，没有余额",
+   "providers": [
+    {
+     "id": "relay",
+     "local": false,
+     "reader": "sub2api",
+     "balance": {
+      "total": 128.5,
+      "currency": "CNY",
+      "fetchedAt": 1804653300000,
+      "error": null,
+      "limit": 150
+     }
+    },
+    {
+     "id": "company",
+     "local": false,
+     "reader": "new-api",
+     "balance": {
+      "total": null,
+      "currency": "CNY",
+      "fetchedAt": 1804653300000,
+      "error": null,
+      "unlimited": true
+     }
+    }
+   ],
+   "want": {
+    "title": {
+     "kind": "keys",
+     "sums": [
+      {
+       "currency": "CNY",
+       "amount": 128.5
+      }
+     ],
+     "failed": 0
+    },
+    "needs": 0,
+    "order": {
+     "cards": [
+      "relay",
+      "company"
+     ],
+     "none": []
+    }
+   }
+  },
+  {
+   "name": "人民币写前面，再美元，再别的",
+   "providers": [
+    {
+     "id": "eur",
+     "local": false,
+     "reader": "custom",
+     "balance": {
+      "total": 3,
+      "currency": "EUR",
+      "fetchedAt": 1804653300000,
+      "error": null
+     }
+    },
+    {
+     "id": "openrouter",
+     "local": false,
+     "reader": "openrouter",
+     "balance": {
+      "total": 12.3,
+      "currency": "USD",
+      "fetchedAt": 1804653300000,
+      "error": null
+     }
+    },
+    {
+     "id": "deepseek",
+     "local": false,
+     "reader": "deepseek",
+     "balance": {
+      "total": 86.4,
+      "currency": "CNY",
+      "fetchedAt": 1804653300000,
+      "error": null
+     }
+    }
+   ],
+   "want": {
+    "title": {
+     "kind": "sum",
+     "sums": [
+      {
+       "currency": "CNY",
+       "amount": 86.4
+      },
+      {
+       "currency": "USD",
+       "amount": 12.3
+      },
+      {
+       "currency": "EUR",
+       "amount": 3
+      }
+     ],
+     "failed": 0
+    },
+    "needs": 0,
+    "order": {
+     "cards": [
+      "eur",
+      "openrouter",
+      "deepseek"
+     ],
+     "none": []
+    }
+   }
+  },
+  {
+   "name": "小数加起来只留两位",
+   "providers": [
+    {
+     "id": "a",
+     "local": false,
+     "reader": "deepseek",
+     "balance": {
+      "total": 0.1,
+      "currency": "CNY",
+      "fetchedAt": 1804653300000,
+      "error": null
+     }
+    },
+    {
+     "id": "b",
+     "local": false,
+     "reader": "moonshot",
+     "balance": {
+      "total": 0.2,
+      "currency": "CNY",
+      "fetchedAt": 1804653300000,
+      "error": null
+     }
+    }
+   ],
+   "want": {
+    "title": {
+     "kind": "sum",
+     "sums": [
+      {
+       "currency": "CNY",
+       "amount": 0.3
+      }
+     ],
+     "failed": 0
+    },
+    "needs": 0,
+    "order": {
+     "cards": [
+      "a",
+      "b"
+     ],
+     "none": []
+    }
+   }
+  },
+  {
+   "name": "只有不限额的密钥",
+   "providers": [
+    {
+     "id": "company",
+     "local": false,
+     "reader": "new-api",
+     "balance": {
+      "total": null,
+      "currency": "CNY",
+      "fetchedAt": 1804653300000,
+      "error": null,
+      "unlimited": true
+     }
+    }
+   ],
+   "want": {
+    "title": {
+     "kind": "unlimited",
+     "failed": 0
+    },
+    "needs": 0,
+    "order": {
+     "cards": [
+      "company"
+     ],
+     "none": []
+    }
+   }
+  },
+  {
+   "name": "都还没读过",
+   "providers": [
+    {
+     "id": "a",
+     "local": false,
+     "reader": "deepseek",
+     "balance": null
+    },
+    {
+     "id": "b",
+     "local": false,
+     "reader": "moonshot",
+     "balance": null
+    }
+   ],
+   "want": {
+    "title": {
+     "kind": "reading",
+     "failed": 0
+    },
+    "needs": 0,
+    "order": {
+     "cards": [
+      "a",
+      "b"
+     ],
+     "none": []
+    }
+   }
+  },
+  {
+   "name": "都没读到，也没有旧数",
+   "providers": [
+    {
+     "id": "a",
+     "local": false,
+     "reader": "deepseek",
+     "balance": {
+      "total": null,
+      "currency": "CNY",
+      "fetchedAt": 1804653300000,
+      "error": "Balance request failed (HTTP 502)."
+     }
+    }
+   ],
+   "want": {
+    "title": {
+     "kind": "failed",
+     "failed": 1
+    },
+    "needs": 0,
+    "order": {
+     "cards": [
+      "a"
+     ],
+     "none": []
+    }
+   }
+  },
+  {
+   "name": "只有本机的模型",
+   "providers": [
+    {
+     "id": "local",
+     "local": true,
+     "reader": null,
+     "balance": null
+    }
+   ],
+   "want": {
+    "title": {
+     "kind": "none",
+     "failed": 0
+    },
+    "needs": 0,
+    "order": {
+     "cards": [],
+     "none": []
+    }
+   }
+  },
+  {
+   "name": "一家都没有",
+   "providers": [],
+   "want": {
+    "title": {
+     "kind": "none",
+     "failed": 0
+    },
+    "needs": 0,
+    "order": {
+     "cards": [],
+     "none": []
+    }
+   }
+  }
+ ],
+ "secondTab": [
+  {
+   "last": "quota",
+   "plans": 2,
+   "providers": 0,
+   "want": "quota"
+  },
+  {
+   "last": "quota",
+   "plans": 2,
+   "providers": 3,
+   "want": "quota"
+  },
+  {
+   "last": "quota",
+   "plans": 0,
+   "providers": 3,
+   "want": "balance"
+  },
+  {
+   "last": "quota",
+   "plans": 0,
+   "providers": 0,
+   "want": "quota"
+  },
+  {
+   "last": "balance",
+   "plans": null,
+   "providers": 3,
+   "want": "balance"
+  },
+  {
+   "last": "quota",
+   "plans": null,
+   "providers": 0,
+   "want": "quota"
+  }
+ ],
+ "colors": [
+  {
+   "seen": [
+    "codex",
+    "claude-code",
+    "gemini",
+    "antigravity"
+   ],
+   "want": [
+    {
+     "key": "codex",
+     "color": 1,
+     "agents": [
+      "codex"
+     ]
+    },
+    {
+     "key": "claude",
+     "color": 2,
+     "agents": [
+      "claude-code"
+     ]
+    },
+    {
+     "key": "google",
+     "color": 3,
+     "agents": [
+      "gemini",
+      "antigravity"
+     ]
+    }
+   ]
+  },
+  {
+   "seen": [
+    "codex",
+    "claude-code",
+    "opencode",
+    "qwen",
+    "kimi"
+   ],
+   "want": [
+    {
+     "key": "codex",
+     "color": 1,
+     "agents": [
+      "codex"
+     ]
+    },
+    {
+     "key": "claude",
+     "color": 2,
+     "agents": [
+      "claude-code"
+     ]
+    },
+    {
+     "key": "opencode",
+     "color": 3,
+     "agents": [
+      "opencode"
+     ]
+    },
+    {
+     "key": "qwen",
+     "color": 4,
+     "agents": [
+      "qwen"
+     ]
+    },
+    {
+     "key": "other",
+     "color": 0,
+     "agents": [
+      "kimi"
+     ]
+    }
+   ]
+  },
+  {
+   "seen": [
+    "codex",
+    "claude-code",
+    "gemini",
+    "opencode",
+    "qwen",
+    "kimi"
+   ],
+   "want": [
+    {
+     "key": "codex",
+     "color": 1,
+     "agents": [
+      "codex"
+     ]
+    },
+    {
+     "key": "claude",
+     "color": 2,
+     "agents": [
+      "claude-code"
+     ]
+    },
+    {
+     "key": "google",
+     "color": 3,
+     "agents": [
+      "gemini"
+     ]
+    },
+    {
+     "key": "opencode",
+     "color": 4,
+     "agents": [
+      "opencode"
+     ]
+    },
+    {
+     "key": "other",
+     "color": 0,
+     "agents": [
+      "qwen",
+      "kimi"
+     ]
+    }
+   ]
+  },
+  {
+   "seen": [
+    "opencode"
+   ],
+   "want": [
+    {
+     "key": "opencode",
+     "color": 3,
+     "agents": [
+      "opencode"
+     ]
+    }
+   ]
+  },
+  {
+   "seen": [
+    "antigravity",
+    "opencode"
+   ],
+   "want": [
+    {
+     "key": "google",
+     "color": 3,
+     "agents": [
+      "antigravity"
+     ]
+    },
+    {
+     "key": "opencode",
+     "color": 4,
+     "agents": [
+      "opencode"
+     ]
+    }
+   ]
+  },
+  {
+   "seen": [],
+   "want": []
+  }
+ ]
+}

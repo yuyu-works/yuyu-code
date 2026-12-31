@@ -51,6 +51,7 @@ import { pageOfPlaces, type UsagePlace } from '@renderer/features/usage/merge'
 import {
   dayOf,
   dayTotals,
+  fromCache,
   figures,
   modelRows,
   type WindowChoice,
@@ -85,6 +86,13 @@ const parts = (input: number): TokenParts => ({
   cost: null,
   unpricedTokens: input,
   cacheSaved: 0,
+})
+
+it('counts cache reads over input including writes, independent of generated tokens', () => {
+  expect(
+    fromCache({ ...parts(10), cacheRead: 75, cacheWrite: 15, output: 100, reasoning: 50 }).share,
+  ).toBe(0.75)
+  expect(fromCache({ ...parts(0), output: 40 }).share).toBeNull()
 })
 
 function answer(rows: readonly Used[], params: HostParams<'usage.summary'>): UsageSummary {

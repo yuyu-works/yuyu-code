@@ -59,7 +59,7 @@ export {
 }
 import { isAway, otherHosts, shownHosts, useHostsStore, type OtherHost } from './hosts'
 import { useSettingsStore } from './settings'
-import { THIS_COMPUTER, useViewStore } from './view'
+import { openUsage, THIS_COMPUTER, useViewStore } from './view'
 import type { WindowHost } from './window-host'
 
 /** What the usage page shows; kept while the app runs, back to the defaults on launch. */
@@ -235,6 +235,11 @@ export const useUsageStore = create<UsageStore>()(() => ({
     clearSessionContext(sessionId)
   },
 }))
+
+export function openPlanQuota(): void {
+  setUsageView('quota')
+  openUsage()
+}
 
 /** Switches between the usage statistics view and the plan-quota view, remembering the choice. */
 export function setUsageView(view: UsageViewMode): void {
