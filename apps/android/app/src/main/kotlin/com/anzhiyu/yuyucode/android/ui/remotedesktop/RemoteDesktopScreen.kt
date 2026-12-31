@@ -135,6 +135,7 @@ import com.anzhiyu.yuyucode.android.voice.LocalDesktopPlayback
 import com.anzhiyu.yuyucode.android.voice.VoicePreview
 import com.anzhiyu.yuyucode.android.voice.VoiceRecordingBar
 import com.anzhiyu.yuyucode.android.voice.rememberVoiceInput
+import com.anzhiyu.yuyucode.kit.model.DesktopMouseArea
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopCodec
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
@@ -211,6 +212,7 @@ fun RemoteDesktopScreen(
     var keyboardOpen by remember(host.id) { mutableStateOf(false) }
 
     var viewport by remember(host.id) { mutableStateOf(TrackpadViewportState()) }
+    var mouseOnPicture by remember(host.id) { mutableStateOf(false) }
     var isLocalDragging by remember(host.id) { mutableStateOf(false) }
     var lastTouchEndMs by remember(host.id) { mutableLongStateOf(0L) }
     var stickyModifiers by remember(host.id) { mutableStateOf(StickyModifierState()) }
@@ -225,7 +227,7 @@ fun RemoteDesktopScreen(
             onRemoteCursorUpdate = { cursor ->
                 // What the computer says while a finger moves the pointer, and just after, is where it was.
                 val echo = SystemClock.uptimeMillis() - lastTouchEndMs < CURSOR_ECHO_MS
-                if (!isLocalDragging && !echo) {
+                if (!mouseOnPicture && !isLocalDragging && !echo) {
                     viewport = viewport.withRemoteCursor(
                         x = cursor.x.toFloat(),
                         y = cursor.y.toFloat(),
@@ -485,6 +487,28 @@ fun RemoteDesktopScreen(
         SideEffect { lastShift[0] = shift }
         val videoRect = fittedRect.copy(top = fittedRect.top - shift)
         val latestVideoRect = rememberUpdatedState(videoRect)
+        val mouse = rememberDesktopMouse(
+            input, scroll,
+            area = DesktopMouseArea(
+                videoRect.left / density.density, videoRect.top / density.density,
+                videoRect.width / density.density, videoRect.height / density.density,
+                layout.clear.left, layout.clear.top, layout.clear.right,
+                minOf(layout.clear.bottom, maxHeight.value - covered), session.activeDisplay, isMacHost,
+            ),
+            enabled = canControl && !panelOpen && !voiceShown,
+            viewerId = session.viewerId,
+            display = session.activeDisplayIndex,
+            canControl = { controller.acceptsPointer && !localTouchLocked && !panelOpen && !app.lock.locked.value },
+            viewport = { viewport },
+            show = {
+                viewport = it
+                lastTouchEndMs = SystemClock.uptimeMillis()
+            },
+            armed = { stickyModifiers.activeModifiers() },
+            consume = { stickyModifiers = stickyModifiers.consumeOneShot() },
+        )
+        SideEffect { mouseOnPicture = mouse.overPicture }
+        val showKeys = mouseKeysVisible(mouseKeysShown, mouse.connected)
 
         RemoteDesktopPicture(
             session = session,
@@ -496,7 +520,8 @@ fun RemoteDesktopScreen(
                 hasPicture = session.hasCurrentPicture && session.phase is RemoteDesktopSessionUiState.Phase.Live,
                 mode = touchMode,
                 canControl = canControl,
-                mouseKeysShown = mouseKeysShown,
+                mouseKeysShown = showKeys,
+                mouseOver = mouse.overPicture,
                 hostShowsPointer = session.cursorVisible,
                 pointerInPicture = session.cursorIncluded,
             ),
@@ -506,6 +531,7 @@ fun RemoteDesktopScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .desktopMouse(mouse)
                 .pointerInput(controller) {
                     detectRemoteDesktopGestures(
                         coroutineScope = scope,
@@ -545,7 +571,7 @@ fun RemoteDesktopScreen(
 
             // 2. Mouse keys, out of the way of whatever else opens at the bottom.
             ChromeVisibility(
-                canControl && mouseKeysShown && !panelOpen && !keyboardOpen && !voiceShown,
+                canControl && showKeys && !panelOpen && !keyboardOpen && !voiceShown,
             ) {
                 RemoteDesktopMouseKeys(
                     layout = layout,

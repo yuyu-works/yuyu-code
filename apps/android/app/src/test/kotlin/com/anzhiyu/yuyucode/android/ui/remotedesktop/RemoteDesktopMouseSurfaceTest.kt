@@ -1,0 +1,180 @@
+package com.anzhiyu.yuyucode.android.ui.remotedesktop
+
+import android.app.Application
+import android.os.Looper
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.KeyEvent
+import android.view.MotionEvent
+import androidx.activity.compose.setContent
+import androidx.compose.animation.core.FloatExponentialDecaySpec
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import androidx.fragment.app.FragmentActivity
+import com.anzhiyu.yuyucode.kit.model.DesktopMouseArea
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent.MouseButton
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent.MouseMove
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent.Wheel
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopModifier
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouse.Kind
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseAction.DOWN
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseAction.UP
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseButton.MIDDLE
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseButton.RIGHT
+import com.anzhiyu.yuyucode.kit.model.TrackpadViewportState
+import java.util.concurrent.TimeUnit
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "w600dp-h900dp-mdpi", application = Application::class, manifest = Config.NONE)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class RemoteDesktopMouseSurfaceTest {
+    private val sent = mutableListOf<RemoteDesktopInputEvent>()
+    private var view = TrackpadViewportState()
+    private var origin = Offset.Zero
+    private val allowed = mutableStateOf(true)
+    private lateinit var surface: DesktopMouseSurface
+    private lateinit var activity: FragmentActivity
+    private fun idle(ms: Long = 64) = shadowOf(Looper.getMainLooper()).idleFor(ms, TimeUnit.MILLISECONDS)
+
+    private fun scene(mode: RemoteDesktopTouchMode = RemoteDesktopTouchMode.DIRECT, check: () -> Unit) {
+        val owner = Robolectric.buildActivity(FragmentActivity::class.java).setup()
+        activity = owner.get()
+        try {
+            activity.setContent {
+                val scope = rememberCoroutineScope()
+                val input = remember { RemoteDesktopInput(scope, { true }) { sent += it } }
+                val scroll = remember { RemoteDesktopScroll(FloatExponentialDecaySpec()) }
+                surface = rememberDesktopMouse(
+                    input, scroll, DesktopMouseArea(0f, 0f, 400f, 400f, 0f, 0f, 400f, 400f),
+                    allowed.value, "viewer", 0, { allowed.value }, { view }, { view = it }, { emptyList() }, {},
+                )
+                Box(Modifier.fillMaxSize().onGloballyPositioned { origin = it.positionInWindow() }
+                    .desktopMouse(surface)
+                    .pointerInput(input) {
+                        detectRemoteDesktopGestures(
+                            scope, input, scroll, { mode }, { allowed.value }, { 2f },
+                            { view }, { view = it }, { VideoCanvasRect(0f, 0f, 400f, 400f) },
+                            { null }, { false }, { emptyList() }, {}, {}, {}, {},
+                        )
+                    })
+            }
+            idle(200)
+            check()
+        } finally {
+            owner.close()
+        }
+    }
+
+    private fun dispatch(
+        action: Int, x: Float, mask: Int = 0, meta: Int = 0,
+        tool: Int = MotionEvent.TOOL_TYPE_MOUSE, generic: Boolean = false,
+    ) {
+        val now = SystemClock.uptimeMillis()
+        val props = MotionEvent.PointerProperties().apply { id = 0; toolType = tool }
+        val coords = MotionEvent.PointerCoords().apply {
+            this.x = x + origin.x
+            y = 200f + origin.y
+            if (action == MotionEvent.ACTION_SCROLL) {
+                setAxisValue(MotionEvent.AXIS_VSCROLL, 1f)
+                setAxisValue(MotionEvent.AXIS_HSCROLL, -1f)
+            }
+        }
+        val source = if (tool == MotionEvent.TOOL_TYPE_MOUSE) InputDevice.SOURCE_MOUSE else InputDevice.SOURCE_TOUCHSCREEN
+        val event = MotionEvent.obtain(now, now, action, 1, arrayOf(props), arrayOf(coords), meta, mask,
+            1f, 1f, 2, 0, source, 0)
+        try {
+            when {
+                generic -> assertTrue(surface.buttonEvent(event))
+                action == MotionEvent.ACTION_SCROLL || action == MotionEvent.ACTION_HOVER_MOVE ||
+                    action == MotionEvent.ACTION_HOVER_ENTER -> activity.dispatchGenericMotionEvent(event)
+                else -> activity.dispatchTouchEvent(event)
+            }
+        } finally {
+            event.recycle()
+        }
+        idle()
+    }
+
+    @Test
+    fun composeHoverWheelAndSecondaryDragBypassFingerSpeedAndLongPress() = scene(RemoteDesktopTouchMode.TRACKPAD) {
+        dispatch(MotionEvent.ACTION_HOVER_ENTER, 100f)
+        dispatch(MotionEvent.ACTION_HOVER_MOVE, 300f)
+        assertTrue(surface.overPicture)
+        assertEquals(MouseMove(0.75, 0.5), sent.last())
+        dispatch(MotionEvent.ACTION_SCROLL, 300f)
+        assertEquals(Wheel(-40.0, -40.0, 0.75, 0.5), sent.filterIsInstance<Wheel>().single())
+        dispatch(MotionEvent.ACTION_DOWN, 300f, MotionEvent.BUTTON_SECONDARY, KeyEvent.META_SHIFT_ON)
+        idle(600)
+        dispatch(MotionEvent.ACTION_BUTTON_PRESS, 300f, 6, generic = true)
+        dispatch(MotionEvent.ACTION_BUTTON_RELEASE, 300f, 2, generic = true)
+        dispatch(MotionEvent.ACTION_MOVE, 100f, 2)
+        dispatch(MotionEvent.ACTION_UP, 500f)
+        idle(300)
+        val edges = sent.filterIsInstance<MouseButton>()
+        assertEquals(listOf(RIGHT to DOWN, MIDDLE to DOWN, MIDDLE to UP, RIGHT to UP), edges.map { it.button to it.action })
+        assertEquals(listOf(RemoteDesktopModifier.SHIFT), edges.first().modifiers)
+        assertEquals(0.25f, view.cursorX)
+        assertFalse(surface.overPicture)
+    }
+
+    @Test
+    fun aWaitingFingerCannotClickOrLongPressAtItsOldPosition() = scene {
+        for (duration in listOf(10L, 500L)) {
+            dispatch(MotionEvent.ACTION_DOWN, 100f, tool = MotionEvent.TOOL_TYPE_FINGER)
+            surface.point(Kind.MOVE, 0, 300f, 200f, SystemClock.uptimeMillis())
+            idle(duration)
+            dispatch(MotionEvent.ACTION_UP, 100f, tool = MotionEvent.TOOL_TYPE_FINGER)
+            idle(300)
+            assertEquals(0.75f, view.cursorX)
+            assertTrue(sent.none { it is MouseButton })
+        }
+    }
+
+    @Test
+    fun losingControlAndUnpluggingWhileHeldStopInput() = scene {
+        dispatch(MotionEvent.ACTION_DOWN, 100f, MotionEvent.BUTTON_SECONDARY)
+        assertTrue(surface.connected)
+        surface.removed(2)
+        assertFalse(surface.overPicture)
+        assertEquals(UP, (sent.last() as MouseButton).action)
+        dispatch(MotionEvent.ACTION_UP, 100f)
+        dispatch(MotionEvent.ACTION_DOWN, 100f, MotionEvent.BUTTON_SECONDARY)
+        allowed.value = false
+        idle()
+        dispatch(MotionEvent.ACTION_UP, 100f)
+        dispatch(MotionEvent.ACTION_SCROLL, 100f)
+        assertFalse(surface.overPicture)
+        assertEquals(listOf(DOWN, UP, DOWN, UP), sent.filterIsInstance<MouseButton>().map { it.action })
+        assertTrue(sent.none { it is Wheel })
+    }
+
+    @Test
+    fun onlyBackFromAPointingDeviceBelongsToTheMouse() {
+        for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
+            fun back(source: Int, code: Int = KeyEvent.KEYCODE_BACK) =
+                isDesktopMouseBack(KeyEvent(0, 0, action, code, 0, 0, 0, 0, 0, source))
+            assertTrue(back(InputDevice.SOURCE_MOUSE))
+            assertTrue(back(InputDevice.SOURCE_TOUCHPAD))
+            assertFalse(back(InputDevice.SOURCE_KEYBOARD))
+            assertFalse(back(InputDevice.SOURCE_MOUSE, KeyEvent.KEYCODE_A))
+        }
+    }
+}

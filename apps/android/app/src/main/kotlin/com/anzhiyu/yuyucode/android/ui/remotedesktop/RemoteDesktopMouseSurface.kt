@@ -1,0 +1,324 @@
+package com.anzhiyu.yuyucode.android.ui.remotedesktop
+
+import android.hardware.input.InputManager
+import android.os.Build
+import android.view.InputDevice
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.ViewConfiguration
+import android.view.ViewTreeObserver
+import androidx.activity.compose.LocalActivity
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerEvent
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.isAltPressed
+import androidx.compose.ui.input.pointer.isCtrlPressed
+import androidx.compose.ui.input.pointer.isMetaPressed
+import androidx.compose.ui.input.pointer.isPrimaryPressed
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.isShiftPressed
+import androidx.compose.ui.input.pointer.isTertiaryPressed
+import androidx.compose.ui.input.pointer.motionEventSpy
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.anzhiyu.yuyucode.android.app.MainActivity
+import com.anzhiyu.yuyucode.kit.model.DesktopMouseArea
+import com.anzhiyu.yuyucode.kit.model.DesktopMouseWheel
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopModifier
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouse
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouse.Kind
+import com.anzhiyu.yuyucode.kit.model.TrackpadViewportState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+
+internal fun isDesktopMouseBack(event: KeyEvent): Boolean =
+    event.keyCode == KeyEvent.KEYCODE_BACK &&
+        (event.isFromSource(InputDevice.SOURCE_MOUSE) || event.isFromSource(InputDevice.SOURCE_TOUCHPAD))
+
+/** Lives with the picture, independently of its size, density and the current touch mode. */
+internal class DesktopMouseSurface(
+    private val scope: CoroutineScope,
+    private val input: RemoteDesktopInput,
+    private val scroll: RemoteDesktopScroll,
+    private val allowed: () -> Boolean,
+    private val viewport: () -> TrackpadViewportState,
+    private val show: (TrackpadViewportState) -> Unit,
+    private val armed: () -> List<RemoteDesktopModifier>,
+    private val consume: () -> Unit,
+) {
+    private val mouse get() = input.mouse
+    private var pan: Job? = null
+    private var deviceId: Int? = null
+    private var devices = emptySet<Int>()
+    var connected by mutableStateOf(false)
+        private set
+    var overPicture by mutableStateOf(false)
+        private set
+    var origin = Offset.Zero
+    private var density = 1f
+    private var horizontalDp = 0f
+    private var verticalDp = 0f
+    private var area = DesktopMouseArea(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)
+    private var nativeDevice = 0
+    private var pad = false
+    private var pinch: Float? = null
+    private var swipe: DesktopMouseWheel? = null
+
+    fun layout(next: DesktopMouseArea, scale: Float, config: ViewConfiguration) {
+        if (area != next || density != scale) {
+            mouse.leave()
+            overPicture = false
+            pan?.cancel()
+        }
+        area = next
+        density = scale
+        horizontalDp = config.scaledHorizontalScrollFactor / scale
+        verticalDp = config.scaledVerticalScrollFactor / scale
+    }
+
+    fun devices(ids: Set<Int>) {
+        val active = deviceId
+        if (active != null && active in devices && active !in ids) removed(active)
+        devices = ids
+        connected = devices.isNotEmpty() || deviceId != null
+    }
+
+    fun removed(id: Int) {
+        if (id == deviceId) {
+            stop()
+            deviceId = null
+        }
+        devices = devices - id
+        connected = devices.isNotEmpty() || deviceId != null
+    }
+
+    fun stop() {
+        pan?.cancel()
+        mouse.reset()
+        overPicture = false
+    }
+
+    // Compose 1.8 exposes buttons and keyboard state but not the underlying device or gesture axes.
+    // Read the batch here, never retain a pooled MotionEvent.
+    fun observe(event: MotionEvent) {
+        nativeDevice = event.deviceId
+        pinch = null
+        swipe = null
+        pad = event.isFromSource(InputDevice.SOURCE_TOUCHPAD) ||
+            (event.actionMasked == MotionEvent.ACTION_SCROLL && event.device?.supportsSource(InputDevice.SOURCE_TOUCHPAD) == true)
+        if (Build.VERSION.SDK_INT < 34) return
+        when (event.classification) {
+            MotionEvent.CLASSIFICATION_PINCH -> {
+                val axis = MotionEvent.AXIS_GESTURE_PINCH_SCALE_FACTOR
+                var factor = 1f
+                for (i in 0 until event.historySize) {
+                    factor *= event.getHistoricalAxisValue(axis, i).takeIf { it > 0f } ?: 1f
+                }
+                pinch = factor * (event.getAxisValue(axis).takeIf { it > 0f } ?: 1f)
+            }
+            MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE -> {
+                fun sum(axis: Int): Float {
+                    var distance = event.getAxisValue(axis)
+                    for (i in 0 until event.historySize) distance += event.getHistoricalAxisValue(axis, i)
+                    return distance
+                }
+                swipe = DesktopMouseWheel(
+                    sum(MotionEvent.AXIS_GESTURE_SCROLL_X_DISTANCE), sum(MotionEvent.AXIS_GESTURE_SCROLL_Y_DISTANCE),
+                    1f / density, 1f / density, true,
+                )
+            }
+        }
+    }
+
+    fun pointer(event: PointerEvent) {
+        val change = event.changes.firstOrNull { it.type == PointerType.Mouse } ?: return
+        val cancelled = change.isConsumed && !change.pressed && change.previousPressed
+        change.consume()
+        if (cancelled) return stop()
+        if (deviceId != null && deviceId != nativeDevice) stop()
+        deviceId = nativeDevice
+        connected = true
+        val x = change.position.x / density
+        val y = change.position.y / density
+        val kind = when (event.type) {
+            PointerEventType.Exit -> Kind.EXIT
+            PointerEventType.Enter -> Kind.ENTER
+            PointerEventType.Press, PointerEventType.Release -> Kind.BUTTON
+            PointerEventType.Scroll -> Kind.SCROLL
+            PointerEventType.Move -> Kind.MOVE
+            else -> return
+        }
+        if (kind != Kind.EXIT) pinch?.let { factor ->
+            val view = viewport()
+            if (area.contains(x, y, view)) {
+                scroll.stop()
+                mouse.touch()
+                show(view.applyPinchZoom(factor, (x - area.left) / area.width, (y - area.top) / area.height))
+            }
+            return
+        }
+        val buttons = event.buttons
+        var mask = 0
+        if (buttons.isPrimaryPressed) mask = mask or RemoteDesktopMouse.LEFT
+        if (buttons.isSecondaryPressed) mask = mask or RemoteDesktopMouse.RIGHT
+        if (buttons.isTertiaryPressed) mask = mask or RemoteDesktopMouse.MIDDLE
+        val mods = event.keyboardModifiers
+        val modifiers = externalKeyModifiers(mods.isCtrlPressed, mods.isAltPressed, mods.isShiftPressed, mods.isMetaPressed, area.mac)
+        val wheel = swipe ?: if (kind == Kind.SCROLL) {
+            val delta = change.scrollDelta
+            // Compose already converts the Android vertical axis to positive-down.
+            DesktopMouseWheel(delta.x, delta.y, horizontalDp, verticalDp, pad || delta.x % 1f != 0f || delta.y % 1f != 0f)
+        } else null
+        point(if (wheel != null && kind != Kind.EXIT) Kind.SCROLL else kind, mask, x, y, change.uptimeMillis, modifiers, wheel)
+    }
+
+    // A second button can change without a touch down/up or even a pixel of pointer movement.
+    fun buttonEvent(event: MotionEvent): Boolean {
+        if (!mouse.pressing || event.deviceId != deviceId || event.getToolType(0) != MotionEvent.TOOL_TYPE_MOUSE) return false
+        val mask = when (event.actionMasked) {
+            MotionEvent.ACTION_BUTTON_PRESS -> event.buttonState or event.actionButton
+            MotionEvent.ACTION_BUTTON_RELEASE -> event.buttonState and event.actionButton.inv()
+            else -> return false
+        }
+        val state = event.metaState
+        val modifiers = externalKeyModifiers(
+            state and KeyEvent.META_CTRL_ON != 0, state and KeyEvent.META_ALT_ON != 0,
+            state and KeyEvent.META_SHIFT_ON != 0, state and KeyEvent.META_META_ON != 0, area.mac,
+        )
+        point(Kind.BUTTON, mask, (event.x - origin.x) / density, (event.y - origin.y) / density, event.eventTime, modifiers)
+        return true
+    }
+
+    fun point(
+        kind: Kind, buttons: Int, x: Float, y: Float, time: Long,
+        modifiers: List<RemoteDesktopModifier> = emptyList(), wheel: DesktopMouseWheel? = null,
+    ) {
+        val before = mouse.revision
+        val view = viewport()
+        val next = mouse.handle(kind, buttons, x, y, time, view, area, allowed(), input.takesClicks(),
+            (modifiers + armed()).distinct(), wheel)
+        overPicture = mouse.overPicture
+        if (!overPicture) pan?.cancel()
+        if (before == mouse.revision) return
+        scroll.stop()
+        if (kind == Kind.BUTTON || kind == Kind.SCROLL) consume()
+        if (next != view) show(next)
+        if (next.zoom <= 1f || pan?.isActive == true) return
+        pan = scope.launch {
+            var previous = withFrameNanos { it }
+            while (mouse.pointing && allowed()) {
+                val now = withFrameNanos { it }
+                if (!mouse.pointing || !allowed()) break
+                val current = viewport()
+                val moved = mouse.step(current, area, (now - previous) / 1_000_000_000f)
+                if (moved == current) break
+                show(moved)
+                previous = now
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+internal fun Modifier.desktopMouse(surface: DesktopMouseSurface): Modifier =
+    onGloballyPositioned { surface.origin = it.positionInWindow() }
+        .pointerHoverIcon(if (surface.overPicture) PointerIcon(android.view.PointerIcon.TYPE_NULL) else PointerIcon.Default)
+        .motionEventSpy(surface::observe)
+        .pointerInput(surface) {
+            try {
+                awaitPointerEventScope {
+                    while (true) surface.pointer(awaitPointerEvent(PointerEventPass.Initial))
+                }
+            } finally {
+                surface.stop()
+            }
+        }
+
+@Composable
+internal fun rememberDesktopMouse(
+    input: RemoteDesktopInput, scroll: RemoteDesktopScroll, area: DesktopMouseArea,
+    enabled: Boolean, viewerId: String?, display: Int, canControl: () -> Boolean,
+    viewport: () -> TrackpadViewportState, show: (TrackpadViewportState) -> Unit,
+    armed: () -> List<RemoteDesktopModifier>, consume: () -> Unit,
+): DesktopMouseSurface {
+    val activity = LocalActivity.current as? MainActivity
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val view = LocalView.current
+    val context = LocalContext.current
+    val scale = LocalDensity.current.density
+    val scope = rememberCoroutineScope()
+    val permitted = rememberUpdatedState(canControl)
+    val current = rememberUpdatedState(enabled)
+    val surface = remember(input, lifecycle) {
+        DesktopMouseSurface(scope, input, scroll, {
+            current.value && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && permitted.value()
+        }, viewport, show, armed, consume)
+    }
+    SideEffect { surface.layout(area, scale, ViewConfiguration.get(context)) }
+    DisposableEffect(surface, enabled, viewerId, display) {
+        onDispose { surface.stop() }
+    }
+    DisposableEffect(surface, activity, view) {
+        val devices = context.getSystemService(InputManager::class.java)
+        fun scan() {
+            surface.devices((devices?.inputDeviceIds ?: intArrayOf()).filterTo(mutableSetOf()) { id ->
+                val device = devices?.getInputDevice(id)
+                device != null && !device.isVirtual &&
+                    (device.supportsSource(InputDevice.SOURCE_MOUSE) || device.supportsSource(InputDevice.SOURCE_TOUCHPAD))
+            })
+        }
+        val listener = object : InputManager.InputDeviceListener {
+            override fun onInputDeviceAdded(deviceId: Int) = scan()
+            override fun onInputDeviceChanged(deviceId: Int) = scan()
+            override fun onInputDeviceRemoved(deviceId: Int) {
+                surface.removed(deviceId)
+                scan()
+            }
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> surface.stop()
+                Lifecycle.Event.ON_RESUME -> scan()
+                else -> Unit
+            }
+        }
+        val focus = ViewTreeObserver.OnWindowFocusChangeListener { if (!it) surface.stop() }
+        activity?.desktopMouse = surface
+        view.viewTreeObserver.addOnWindowFocusChangeListener(focus)
+        devices?.registerInputDeviceListener(listener, null)
+        lifecycle.addObserver(observer)
+        scan()
+        onDispose {
+            if (activity != null && activity.desktopMouse === surface) activity.desktopMouse = null
+            view.viewTreeObserver.removeOnWindowFocusChangeListener(focus)
+            lifecycle.removeObserver(observer)
+            devices?.unregisterInputDeviceListener(listener)
+            surface.stop()
+        }
+    }
+    return surface
+}

@@ -4,6 +4,8 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
+import android.view.MotionEvent
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
@@ -52,6 +54,8 @@ import com.anzhiyu.yuyucode.android.theme.SystemBarsFollowTheme
 import com.anzhiyu.yuyucode.android.ui.common.AppOrientationLock
 import com.anzhiyu.yuyucode.android.ui.common.LocalAppLocked
 import com.anzhiyu.yuyucode.android.ui.main.BootClock
+import com.anzhiyu.yuyucode.android.ui.remotedesktop.DesktopMouseSurface
+import com.anzhiyu.yuyucode.android.ui.remotedesktop.isDesktopMouseBack
 import com.anzhiyu.yuyucode.android.ui.settings.createSecureScreenObserver
 import com.anzhiyu.yuyucode.android.voice.LocalDesktopPlayback
 import com.anzhiyu.yuyucode.kit.model.ExternalShortcutDestination
@@ -81,6 +85,18 @@ class MainActivity : AppCompatActivity() {
         const val EXTRA_OPEN_USAGE_HOST_ID = "open_usage_host_id"
         const val EXTRA_OPEN_ROUTINES_HOST_ID = "open_routines_host_id"
         const val EXTRA_OPEN_NEW_SESSION = "open_new_session"
+    }
+
+    internal var desktopMouse: DesktopMouseSurface? = null
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (desktopMouse?.buttonEvent(event) == true) return true
+        return super.dispatchGenericMotionEvent(event)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (desktopMouse != null && isDesktopMouseBack(event)) return true
+        return super.dispatchKeyEvent(event)
     }
 
     private val appModel: AppModel

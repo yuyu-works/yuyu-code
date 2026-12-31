@@ -138,6 +138,8 @@ internal suspend fun PointerInputScope.detectRemoteDesktopGestures(
     val edgeTolerance = 16.dp.toPx()
 
     val taps = RemoteDesktopTaps(input.takesClicks)
+    var revision = input.mouse.revision
+    fun mouseMoved() = revision != input.mouse.revision
     val trackpad = RemoteDesktopTrackpadTouch(taps)
     var aim = TapAim(at = null, modifiers = emptyList())
     var clock: Job? = null
@@ -222,6 +224,7 @@ internal suspend fun PointerInputScope.detectRemoteDesktopGestures(
     }
 
     fun perform(action: RemoteDesktopTouchAction) {
+        if (mouseMoved() && action != RemoteDesktopTouchAction.Release) return
         // An on-screen mouse key that is down drags already, and a click would let go of what it holds.
         val clicksHere = getCanControl() && !input.keyHeld
         val left = RemoteDesktopMouseButton.LEFT
@@ -294,7 +297,14 @@ internal suspend fun PointerInputScope.detectRemoteDesktopGestures(
     }
 
     awaitEachGesture {
-        val firstDown = awaitFirstDown(requireUnconsumed = false)
+        // The mouse modifier handles and consumes physical mouse changes on the initial pass.
+        var firstDown = awaitFirstDown(requireUnconsumed = false)
+        while (firstDown.type == PointerType.Mouse && firstDown.isConsumed) {
+            firstDown = awaitFirstDown(requireUnconsumed = false)
+        }
+        if (mouseMoved()) taps.forget()
+        revision = input.mouse.revision
+        input.mouse.touch()
         // A touch that stops a page is no tap. A mouse clicks what it points at all the same.
         val caught = scroll.stop() && firstDown.type != PointerType.Mouse
         val downPosition = firstDown.position
@@ -400,6 +410,7 @@ internal suspend fun PointerInputScope.detectRemoteDesktopGestures(
         /** No other finger came, so this one does by itself what it has done so far. */
         fun goAhead() {
             waits = false
+            if (mouseMoved()) early.clear()
             val way = early.toList()
             early.clear()
             way.forEach(::moveOneFinger)
@@ -444,7 +455,7 @@ internal suspend fun PointerInputScope.detectRemoteDesktopGestures(
             coroutineScope.launch {
                 delay(LONG_PRESS_MS)
                 goAhead()
-                if (slide != null || multiTouchEntered) return@launch
+                if (slide != null || multiTouchEntered || mouseMoved()) return@launch
                 if (!tapClicks(mode, getCanControl(), input.keyHeld, onPicture)) return@launch
                 click(RemoteDesktopMouseButton.RIGHT, RemoteDesktopMouseAction.CLICK, target)
                 longPressTriggered = true
@@ -457,11 +468,22 @@ internal suspend fun PointerInputScope.detectRemoteDesktopGestures(
         try {
             while (true) {
                 val event = awaitPointerEvent()
-                val pressed = event.changes.filter { it.pressed }
-                val time = event.changes[0].uptimeMillis
+                val fingers = event.changes.filterNot { it.type == PointerType.Mouse && it.isConsumed }
+                if (fingers.isEmpty()) continue
+                val pressed = fingers.filter { it.pressed }
+                val time = fingers[0].uptimeMillis
+                if (mouseMoved()) {
+                    // A lift is not a fresh move. Only a finger that actually moves takes over again.
+                    if (pressed.isEmpty()) break
+                    if (pressed.none { it.positionChanged() }) continue
+                    early.clear()
+                    taps.forget()
+                    revision = input.mouse.revision
+                    input.mouse.touch()
+                }
 
                 // A gesture the system takes over ends with changes that are consumed already.
-                if (pressed.isEmpty() && event.changes.any { it.isConsumed }) break
+                if (pressed.isEmpty() && fingers.any { it.isConsumed }) break
 
                 if (pressed.size < 2 && pair != null) {
                     pair = null
@@ -474,7 +496,7 @@ internal suspend fun PointerInputScope.detectRemoteDesktopGestures(
                 if (pressed.isEmpty()) {
                     longPressJob?.cancel()
                     goAhead()
-                    val lifted = event.changes[0]
+                    val lifted = fingers[0]
                     if (multiTouchEntered) {
                         val tapped = !acted &&
                             time - multiTouchStartTimeMs <= TWO_FINGER_TAP_MS &&
@@ -538,14 +560,14 @@ internal suspend fun PointerInputScope.detectRemoteDesktopGestures(
                         scroll.stop()
                         twoFingers.land(first.position / density, second.position / density, time)
                     }
-                    event.changes.forEach { if (it.positionChanged()) it.consume() }
+                    fingers.forEach { if (it.positionChanged()) it.consume() }
                     continue
                 }
 
                 // Single pointer active
                 if (multiTouchEntered) {
                     // Wait for remaining finger to lift cleanly after a multi-touch gesture.
-                    event.changes.forEach { if (it.positionChanged()) it.consume() }
+                    fingers.forEach { if (it.positionChanged()) it.consume() }
                     continue
                 }
 
