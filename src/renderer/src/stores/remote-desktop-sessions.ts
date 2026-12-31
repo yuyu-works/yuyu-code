@@ -62,6 +62,7 @@ import {
   requestRemoteDesktop,
   subscribeRemoteDesktop,
 } from '@renderer/features/remote-desktop/remote-desktop-client'
+import { waitForRemoteDesktopReturn } from './remote-desktop-return'
 import { togglePrivacy, updatePrivacy } from './remote-desktop-privacy'
 import {
   createEmptySnapshot,
@@ -135,7 +136,7 @@ interface ManagedSession {
   comeback: RemoteDesktopComeback
   /** The picture's line broke, and none has come since. */
   returning: boolean
-  returnTimer: ReturnType<typeof setTimeout> | null
+  cancelReturn: (() => void) | null
   idleTimer: ReturnType<typeof setTimeout> | null
   documentHidden: boolean
   moves: PointerMoves
@@ -359,13 +360,6 @@ function clearIdleTimer(entry: ManagedSession): void {
   if (entry.idleTimer !== null) {
     clearTimeout(entry.idleTimer)
     entry.idleTimer = null
-  }
-}
-
-function clearReturnTimer(entry: ManagedSession): void {
-  if (entry.returnTimer !== null) {
-    clearTimeout(entry.returnTimer)
-    entry.returnTimer = null
   }
 }
 
@@ -849,7 +843,8 @@ function teardownTransport(entry: ManagedSession, notifyRemoteClose: boolean): v
   clearConnectTimer(entry)
   clearWatchdogs(entry)
   clearIdleTimer(entry)
-  clearReturnTimer(entry)
+  entry.cancelReturn?.()
+  entry.cancelReturn = null
   entry.jpeg = null
   entry.openBuffer?.clear()
   entry.openBuffer = null
@@ -894,9 +889,9 @@ function comeBack(entry: ManagedSession): void {
     hostStats: null,
     capabilities: [],
   })
-  entry.returnTimer = setTimeout(() => {
-    startConnection(entry, { automatic: true })
-  }, entry.comeback.nextWait())
+  entry.cancelReturn = waitForRemoteDesktopReturn(entry.hostId, entry.comeback.nextWait(), () =>
+    startConnection(entry, { automatic: true }),
+  )
 }
 
 /** A connection that brought no picture: the next try for one that broke, else the reason. */
@@ -1416,7 +1411,7 @@ function getOrCreateEntry(hostId: string | null, hostName: string): ManagedSessi
     watchdogTimers: [],
     comeback: new RemoteDesktopComeback(),
     returning: false,
-    returnTimer: null,
+    cancelReturn: null,
     idleTimer: null,
     documentHidden: false,
     moves: new PointerMoves(() => transport.monotonicMs()),
@@ -1724,7 +1719,7 @@ export function setRemoteDesktopDocumentHidden(hostId: string | null, hidden: bo
   if (!entry) return
   entry.documentHidden = hidden
   // Somebody looks again: the next try need not wait for its turn.
-  if (!hidden && entry.returnTimer !== null) startConnection(entry, { automatic: true })
+  if (!hidden && entry.cancelReturn) startConnection(entry, { automatic: true })
   if (!entry.snapshot.attached || entry.snapshot.phase !== 'live') return
   if (hidden) {
     releaseEntryInputs(entry)
