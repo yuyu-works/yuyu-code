@@ -4329,6 +4329,53 @@ describe('Remote Desktop full-screen Agent vision mode (caller.kind = agent, #59
     act: null,
   }
 
+  it('rechecks a sleeping agent snapshot in the same turn without waking or sending input', async () => {
+    const h = createAgentHarness()
+    const wakeDisplay = vi.fn(() => true)
+    const inspectDisplayState = vi.fn<() => 'active' | 'asleep'>(() => 'asleep')
+    Object.assign(h.service, { wakeDisplay, inspectDisplayState, wakeRetryDelaysMs: [0] })
+    const open = h.bridge.openViewerStreams.bind(h.bridge)
+    h.bridge.openViewerStreams = async (params) => {
+      const viewer = (await open(params)) as MockViewerHandle
+      const send = viewer.sendControl
+      viewer.sendControl = async (msg) => {
+        await send(msg)
+        if (msg.type !== 'video.requestKeyframe') return
+        viewer.sendControl = send
+        h.bridge.state.displays = []
+        viewer.emitControl({ type: 'notice', code: 'permission_lost', message: '' })
+      }
+      return viewer
+    }
+    const snapshot = () =>
+      h.service.handleAgentCall('local', AGENT_CALLER, 'computer_screen_snapshot', {})
+    try {
+      const interrupted = await snapshot()
+      expect(interrupted.isError).toBe(true)
+      expect(JSON.stringify(interrupted.content)).toMatch(/asleep/i)
+      const handle = [...h.bridge.viewerHandles.values()][0]!
+      h.emitJpegOnKeyframe(handle, 2)
+      h.bridge.state.displays = structuredClone(TEST_DISPLAYS)
+      h.bridge.events.emit('state', structuredClone(h.bridge.state))
+      expect((await snapshot()).isError).toBe(true)
+      inspectDisplayState.mockReturnValue('active')
+      const action = await h.service.handleAgentCall('local', AGENT_CALLER, 'computer_screen_act', {
+        action: 'click',
+        x: 0.4,
+        y: 0.6,
+      })
+      expect(action.isError).toBe(true)
+      const recovered = await snapshot()
+      expect(recovered.structuredContent?.display_index).toBe(0)
+      expect(recovered.content).toContainEqual(expect.objectContaining({ type: 'image' }))
+      expect([...h.bridge.viewerHandles.values()]).toEqual([handle])
+      expect(handle.sentControls.filter((m) => m.type === 'input')).toEqual([])
+      expect(wakeDisplay).not.toHaveBeenCalled()
+    } finally {
+      await h.service.dispose()
+    }
+  })
+
   it('ends an agent frame wait on capture failure without waking the display', async () => {
     const h = createAgentHarness()
     const wakeDisplay = vi.fn(() => true)

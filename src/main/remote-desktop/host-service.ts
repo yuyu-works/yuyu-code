@@ -134,7 +134,7 @@ import type { PrivacyPass } from './privacy-cover'
 import { PrivacyScreen } from './privacy-screen'
 import { RemoteDrag } from './window-drag'
 import { AgentPicture } from './agent-picture'
-import { missingDisplay, NoPicture } from './no-picture'
+import { missingDisplay, NoPicture, snapshotBlock } from './no-picture'
 import { viewerStats, type ClientPortEntry, type RemoteDesktopCaller, type ViewerRecord } from './host-viewer'
 
 export type { RemoteDesktopCaller } from './host-viewer'
@@ -774,8 +774,9 @@ export class RemoteDesktopHostService {
     if (postStartDisallowed) return postStartDisallowed
     if (turnChanged()) return sessionEnded()
 
-    const perms = this.effectivePermissions()
-    if (this.platform === 'darwin' && (!perms.screenRecording || !perms.accessibility)) {
+    const permissionFailure = () => {
+      const perms = this.effectivePermissions()
+      if (this.platform !== 'darwin' || (perms.screenRecording && perms.accessibility)) return
       const missing: string[] = []
       if (!perms.screenRecording) missing.push('Screen Recording')
       if (!perms.accessibility) missing.push(macControlPermission('en'))
@@ -786,36 +787,34 @@ export class RemoteDesktopHostService {
         'os_permission',
       )
     }
-
+    const denied = permissionFailure()
+    if (denied) return denied
     if (this.userHoldsWindow()) return agentWindowBusy()
     if (
       this.platform === 'darwin' &&
       !(parsed.tool === 'computer_screen_act' && parsed.action === 'ask_user')
     ) {
-      const existingSession = this.agentSessions.get(key)
-      const existingViewer = existingSession
-        ? this.viewers.get(existingSession.viewerId)
-        : undefined
-      if (existingViewer?.noPicture?.asleep)
-        return agentFailure('unavailable', 'The display is asleep.')
-      const needsFreshProbe =
-        wasAlreadyRunning && (!existingViewer || existingViewer.closing || existingViewer.paused)
-      const wake = await this.ensureMacDisplaysAwake({ forceProbe: needsFreshProbe })
-      const postWakeDisallowed = beforeOpen()
-      if (postWakeDisallowed) return postWakeDisallowed
-      if (turnChanged()) return sessionEnded()
-      const freshPerms = this.effectivePermissions()
-      if (!freshPerms.screenRecording || !freshPerms.accessibility) {
-        const missing: string[] = []
-        if (!freshPerms.screenRecording) missing.push('Screen Recording')
-        if (!freshPerms.accessibility) missing.push(macControlPermission('en'))
-        return agentFailure(
-          'unavailable',
-          `Remote Desktop on “${hostLabel}” needs ${missing.join(' and ')} permission. Grant it locally on “${hostLabel}” in System Settings first.`,
-          null,
-          'os_permission',
-        )
+      const existing = this.agentSessions.get(key)
+      const existingViewer = existing && this.viewers.get(existing.viewerId)
+      let wake: MacDisplayWakeResult
+      if (existingViewer?.noPicture?.asleep) {
+        // Only a new picture may clear sleep. A passive retry never joins a wake request.
+        const snapshot = parsed.tool === 'computer_screen_snapshot'
+        const reason = await snapshotBlock(snapshot ? this.inspectDisplayState : undefined)
+        if (reason) return agentFailure('unavailable', reason)
+        const fresh = await this.bridge.probe().catch(() => null)
+        if (existingViewer.closing || turnChanged()) return sessionEnded()
+        if (!fresh) return agentFailure('unavailable', 'Could not check the display.')
+        this.pluginState = fresh
+        wake = { displays: fresh.displays, displayState: 'active' }
+      } else {
+        const forceProbe =
+          wasAlreadyRunning && (!existingViewer || existingViewer.closing || existingViewer.paused)
+        wake = await this.ensureMacDisplaysAwake({ forceProbe })
       }
+      const disallowed = beforeOpen() ?? permissionFailure()
+      if (disallowed) return disallowed
+      if (turnChanged()) return sessionEnded()
       if (wake.displays.length === 0) {
         return agentFailure(
           'unavailable',

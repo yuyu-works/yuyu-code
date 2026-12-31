@@ -4,6 +4,13 @@ import type { ViewerRecord } from './host-viewer'
 
 const asleep = 'Host display is asleep and could not be woken.'
 
+export async function snapshotBlock(inspect?: DisplayStateInspector) {
+  const state = inspect ? await Promise.resolve(inspect()).catch(() => 'unknown') : 'asleep'
+  if (state === 'active') return
+  if (state === 'asleep') return 'The display is asleep.'
+  return state === 'none' ? 'No active display is available.' : 'Could not check the display.'
+}
+
 export async function missingDisplay(inspect?: DisplayStateInspector) {
   const state = inspect && (await Promise.resolve(inspect(0)).catch(() => 'unknown'))
   return {
