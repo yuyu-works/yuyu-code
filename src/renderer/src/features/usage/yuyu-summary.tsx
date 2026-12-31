@@ -44,18 +44,17 @@ export function Summary({ items, stats = false }: { items: Account[]; stats?: bo
     .map((k) => y('usagePage.summary', { n: counts[k], label: labels[k] }))
     .join(' · ')
   const accounts = t('limits.accounts', { count: items.length })
-  const details = [
-    stats && accounts,
-    summary,
-    pending && y('usagePage.progress', { n: items.length - pending, total: items.length }),
-  ]
-    .filter(Boolean)
-    .join(' · ')
   return (
     <header className="y-heading">
       <h2>{stats ? t('limits.title') : accounts}</h2>
-      <span className="y-meta" title={details}>
-        {details}
+      <span className="y-meta">
+        {[
+          stats && accounts,
+          summary,
+          pending && y('usagePage.progress', { n: items.length - pending, total: items.length }),
+        ]
+          .filter(Boolean)
+          .join(' · ')}
       </span>
       {stats && items.length >= 17 ? (
         <Legend />

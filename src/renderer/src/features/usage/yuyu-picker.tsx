@@ -45,7 +45,6 @@ export function AgentFilterControl({ cards, agents }: Props) {
         <PopoverTrigger
           className={active ? 'k-u-achip__main' : 'k-u-qpick'}
           aria-label={t('page.agents') + ' ' + title}
-          title={title}
           data-open={open || undefined}
         >
           {first ? (

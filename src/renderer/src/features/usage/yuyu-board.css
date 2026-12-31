@@ -69,7 +69,7 @@
   border-radius: 8px;
   color: var(--thread-faint);
   height: calc(31px * var(--ui-scale));
-  width: min(100%, calc(180px * var(--ui-scale)));
+  width: clamp(110px, 16cqi, 168px);
 }
 .y-find:focus-within {
   outline: 2px solid var(--focus-ring-color);
@@ -88,7 +88,7 @@
   justify-content: flex-end;
   flex-wrap: wrap;
   margin-inline-start: auto;
-  gap: 8px clamp(4px, 1cqi, 10px);
+  gap: 8px 10px;
   min-width: 0;
 }
 .y-toolbar-actions .k-u-key span {
@@ -752,22 +752,8 @@
 .k-u-bar__inner:has(.k-u-bar__range) .k-u-bar__end {
   margin-left: 0;
 }
-/* The desktop title bar has room for one row. Shrink the labels before the controls. */
-.y-usage-title ~ .k-u__top-end {
-  flex-wrap: nowrap;
-}
-.y-usage-title ~ .k-u__top-end > span {
-  min-width: 0;
-}
-.y-usage-title ~ .k-u__top-end :is(.k-u-synced, .k-u-achip__tier) {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
 .k-u__top-end :is(.k-u-qpick, .k-u-achip) {
   max-width: min(190px, 20vw);
-}
-.y-usage-title ~ .k-u__top-end > span > .k-u-qpick {
-  max-width: 100%;
 }
 .y-usage-title {
   flex-shrink: 0;

@@ -19,20 +19,17 @@ import { viewAccount } from './yuyu-names'
 type Props = { a: Account; now: number }
 export function Attention({ a }: { a: Account }) {
   const { t } = useTranslation('usage')
-  if (!a.attention) return null
-  const label =
-    a.attention === 'stopped'
-      ? t('subscription.stopped')
-      : a.attention === 'login'
-        ? t('subscription.loginLabel')
-        : a.days
-          ? t('subscription.soon', { count: a.days })
-          : t('subscription.today')
-  return (
-    <span className="y-tag" data-level={a.attention === 'soon' ? 'warn' : 'bad'} title={label}>
-      {label}
+  return a.attention ? (
+    <span className="y-tag" data-level={a.attention === 'soon' ? 'warn' : 'bad'}>
+      {a.attention === 'stopped'
+        ? t('subscription.stopped')
+        : a.attention === 'login'
+          ? t('subscription.loginLabel')
+          : a.days
+            ? t('subscription.soon', { count: a.days })
+            : t('subscription.today')}
     </span>
-  )
+  ) : null
 }
 export function ResetText({ a, now }: Props) {
   const { t } = useTranslation('yuyu')
