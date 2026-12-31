@@ -2,6 +2,7 @@
 // itself and takes the control over, so the main window lets go only once the new one shows it.
 
 import type { AccountStatus } from './account'
+import { OFFICIAL_INSTANCE_ID, type InstancesSnapshot } from './instances/types'
 import type { Locale } from './locale'
 import type { Platform } from './platform'
 import {
@@ -19,12 +20,26 @@ import type { SettingsFile } from './settings'
 import type { ThemesState } from './themes'
 
 // An unknown account must not share the signed-out user's device-local shortcuts.
-export function shortcutAccountId(status: AccountStatus | null | undefined) {
-  return status?.state === 'signed-in'
-    ? status.account.id
-    : status?.state === 'signed-out'
-      ? null
-      : undefined
+export function shortcutAccountId(
+  status: AccountStatus | null | undefined,
+  sites?: InstancesSnapshot | null,
+) {
+  if (sites === null) return
+  if (sites && sites.activeInstanceId !== OFFICIAL_INSTANCE_ID) {
+    const { activeInstanceId: id, accounts, instances } = sites
+    const site = instances.find((instance) => instance.id === id)
+    const session = accounts[id]
+    if (!site) return
+    if (session?.state === 'signed-out') return JSON.stringify([site.storageKey, null])
+    if (session?.state === 'signed-in' && session.account)
+      return JSON.stringify([site.storageKey, session.account.id])
+    return
+  }
+  if (status?.state === 'signed-out') return null
+  if (status?.state === 'signed-in') {
+    const origin = URL.parse(status.manageUrl)?.origin
+    return origin ? JSON.stringify([origin, status.account.id]) : status.account.id
+  }
 }
 
 /** What a window needs to go on where another one is. */

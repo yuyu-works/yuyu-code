@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useLayoutEffect, useMemo } from 'react'
 import { useStore } from 'zustand'
 import { createStore } from 'zustand/vanilla'
+import { SIGNED_OUT } from '@shared/account'
+import { TEAM_INSTANCES } from '@shared/yuyu/features'
 import type { Platform } from '@shared/platform'
 import { isHostAdminEvent, type HostSettingsPart } from '@shared/remote/host-admin'
 import {
@@ -11,11 +13,21 @@ import {
 import { shortcutAccountId, type ScreenWindowApi } from '@shared/screen-window'
 import { useAccountStore } from '@renderer/stores/account'
 import { hostPlatformById, useHostPlatformsStore } from '@renderer/stores/host-platforms'
+import { useHostsStore } from '@renderer/stores/hosts'
+import { useInstancesStore } from '@renderer/stores/instances'
+import {
+  remoteDesktopSessionKey,
+  useRemoteDesktopSessionsStore,
+} from '@renderer/stores/remote-desktop-sessions'
+import { useViewStore } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { createShortcutList, type ShortcutListState, type ShortcutSource } from './shortcut-edits'
 
 type List = RemoteDesktopShortcut[]
-type ScreenShortcuts = Pick<ScreenWindowApi['screen'], 'shortcuts' | 'shortcutAccount'>
+export type ScreenShortcuts = Pick<
+  ScreenWindowApi['screen'],
+  'shortcuts' | 'shortcutAccount' | 'target'
+>
 const empty = createStore<ShortcutListState>(() => ({}))
 
 function sourceFor(
@@ -51,6 +63,24 @@ function sourceFor(
   }
 }
 
+function ownerOf(
+  status = useAccountStore.getState().status,
+  sites = useInstancesStore.getState().snapshot,
+) {
+  const direct = window.kettu.client === 'web' && !window.kettu.hosted
+  return shortcutAccountId(direct ? SIGNED_OUT : status, TEAM_INSTANCES ? sites : undefined)
+}
+
+function connection(
+  hostId: string | null,
+  hosts = useHostsStore.getState().status?.hosts,
+  primary = useWebHostStore.getState().host,
+) {
+  const host = hostId ? hosts?.find((h) => h.id === hostId && !h.removed) : primary
+  if (host?.connection.state === 'online')
+    return [host.id, host.platform, host.lastOnlineAt, 'addedAt' in host && host.addedAt].join('/')
+}
+
 export function useShortcutSettings(
   open: boolean,
   hostId: string | null,
@@ -58,60 +88,46 @@ export function useShortcutSettings(
   screen: ScreenShortcuts | undefined,
   editing: boolean,
 ) {
-  const webId = useWebHostStore((s) => (hostId === null ? s.host?.id : undefined))
+  const web = hostId === null && window.kettu.client === 'web'
+  const primary = useWebHostStore((s) => (web ? s.host : null))
+  const computer = web ? primary?.id : hostId
   const known = useHostPlatformsStore((s) => hostPlatformById(s, hostId))
-  const target =
-    platform ??
-    known ??
-    (hostId === null && window.kettu.client === 'desktop' ? window.kettu.platform : undefined)
+  const target = platform ?? known ?? (hostId === null && !web ? window.kettu.platform : undefined)
   const os = target && shortcutOS(target)
-  const account = useAccountStore((s) => shortcutAccountId(s.status))
-  const direct = window.kettu.client === 'web' && !window.kettu.hosted
-  const view = editing ? 'editor' : open ? 'menu' : 'closed'
-  const [identity, setIdentity] = useState<{
-    id: string | null | undefined
-    view: string
-    focused: boolean
-  }>()
-  useEffect(() => {
-    if (!screen) return
-    let revision = 0
-    const read = async (focused = false) => {
-      const request = ++revision
-      const id = await screen.shortcutAccount().catch(() => undefined)
-      if (request === revision) setIdentity({ id, view, focused })
-    }
-    void read()
-    const focus = () => void read(true)
-    window.addEventListener('focus', focus)
-    return () => {
-      revision++
-      window.removeEventListener('focus', focus)
-    }
-  }, [screen, view])
-
-  const owner = screen ? identity?.id : direct ? null : account
-  const computer = hostId ?? (window.kettu.client === 'web' ? webId : null)
-  const scope =
-    owner !== undefined && computer !== undefined && os
-      ? JSON.stringify([owner, computer, os])
-      : undefined
-  const list = useMemo(
-    () => (scope && os ? createShortcutList(scope, os, sourceFor(hostId, os, screen)) : undefined),
-    [scope, hostId, os, screen],
+  const sites = useInstancesStore((s) => (TEAM_INSTANCES ? s.snapshot : null))
+  const owner = useAccountStore((s) => (screen ? null : ownerOf(s.status, sites)))
+  const sessionKey = remoteDesktopSessionKey(hostId)
+  const viewer = useRemoteDesktopSessionsStore((s) => s.byKey[sessionKey]?.viewerId)
+  const link = useHostsStore((s) =>
+    !screen && (web || hostId) ? connection(hostId, s.status?.hosts, primary) : null,
   )
+  const list = useMemo(() => {
+    if (!os || !viewer || computer === undefined || owner === undefined || link === undefined)
+      return
+    const key = (id: string | null) => 'rd.shortcuts.' + JSON.stringify([id, computer, os])
+    const scope = screen
+      ? async () => {
+          const [id, bound] = await Promise.all([screen.shortcutAccount(), screen.target()]).catch(
+            () => [] as const,
+          )
+          if (id !== undefined && bound && bound.hostId === hostId && bound.platform === target)
+            return key(id)
+        }
+      : key(owner)
+    // A paused viewer can still finish saving after navigation.
+    function current() {
+      const session = useRemoteDesktopSessionsStore.getState().byKey[sessionKey]
+      if (!session || session.viewerId !== viewer || !['live', 'paused'].includes(session.phase))
+        return false
+      if (screen) return true
+      const { main } = useViewStore.getState()
+      if (main.kind === 'remote-desktop' && main.hostId !== hostId) return false
+      return ownerOf() === owner && (link === null || connection(hostId) === link)
+    }
+    return createShortcutList(os, sourceFor(hostId, os, screen), scope, current)
+  }, [os, viewer, computer, screen, owner, sessionKey, hostId, target, link])
   const state = useStore(list?.store ?? empty)
-  const ready = !screen || identity?.view === view
-  useEffect(() => {
-    if (ready && (open || identity?.focused)) return list?.watch()
-  }, [open, ready, list, identity])
-  useEffect(() => list?.watchPending(), [list])
-  return {
-    os,
-    scope,
-    ...state,
-    items: ready || editing ? state.items : undefined,
-    update: list?.update ?? (() => {}),
-    retry: list?.retry ?? (() => {}),
-  }
+  const editor = !!screen && editing
+  useLayoutEffect(() => list?.watch(open), [open, list, editor])
+  return { os, ...state, update: list?.update ?? (() => {}), reload: list?.reload }
 }

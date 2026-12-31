@@ -31,11 +31,11 @@
     "oldControl": "This computer runs an older version and can’t send shortcuts with ⌃.",
     "recorded": "Recorded {{keys}}",
     "recording": "Recording {{keys}}",
-    "saveNamed": "Couldn’t save the change to “{{name}}”.",
+    "saveError": "Couldn’t save. Try again.",
     "recordHint": "If your computer intercepts a shortcut, use the keys below.",
     "limit": "You can add up to {{count}} shortcuts.",
     "local": "The remote computer uses an older version. Changes are saved on this device.",
-    "loadError": "Couldn’t load shortcuts."
+    "loadError": "Couldn’t load shortcuts. Retry"
   },
   "entry": {
     "open": "Open Remote Desktop",

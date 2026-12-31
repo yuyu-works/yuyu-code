@@ -52,7 +52,7 @@ export function ShortcutMenuItems({
 }) {
   const { t } = useTranslation('remoteDesktop')
   const { t: common } = useTranslation('common')
-  const { os, items, error, retry } = settings
+  const { os, items, error, reload } = settings
   return (
     <>
       <DropdownMenuCheckboxItem
@@ -95,9 +95,9 @@ export function ShortcutMenuItems({
               </DropdownMenuItem>
             )
           })
-        ) : error || !os ? (
-          <DropdownMenuItem closeOnClick={false} onClick={retry} disabled={!os}>
-            {t('shortcuts.loadError')} {os && common('actions.retry')}
+        ) : error === 'read' || !reload ? (
+          <DropdownMenuItem closeOnClick={false} onClick={reload} disabled={!reload}>
+            {t('shortcuts.loadError')}
           </DropdownMenuItem>
         ) : (
           <DropdownMenuItem disabled aria-label={common('loading')}>

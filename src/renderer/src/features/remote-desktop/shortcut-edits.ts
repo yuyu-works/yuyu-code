@@ -1,7 +1,6 @@
 import { createStore } from 'zustand/vanilla'
 import {
   MAX_SHORTCUTS,
-  newShortcutId,
   readRemoteDesktopShortcuts,
   shortcutsFor,
   type RemoteDesktopShortcut,
@@ -13,12 +12,11 @@ type List = RemoteDesktopShortcut[]
 type Edit = { item: RemoteDesktopShortcut } & (
   { kind: 'add' | 'remove' } | { kind: 'move'; target: string; after: boolean }
 )
-type Draft = { id: string; edits: Edit[] }
 export type ShortcutListState = {
   items?: List
   local?: boolean
-  error?: boolean
-  failed?: RemoteDesktopShortcut
+  scope?: string
+  error?: 'read' | 'save'
 }
 
 export type ShortcutSource = {
@@ -45,146 +43,116 @@ function apply(base: List, edits: Edit[]): List {
   return items
 }
 
-function readDraft(key: string, os: ShortcutOS): Draft | undefined {
-  try {
-    const raw = JSON.parse(localStorage.getItem(key) ?? 'null') as Draft | null
-    if (!raw || typeof raw.id !== 'string' || !Array.isArray(raw.edits) || !raw.edits.length) return
-    const edits: Edit[] = []
-    for (const edit of raw.edits) {
-      const item = readRemoteDesktopShortcuts({ [os]: [edit.item] })[os]?.[0]
-      if (!item) return
-      if (
-        edit.kind === 'move' &&
-        typeof edit.target === 'string' &&
-        typeof edit.after === 'boolean'
-      )
-        edits.push({ kind: 'move', item, target: edit.target, after: edit.after })
-      else if (edit.kind === 'add' || edit.kind === 'remove') edits.push({ kind: edit.kind, item })
-      else return
-    }
-    return { id: raw.id, edits }
-  } catch {
-    return
-  }
-}
-
-/** Reads belong to an open menu. A write has a separate lifetime, including after hand-back. */
-export function createShortcutList(scope: string, os: ShortcutOS, source: ShortcutSource) {
-  const key = 'rd.shortcuts.' + scope
-  const pendingKey = 'rd.shortcuts.pending.' + scope
-  let draft = readDraft(pendingKey, os)
-  const store = createStore<ShortcutListState>(() => ({ failed: draft?.edits.at(-1)?.item }))
-  let base: List | undefined
+/** Reads end with the menu. A writer can finish after the viewer has been put away. */
+export function createShortcutList(
+  os: ShortcutOS,
+  source: ShortcutSource,
+  scope: string | (() => Promise<string | undefined>),
+  current: () => boolean,
+) {
+  const store = createStore<ShortcutListState>(() => ({}))
+  const pending: Edit[] = []
+  let base: List = []
   let revision = 0
   let writing: Promise<void> | undefined
 
-  function receive(value: RemoteDesktopShortcuts | undefined) {
-    const local = value === undefined
-    base = local ? readLocal() : shortcutsFor(readRemoteDesktopShortcuts(value), os)
-    store.setState({ items: apply(base, draft?.edits ?? []), local, error: false })
+  function read(value: RemoteDesktopShortcuts | undefined, key: string) {
+    const raw = value ?? JSON.parse(localStorage.getItem(key) ?? '{}')
+    return shortcutsFor(readRemoteDesktopShortcuts(raw), os)
   }
-  function readLocal() {
-    try {
-      return shortcutsFor(
-        readRemoteDesktopShortcuts(JSON.parse(localStorage.getItem(key) ?? '{}')),
-        os,
-      )
-    } catch {
-      return shortcutsFor(undefined, os)
-    }
+
+  function receive(value: RemoteDesktopShortcuts | undefined, key: string, error?: 'save') {
+    base = read(value, key)
+    const items = apply(base, pending)
+    store.setState({ items, scope: key, local: value === undefined, error })
   }
-  async function refresh() {
-    const read = ++revision
-    await writing
-    if (read !== revision) return
+
+  async function reload(error?: 'save') {
+    const request = ++revision
+    const previous = store.getState()
+    store.setState({ error }, true)
+    const key = typeof scope === 'string' ? scope : await scope()
     try {
+      if (!key) throw new Error('Unknown shortcut owner')
+      if (writing) await writing
+      if (request !== revision) return
       const value = await source.get()
-      if (read === revision) receive(value)
+      if (request === revision && current()) receive(value, key, error)
     } catch {
-      if (read === revision) store.setState({ error: true })
+      if (request !== revision) return
+      if (error && current() && key && key === previous.scope)
+        store.setState({ ...previous, items: base, error })
+      else store.setState({ error: 'read' })
     }
   }
-  function watch() {
-    void refresh()
-    const unsubscribe = source.subscribe?.((value) => {
-      if (writing) return void refresh()
-      revision++
-      receive(value)
-    })
+
+  const refresh = () => reload()
+  function watch(open: boolean) {
+    if (open) {
+      void reload()
+      if (typeof scope !== 'string') window.addEventListener('focus', refresh)
+    }
+    const unsubscribe =
+      open &&
+      source.subscribe?.((value) => {
+        if (typeof scope !== 'string' || !current()) return
+        revision++
+        receive(value, scope)
+      })
     return () => {
       revision++
-      unsubscribe?.()
+      // Drop the queue on a switch, even if the user returns before the write completes.
+      if (!current()) pending.length = 0
+      window.removeEventListener('focus', refresh)
+      if (unsubscribe) unsubscribe()
+      store.setState({}, true)
     }
   }
 
-  // The other window can acknowledge a pending change after the user hands the screen back.
-  function watchPending() {
-    const onStorage = (event: StorageEvent) => {
-      if (event.key !== pendingKey || writing) return
-      draft = readDraft(pendingKey, os)
-      store.setState({ failed: draft?.edits.at(-1)?.item })
-      if (base) void refresh()
-    }
-    window.addEventListener('storage', onStorage)
-    return () => window.removeEventListener('storage', onStorage)
-  }
-
-  function persist(next: Draft, replace = false) {
-    try {
-      if (!replace && readDraft(pendingKey, os)?.id !== next.id) return
-      if (next.edits.length) localStorage.setItem(pendingKey, JSON.stringify(next))
-      else localStorage.removeItem(pendingKey)
-    } catch {
-      // Storage may be unavailable. Keep the retry in memory.
-    }
-  }
-
-  function save(edit?: Edit) {
-    if (edit && !base) return
-    if (!edit && (!draft || writing)) return
-    const edits = draft?.edits ?? []
-    if (edit) edits.push(edit)
-    const last = edits.at(-1)
-    if (!last) return
-    revision++
-    // Keep only unacknowledged operations, never a remote settings snapshot.
-    draft = { id: newShortcutId(), edits }
-    persist(draft, true)
-    store.setState({ items: base && apply(base, edits), failed: undefined })
-    const previous = writing
-    const write = async () => {
-      await previous
-      if (!draft) return
-      // Each queued write takes just the prefix ending with its own operation. Earlier
-      // failures remain in that prefix until a successful write acknowledges them.
-      const batch = edits.slice(0, edits.indexOf(last) + 1)
+  async function flush(key: string, local: boolean) {
+    while (pending.length && current()) {
+      const batch = pending.splice(0)
+      const before = base
       try {
-        if (!source.subscribe || !edit) receive(await source.get())
-        if (!base) return
-        const local = store.getState().local
-        const items = apply(local ? readLocal() : base, batch)
-        if (items.length > MAX_SHORTCUTS) throw new Error('Shortcut list is full')
-        if (local) localStorage.setItem(key, JSON.stringify({ [os]: items }))
-        else await source.set(items)
-        base = items
-        edits.splice(0, batch.length)
-        persist(draft)
-        if (!edits.length) draft = undefined
-        store.setState({ items: apply(base, edits), failed: undefined })
+        const standalone = typeof scope !== 'string'
+        const value = standalone ? await source.get() : undefined
+        if (standalone && (await scope()) !== key) {
+          if (store.getState().scope === key) store.setState({ error: 'read' }, true)
+          break
+        }
+        if (!current()) break
+        if (standalone) local = value === undefined
+        const next = apply(standalone || local ? read(value, key) : base, batch)
+        if (next.length > MAX_SHORTCUTS) throw new Error('Shortcut list is full')
+        if (local) {
+          localStorage.setItem(key, JSON.stringify({ [os]: next }))
+          await Promise.resolve()
+        } else await source.set(next)
+        if (base === before) base = next
       } catch {
-        if (edits.at(-1) === last) store.setState({ failed: last.item })
+        // A newer edit already includes this one unless a host update superseded it.
+        if (pending.length && before === base) pending.unshift(...batch)
+        if (!pending.length && current()) {
+          if (store.getState().scope === key) void reload('save')
+          else store.setState({ error: 'save' })
+          return
+        }
       }
+      if (store.getState().scope === key) store.setState({ items: apply(base, pending), local })
     }
-    const promise = write().finally(() => {
-      if (writing === promise) writing = undefined
-    })
-    writing = promise
+    pending.length = 0
   }
-  return {
-    store,
-    watch,
-    watchPending,
-    update: save,
-    retry: () => (draft ? save() : void refresh()),
+
+  function update(edit: Edit) {
+    const { items, scope: key, local } = store.getState()
+    if (!items || !key || !current()) return
+    pending.push(edit)
+    store.setState({ items: apply(items, [edit]), error: undefined })
+    if (!writing)
+      writing = flush(key, !!local).finally(() => {
+        writing = undefined
+      })
   }
+
+  return { store, watch, reload: refresh, update }
 }

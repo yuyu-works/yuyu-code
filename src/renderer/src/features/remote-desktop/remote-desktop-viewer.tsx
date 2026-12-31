@@ -34,7 +34,6 @@ import {
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import type { ScreenWindowApi } from '@shared/screen-window'
 import type { ShortcutKey } from '@shared/remote-desktop-shortcuts'
 import type { Platform } from '@shared/platform'
 import {
@@ -104,9 +103,9 @@ import { ViewerCursor } from './watched-cursor'
 import { ReadOnlyTag } from './read-only-tag'
 import { useRemotePointer } from './remote-pointer'
 import { formatRemoteDesktopViewerError, p2pReasonCopyKey } from './viewer-error'
-import { ShortcutEditor, ShortcutFailure } from './shortcut-editor'
+import { ShortcutEditor } from './shortcut-editor'
 import { ShortcutMenuItems } from './shortcut-menu'
-import { useShortcutSettings } from './shortcut-settings'
+import { useShortcutSettings, type ScreenShortcuts } from './shortcut-settings'
 import { ShortcutAccess } from './shortcut-access'
 import { useSystemKeys } from './use-system-keys'
 import { useViewerBarFold } from './viewer-bar-fold'
@@ -116,7 +115,7 @@ import './remote-desktop-viewer.css'
 export interface RemoteDesktopViewerProps {
   hostId: string | null
   hostPlatform?: Platform
-  screenShortcuts?: Pick<ScreenWindowApi['screen'], 'shortcuts' | 'shortcutAccount'>
+  screenShortcuts?: ScreenShortcuts
   /** The computer's name, in the bar and the messages. */
   name: string
   /** How the computer is reached, until the connection says. */
@@ -925,7 +924,7 @@ export function RemoteDesktopViewer({
     if (displayMenuOpen && (displays.length < 2 || folded.includes('display')))
       setDisplayMenuOpen(false)
     if (qualityMenuOpen && folded.includes('quality')) setQualityMenuOpen(false)
-    if (editing && (!shortcuts.scope || (shortcuts.error && !shortcuts.items))) setEditing(false)
+    if (editing && (!shortcuts.reload || shortcuts.error === 'read')) setEditing(false)
   })
   const anyMenuOpen = localKeys || hudOpen
   const barHidden = fullscreen.active && !fullscreen.barShown && !anyMenuOpen
@@ -1524,7 +1523,11 @@ export function RemoteDesktopViewer({
           </AlertDialog>
         )}
         <div className="k-rd-banners">
-          {!editing && <ShortcutFailure settings={shortcuts} />}
+          {!showEditor && shortcuts.error === 'save' && (
+            <div role="alert" className="k-rd-banner" data-tone="warning">
+              {t('shortcuts.saveError')}
+            </div>
+          )}
           {privacyControl?.warning && (
             <div className="k-rd-banner" data-tone="warning" role="status">
               <span className="k-rd-banner__lead">

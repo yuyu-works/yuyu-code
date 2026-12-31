@@ -234,35 +234,6 @@ function Row({
   )
 }
 
-export function ShortcutFailure({
-  settings,
-  dialog = false,
-}: {
-  settings: ReturnType<typeof useShortcutSettings>
-  dialog?: boolean
-}) {
-  const { t } = useTranslation('remoteDesktop')
-  const { t: common } = useTranslation('common')
-  if (!settings.failed || !settings.os) return null
-  const { name, symbol } = shortcutText(settings.failed, settings.os, t)
-  return (
-    <div
-      role="alert"
-      className={
-        dialog ? 'flex items-center justify-between gap-2 text-destructive' : 'k-rd-banner'
-      }
-      data-tone="warning"
-    >
-      <span className="min-w-0 break-words">
-        {t('shortcuts.saveNamed', { name: name ?? symbol })}
-      </span>
-      <Button variant="outline" size="sm" onClick={settings.retry}>
-        {common('actions.retry')}
-      </Button>
-    </div>
-  )
-}
-
 export function ShortcutEditor({
   settings,
   literal,
@@ -311,7 +282,11 @@ export function ShortcutEditor({
           </DialogTitle>
         </DialogHeader>
         {local && <p className="text-small text-muted-foreground">{t('shortcuts.local')}</p>}
-        <ShortcutFailure settings={settings} dialog />
+        {settings.error === 'save' && (
+          <p role="alert" className="text-small text-destructive">
+            {t('shortcuts.saveError')}
+          </p>
+        )}
         {full && (
           <p className="text-small text-muted-foreground">
             {t('shortcuts.limit', { count: MAX_SHORTCUTS })}

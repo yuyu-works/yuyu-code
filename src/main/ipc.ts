@@ -3235,10 +3235,12 @@ export function registerIpcHandlers({
   handle('remote-desktop:open-accessibility', 0, () =>
     requestMacPermission({ permission: 'accessibility', both: false }),
   )
-  registerScreenWindowIpc(handle, on, screenWindows, hostSessions, () => {
+  const screenUser = () => {
     const value = account.status()
     return hosted?.status(value) ?? value
-  })
+  }
+  const sites = TEAM_INSTANCES ? () => instances?.snapshot() ?? null : undefined
+  registerScreenWindowIpc(handle, on, screenWindows, hostSessions, screenUser, sites)
   on('host-sessions:connect', (event) => {
     hostSessions.connect(event.sender)
     remoteHost.connectWindowEvents(event.sender)

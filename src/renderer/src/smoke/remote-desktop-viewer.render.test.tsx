@@ -3,9 +3,11 @@ import { PictureInPictureExitIcon } from '@hugeicons/core-free-icons'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { hostSettingsPart } from '@shared/remote/host-admin'
+import type { ScreenHandover } from '@shared/screen-window'
 import { SIGNED_OUT, type AccountStatus } from '@shared/account'
 import { useWebHostStore, type WebHost } from '@renderer/stores/web-host'
 import { useAccountStore } from '@renderer/stores/account'
+import { useHostsStore } from '@renderer/stores/hosts'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { WebSettings } from '@renderer/web/settings'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
@@ -25,6 +27,7 @@ import { seedStores, settle } from './fixtures'
 
 const standalone = vi.hoisted(() => ({
   shortcuts: vi.fn(),
+  target: vi.fn(async () => ({ hostId: 'studio', platform: 'darwin' })),
   shortcutAccount: vi.fn(async (): Promise<string | null | undefined> => null),
   taken: vi.fn(),
   failed: vi.fn(),
@@ -56,6 +59,7 @@ function mockShortcutHost(shortcuts?: object) {
 
 const store = sessions.useRemoteDesktopSessionsStore
 const initial = store.getState()
+const initialMain = view.useViewStore.getState().main
 const key = sessions.remoteDesktopSessionKey('studio')
 type Snapshot = sessions.RemoteDesktopSessionSnapshot
 const button = (name: string | RegExp) => screen.getByRole('button', { name })
@@ -63,7 +67,8 @@ const button = (name: string | RegExp) => screen.getByRole('button', { name })
 beforeEach(() => {
   useAccountStore.setState({ status: SIGNED_OUT })
   standalone.taken.mockClear()
-  standalone.shortcutAccount.mockResolvedValue(null)
+  standalone.shortcuts.mockReset()
+  standalone.shortcutAccount.mockResolvedValue('owner')
   flags.privacy = false
   applyLanguage('en')
   seedStores()
@@ -78,13 +83,16 @@ afterEach(() => {
   vi.restoreAllMocks()
   Object.defineProperty(window, 'kettu', { value: api, configurable: true })
   store.setState(initial, true)
+  view.useViewStore.setState({ main: initialMain })
   useWebHostStore.setState({ host: null })
   applyLanguage('en')
 })
 
 function mount(update: Partial<Snapshot> = {}, props: Partial<RemoteDesktopViewerProps> = {}) {
+  const host = props.hostId === undefined ? 'studio' : props.hostId
+  const id = sessions.remoteDesktopSessionKey(host)
   const snapshot: Snapshot = {
-    ...createEmptySnapshot(key, 'studio', 'Studio', 'jpeg'),
+    ...createEmptySnapshot(id, host, props.name ?? 'Studio', 'jpeg'),
     phase: 'live',
     attached: true,
     hasFirstFrame: true,
@@ -94,7 +102,7 @@ function mount(update: Partial<Snapshot> = {}, props: Partial<RemoteDesktopViewe
     routeKind: 'p2p',
     ...update,
   }
-  store.setState({ byKey: { [key]: snapshot } })
+  store.setState({ byKey: { [id]: snapshot } })
   return render(
     <TooltipProvider>
       <RemoteDesktopViewer hostId="studio" name="Studio" routeKind="relay" {...props} />
@@ -313,6 +321,11 @@ it('commits composed text once and discards an unfinished word on a display chan
   expect(send).toHaveBeenCalledTimes(1)
 })
 
+async function click(item: string | HTMLElement) {
+  fireEvent.click(typeof item === 'string' ? button(item) : item)
+  await settle()
+}
+
 async function shortcutMenu() {
   fireEvent.keyDown(document.querySelector('.k-rd-bar-shortcuts')!, { key: 'ArrowDown' })
   await settle()
@@ -334,8 +347,7 @@ it('opens the controlled computer’s list, keeps menu keys local and returns fo
   fireEvent.keyDown(stage, { key: 'a', code: 'KeyA' })
   fireEvent.keyUp(stage, { key: 'a', code: 'KeyA' })
   expect(keyboard).not.toHaveBeenCalled()
-  fireEvent.click(menu.getByText('Switch app'))
-  await settle()
+  await click(menu.getByText('Switch app'))
   expect(send).toHaveBeenCalledWith('studio', { code: 'Tab', modifiers: ['meta'] }, 'mac')
   expect(screen.queryByRole('menu')).toBeNull()
   expect(stage.contains(document.activeElement)).toBe(true)
@@ -363,39 +375,15 @@ it('edits a standalone screen’s own list and tries a chord without recording i
   })
   const send = vi.spyOn(sessions, 'sendRemoteDesktopShortcut').mockReturnValue(undefined)
   const keyboard = vi.spyOn(sessions, 'sendRemoteDesktopKeyEvent').mockReturnValue(true)
-  render(
-    <TooltipProvider>
-      <ScreenRoot
-        target={{
-          hostId: 'studio',
-          hostName: 'Studio',
-          platform: 'darwin',
-          mode: 'control',
-          quality: 'auto',
-          routeKind: 'direct',
-        }}
-      />
-    </TooltipProvider>,
-  )
-  patch({
-    ...createEmptySnapshot(key, 'studio', 'Studio', 'jpeg'),
-    phase: 'live',
-    mode: 'control',
-    hasFirstFrame: true,
-    shortcutFrame: true,
-    viewerId: 'v',
-  })
+  mountScreen()
   drawCurrentCanvas()
   const menu = await shortcutMenu()
   expect(menu.getByText('⌘S')).toBeTruthy()
-  fireEvent.click(menu.getByText('Edit shortcuts…'))
-  await settle()
+  await click(menu.getByText('Edit shortcuts…'))
   const dialog = within(screen.getByRole('dialog'))
-  fireEvent.click(button('Remove Save'))
-  await settle()
+  await click('Remove Save')
   expect(standalone.shortcuts).toHaveBeenLastCalledWith([])
-  fireEvent.click(button('Copy'))
-  await settle()
+  await click('Copy')
   expect(standalone.shortcuts).toHaveBeenLastCalledWith([{ id: 'copy' }])
   fireEvent.click(button('Create shortcut'))
   fireEvent.click(button('⌘'))
@@ -408,8 +396,7 @@ it('edits a standalone screen’s own list and tries a chord without recording i
   expect(keyboard).not.toHaveBeenCalled()
   expect(dialog.getByText('⇧⌘K')).toBeTruthy()
   fireEvent.change(dialog.getByRole('textbox'), { target: { value: 'Commit' } })
-  fireEvent.click(button('Add'))
-  await settle()
+  await click('Add')
   expect(standalone.shortcuts).toHaveBeenLastCalledWith([
     { id: 'copy' },
     {
@@ -421,50 +408,42 @@ it('edits a standalone screen’s own list and tries a chord without recording i
   expect(dialog.getByText('Commit')).toBeTruthy()
 })
 
-it('sends intercepted keys and reorders the primary web host list through WebSettings', async () => {
-  useWebHostStore.setState({ host: { id: 'primary' } as WebHost })
+function webHost(id: string) {
+  const host = { id, account: 'host-owner', connection: { state: 'online', peer: true } } as WebHost
+  act(() => useWebHostStore.setState({ host }))
+}
+
+function mockWeb(part?: ReturnType<typeof hostSettingsPart>) {
+  webHost('primary')
   const web = new WebSettings(null)
-  const part = hostSettingsPart(DEFAULT_SETTINGS)
-  part.remoteDesktop!.shortcuts = { windows: [{ id: 'switchApp' }, { id: 'copy' }] }
   const request = vi.fn().mockResolvedValue(part)
   web.attach({ request, onState: () => () => {}, onAdminEvent: () => () => {} })
-  web.takeHost(part)
+  web.takeHost(part ?? hostSettingsPart(DEFAULT_SETTINGS))
+  const getShortcuts = vi.fn(async () => part && (await web.get()).remoteDesktop.shortcuts)
   Object.defineProperty(window, 'kettu', {
     value: Object.assign(Object.create(api), {
       client: 'web',
+      hosted: !part,
       settings: web,
-      remoteDesktop: { getShortcuts: async () => (await web.get()).remoteDesktop.shortcuts },
+      remoteDesktop: { getShortcuts },
     }),
     configurable: true,
   })
+  return { web, request, getShortcuts }
+}
+
+it('sends intercepted keys and reorders the primary web host list through WebSettings', async () => {
+  const part = hostSettingsPart(DEFAULT_SETTINGS)
+  part.remoteDesktop!.shortcuts = { windows: [{ id: 'switchApp' }, { id: 'copy' }] }
+  const { web, request } = mockWeb(part)
   const send = vi.spyOn(sessions, 'sendRemoteDesktopShortcut').mockReturnValue(undefined)
-  const self = sessions.remoteDesktopSessionKey(null)
-  store.setState({
-    byKey: {
-      [self]: {
-        ...createEmptySnapshot(self, null, 'Studio', 'jpeg'),
-        phase: 'live',
-        attached: true,
-        hasFirstFrame: true,
-        shortcutFrame: true,
-        viewerId: 'web',
-        mode: 'control',
-      },
-    },
-  })
-  render(
-    <TooltipProvider>
-      <RemoteDesktopViewer hostId={null} name="Studio" hostPlatform="win32" routeKind="direct" />
-    </TooltipProvider>,
-  )
+  mount({ viewerId: 'web' }, { hostId: null, hostPlatform: 'win32', routeKind: 'direct' })
   drawCurrentCanvas()
   const menu = await shortcutMenu()
   expect(menu.getByText('Alt+Tab')).toBeTruthy()
-  fireEvent.click(menu.getByText('Switch app'))
-  await settle()
+  await click(menu.getByText('Switch app'))
   expect(send).toHaveBeenCalledWith(null, { code: 'Tab', modifiers: ['alt'] }, 'windows')
-  fireEvent.click((await shortcutMenu()).getByText('Edit shortcuts…'))
-  await settle()
+  await editList()
   fireEvent.keyDown(button('Reorder Copy'), { key: 'ArrowUp', altKey: true })
   await settle()
   expect(request).toHaveBeenCalledWith('settings.update', {
@@ -480,58 +459,35 @@ it('keeps edits for an older computer on this device and lets a new host list re
   const request = mockShortcutHost()
   const send = vi.spyOn(sessions, 'sendRemoteDesktopShortcut').mockReturnValue(undefined)
   const legacy = mount({}, { hostPlatform: 'darwin' })
-  try {
-    const menu = await shortcutMenu()
-    fireEvent.click(menu.getByText('Edit shortcuts…'))
-    await settle()
-    fireEvent.click(button('Remove Copy'))
-    fireEvent.click(button('Save'))
-    await settle()
-    expect(request.mock.calls.every(([, method]) => method === 'settings.get')).toBe(true)
-    legacy.unmount()
-    mount({}, { hostPlatform: 'darwin' })
-    drawCurrentCanvas()
-    const next = await shortcutMenu()
-    expect(next.queryByText('Copy')).toBeNull()
-    fireEvent.click(next.getByText('Save'))
-    await settle()
-    expect(send).toHaveBeenCalledWith('studio', { code: 'KeyS', modifiers: ['meta'] }, 'mac')
-    request.mockResolvedValueOnce({ remoteDesktop: { shortcuts: { mac: [{ id: 'paste' }] } } })
-    const upgraded = await shortcutMenu()
-    expect(upgraded.queryByText('Save')).toBeNull()
-    expect(upgraded.getByText('Paste')).toBeTruthy()
-  } finally {
-    localStorage.removeItem('rd.shortcuts.' + JSON.stringify([null, 'studio', 'mac']))
-  }
+  await editList()
+  fireEvent.click(button('Remove Copy'))
+  await click('Save')
+  expect(request.mock.calls.every(([, method]) => method === 'settings.get')).toBe(true)
+  legacy.unmount()
+  mount({}, { hostPlatform: 'darwin' })
+  drawCurrentCanvas()
+  const next = await shortcutMenu()
+  expect(next.queryByText('Copy')).toBeNull()
+  await click(next.getByText('Save'))
+  expect(send).toHaveBeenCalledWith('studio', { code: 'KeyS', modifiers: ['meta'] }, 'mac')
+  request.mockResolvedValueOnce(macFile('paste'))
+  const upgraded = await shortcutMenu()
+  expect(upgraded.queryByText('Save')).toBeNull()
+  expect(upgraded.getByText('Paste')).toBeTruthy()
 })
 
 it('keeps a newer edit while the previous write and its settings event are in flight', async () => {
-  const request = mockShortcutHost({ mac: [] })
+  const { request } = await editMac()
   const delayed = Promise.withResolvers<void>()
-  mount({}, { hostPlatform: 'darwin' })
-  fireEvent.click((await shortcutMenu()).getByText('Edit shortcuts…'))
-  await settle()
-  const changed = vi.mocked(window.kettu.hosts.onSession).mock.lastCall![0]
-  const publish = (items: object[]) =>
-    act(() =>
-      changed('studio', {
-        kind: 'event',
-        event: {
-          type: 'settings.changed',
-          settings: { remoteDesktop: { shortcuts: { mac: items } } },
-        },
-      } as never),
-    )
   const first = [{ id: 'copy' }]
   const second = [...first, { id: 'save' }]
   request
     .mockReturnValueOnce(delayed.promise)
     .mockResolvedValue({ remoteDesktop: { shortcuts: { mac: second } } })
   fireEvent.click(button('Copy'))
-  fireEvent.click(button('Save'))
-  await settle()
+  await click('Save')
   expect(request).toHaveBeenCalledTimes(2)
-  publish(first)
+  publishShortcuts(['copy'])
   expect(button('Remove Save')).toBeTruthy()
   delayed.resolve()
   await settle()
@@ -541,31 +497,33 @@ it('keeps a newer edit while the previous write and its settings event are in fl
       .map(([, , input]) => input.patch.remoteDesktop.shortcuts.mac),
   ).toEqual([first, second])
   expect(button('Remove Save')).toBeTruthy()
-  publish([{ id: 'paste' }])
+  publishShortcuts(['paste'])
   expect(button('Remove Paste')).toBeTruthy()
 })
 
-it('does not open a local copy on a failed read and retries failed writes on the host', async () => {
-  const request = mockShortcutHost({ mac: [] })
-  request.mockRejectedValueOnce(new Error('Disconnected'))
-  mount({}, { hostPlatform: 'darwin' })
-  const menu = await shortcutMenu()
-  expect(menu.queryByText('Copy')).toBeNull()
-  fireEvent.click(menu.getByText(/Retry/))
-  await settle()
-  fireEvent.click(menu.getByText('Edit shortcuts…'))
-  await settle()
-  request.mockRejectedValueOnce(new Error('Unavailable'))
-  fireEvent.click(button('Copy'))
-  await settle()
-  expect(screen.getByRole('alert').textContent).toContain('Couldn’t save the change to “Copy”.')
-  fireEvent.click(button('Retry'))
-  await settle()
-  expect(request).toHaveBeenLastCalledWith('studio', 'settings.update', {
-    patch: { remoteDesktop: { shortcuts: { mac: [{ id: 'copy' }] } } },
-  })
-  expect(screen.queryByRole('alert')).toBeNull()
-})
+it.each([true, false])(
+  'retries only the read and rolls a failed edit back to the host list (can refresh: %s)',
+  async (canRefresh) => {
+    const request = mockShortcutHost({ mac: [] })
+    request.mockRejectedValueOnce(new Error('Disconnected'))
+    mount({}, { hostPlatform: 'darwin' })
+    const menu = await shortcutMenu()
+    expect(menu.queryByText('Copy')).toBeNull()
+    await click(menu.getByText(/Retry/))
+    await click(menu.getByText('Edit shortcuts…'))
+    request.mockRejectedValueOnce(new Error('Unavailable'))
+    if (!canRefresh) request.mockRejectedValueOnce(new Error('Read unavailable'))
+    await click('Copy')
+    expect(screen.getByRole('alert').textContent).toContain('Couldn’t save. Try again.')
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Remove Copy' })).toBeNull()
+    await click('Copy')
+    expect(request).toHaveBeenLastCalledWith('studio', 'settings.update', {
+      patch: macFile('copy'),
+    })
+    expect(screen.queryByRole('alert')).toBeNull()
+  },
+)
 
 function drawCurrentCanvas() {
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
@@ -578,8 +536,7 @@ function drawCurrentCanvas() {
 }
 
 async function editList() {
-  fireEvent.click((await shortcutMenu()).getByText('Edit shortcuts…'))
-  await settle()
+  await click((await shortcutMenu()).getByText('Edit shortcuts…'))
 }
 
 it('blocks unreliable Ctrl chords in both the old Mac menu and Try it', async () => {
@@ -603,8 +560,7 @@ it('blocks unreliable Ctrl chords in both the old Mac menu and Try it', async ()
     'true',
   )
   expect(menu.getAllByText(/older version.*⌃/i).length).toBeGreaterThan(0)
-  fireEvent.click(menu.getByText('Edit shortcuts…'))
-  await settle()
+  await click(menu.getByText('Edit shortcuts…'))
   fireEvent.click(button('Create shortcut'))
   fireEvent.click(button('⌃'))
   fireEvent.click(button('Space'))
@@ -634,8 +590,7 @@ it('waits for the current canvas and disables sending on permission loss even af
   expect(copy.getAttribute('aria-disabled')).not.toBe('true')
   patch({ notice: { code: 'permission_lost', message: '' } })
   expect(copy.getAttribute('aria-disabled')).toBe('true')
-  fireEvent.click(menu.getByText('Edit shortcuts…'))
-  await settle()
+  await click(menu.getByText('Edit shortcuts…'))
   fireEvent.click(button('Create shortcut'))
   fireEvent.click(button('⇥'))
   expect(button('Try it').hasAttribute('disabled')).toBe(true)
@@ -692,119 +647,93 @@ it('announces the recording, blocks a partial replacement and restores the previ
   )
   fireEvent.click(record)
   expect(button('Try it').hasAttribute('disabled')).toBe(true)
-  fireEvent.click(button('Close'))
-  await settle()
+  await click('Close')
   expect(screen.queryByRole('dialog')).toBeNull()
   expect(send).toHaveBeenCalledOnce()
   expect(request.mock.calls.some(([, method]) => method === 'settings.update')).toBe(false)
 })
 
+function account(id?: string | null, manageUrl?: string) {
+  const signedIn = { state: 'signed-in', account: { id }, manageUrl } as AccountStatus
+  const status = id === undefined ? null : id === null ? SIGNED_OUT : signedIn
+  act(() => useAccountStore.setState({ status }))
+}
+
 it('isolates old-host lists across account changes and waits for the signed-in identity', async () => {
   const request = mockShortcutHost()
-  const account = (id: string | null | undefined) =>
-    act(() =>
-      useAccountStore.setState({
-        status:
-          id === undefined
-            ? null
-            : id === null
-              ? SIGNED_OUT
-              : ({ state: 'signed-in', account: { id } } as AccountStatus),
-      }),
-    )
-  account('one')
+  const site = 'https://one.example/account'
+  account('one', site)
   mount({}, { hostPlatform: 'darwin' })
   await editList()
-  fireEvent.click(button('Save'))
-  await settle()
-  fireEvent.click(button('Close'))
-  await settle()
+  await click('Save')
+  await click('Close')
   account(undefined)
   const read = vi.spyOn(Storage.prototype, 'getItem')
   await shortcutMenu()
   expect(read.mock.calls.some(([key]) => key.startsWith('rd.shortcuts.'))).toBe(false)
   expect(screen.queryByText('Save')).toBeNull()
+  account('one', 'https://two.example/account')
+  await settle()
+  expect(screen.queryByText('Save')).toBeNull()
   for (const id of ['two', null, 'one']) {
-    account(id)
+    account(id, site)
     await settle()
     expect(!!screen.queryByText('Save')).toBe(id === 'one')
   }
   expect(request.mock.calls.every(([, method]) => method === 'settings.get')).toBe(true)
 })
 
-function mountScreen() {
-  const result = render(
+function renderScreen(options: Partial<ScreenHandover> = {}) {
+  const target: ScreenHandover = {
+    hostId: 'studio',
+    hostName: 'Studio',
+    mode: 'control',
+    quality: 'auto',
+    routeKind: 'p2p',
+    ...options,
+  }
+  return render(
     <TooltipProvider>
-      <ScreenRoot
-        target={{
-          hostId: 'studio',
-          hostName: 'Studio',
-          platform: 'darwin',
-          mode: 'control',
-          quality: 'auto',
-          routeKind: 'direct',
-        }}
-      />
+      <ScreenRoot target={target} />
     </TooltipProvider>,
   )
+}
+
+async function focusScreen() {
+  fireEvent.focus(window)
+  await settle()
+}
+
+function mountScreen() {
+  const result = renderScreen({ platform: 'darwin', routeKind: 'direct' })
   patch({
     ...createEmptySnapshot(key, 'studio', 'Studio', 'jpeg'),
     phase: 'live',
     mode: 'control',
     hasFirstFrame: true,
+    shortcutFrame: true,
     viewerId: 'v',
   })
   return result
 }
 
 it('partitions the hosted web fallback by the viewer account and the primary computer', async () => {
-  const web = new WebSettings(null)
-  const request = vi.fn()
-  web.attach({ request, onState: () => () => {}, onAdminEvent: () => () => {} })
-  web.takeHost(hostSettingsPart(DEFAULT_SETTINGS))
-  const getShortcuts = vi.fn(async () => undefined)
-  Object.defineProperty(window, 'kettu', {
-    configurable: true,
-    value: Object.assign(Object.create(api), {
-      client: 'web',
-      hosted: true,
-      settings: web,
-      remoteDesktop: { getShortcuts },
-    }),
-  })
-  const identify = (id: string, computer: string) =>
-    act(() => {
-      useAccountStore.setState({ status: { state: 'signed-in', account: { id } } as AccountStatus })
-      useWebHostStore.setState({ host: { id: computer, account: 'host-owner' } as WebHost })
-    })
-  identify('a', 'first')
-  const self = sessions.remoteDesktopSessionKey(null)
-  store.setState({
-    byKey: {
-      [self]: {
-        ...createEmptySnapshot(self, null, 'Old', 'jpeg'),
-        phase: 'live',
-        mode: 'control',
-        attached: true,
-        hasFirstFrame: true,
-        viewerId: 'web',
-      },
-    },
-  })
-  render(
-    <TooltipProvider>
-      <RemoteDesktopViewer hostId={null} name="Old" hostPlatform="darwin" routeKind="direct" />
-    </TooltipProvider>,
+  const { request } = mockWeb()
+  account('a')
+  webHost('first')
+  mount(
+    { viewerId: 'web' },
+    { hostId: null, name: 'Old', hostPlatform: 'darwin', routeKind: 'direct' },
   )
   await editList()
-  fireEvent.click(button('Save'))
-  await settle()
+  await click('Save')
   for (const [id, host] of [
     ['b', 'first'],
     ['a', 'second'],
     ['a', 'first'],
   ]) {
-    identify(id, host)
+    account(id)
+    webHost(host)
     await settle()
     expect(!!screen.queryByRole('button', { name: 'Remove Save' })).toBe(
       id === 'a' && host === 'first',
@@ -813,29 +742,57 @@ it('partitions the hosted web fallback by the viewer account and the primary com
   expect(request).not.toHaveBeenCalled()
 })
 
-it('keeps the third rapid edit when two earlier writes succeed before it fails', async () => {
-  const request = mockShortcutHost({ mac: [] })
-  mount({}, { hostPlatform: 'darwin' })
+it.each(['desktop', 'web'])(
+  'keeps the list closed for editing until a fresh read or a successful read retry on %s',
+  async (client) => {
+    const web = client === 'web'
+    const part = hostSettingsPart(DEFAULT_SETTINGS)
+    part.remoteDesktop!.shortcuts = { mac: [{ id: 'copy' }] }
+    const primary = web ? mockWeb(part) : undefined
+    const request = primary?.request ?? mockShortcutHost(part.remoteDesktop!.shortcuts)
+    mount({}, { hostPlatform: 'darwin', hostId: web ? null : 'studio' })
+    await editList()
+    await click('Close')
+    const read = Promise.withResolvers<never>()
+    if (primary) {
+      primary.getShortcuts.mockReturnValueOnce(read.promise)
+      const newer = structuredClone(part)
+      newer.remoteDesktop!.shortcuts = { mac: [{ id: 'copy' }, { id: 'save' }] }
+      primary.web.takeHost(newer)
+    } else request.mockReturnValueOnce(read.promise).mockResolvedValue(macFile('copy', 'save'))
+    const menu = await shortcutMenu()
+    const edit = menu.getByText('Edit shortcuts…')
+    expect(edit.getAttribute('aria-disabled')).toBe('true')
+    expect(menu.queryByText('Copy')).toBeNull()
+    await act(async () => read.reject(new Error('Disconnected')))
+    expect(edit.getAttribute('aria-disabled')).toBe('true')
+    await click(menu.getByText(/Retry/))
+    await click(edit)
+    await click('Undo')
+    expect(writes(request)).toEqual([['copy', 'save', 'undo']])
+  },
+)
+
+function macFile(...ids: string[]) {
+  return { remoteDesktop: { shortcuts: { mac: ids.map((id) => ({ id })) } } }
+}
+
+async function editMac(...ids: string[]) {
+  const request = mockShortcutHost(macFile(...ids).remoteDesktop.shortcuts)
+  const viewer = mount({}, { hostPlatform: 'darwin' })
   await editList()
-  request
-    .mockResolvedValueOnce({})
-    .mockResolvedValueOnce({})
-    .mockRejectedValueOnce(new Error('Offline'))
-  for (const name of ['Copy', 'Save', 'Undo']) fireEvent.click(button(name))
-  await settle()
-  expect(screen.getByRole('alert').textContent).toContain('Undo')
-  request.mockResolvedValueOnce({ remoteDesktop: { shortcuts: { mac: [{ id: 'save' }] } } })
-  fireEvent.click(button('Retry'))
-  await settle()
-  expect(request).toHaveBeenLastCalledWith('studio', 'settings.update', {
-    patch: { remoteDesktop: { shortcuts: { mac: [{ id: 'save' }, { id: 'undo' }] } } },
-  })
-  expect(screen.queryByRole('alert')).toBeNull()
-})
+  return { request, viewer }
+}
+
+function writes(request: ReturnType<typeof mockShortcutHost>) {
+  return request.mock.calls
+    .filter((args) => args.at(-2) === 'settings.update')
+    .map((args) =>
+      args.at(-1).patch.remoteDesktop.shortcuts.mac.map((item: { id: string }) => item.id),
+    )
+}
 
 it('rechecks a standalone identity before reading an old computer on each menu opening', async () => {
-  standalone.shortcuts.mockReset().mockResolvedValue(undefined)
-  standalone.shortcutAccount.mockResolvedValue('owner')
   mountScreen()
   await settle()
   const identity = Promise.withResolvers<string | null>()
@@ -852,24 +809,17 @@ it('rechecks a standalone identity before reading an old computer on each menu o
 
 it('uses the same account for a local list after moving the screen out and back', async () => {
   const request = mockShortcutHost()
-  useAccountStore.setState({
-    status: { state: 'signed-in', account: { id: 'owner' } } as AccountStatus,
-  })
+  account('owner')
   const main = mount({}, { hostPlatform: 'darwin' })
   await editList()
-  fireEvent.click(button('Save'))
-  await settle()
+  await click('Save')
   main.unmount()
-  standalone.shortcutAccount.mockResolvedValue('owner')
-  standalone.shortcuts.mockReset().mockResolvedValue(undefined)
   const own = mountScreen()
   await editList()
   expect(button('Remove Save')).toBeTruthy()
-  fireEvent.click(button('Remove Copy'))
-  await settle()
+  await click('Remove Copy')
   standalone.shortcutAccount.mockResolvedValue('other')
-  fireEvent.focus(window)
-  await settle()
+  await focusScreen()
   expect(button('Remove Copy')).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Remove Save' })).toBeNull()
   own.unmount()
@@ -881,62 +831,66 @@ it('uses the same account for a local list after moving the screen out and back'
   expect(standalone.shortcuts.mock.calls.every(([items]) => items === undefined)).toBe(true)
 })
 
-it('recovers an unacknowledged custom chord on remount and ignores a stale failure after retry', async () => {
+it.each(['account', 'computer', 'platform'])(
+  'hides the standalone list during account verification and rechecks %s after the pre-write read',
+  async (change) => {
+    standalone.shortcuts.mockResolvedValue({ mac: [{ id: 'copy' }] })
+    standalone.shortcutAccount.mockResolvedValue('one')
+    mountScreen()
+    await editList()
+    const owner = Promise.withResolvers<string>()
+    standalone.shortcutAccount.mockReturnValueOnce(owner.promise)
+    await focusScreen()
+    expect(screen.queryByRole('button', { name: 'Remove Copy' })).toBeNull()
+    await act(async () => owner.resolve('one'))
+    await settle()
+    const read = Promise.withResolvers<object>()
+    standalone.shortcuts.mockReturnValueOnce(read.promise)
+    await click('Remove Copy')
+    if (change === 'account') standalone.shortcutAccount.mockResolvedValue('two')
+    else
+      standalone.target.mockResolvedValueOnce({
+        hostId: change === 'computer' ? 'different' : 'studio',
+        platform: change === 'platform' ? 'win32' : 'darwin',
+      })
+    await act(async () => read.resolve({ mac: [{ id: 'copy' }] }))
+    await settle()
+    expect(standalone.shortcuts.mock.calls.every(([items]) => items === undefined)).toBe(true)
+    expect(screen.queryByRole('dialog')).toBeNull()
+  },
+)
+
+it('never replays an acknowledged edit after remounting in the same window', async () => {
   const gate = Promise.withResolvers<void>()
-  standalone.shortcuts.mockImplementation(async (items?: unknown[]) =>
-    items ? gate.promise : { mac: [] },
-  )
-  const own = mountScreen()
+  const { request, viewer: first } = await editMac('copy')
+  request.mockReturnValueOnce(gate.promise)
+  await click('Save')
+  first.unmount()
+  mount({}, { hostPlatform: 'darwin' })
   await editList()
-  fireEvent.click(button('Create shortcut'))
-  fireEvent.click(button('⌘'))
-  fireEvent.click(button('⇥'))
-  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Switch safely' } })
-  fireEvent.click(button('Add'))
-  await settle()
-  own.unmount()
-  const request = mockShortcutHost({ mac: [{ id: 'save' }] })
-  mount({}, { hostPlatform: 'darwin' })
-  await settle()
-  expect(screen.getByRole('alert').textContent).toContain('Switch safely')
-  fireEvent.click(button('Retry'))
-  await settle()
-  expect(request).toHaveBeenLastCalledWith('studio', 'settings.update', {
-    patch: {
-      remoteDesktop: {
-        shortcuts: {
-          mac: [
-            { id: 'save' },
-            expect.objectContaining({
-              name: 'Switch safely',
-              key: { code: 'Tab', modifiers: ['meta'] },
-            }),
-          ],
-        },
-      },
-    },
-  })
-  await act(async () => gate.reject(new Error('Old window disconnected')))
+  publishShortcuts(['copy', 'save'])
+  expect(button('Remove Save')).toBeTruthy()
+  await act(async () => gate.resolve())
   await settle()
   expect(screen.queryByRole('alert')).toBeNull()
-  cleanup()
-  mount({}, { hostPlatform: 'darwin' })
-  expect(screen.queryByRole('alert')).toBeNull()
+  publishShortcuts(['copy'])
+  await click('Undo')
+  expect(writes(request)).toEqual([
+    ['copy', 'save'],
+    ['copy', 'undo'],
+  ])
 })
 
 it('saves both edits when a newer change follows a delayed failure', async () => {
-  const request = mockShortcutHost({ mac: [] })
   const first = Promise.withResolvers<void>()
-  mount({}, { hostPlatform: 'darwin' })
-  await editList()
+  const { request } = await editMac()
   request.mockReturnValueOnce(first.promise)
   fireEvent.click(button('Copy'))
-  fireEvent.click(button('Save'))
-  await settle()
+  await click('Save')
   await act(async () => first.reject(new Error('First write rejected')))
   await settle()
   expect(request).toHaveBeenLastCalledWith('studio', 'settings.update', {
-    patch: { remoteDesktop: { shortcuts: { mac: [{ id: 'copy' }, { id: 'save' }] } } },
+    patch: macFile('copy', 'save'),
   })
   expect(screen.queryByRole('alert')).toBeNull()
 })
@@ -951,16 +905,13 @@ it('refreshes a standalone editor and applies the change to a fresh list before 
   const menu = await shortcutMenu()
   expect(menu.getByText('Copy')).toBeTruthy()
   saved = [...saved, { id: 'save' }]
-  fireEvent.click(menu.getByText('Edit shortcuts…'))
-  await settle()
+  await click(menu.getByText('Edit shortcuts…'))
   expect(button('Remove Save')).toBeTruthy()
   saved = [...saved, { id: 'paste' }]
-  fireEvent.focus(window)
-  await settle()
+  await focusScreen()
   expect(button('Remove Paste')).toBeTruthy()
   saved = [...saved, { id: 'screenshot' }]
-  fireEvent.click(button('Undo'))
-  await settle()
+  await click('Undo')
   expect(saved.map((item) => item.id)).toEqual(['copy', 'save', 'paste', 'screenshot', 'undo'])
   expect(button('Remove Screenshot')).toBeTruthy()
   saved = saved.filter((item) => item.id !== 'save')
@@ -968,49 +919,100 @@ it('refreshes a standalone editor and applies the change to a fresh list before 
   await settle()
   expect(saved.map((item) => item.id)).toEqual(['copy', 'paste', 'undo', 'screenshot'])
   saved = [{ id: 'selectAll' }, ...saved]
-  fireEvent.click(button('Remove Paste'))
-  await settle()
+  await click('Remove Paste')
   expect(saved.map((item) => item.id)).toEqual(['selectAll', 'copy', 'undo', 'screenshot'])
-  fireEvent.click(button('Close'))
-  await settle()
+  await click('Close')
   const reopened = await shortcutMenu()
   expect(reopened.getByText('Select all')).toBeTruthy()
   expect(reopened.queryByText('Paste')).toBeNull()
 })
 
-it('keeps a named failed edit after closing the editor and retries despite unrelated settings', async () => {
-  const request = mockShortcutHost({ mac: [] })
-  const gate = Promise.withResolvers<void>()
-  mount({}, { hostPlatform: 'darwin' })
-  await editList()
-  request.mockReturnValueOnce(gate.promise)
-  fireEvent.click(button('Save'))
-  fireEvent.click(button('Close'))
+function publishShortcuts(ids: string[]) {
+  const changed = vi.mocked(window.kettu.hosts.onSession).mock.lastCall![0]
+  const event = { type: 'settings.changed', settings: macFile(...ids) }
+  act(() => changed('studio', { kind: 'event', event } as never))
+}
+
+it('drops a failed move before the next edit even when the same row changes elsewhere', async () => {
+  const { request } = await editMac('copy', 'save', 'undo')
+  request
+    .mockRejectedValueOnce(new Error('Offline'))
+    .mockResolvedValueOnce(macFile('copy', 'undo', 'save', 'search'))
+  fireEvent.keyDown(button('Reorder Save'), { key: 'ArrowUp', altKey: true })
   await settle()
+  expect(screen.getByRole('alert')).toBeTruthy()
+  expect(!!screen.queryByRole('button', { name: 'Remove Search' })).toBe(true)
+  publishShortcuts(['copy', 'undo', 'save'])
+  await click('Paste')
+  expect(writes(request)).toEqual([
+    ['save', 'copy', 'undo'],
+    ['copy', 'undo', 'save', 'paste'],
+  ])
+})
+
+it('reports a late failure once and never persists or retries the custom shortcut', async () => {
+  const gate = Promise.withResolvers<void>()
+  const { request } = await editMac()
+  request.mockReturnValueOnce(gate.promise)
+  fireEvent.click(button('Create shortcut'))
+  fireEvent.click(button('⌘'))
+  fireEvent.click(button('⇥'))
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Switch safely' } })
+  fireEvent.click(button('Add'))
+  await click('Close')
   expect(screen.queryByRole('dialog')).toBeNull()
   expect(screen.queryByRole('alert')).toBeNull()
+  expect(Object.keys(localStorage).filter((key) => key.startsWith('rd.shortcuts.'))).toEqual([])
   await act(async () => gate.reject(new Error('Offline')))
   await settle()
-  expect(screen.getByRole('alert').textContent).toContain('Save')
+  expect(screen.getByRole('alert').textContent).toContain('Couldn’t save. Try again.')
   await editList()
-  const changed = vi.mocked(window.kettu.hosts.onSession).mock.lastCall![0]
-  act(() =>
-    changed('studio', {
-      kind: 'event',
-      event: {
-        type: 'settings.changed',
-        settings: { remoteDesktop: { shortcuts: { mac: [] } } },
-      } as never,
-    }),
-  )
-  expect(button('Remove Save')).toBeTruthy()
-  fireEvent.click(button('Retry'))
-  await settle()
-  expect(request).toHaveBeenLastCalledWith('studio', 'settings.update', {
-    patch: { remoteDesktop: { shortcuts: { mac: [{ id: 'save' }] } } },
-  })
+  expect(screen.queryByText('Switch safely')).toBeNull()
   expect(screen.queryByRole('alert')).toBeNull()
+  expect(writes(request)).toHaveLength(1)
 })
+
+it.each(['leave', 'disconnect', 'switch account', 'switch back', 'switch computer', 'unpair'])(
+  'coalesces unsent edits and respects a change of context: %s',
+  async (action) => {
+    const gate = Promise.withResolvers<void>()
+    const { request, viewer } = await editMac()
+    request.mockReturnValueOnce(gate.promise)
+    for (const name of ['Copy', 'Save', 'Undo']) fireEvent.click(button(name))
+    await settle()
+    expect(writes(request)).toEqual([['copy']])
+    publishShortcuts(['copy', 'paste'])
+    if (action === 'leave' || action === 'switch computer') {
+      viewer.unmount()
+      patch({ phase: 'paused', attached: false })
+      if (action === 'switch computer')
+        view.useViewStore.setState({ main: { kind: 'remote-desktop', hostId: 'other' } })
+    } else if (action === 'disconnect') {
+      patch({ phase: 'reconnecting', viewerId: null })
+      patch({ phase: 'live', viewerId: 'next' })
+    } else if (action === 'switch account' || action === 'switch back') {
+      if (action === 'switch back') await click('Close')
+      account('another')
+      if (action === 'switch back') account(null)
+    } else
+      act(() => useHostsStore.setState(({ status }) => ({ status: { ...status!, hosts: [] } })))
+    await act(async () => gate.resolve())
+    await settle()
+    expect(writes(request)).toEqual(
+      action === 'leave' ? [['copy'], ['copy', 'paste', 'save', 'undo']] : [['copy']],
+    )
+  },
+)
+
+const displays = [0, 1].map((index) => ({
+  index,
+  id: index,
+  primary: index === 0,
+  name: String(index),
+  width: 640,
+  height: 480,
+  scaleFactor: 1,
+}))
 
 function typeOnScreen() {
   const input = document.querySelector('textarea')!
@@ -1022,15 +1024,6 @@ function typeOnScreen() {
 
 it('releases the keyboard when the second display disappears with its menu open', async () => {
   const keyboard = vi.spyOn(sessions, 'sendRemoteDesktopKeyEvent').mockReturnValue(true)
-  const displays = [0, 1].map((index) => ({
-    index,
-    id: index,
-    primary: index === 0,
-    name: String(index),
-    width: 640,
-    height: 480,
-    scaleFactor: 1,
-  }))
   mount({ displays })
   typeOnScreen()
   expect(keyboard).toHaveBeenCalledTimes(2)
@@ -1048,20 +1041,16 @@ it('releases the keyboard when the second display disappears with its menu open'
 })
 
 it('releases the keyboard when the standalone editor loses its account', async () => {
-  standalone.shortcuts.mockReset().mockResolvedValue(undefined)
-  standalone.shortcutAccount.mockResolvedValue('owner')
   mountScreen()
   await editList()
   expect(button('Remove Copy')).toBeTruthy()
   standalone.shortcutAccount.mockRejectedValueOnce(new Error('Offline'))
-  fireEvent.focus(window)
-  await settle()
+  await focusScreen()
   expect(screen.queryByRole('dialog')).toBeNull()
   const keyboard = vi.spyOn(sessions, 'sendRemoteDesktopKeyEvent').mockReturnValue(true)
   typeOnScreen()
   expect(keyboard.mock.calls.map(([, action]) => action)).toEqual(['down', 'up'])
-  fireEvent.focus(window)
-  await settle()
+  await focusScreen()
   expect(screen.queryByRole('dialog')).toBeNull()
 })
 
@@ -1079,17 +1068,7 @@ it('keeps the shortcut permission, quality and displays reachable from More with
   vi.spyOn(systemKeys, 'useSystemKeys').mockReturnValue(true)
   const select = vi.spyOn(sessions, 'selectRemoteDesktopDisplay').mockResolvedValue()
   const quality = vi.spyOn(sessions, 'changeRemoteDesktopQuality').mockResolvedValue()
-  mount({
-    displays: [0, 1].map((index) => ({
-      index,
-      id: index,
-      primary: index === 0,
-      name: String(index),
-      width: 640,
-      height: 480,
-      scaleFactor: 1,
-    })),
-  })
+  mount({ displays })
   expect(button(/Allow Accessibility/)).toBeTruthy()
   expect(button('Display')).toBeTruthy()
   expect(button('Quality')).toBeTruthy()
@@ -1244,19 +1223,8 @@ it('retains the painted frame and thumbnail across automatic reconnection', () =
 it('disconnects and reconnects in a standalone window without handing the screen back', () => {
   const disconnect = vi.spyOn(sessions, 'disconnectRemoteDesktopSession').mockReturnValue(undefined)
   const reconnect = vi.spyOn(sessions, 'reconnectRemoteDesktopSession').mockReturnValue(undefined)
-  const target = {
-    hostId: 'studio',
-    hostName: 'Studio',
-    mode: 'control',
-    quality: 'auto',
-    routeKind: 'p2p',
-  } as const
   store.setState({ byKey: { [key]: createEmptySnapshot(key, 'studio', 'Studio', 'jpeg') } })
-  render(
-    <TooltipProvider>
-      <ScreenRoot target={target} />
-    </TooltipProvider>,
-  )
+  renderScreen()
   patch({ phase: 'connecting' })
   patch({ phase: 'live', viewerId: 'first', hasFirstFrame: true })
   expect(standalone.taken).toHaveBeenCalledOnce()
@@ -1275,20 +1243,7 @@ it('disconnects and reconnects in a standalone window without handing the screen
 })
 
 it('carries a read-only choice across windows without taking control from another device', () => {
-  const target = {
-    hostId: 'studio',
-    hostName: 'Studio',
-    mode: 'view',
-    quality: 'auto',
-    routeKind: 'p2p',
-    watchOnly: 'user',
-    replaces: 'previous',
-  } as const
-  render(
-    <TooltipProvider>
-      <ScreenRoot target={target} />
-    </TooltipProvider>,
-  )
+  renderScreen({ mode: 'view', watchOnly: 'user', replaces: 'previous' })
   const options = vi.mocked(sessions.attachRemoteDesktopViewer).mock.lastCall![3]
   expect(options).toMatchObject({ initialMode: 'view', watchOnly: 'user', replaces: 'previous' })
   expect(options).not.toHaveProperty('takeOver', true)

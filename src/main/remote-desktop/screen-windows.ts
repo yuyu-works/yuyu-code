@@ -11,6 +11,7 @@ import {
 } from 'electron'
 import type { IpcInvokeChannel, IpcInvokeResult, IpcSendContract } from '@shared/ipc'
 import type { AccountStatus } from '@shared/account'
+import type { InstancesSnapshot } from '@shared/instances'
 import type { Locale } from '@shared/locale'
 import type { HostSettingsPart } from '@shared/remote/host-admin'
 import { readRemoteDesktopShortcuts, shortcutOS } from '@shared/remote-desktop-shortcuts'
@@ -306,6 +307,7 @@ export function registerScreenWindowIpc(
   screenWindows: ScreenWindows,
   hosts: Pick<HostSessions, 'call'>,
   status: () => AccountStatus,
+  sites?: () => InstancesSnapshot | null,
 ): void {
   handle('screen-windows:list', 0, () => screenWindows.list())
   handle('screen-window:hand-back', 4, (_, host, request, token, cancel) => {
@@ -322,7 +324,7 @@ export function registerScreenWindowIpc(
   handle('screen-window:target', 0, ({ event }) => screenWindows.targetOf(event.sender))
   handle('screen-window:shortcut-account', 0, ({ event }) => {
     if (!screenWindows.targetOf(event.sender)) throw new Error('No screen target')
-    return shortcutAccountId(status())
+    return shortcutAccountId(status(), sites?.())
   })
   handle('screen-window:shortcuts', 1, async ({ event }, items) => {
     const target = screenWindows.targetOf(event.sender)
