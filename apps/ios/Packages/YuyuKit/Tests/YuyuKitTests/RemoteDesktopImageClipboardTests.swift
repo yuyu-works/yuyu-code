@@ -672,6 +672,33 @@ private let png = Data(
     #expect(still ? pixel > 230 : pixel < 25)
   }
 
+  @Test(arguments: [true, false])
+  func truncatedScreenshotCannotBeOfferedAndCanBeRetried(usePNG: Bool) async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    try await host.open()
+    let complete: Data
+    if usePNG {
+      complete = png
+    } else {
+      let photo = try rotatedPhoto(width: 256, height: 128)
+      complete = try await RDClipImage.prepare(photo).1
+    }
+    let cut = Data(complete.dropLast(usePNG ? 12 : 2))
+    let source = try #require(CGImageSourceCreateWithData(cut as CFData, nil))
+    let properties = try #require(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+    #expect(properties[kCGImagePropertyPixelWidth] != nil)
+    host.board.image = cut
+    #expect(host.phone.paste())
+    try await eventually { host.board.imageReads == 1 && (!host.phone.transferring || !host.offers.isEmpty) }
+    #expect(host.offers.isEmpty)
+    #expect(!host.messages.contains { $0["type"] == "clipboard.target" })
+    host.board.image = complete
+    #expect(host.phone.paste())
+    try await eventually { host.offers.last?.value == complete.count }
+    #expect(host.offers.count == 1)
+  }
+
   @Test func recognizesImageReceipts() throws {
     let message = try #require(
       RemoteDesktopHostToViewerControl(json: [

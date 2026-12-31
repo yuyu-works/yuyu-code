@@ -56,10 +56,17 @@ struct RDClipImage: Codable, Equatable, Sendable {
 
   private static func render(_ bytes: Data, outputLimit: Int) throws -> (RDClipImage, Data) {
     let (source, image, orientation, index) = try Self.source(bytes)
-    if image.supported, orientation == 1, CGImageSourceGetCount(source) == 1 {
-      guard bytes.count <= maxBytes else { throw Failure.large }
-      return (image, bytes)
+    let copy = image.supported && orientation == 1 && CGImageSourceGetCount(source) == 1
+    if copy && bytes.count > maxBytes { throw Failure.large }
+    guard CGImageSourceGetStatus(source) == .statusComplete else { throw Failure.invalid }
+    // ImageIO can report dimensions and a complete source from the header alone.
+    // Check the file terminator without decoding another full-size frame.
+    if image.mime == "image/jpeg", !bytes.suffix(2).elementsEqual([0xff, 0xd9]) { throw Failure.invalid }
+    if image.mime == "image/png" {
+      let end = Data([0, 0, 0, 0, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82])
+      guard bytes.range(of: end, options: .backwards) != nil else { throw Failure.invalid }
     }
+    if copy { return (image, bytes) }
     let pixels = Double(image.width) * Double(image.height)
     let scale = min(1, sqrt(Double(maxPixels) / pixels))
     let longest = Double(max(image.width, image.height))
@@ -73,7 +80,9 @@ struct RDClipImage: Codable, Equatable, Sendable {
       kCGImageSourceThumbnailMaxPixelSize: min(side, maxPixels / other),
     ]
     try Task.checkCancellation()
-    guard let frame = CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary) else {
+    guard let frame = CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary),
+      CGImageSourceGetStatusAtIndex(source, index) == .statusComplete
+    else {
       throw Failure.invalid
     }
     let result = Self(kind: "image", mime: "image/jpeg", width: frame.width, height: frame.height)

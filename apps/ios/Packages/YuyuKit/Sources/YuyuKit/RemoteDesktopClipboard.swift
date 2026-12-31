@@ -220,6 +220,7 @@ extension RemoteDesktopClipboardShare {
 
   isolated deinit { disconnect() }
 
+  var transferring: Bool { transfer != nil }
   var connected: Bool { stream != nil }
   var opening: Bool { reader != nil && stream == nil }
   var handlesKeyboardPaste: Bool { images && enabled }
