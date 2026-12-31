@@ -8,13 +8,17 @@ import { GrantAskRow } from '@renderer/features/bots/bot-task-rows'
 import { AddGrantRow } from '@renderer/features/bots/grant-rows'
 import { HeldGrants } from '@renderer/features/bots/held-grants'
 import { SshGrantRow } from '@renderer/features/bots/ssh-grant-rows'
+import { EntryRequestBody } from '@renderer/features/inbox/request-card'
+import requestStyles from '@renderer/features/inbox/request-card-more.css?inline'
+import { entryToInboxItem } from '@renderer/features/inbox/requests-model'
 import { BotChatLevelMenu } from '@renderer/features/session/composer/session-place'
 import { BotTargetAccessEntry } from '@renderer/features/session/entries/bot-target-access-entry'
 import { Confirm as RemotePairingConfirm } from '@renderer/features/settings/remote-pairing'
 import { SettingsDialogContent } from '@renderer/features/settings/settings-dialog'
-import { applyLanguage } from '@renderer/lib/i18n'
+import { applyLanguage, i18n } from '@renderer/lib/i18n'
 import { getProtectedOverlayRoots } from '@renderer/lib/protected-surface'
 import { useBotsStore } from '@renderer/stores/bots'
+import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useSshVaultStore } from '@renderer/stores/ssh-vault'
 import { useThreadsStore } from '@renderer/stores/threads'
@@ -1308,6 +1312,52 @@ describe('Held SSH grants, GrantAskRow full paths, and elevated PendingGrantAsks
       expect(protectedText(), `task row ${reqLevel} permanent`).toMatch(/permanent/i)
     }
   })
+})
+
+it('keeps the end of a read target visible when only the approval title names it', async () => {
+  const item = entryToInboxItem(
+    {
+      kind: 'tool',
+      id: 'read',
+      toolKind: 'read',
+      title: 'Read ' + 'nested-folder/'.repeat(14) + 'final-file.txt',
+      status: 'pending',
+      content: [],
+      locations: [],
+      permissionResult: null,
+      permission: {
+        requestId: 'read-file',
+        options: [{ id: 'once', name: 'Allow', kind: 'allow_once' }],
+      },
+    },
+    useSessionsStore.getState().byId[SESSION]!,
+    1,
+  )!
+  render(
+    <TooltipProvider>
+      <EntryRequestBody
+        item={item}
+        inPopover
+        ts={i18n.getFixedT('en', 'session')}
+        onAnswered={vi.fn()}
+        onEnlargeDecision={vi.fn()}
+        onClose={vi.fn()}
+      />
+    </TooltipProvider>,
+  )
+  await settle()
+  const label = queryInProtected<HTMLElement>('.k-ib-ask__label')[0]!
+  expect(label.textContent).toContain('final-file.txt')
+  const sheet = document.createElement('style')
+  sheet.textContent = requestStyles
+  const root = label.getRootNode()
+  const styles = root instanceof ShadowRoot ? root : document.head
+  styles.append(sheet)
+  try {
+    expect(getComputedStyle(label).overflow).not.toBe('hidden')
+  } finally {
+    sheet.remove()
+  }
 })
 
 it('adds a folder without submitting the surrounding Bot form', async () => {

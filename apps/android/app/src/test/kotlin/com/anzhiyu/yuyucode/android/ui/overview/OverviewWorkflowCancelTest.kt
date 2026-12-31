@@ -377,13 +377,21 @@ class OverviewWorkflowCancelTest {
     }
 
     @Test
-    fun `workflow cancel confirmation strings have bilingual English and Simplified Chinese translations`() {
+    fun `workflow stop confirmation strings have bilingual English and Simplified Chinese translations`() {
         val keys = listOf(
             "Stop",
             "Stop %lld items?",
             "Stopped workflows cannot be resumed. Sessions, worktrees and branches are kept.",
+            "Stop workflow",
+            "Stop %@",
+            "Stop workflow “%@”?",
+            "“%@” stops, and the steps after it are not done. The changed files and every step’s session stay.",
+            "Active steps stop, and the steps after them are not done. The changed files and every step’s session stay.",
             "Keep running",
             "Stopped · %lld",
+            "Workflow stopped",
+            "Stopped “%@”",
+            "Failed to cancel",
         )
 
         YuyuStrings.currentLocale = "en"
@@ -401,6 +409,9 @@ class OverviewWorkflowCancelTest {
         assertEquals("取消 Ship release", YuyuStrings.tf("Cancel %@", "Ship release"))
         assertEquals("取消“Ship release”？", YuyuStrings.tf("Cancel “%@”?", "Ship release"))
         assertEquals("已取消「Ship release」", YuyuStrings.tf("Cancelled \"%@\"", "Ship release"))
+        assertEquals("停止 Ship release", YuyuStrings.tf("Stop %@", "Ship release"))
+        assertEquals("停止工作流「Ship release」？", YuyuStrings.tf("Stop workflow “%@”?", "Ship release"))
+        assertEquals("已停止「Ship release」", YuyuStrings.tf("Stopped “%@”", "Ship release"))
     }
 
     @Test

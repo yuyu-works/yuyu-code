@@ -4,7 +4,13 @@
 
 import { randomId } from '@shared/random-id'
 import type { RemoteDesktopRouteKind } from '@shared/remote-desktop'
-import type { ScreenHandover, ScreenWindowError, ScreenWindowState } from '@shared/screen-window'
+import type {
+  ScreenHandover,
+  ScreenWindowError,
+  ScreenWindowFailure,
+  ScreenWindowLastFrame,
+  ScreenWindowState,
+} from '@shared/screen-window'
 import { toast } from '@renderer/components/ui/toast'
 import {
   connectRemoteDesktopSession,
@@ -20,6 +26,7 @@ import {
 } from './remote-desktop-sessions'
 import { hostPlatformById, useHostPlatformsStore } from './host-platforms'
 import { useScreenWindowsStore } from './screen-window-list'
+import { bindScreenWindowActions } from './screen-windows-init'
 import { openRemoteDesktop, openRemoteDesktopHub, useViewStore } from './view'
 
 /** Whether this client can show a screen in a window of its own. */
@@ -134,7 +141,7 @@ function sessionOf(hostId: string): RemoteDesktopSessionSnapshot | undefined {
   return useRemoteDesktopSessionsStore.getState().byKey[remoteDesktopSessionKey(hostId)]
 }
 
-function receive(list: readonly ScreenWindowState[]): void {
+export function receiveScreenWindows(list: readonly ScreenWindowState[]): void {
   const { windows: before, returning } = useScreenWindowsStore.getState()
   const current = list.filter((w) => {
     if (!keptHosts || keptHosts.has(w.hostId)) return true
@@ -191,7 +198,13 @@ function receive(list: readonly ScreenWindowState[]): void {
   }
 }
 
-function receiveOpenFailed(hostId: string, error: ScreenWindowError): void {
+export function receiveScreenWindowOpenFailed({
+  hostId,
+  requestId,
+  error,
+}: ScreenWindowFailure): void {
+  if (keptHosts && !keptHosts.has(hostId)) return
+  if (requestId && pendingOpens.get(hostId)?.requestId !== requestId) return
   const pending = clearPendingOpen(hostId)
   const session = sessionOf(hostId)
   if (pending?.ownedConnect) {
@@ -207,7 +220,20 @@ function receiveOpenFailed(hostId: string, error: ScreenWindowError): void {
   recordRemoteDesktopConnectError(hostId, pending?.hostName ?? session?.hostName ?? '', error)
 }
 
-/** Follows the windows that show a screen. */
+export function receiveScreenWindowLastFrame({
+  hostId,
+  requestId,
+  dataUrl,
+}: ScreenWindowLastFrame): void {
+  const win = useScreenWindowsStore.getState().windows.find((w) => w.hostId === hostId)
+  if (!win || (requestId && win.requestId !== requestId)) return
+  setRemoteDesktopLastFrame(hostId, win.hostName, dataUrl)
+}
+
+// A viewer can import this module before the first separate window emits an event.
+bindScreenWindowActions({ cancelMove, pruneWindows })
+
+/** Follows the windows synchronously when the transport is already loaded. */
 export function initScreenWindows(): void {
   const api = window.kettu.screenWindows
   if (!api) return
@@ -215,21 +241,13 @@ export function initScreenWindows(): void {
   let changed = false
   api.onChanged((windows) => {
     changed = true
-    receive(windows)
+    receiveScreenWindows(windows)
   })
-  api.onOpenFailed(({ hostId, requestId, error }) => {
-    if (keptHosts && !keptHosts.has(hostId)) return
-    if (requestId && pendingOpens.get(hostId)?.requestId !== requestId) return
-    receiveOpenFailed(hostId, error)
-  })
-  api.onLastFrame(({ hostId, requestId, dataUrl }) => {
-    const win = useScreenWindowsStore.getState().windows.find((w) => w.hostId === hostId)
-    if (!win || (requestId && win.requestId !== requestId)) return
-    setRemoteDesktopLastFrame(hostId, win.hostName, dataUrl)
-  })
+  api.onOpenFailed(receiveScreenWindowOpenFailed)
+  api.onLastFrame(receiveScreenWindowLastFrame)
   api.list().then(
     (windows) => {
-      if (!changed) receive(windows)
+      if (!changed) receiveScreenWindows(windows)
     },
     (error: unknown) => console.error('Could not read the windows that show a screen', error),
   )

@@ -149,9 +149,7 @@ sealed interface WorkflowContinueOutcome {
 
 /**
  * Safely continues an interrupted/stopped workflow task:
- * - For `REOPEN_ROUND` and `RETRIGGER_STEP` (which are not conflict-guarded on the host and would
- *   stop running downstream work if triggered on a stale card), re-reads `tasks.get` first and
- *   sends the RPC only when the interruption kind, step, and round are unchanged.
+ * - Re-read before every action. Two blocked requests can share a step and even a round ID.
  * - For `RETRY_STEP`, treats a host `conflict` error as [WorkflowContinueOutcome.AlreadyContinued]
  *   instead of an error.
  */
@@ -162,33 +160,37 @@ suspend fun HostClient.continueInterruptedWorkflow(
     unsupportedMethods: Set<String> = emptySet(),
     note: String? = null,
     unlimited: Boolean = false,
+    canSend: () -> Boolean = { true },
     requestIdProvider: () -> String = { UUID.randomUUID().toString() },
 ): WorkflowContinueOutcome {
     val action = interruption.continueAction ?: return WorkflowContinueOutcome.MethodUnsupported("")
     val cleanNote = note?.trim()?.ifEmpty { null }
 
-    if (action == WorkflowContinueAction.REOPEN_ROUND || action == WorkflowContinueAction.RETRIGGER_STEP) {
-        val freshView = try {
-            task(interruption.taskId)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            return WorkflowContinueOutcome.Failed(e.message)
-        }
-        val freshInterruption = resolveWorkflowTaskInterruption(
-            summary = freshView.summary,
-            view = freshView,
-            hostVersion = hostVersion,
-            localeKey = localeKey,
-            unsupportedMethods = unsupportedMethods,
-        )
-        val unchanged = freshInterruption != null &&
-            freshInterruption.kind == interruption.kind &&
-            freshInterruption.stepId == interruption.stepId &&
-            freshInterruption.roundId == interruption.roundId
-        if (!unchanged) {
-            return WorkflowContinueOutcome.AlreadyContinued(freshView)
-        }
+    if (!canSend()) return WorkflowContinueOutcome.AlreadyContinued(null)
+    val freshView = try {
+        task(interruption.taskId)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        return WorkflowContinueOutcome.Failed(e.message)
+    }
+    val current = resolveWorkflowTaskInterruption(
+        summary = freshView.summary,
+        view = freshView,
+        hostVersion = hostVersion,
+        localeKey = localeKey,
+        unsupportedMethods = unsupportedMethods,
+        allowStopped = action == WorkflowContinueAction.RETRIGGER_STEP,
+    )
+    if (!canSend()) return WorkflowContinueOutcome.AlreadyContinued(null)
+    if (current == null || current.taskId != interruption.taskId || current.continueAction != action ||
+        current.kind != interruption.kind || current.stepId != interruption.stepId ||
+        current.roundId != interruption.roundId || current.stepSessionId != interruption.stepSessionId ||
+        current.retryNeed != interruption.retryNeed || current.waitingSince != interruption.waitingSince ||
+        current.stuckReason != interruption.stuckReason || current.blockedReason != interruption.blockedReason ||
+        current.circuitBreakerNeed?.copy(elapsedMs = 0.0) != interruption.circuitBreakerNeed?.copy(elapsedMs = 0.0)
+    ) {
+        return WorkflowContinueOutcome.AlreadyContinued(freshView)
     }
 
     return try {

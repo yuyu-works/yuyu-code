@@ -330,10 +330,14 @@ describe('ZCode native model fallback & picker selection (#13488)', () => {
     expect(pick({ bindings, defaultSelection: { ...preferred, providerId: 'gone' } })).toBeNull()
     expect(pick({ bindings: [{ ...first, auto: true }, bound] })).toEqual(fallback)
     expect(pick({ bindings: [{ ...first, auto: true }] })).toBeNull()
-    const retired = { ...model, id: 'retired', missingUpstream: true }
+    const retired = { ...model, source: 'synced' as const, id: 'retired', missingUpstream: true }
     const stale = { bindings: [{ ...first, mainModel: retired.id }, bound] }
     expect(pick(stale, { models: [retired] })).toEqual(fallback)
     expect(pick({ ...stale, defaultSelection: preferred }, { models: [retired] })).toBeNull()
+    expect(pick(stale, { models: [{ ...retired, source: 'custom' }] })).toEqual({
+      providerId: first.providerId,
+      model: retired.id,
+    })
     for (const unavailable of [
       { endpoints: {} },
       { disabled: true },

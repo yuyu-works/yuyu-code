@@ -24,18 +24,28 @@ private const val WF_UI_ID = "sess-wf-ui"
 private const val WF_Q_TASK_ID = "task-demo-workflow-question"
 private const val WF_Q_SESSION_ID = "sess-wf-question"
 private const val WF_Q_TEXT = "Should we keep the existing bottom bar height on compact phones, or collapse labels when font scale exceeds 1.5x?"
+private const val WF_HELD_TASK_ID = "task-demo-workflow-held"
+private const val WF_HELD_ORIGIN_ID = "sess-wf-held-origin"
+private const val WF_HELD_STOPPED_ID = "sess-wf-held-stopped"
+private const val WF_HELD_TALKING_ID = "sess-wf-held-talking"
 
 private fun wfJson(text: String): JsonObject =
     YuyuJson.parseToJsonElement(text.trimIndent()) as JsonObject
 
 /**
- * Registers an interactive interrupted workflow task on the offline demo host (with origin session,
- * completed design step, multi-round stuck backend step, and live running parallel UI step) so
- * mobile tree expansion, interrupted-task recovery, and live round duration can be exercised offline.
+ * Registers interactive workflow tasks on the offline demo host:
+ * 1. An interrupted parallel workflow (`task-demo-workflow-interrupted`) with stuck backend step.
+ * 2. A step-question workflow (`task-demo-workflow-question`).
+ * 3. A user-held workflow (`task-demo-workflow-held`) with `heldByUser: "stopped"` and `"talking"`
+ *    step sessions plus an originating conversation so stop/hold transitions work offline.
  */
 internal fun registerWorkflowDemo(channel: FixtureChannel, nowMs: Double) {
     val lock = Any()
     var apiResumed = false
+    var wfCancelled = false
+    var heldCancelled = false
+    var heldStoppedReleased = false
+    var heldTalkingReleased = false
 
     val originSummary = wfJson(
         """
@@ -144,7 +154,13 @@ internal fun registerWorkflowDemo(channel: FixtureChannel, nowMs: Double) {
     }
 
     fun taskSummaryJson(): JsonObject {
-        val apiState = if (apiResumed) "running" else "error"
+        val status = if (wfCancelled) "cancelled" else "running"
+        val apiState = when {
+            wfCancelled -> "not_reached"
+            apiResumed -> "running"
+            else -> "error"
+        }
+        val uiState = if (wfCancelled) "not_reached" else "running"
         return wfJson(
             """
             {
@@ -153,7 +169,7 @@ internal fun registerWorkflowDemo(channel: FixtureChannel, nowMs: Double) {
               "title": "Ship mobile workflow recovery",
               "workflowId": "wf-feature-parallel",
               "workflowName": "Parallel Feature Flow",
-              "status": "running",
+              "status": "$status",
               "end": null,
               "steps": [
                 {
@@ -178,23 +194,23 @@ internal fun registerWorkflowDemo(channel: FixtureChannel, nowMs: Double) {
                     { "roundId": "rnd-api-2", "n": 2, "sessionId": "$WF_API_R2_ID", "agentId": "codex" }
                   ],
                   "startedAt": ${nowMs - 13 * WF_MINUTE},
-                  "endedAt": null
+                  "endedAt": ${if (wfCancelled) "$nowMs" else "null"}
                 },
                 {
                   "id": "mobile",
                   "name": "Mobile UI",
-                  "state": "running",
+                  "state": "$uiState",
                   "rounds": 1,
                   "agentId": "claude-code",
                   "sessionId": "$WF_UI_ID",
                   "startedAt": ${nowMs - 45 * WF_SECOND},
-                  "endedAt": null
+                  "endedAt": ${if (wfCancelled) "$nowMs" else "null"}
                 }
               ],
               "at": 2,
-              "needsYou": ${!apiResumed},
-              "error": ${!apiResumed},
-              "running": true,
+              "needsYou": ${!wfCancelled && !apiResumed},
+              "error": ${!wfCancelled && !apiResumed},
+              "running": ${!wfCancelled},
               "branch": "feat/workflow-recovery",
               "worktreePath": "$WF_PROJECT/.kettu-worktrees/workflow-recovery",
               "agents": ["claude-code", "codex"],
@@ -202,7 +218,7 @@ internal fun registerWorkflowDemo(channel: FixtureChannel, nowMs: Double) {
               "archivedAt": null,
               "unread": false,
               "createdAt": ${nowMs - 22 * WF_MINUTE},
-              "updatedAt": ${nowMs - 45 * WF_SECOND},
+              "updatedAt": ${if (wfCancelled) nowMs else nowMs - 45 * WF_SECOND},
               "from": { "sessionId": "$WF_ORIGIN_ID" }
             }
             """,
@@ -211,9 +227,14 @@ internal fun registerWorkflowDemo(channel: FixtureChannel, nowMs: Double) {
 
     fun taskViewJson(): JsonObject {
         val summary = taskSummaryJson()
-        val apiRoundState = if (apiResumed) "working" else "stuck"
-        val apiStuck = if (apiResumed) "null" else """{ "reason": "no_report", "detail": "Session stopped before calling report_step." }"""
-        val needsJson = if (apiResumed) {
+        val apiRoundState = when {
+            wfCancelled -> "stopped"
+            apiResumed -> "working"
+            else -> "stuck"
+        }
+        val uiRoundState = if (wfCancelled) "stopped" else "working"
+        val apiStuck = if (wfCancelled || apiResumed) "null" else """{ "reason": "no_report", "detail": "Session stopped before calling report_step." }"""
+        val needsJson = if (wfCancelled || apiResumed) {
             "[]"
         } else {
             """[
@@ -311,14 +332,14 @@ internal fun registerWorkflowDemo(channel: FixtureChannel, nowMs: Double) {
                   "id": "rnd-ui-1",
                   "stepId": "mobile",
                   "n": 1,
-                  "state": "working",
+                  "state": "$uiRoundState",
                   "by": { "agentId": "claude-code" },
                   "pickedBy": { "kind": "agent", "stepId": "design", "roundId": "rnd-design-1", "agentId": "claude-code" },
                   "sessionId": "$WF_UI_ID",
                   "branch": "feat/workflow-recovery-mobile",
                   "queuedAt": ${nowMs - 45 * WF_SECOND},
                   "startedAt": ${nowMs - 45 * WF_SECOND},
-                  "endedAt": null
+                  "endedAt": ${if (wfCancelled) "$nowMs" else "null"}
                 }
               ],
               "waiting": [],
@@ -510,12 +531,243 @@ internal fun registerWorkflowDemo(channel: FixtureChannel, nowMs: Double) {
         ),
     )
 
+    val heldOriginSummary = wfJson(
+        """
+        {
+          "id": "$WF_HELD_ORIGIN_ID",
+          "agentId": "claude-code",
+          "projectPath": "$WF_PROJECT",
+          "title": "Refactor checkout payment flow",
+          "status": "ready",
+          "attention": "none",
+          "permissionCount": 0,
+          "origin": "user",
+          "branch": "feat/checkout-flow",
+          "createdAt": ${nowMs - 18 * WF_MINUTE},
+          "updatedAt": ${nowMs - 2 * WF_MINUTE},
+          "lastTurn": { "reason": "end_turn", "endedAt": ${nowMs - 16 * WF_MINUTE} }
+        }
+        """,
+    )
+
+    fun heldStepSessionSummaries(): List<JsonObject> = listOf(
+        wfJson(
+            """
+            {
+              "id": "$WF_HELD_STOPPED_ID",
+              "agentId": "codex",
+              "projectPath": "$WF_PROJECT",
+              "title": "04 Review · Payment idempotency",
+              "status": "${if (!heldCancelled && heldStoppedReleased) "running" else "ready"}",
+              "attention": "none",
+              "permissionCount": 0,
+              "origin": "task",
+              "task": { "taskId": "$WF_HELD_TASK_ID", "stepId": "review", "roundId": "rnd-held-review-1" },
+              "branch": "feat/checkout-flow",
+              "createdAt": ${nowMs - 9 * WF_MINUTE},
+              "updatedAt": ${nowMs - 1 * WF_MINUTE},
+              "lastTurn": { "reason": "cancelled", "endedAt": ${nowMs - 1 * WF_MINUTE} }
+            }
+            """,
+        ),
+        wfJson(
+            """
+            {
+              "id": "$WF_HELD_TALKING_ID",
+              "agentId": "claude-code",
+              "projectPath": "$WF_PROJECT",
+              "title": "05 Polish · Error messaging",
+              "status": "${if (!heldCancelled && heldTalkingReleased) "running" else "ready"}",
+              "attention": "none",
+              "permissionCount": 0,
+              "origin": "task",
+              "task": { "taskId": "$WF_HELD_TASK_ID", "stepId": "polish", "roundId": "rnd-held-polish-1" },
+              "branch": "feat/checkout-flow",
+              "createdAt": ${nowMs - 6 * WF_MINUTE},
+              "updatedAt": ${nowMs - 30 * WF_SECOND},
+              "lastTurn": { "reason": "end_turn", "endedAt": ${nowMs - 30 * WF_SECOND} }
+            }
+            """,
+        ),
+    )
+
+    fun heldTaskSummaryJson(): JsonObject {
+        val status = if (heldCancelled) "cancelled" else "running"
+        val reviewHeld = if (heldCancelled || heldStoppedReleased) "null" else "\"stopped\""
+        val polishHeld = if (heldCancelled || heldTalkingReleased) "null" else "\"talking\""
+        val activeState = if (heldCancelled) "not_reached" else "running"
+        return wfJson(
+            """
+            {
+              "id": "$WF_HELD_TASK_ID",
+              "projectPath": "$WF_PROJECT",
+              "title": "Refactor checkout payment flow",
+              "workflowId": "wf-feature-standard",
+              "workflowName": "Standard Feature Flow",
+              "status": "$status",
+              "end": null,
+              "steps": [
+                {
+                  "id": "plan",
+                  "name": "Plan",
+                  "state": "done",
+                  "rounds": 1,
+                  "agentId": "claude-code",
+                  "startedAt": ${nowMs - 16 * WF_MINUTE},
+                  "endedAt": ${nowMs - 14 * WF_MINUTE}
+                },
+                {
+                  "id": "code",
+                  "name": "Code",
+                  "state": "done",
+                  "rounds": 1,
+                  "agentId": "claude-code",
+                  "startedAt": ${nowMs - 14 * WF_MINUTE},
+                  "endedAt": ${nowMs - 11 * WF_MINUTE}
+                },
+                {
+                  "id": "tests",
+                  "name": "Tests",
+                  "state": "done",
+                  "rounds": 1,
+                  "agentId": "codex",
+                  "startedAt": ${nowMs - 11 * WF_MINUTE},
+                  "endedAt": ${nowMs - 9 * WF_MINUTE}
+                },
+                {
+                  "id": "review",
+                  "name": "Review",
+                  "state": "$activeState",
+                  "rounds": 1,
+                  "agentId": "codex",
+                  "sessionId": "$WF_HELD_STOPPED_ID",
+                  "heldByUser": $reviewHeld,
+                  "startedAt": ${nowMs - 9 * WF_MINUTE},
+                  "endedAt": ${if (heldCancelled) "$nowMs" else "null"}
+                },
+                {
+                  "id": "polish",
+                  "name": "Polish",
+                  "state": "$activeState",
+                  "rounds": 1,
+                  "agentId": "claude-code",
+                  "sessionId": "$WF_HELD_TALKING_ID",
+                  "heldByUser": $polishHeld,
+                  "startedAt": ${nowMs - 6 * WF_MINUTE},
+                  "endedAt": ${if (heldCancelled) "$nowMs" else "null"}
+                }
+              ],
+              "at": 4,
+              "needsYou": false,
+              "error": false,
+              "running": ${!heldCancelled},
+              "branch": "feat/checkout-flow",
+              "agents": ["claude-code", "codex"],
+              "pinnedAt": null,
+              "archivedAt": null,
+              "unread": false,
+              "createdAt": ${nowMs - 17 * WF_MINUTE},
+              "updatedAt": ${if (heldCancelled) nowMs else nowMs - 30 * WF_SECOND},
+              "from": { "sessionId": "$WF_HELD_ORIGIN_ID" }
+            }
+            """,
+        )
+    }
+
+    fun heldTaskViewJson(): JsonObject {
+        val summary = heldTaskSummaryJson()
+        val reviewHeld = if (heldCancelled || heldStoppedReleased) "null" else "\"stopped\""
+        val polishHeld = if (heldCancelled || heldTalkingReleased) "null" else "\"talking\""
+        val roundState = if (heldCancelled) "stopped" else "working"
+        val extra = wfJson(
+            """
+            {
+              "text": "Refactor checkout retries with idempotency keys and clean up error copy.",
+              "pace": "balanced",
+              "workflowHash": "demo-wf-held-hash-01",
+              "workflow": {
+                "id": "wf-feature-standard",
+                "name": "Standard Feature Flow",
+                "description": "Plan, implement, test, review, and polish.",
+                "start": "plan",
+                "sendBackLimit": 3,
+                "steps": [
+                  { "id": "plan", "name": "Plan", "by": "agent", "prompt": "Plan the refactor.", "outcomes": [{ "name": "Done", "to": ["code"] }] },
+                  { "id": "code", "name": "Code", "by": "agent", "prompt": "Implement idempotency keys.", "outcomes": [{ "name": "Done", "to": ["tests"] }] },
+                  { "id": "tests", "name": "Tests", "by": "agent", "prompt": "Add retry tests.", "outcomes": [{ "name": "Done", "to": ["review", "polish"] }] },
+                  { "id": "review", "name": "Review", "by": "agent", "prompt": "Audit payment edge cases.", "outcomes": [{ "name": "Done", "end": "done" }] },
+                  { "id": "polish", "name": "Polish", "by": "agent", "prompt": "Polish error copy.", "outcomes": [{ "name": "Done", "end": "done" }] }
+                ]
+              },
+              "pins": {},
+              "notes": [],
+              "rounds": [
+                {
+                  "id": "rnd-held-review-1",
+                  "stepId": "review",
+                  "n": 1,
+                  "state": "$roundState",
+                  "by": { "agentId": "codex" },
+                  "pickedBy": { "kind": "first" },
+                  "sessionId": "$WF_HELD_STOPPED_ID",
+                  "branch": "feat/checkout-flow",
+                  "queuedAt": ${nowMs - 9 * WF_MINUTE},
+                  "startedAt": ${nowMs - 9 * WF_MINUTE},
+                  "endedAt": ${if (heldCancelled) "$nowMs" else "null"},
+                  "heldByUser": $reviewHeld
+                },
+                {
+                  "id": "rnd-held-polish-1",
+                  "stepId": "polish",
+                  "n": 1,
+                  "state": "$roundState",
+                  "by": { "agentId": "claude-code" },
+                  "pickedBy": { "kind": "first" },
+                  "sessionId": "$WF_HELD_TALKING_ID",
+                  "branch": "feat/checkout-flow",
+                  "queuedAt": ${nowMs - 6 * WF_MINUTE},
+                  "startedAt": ${nowMs - 6 * WF_MINUTE},
+                  "endedAt": ${if (heldCancelled) "$nowMs" else "null"},
+                  "heldByUser": $polishHeld
+                }
+              ],
+              "waiting": [],
+              "arrows": [],
+              "needs": [],
+              "from": { "sessionId": "$WF_HELD_ORIGIN_ID" }
+            }
+            """,
+        )
+        return JsonObject(summary + extra)
+    }
+
+    val heldThreadEntriesBySession: Map<String, List<JsonObject>> = mapOf(
+        WF_HELD_ORIGIN_ID to listOf(
+            wfJson("""{ "id": "wf-ho1", "kind": "user", "content": [{ "type": "text", "text": "Refactor the checkout payment flow with idempotency keys." }], "at": ${nowMs - 18 * WF_MINUTE} }"""),
+            wfJson("""{ "id": "wf-ho2", "kind": "agent", "markdown": "Started **Standard Feature Flow** to refactor checkout retries and verify idempotency.", "streaming": false, "at": ${nowMs - 16 * WF_MINUTE} }"""),
+            wfJson("""{ "id": "wf-ho3", "kind": "turn_end", "stopReason": "end_turn", "durationMs": 3100.0 }"""),
+        ),
+        WF_HELD_STOPPED_ID to listOf(
+            wfJson("""{ "id": "wf-hs1", "kind": "user", "content": [{ "type": "text", "text": "Audit the checkout retry handler for duplicate charge edge cases." }], "at": ${nowMs - 9 * WF_MINUTE} }"""),
+            wfJson("""{ "id": "wf-hs2", "kind": "agent", "markdown": "Checked `CheckoutRetryService.kt` and found two idempotency key paths to verify before signing off…", "streaming": false, "at": ${nowMs - 2 * WF_MINUTE} }"""),
+            wfJson("""{ "id": "wf-hs3", "kind": "turn_end", "stopReason": "cancelled", "durationMs": 8200.0 }"""),
+        ),
+        WF_HELD_TALKING_ID to listOf(
+            wfJson("""{ "id": "wf-ht1", "kind": "user", "content": [{ "type": "text", "text": "Polish user-facing error copy for failed checkout retries." }], "at": ${nowMs - 6 * WF_MINUTE} }"""),
+            wfJson("""{ "id": "wf-ht2", "kind": "agent", "markdown": "Drafted concise retry messages for declined cards and timed-out gateways.", "streaming": false, "at": ${nowMs - 4 * WF_MINUTE} }"""),
+            wfJson("""{ "id": "wf-ht3", "kind": "user", "content": [{ "type": "text", "text": "Hold on — keep the network timeout copy shorter on small screens." }], "at": ${nowMs - 1 * WF_MINUTE} }"""),
+            wfJson("""{ "id": "wf-ht4", "kind": "agent", "markdown": "Updated the timeout copy to a single sentence. Let me know if you want any other wording tweaks before I wrap up.", "streaming": false, "at": ${nowMs - 30 * WF_SECOND} }"""),
+            wfJson("""{ "id": "wf-ht5", "kind": "turn_end", "stopReason": "end_turn", "durationMs": 2900.0 }"""),
+        ),
+    )
+
     fun snapshotFor(sid: String, from: Int): JsonObject? {
-        val entries = threadEntriesBySession[sid] ?: return null
+        val entries = threadEntriesBySession[sid] ?: heldThreadEntriesBySession[sid] ?: return null
         val summary = when (sid) {
             WF_ORIGIN_ID -> originSummary
             WF_Q_SESSION_ID -> questionSessionSummary
-            else -> stepSessionSummaries().firstOrNull { it.str("id") == sid } ?: return null
+            WF_HELD_ORIGIN_ID -> heldOriginSummary
+            else -> (stepSessionSummaries() + heldStepSessionSummaries()).firstOrNull { it.str("id") == sid } ?: return null
         }
         val start = from.coerceIn(0, entries.size)
         return buildJsonObject {
@@ -536,16 +788,17 @@ internal fun registerWorkflowDemo(channel: FixtureChannel, nowMs: Double) {
     }
     channel.wrapWf("sessions.list") { _, next ->
         val existing = (next() as? JsonArray).orEmpty()
-        JsonArray(listOf(originSummary) + existing)
+        JsonArray(listOf(heldOriginSummary, originSummary) + existing)
     }
     channel.wrapWf("tasks.list") { _, next ->
         val existing = (next() as? JsonArray).orEmpty()
-        val own = synchronized(lock) { taskSummaryJson() }
-        JsonArray(listOf(questionTaskSummary, own) + existing)
+        val (own, held) = synchronized(lock) { taskSummaryJson() to heldTaskSummaryJson() }
+        JsonArray(listOf(held, questionTaskSummary, own) + existing)
     }
     channel.wrapWf("tasks.get") { params, next ->
         when (params.str("taskId")) {
             WF_TASK_ID -> synchronized(lock) { taskViewJson() }
+            WF_HELD_TASK_ID -> synchronized(lock) { heldTaskViewJson() }
             WF_Q_TASK_ID -> questionTaskView
             else -> next()
         }
@@ -553,25 +806,64 @@ internal fun registerWorkflowDemo(channel: FixtureChannel, nowMs: Double) {
     channel.wrapWf("tasks.sessions") { params, next ->
         when (params.str("taskId")) {
             WF_TASK_ID -> synchronized(lock) { JsonArray(stepSessionSummaries()) }
+            WF_HELD_TASK_ID -> synchronized(lock) { JsonArray(heldStepSessionSummaries()) }
             WF_Q_TASK_ID -> JsonArray(listOf(questionSessionSummary))
             else -> next()
         }
     }
     val resumeHandler: suspend (JsonObject, suspend () -> JsonElement?) -> JsonElement? = { params, next ->
-        if (params.str("taskId") == WF_TASK_ID) {
-            val view = synchronized(lock) {
-                apiResumed = true
-                taskViewJson()
+        when (params.str("taskId")) {
+            WF_TASK_ID -> {
+                val view = synchronized(lock) {
+                    apiResumed = true
+                    taskViewJson()
+                }
+                channel.tryEmitEvent("task.changed", buildJsonObject { put("task", synchronized(lock) { taskSummaryJson() }) })
+                view
             }
-            channel.tryEmitEvent("task.changed", buildJsonObject { put("task", synchronized(lock) { taskSummaryJson() }) })
-            view
-        } else {
-            next()
+            WF_HELD_TASK_ID -> {
+                val stepId = params.str("stepId")
+                val view = synchronized(lock) {
+                    when (stepId) {
+                        "review" -> heldStoppedReleased = true
+                        "polish" -> heldTalkingReleased = true
+                        else -> {
+                            heldStoppedReleased = true
+                            heldTalkingReleased = true
+                        }
+                    }
+                    heldTaskViewJson()
+                }
+                channel.tryEmitEvent("task.changed", buildJsonObject { put("task", synchronized(lock) { heldTaskSummaryJson() }) })
+                view
+            }
+            else -> next()
         }
     }
     channel.wrapWf("tasks.retry", resumeHandler)
     channel.wrapWf("tasks.reopenRound", resumeHandler)
     channel.wrapWf("tasks.retriggerStep", resumeHandler)
+    channel.wrapWf("tasks.cancel") { params, next ->
+        when (params.str("taskId")) {
+            WF_TASK_ID -> {
+                val view = synchronized(lock) {
+                    wfCancelled = true
+                    taskViewJson()
+                }
+                channel.tryEmitEvent("task.changed", buildJsonObject { put("task", synchronized(lock) { taskSummaryJson() }) })
+                view
+            }
+            WF_HELD_TASK_ID -> {
+                val view = synchronized(lock) {
+                    heldCancelled = true
+                    heldTaskViewJson()
+                }
+                channel.tryEmitEvent("task.changed", buildJsonObject { put("task", synchronized(lock) { heldTaskSummaryJson() }) })
+                view
+            }
+            else -> next()
+        }
+    }
     channel.wrapWf("sessions.open") { params, next ->
         val sid = params.str("sessionId") ?: return@wrapWf next()
         synchronized(lock) { snapshotFor(sid, 0) } ?: next()

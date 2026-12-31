@@ -111,6 +111,7 @@ import com.anzhiyu.yuyucode.android.ui.common.yuyuPressScale
 import com.anzhiyu.yuyucode.android.ui.common.view
 import com.anzhiyu.yuyucode.android.ui.home.toSegmentStates
 import com.anzhiyu.yuyucode.android.ui.hosts.HostBanner
+import com.anzhiyu.yuyucode.android.ui.tasks.checkTaskAnswer
 import com.anzhiyu.yuyucode.android.ui.tasks.taskNeedKey
 import com.anzhiyu.yuyucode.kit.client.retryStep
 import com.anzhiyu.yuyucode.kit.client.reviewRound
@@ -1054,8 +1055,9 @@ private fun RequestSheetPage(
                         val kind = item.kind
                         val view = snapshot.taskViewFor(item.host.id, kind.task.id)
                         val need = item.taskNeed(view)
-                        var busy by remember(kind.task.id) { mutableStateOf(false) }
-                        var taskError by remember(kind.task.id) { mutableStateOf<String?>(null) }
+                        val epoch = item.hostState.onlineEpoch
+                        var busy by remember(item.host, kind.task.id, epoch, need) { mutableStateOf(false) }
+                        var taskError by remember(item.host, kind.task.id, epoch, need) { mutableStateOf<String?>(null) }
                         val askingQuestion = (need as? TaskNeed.Asking)?.question?.takeIf { it.isNotBlank() }
                             ?: if (need == null) kind.task.askingQuestionStep?.question?.takeIf { it.isNotBlank() } else null
                         val askingStepName = when {
@@ -1123,6 +1125,7 @@ private fun RequestSheetPage(
                                                 scope.launch {
                                                     item.host.answers.verifiedGivenHere(entry.id, allows = true) {
                                                         runCatching {
+                                                            checkTaskAnswer(app, item.host, epoch, view, need)
                                                             item.host.client.reviewRound(
                                                                 taskId = kind.task.id,
                                                                 roundId = need.roundId,
@@ -1131,6 +1134,8 @@ private fun RequestSheetPage(
                                                             )
                                                         }
                                                     }?.onSuccess {
+                                                        if (app.lock.locked.value || app.hostById(item.host.id) !== item.host ||
+                                                            item.host.state.value.onlineEpoch != epoch) return@onSuccess
                                                         item.host.scheduleRefresh()
                                                         onAnswered()
                                                     }?.onFailure {
@@ -1161,6 +1166,7 @@ private fun RequestSheetPage(
                                                 scope.launch {
                                                     item.host.answers.givenHere(entry.id) {
                                                         runCatching {
+                                                            checkTaskAnswer(app, item.host, epoch, view, need)
                                                             item.host.client.retryStep(
                                                                 taskId = kind.task.id,
                                                                 stepId = need.stepId,
@@ -1168,6 +1174,8 @@ private fun RequestSheetPage(
                                                             )
                                                         }
                                                     }.onSuccess {
+                                                        if (app.lock.locked.value || app.hostById(item.host.id) !== item.host ||
+                                                            item.host.state.value.onlineEpoch != epoch) return@onSuccess
                                                         item.host.scheduleRefresh()
                                                         onAnswered()
                                                     }.onFailure {

@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { TaskSummary } from '@shared/workflow'
+import type { TaskSummary, TaskView } from '@shared/workflow'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { canShow } from '@renderer/app/history'
 import { WorkflowReturnCard } from '@renderer/features/session/entries/workflow-return-card'
@@ -13,6 +13,7 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { tasksHostClosed, useTasksStore } from '@renderer/stores/tasks'
 import { useThreadsStore, type Replica } from '@renderer/stores/threads'
 import { useViewStore } from '@renderer/stores/view'
+import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { mountGuard, seedStores, settle } from './fixtures'
 
 interface Asked {
@@ -255,6 +256,37 @@ describe('opening a task when its list failed to load (#10763)', () => {
 })
 
 describe('the state of the task lists', () => {
+  it('does not reopen a stopped workflow from stale events, list results or detail reads', async () => {
+    const running = { ...summary('task-1'), status: 'running', needs: [] } as unknown as TaskView
+    const stopped: TaskView = { ...running, status: 'cancelled', updatedAt: 2 }
+    const store = useTasksStore.getState()
+    store.receive(stopped, null)
+    store.receive(running, null)
+    expect(useTasksStore.getState().views[stopped.id]).toBe(stopped)
+
+    const list = store.load()
+    await answer(calls('tasks.list')[0], [running])
+    await list
+    expect(useTasksStore.getState().summaries[stopped.id]).toBe(stopped)
+    expect(useTasksStore.getState().views[stopped.id]).toBe(stopped)
+
+    const read = store.read(stopped.id)
+    await answer(calls('tasks.get')[0], { ...running, updatedAt: stopped.updatedAt })
+    await read
+    expect(useTasksStore.getState().views[stopped.id]).toBe(stopped)
+
+    useTasksStore.setState({ views: {} })
+    const history = store.read(stopped.id)
+    await answer(calls('tasks.get')[1], running)
+    await history
+    expect(useTasksStore.getState().views[stopped.id]).toMatchObject({
+      status: 'cancelled',
+      updatedAt: stopped.updatedAt,
+      needs: [],
+      waiting: [],
+    })
+  })
+
   it('is not failed by an older read that ends after a newer one worked', async () => {
     const older = useTasksStore.getState().load()
     const newer = useTasksStore.getState().load()
@@ -278,5 +310,129 @@ describe('the state of the task lists', () => {
     )
     expect(useTasksStore.getState().remoteErrors).toEqual({})
     expect(useTasksStore.getState().remoteSettled).toEqual({ studio: true })
+  })
+})
+
+describe('TaskDeliveryEntry cancelled deduplication', () => {
+  it('hides cancelled delivery only when the session renders a started workflow card for the same task', () => {
+    const cardId = 'wfs-abcdefghijkl'
+    const makeDelivery = (
+      status: 'done' | 'dropped' | 'cancelled',
+      extra?: { deliverables?: unknown[]; written?: { agentId: string } | null },
+    ) => ({
+      kind: 'task_delivery',
+      id: 'delivery',
+      taskId: 'task-1',
+      title: 'Ship the banner',
+      status,
+      steps: 2,
+      durationMs: 14_000,
+      deliverables: extra?.deliverables ?? [],
+      written: extra?.written ?? null,
+      after: null,
+    })
+    const startTool = {
+      kind: 'tool',
+      id: 'start-card',
+      title: 'suggest_workflow',
+      rawInput: '{}',
+      status: 'completed',
+      permission: null,
+      structured: { suggestion: { id: cardId } },
+      content: [],
+    }
+    const seed = (
+      status: 'done' | 'dropped' | 'cancelled',
+      withStartCard: boolean,
+      extra?: { deliverables?: unknown[]; written?: { agentId: string } | null },
+    ) => {
+      useThreadsStore.setState({
+        replicas: {
+          pinned: {
+            state: {
+              session: {},
+              order: withStartCard ? ['start-card', 'delivery'] : ['delivery'],
+              byId: withStartCard
+                ? { 'start-card': startTool, delivery: makeDelivery(status, extra) }
+                : { delivery: makeDelivery(status, extra) },
+            },
+          } as unknown as Replica,
+        },
+      })
+      useSuggestionsStore.setState({
+        byId: withStartCard
+          ? {
+              [cardId]: {
+                id: cardId,
+                sessionId: 'pinned',
+                answer: { kind: 'started', taskId: 'task-1' },
+              } as never,
+            }
+          : {},
+      })
+    }
+
+    // The return card takes over only while the task still links to this conversation.
+    useTasksStore.setState({
+      summaries: {
+        'task-1': {
+          ...summary('task-1'),
+          status: 'cancelled',
+          from: { sessionId: 'pinned' },
+        },
+      },
+    })
+    seed('cancelled', true)
+    const { container, rerender } = render(
+      <TooltipProvider>
+        <TaskDeliveryEntry sessionId="pinned" entryId="delivery" />
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    expect(container.textContent).toBe('')
+
+    // A suggestion alone cannot replace a delivery if the task is no longer listed.
+    act(() => useTasksStore.setState({ summaries: {} }))
+    act(() =>
+      seed('cancelled', true, {
+        deliverables: [{ kind: 'file', title: 'Audit report', path: 'audit.md' }],
+      }),
+    )
+    rerender(
+      <TooltipProvider>
+        <TaskDeliveryEntry sessionId="pinned" entryId="delivery" />
+      </TooltipProvider>,
+    )
+    expect(container.textContent).toContain('Workflow stopped')
+    expect(container.textContent).toContain('Audit report')
+
+    act(() => seed('cancelled', true, { written: { agentId: 'claude-code' } }))
+    rerender(
+      <TooltipProvider>
+        <TaskDeliveryEntry sessionId="pinned" entryId="delivery" />
+      </TooltipProvider>,
+    )
+    expect(container.textContent).toContain('Workflow stopped')
+
+    // 3. Cancelled WITHOUT start card -> still shown so the thread is never empty.
+    act(() => seed('cancelled', false))
+    rerender(
+      <TooltipProvider>
+        <TaskDeliveryEntry sessionId="pinned" entryId="delivery" />
+      </TooltipProvider>,
+    )
+    expect(container.textContent).toContain('Workflow stopped')
+
+    // 4. Done / dropped WITH start card -> still shown unchanged.
+    for (const status of ['done', 'dropped'] as const) {
+      act(() => seed(status, true))
+      rerender(
+        <TooltipProvider>
+          <TaskDeliveryEntry sessionId="pinned" entryId="delivery" />
+        </TooltipProvider>,
+      )
+      expect(screen.getByRole('button', { name: 'Open task' })).toBeTruthy()
+    }
+    useSuggestionsStore.setState({ byId: {} })
   })
 })

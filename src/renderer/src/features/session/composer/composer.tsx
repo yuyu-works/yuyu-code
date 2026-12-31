@@ -1,4 +1,4 @@
-import { lazySoon } from '@renderer/components/lazy-part'
+import { lazyPart } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import {
   memo,
@@ -13,7 +13,7 @@ import {
 } from 'react'
 import { Alert02Icon, Cancel01Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { AnimatePresence } from 'motion/react'
+import { VisitPresence } from '@renderer/features/split/each-visit'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { harnessOf, isFullAccessMode } from '@shared/agents'
@@ -50,6 +50,7 @@ import { cacheExpiry, knownExpiry, shouldShowCacheDropNotice } from '@shared/pro
 import { isUsableExistingWorktree, runningSessionsInWorktree } from '@shared/existing-worktree'
 import { visibleRewoundTurns } from '@shared/rewound-header'
 import { DEFAULT_SETTINGS } from '@shared/settings'
+import { parseSideChatCommand, runRunningQueueAction, type RunningQueueAction } from '@shared/slash'
 import type { SwarmMemberInfo } from '@shared/swarm'
 import type { AgentAccount, HostParams, YuyuRole } from '@shared/agent-host'
 import type { BotView } from '@shared/bots'
@@ -193,7 +194,6 @@ import {
   expandComposerPrompt,
   expandCrossHostTask,
   expandSideChatQuestion,
-  sideQuestionOf,
 } from './expand-prompt'
 import { mentionSurfacesOf } from './mention-surfaces'
 import { FoldedOptions, OptionMenus } from './control-row'
@@ -253,7 +253,7 @@ import { useOutOfCredit } from './use-out-of-credit'
 import { useSharedAccount } from './use-shared-account'
 import { pickScopeKey, type Select } from './use-pick'
 import { useBlockedEnter } from './use-blocked-enter'
-import { useSlashCommands } from './use-slash-commands'
+import { useSideChatCommands, useSlashCommands } from './use-slash-commands'
 import { BoxReads, useBoxText, usePromptBox, type BoxText, type Taken } from './use-prompt-box'
 import { useProviderDown } from './use-provider-down'
 import { useSessionFolder } from '@renderer/lib/session-folder'
@@ -271,7 +271,7 @@ import { useAgentNewestLimits, useComposerProviderLimits } from './use-agent-pla
 import { useStableCallback } from './use-stable-callback'
 import type { InputHistoryPosition } from './use-input-history'
 
-const CrossHostDelegateDialog = lazySoon(() =>
+const CrossHostDelegateDialog = lazyPart(() =>
   import('./cross-host-delegate-dialog').then((module) => ({
     default: module.CrossHostDelegateDialog,
   })),
@@ -624,7 +624,7 @@ const PromptBoxTop = memo(function PromptBoxTop({
         rewoundTurns !== null && <RewoundHeader sessionId={sessionId} turns={rewoundTurns} />
       )}
       <CommentList sessionId={sessionId} />
-      <AnimatePresence initial={false}>
+      <VisitPresence initial={false}>
         {editingSuggestion && workflowName !== null && (
           <WorkflowEditStrip
             key={editingSuggestion.card.id}
@@ -634,8 +634,8 @@ const PromptBoxTop = memo(function PromptBoxTop({
             onCancel={() => onCancelEditingSuggestion(editingSuggestion.card.id)}
           />
         )}
-      </AnimatePresence>
-      <AnimatePresence initial={false}>
+      </VisitPresence>
+      <VisitPresence initial={false}>
         {outOfCredit && !starting && (
           <OutOfCreditStrip
             key={outOfCredit.id}
@@ -645,9 +645,9 @@ const PromptBoxTop = memo(function PromptBoxTop({
             onSwitchModel={onSwitchModelFromCredit}
           />
         )}
-      </AnimatePresence>
-      <AnimatePresence initial={false}>{heldOutside && <HeldStrip key="held" />}</AnimatePresence>
-      <AnimatePresence initial={false}>
+      </VisitPresence>
+      <VisitPresence initial={false}>{heldOutside && <HeldStrip key="held" />}</VisitPresence>
+      <VisitPresence initial={false}>
         {handover && <HandoverStrip key="switch" to={handover} hostId={hostId} />}
         {pending && !handover && (
           <SwitchStrip
@@ -666,8 +666,8 @@ const PromptBoxTop = memo(function PromptBoxTop({
             {...(mustSwitch ? {} : { onUndo: () => setPendingSwitch(sessionId, null) })}
           />
         )}
-      </AnimatePresence>
-      <AnimatePresence initial={false}>
+      </VisitPresence>
+      <VisitPresence initial={false}>
         {!pending && mode?.pending && (
           <ModeSwitchStrip
             key="mode-switch"
@@ -677,7 +677,7 @@ const PromptBoxTop = memo(function PromptBoxTop({
             onCancel={() => onCancelModeSwitch(mode.id, String(mode.value))}
           />
         )}
-      </AnimatePresence>
+      </VisitPresence>
       {selection && <SelectionChip selection={selection} onRemove={() => setPaneSelection(null)} />}
       {mentionedBot && (
         <Notice
@@ -1277,7 +1277,10 @@ function ComposerInner({
     () => builtinCommands(sideOn, t, { hasSwarm: swarmPaneAvailable && swarm.hasSwarm }),
     [sideOn, t, swarmPaneAvailable, swarm.hasSwarm],
   )
-  const reportedCommands = useSlashCommands(hostId, builtin, session.commands)
+  const reportedCommands = useSlashCommands(hostId, builtin, session.commands, {
+    omitSideChat: Boolean(side),
+  })
+  const activeSideNames = useSideChatCommands(hostId, session.commands)
   const commands = useMemo(
     () =>
       (isBotMain && !sideOn) || (sideOn && archivedRestore)
@@ -1301,16 +1304,21 @@ function ComposerInner({
   }
   const paneId = usePane()?.paneId ?? null
   const askBeside = (): boolean => {
-    if (!sideOn) return false
+    if (!sideOn && !side) return false
     const raw = box.editor.current?.text() ?? box.source.text
-    if (sideQuestionOf(raw) === null) return false
+    const parsed = parseSideChatCommand(raw, activeSideNames)
+    if (!parsed) return false
+    if (side) {
+      setError(t('attachments.alreadyInSideChat'))
+      return true
+    }
     // The side window is hidden until restore. Keep the command in the draft, off the main thread.
     if (archivedRestore) {
       setError(tSession('view.archivedComposer'))
       return true
     }
     if (attachments.length > 0 || artifacts.length > 0 || browserAnnotations.length > 0) {
-      setError(t('attachments.sideNoAttachments'))
+      setError(t('attachments.sideNoAttachments', { command: `/${parsed.command}` }))
       return true
     }
     // Leave the original command in its own draft until the side chat accepts it.
@@ -1318,7 +1326,9 @@ function ComposerInner({
     if (pageIsKept(sessionId)) return true
     openSide(sessionId, {
       paneId: `${paneId ?? ''}:side`,
-      question: expandSideChatQuestion(raw, draftInlineRefs(sessionId, !isBotMain)) ?? undefined,
+      question:
+        expandSideChatQuestion(raw, draftInlineRefs(sessionId, !isBotMain), activeSideNames) ??
+        undefined,
       command: raw,
     })
     return true
@@ -2711,7 +2721,7 @@ function ComposerInner({
   }
   const sendHeld = useStableCallback(() => {
     if (!continueHeld.current) {
-      if (botQuestions && !activeDelegate && askBeside()) return
+      if (!activeDelegate && askBeside()) return
       sendToAgent(live())
       return
     }
@@ -3075,6 +3085,18 @@ function ComposerInner({
     const { canDelegateSend, canSend, canQueue } = can(holds && !handover, blocked)
     const sendDisabledReason =
       blocked && holds ? blocked.message : !isSwarmBoardDraft ? pendingSwitchBlockedReason : null
+    const blockedByHandoff = () => {
+      if (providerSwitch?.mode !== 'handoff') return false
+      showStagedHandoffBlocked(providerSwitch)
+      return true
+    }
+    const triggerQueueAction = (action: RunningQueueAction) =>
+      runRunningQueueAction(action, {
+        interceptLocal: () => openSwarmBoardLocally() || askBeside(),
+        blockedByHandoff,
+        queue,
+        hasPendingModelSwitch,
+      })
     return activeDelegate ? (
       blocked && holds ? (
         <Tooltip>
@@ -3116,30 +3138,9 @@ function ComposerInner({
         }
         queueKey={queueKey}
         steerKey={steerKey}
-        onQueue={() => {
-          if (botQuestions && askBeside()) return
-          if (providerSwitch?.mode === 'handoff') {
-            showStagedHandoffBlocked(providerSwitch)
-            return
-          }
-          if (!openSwarmBoardLocally()) queue(false)
-        }}
-        onSteer={() => {
-          if (botQuestions && askBeside()) return
-          if (providerSwitch?.mode === 'handoff') {
-            showStagedHandoffBlocked(providerSwitch)
-            return
-          }
-          if (!openSwarmBoardLocally()) queue(!hasPendingModelSwitch)
-        }}
-        onQuickReply={() => {
-          if (botQuestions && askBeside()) return
-          if (providerSwitch?.mode === 'handoff') {
-            showStagedHandoffBlocked(providerSwitch)
-            return
-          }
-          if (!openSwarmBoardLocally()) queue(hasPendingModelSwitch ? false : 'quickReply')
-        }}
+        onQueue={() => triggerQueueAction('queue')}
+        onSteer={() => triggerQueueAction('steer')}
+        onQuickReply={() => triggerQueueAction('quickReply')}
       />
     ) : sendDisabledReason && (holds || waitingBackground) ? (
       // A disabled button takes no pointer, so the tooltip says why from around it.

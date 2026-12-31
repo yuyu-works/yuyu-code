@@ -2,7 +2,7 @@
 // cards or as a chart, and over them what waits for the user or a line to the step at work.
 
 import {
-  archivedRoot, currentWorkflowStep, phoneStepPick, saveStepNote, stepNoteKey, stepNoteSent, workflowLocaleName,
+  actionableTaskNeeds, taskRetryIdentity, archivedRoot, currentWorkflowStep, phoneStepPick, saveStepNote, stepNoteKey, stepNoteSent, workflowLocaleName,
   workflowNoteSession, workflowSourceId, workflowStepDisplayName, DockPlace, effectiveSessionPinScope,
 } from '@yuyu/kit';
 import type {
@@ -129,6 +129,8 @@ export struct TaskScreen {
   @State mending: boolean = false;
   @State actionBusy: boolean = false;
   @State draftRevision: number = 0;
+  // Share the same snapshot with the dock and chart without copying the workflow and its rounds.
+  @State displayedView: TaskViewSummary | undefined = undefined;
   private noteTouched: boolean = false;
   @State dockNeed: string = '';
   @State pickingStep: WorkflowStep | undefined = undefined;
@@ -159,6 +161,7 @@ export struct TaskScreen {
 
   private syncDockPlace(): void {
     const view = this.taskView();
+    if (view !== undefined && view !== this.displayedView) this.displayedView = view;
     this.dockPlace.update(this.needs().length > 0, view !== undefined, this.writing);
   }
 
@@ -308,9 +311,14 @@ export struct TaskScreen {
     }
     const view = this.taskView();
     const session = workflowStepSession(task, view, id);
-    return workflowStepRow(step, task, view, this.away(), this.changedFiles() > 0,
+    const row = workflowStepRow(step, task, view, this.away(), this.changedFiles() > 0,
       (agentId: string): string => this.store.agentDisplayName(this.hostId, agentId),
       session.length > 0 ? this.store.findSession(session) : undefined, this.lang);
+    if (task.status === 'running' && step.heldByUser !== undefined && step.state !== 'done') {
+      row.look = step.heldByUser === 'stopped' ? 'cut' : 'wait';
+      row.line = '';
+    }
+    return row;
   }
 
   private rows(): WorkflowStepRow[] {
@@ -324,7 +332,8 @@ export struct TaskScreen {
 
   /** What waits for the user. Nothing can be answered while its computer is away. */
   private needs(): TaskNeedSummary[] {
-    return this.away() ? [] : this.taskView()?.needs ?? [];
+    const view = this.taskView();
+    return this.away() || view === undefined ? [] : actionableTaskNeeds(view, true);
   }
 
   /** The step at work can be told something. */
@@ -370,7 +379,7 @@ export struct TaskScreen {
 
   /** The round, when what it handed in still waits for the user's word. */
   private reviewOf(roundId: string): string | undefined {
-    return this.taskView()?.needs.find((need: TaskNeedSummary): boolean =>
+    return this.needs().find((need: TaskNeedSummary): boolean =>
       need.kind === 'review' && need.roundId === roundId)?.roundId;
   }
 
@@ -392,6 +401,33 @@ export struct TaskScreen {
       }
     }
     return '';
+  }
+
+  private guardNeed(stepId?: string, retry?: string): () => boolean {
+    const host = this.hostId;
+    const task = this.taskId;
+    const key = this.dockNeed;
+    // The store may already hold the next request while the dock is still showing its predecessor.
+    const shown = this.displayedView ?? this.taskView();
+    if (shown === undefined || shown.summary.id !== task || shown.summary.hostId !== host) return (): boolean => false;
+    const target = actionableTaskNeeds(shown, true).find((need: TaskNeedSummary): boolean => {
+      if (key.length > 0 && taskNeedKey(need) !== key) return false;
+      if (stepId === undefined) return need.kind === 'circuit_breaker';
+      return need.stepId === stepId && (need.kind === 'blocked' || need.kind === 'stuck');
+    });
+    const stamp = JSON.stringify(target);
+    if (retry !== undefined && (target === undefined || shown.summary.archivedAt !== undefined ||
+      taskRetryIdentity(shown, target) !== retry)) return (): boolean => false;
+    return (): boolean => {
+      if (target === undefined || this.hostId !== host || this.taskId !== task || !this.actionBusy ||
+        (this.dockNeed.length > 0 && this.dockNeed !== taskNeedKey(target))) return false;
+      const live = this.taskView();
+      return live !== undefined && live.summary.id === task && live.summary.hostId === host &&
+        live.summary.createdAt === shown.summary.createdAt && live.workflowHash === shown.workflowHash &&
+        (retry === undefined || (live.summary.archivedAt === undefined && live.summary.status === 'running' &&
+          taskRetryIdentity(live, target) === retry)) &&
+        this.needs().some((need: TaskNeedSummary): boolean => JSON.stringify(need) === stamp);
+    };
   }
 
   private async runAction(work: () => Promise<void>): Promise<boolean> {
@@ -874,7 +910,7 @@ export struct TaskScreen {
     } else {
       TaskFlowchart({
         store: this.store, hostId: this.hostId,
-        taskView: this.taskView()!,
+        taskView: this.displayedView, readView: (): TaskViewSummary | undefined => this.taskView(),
         rows: this.rows(),
         source: this.source(),
         now: this.now,
@@ -1006,7 +1042,7 @@ export struct TaskScreen {
       if (this.needs().length > 0) {
         Column() {
           TaskDock({
-            taskView: this.taskView()!,
+            taskView: this.displayedView, readView: (): TaskViewSummary | undefined => this.taskView(),
             shownNeed: this.dockNeed,
             hostId: this.hostId,
             hostVersion: this.store.hostById(this.hostId)?.version ?? '',
@@ -1039,14 +1075,14 @@ export struct TaskScreen {
                 await this.store.answerTaskStep(this.hostId, this.taskId, roundId, outcome, note);
               });
             },
-            onRetryStep: (stepId: string, note?: string): Promise<boolean> => {
+            onRetryStep: (stepId: string, identity: string, note?: string): Promise<boolean> => {
               return this.runAction(async (): Promise<void> => {
-                await this.store.retryTaskStep(this.hostId, this.taskId, stepId, note);
+                await this.store.retryTaskStep(this.hostId, this.taskId, stepId, note, this.guardNeed(stepId, identity));
               });
             },
             onExtend: (by: TaskExtendLimit, note?: string): Promise<boolean> => {
               return this.runAction(async (): Promise<void> => {
-                await this.store.extendTaskLimit(this.hostId, this.taskId, by, note);
+                await this.store.extendTaskLimit(this.hostId, this.taskId, by, note, this.guardNeed());
               });
             },
             onPickAgent: (stepId: string): void => this.pickAgent(stepId),
