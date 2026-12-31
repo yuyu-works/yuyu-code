@@ -136,6 +136,9 @@ func rdMediaFrame(_ seq: UInt32, kind: RemoteDesktopFrame.Kind = .key, display: 
   private(set) var messages = [JSONValue]()
   private(set) var finished = Set<UInt32>()
   private(set) var signals = [JSONValue]()
+  var holdDecode = false
+  private(set) var decoding: [RDMediaDecodeJob] = []
+  private(set) var overflows = 0
   private(set) var pictures = [RemoteDesktopVideoPacket]()
   private(set) var routes = [RemoteDesktopRouteKind?]()
   private(set) var controls = [RemoteDesktopHostToViewerControl]()
@@ -175,6 +178,14 @@ func rdMediaFrame(_ seq: UInt32, kind: RemoteDesktopFrame.Kind = .key, display: 
         case .videoEnded: self?.endedVideo += 1
         case .mediaRoute(let route): self?.routes.append(route)
         case .video(let packet): self?.pictures.append(packet)
+        case .mediaVideo(let job):
+          if self?.holdDecode == true {
+            self?.decoding.append(job)
+          } else {
+            if let packet = job.packet { self?.pictures.append(packet) }
+            job.finish()
+          }
+        case .mediaOverflow: self?.overflows += 1
         case .control(let control): self?.controls.append(control)
         case .closed, .error, .fallbackRpc: Issue.record("Media failure ended the desktop")
         default: break

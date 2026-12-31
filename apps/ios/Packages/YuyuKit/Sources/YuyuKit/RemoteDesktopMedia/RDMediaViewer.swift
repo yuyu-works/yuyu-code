@@ -35,12 +35,13 @@ final class RDMediaViewer {
     source = nil
   }
 
-  func video(_ packet: RemoteDesktopVideoPacket) -> [RemoteDesktopVideoPacket] {
+  func video(_ packet: RemoteDesktopVideoPacket, requireConfig: Bool = false) -> [RemoteDesktopVideoPacket] {
     if packet.kind == .config {
       config = packet
       return []
     }
     defer { config = nil }
+    if requireConfig && packet.kind != .jpeg && (config == nil || packet.kind != .key) { return [] }
     return display(.video, packet, packet.kind == .key ? config : nil)
   }
 

@@ -13,6 +13,7 @@ final class RDMediaSession: @unchecked Sendable {
   private let emit: @Sendable (RemoteDesktopBinaryInbound) -> Void
   private let route: @Sendable (RemoteDesktopRouteKind?) -> Void
   private let viewer = RDMediaViewer()
+  private let decoding = RDMediaDecodeQueue()
   private var policy = RDMediaPolicy()
   private var inputs = RDMediaInputCopies()
   private var cursors = RDMediaCursorGate()
@@ -106,11 +107,8 @@ final class RDMediaSession: @unchecked Sendable {
   func video(_ packet: RemoteDesktopVideoPacket, from port: UInt32) {
     queue.async { [self] in
       guard videoPort == port, !paused, displays.accepts(packet.asFrame(viewerId: path.viewerId)) else { return }
-      if needsConfig {
-        guard packet.kind == .config || packet.kind == .jpeg else { return }
-        needsConfig = false
-      }
-      let accepted = viewer.video(packet)
+      let accepted = viewer.video(packet, requireConfig: needsConfig)
+      if !accepted.isEmpty { needsConfig = false }
       for frame in accepted { emit(.video(frame)) }
       if visible && !hasPicture && !accepted.isEmpty {
         hasPicture = true
@@ -162,6 +160,7 @@ final class RDMediaSession: @unchecked Sendable {
   func stop() {
     // Cancellation must win even while the queue is busy recovering a picture.
     stopping.withLock { $0 = true }
+    decoding.invalidate()
     queue.async { [self] in reset() }
   }
 
@@ -244,7 +243,19 @@ final class RDMediaSession: @unchecked Sendable {
         lastAck = -Double.infinity
         route(viaNode ? .rdRelay : .p2p)
       }
-      for packet in pictures { emit(.video(packet)) }
+      for packet in pictures {
+        guard let job = decoding.append(packet) else {
+          // A dropped delta breaks every subsequent prediction. Discard the whole generation,
+          // keeping control and the last displayed picture until a reliable configuration + IDR.
+          retry(.failed, now: at)
+          viewer.forgetDisplay()
+          needsConfig = true
+          hasPicture = false
+          emit(.mediaOverflow)
+          break
+        }
+        emit(.mediaVideo(job))
+      }
     case .back:
       retry(now: at)
     }
@@ -252,6 +263,7 @@ final class RDMediaSession: @unchecked Sendable {
   }
 
   private func disconnect(_ reason: RDMediaBack? = nil) {
+    decoding.invalidate()
     inputs.setOpen(false)
     connection?.close(notifying: reason)
     connection = nil
@@ -269,7 +281,7 @@ final class RDMediaSession: @unchecked Sendable {
 
   /// Keep a single wake-up. An arriving shard normally leaves the scheduled tick untouched.
   private func schedule() {
-    var next = policy.next ?? openingUntil ?? viewer.nextTick
+    var next = (needsConfig ? nil : policy.next) ?? openingUntil ?? viewer.nextTick
     if let copy = inputs.nextDeadline { next = min(next ?? copy, copy) }
     guard deadline != next else { return }
     timer?.cancel()

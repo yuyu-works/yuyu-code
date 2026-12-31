@@ -1382,7 +1382,10 @@ final class RemoteDesktopStream {
   }
 
   private func handleBinaryInbound(_ inbound: RemoteDesktopBinaryInbound, generation gen: Int) {
-    guard self.generation == gen else { return }
+    guard self.generation == gen else {
+      if case .mediaVideo(let job) = inbound { job.finish() }
+      return
+    }
     switch inbound {
     case .phase(let nextPhase, let route):
       if nextPhase == .live { sound?.update(session: binarySession) }
@@ -1401,6 +1404,15 @@ final class RemoteDesktopStream {
 
     case .video(let packet):
       receiveBinaryVideo(packet, generation: gen)
+
+    case .mediaVideo(let job):
+      guard let packet = job.packet, packet.kind != .jpeg else { return job.finish() }
+      receiveBinaryVideo(packet, generation: gen, mediaJob: job)
+
+    case .mediaOverflow:
+      gate.lost()
+      decoder.reset()
+      requestKeyframeRecovery()
 
     case .videoEnded:
       sound?.update(session: binarySession)
@@ -1541,7 +1553,9 @@ final class RemoteDesktopStream {
     }
   }
 
-  private func receiveBinaryVideo(_ packet: RemoteDesktopVideoPacket, generation gen: Int) {
+  private func receiveBinaryVideo(
+    _ packet: RemoteDesktopVideoPacket, generation gen: Int, mediaJob: RDMediaDecodeJob? = nil
+  ) {
     let now = ContinuousClock.now
     let recvAtUs = Self.monotonicMicros(at: now)
     let wireBytes = packet.wireByteCount
@@ -1549,7 +1563,7 @@ final class RemoteDesktopStream {
     // Record local rolling FPS, bitrate, and IDR/min telemetry.
     recordPacketMetrics(kind: packet.kind, wireBytes: wireBytes, at: now)
 
-    if mediaRoute == nil, let session = binarySession {
+    if mediaJob == nil, mediaRoute == nil, let session = binarySession {
       let queueDepth = decoder.pendingDecodeCount + pendingJpegDecodes
       let immediateAcks = ackScheduler.onPacketReceived(
         seq: Int(packet.seq), recvAtUs: recvAtUs, bytes: wireBytes, decoderQueueDepth: queueDepth)
@@ -1559,7 +1573,7 @@ final class RemoteDesktopStream {
     }
 
     let frame = packet.asFrame(viewerId: viewerId ?? "")
-    receiveFrame(frame, generation: gen, binaryMode: true, atUs: recvAtUs)
+    receiveFrame(frame, generation: gen, binaryMode: true, atUs: recvAtUs, mediaJob: mediaJob)
   }
 
   /// Ends the stream. One whose connection went is opened again; `show` has the user see how it
@@ -1828,8 +1842,12 @@ final class RemoteDesktopStream {
 
   // MARK: - Decode & Latest-Frame Rendering
 
-  private func receiveFrame(_ frame: RemoteDesktopFrame, generation gen: Int, binaryMode: Bool, atUs: Int64) {
+  private func receiveFrame(
+    _ frame: RemoteDesktopFrame, generation gen: Int, binaryMode: Bool, atUs: Int64, mediaJob: RDMediaDecodeJob? = nil
+  ) {
+    guard mediaJob?.isCurrent != false else { return }
     guard let job = gate.receive(frame, display: displaySwitch, showingJPEG: usingJpegFallback, atUs: atUs) else {
+      mediaJob?.finish()
       // Binary receipt was already recorded. A stale picture still needs its legacy acknowledgement.
       if !binaryMode {
         recordLegacyAck(seq: frame.seq, decodeMs: nil)
@@ -1847,8 +1865,9 @@ final class RemoteDesktopStream {
     let seq = frame.seq
     switch job.step {
     case .configure:
-      decoder.configure(record: frame.data, codec: .h264) { [weak self] size in
-        guard let self, self.generation == gen else { return }
+      decoder.configure(record: frame.data, codec: .h264, mediaJob: mediaJob) { [weak self] size in
+        defer { mediaJob?.finish() }
+        guard let self, self.generation == gen, mediaJob?.isCurrent != false else { return }
         guard self.displaySwitch.accepts(job) else {
           if binaryMode { self.flushBinaryReceiveAcks() }
           return
@@ -1904,6 +1923,7 @@ final class RemoteDesktopStream {
       }
 
     case .skip:
+      mediaJob?.finish()
       localDroppedFrames += 1
       if !binaryMode {
         recordLegacyAck(seq: seq, decodeMs: nil)
@@ -1912,8 +1932,9 @@ final class RemoteDesktopStream {
 
     case .decode:
       let startedAt = ContinuousClock.now
-      decoder.decode(frame.data, dropStaleDisplay: job.dropStaleDisplay) { [weak self] outcome in
-        guard let self, self.generation == gen else { return }
+      decoder.decode(frame.data, dropStaleDisplay: job.dropStaleDisplay, mediaJob: mediaJob) { [weak self] outcome in
+        defer { mediaJob?.finish() }
+        guard let self, self.generation == gen, mediaJob?.isCurrent != false else { return }
         guard self.displaySwitch.accepts(job) else {
           if binaryMode { self.flushBinaryReceiveAcks() }
           return

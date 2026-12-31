@@ -727,6 +727,10 @@ public enum RemoteDesktopBinaryInbound: Sendable {
   case phase(Phase, routeKind: RemoteDesktopRouteKind?)
   case control(RemoteDesktopHostToViewerControl)
   case video(RemoteDesktopVideoPacket)
+  /// A revocable media picture, counted until its decoder callback completes.
+  case mediaVideo(RDMediaDecodeJob)
+  /// Drop decoder references, leaving the last displayed picture in place.
+  case mediaOverflow
   /// A nil override restores the route of the reliable video stream.
   case mediaRoute(RemoteDesktopRouteKind?)
   /// Stop optional sound even if control is still open and has not said why the picture ended.
@@ -1642,7 +1646,7 @@ extension RemoteDesktopBinaryInbound {
     case .closed: "ended_there"
     case .error(let error): error.trace
     case .fallbackRpc: "left to the session's connection"
-    case .phase, .control, .video, .mediaRoute, .videoEnded, .asking: "closed"
+    case .phase, .control, .video, .mediaVideo, .mediaOverflow, .mediaRoute, .videoEnded, .asking: "closed"
     }
   }
 }
