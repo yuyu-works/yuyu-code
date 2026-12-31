@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { HOST_METHODS, type AgentStatus } from '@shared/agent-host'
 import { createHash } from 'node:crypto'
-import { chmod, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { MarketServer } from '@shared/marketplace'
@@ -757,6 +757,46 @@ describe('host-admin-remote', () => {
     current.account = account
     expect(await remove('email:old@example.invalid')).toHaveProperty('error.code', 'invalid_params')
     expect(await remove(`email:${account.email}`)).toEqual({ result: null })
+    await settings.flush()
+  })
+
+  it('keeps added Codex folders in place for all phone removal options', async () => {
+    const settings = await SettingsStore.load(dir)
+    const trash = vi.fn(async () => {})
+    const permanentDelete = vi.fn(async () => {})
+    const beforeRemove = vi.fn(async () => {})
+    const agentFolders = new AgentFolders(settings, join(dir, 'agents'), trash, vi.fn(), dir, {
+      beforeRemove,
+      permanentDelete,
+    })
+    const agentId = await agentFolders.add('codex', 'Work', null)
+    const folder = settings.get().addedAgents[0]!
+    expect(folder.created).toBe(true)
+    const marker = join(folder.configDir, 'marker')
+    await writeFile(marker, 'kept')
+    const agentStatuses = vi.fn(async () => [] as AgentStatus[])
+    const { admin } = createAdmin(settings, {}, { agentFolders, agentStatuses })
+    for (const phone of [ANDROID_ID, OTHER_ID, HARMONY_ID]) {
+      for (const login of [{}, { expectedLoginId: 'current' }]) {
+        for (const option of [{}, { permanent: true }]) {
+          const params = { agentId, trash: true, ...login, ...option }
+          const remove = () => admin.answer(phone, 'settings.removeAgent', params)
+          for (const reply of await Promise.all([remove(), remove()])) {
+            expect(reply).toHaveProperty('error.code', 'invalid_params')
+          }
+        }
+      }
+    }
+    expect(settings.get().addedAgents).toEqual([folder])
+    expect(await readFile(marker, 'utf8')).toBe('kept')
+    for (const action of [agentStatuses, beforeRemove, trash, permanentDelete]) {
+      expect(action).not.toHaveBeenCalled()
+    }
+    const web = await admin.answer(CALLER_ID, 'settings.removeAgent', { agentId, trash: true })
+    expect(web).toEqual({ result: null })
+    expect(beforeRemove).toHaveBeenCalledWith(agentId)
+    expect(trash).toHaveBeenCalledWith(folder.configDir)
+    expect(settings.get().addedAgents).toEqual([])
     await settings.flush()
   })
 

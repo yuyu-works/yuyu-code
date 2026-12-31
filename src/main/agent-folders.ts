@@ -359,9 +359,9 @@ export class AgentFolders {
     const codex = agent && harnessOf(agentId) === 'codex'
     const confirmed = expectedLoginId !== undefined
     // A legacy phone can remove a signed-out registration, but cannot confirm a login.
-    if (confirmed || (codex && !trash && statuses)) {
+    if (confirmed || (codex && statuses)) {
       const changed = new SettingsError('The account changed. Refresh and confirm again.')
-      if (codex && confirmed && trash) throw changed
+      if (codex && (trash || permanent)) throw changed
       const list = codex
         ? await statuses?.(confirmed ? agentId : undefined).catch(() => [])
         : await statuses?.()
