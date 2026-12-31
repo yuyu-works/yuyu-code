@@ -313,8 +313,8 @@ final class RemoteDesktopStream {
   }
 
   private var hasControl: Bool { inputAccess.hasControl }
-  var hasCurrentPicture: Bool { !displaySwitch.needsPicture }
-  var canControl: Bool { hasControl && hasCurrentPicture }
+  var hasCurrentPicture: Bool { displaySwitch.showsPicture }
+  var canControl: Bool { hasControl && !displaySwitch.needsPicture }
   var waitingWithControl: Bool {
     hasControl && displaySwitch.needsPicture && (activeController == nil || activeController?.viewerId == viewerId)
   }
@@ -1479,6 +1479,7 @@ final class RemoteDesktopStream {
       usingJpegFallback = false
       fallbackImage = nil
       notices = .init()
+      displaySwitch.forgetPermission()
       agentOperator = nil
       resetCursorForDisplayChange()
     }
@@ -2529,6 +2530,16 @@ final class RemoteDesktopStream {
       releaseInput()
       firstFrameWatchdog.close()
       pendingJpegDecodes = 0
+      return
+    }
+    if update.checksPermission {
+      releaseInput()
+      clipboard.lostFocus(discardingPastes: true)
+      gate.lost()
+      pendingJpegDecodes = 0
+      flushBinaryReceiveAcks()
+      if let viewerId { scheduleFirstFrameWatchdog(for: viewerId, generation: generation) }
+      requestKeyframeRecovery(retryAfter: .zero)
       return
     }
     if update.coverPicture {

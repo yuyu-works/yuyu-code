@@ -194,6 +194,22 @@ private final class VirtualWatchdogClock: Sendable {
         let control = try #require(RemoteDesktopHostToViewerControl(json: json))
         change = screen.receive(control, foreground: true)
       }
+      apply(change)
+    }
+
+    func list(_ displays: JSONValue) throws {
+      let json: JSONValue = [
+        "type": .string(rpc ? "remoteDesktop.displays" : "displays.changed"), "viewerId": .string(viewer),
+        "activeDisplayIndex": 1, "displays": displays,
+      ]
+      if rpc {
+        apply(screen.receive(try RemoteDesktopEvent(json: json), foreground: true))
+      } else {
+        apply(screen.receive(try #require(RemoteDesktopHostToViewerControl(json: json)), foreground: true))
+      }
+    }
+
+    private func apply(_ change: RemoteDesktopDisplaySwitch.Change) {
       if change.coverPicture || change.clearPicture { resetRequests() }
       if change.recovered { recovery.reset() }
       if change.armWatchdog { arm(recovered: change.recovered) }
@@ -327,7 +343,7 @@ private final class VirtualWatchdogClock: Sendable {
     #expect(wait.screen.active?.id == 43 && !wait.screen.acceptsReply(wait.screen.generation))
     await wait.clock.advance(by: .milliseconds(14999))
     #expect(wait.screen.pictureNotice(.permissionLost).banner == banner && wait.failures.isEmpty)
-    #expect(wait.requests == [.milliseconds(1500), .seconds(4)])
+    #expect(wait.requests == [.zero, .milliseconds(1500), .seconds(4)])
     if renders {
       wait.screen.rendered()
       wait.watch.markFirstFrameReceived()
@@ -338,6 +354,63 @@ private final class VirtualWatchdogClock: Sendable {
     let result = wait.screen.pictureNotice(.permissionLost)
     #expect(result.banner == (renders ? banner : nil))
     #expect(result.card == (renders ? nil : .permissionLost))
+  }
+
+  @MainActor @Test(arguments: [false, true], [false, true])
+  func permissionLossWithoutANewPictureEndsOnItsCard(rpc: Bool, locks: Bool) async throws {
+    let wait = Waiting(rpc)
+    try wait.ready("viewer", rpc: rpc)
+    wait.screen.rendered()
+    wait.watch.markFirstFrameReceived()
+    try wait.send(.permissionLost)
+    #expect(wait.requests == [.zero] && wait.screen.needsPicture)
+    if locks {
+      await wait.clock.advance(by: .seconds(5))
+      try wait.send(.screenLocked)
+      await wait.clock.advance(by: .seconds(20))
+      #expect(wait.failures.isEmpty && wait.screen.pictureNotice(.screenLocked).card == .permissionLost)
+      try wait.send(.screenUnlocked)
+    }
+    let start = wait.clock.now
+    await wait.clock.advance(by: .milliseconds(14999))
+    #expect(wait.failures.isEmpty)
+    await wait.clock.advance(by: .milliseconds(1))
+    #expect(wait.failures == [start + .seconds(15)])
+    wait.screen.reset()
+    #expect(wait.screen.pictureNotice(nil).card == .permissionLost)
+    // Trying again, or a new viewer, asks the computer anew.
+    var again = wait.screen
+    again.forgetPermission()
+    #expect(again.pictureNotice(nil).card == nil)
+    try wait.ready("next", rpc: rpc)
+    #expect(wait.screen.pictureNotice(nil).card == (locks ? .displayWaiting : nil))
+    wait.watch.close()
+  }
+
+  @MainActor @Test(arguments: [false, true], ["list,sleep,lock", "list,lock,sleep", "sleep,lock,list", "lock,sleep,list"])
+  func wakingAsksForOnePictureOnceTheDisplayIsBack(rpc: Bool, order: String) async throws {
+    let wait = Waiting(rpc)
+    try wait.ready("viewer", rpc: rpc)
+    wait.screen.rendered()
+    wait.watch.markFirstFrameReceived()
+    for step in order.split(separator: ",") {
+      switch step {
+      case "list": try wait.list([])
+      case "sleep": try wait.send(.displayAsleep)
+      default: try wait.send(.screenLocked)
+      }
+    }
+    wait.wake()
+    let before = wait.requests.count
+    await wait.clock.advance(by: .seconds(5))
+    #expect(wait.requests.count == before && wait.screen.missing && wait.screen.needsPicture)
+    try wait.list([["index": 1, "id": 42]])
+    #expect(wait.requests.count == before + 1 && !wait.screen.missing)
+    try wait.list([["index": 1, "id": 42]])
+    #expect(wait.requests.count == before + 1)
+    wait.screen.rendered()
+    #expect(!wait.screen.needsPicture)
+    wait.watch.close()
   }
 
   @Test @MainActor func switchingAgainRestartsTheFirstPictureDeadline() async {

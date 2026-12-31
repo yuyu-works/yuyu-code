@@ -608,7 +608,8 @@ import Testing
 
     screen.rendered()
     let change = try notice(.permissionLost, rpc: legacy, screen: &screen)
-    #expect(!change.clearPicture && !screen.needsPicture)
+    #expect(!change.clearPicture && screen.gotPicture && !screen.awaitingFrame)
+    #expect(change.releaseInput && change.requestPicture && change.armWatchdog && screen.needsPicture)
     let live = screen.pictureNotice(.permissionLost)
     #expect(live.card == nil && live.banner == HostMessage("rd_permissions_missing").text)
     let dismissed = screen.pictureNotice(nil)
@@ -626,7 +627,7 @@ import Testing
     _ = try notice(lost, rpc: legacy, screen: &screen)
     var repeated: Set<String> = [lost.rawValue]
     screen.reset()
-    #expect(screen.pictureNotice(lost).card == lost)
+    #expect(screen.pictureNotice(lost).card == lost && screen.pictureNotice(nil).card == lost)
     let id: String
     if legacy {
       let result = try JSONValue.object(["viewerId": "new"]).decode(as: RemoteDesktopOpenResult.self)
@@ -642,13 +643,96 @@ import Testing
       id = viewer
     }
     let effect = RemoteDesktopNoticeCode.viewerReady(id, previous: nil, showing: lost, repeated: &repeated)
-    #expect(effect == .clear && !repeated.contains(lost.rawValue))
+    #expect(effect == .clear && !repeated.contains(lost.rawValue) && screen.pictureNotice(nil).card == nil)
     screen.rendered()
     _ = try notice(lost, rpc: legacy, screen: &screen)
     let same = RemoteDesktopNoticeCode.viewerReady(id, previous: id, showing: lost, repeated: &repeated)
     #expect(same == .keep && screen.pictureNotice(lost).banner != nil)
     let lock = RemoteDesktopNoticeCode.viewerReady("next", previous: id, showing: .screenLocked, repeated: &repeated)
     #expect(lock == .clear)
+  }
+
+  @Test(arguments: [false, true], [RemoteDesktopFrame.Kind.jpeg, .key])
+  func permissionLossHoldsInputUntilANewerPictureRenders(legacy: Bool, kind: RemoteDesktopFrame.Kind) throws {
+    var screen = try shownSide()
+    var gate = RemoteDesktopFrameGate()
+    func receive(_ capture: Int, _ arrival: Int64) throws -> RemoteDesktopFrameGate.Job? {
+      gate.receive(
+        try frame(2, kind: kind, capture: capture, rpc: legacy), display: screen, showingJPEG: false, atUs: arrival)
+    }
+    func sent(_ event: RemoteDesktopInputEvent) -> Bool {
+      var queue = RemoteDesktopInputQueue()
+      queue.add(event)
+      return queue.next(canControl: !screen.needsPicture) != nil
+    }
+    let pending = try receive(20_000, 120_000)
+    let decoding = try #require(pending)
+    #expect(sent(.text("typing")))
+    _ = try notice(.permissionLost, rpc: legacy, screen: &screen, atUs: 160_000)
+    gate.lost()
+    #expect(!screen.accepts(decoding) && screen.pictureNotice(.permissionLost).banner != nil)
+    #expect(screen.canDismissNotice(.permissionLost) && screen.pictureNotice(nil) == (nil, nil))
+    #expect(sent(.key(code: "KeyA", action: .up)) && sent(.mouseButton(button: .left, action: .up)))
+    for event in [
+      RemoteDesktopInputEvent.mouseMove(x: 0.5, y: 0.5), .mouseButton(button: .left, action: .click),
+      .wheel(deltaX: 0, deltaY: 40), .text("typing"), .key(code: "KeyA", action: .press),
+    ] { #expect(!sent(event)) }
+
+    // On the way when the permission went, then replayed by a computer that captures no more.
+    for arrival in [170_000, 900_000] as [Int64] {
+      let old = try receive(50_000, arrival)
+      #expect(old == nil && screen.needsPicture)
+    }
+    _ = try notice(.permissionLost, rpc: legacy, screen: &screen, atUs: 950_000)
+    let next = try receive(860_000, 960_000)
+    let job = try #require(next)
+    #expect(screen.accepts(job) && !job.dropStaleDisplay && screen.needsPicture)
+    screen.rendered()
+    #expect(sent(.text("typing")) && screen.pictureNotice(.permissionLost).banner != nil)
+    #expect(screen.pictureNotice(nil) == (nil, nil))
+  }
+
+  @Test(arguments: [false, true], ["lock", "list", "switch", "sleep"])
+  func missingPermissionStaysTheReasonUntilAPictureRenders(legacy: Bool, path: String) throws {
+    var screen = try shownSide()
+    _ = try notice(.permissionLost, rpc: legacy, screen: &screen)
+    // The banner is dismissed, or gives way to the notice that comes next.
+    var shown: RemoteDesktopNoticeCode?
+    func list(_ id: Int?) throws {
+      if legacy {
+        _ = screen.receive(try rpc(2, id: id), foreground: true)
+      } else {
+        _ = screen.receive(try binary("displays.changed", index: 2, id: id), foreground: true)
+      }
+    }
+    func check(_ comment: Comment) {
+      let card = screen.pictureNotice(shown).card
+      #expect(card == .permissionLost && card?.offersRetry == true, comment)
+      #expect(!screen.canWake(hasControl: true, foreground: true) && screen.needsPicture, comment)
+    }
+    switch path {
+    case "lock":
+      shown = .screenLocked
+      _ = try notice(.screenLocked, rpc: legacy, screen: &screen)
+      check("locked")
+      shown = nil
+      _ = try notice(.screenUnlocked, rpc: legacy, screen: &screen)
+      check("unlocked")
+    case "list":
+      try list(nil)
+      check("no display")
+      try list(12)
+      check("the display is back")
+    case "switch":
+      screen.begin(index: 1)
+      check("another display")
+    default:
+      shown = .displayAsleep
+      _ = try notice(.displayAsleep, rpc: legacy, screen: &screen)
+      check("asleep")
+    }
+    screen.rendered()
+    #expect(screen.pictureNotice(nil) == (nil, nil) && !screen.needsPicture)
   }
 
   @Test(arguments: [false, true])

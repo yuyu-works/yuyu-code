@@ -82,7 +82,13 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
   public private(set) var generation = 0
   public private(set) var awaitingFrame = false
   public private(set) var gotPicture = false
-  public var needsPicture: Bool { awaitingFrame || !gotPicture }
+  /// Whether the active display's picture is on screen, even one that may be the last to come.
+  public var showsPicture: Bool { gotPicture && !awaitingFrame }
+  /// Input and the first-picture deadline wait for this.
+  public var needsPicture: Bool { !showsPicture || permissionLost }
+  /// The host lost a permission and no picture captured since has rendered. A lock, another display,
+  /// an empty list or a dismissed banner does not change that. A new viewer or picture does.
+  public private(set) var permissionLost = false
   public private(set) var coveredUntilPicture = false
   private var viewerId: String?
   private var hostLocked = false
@@ -113,7 +119,7 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
   public private(set) var activeIndex = 0
   public var active: RemoteDesktopDisplay? { displays.first { $0.index == activeIndex } }
   public var canSwitchDisplay: Bool {
-    displays.count > 1 || (!needsPicture && displays.contains { $0.index >= 0 && $0.index != activeIndex })
+    displays.count > 1 || (showsPicture && displays.contains { $0.index >= 0 && $0.index != activeIndex })
   }
 
   public init() {}
@@ -147,6 +153,8 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
     public var requestPicture = false
     public var lostPicture = false
     public var recovered = false
+    /// Whatever is on screen stays, but only a picture captured from now on gives input back.
+    public var checksPermission = false
   }
 
   // One dial can get a ready on several routes before it opens video. Process the new
@@ -157,6 +165,7 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
       reset()
       onReplacement()
     }
+    if viewerId != id { forgetPermission() }
     viewerId = id
   }
 
@@ -222,16 +231,18 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
   /// A display switch waits for a new frame without losing the last rendered picture's
   /// permission banner. A fresh denial or a timeout still calls for the full card.
   public func pictureNotice(_ code: RemoteDesktopNoticeCode?) -> (card: RemoteDesktopNoticeCode?, banner: String?) {
-    if code == .permissionLost {
-      let keepBanner = gotPicture && !missing && !coveredUntilPicture && unavailable == nil
-      return keepBanner ? (nil, code?.pictureMessage(hasControl: false)) : (code, nil)
+    if permissionLost || code == .permissionLost {
+      let covered = !gotPicture || missing || coveredUntilPicture || unavailable != nil
+      if !covered, code == .permissionLost { return (nil, code?.pictureMessage(hasControl: false)) }
+      // Without the banner, a display switch would leave nothing to read or tap.
+      return (covered || awaitingFrame ? .permissionLost : nil, nil)
     }
     if unavailable == nil, coveredUntilPicture, !hostLocked, viewerId != nil { return (.displayWaiting, nil) }
     return (unavailable, nil)
   }
 
   public func canWake(hasControl: Bool, foreground: Bool) -> Bool {
-    foreground && hasControl && unavailable == .displayAsleep && needsPicture && nextWakeAt == nil
+    foreground && hasControl && unavailable == .displayAsleep && needsPicture && !permissionLost && nextWakeAt == nil
   }
 
   public mutating func allowWakeRetry(at deadline: Duration) {
@@ -282,8 +293,13 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
       return Change(releaseInput: true)
     case .permissionLost:
       endWait()
-      if needsPicture { unavailable = code }
-      return Change()
+      if !showsPicture { unavailable = code }
+      guard !permissionLost else { return Change() }
+      permissionLost = true
+      // The host can replay its last capture, so pictures already decoding or sent do not count.
+      generation &+= 1
+      lostAtUs = max(0, atUs)
+      return Change(releaseInput: true, armWatchdog: foreground, requestPicture: foreground, checksPermission: true)
     case .screenLocked:
       if unavailable == .captureFailed { unavailable = nil }
       screenLocked(afterSeq: afterSeq)
@@ -314,6 +330,9 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
     retryAvailable = false
   }
 
+  /// The user opened the picture again, which says anew whether a permission is missing.
+  public mutating func forgetPermission() { permissionLost = false }
+
   /// A general status has no active index. It can offer an initial list, never restore a removed target.
   public mutating func offer(_ initial: [RemoteDesktopDisplay]) {
     if !hasTarget && displays.isEmpty { displays = initial }
@@ -325,7 +344,7 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
   ) -> Change {
     let first = !hasTarget
     let following =
-      !needsPicture
+      showsPicture
       || (coveredUntilPicture && gotPicture && selection == nil && !missing
         && (shown == nil || shown?.index == activeIndex))
     let previous = active ?? (legacyVideo && following ? shown : nil)
@@ -361,7 +380,7 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
     let replaced = correction != nil || (
       first ? earlyIndices.contains(where: { $0 != index }) || removed
       : index != activeIndex || previous?.id != next?.id || missing != removed
-        || (!needsPicture && shown?.id != nil && unique(shown?.id, in: list) == nil))
+        || (showsPicture && shown?.id != nil && unique(shown?.id, in: list) == nil))
     let resized =
       previous?.width != next?.width || previous?.height != next?.height || previous?.scaleFactor != next?.scaleFactor
     // A sleeping display or one that cannot be captured can still appear in every list.
@@ -373,7 +392,7 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
     missing = removed || correction != nil
     displays = list
     activeIndex = index
-    if first && gotPicture && !awaitingFrame { rendered() }
+    if first && !needsPicture { rendered() }
     return Change(
       select: correction,
       clearPicture: replaced, releaseInput: replaced || (!first && resized),
@@ -411,6 +430,7 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
       selection = nil
     }
     lostAtUs = nil
+    forgetPermission()
     endWait()
     missing = false
     gotPicture = true
