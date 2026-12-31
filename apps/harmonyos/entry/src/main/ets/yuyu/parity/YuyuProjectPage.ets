@@ -373,7 +373,7 @@ export struct YuyuProjectPage {
           onOpenTask: this.onOpenTask, onSessionAction: this.onSessionAction, onSessionMenu: this.onSessionMenu,
         });
       }.width('100%').height('100%')
-      .accessibilityLevel(this.menuOpen || this.treesOpen ? 'no-hide-descendants' : 'auto');
+      .accessibilityLevel(this.menuOpen || this.treesOpen || this.pickingProject ? 'no-hide-descendants' : 'auto');
       Drawer({ open: this.pickingProject, side: 'bottom', palette: this.palette, isDark: this.isDark,
         half: 460, tall: 720, pulledUp: $pulledUp, reduceMotion: this.store.reduceMotion,
         closeLabel: partsWords(this.strings.language).closeDrawer, onPutAway: () => { this.pickingProject = false; },

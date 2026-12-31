@@ -1690,6 +1690,7 @@ test('project titles offer search above six choices and keep the selected projec
   assert.equal(screen.pickingProject, true);
   assert.equal(screen.menuOpen, false);
   assert.equal(screen.entries.find(row => row.on).name, 'App');
+  assert.equal(all(screen, 'Column')[0].accessibilityLevel[0], 'no-hide-descendants');
   textOn(screen);
   const drawer = open(Drawer, { ...view.openDrawer, getUIContext: () => ui });
   const type = text => all(drawer, 'TextInput')[0].onChange[0](text);
