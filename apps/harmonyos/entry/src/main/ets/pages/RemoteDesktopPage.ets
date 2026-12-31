@@ -1335,6 +1335,9 @@ struct DesktopStage {
           cursorIncluded: this.info.cursorIncluded, cursorVisible: this.cursorVisible, cursorShape: this.cursorShape, resetId: this.resetId,
           fullHeight: this.fullHeight, visibleHeight: this.areaHeight, motion: this.motion(),
           onInput: (event: RemoteDesktopInputEvent, releaseOnly: boolean): void => this.input(event, true, releaseOnly),
+          onPendingTap: (): void => {
+            if (this.info.canPasteImage) this.viewer?.pendingTap();
+          },
           onPasteKey: (event: KeyEvent): boolean => this.pasteKey(event),
           onRelease: (lostFocus: boolean): void => this.release(lostFocus),
           onKeyboardFocus: (): void => {

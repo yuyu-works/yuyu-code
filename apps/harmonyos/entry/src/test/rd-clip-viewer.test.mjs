@@ -1238,6 +1238,84 @@ for (const kind of ['button', 'direct', 'pointer']) {
   });
 }
 
+for (const kind of ['button', 'direct', 'pointer']) {
+  for (const phase of ['read', 'offer']) {
+    test(`a deferred ${kind} tap disarms a paste during ${phase} before the click is sent`, async t => {
+      clock(t);
+      for (const pluginVersion of ['1.2.0', '1.0.0']) {
+        for (const delay of [20, 360]) {
+          const f = await desktop(t, { pluginVersion, change: 7 });
+          const gate = Promise.withResolvers();
+          const ui = focusActions(f, () => gate.promise, kind === 'pointer');
+          ui.shortcut();
+          if (phase === 'offer') gate.resolve(copyData(''));
+          await tick(t, 32);
+          const original = f.frames(OFFER)[0];
+          assert.equal(original?.paste, phase === 'offer' ? true : undefined);
+          const target = f.viewer.images.target;
+          ui.click(kind);
+          await tick(t, delay);
+          const buttons = () => f.messages('input').map(m => m.event).filter(e => e.kind === 'mouseButton');
+          // An unfinished read still owns the wire after the click timer fires.
+          assert.equal(buttons().length, original && delay === 360 ? 1 : 0);
+          if (original) await f.write(clipFrame(WANT, original.id));
+          else gate.resolve(copyData(''));
+          await setImmediate();
+          assert.deepEqual(f.frames(OFFER).map(m => m.paste), original ? [true, false] : [false]);
+          assert.deepEqual(f.frames(CANCEL).map(m => m.id), original ? [original.id] : []);
+          const stored = f.frames(OFFER).at(-1);
+          await f.write(clipFrame(WANT, stored.id));
+          await f.draw(19000);
+          await tick(t, 10);
+          assert.deepEqual(f.frames(CONTENT).map(m => [m.id, m.data]), [[stored.id, png]]);
+          await tick(t, 350);
+          assert.deepEqual(buttons().map(e => e.action), ['click']);
+          assert.equal(f.viewer.images.target, target + 1);
+          assert.equal(f.messages('input.releaseAll').length, 0);
+          f.viewer.close('paused');
+        }
+      }
+    });
+  }
+
+  test(`a deferred ${kind} tap preserves earlier text, even after the click timeout`, async t => {
+    clock(t);
+    for (const delay of [20, 360]) {
+      const f = await desktop(t, { change: 7 });
+      const gate = Promise.withResolvers();
+      const ui = focusActions(f, () => gate.promise, kind === 'pointer');
+      ui.tap();
+      await tick(t, 32);
+      ui.click(kind);
+      await tick(t, delay);
+      gate.resolve(copyData('first'));
+      await setImmediate();
+      await tick(t, 350);
+      assert.deepEqual(f.log.map(m => m.text ?? m.event?.action).filter(Boolean), ['first', 'click']);
+      f.viewer.close('paused');
+    }
+  });
+}
+
+test('motion alone preserves a paste during a read and while waiting for WANT', async t => {
+  clock(t);
+  const f = await desktop(t, { change: 7 });
+  const gate = Promise.withResolvers();
+  const ui = focusActions(f, () => gate.promise);
+  ui.shortcut();
+  await tick(t, 32);
+  ui.mouse('Move');
+  gate.resolve(copyData(''));
+  await setImmediate();
+  const [image] = f.frames(OFFER);
+  ui.mouse('Move');
+  await f.write(clipFrame(WANT, image.id));
+  await tick(t, 350);
+  assert.deepEqual(f.frames(OFFER).map(m => m.paste), [true]);
+  assert.deepEqual(f.frames(CANCEL), []);
+  assert.deepEqual(f.frames(CONTENT).map(m => m.id), [image.id]);
+});
+
 test('keys, mouse and text each change the paste target once while sound plays', async t => {
   const f = await desktop(t, { capabilities: ['clipboard.image', 'audio.listen'] });
   const ui = focusActions(f);

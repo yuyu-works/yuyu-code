@@ -74,6 +74,7 @@ export struct RemoteDesktopCanvas {
   onInput: (event: RemoteDesktopInputEvent, releaseOnly: boolean) => void = (): void => {};
   onRelease: (lostFocus: boolean) => void = (_lostFocus: boolean): void => {};
   onKeyboardFocus: () => void = (): void => {};
+  onPendingTap: () => void = (): void => {};
   onPasteKey?: (event: KeyEvent) => boolean;
   onToggleChrome: () => void = (): void => {};
   onView: (zoom: number, picture: DesktopRect) => void = (): void => {};
@@ -101,6 +102,7 @@ export struct RemoteDesktopCanvas {
   private fingers: Set<number> = new Set<number>();
   private context2d: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true));
   private gestures: RemoteDesktopGestures = new RemoteDesktopGestures({
+    pendingTap: (): void => this.onPendingTap(),
     input: (event: RemoteDesktopInputEvent, releaseOnly: boolean = false): void => {
       if (this.canControl) this.onInput(event, releaseOnly);
     },

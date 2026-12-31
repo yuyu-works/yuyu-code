@@ -1289,8 +1289,8 @@ export class RemoteDesktopViewer {
           const change = image ? data.change : this.output.clipboardChange?.();
           const action = this.images.pasteAction(change, next.order);
           if (action === 'merge') continue;
-          if (action === 'new' && image) this.images.paste(change, image, next.target, next.revision);
-          else if (current() && next.target === this.images.target) {
+          if (action === 'new' && image) this.images.paste(change, image, next.target, next.revision, next.order);
+          else if (current() && this.images.targeted(next.target, next.order)) {
             if (action === 'shortcut' || (change !== undefined && change === this.remoteCopy)) {
               await this.writeInput(toolbarMacro(next.platform, 'KeyV'));
             } else this.output.clipboardNotice('pasteButton');
@@ -1388,6 +1388,10 @@ export class RemoteDesktopViewer {
       for (const button of this.buttons) this.send(this.writeInput({ kind: 'mouseButton', button, action: 'up' }));
     }
     this.buttons.clear();
+  }
+
+  pendingTap(): void {
+    if (this.canInput()) this.images.pendingTap();
   }
 
   blurClipboard(): void {

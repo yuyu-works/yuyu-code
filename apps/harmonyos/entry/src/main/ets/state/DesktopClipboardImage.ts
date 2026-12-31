@@ -79,6 +79,7 @@ export class DesktopClipboardImage implements DesktopClipSink {
   private both?: number;
   private offeredChange?: number;
   private sequence = 0;
+  private disarmedThrough = -1;
   private receipt = 0;
   private generation = 0;
   private retiredBefore = 0;
@@ -121,6 +122,17 @@ export class DesktopClipboardImage implements DesktopClipSink {
 
   // Input queued behind a text paste must not invalidate that text. A blur does.
   focused(target: number): boolean { return target >= this.blurredAt; }
+
+  // A completed tap can still be waiting for a double click. Retire only
+  // earlier paste requests. The eventual input records the focus change once.
+  pendingTap(): void {
+    this.disarmedThrough = this.sequence;
+    this.link?.disarm();
+  }
+
+  targeted(target: number, order: number): boolean {
+    return target === this.focus && order > this.disarmedThrough;
+  }
 
   blur(): void {
     this.focus++;
@@ -209,7 +221,8 @@ export class DesktopClipboardImage implements DesktopClipSink {
   }
 
   // Do not hold input behind a photo conversion or behind the remote receipt.
-  paste(change: number | undefined, read: DesktopImageRead, target: number, revision: number): void {
+  paste(change: number | undefined, read: DesktopImageRead, target: number, revision: number,
+    order: number = this.sequence): void {
     const link = this.link;
     if (!link || !this.active() || revision < this.retiredBefore) return;
     this.reset('current');
@@ -231,7 +244,7 @@ export class DesktopClipboardImage implements DesktopClipSink {
       if (!current()) return;
       if (image === 'large') { this.cancel('current'); this.large(); return; }
       if (!image) { failed(); return; }
-      if (link.offer(image.bytes, true, () => target === this.focus) === undefined) this.cancel('current');
+      if (link.offer(image.bytes, true, () => this.targeted(target, order)) === undefined) this.cancel('current');
     }).then(started => {
       if (!started && current()) this.cancel('current');
     }).catch(failed);

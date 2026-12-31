@@ -17,6 +17,7 @@ export type DesktopRelease = 'keyboard' | 'cancel' | 'blur';
 export interface DesktopGestureSink {
   // Adds the modifiers that the keys on the screen hold to the event itself.
   input: (event: RemoteDesktopInputEvent, releaseOnly?: boolean) => void;
+  pendingTap?: () => void;
   release: (reason: DesktopRelease) => void;
   toggleChrome: () => void;
   changed: () => void;
@@ -797,6 +798,7 @@ export class RemoteDesktopGestures {
   }
 
   private clickLater(at: TrackpadPoint | undefined, byButton: boolean, wait: number): void {
+    if (!this.counts) this.sink.pendingTap?.();
     this.clickAt = at;
     this.clickByButton = byButton;
     this.clickTimer = setTimeout((): void => this.flushClick(), wait);
@@ -1055,7 +1057,10 @@ export class RemoteDesktopGestures {
     if (this.fingers === 1) {
       if (!this.tracks && lifted && distance(lifted, this.previous) > 0) this.move(lifted);
       this.goAhead();
-      if (this.tracks) this.perform(this.trackpad.up(lifted ?? this.previous, Date.now()));
+      if (this.tracks) {
+        this.perform(this.trackpad.up(lifted ?? this.previous, Date.now()));
+        if (!this.counts && this.trackpad.deadline !== undefined) this.sink.pendingTap?.();
+      }
     } else {
       this.letPageGo();
     }
