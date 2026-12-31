@@ -28,6 +28,7 @@ import {
   openTeamServerAdd,
   useViewStore,
 } from '@renderer/stores/view'
+import { TeamUpdateNotice } from './team-connection'
 import { useTeamDraft } from './use-team-draft'
 import { TeamDraftNotice } from './team-draft-notice'
 import { RecoveryCodeConfirmPanel } from './recovery-code-panel'
@@ -123,6 +124,10 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
     () => signedInServers.find((s) => s.id === selectedServerId) ?? signedInServers[0] ?? null,
     [selectedServerId, signedInServers],
   )
+  const updateRequired =
+    currentServer &&
+    (teamsSnap?.creationUpdates?.includes(currentServer.id) ||
+      teamsSnap?.teamLists[currentServer.id] === 'update-required')
   const myAccountId =
     currentServer?.id === OFFICIAL_INSTANCE_ID
       ? officialStatus?.state === 'signed-in'
@@ -201,6 +206,7 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
   }
 
   const canCreate =
+    !updateRequired &&
     Boolean(currentServer) &&
     name.trim().length > 0 &&
     recoveryReady &&
@@ -244,6 +250,7 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
         confirmedGroups: buildConfirmedGroups(prepared, answers),
       })
       if (!res.ok || !res.data) {
+        if (!res.ok && res.code === 'client_upgrade_required') return
         setError(
           !res.ok && res.code === 'network'
             ? t('teamWorkspace.create.retryCreate')
@@ -642,7 +649,8 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
       )}
 
       <TeamDraftNotice draft={draft} />
-      {error && (
+      {updateRequired && <TeamUpdateNotice />}
+      {!updateRequired && error && (
         <div className="yy-team-banner mt-4" data-tone="bad" role="alert">
           <TeamIcon icon={Alert02Icon} size={16} />
           <div className="yy-team-banner__content">{error}</div>

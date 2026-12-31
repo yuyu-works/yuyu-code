@@ -8,7 +8,7 @@ struct TeamLeaveSection: View {
   @Environment(AppModel.self) private var app
 
   var body: some View {
-    if let sync = app.teams.leaveSync {
+    if !team.requiresUpdate, let sync = app.teams.leaveSync {
       LeaveRow(team: team, project: project, sync: sync)
         .id(ObjectIdentifier(sync))
         .id(team.id)
@@ -161,6 +161,7 @@ private struct LeaveRow: View {
 
   private func explanation(_ failure: TeamLeaveError) -> String {
     switch failure {
+    case .updateRequired: TeamAppUpdate.title
     case .owner:
       team.onlyMemberIsMe
         ? yuyuText("You’re the only member of this team. You can dissolve it under My account › Teams on the website without transferring ownership.")

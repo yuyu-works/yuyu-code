@@ -148,6 +148,8 @@ export function teamStatusText(
   ty: TeamTranslate,
   request?: TeamDetailSnapshot['myPendingEnrollment'],
 ): string {
+  if (team.updateRequired && team.lockState.level === 'none')
+    return t('teamWorkspace.errors.client_upgrade_required')
   switch (teamSwitcherStatusKind(team)) {
     case 'offline':
       return ty('teamInstances.switcher.rowUnreachablePlain')

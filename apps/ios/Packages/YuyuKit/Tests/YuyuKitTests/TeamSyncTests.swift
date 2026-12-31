@@ -1223,6 +1223,73 @@ struct TeamSyncTests {
     #expect(await sync.load().map { $0.readAt != nil } == [true, true])
   }
 
+  @Test(arguments: [TeamObstacle.differs, .paused, .mismatch])
+  func anUpdateKeepsTheResultOfACompletedCheck(_ result: TeamObstacle) async throws {
+    let setting = Setting()
+    let phone = try TestPhone(setting.world, setting.tang)
+    let sync = phone.start()
+    let window = sync.requests.window
+    let team = setting.world.id
+    await #expect(throws: result) {
+      try await sync.tryInTurn(team) { () async throws(TeamObstacle) -> Void in
+        window.requireUpdate(for: team)
+        throw result
+      }
+    }
+    #expect(sync.requiresUpdate(team))
+  }
+
+  @Test func anUpdateLeavesTheExistingPauseInPlace() throws {
+    var team = TeamDetail(id: "team")
+    team.reach = .unreached
+    team.pause = TeamPause(.damaged, since: Date(timeIntervalSince1970: 100))
+    let saved = team
+    team.requiresUpdate = true
+    #expect(team.standing == .paused)
+    let data = try JSONEncoder().encode(team)
+    #expect(try JSONDecoder().decode(TeamDetail.self, from: data) == saved)
+  }
+
+  @Test(arguments: ["teams", "members", "resources"])
+  func anUpdateKeepsCheckedContentAndDoesNotRepeat(_ path: String) async throws {
+    let setting = Setting()
+    let world = setting.world
+    let phone = try TestPhone(world, setting.tang)
+    let sync = phone.start()
+    let before = try await phone.look(sync)
+    let keys = try phone.keys
+    world.change { $0.once[path] = .refusal(426, "client_upgrade_required") }
+    let stopped = try await phone.look(sync)
+    #expect(stopped.requiresUpdate && stopped.pause == nil && stopped.ending == nil)
+    #expect(stopped.resources == before.resources && stopped.projects == before.projects)
+    let kept = try phone.keys
+    #expect(kept != nil && kept == keys)
+    for resource in before.resources { #expect(await sync.text(of: resource.id, in: world.id) != nil) }
+    world.change { $0.asked = [] }
+    await sync.refresh(open: world.id, timed: true)
+    await sync.check(again: world.id)
+    #expect(world.now.asked.isEmpty && world.now.alarms.isEmpty)
+    await sync.end()
+    let restarted = phone.start()
+    #expect(try await phone.look(restarted) == before)
+    #expect(!world.now.asked.isEmpty)
+  }
+
+  @Test func anUpdateForOneTeamDoesNotStopAnother() async throws {
+    let setting = Setting()
+    let (first, second) = (setting.world, TeamWorld("Maps", number: 3))
+    let phone = try TestPhone(first, setting.tang)
+    let sync = phone.start(Self.server(first, second, for: setting.tang))
+    first.change { $0.once["chain/from/0"] = .refusal(426, "client_upgrade_required") }
+    await sync.refresh(open: first.id)
+    first.change { $0.asked = [] }
+    _ = second.join("River")
+    await sync.refresh(open: first.id, timed: true)
+    let teams = await sync.load()
+    #expect(teams.first?.requiresUpdate == true && teams.last?.people.count == 3)
+    #expect(first.now.asked == ["GET "])
+  }
+
   @Test func aTeamThatShutsThisPhoneOutHoldsUpNoOther() async throws {
     let setting = Setting()
     let (first, second) = (setting.world, TeamWorld("会员组", number: 3))

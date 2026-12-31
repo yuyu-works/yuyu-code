@@ -16848,6 +16848,17 @@
         }
       }
     },
+    "This team uses a newer feature. Update Yuyu Code to open it again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个团队用到了新版功能，更新鱼鱼 Code 后再打开"
+          }
+        }
+      }
+    },
     "This phone can’t store team keys right now": {
       "extractionState": "manual",
       "localizations": {
