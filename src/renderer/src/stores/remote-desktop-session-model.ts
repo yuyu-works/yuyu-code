@@ -139,6 +139,10 @@ export interface ManagedSession {
   lastKeyframeReqAt: number
   retryPicture?: ReturnType<typeof setTimeout>
   sleep: DisplaySleep
+  lockedAt: number
+  afterSeq?: number
+  drawnSeq?: number
+  configSeq?: number
   unlocking?: boolean
   pingSeq: number
   privacyTimer?: ReturnType<typeof setTimeout>
@@ -289,9 +293,26 @@ export function createEmptyRemoteDesktopSnapshot(
   }
 }
 
+/** Video can reach the canvas or its decoder before the corresponding control notice. */
+export function lockedPicture(entry: ManagedSession, afterSeq: number): Partial<LiveSnapshot> {
+  if (entry.jpeg && entry.jpeg.seq <= afterSeq) entry.jpeg = null
+  if (entry.configSeq !== undefined && entry.configSeq <= afterSeq) closeDecoder(entry)
+  const pictured =
+    entry.snapshot.hasFirstFrame && entry.drawnSeq !== undefined && entry.drawnSeq > afterSeq
+  if (!pictured) entry.sink?.cover?.()
+  return {
+    locked: pictured ? 'pictured' : 'dark',
+    hasFirstFrame: pictured,
+    resumingPreview: false,
+    lastFrameDataUrl: null,
+    heldFrame: false,
+  }
+}
+
 export function closeDecoder(entry: ManagedSession): void {
   const decoder = entry.decoder
   entry.decoder = null
+  entry.configSeq = undefined
   entry.decoderNeedsKey = true
   entry.decodeStartByTs.clear()
   entry.deferredAcks.length = 0

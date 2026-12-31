@@ -9,18 +9,7 @@ export class DisplaySleep {
   private notice?: { atUs: number; captureUs: number | null }
   private lastCaptureUs = 0
   private captureOffsetUs: number | null = null
-  private lockCaptureUs?: number
   waking = false
-
-  lock(atUs: number): void {
-    this.lockCaptureUs = this.captureOffsetUs === null ? undefined : atUs - this.captureOffsetUs
-  }
-
-  afterLock(captureUs: number): boolean {
-    // Without a clock sample, use the first packet as the baseline and ask for a new picture.
-    this.lockCaptureUs ??= captureUs
-    return captureUs > this.lockCaptureUs
-  }
 
   start(atUs: number): void {
     this.waking = false

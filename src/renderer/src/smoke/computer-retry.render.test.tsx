@@ -171,6 +171,7 @@ function mountPane(
       </TooltipProvider>,
     )
   const canvas = () => view.container.querySelector('canvas')!
+  let seq = 0
   const live = (timestampUs = 1) =>
     act(async () => {
       const packet = {
@@ -178,7 +179,7 @@ function mountPane(
         displayIndex: 0,
         cursorIncluded: false,
         hardwareEncoded: false,
-        seq: 1,
+        seq: ++seq,
         timestampUs,
         width: 300,
         height: 150,
@@ -316,7 +317,10 @@ it('clears the Computer canvas immediately and keeps its lock cover until a fres
   const cover = () => t.view.container.querySelector('.k-rd-overlay[data-locked]')
   expect(t.drawImage).toHaveBeenCalledOnce()
   act(() => {
-    t.emit({ type: 'control', message: { type: 'notice', code: 'screen_locked', message: '' } })
+    t.emit({
+      type: 'control',
+      message: { type: 'notice', code: 'screen_locked', message: '', afterSeq: 1 },
+    })
     expect(t.clearRect).toHaveBeenCalledWith(0, 0, canvas.width, canvas.height)
     expect(t.getContext.mock.contexts.at(-1)).toBe(canvas)
   })
@@ -345,7 +349,15 @@ it.each(['current', 'locked', 'unlocked', 'replaced'])(
     t.drawImage.mockClear()
     act(() => {
       const notice = (code: 'screen_locked' | 'screen_unlocked') =>
-        t.emit({ type: 'control', message: { type: 'notice', code, message: '' } })
+        t.emit({
+          type: 'control',
+          message: {
+            type: 'notice',
+            code,
+            message: '',
+            afterSeq: code === 'screen_locked' ? 1 : undefined,
+          },
+        })
       if (state === 'locked' || state === 'unlocked') notice('screen_locked')
       if (state === 'unlocked') notice('screen_unlocked')
       if (state === 'replaced')

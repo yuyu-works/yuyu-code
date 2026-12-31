@@ -2279,9 +2279,10 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     fake: ReturnType<typeof createFakeBinaryHandle>,
     displayIndex = 0,
     timestampUs = 1000,
+    seq = 1,
   ) {
     vi.stubGlobal('createImageBitmap', async () => ({ width: 800, height: 600, close() {} }))
-    fake.emit({ type: 'video', packet: { ...jpeg(displayIndex), timestampUs } })
+    fake.emit({ type: 'video', packet: { ...jpeg(displayIndex), timestampUs, seq } })
     await flushMicrotasks()
   }
 
@@ -2390,74 +2391,176 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     },
   )
 
+  function lockViewer() {
+    const t = cursorSession('control', true)
+    const drawFrame = vi.fn(() => true)
+    const configure = vi.fn()
+    vi.stubGlobal(
+      'EncodedVideoChunk',
+      class {
+        constructor(init: EncodedVideoChunkInit) {
+          Object.assign(this, init)
+        }
+      },
+    )
+    vi.stubGlobal(
+      'VideoDecoder',
+      class {
+        state = 'configured'
+        decodeQueueSize = 0
+        configure = configure
+        constructor(private callbacks: VideoDecoderInit) {}
+        decode({ timestamp }: EncodedVideoChunk) {
+          this.callbacks.output({
+            timestamp,
+            displayWidth: 800,
+            displayHeight: 600,
+            close() {},
+          } as VideoFrame)
+        }
+        close() {}
+      },
+    )
+    const cover = vi.fn()
+    const sink = { ...noopCanvasSink, drawFrame, cover }
+    attachRemoteDesktopViewer('pointer', 'Mac', sink)
+    const lock = (afterSeq?: number) =>
+      t.control({ type: 'notice', code: 'screen_locked', message: '', afterSeq })
+    const packet = (kind: 'jpeg' | 'config' | 'key', seq: number, capture: number) =>
+      t.fake.emit({
+        type: 'video',
+        packet: { ...jpeg(0), kind, seq, timestampUs: 50_000_000 + capture * 1000 },
+      })
+    const send = async (kind: 'jpeg' | 'key', seq: number, capture: number) => {
+      if (kind === 'key') packet('config', seq - 1, capture)
+      packet(kind, seq, capture)
+      await flushMicrotasks()
+    }
+    return { ...t, lock, send, packet, sink, drawFrame, cover, configure }
+  }
+
   it.each(['jpeg', 'key'] as const)(
     'keeps the lock cover for late %s captured before the notice and accepts fresh video immediately',
     async (kind) => {
-      const t = cursorSession('control', true)
-      const drawFrame = vi.fn(() => true)
-      const configure = vi.fn()
-      vi.stubGlobal(
-        'EncodedVideoChunk',
-        class {
-          constructor(init: EncodedVideoChunkInit) {
-            Object.assign(this, init)
-          }
-        },
-      )
-      vi.stubGlobal(
-        'VideoDecoder',
-        class {
-          state = 'configured'
-          decodeQueueSize = 0
-          configure = configure
-          constructor(private callbacks: VideoDecoderInit) {}
-          decode({ timestamp }: EncodedVideoChunk) {
-            this.callbacks.output({
-              timestamp,
-              displayWidth: 800,
-              displayHeight: 600,
-              close() {},
-            } as VideoFrame)
-          }
-          close() {}
-        },
-      )
-      attachRemoteDesktopViewer('pointer', 'Mac', { ...noopCanvasSink, drawFrame })
-      let seq = 0
-      const send = async (time: number) => {
-        const packet = { ...jpeg(0), timestampUs: 50_000_000 + time * 1000 }
-        if (kind === 'key')
-          t.fake.emit({ type: 'video', packet: { ...packet, kind: 'config', seq: ++seq } })
-        t.fake.emit({ type: 'video', packet: { ...packet, kind, seq: ++seq } })
-        await flushMicrotasks()
-      }
-      await send(10)
-      expect(drawFrame).toHaveBeenCalledOnce()
-      drawFrame.mockClear()
-      configure.mockClear()
-      fakeNow += 90
-      t.control({ type: 'notice', code: 'screen_locked', message: '' })
-      fakeNow += 500
-      await send(50)
+      const t = lockViewer()
+      fakeNow += 210
+      await t.send(kind, 2, 10)
+      expect(t.drawFrame).toHaveBeenCalledOnce()
+      t.drawFrame.mockClear()
+      t.configure.mockClear()
+      fakeNow += 800
+      t.lock(4)
+      const sent = t.fake.sent.length
+      fakeNow += 140
+      await t.send(kind, 4, 950)
       setRemoteDesktopLastFrame('pointer', 'Mac', 'preview')
       expect(t.snapshot()).toMatchObject({
         locked: 'dark',
         hasFirstFrame: false,
         lastFrameDataUrl: null,
       })
-      expect(drawFrame).not.toHaveBeenCalled()
-      expect(configure).not.toHaveBeenCalled()
+      expect(t.drawFrame).not.toHaveBeenCalled()
+      expect(t.configure).not.toHaveBeenCalled()
+      expect(t.fake.sent.slice(sent)).toEqual([
+        expect.objectContaining({ type: 'video.ack', seq: 4 }),
+      ])
       sendRemoteDesktopInput('pointer', click)
       expect(t.inputs()).toEqual([])
-      await send(101)
-      expect(drawFrame).toHaveBeenCalledOnce()
+      await t.send(kind, 6, 1010)
+      expect(t.drawFrame).toHaveBeenCalledOnce()
       expect(t.snapshot()).toMatchObject({ locked: 'pictured', hasFirstFrame: true })
-      await send(70)
-      expect(drawFrame).toHaveBeenCalledOnce()
+      await t.send(kind, 4, 950)
+      expect(t.drawFrame).toHaveBeenCalledOnce()
       sendRemoteDesktopInput('pointer', click)
       expect(t.inputs()).toEqual([click])
     },
   )
+
+  it.each(['jpeg', 'key'] as const)(
+    'keeps a fresh %s painted before the lock notice',
+    async (kind) => {
+      const t = lockViewer()
+      fakeNow += 1020
+      await t.send(kind, 4, 1010)
+      fakeNow += 180
+      t.lock(2)
+      expect(t.cover).not.toHaveBeenCalled()
+      expect(t.snapshot()).toMatchObject({ locked: 'pictured', hasFirstFrame: true })
+      await t.send(kind, 2, 950)
+      expect(t.drawFrame).toHaveBeenCalledOnce()
+    },
+  )
+
+  it.each(['jpeg', 'key'] as const)(
+    'keeps the pending fresh %s across the lock notice',
+    async (kind) => {
+      const t = lockViewer()
+      t.packet(kind === 'key' ? 'config' : 'jpeg', 3, 110)
+      t.lock(2)
+      if (kind === 'key') t.packet('key', 4, 110)
+      await flushMicrotasks()
+      expect(t.drawFrame).toHaveBeenCalledOnce()
+      expect(t.snapshot().locked).toBe('pictured')
+    },
+  )
+
+  it.each(['jpeg', 'key'] as const)(
+    'discards a backlog before the first locked %s',
+    async (kind) => {
+      const t = lockViewer()
+      t.lock(4)
+      await t.send(kind, 2, 50)
+      await t.send(kind, 4, 80)
+      expect(t.drawFrame).not.toHaveBeenCalled()
+      expect(t.configure).not.toHaveBeenCalled()
+      expect(t.snapshot().locked).toBe('dark')
+      await t.send(kind, 6, 110)
+      expect(t.drawFrame).toHaveBeenCalledOnce()
+    },
+  )
+
+  it.each(['jpeg', 'key'] as const)(
+    'shows the sole locked %s on entry, reconnect and reattach',
+    async (kind) => {
+      const t = lockViewer()
+      for (const path of ['entry', 'reconnect', 'reattach']) {
+        if (path === 'reconnect') {
+          reconnectRemoteDesktopSession('pointer')
+          t.fake.emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct' })
+          t.ready()
+        } else if (path === 'reattach') {
+          detachRemoteDesktopViewer('pointer')
+          attachRemoteDesktopViewer('pointer', 'Mac', t.sink)
+        }
+        t.drawFrame.mockClear()
+        if (path !== 'reattach') t.lock(0)
+        const sent = t.fake.sent.length
+        const seq = path === 'reattach' ? 4 : 2
+        await t.send(kind, seq, 110)
+        expect(t.drawFrame, path).toHaveBeenCalledOnce()
+        expect(t.fake.sent.slice(sent).some((m) => m.type === 'video.requestKeyframe')).toBe(false)
+        expect(t.snapshot()).toMatchObject({ locked: 'pictured', hasFirstFrame: true })
+        await vi.advanceTimersByTimeAsync(60_000)
+        expect(t.snapshot()).toMatchObject({ locked: 'pictured', hasFirstFrame: true })
+        t.lock(seq)
+      }
+    },
+  )
+
+  it('uses the original three-second cover and immediate unlock for an unnumbered host', async () => {
+    const t = lockViewer()
+    t.lock()
+    fakeNow += 3_000
+    await t.send('jpeg', 1, 10)
+    await t.send('jpeg', 2, 20)
+    expect(t.snapshot().locked).toBe('dark')
+    fakeNow++
+    await t.send('jpeg', 3, 20)
+    expect(t.snapshot().locked).toBe('pictured')
+    t.lock()
+    t.control({ type: 'notice', code: 'screen_unlocked', message: '' })
+    expect(t.snapshot().locked).toBeNull()
+  })
 
   it('covers the canvas and discards a pending decode until a new frame draws', async () => {
     const t = await paintedSession()
@@ -2468,7 +2571,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     const pending = Promise.withResolvers<ImageBitmap>()
     vi.stubGlobal('createImageBitmap', () => pending.promise)
     t.frame(2)
-    t.control({ type: 'notice', code: 'screen_locked', message: '' })
+    t.control({ type: 'notice', code: 'screen_locked', message: '', afterSeq: 2 })
     expect(cover).toHaveBeenCalledOnce()
     expect(t.snapshot()).toMatchObject({
       locked: 'dark',
@@ -2481,7 +2584,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     await flushMicrotasks()
     expect(close).toHaveBeenCalledOnce()
     expect(drawFrame).not.toHaveBeenCalled()
-    await paint(t.fake, 0, 5_020_000)
+    await paint(t.fake, 0, 5_020_000, 3)
     expect(drawFrame).toHaveBeenCalledOnce()
     expect(t.snapshot().locked).toBe('dark')
     sendRemoteDesktopInput('pointer', enter)
@@ -2489,7 +2592,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     t.control({ type: 'notice', code: 'screen_unlocked', message: '' })
     expect(t.snapshot().locked).toBe('dark')
     drawFrame.mockReturnValue(true)
-    await paint(t.fake, 0, 5_030_000)
+    await paint(t.fake, 0, 5_030_000, 4)
     expect(t.snapshot()).toMatchObject({ locked: null, hasFirstFrame: true })
   })
 
@@ -3369,13 +3472,13 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       })
     const sleep = () =>
       emit({ type: 'remoteDesktop.notice', viewerId: 'rpc', code: 'display_asleep', message: '' })
-    const frame = (displayIndex: number, timestampUs = 1000) =>
+    const frame = (displayIndex: number, timestampUs = 1000, seq = 1) =>
       emit({
         type: 'remoteDesktop.frame',
         viewerId: 'rpc',
         kind: 'jpeg',
         displayIndex,
-        seq: 1,
+        seq,
         width: 800,
         height: 600,
         cursorIncluded: true,
@@ -3400,9 +3503,36 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       inputs,
       status,
       drawFrame,
+      emit,
       sleep,
     }
   }
+
+  it('uses the viewer boundary for RPC notices and acknowledges discarded frames', async () => {
+    const t = await rpcDisplaySession()
+    t.emit({
+      type: 'remoteDesktop.notice',
+      viewerId: 'rpc',
+      code: 'screen_locked',
+      afterSeq: 3,
+      message: '',
+    })
+    t.frame(0, 1000, 2)
+    await flushMicrotasks()
+    t.frame(0, 9000, 3)
+    await flushMicrotasks()
+    expect(t.drawFrame).toHaveBeenCalledOnce()
+    expect(t.snapshot().locked).toBe('dark')
+    expect(t.request).toHaveBeenCalledWith(
+      'rpc',
+      'remoteDesktop.ack',
+      expect.objectContaining({ seq: 3 }),
+    )
+    t.frame(0, 1000, 4)
+    await flushMicrotasks()
+    expect(t.drawFrame).toHaveBeenCalledTimes(2)
+    expect(t.snapshot().locked).toBe('pictured')
+  })
 
   it.each(['binary', 'rpc'])(
     'keeps delayed pre-sleep pictures from enabling clicks over %s',

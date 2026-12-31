@@ -232,6 +232,11 @@ function fileSession(inspect: PageFileCall) {
     mount,
     close,
     clearRect,
+    lock: () =>
+      emit({
+        type: 'control',
+        message: { type: 'notice', code: 'screen_locked', message: '', afterSeq: seq },
+      }),
     emit: (event: RemoteDesktopViewerInbound) => emit(event),
   }
 }
@@ -337,7 +342,7 @@ it.each([
     }
     control('agent')
     vi.spyOn(hostApi, 'host').mockResolvedValue(undefined)
-    const { mount, emit, writeClip, close, clearRect } = fileSession(async () => null)
+    const { mount, emit, writeClip, close, clearRect, lock } = fileSession(async () => null)
     const offer = (id: number) => {
       const data = new TextEncoder().encode(
         JSON.stringify({ kind: 'files', count: 1, names: ['a'], total: 1 }),
@@ -411,9 +416,7 @@ it.each([
         fireEvent.click(fresh!)
       })
       expect(wants()).toEqual(retained ? [10, 12] : [12])
-      act(() =>
-        emit({ type: 'control', message: { type: 'notice', code: 'screen_locked', message: '' } }),
-      )
+      act(lock)
       expect(clearRect).toHaveBeenCalledOnce()
       offer(14)
       expect(take(current)).toBeNull()

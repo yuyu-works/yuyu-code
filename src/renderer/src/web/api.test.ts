@@ -1120,7 +1120,7 @@ describe('webApi avatars and resync recovery', () => {
   })
 
   describe('a Remote Desktop that comes back', () => {
-    async function back(features: string[], openStream: () => Promise<unknown>) {
+    async function desktop(features: string[], openStream: () => Promise<unknown>) {
       stubBrowserGlobals()
       const { webApi } = await import('./api')
       const { link, setState } = createFakeLink(async () => null)
@@ -1133,14 +1133,128 @@ describe('webApi avatars and resync recovery', () => {
         storage: null,
         dataLane: { routeKind: 'p2p', directRouteKind: 'direct', openStream } as never,
       })
+      return api
+    }
+
+    async function back(features: string[], openStream: () => Promise<unknown>) {
+      const { remoteDesktop } = await desktop(features, openStream)
       const heard: unknown[] = []
-      const viewer = api.remoteDesktop.openBinaryViewer!(null, {
+      const viewer = remoteDesktop.openBinaryViewer!(null, {
         mode: 'control',
         replaces: 'rd_before',
       })
       viewer.onMessage((message) => heard.push(message))
       return heard
     }
+
+    it.each([
+      ['jpeg', 10, 200],
+      ['jpeg', 200, 10],
+      ['key', 10, 200],
+      ['key', 200, 10],
+    ] as const)(
+      'shows the first locked web %s (%i ms control, %i ms video)',
+      async (kind, control, video) => {
+        const streams: ((chunk: Uint8Array) => void)[] = []
+        const stream = {
+          onData: (read: (chunk: Uint8Array) => void) => void streams.push(read),
+          onClose() {},
+          consume() {},
+          async write() {},
+          async cancel() {},
+        }
+        const api = await desktop([DATA_LANE_FEATURE], async () => ({ stream, routeKind: 'p2p' }))
+        const { encodeRemoteDesktopControlMessage, encodeRemoteDesktopVideoFrame } =
+          await import('@shared/remote-desktop')
+        Object.assign(window, { kettu: api })
+        const sessions = await import('@renderer/stores/remote-desktop-sessions')
+        vi.useFakeTimers()
+        vi.stubGlobal('createImageBitmap', async () => ({ width: 80, height: 60, close() {} }))
+        vi.stubGlobal(
+          'EncodedVideoChunk',
+          class {
+            constructor(init: EncodedVideoChunkInit) {
+              Object.assign(this, init)
+            }
+          },
+        )
+        vi.stubGlobal(
+          'VideoDecoder',
+          class {
+            state = 'configured'
+            decodeQueueSize = 0
+            constructor(private callbacks: VideoDecoderInit) {}
+            configure() {}
+            close() {}
+            decode({ timestamp }: EncodedVideoChunk) {
+              this.callbacks.output({
+                timestamp,
+                displayWidth: 80,
+                displayHeight: 60,
+                close() {},
+              } as VideoFrame)
+            }
+          },
+        )
+        sessions.resetRemoteDesktopSessionsForTest({
+          openBinaryViewer: () => api.remoteDesktop.openBinaryViewer!(null),
+          request: vi.fn().mockResolvedValue({}),
+        })
+        const drawFrame = vi.fn(() => true)
+        const cover = vi.fn()
+        const state = () => sessions.useRemoteDesktopSessionsStore.getState().byKey.self!
+        try {
+          sessions.attachRemoteDesktopViewer(null, 'Mac', { drawFrame, cover, resizeCanvas() {} })
+          await vi.advanceTimersByTimeAsync(0)
+          expect(state().phase).toBe('live')
+          const send = (seq: number, capture: number) => {
+            const packet = {
+              seq,
+              displayIndex: 0,
+              width: 80,
+              height: 60,
+              cursorIncluded: true,
+              hardwareEncoded: false,
+              timestampUs: capture * 1000,
+              payload: new Uint8Array([1]),
+            }
+            if (kind === 'key')
+              streams[1]!(
+                encodeRemoteDesktopVideoFrame({ ...packet, kind: 'config', seq: seq - 1 }),
+              )
+            streams[1]!(encodeRemoteDesktopVideoFrame({ ...packet, kind }))
+          }
+          setTimeout(
+            () =>
+              streams[0]!(
+                encodeRemoteDesktopControlMessage({
+                  type: 'notice',
+                  code: 'screen_locked',
+                  message: '',
+                  afterSeq: 4,
+                }),
+              ),
+            100 + control,
+          )
+          setTimeout(() => send(2, 50), 50 + video)
+          setTimeout(() => send(4, 80), 80 + video)
+          setTimeout(() => send(6, 110), 110 + video)
+          await vi.advanceTimersByTimeAsync(300)
+          if (control < video) {
+            expect(state().locked).toBe('dark')
+            expect(drawFrame).not.toHaveBeenCalled()
+          } else {
+            expect(cover).not.toHaveBeenCalled()
+            expect(state().locked).toBe('pictured')
+          }
+          await vi.advanceTimersByTimeAsync(10)
+          expect(drawFrame).toHaveBeenCalledTimes(control < video ? 1 : 3)
+          expect(state()).toMatchObject({ locked: 'pictured', hasFirstFrame: true })
+        } finally {
+          sessions.resetRemoteDesktopSessionsForTest()
+        }
+      },
+    )
 
     it.each([
       ['takes the control back from its last viewer', [], 1],
