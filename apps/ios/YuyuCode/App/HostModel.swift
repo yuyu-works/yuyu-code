@@ -314,7 +314,8 @@ final class HostModel: Identifiable {
   @ObservationIgnored private var hasLiveSessionSync = false
   /// True once `bots.list` has succeeded on the current connection (false when only restored from
   /// disk cache or while disconnected/reloading).
-  @ObservationIgnored private var hasLiveBotsSync = false
+  private var hasLiveBotsSync = false
+  private(set) var botListFailed = false
   /// The host kept the session through the drop: the next connection reads nothing again.
   @ObservationIgnored private var resuming = false
   /// Attachment records of messages dropped while the host was away, removed once it is back.
@@ -1808,6 +1809,7 @@ final class HostModel: Identifiable {
 
   private func reconcileBotShares() {
     guard botsLoadedLive, !wasRemoved, app?.host(id) === self else { return }
+    for model in sessionModels.values where model.session?.origin == .botMain { model.sendHeld() }
     app?.prunePendingSharesForMissingBots(hostId: id, validBotIds: Set(cache.bots.keys))
     app?.receiveShares()
   }
@@ -1821,18 +1823,23 @@ final class HostModel: Identifiable {
     async let listTask = try? client.bots()
     async let targetsTask = try? client.botTargets()
     let groupsTask: BotGroupsState? = supportsSidebarPins ? (try? await client.botGroups()) : nil
-    if let list = await listTask {
+    if let list = await listTask, list.hasSnapshot {
       guard !Task.isCancelled, connection == welcomeGeneration, state.isConnected,
         cache.isPendingList(.bots, epoch: botsAskEpoch)
       else { return }
       botsAnswered = true
       cache.load(bots: list, askedAt: askedAt)
       gaps[.bots] = nil
-      hasLiveBotsSync = list.hasSnapshot
+      hasLiveBotsSync = true
+      botListFailed = false
       if let groupsTask { cache.load(botPins: groupsTask.pins) }
       saveLists()
       settleBotOrder()
       reconcileBotShares()
+    } else if connection == welcomeGeneration, state.isConnected, !botsLoadedLive,
+      cache.isPendingList(.bots, epoch: botsAskEpoch)
+    {
+      botListFailed = true
     }
     if let targets = await targetsTask, !targets.isEmpty || botTargets.isEmpty {
       botTargets = targets
@@ -2641,6 +2648,7 @@ final class HostModel: Identifiable {
         cache.markSessionsNeedSync()
         readingLists = false
         gaps = [:]
+        botListFailed = false
         viewers = [:]
         browserTabs.clear()
         clearSshLeases()
@@ -2744,11 +2752,14 @@ final class HostModel: Identifiable {
     case .features(let features):
       // Quiet resumes and route changes deliver a welcome without a connection state change.
       welcomeGeneration += 1
+      hasLiveBotsSync = false
+      botListFailed = false
       if app?.host(id) === self { app?.agentInbox.cancelMarkAllRead(hostId: id) }
       connectionRecovery.resetSidebarPins()
       self.features = features
       if state.isConnected {
         refreshSidebarPins()
+        if !connectionRecovery.needsReload || !readingLists { Task { [weak self] in await self?.refreshBots() } }
         if !connectionRecovery.needsReload {
           readResumedSettings()
           app?.agentInbox.refreshDeferredReads(on: self)
@@ -3469,6 +3480,9 @@ final class HostModel: Identifiable {
   /// Reads each list for itself. One that cannot be read stays as it was and is named in `gaps`;
   /// the others are taken, and the computer stays connected.
   private func readLists(generation: Int, inPlace: Bool) async {
+    defer {
+      if connectionRecovery.isCurrentReload(generation) { botListFailed = !botsLoadedLive }
+    }
     let syncToken = beginSessionsSync()
     var accountsAt = cache.accountRevision
     var accountConnection = welcomeGeneration
@@ -3587,11 +3601,11 @@ final class HostModel: Identifiable {
       work.bots = await client.botListResult()
       guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else { return }
     }
-    if case .success(let bots) = work.bots, cache.isPendingList(.bots, epoch: botsAskEpoch) {
+    if case .success(let bots) = work.bots, bots.hasSnapshot, cache.isPendingList(.bots, epoch: botsAskEpoch) {
       botsAnswered = true
       cache.load(bots: bots, askedAt: botsAskedAt)
       clearUnreadForVisibleBots()
-      hasLiveBotsSync = bots.hasSnapshot
+      hasLiveBotsSync = true
     } else {
       hasLiveBotsSync = false
     }

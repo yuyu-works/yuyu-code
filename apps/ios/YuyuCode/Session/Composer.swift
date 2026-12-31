@@ -123,7 +123,7 @@ struct ComposerArea: View {
 
   /// Host-reported pending permission mode switch on the active session.
   private var pendingModeSwitch: (option: ConfigOption, pending: ConfigOption.Pending)? {
-    guard model.handover == nil, !switchingOtherAgent,
+    guard !model.syncingGroupPermissions, model.handover == nil, !switchingOtherAgent,
       let shown = model.config.first(where: { $0.category == .mode && !$0.isBoolean }),
       let pending = shown.pending,
       let live = session.config.first(where: { $0.id == shown.id }),
@@ -465,13 +465,15 @@ struct ComposerArea: View {
         .padding(.bottom, 7)
         .transition(.move(edge: .bottom).combined(with: .opacity))
       }
+      if model.syncingGroupPermissions { BotPermissionSyncNotice(host: model.host) }
       ComposerTray(dimmed: !connected && !reconnecting, folded: isKeyboardDocked || voice.phase.isActive) {
         if voice.phase.isActive, let recording = voice.recording {
           let hasAnyText =
             !voice.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
           VoiceRecordingBar(
             controller: voice,
-            canSendDirectly: waiting == nil && (connected || reconnecting) && hasAnyText,
+            canSendDirectly: !model.syncingGroupPermissions && waiting == nil && (connected || reconnecting)
+              && hasAnyText,
             onCancel: { voice.cancel(recording) },
             onDoneToDraft: {
               voice.finishDraft(recording) { text in
@@ -745,7 +747,9 @@ struct ComposerArea: View {
       )
       .layoutPriority(3)
       .offline(!connected)
-      if let mode {
+      if model.syncingGroupPermissions {
+        Text("Syncing", tableName: "Yuyu").font(Typography.facts).foregroundStyle(Palette.faint)
+      } else if let mode {
         ModeButton(mode: mode, agentId: agentId) { modeItems }
           .layoutPriority(1)
           .offline(!connected || model.handover != nil)
@@ -1142,6 +1146,7 @@ struct ComposerArea: View {
   }
 
   private var modeItems: [PopItem] {
+    guard !model.syncingGroupPermissions else { return [] }
     if isBotMainComposer, let context = botContext {
       return context.modeItems(sessionId: model.id, running: running, selection: { _ in
         guard model.handover == nil, let mode = options.first(where: { $0.category == .mode && !$0.isBoolean })

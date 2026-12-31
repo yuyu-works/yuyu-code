@@ -1088,7 +1088,7 @@ struct BotChatView: View {
 
   private func starter(_ icon: ImageResource, _ text: String, for bot: BotView) -> some View {
     StarterCard(icon: icon, text: text) { sendFirstMessage(bot: bot, text: text, includeAttachments: false) }
-      .disabled(sendingFirst || !host.state.isConnected)
+      .disabled(sendingFirst || !host.botsLoadedLive)
   }
 
   private func firstPreparedKey(for bot: BotView) -> String {
@@ -1235,7 +1235,9 @@ struct BotChatView: View {
         .padding(.horizontal, 8)
         .padding(.bottom, 8)
       }
-      if let sendError {
+      if host.state.isConnected && !host.botsLoadedLive {
+        BotPermissionSyncNotice(host: host)
+      } else if let sendError {
         Text(verbatim: sendError)
           .font(Typography.facts)
           .foregroundStyle(Palette.danger)
@@ -1343,7 +1345,7 @@ struct BotChatView: View {
     let attachments = activeFirstAttachments
     let hasAttachments = !(attachments?.isEmpty ?? true)
     let attachmentsReady = attachments?.isReady ?? true
-    let canSend = (!trimmed.isEmpty || hasAttachments) && attachmentsReady && !sendingFirst && connected
+    let canSend = (!trimmed.isEmpty || hasAttachments) && attachmentsReady && !sendingFirst && host.botsLoadedLive
     let placeholderText: LocalizedStringResource =
       host.isPersonalBot(bot.id)
       ? LocalizedStringResource("Drop in a chat, screenshot, or file", table: "Yuyu")
@@ -1386,7 +1388,7 @@ struct BotChatView: View {
             !firstVoice.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
           VoiceRecordingBar(
             controller: firstVoice,
-            canSendDirectly: connected && attachmentsReady && !sendingFirst && hasAnyText,
+            canSendDirectly: host.botsLoadedLive && attachmentsReady && !sendingFirst && hasAnyText,
             onCancel: { firstVoice.cancel(recording) },
             onDoneToDraft: {
               firstVoice.finishDraft(recording) { text in
@@ -1457,7 +1459,9 @@ struct BotChatView: View {
             .disabled(!connected)
             .opacity(connected ? 1 : 0.38)
 
-            if let modeOption {
+            if connected && !host.botsLoadedLive && chat?.isOutsideGroup == true {
+              Text("Syncing", tableName: "Yuyu").font(Typography.facts).foregroundStyle(Palette.faint)
+            } else if let modeOption {
               ModeButton(mode: modeOption, agentId: agentId) { firstModeItems(header: header) }
                 .layoutPriority(1)
                 .disabled(!connected)
@@ -1581,7 +1585,8 @@ struct BotChatView: View {
         picks[baseEffort.id] = .string(effort)
       }
     }
-    if let modeOption = entry.config.first(where: { $0.category == .mode && !$0.isBoolean }) {
+    let syncingGroup = host.state.isConnected && !host.botsLoadedLive && chat?.isOutsideGroup == true
+    if !syncingGroup, let modeOption = entry.config.first(where: { $0.category == .mode && !$0.isBoolean }) {
       let resolvedMode = BotPermissionMode.resolveEmptyMode(
         agentId: active.agentId,
         bot: bot,
@@ -1597,7 +1602,7 @@ struct BotChatView: View {
       }
     }
     return entry.startConfig(picks: picks).filter { option in
-      option.category == .mode
+      (option.category == .mode && !syncingGroup)
         || option.category == .model
         || (option.category == .thoughtLevel && !option.isBoolean)
     }
