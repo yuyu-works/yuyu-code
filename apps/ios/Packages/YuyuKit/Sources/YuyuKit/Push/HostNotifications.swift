@@ -211,9 +211,20 @@ public struct NotificationsState: Hashable, Sendable {
   }
 
   /// An unset plan switch still allows Live Activity hints. Only an explicit choice may change that.
-  public func masterSwitchUpdate(_ update: NotificationsUpdate) -> NotificationsUpdate {
+  public func masterSwitchUpdate(_ update: NotificationsUpdate, turningOn: Bool = false) -> NotificationsUpdate {
     var result = update
     if choices.planLimits == nil { result.planLimits = nil }
+    // Plan alerts are opt-in, so another host can have no transferable choices.
+    if turningOn,
+      ![
+        result.permission, result.turnEnded, result.errors, result.routines, result.updates, result.planLimits,
+        result.subscriptionExpiry, result.tasks, result.device,
+      ].contains(true)
+    {
+      result.permission = true
+      result.turnEnded = true
+      result.errors = true
+    }
     return result
   }
 

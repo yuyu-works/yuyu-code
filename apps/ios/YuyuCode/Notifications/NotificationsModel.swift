@@ -674,10 +674,14 @@ final class NotificationsModel {
     }
   }
 
+  @ObservationIgnored var visibleTaskApprovals: [UUID: TaskRef] = [:]
+
   /// Whether the workflow a notice is about is the page in front, which shows it already.
   func isInFront(_ notice: PushNotice) -> Bool {
     guard let app, let taskId = notice.taskId, let host = host(signedAs: notice.host) else { return false }
-    return app.selection == nil && app.paths[.home]?.last == .task(TaskRef(hostId: host.id, taskId: taskId))
+    let task = TaskRef(hostId: host.id, taskId: taskId)
+    guard app.selection == nil, app.paths[.home]?.last == .task(task) else { return false }
+    return notice.kind != .permission || visibleTaskApprovals.values.contains(task)
   }
 
   /// Resolves the local session origin and parent-session hint for a push notice so foreground

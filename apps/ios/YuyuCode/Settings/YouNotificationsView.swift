@@ -197,9 +197,7 @@ struct YouNotificationsView: View {
       kinds =
         !before.isEmpty
         ? Set(before)
-        : !others.isEmpty
-          ? Set(offered.filter { kind in kind != .planLimits && others.contains { kind.isOn(in: $0) } }.map(\.key))
-          : [NotificationKind.permission.key, NotificationKind.turnEnded.key, NotificationKind.errors.key]
+        : Set(offered.filter { kind in kind != .planLimits && others.contains { kind.isOn(in: $0) } }.map(\.key))
     } else {
       UserDefaults.standard.set(offered.filter { $0.isOn(in: state.choices) }.map(\.key), forKey: key)
     }
@@ -207,7 +205,7 @@ struct YouNotificationsView: View {
       let update = NotificationKind.offered(current).reduce(into: NotificationsUpdate()) {
         $1.set(kinds.contains($1.key), in: &$0)
       }
-      return current.masterSwitchUpdate(update)
+      return current.masterSwitchUpdate(update, turningOn: on)
     }
   }
 

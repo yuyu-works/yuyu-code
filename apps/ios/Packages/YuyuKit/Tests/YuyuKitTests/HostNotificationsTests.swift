@@ -4,6 +4,43 @@ import Testing
 @testable import YuyuKit
 
 @Suite struct HostNotificationsTests {
+  @Test func enablingWithOnlyPlanAlertsElsewhereRestoresOrdinaryAlerts() throws {
+    let key = Data(repeating: 1, count: 32)
+    let reply: JSONValue = [
+      "choices": [
+        "permission": false, "turnEnded": false, "errors": false, "routines": false, "onlyAway": true,
+        "details": true, "muted": [], "planLimits": false,
+      ],
+      "target": ["apns": true, "activityStart": false, "activityUpdate": false],
+      "signedIn": true,
+      "host": ["id": .string(Relay.hostId(publicKey: key)), "key": .string(key.base64URL)],
+    ]
+    let host = try #require(NotificationsState(json: reply))
+    // The only sending computer offers no inheritable kinds after filtering out plan alerts.
+    let empty = NotificationsUpdate(permission: false, turnEnded: false, errors: false, planLimits: false)
+    let enabled = host.masterSwitchUpdate(empty, turningOn: true)
+    #expect(enabled.permission == true && enabled.turnEnded == true && enabled.errors == true)
+    #expect(enabled.planLimits == false)
+    let saved = NotificationsUpdate(permission: false, planLimits: true)
+    #expect(host.masterSwitchUpdate(saved, turningOn: true) == saved)
+    #expect(host.masterSwitchUpdate(empty) == empty)
+  }
+
+  @Test func taskNoticeRequiresVisibleApprovalEntry() throws {
+    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let source = try String(
+      contentsOf: root.appendingPathComponent("YuyuCode/Notifications/NotificationsModel.swift"), encoding: .utf8)
+    let check = try #require(
+      source.components(separatedBy: "func isInFront(_ notice: PushNotice)").last?.components(
+        separatedBy: "func sessionSoundContext"
+      ).first)
+    let page = try String(contentsOf: root.appendingPathComponent("YuyuCode/Tasks/TaskScreen.swift"), encoding: .utf8)
+    #expect(page.contains("panel == nil && stepOpened == nil"))
+    #expect(page.contains("visibleTaskApprovals[approvalPage]"))
+    #expect(check.contains("visibleTaskApprovals"))
+  }
+
   @Test func planAlertsAreOffUntilChosenAndSurviveTheMasterSwitch() throws {
     let key = Data(repeating: 1, count: 32)
     func read(_ version: String?, _ saved: Bool?) throws -> NotificationsState {
