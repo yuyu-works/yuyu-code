@@ -31,8 +31,7 @@ import { useUsageStore, type UsageTileSnapshot, type UsageViewMode } from '@rend
 import { useBarReading } from './bar-reading'
 import { Bars } from './bars'
 import { TILE_SPARK_DAYS, type UsageTileDay } from './model'
-import { formatCardFailure } from './plan-limits'
-import { formatRowStatus, formatUnit } from './plan-window-format'
+import { formatCardFailure, formatRowStatus, formatUnit } from './plan-window-format'
 import { AccountMark } from './plan-window-rows'
 import { dayText } from './text'
 import {
@@ -41,9 +40,8 @@ import {
   type QuotaCardModel,
   type QuotaWindowItem,
 } from './use-plan-quota'
-import { walletTotal } from './yuyu-balances'
 import type { Board } from './yuyu-board'
-import type { Wallets } from './yuyu-money'
+import { walletTotal, type Wallets } from './yuyu-money'
 import { compactDial } from './yuyu-rings'
 import './yuyu-top-cards.css'
 

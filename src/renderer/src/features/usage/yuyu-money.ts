@@ -11,6 +11,7 @@ import {
   useAgentProvidersStore,
   type HostProviderState,
 } from '@renderer/stores/agent-providers'
+import { currentLocale } from '@renderer/lib/i18n'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import type { UsageCard } from './plan-cards'
 import type { PlanQuotaState } from './use-plan-quota'
@@ -122,4 +123,18 @@ export function useWallets({ cards, providerHosts, walletCards, reading }: PlanQ
     writeJson(lastTab, tab)
   }, [tab])
   return { ...data, only: tab === 'balance' }
+}
+
+export function amount(n: number, currency: string) {
+  if (currency === 'CNY' || currency === 'USD')
+    return (currency === 'CNY' ? '¥' : '$') + n.toFixed(2)
+  return (
+    n.toLocaleString(currentLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 }) +
+    ' ' +
+    currency
+  )
+}
+
+export function walletTotal(totals: Wallets['totals']) {
+  return totals.sums.map((v) => amount(v.amount, v.currency)).join(' + ')
 }

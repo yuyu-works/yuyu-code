@@ -7,23 +7,13 @@ import { PlanRings } from '@renderer/components/plan-rings'
 import { openHostSettingsItem } from '@renderer/features/settings/host-sections'
 import { hostAt } from '@renderer/lib/host'
 import { balanceLabel, longAgo, monthDay } from '@renderer/lib/format'
-import { currentLocale } from '@renderer/lib/i18n'
 import { syncHostModelProviderBalance } from '@renderer/stores/agent-providers'
 import { useHostName } from '@renderer/stores/window-host'
 import { setUsageView, useUsageStore } from '@renderer/stores/usage'
 import type { PlanQuotaState } from './use-plan-quota'
-import type { Wallet, Wallets } from './yuyu-money'
+import { amount, walletTotal, type Wallet, type Wallets } from './yuyu-money'
 import './yuyu-balances.css'
 
-function amount(n: number, currency: string) {
-  if (currency === 'CNY' || currency === 'USD')
-    return (currency === 'CNY' ? '¥' : '$') + n.toFixed(2)
-  return (
-    n.toLocaleString(currentLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 }) +
-    ' ' +
-    currency
-  )
-}
 function settings(w: Wallet) {
   if (w.provider) openHostSettingsItem(w.hostId, 'providers', w.provider.id)
   else if (w.card) openHostSettingsItem(w.hostId, 'agents', w.card.agentId)
@@ -302,10 +292,6 @@ function Spend({ data }: { data: Wallets }) {
       )}
     </section>
   )
-}
-
-export function walletTotal(totals: Wallets['totals']) {
-  return totals.sums.map((v) => amount(v.amount, v.currency)).join(' + ')
 }
 
 export function WalletStrip({ data }: { data: Wallets }) {
