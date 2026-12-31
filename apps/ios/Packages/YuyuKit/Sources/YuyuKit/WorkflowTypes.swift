@@ -1787,10 +1787,16 @@ public struct WorktreeHold: Decodable, Hashable, Sendable {
 /// What removing a task's worktree did.
 public struct TaskWorktreeRemoved: Decodable, Hashable, Sendable {
   public var task: TaskView
+  /// When true the host returned a snapshot from before deletion.
+  public var taskRemoved: Bool?
   /// What keeps the rest of it on disk, when not all of it could go.
   public var kept: [WorktreeHold]?
   /// The commits no branch has any more.
   public var saved: [WorktreeSavedCommits]?
+
+  public func currentTask(removedLocally: Bool) -> TaskView? {
+    taskRemoved == true || removedLocally ? nil : task
+  }
 }
 
 /// What starts a task, as New session or a suggestion card chose it.

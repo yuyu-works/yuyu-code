@@ -153,6 +153,7 @@ export struct TaskScreen {
   private online: boolean = false;
   private markedRead: boolean = false;
   private lostTold: boolean = false;
+  private hadTask: boolean = false;
   /** The lists here hold the conversation it came from. */
   private listed: boolean = false;
   private watched: string = '';
@@ -166,6 +167,7 @@ export struct TaskScreen {
   }
 
   aboutToAppear(): void {
+    this.hadTask = this.summary() !== undefined;
     this.dockPlace.open();
     this.syncDockPlace();
     this.online = this.hostOnline();
@@ -191,6 +193,13 @@ export struct TaskScreen {
 
   /** What was read before its computer went away may be old, and what was not can be read now. */
   follow(): void {
+    const hasTask = this.summary() !== undefined;
+    if (this.hadTask && !hasTask && this.hostOnline()) {
+      this.hadTask = false;
+      this.onBack();
+      return;
+    }
+    this.hadTask = hasTask;
     this.syncDockPlace();
     this.showInitialActions();
     this.watchFolder();
