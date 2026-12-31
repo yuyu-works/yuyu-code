@@ -1459,7 +1459,7 @@ function mergeProjects(rows: ProjectUsage[]): ProjectUsage[] {
     const key = `${row.agentId}\0${row.project ?? ''}`
     const known = merged.get(key)
     if (known) addUsageParts(known, row)
-    else merged.set(key, { ...row })
+    else merged.set(key, row)
   }
   return [...merged.values()]
 }
