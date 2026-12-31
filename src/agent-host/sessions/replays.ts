@@ -235,7 +235,7 @@ export class Replays {
       const before = this.remember(live)
       let loading: Promise<SessionSetup> | undefined
       try {
-        this.prepare(live, connection, harnessOf(live.record.agentId) === 'codex')
+        this.prepare(live, connection)
         loading = run(signal)
         const setup = await raceAbort(loading, signal)
         // A detached OMP fallback did not complete a live replay, so its thread is not checked.
@@ -322,7 +322,7 @@ export class Replays {
   }
 
   /** Resets the parent's thread and every known subagent below it for a replay. */
-  prepare(live: Live, connection: AgentConnection, codexLoad = false): void {
+  prepare(live: Live, connection: AgentConnection): void {
     const { host } = this
     host.endBackground(live)
     live.replaying = true
@@ -346,7 +346,7 @@ export class Replays {
       if (!isAgy) {
         setActivityAside(child)
         // Another window may still show a stored snapshot when this temporary child is dropped.
-        if (codexLoad && !existing && child.saved) own.pendingReset = true
+        if (!existing && child.saved) own.pendingReset = true
         else host.emit(child, [{ op: 'thread.reset' }])
       }
       this.own.set(child, own)
@@ -440,7 +440,7 @@ export class Replays {
       return
     }
     if (child) {
-      if (known && !known.live && child.saved && harnessOf(child.record.agentId) === 'codex') {
+      if (known && !known.live && child.saved && !host.harnessIsAgy(child)) {
         // Drop the queued fragments. A sequence gap asks viewers of the prefix for a snapshot.
         const delivered =
           !this.own.get(child)?.pendingReset &&
