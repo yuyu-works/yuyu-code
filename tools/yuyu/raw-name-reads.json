@@ -203,6 +203,12 @@
       },
       "reason": "Every displayed name passes through YuyuBrand.workflowServerName or YuyuBrand.workflowSkillName."
     },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/overview/OverviewAnswerPage.kt": {
+      "reads": {
+        "entry.request": 2
+      },
+      "reason": "Select permission requests and show their headlines with buildPermissionRequestPresentation, which uses the shared approvalTitle formatter."
+    },
     "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/overview/OverviewDecisionStage.kt": {
       "reads": {
         "entry.request": 6
@@ -633,9 +639,9 @@
     },
     "apps/harmonyos/yuyu_kit/src/main/ets/model/PermissionTarget.ts": {
       "reads": {
-        "permission.title": 8
+        "permission.title": 9
       },
-      "reason": "Reviewed across all four platforms in #2227."
+      "reason": "Reviewed across all four platforms in #2227. Overview also checks the original title for controls and width without displaying it."
     },
     "apps/harmonyos/yuyu_kit/src/main/ets/model/PersonalAgentJobs.ts": {
       "reads": {
@@ -737,6 +743,12 @@
         "builtIn.name": 2
       },
       "reason": "Server name uniqueness and workflow reference lookup only. Workflow labels use YuyuBrand.workflowServerUse."
+    },
+    "apps/ios/Packages/YuyuKit/Sources/YuyuKit/OverviewAnswerBatch.swift": {
+      "reads": {
+        "tool.title": 1
+      },
+      "reason": "Comparison only. Check the untrimmed title of an input-free tool against the Overview line limit."
     },
     "apps/ios/Packages/YuyuKit/Sources/YuyuKit/Push/PushNotice.swift": {
       "reads": {

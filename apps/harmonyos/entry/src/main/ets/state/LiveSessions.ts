@@ -2155,6 +2155,8 @@ function mapEntry(raw: WireObject, sessionId: string, registerSideEffects: boole
           rawInputDigest: input.length === 0 ? rawInputDigest : undefined,
           description: text(raw.description) || undefined,
           questionText: text(raw.question) || undefined,
+          hasPromptDetails: text(raw.label).length > 0 || permission?.questions != null || raw.question != null ||
+            raw.commandInput != null || permission?.commandPreview != null || array(raw.content ?? []).length > 0 || undefined,
           diff: detail[0],
           diffs: detail.length > 0 ? detail : undefined,
           toolOutput: output || undefined,
