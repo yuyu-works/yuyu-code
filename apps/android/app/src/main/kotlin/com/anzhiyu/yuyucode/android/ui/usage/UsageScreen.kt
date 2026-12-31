@@ -803,7 +803,7 @@ fun UsageTabScreen(
             "window" -> words("Quota window", "额度窗口")
             "agent" -> YuyuStrings.t("Agent")
             else -> words("Account", "账号")
-        }, choices, recent, account, if (account) words("All accounts", "所有账号") else YuyuStrings.t("All"),
+        }, choices, recent, account, selectedAgentFilter, if (account) words("All accounts", "所有账号") else YuyuStrings.t("All"),
             { chooser = null }) { id ->
             chooser = null
             when (mode) {

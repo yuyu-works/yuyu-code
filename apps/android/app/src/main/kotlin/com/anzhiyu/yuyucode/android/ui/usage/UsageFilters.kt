@@ -114,7 +114,7 @@ internal fun UsageFilterMenu(
 @Composable
 internal fun UsageChooser(
     title: String, choices: List<Triple<String, String, String>>, recent: List<String>,
-    account: Boolean, clear: String, dismiss: () -> Unit, choose: (String?) -> Unit,
+    account: Boolean, selectedAccount: String?, clear: String, dismiss: () -> Unit, choose: (String?) -> Unit,
 ) {
     var search by remember { mutableStateOf("") }
     var family by remember { mutableStateOf<String?>(null) }
@@ -124,28 +124,46 @@ internal fun UsageChooser(
         if (groupView) recent.mapNotNull { id -> choices.find { it.first == id } }
         else choices.filter { (family == null || it.second == family) && it.third.contains(search.trim(), true) }
     }
-    ModalBottomSheet(onDismissRequest = dismiss, containerColor = usageColors.card) {
+    ModalBottomSheet(
+        onDismissRequest = dismiss,
+        sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = account && choices.size > 16),
+        containerColor = usageColors.card,
+    ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
             Box(Modifier.fillMaxWidth()) {
                 UsageHeading(title, Modifier.align(Alignment.Center))
-                Text("×", Modifier.align(Alignment.CenterEnd).clickable(onClick = dismiss).padding(8.dp), color = Palette.colors.ink2)
+                YuyuIconView(YuyuIcon.Close, Modifier.align(Alignment.CenterEnd).clip(RoundedCornerShape(50))
+                    .background(usageColors.track).clickable(onClick = dismiss).padding(9.dp),
+                    size = 16.dp, tint = Palette.colors.ink2, contentDescription = YuyuStrings.t("Close"))
             }
             if (choices.size > 7) UsageSearch(search,
                 if (account) accountSearchHint(choices.size) else YuyuStrings.t("Search"),
                 { search = it }, Modifier.fillMaxWidth().padding(vertical = 8.dp))
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 460.dp).navigationBarsPadding()) {
                 item {
-                    Text(clear, Modifier.fillMaxWidth().clickable { choose(null) }.padding(vertical = 15.dp),
-                        color = usageColors.blue, fontWeight = FontWeight.SemiBold)
+                    val action = Modifier.fillMaxWidth().clickable { choose(null) }.padding(vertical = 15.dp)
+                    if (groupView) {
+                        Row(action, verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            YuyuIconView(YuyuIcon.User, size = 24.dp, tint = Palette.colors.ink2)
+                            Text(clear, Modifier.weight(1f), color = Palette.colors.ink, fontWeight = FontWeight.SemiBold)
+                            UsageCaption(choices.size.toString())
+                            if (selectedAccount == null) YuyuIconView(YuyuIcon.Check, size = 16.dp, tint = usageColors.blue)
+                        }
+                        HorizontalDivider(thickness = .5.dp, color = Palette.colors.lineSubtle)
+                    } else Text(clear, action, color = usageColors.blue, fontWeight = FontWeight.SemiBold)
                 }
                 if (groupView) {
                     items(groups.keys.toList(), key = { "family:$it" }) { id ->
                         Row(Modifier.fillMaxWidth().clickable { family = id }.padding(vertical = 13.dp),
                             verticalAlignment = Alignment.CenterVertically) {
                             AgentMark(id, size = 24.dp)
-                            Text(usageHarness(id), Modifier.weight(1f).padding(start = 10.dp), color = Palette.colors.ink)
-                            UsageCaption("${groups[id]?.size}  ›")
+                            Text(usageHarness(id), Modifier.weight(1f).padding(start = 10.dp),
+                                color = Palette.colors.ink, fontWeight = FontWeight.SemiBold)
+                            UsageCaption(groups.getValue(id).size.toString())
+                            YuyuIconView(YuyuIcon.ChevronRight, Modifier.padding(start = 10.dp), size = 16.dp, tint = Palette.colors.ink3)
                         }
+                        HorizontalDivider(Modifier.padding(start = 34.dp), thickness = .5.dp, color = Palette.colors.lineSubtle)
                     }
                     if (filtered.isNotEmpty()) item { UsageCaption(words("Recently viewed", "最近看过")) }
                 }
@@ -153,7 +171,8 @@ internal fun UsageChooser(
                     Row(Modifier.fillMaxWidth().clickable { choose(id) }.padding(vertical = 13.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         AgentMark(harness, size = 23.dp)
-                        Text(name, Modifier.padding(start = 10.dp), color = Palette.colors.ink)
+                        Text(name, Modifier.weight(1f).padding(start = 10.dp), color = Palette.colors.ink)
+                        if (account && selectedAccount == id) YuyuIconView(YuyuIcon.Check, size = 16.dp, tint = usageColors.blue)
                     }
                 }
             }
