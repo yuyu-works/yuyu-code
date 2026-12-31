@@ -160,7 +160,11 @@ export class RemoteDesktopGestures {
     // its place but for rounding. What the fingers do goes on.
     const stays = place === this.place && alike(picture.width, this.picture.width) &&
       alike(picture.height, this.picture.height);
-    if (!stays && (this.fingers || (this.dragging && !this.hardware.size) || this.page.gliding || this.clickTimer !== -1 ||
+    // Hot-plug can change the space left by the on-screen buttons while a
+    // finger owns a drag. Only a new window or video geometry cancels it.
+    const resized = width !== this.width || height !== this.height ||
+      !alike(videoWidth / videoHeight, this.desktopWidth / this.desktopHeight);
+    if (resized && (this.fingers || this.dragging || this.page.gliding || this.clickTimer !== -1 ||
       this.trackpadTimer !== -1)) this.cancel();
     this.free = free;
     this.place = place;
@@ -198,6 +202,10 @@ export class RemoteDesktopGestures {
       this.perform(this.trackpad.cancel());
     }
     this.cancel();
+    if (this.pad !== trackpad || this.control !== control) {
+      this.ignoreEcho = false;
+      this.lastMouse = undefined;
+    }
     this.pad = trackpad;
     this.control = control;
     this.ime = ime;
@@ -316,6 +324,10 @@ export class RemoteDesktopGestures {
 
   get mouseOver(): boolean { return this.mousePoint !== undefined; }
 
+  mouseOwns(device: number): boolean {
+    return this.mouseDevice === device && (this.mouseOver || this.hardware.size > 0);
+  }
+
   private hit(point: TrackpadPoint): boolean {
     const box = this.free;
     return point.x >= box.x && point.x < box.x + box.width && point.y >= box.y &&
@@ -418,7 +430,10 @@ export class RemoteDesktopGestures {
     if (button && !down && (device !== this.mouseDevice || !this.hardware.has(button))) return;
     if (!button && this.ignoreEcho && this.mouseDevice === device && this.lastMouse &&
         distance(this.lastMouse, point) < 0.5) return;
-    if (!this.hit(point) && (!this.hardware.size || down)) { this.mouseLeave(); return; }
+    if (!this.hit(point) && (!this.hardware.size || device !== this.mouseDevice || down)) {
+      if (this.mouseDevice === device) this.mouseLeave();
+      return;
+    }
     this.takeMouse(point, device);
     this.absolute(point);
     this.followEdge();
