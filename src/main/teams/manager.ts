@@ -207,7 +207,12 @@ import {
   type StoredTeamSecrets,
   type StoredTeamState,
 } from './storage'
-import { publicationVersion, teamFormDraft, type TeamFormRequest } from './form-drafts'
+import {
+  noteWithdrawal,
+  publicationVersion,
+  teamFormDraft,
+  type TeamFormRequest,
+} from './form-drafts'
 import { prepareList, type ListAction } from './list-publication'
 import { PublishedWraps, resolveStatesForObjectHeader, unwrapObjectDek } from './published-wraps'
 import {
@@ -6904,33 +6909,34 @@ export class TeamManager {
     page?: object,
   ): Promise<TeamActionResult<{ resourceId: string; version: number; digestHex: string }>> {
     const checkPlain = validatePlainTextResource(input)
-    if (!checkPlain.ok) {
-      return { ok: false, code: 'validation', message: checkPlain.reason }
-    }
+    if (!checkPlain.ok) return { ok: false, code: 'validation', message: checkPlain.reason }
 
-    const team = await this.openToSign(
-      input.teamId,
-      input.scope === 'project' ? input.projectId : null,
-    )
+    const { teamId, projectId } = input
+    if ((input.scope === 'project') !== !!projectId) return { ok: false, code: 'validation' }
+    const team = await this.openToSign(teamId, projectId)
     if (!team.ok) return team
     const { ctx, http, secrets, localState } = team
 
-    const teamReplay = this.replayTeamChain(ctx, input.teamId, localState.teamChain)
-    const detail = this.details.get(input.teamId)
+    const teamReplay = this.replayTeamChain(ctx, teamId, localState.teamChain)
+    const detail = this.details.get(teamId)
     const resourceId = input.resourceId ?? generateUuidV4()
-    const nextVersion = await publicationVersion(this.options, ctx, detail, input, page)
-    if (!canSignFor(this.accountOf(input.teamId), ctx) || this.details.get(input.teamId) !== detail)
+    const chain = projectId && localState.projectChains[projectId]
+    const project = projectId
+      ? this.replayProjectChain(ctx, teamId, projectId, chain || [], teamReplay)
+      : null
+    if (project?.effective?.pauseWrites) return { ok: false, code: 'scope_locked' }
+    const records = project
+      ? recordsOf(project, localState, { team: teamReplay, effective: project.effective })
+      : recordsOf(teamReplay, localState)
+    const list = { records, secrets }
+    const nextVersion = await publicationVersion(this.options, ctx, detail, input, page, list)
+    if (!canSignFor(this.accountOf(teamId), ctx) || this.details.get(teamId) !== detail)
       return { ok: false, code: 'unauthorized' }
     if (!nextVersion) return { ok: false, code: 'validation', message: 'version_conflict' }
     const isNew = nextVersion === 1
 
     const signing = toSigningDevice(secrets.device)
-    const rawPayload = encodeResourceVersion({
-      kind: input.kind,
-      name: input.name,
-      body: input.body,
-      summary: input.summary,
-    })
+    const rawPayload = encodeResourceVersion(input)
 
     let scopeKey: Uint8Array | null = null
     try {
@@ -6980,15 +6986,7 @@ export class TeamManager {
         }
       }
 
-      if (!input.projectId) return { ok: false, code: 'validation' }
-      const project = this.replayProjectChain(
-        ctx,
-        input.teamId,
-        input.projectId,
-        localState.projectChains[input.projectId] ?? [],
-        teamReplay,
-      )
-      if (project.effective?.pauseWrites) return { ok: false, code: 'scope_locked' }
+      if (!input.projectId || !project) return { ok: false, code: 'validation' }
       const projState = project.state
       const pkB64 = secrets.projectKeys[input.projectId]?.[String(projState.epoch)]
       if (!pkB64) return { ok: false, code: 'unauthorized' }
@@ -7203,6 +7201,10 @@ export class TeamManager {
             ? await http.putProjectActivations(teamId, projectId, body)
             : await http.putProjectWithdrawals(teamId, projectId, body)
         if (res.ok) {
+          if (type === 5 && body.commit) {
+            noteWithdrawal(this.options, account, teamId, projectId, secrets, version)
+            await this.saveSecrets(ctx, teamId, secrets)
+          }
           const fresh = await this.syncTeam(ctx.instanceId, teamId)
           if (res.data?.id !== id || res.data.version !== version)
             return { ok: false, code: 'service' }

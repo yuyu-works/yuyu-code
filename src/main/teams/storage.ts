@@ -178,6 +178,8 @@ export interface StoredTeamSecrets {
   }
   /** Local receipts used by other windows that still have the creation draft open. */
   completedProjectAttempts?: Record<string, { projectId: string; tokenHash?: string }>
+  /** Highest withdrawal PUT confirmed here, even if its follow-up sync was offline. */
+  writtenWithdrawals?: Record<string, number>
   /** Keep the current device intact until a receipt or the verified chain confirms the replacement. */
   pendingRecovery?: StoredPendingRecovery
   /** Saved with the recovered device. Even an empty reply needs a fresh task check. */

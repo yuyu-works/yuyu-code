@@ -2929,6 +2929,87 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     },
   )
 
+  it.each(['offline', 'team', 'project'] as const)(
+    'blocks publication until the successful withdrawal is read back (%s)',
+    async (failure) => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId } = await bootstrapTeam(owner)
+      let projectId: string | undefined
+      if (failure === 'project') {
+        const created = await owner.createProject({
+          teamId,
+          name: 'Studio',
+          enableProjectRecovery: false,
+        })
+        if (!created.ok) throw new Error(created.code)
+        projectId = created.data.projectId
+      }
+      const scope = projectId ? ('project' as const) : ('team' as const)
+      const values = { name: 'Guide', kind: 'prompt' as const, body: 'First' }
+      const input = { teamId, scope, projectId, ...values }
+      const first = await owner.publishResourceVersion(input)
+      if (!first.ok) throw new Error(first.code)
+      const { resourceId, version } = first.data
+      const { instanceId, myAccountId } = owner.snapshot().byTeamId[teamId]!.summary
+      const page = {}
+      const before = async () => {
+        const id = generateUuidV4()
+        await owner.formDraft(
+          {
+            form: 'resource',
+            instanceId,
+            myAccountId,
+            teamId,
+            projectId,
+            resourceId,
+            preflight: { id, values },
+          },
+          page,
+        )
+        return id
+      }
+      const checked = await before()
+      between = async (path, forward) => {
+        const result = await forward()
+        if (path.endsWith('/withdrawals') && sent.at(-1)?.startsWith('PUT ')) {
+          drop = { path: failure === 'offline' ? /.*/ : /\/withdrawals/, how: 'network' }
+          between = null
+        }
+        return result
+      }
+      const stop = await owner.act(teamId, () =>
+        owner.withdrawResourceVersion({
+          teamId,
+          scope,
+          projectId,
+          resourceId,
+          version,
+          resourceScope: scope,
+          mode: 'security-stop',
+          reason: 'security',
+        }),
+      )
+      expect(stop.ok).toBe(true)
+      expect(drop).not.toBeNull()
+      drop = null
+      const put = (checkId: string) =>
+        owner.act(teamId, () =>
+          owner.publishResourceVersion({ ...input, resourceId, checkId }, page),
+        )
+      const writes = sent.length
+      expect(await put(checked)).toMatchObject({ ok: false, message: 'version_conflict' })
+      expect(await put(await before())).toMatchObject({ ok: false, message: 'version_conflict' })
+      expect(sent.slice(writes).some((x) => x.startsWith('PUT '))).toBe(false)
+      await owner.syncTeam(instanceId, teamId)
+      expect(
+        owner.snapshot().byTeamId[teamId]!.resources.find((r) => r.resourceId === resourceId)
+          ?.withdrawn,
+      ).toBeTruthy()
+      expect(await put(await before())).toMatchObject({ ok: false, message: 'version_conflict' })
+      expect((await owner.publishResourceVersion({ ...input, name: 'Another' })).ok).toBe(true)
+    },
+  )
+
   it('publishes new edits to a legacy draft opened with the current body', async () => {
     const owner = makeManager(ownerDir, ownerId)
     const { teamId } = await bootstrapTeam(owner)
@@ -4231,6 +4312,16 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     const { resources } = earlier.snapshot().byTeamId[teamId]!
     expect(resources.map((r) => r.active)).toEqual([false, false])
     const other = resources.find((r) => r.resourceId !== resourceId)!.resourceId
+    expect(
+      await earlier.publishResourceVersion({
+        teamId,
+        scope: 'team',
+        resourceId,
+        kind: 'skill',
+        name: 'Review',
+        body: 'New',
+      }),
+    ).toMatchObject({ ok: false, message: 'version_conflict' })
     expect(await withdraw(earlier, other)).toEqual({ ok: false, code: 'network' })
 
     drop = null

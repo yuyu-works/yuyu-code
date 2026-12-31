@@ -9,9 +9,35 @@ import type {
 import { withoutKeys } from '@shared/yuyu/provider-secrets'
 import { parseTeamFormFields } from './ipc-validate'
 import type { TeamAccount, TeamManagerOptions } from './manager'
-import { formDraftFile } from './storage'
+import { formDraftFile, type StoredTeamSecrets } from './storage'
+import { entriesInForce, publishedAt, type PublishedRecords } from './restored-records'
 
 export type { TeamFormRequest }
+
+// Invalidate checks immediately, even before saving the receipt or starting a sync.
+const withdrawals = new WeakMap<TeamManagerOptions, Map<string, number>>()
+const listKey = (
+  account: Pick<TeamAccount, 'storageKey' | 'accountId'>,
+  teamId: string,
+  projectId?: string | null,
+) => JSON.stringify([account.storageKey, account.accountId, teamId, projectId])
+
+export function noteWithdrawal(
+  options: TeamManagerOptions,
+  account: TeamAccount,
+  teamId: string,
+  projectId: string | null,
+  secrets: StoredTeamSecrets,
+  version: number,
+) {
+  const marks = withdrawals.get(options) ?? new Map<string, number>()
+  withdrawals.set(options, marks)
+  const key = listKey(account, teamId, projectId)
+  const saved = (secrets.writtenWithdrawals ??= {})
+  const from = projectId ?? 'team'
+  saved[from] = Math.max(version, saved[from] ?? 0, marks.get(key) ?? 0)
+  marks.set(key, saved[from])
+}
 
 // Only the final read can authorize a publication. Keep no draft text in main.
 const checks = new WeakMap<
@@ -52,6 +78,7 @@ function revision(
   storageKey: string,
   detail: TeamDetailSnapshot,
   input: TeamFormRequest | PublishResourceInput,
+  written?: number,
 ) {
   const resource = latestResource(detail, input)
   const { instanceId, myAccountId, teamId } = detail.summary
@@ -64,19 +91,27 @@ function revision(
     input.resourceId,
     resource?.version,
     resource?.digestHex,
+    written,
   ])
 }
 
 /** Called under the same per-team lock as draft writes and signing. */
 export async function publicationVersion(
-  { userDataPath, cipher }: TeamManagerOptions,
+  options: TeamManagerOptions,
   account: Pick<TeamAccount, 'storageKey' | 'accountId' | 'instanceId'>,
   detail: TeamDetailSnapshot | undefined,
   input: PublishResourceInput,
   page?: object,
+  list?: { records: PublishedRecords; secrets: StoredTeamSecrets },
 ): Promise<number> {
+  const { userDataPath, cipher } = options
   const latest = latestResource(detail, input)
-  if (latest?.withdrawn || (!page && input.checkId)) return 0
+  // An editor cannot continue from a withdrawn version. Internal recovery may
+  // publish a distinct replacement after verifying the complete list below.
+  if ((page && latest?.withdrawn) || (!page && input.checkId)) return 0
+  const written = input.resourceId
+    ? withdrawals.get(options)?.get(listKey(account, input.teamId, input.projectId))
+    : undefined
   if (page) {
     const check = checks.get(page)
     if (!check || check.id !== input.checkId) return 0
@@ -89,7 +124,7 @@ export async function publicationVersion(
       (input.scope === 'project') !== Boolean(input.projectId) ||
       !canEdit(detail, input.projectId) ||
       (input.resourceId && !latest) ||
-      check.target !== revision(account.storageKey, detail, input) ||
+      check.target !== revision(account.storageKey, detail, input, written) ||
       check.content !== content(input)
     )
       return 0
@@ -125,6 +160,28 @@ export async function publicationVersion(
       return 0
     }
   }
+  if (input.resourceId) {
+    if (!list) return 0
+    const { records, secrets } = list
+    const id = input.projectId ?? input.teamId
+    const from = input.projectId ?? 'team'
+    const floor = Math.max(written ?? 0, secrets.writtenWithdrawals?.[from] ?? 0)
+    if ((publishedAt(records, 5, id)?.newest.version ?? 0) < floor) return 0
+    const entries = entriesInForce(secrets.offlineCache?.withdrawals[from], records, 5, id)
+    if (
+      !entries ||
+      (page &&
+        latest &&
+        entries.some(
+          (e) =>
+            e.scope === input.scope &&
+            e.resourceId === input.resourceId &&
+            e.version === latest.version &&
+            (!e.digestHex || e.digestHex === latest.digestHex),
+        ))
+    )
+      return 0
+  }
   return (latest?.version ?? 0) + 1
 }
 
@@ -139,12 +196,13 @@ function containsPrivateInput(values: TeamFormFields) {
 }
 
 export async function teamFormDraft(
-  { userDataPath, cipher }: TeamManagerOptions,
+  options: TeamManagerOptions,
   account: TeamAccount | undefined,
   detail: TeamDetailSnapshot | undefined,
   input: TeamFormRequest,
   page?: object,
 ): Promise<TeamFormFields | null> {
+  const { userDataPath, cipher } = options
   if (input.preflight && page) checks.delete(page)
   if (!account || account.accountId !== input.myAccountId) return null
   if (account.access !== 'open' && account.access !== 'away') return null
@@ -200,7 +258,14 @@ export async function teamFormDraft(
   if (input.preflight && !values && page && detail && input.form === 'resource') {
     checks.set(page, {
       id: input.preflight.id,
-      target: revision(account.storageKey, detail, input),
+      target: revision(
+        account.storageKey,
+        detail,
+        input,
+        input.resourceId && teamId
+          ? withdrawals.get(options)?.get(listKey(account, teamId, input.projectId))
+          : undefined,
+      ),
       draft: saved === null ? null : digest(saved),
       content: content(input.preflight.values),
     })
