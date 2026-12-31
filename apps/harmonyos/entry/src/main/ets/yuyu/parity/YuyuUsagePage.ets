@@ -564,10 +564,10 @@ export struct YuyuUsagePage {
       } else if (!stats && this.quota.reasons.length) {
         Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
           ForEach(this.quota.reasons, (reason: string, index: number) => {
-            Text((index ? ' · ' : '') + reason)
+            Text(reason + (index + 1 < this.quota.reasons.length ? '\u00a0·' : ''))
               .fontColor(this.palette.ink2).fontSize(scaledFont(TypeSize.small, this.textSizeIndex))
-              .maxLines(1).flexShrink(0);
-          }, (reason: string, index: number): string => index + ':' + reason);
+              .maxLines(1).flexShrink(0).margin({ right: index + 1 < this.quota.reasons.length ? 3 : 0 });
+          }, (reason: string, index: number): string => this.quota.reasons.length + ':' + index + ':' + reason);
         }.width('100%');
       } else if (!stats && this.board.fullest?.card.readAt) {
         Text(this.quotaRead(this.board.fullest!.card))

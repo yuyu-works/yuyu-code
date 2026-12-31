@@ -717,7 +717,9 @@ test('the quota tile groups each nonzero reason with its count', async () => {
   const page = open(usagePage(), { store, openQuota: true, palette: {}, language: 'zh-CN' });
   assert.deepEqual(page.quota.reasons, ['已停 1', '要登录 1']);
   const text = textOn(page);
-  assert.match(text, /已停 1 *· 要登录 1/);
+  assert.match(text, /已停 1\s*·\s*要登录 1/);
+  const parts = textNodes(page).map(node => node.text).filter(label => /已停 1|要登录 1/.test(label));
+  assert.deepEqual(parts, ['已停 1\u00a0·', '要登录 1']);
   assert.doesNotMatch(text, /快到期/);
   const day = new Date(now + 86400000).toISOString().slice(0, 10);
   cards[2].subscription = { renews: false, date: { day, source: 'exact', checkedAt: now } };
