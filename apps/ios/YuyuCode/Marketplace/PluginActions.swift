@@ -332,7 +332,11 @@ extension MarketplaceModel {
           if batch != nil, let latest = self.kettuPlugins.plugin(plugin.id), latest.held != nil {
             return .success(CheckResult(plugin: latest, outcome: .needsConfirmation))
           }
-          for item in found { self.kettuPlugins.keep(item) }
+          // Even a single-ID check returns a full list, possibly older than a live hold.
+          for item in found {
+            if batch != nil, self.kettuPlugins.plugin(item.id)?.held != nil { continue }
+            self.kettuPlugins.keep(item)
+          }
           let checked = found.first { $0.id == plugin.id }
           let first = MarketUpdateOutcome.forPluginUpdate(before: plugin, after: checked)
           guard first == .noUpdate, checked?.availableUpdate != nil else {
@@ -343,12 +347,15 @@ extension MarketplaceModel {
             guard batch?.current != false else { throw CancellationError() }
             let applied = try await client.applyPluginUpdate(id: plugin.id)
             guard batch?.current != false else { throw CancellationError() }
+            if batch != nil, let latest = self.kettuPlugins.plugin(plugin.id), latest.held != nil {
+              return .success(CheckResult(plugin: latest, outcome: .needsConfirmation))
+            }
             self.kettuPlugins.keep(applied)
             return .success(
               CheckResult(plugin: applied, outcome: MarketUpdateOutcome.forPluginUpdate(before: plugin, after: applied)))
           } catch let error as HostRequestError where error.code == "conflict" || error.code == "restricted" {
             guard batch?.current != false else { throw CancellationError() }
-            await self.kettuPlugins.load(isCurrent: { batch?.current != false })
+            await self.kettuPlugins.load(batch: batch)
             guard batch?.current != false else { throw CancellationError() }
             let latest = self.kettuPlugins.plugin(plugin.id)
             let resolved = MarketUpdateOutcome.forPluginUpdate(before: plugin, after: latest)

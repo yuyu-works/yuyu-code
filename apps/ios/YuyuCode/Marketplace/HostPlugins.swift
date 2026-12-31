@@ -99,7 +99,7 @@ final class HostPlugins {
     }
   }
 
-  func load(isCurrent: () -> Bool = { true }) async {
+  func load(batch: MarketFleet.Batch? = nil) async {
     guard host.state.isConnected else { return }
     let client = host.client
     async let list = Self.attempt { try await client.plugins() }
@@ -107,10 +107,15 @@ final class HostPlugins {
     async let slash = Self.attempt { try await client.kettuCommands() }
     async let named = Self.attempt { try await client.kettuRoles() }
     let (read, foundSources, foundSlash, foundNamed) = await (list, sources, slash, named)
-    guard isCurrent() else { return }
+    guard batch?.current != false else { return }
     switch read {
     case .success(let plugins):
-      installed = plugins
+      if batch != nil {
+        let held = installed.filter { $0.held != nil }
+        installed = plugins.map { item in held.first { $0.id == item.id } ?? item }
+      } else {
+        installed = plugins
+      }
       supported = true
       error = nil
     case .failure(let failure):
