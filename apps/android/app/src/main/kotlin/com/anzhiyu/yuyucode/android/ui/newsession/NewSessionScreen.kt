@@ -678,7 +678,8 @@ fun NewSessionScreen(
     val preparedState by preparedController.state.collectAsState()
     val loginId = remember(selectedAgent) { selectedAgent?.sessionLoginId() }
     val startKey = newSessionStartKey(selectedHost?.id, effectiveAgentId, effectiveProjectPath, loginId)
-    LaunchedEffect(selectedHost, startKey, form.accountChoice, isOnline, selectedHostState?.connectionEpoch) {
+    val settingsReadFinished = selectedHostState?.settingsReadFinished == true
+    LaunchedEffect(selectedHost, startKey, form.accountChoice, isOnline, selectedHostState?.connectionEpoch, settingsReadFinished) {
         preparedController.syncTarget(
             host = selectedHost,
             agentId = effectiveAgentId,
@@ -687,6 +688,7 @@ fun NewSessionScreen(
             connectionEpoch = selectedHostState?.connectionEpoch ?: 0L,
             loginId = loginId,
             choice = form.accountChoice,
+            settingsReadFinished = settingsReadFinished,
         )
     }
     DisposableEffect(preparedController) { onDispose { preparedController.dispose() } }
