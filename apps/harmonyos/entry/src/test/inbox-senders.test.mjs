@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { HostCallError, ownAnswers } from '../main/ets/state/HostSessions.ts';
 import { deliverOverviewDecisionNote } from '../main/ets/state/OverviewDecisionNote.ts';
 import * as need from '../main/ets/yuyu/parity/YuyuNeedModel.ts';
