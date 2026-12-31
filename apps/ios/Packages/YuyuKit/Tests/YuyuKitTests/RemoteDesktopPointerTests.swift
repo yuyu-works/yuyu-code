@@ -249,6 +249,51 @@ import Testing
     try click(4, at: edge, count: 3)
   }
 
+  @Test(arguments: [0.5, 1.0], [true, false])
+  func slightMotionWithinAndBetweenPressesKeepsTheClickCount(offset: Double, counted: Bool) {
+    for moveDuring in 0...2 {
+      var screen = Screen(countsClicks: counted)
+      var at = Self.center
+      for taps in 1...4 {
+        let count = counted ? taps : nil
+        if moveDuring == 0 && taps == 2 {
+          at.x += offset
+          #expect(screen.send(.hover, at: at) == [.mouseMove(x: at.x / 400, y: 0.5)])
+        }
+        let down = screen.send(.buttons([.left], taps: taps), at: at)
+        #expect(down == [.mouseButton(button: .left, action: .down, x: at.x / 400, y: 0.5, clicks: count)])
+        if taps == moveDuring {
+          at.x += offset
+          if taps == 2 {
+            #expect(screen.send(.buttons([.left]), at: at) == [.mouseMove(x: at.x / 400, y: 0.5)])
+          }
+        }
+        var expected: [Event] = [.mouseButton(button: .left, action: .up, x: at.x / 400, y: 0.5, clicks: count)]
+        if !counted && taps.isMultiple(of: 2) {
+          expected.append(.mouseButton(button: .left, action: .doubleClick, x: at.x / 400, y: 0.5))
+        }
+        #expect(screen.send(.buttons([]), at: at) == expected)
+      }
+    }
+  }
+
+  @Test(arguments: [true, false])
+  func draggingBySmallStepsAndBackBreaksTheRowButKeepsTheSelectionPress(counted: Bool) {
+    var screen = Screen(countsClicks: counted)
+    _ = screen.send(.buttons([.left], taps: 1))
+    _ = screen.send(.buttons([]))
+    let second = Event.mouseButton(button: .left, action: .down, x: 0.5, y: 0.5, clicks: counted ? 2 : nil)
+    #expect(screen.send(.buttons([.left], taps: 2)) == [second])
+    for dx in [1.0, 2, 3, 4, 5, 4, 3, 2, 1, 0] {
+      let at = Point(x: 200 + dx, y: 100)
+      #expect(screen.send(.buttons([.left]), at: at) == [.mouseMove(x: at.x / 400, y: 0.5)])
+    }
+    let release = Event.mouseButton(button: .left, action: .up, x: 0.5, y: 0.5, clicks: counted ? 2 : nil)
+    #expect(screen.send(.buttons([])) == [release])
+    let first = Event.mouseButton(button: .left, action: .down, x: 0.5, y: 0.5, clicks: counted ? 1 : nil)
+    #expect(screen.send(.buttons([.left], taps: 3)) == [first])
+  }
+
   @Test func legacyMacAddsDoubleClickOnlyAfterAnEvenUndraggedRelease() {
     let down = Event.mouseButton(button: .left, action: .down, x: 0.5, y: 0.5)
     let up = Event.mouseButton(button: .left, action: .up, x: 0.5, y: 0.5)
@@ -292,6 +337,60 @@ import Testing
       default: [up]
       }
       #expect(release == expected)
+    }
+  }
+
+  @Test(arguments: [RemoteDesktopModifier.shift, .meta])
+  func legacyDoubleClickUsesScreenModifiersFromPressAndPhysicalKeysAtRelease(locked: RemoteDesktopModifier) {
+    var screen = Screen(countsClicks: false)
+    screen.sticky.lock(locked)
+    let up = Event.mouseButton(button: .left, action: .up, x: 0.5, y: 0.5)
+    for taps in 1...2 {
+      let down = Event.mouseButton(button: .left, action: .down, x: 0.5, y: 0.5, modifiers: [locked])
+      #expect(screen.send(.buttons([.left], taps: taps)) == [down])
+      let double = Event.mouseButton(button: .left, action: .doubleClick, x: 0.5, y: 0.5, modifiers: [locked])
+      #expect(screen.send(.buttons([])) == (taps == 2 ? [up, double] : [up]))
+    }
+    #expect(screen.sticky.state(for: locked) == .locked)
+    _ = screen.send(.buttons([.left], taps: 3))
+    _ = screen.send(.buttons([]))
+    screen.sticky.tap(.alt, at: 1)
+    let pressed = screen.sticky.activeModifiers
+    let fourth = screen.send(.buttons([.left], taps: 4), keys: [locked])
+    #expect(fourth == [.mouseButton(button: .left, action: .down, x: 0.5, y: 0.5, modifiers: pressed)])
+    #expect(screen.sticky.state(for: .alt) == .off)
+    screen.sticky.tap(.ctrl, at: 1.1)
+    let release = screen.send(.buttons([]), keys: [.meta, .shift])
+    let extra: RemoteDesktopModifier = locked == .meta ? .shift : .meta
+    #expect(release == [
+      .mouseButton(button: .left, action: .up, x: 0.5, y: 0.5, modifiers: [.meta, .shift]),
+      .mouseButton(button: .left, action: .doubleClick, x: 0.5, y: 0.5, modifiers: pressed + [extra]),
+    ])
+    #expect(screen.sticky.state(for: .ctrl) == .armed)
+    _ = screen.send(.buttons([.left], taps: 5))
+    _ = screen.send(.buttons([]))
+    _ = screen.send(.buttons([.left], taps: 6), keys: [.alt])
+    #expect(screen.send(.buttons([])) == [
+      up, .mouseButton(button: .left, action: .doubleClick, x: 0.5, y: 0.5, modifiers: [locked]),
+    ])
+    _ = screen.send(.buttons([.left], taps: 7))
+    _ = screen.send(.buttons([]))
+    _ = screen.send(.buttons([.left], taps: 8))
+    _ = screen.send(.scroll(dx: 0, dy: 8, discrete: true, began: true))
+    #expect(screen.send(.buttons([])) == [up])
+  }
+
+  @Test(arguments: [true, false])
+  func lockedShiftDoesNotAddClicksOnWindowsOrCountingHosts(counted: Bool) {
+    var screen = Screen(countsClicks: counted)
+    screen.context.isMac = counted
+    screen.sticky.lock(.shift)
+    for taps in 1...2 {
+      let count = counted ? taps : nil
+      #expect(screen.send(.buttons([.left], taps: taps), keys: [.shift]) == [
+        .mouseButton(button: .left, action: .down, x: 0.5, y: 0.5, modifiers: [.shift], clicks: count)
+      ])
+      #expect(screen.send(.buttons([])) == [.mouseButton(button: .left, action: .up, x: 0.5, y: 0.5, clicks: count)])
     }
   }
 

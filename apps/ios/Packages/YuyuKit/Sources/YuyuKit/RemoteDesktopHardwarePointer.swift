@@ -106,8 +106,11 @@ public struct RemoteDesktopHardwarePointer: Sendable {
   }
   public var fingers = RemoteDesktopMouseButtons()
   private var mouse = RemoteDesktopMouseButtons()
-  private var clickPicture: RemoteDesktopViewport.Rect?
-  private enum LegacyClick { case ready, doubleOnUp, interrupted }
+  private var click: (picture: RemoteDesktopViewport.Rect, origin: Point)?
+  private static let dragTolerance = 4.0
+  private enum LegacyClick: Equatable, Sendable {
+    case ready, doubleOnUp([RemoteDesktopModifier]), interrupted
+  }
   private var legacyClick = LegacyClick.ready
   /// A trailing up from the other device must not pull the pointer back to its old position.
   private var lastMoveWasMouse = false
@@ -152,7 +155,7 @@ public struct RemoteDesktopHardwarePointer: Sendable {
 
   private mutating func endClicks() {
     mouse.endRow()
-    clickPicture = nil
+    click = nil
     legacyClick = .interrupted
   }
 
@@ -222,7 +225,9 @@ public struct RemoteDesktopHardwarePointer: Sendable {
     guard context.region != nil else { return release() }
     var target = sample.target
     // UIKit counts taps in the view. The desktop underneath may have moved between them.
-    if let clickPicture, clickPicture != context.displayedPicture || (!mask.isEmpty && location != point) {
+    if let click, click.picture != context.displayedPicture
+      || (!mask.isEmpty && hypot(point.x - click.origin.x, point.y - click.origin.y) > Self.dragTolerance)
+    {
       endClicks()
     }
     if let modifiers { noteModifiers(modifiers) }
@@ -258,8 +263,9 @@ public struct RemoteDesktopHardwarePointer: Sendable {
       for button in buttons where previous.contains(button) && !next.contains(button) && mouse.isDown(button) {
         if let up = mouse.event(button, .up, at: target, modifiers: &sticky, canControl: true, keys: keys) {
           events.append(up)
-          if button == .left, next.isEmpty, legacyClick == .doubleOnUp, let target {
-            events.append(.mouseButton(button: .left, action: .doubleClick, x: target.x, y: target.y, modifiers: keys))
+          if button == .left, next.isEmpty, case .doubleOnUp(let screenKeys) = legacyClick, let target {
+            let combined = screenKeys + keys.filter { !screenKeys.contains($0) }
+            events.append(.mouseButton(button: .left, action: .doubleClick, x: target.x, y: target.y, modifiers: combined))
             legacyClick = .ready
           }
         }
@@ -268,14 +274,17 @@ public struct RemoteDesktopHardwarePointer: Sendable {
       for button in buttons where next.contains(button) && !previous.contains(button) && !fingers.isDown(button) {
         let count = taps ?? 1
         let order: RemoteDesktopMouseButtons.Order = count > 1 ? .nextAtPointer : .first
+        // The down consumes one-shot screen keys. Its matching double click must not consume them again.
+        let pair = button == .left && context.isMac && !countsClicks && count > 1
+          && count.isMultiple(of: 2) && legacyClick != .interrupted
+        let pending: LegacyClick = pair ? .doubleOnUp(sticky.activeModifiers) : .ready
         if let down = mouse.event(
           button, .down, at: target, order: order, modifiers: &sticky, canControl: true, keys: keys)
         {
           events.append(down)
           if button == .left && next.count == 1 {
-            let pair = count > 1 && count.isMultiple(of: 2) && legacyClick != .interrupted
-            legacyClick = context.isMac && !countsClicks && pair ? .doubleOnUp : .ready
-            clickPicture = context.displayedPicture
+            legacyClick = pending
+            click = (context.displayedPicture, point)
           } else {
             endClicks()
           }
@@ -389,7 +398,7 @@ public struct RemoteDesktopHardwarePointer: Sendable {
     let dx = step(point.x - region.x, region.width)
     var edge = region.y + region.height
     if let bar = context.controls?.floatingToolbar, point.x >= bar.minX, point.x < bar.maxX, point.y < bar.minY {
-      edge = min(edge, bar.minY)
+      edge = min(edge, Double(bar.minY))
     }
     var dy = step(point.y - region.y, edge - region.y)
     if context.keyboardTop != nil {
