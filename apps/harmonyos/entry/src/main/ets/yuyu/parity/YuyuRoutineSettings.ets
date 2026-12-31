@@ -116,8 +116,8 @@ export struct YuyuRoutineSettings {
     const r = this.rt;
     const run = resolvedRoutineRunAgent(this.store, r);
     const own = run !== undefined && !run.followsBot;
-    const agentId = own ? run.agentId : r.agentId;
-    const opts = own ? run.options : r.options;
+    const agentId = run?.agentId ?? r.agentId;
+    const opts = run?.options ?? r.options;
     const start = this.store.agentOptionsByHost[r.hostId]?.find(opt => opt.agentId === agentId);
     const key = start?.config.find(option => option.category === 'model')?.id ?? 'model';
     const bot = !own && r.botId ? this.store.botById(r.hostId, r.botId) : undefined;

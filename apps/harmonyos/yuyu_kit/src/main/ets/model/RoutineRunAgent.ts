@@ -3,8 +3,9 @@
 
 import { decodeProviderModelChoice, providerEffortOptionId } from './AgentProviderModels';
 import type { ModelChoiceOptionEntry } from './AgentProviderModels';
+import type { BotView } from './BotModels';
 import type { SessionConfig } from './DomainModels';
-import type { RoutineOption } from './RoutineModels';
+import type { Routine, RoutineOption } from './RoutineModels';
 
 export interface RoutineRunAgent {
   agentId: string;
@@ -173,4 +174,9 @@ export function routineRunAgent(
 
   const followsBot = inheritsAgent || (agentId === botAgentId && !hasExplicitModel && !hasExplicitEffort);
   return { agentId, options, followsBot };
+}
+
+/** The agent its next run uses: its Bot's while it follows the Bot, else its own. */
+export function routineRunAgentId(routine: Routine, bot: BotView | undefined): string {
+  return routine.inheritBotAgent === true ? bot?.agentId ?? routine.agentId : routine.agentId;
 }

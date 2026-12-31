@@ -1,3 +1,4 @@
+import { routineRunAgentId } from '@yuyu/kit';
 import type { Routine } from '@yuyu/kit';
 import type { AppStore } from '../../state/AppStore';
 import type { DraftOptions } from '../../state/ComposerDrafts';
@@ -25,18 +26,19 @@ export function routineRepairDraftOptions(store: AppStore, routine: Routine): Dr
     projectPath: routine.projectPath || undefined,
     noProject: !routine.projectPath,
   };
-  const accountId = store.sessionLoginId(routine.hostId, routine.agentId);
-  if (!accountId || store.sessionAgentUnavailable(routine.hostId, routine.agentId)) return options;
+  const agentId = routineRunAgentId(routine, routine.botId ? store.botById(routine.hostId, routine.botId) : undefined);
+  const accountId = store.sessionLoginId(routine.hostId, agentId);
+  if (!accountId || store.sessionAgentUnavailable(routine.hostId, agentId)) return options;
   const live = store.hostAgentsByHost[routine.hostId];
-  if (live !== undefined && !live.some((agent: LiveAgent): boolean => agent.id === routine.agentId)) return options;
-  const rich = store.hostRichAgent(routine.hostId, routine.agentId);
+  if (live !== undefined && !live.some((agent: LiveAgent): boolean => agent.id === agentId)) return options;
+  const rich = store.hostRichAgent(routine.hostId, agentId);
   if (rich !== undefined && (!rich.available || rich.outdated || rich.state === 'failed' ||
     rich.signIn === 'required' || rich.signIn === 'expired' || rich.credentialExpired === true ||
     rich.subscription?.stoppedAt !== undefined || (rich.officialDisabled === true && rich.hasUsableProvider !== true) ||
     (rich.account !== undefined && !rich.account.signedIn && rich.apiKey?.set !== true))) {
     return options;
   }
-  options.agentId = routine.agentId;
+  options.agentId = agentId;
   options.accountId = accountId;
   return options;
 }
