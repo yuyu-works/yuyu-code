@@ -244,6 +244,12 @@ struct InboxView: View {
     let route: AppRoute
     if let detail = thread.inboxRoute() {
       route = .inboxDetail(detail)
+      if inSplitList, case .inboxDetail(let selected) = app.paths[.home]?.first,
+        let item = detail.unreadOnReselection(of: selected, in: thread), let host = app.host(thread.hostId),
+        !app.agentInbox.isSending(hostId: host.id, itemId: item.id)
+      {
+        app.agentInbox.markRead(host: host, item: item)
+      }
     } else {
       if let host = app.host(thread.hostId) {
         app.agentInbox.markRead(host: host, item: thread.latest)

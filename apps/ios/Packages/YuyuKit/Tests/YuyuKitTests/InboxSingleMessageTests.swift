@@ -14,6 +14,38 @@ struct InboxSingleMessageTests {
         ? nil : [AgentInboxOption(id: "a", title: "Keep"), AgentInboxOption(id: "b", title: "Switch")])
   }
 
+  @Test func splitReselectionReadsOnlyTheExplicitlyReopenedReport() async throws {
+    let sender = AgentInboxSender(kind: .session, id: "same")
+    let older = post("older", 10, sender: sender)
+    var report = post("shown", 20, sender: sender)
+    report.unread = false
+    var state = AgentInboxReducerState()
+    state.applyList(hostId: "mac", items: [older, report])
+    let row = try #require(state.senderThread(hostId: "mac", sender: sender))
+    let selected = try #require(row.inboxRoute())
+    var tracker = InboxDetailReadTracker()
+    tracker.didMarkUnread(sender: row.scopedSender, latestItemId: report.id)
+    report.unread = true
+    state.applyEvent(hostId: "mac", event: AgentInboxChangedEvent(item: report))
+    let detail = try #require(state.detail(for: selected))
+    for active in [true, false, true] {
+      let reads = tracker.automaticReads(thread: detail.thread, isPageVisible: true, isAppForeground: active)
+      #expect(reads.isEmpty)
+    }
+
+    let current = try #require(state.senderThread(hostId: "mac", sender: sender))
+    let tapped = try #require(current.inboxRoute())
+    #expect(tapped.unreadOnReselection(of: current.messageRoute(for: older), in: current) == nil)
+    let item = try #require(tapped.unreadOnReselection(of: selected, in: current))
+    var read = report
+    read.unread = false
+    let recorder = CallRecorder(["agentInbox.markRead": ["item": try JSONValue(encoding: read)]])
+    let reply = try await HostClient(channel: recorder).agentInboxMarkRead(id: item.id)
+    state.applyEvent(hostId: "mac", event: AgentInboxChangedEvent(item: reply))
+    #expect(recorder.requests.map { $0.params["id"]?.stringValue } == [report.id])
+    #expect(state.unreadItems(hostId: "mac").map(\.item.id) == [older.id])
+  }
+
   @Test(arguments: [AgentInboxSenderKind.session, .routine])
   func mutedHandOffReadsOnlyTheOpenedMessage(kind: AgentInboxSenderKind) async throws {
     let sender = AgentInboxSender(kind: kind, id: "same")

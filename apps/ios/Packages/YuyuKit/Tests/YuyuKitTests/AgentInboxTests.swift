@@ -2139,6 +2139,8 @@ private func sampleInboxItemJSON(
     let page = try source("InboxDetailPage.swift")
     let store = try source("AgentInboxStore.swift")
     #expect(list.contains("thread.inboxRoute()"))
+    #expect(list.contains("detail.unreadOnReselection(of: selected, in: thread)"))
+    #expect(list.contains("app.agentInbox.markRead(host: host, item: item)"))
     #expect(page.contains("app.agentInbox.detail(for: current)"))
     #expect(page.contains("readTracker.automaticReads("))
     #expect(!page.contains("markSenderRead("))
