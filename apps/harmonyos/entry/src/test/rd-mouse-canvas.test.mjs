@@ -261,7 +261,7 @@ test('a pinch keeps the desktop position under the two-finger center and never s
   assert.deepEqual(f.sent, []);
 });
 
-test('a trackpad pinch or resize limits the mouse lift until hover exit', t => {
+test('a trackpad pinch or resize limits the mouse lift through hover exit', t => {
   const f = screen(t, { videoSize: { width: 800, height: 400 } });
   const g = f.view.gestures;
   const bottom = () => g.zoomed().y + g.zoomed().height - f.view.lift;
@@ -302,7 +302,7 @@ test('a trackpad pinch or resize limits the mouse lift until hover exit', t => {
     }
     f.root().onHover[0](false);
     assert.equal(g.mouseOver, false);
-    assert.equal(f.view.lift, change === 'pinch' ? 38 : 37); // Touch avoidance leaves extra pointer room.
+    assert.equal(f.view.lift, change === 'pinch' ? 14 : 13);
     f.view.imeOpen = false;
     f.root();
   }
@@ -316,6 +316,93 @@ test('a trackpad pinch or resize limits the mouse lift until hover exit', t => {
   f.pad('END', focus);
   assert.equal(f.view.lift, 0);
   assert.equal(bottom(), 255);
+});
+
+function lifted(t, trackpad, countsClicks = true) {
+  const f = screen(t, { trackpad, countsClicks, videoSize: { width: 400, height: 500 },
+    free: { x: 0, y: 0, width: 400, height: 500 }, visibleHeight: 500 });
+  f.root().onAreaChange[0]({}, { width: 400, height: 500 });
+  f.mouse('Move', { x: 200, y: 272 });
+  f.view.imeOpen = true;
+  f.view.visibleHeight = 336;
+  f.root();
+  assert.equal(f.view.lift, 40);
+  return f;
+}
+
+for (const trackpad of [false, true]) {
+  for (const exit of ['hover', 'LEAVE_WINDOW', 'CANCEL', 'unplug']) {
+    test(`lift survives ${exit} before or after touch (trackpad=${trackpad})`, t => {
+      const f = lifted(t, trackpad);
+      for (const before of [true, false]) {
+        for (const redraw of [true, false]) {
+          f.mouse('Move', { x: 200 + Number(redraw), y: 272 });
+          const leave = () => {
+            if (exit === 'unplug') { f.view.mouseEpoch++; f.root(); }
+            else if (exit === 'hover') f.root().onHover[0](false);
+            else f.mouse(exit, a);
+          };
+          if (before) leave();
+          f.touch('Down', a);
+          if (!before) leave();
+          if (redraw) f.root();
+          assert.equal(f.view.lift, 40);
+          f.touch('Up', a);
+          f.root();
+          f.wait(500);
+          const click = f.buttons().at(-1);
+          assert.equal(click.action, 'click');
+          assert.equal(Math.round(click.y * 500), trackpad ? 312 : 140);
+          assert.equal(f.view.lift, 40);
+        }
+      }
+      assert.equal(f.buttons().length, 4);
+    });
+  }
+
+  test('a second mouse presses and releases on the same lifted row, trackpad=' + trackpad, t => {
+    const f = lifted(t, trackpad);
+    for (const deviceId of [7, 8]) {
+      f.mouse('Press', { x: 200, y: 100 }, 'Left', { deviceId });
+      f.wait(30);
+      f.root();
+      f.mouse('Release', { x: 200, y: 100 }, 'Left', { deviceId });
+      assert.deepEqual(f.buttons().slice(-2).map(e => [e.action, Math.round(e.y * 500)]),
+        [['down', 140], ['up', 140]]);
+      assert.equal(f.view.pointerY - f.view.lift, 100);
+      f.mouse('Move', { x: 200, y: 272 }, undefined, { deviceId });
+    }
+  });
+}
+
+for (const liftedFirst of [false, true]) {
+  test('mouse takes the lifted row with a finger ' + (liftedFirst ? 'already up' : 'still down'), t => {
+    const f = lifted(t, false, false);
+    f.touch('Down', a);
+    if (liftedFirst) f.touch('Up', a);
+    f.root();
+    f.mouse('Press', b, 'Left');
+    if (!liftedFirst) f.touch('Up', a);
+    f.mouse('Release', b, 'Left');
+    f.wait(500);
+    const expected = [['down', 240], ['up', 240]];
+    if (liftedFirst) expected.unshift(['click', 140]);
+    assert.deepEqual(f.buttons().map(e => [e.action, Math.round(e.y * 500)]), expected);
+    assert.equal(f.view.lift, 40);
+  });
+}
+
+test('touch without a mouse still follows the cursor after a tap under the keyboard', t => {
+  const f = screen(t, { imeOpen: true, visibleHeight: 336 });
+  f.view.cursorX = 0.5;
+  f.view.cursorY = 0.68;
+  f.root();
+  assert.equal(f.view.lift, 40);
+  f.touch('Down', a);
+  assert.equal(f.view.lift, 40);
+  f.touch('Up', a);
+  assert.equal(f.buttons()[0].y * 400, 140);
+  assert.equal(f.view.lift, 0);
 });
 
 for (const countsClicks of [true, false]) {

@@ -122,7 +122,6 @@ export class RemoteDesktopGestures {
   private steering = false;
   // Runs while another click can follow the last one. That one waits for it, unless it was counted.
   private clickTimer = -1;
-  private sendingTap = false;
   // Normalized desktop position at lift. An on-screen button clicks at the pointer.
   private clickAt: TrackpadPoint | undefined = undefined;
   private clickByButton = false;
@@ -140,6 +139,9 @@ export class RemoteDesktopGestures {
   private mouseArea: DesktopRect = this.free;
   private mouseBar?: DesktopRect;
   private keyboardBottom = Infinity;
+  // After mouse input the projected cursor already includes the keyboard lift.
+  // Preserve that lift through handoffs until the geometry changes.
+  private keepMouseLift = false;
   private edgeTimer = -1;
   private axisAnchored = false;
   private holdTimer = -1;
@@ -194,6 +196,7 @@ export class RemoteDesktopGestures {
     this.desktopWidth = videoWidth;
     this.desktopHeight = videoHeight;
     this.picture = picture;
+    if (resized) this.keepMouseLift = false;
     const viewport = this.framed();
     // Turning the phone must not leave the pointer out of sight.
     if (this.mouseOver) {
@@ -289,7 +292,7 @@ export class RemoteDesktopGestures {
   // Keeps the pointer in the part of the screen that the keyboard leaves. A finger that points at the
   // picture itself must not have it move away.
   raise(visible: number): void {
-    if (this.mouseOver || this.sendingTap) return;
+    if (this.mouseOver || this.keepMouseLift) return;
     const point = this.cursor();
     if (!point || (!this.pad && this.fingers > 0)) return;
     this.lift = desktopLift(point.y, this.zoomed(), visible);
@@ -323,6 +326,7 @@ export class RemoteDesktopGestures {
   }
 
   private update(viewport: TrackpadViewport): void {
+    if (viewport.zoom !== this.viewport.zoom) this.keepMouseLift = false;
     this.viewport = viewport;
     this.sink.changed();
   }
@@ -448,6 +452,7 @@ export class RemoteDesktopGestures {
   keyboardArea(visible: number): void {
     const previous = this.keyboardBottom;
     this.keyboardBottom = this.ime && visible > 0 ? Math.max(0, visible - DESKTOP_KEY_ROW) : Infinity;
+    if (this.keyboardBottom !== previous) this.keepMouseLift = false;
     // Re-evaluate avoidance once on a keyboard change. Repeatedly applying it
     // on each pan tick would lift the picture away from the mouse.
     if (this.keyboardBottom > previous) this.viewport = this.framed();
@@ -464,6 +469,7 @@ export class RemoteDesktopGestures {
     this.axisAnchored = false;
     this.stopEdge();
     if (!this.mousePoint) return;
+    this.keepMouseLift = this.ime;
     this.mousePoint = undefined;
     this.sink.changed();
   }
@@ -784,14 +790,7 @@ export class RemoteDesktopGestures {
   private flushClick(): void {
     if (this.clickTimer === -1) return;
     this.clearClick();
-    if (this.counts) return;
-    // A delayed direct tap still belongs to the picture the finger touched.
-    this.sendingTap = !!this.clickAt;
-    try {
-      this.click('click', this.clickAt);
-    } finally {
-      this.sendingTap = false;
-    }
+    if (!this.counts) this.click('click', this.clickAt);
   }
 
   // A drag after a tap is a first click, or the computer would take it for the second of a double one.
@@ -1048,6 +1047,7 @@ export class RemoteDesktopGestures {
     this.clearHold();
     const count = this.fingers;
     const quick = Date.now() - this.started < DESKTOP_TAP_WINDOW;
+    this.fingers = 0;
     this.pair.reset();
     if (this.grabbing) {
       this.letGo();
@@ -1068,7 +1068,6 @@ export class RemoteDesktopGestures {
         else this.clickLater(at, false, DESKTOP_TAP_WINDOW);
       }
     }
-    this.fingers = 0;
     this.steering = false;
   }
 
