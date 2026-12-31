@@ -138,8 +138,8 @@ export class ViewerAccess {
     const action = this.action
     if (
       action?.state === 'sent' &&
-      action.sentAt !== undefined &&
-      performance.now() - action.sentAt < GRANT_WAIT_MS
+      (options?.initialMode ||
+        (action.sentAt !== undefined && performance.now() - action.sentAt < GRANT_WAIT_MS))
     )
       return
     if (options?.initialMode === 'view') {

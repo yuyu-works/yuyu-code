@@ -734,35 +734,55 @@ it.each(['early', 'late', 'other holder', 'denied'])(
 )
 
 for (const path of ['binary', 'RPC']) {
-  it.each(['before', 'during', 'after'])(
-    `keeps the ${path} pane grant %s a remount`,
-    async (when) => {
-      const t = mountPane('agent')
-      const reply = Promise.withResolvers<unknown>()
-      const rpc = path === 'RPC'
-      if (rpc) await t.legacy()
-      else t.ready('view')
-      await t.live()
-      if (rpc) t.request.mockReturnValueOnce(reply.promise)
-      await takePane(t)
-      const grant = () =>
-        rpc
-          ? act(async () => reply.resolve({ mode: 'control', activeController: myself }))
-          : t.change('control', myself)
-      if (when === 'before') await grant()
-      t.view.rerender(<></>)
-      if (when === 'during') await grant()
-      t.view.rerender(pane)
-      t.input(false)
-      if (when === 'after') await grant()
-      t.input(false)
-      await t.live()
-      t.input()
-      if (rpc)
-        expect(t.request.mock.calls.filter(([, m]) => m === 'remoteDesktop.setMode')).toMatchObject(
-          [['host', 'remoteDesktop.setMode', { mode: 'control' }]],
-        )
-      else expect(t.modes()).toEqual([{ type: 'session.setMode', mode: 'control' }])
+  it.each([
+    ['before', 0],
+    ['during', 0],
+    ['after', 0],
+    ['grant first', 4999],
+    ['frame first', 4999],
+    ['grant first', 5000],
+    ['frame first', 5000],
+    ['grant first', 6001],
+    ['frame first', 6001],
+  ] as const)(
+    `keeps the ${path} pane grant across a remount: %s at %i ms`,
+    async (when, reopenAt) => {
+      vi.useFakeTimers()
+      try {
+        const t = mountPane('agent')
+        const reply = Promise.withResolvers<unknown>()
+        const rpc = path === 'RPC'
+        if (rpc) await t.legacy()
+        else t.ready('view')
+        await t.live()
+        if (rpc) t.request.mockReturnValueOnce(reply.promise)
+        await takePane(t)
+        const grant = () =>
+          rpc
+            ? act(async () => reply.resolve({ mode: 'control', activeController: myself }))
+            : t.change('control', myself)
+        if (when === 'before') await grant()
+        if (reopenAt) act(() => vi.advanceTimersByTime(4000))
+        t.view.rerender(<></>)
+        if (when === 'during') await grant()
+        if (reopenAt) act(() => vi.advanceTimersByTime(reopenAt - 4000))
+        t.view.rerender(pane)
+        t.input(false)
+        if (when === 'frame first') await t.live()
+        else if (when === 'after' || when === 'grant first') await grant()
+        t.input(false)
+        if (when === 'frame first') await grant()
+        else await t.live()
+        expect(t.opens).toEqual(['view'])
+        if (rpc)
+          expect(
+            t.request.mock.calls.filter(([, m]) => /\.(setMode|takeOver)$/.test(m)),
+          ).toMatchObject([['host', 'remoteDesktop.setMode', { mode: 'control' }]])
+        else expect(t.modes()).toEqual([{ type: 'session.setMode', mode: 'control' }])
+        t.input()
+      } finally {
+        vi.useRealTimers()
+      }
     },
   )
 }
