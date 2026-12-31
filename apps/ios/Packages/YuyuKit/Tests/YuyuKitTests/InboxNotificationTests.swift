@@ -159,6 +159,29 @@ struct InboxNotificationTests {
     }
   }
 
+  @Test func quietResumeRechecksRemoteReadUntilFirstSuccessfulList() throws {
+    var state = AgentInboxReducerState()
+    var read = first
+    read.unread = false
+    state.applyEvent(hostId: "mac", event: AgentInboxChangedEvent(item: first))
+    let early = state.applyHostEvent(hostId: "mac", event: AgentInboxChangedEvent(item: read), through: cutoff)
+    #expect(early?.includes(routine, signingId: "signer", deliveredAt: cutoff) == false)
+    for _ in 0..<2 {
+      state.beginFullReload(hostId: "mac")
+      #expect(state.hasDeferredReads(hostId: "mac"))
+      #expect(!state.hasDeferredReads(hostId: "other"))
+      #expect(!state.canClearNotification(routine, hostId: "mac"))
+    }
+    let before = state
+    state.applyList(hostId: "mac", items: [read])
+    #expect(!state.hasDeferredReads(hostId: "mac"))
+    let alerts = state.confirmedNotifications(hostId: "mac", since: before)
+    #expect(alerts.includes(routine, signingId: "signer", deliveredAt: cutoff))
+    let next = state
+    state.applyList(hostId: "mac", items: [read])
+    #expect(state.confirmedNotifications(hostId: "mac", since: next).isEmpty)
+  }
+
   @Test func newUnreadWhileReadingDeliveredNotificationsProtectsTheSession() throws {
     var state = AgentInboxReducerState()
     state.applyList(hostId: "mac", items: [first])
@@ -334,6 +357,63 @@ struct InboxNotificationTests {
     state.applyList(hostId: "mac", items: [read])
     let repeated = state.confirmedNotifications(hostId: "mac", since: next)
     #expect(!repeated.includes(routine, signingId: "signer", deliveredAt: cutoff))
+  }
+
+  @Test(arguments: [1, 200])
+  func unreadSiblingOnTheLastPageProtectsRoutineAlerts(firstCount: Int) async throws {
+    struct Pages: HostChannel {
+      let head: [JSONValue]
+      let tail: JSONValue
+      let fail: Bool
+      func messages() -> AsyncStream<ChannelMessage> { AsyncStream { $0.finish() } }
+      func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
+        #expect(method == "agentInbox.list")
+        #expect(params["finished"]?.boolValue == true)
+        guard let cursor = params["cursor"] else { return ["items": .array(head)] }
+        if cursor == .null { return ["items": .array(head), "nextCursor": "open:11:a"] }
+        #expect(cursor.stringValue == "open:11:a")
+        if fail { throw HostRequestError(code: "timeout", message: "Busy") }
+        return ["items": [tail]]
+      }
+    }
+
+    var read = first
+    read.unread = false
+    let head = try (0..<firstCount).map { index in
+      var item = read
+      if index > 0 { item.id = "other-\(index)" }
+      return try JSONValue(encoding: item)
+    }
+    for fail in [true, false] {
+      var state = AgentInboxReducerState()
+      _ = state.applyHostEvent(hostId: "mac", event: AgentInboxChangedEvent(item: read), through: cutoff)
+      let start = state
+      let pages = Pages(head: head, tail: try JSONValue(encoding: second), fail: fail)
+      do {
+        let response = try await HostClient(channel: pages).agentInboxListResponse()
+        #expect(!fail)
+        state.applyRefresh(hostId: "mac", response: response, since: start)
+        #expect(state.unreadItems().map(\.item.id) == [second.id])
+        let scope = state.confirmedNotifications(hostId: "mac", since: start)
+        #expect(!scope.includes(routine, signingId: "signer", deliveredAt: cutoff))
+      } catch let error as HostRequestError {
+        #expect(fail && error.code == "timeout")
+        #expect(!state.loadedHosts.contains("mac"))
+        #expect(state.hasDeferredReads(hostId: "mac"))
+      }
+      #expect(!state.canClearNotification(routine, hostId: "mac"))
+    }
+  }
+
+  @Test func repeatingInboxCursorCannotConfirmAPartialList() async throws {
+    let response: JSONValue = ["items": [try JSONValue(encoding: first)], "nextCursor": "open:20:one"]
+    let recorder = CallRecorder(["agentInbox.list": response])
+    do {
+      _ = try await HostClient(channel: recorder).agentInboxListResponse()
+      Issue.record("Expected an incomplete list to fail")
+    } catch is HostRequestError {
+      #expect(recorder.requests.count == 2)
+    }
   }
 
   @Test func plainListDoesNotDismissNotifications() {
