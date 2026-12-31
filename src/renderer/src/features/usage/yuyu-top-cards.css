@@ -125,7 +125,6 @@
   white-space: nowrap;
 }
 .k-u-tile__foot b {
-  font-weight: var(--weight-medium);
   color: var(--text-primary);
 }
 .k-u-tile__viz {
@@ -224,7 +223,6 @@
 .k-u-ring__dial[data-more] {
   box-shadow: inset 0 0 0 1px var(--border-default);
   font-size: calc(13px * var(--ui-scale));
-  font-weight: var(--weight-medium);
   color: var(--text-secondary);
 }
 .k-u-ring > b {
@@ -293,7 +291,6 @@
 }
 .k-u-wins > b {
   text-align: right;
-  font-weight: var(--weight-medium);
   color: var(--fill-ink);
 }
 .k-u-wins > em {
@@ -422,9 +419,10 @@
 .k-u-tile__num > span:not(.k-u-tile__word),
 .k-u-tile__foot b,
 .k-u-ring__dial[data-more],
-.k-u-ring > b,
+.k-u-ring:not([data-blocked]) > b,
 .k-u-wins > b {
-  font-family: Outfit, var(--face-system);
+  font-family: var(--k-u-number-font);
+  font-weight: var(--weight-semibold);
   letter-spacing: -0.015em;
 }
 .k-u-tile__num > span {
