@@ -16,6 +16,7 @@ export const HARMONY_RELEASE_NOTES: HarmonyReleaseNote[] = [
       "You’ll find Routines in the Library now",
       "You can join a team on your phone, see shared skills and prompts, and approve new devices",
       "Only the number font changes in Usage statistics. Plan quota shows a ring card per account, low quotas first",
+      "Every model provider now shows its own logo when you add one",
       "You can send comments on an artifact straight back to the session or Bot that made it",
     ],
     zh: [
@@ -23,6 +24,7 @@ export const HARMONY_RELEASE_NOTES: HarmonyReleaseNote[] = [
       "定时任务搬到了「资料库」",
       "在手机上就能加入团队、查看共享的技能和提示词，还能核准新设备",
       "用量统计只换了数字字体。套餐额度每个账号一张圆环卡片，快用完的默认排前面",
+      "添加模型服务商时，每家都显示自己的图标和中文名",
       "给产物写完评论，可以直接发回原会话或 Bot 对话",
     ],
   },
