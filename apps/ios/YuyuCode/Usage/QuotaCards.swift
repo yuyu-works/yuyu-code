@@ -455,12 +455,18 @@ struct QuotaBoard {
     let balances = plans.flatMap(\.card.balances) + sources.flatMap(\.card.balances)
     let units = limits.compactMap { $0.amount?.unit } + balances.map(\.currency) + self.balances.codes
     let tile = rings.compactMap { $0.rings.max { $0.percent < $1.percent }?.limit.amount?.unit }
-    return (part == .quota ? units : tile + (balanceOnly ? self.balances.codes : [])).map { $0.trimmingCharacters(in: .whitespaces).uppercased() }
-      .filter { Locale.commonISOCurrencyCodes.contains($0) }
+    return (part == .quota ? units : tile + (showsProviders ? self.balances.codes : [])).map {
+      $0.trimmingCharacters(in: .whitespaces).uppercased()
+    }
+    .filter { Locale.commonISOCurrencyCodes.contains($0) }
   }
 
   var balanceOnly: Bool {
     UsagePageRules.second(plans: cards.count + included.count, providers: balances.walletCount) == "balance"
+  }
+
+  var showsProviders: Bool {
+    balanceOnly || (summary == .none && !balances.entries.isEmpty)
   }
 
   var empty: Bool { cards.isEmpty && money.isEmpty && sources.isEmpty && balances.entries.isEmpty }

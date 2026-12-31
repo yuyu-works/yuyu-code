@@ -17,13 +17,18 @@ extension UsagePageRules {
     public let reader: String?
     public let balance: HostProviderBalance?
 
-    var explicitScope: BalanceScope? { balance?.scope.flatMap(BalanceScope.init(rawValue:)) }
+    // Older hosts may report a key limit without sending scope.
+    var knownScope: BalanceScope? {
+      if let scope = balance?.scope.flatMap(BalanceScope.init(rawValue:)) { return scope }
+      if balance?.unlimited == true { return .key }
+      if let limit = balance?.limit, limit.isFinite, limit > 0 { return .key }
+      return nil
+    }
 
-    // Match isProviderKeyQuota for hosts that predate scope.
     func scope(among known: Set<BalanceScope> = []) -> BalanceScope {
-      if let explicitScope { return explicitScope }
+      if let knownScope { return knownScope }
       if known.count == 1, let only = known.first { return only }
-      return balance?.unlimited == true || reader == "new-api" || reader == "sub2api" ? .key : .account
+      return reader == "new-api" || reader == "sub2api" ? .key : .account
     }
 
     public init(id: String, local: Bool, reader: String?, balance: HostProviderBalance?) {

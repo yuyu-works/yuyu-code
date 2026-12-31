@@ -17,6 +17,7 @@ struct UsageBalances {
   let entries: [String: Entry]
   let page: UsagePageRules.BalancePage
   let walletCount: Int
+  let keyTile: UsagePageRules.Money?
   let hasSeparateBalances: Bool
   let codes: [String]
 
@@ -54,6 +55,7 @@ struct UsageBalances {
     }
     self.entries = entries
     walletCount = result.walletCount
+    keyTile = result.keyTile
     hasSeparateBalances = result.hasSeparateBalances
     page = result.page
     codes =
@@ -78,7 +80,14 @@ struct UsageBalanceTile: View {
     amount.font(Typography.scaled(22, .semibold, relativeTo: .title2))
       .lineLimit(2).allowsTightening(true).minimumScaleFactor(0.68)
       .fixedSize(horizontal: false, vertical: true).frame(minHeight: 34).padding(.top, 8)
-    if let previous = last?.previousReading {
+    if balances.walletCount == 0, balances.keyTile?.left != nil || balances.page.title.sums?.isEmpty == false {
+      Text("Available key quota", tableName: "Yuyu").font(Typography.facts).foregroundStyle(Palette.ink3)
+      if let key = balances.keyTile, let percent = key.percent {
+        let ink = key.out ? Palette.limitBad : key.tone == "warn" ? Palette.limitWarn : Palette.limitOk
+        QuotaRing(progress: Double(percent) / 100, elapsed: 0, ink: ink, weight: 3)
+          .frame(width: 34, height: 34).padding(.top, 8)
+      }
+    } else if let previous = last?.previousReading {
       Text("Read failed", tableName: "Yuyu").font(Typography.facts).foregroundStyle(Palette.usageWarn)
       Text(verbatim: previous).font(Typography.facts).foregroundStyle(Palette.usageWarn)
     } else if balances.page.title.failed > 0 && balances.page.title.sums?.isEmpty == false {
@@ -102,6 +111,9 @@ struct UsageBalanceTile: View {
 
   private var amount: some View {
     let title = balances.page.title
+    if let key = balances.keyTile, let left = key.left, let code = key.currency {
+      return UsageNumber.text(UsageFormat.money(left, code, symbols: symbols), 22)
+    }
     let values = (title.sums ?? []).map { UsageFormat.money($0.amount, $0.currency, symbols: symbols) }
     if let first = values.first {
       let primary = UsageNumber.text(first, 22)

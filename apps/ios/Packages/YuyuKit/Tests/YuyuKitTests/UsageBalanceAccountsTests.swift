@@ -28,6 +28,81 @@ import YuyuKit
     return Source(hostId: host, provider: provider, online: true, agents: [])
   }
 
+  @Test func balanceCardsTotalsAndHomeTile() {
+    let wallet = source("wallet", 30, preset: "other")
+    let account = copy("account", 30, scope: "account", limit: 50)
+    let key = copy("new", 7, scope: "key")
+    let legacy = copy("old", 8, scope: nil, at: 2)
+    let capped = copy("cap", 7, scope: "key", limit: 20)
+    let auto = copy("auto", 128.5, scope: nil, reader: "auto", limit: 150)
+    let current = source("current", 30)
+    let stale = source("stale", 9, suffix: "5678", error: "timeout")
+    var timeout = stale.provider
+    timeout.balance?.total = nil
+    let failed = Source(hostId: "timeout", provider: timeout, online: true, agents: [])
+    var unlimited = source("free", 0, at: 2).provider
+    unlimited.balance?.total = nil
+    unlimited.balance?.unlimited = true
+    let free = Source(hostId: "free", provider: unlimited, online: true, agents: [])
+    let custom = source("custom", 4, preset: nil)
+    let other = source("second", 5, preset: nil)
+
+    // All rows have no plans. Ring values are the percentage used, not the amount left.
+    let cases:
+      [(
+        name: String, sources: [Source], cards: Int, sum: Double?, title: String,
+        tile: String, shown: Double?, ring: Int?
+      )] = [
+        ("a new first", [key, legacy, wallet], 2, 30, "sum", "balance", 30, nil),
+        ("a old first", [legacy, copy("new", 7, scope: "key", at: 3), wallet], 2, 30, "sum", "balance", 30, nil),
+        ("a legacy cap", [auto, wallet], 2, 30, "sum", "balance", 30, nil),
+        ("b same suffix", [account, capped], 2, 30, "sum", "balance", 30, nil),
+        ("b legacy cap", [account, auto], 2, 30, "sum", "balance", 30, nil),
+        ("b legacy unlimited", [account, free], 2, 30, "sum", "balance", 30, nil),
+        ("c timeout", [current, failed], 2, 30, "sum", "balance", 30, nil),
+        ("c stale", [current, stale], 2, 30, "sum", "balance", 30, nil),
+        ("c another service", [current, stale, other], 3, 35, "sum", "balance", 35, nil),
+        ("d capped", [capped], 1, 7, "keys", "quota", 7, 65),
+        ("d legacy cap", [auto], 1, 128.5, "keys", "quota", 128.5, 14),
+        ("d remaining only", [key], 1, nil, "keys", "keyQuota", 7, nil),
+        ("e unlimited", [free], 1, nil, "unlimited", "unlimited", nil, nil),
+        ("f one custom", [custom], 1, 4, "sum", "balance", 4, nil),
+        ("f two custom", [custom, other], 2, 9, "sum", "balance", 9, nil),
+        ("g reversed", [legacy, key, wallet], 2, 30, "sum", "balance", 30, nil),
+      ]
+    for row in cases {
+      let result = UsageBalanceAccounts(row.sources)
+      let title = result.page.title
+      let sum = title.sums?.first?.amount
+      let tab = UsagePageRules.second(plans: 0, providers: result.walletCount)
+      #expect(result.cards.count == row.cards, "\(row.name)")
+      #expect(sum == row.sum, "\(row.name)")
+      #expect(title.kind == row.title, "\(row.name)")
+      #expect(tab == (row.tile == "balance" ? "balance" : "quota"), "\(row.name)")
+      let tile = tab == "balance" ? "balance" : result.keyTile?.kind
+      let shown = tab == "balance" ? sum : result.keyTile?.left
+      let ring = result.keyTile?.percent
+      #expect(tile == row.tile, "\(row.name)")
+      #expect(shown == row.shown, "\(row.name)")
+      #expect(ring == row.ring, "\(row.name)")
+      if row.name.hasPrefix("c ") {
+        #expect(result.walletCount == row.cards && title.failed == 1, "\(row.name)")
+        #expect(!result.hasSeparateBalances, "\(row.name)")
+      }
+      if row.name == "a new first" || row.name == "a old first" || row.name == "g reversed" {
+        // Replay both replies while keeping the host list in the same order.
+        var replies: [String: Source] = [:]
+        for reply in row.sources.prefix(2) {
+          replies[reply.hostId] = reply
+          let snapshot = UsageBalanceAccounts(["new", "old"].compactMap { replies[$0] } + [wallet])
+          let expected = replies.count == 1 ? reply.provider.balance?.total : row.name == "a old first" ? 7.0 : 8.0
+          #expect(snapshot.cards.first?.reading.left == expected, "\(row.name)")
+          #expect(snapshot.page.title.sums?.map(\.amount) == [30], "\(row.name)")
+        }
+      }
+    }
+  }
+
   @Test func newerLegacyCopyKeepsUncappedKeyScope() {
     let key = copy("new", 7, scope: "key")
     let wallet = source("wallet", 30, preset: "other")
@@ -96,12 +171,16 @@ import YuyuKit
     let inherited = UsageBalanceAccounts([gateway, wallet])
     #expect(inherited.cards.map(\.scope) == [.account])
     #expect(inherited.page.title.sums?.map(\.amount) == [8])
-    for sources in [[wallet, key, gateway, auto], [auto, gateway]] {
-      let result = UsageBalanceAccounts(sources)
-      #expect(result.cards.map(\.scope) == [.account, .key])
-      #expect(result.cards.compactMap(\.reading.left) == [8])
-      #expect(result.page.title.sums?.map(\.amount) == [35])
-    }
+    let mixed = UsageBalanceAccounts([wallet, key, gateway, auto])
+    #expect(mixed.cards.map(\.scope) == [.account, .key])
+    #expect(mixed.cards.compactMap(\.reading.left) == [35])
+    #expect(mixed.page.title.sums?.map(\.amount) == [30])
+    let legacy = UsageBalanceAccounts([auto, gateway])
+    #expect(legacy.cards.map(\.scope) == [.key])
+    #expect(legacy.page.title.sums?.map(\.amount) == [35])
+    let capped = UsageBalanceAccounts([auto, gateway, source("copy", 34, at: 4)])
+    #expect(capped.cards.map(\.scope) == [.key])
+    #expect(capped.cards.first?.reading.left == 34)
   }
 
   @Test func syncedCappedKeyWithAndWithoutScopeCountsOnce() {
@@ -127,7 +206,6 @@ import YuyuKit
 
   @Test func separateWalletsNeverFallBackToKeyQuota() {
     var key = source("key", 8, preset: "other").provider
-    key.balance?.scope = "key"
     key.balance?.limit = 20
     let quota = Source(hostId: "key", provider: key, online: true, agents: [])
     let mixed = [source("a", 30), source("b", 25, suffix: "5678"), quota]
@@ -235,7 +313,6 @@ import YuyuKit
   @Test func aliasesOfCappedKeysShareOneLimitBalance() {
     let input = source("a", 5)
     var first = input.provider
-    first.balance?.scope = "key"
     first.balance?.limit = 20
     var second = first
     second.name = "Work"
@@ -274,6 +351,6 @@ import YuyuKit
       source("f", 6, preset: "api.example.com"),
     ])
     #expect(result.cards.count == 5)
-    #expect(result.page.title.sums?.first?.amount == 11)
+    #expect(result.page.title.sums?.first?.amount == 20)
   }
 }

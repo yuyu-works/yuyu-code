@@ -36,7 +36,7 @@ public struct UsageBalanceAccounts: Sendable {
     }
 
     fileprivate var copy: Identity {
-      if case .custom("", _) = service { return .separate(id) }
+      if !service.isKnown { return .separate(id) }
       guard let suffix = provider.key.last4?.trimmingCharacters(in: .whitespacesAndNewlines), !suffix.isEmpty
       else { return .separate(id) }
       return .copy(service, suffix)
@@ -55,6 +55,11 @@ public struct UsageBalanceAccounts: Sendable {
   fileprivate enum Service: Hashable {
     case preset(String, String)
     case custom(String, String)
+
+    var isKnown: Bool {
+      if case .custom("", _) = self { return false }
+      return true
+    }
   }
 
   fileprivate enum Identity: Hashable {
@@ -74,10 +79,9 @@ public struct UsageBalanceAccounts: Sendable {
 
     func account(for source: Source) -> Account {
       let scope = source.input.scope(among: scopes)
-      if scope == .account, case .custom("", _) = source.service {
-        return Account(identity: source.copy, scope: scope)
-      }
-      if scope == .account, let id = source.walletID ?? (walletIDs.count == 1 ? walletIDs.first : nil) {
+      if scope == .account, source.service.isKnown,
+        let id = source.walletID ?? (walletIDs.count == 1 ? walletIDs.first : nil)
+      {
         return Account(identity: .wallet(source.service, id), scope: scope)
       }
       return Account(identity: source.copy, scope: scope)
@@ -104,12 +108,13 @@ public struct UsageBalanceAccounts: Sendable {
   public let hasSeparateBalances: Bool
   public let walletCount: Int
   public let accountCount: Int
+  public let keyTile: UsagePageRules.Money?
 
   public init(_ sources: [Source]) {
     // Scope belongs to the copies, even if the newest successful reading came from an older host.
     var copies: [Identity: Copies] = [:]
     for source in sources where !source.provider.isLocal {
-      let scope = source.input.explicitScope
+      let scope = source.input.knownScope
       if let scope { copies[source.copy, default: Copies()].scopes.insert(scope) }
       if scope != .key, let id = source.walletID {
         copies[source.copy, default: Copies()].walletIDs.insert(id)
@@ -145,8 +150,14 @@ public struct UsageBalanceAccounts: Sendable {
         showHost: (names[key.name]?.count ?? 0) > 1)
     }
     var wallets: [Service: [Identity]] = [:]
-    for (account, source) in accounts where account.scope == .account {
-      wallets[source.service, default: []].append(account.identity)
+    let readings = order.compactMap { account -> (Service, UsagePageRules.Money)? in
+      guard let source = accounts[account] else { return nil }
+      let reading = UsagePageRules.money(source.input, scope: account.scope)
+      let service = source.service
+      if reading.amount != nil, service.isKnown {
+        wallets[service, default: []].append(account.identity)
+      }
+      return (service, reading)
     }
     let ambiguous = Set(
       wallets.compactMap { service, group -> Service? in
@@ -158,14 +169,14 @@ public struct UsageBalanceAccounts: Sendable {
         return nil
       })
     hasSeparateBalances = !ambiguous.isEmpty
-    let totals = order.compactMap { account -> UsagePageRules.Money? in
-      guard let source = accounts[account], account.scope != .account || !ambiguous.contains(source.service)
-      else { return nil }
-      return UsagePageRules.money(source.input, scope: account.scope)
+    let totals = readings.compactMap { service, reading in
+      reading.amount != nil && ambiguous.contains(service) ? nil : reading
     }
     let page = UsagePageRules.balancePage(
       cards: cards.map { (id: $0.id, scope: $0.scope, value: $0.reading) }, totals: totals)
     walletCount = cards.count { $0.scope == .account }
+    // Never pair the sum of several keys with a single key's ring.
+    keyTile = walletCount == 0 && totals.count == 1 ? totals.first : nil
     self.cards = cards
     self.page = page
     accountCount = totals.count { reading in

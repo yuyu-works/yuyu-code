@@ -141,14 +141,10 @@ import Testing
     let cases = try Fixture.load().balances
     #expect(cases.count == 25)
     for item in cases {
-      // Two shared fixtures still infer the scope from the cap alone.
       let value = UsagePageRules.money(item.provider)
-      switch (item.provider.reader, item.provider.balance?.limit) {
-      case ("auto", 150):
-        #expect(value == UsagePageRules.Money(kind: "amount", amount: 128.5, currency: "CNY"))
-      case ("sub2api", 0):
+      if item.provider.reader == "sub2api", item.provider.balance?.limit == 0 {
         #expect(value == UsagePageRules.Money(kind: "keyQuota", left: 5, tone: "ok", currency: "CNY"))
-      default:
+      } else {
         #expect(value == item.want, "\(item.name)")
       }
     }
