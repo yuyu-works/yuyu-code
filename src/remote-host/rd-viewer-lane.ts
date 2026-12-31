@@ -58,7 +58,7 @@ export class HostViewer {
   /** What was said before the control stream was there. */
   private readonly unsent: RemoteDesktopViewerToHostControl[] = []
   private barrier = FIRST_BARRIER
-  private readonly barriers = new Map<number, () => void>()
+  private readonly barriers = new Map<number, (answered: boolean) => void>()
 
   constructor(
     readonly id: string,
@@ -216,7 +216,7 @@ export class HostViewer {
   }
 
   /** Whether the host has read all that was written here before, asked `within` milliseconds. */
-  readUp(within: number): Promise<boolean> {
+  readUp(within: number, onRead?: () => void): Promise<boolean> {
     if (this.closed) return Promise.resolve(false)
     const id = this.barrier--
     return new Promise((resolve) => {
@@ -224,9 +224,11 @@ export class HostViewer {
         clearTimeout(timer)
         this.barriers.delete(id)
         resolve(answered)
+        // A message following the pong can be in the very same chunk.
+        if (answered) onRead?.()
       }
       const timer = setTimeout(() => done(false), within)
-      this.barriers.set(id, () => done(true))
+      this.barriers.set(id, done)
       this.write({ type: 'session.ping', id, sentAtMs: 0 })
     })
   }
@@ -235,6 +237,7 @@ export class HostViewer {
     if (this.over) return
     this.over = true
     this.ending.abort()
+    for (const done of this.barriers.values()) done(false)
     this.inputs?.setOpen(false)
     this.media?.close()
     this.back?.('closed')
@@ -247,7 +250,7 @@ export class HostViewer {
   private receive(message: RemoteDesktopHostToViewerControl): void {
     if (this.over) return
     if (message.type === 'session.pong' && message.id <= FIRST_BARRIER) {
-      return this.barriers.get(message.id)?.()
+      return this.barriers.get(message.id)?.(true)
     }
     if (message.type === 'cursor.image') this.cursors?.image(message.id)
     if (message.type === 'cursor.state' && this.cursors) {

@@ -987,6 +987,7 @@ describe('clipboard sharing across a route change', () => {
       await passed(40)
       expect(t.lives()).toHaveLength(1)
       const service = t.host.controlHost!
+      t.host.say(t.viewers()[0]!, clipboardParts(0, 'late')[0]!)
       if (end === 'close') t.session.close()
       if (end === 'pause') t.session.control({ type: 'video.pause', paused: true })
       if (end === 'release') t.session.control({ type: 'input.releaseAll' })
@@ -998,7 +999,9 @@ describe('clipboard sharing across a route change', () => {
         )
       }
       await passed(12)
-      t.host.say(t.viewers()[0]!, clipboardParts(0, 'late')[0]!)
+      if (end === 'takeover' || end === 'pause') {
+        t.host.say(t.viewers()[1]!, clipboardParts(1, 'no control')[0]!)
+      }
       await passed(200)
       expect(t.lives()).toHaveLength(end === 'close' ? 1 : 2)
       if (end === 'takeover') expect(service.getStatus().activeController?.deviceName).toBe('Other')
