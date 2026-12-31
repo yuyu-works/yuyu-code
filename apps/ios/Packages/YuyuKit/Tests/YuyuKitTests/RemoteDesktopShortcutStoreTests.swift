@@ -253,6 +253,56 @@ import Testing
     #expect(tablet.items == [save] && host.shortcuts == ["mac": [save.json]])
   }
 
+  @Test func pendingEditsFollowTheOtherPhonesLatestOrder() async throws {
+    let undo = try #require(RemoteDesktopShortcut(id: "undo"))
+    let search = try #require(RemoteDesktopShortcut(id: "search"))
+    let paste = try #require(RemoteDesktopShortcut(id: "paste"))
+    let host = ShortcutComputer(["mac": [copy.json], "windows": []])
+    let phone = viewer(host)
+    let tablet = viewer(host)
+    defer {
+      host.resume()
+      phone.stop()
+      tablet.stop()
+    }
+    try await wait { phone.isReady && tablet.isReady }
+    host.hold = "settings.update"
+    phone.replace([copy, save, paste])
+    try await wait { host.waiting && tablet.items == [copy, save, paste] }
+    phone.replace([copy, save, paste, undo])
+    phone.replace([copy, save, undo])
+    phone.replace([save, copy, undo], moving: [save.id])
+    tablet.replace([search, copy, save, paste])
+    try await wait { !tablet.isSaving && phone.items == [search, save, copy, undo] }
+    #expect(host.writes.count == 2)
+    host.resume()
+    try await wait { !phone.isSaving && tablet.items == [search, save, copy, undo] }
+    #expect(host.writes.count == 3)
+    #expect(host.shortcuts == ["mac": [search.json, save.json, copy.json, undo.json], "windows": []])
+  }
+
+  @Test func aQueuedMoveDoesNotRestoreADeletedKey() async throws {
+    let undo = try #require(RemoteDesktopShortcut(id: "undo"))
+    let host = ShortcutComputer(["mac": []])
+    let phone = viewer(host)
+    defer {
+      host.resume()
+      phone.stop()
+    }
+    try await wait { phone.isReady }
+    host.hold = "settings.update"
+    phone.replace([copy, save])
+    try await wait { host.waiting }
+    phone.replace([save, copy], moving: [save.id])
+    host.shortcuts = ["mac": [undo.json, copy.json]]
+    host.broadcast()
+    try await wait { phone.items == [undo, copy] }
+    phone.replace([undo])
+    host.resume()
+    try await wait { !phone.isSaving }
+    #expect(host.shortcuts == ["mac": [undo.json]])
+  }
+
   @Test func rapidEditsApplyImmediatelyAndFinishInOrderEvenWhenLeaving() async throws {
     let host = ShortcutComputer()
     let phone = viewer(host)

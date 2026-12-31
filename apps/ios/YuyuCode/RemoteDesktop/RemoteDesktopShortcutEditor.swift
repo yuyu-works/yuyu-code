@@ -84,19 +84,21 @@ struct RemoteDesktopShortcutEditor: View {
   }
 
   private var list: some View {
-    List {
+    let current = store.items
+    return List {
       if !store.items.isEmpty {
         Section {
-          ForEach(store.items) { item in
+          ForEach(current) { item in
             entry(item)
               .listRowInsets(EdgeInsets(top: 0, leading: 2, bottom: 0, trailing: 6))
               .listRowBackground(Color(white: 0.17))
           }
           .onMove { indices, destination in
-            var next = store.items
+            guard store.items == current else { return }
+            var next = current
             guard indices.allSatisfy({ next.indices.contains($0) }), (0...next.count).contains(destination) else { return }
             next.move(fromOffsets: indices, toOffset: destination)
-            store.replace(next)
+            store.replace(next, moving: Set(indices.map { current[$0].id }))
           }
         }
       }

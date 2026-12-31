@@ -58,7 +58,37 @@ private extension HostClient {
   private var local = false
   private var confirmed = RemoteDesktopShortcut.defaults
   private var revision = 0
-  private var pending: [RemoteDesktopShortcut]?
+  private var pending: PendingOrder?
+
+  // Only the order waiting behind the current write. Keep the dragged IDs so a swap
+  // can be replayed without guessing which of the two keys the user picked up.
+  private struct PendingOrder {
+    let base: Set<String>
+    var items: [RemoteDesktopShortcut]
+    var moved: Set<String> = []
+
+    func applying(to list: [RemoteDesktopShortcut]) -> [RemoteDesktopShortcut] {
+      let removed = base.subtracting(items.map(\.id))
+      var result = list.filter { !removed.contains($0.id) }
+      for item in items where !base.contains(item.id) && !result.contains(where: { $0.id == item.id }) {
+        if result.count < RemoteDesktopShortcut.limit { result.append(item) }
+      }
+      // Position each moved key next to a surviving neighbour. Use the incoming
+      // binding, and never bring back a key removed on another device.
+      for index in items.indices.reversed() where moved.contains(items[index].id) {
+        guard let source = result.firstIndex(where: { $0.id == items[index].id }) else { continue }
+        let key = result.remove(at: source)
+        let right = items.suffix(from: index + 1).lazy.compactMap { item in
+          result.firstIndex { $0.id == item.id }
+        }.first
+        let left = items.prefix(index).reversed().lazy.compactMap { item in
+          result.firstIndex { $0.id == item.id }
+        }.first
+        result.insert(key, at: right ?? left.map { $0 + 1 } ?? source)
+      }
+      return result
+    }
+  }
   private var writer: Task<Void, Never>?
   @ObservationIgnored private var reader: Task<Void, Never>?
   @ObservationIgnored private var observer: Task<Void, Never>?
@@ -149,7 +179,7 @@ private extension HostClient {
     }
   #endif
 
-  public func replace(_ items: [RemoteDesktopShortcut]) {
+  public func replace(_ items: [RemoteDesktopShortcut], moving: Set<String> = []) {
     guard isReady, let next = RemoteDesktopShortcut.read(.array(items.map(\.json))), next != self.items else { return }
     reader?.cancel()
     failure = nil
@@ -166,8 +196,11 @@ private extension HostClient {
       }
       return
     }
+    var order = pending ?? PendingOrder(base: Set(self.items.map(\.id)), items: next)
+    order.items = next
+    order.moved.formUnion(moving)
+    pending = order
     self.items = next
-    pending = next
     guard !isSaving else { return }
     writer = Task { await save() }
   }
@@ -179,7 +212,7 @@ private extension HostClient {
       pending = nil
       let before = revision
       do {
-        let answer = try await client.saveDesktopShortcuts(next, for: scope.platform)
+        let answer = try await client.saveDesktopShortcuts(next.items, for: scope.platform)
         guard !Task.isCancelled else { return }
         guard isCurrent else { break }
         guard let shared = try sharedList(answer) else { throw invalidReply }
@@ -205,7 +238,12 @@ private extension HostClient {
     revision &+= 1
     self.local = local
     confirmed = list
-    if !isSaving { items = list }
+    items = pending?.applying(to: list) ?? list
+    if items == list {
+      pending = nil
+    } else {
+      pending = PendingOrder(base: Set(list.map(\.id)), items: items, moved: pending?.moved ?? [])
+    }
     loaded = true
   }
 
