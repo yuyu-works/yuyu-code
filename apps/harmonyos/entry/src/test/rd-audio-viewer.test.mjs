@@ -487,6 +487,39 @@ for (const second of ['local', 'remote']) {
   });
 }
 
+for (const failure of ['routeFailed', 'startFailed']) {
+  test('local ' + failure + ' during startup shares the one retry with the remote stream', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+    const system = soundSystem();
+    const f = await desktop(t, { system });
+    system[failure] = true;
+    await f.tap();
+    system[failure] = false;
+    const initial = failure === 'routeFailed' ? 2 : 3;
+    t.mock.timers.tick(999);
+    await setImmediate();
+    assert.equal(f.opens.length, initial);
+    assert.equal(f.state.listening, true);
+    assert.equal(system.output().load('one'), true);
+    assert.deepEqual(f.notices, []);
+    await f.draw();
+    await f.checkInput();
+    t.mock.timers.tick(1);
+    await setImmediate();
+    assert.equal(f.opens.length, initial + 1);
+    assert.equal(system.renderers.at(-1).state, 2);
+    await f.sound.cancel(reason('audio_failed'));
+    t.mock.timers.tick(3000);
+    await setImmediate();
+    assert.equal(f.opens.length, initial + 1);
+    assert.equal(f.state.listening, false);
+    assert.equal(system.output().load('one'), false);
+    assert.deepEqual(f.notices, ['The sound stopped. Tap to try again']);
+    await f.draw();
+    await f.checkInput();
+  });
+}
+
 for (const code of ['audio_denied', 'audio_unsupported', 'audio_failed']) {
   for (const when of ['refused', 'cancelled']) {
     test(`audio ${when} with ${code} keeps pictures and input working`, async t => {
