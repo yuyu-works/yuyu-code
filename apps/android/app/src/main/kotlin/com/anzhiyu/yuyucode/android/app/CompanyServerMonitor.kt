@@ -106,7 +106,12 @@ internal class CompanyServerMonitor(
         val target = instance
         if (target == null || !ready) {
             _watch.update {
-                val reach = if (target != null && isInFront) ServerReach.DeviceOffline else it.reach
+                // Hosted team reads pause too, but there is no company probe to report the outage or clear it.
+                val reach = when {
+                    isInFront && !ready -> ServerReach.DeviceOffline
+                    target == null -> ServerReach.Unknown
+                    else -> it.reach
+                }
                 it.copy(reach = reach, isChecking = false)
             }
             return
