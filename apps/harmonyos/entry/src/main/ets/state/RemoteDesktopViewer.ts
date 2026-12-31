@@ -310,6 +310,7 @@ export class RemoteDesktopViewer {
   private client?: RemoteDesktopClient;
   private binary?: RemoteDesktopBinarySession;
   private audio?: DesktopListening;
+  private speaking = false;
   private readonly clipboard = new RemoteDesktopClipboardShare();
   private sharesClipboard = false;
   private clipboardRevision = 0;
@@ -1253,6 +1254,7 @@ export class RemoteDesktopViewer {
     try {
       if (!output.supported()) return;
       this.audio = new DesktopListening(session, output, host, () => this.output.nowMs(), () => this.publish());
+      this.audio.voiceActive(this.speaking);
       this.audio.restore();
     } catch {
       // A missing codec service cannot prevent presenting the desktop.
@@ -1269,8 +1271,9 @@ export class RemoteDesktopViewer {
     if (!this.closed && this.streaming()) this.audio?.toggle();
   }
 
-  voiceActive(active: boolean): void {
-    this.audio?.voiceActive(active);
+  voiceActive(active: boolean): Promise<void> | undefined {
+    this.speaking = active;
+    return this.audio?.voiceActive(active);
   }
 
   togglePrivacy(): void {

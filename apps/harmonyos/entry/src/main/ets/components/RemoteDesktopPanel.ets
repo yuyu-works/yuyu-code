@@ -137,6 +137,9 @@ export struct RemoteDesktopPanel {
   @Prop canSwitch: boolean;
   @Prop canSpeak: boolean = false;
   onVoice: () => void = () => {};
+  @Prop canListen: boolean = false;
+  @Prop listening: boolean = false;
+  onSound: () => void = () => {};
   @Prop nodes: DesktopNodeRow[] = [];
   @Prop automatic: boolean = false;
   onNode: (node?: RdNode) => void = () => {};
@@ -183,6 +186,7 @@ export struct RemoteDesktopPanel {
     if (this.live) count += this.canSwitch ? 2 : 1;
     if (this.privacyVisible) count++;
     if (this.live && this.control && this.canSpeak) count++;
+    if (this.live && this.canListen) count++;
     if (this.live && this.nodes.length > 0) count++;
     if (this.zoomed) count++;
     return desktopTileWidth(this.room, count, this.textScale);
@@ -290,6 +294,12 @@ export struct RemoteDesktopPanel {
           DesktopTile({
             palette: this.palette, wide: this.tileWidth(), icon: 'mic', label: this.copy().voice,
             onTap: (): void => this.onVoice(),
+          });
+        }
+        if (this.live && this.canListen) {
+          DesktopTile({
+            palette: this.palette, wide: this.tileWidth(), icon: 'volume', label: this.copy().sound,
+            active: this.listening, onTap: (): void => this.onSound(),
           });
         }
         if (this.live && this.canSwitch) {

@@ -11,7 +11,7 @@ export interface DesktopAudioEvents {
 export interface DesktopAudioPlayer {
   start(): void;
   packet(packet: RemoteDesktopAudioPacket, receivedMs: number): void;
-  pause(): void;
+  pause(): Promise<void>;
   close(): void;
 }
 
@@ -36,6 +36,7 @@ export class DesktopListening {
   private retried = false;
   private wanted = false;
   private voice = false;
+  private silencing?: Promise<void>;
   private interrupted = false;
   private receiving = false;
   private generation = 0;
@@ -67,9 +68,10 @@ export class DesktopListening {
     this.publish();
   }
 
-  voiceActive(active: boolean): void {
+  voiceActive(active: boolean): Promise<void> | undefined {
     this.voice = active;
     this.sync();
+    return this.silencing;
   }
 
   private sync(): void {
@@ -78,11 +80,12 @@ export class DesktopListening {
       if (this.receiving) {
         this.receiving = false;
         this.session.listen();
-        this.player?.pause();
+        this.silencing = this.player?.pause();
       }
       return;
     }
     if (this.receiving) return;
+    this.silencing = undefined;
     try {
       if (!this.player) {
         const id = ++this.generation;

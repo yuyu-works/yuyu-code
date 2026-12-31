@@ -5,7 +5,7 @@ import { window } from '@kit.ArkUI';
 import { pasteboard, systemDateTime } from '@kit.BasicServicesKit';
 import { localizedRegionName, sameRdNode, hostMessage, hostMessageText, REMOTE_DESKTOP_PLUGIN_ID, RemoteDesktopStickyModifiers, yuyuShownName } from '@yuyu/kit';
 import type {
-  DesktopEnd, DesktopEvent, InstalledYuyuPlugin, RemoteDesktopInputEvent, RemoteDesktopMouseButton, RemoteDesktopQuality,
+  DesktopAudioError, DesktopEnd, DesktopEvent, InstalledYuyuPlugin, RemoteDesktopInputEvent, RemoteDesktopMouseButton, RemoteDesktopQuality,
   RdNode, RelayPreference, RemoteDesktopVideoPacket, ViewerNetwork,
 } from '@yuyu/kit';
 import { RemoteDesktopCanvas } from '../components/RemoteDesktopCanvas';
@@ -27,6 +27,7 @@ import {
 } from '../state/AppearancePrefs';
 import type { AppStore } from '../state/AppStore';
 import { backSteps } from '../state/BackSteps';
+import { DesktopSound } from '../state/DesktopSound';
 import { hasPhoneScreen, readOrientation, writeOrientation } from '../state/MainWindow';
 import { emptyRelaySnapshot, relayRegions, RelayRegionSnapshot, RELAY_REGION_STATE_KEY } from '../state/RelayRegionStore';
 import type { RemoteDesktopGestures } from '../state/RemoteDesktopGestures';
@@ -193,6 +194,7 @@ struct DesktopStage {
   @State private ime: boolean = false;
   @State private panel: boolean = false;
   @State private voiceStep: number = 0;
+  @State private waitingForSilence: boolean = false;
   @State private preview: string | null = null;
   @State private voiceError: string = '';
   @State private sendingVoice: boolean = false;
@@ -275,6 +277,12 @@ struct DesktopStage {
     this.cursorShape = 'arrow';
     const output: DesktopOutput = {
       network: desktopNetwork(),
+      audio: new DesktopSound((code: DesktopAudioError): void => {
+        if (!this.visible || this.desktopOutput !== output) return;
+        const copy = desktopControlsStrings(this.language);
+        showAppToast(code === 'audio_denied' ? copy.audioDenied :
+          code === 'audio_unsupported' ? copy.audioUnsupported : copy.audioFailed);
+      }),
       writeClipboard: (text: string): Promise<void> => {
         const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
         return pasteboard.getSystemPasteboard().setData(data);
@@ -485,8 +493,10 @@ struct DesktopStage {
 
   private closeVoice(): void {
     if (!this.voiceStep) return;
+    const viewer = this.voiceViewer;
     backSteps.close(this.voiceStep);
     this.voiceStep = 0;
+    this.waitingForSilence = false;
     this.voiceViewer = undefined;
     this.preview = null;
     this.voiceError = '';
@@ -504,6 +514,12 @@ struct DesktopStage {
     }
     this.stopRecording?.();
     this.stopRecording = undefined;
+    // Leaving, redialling or starting another recording can close the card in the same turn.
+    void Promise.resolve().then((): void => {
+      if (!this.voiceStep && this.visible && viewer === this.viewer && this.foreground && !this.security.locked) {
+        viewer?.voiceActive(false);
+      }
+    });
   }
 
   private speak(): void {
@@ -518,6 +534,13 @@ struct DesktopStage {
     this.voiceHost = this.hostId;
     this.voiceGeneration = this.store.hostConnectionGeneration(this.hostId);
     this.voiceStep = step;
+    const quiet = this.viewer.voiceActive(true);
+    if (quiet) {
+      this.waitingForSilence = true;
+      void quiet.then((): void => {
+        if (this.voiceStep === step) this.waitingForSilence = false;
+      });
+    }
     this.unwatchVoice = backSteps.watchCover((): void => this.closeVoice());
     this.unwatchGrant = voiceVault.watch((): void => this.closeVoice());
     this.unwatchVoiceAccount = voiceVault.watchAccount((): void => {
@@ -1032,6 +1055,7 @@ struct DesktopStage {
             onClose: (): void => {
               if (this.voiceStep !== step) return;
               this.stopRecording = undefined;
+              this.voiceViewer?.voiceActive(false);
               if (this.preview === null && !this.voiceError) this.closeVoice();
             },
           });
@@ -1103,6 +1127,8 @@ struct DesktopStage {
       },
       zoomed: this.zoomed, canRotate: this.phone, canSwitch: this.info.screens.length > 1,
       canSpeak: this.canSpeak(), onVoice: (): void => this.speak(),
+      canListen: this.info.canListen, listening: this.info.listening,
+      onSound: (): void => this.viewer?.toggleAudio(),
       onInput: (event: RemoteDesktopInputEvent): void => this.input(event, false),
       onPaste: (read: DesktopPasteReader): void => {
         if (!this.canSendInput()) return;
@@ -1216,7 +1242,7 @@ struct DesktopStage {
           if (this.latencyWords()) {
             this.Latency();
           }
-          if (this.voiceStep && !this.security.locked && this.foreground) {
+          if (this.voiceStep && !this.waitingForSilence && !this.security.locked && this.foreground) {
             ForEach([this.voiceStep], (step: number) => {
               this.VoiceCard(step);
             }, (step: number): string => step.toString());

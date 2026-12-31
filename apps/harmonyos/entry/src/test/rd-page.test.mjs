@@ -40,6 +40,7 @@ function desktop(kept = {}, firstFrame = true, system = {}) {
       constructor(to) { output = this.output = to; }
       start(binding, choices, retry) { starts.push(retry); }
       allowsNodes() { return false; }
+      voiceActive() {}
       close(issue) {
         if (!this.closed) this.output.update({ ...new DesktopViewState(), phase: 'stopped', issue });
         this.closed = true;
@@ -438,7 +439,7 @@ test('view-only and locked pictures allow switching nodes without enabling voice
   }
 });
 
-async function dictating(t, { cloud = false, offline = true } = {}) {
+async function dictating(t, { cloud = false, offline = true, pause } = {}) {
   const backSteps = new BackSteps();
   const events = [], heard = [], writes = [], logs = [], engines = [];
   const storage = { foreground: true, inactive: false, security: { locked: false }, cloud };
@@ -478,6 +479,10 @@ async function dictating(t, { cloud = false, offline = true } = {}) {
   };
   const f = switching('rdRelay', { ...system, ...load('components/VoiceRecordingBar.ets', system) });
   const { stage, press, panel } = f;
+  if (pause) stage.viewer.voiceActive = active => {
+    events.push(active ? 'quiet' : 'resume');
+    if (active) return pause.promise;
+  };
   stage.cloudVoice = cloud;
   Object.assign(panel, f.see().panel);
   stage.getUIContext = () => ({ getHostContext: () => ({}) });
@@ -502,12 +507,26 @@ async function dictating(t, { cloud = false, offline = true } = {}) {
   });
   press(panel, 'Voice input');
   textOn(stage);
+  if (pause) {
+    await settle();
+    assert.deepEqual(heard, []);
+    assert.deepEqual(events, ['quiet']);
+    pause.resolve();
+    await settle();
+    textOn(stage);
+  }
   await settle();
   assert.equal(heard.length, 1);
   assert.deepEqual(engines, [cloud ? 'Volcengine' : 'System']);
   return Object.assign(f, { events, heard, writes, preview, settle, backSteps, ring: () => callChanged(1),
     voiceVault, engines, storage });
 }
+
+test('desktop voice input waits for silence and resumes sound when the recording reaches preview', async t => {
+  const f = await dictating(t, { pause: Promise.withResolvers() });
+  f.preview();
+  assert.deepEqual(f.events.slice(-2), ['shutdown', 'resume']);
+});
 
 test('desktop dictation uses the selected cloud engine even without offline recognition', async t => {
   const f = await dictating(t, { cloud: true, offline: false });

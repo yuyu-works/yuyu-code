@@ -6,7 +6,11 @@ import {
   ClientDataLane, DATA_LANE_FEATURE, LANE_CREDIT_THRESHOLD, REMOTE_DESKTOP_REPLACES, RemoteDesktopControlDecoder,
   StreamMux, encodeRemoteDesktopControlMessage, encodeRemoteDesktopVideoFrame,
 } from '@yuyu/kit';
-import { DesktopChoices, RemoteDesktopViewer } from '../main/ets/state/RemoteDesktopViewer.ts';
+import * as kit from '@yuyu/kit';
+import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { DesktopChoices, DesktopViewState, RemoteDesktopViewer } from '../main/ets/state/RemoteDesktopViewer.ts';
+import * as layout from '../main/ets/state/RemoteDesktopLayout.ts';
+import { soundSystem } from './rd-audio-system.mjs';
 
 const vectors = JSON.parse(readFileSync(
   new URL('../../../../../src/shared/remote/rd-audio-vectors.json', import.meta.url), 'utf8'));
@@ -25,7 +29,7 @@ async function untilCancelled(write) {
 async function desktop(t, {
   hostId = 'one', saved = new Map(), choices = new DesktopChoices(), retry = false,
   capabilities = ['audio.listen'], supported = () => true, mode = 'control',
-  node, route = node ? 'rdRelay' : 'direct', early = false, output = true,
+  node, route = node ? 'rdRelay' : 'direct', early = false, output = true, system,
 } = {}) {
   const f = { opens: [], controls: [], frames: [], players: [], notices: [], upstream: [], held: [], peak: 0 };
   const decoder = new RemoteDesktopControlDecoder();
@@ -77,14 +81,14 @@ async function desktop(t, {
       return player;
     },
   };
-  f.viewer = new RemoteDesktopViewer({
+  const view = {
     audio: output ? audio : undefined,
     update(state) { f.state = state; },
     video(frame) { f.frames.push(frame.seq); },
     resetDisplay(presented) { f.presented = presented; },
     nowMs: () => 3456, depth: () => 0, cursor() {}, async writeClipboard() {}, clipboardNotice() {},
-  });
-  t.after(() => { f.viewer.close('paused'); phone.close(); computer.close(); });
+  };
+  t.after(() => { f.viewer?.close('paused'); phone.close(); computer.close(); });
   f.channels = () => f.opens.map(open => open.target.channel);
   f.playing = () => f.players.filter(player => player.active && !player.closed);
   f.controlMessage = message => f.control.write(encodeRemoteDesktopControlMessage(message));
@@ -146,7 +150,7 @@ async function desktop(t, {
     await request.attach(phone);
     return phone;
   });
-  await f.viewer.start({
+  const binding = {
     link: {
       hostId, route: 'direct', features: [DATA_LANE_FEATURE, REMOTE_DESKTOP_REPLACES],
       async request(method) {
@@ -154,8 +158,34 @@ async function desktop(t, {
         return { supported: true, installed: true, enabled: true, permissionsReady: true };
       },
     },
-    options: { host: { id: hostId } }, allowed: () => true, dispose() {},
-  }, choices, retry);
+    options: { host: { id: hostId } }, allowed: () => true, observe: () => () => {}, dispose() {},
+  };
+  if (system) {
+    const parts = { ...kit, ...layout, ...system.prefs, ...load('yuyu/RemoteDesktopStrings.ets'), $r: name => name };
+    const { DesktopStage } = load('pages/RemoteDesktopPage.ets', {
+      ...parts, ...load('components/RemoteDesktopPanel.ets', parts),
+      DesktopChoices, DesktopViewState, RemoteDesktopViewer, DesktopSound: system.DesktopSound,
+      RemoteDesktopVideoController: class {
+        submit(packet) { view.video(packet); }
+        resetDisplay(presented) { view.resetDisplay(presented); }
+        decoderQueueDepth() { return 0; }
+        close() {}
+      },
+      emptyRelaySnapshot: () => ({ relayOn: false }), emptySecuritySnapshot: () => ({ locked: false }),
+      resolveProtectedPalette: () => ({}), supportsVoiceInput: () => true, hilog: { info() {} },
+      systemDateTime: { getUptime: view.nowMs, TimeType: {} }, showAppToast: text => f.notices.push(text),
+    });
+    const store = { hostById: () => ({ name: 'Test' }), hostPlugins: () => [], desktopConnection: () => binding };
+    f.stage = open(DesktopStage, { store, hostId, language: 'en', palette: {}, phone: true });
+    f.stage.build = () => f.stage.Panel();
+    f.viewer = f.stage.viewer;
+    Object.defineProperty(f, 'state', { get: () => f.stage.info });
+    await setImmediate();
+    t.after(() => f.stage.aboutToDisappear());
+  } else {
+    f.viewer = new RemoteDesktopViewer(view);
+    await f.viewer.start(binding, choices, retry);
+  }
   dial.mock.restore();
   if (!early) await f.ready(capabilities);
   await f.draw();
@@ -463,4 +493,94 @@ test('the listening preference survives a fresh viewer only on the chosen comput
   const muted = await desktop(t, { saved });
   muted.check(false);
   assert.deepEqual(muted.channels(), pair);
+});
+
+function soundTile(stage, label = 'Sound') {
+  return all(stage, 'Column').find(node => node.accessibilityText?.[0] === label);
+}
+
+test('the actual panel hides Sound without the capability, then plays the selected viewer in view only', async t => {
+  const system = soundSystem();
+  const f = await desktop(t, { system, capabilities: null, mode: 'view' });
+  assert.equal(soundTile(f.stage), undefined);
+  assert.deepEqual(f.channels(), pair);
+  system.unsupported = true;
+  await f.ready(['audio.listen']);
+  assert.equal(soundTile(f.stage), undefined);
+  system.unsupported = false;
+  await f.ready(['audio.listen']);
+  assert.equal(soundTile(f.stage).accessibilitySelected[0], false);
+  soundTile(f.stage).onClick[0]();
+  await setImmediate();
+  assert.equal(soundTile(f.stage).accessibilitySelected[0], true);
+  assert.deepEqual(f.channels(), [...pair, 'rd/audio']);
+  await f.sendVector('joined');
+  const renderer = system.renderers[0];
+  assert.ok(renderer.pull().every(x => x === 0));
+  const third = Buffer.from(vectors.cases.find(c => c.name === 'discontinuity').chunks[0], 'hex');
+  third[1] = 0;
+  await f.sound.write(third);
+  assert.equal(renderer.pull()[960], 25200);
+  system.emit('callStateChangeEx', 1);
+  assert.ok(f.sound.closed);
+  system.emit('callStateChangeEx', 0);
+  await setImmediate();
+  assert.equal(f.channels().length, 4);
+  assert.ok(!f.sound.closed);
+  system.emit('deviceChange', { type: 1, deviceDescriptors: [{ deviceType: 8 }] });
+  assert.equal(soundTile(f.stage).accessibilitySelected[0], false);
+  assert.ok(f.sound.closed);
+  assert.deepEqual(f.notices, []);
+  assert.equal(system.listeners.size, 0);
+});
+
+test('Sound follows Voice input and all three errors use one localized desktop toast', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = await desktop(t, { system: soundSystem() });
+  const messages = [
+    ['audio_unsupported', "This computer can't share its sound", '那台电脑还听不了声音'],
+    ['audio_denied', "Allow audio recording in that computer's system settings", '那台电脑还没允许录制声音，在它的系统设置里打开'],
+    ['audio_failed', 'The sound stopped. Tap to try again', '声音断了，再点一次试试'],
+  ];
+  for (const zh of [false, true]) {
+    f.stage.language = zh ? 'zh-CN' : 'en';
+    assert.match(textOn(f.stage), zh ? /说话 volume 声音/ : /Voice input volume Sound/);
+    const label = zh ? '声音' : 'Sound';
+    for (const [code, en, cn] of messages) {
+      f.refuse = code;
+      controls(f.stage).find(item => item.label === 'volume ' + label).press();
+      await setImmediate();
+      if (code === 'audio_failed') {
+        assert.deepEqual(f.notices, []);
+        t.mock.timers.tick(1000);
+        await setImmediate();
+      }
+      assert.deepEqual(f.notices.splice(0), [zh ? cn : en]);
+      assert.equal(soundTile(f.stage, label).accessibilitySelected[0], false);
+      await f.draw();
+      await f.checkInput();
+    }
+  }
+});
+
+test('background, local lock and leaving the real page stop sound and release the renderer', async t => {
+  for (const action of ['background', 'lock', 'leave']) {
+    const system = soundSystem();
+    const f = await desktop(t, { system });
+    soundTile(f.stage).onClick[0]();
+    await setImmediate();
+    assert.equal(system.renderers.length, 1);
+    if (action === 'leave') f.stage.leave();
+    else {
+      if (action === 'lock') f.stage.security.locked = true;
+      else f.stage.foreground = false;
+      f.stage.checkVisibility();
+    }
+    assert.ok(f.sound.closed);
+    assert.ok(system.decoders[0].closed);
+    await setImmediate();
+    assert.equal(system.listeners.size, 0);
+    assert.equal(system.renderers[0].state, 5);
+    assert.deepEqual(f.notices, []);
+  }
 });

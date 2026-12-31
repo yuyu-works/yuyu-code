@@ -298,6 +298,10 @@ export interface DesktopControlsStrings {
   privacyScreen: string;
   privacyScreenRestricted: string;
   voice: string;
+  sound: string;
+  audioUnsupported: string;
+  audioDenied: string;
+  audioFailed: string;
   voicePreview: string;
   voiceRetry: string;
   voiceSend: string;
@@ -354,6 +358,10 @@ const EN_CONTROLS: DesktopControlsStrings = {
   privacyScreen: 'Privacy screen',
   privacyScreenRestricted: 'Only the device in control can uncover the screen',
   voice: 'Voice input',
+  sound: 'Sound',
+  audioUnsupported: "This computer can't share its sound",
+  audioDenied: "Allow audio recording in that computer's system settings",
+  audioFailed: 'The sound stopped. Tap to try again',
   voicePreview: 'Preview before sending to computer',
   voiceRetry: 'Retry',
   voiceSend: 'Send',
@@ -411,6 +419,10 @@ const ZH_CONTROLS: DesktopControlsStrings = {
   privacyScreen: '隐私屏',
   privacyScreenRestricted: '正在控制的那台设备才能撤掉隐私屏',
   voice: '说话',
+  sound: '声音',
+  audioUnsupported: '那台电脑还听不了声音',
+  audioDenied: '那台电脑还没允许录制声音，在它的系统设置里打开',
+  audioFailed: '声音断了，再点一次试试',
   voicePreview: '发送到电脑前预览',
   voiceRetry: '重录',
   voiceSend: '发送',
