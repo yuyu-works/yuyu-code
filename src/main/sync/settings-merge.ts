@@ -2,7 +2,23 @@ import { normalizeMemoryProvidersConfig } from '@shared/plugin-memory'
 import { DEFAULT_SETTINGS, MAX_LINK_SITES, USAGE_INDICATORS } from '@shared/settings'
 import { MAX_CUSTOM_MODELS_PER_AGENT } from '@shared/workflow-custom-models'
 import { canonicalJson, compareLwwClock } from './merge'
-import { extractPortableSettings, isClearedSetting, type PortableSettingKey } from './provider'
+import { splitSetting } from './split-settings'
+import {
+  PORTABLE_SETTINGS_SECTIONS,
+  extractPortableSettings,
+  isClearedSetting,
+  type PortableSettingKey,
+} from './provider'
+
+/** The setting a name stands for, and which of its fields if it is a section. */
+export function settingOf(name: string): { key: string; field?: string } {
+  // A field that travels under a key of its own is no part of its section here.
+  if (splitSetting(name)) return { key: name }
+  const dot = name.indexOf('.')
+  const section = name.slice(0, dot)
+  if (dot < 0 || !PORTABLE_SETTINGS_SECTIONS.has(section)) return { key: name }
+  return { key: section, field: name.slice(dot + 1) }
+}
 
 /** One synced setting as it travels and as each device keeps it. */
 export interface SettingRecord {
@@ -38,6 +54,7 @@ const MERGED_SETTINGS: ReadonlySet<string> = new Set<PortableSettingKey>([
   'workflow.customModels',
   'workflow.customModelTiers',
   'startModes',
+  'atLimit',
   'idleSessions',
   'startedSessions',
   'bots',
@@ -55,6 +72,7 @@ const LIST_SETTINGS: ReadonlySet<string> = new Set<PortableSettingKey>([
   'workflow.customModels',
   'workflow.customModelTiers',
   'startModes',
+  'atLimit',
 ])
 
 /** Free text, which only the user can merge. */
@@ -68,6 +86,7 @@ const JOINED_SETTINGS: ReadonlySet<string> = new Set<PortableSettingKey>([
   'workflow.customModels',
   'workflow.customModelTiers',
   'startModes',
+  'atLimit',
   'general.sessionTitleConstraints',
 ])
 

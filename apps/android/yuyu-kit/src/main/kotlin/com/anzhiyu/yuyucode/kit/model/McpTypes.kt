@@ -284,8 +284,11 @@ data class McpImportPick(
     val checked: Boolean,
     val copy: Boolean = false,
     val another: Boolean = false,
+    val nameEdited: Boolean = false,
 ) {
     val id: String get() = if (copy) "$rowId#copy" else rowId
+
+    fun rename(value: String) = copy(name = value, nameEdited = true)
 
     companion object {
         fun from(row: McpDiscoveryRow, checked: Boolean, copy: Boolean = false): McpImportPick {
@@ -316,10 +319,18 @@ object McpImportPlan {
     /** Validates an MCP server short name and rejects reserved app names. */
     fun validName(name: String): Boolean = VALID_NAME_REGEX.matches(name) && !isReservedName(name)
 
-    /** Keep the editor for the original name even after the first valid keystroke. */
-    fun needsNameField(row: McpDiscoveryRow, pick: McpImportPick): Boolean =
-        row.nameConflict || pick.copy || !validName(row.name) ||
-            row.sources.any { it.id == pick.sourceId && !validName(it.name) }
+    /** Pasted manifests can share a short name even with no existing server of that name. */
+    fun nameInUse(pick: McpImportPick, picks: List<McpImportPick>, add: Boolean, keptNames: List<String>): Boolean =
+        pick.name.isNotBlank() && (pick.name in keptNames || picks.any {
+            it.id != pick.id && (add || it.checked) && it.name == pick.name
+        })
+
+    /** A source switch can keep an edit, including the empty name between keystrokes. */
+    fun needsNameField(row: McpDiscoveryRow, pick: McpImportPick): Boolean {
+        val sourceName = row.sources.firstOrNull { it.id == pick.sourceId }?.name ?: row.name
+        return pick.nameEdited || row.nameConflict || pick.copy || !validName(row.name) ||
+            !validName(sourceName) || pick.name != sourceName
+    }
 
     /** Builds initial pick rows for the import or add sheet. */
     fun picks(rows: List<McpDiscoveryRow>, add: Boolean, given: String? = null): List<McpImportPick> =
@@ -331,7 +342,7 @@ object McpImportPlan {
         val previous = row.sources.firstOrNull { it.id == pick.sourceId }
         val chosen = row.sources.firstOrNull { it.id == sourceId }
         val conflict = row.nameConflict || isReservedName(row.name) || (chosen != null && isReservedName(chosen.name))
-        val shouldFollowName = !pick.copy && !conflict && (previous == null || pick.name == previous.name)
+        val shouldFollowName = !pick.nameEdited && !pick.copy && !conflict && (previous == null || pick.name == previous.name)
         return if (shouldFollowName && chosen != null) {
             pick.copy(sourceId = sourceId, name = chosen.name, checked = false)
         } else {

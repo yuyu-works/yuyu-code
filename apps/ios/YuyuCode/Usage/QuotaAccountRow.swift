@@ -49,7 +49,7 @@ struct QuotaAccountRow: View {
         AgentMark(card.card.agentId, size: 22)
         VStack(alignment: .leading, spacing: 1) {
           HStack(spacing: 6) {
-            Text(verbatim: card.name).contentTransition(.opacity).font(
+            Text(verbatim: card.heading).contentTransition(.opacity).font(
               Typography.scaled(16, .semibold, relativeTo: .callout)
             ).tracking(-0.3).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
             if let tier = card.card.tier { KindTag(Text(verbatim: tier)) }
@@ -239,7 +239,7 @@ struct QuotaAccountDrawer: View {
       VStack(spacing: 2) {
         HStack(spacing: 7) {
           AgentMark(card.card.agentId, size: 20)
-          Text(verbatim: card.name)
+          Text(verbatim: card.heading)
             .font(Typography.scaled(17, .semibold, relativeTo: .headline))
             .lineLimit(2).truncationMode(.middle)
           if let tier = card.card.tier { KindTag(Text(verbatim: tier)) }

@@ -252,8 +252,13 @@ describe('IslandBridge remote target snapshot', () => {
       noticeAction: () => {},
       status: () => {},
       log: { info: () => {}, warn: () => {}, error: () => {} },
-      snapshot: { schedule: () => {}, dispose: () => {} } as unknown as IslandSnapshotWriter,
+      snapshot: {
+        schedule: () => {},
+        cancel: () => {},
+        dispose: () => {},
+      } as unknown as IslandSnapshotWriter,
     })
+    bridge.firstWindowShown()
     bridge.remoteHosts([{ id: 'remote', name: 'Remote' }])
     return {
       bridge,

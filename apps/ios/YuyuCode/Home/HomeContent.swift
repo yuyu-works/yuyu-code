@@ -17,9 +17,9 @@ enum HomeOnly: Hashable, CaseIterable {
   @MainActor func holds(_ node: HomeNode) -> Bool {
     switch self {
     case .all: true
-    case .waiting: node.needsYou
+    case .waiting: node.core.needsAttention
     case .running: HomeGroup(node) == .running
-    case .unread: node.unseen
+    case .unread: node.core.hasUnread
     }
   }
 

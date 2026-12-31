@@ -184,7 +184,7 @@ public struct LiveActivityShown: Hashable, Sendable {
     guard let perm = tool.permission,
       tool.permissionResult == nil,
       !tool.asksForAccess,
-      tool.effectivePermissionRisk != .destructive,
+      tool.allowsQuickApproval,
       tool.toolKind == .execute,
       tool.fileDiffs(folder: folder).isEmpty,
       AskedSubject(tool, folder: folder).isWholeInLine

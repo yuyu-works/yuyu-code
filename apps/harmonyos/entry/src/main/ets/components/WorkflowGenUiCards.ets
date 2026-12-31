@@ -470,7 +470,10 @@ export struct GenUiCard {
       return;
     }
     if (parsed.type !== 'saveState' && parsed.type !== 'submit' && parsed.type !== 'dismiss') return;
-    if (parsed.type !== 'dismiss' && parsed.state !== undefined) {
+    if (parsed.type === 'submit' && parsed.state === null) {
+      // Older cards use null to submit an empty form.
+      this.stateJson = '{}';
+    } else if (parsed.type !== 'dismiss' && parsed.state !== undefined) {
       if (parsed.state === null || typeof parsed.state !== 'object' || Array.isArray(parsed.state)) return;
       this.stateJson = JSON.stringify(genUiStateValues(parsed.state));
     }

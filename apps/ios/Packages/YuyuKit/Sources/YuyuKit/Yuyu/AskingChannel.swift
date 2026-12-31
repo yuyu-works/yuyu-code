@@ -64,6 +64,14 @@ public final class AskingChannel: HostChannel {
     return try await channel.request(method, params)
   }
 
+  public func request(_ method: String, _ params: JSONValue, mark: UUID) async throws
+    -> (result: JSONValue, marked: Bool)
+  {
+    let answered = follow([method])
+    defer { answered?() }
+    return try await channel.request(method, params, mark: mark)
+  }
+
   public func requests(_ calls: [(method: String, params: JSONValue)]) async -> [Result<JSONValue, any Error>] {
     let answered = follow(calls.map(\.method))
     defer { answered?() }

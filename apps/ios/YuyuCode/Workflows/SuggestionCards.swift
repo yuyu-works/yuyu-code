@@ -32,8 +32,12 @@ final class SuggestionCards {
   /// tool, for what each tool still needs.
   private(set) var kept: MarketSettings?
   private(set) var connections: [String: MarketConnection] = [:]
+  private(set) var connectionsLoaded = false
   @ObservationIgnored private var followers = 0
   @ObservationIgnored private var following: Task<Void, Never>?
+  @ObservationIgnored private var toolsLoadTask: Task<Void, Never>?
+  @ObservationIgnored private var toolsLoadGeneration: UInt64 = 0
+  @ObservationIgnored private var toolsLoadIncludesSignIn = false
 
   /// 按 HostModel 弱键隔离并限制最近缓存会话数，避免永久持有已解绑主机与历史会话导致内存泄漏。
   private final class HostBucket {
@@ -125,22 +129,66 @@ final class SuggestionCards {
   }
 
   /// Reads what the waiting cards' tools stand on, the sign-ins only when one needs them.
-  private func loadTools() async {
+  func loadTools() async {
+    guard host.state.isConnected else { return }
     let open = cards.values.filter { $0.answer == .waiting && !$0.tools.isEmpty }
     guard !open.isEmpty else { return }
-    if let read = try? await host.client.marketplace() { kept = read }
-    if open.contains(where: { $0.tools.contains { $0.setup == "sign-in" } }),
-      let read = try? await host.client.marketConnections()
-    {
-      connections = read
+    let needsSignIn = SuggestionToolLoadPolicy.needsSignInConnections(in: open)
+    if let existing = toolsLoadTask {
+      if !needsSignIn || toolsLoadIncludesSignIn {
+        await existing.value
+        return
+      }
+      await existing.value
+      guard host.state.isConnected else { return }
+      if let followUp = toolsLoadTask, toolsLoadIncludesSignIn {
+        await followUp.value
+        return
+      }
     }
+    let currentOpen = cards.values.filter { $0.answer == .waiting && !$0.tools.isEmpty }
+    guard !currentOpen.isEmpty else { return }
+    let includeSignIn = SuggestionToolLoadPolicy.needsSignInConnections(in: currentOpen)
+    toolsLoadGeneration &+= 1
+    let generation = toolsLoadGeneration
+    toolsLoadIncludesSignIn = includeSignIn
+    let task = Task { [weak self] in
+      guard let self else { return }
+      if let read = try? await host.client.marketplace() { kept = read }
+      if includeSignIn, let read = try? await host.client.marketConnections() {
+        connections = read
+        connectionsLoaded = true
+      }
+    }
+    toolsLoadTask = task
+    await task.value
+    if toolsLoadGeneration == generation {
+      toolsLoadTask = nil
+      toolsLoadIncludesSignIn = false
+    }
+  }
+
+  /// Ensures Marketplace and sign-in connection state are loaded for a waiting card with tools.
+  func ensureToolsLoaded(for card: YuyuKit.WorkflowSuggestion) async {
+    guard host.state.isConnected, card.answer == .waiting, !card.tools.isEmpty else { return }
+    let missingMarketplace = kept == nil
+    let missingConnections = card.tools.contains { $0.setup == "sign-in" } && !connectionsLoaded
+    guard missingMarketplace || missingConnections else { return }
+    await loadTools()
   }
 
   /// Takes the host's answer at once, before its event comes.
   func receive(_ card: YuyuKit.WorkflowSuggestion) {
-    let new = cards[card.id] == nil
+    let previous = cards[card.id]
     cards[card.id] = card
-    if new { Task { await loadTools() } }
+    if SuggestionToolLoadPolicy.needsToolLoad(
+      previous: previous,
+      incoming: card,
+      hasMarketplace: kept != nil,
+      hasConnections: connectionsLoaded
+    ) {
+      Task { await loadTools() }
+    }
   }
 
   /// Answers a card. Start goes on as the session does: its values but the mode, which Kettu sets
@@ -160,7 +208,20 @@ final class SuggestionCards {
     if reply == .start {
       for option in session?.config ?? [] where option.category != .mode { options[option.id] = option.value }
     }
-    receive(try await host.client.answerWorkflowSuggestion(card.id, reply: reply, options: options))
+    let updated = try await host.client.answerWorkflowSuggestion(card.id, reply: reply, options: options)
+    let previous = cards[updated.id]
+    let shouldLoad =
+      reply == .reconsider
+      ? (updated.answer == .waiting && !updated.tools.isEmpty)
+      : SuggestionToolLoadPolicy.needsToolLoad(
+        previous: previous,
+        incoming: updated,
+        hasMarketplace: kept != nil,
+        hasConnections: connectionsLoaded)
+    cards[updated.id] = updated
+    if shouldLoad {
+      await loadTools()
+    }
   }
 
   /// Where a tool the card names stands on the host: kept and on, and connected when it signs in.

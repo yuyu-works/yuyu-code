@@ -680,7 +680,7 @@ function fitsNotice(text: string): boolean {
  * command decides, by the rule the computer uses for the notifications it sends and by `fitsNotice`.
  */
 function noticeAllowsOnce(permission: PermissionRequest, target: PermissionTarget): boolean {
-  if (target.missing || !permissionArrivedWhole(permission)) return false;
+  if (permission.mustAsk || target.missing || !permissionArrivedWhole(permission)) return false;
   switch (permission.toolKind) {
     case 'execute':
       return target.kind === 'command' && target.detail.length === 0 &&
@@ -723,6 +723,7 @@ export function permissionNotice(permission: PermissionRequest, folder: string, 
 
 /** Whether the phone has everything the request would run, open or change. Without it there is nothing to allow. */
 export function permissionArrivedWhole(permission: PermissionRequest): boolean {
+  if ((permission.clippedDetails?.length ?? 0) > 0) return false;
   if (permission.plan !== undefined || permission.elicitation !== undefined) return false;
   const target = permissionTarget(permission);
   if (target.cutShort || target.digest !== undefined) return false;
@@ -748,7 +749,7 @@ function legacyTargetLine(target: PermissionTarget, legacyTitle: string): string
 export function permissionFitsLine(
   permission: PermissionRequest, folder: string = '', layout: 'line' | 'batch' = 'line',
 ): boolean {
-  if (permission.commandInput !== undefined || !permissionArrivedWhole(permission)) return false;
+  if (permission.mustAsk || permission.commandInput !== undefined || !permissionArrivedWhole(permission)) return false;
   const target = permissionTarget(permission, folder);
   if (target.missing || target.inputMissing) return false;
   const text = lineSource(target.text);
@@ -781,6 +782,7 @@ export function textShownWhole(text: string, open: boolean): boolean {
 /** An answer that allows is offered only where the whole request can be read; other places offer to open it. */
 export function mayAllowPermission(permission: PermissionRequest, place: PermissionPlace, folder: string = ''): boolean {
   if (!permissionArrivedWhole(permission)) return false;
+  if (permission.mustAsk && place !== 'open') return false;
   if (place === 'line') return permissionFitsLine(permission, folder);
   const target = permissionTarget(permission, folder);
   return textShownWhole(target.text, place === 'open') && textShownWhole(target.detail, place === 'open');
@@ -788,6 +790,7 @@ export function mayAllowPermission(permission: PermissionRequest, place: Permiss
 
 /** Whether the computer sent no command, file or address, which only the request's own card can still allow. */
 export function permissionLacksTarget(permission: PermissionRequest): boolean {
+  if ((permission.clippedDetails?.length ?? 0) > 0) return false;
   if (permission.commandInput !== undefined) return false;
   if (permission.plan !== undefined || permission.elicitation !== undefined) return false;
   const target = permissionTarget(permission);
@@ -827,7 +830,7 @@ export function dockAllowStep(
 ): AllowStep {
   if (permissionLacksTarget(permission)) return 'elsewhere';
   if (!permissionArrivedWhole(permission)) return 'never';
-  if (permission.commandInput !== undefined && !open) return 'open';
+  if ((permission.mustAsk || permission.commandInput !== undefined) && !open) return 'open';
   return inSight || mayAllowPermission(permission, open ? 'open' : place, folder) ? 'now' : 'open';
 }
 
@@ -884,7 +887,7 @@ export function permissionFingerprint(permission: PermissionRequest | undefined)
     permission.sessionId, permission.requestId, permission.actionKind, permission.toolKind, permission.title,
     permission.titleMessage, permission.summary, permission.command, permission.filePath, permission.locationPaths,
     permission.mcpTool, permission.displayMcpTool, permission.rawInput, permission.commandInput, permission.rawInputDigest,
-    permission.description, permission.questionText,
+    permission.description, permission.questionText, permission.mustAsk, permission.clippedDetails,
     permission.risk, permission.risky, permission.reason, permission.texts, permission.diff, permission.diffs,
     permission.plan, permission.planVersion, permission.elicitation, permission.askedElicitation,
     permission.options.map((item): string[] => [item.optionId, item.kind ?? '']),
@@ -900,6 +903,7 @@ export function permissionToVerify(permission: PermissionRequest | undefined, op
 
 /** Names what was opened, so that another request, or other content of the same one, starts closed again. */
 export function permissionOpenKey(permission: PermissionRequest): string {
+  if (permission.mustAsk || (permission.clippedDetails?.length ?? 0) > 0) return permissionFingerprint(permission);
   if (permission.commandInput !== undefined) {
     return JSON.stringify([permission.requestId, permission.rawInput, permission.commandInput]);
   }

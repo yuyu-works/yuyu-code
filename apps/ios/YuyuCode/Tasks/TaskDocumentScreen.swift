@@ -268,7 +268,9 @@ struct TaskDocumentScreen: View {
       if reviewing {
         KeyboardSafeBottomBar(observer: keyboard) {
           TaskReviewBar(
-            view: view, round: round, model: model, comments: threads.count, unread: loaded?.version != document.version
+            view: view, round: round, model: model,
+            comments: artifact?.id == document.artifactId && artifact?.threads != nil ? threads.count : nil,
+            unread: loaded?.version != document.version
           ) {
             answered = true
             dismiss()
@@ -518,11 +520,12 @@ private struct TaskReviewBar: View {
   let view: TaskView
   let round: RoundView
   let model: TaskPageModel
-  let comments: Int
+  let comments: Int?
   /// The handed-in document has not been read, so it cannot be approved yet.
   var unread = false
   let done: () -> Void
   @State private var noting = false
+  @State private var needsSendBackReason = false
   @FocusState private var focused: Bool
 
   private var agent: String { round.by.map { model.host.agentName($0.agentId) } ?? String(localized: "the agent") }
@@ -554,13 +557,24 @@ private struct TaskReviewBar: View {
         }
         if noting || !note.isEmpty {
           TaskNoteField(
-            placeholder: String(localized: "A note for \(agent) (optional)"), text: model.host.stepDraft(key)
+            placeholder: needsSendBackReason
+              ? String(localized: "Say why you’re sending it back…")
+              : String(localized: "A note for \(agent) (optional)"),
+            text: model.host.stepDraft(key)
           )
           .focused($focused)
         }
         HStack(spacing: 8) {
           Button {
-            Task { if await model.review(round.id, approve: false, note: note.noteValue) { done() } }
+            Task {
+              needsSendBackReason = false
+              let sent = await model.sendBack(round, note: note.noteValue) {
+                needsSendBackReason = true
+                noting = true
+                focused = true
+              }
+              if sent { done() }
+            }
           } label: {
             Label {
               Text("Send back")
@@ -598,7 +612,7 @@ private struct TaskReviewBar: View {
   }
 
   @ViewBuilder private var goesBack: some View {
-    if comments > 0 {
+    if let comments, comments > 0 {
       HStack(spacing: 6) {
         Image(icon: .message).font(Typography.icon(14))
         Text(
@@ -713,6 +727,7 @@ private struct TaskCommentsSheet: View {
   let openSession: (SessionRef) -> Void
 
   @State private var draft = ""
+  @State private var posting: CommentSubmission?
   @State private var replyDraft = ""
   @State private var replyingTo: String?
   @State private var replySending: CommentSubmission?
@@ -903,7 +918,10 @@ private struct TaskCommentsSheet: View {
         .lineLimit(1...4)
         .focused($field, equals: focus)
         .padding(.vertical, 9)
-      let busy = focus == .reply && replySending?.target == replyingTo && replySending?.sent == text.wrappedValue
+      let busy =
+        focus == .new
+        ? posting?.target == model.id && posting?.sent == text.wrappedValue
+        : replySending?.target == replyingTo && replySending?.sent == text.wrappedValue
       let ready = !busy && !text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       Button(action: send) {
         Image(icon: .arrowUp)
@@ -1010,12 +1028,23 @@ private struct TaskCommentsSheet: View {
   }
 
   private func post() {
-    let body = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !body.isEmpty, let version = model.head else { return }
-    draft = ""
+    let artifactId = model.id
+    guard let version = model.head, let submission = CommentSubmission(draft: draft, target: artifactId),
+      posting != submission
+    else { return }
+    posting = submission
+    let anchor = CommentAnchor.page(version: version, page: page, path: path)
+    let client = host.client
     Task {
-      await model.comments {
-        _ = try await host.client.comment(model.id, anchor: .page(version: version, page: page, path: path), body: body)
+      let ok = await model.comments {
+        _ = try await client.comment(artifactId, anchor: anchor, body: submission.body)
+      }
+      guard posting == submission else { return }
+      posting = nil
+      if model.viewing, model.head == version,
+        submission.shouldClear(current: draft, target: model.id, succeeded: ok)
+      {
+        draft = ""
       }
     }
   }

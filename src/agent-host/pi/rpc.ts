@@ -8,6 +8,8 @@ import { responseTimeout } from '../response-timeout'
 import { jsonLineWriter, readJsonLines, type JsonLineWriter } from './jsonl'
 import type { PiEvent, PiResponse, PiUiAnswer } from './protocol'
 
+const ABORT_TIMEOUT_MS = 15_000
+
 /** A command pi answered with `success: false`. */
 export class PiCommandError extends Error {
   constructor(
@@ -67,6 +69,14 @@ export class PiRpc {
 
   get isClosed(): boolean {
     return this.ended
+  }
+
+  /** Return on time. Only process termination waits for a fresh window after a host pause. */
+  async abort(stop: (error: unknown) => Promise<void>): Promise<void> {
+    const due = Promise.withResolvers<void>()
+    const timer = setTimeout(due.resolve, ABORT_TIMEOUT_MS).unref()
+    const abort = this.request({ type: 'abort' }, ABORT_TIMEOUT_MS).catch(stop)
+    await Promise.race([abort, due.promise]).finally(() => clearTimeout(timer))
   }
 
   /**

@@ -8,7 +8,6 @@ struct SwarmPanelView: View {
   /// Optional hook when an approval needs the member's full session screen (e.g. questions/plan).
   var onOpenMemberSession: ((String) -> Void)?
 
-  @State private var swarm: SwarmSessionModel
   @State private var selectedMessageId: String?
   @State private var openedTaskId: String?
   @State private var panelSettled = false
@@ -17,13 +16,14 @@ struct SwarmPanelView: View {
 
   private static let doneFreezeGraceMs: Double = 2 * SwarmTimeline.minuteMs
 
+  private var swarm: SwarmSessionModel { SwarmSessionModel.of(session) }
+
   init(
     session: SessionModel,
     onOpenMemberSession: ((String) -> Void)? = nil
   ) {
     self.session = session
     self.onOpenMemberSession = onOpenMemberSession
-    _swarm = State(initialValue: SwarmSessionModel.of(session))
   }
 
   private var focusBinding: Binding<String?> {
@@ -76,7 +76,7 @@ struct SwarmPanelView: View {
       subtitle: session.session?.title ?? session.summary?.title,
       gradient: false
     )
-    .task { await swarm.follow() }
+    .task(id: "\(session.host.id)/\(session.id)") { await swarm.follow() }
     .task {
       // Wait for NavigationStack push transition to settle before auto-presenting any popover.
       try? await Task.sleep(for: .milliseconds(450))

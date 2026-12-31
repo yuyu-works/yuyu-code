@@ -1,9 +1,10 @@
+import { parseClippedDetails } from './PermissionDetails';
 import { subscriptionWithdrawal } from './SubscriptionNotices';
 import { parsePluginLinks } from './PluginPanelProtocol';
 import type { PluginLinkDecl } from './PluginPanelProtocol';
 import { parseBrowserTabsRpcResult } from './MobileDeviceProtocol';
 import type {
-  AddOwnRelayInput, AgentCapabilities, AgentInboxAnswer, AgentInboxChangedEvent, AgentInboxItem, AgentInboxListStatus,
+  AddOwnRelayInput, AgentCapabilities, AgentInboxAnswer, AgentInboxChangedEvent, AgentInboxItem, AgentInboxListStatus, AgentInboxSender,
   AgentQuestion, AgentSignInLinkEvent, ArtifactCommentThread, ArtifactProjectFilePending, ArtifactSummary, AttachmentRecord,
   AgentDotColor,
   BackgroundTask, BackgroundTaskStatus,
@@ -16,7 +17,7 @@ import type {
   BotSshAccessDecision, BotSshGrantLevel, BotTargetAccessDecision, BotView, BotWebhookInput, BotWebhookSecretResult,
   BotWorkBackup,
   BotWorkspaceEntry, BotWorkspaceFileContent, BotWorkspaceList, BranchList, BuiltReportResult, ClaudeSettings,
-  CloudflareConnectionResult, ComputerAppChoice, ComputerUseStatus, ConfigChoice,
+  CloudflareConnectionResult, CompactionEntry, CompactionStatus, ComputerAppChoice, ComputerUseStatus, ConfigChoice,
   ContentRefItem, ControlAskAnswer, DelegatedDaemon, DeviceAccessChoice, DeviceActivityEntry, DeviceReport,
   DiagnosticsStopRecordingResult, DiffFile, DiffLine, DiscoveryAnswerResult, FileDiffTooLargeReason,
   DeviceJoin, DiscoveryRequestEvent, ElicitationFormValue, ExtensionChangeDecision, FromBotInfo, GenUiStateMap, GitHubStarState,
@@ -52,7 +53,7 @@ import {
   buildAgentInboxAnswerParams, buildAgentInboxArchiveReportsParams, buildAgentInboxIdParams,
   botRoutineTitle, buildAgentInboxLaterParams, buildAgentInboxListParams, buildAgentInboxMarkReadParams, buildMoveQueuedParams, commandOfInput,
   DEFAULT_WORKTREE_BRANCH_TEMPLATE, emptyReplies, encodeProjectIcon, MOVE_QUEUED_METHOD, normalizeBotProjectPath, normalizeFileDiffTooLargeReason, parseAgentInboxChangedEvent, parseAgentInboxCountResult,
-  parseAgentInboxItemResult, parseAgentInboxListResult, parseExtensionChangeEntry, parseHostMessage, parseMoveQueuedResult, parseNoticeMessages,
+  parseAgentInboxItemResult, parseAgentInboxListResponse, parseSessionAutoArchived, parseExtensionChangeEntry, parseHostMessage, parseMoveQueuedResult, parseNoticeMessages,
   parseDeviceJoin, parseMcpToolRef, parsePendingConfig, parsePermissionRisk, parsePermissionRuleMeta, parseProjectIcon, parseQuestionEnd, hasOtherRequestContent, parseRequestTexts,
   parseSessionBrowserTabs, parseSessionComputerUseState, parseSshBuiltInTool, parseSummarySavedCommits, parseWorktreeHolds,
   parseWorktreeInspection, parseWorktreeKept, parseWorktreeSaved, permissionCommandOf, questionFirstLine, registerDecisionEntry,
@@ -743,6 +744,7 @@ export interface LiveSessionUpdate {
   agentProvidersChanged?: string;
   providerSwitchResult?: SessionProviderSwitchResult;
   agentInboxItems?: AgentInboxItem[];
+  agentInboxMuted?: AgentInboxSender[];
   agentInboxItem?: AgentInboxItem;
   agentInboxCount?: number;
   agentInboxEvent?: AgentInboxChangedEvent;
@@ -2130,6 +2132,8 @@ function mapEntry(raw: WireObject, sessionId: string, registerSideEffects: boole
           title: text(raw.title),
           titleMessage: parseHostMessage(raw.titleTemplate),
           summary: pendingPlan?.markdown || text(raw.question) || text(raw.description),
+          mustAsk: permission?.mustAsk === true || undefined,
+          clippedDetails: parseClippedDetails(raw.clippedDetails ?? permission?.clippedDetails),
           risk: parsePermissionRisk(permission?.risk),
           risky: typeof permission?.risky === 'boolean' ? permission.risky : undefined,
           reason: text(permission?.reason) || undefined,
@@ -2276,8 +2280,23 @@ function mapEntry(raw: WireObject, sessionId: string, registerSideEffects: boole
     if (raw.dismissed === true) entry.dismissed = true;
     return entry;
   }
-  if (raw.kind === 'compaction') return { id, kind: 'compaction', createdAt, text: text(raw.summary),
-    streaming: raw.status === 'in_progress' };
+  if (raw.kind === 'compaction') {
+    const rawStatus = text(raw.status);
+    const status: CompactionStatus =
+      rawStatus === 'in_progress' || rawStatus === 'failed' || rawStatus === 'cancelled'
+        ? rawStatus
+        : 'completed';
+    const rawTrigger = text(raw.trigger);
+    const compaction: CompactionEntry = rawTrigger.length > 0 ? { status, trigger: rawTrigger } : { status };
+    return {
+      id,
+      kind: 'compaction',
+      createdAt,
+      text: text(raw.summary),
+      streaming: status === 'in_progress',
+      compaction,
+    };
+  }
   if (raw.kind === 'turn_end') return { id, kind: 'turn_end', createdAt, stopReason: text(raw.stopReason),
     durationMs: number(raw.durationMs), turnUsed: optionalNumber(raw.used) };
   if (raw.kind === 'subagent' || raw.kind === 'session_started') {
@@ -2727,7 +2746,7 @@ export class LiveSessions {
 
   // Non-blocking Agent Inbox RPCs (`agentInbox.*`)
   listAgentInbox(status: AgentInboxListStatus = 'all', limit?: number): LiveSessionRequest {
-    return this.request('agentInbox.list', buildAgentInboxListParams(status, limit) as WireObject);
+    return this.request('agentInbox.list', buildAgentInboxListParams(status, limit, status === 'all' ? true : undefined) as WireObject);
   }
 
   answerAgentInbox(id: string, answer: AgentInboxAnswer, label?: string): LiveSessionRequest {
@@ -5480,7 +5499,10 @@ export class LiveSessions {
       return { conversationSearch: { hits, indexing: raw.indexing !== undefined && raw.indexing !== null } };
     }
     if (request.method === 'agentInbox.list') {
-      return { agentInboxItems: parseAgentInboxListResult(result) };
+      const items = Array.isArray(result) ? result : optionalObject(result)?.items;
+      const list = parseAgentInboxListResponse(result as Object);
+      if (!Array.isArray(items) || list.items.length !== items.length) return {};
+      return { agentInboxItems: list.items, agentInboxMuted: list.muted };
     }
     if (request.method === 'agentInbox.answer' ||
       request.method === 'agentInbox.markRead' ||
@@ -6934,6 +6956,7 @@ export class LiveSessions {
     const botWorkBackup = mapBotWorkBackup(raw.botWorkBackup);
     const createdAt = optionalNumber(raw.createdAt);
     const archivedAt = optionalNumber(raw.archivedAt);
+    const autoArchived = parseSessionAutoArchived(raw.autoArchived as Object | undefined);
     const pinnedAt = optionalNumber(raw.pinnedAt);
     const pinScope = pinnedAt !== undefined ? parseSessionPinScope(raw.pinScope) : undefined;
     const rawAttention = text(raw.attention);
@@ -7027,7 +7050,7 @@ export class LiveSessions {
       cache,
       createdAt, updatedAt: number(raw.updatedAt), startedAt: number(raw.turnStartedAt) || undefined,
       unread: raw.attention === 'unread', pinned: raw.pinnedAt != null, pinnedAt, pinScope,
-      parentId, acpSessionId, prs, worktree, origin, description, subagentCanCancel, task, routine, pr, lastTurnReason, lastTurn, plan, bot, canRetryBotWorkWithAgent, supportsTargetedRetry, botWorkBackup, archivedAt, prepared: raw.prepared != null ? true : undefined, mcpChanged, provider, pendingProvider, computer,
+      parentId, acpSessionId, prs, worktree, origin, description, subagentCanCancel, task, routine, pr, lastTurnReason, lastTurn, plan, bot, canRetryBotWorkWithAgent, supportsTargetedRetry, botWorkBackup, archivedAt, autoArchived, prepared: raw.prepared != null ? true : undefined, mcpChanged, provider, pendingProvider, computer,
       waitsOnBackground: raw.phase === 'waiting_background' ? true : undefined,
       backgroundWork: still === undefined ? undefined : work.kind === 'background',
       backgroundTasks: work.tasks,

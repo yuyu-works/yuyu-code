@@ -190,24 +190,24 @@
       },
       "reason": "Reviewed across all four platforms in #2227."
     },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/overview/InboxView.kt": {
+      "reads": {
+        "entry.request": 3
+      },
+      "reason": "Read request IDs and types for matching notification targets and tracking selection changes. No names are displayed."
+    },
     "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/overview/OverviewDecisionStage.kt": {
       "reads": {
-        "entry.request": 5
+        "entry.request": 6
       },
-      "reason": "Reviewed across all four platforms in #2227."
+      "reason": "Compare the pending request before dispatch, select the request card and locate the focused entry. Permission titles use the shared presentation."
     },
     "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/overview/OverviewInboxModel.kt": {
       "reads": {
-        "entry.request": 20,
+        "entry.request": 6,
         "entry.title": 1
       },
-      "reason": "Reviewed across all four platforms in #2227."
-    },
-    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/overview/OverviewScreen.kt": {
-      "reads": {
-        "entry.request": 1
-      },
-      "reason": "Reviewed across all four platforms in #2227."
+      "reason": "Dispatch by request type and look up failures. Only a decision card supplies the user-facing decision title. Permission titles use the shared presentation."
     },
     "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/requests/BotChangePresentation.kt": {
       "reads": {
@@ -399,12 +399,6 @@
       },
       "reason": "Reviewed across all four platforms in #2227."
     },
-    "apps/harmonyos/entry/src/main/ets/components/OverviewResolvedView.ets": {
-      "reads": {
-        "entry.title": 1
-      },
-      "reason": "Reviewed across all four platforms in #2227."
-    },
     "apps/harmonyos/entry/src/main/ets/components/PersonalAgentCards.ets": {
       "reads": {
         ".waitingTitle": 2
@@ -552,6 +546,25 @@
       },
       "reason": "Reviewed across all four platforms in #2227."
     },
+    "apps/harmonyos/entry/src/main/ets/yuyu/parity/YuyuInboxDetailPage.ets": {
+      "reads": {
+        "entry.title": 1
+      },
+      "reason": "The title labels a resolved message attachment."
+    },
+    "apps/harmonyos/entry/src/main/ets/yuyu/parity/YuyuOverviewDetailPage.ets": {
+      "reads": {
+        "step.title": 1
+      },
+      "reason": "Plan step text written for the session."
+    },
+    "apps/harmonyos/entry/src/main/ets/yuyu/parity/YuyuOverviewStore.ets": {
+      "reads": {
+        ".waitingTitle": 1,
+        "request.title": 1
+      },
+      "reason": "Bot waiting text uses yuyuPermissionBody and wordedText. The other title is the session or task name from NeedItem."
+    },
     "apps/harmonyos/entry/src/main/ets/yuyu/parity/YuyuRoutineCardsModel.ts": {
       "reads": {
         "permission.title": 1
@@ -589,6 +602,13 @@
         "permission.title": 3
       },
       "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/yuyu_kit/src/main/ets/model/OverviewLogic.ts": {
+      "reads": {
+        "entry.request": 3,
+        "request.title": 1
+      },
+      "reason": "Deferred workflow answers hold the task title and callbacks for undo and failure feedback."
     },
     "apps/harmonyos/yuyu_kit/src/main/ets/model/PermissionTarget.ts": {
       "reads": {
@@ -1215,6 +1235,28 @@
       },
       "reason": "Reviewed across all four platforms in #2227."
     },
+    "src/renderer/src/features/inbox/inbox-message-view.tsx": {
+      "reads": {
+        "activity.title": 1
+      },
+      "reason": "displayToolTitle formats the live activity title with its tool kind. A fallback command or path stays verbatim."
+    },
+    "src/renderer/src/features/inbox/request-card.tsx": {
+      "reads": {
+        ".toolTitle": 2,
+        "entry.title": 2
+      },
+      "reason": "toolTitle formats direct and forwarded approval titles. Command, clipping and MCP checks compare the original values."
+    },
+    "src/renderer/src/features/inbox/requests-model.ts": {
+      "reads": {
+        ".toolTitle": 2,
+        "elicitation.server": 2,
+        "entry.target": 1,
+        "entry.title": 8
+      },
+      "reason": "toolTitle and displayServerName format tool and elicitation labels. Other titles and control targets are user content."
+    },
     "src/renderer/src/features/marketplace/discover-model.ts": {
       "reads": {
         "entry.title": 6
@@ -1295,46 +1337,17 @@
       },
       "reason": "Reviewed across all four platforms in #2227."
     },
-    "src/renderer/src/features/overview/home-blocking-detail.tsx": {
+    "src/renderer/src/features/overview/overview-detail-pane.tsx": {
       "reads": {
-        ".toolTitle": 1
-      },
-      "reason": "Reviewed across all four platforms in #2227."
-    },
-    "src/renderer/src/features/overview/home-helpers.ts": {
-      "reads": {
-        ".toolTitle": 1,
         "entry.title": 1
       },
-      "reason": "Reviewed across all four platforms in #2227."
+      "reason": "Only answered decisions reach this history. Their titles are the original decision text."
     },
-    "src/renderer/src/features/overview/inbox-model.ts": {
+    "src/renderer/src/features/overview/overview-inbox-model.ts": {
       "reads": {
-        ".toolTitle": 3,
-        "elicitation.server": 2,
-        "entry.target": 1,
-        "entry.title": 9
+        "entry.title": 2
       },
-      "reason": "Reviewed across all four platforms in #2227."
-    },
-    "src/renderer/src/features/overview/overview-page.tsx": {
-      "reads": {
-        "entry.request": 4,
-        "request.title": 2
-      },
-      "reason": "Reviewed across all four platforms in #2227."
-    },
-    "src/renderer/src/features/overview/queue-rows.tsx": {
-      "reads": {
-        "request.title": 1
-      },
-      "reason": "Reviewed across all four platforms in #2227."
-    },
-    "src/renderer/src/features/overview/use-stage-pause.ts": {
-      "reads": {
-        "entry.request": 1
-      },
-      "reason": "Reviewed across all four platforms in #2227."
+      "reason": "Only decision entries use their original question as the headline. Tool titles come from requests-model."
     },
     "src/renderer/src/features/plugin-pages/entries.ts": {
       "reads": {
@@ -1440,6 +1453,12 @@
         "entry.target": 3
       },
       "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/session/entries/drawn-matrix.tsx": {
+      "reads": {
+        "entry.target": 1
+      },
+      "reason": "IntersectionObserverEntry.target is a canvas element used only for an activeTiles lookup. No tool name is displayed."
     },
     "src/renderer/src/features/session/entries/handoff-cards.tsx": {
       "reads": {

@@ -410,9 +410,18 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
   const notices = new Set<(notice: AttentionNotice) => void>()
   const inFront = (): boolean => document.visibilityState === 'visible' && document.hasFocus()
   followTabFront(inFront)
+  // A service worker can deliver the launch click before the app mounts its command listener.
+  let pendingClick: AppCommand | null = null
+  const deliverClick = (): void => {
+    if (!pendingClick || commands.size === 0) return
+    const command = pendingClick
+    pendingClick = null
+    for (const listener of commands) listener(command)
+  }
   const open = (command: AppCommand): void => {
     window.focus()
-    for (const listener of commands) listener(command)
+    pendingClick = command
+    deliverClick()
   }
   adminEvent('remote.changed', ({ status }) => {
     remoteRev += 1
@@ -579,6 +588,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       quitByShortcut: () => {},
       onCommand: (listener) => {
         commands.add(listener)
+        if (pendingClick) queueMicrotask(deliverClick)
         return () => commands.delete(listener)
       },
       onAttention: (listener) => {
@@ -1211,6 +1221,8 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       status: () => Promise.resolve({ state: 'off' }),
       retry: () => Promise.resolve(),
       onChanged: () => () => {},
+      displays: () => Promise.resolve([]),
+      onDisplaysChanged: () => () => {},
     },
     // Web 浏览器客户端不承载本机桌面原生插件（Tier 3）。
     nativePlugins: {
@@ -1430,6 +1442,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       externalRevokeTab: () => unsupported('revoke a Chrome tab'),
       externalFocusTab: () => unsupported('focus a Chrome tab'),
       externalCloseTab: () => unsupported('close a Chrome tab'),
+      externalCloseAllTabs: () => unsupported('close Chrome tabs'),
       externalRegisterHost: () => unsupported('register the browser extension host'),
       externalSetDefaultInstance: () => unsupported('select the default browser profile'),
       externalPingInstance: async () => ({ ok: false, error: 'Unavailable in web client' }),
@@ -1468,6 +1481,11 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         link.request(method, params)) as YuyuApi['agents']['request'],
       onEvent: (listener) => link.onHostEvent((event) => listener(event as HostEvent)),
       onConnection: connectionListener,
+      // Only the computer's own windows are told: to a browser a host that hangs is one that is away.
+      onSilent: (listener) => {
+        listener(null)
+        return () => {}
+      },
       // The link connects again by itself; a host that stopped its agent host starts it here.
       restart: async () => {
         link.wake()

@@ -66,6 +66,7 @@ import kotlinx.serialization.json.JsonArray
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.CountForms
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.SessionAnswers
 import com.anzhiyu.yuyucode.android.app.SessionRef
@@ -1915,11 +1916,10 @@ private fun formatShortClock(epochMs: Double): String {
 }
 
 internal fun formatSystemBlockHeader(blockNumber: Int, chars: Int): String {
-    val compact = formatCompactInt(chars)
-    if (!YuyuStrings.isChinese() && chars == 1) {
-        return YuyuStrings.tf("Block %lld (%@ char)", blockNumber, compact)
+    if (!YuyuStrings.isChinese() && chars in 0..999) {
+        return CountForms.english("Block %lld (%lld {char|chars})", blockNumber, chars)
     }
-    return YuyuStrings.tf("Block %lld (%@ chars)", blockNumber, compact)
+    return YuyuStrings.tf("Block %lld (%@ chars)", blockNumber, formatCompactInt(chars))
 }
 
 private fun formatCompactInt(value: Int): String = formatCompactCount(value.toLong())

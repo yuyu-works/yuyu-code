@@ -10,6 +10,7 @@ import type { TeamToolConfirmationRequest } from '@shared/team-isolation'
 import {
   TEAM_TASK_STATUSES,
   type LocalRepoBindingRecord,
+  type TeamDetailSnapshot,
   type TeamProjectSummary,
   type TeamSummary,
   type TeamTaskCommandInput,
@@ -36,6 +37,7 @@ import {
   isClosed,
   isMine,
   lastDecline,
+  taskProjects,
   turnOf,
   type ReadWith,
   type ResultCode,
@@ -539,21 +541,55 @@ export function useLinkedFolder(
 }
 
 /** As the project's list shows them, or as the inbox has them until that list is read. */
-function waitingIn(s: TaskStore, { projectId, myRole }: TeamProjectSummary): number {
-  const list = s.open[projectId]?.data
-  if (list) {
-    const lead = myRole === 'lead'
-    return list.tasks.filter((task) => turnOf(task, lead, s.details[task.taskId]?.data)).length
-  }
+function waitingIn(s: TaskStore, { teamId, projectId, myRole }: TeamProjectSummary): Set<string> {
   const waiting = new Set<string>()
-  for (const { projectId: of, taskId, kind } of s.inbox) {
-    if (of !== projectId) continue
-    if (kind !== 'unclaimed_lead_alert' || lastDecline(s.details[taskId]?.data)) waiting.add(taskId)
+  const list = s.open[projectId]?.data
+  if (list?.teamId === teamId) {
+    const lead = myRole === 'lead'
+    for (const task of list.tasks) {
+      if (turnOf(task, lead, s.details[task.taskId]?.data)) waiting.add(task.taskId)
+    }
+    return waiting
   }
-  for (const { projectId: of, taskId, phase } of s.runs ?? []) {
-    if (of === projectId && phase === 'awaiting_confirmation') waiting.add(taskId)
+  for (const item of s.inbox) {
+    if (item.teamId !== teamId || item.projectId !== projectId) continue
+    if (isClosed(item)) continue
+    if (item.kind === 'unclaimed_lead_alert') {
+      if (myRole !== 'lead' || !lastDecline(s.details[item.taskId]?.data)) continue
+    }
+    waiting.add(item.taskId)
   }
-  return waiting.size
+  for (const run of s.runs ?? []) {
+    if (
+      run.teamId === teamId &&
+      run.projectId === projectId &&
+      run.phase === 'awaiting_confirmation'
+    ) {
+      waiting.add(run.taskId)
+    }
+  }
+  return waiting
+}
+
+/** The host inbox spans accounts. Keep only the current team's visible, still waiting tasks. */
+export function waitingTeamTasks(s: TaskStore, team: TeamDetailSnapshot): TeamTaskInboxItem[] {
+  const { teamId, instanceId } = team.summary
+  const projects = new Map<string, Set<string>>()
+  for (const project of taskProjects(team.projects)) {
+    if (project.teamId !== teamId || project.lockState.level !== 'none') continue
+    const list = s.open[project.projectId]?.data
+    if (list && ['unsupported', 'waiting_key', 'no_access', 'locked'].includes(list.access))
+      continue
+    projects.set(project.projectId, waitingIn(s, project))
+  }
+  const items = new Map<string, TeamTaskInboxItem>()
+  for (const item of s.inbox) {
+    if (item.instanceId !== instanceId || item.teamId !== teamId || isClosed(item)) continue
+    if (!projects.get(item.projectId)?.has(item.taskId)) continue
+    const previous = items.get(item.taskId)
+    if (!previous || item.updatedAt > previous.updatedAt) items.set(item.taskId, item)
+  }
+  return [...items.values()]
 }
 
 /** How many tasks wait for this member in each of these projects. Null reads nothing. */
@@ -584,7 +620,7 @@ export function useWaiting(
     return () => stops.forEach((stop) => stop())
   }, [teamId])
   return useTaskStore(
-    useShallow((s) => (teamId ? projects.map((project) => waitingIn(s, project)) : [])),
+    useShallow((s) => (teamId ? projects.map((project) => waitingIn(s, project).size) : [])),
   )
 }
 

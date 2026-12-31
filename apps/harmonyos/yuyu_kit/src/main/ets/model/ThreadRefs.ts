@@ -7,7 +7,7 @@
 import { decodeBase64Url, encodeHex } from '../crypto/BaseEncoding';
 import { currentCryptoPrimitives } from '../crypto/Primitives';
 import type { BotRequest } from './BotModels';
-import type { BotDelivery } from './BotModelsV2';
+import { botDeliveryAwaitsAction } from './BotModelsV2';
 import type { SessionSummary } from './DomainModels';
 import type { MarkdownSpan } from './Markdown';
 import { parseThreadRefLink } from './MarkdownLinks';
@@ -179,27 +179,6 @@ export class ThreadRefIndex {
 export type ThreadRefMark =
   'waiting' | 'queued' | 'running' | 'background' | 'interrupted' | 'failed' | 'done' | 'idle';
 
-/** Whether delivered work still needs the user, as desktop's `botDeliveryWaits` tells it. */
-function deliveryWaits(delivery: BotDelivery | undefined): boolean {
-  if (delivery === undefined || delivery.passedAt !== undefined || delivery.cleanedAt !== undefined ||
-    delivery.empty === true) {
-    return false;
-  }
-  let steps = 0;
-  let failed = false;
-  let left = false;
-  for (const step of delivery.steps) {
-    if (step.kind === 'cleanup') continue;
-    if (step.kind === 'merge' && step.state === 'done') return false;
-    steps++;
-    if (step.state === 'failed') failed = true;
-    if (step.state !== 'done' && !(delivery.held === true && step.kind === 'merge')) left = true;
-  }
-  if (steps === 0) return delivery.choice === undefined;
-  if (delivery.choice === 'discard') return false;
-  return failed || (left && delivery.stoppedAt !== undefined);
-}
-
 /** Where a request stands. */
 export function requestRefMark(request: BotRequest): ThreadRefMark {
   switch (request.status) {
@@ -215,7 +194,7 @@ export function requestRefMark(request: BotRequest): ThreadRefMark {
     case 'failed':
       return 'failed';
     case 'delivered':
-      return deliveryWaits(request.delivery) ? 'waiting' : 'done';
+      return botDeliveryAwaitsAction(request.delivery) ? 'waiting' : 'done';
     default:
       return 'idle';
   }

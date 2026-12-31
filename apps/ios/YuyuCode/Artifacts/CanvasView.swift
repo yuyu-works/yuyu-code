@@ -71,8 +71,28 @@ final class CanvasControls {
     view?.syncFocusChromeHidden(next, manual: manual)
   }
 
+  /// Clamps selection and focus to `pageCount`, exiting Focus mode cleanly when no pages remain.
+  func clamp(to pageCount: Int) {
+    let safeCount = max(0, pageCount)
+    if count != safeCount { count = safeCount }
+    let clampedSelected = safeCount > 0 ? min(selected, safeCount - 1) : 0
+    if selected != clampedSelected { selected = clampedSelected }
+    guard let focused else { return }
+    if safeCount == 0 {
+      view?.focus(nil)
+      if self.focused != nil { self.focused = nil }
+      if chromeHidden { chromeHidden = false }
+      if canFillHeight { canFillHeight = false }
+    } else {
+      let clampedFocused = min(focused, safeCount - 1)
+      if self.focused != clampedFocused { self.focused = clampedFocused }
+      if selected != clampedFocused { selected = clampedFocused }
+    }
+  }
+
   /// The next or previous page: the focused one's neighbor, or the selection's on the canvas.
   func step(_ by: Int) {
+    guard count > 0 else { return }
     if let focused {
       view?.focus(min(count - 1, max(0, focused + by)))
     } else {
@@ -281,11 +301,10 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
     self.layout = layout
     self.version = version
     if reshaped { build() }
-    selected = min(controls.focused ?? selected, max(0, layout.pages.count - 1))
-    if controls.focused != nil {
-      controls.focused = layout.pages.isEmpty ? nil : selected
-      controls.chromeHidden = false
-    }
+    controls.clamp(to: layout.pages.count)
+    selected = controls.focused ?? min(selected, max(0, layout.pages.count - 1))
+    if controls.selected != selected { controls.selected = selected }
+    if controls.focused != nil { controls.chromeHidden = false }
     if fitted, atFit { fit(animated: false) } else { draw() }
   }
 
@@ -621,7 +640,11 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
 
   /// Move the selected web view into focus without executing its document again.
   private func showFocus(_ index: Int) {
-    guard window != nil, controls.view === self, makeFrame != nil, layout.pages.indices.contains(index) else { return }
+    guard window != nil, controls.view === self, makeFrame != nil else { return }
+    guard layout.pages.indices.contains(index) else {
+      focus(nil)
+      return
+    }
     focusView?.removeFromSuperview()
     focusView = nil
     for other in live.keys.filter({ $0 != index }) { release(other) }

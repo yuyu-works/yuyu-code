@@ -1386,9 +1386,12 @@ data class BotDelivery(
     val cleanedAt: Double? = null,
     val empty: Boolean? = null,
     val stoppedAt: Double? = null,
-    /** When the user moved on in chat, or its session went back to work, so the delivery stops waiting. */
+    /** When a stuck rule-based delivery is being triaged by the Bot's owning chat via its work report. */
+    val triaging: Boolean? = null,
+    /** The work was resumed. Transitional hosts also set this alongside passedInChat. */
     val passedAt: Double? = null,
     val reportedAt: Double = 0.0,
+    val passedInChat: Boolean? = null,
 ) {
     /** True once the `merge` step has completed, even if worktree cleanup is still deferred. */
     val isMerged: Boolean
@@ -1401,13 +1404,29 @@ data class BotDelivery(
     /** True when it records any delivery step: push, pull request, checks or merge. */
     val hasSteps: Boolean
         get() = steps.any { it.kind != BotDeliveryStepKind.CLEANUP }
-    /** Nothing is decided yet: the user has not gone on in chat, and it is not merged, discarded or cleaned up. */
-    private val isOpen: Boolean
-        get() = empty != true && choice != BotDeliveryChoice.DISCARD && cleanedAt == null && passedAt == null && !isMerged
 
-    /** The user went on in chat, or its session is back at work, so nothing is answered on it any more. */
+    /** True once a pull request has already been opened (completed `pr` step or recorded PR number). */
+    val hasPr: Boolean
+        get() = steps.any { it.kind == BotDeliveryStepKind.PR && (it.state == BotDeliveryStepState.DONE || it.pr != null) }
+
+    /** A recorded PR can be closed. The host checks whether it can reuse one when asked to push. */
+    val canPushPr: Boolean
+        get() = waits || canActAfterChat
+
+    /** Only deliveries still seeking attention can add a reminder or show a hold control. */
+    private val isOpen: Boolean
+        get() = empty != true && choice != BotDeliveryChoice.DISCARD && cleanedAt == null &&
+            passedAt == null && passedInChat != true && triaging != true && !isMerged
+
+    /** The delivery is no longer waiting for the user. */
     val isPassed: Boolean
-        get() = passedAt != null && choice != BotDeliveryChoice.DISCARD && cleanedAt == null && !isMerged
+        get() = (passedAt != null || passedInChat == true) && choice != BotDeliveryChoice.DISCARD &&
+            cleanedAt == null && !isMerged
+
+    /** A stopped turn can still have a step last reported as running. */
+    val canActAfterChat: Boolean
+        get() = isPassed && passedInChat == true && empty != true && triaging != true &&
+            (stoppedAt != null || steps.none { it.state == BotDeliveryStepState.RUNNING })
 
     /**
      * First non-cleanup step that failed, or (once `stoppedAt` is set) remains unfinished while

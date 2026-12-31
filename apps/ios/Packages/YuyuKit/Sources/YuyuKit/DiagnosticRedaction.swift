@@ -254,3 +254,161 @@ public enum DiagnosticRedaction {
     return mutable as String
   }
 }
+
+/// Tracks per-computer cloud submission progress across partial failures and retries so an
+/// already-submitted computer report is never re-submitted and its report ID stays visible.
+public struct PhoneReportSubmissionTracker: Hashable, Sendable {
+  public struct ComputerItem: Hashable, Sendable {
+    public var hostId: String
+    public var displayName: String
+    public var reportRef: String
+    public var cloudEnabled: Bool
+
+    public init(hostId: String, displayName: String, reportRef: String, cloudEnabled: Bool) {
+      self.hostId = hostId
+      self.displayName = displayName
+      self.reportRef = reportRef
+      self.cloudEnabled = cloudEnabled
+    }
+  }
+
+  public struct SubmittedComputer: Hashable, Sendable {
+    public var hostId: String
+    public var displayName: String
+    public var reportRef: String
+    public var reportId: String
+
+    public init(hostId: String, displayName: String, reportRef: String, reportId: String) {
+      self.hostId = hostId
+      self.displayName = displayName
+      self.reportRef = reportRef
+      self.reportId = reportId
+    }
+  }
+
+  private var submittedByHost: [String: SubmittedComputer] = [:]
+
+  public init() {}
+
+  /// Computers that still need cloud submission: cloud-enabled and not yet submitted for their
+  /// current `reportRef`.
+  public func pendingCloudItems(from items: [ComputerItem]) -> [ComputerItem] {
+    items.filter { item in
+      guard item.cloudEnabled else { return false }
+      return submittedId(forHost: item.hostId, ref: item.reportRef) == nil
+    }
+  }
+
+  /// Returns the submitted report ID for `hostId` if it matches the currently packed `ref`.
+  public func submittedId(forHost hostId: String, ref: String) -> String? {
+    guard let entry = submittedByHost[hostId], entry.reportRef == ref else { return nil }
+    return entry.reportId
+  }
+
+  /// Records a successful computer report submission immediately so retries skip it.
+  public mutating func recordSuccess(hostId: String, displayName: String, reportRef: String, reportId: String) {
+    submittedByHost[hostId] = SubmittedComputer(
+      hostId: hostId, displayName: displayName, reportRef: reportRef, reportId: reportId)
+  }
+
+  /// Returns submitted computers matching `items` in the items' display order.
+  public func submittedEntries(for items: [ComputerItem]) -> [SubmittedComputer] {
+    items.compactMap { item in
+      guard let entry = submittedByHost[item.hostId], entry.reportRef == item.reportRef else { return nil }
+      return entry
+    }
+  }
+
+  /// Formats the phone report description including lines referencing every submitted computer ID.
+  public func fullDescription(base: String, for items: [ComputerItem]) -> String {
+    let lines = submittedEntries(for: items).map { "Logs from \($0.displayName): \($0.reportId)" }
+    guard !lines.isEmpty else { return base }
+    return ([base, lines.joined(separator: "\n")]).joined(separator: "\n\n")
+  }
+
+  /// Clears recorded submissions when re-packing or returning to the form.
+  public mutating func reset() {
+    submittedByHost = [:]
+  }
+}
+
+/// Builds safe, deduplicated filenames and staging directories for combined phone + computer
+/// diagnostic archive exports ("Export & share").
+public enum PhoneReportArchiveLayout {
+  public static let computersDirectoryName = "computers"
+
+  /// Produces safe, unique `.zip` filenames (one per computer in order) suitable for placing inside
+  /// `computers/` in an exported diagnostic archive.
+  public static func computerArchiveFileNames(for displayNames: [String]) -> [String] {
+    var usedLower: Set<String> = []
+    return displayNames.map { raw in
+      let base = sanitizeBaseName(raw)
+      var candidate = "\(base).zip"
+      var suffix = 2
+      while !usedLower.insert(candidate.lowercased()).inserted {
+        candidate = "\(base)-\(suffix).zip"
+        suffix += 1
+      }
+      return candidate
+    }
+  }
+
+  /// Populates `destinationFolder` with all files from `phoneFilesFolder` plus each selected
+  /// computer's packed zip archive under `computers/<safe-name>.zip`.
+  public static func writeCombinedExportStaging(
+    phoneFilesFolder: URL,
+    computerArchives: [(displayName: String, zip: Data)],
+    to destinationFolder: URL
+  ) throws {
+    let manager = FileManager.default
+    try manager.createDirectory(at: destinationFolder, withIntermediateDirectories: true)
+
+    let phoneItems = try manager.contentsOfDirectory(
+      at: phoneFilesFolder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+    for item in phoneItems {
+      try manager.copyItem(at: item, to: destinationFolder.appending(path: item.lastPathComponent))
+    }
+
+    guard !computerArchives.isEmpty else { return }
+    let computersFolder = destinationFolder.appending(path: computersDirectoryName, directoryHint: .isDirectory)
+    try manager.createDirectory(at: computersFolder, withIntermediateDirectories: true)
+
+    let names = computerArchiveFileNames(for: computerArchives.map(\.displayName))
+    for (name, archive) in zip(names, computerArchives) {
+      try archive.zip.write(to: computersFolder.appending(path: name), options: .atomic)
+    }
+  }
+
+  private static func sanitizeBaseName(_ raw: String) -> String {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    var scalars: [Unicode.Scalar] = []
+    var lastWasDash = false
+    for scalar in trimmed.unicodeScalars {
+      if scalar == "/" || scalar == "\\" || scalar == ":" || scalar == "\0"
+        || CharacterSet.controlCharacters.contains(scalar)
+      {
+        if !lastWasDash && !scalars.isEmpty {
+          scalars.append("-")
+          lastWasDash = true
+        }
+      } else if CharacterSet.whitespacesAndNewlines.contains(scalar) {
+        if !lastWasDash && !scalars.isEmpty {
+          scalars.append("-")
+          lastWasDash = true
+        }
+      } else {
+        scalars.append(scalar)
+        lastWasDash = false
+      }
+    }
+    var cleaned = String(String.UnicodeScalarView(scalars))
+      .trimmingCharacters(in: CharacterSet(charactersIn: ".-"))
+    while cleaned.contains("..") {
+      cleaned = cleaned.replacingOccurrences(of: "..", with: "-")
+    }
+    if cleaned.count > 64 {
+      cleaned = String(cleaned.prefix(64)).trimmingCharacters(in: CharacterSet(charactersIn: ".-"))
+    }
+    return cleaned.isEmpty ? "computer" : cleaned
+  }
+}

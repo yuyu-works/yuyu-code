@@ -289,10 +289,12 @@ fun BotDeliveryCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
-    val liveDelivery = remember(hostState.botRequests, entry.requestId, entry.delivery) {
-        hostState.botRequests.firstOrNull { it.id == entry.requestId }?.delivery ?: entry.delivery
+    val liveRequest = remember(hostState.botRequests, entry.requestId) {
+        hostState.botRequests.firstOrNull { it.id == entry.requestId }
     }
-    val needsAction = liveDelivery.waits
+    val liveDelivery = liveRequest?.delivery ?: entry.delivery
+    val workActive = liveRequest?.blocksDeliveryActions == true
+    val needsAction = !workActive && liveDelivery.waits
     val shape = RoundedCornerShape(14.dp)
 
     Surface(
@@ -354,6 +356,7 @@ fun BotDeliveryCard(
                     fg = when {
                         needsAction -> colors.att
                         liveDelivery.isPassed -> colors.ink2
+                        liveDelivery.triaging == true -> colors.fox
                         liveDelivery.steps.any { it.state == BotDeliveryStepState.FAILED } -> colors.dangerStrong
                         liveDelivery.steps.any { it.state == BotDeliveryStepState.RUNNING } -> colors.att
                         else -> colors.success
@@ -361,6 +364,7 @@ fun BotDeliveryCard(
                     bg = when {
                         needsAction -> colors.attTint
                         liveDelivery.isPassed -> colors.subtle
+                        liveDelivery.triaging == true -> colors.controlTint
                         liveDelivery.steps.any { it.state == BotDeliveryStepState.FAILED } -> colors.dangerTint
                         liveDelivery.steps.any { it.state == BotDeliveryStepState.RUNNING } -> colors.attTint
                         else -> colors.successTint
@@ -371,6 +375,7 @@ fun BotDeliveryCard(
             BotDeliveryDetailBlock(
                 delivery = liveDelivery,
                 work = entry.work(host),
+                workActive = workActive,
             )
         }
     }
@@ -382,6 +387,7 @@ fun BotDeliveryCard(
 fun BotDeliveryDetailBlock(
     delivery: BotDelivery,
     work: DeliveryWork,
+    workActive: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val host = work.host
@@ -392,7 +398,7 @@ fun BotDeliveryDetailBlock(
     val haptic = LocalHapticFeedback.current
     var busyAction by remember(requestId) { mutableStateOf<BotDeliveryAction?>(null) }
     var actionError by remember(requestId, delivery.reportedAt) { mutableStateOf<String?>(null) }
-    var confirmDiscard by remember(requestId) { mutableStateOf(false) }
+    var confirmDiscard by remember(requestId, delivery, workActive) { mutableStateOf(false) }
 
     fun trigger(action: BotDeliveryAction) {
         if (busyAction != null || requestId.isBlank()) return
@@ -555,50 +561,32 @@ fun BotDeliveryDetailBlock(
         // Interactive action controls
         val online = host.isOnline
         when {
-            delivery.awaitsChoice -> {
+            !workActive && delivery.canPushPr -> {
+                val resume = delivery.hasSteps
                 AnswerRow {
                     YuyuButton(
                         text = BotV2Labels.deliveryActionLabel(BotDeliveryAction.PUSH_PR),
-                        style = YuyuButtonStyle.Primary,
+                        style = if (resume) YuyuButtonStyle.Subtle else YuyuButtonStyle.Primary,
                         compact = true,
                         enabled = online && busyAction == null,
-                        modifier = Modifier.mainAnswer().weight(1.2f),
+                        modifier = if (resume) Modifier.weight(1.2f) else Modifier.mainAnswer().weight(1.2f),
                         onClick = { trigger(BotDeliveryAction.PUSH_PR) },
                     )
+                    val action = if (resume) BotDeliveryAction.CONTINUE else BotDeliveryAction.MERGE
                     YuyuButton(
-                        text = BotV2Labels.deliveryActionLabel(BotDeliveryAction.MERGE),
-                        style = YuyuButtonStyle.Subtle,
+                        text = BotV2Labels.deliveryActionLabel(action),
+                        style = if (resume) YuyuButtonStyle.Primary else YuyuButtonStyle.Subtle,
                         compact = true,
                         enabled = online && busyAction == null,
-                        modifier = Modifier.weight(1f),
-                        onClick = { trigger(BotDeliveryAction.MERGE) },
+                        modifier = if (resume) Modifier.mainAnswer().weight(1f) else Modifier.weight(1f),
+                        onClick = { trigger(action) },
                     )
                     YuyuButton(
                         text = BotV2Labels.deliveryActionLabel(BotDeliveryAction.DISCARD),
-                        style = YuyuButtonStyle.Ghost,
+                        style = if (resume) YuyuButtonStyle.Danger else YuyuButtonStyle.Ghost,
                         compact = true,
                         enabled = online && busyAction == null,
-                        onClick = { confirmDiscard = true },
-                    )
-                }
-            }
-
-            delivery.isUnfinished -> {
-                AnswerRow {
-                    YuyuButton(
-                        text = BotV2Labels.deliveryActionLabel(BotDeliveryAction.CONTINUE),
-                        style = YuyuButtonStyle.Primary,
-                        compact = true,
-                        enabled = online && busyAction == null,
-                        modifier = Modifier.mainAnswer().weight(1f),
-                        onClick = { trigger(BotDeliveryAction.CONTINUE) },
-                    )
-                    YuyuButton(
-                        text = BotV2Labels.deliveryActionLabel(BotDeliveryAction.DISCARD),
-                        style = YuyuButtonStyle.Danger,
-                        compact = true,
-                        enabled = online && busyAction == null,
-                        modifier = Modifier.weight(1f),
+                        modifier = if (resume) Modifier.weight(1f) else Modifier,
                         onClick = { confirmDiscard = true },
                     )
                 }

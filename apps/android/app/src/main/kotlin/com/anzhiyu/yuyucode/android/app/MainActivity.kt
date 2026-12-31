@@ -247,6 +247,17 @@ class MainActivity : AppCompatActivity() {
                 appModel.openDiscoveryRequest(notice.host)
                 return
             }
+            if (notice?.kind == PushNotice.Kind.PERMISSION) {
+                val request = notice.requestId
+                val session = notice.sessionId
+                val target = when {
+                    !request.isNullOrBlank() -> "request:$request"
+                    !session.isNullOrBlank() -> "session:$session"
+                    else -> ""
+                }
+                appModel.openInbox(notice.host, target, session)
+                return
+            }
             if (notice?.kind == PushNotice.Kind.TURN_ENDED &&
                 (notice.botId != null || notice.requestId != null || notice.primaryDeliverable != null)
             ) {
@@ -271,7 +282,18 @@ class MainActivity : AppCompatActivity() {
             return
         }
         if (intent.getBooleanExtra(LiveUpdatesController.EXTRA_OPEN_OVERVIEW, false)) {
-            appModel.navigateTo(AppRoute.Overview)
+            val host = intent.getStringExtra(YuyuNotificationManager.EXTRA_HOST_ID).orEmpty()
+            val session = intent.getStringExtra(YuyuNotificationManager.EXTRA_SESSION_ID)
+            val request = intent.getStringExtra(YuyuNotificationManager.EXTRA_REQUEST_ID)
+            val task = intent.getStringExtra(EXTRA_TASK_ID)
+            val target = when {
+                host.isBlank() -> ""
+                !task.isNullOrBlank() -> "task:$task"
+                !request.isNullOrBlank() -> "request:$request"
+                !session.isNullOrBlank() -> "session:$session"
+                else -> ""
+            }
+            appModel.openInbox(host, target, session)
             return
         }
         if (intent.getBooleanExtra(AppUpdateDownloadService.EXTRA_OPEN_APP_UPDATE, false)) {

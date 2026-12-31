@@ -697,7 +697,7 @@ export struct BotMemoryView {
               .padding({ top: 16, bottom: 16 });
             } else if (this.readingEntry.body.trim().length > 0) {
               MarkdownText({
-                blocks: parseMarkdown(this.readingEntry.body),
+                blocks: parseMarkdown(this.readingEntry.body, { allowReplyCards: false }),
                 palette: this.palette,
                 language: this.lang,
                 textSizeIndex: this.store.textSizeIndex,
@@ -874,7 +874,7 @@ export struct BotMemoryView {
                       .width('100%');
                   }
                   MarkdownText({
-                    blocks: parseMarkdown(this.draftBody),
+                    blocks: parseMarkdown(this.draftBody, { allowReplyCards: false }),
                     palette: this.palette,
                     language: this.lang,
                     textSizeIndex: this.store.textSizeIndex,

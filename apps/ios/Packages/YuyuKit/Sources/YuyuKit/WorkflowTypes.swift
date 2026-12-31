@@ -145,19 +145,6 @@ public struct Workflow: Codable, Hashable, Sendable {
 }
 
 extension Workflow {
-  /// Only stored task snapshots may omit display metadata. Keep the workflow definition strict.
-  fileprivate init(taskSnapshot decoder: any Decoder) throws {
-    let c = try decoder.container(keyedBy: CodingKeys.self)
-    format = try c.decode(Int.self, forKey: .format)
-    name = try c.decode(String.self, forKey: .name)
-    description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
-    locales = try c.decodeIfPresent([String: WorkflowLocale].self, forKey: .locales) ?? [:]
-    sendBackLimit = try c.decode(Int.self, forKey: .sendBackLimit)
-    steps = try c.decode([WorkflowStep].self, forKey: .steps)
-  }
-}
-
-extension Workflow {
   /// The text only a list or a translation shows is read as empty when a host leaves it out.
   public init(from decoder: any Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -727,6 +714,11 @@ public struct RoundView: Decodable, Hashable, Sendable, Identifiable {
   /// the note is all there is to read, and Approve and Send back still answer it.
   public var isNoteOnlyReview: Bool { state == .reviewing && document == nil }
 
+  /// The host checks unresolved comments as part of the review. Local counts can be stale.
+  public func needsSendBackReason(note: String?) -> Bool {
+    document == nil && note == nil
+  }
+
   /// The files and links it handed over that this version can list.
   public var handedFiles: [TaskDeliveryEntry.Deliverable] {
     (deliverables ?? []).compactMap { try? $0.decode(as: TaskDeliveryEntry.Deliverable.self) }
@@ -941,11 +933,57 @@ public struct TaskNote: Decodable, Hashable, Sendable {
   public var text: String
 }
 
+/// A workflow edge carried on a `TaskSummary` so list rows can draw branches, joins, and send-back
+/// loops without fetching per-row task details. Intentionally omits `id` and `agentId`.
+public struct TaskSummaryEdge: Codable, Hashable, Sendable {
+  public var from: String
+  public var outcome: String
+  /// Optional localized label from the host; falls back to `outcome`.
+  public var label: String?
+  /// Target step ids (multiple elements indicate parallel fan-out; empty when `end != nil`).
+  public var to: [String]
+  public var end: TaskEnd?
+  public var back: Bool?
+  public var taken: Int?
+  public var limit: Int?
+
+  public init(
+    from: String,
+    outcome: String,
+    label: String? = nil,
+    to: [String],
+    end: TaskEnd? = nil,
+    back: Bool? = nil,
+    taken: Int? = nil,
+    limit: Int? = nil
+  ) {
+    self.from = from
+    self.outcome = outcome
+    self.label = label
+    self.to = to
+    self.end = end
+    self.back = back
+    self.taken = taken
+    self.limit = limit
+  }
+
+  public var isBack: Bool { back == true }
+  public var takenCount: Int { taken ?? 0 }
+  public var shownLabel: String {
+    if let label, !label.isEmpty { return label }
+    return outcome
+  }
+}
+
 public struct TaskStepSummary: Codable, Hashable, Sendable, Identifiable {
   public var id: String
   public var name: String
   /// The name its latest round's agent gave it; nil before one and from an older host.
   public var generatedTitle: String?
+  /// Optional localized step label supplied by newer hosts; falls back to `name`.
+  public var displayName: String? = nil
+  /// Optional step mode (`review`, `auto`, `person`) from newer hosts.
+  public var mode: String? = nil
   public var state: StepState
   /// What it asked the person and waits for; nil otherwise and from an older host.
   public var question: String?
@@ -954,6 +992,8 @@ public struct TaskStepSummary: Codable, Hashable, Sendable, Identifiable {
   public var agentId: String?
   public var sessionId: String?
   public var startedAt: Double?
+  /// Start timestamp of the latest round (epoch ms) when a step runs again after send-back.
+  public var roundStartedAt: Double? = nil
   public var endedAt: Double?
   /// A session for each round that had one of its own, oldest first; nil from an older host.
   public var roundSessions: [RoundSession]?
@@ -967,6 +1007,15 @@ public struct TaskStepSummary: Codable, Hashable, Sendable, Identifiable {
     let rounds = roundSessions?.map(\.sessionId) ?? []
     return sessionId.map { rounds.contains($0) ? rounds : rounds + [$0] } ?? rounds
   }
+
+  public var shownName: String {
+    if let displayName, !displayName.isEmpty { return displayName }
+    return name
+  }
+
+  public var effectiveRoundStartedAt: Double? {
+    roundStartedAt ?? startedAt
+  }
 }
 
 /// A task as a list row shows it.
@@ -976,9 +1025,16 @@ public struct TaskSummary: Codable, Hashable, Sendable, Identifiable {
   public var title: String
   public var workflowId: String
   public var workflowName: String
+  /// Short workflow label when provided by the host; falls back to `workflowName`.
+  public var workflowShortName: String? = nil
   public var status: TaskStatus
   public var end: TaskEnd?
   public var steps: [TaskStepSummary]
+  /// Optional workflow topology edges supplied by newer hosts. When `nil` (older hosts), list rows
+  /// must render steps sequentially without guessing connectors.
+  public var edges: [TaskSummaryEdge]? = nil
+  /// Default send-back limit for this workflow when supplied by newer hosts.
+  public var sendBackLimit: Int? = nil
   /// The step furthest along the workflow that started, 1-based, for step/total; nil before any.
   public var at: Int?
   public var needsYou: Bool
@@ -1002,6 +1058,11 @@ public struct TaskSummary: Codable, Hashable, Sendable, Identifiable {
   /// The session whose suggestion card started it; nil from an older host.
   public var from: TaskView.From?
 
+  public var shownWorkflowName: String {
+    if let workflowShortName, !workflowShortName.isEmpty { return workflowShortName }
+    return workflowName
+  }
+
   /// Effective pin place when pinned (`nil` when unpinned; absent or unknown `pinScope` reads as `.global`).
   public var effectivePinScope: PinScope? {
     guard pinnedAt != nil else { return nil }
@@ -1009,7 +1070,8 @@ public struct TaskSummary: Codable, Hashable, Sendable, Identifiable {
   }
 
   private enum CodingKeys: String, CodingKey {
-    case id, projectPath, title, workflowId, workflowName, status, end, steps, at, needsYou, needKinds, error, running
+    case id, projectPath, title, workflowId, workflowName, workflowShortName, status, end, steps
+    case edges, sendBackLimit, at, needsYou, needKinds, error, running
     case branch, worktreePath, agents, pinnedAt, pinScope, archivedAt, unread, createdAt, updatedAt, endedAt, from
   }
 
@@ -1020,9 +1082,13 @@ public struct TaskSummary: Codable, Hashable, Sendable, Identifiable {
     title = try container.decode(String.self, forKey: .title)
     workflowId = try container.decode(String.self, forKey: .workflowId)
     workflowName = try container.decode(String.self, forKey: .workflowName)
+    workflowShortName = try container.decodeIfPresent(String.self, forKey: .workflowShortName)
     status = try container.decode(TaskStatus.self, forKey: .status)
     end = try container.decodeIfPresent(TaskEnd.self, forKey: .end)
     steps = try container.decode([TaskStepSummary].self, forKey: .steps)
+    // A host with a different edge format can still show all steps without connectors.
+    edges = try? container.decode([TaskSummaryEdge].self, forKey: .edges)
+    sendBackLimit = try? container.decode(Int.self, forKey: .sendBackLimit)
     at = try container.decodeIfPresent(Int.self, forKey: .at)
     needsYou = try container.decode(Bool.self, forKey: .needsYou)
     needKinds = try container.decodeIfPresent([String].self, forKey: .needKinds)
@@ -1091,7 +1157,7 @@ public struct TaskView: Decodable, Hashable, Sendable, Identifiable {
     text = try c.decode(String.self, forKey: .text)
     pace = try c.decodeIfPresent(Pace.self, forKey: .pace)
     paceReason = try c.decodeIfPresent(String.self, forKey: .paceReason)
-    workflow = try Workflow(taskSnapshot: c.superDecoder(forKey: .workflow))
+    workflow = try c.decode(Workflow.self, forKey: .workflow)
     workflowHash = try c.decodeIfPresent(String.self, forKey: .workflowHash) ?? ""
     rounds = try c.decode([RoundView].self, forKey: .rounds)
     from = try c.decodeIfPresent(From.self, forKey: .from)

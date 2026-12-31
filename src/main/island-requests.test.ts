@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
 import { pendingRequest, type PendingRequest, type PendingTool } from '@shared/pending-requests'
-import { KETTU_ALLOW_SESSION_OPTION_ID } from '@shared/permission-modes'
+import {
+  KETTU_ALLOW_BOT_MCP_OPTION_ID,
+  KETTU_ALLOW_SESSION_OPTION_ID,
+} from '@shared/permission-modes'
 import type { BotRequest } from '@shared/bots'
 import {
   threadFromSnapshot,
@@ -213,11 +216,16 @@ function pending(
   }
 }
 
-function build(request: PendingRequest, wholeText = false, allowApprovals = true) {
+function build(
+  request: PendingRequest,
+  wholeText = false,
+  allowApprovals = true,
+  work?: SessionSummary,
+) {
   const host: HostState = {
     key: 'local',
     host: null,
-    sessions: new Map([[session.id, session]]),
+    sessions: new Map([session, ...(work ? [work] : [])].map((s) => [s.id, s])),
     agents: new Map(),
     options: new Map(),
     requests: new Map([[session.id, { requests: [request], askedAt: { e1: NOW } }]]),
@@ -347,6 +355,133 @@ const ALL = ['deny', 'allow_once', 'allow_always']
 const run = (rawInput: string) => card({ rawInput })
 
 describe('a request on the island', () => {
+  it('binds a forwarded approval to the work computer, folder and agent', () => {
+    const entry = mappedCommand('remote Bot', { cwd: FOLDER })
+    if (entry.kind !== 'bot_work_request') throw new Error('Missing work request')
+    const work = { ...entry, workProjectPath: '/other/app' }
+    const request = pendingRequest(work)!
+    const { card, sent } = build(request, true)
+    expect(card.lines.join(' ')).toContain('Mac')
+    expect(card.lines.join(' ')).toContain('/other/app')
+    expect(card.lines.join(' ')).toContain('codex')
+    const once = card.options.find((o) => o.style === 'allow_once')!.id
+    expect(sent.answers.get(once)?.params).toMatchObject({ sessionId: session.id, requestId: 'r1' })
+    expect(mayStillAnswer(sent, once, request, card.whole)).toBe(true)
+    for (const change of [
+      { workHostId: 'new-host' },
+      { workSessionId: 'different' },
+      { workProjectPath: FOLDER },
+      { workAgentId: 'claude-code' as const },
+    ]) {
+      const changed = pendingRequest({ ...work, ...change })!
+      expect(mayStillAnswer(sent, once, changed, card.whole)).toBe(false)
+      expect(build(changed, true).sent.answers.has(once)).toBe(false)
+    }
+    const legacy = build(pendingRequest(entry)!)
+    expect(legacy.card.options.map((o) => o.style)).toContain('allow_once')
+    expect(legacy.sent.projectPath).toBe('')
+    const edit = {
+      ...entry,
+      toolKind: 'edit' as const,
+      rawInput: undefined,
+      locations: [{ path: '/other/app/a.ts' }],
+    }
+    expect(build(pendingRequest(edit)!).card.options.map((o) => o.style)).toEqual(['deny'])
+    const known = build(pendingRequest({ ...edit, workProjectPath: '/other/app' })!)
+    expect(known.card.options.map((o) => o.style)).toContain('allow_once')
+
+    const path = '/' + 'directory/'.repeat(25) + 'app'
+    const longEdit = pendingRequest({
+      ...edit,
+      workProjectPath: path,
+      locations: [{ path: path + '/a.ts' }],
+    })!
+    expect(build(longEdit).card.options.map((o) => o.style)).toEqual(['deny'])
+    const full = build(longEdit, true)
+    expect(full.card.lines[0]).toContain(path)
+    expect(full.card.options.map((o) => o.style)).toContain('allow_once')
+    const shortCommand = pendingRequest({ ...entry, workProjectPath: path })!
+    expect(build(shortCommand).card.options.map((o) => o.style)).toContain('allow_once')
+  })
+
+  it('shows the actual worktree folder instead of the registered project', () => {
+    const entry = mappedCommand('remote Bot', { cwd: FOLDER })
+    if (entry.kind !== 'bot_work_request') throw new Error('Missing work request')
+    const ask = pendingRequest({
+      ...entry,
+      workHostId: null,
+      workProjectPath: FOLDER,
+    })!
+    const { card, sent } = build(ask, true, true, {
+      ...session,
+      id: entry.workSessionId,
+      worktree: {
+        path: '/task',
+        cwd: '/task/sub',
+        branch: 'review',
+        base: 'main',
+        baseOid: 'a',
+        state: 'ready',
+      },
+    })
+    expect(sent.projectPath).toBe('/task/sub')
+    expect(card.lines[0]).toContain('/task/sub')
+  })
+
+  it('explains session and Bot grants even without a rule template', () => {
+    const sessionAsk = pendingRequest(
+      mappedCommand('Codex', {
+        command: 'git status',
+        availableDecisions: ['accept', 'acceptForSession', 'decline'],
+      }),
+    )!
+    const sessionCard = build(sessionAsk)
+    expect(sessionCard.card.lines).toEqual(['git status', 'Allow for this session'])
+    const id = sessionCard.card.options.find((o) => o.style === 'allow_always')!.id
+    expect(sessionCard.sent.answers.get(id)?.params).toMatchObject({
+      optionId: 'allow_for_session',
+    })
+    expect(mayStillAnswer(sessionCard.sent, id, sessionAsk)).toBe(true)
+
+    const description = 'Always allow MCP tool shell · run for this Bot across sessions'
+    const bot = pending(
+      { title: 'mcp__shell__run', toolKind: 'other', rawInput: 'pwd' },
+      {
+        ...permission,
+        options: permission.options.map((o) =>
+          o.kind === 'allow_always' ? { ...o, id: KETTU_ALLOW_BOT_MCP_OPTION_ID, description } : o,
+        ),
+      },
+    )
+    const { card } = build(bot, true)
+    expect(card.lines).toEqual(['pwd', description])
+    expect(card.options.map((o) => o.style)).toEqual(ALL)
+  })
+
+  it('shows the exact persistent prefix and binds it to the answer', () => {
+    const ask = (command: string) =>
+      pendingRequest(
+        mappedCommand('Codex', {
+          command: 'touch a',
+          availableDecisions: [
+            'accept',
+            { acceptWithExecpolicyAmendment: { execpolicy_amendment: command.split(' ') } },
+            'decline',
+          ],
+        }),
+      )!
+    const request = ask('touch')
+    const { card, sent } = build(request, true)
+    expect(card.lines).toEqual(['touch a', 'Always allow `touch`'])
+    const always = card.options.find((o) => o.style === 'allow_always')!.id
+    expect(mayStillAnswer(sent, always, request, card.whole)).toBe(true)
+    expect(mayStillAnswer(sent, always, ask('touch a'), card.whole)).toBe(false)
+    expect(build(request).card.lines).toEqual(card.lines)
+    const long = ask('touch ' + 'a'.repeat(300))
+    expect(build(long).card.options.map((o) => o.style)).toEqual(['deny', 'allow_once'])
+    expect(build(long, true).card.lines.join(' ')).toContain('a'.repeat(300))
+  })
+
   it('keeps its answers where the card shows the whole command', () => {
     expect(run('pnpm test')).toEqual({ title: 'Wants to run', lines: ['pnpm test'], answers: ALL })
     expect(run('cd app\n\nrm -r out\n  ls  -l').lines).toEqual(['cd app', 'rm -r out', '  ls  -l'])
@@ -716,6 +851,13 @@ describe('a request on the island', () => {
     expect(card({ rawInput: 'pnpm test' }, withBypassId).answers).toEqual(['deny', 'allow_once'])
   })
 
+  it('keeps globs and version numbers at the start of a plan line', () => {
+    const plan = { markdown: '*.log\n3.11\n1. Step\n* Next', previous: null }
+    const shown = card({ toolKind: 'switch_mode' }, { ...permission, plan })
+    expect(shown.lines).toEqual(['*.log', '3.11', 'Step', 'Next'])
+    expect(shown.answers).toContain('allow_once')
+  })
+
   it('blocks long plans from approval and checks plan versions in mayStillAnswer', () => {
     const planPerm = (markdown: string, previous: string | null = null): PendingPermission => ({
       requestId: 'plan-1',
@@ -801,6 +943,79 @@ describe('a request on the island', () => {
     }
   })
 
+  it('keeps choice descriptions and sends only distinguishable options', () => {
+    const ask = (label: string, second = 'Staging') =>
+      pending(
+        {},
+        {
+          requestId: 'choose',
+          options: [],
+          questions: [
+            {
+              header: 'Target',
+              question: 'Which project?\n请选择',
+              multiSelect: false,
+              allowsText: false,
+              secret: false,
+              options: [
+                { label, description: 'Production' },
+                { label, description: second },
+              ],
+            },
+          ],
+        },
+      )
+    const { card, sent } = build(ask('App'))
+    expect(card.lines.join(' ')).toContain('Production')
+    expect(card.lines.join(' ')).toContain('Staging')
+    expect(card.options[1]!.label).toContain('Staging')
+    expect(sent.answers.get(card.options[1]!.id)?.params).toMatchObject({
+      answers: [{ question: 0, choices: [1] }],
+    })
+    expect(mayStillAnswer(sent, card.options[1]!.id, ask('App', 'Test'))).toBe(false)
+    for (const request of [
+      ask('App', 'Production'),
+      ask('a'.repeat(301)),
+      ask('项目'.repeat(60)),
+    ]) {
+      expect(build(request).card.kind).toBe('kettu')
+      expect(build(request).sent.answers.size).toBe(0)
+    }
+  })
+
+  it('keeps the full question and choice details on scrollable cards', () => {
+    const question = 'Details '.repeat(46) + 'Choose the project'
+    const description = 'Folder '.repeat(50) + '/staging'
+    const ask = pending(
+      {},
+      {
+        requestId: 'project',
+        options: [],
+        questions: [
+          {
+            header: 'Project',
+            question,
+            multiSelect: false,
+            allowsText: false,
+            secret: false,
+            options: [
+              { label: 'A', description },
+              { label: 'B', description: 'Production' },
+            ],
+          },
+        ],
+      },
+    )
+    const { card, sent } = build(ask, true)
+    expect(card.lines).toEqual([question, 'A · ' + description, 'B · Production'])
+    expect(card.whole).toBeTruthy()
+    expect(card.options).toHaveLength(2)
+    expect(sent.answers.get(card.options[1]!.id)?.params).toMatchObject({
+      answers: [{ question: 0, choices: [1] }],
+    })
+    expect(build(ask).card.options).toHaveLength(2)
+  })
+
   it('keeps question choices available when island approvals are off', () => {
     const question = pending(
       {},
@@ -822,6 +1037,43 @@ describe('a request on the island', () => {
     const { card, sent } = build(question, false, false)
     expect(card.options.map((o) => o.label)).toEqual(['Blue', 'Green'])
     expect(sent.answers.size).toBe(2)
+  })
+
+  it.each([undefined, 'work'])('checks app identity and path for session %s', (workSessionId) => {
+    const app = (appPath: string, appId = 'example') =>
+      pendingRequest({
+        kind: 'computer_app',
+        id: 'e1',
+        requestId: 1,
+        appName: 'Example',
+        appId,
+        appPath,
+        workSessionId,
+        decision: null,
+        after: null,
+      })!
+    const a = app('/work/Example')
+    const { card, sent } = build(a)
+    expect(card.lines).toContain('/work/Example')
+    expect(card.options).toHaveLength(3)
+    const always = card.options[1]!.id
+    expect(mayStillAnswer(sent, always, a)).toBe(true)
+    expect(mayStillAnswer(sent, always, app('/other/Example'))).toBe(false)
+    expect(mayStillAnswer(sent, always, app('/work/Example', 'other'))).toBe(false)
+    expect(build(app('/other/Example')).sent.answers.has(always)).toBe(false)
+    const longPath = '/' + 'x'.repeat(300)
+    expect(build(app(longPath)).card.options.map((o) => o.style)).toEqual(['deny'])
+    const full = build(app(longPath), true)
+    expect(full.card.lines).toEqual(['Example', longPath])
+    expect(full.card.whole).toBeTruthy()
+    expect(full.card.options).toHaveLength(3)
+    const grant = full.card.options[1]!.id
+    expect(mayStillAnswer(full.sent, grant, app(longPath))).toBe(false)
+    expect(mayStillAnswer(full.sent, grant, app(longPath), full.card.whole)).toBe(true)
+    const byId = (appId: string) =>
+      build({ kind: 'app', entryId: 'e1', app: 'Example', appId, workSessionId })
+    const old = byId('one').card.options[0]!.id
+    expect(byId('two').sent.answers.has(old)).toBe(false)
   })
 
   it('checks origin and app cards for hidden characters and validates mayStillAnswer', () => {
@@ -1354,7 +1606,11 @@ describe('fresh re-verification before allowing on the island', () => {
       const island = await runningMutable(() => entry)
       try {
         const drawn = island.card()
-        expect(drawn.lines).toEqual(['pnpm test'])
+        if (source === 'remote Bot') {
+          expect(drawn.lines).toEqual([expect.stringContaining('Mac'), 'pnpm test'])
+        } else {
+          expect(drawn.lines).toEqual(['pnpm test'])
+        }
         const once = drawn.options.find((o) => o.style === 'allow_once')!.id
         entry = mappedCommand(source, { cwd: '/other' })
         const response = await island.answerRaw('changed', once)
@@ -1461,28 +1717,46 @@ describe('fresh re-verification before allowing on the island', () => {
     ],
   }
 
-  it('keeps a local Codex command eligible on the island and in Overview', async () => {
+  it('keeps the one-time option for local Codex commands on the island and in Inbox', async () => {
     const entry = mappedCommand('Codex', codexApproval)
     expect.soft(entry.commandInput).toBeUndefined()
     expect(entry.rawInput).toBe('touch a.txt')
-    // The renderer is a separate TypeScript project. Exercise its safe-command gate here too.
+    // The renderer is a separate TypeScript project. Check its individual request projection.
     const { entryToInboxItem } = await vi.importActual<{
       entryToInboxItem(
         tool: ToolEntry,
         summary: SessionSummary,
         now: number,
-      ): { batchOptions: { allowOnceId: string } | null } | null
-    }>('@renderer/features/overview/inbox-model')
+      ): { entry: ToolEntry } | null
+    }>('@renderer/features/inbox/requests-model')
     if (entry.kind !== 'tool' || !entry.permission) throw new Error('Expected a Codex command')
     const risky = riskyRequest(entry.toolKind, entry.rawInput)
     const tool = { ...entry, permission: { ...entry.permission, risky } }
-    expect.soft(entryToInboxItem(tool, session, NOW)?.batchOptions?.allowOnceId).toBe('allow_once')
+    const item = entryToInboxItem(tool, session, NOW)
+    expect.soft(item).toMatchObject({
+      sessionId: session.id,
+      hostId: null,
+      requestKind: 'permission',
+      risk: 'safe',
+      title: 'touch a.txt',
+      monoTitle: true,
+    })
+    const singleUse = item?.entry.permission?.options.filter((o) => o.kind === 'allow_once')
+    expect.soft(singleUse?.map((o) => o.id)).toEqual(['allow_once'])
+    expect
+      .soft(item?.entry.permission?.options)
+      .toContainEqual(expect.objectContaining({ id: 'cancel', kind: 'reject_once' }))
     const island = await runningMutable(() => entry)
     try {
       const once = island.card().options.find((o) => o.style === 'allow_once')
       expect(once).toBeDefined()
       await island.answerRaw('allow', once!.id)
       expect(island.responded).toHaveBeenCalledTimes(1)
+      expect(island.responded).toHaveBeenCalledWith({
+        sessionId: session.id,
+        requestId: entry.permission.requestId,
+        optionId: 'allow_once',
+      })
     } finally {
       island.quit()
     }
@@ -2112,7 +2386,14 @@ describe('fresh re-verification before allowing on the island', () => {
       })
       expect(island.responded).not.toHaveBeenCalled()
       island.setRequestsHandler(() => new Promise(() => {}))
-      expect(await island.answerRaw('allow', 'session')).toBeUndefined()
+      if (method === 'computer.answerApp') {
+        // An older host supplies an app id even without an executable path.
+        expect(await island.answerRaw('unbound', 'session')).toMatchObject({ result: 'failed' })
+        const option = island.card().options.find(({ id }) => id.startsWith('session:'))!
+        expect(await island.answerRaw('allow', option.id)).toBeUndefined()
+      } else {
+        expect(await island.answerRaw('allow', 'session')).toBeUndefined()
+      }
       expect(await island.answerRaw('deny', 'deny')).toMatchObject({ result: 'answered' })
       await vi.advanceTimersByTimeAsync(3_100)
       expect(island.responded.mock.calls).toEqual([

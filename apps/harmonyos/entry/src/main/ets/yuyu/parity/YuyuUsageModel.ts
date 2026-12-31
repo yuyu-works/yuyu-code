@@ -143,8 +143,9 @@ export function usageBoard(input: UsageInput, hostId: string, agent: string, now
   if (state === null || state.hosts.length !== ids.length || state.hosts.some(host => !ids.includes(host.id))) {
     return board;
   }
-  board.accounts = input.limits.cards.filter(card => !usageLimitsBalanceOnly(card));
-  board.balances = input.limits.cards.filter(usageLimitsBalanceOnly);
+  // A DevEco credit balance belongs to a signed-in agent and still opens its account.
+  board.accounts = input.limits.cards.filter(card => !!card.signInLabel || !usageLimitsBalanceOnly(card));
+  board.balances = input.limits.cards.filter(card => !card.signInLabel && usageLimitsBalanceOnly(card));
   board.external = input.limits.external ?? [];
   board.unreported = input.limits.unreported;
   board.fullest = usageLimitsFullest(board.accounts, now);

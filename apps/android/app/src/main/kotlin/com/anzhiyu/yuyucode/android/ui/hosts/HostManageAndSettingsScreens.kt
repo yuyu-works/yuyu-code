@@ -281,6 +281,7 @@ import com.anzhiyu.yuyucode.kit.model.SubmittedReport
 import com.anzhiyu.yuyucode.kit.model.UpdateConfirmationAction
 import com.anzhiyu.yuyucode.kit.model.UsageStatus
 import com.anzhiyu.yuyucode.kit.model.UserForwardsStatus
+import com.anzhiyu.yuyucode.kit.model.WorkflowHostCapabilities
 import com.anzhiyu.yuyucode.kit.model.WorkflowSettings
 import com.anzhiyu.yuyucode.android.ui.usage.PlanDivider
 import com.anzhiyu.yuyucode.android.ui.usage.PlanLinkRow
@@ -5870,14 +5871,19 @@ private fun MemorySearchBar(
 }
 
 @Composable
-private fun MemoryScopeChip(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun MemoryScopeChip(
+    label: String,
+    selected: Boolean,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
     val colors = Palette.colors
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(999.dp))
             .background(if (selected) colors.primaryBg else colors.card)
             .border(0.5.dp, if (selected) colors.control else colors.line, RoundedCornerShape(999.dp))
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 7.dp),
     ) {
         Text(
@@ -7717,6 +7723,8 @@ fun AgentDetailScreen(
     var apiBaseUrlInput by remember(host.id, agentId) { mutableStateOf("") }
     var apiModelInput by remember(host.id, agentId) { mutableStateOf("") }
     var compactAllDraft by remember(host.id, agentId) { mutableStateOf("") }
+    var agyCompactDraft by remember(host.id, agentId) { mutableStateOf("") }
+    var fallbackHostVersion by remember(host.id) { mutableStateOf<String?>(null) }
     var providerKeyTarget by remember(host.id, agentId) { mutableStateOf<AgentProvider?>(null) }
     var providerKeyDraft by remember(host.id, agentId) { mutableStateOf("") }
 
@@ -7744,12 +7752,20 @@ fun AgentDetailScreen(
             agent = found
             val cfg = host.refreshHostSettings() ?: host.client.hostSettings()
             settings = cfg
+            if (host.state.value.effectiveVersion.isNullOrBlank()) {
+                fallbackHostVersion = runCatching { host.client.hostDetails().version }.getOrNull()
+            }
             if (found != null) {
                 nameDraft = found.name
                 val hId = found.harnessId ?: found.id
                 binaryDraft = found.binaryOverride ?: cfg.agents[hId]?.binaryPath.orEmpty()
                 compact = runCatching { host.client.autoCompact(agentId) }.getOrNull()
                 compactAllDraft = compact?.all?.toString().orEmpty()
+                val agyThreshold = cfg.agents["antigravity"]?.autoCompactThreshold
+                agyCompactDraft = when (agyThreshold) {
+                    is HostSettings.Harness.AutoCompactThreshold.Percent -> agyThreshold.percent.toString()
+                    else -> ""
+                }
                 if (hId.contains("claude", ignoreCase = true)) {
                     claude = runCatching { host.client.claudeSettings(agentId) }.getOrNull()
                 }
@@ -8642,6 +8658,187 @@ fun AgentDetailScreen(
                                             }.onFailure { error = it.message }
                                         }
                                     },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Post-turn threshold auto-compaction for Google Antigravity (stored in host settings).
+                val isAntigravity = harnessId == "antigravity" || a.id.substringBefore('~') == "antigravity"
+                val stored = settings?.agents?.get("antigravity")?.autoCompactThreshold
+                if (compact == null && isAntigravity && HostSettings.Harness.AutoCompactThreshold.isSupportedByHost(
+                        hostVersion = hostUi.effectiveVersion?.takeIf { it.isNotBlank() } ?: fallbackHostVersion,
+                        currentValue = stored,
+                        minimumVersion = WorkflowHostCapabilities.SINCE_KETTU_0_1_109,
+                    )
+                ) {
+                    item {
+                        val canEdit = host.isOnline && settings != null && !busy
+                        val currentLabel = when (stored) {
+                            null -> YuyuStrings.tf(
+                                "%lld%% (default)",
+                                HostSettings.Harness.AutoCompactThreshold.DEFAULT_PERCENT,
+                            )
+                            HostSettings.Harness.AutoCompactThreshold.Off -> YuyuStrings.t("Off")
+                            is HostSettings.Harness.AutoCompactThreshold.Percent -> "${stored.percent}%"
+                        }
+
+                        fun saveAntigravityThreshold(next: HostSettings.Harness.AutoCompactThreshold?) {
+                            if (!canEdit) return
+                            busy = true
+                            error = null
+                            scope.launch {
+                                runCatching {
+                                    val updated = host.saveAntigravityThreshold(next)
+                                    settings = updated
+                                    val saved = updated.agents["antigravity"]?.autoCompactThreshold
+                                    agyCompactDraft = when (saved) {
+                                        is HostSettings.Harness.AutoCompactThreshold.Percent -> saved.percent.toString()
+                                        else -> ""
+                                    }
+                                    app.showToast(YuyuStrings.t("Auto-compact saved"))
+                                }.onFailure { err ->
+                                    error = err.message ?: YuyuStrings.t("Could not save setting")
+                                }
+                                busy = false
+                            }
+                        }
+
+                        YuyuSectionHeader(title = YuyuStrings.t("Auto-compact at"))
+                        Spacer(Modifier.height(4.dp))
+                        YuyuCard(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = YuyuStrings.t("Current threshold"),
+                                    style = YuyuType.facts,
+                                    color = colors.ink2,
+                                )
+                                YuyuTag(
+                                    text = currentLabel,
+                                    color = if (stored == HostSettings.Harness.AutoCompactThreshold.Off) {
+                                        colors.ink3
+                                    } else {
+                                        colors.primaryInk
+                                    },
+                                    background = if (stored == HostSettings.Harness.AutoCompactThreshold.Off) {
+                                        colors.subtle
+                                    } else {
+                                        colors.primaryBg
+                                    },
+                                )
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = YuyuStrings.t(
+                                    "Automatically compact Google Antigravity sessions after a turn once context usage reaches this percentage (default 85%; choose Off to disable). Independent of agy's built-in compaction and the Idle sessions switch.",
+                                ),
+                                style = YuyuType.facts,
+                                color = colors.ink3,
+                            )
+
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .alpha(if (canEdit) 1f else 0.5f),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                MemoryScopeChip(
+                                    label = YuyuStrings.t("Off"),
+                                    selected = stored == HostSettings.Harness.AutoCompactThreshold.Off,
+                                    enabled = canEdit,
+                                    onClick = {
+                                        if (stored != HostSettings.Harness.AutoCompactThreshold.Off) {
+                                            saveAntigravityThreshold(HostSettings.Harness.AutoCompactThreshold.Off)
+                                        }
+                                    },
+                                )
+                                HostSettings.Harness.AutoCompactThreshold.presetPercents.forEach { pct ->
+                                    val selected = when (stored) {
+                                        null -> pct == HostSettings.Harness.AutoCompactThreshold.DEFAULT_PERCENT
+                                        is HostSettings.Harness.AutoCompactThreshold.Percent -> stored.percent == pct
+                                        HostSettings.Harness.AutoCompactThreshold.Off -> false
+                                    }
+                                    MemoryScopeChip(
+                                        label = "$pct%",
+                                        selected = selected,
+                                        enabled = canEdit,
+                                        onClick = {
+                                            if (!selected) {
+                                                saveAntigravityThreshold(HostSettings.Harness.AutoCompactThreshold.Percent(pct))
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                text = YuyuStrings.tf(
+                                    "Unit: %@ (range %lld–%lld)",
+                                    localizedCompactUnit("percent"),
+                                    HostSettings.Harness.AutoCompactThreshold.MIN_PERCENT,
+                                    HostSettings.Harness.AutoCompactThreshold.MAX_PERCENT,
+                                ),
+                                style = YuyuType.facts,
+                                color = colors.ink3,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .alpha(if (canEdit) 1f else 0.5f),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                HostTextField(
+                                    value = agyCompactDraft,
+                                    onValueChange = { agyCompactDraft = it.filter { ch -> ch.isDigit() } },
+                                    placeholder = YuyuStrings.t("Custom percent (10–100, blank = 85% default)"),
+                                    mono = true,
+                                    enabled = canEdit,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                YuyuButton(
+                                    text = YuyuStrings.t("Save"),
+                                    compact = true,
+                                    enabled = canEdit,
+                                    onClick = {
+                                        val trimmed = agyCompactDraft.trim()
+                                        if (trimmed.isEmpty()) {
+                                            saveAntigravityThreshold(null)
+                                            return@YuyuButton
+                                        }
+                                        val num = trimmed.toIntOrNull()
+                                        if (num == null ||
+                                            num !in HostSettings.Harness.AutoCompactThreshold.MIN_PERCENT..HostSettings.Harness.AutoCompactThreshold.MAX_PERCENT
+                                        ) {
+                                            error = YuyuStrings.tf(
+                                                "Value must be between %lld and %lld",
+                                                HostSettings.Harness.AutoCompactThreshold.MIN_PERCENT,
+                                                HostSettings.Harness.AutoCompactThreshold.MAX_PERCENT,
+                                            )
+                                            return@YuyuButton
+                                        }
+                                        saveAntigravityThreshold(HostSettings.Harness.AutoCompactThreshold.Percent(num))
+                                    },
+                                )
+                            }
+
+                            if (stored != null) {
+                                Spacer(Modifier.height(6.dp))
+                                YuyuButton(
+                                    text = YuyuStrings.t("Reset to default"),
+                                    style = YuyuButtonStyle.Ghost,
+                                    compact = true,
+                                    enabled = canEdit,
+                                    onClick = { saveAntigravityThreshold(null) },
                                 )
                             }
                         }
@@ -9663,7 +9860,7 @@ private fun HostSettingsHostContent(
                                     val nextIdle = idle.copy(release = mode)
                                     savePatch(
                                         key = "idleSessions",
-                                        patch = HostSettingsPatch().idleSessions(nextIdle),
+                                        patch = HostSettingsPatch().idleSessions(nextIdle, includeCompaction = false),
                                         optimistic = { cur -> cur.copy(idleSessions = nextIdle) },
                                     )
                                 },
@@ -9690,8 +9887,149 @@ private fun HostSettingsHostContent(
                                                 val nextIdle = idle.copy(outOfView = m)
                                                 savePatch(
                                                     key = "idleSessions",
-                                                    patch = HostSettingsPatch().idleSessions(nextIdle),
+                                                    patch = HostSettingsPatch().idleSessions(nextIdle, includeCompaction = false),
                                                     optimistic = { cur -> cur.copy(idleSessions = nextIdle) },
+                                                )
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Idle session auto-compaction (gated on host support).
+                            idle.compact?.takeIf { idle.supportsIdleCompaction }?.let { compactOn ->
+                                Spacer(Modifier.height(12.dp))
+                                HostCardDivider(startIndent = 0.dp)
+                                Spacer(Modifier.height(12.dp))
+                                HostSwitchRow(
+                                    title = YuyuStrings.t("Compact context while idle"),
+                                    subtitle = YuyuStrings.t(
+                                        "Automatically compact idle sessions before their prompt cache expires to trim context without cold-cache resend costs.",
+                                    ),
+                                    checked = compactOn,
+                                    enabled = isOnline,
+                                    onCheckedChange = { on ->
+                                        savePatch(
+                                            key = "idleSessions.compact",
+                                            patch = HostSettingsPatch().idleCompact(on),
+                                            optimistic = { cur ->
+                                                cur.copy(idleSessions = cur.idleSessions?.copy(compact = on))
+                                            },
+                                        )
+                                    },
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = YuyuStrings.t(
+                                        "Currently supported for Claude Code (1-hour prompt caches by default; 5-minute short caches are skipped unless enabled below). Google Antigravity threshold auto-compaction is configured on its own agent page and is unaffected.",
+                                    ),
+                                    style = YuyuType.facts,
+                                    color = colors.ink3,
+                                )
+
+                                if (compactOn) {
+                                    idle.compactMinPercent?.let { minPercent ->
+                                        Spacer(Modifier.height(12.dp))
+                                        Text(
+                                            text = YuyuStrings.t("Minimum context usage"),
+                                            style = YuyuType.facts,
+                                            color = colors.ink2,
+                                        )
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(
+                                            text = YuyuStrings.t(
+                                                "Only compact idle sessions once context usage reaches this percentage of the window.",
+                                            ),
+                                            style = YuyuType.facts,
+                                            color = colors.ink3,
+                                        )
+                                        Spacer(Modifier.height(6.dp))
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .horizontalScroll(rememberScrollState())
+                                                .alpha(if (isOnline) 1f else 0.5f),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            HostSettings.IdleSessions.compactMinPercents.forEach { pct ->
+                                                MemoryScopeChip(
+                                                    label = "$pct%",
+                                                    selected = minPercent == pct,
+                                                    enabled = isOnline,
+                                                    onClick = {
+                                                        if (!isOnline || minPercent == pct) return@MemoryScopeChip
+                                                        savePatch(
+                                                            key = "idleSessions.compactMinPercent",
+                                                            patch = HostSettingsPatch().idleCompactMinPercent(pct),
+                                                            optimistic = { cur ->
+                                                                cur.copy(idleSessions = cur.idleSessions?.copy(compactMinPercent = pct))
+                                                            },
+                                                        )
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    idle.compactLeadMinutes?.let { leadMinutes ->
+                                        Spacer(Modifier.height(12.dp))
+                                        Text(
+                                            text = YuyuStrings.t("Compact before cache expires"),
+                                            style = YuyuType.facts,
+                                            color = colors.ink2,
+                                        )
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(
+                                            text = YuyuStrings.t(
+                                                "How early before prompt cache expiration to run idle compaction.",
+                                            ),
+                                            style = YuyuType.facts,
+                                            color = colors.ink3,
+                                        )
+                                        Spacer(Modifier.height(6.dp))
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .horizontalScroll(rememberScrollState())
+                                                .alpha(if (isOnline) 1f else 0.5f),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            HostSettings.IdleSessions.compactLeadMinutesOptions.forEach { mins ->
+                                                MemoryScopeChip(
+                                                    label = YuyuStrings.tf("%lld min", mins),
+                                                    selected = leadMinutes == mins,
+                                                    enabled = isOnline,
+                                                    onClick = {
+                                                        if (!isOnline || leadMinutes == mins) return@MemoryScopeChip
+                                                        savePatch(
+                                                            key = "idleSessions.compactLeadMinutes",
+                                                            patch = HostSettingsPatch().idleCompactLeadMinutes(mins),
+                                                            optimistic = { cur ->
+                                                                cur.copy(idleSessions = cur.idleSessions?.copy(compactLeadMinutes = mins))
+                                                            },
+                                                        )
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    idle.compactShortCache?.let { shortCache ->
+                                        Spacer(Modifier.height(12.dp))
+                                        HostSwitchRow(
+                                            title = YuyuStrings.t("Include 5-minute short caches"),
+                                            subtitle = YuyuStrings.t(
+                                                "Also compact sessions using a 5-minute prompt cache. Off by default because short caches expire quickly.",
+                                            ),
+                                            checked = shortCache,
+                                            enabled = isOnline,
+                                            onCheckedChange = { on ->
+                                                savePatch(
+                                                    key = "idleSessions.compactShortCache",
+                                                    patch = HostSettingsPatch().idleCompactShortCache(on),
+                                                    optimistic = { cur ->
+                                                        cur.copy(idleSessions = cur.idleSessions?.copy(compactShortCache = on))
+                                                    },
                                                 )
                                             },
                                         )
