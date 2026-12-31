@@ -211,7 +211,11 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
   /// Invalidate decodes without cancelling a pending display selection or a wake.
   public mutating func screenLocked(afterSeq: Int? = nil) {
     hostLocked = true
-    if let afterSeq { self.afterSeq = max(self.afterSeq ?? 0, afterSeq) }
+    if let afterSeq {
+      self.afterSeq = max(self.afterSeq ?? 0, afterSeq)
+      // A sequenced lock means the display woke. Still-sleeping hosts immediately say so again.
+      if unavailable == .displayAsleep { unavailable = nil }
+    }
     generation &+= 1
     coveredUntilPicture = true
     awaitingFrame = true
