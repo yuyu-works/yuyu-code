@@ -484,6 +484,7 @@ export class MigrationService {
       const source = inspected.botSource
       const plan = withoutUnreadWorkspaces(inspected.plan, source)
       const summary = await this.buildSummary(plan)
+      summary.botMemoriesCount -= source?.continuations?.size ?? 0
       const offlineHandle =
         source && plan.bots.some((bot) => needsOfflinePackage(bot) || bot.memories.length > 0)
           ? this.rememberOfflineSource(source)
@@ -777,6 +778,20 @@ export class MigrationService {
     }
     let restored = false
     try {
+      // Rejoin only boundaries recorded by this preview. Parse the header and split the
+      // body once per original file, so numbering and descriptions span all its parts.
+      if (source.continuations?.size) {
+        for (const bot of waiting) {
+          const files: MigratedBotMemory[] = []
+          for (const [index, item] of bot.memories.entries()) {
+            const previous = files.at(-1)
+            if (previous?.filename === item.filename && source.continuations.has(index)) {
+              previous.content += item.content
+            } else files.push({ ...item })
+          }
+          bot.memories = files
+        }
+      }
       return await this.applyPlan(plan, options, {
         path: source.path,
         onRestored: () => {

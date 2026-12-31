@@ -2408,6 +2408,48 @@ describe('a Bot memory too long for one entry', () => {
     expect(bodies.join('\n')).toBe(facts(100))
   })
 
+  it('keeps a file past the preview limit intact in both folders and archives', async () => {
+    const dir = await realpath(await makeTempDir())
+    const folder = await botFolder(dir, 'large', {})
+    const header = '---\ntitle: Kept\ndescription: As it was\nagent: null\nsession: null\n---\n'
+    const body = 'a'.repeat(199_999 - header.length) + '😀last word'
+    const content = header + body
+    await writeFile(path.join(folder, 'MEMORY.md'), content)
+    const zip = new JSZip()
+    zip.file('ROLE.md', '# Helper')
+    zip.file('memory/large.md', content)
+    const archive = path.join(dir, 'large.zip')
+    await writeFile(archive, await zip.generateAsync({ type: 'nodebuffer' }))
+    for (const targetPath of [folder, archive]) {
+      const drafts: MemoryDraft[] = []
+      const { service } = testService(dir, {
+        saveBotMemory: async (_scope, _id, draft) => {
+          drafts.push(draft)
+          return {}
+        },
+      })
+      const preview = await service.inspectOffline({ scanId: 'large', targetPath })
+      expect(preview.summary.botMemoriesCount).toBe(1)
+      const parts = preview.plan.bots[0]!.memories.map((item) => item.content)
+      expect(parts).toEqual([content.slice(0, 199_999), '😀last word'])
+      const receipt = await service.apply({ ...preview, options: BOTS_ONLY })
+      expect(receipt.warnings).toEqual([])
+      expect(drafts.map((draft) => draft.body).join('')).toBe(body)
+      expect(drafts.every((draft) => draft.description === 'As it was')).toBe(true)
+      expect(drafts.at(-1)?.title).toBe('Kept (25)')
+    }
+  })
+
+  it('scans an entire memory before forming preview parts', async () => {
+    const dir = await realpath(await makeTempDir())
+    const folder = await botFolder(dir, 'large', {})
+    const body = 'a'.repeat(199_990) + ' ' + FAKE_GITHUB_TOKEN
+    await writeFile(path.join(folder, 'MEMORY.md'), body)
+    const { plan } = await inspectOfflineMigrationTarget(folder)
+    expect(plan.bots[0]!.memories).toEqual([])
+    expect(plan.skipped).toContainEqual(expect.objectContaining({ category: 'secret-memory' }))
+  })
+
   it('applies a repeated confirmation of the same Bot preview only once', async () => {
     const folder = await botFolder(await realpath(await makeTempDir()), 'repeat', {})
     await writeFile(path.join(folder, 'MEMORY.md'), 'a'.repeat(8_001))
