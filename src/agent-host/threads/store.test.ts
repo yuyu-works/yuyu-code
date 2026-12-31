@@ -702,11 +702,13 @@ describe('Transferable 零拷贝辅助与大线程/Blob 回传', () => {
       directDb.close()
     }
 
-    // 破坏大线程中的一条 JSON，确认 raw UTF-8 路径同样返回 null（与旧逻辑一致）。
+    // Force malformed plaintext even if this row was originally stored as a binary frame.
     const rawSql = new DatabaseSync(file)
     try {
       rawSql
-        .prepare("UPDATE entries SET json = '{broken-json' WHERE session_id = ? AND pos = 5")
+        .prepare(
+          "UPDATE entries SET json = '{broken-json', json_zstd = NULL WHERE session_id = ? AND pos = 5",
+        )
         .run('big-session')
     } finally {
       rawSql.close()

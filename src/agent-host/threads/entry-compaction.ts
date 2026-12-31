@@ -1,6 +1,6 @@
 // One bounded sweep of the primary key, including rows that never qualify for compression.
 // Never skip ahead by filtering in WHERE: a long run of small entries must yield too.
-import type { DatabaseSync, StatementSync } from 'node:sqlite'
+import type { DatabaseSync, SQLOutputValue, StatementSync } from 'node:sqlite'
 import type { ThreadEntry } from '@shared/thread'
 import { transaction } from '../sqlite'
 import {
@@ -70,6 +70,34 @@ function parseEntry(raw: string, id: unknown, kind: unknown): Record<string, unk
   }
 }
 
+interface Rewrite {
+  sessionId: string
+  pos: number
+  source: string
+  data: Uint8Array
+}
+
+function prepareRewrite(row: Record<string, SQLOutputValue>, updates: Rewrite[]): number {
+  const source = row.source
+  if (typeof source !== 'string') return 0
+  const raw = decodeStoredEntryJson(source, MAX_ROW_BYTES)
+  if (!raw) return SLICE_BYTES
+  const size = Buffer.byteLength(raw)
+  if (size < ENTRY_ZSTD_MIN_BYTES) return size
+  const entry = parseEntry(raw, row.entry_id, row.kind)
+  if (!entry) return size
+  const { jsonZstd } = encodeStoredEntry(entry, raw, { format: 'zstd' })
+  if (jsonZstd && jsonZstd.length <= Buffer.byteLength(source) * ENTRY_COMPRESS_MAX_RATIO) {
+    updates.push({
+      sessionId: String(row.session_id),
+      pos: Number(row.pos),
+      source,
+      data: jsonZstd,
+    })
+  }
+  return size
+}
+
 export function compactEntryBatch(
   db: DatabaseSync,
   sql: Statements,
@@ -86,33 +114,22 @@ export function compactEntryBatch(
         CASE WHEN kind IN ('tool', 'thought', 'agent') AND json_zstd IS NULL
           AND octet_length(json) BETWEEN 1 AND ? THEN json END AS source
       FROM entries WHERE (session_id, pos) > (?, ?) ORDER BY session_id, pos LIMIT ?`)
-    const updates: { id: string; pos: number; source: string; data: Uint8Array }[] = []
+    const updates: Rewrite[] = []
     let bytes = 0
     let exhausted = true
     for (const row of scan.iterate(MAX_ROW_BYTES, state.sessionId, state.pos, limit)) {
-      if (bytes >= SLICE_BYTES || (state.scanned > before && performance.now() - start >= SLICE_MS)) {
-        exhausted = false
-        break
-      }
       state.sessionId = String(row.session_id)
       state.pos = Number(row.pos)
       state.scanned++
-      if (typeof row.source !== 'string') continue
-      const raw = decodeStoredEntryJson(row.source, MAX_ROW_BYTES)
-      if (!raw) continue
-      const size = Buffer.byteLength(raw)
-      bytes += size
-      if (size < ENTRY_ZSTD_MIN_BYTES) continue
-      const entry = parseEntry(raw, row.entry_id, row.kind)
-      if (!entry) continue
-      const { jsonZstd } = encodeStoredEntry(entry, raw, { format: 'zstd' })
-      if (!jsonZstd || jsonZstd.length > Buffer.byteLength(row.source) * ENTRY_COMPRESS_MAX_RATIO)
-        continue
-      updates.push({ id: state.sessionId, pos: state.pos, source: row.source, data: jsonZstd })
+      bytes += prepareRewrite(row, updates)
+      if (bytes >= SLICE_BYTES || performance.now() - start >= SLICE_MS) {
+        exhausted = false
+        break
+      }
     }
     // Finish the SELECT first. Changing a WITHOUT ROWID b-tree while iterating it can skip rows.
-    for (const { id, pos, source, data } of updates) {
-      if (sql.updateEntryExact.run('', data, id, pos, source, null).changes) {
+    for (const { sessionId, pos, source, data } of updates) {
+      if (sql.updateEntryExact.run('', data, sessionId, pos, source, null).changes) {
         state.compressed++
         state.storedBytesSaved += Buffer.byteLength(source) - data.length
       }
@@ -134,12 +151,21 @@ export function restoreEntryJson(
 ): boolean {
   return transaction(db, () => {
     const row = db
-      .prepare('SELECT pos, kind, json, json_zstd FROM entries WHERE session_id = ? AND entry_id = ?')
+      .prepare(
+        'SELECT pos, kind, json, json_zstd FROM entries WHERE session_id = ? AND entry_id = ?',
+      )
       .get(sessionId, entryId)
     if (!row || row.json !== '' || !(row.json_zstd instanceof Uint8Array)) return false
     const raw = decodeStoredEntryRow('', row.json_zstd)
     if (!raw || !parseEntry(raw, entryId, row.kind)) return false
-    const result = sql.updateEntryExact.run(raw, null, sessionId, Number(row.pos), '', row.json_zstd)
+    const result = sql.updateEntryExact.run(
+      raw,
+      null,
+      sessionId,
+      Number(row.pos),
+      '',
+      row.json_zstd,
+    )
     return Number(result.changes) === 1
   })
 }

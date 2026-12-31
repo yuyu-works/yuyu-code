@@ -101,6 +101,39 @@ describe('lossless entry compaction', () => {
     expect(rows()).toEqual(after)
   })
 
+  it('keeps page boundaries, history and search stable for a reader open during a rewrite', async () => {
+    const { legacy, file } = fixture()
+    const entries = Array.from({ length: 75 }, (_, pos) => {
+      const id = String(pos)
+      const entry: ThreadEntry =
+        pos % 5 === 0
+          ? { kind: 'user', id, content: [{ type: 'text', text: id }] }
+          : reply(id, pos % 2 ? 500 : 5000)
+      return { entry, pos }
+    })
+    legacy.write('s', { head, entries })
+    const reader = ThreadDb.openReader(file, () => {})
+    close.push(() => reader.close())
+    function snapshot() {
+      const latest = reader.page('s', null)!
+      expect(latest.older).not.toBeNull()
+      return {
+        latest,
+        older: reader.page('s', latest.older),
+        window: reader.pageWindow('s', 70, { from: 55 }),
+        history: reader.history('s', null, 3),
+        messages: reader.messagesIn('s', 0, entries.length),
+        outputs: reader.outputs('s'),
+        outline: reader.outline('s'),
+      }
+    }
+    const before = snapshot()
+    await runWriter(file)
+    expect(snapshot()).toEqual(before)
+    expect(reader.load('s')?.entries).toEqual(entries)
+    expect(reader.restoreEntryJson('s', '1')).toBe(false)
+  })
+
   it('isolates an unreadable frame without persisting the warning over the original row', () => {
     const { legacy, raw, rows } = fixture()
     const entries = [reply('a'), reply('b'), reply('c')].map((entry, pos) => ({ entry, pos }))
@@ -125,6 +158,19 @@ describe('lossless entry compaction', () => {
 })
 
 describe('resumable entry rewrites', () => {
+  it('bounds the scan even when no rows qualify and yields after one large entry', () => {
+    const { legacy, file } = fixture()
+    const messages = [reply('a', 5), reply('b', 10), reply('c', 150_000), reply('d', 120_000)]
+    legacy.write('s', { head, entries: messages.map((entry, pos) => ({ entry, pos })) })
+    const db = ThreadDb.open(file, () => {}, Date.now, null, { entryFormat: 'zstd' })
+    close.push(() => db.close())
+    expect(db.compactEntryBatch(1)).toMatchObject({ pos: 0, compressed: 0 })
+    expect(db.compactEntryBatch(1)).toMatchObject({ pos: 1, compressed: 0 })
+    expect(db.compactEntryBatch(16)).toMatchObject({ pos: 2, compressed: 1, status: 'running' })
+    expect(db.compactEntryBatch(16)).toMatchObject({ pos: 3, compressed: 2 })
+    expect(db.page('s', null)?.entries).toEqual(messages)
+  })
+
   it('yields behind a pinned WAL and resumes without needing a restart', async () => {
     const { legacy, raw, rows, file } = fixture()
     legacy.write('s', { head, entries: [{ pos: 0, entry: reply('a') }] })
@@ -138,6 +184,13 @@ describe('resumable entry rewrites', () => {
       blobs: [{ hash: 'b'.repeat(64), mime: 'image/png', data: Buffer.alloc(9 * 1024 * 1024) }],
     })
     expect(db.foldWal()).toBe(false)
+    const blocked = Promise.withResolvers<void>()
+    const fold = db.foldWal.bind(db)
+    db.foldWal = () => {
+      const folded = fold()
+      if (!folded) blocked.resolve()
+      return folded
+    }
     const { promise, resolve } = Promise.withResolvers<void>()
     const compactor = new DiffCompactor(db, () => {}, {
       startDelayMs: 0,
@@ -147,7 +200,7 @@ describe('resumable entry rewrites', () => {
     })
     close.push(() => compactor.stop())
     compactor.start()
-    await new Promise((resume) => setTimeout(resume, 30))
+    await blocked.promise
     expect(db.maintenanceGet(ENTRY_COMPACTION_KEY)).toBeNull()
     raw.exec('COMMIT')
     await promise
@@ -216,7 +269,10 @@ describe('resumable entry rewrites', () => {
     }
     legacy.write('s', {
       head,
-      entries: [image, reply('bad'), reply('huge', 1_000_000)].map((entry, pos) => ({ entry, pos })),
+      entries: [image, reply('bad'), reply('huge', 1_000_000)].map((entry, pos) => ({
+        entry,
+        pos,
+      })),
       setAside: [{ pos: 4, entry: { ...image, id: 'aside' } }],
       blobs: [{ hash, mime: 'image/png', data: Uint8Array.of(1, 2, 3) }],
     })
