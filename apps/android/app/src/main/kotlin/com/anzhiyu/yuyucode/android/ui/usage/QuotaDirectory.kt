@@ -188,6 +188,15 @@ internal fun AccountSearch(
 internal fun accountSearchHint(count: Int) =
     words(CountForms.english("Search %lld {account|accounts}", count), "搜 $count 个账号")
 
+private fun recoveryHeading(slot: Int) = when (slot) {
+    0 -> words("Within 1 hour", "1 小时内恢复")
+    1 -> words("1–3 hours", "1–3 小时恢复")
+    2 -> words("Later today", "今天晚些恢复")
+    3 -> words("Tomorrow", "明天恢复")
+    4 -> words("In 2 days", "后天恢复")
+    else -> words("Later", "再往后恢复")
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 internal fun LazyListScope.quotaDirectory(
     app: AppModel, rows: List<AccountRow>, original: List<AccountRow>, state: QuotaListState, left: Boolean,
@@ -219,19 +228,27 @@ internal fun LazyListScope.quotaDirectory(
         }
     }
     var first = true
-    for (kind in pageKinds) {
-        if (current != "all" && current != kind) continue
-        val group = rows.filter { it.account.kind == kind }
-        if (group.isEmpty()) continue
+    fun heading(key: String, count: Int, title: () -> String) {
         val showSort = first
         first = false
-        item("section-$kind") {
+        item("section-$key") {
             Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, top = 12.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                CountHeading(kindLabel(kind), group.size, Modifier.weight(1f))
+                CountHeading(title(), count, Modifier.weight(1f))
                 if (showSort) QuotaOrder(state.sort, left, state::choose, app::setPlanLimitDisplayMode, showIcon = true)
             }
         }
+    }
+    if (current == "used" && (state.sort == QuotaSort.RISK || state.sort == QuotaSort.RESET)) {
+        for ((slot, group) in resetGroups(rows, now) { it.account }) {
+            heading("reset-$slot", group.size) { recoveryHeading(slot) }
+            entries(app, group, state, left, navigate)
+        }
+    } else for (kind in pageKinds) {
+        if (current != "all" && current != kind) continue
+        val group = rows.filter { it.account.kind == kind }
+        if (group.isEmpty()) continue
+        heading(kind, group.size) { kindLabel(kind) }
         if (kind == "used") item("when-ready") {
             SixPeriods(remember(accounts, now) { resetRows(accounts, now).map { it.total } }, false)
         }
