@@ -302,11 +302,13 @@ export function RemoteDesktopViewer({
         computer,
         undefined,
         hostId === null,
-        hostId === null ? undefined : window.kettu?.remoteDesktop?.soundPreference,
+        hostId === null || typeof window === 'undefined'
+          ? undefined
+          : window.kettu?.remoteDesktop?.soundPreference,
       ),
     [computer, hostId],
   )
-  const speaker = useSyncExternalStore(sound.subscribe, sound.snapshot)
+  const speaker = useSyncExternalStore(sound.subscribe, sound.snapshot, sound.snapshot)
   const [opus, setOpus] = useState(false)
   const offersAudio = !!session?.ownLane && session.capabilities.includes('audio.listen')
   useEffect(() => {
@@ -475,7 +477,8 @@ export function RemoteDesktopViewer({
     const img = new Image()
     img.onload = () => {
       if (cancelled || hasDrawnLiveFrameRef.current) return
-      if (useRemoteDesktopSessionsStore.getState().byKey[sessionKey]?.lastFrameDataUrl !== dataUrl) return
+      if (useRemoteDesktopSessionsStore.getState().byKey[sessionKey]?.lastFrameDataUrl !== dataUrl)
+        return
       const canvas = canvasRef.current
       if (!canvas) return
       const width = existing.resolution?.width || img.naturalWidth
