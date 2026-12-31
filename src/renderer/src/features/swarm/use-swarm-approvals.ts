@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
@@ -47,6 +47,7 @@ import { toolTitle } from '@renderer/lib/host-words'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { resolveMemberSessionId } from './swarm-model'
+import { subscribeSwarmCoordinator } from './use-swarm'
 
 interface MemberSessionBinding {
   memberName: string
@@ -220,6 +221,7 @@ function memberBindings(
   snapshot: SwarmSnapshot | null | undefined,
   byId: ReturnType<typeof useSessionsStore.getState>['byId'],
 ) {
+  const { replicas } = useThreadsStore.getState()
   const bindings = new Map<string, string | null>()
   const names = new Set<string>()
   const duplicates = new Set<string>()
@@ -227,7 +229,7 @@ function memberBindings(
     if (member.state === 'killed') continue
     if (names.has(member.name)) duplicates.add(member.name)
     names.add(member.name)
-    const id = resolveMemberSessionId(member, coordinatorId, byId)
+    const id = resolveMemberSessionId(member, coordinatorId, byId, replicas)
     if (id) bindings.set(id, bindings.has(id) ? null : member.name)
   }
   for (const [id, name] of bindings) {
@@ -250,15 +252,16 @@ export function useSwarmApprovals(
   const { t, i18n } = useTranslation('session')
 
   // Store flat `memberName\0sessionId` primitives so `useShallow` stays referentially stable.
-  const bindingPairs = useSessionsStore(
-    useShallow((s): string[] => {
-      if (!coordinatorSessionId) return []
-      const out: string[] = []
-      for (const [id, name] of memberBindings(coordinatorSessionId, snapshot, s.byId)) {
-        out.push(`${name}\0${id}`)
-      }
-      return out
-    }),
+  const readPairs = useShallow((s: ReturnType<typeof useSessionsStore.getState>): string[] => {
+    if (!coordinatorSessionId) return []
+    const out: string[] = []
+    for (const [id, name] of memberBindings(coordinatorSessionId, snapshot, s.byId)) {
+      out.push(`${name}\0${id}`)
+    }
+    return out
+  })
+  const bindingPairs = useSyncExternalStore(subscribeSwarmCoordinator, () =>
+    readPairs(useSessionsStore.getState()),
   )
 
   const memberSummaries = useSessionsStore(
@@ -348,14 +351,6 @@ export function useSwarmApprovals(
     for (let i = 0; i < waitingBindings.length; i++) {
       const binding = waitingBindings[i]!
       const bucket = buckets[i]
-      const membership = threadReplicaStates[i]?.session.subagent?.swarmMember
-      if (
-        membership &&
-        (membership.killed ||
-          membership.name !== binding.memberName ||
-          membership.coordinatorSessionId !== coordinatorSessionId)
-      )
-        continue
       const entries = reconcileWaitingEntries(
         bucket,
         threadReplicaStates[i],
@@ -389,7 +384,6 @@ export function useSwarmApprovals(
     }
     return out
   }, [
-    coordinatorSessionId,
     waitingBindings,
     buckets,
     versions,
@@ -430,14 +424,6 @@ function currentApproval(
   )
     return false
   const replica = replicas[sessionId]
-  const membership = replica?.state?.session.subagent?.swarmMember
-  if (
-    membership &&
-    (membership.killed ||
-      membership.name !== memberName ||
-      membership.coordinatorSessionId !== coordinatorId)
-  )
-    return false
   const inbox = useInboxRequestsStore.getState()
   const bucket = inbox.bySession[sessionId]
   const entry = reconcileWaitingEntries(

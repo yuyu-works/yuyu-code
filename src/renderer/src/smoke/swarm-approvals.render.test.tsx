@@ -303,6 +303,94 @@ describe('Swarm member approval binding', () => {
     ).toBe(WORKER_ID)
   })
 
+  function identifiedWorker(kind: 'nested' | 'fallback' | 'conversation' | 'direct') {
+    seedSwarm({ [WORKER_ID]: [makeTool({})] })
+    const { replicas } = useThreadsStore.getState()
+    const snapshot = replicas[COORD_ID]!.state!.session.swarm!
+    const member = snapshot.members[1]!
+    if (kind === 'nested') {
+      const sessions = useSessionsStore.getState()
+      sessions.upsertMany([{ ...sessions.byId[WORKER_ID]!, parentId: WORKER_2_ID }])
+      replicas[WORKER_ID]!.state!.session.parentId = WORKER_2_ID
+    }
+    if (kind === 'fallback' || kind === 'conversation') delete member.sessionId
+    if (kind === 'fallback') {
+      snapshot.source = 'acp_fallback'
+      member.conversationId = ''
+    }
+    if (kind !== 'conversation') {
+      replicas[WORKER_ID]!.state!.session.subagent = {
+        canCancel: true,
+        description: null,
+        stateKnown: true,
+        stopReason: null,
+        swarmMember: {
+          name: 'alpha',
+          coordinatorSessionId: COORD_ID,
+          role: 'worker',
+          model: null,
+          workspaceMode: 'share',
+          killed: false,
+          directPromptable: true,
+        },
+      }
+    }
+    return snapshot
+  }
+
+  it.each(['nested', 'fallback', 'conversation', 'direct'] as const)(
+    'approves a verified %s worker',
+    async (kind) => {
+      const snapshot = identifiedWorker(kind)
+      const { result, unmount } = renderHook(() => useSwarmApprovals(COORD_ID, snapshot))
+      expect(result.current.approvals.map((a) => a.sessionId)).toEqual([WORKER_ID])
+      const approval = result.current.approvals[0]!
+      unmount()
+      const open = vi.fn()
+      await answerSwarmApproval(approval, true, COORD_ID, open)
+      expect(answers).toEqual([expect.objectContaining({ requestId: 'req-1', optionId: 'once' })])
+      expect(open).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each(['cycle', 'other root', 'broken', 'other host', 'duplicate', 'stale', 'killed'] as const)(
+    'refuses a changed binding on submit and render: %s',
+    async (change) => {
+      const fallback = ['duplicate', 'stale', 'killed'].includes(change)
+      const snapshot = identifiedWorker(fallback ? 'fallback' : 'nested')
+      const { result, unmount } = renderHook(() => useSwarmApprovals(COORD_ID, snapshot))
+      const approval = result.current.approvals[0]!
+      expect(approval?.sessionId).toBe(WORKER_ID)
+      unmount()
+      const { replicas } = useThreadsStore.getState()
+      const sessions = useSessionsStore.getState()
+      const worker = replicas[WORKER_ID]!
+      const parent = replicas[WORKER_2_ID]!.state!.session
+      if (change === 'cycle' || change === 'broken') {
+        parent.parentId = change === 'cycle' ? WORKER_ID : 'absent'
+        sessions.upsertMany([{ ...sessions.byId[WORKER_2_ID]!, parentId: parent.parentId }])
+      }
+      if (change === 'other host')
+        sessions.upsertMany([
+          {
+            ...sessions.byId[WORKER_2_ID]!,
+            projectPath: 'kettu-host:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:/project',
+          },
+        ])
+      if (change === 'other root') parent.swarm = { ...makeSnapshot(), swarmId: WORKER_2_ID }
+      if (change === 'duplicate') parent.subagent = worker.state!.session.subagent
+      if (change === 'stale') worker.stale = true
+      if (change === 'killed') worker.state!.session.subagent!.swarmMember!.killed = true
+      const open = vi.fn()
+      await answerSwarmApproval(approval, true, COORD_ID, open)
+      expect(answers).toEqual([])
+      expect(open).toHaveBeenCalledOnce()
+      expect(
+        renderHook(() => useSwarmApprovals(COORD_ID, snapshot)).result.current.approvals,
+      ).toEqual([])
+    },
+  )
+
   it('does not attach one session to two members', () => {
     seedSwarm({ [WORKER_ID]: [makeTool({})] })
     const snapshot = makeSnapshot()
