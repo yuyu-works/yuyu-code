@@ -545,7 +545,10 @@ export class RemoteDesktopBinarySession {
     const event = sanitizeRemoteDesktopInputEvent(value);
     if (!event) return Promise.reject(new RangeError('Invalid desktop input'));
     this.keys.recordEvent(event);
-    return this.send({ type: 'input', event });
+    const sent = this.send({ type: 'input', event });
+    if (event.kind === 'text' ||
+      ((event.kind === 'key' || event.kind === 'mouseButton') && event.action !== 'up')) this.images?.input(sent);
+    return sent;
   }
 
   async releaseAll(): Promise<void> {

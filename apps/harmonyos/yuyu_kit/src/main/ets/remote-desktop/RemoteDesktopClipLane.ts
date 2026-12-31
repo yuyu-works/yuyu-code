@@ -1,4 +1,4 @@
-import { CLIP_CHANNEL, CLIP_WINDOW, ClipPace } from './RemoteDesktopClip';
+import { CLIP_CHANNEL, CLIP_WINDOW, ClipPace, HEADER } from './RemoteDesktopClip';
 import { ClipTransfer } from './RemoteDesktopClipTransfer';
 import type { IncomingClip } from './RemoteDesktopClipTransfer';
 import type { ClientDataLane } from './ClientDataLane';
@@ -27,6 +27,7 @@ export class RemoteDesktopClipLane {
   private closed = false;
   private stream?: MuxStream;
   private link?: ClipTransfer;
+  private pendingInput?: Promise<void>;
 
   constructor(lane: ClientDataLane, viewerId: string, sink: DesktopClipSink,
     now: () => number, aim: (id: number) => Promise<void>, nextId: () => number) {
@@ -46,28 +47,67 @@ export class RemoteDesktopClipLane {
         { meta: { viewerId: this.viewerId, v: 1 }, initWindow: CLIP_WINDOW });
       if (this.closed) { await stream.cancel(); return; }
       this.stream = stream;
+      // Leave room for the peer's credit threshold even with a smaller ACK.
+      if (stream.sendCredit < 256) { this.close(); return; }
+      const failed = (): void => { if (this.stream === stream) this.close(); };
       const link = new ClipTransfer({
         pace: this.pace, waitForReceipt: true, aim: this.aim, nextId: this.nextId,
         active: () => this.sink.active(),
-        write: bytes => stream.write(bytes),
+        maxPart: Math.floor(stream.sendCredit / 2) - HEADER,
+        write: (bytes, current, last) => this.write(stream, bytes, current, last),
         large: () => this.sink.large(),
         offered: () => this.sink.offered(),
         progress: part => this.sink.progress(part),
-        failed: () => this.close(),
+        failed,
         image: (bytes, offer) => this.sink.image(bytes, offer),
       });
       this.link = link;
       this.sink.connected(link);
-      stream.onClose(() => this.close());
-      stream.onEnd(() => this.close());
+      stream.onClose(failed);
+      stream.onEnd(failed);
       stream.onData(bytes => {
-        if (this.closed) return;
+        if (this.closed || this.stream !== stream) return;
         try {
           stream.consume(bytes.length);
           link.read(bytes);
         } catch { this.close(); }
       });
     } catch { this.close(); }
+  }
+
+  // Control writes are ordered. The newest one covers the earlier inputs too.
+  input(sent: Promise<void>): void {
+    this.pendingInput = sent;
+    const clear = (): void => { if (this.pendingInput === sent) this.pendingInput = undefined; };
+    void sent.then(clear, clear);
+  }
+
+  private async write(stream: MuxStream, bytes: Uint8Array, current?: () => boolean, last = false): Promise<void> {
+    let yieldToInput = false;
+    do {
+      while (last && this.pendingInput) await this.pendingInput;
+      yieldToInput = false;
+      await stream.write(bytes, {
+        current: (): boolean => {
+          if (this.closed || this.stream !== stream || (current && !current())) return false;
+          yieldToInput = last && !!this.pendingInput;
+          return !yieldToInput;
+        },
+        partial: (): void => this.reopen(stream),
+      });
+    } while (yieldToInput && !this.closed && this.stream === stream && (!current || current()));
+  }
+
+  // Never append a CANCEL header to an incomplete frame. Retire only this
+  // stream and ignore its late callbacks, including errors from queued writes.
+  private reopen(stream: MuxStream): void {
+    if (this.closed || this.stream !== stream) return;
+    this.stream = undefined;
+    this.link?.close();
+    this.link = undefined;
+    this.sink.connected();
+    this.started = false;
+    void stream.cancel().then(() => this.connect()).catch(() => this.close());
   }
 
   close(): void {

@@ -7,7 +7,7 @@ import {
   StreamMux, encodeRemoteDesktopControlMessage, encodeRemoteDesktopVideoFrame,
 } from '@yuyu/kit';
 import {
-  CANCEL, CONTENT, OFFER, WANT, ClipDecoder, clipFrame,
+  CANCEL, CONTENT, HEADER, OFFER, PART, WANT, ClipDecoder, clipFrame,
 } from '../../../yuyu_kit/src/main/ets/remote-desktop/RemoteDesktopClip.ts';
 import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { DesktopChoices, RemoteDesktopViewer } from '../main/ets/state/RemoteDesktopViewer.ts';
@@ -328,7 +328,7 @@ test('video pacing and mux credit bound large pastes while all input continues',
   assert.equal(f.frames(CONTENT).length, 1);
   assert.ok(f.frames(CONTENT)[0].data.length <= 19000 * 3 / 7);
   for (let i = 0; i < 8; i++) await tick(t, 310);
-  assert.equal(f.debt, 32768);
+  assert.equal(f.debt, HEADER + image.data.length + 4 * (PART + HEADER));
   for (const event of [move, click, key, typing]) f.viewer.input(event);
   await setImmediate();
   assert.deepEqual(f.messages('input').map(m => m.event), [move, click, key, typing]);

@@ -11,7 +11,8 @@ export interface IncomingClip {
 }
 
 export interface ClipOptions {
-  write(bytes: Uint8Array): Promise<void>;
+  write(bytes: Uint8Array, current?: () => boolean, last?: boolean): Promise<void>;
+  maxPart?: number;
   image(bytes: Uint8Array, offer: IncomingClip): Promise<void>;
   offered?(id: number): void;
   aim?(id: number): Promise<void>;
@@ -92,8 +93,19 @@ export class ClipTransfer {
     if (this.options.aim) await this.options.aim(item.id);
     if (!this.current(item) || !item.bytes) return;
     item.announced = true;
-    await this.options.write(clipFrame(OFFER, item.id, item.bytes.length, utf8Encode(JSON.stringify(image)),
-      paste && (!targeted || targeted())));
+    const length = item.bytes.length;
+    const meta = utf8Encode(JSON.stringify(image));
+    const live = (): boolean => this.outgoing === item && this.active();
+    if (paste && (!targeted || targeted())) {
+      let disarmed = false;
+      await this.options.write(clipFrame(OFFER, item.id, length, meta, true), (): boolean => {
+        if (!live()) return false;
+        disarmed = !!targeted && !targeted();
+        return !disarmed;
+      });
+      if (!disarmed || !this.current(item)) return;
+    }
+    await this.options.write(clipFrame(OFFER, item.id, length, meta), live);
   }
 
   read(chunk: Uint8Array): void {
@@ -138,7 +150,7 @@ export class ClipTransfer {
     this.incoming = item;
     this.options.offered?.(item.id);
     if (this.incoming === item) this.options.progress?.(0);
-    if (this.incoming === item) this.send(WANT, item.id);
+    if (this.incoming === item) this.send(WANT, item.id, () => this.incoming === item && this.active());
   }
 
   private receive(frame: ClipFrame): void {
@@ -172,16 +184,17 @@ export class ClipTransfer {
 
   private async transmit(item: Outgoing): Promise<void> {
     const current = (): boolean => this.current(item);
+    const limit = Math.min(PART, this.options.maxPart ?? PART);
     let offset = 0;
     while (current() && item.bytes) {
       const total = item.bytes.length;
-      const end = Math.min(offset + PART, total);
+      const end = Math.min(offset + limit, total);
       await this.pace.wait(HEADER + end - offset, current);
       if (!current() || !item.bytes) return;
       // Only this fragment is retained by a write waiting for mux credit.
       const part = clipFrame(CONTENT, item.id, offset, item.bytes.subarray(offset, end));
       if (end === total) item.bytes = undefined;
-      await this.options.write(part);
+      await this.options.write(part, () => this.outgoing === item && this.active(), end === total);
       if (!current()) return;
       offset = end;
       this.options.progress?.(end / total);
@@ -196,8 +209,8 @@ export class ClipTransfer {
     return true;
   }
 
-  private send(kind: number, id: number): void {
-    void this.options.write(clipFrame(kind, id)).catch(() => this.fail());
+  private send(kind: number, id: number, current?: () => boolean): void {
+    void this.options.write(clipFrame(kind, id), current).catch(() => this.fail());
   }
 
   private clear(): void {

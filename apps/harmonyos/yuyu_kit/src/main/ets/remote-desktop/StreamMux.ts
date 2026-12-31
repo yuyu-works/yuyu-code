@@ -8,7 +8,14 @@ import {
 import type { DataLaneControlMessage, LaneError, LaneOpen, LaneTarget } from './DataLane';
 
 export interface StreamMuxTransport {
-  send(frame: ChannelMessage): Promise<void>;
+  send(frame: ChannelMessage, current?: () => boolean): Promise<void>;
+}
+
+// A guarded write is one protocol frame. Its owner must retire the stream if
+// cancellation leaves a prefix on the wire.
+export interface StreamFrameGuard {
+  current(): boolean;
+  partial(): void;
 }
 
 export interface StreamMuxOptions {
@@ -43,7 +50,7 @@ export interface MuxStream {
   readonly remoteEnded: boolean;
   readonly closed: boolean;
   readonly done: Promise<void>;
-  write(data: Uint8Array): Promise<void>;
+  write(data: Uint8Array, guard?: StreamFrameGuard): Promise<void>;
   end(): Promise<void>;
   cancel(error?: LaneError): Promise<void>;
   consume(bytes: number): void;
@@ -63,6 +70,7 @@ interface PendingOpen {
 interface PendingWrite {
   data?: Uint8Array;
   offset: number;
+  guard?: StreamFrameGuard;
   resolve: () => void;
   reject: (error: Error) => void;
 }
@@ -78,7 +86,7 @@ class LaneStream implements MuxStream {
   readonly receiveWindow: number;
   readonly done: Promise<void>;
   private resolveDone: () => void = () => {};
-  private readonly send: (message: ChannelMessage) => Promise<void>;
+  private readonly send: (message: ChannelMessage, current?: () => boolean) => Promise<void>;
   private readonly remove: () => void;
   private credit: number;
   private inFlight = 0;
@@ -98,7 +106,7 @@ class LaneStream implements MuxStream {
   private earlyLength = 0;
 
   constructor(open: LaneOpen, sendCredit: number, receiveWindow: number,
-    send: (message: ChannelMessage) => Promise<void>, remove: () => void) {
+    send: (message: ChannelMessage, current?: () => boolean) => Promise<void>, remove: () => void) {
     this.id = open.stream;
     this.target = open.target;
     this.meta = open.meta;
@@ -114,7 +122,7 @@ class LaneStream implements MuxStream {
   get remoteEnded(): boolean { return this.receivedEnd; }
   get closed(): boolean { return this.finished; }
 
-  write(data: Uint8Array): Promise<void> {
+  write(data: Uint8Array, guard?: StreamFrameGuard): Promise<void> {
     if (this.finished || this.ending) return Promise.reject(this.failure ?? new Error('Stream is not writable'));
     if (data.length === 0) return Promise.resolve();
     if (this.writes.length >= MAX_QUEUED_WRITES || this.queuedBytes + data.length > MAX_QUEUED_BYTES) {
@@ -122,7 +130,7 @@ class LaneStream implements MuxStream {
     }
     this.queuedBytes += data.length;
     return new Promise<void>((resolve, reject) => {
-      this.writes.push({ data, offset: 0, resolve, reject });
+      this.writes.push({ data, guard, offset: 0, resolve, reject });
       void this.drain();
     });
   }
@@ -148,13 +156,31 @@ class LaneStream implements MuxStream {
           await this.send({ kind: 'json', value: { type: 'stream.end', stream: this.id } });
           this.sentEnd = true;
         } else {
-          if (this.credit === 0) break;
-          const n = Math.min(this.credit, MAX_CHANNEL_BYTES, next.data.length - next.offset);
-          this.credit -= n;
-          const data = next.data.subarray(next.offset, next.offset + n);
-          await this.send({ kind: 'bytes', stream: this.id, data });
-          next.offset += n;
-          if (next.offset < next.data.length) continue;
+          const guard = next.guard;
+          const remaining = next.data.length - next.offset;
+          let skipped = false;
+          const current = (): boolean => {
+            if (this.finished || (guard && !guard.current())) skipped = true;
+            return !skipped;
+          };
+          if (!guard || current()) {
+            if (this.credit === 0 || (guard && this.credit < remaining)) break;
+            const n = Math.min(this.credit, MAX_CHANNEL_BYTES, remaining);
+            this.credit -= n;
+            const data = next.data.subarray(next.offset, next.offset + n);
+            await this.send({ kind: 'bytes', stream: this.id, data }, guard ? current : undefined);
+            if (this.finished) return;
+            if (skipped) this.credit += n;
+            else {
+              next.offset += n;
+              if (next.offset < next.data.length) continue;
+            }
+          }
+          if (skipped && next.offset > 0) {
+            guard?.partial();
+            if (!this.finished) void this.cancel();
+            return;
+          }
           this.queuedBytes -= next.data.length;
         }
         if (this.finished) return;
@@ -374,12 +400,17 @@ export class StreamMux {
     for (const stream of this.streams.values()) stream.finish(error);
   }
 
-  private async send(frame: ChannelMessage): Promise<void> {
+  private async send(frame: ChannelMessage, current?: () => boolean): Promise<void> {
     if (this.stopped) return;
+    let skipped = false;
     try {
-      await this.options.transport.send(frame);
+      if (!current) await this.options.transport.send(frame);
+      else await this.options.transport.send(frame, (): boolean => {
+        skipped = !current();
+        return !skipped;
+      });
     } catch (cause) {
-      if (this.stopped) return;
+      if (this.stopped || skipped) return;
       const error = cause instanceof Error ? cause : new Error('Data lane transport failed');
       this.close(error);
       this.options.onError?.(error);
@@ -391,7 +422,7 @@ export class StreamMux {
   }
 
   private activate(open: LaneOpen, sendCredit: number, receiveWindow: number): LaneStream {
-    const stream = new LaneStream(open, sendCredit, receiveWindow, (frame) => this.send(frame), () => {
+    const stream = new LaneStream(open, sendCredit, receiveWindow, (frame, current) => this.send(frame, current), () => {
       this.streams.delete(open.stream);
       this.notifyCount();
     });

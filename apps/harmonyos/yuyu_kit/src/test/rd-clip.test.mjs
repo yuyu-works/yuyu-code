@@ -22,7 +22,7 @@ const offer = (id, changes = {}, size = png.length) =>
   clipFrame(OFFER, id, size, Buffer.from(JSON.stringify({ ...picture, ...changes })));
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
-async function pair(t) {
+async function pair(t, window = CLIP_WINDOW) {
   const state = {
     frames: [], controls: [], images: [], progress: [], video: [], sound: [], active: true,
     waiting: 0, large: 0, sent: Promise.withResolvers(), stalled: Promise.withResolvers(),
@@ -31,7 +31,20 @@ async function pair(t) {
   const phone = new StreamMux({
     role: 'initiator',
     transport: {
-      async send(frame) {
+      async send(frame, current) {
+        if (frame.kind === 'bytes' && frame.stream === state.clip?.id) {
+          if (state.block) {
+            state.blocked.resolve();
+            await state.block.promise;
+          }
+          if (current && !current()) throw new Error('Send cancelled');
+          computer.receive(frame);
+          state.afterChunk?.();
+          return;
+        }
+        if (state.blockControl && frame.kind === 'bytes' && frame.stream === state.control.id) {
+          await state.blockControl.promise;
+        }
         computer.receive(frame);
         if (frame.kind === 'bytes' && frame.stream === state.control.id) await state.holdTarget?.promise;
       },
@@ -56,7 +69,7 @@ async function pair(t) {
       else if (channel === 'rd/clip') {
         const clips = new ClipDecoder();
         state.open = open;
-        state.clip = accept(CLIP_WINDOW);
+        state.clip = accept(window);
         state.clip.onData(chunk => {
           for (const frame of clips.push(chunk)) {
             state.frames.push(frame);
@@ -69,7 +82,7 @@ async function pair(t) {
           if (!state.holdCredit) state.clip.consume(chunk.length);
           else {
             state.waiting += chunk.length;
-            if (state.waiting === CLIP_WINDOW) state.stalled.resolve();
+            if (state.frames.filter(f => f.kind === CONTENT).length === 4) state.stalled.resolve();
           }
         });
       }
@@ -295,31 +308,36 @@ test('rd/clip keeps IDs across a capability change and accepts a receipt during 
   assert.equal(state.link.busy, false);
 });
 
-test('rd/clip cancels at zero mux credit and sends only the next picture after credit returns', async t => {
-  const state = await pair(t);
-  state.holdCredit = true;
-  const id = state.link.offer(Buffer.concat([png, Buffer.alloc(PART * 8)]));
-  await settle();
-  await state.clip.write(clipFrame(WANT, id));
-  await state.stalled.promise;
-  assert.equal(state.frames.filter(f => f.kind === CONTENT).length, 4);
-  state.link.cancel();
-  assert.equal(state.link.busy, false);
-  assert.equal(state.progress.at(-1), null);
-  const next = state.link.offer(png);
-  state.holdCredit = false;
-  state.clip.consume(state.waiting);
-  await settle();
-  assert.deepEqual(state.frames.slice(-2).map(f => [f.kind, f.id]), [[CANCEL, id], [OFFER, next]]);
-  await state.clip.write(clipFrame(WANT, next));
-  await state.sent.promise;
-  assert.equal(state.link.receipt(next), true);
-  const parts = state.frames.filter(f => f.kind === CONTENT);
-  assert.ok(parts.every(f => f.data.length + HEADER <= 8192));
-  assert.deepEqual(parts.map(f => [f.id, f.value]), [
-    [id, 0], [id, PART], [id, PART * 2], [id, PART * 3], [id, PART * 4], [next, 0],
-  ]);
-});
+for (const window of [CLIP_WINDOW, offer(1).length + 4 * (PART + HEADER)]) {
+  test('rd/clip cancels before the final fragment with window ' + window, async t => {
+    const state = await pair(t, window);
+    state.holdCredit = true;
+    const id = state.link.offer(Buffer.concat([png, Buffer.alloc(35000 - png.length)]));
+    await settle();
+    await state.clip.write(clipFrame(WANT, id));
+    await state.stalled.promise;
+    await new Promise(resolve => setTimeout(resolve, 12));
+    const debt = state.waiting;
+    assert.equal(state.frames.filter(f => f.kind === CONTENT).length, 4);
+    state.link.cancel();
+    assert.equal(state.link.busy, false);
+    assert.equal(state.progress.at(-1), null);
+    const next = state.link.offer(png);
+    state.holdCredit = false;
+    state.clip.consume(state.waiting);
+    await settle();
+    assert.deepEqual(state.frames.slice(-2).map(f => [f.kind, f.id]), [[CANCEL, id], [OFFER, next]]);
+    await state.clip.write(clipFrame(WANT, next));
+    await state.sent.promise;
+    assert.equal(state.link.receipt(next), true);
+    const parts = state.frames.filter(f => f.kind === CONTENT);
+    assert.ok(parts.every(f => f.data.length + HEADER <= 8192));
+    assert.deepEqual(parts.map(f => [f.id, f.value]), [
+      [id, 0], [id, PART], [id, PART * 2], [id, PART * 3], [next, 0],
+    ]);
+    assert.equal(debt, HEADER + state.frames[0].data.length + 4 * (PART + HEADER));
+  });
+}
 
 test('rd/clip shares at most 30 percent of moving traffic with a one-window burst', () => {
   let now = 0;
@@ -349,4 +367,99 @@ test('rd/clip checks the selected screen again after awaiting the target', async
   state.holdTarget.resolve();
   await settle();
   assert.deepEqual(state.frames.map(f => [f.kind, f.id, f.paste]), [[OFFER, id, false]]);
+});
+
+test('rd/clip rechecks cancellation, control and screen while the transport is blocked', async t => {
+  for (const boundary of ['cancel', 'view', 'screen']) {
+    const state = await pair(t);
+    let same = true;
+    const block = () => {
+      state.block = Promise.withResolvers();
+      state.blocked = Promise.withResolvers();
+    };
+    if (boundary === 'screen') block();
+    const id = state.link.offer(png, true, () => same);
+    await settle();
+    if (boundary !== 'screen') {
+      block();
+      await state.clip.write(clipFrame(WANT, id));
+    }
+    await state.blocked.promise;
+    if (boundary === 'cancel') state.link.cancel();
+    if (boundary === 'view') state.active = false;
+    if (boundary === 'screen') same = false;
+    state.block.resolve();
+    await settle();
+    assert.deepEqual(state.frames.filter(f => f.kind === CONTENT), [], boundary);
+    if (boundary === 'screen') assert.deepEqual(state.frames.map(f => f.paste), [false]);
+    state.active = true;
+    assert.equal(state.session.closed, false);
+    const next = state.link.offer(png);
+    await settle();
+    await state.clip.write(clipFrame(WANT, next));
+    await state.sent.promise;
+    assert.deepEqual(state.frames.filter(f => f.kind === CONTENT).map(f => f.id), [next]);
+  }
+});
+
+test('rd/clip yields its queued last fragment until a later click has reached control', async t => {
+  const state = await pair(t);
+  const id = state.link.offer(png, true);
+  await settle();
+  state.block = Promise.withResolvers();
+  state.blocked = Promise.withResolvers();
+  await state.clip.write(clipFrame(WANT, id));
+  await state.blocked.promise;
+  state.blockControl = Promise.withResolvers();
+  const input = state.session.input({ kind: 'mouseButton', action: 'click', button: 'left' });
+  state.block.resolve();
+  await settle();
+  const overtook = state.frames.some(frame => frame.kind === CONTENT);
+  state.blockControl.resolve();
+  await input;
+  await state.sent.promise;
+  assert.equal(overtook, false);
+  assert.equal(state.controls.at(-1).type, 'input');
+  assert.deepEqual(state.frames.map(f => f.kind), [OFFER, CONTENT]);
+});
+
+test('a cancelled split clipboard frame reopens only rd/clip with the same viewer', async t => {
+  const state = await pair(t, 128 * 1024);
+  state.session.listen({
+    opened() {}, ended() {}, nowMs: () => 1,
+    packet(packet, done) { state.sound.push(packet.seq); done(); },
+  });
+  await settle();
+  const old = state.clip, viewer = state.open.meta.viewerId;
+  const id = state.link.offer(png, true);
+  await settle();
+  // The largest legal wire frame crosses the channel message limit. Invalidate
+  // it synchronously after the first chunk has reached the receiving mux.
+  state.afterChunk = () => {
+    state.afterChunk = undefined;
+    state.link.cancel();
+  };
+  const link = state.link;
+  await link.options.write(clipFrame(CONTENT, id, 0, new Uint8Array(65536)), () => link.sending).catch(() => {});
+  await settle();
+  assert.equal(old.closed, true);
+  assert.notEqual(state.clip.id, old.id);
+  assert.equal(state.open.meta.viewerId, viewer);
+  assert.deepEqual(state.frames.map(f => f.kind), [OFFER]);
+  await state.session.input({ kind: 'text', text: 'still live' });
+  await state.display.write(encodeRemoteDesktopVideoFrame({
+    kind: 'jpeg', seq: 12, timestampUs: 40, displayIndex: 0, width: 2, height: 1, payload: jpeg,
+    hardwareEncoded: false, cursorIncluded: false,
+  }));
+  await state.audio.write(Buffer.from(audio.cases.find(c => c.name === 'single').chunks[0], 'hex'));
+  assert.ok(state.controls.some(c => c.type === 'input'));
+  assert.deepEqual(state.video, [12]);
+  assert.deepEqual(state.sound, [0]);
+  const next = state.link.offer(png);
+  assert.notEqual(next, id);
+  await settle();
+  await state.clip.write(clipFrame(WANT, next));
+  state.link.pace.picture(4096);
+  await state.sent.promise;
+  assert.deepEqual(state.frames.filter(f => f.kind === CONTENT).map(f => f.id), [next]);
 });
