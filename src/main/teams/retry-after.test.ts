@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest'
+import { failureOf } from '../team-tasks/failures'
 import { keyFailure, mapDeviceError, mapHttpError } from './failures'
 import { TeamHttpClient } from './http'
 
@@ -18,6 +19,7 @@ it.each([
   )
   const reply = await client.listTeams()
   if (reply.ok) throw new Error('Expected a refusal')
+  expect(failureOf(reply).retryAfterMs).toBe(expected)
   for (const map of [keyFailure, mapDeviceError, mapHttpError]) {
     const failure = map(reply)
     expect(failure.retryAfterMs).toBe(expected)

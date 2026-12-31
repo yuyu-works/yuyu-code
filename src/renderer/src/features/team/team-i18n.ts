@@ -80,8 +80,7 @@ export function formatTeamError(
   t: TeamWorkspaceTranslate,
   failure: TeamErrorCode | TeamError | undefined,
 ): string {
-  const { code, retryAfterMs, limit } =
-    typeof failure === 'object' ? failure : { code: failure }
+  const { code, retryAfterMs, limit } = typeof failure === 'object' ? failure : { code: failure }
   switch (code) {
     case 'keyring_unavailable':
       return t('teamWorkspace.errors.keyring_unavailable')

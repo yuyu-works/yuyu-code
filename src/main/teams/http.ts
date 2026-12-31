@@ -336,7 +336,9 @@ export class TeamHttpClient {
         status: res.status,
         errorCode: serverCode,
         retryAfterMs:
-          res.status === 429 ? retryDelay(res.headers.get('retry-after'), parsed?.retryAfter) : undefined,
+          res.status === 429
+            ? retryDelay(res.headers.get('retry-after'), parsed?.retryAfter)
+            : undefined,
         fromServer: true,
         projectIds: Array.isArray(parsed?.projectIds)
           ? parsed.projectIds.filter((id): id is string => typeof id === 'string')
