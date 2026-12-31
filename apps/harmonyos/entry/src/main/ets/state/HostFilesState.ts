@@ -61,6 +61,13 @@ interface ArchiveReceipt {
   bytes?: string;
 }
 
+const SAMPLE_BYTES = 64 * 1024;
+
+interface FilePart {
+  info: HostChunk;
+  bytes: Uint8Array;
+}
+
 interface HostChunk {
   kind: string;
   size: number;
@@ -164,18 +171,12 @@ export class HostFileDownload {
     }
   }
 
-  async receive(client: HostSessions, path: string, projectPath: string | undefined, size: number | undefined,
+  async receive(client: HostSessions, path: string, projectPath: string | undefined,
     sink: HostFileSink, current: () => boolean = (): boolean => true): Promise<void> {
     const valid = (): boolean => !this.cancelled && current() && this.allowed();
-    let offset = 0;
-    let stamp: number | undefined;
-    let fileId: string | undefined;
-    let previousSize: number = 0;
-    let total = size;
-    do {
+    const read = async (start: number, length?: number): Promise<FilePart> => {
       if (!valid()) throw new Error('hostChanged');
-      const length = total === undefined ? undefined : Math.min(total - offset, 2 * 1024 * 1024);
-      const request = client.wire.readRawFile(path, projectPath, offset, length);
+      const request = client.wire.readRawFile(path, projectPath, start, length);
       this.stop = (): void => client.cancelRequest(request.id);
       const timer = setTimeout((): void => client.cancelRequest(request.id, 'Request timed out'), 120000);
       let update: LiveSessionUpdate;
@@ -195,17 +196,49 @@ export class HostFileDownload {
       if (!valid()) throw new Error('hostChanged');
       const chunk = update.result as HostChunk;
       if (!chunk || chunk.kind !== 'granted') throw new Error(chunk?.kind ?? 'incomplete');
-      if (total === undefined) total = chunk.size;
-      if (!Number.isSafeInteger(total) || total < 0 || !Number.isSafeInteger(chunk.size) || chunk.offset !== offset ||
+      if (!Number.isSafeInteger(chunk.size) || chunk.size < 0 || chunk.offset !== start ||
         typeof chunk.bytes !== 'string') throw new Error('incomplete');
-      if (chunk.size < total || (offset > 0 && (fileId !== chunk.fileId || chunk.size < previousSize ||
-        (chunk.size === previousSize && stamp !== chunk.mtimeMs)))) throw new Error('fileChanged');
+      const bytes = decodeFlexibleBase64(chunk.bytes);
+      if (!bytes || bytes.length !== chunk.length) throw new Error('incomplete');
+      return { info: chunk, bytes };
+    };
+
+    // The export sink is write-only. Keep just the two windows we can check on a change.
+    const head = new Uint8Array(SAMPLE_BYTES);
+    const tail = new Uint8Array(SAMPLE_BYTES);
+    let offset = 0;
+    let previousSize = 0;
+    let fileId: string | undefined;
+    let stamp: number | undefined;
+    let total: number | undefined;
+    do {
+      const length = total === undefined ? undefined : Math.min(total - offset, 2 * 1024 * 1024);
+      const part = await read(offset, length);
+      const chunk = part.info;
+      const bytes = part.bytes;
+      if (total === undefined) total = chunk.size;
+      if (offset > 0) {
+        if (chunk.fileId !== fileId || chunk.size < previousSize) throw new Error('fileChanged');
+        if (chunk.size !== previousSize || chunk.mtimeMs !== stamp) {
+          const verify = async (start: number, expected: Uint8Array): Promise<void> => {
+            const sample = await read(start, expected.length);
+            if (sample.info.fileId !== chunk.fileId || sample.info.size < chunk.size ||
+              sample.bytes.length !== expected.length) throw new Error('fileChanged');
+            for (let i = 0; i < expected.length; i++) {
+              if (sample.bytes[i] !== expected[i]) throw new Error('fileChanged');
+            }
+          };
+          await verify(0, head.subarray(0, offset));
+          if (offset > SAMPLE_BYTES) await verify(offset - SAMPLE_BYTES, tail);
+        }
+      }
+      if (offset + bytes.length > total || (bytes.length === 0 && total !== 0)) throw new Error('incomplete');
+      fileId = chunk.fileId;
       previousSize = chunk.size;
       stamp = chunk.mtimeMs;
-      fileId = chunk.fileId;
-      const bytes = decodeFlexibleBase64(chunk.bytes);
-      if (!bytes || bytes.length !== chunk.length || offset + bytes.length > total ||
-        (bytes.length === 0 && total !== 0)) throw new Error('incomplete');
+      if (offset < SAMPLE_BYTES) head.set(bytes.subarray(0, SAMPLE_BYTES - offset), offset);
+      tail.copyWithin(0, bytes.length);
+      tail.set(bytes.subarray(-SAMPLE_BYTES), Math.max(0, SAMPLE_BYTES - bytes.length));
       await this.write(sink, bytes);
       if (!valid()) throw new Error('hostChanged');
       offset += bytes.length;
@@ -603,7 +636,7 @@ export class HostFilesState {
     this.changed();
     let complete = false;
     try {
-      await task.receive(this.store.requireHostClient(this.host), entry.path, undefined, undefined, sink,
+      await task.receive(this.store.requireHostClient(this.host), entry.path, undefined, sink,
         (): boolean => this.current(visit));
       complete = true;
       return true;

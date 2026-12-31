@@ -72,8 +72,35 @@ export function fileSource(
   initial: Stats,
 ): DownloadSource {
   let previous = initial
+  const window = 64 * 1024
+  const head = Buffer.allocUnsafe(Math.min(length, window))
+  const tail = length > window ? Buffer.allocUnsafe(window) : null
+  let received = 0
+
+  // Sample reads bypass the stream cursor and never change the bytes kept for comparison.
+  async function readRange(offset: number, count: number): Promise<Buffer> {
+    const buffer = Buffer.allocUnsafe(count)
+    let filled = 0
+    while (filled < count) {
+      const { bytesRead } = await handle.read(buffer, filled, count - filled, start + offset + filled)
+      if (bytesRead === 0) throw new FileChanged()
+      filled += bytesRead
+    }
+    return buffer
+  }
+
   return {
     size: length,
+    async read(offset, count) {
+      const bytes = await readRange(offset, count)
+      if (offset < head.length) head.set(bytes.subarray(0, head.length - offset), offset)
+      if (tail) {
+        tail.copyWithin(0, count)
+        tail.set(bytes.subarray(-window), Math.max(0, window - count))
+      }
+      received = offset + count
+      return bytes
+    },
     async verify() {
       // A rename can leave the open handle pointing at an unchanged, unlinked file.
       const current = await stat(path).catch((error) => {
@@ -83,28 +110,19 @@ export function fileSource(
       if (
         current.dev !== previous.dev ||
         current.ino !== previous.ino ||
-        current.size < previous.size ||
-        (current.size === previous.size && current.mtimeMs !== previous.mtimeMs)
+        current.size < previous.size
       ) {
         throw new FileChanged()
       }
-      // Appends advance the comparison point but never extend the requested range.
-      previous = current
-    },
-    read: async (offset, count) => {
-      const buffer = Buffer.allocUnsafe(count)
-      let filled = 0
-      while (filled < count) {
-        const { bytesRead } = await handle.read(
-          buffer,
-          filled,
-          count - filled,
-          start + offset + filled,
-        )
-        if (bytesRead === 0) throw new FileChanged()
-        filled += bytesRead
+      if (current.size === previous.size && current.mtimeMs === previous.mtimeMs) return
+
+      // Include the pending frame: the file can change halfway through that read.
+      const first = head.subarray(0, received)
+      if (!(await readRange(0, first.length)).equals(first)) throw new FileChanged()
+      if (tail && received > window && !(await readRange(received - window, window)).equals(tail)) {
+        throw new FileChanged()
       }
-      return buffer.subarray(0, filled)
+      previous = current
     },
     close: () => handle.close(),
   }

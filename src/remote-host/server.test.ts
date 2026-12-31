@@ -4329,7 +4329,7 @@ describe('a device of another account', () => {
 })
 
 describe('control lane file.read and file.archive', () => {
-  it.each(['replace', 'truncate', 'append', 'rewrite', 'touch', 'middle'])(
+  it.each(['replace', 'truncate', 'append', 'rewrite', 'touch', 'middle', 'longer', 'tail'])(
     'checks each file.read frame before delivery: %s',
     async (change) => {
       const t = await setup()
@@ -4337,7 +4337,7 @@ describe('control lane file.read and file.archive', () => {
       await device.first
       const dir = await tempFolder('file-read-')
       const file = path.join(dir, 'sample.bin')
-      const original = Buffer.alloc(128 * 1024 + 9, 1)
+      const original = Buffer.alloc(192 * 1024 + 9, 1)
       const replacement = Buffer.alloc(original.length, 2)
       const stamp = 1_700_000_000
       await writeFile(file, original)
@@ -4367,6 +4367,11 @@ describe('control lane file.read and file.archive', () => {
             else if (change === 'append') await appendFile(file, 'log')
             else {
               if (change === 'rewrite') await writeFile(file, replacement)
+              if (change === 'middle' || change === 'longer' || change === 'tail') {
+                const grown = Buffer.concat([change === 'tail' ? original : replacement, Buffer.of(3)])
+                if (change === 'tail') grown[offset - 1] = 2
+                await writeFile(file, grown)
+              }
               await utimes(file, stamp, stamp + 1)
             }
             return Buffer.concat([first, await read(offset + 1, count - 1)])
@@ -4381,7 +4386,7 @@ describe('control lane file.read and file.archive', () => {
         ) => Promise<unknown>
         const result = (await req('file.read', { path: file })) as { bytes: { $stream: number } }
         const stream = result.bytes.$stream
-        if (change === 'append') {
+        if (change === 'append' || change === 'touch') {
           expect(Buffer.from(await device.download(stream)).equals(original)).toBe(true)
         } else {
           const received = device.download(stream).then((bytes) => bytes.length)
@@ -4390,6 +4395,9 @@ describe('control lane file.read and file.archive', () => {
             error: { code: 'conflict', message: 'The file changed during download. Try again.' },
           })
           expect(device.streams.get(stream)).toMatchObject({ received: lastOffset, ended: false })
+          const retry = (await req('file.read', { path: file, offset: 0 })) as typeof result
+          const bytes = await device.download(retry.bytes.$stream)
+          expect(Buffer.from(bytes).equals(await readFile(file))).toBe(true)
         }
         expect(lastOffset).toBeGreaterThan(0)
       } finally {

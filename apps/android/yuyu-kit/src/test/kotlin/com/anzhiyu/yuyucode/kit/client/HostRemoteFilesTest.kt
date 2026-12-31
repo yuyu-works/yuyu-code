@@ -437,15 +437,13 @@ class HostRemoteFilesTest {
     }
 
     @Test
-    fun `appends stop at the original length and stream conflicts discard the partial file`(@TempDir tempDir: Path) = runTest {
+    fun `stream conflicts discard the partial file`(@TempDir tempDir: Path) = runTest {
         for (cancel in listOf(false, true)) {
             val root = tempDir.resolve(cancel.toString()).toFile()
             val client = HostClient(RecordingHostChannel { _, params ->
                 val offset = params.long("offset")!!
                 if (cancel && offset == 4L) throw HostRpcException("conflict", "File changed")
-                val log = if (offset == 0L) "abcde" else "abcdef"
-                fileReadResponse("log", log.toByteArray(), offset, params.int("length")!!,
-                    mtimeMs = if (offset == 0L) 100.0 else 200.0)
+                fileReadResponse("log", "abcde".toByteArray(), offset, params.int("length")!!)
             })
             val result = runCatching { client.downloadFileToDir(root, "/log", chunkSize = 2) }
             if (cancel) {
@@ -459,10 +457,15 @@ class HostRemoteFilesTest {
 
     @Test
     fun `a change between chunks aborts the export and retry starts at zero`(@TempDir tempDir: Path) = runTest {
-        for (sameSize in listOf(true, false)) {
-            val root = tempDir.resolve(if (sameSize) "mtime" else "size").toFile()
+        for (mode in listOf("mtime", "replace", "rewrite", "legacyRewrite", "append", "legacyAppend", "touch")) {
+            val root = tempDir.resolve(mode).toFile()
             val old = "abcdef".toByteArray()
-            val updated = (if (sameSize) "ABCDEF" else "ABCDEFG").toByteArray()
+            val updated = when (mode) {
+                "append", "legacyAppend" -> "abcdefg".toByteArray()
+                "touch" -> old
+                "mtime" -> "ABCDEF".toByteArray()
+                else -> "ABCDEFG".toByteArray()
+            }
             val offsets = mutableListOf<Long>()
             val channel = RecordingHostChannel { _, params ->
                 val offset = params.long("offset")!!
@@ -473,20 +476,29 @@ class HostRemoteFilesTest {
                     fullBytes = if (firstRead) old else updated,
                     offset = offset,
                     length = params.int("length")!!,
-                    mtimeMs = if (firstRead || !sameSize) 100.0 else 200.0,
-                    fileId = if (firstRead || sameSize) "old" else "replacement",
+                    mtimeMs = if (firstRead || mode == "legacyRewrite") 100.0 else 200.0,
+                    fileId = when {
+                        mode.startsWith("legacy") -> null
+                        mode == "replace" && !firstRead -> "replacement"
+                        else -> "original"
+                    },
                 )
             }
             val client = HostClient(channel)
-            val hostId = if (sameSize) null else "host"
+            val hostId = if (mode == "mtime") null else "host"
             suspend fun download() = client.downloadFileToDir(root, "/sent.txt", chunkSize = 2, hostId = hostId)
-            val failure = runCatching { download() }.exceptionOrNull()
-            assertTrue(failure is RemoteFileChangedException)
-            assertEquals(listOf(0L, 2L), offsets)
+            if (mode in listOf("append", "legacyAppend", "touch")) {
+                assertArrayEquals(old, download().first.readBytes())
+                assertEquals(listOf(0L, 2L, 0L, 4L), offsets)
+                continue
+            }
+            assertTrue(runCatching { download() }.exceptionOrNull() is RemoteFileChangedException)
+            assertEquals(if (mode == "replace") listOf(0L, 2L) else listOf(0L, 2L, 0L), offsets)
             assertFalse(root.walkTopDown().any { it.isFile })
             if (hostId == null) assertTrue(root.listFiles().orEmpty().isEmpty())
+            val retry = offsets.size
             assertArrayEquals(updated, download().first.readBytes())
-            assertEquals(0L, offsets[2])
+            assertEquals(0L, offsets[retry])
         }
     }
 

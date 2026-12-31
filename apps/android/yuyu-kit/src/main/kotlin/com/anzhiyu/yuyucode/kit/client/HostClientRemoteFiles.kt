@@ -31,6 +31,7 @@ import com.anzhiyu.yuyucode.kit.model.UserForwardsStatus
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.util.UUID
 import kotlin.coroutines.coroutineContext
 
@@ -38,6 +39,7 @@ import kotlin.coroutines.coroutineContext
 // port forwards & file inbox (`forwards.*` / `inbox.status`), and E2EE Cloud Sync (`sync.*`) RPCs.
 
 private const val DEFAULT_RAW_CHUNK_BYTES = 2 * 1024 * 1024
+private const val DOWNLOAD_SAMPLE_BYTES = 64 * 1024
 
 class RemoteFileChangedException : IOException("The file changed during download. Try again.")
 
@@ -193,9 +195,23 @@ suspend fun HostClient.downloadFileToDir(
                 while (received < totalSize) {
                     coroutineContext.ensureActive()
                     val next = chunk(received, minOf(totalSize - received, chunkSize.toLong()).toInt())
-                    if (next.fileId != first.fileId || next.size < previousSize ||
-                        (next.size == previousSize && next.mtimeMs != stamp)
-                    ) throw RemoteFileChangedException()
+                    if (next.fileId != first.fileId || next.size < previousSize) throw RemoteFileChangedException()
+                    if (next.size != previousSize || next.mtimeMs != stamp) {
+                        val count = minOf(received, DOWNLOAD_SAMPLE_BYTES.toLong()).toInt()
+                        RandomAccessFile(stagingFile, "r").use { local ->
+                            val expected = ByteArray(count)
+                            suspend fun verify(start: Long) {
+                                local.seek(start)
+                                local.readFully(expected)
+                                val sample = chunk(start, count)
+                                if (sample.fileId != first.fileId || sample.size < next.size ||
+                                    sample.offset != start || !sample.bytes.contentEquals(expected)
+                                ) throw RemoteFileChangedException()
+                            }
+                            verify(0L)
+                            if (received > count) verify(received - count)
+                        }
+                    }
                     previousSize = next.size
                     stamp = next.mtimeMs
                     if (next.bytes.isEmpty()) break

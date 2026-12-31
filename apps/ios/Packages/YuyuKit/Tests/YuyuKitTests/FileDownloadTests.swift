@@ -6,14 +6,19 @@ import Testing
 
 @Suite struct FileDownloadTests {
   private actor DownloadChannel: HostChannel {
-    enum Scenario { case missing, empty, disconnected, legacy, complete, growing, rewritten, replaced, conflict }
+    enum Scenario {
+      case missing, empty, disconnected, legacy, complete, growing, rewritten, longer, touched, replaced, conflict
+    }
 
     let scenario: Scenario
     let name: String
     var folder: URL?
+    let hasID: Bool
     var lengths: [Int] = []
+    var offsets: [Int] = []
 
-    init(_ scenario: Scenario, name: String = UUID().uuidString) {
+    init(_ scenario: Scenario, name: String = UUID().uuidString, hasID: Bool = true) {
+      self.hasID = hasID
       self.scenario = scenario
       self.name = name
     }
@@ -24,14 +29,16 @@ import Testing
       #expect(method == (scenario == .legacy ? "media.read" : "file.read"))
       let offset = try #require(params["offset"]?.intValue)
       let length = try #require(params["length"]?.intValue)
+      let first = lengths.isEmpty
       lengths.append(length)
+      offsets.append(offset)
       if scenario == .legacy && offset == 0 {
         return [
           "kind": "granted", "media": ["name": "clip.mp4", "kind": "video", "mimeType": "video/mp4", "size": 5],
           "offset": 0, "length": 2, "bytes": .bytes(Data("ab".utf8)),
         ]
       }
-      if offset == 2 && scenario != .complete && scenario != .growing {
+      if offset == 2 && lengths.count == 2 && scenario != .complete && scenario != .growing && scenario != .touched {
         // Track only this download, even when other tests use the same temporary directory.
         let files = FileManager.default
         let prefix = scenario == .legacy ? "kettu-vid-" : "kettu-dl-"
@@ -41,17 +48,25 @@ import Testing
         case .missing, .legacy: return ["kind": "not_found"]
         case .disconnected: throw HostRequestError(code: "offline", message: "Disconnected")
         case .conflict: throw HostRequestError(code: "conflict", message: "Changed")
-        case .empty, .complete, .growing, .rewritten, .replaced: break
+        case .empty, .complete, .growing, .rewritten, .longer, .touched, .replaced: break
         }
       }
-      let source = Data((scenario == .growing && offset > 0 ? "abcdef" : "abcde").utf8)
+      var text = "abcde"
+      if !first {
+        if scenario == .growing { text = "abcdef" }
+        if scenario == .longer { text = "ABCDEF" }
+        if scenario == .rewritten { text = "ABCDE" }
+      }
+      let source = Data(text.utf8)
       let bytes = scenario == .empty && offset > 0 ? Data() : Data(source.dropFirst(offset).prefix(length))
-      return [
+      let changed = !first && [Scenario.growing, .rewritten, .touched].contains(scenario)
+      var result: JSONObject = [
         "kind": "granted", "name": .string(name), "size": .int(source.count),
-        "mtimeMs": .int(offset > 0 && (scenario == .rewritten || scenario == .growing) ? 200 : 100),
-        "fileId": .string(offset > 0 && scenario == .replaced ? "second" : "first"),
+        "mtimeMs": .int(changed ? 200 : 100),
         "offset": .int(offset), "length": .int(bytes.count), "bytes": .bytes(bytes),
       ]
+      if hasID { result["fileId"] = .string(!first && scenario == .replaced ? "second" : "first") }
+      return .object(result)
     }
   }
 
@@ -101,8 +116,22 @@ import Testing
     }
   }
 
-  private func checkFailure(_ scenario: DownloadChannel.Scenario, expected: String = "incomplete_download") async throws {
-    let channel = DownloadChannel(scenario)
+  @Test func longerRewriteDiscardsAndRetriesFromZero() async throws {
+    for hasID in [true, false] {
+      let channel = DownloadChannel(.longer, hasID: hasID)
+      try await checkFailure(.longer, expected: "conflict", using: channel)
+      #expect(await channel.offsets == [0, 2, 0])
+      let file = try await HostClient(channel: channel).downloadFileToTemp(path: channel.name, chunkSize: 2)
+      defer { try? FileManager.default.removeItem(at: file.url.deletingLastPathComponent()) }
+      #expect(await channel.offsets == [0, 2, 0, 0, 2, 4])
+      #expect(try Data(contentsOf: file.url) == Data("ABCDEF".utf8))
+    }
+  }
+
+  private func checkFailure(
+    _ scenario: DownloadChannel.Scenario, expected: String = "incomplete_download", using existing: DownloadChannel? = nil
+  ) async throws {
+    let channel = existing ?? DownloadChannel(scenario)
     let client = HostClient(channel: channel)
     do {
       if scenario == .legacy {
@@ -153,11 +182,16 @@ import Testing
   }
 
   @Test func growingFile() async throws {
-    let channel = DownloadChannel(.growing)
-    let file = try await HostClient(channel: channel).downloadFileToTemp(path: channel.name, chunkSize: 2)
-    defer { try? FileManager.default.removeItem(at: file.url.deletingLastPathComponent()) }
-    #expect(await channel.lengths == [2, 2, 1])
-    #expect(file.size == 5)
-    #expect(try Data(contentsOf: file.url) == Data("abcde".utf8))
+    for scenario in [DownloadChannel.Scenario.growing, .touched] {
+      for hasID in [true, false] {
+        let channel = DownloadChannel(scenario, hasID: hasID)
+        let file = try await HostClient(channel: channel).downloadFileToTemp(path: channel.name, chunkSize: 2)
+        defer { try? FileManager.default.removeItem(at: file.url.deletingLastPathComponent()) }
+        #expect(await channel.offsets == [0, 2, 0, 4])
+        #expect(await channel.lengths == [2, 2, 2, 1])
+        #expect(file.size == 5)
+        #expect(try Data(contentsOf: file.url) == Data("abcde".utf8))
+      }
+    }
   }
 }

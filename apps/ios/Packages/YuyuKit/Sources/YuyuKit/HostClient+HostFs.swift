@@ -268,12 +268,25 @@ extension HostClient {
     let url = try await saveDownload(
       name: name, fallback: fallback, prefix: "kettu-dl-", size: totalSize, chunkSize: chunkSize, first: firstBytes,
       onProgress: onProgress
-    ) { offset, length in
+    ) { offset, length, url in
       let next = try await fileChunk(path: path, projectPath: projectPath, offset: offset, length: length)
       if case .notFound = next.read { throw incompleteDownload() }
       guard case .granted(_, let size, _, _, let bytes) = next.read else { throw next.read.failure }
-      guard next.id == first.id, size > previousSize || (size == previousSize && next.stamp == stamp) else {
-        throw changedDownload()
+      guard next.id == first.id, size >= previousSize else { throw changedDownload() }
+      if size != previousSize || next.stamp != stamp {
+        let count = min(offset, 64 * 1024)
+        let local = try FileHandle(forReadingFrom: url)
+        defer { try? local.close() }
+        for start in offset > count ? [0, offset - count] : [0] {
+          try Task.checkCancellation()
+          let sample = try await fileChunk(path: path, projectPath: projectPath, offset: start, length: count)
+          try local.seek(toOffset: UInt64(start))
+          guard sample.id == first.id,
+            case .granted(_, let total, let position, _, let actual) = sample.read,
+            total >= size, position == start, actual.count == count,
+            try local.read(upToCount: count) == actual
+          else { throw changedDownload() }
+        }
       }
       previousSize = size
       stamp = next.stamp
@@ -293,7 +306,7 @@ extension HostClient {
     return try await saveDownload(
       name: name, fallback: "video.mp4", prefix: "kettu-vid-", size: info.size, chunkSize: chunkSize, first: bytes,
       onProgress: onProgress
-    ) { offset, length in
+    ) { offset, length, _ in
       let next = try await readMedia(
         projectPath: projectPath, path: first.resolvedPath ?? path, sessionId: sessionId,
         offset: offset, length: length)
@@ -414,7 +427,7 @@ private func readDownload(
 
 private func saveDownload(
   name: String, fallback: String, prefix: String, size: Int, chunkSize: Int, first: Data,
-  onProgress: (@Sendable (Int, Int) -> Void)?, read: (Int, Int) async throws -> Data?
+  onProgress: (@Sendable (Int, Int) -> Void)?, read: (Int, Int, URL) async throws -> Data?
 ) async throws -> URL {
   let files = FileManager.default
   let folder = files.temporaryDirectory.appending(path: prefix + UUID().uuidString, directoryHint: .isDirectory)
@@ -426,7 +439,9 @@ private func saveDownload(
     try Data().write(to: url, options: .withoutOverwriting)
     let handle = try FileHandle(forWritingTo: url)
     do {
-      try await readDownload(size: size, chunkSize: chunkSize, first: first, read: read) { bytes, received in
+      try await readDownload(size: size, chunkSize: chunkSize, first: first) { offset, length in
+        try await read(offset, length, url)
+      } write: { bytes, received in
         try handle.write(contentsOf: bytes)
         onProgress?(received, size)
       }

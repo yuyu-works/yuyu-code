@@ -547,6 +547,60 @@ for (const action of ['share', 'save', 'preview']) {
   });
 }
 
+test('growth checks the received bytes before exporting, with and without a file ID', async () => {
+  for (const fileId of ['stable', undefined]) {
+    for (const rewrite of [true, false]) {
+      const f = transfers();
+      const page = f.host();
+      await settle();
+      const send = (text, size) => f.reply({
+        size, fileId, length: text.length, bytes: Buffer.from(text).toString('base64url'),
+      });
+      const task = page.download(page.files.entries[0], 'save');
+      await settle();
+      send('abc', 6);
+      await settle();
+      send(rewrite ? 'DEF' : 'def', 7);
+      await settle();
+      assert.deepEqual(f.pending.map(p => p.params.offset), [0, 3, 0]);
+      assert.equal(f.pending[2].params.length, 3);
+      send(rewrite ? 'ABC' : 'abc', 7);
+      await task;
+      if (rewrite) {
+        assert.deepEqual(f.ops, ['close', 'unlink', 'rmdir']);
+        assert.equal(page.errorText(), fileExportError('en', 'fileChanged'));
+        controls(page).find(b => b.label === 'Retry').press();
+        await settle();
+        assert.equal(f.pending[3].params.offset, 0);
+        send('ABCDEFG', 7);
+        await settle();
+        assert.equal(Buffer.from(f.writes.at(-1)).toString(), 'ABCDEFG');
+      } else {
+        assert.equal(Buffer.concat(f.writes).toString(), 'abcdef');
+      }
+      assert.ok(f.ops.includes('save:file.bin'));
+      page.aboutToDisappear();
+    }
+  }
+});
+
+test('project download takes its length from the first read even after an empty preview', async () => {
+  for (const stale of [5, 0]) {
+    const f = transfers();
+    f.store.readProjectFile = async (_, __, path) => ({ path, kind: 'media', mediaSize: stale });
+    const page = f.preview();
+    await settle();
+    const task = page.exportFile('save');
+    await settle();
+    assert.equal(f.pending[0].params.length, 2 * 1024 * 1024);
+    f.reply({ size: 8, length: 8, bytes: Buffer.from('abcdefgh').toString('base64url') });
+    await task;
+    assert.equal(Buffer.concat(f.writes).toString(), 'abcdefgh');
+    assert.ok(f.ops.includes('save:file.bin'));
+    page.aboutToDisappear();
+  }
+});
+
 test('a file conflict discards the partial download and Retry starts the same action at zero', async () => {
   const f = transfers();
   const page = f.host();
@@ -637,6 +691,11 @@ test('a permission change or a changed file stops a project export before handof
     await settle();
     if (end === 'hostChanged') f.store.allowed = false;
     f.reply(end === 'fileChanged' ? { mtimeMs: 2 } : { kind: end });
+    if (end === 'fileChanged') {
+      await settle();
+      assert.equal(f.pending.at(-1).params.offset, 0);
+      f.reply({ mtimeMs: 2, bytes: Buffer.alloc(3, 8).toString('base64url') });
+    }
     await download;
     assert.equal(page.exportError, end);
     assert.ok(textOn(page).includes(fileExportError('en', end)));

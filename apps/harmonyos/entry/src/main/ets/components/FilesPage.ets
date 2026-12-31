@@ -753,7 +753,7 @@ export struct FilesPage {
       const error = await exporter.run(context, row.name, action, (): boolean => current() && guard(),
         (percent: number): void => { if (current()) this.exportPercent = percent; },
         async (task: HostFileDownload, sink: HostFileSink): Promise<boolean> => {
-          await task.receive(this.store.requireHostClient(host), row.path, project, undefined, sink);
+          await task.receive(this.store.requireHostClient(host), row.path, project, sink);
           return true;
         });
       if (current()) this.exportError = error;

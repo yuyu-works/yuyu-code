@@ -315,6 +315,11 @@ test('downloads discard short, empty, failed, changed or stale streams before ex
     const base = f.answer;
     f.answer = async (m, p) => {
       if (m !== 'file.read') return base(m, p);
+      if (p.offset === 0 && p.length === 3) {
+        assert.ok(['append', 'rewrite'].includes(mode));
+        return { kind: 'granted', size: mode === 'append' ? 6 : 5, offset: 0, length: 3,
+          fileId: 'first', mtimeMs: 200, bytes: Buffer.alloc(3, mode === 'append' ? 7 : 8).toString('base64url') };
+      }
       assert.equal(p.length, p.offset ? 2 : 2 * 1024 * 1024);
       if (p.offset > 0) {
         if (mode === 'conflict') throw fail('conflict');
@@ -340,6 +345,32 @@ test('downloads discard short, empty, failed, changed or stale streams before ex
       failed: 'offline', size: 'fileChanged', short: 'localWrite', disk: 'localWrite' };
     if (!ok && mode !== 'stale') assert.equal(f.state.error, reasons[mode] ?? 'incomplete', mode);
   }
+});
+
+test('the second 64 KiB sample catches a changed tail after an unchanged start', async () => {
+  const f = phone();
+  await f.state.start();
+  const size = 160 * 1024;
+  const original = Buffer.alloc(size + 1, 7);
+  const grown = Buffer.concat([original, Buffer.of(8)]);
+  grown[size - 1] = 9;
+  const reads = [];
+  f.answer = async (_, p) => {
+    const first = reads.length === 0;
+    const data = first ? original : grown;
+    reads.push([p.offset, p.length]);
+    const bytes = data.subarray(p.offset, first ? size : p.offset + p.length);
+    return { kind: 'granted', size: data.length, offset: p.offset, length: bytes.length, bytes: bytes.toString('base64url') };
+  };
+  let discarded = false;
+  const ok = await f.state.download(f.state.entries[0], {
+    async write(bytes) { return bytes.length; }, async finish() { return original.length; },
+    async discard() { discarded = true; },
+  });
+  assert.equal(ok, false);
+  assert.equal(f.state.error, 'fileChanged');
+  assert.equal(discarded, true);
+  assert.deepEqual(reads.slice(2), [[0, 65536], [size - 65536, 65536]]);
 });
 
 test('a hidden or truncated existing folder is not a successful mkdir', async () => {
