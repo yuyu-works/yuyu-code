@@ -309,6 +309,46 @@ describe('sync provider whitelist & sanitization', () => {
     })
   })
 
+  it('leaves a local bundle on its computer without dropping marketplace bundles', () => {
+    const local: MarketServer = {
+      id: 'local-mcpb:echo-abc12345',
+      name: 'echo',
+      title: 'Echo',
+      source: 'manual',
+      version: '1.0.0',
+      spec: { type: 'stdio', command: 'node', args: ['/bundles/echo/index.js'], env: [] },
+      agents: 'all',
+      on: true,
+    }
+    const listed: MarketServer = { ...local, id: 'kettu:abcdefghij', source: 'kettu' }
+    const exported = exportPortableWorkspace({
+      mcp: { servers: [local, listed] },
+      secretsVault: {
+        mcpValues: {
+          [local.id]: { TOKEN: 'local' },
+          [listed.id]: { TOKEN: 'listed' },
+        },
+        mcpOauth: { [local.id]: 'local-state', [listed.id]: 'listed-state' },
+      },
+    })
+    for (const prefix of ['mcp-values:', 'mcp-oauth:']) {
+      expect(exported.secrets[prefix + local.id]).toBeUndefined()
+      expect(exported.secrets[prefix + listed.id]).toBeDefined()
+      expect(exported.unavailableItems).toContainEqual({
+        domain: 'secrets',
+        itemId: prefix + local.id,
+        reason: 'not_portable',
+      })
+    }
+    expect(exported.mcp['server:' + local.id]).toBeUndefined()
+    expect(exported.unavailableItems).toContainEqual({
+      domain: 'mcp',
+      itemId: 'server:' + local.id,
+      reason: 'not_portable',
+    })
+    expect(exported.mcp['server:' + listed.id]).toMatchObject({ id: listed.id, source: 'kettu' })
+  })
+
   it('strips all MCP secrets, OAuth tokens, and local paths while normalizing project scopes', () => {
     const httpServer: MarketServer & Record<string, unknown> = {
       id: 'io.example/remote',

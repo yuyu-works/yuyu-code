@@ -24,7 +24,7 @@ import { PinMenuEntry } from '@renderer/features/sidebar/pin-menu'
 import { UnreadMenuItem } from '@renderer/features/sidebar/unread-menu-item'
 import { errorMessage, taskHost } from '@renderer/lib/host'
 import { resolveInlineRenameValue } from '@shared/inline-rename'
-import { useRenameCaret, type CaretPoint } from '@renderer/lib/rename-caret'
+import { useRenameSelection } from '@renderer/lib/rename-selection'
 import { cn } from '@renderer/lib/utils'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import { hostSupportsSidebarPins, useProjectsStore } from '@renderer/stores/projects'
@@ -142,14 +142,11 @@ export function TaskMenuItems({
 /** The task's title as a text field: Enter or a blur saves it, Esc leaves it as it was. */
 export function TaskTitleField({
   task,
-  caretAt,
   onDone,
   className,
   style,
 }: {
   task: TaskSummary
-  /** Where the title was pressed to rename it. */
-  caretAt: CaretPoint | null
   onDone: (restoreFocus: boolean) => void
   className?: string
   style?: CSSProperties
@@ -158,7 +155,7 @@ export function TaskTitleField({
   const [openedWith] = useState(task.title)
   const [error, setError] = useState<string | null>(null)
   const field = useRef<HTMLInputElement>(null)
-  useRenameCaret(field, caretAt)
+  useRenameSelection(field)
   // Enter, Esc and the blur that follows can all land on one edit; only the first counts.
   const settled = useRef(false)
   const finish = async (value: string | null, restoreFocus: boolean) => {

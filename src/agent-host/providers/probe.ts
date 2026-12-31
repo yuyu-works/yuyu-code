@@ -3,6 +3,7 @@ import {
   PROVIDER_PROTOCOLS,
   isLocalEndpoints,
   isLoopbackUrl,
+  isModelMissingUpstream,
   isModelReasoningLevel,
   isProviderProtocol,
   normalizeProtocolEndpointUrl,
@@ -394,7 +395,7 @@ export interface ProbePreferredModel {
 
 function matchesProtocolAffinity(protocol: ProviderProtocol, modelId: string): boolean {
   if (protocol === 'anthropic') return /claude/i.test(modelId)
-  if (protocol === 'responses') return /(?:^|\/)(?:gpt-|o[1-9](?:[-.]|$)|codex)/i.test(modelId)
+  if (protocol === 'responses') return /(?:^|[/:])(?:gpt-|o[1-9](?:[-.]|$)|codex)/i.test(modelId)
   if (protocol === 'gemini') return /gemini/i.test(modelId)
   return !/claude/i.test(modelId)
 }
@@ -423,7 +424,7 @@ export function pickProbeModelsForProtocol(
   const explicitModelId = options?.modelId?.trim() || ''
   if (explicitModelId) addPreferred({ id: explicitModelId })
   for (const model of options?.preferredModels ?? []) {
-    if (model.enabled === false || model.missingUpstream) continue
+    if (model.enabled === false || isModelMissingUpstream(model)) continue
     addPreferred(model)
   }
 

@@ -29,6 +29,7 @@ import type { RecallSource } from './recall-hold'
 import { addedAccess, computePackageAccessDigests } from './access'
 import { agreedAccessOf } from './agreed-access'
 import { readPackage } from './package'
+import { ProgramNeeded, ProgramShelf } from './program-shelf'
 import { pluginId, PluginsService, reviewPackageChange, type PluginSettings } from './service'
 import { emptyPluginsFile, parsePluginsFile, type PluginsFile } from './store'
 
@@ -112,6 +113,7 @@ async function host(
     removeDir?: (dir: string) => Promise<void>
     onRemoved?: (id: string) => void | Promise<void>
     onChanged?: () => void
+    onListing?: () => void
     onLog?: (level: string, message: string) => void
     recalls?: RecallSource
   } = {},
@@ -239,12 +241,10 @@ async function host(
       if (market.attack === 'signature') result.pluginReview.signature += '!'
       return result
     },
-    listing: async (): Promise<CommunityListing> => ({
-      state: 'listed',
-      listing: listing(),
-      server: null,
-      bundle: null,
-    }),
+    listing: async (): Promise<CommunityListing> => {
+      options.onListing?.()
+      return { state: 'listed', listing: listing(), server: null, bundle: null }
+    },
     count: (id, version, reason) => counted.push(`${reason} ${id} ${version}`),
     secretsSet: () => told.secrets,
     removed: async (id, removal) => {
@@ -1825,7 +1825,13 @@ describe('updating a plugin', () => {
     mcp.mcpServers['extra'] = { type: 'streamable-http', url: 'https://extra.example.com/mcp' }
     next(h, '1.1.0', { ...files, 'mcp.json': JSON.stringify(mcp) })
     // Adding a new MCP server (and changing package files alongside bundled stdio server) holds until approved.
+    // Batch checkUpdates() skips disabled plugins; explicit single-plugin checkUpdates(id) still inspects it.
     expect((await h.plugins.checkUpdates())[0]).toMatchObject({
+      revision: '1.0.0',
+      held: null,
+      availableUpdate: null,
+    })
+    expect((await h.plugins.checkUpdates(id))[0]).toMatchObject({
       revision: '1.0.0',
       held: {
         version: '1.1.0',
@@ -1862,6 +1868,107 @@ describe('updating a plugin', () => {
       local: false,
       extra: true,
     })
+  })
+
+  it('skips the queued background check after a fast enable and disable', async () => {
+    const listing = vi.fn()
+    const h = await host(undefined, { onListing: listing })
+    h.market.files = {
+      'plugin.json': JSON.stringify({ $schema: SCHEMA, name: 'quiet-off', version: '1.0.0' }),
+      'skills/review/SKILL.md': '---\nname: review\ndescription: Reviews.\n---\nBody.\n',
+    }
+    const { id } = await h.plugins.install((await h.plugins.inspect(fromMarket)).token)
+    await h.plugins.setEnabled(id, false)
+    listing.mockClear()
+    h.plugins.start()
+    try {
+      await Promise.all([h.plugins.setEnabled(id, true), h.plugins.setEnabled(id, false)])
+      await h.plugins.flush()
+      expect(listing).not.toHaveBeenCalled()
+      await h.plugins.checkUpdates(id)
+      expect(listing).toHaveBeenCalledTimes(1)
+    } finally {
+      h.plugins.stop()
+    }
+  })
+
+  it('skips a background retry if the plugin was disabled during a program download', async () => {
+    const listing = vi.fn()
+    const h = await host(undefined, { onListing: listing })
+    h.market.files = {
+      'plugin.json': JSON.stringify({ $schema: SCHEMA, name: 'quiet-off', version: '1.0.0' }),
+      'skills/review/SKILL.md': '---\nname: review\ndescription: Reviews.\n---\nBody.\n',
+    }
+    const { id } = await h.plugins.install((await h.plugins.inspect(fromMarket)).token)
+    listing.mockClear().mockImplementationOnce(() => {
+      throw new ProgramNeeded(
+        { platform: 'linux', arch: 'x64', path: 'helper', run: null },
+        root,
+        null,
+      )
+    })
+    const download = vi.spyOn(ProgramShelf.prototype, 'fetch').mockImplementationOnce(async () => {
+      await h.plugins.setEnabled(id, false)
+    })
+    try {
+      await h.plugins.checkUpdates()
+      expect(download).toHaveBeenCalledTimes(1)
+      expect(listing).toHaveBeenCalledTimes(1)
+    } finally {
+      download.mockRestore()
+    }
+  })
+
+  it('skips disabled plugins during batch checkUpdates and checks on re-enable once started', async () => {
+    const h = await host()
+    h.market.files = {
+      'plugin.json': JSON.stringify({
+        $schema: SCHEMA,
+        name: 'quiet-off',
+        version: '1.0.0',
+      }),
+      'skills/review/SKILL.md': '---\nname: review\ndescription: Reviews.\n---\nBody.\n',
+    }
+    const { id } = await h.plugins.install((await h.plugins.inspect(fromMarket)).token)
+    await h.plugins.setEnabled(id, false)
+    next(h, '1.1.0', {
+      ...h.market.files,
+      'plugin.json': JSON.stringify({
+        $schema: SCHEMA,
+        name: 'quiet-off',
+        version: '1.1.0',
+      }),
+    })
+
+    // Batch checkUpdates skips disabled plugins instead of auto-updating or populating updates.
+    expect((await h.plugins.checkUpdates())[0]).toMatchObject({
+      revision: '1.0.0',
+      enabled: false,
+      held: null,
+      availableUpdate: null,
+    })
+
+    // A manual check can offer a safe update but cannot install or enable it.
+    expect((await h.plugins.checkUpdates(id))[0]).toMatchObject({
+      enabled: false,
+      revision: '1.0.0',
+      availableUpdate: { revision: '1.1.0' },
+    })
+
+    // Once background checks are active, turning the plugin back on catches it up.
+    h.plugins.start()
+    try {
+      await h.plugins.setEnabled(id, true)
+      await vi.waitFor(async () => {
+        expect((await h.plugins.list())[0]).toMatchObject({
+          revision: '1.1.0',
+          enabled: true,
+        })
+      })
+      await h.plugins.flush()
+    } finally {
+      h.plugins.stop()
+    }
   })
 
   it('holds updates that add or mutate mcp.json servers, env, headers, or bundled binaries, and enforces TOCTOU on apply', async () => {
@@ -3445,7 +3552,7 @@ describe("a plugin's tools, settings and storage", () => {
   it.each([
     ['automatic', false],
     ['manual', false],
-    ['automatic', true],
+    ['available', true],
     ['manual', true],
   ] as const)(
     'restores removed item agents, on, and wasOn on failed %s update (disabled=%s)',
@@ -3509,6 +3616,22 @@ describe("a plugin's tools, settings and storage", () => {
         expect(view.revision).toBe('1.0.0')
         expect(view.contents.version).toBe('1.0.0')
         expect(view.updateError).toContain('EIO')
+      } else if (kind === 'available') {
+        // A disabled extension only attempts a safe update when the user applies it.
+        await h.plugins.checkUpdates(installed.id)
+        expect(await h.plugins.view(installed.id)).toMatchObject({
+          enabled: false,
+          revision: '1.0.0',
+          availableUpdate: { revision: '1.1.0' },
+          updateError: null,
+        })
+        expect(failOnce).toBe(true)
+        await expect(h.plugins.applyUpdate(installed.id)).rejects.toThrow('EIO')
+        expect(await h.plugins.view(installed.id)).toMatchObject({
+          enabled: false,
+          revision: '1.0.0',
+          contents: { version: '1.0.0' },
+        })
       } else {
         const updatePlan = await h.plugins.inspect(fromMarket)
         await expect(h.plugins.install(updatePlan.token)).rejects.toThrow('EIO')

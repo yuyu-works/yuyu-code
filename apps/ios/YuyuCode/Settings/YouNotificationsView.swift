@@ -190,16 +190,14 @@ struct YouNotificationsView: View {
     guard let state = state(host) else { return }
     let offered = NotificationKind.offered(state)
     let key = "notifications.from.\(host.id)"
+    let before = on ? UserDefaults.standard.stringArray(forKey: key) ?? [] : []
     var kinds: Set<String> = []
     if on {
-      let before = UserDefaults.standard.stringArray(forKey: key) ?? []
       let others = app.hosts.filter { $0.id != host.id && sends($0) }.compactMap { self.state($0)?.choices }
       kinds =
         !before.isEmpty
         ? Set(before)
-        : !others.isEmpty
-          ? Set(offered.filter { kind in kind != .planLimits && others.contains { kind.isOn(in: $0) } }.map(\.key))
-          : [NotificationKind.permission.key, NotificationKind.turnEnded.key, NotificationKind.errors.key]
+        : Set(offered.filter { kind in kind != .planLimits && others.contains { kind.isOn(in: $0) } }.map(\.key))
     } else {
       UserDefaults.standard.set(offered.filter { $0.isOn(in: state.choices) }.map(\.key), forKey: key)
     }
@@ -207,7 +205,7 @@ struct YouNotificationsView: View {
       let update = NotificationKind.offered(current).reduce(into: NotificationsUpdate()) {
         $1.set(kinds.contains($1.key), in: &$0)
       }
-      return current.masterSwitchUpdate(update)
+      return current.fromSwitchUpdate(update, on: on, before: before)
     }
   }
 

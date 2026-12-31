@@ -76,7 +76,7 @@ struct BoardList: View {
     let done = work.finishedTasks
     ScrollView {
       VStack(alignment: .leading, spacing: 0) {
-        if !work.live && work.hasWork {
+        if work.hasHiddenRows {
           Text(verbatim: work.statusLabel(onBoard: true))
             .foregroundStyle(Palette.ink2).padding()
         } else if work.live, let label = work.unlistedLabel {

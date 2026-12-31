@@ -10,6 +10,7 @@ import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
+import com.anzhiyu.yuyucode.kit.model.HeldByUser
 import com.anzhiyu.yuyucode.kit.model.Project
 import com.anzhiyu.yuyucode.kit.model.SessionAttention
 import com.anzhiyu.yuyucode.kit.model.SessionOrigin
@@ -188,6 +189,27 @@ class WorkflowTaskHomeTreeTest {
             assertEquals(r2Session, round2.session)
             assertTrue(round2.isUnread)
             assertFalse(round2.showsUnreadDot, "Failed indicator takes priority over unread dot")
+
+            // Stopped (CANCELLED) workflow is calm: not interrupted, not needsYou, no failed step error.
+            val stoppedNode = stopped
+            assertFalse(stoppedNode.isInterrupted)
+            assertFalse(stoppedNode.needsYou)
+            assertNull(stoppedNode.stoppedReason)
+            assertTrue(stoppedNode.children.isEmpty())
+            assertFalse(HomeChild(step = task.steps.single(), taskStopped = true).failed)
+
+            // Held step never shows as waiting or failed in the Home tree.
+            val heldTask = task.copy(
+                status = TaskStatus.RUNNING,
+                error = true,
+                needsYou = false,
+                steps = listOf(task.steps.single().copy(heldByUser = HeldByUser.STOPPED)),
+            )
+            val heldNode = buildHostHomeTree(host, state.copy(tasks = listOf(heldTask))).single { it.isTask }
+            assertFalse(heldNode.needsYou)
+            assertNull(heldNode.stoppedReason)
+            assertFalse(heldNode.children.last().failed)
+            assertFalse(heldNode.children.last().waits)
 
             // Expand/collapse toggle respects defaultOpen and foldedParents
             assertFalse(isHomeNodeExpanded(node, emptySet()))

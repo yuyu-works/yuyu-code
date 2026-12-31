@@ -631,6 +631,24 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
     expect(h.sessions.summary(workId).origin).toBe('bot_work')
     expect(h.sessions.summary(workId).bot?.botId).toBe(bot.id)
     expect(() => h.sessions.assertUserWritable(copied.id)).not.toThrow()
+    // An in-scope question still reaches the Bot, without escalating a safe command as risky.
+    const entry = { ...riskyTool, id: 'ask', rawInput: 'ls', commandInput: '{"command":"ls"}' }
+    const output = { patches: [{ op: 'entry.add' as const, entry }], effects: [] }
+    const asked = { ...permReq, toolCallId: 'ask', toolEntryId: 'ask', output, risk: undefined }
+    const pending = workTarget.requestPermission(
+      { ...asked, mustAsk: true },
+      new AbortController().signal,
+    )
+    await vi.waitFor(() => expect(h.requestedWorkPerms).toHaveLength(2))
+    const ask = h.requestedWorkPerms[1]!
+    expect(ask).toMatchObject({
+      reason: 'other',
+      requiresUser: false,
+      toolEntryId: 'ask',
+      permission: { mustAsk: true },
+    })
+    await h.sessions.respondFromBot(workId, ask.requestId, { optionId: 'reject-once' })
+    expect(await pending).toEqual({ optionId: 'reject-once' })
   })
 
   it.each([false, true])(

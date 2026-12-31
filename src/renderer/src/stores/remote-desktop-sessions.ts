@@ -1,6 +1,5 @@
 // Viewer transports and decoders outlive the canvas. Detached sessions pause until idle expiry.
 
-import { create } from 'zustand'
 import { isPageHidden } from '@renderer/lib/page-hidden'
 import {
   createViewerControl,
@@ -8,8 +7,18 @@ import {
   handoverMode,
   latestChoice,
 } from './remote-desktop-control'
+import {
+  bindRemoteDesktopPruner,
+  isRemoteDesktopSessionAlive,
+  useRemoteDesktopSessionsStore,
+} from './remote-desktop-session-store'
+export {
+  getReenterableRemoteDesktopSession,
+  pruneRemoteDesktopSessions,
+  isRemoteDesktopSessionAlive,
+  useRemoteDesktopSessionsStore,
+} from './remote-desktop-session-store'
 import { useScreenWindowsStore } from './screen-window-list'
-import type { HostConnection } from '@shared/remote/hosts'
 import type { ScreenChoice, ScreenHandover } from '@shared/screen-window'
 import {
   awaitingUnlockPicture,
@@ -22,8 +31,6 @@ import {
   thumbnail,
   pictureSuspended,
   waitingForPicture,
-  remoteDesktopLoss,
-  isRemoteDesktopSessionAlive as isAlive,
   remoteDesktopRouteCopyKey,
   remoteDesktopSessionKey,
   type ManagedSession,
@@ -133,10 +140,6 @@ const KEYFRAME_REQUEST_THROTTLE_MS = 300
 const CONNECT_TIMEOUT_MS = 30_000
 const MAX_RECENT_ACTIVITY = 12
 
-export function isRemoteDesktopSessionAlive(phase: RemoteDesktopSessionPhase): boolean {
-  return phase === 'reconnecting' || isAlive(phase)
-}
-
 function isOpening(phase: RemoteDesktopSessionPhase): boolean {
   return isRemoteDesktopSessionAlive(phase) && phase !== 'live' && phase !== 'paused'
 }
@@ -158,12 +161,6 @@ const DEFAULT_TRANSPORT: RemoteDesktopTransportAdapter = {
 let transport: RemoteDesktopTransportAdapter = DEFAULT_TRANSPORT
 const managed = new Map<string, ManagedSession>()
 let activityCounter = 1
-
-export const useRemoteDesktopSessionsStore = create<RemoteDesktopSessionsState>()(() => ({
-  byKey: {},
-  lastActiveKey: null,
-  recentActivity: [],
-}))
 
 const { applyHandoff, probe, controlled, ...viewerControl } = createViewerControl(
   managed,
@@ -1718,17 +1715,12 @@ useWebHostStore.subscribe(({ host }) => {
   if (host?.connection.state === 'stopped') forgetRemoteDesktopHost(null)
 })
 
-/** Purges in-memory sessions and cached last-frame thumbnails for removed or lost paired hosts. */
-export function pruneRemoteDesktopSessions(
-  hosts: readonly { id: string; connection: HostConnection }[],
-): void {
-  const kept = new Set(hosts.filter((h) => !remoteDesktopLoss(h.connection)).map((h) => h.id))
-  useScreenWindowsStore.getState().pruneWindows?.(kept)
+bindRemoteDesktopPruner((kept) => {
   const selfKey = remoteDesktopSessionKey(null)
   for (const key of [...managed.keys()]) {
     if (key !== selfKey && !kept.has(key)) forgetRemoteDesktopHost(key)
   }
-}
+})
 
 /** Forces a fresh reconnect for `hostId`, bypassing P2P failure backoff. */
 export function reconnectRemoteDesktopSession(
@@ -1951,19 +1943,6 @@ export async function changeRemoteDesktopQuality(
   if (!entry || !rememberQuality(entry, quality)) return
   commitSnapshot(entry, { quality })
   await sendQuality(entry, quality, transport.request)
-}
-
-/** Returns the best live/paused session for smart re-entry when clicking the sidebar nav item. */
-export function getReenterableRemoteDesktopSession(): RemoteDesktopSessionSnapshot | null {
-  const state = useRemoteDesktopSessionsStore.getState()
-  if (state.lastActiveKey) {
-    const last = state.byKey[state.lastActiveKey]
-    if (last && (last.phase === 'live' || last.phase === 'paused')) return last
-  }
-  for (const session of Object.values(state.byKey)) {
-    if (session.phase === 'live' || session.phase === 'paused') return session
-  }
-  return null
 }
 
 /** Disconnects every live or suspended session (called on window unload). */

@@ -1077,6 +1077,48 @@ public enum PickedBy: Hashable, Sendable, Decodable {
   }
 }
 
+/// The user holds a step: they stopped it, or spoke into it. It waits until they let it go on.
+public enum HeldByUser: String, Codable, Hashable, Sendable {
+  case stopped, talking
+
+  public init(from decoder: any Decoder) throws { try self.init(lenient: decoder, or: .talking) }
+}
+
+/// The workflow-hold state displayed in the bar tucked directly above a step session's composer.
+public enum StepHoldBarState: Equatable, Sendable {
+  /// The user stopped the step; Stop workflow is the primary action.
+  case stopped
+  /// The user spoke into the step; Keep going is the primary action.
+  case talking(stepName: String)
+  /// The whole workflow has been stopped; offers returning to the originating conversation when present.
+  case workflowStopped(canReturnToOrigin: Bool)
+
+  /// Resolves what the step hold bar should display for a step session.
+  ///
+  /// When the workflow is cancelled, `.workflowStopped` stays visible even while a turn runs so
+  /// the user can always return to the originating conversation. While a step is held by the user,
+  /// the bar hides during an active turn (`isActivelyRunning == true`) because the host keeps
+  /// `heldByUser` set until the turn finishes, and reappears once the turn ends if still held.
+  public static func resolve(
+    taskStatus: TaskStatus?,
+    heldByUser: HeldByUser?,
+    isActivelyRunning: Bool,
+    stepName: String,
+    canReturnToOrigin: Bool
+  ) -> StepHoldBarState? {
+    if taskStatus == .cancelled {
+      return .workflowStopped(canReturnToOrigin: canReturnToOrigin)
+    }
+    guard !isActivelyRunning, let heldByUser else { return nil }
+    switch heldByUser {
+    case .stopped:
+      return .stopped
+    case .talking:
+      return .talking(stepName: stepName)
+    }
+  }
+}
+
 /// A round's state: `queued` waits for a free session, `starting` opens its session, `working` until
 /// its report, `picking` until it picked who does the next steps, `reviewing` while the person
 /// reviews what it handed in, `person` while a person's step waits for its answer, `stuck` while it
@@ -1174,6 +1216,8 @@ public struct RoundView: Decodable, Hashable, Sendable, Identifiable {
   public var stuck: Stuck?
   /// The session asks the person something: a permission, a question or a plan.
   public var asking: Bool?
+  /// Non-nil when the user holds this round (stopped it or spoke into it); omitted by older hosts.
+  public var heldByUser: HeldByUser?
   public var merge: Merge?
 
   public var shownReason: String? { HostMessage.worded(reason, code: reasonKind, params: reasonParams) }
@@ -1462,6 +1506,8 @@ public struct TaskStepSummary: Codable, Hashable, Sendable, Identifiable {
   /// Start timestamp of the latest round (epoch ms) when a step runs again after send-back.
   public var roundStartedAt: Double? = nil
   public var endedAt: Double?
+  /// Non-nil when the user holds this step (stopped it or spoke into it); omitted by older hosts.
+  public var heldByUser: HeldByUser? = nil
   /// A session for each round that had one of its own, oldest first; nil from an older host.
   public var roundSessions: [RoundSession]?
 
@@ -1670,6 +1716,35 @@ public struct TaskView: Decodable, Hashable, Sendable, Identifiable {
         step.outcomes.contains(where: { $0.name == last.outcome && $0.to.contains(stepId) })
       else { return nil }
       return last
+    }
+  }
+
+  /// The step ids currently held by the user (stopped or being talked to).
+  public var heldStepIds: Set<String> {
+    var ids = Set(summary.steps.filter { $0.heldByUser != nil }.map(\.id))
+    for round in rounds where round.heldByUser != nil && round.state != .done && round.state != .stopped {
+      ids.insert(round.stepId)
+    }
+    return ids
+  }
+
+  /// Needs that the UI dock should offer to act on: none once the task has ended, none unknown to
+  /// this version, and none belonging to a step or round currently held by the user.
+  public func actionableNeeds() -> [TaskNeed] {
+    guard summary.status == .running else { return [] }
+    let heldSteps = heldStepIds
+    let heldRounds = Set(
+      rounds.filter { $0.heldByUser != nil && $0.state != .done && $0.state != .stopped }.map(\.id))
+    return needs.filter { need in
+      switch need {
+      case .unknown:
+        return false
+      case .stuck(let stepId, let roundId, _, _):
+        return !heldSteps.contains(stepId) && !heldRounds.contains(roundId)
+      default:
+        if let stepId = need.stepId, heldSteps.contains(stepId) { return false }
+        return true
+      }
     }
   }
 

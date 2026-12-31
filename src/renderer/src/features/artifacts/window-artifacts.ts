@@ -22,10 +22,9 @@ export function useWindowArtifacts(): WindowArtifacts {
   const shows = useShowsHost()
   const hostId = host.kind === 'one' ? host.hostId : undefined
   const away = useWindowHostAway() !== null
-  const remote = useArtifactsStore((s) => (hostId == null ? undefined : s.remoteLists.get(hostId)))
-  const list = useArtifactsStore((s) => s.list) ?? remote?.list ?? null
-  const deleted = useArtifactsStore((s) => s.deleted) ?? remote?.deleted ?? null
-  const read = useArtifactsStore((s) => hostId == null || s.hostsRead.includes(hostId))
+  const list = useArtifactsStore((s) => s.list)
+  const deleted = useArtifactsStore((s) => s.deleted)
+  const remote = useArtifactsStore((s) => (hostId ? s.remoteLists.get(hostId) : undefined))
   const kept = useArtifactsStore((s) => (hostId ? s.awayLists[hostId] : undefined))
   return useMemo(() => {
     if (hostId === undefined) {
@@ -43,11 +42,19 @@ export function useWindowArtifacts(): WindowArtifacts {
       return { list: kept ?? [], deleted: [], away: true, read: kept !== undefined }
     }
     const on = (a: ArtifactSummary): boolean => artifactHost(a.id) === hostId
+    if (hostId !== null) {
+      return {
+        list: remote?.list.filter(on) ?? null,
+        deleted: remote?.deleted.filter(on) ?? null,
+        away: false,
+        read: !!remote,
+      }
+    }
     return {
-      list: list && read ? list.filter(on) : null,
-      deleted: deleted && read ? deleted.filter(on) : null,
+      list: list ? list.filter(on) : null,
+      deleted: deleted ? deleted.filter(on) : null,
       away: false,
       read: true,
     }
-  }, [hostId, hostFilter, shows, away, list, deleted, read, kept])
+  }, [hostId, hostFilter, shows, away, list, deleted, remote, kept])
 }

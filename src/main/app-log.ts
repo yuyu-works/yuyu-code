@@ -17,6 +17,7 @@ import {
 import { createLogger } from './log'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { takePageLoad } from './page-load'
+import { initMainPerf, shouldStartPerfSampling } from './perf'
 import { memorySuspensionProblem } from './process-control'
 import { readPendingUpdateVersion, updaterCacheDir } from './update-cache'
 import {
@@ -182,14 +183,18 @@ export function openAppLog(ownUserData: string | null, debug: boolean): void {
   else app.setAppLogsPath()
   verboseRun = app.commandLine.hasSwitch('verbose')
   debugRun = debug
+  const perfLog = app.commandLine.hasSwitch('perf-log')
+  const perf = shouldStartPerfSampling(debug)
   openProcessLog({
     dir: app.getPath('logs'),
     name: 'main',
     level: verboseRun || debugRun ? 'debug' : 'info',
     verbose: verboseRun,
+    perf,
     echo: !app.isPackaged,
     prune: true,
   })
+  initMainPerf({ debug: debugRun, perfLog })
   logProcessFailures({ rejections: true })
   // Dumps stay on this computer; Kettu sends nothing anywhere by itself.
   try {

@@ -327,6 +327,11 @@ export function ReplyToSelection({
     }
     const settle = (event: Event) => {
       if (event.target instanceof Node && box.current?.contains(event.target)) return
+      // Typing outside the thread should not trigger a scan on every keystroke.
+      if (event.type === 'keyup' && !passageRef.current) {
+        const selection = window.getSelection()
+        if (!selection || selection.isCollapsed || !root.contains(selection.anchorNode)) return
+      }
       cancelAnimationFrame(frame)
       apply(false)
       // Re-check on the next frame for interactions where selection settles right after pointerup
@@ -335,7 +340,8 @@ export function ReplyToSelection({
     }
     const changed = () => {
       if (writingRef.current) return
-      const text = window.getSelection()?.toString().trim() ?? ''
+      const selection = window.getSelection()
+      const text = selection && !selection.isCollapsed ? selection.toString().trim() : ''
       if (text !== dismissed.current) dismissed.current = ''
       if (!text || text !== passageRef.current?.selected) {
         cancelAnimationFrame(frame)
