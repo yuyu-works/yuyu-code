@@ -2167,8 +2167,7 @@ describe('review round 2 regressions', () => {
     }
   })
 
-  it('item 6: creates all four repositories with an explicit local base when each ref lookup takes 5.85s', async () => {
-    if (PLATFORM === 'win32') return
+  it('item 6: bounds slow ref lookups when creating four repositories with an explicit local base', async () => {
     const { root, repo: repoA, wtRoot, gitEnv } = await setupRealRepo('repo-a')
     runRealGit(repoA, ['branch', 'release/stable'], gitEnv)
     const repos = [repoA]
@@ -2183,36 +2182,39 @@ describe('review round 2 regressions', () => {
       repos.push(r)
     }
 
-    const realGitBin = execFileSync('which', ['git'], { encoding: 'utf8' }).trim()
-    const binDir = path.join(root, 'slow-bin')
-    await mkdir(binDir, { recursive: true })
-    const wrapper = path.join(binDir, 'git')
-    await writeFile(
-      wrapper,
-      [
-        '#!/bin/sh',
-        'case " $* " in',
-        '  *" refs/heads/release/stable^{commit} "*|*" refs/remotes/release/stable^{commit} "*)',
-        '    sleep 5.85',
-        '    ;;',
-        'esac',
-        `exec "${realGitBin}" "$@"`,
-      ].join('\n') + '\n',
-    )
-    await chmod(wrapper, 0o755)
-
-    const slowEnv: NodeJS.ProcessEnv = {
-      ...gitEnv,
-      PATH: `${binDir}:${gitEnv.PATH ?? process.env.PATH ?? '/usr/bin:/bin'}`,
+    const runner = createExec(() => gitEnv, { platform: PLATFORM })
+    // Keep speculative remote lookups outstanding while local results let the next
+    // repositories start. Without the gate this puts more than four refs in flight.
+    const allRemotes = Promise.withResolvers<void>()
+    const budgets: number[] = []
+    let remotes = 0
+    let active = 0
+    let peak = 0
+    const exec: Exec = async (file, args, options) => {
+      const ref = args.at(-1)
+      const remote = ref === 'refs/remotes/release/stable^{commit}'
+      if (!remote && ref !== 'refs/heads/release/stable^{commit}') {
+        return runner.exec(file, args, options)
+      }
+      budgets.push(options.timeoutMs)
+      peak = Math.max(peak, ++active)
+      try {
+        const result = await runner.exec(file, args, options)
+        if (remote) {
+          if (++remotes === repos.length) allRemotes.resolve()
+          await allRemotes.promise
+        }
+        return result
+      } finally {
+        active -= 1
+      }
     }
-
-    const runner = createExec(() => slowEnv, { platform: PLATFORM })
     try {
       const wtGit = createWorktreeGit({
-        exec: runner.exec,
+        exec,
         platform: PLATFORM,
         homeDir: root,
-        env: () => slowEnv,
+        env: () => gitEnv,
         checkoutWorkers: 4,
       })
 
@@ -2226,13 +2228,16 @@ describe('review round 2 regressions', () => {
         text: 'slow four repos',
       })
 
+      expect(budgets).toHaveLength(8)
+      expect(Math.min(...budgets)).toBeGreaterThan(5_850)
+      expect(peak).toBe(4)
       expect(record.repositories).toHaveLength(4)
       for (const entry of record.repositories!) {
         expect(entry.base).toBe('release/stable')
       }
     } finally {
+      allRemotes.resolve()
       await runner.killAll()
     }
-    // The wrapper really sleeps 5.85 s and four repositories are created, close to 15 s when busy.
-  }, 60_000)
+  })
 })

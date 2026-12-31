@@ -53,7 +53,9 @@ export async function mediaNode(direct: boolean) {
   let home = 0
   let exit = outside[0]!
   node.on('message', (bytes, from) => {
-    if (!pair) return
+    // Still register both peers, but give direct cases only one working route.
+    // Otherwise a loopback relay check can beat the native host candidates.
+    if (!pair || direct) return
     const side = identify(bytes, pair)
     if (side) ports[side] = from.port
     const to = from.port === ports.host ? ports.device : from.port === ports.device ? ports.host : 0
