@@ -430,8 +430,8 @@ fun UsageTabScreen(
     val seriesAgents = remember(trendSeries, agentOrder) {
         UsageCalendar.series(trendSeries.bars, agentOrder)
     }
-    val agentRows = remember(summary, selectedAgentFilter, metric, usageScope) {
-        UsageCalendar.agentRows(summary, selectedAgentFilter, metric, usageScope)
+    val agentRows = remember(summary, selectedAgentFilter, metric, usageScope, allDayTotals, activeDayRange) {
+        UsageCalendar.agentRows(summary, selectedAgentFilter, metric, usageScope, allDayTotals, activeDayRange)
     }
     val modelRows = remember(summary, selectedAgentFilter, metric, usageScope) {
         UsageCalendar.modelRows(summary, selectedAgentFilter, metric, usageScope)
