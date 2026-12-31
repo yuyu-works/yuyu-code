@@ -84,15 +84,7 @@ export class ViewerSound {
     private readonly preference?: (id: string, value: boolean | null) => Promise<boolean | null>,
   ) {
     this.key = 'rd.sound.' + id
-    if (preference) {
-      this.status = { on: false, pending: true }
-      return
-    }
-    try {
-      this.wanted = !!id && localStorage.getItem(this.key) === '1'
-    } catch {
-      /* storage is optional */
-    }
+    if (preference) this.status = { on: false, pending: true }
   }
   snapshot = () => this.status
   subscribe = (callback: () => void) => {
@@ -108,10 +100,14 @@ export class ViewerSound {
 
   attach = (handle: RemoteDesktopBinaryViewerHandle | null) => {
     if (this.handle === handle) return
-    this.stop()
+    this.release()
     this.handle = handle
     this.retried = false
-    if (handle && this.preference && this.status.pending) {
+    // A clean audio end silences only this session. Re-read the choice for each new viewer.
+    this.wanted = false
+    this.update(this.preference ? { on: false, pending: true } : { on: false })
+    if (!handle) return
+    if (this.preference) {
       void this.preference(this.id, null)
         .then((wanted) => {
           if (wanted === null || this.handle !== handle || !this.status.pending) return
@@ -121,6 +117,11 @@ export class ViewerSound {
         })
         .catch(() => {})
       return
+    }
+    try {
+      this.wanted = !!this.id && localStorage.getItem(this.key) === '1'
+    } catch {
+      /* storage is optional */
     }
     this.start()
   }
