@@ -2088,9 +2088,9 @@ export function registerIpcHandlers({
     const input = parseLeaveInput(rawInput)
     return onTeam(input.teamId, (teams) => teams.leave(input))
   })
-  handle('teams:project-create', 1, (_, rawInput) => {
+  handle('teams:project-create', 1, ({ event }, rawInput) => {
     const input = parseCreateProjectInput(rawInput)
-    return onTeam(input.teamId, (teams) => teams.createProject(input))
+    return onTeam(input.teamId, (teams) => teams.createProject(input, event.sender))
   })
   handle('teams:project-update', 1, (_, rawInput) => {
     const input = parseUpdateProjectMetadataInput(rawInput)

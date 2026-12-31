@@ -2110,6 +2110,79 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
   }
 
   describe('saving a recovery code', () => {
+    it('binds queued project creation to the account that read the draft and retains its receipt', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId } = await bootstrapTeam(owner)
+      const admin = await addMember(owner, teamId, ownerDir, memberId)
+      expect((await owner.changeMemberRole(teamId, memberId, 'admin')).ok).toBe(true)
+      await admin.syncTeam(server.instanceId, teamId)
+      expect(admin.snapshot().byTeamId[teamId]!.summary.myRole).toBe('admin')
+      const scope = {
+        teamId,
+        instanceId: server.instanceId,
+        myAccountId: ownerId,
+        form: 'project' as const,
+      }
+      const values = { name: 'Studio', attemptId: generateUuidV4() }
+      const page = {}
+      const other = {}
+      await owner.formDraft({ ...scope, values }, page)
+      await owner.formDraft(scope, other)
+      const input = parseCreateProjectInput({ ...scope, ...values, enableProjectRecovery: false })
+      const first = await owner.act(teamId, () => owner.createProject(input, page))
+      if (!first.ok) throw new Error(first.code)
+      await owner.formDraft({ ...scope, values, discard: true }, page)
+      expect(await owner.formDraft(scope, other)).toBeNull()
+      const start = sent.length
+      expect(await owner.act(teamId, () => owner.createProject(input, other))).toMatchObject({
+        ok: true,
+        data: { previous: true, projectId: first.data.projectId },
+      })
+      expect(await admin.act(teamId, () => admin.createProject(input, other))).toMatchObject({
+        ok: false,
+        message: 'project_draft_changed',
+      })
+      expect(server.teams.get(teamId)!.projects.size).toBe(1)
+      expect(sent.slice(start).some((s) => s.startsWith('POST '))).toBe(false)
+    })
+
+    it.each(['instance', 'attempt', 'account', 'window', 'replaced', 'removed'])(
+      'rechecks the project draft in the team queue (%s)',
+      async (change) => {
+        const owner = makeManager(ownerDir, ownerId)
+        const { teamId } = await bootstrapTeam(owner)
+        const scope = {
+          teamId,
+          instanceId: server.instanceId,
+          myAccountId: ownerId,
+          form: 'project' as const,
+        }
+        const values = { name: 'Studio', attemptId: generateUuidV4() }
+        const page = {}
+        await owner.formDraft({ ...scope, values }, page)
+        const input = parseCreateProjectInput({
+          ...scope,
+          ...values,
+          enableProjectRecovery: false,
+          ...(change === 'instance' && { instanceId: 'other' }),
+          ...(change === 'account' && { myAccountId: memberId }),
+          ...(change === 'attempt' && { attemptId: generateUuidV4() }),
+        })
+        if (change === 'replaced')
+          await owner.formDraft(
+            { ...scope, values: { ...values, attemptId: generateUuidV4() } },
+            {},
+          )
+        if (change === 'removed') await owner.formDraft({ ...scope, values, discard: true }, {})
+        const start = sent.length
+        const result = await owner.act(teamId, () =>
+          owner.createProject(input, change === 'window' ? {} : page),
+        )
+        expect(result).toMatchObject({ ok: false, message: 'project_draft_changed' })
+        expect(sent.slice(start).some((s) => s.startsWith('POST '))).toBe(false)
+      },
+    )
+
     it.each([false, true])(
       'recognizes the same creation draft in both queued windows (recovery: %s)',
       async (enableProjectRecovery) => {

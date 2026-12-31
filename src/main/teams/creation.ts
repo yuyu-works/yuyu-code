@@ -22,6 +22,7 @@ import {
   type StoredTeamSecrets,
 } from './storage'
 import { currentSync } from './sync-scope'
+import { matchesProjectDraft } from './form-drafts'
 
 // Only the signed request and the new device's keys survive a restart. Neither
 // the recovery code nor any credentials for the server belong in this record.
@@ -39,7 +40,14 @@ function account({ instanceUuid, origin, accountId }: TeamTransportContext) {
 
 // An edited form and a newly generated code must still reconcile the previous POST first.
 // The vault already scopes this record to one server, account and team.
-export function projectAttempt(input: CreateProjectInput, secrets: StoredTeamSecrets) {
+export async function projectAttempt(
+  input: CreateProjectInput,
+  team: { ctx: TeamTransportContext; secrets: StoredTeamSecrets },
+  options: TeamManagerOptions,
+  page?: object,
+) {
+  if (!(await matchesProjectDraft(options, input, team, page))) return null
+  const { secrets } = team
   const projectId = secrets.pendingProject?.projectId ?? generateUuidV4()
   const publications = secrets.pendingProject?.publications ?? []
   const token = input.enableProjectRecovery ? input.recoveryDraftToken : undefined

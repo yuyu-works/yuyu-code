@@ -524,6 +524,9 @@ export interface CreateInviteInput {
 
 export interface CreateProjectInput {
   teamId: string
+  /** The desktop editor's account at the time it read the draft. */
+  instanceId?: string
+  myAccountId?: string
   /** Local identity of this project creation draft. Never part of the server request. */
   attemptId?: string
   name: string

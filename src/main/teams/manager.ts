@@ -6481,13 +6481,18 @@ export class TeamManager {
   }
 
   /** Creates a new project atomically (seq 0 genesis + seq 1 type 1 metadata + optional YPRK). */
-  async createProject(input: CreateProjectInput): Promise<TeamActionResult<CreateProjectResult>> {
+  async createProject(
+    input: CreateProjectInput,
+    page?: object,
+  ): Promise<TeamActionResult<CreateProjectResult>> {
     const name = input.name.trim()
     if (!name || name.length > 128) return { ok: false, code: 'validation' }
     let team = await this.openToSign(input.teamId)
     if (!team.ok) return team
     const { ctx } = team
-    const attempt = projectAttempt(input, team.secrets)
+    const attempt = await projectAttempt(input, team, this.options, page)
+    if (!attempt || !canSignFor(this.accountOf(input.teamId), ctx))
+      return { ok: false, code: 'validation', message: 'project_draft_changed' }
     const { projectId, publications, token, completed } = attempt
     if (completed) {
       const state = this.replayTeamChain(ctx, input.teamId, team.localState.teamChain).state
@@ -6536,9 +6541,7 @@ export class TeamManager {
     let projectDraft: RecoveryDraft | undefined
     let projectRecoverySeed: Uint8Array | undefined
     if (input.enableProjectRecovery) {
-      if (!token || !input.confirmedGroups) {
-        return { ok: false, code: 'invalid_code' }
-      }
+      if (!token || !input.confirmedGroups) return { ok: false, code: 'invalid_code' }
       const consumed = this.checkedRecoveryDraft(token, 4, input.confirmedGroups, form)
       if (!consumed.ok) return consumed
       projectRecoverySeed = consumed.seed

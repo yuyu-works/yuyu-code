@@ -316,6 +316,8 @@ function Project({
         if (!attemptId) return
         const res = await api.createProject({
           teamId,
+          instanceId: detail.summary.instanceId,
+          myAccountId: detail.summary.myAccountId,
           attemptId,
           name: projName.trim(),
           ...(projDesc.trim() ? { description: projDesc.trim() } : {}),
@@ -328,7 +330,11 @@ function Project({
             : {}),
         })
         if (!res.ok || !res.data) {
-          setError(formatTeamError(t, res.ok ? 'service' : res))
+          setError(
+            !res.ok && (res.message === 'project_draft_changed' || res.code === 'unauthorized')
+              ? t('teamWorkspace.draft.projectReopen')
+              : formatTeamError(t, res.ok ? 'service' : res),
+          )
           return
         }
         if (res.data.previous) {

@@ -837,6 +837,7 @@ it('passes the actual resource editor to both the draft read and the queued publ
     act: (_id: string, run: () => unknown) => run(),
     formDraft: vi.fn().mockResolvedValue(null),
     publishResourceVersion: vi.fn().mockResolvedValue({ ok: true }),
+    createProject: vi.fn().mockResolvedValue({ ok: true }),
   }
   registerIpcHandlers({
     hosted: { require: () => manager },
@@ -867,6 +868,16 @@ it('passes the actual resource editor to both the draft read and the queued publ
     expect(manager.formDraft.mock.lastCall?.[0].preflight.id).toBe(resourceId)
     expect(manager.publishResourceVersion.mock.lastCall?.[0].checkId).toBe(resourceId)
     expect(manager.publishResourceVersion.mock.lastCall?.[1]).toBe(contents)
+    const project = {
+      teamId,
+      name: 'Studio',
+      enableProjectRecovery: false,
+      attemptId: resourceId,
+      myAccountId: '33333333-3333-4333-8333-333333333333',
+      instanceId: 'company',
+    }
+    await ipcHandlers.get('teams:project-create')!(event, project)
+    expect(manager.createProject).toHaveBeenLastCalledWith(project, contents)
   }
 })
 

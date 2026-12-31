@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { generateUuidV4, needsResourceDraftReview } from '@shared/teams'
 import type {
+  CreateProjectInput,
   PublishResourceInput,
   TeamDetailSnapshot,
   TeamFormFields,
@@ -8,11 +9,51 @@ import type {
 } from '@shared/teams'
 import { withoutKeys } from '@shared/yuyu/provider-secrets'
 import { parseTeamFormFields } from './ipc-validate'
-import type { TeamAccount, TeamManagerOptions } from './manager'
+import type { TeamAccount, TeamAccountContext, TeamManagerOptions } from './manager'
 import { formDraftFile, type StoredTeamSecrets } from './storage'
 import { entriesInForce, publishedAt, type PublishedRecords } from './restored-records'
 
 export type { TeamFormRequest }
+
+// Bind the local storage directory without exposing it to the renderer. Keep
+// each window's last attempt after another window clears the same draft.
+const projectEditors = new WeakMap<object, string>()
+function projectKey(account: TeamAccountContext, teamId: string, attemptId: string) {
+  return JSON.stringify([
+    account.storageKey,
+    account.origin,
+    account.instanceId,
+    account.accountId,
+    teamId,
+    attemptId,
+  ])
+}
+
+export async function matchesProjectDraft(
+  { userDataPath, cipher }: TeamManagerOptions,
+  input: CreateProjectInput,
+  { ctx, secrets }: { ctx: TeamAccountContext; secrets: StoredTeamSecrets },
+  page?: object,
+) {
+  const { instanceId, myAccountId, teamId, attemptId } = input
+  if (!page && instanceId === undefined && myAccountId === undefined) return true
+  if (!attemptId || instanceId !== ctx.instanceId || myAccountId !== ctx.accountId) return false
+  if (page && projectEditors.get(page) !== projectKey(ctx, teamId, attemptId)) return false
+  if (secrets.completedProjectAttempts?.[attemptId]) return true
+  try {
+    const saved = await formDraftFile(userDataPath, ctx.storageKey, myAccountId, cipher, {
+      form: 'project',
+      instanceId,
+      myAccountId,
+      teamId,
+    })
+    return (
+      saved !== null && parseTeamFormFields('project', JSON.parse(saved)).attemptId === attemptId
+    )
+  } catch {
+    return false
+  }
+}
 
 // Invalidate checks immediately, even before saving the receipt or starting a sync.
 const withdrawals = new WeakMap<TeamManagerOptions, Map<string, number>>()
@@ -242,8 +283,13 @@ export async function teamFormDraft(
   // credentials out of the vault, without changing what the user is currently editing.
   if (values && containsPrivateInput(values)) return null
   const saved = await file(values)
+  const acknowledge = (draft: TeamFormFields) => {
+    if (page && teamId && input.form === 'project' && !input.discard && draft.attemptId)
+      projectEditors.set(page, projectKey(account, teamId, draft.attemptId))
+    return draft
+  }
   // A completed conditional discard is acknowledged even when a newer draft was kept.
-  if (values) return values
+  if (values) return acknowledge(values)
   const fields = saved === null ? null : parseTeamFormFields(input.form, JSON.parse(saved))
   // Initialize missing local draft metadata once, while holding the team queue.
   if (fields && !input.preflight) {
@@ -251,9 +297,10 @@ export async function teamFormDraft(
     if (input.form === 'project' && !fields.attemptId) fields.attemptId = generateUuidV4()
     else if (source && source.body === fields.body)
       fields.base = { version: source.version, digestHex: source.digestHex }
-    else return fields
+    else return acknowledge(fields)
     if (containsPrivateInput(fields)) return null
     await file(fields)
+    return acknowledge(fields)
   }
   if (input.preflight && !values && page && detail && input.form === 'resource') {
     checks.set(page, {

@@ -639,7 +639,9 @@ it.each(['after read', 'before read', 'replaced'] as const)(
       await write.promise
       return (saved = values)
     })
-    const createProject = vi.fn().mockResolvedValue({ ok: false, code: 'network' })
+    const createProject = vi
+      .fn()
+      .mockResolvedValue({ ok: false, code: 'validation', message: 'project_draft_changed' })
     const open = async () => {
       const view = await openPage({ formDraft, createProject }, null)
       view.rerender(
@@ -671,8 +673,15 @@ it.each(['after read', 'before read', 'replaced'] as const)(
       expect(second.getByRole('alert').textContent).toMatch(/reopen/i)
     } else {
       expect(createProject).toHaveBeenCalledWith(
-        expect.objectContaining({ name: 'Studio', attemptId }),
+        expect.objectContaining({
+          name: 'Studio',
+          attemptId,
+          teamId: 'team',
+          myAccountId: 'editor',
+          instanceId: 'company',
+        }),
       )
+      expect(second.getByRole('alert').textContent).toMatch(/reopen/i)
     }
   },
 )

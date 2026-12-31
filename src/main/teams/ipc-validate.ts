@@ -442,6 +442,12 @@ export function parseCreateProjectInput(raw: unknown): CreateProjectInput {
       : undefined
   return {
     teamId: parseUuidField(obj.teamId, 'CreateProjectInput.teamId'),
+    ...(obj.instanceId !== undefined && {
+      instanceId: parseStringField(obj.instanceId, 'CreateProjectInput.instanceId', 128),
+    }),
+    ...(obj.myAccountId !== undefined && {
+      myAccountId: parseUuidField(obj.myAccountId, 'CreateProjectInput.myAccountId'),
+    }),
     ...(obj.attemptId !== undefined && {
       attemptId: parseUuidField(obj.attemptId, 'CreateProjectInput.attemptId'),
     }),
