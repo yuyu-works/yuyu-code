@@ -1,6 +1,13 @@
-// What a pet can do. All eight share the layout of their sheets, `assets/pets/<pet>.png` and one more
+// What a pet can do. The pixel companions share the layout of their sheets, `assets/pets/<pet>.png` and one more
 // per outfit: a row for each act, a column for each frame, 30 by 32 cells a frame. The body takes 24
 // by 24 of them; the rest is room for hats, bubbles and jumps.
+
+/** How long the pet looks at the composer after the last key. */
+export const LOOK_MS = 2200
+/** How long it goes without a key or a click before it nods off. */
+export const NAP_MS = 60_000
+/** Three clicks this close together make it roll over. */
+export const CLICKS_MS = 900
 
 export interface Act {
   row: number

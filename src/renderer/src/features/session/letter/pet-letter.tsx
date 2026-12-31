@@ -41,7 +41,13 @@ const HELD = { left: -13, top: 17 }
 const INSET = 24
 const BEAT_MS = 550
 
-export function PetLetter({ place }: { place: PetPlace | null }) {
+export function PetLetter({
+  place,
+  aboard,
+}: {
+  place: PetPlace | null
+  aboard?: (element: HTMLButtonElement | null) => void
+}) {
   const { t } = useTranslation(['yuyu', 'common'])
   const letter = useLetter()
   const wanted = useLetterStore((s) => {
@@ -53,7 +59,7 @@ export function PetLetter({ place }: { place: PetPlace | null }) {
   const [menuOpen, setMenuOpen] = useState(false)
   const post = useRef<HTMLImageElement>(null)
   const here = letter !== null && wanted
-  useBeat(post, here && !away)
+  useBeat(post, here && !away && !aboard)
 
   useEffect(() => {
     const ask = () => void loadLetter(null, null)
@@ -71,8 +77,12 @@ export function PetLetter({ place }: { place: PetPlace | null }) {
 
   if (!letter || !here) return null
   const cell = place?.cell ?? cellSize(scale)
-  const left = place ? place.left + HELD.left * cell : -INSET - CELLS.width * cell
-  const top = place ? place.top + HELD.top * cell : -CELLS.height * cell
+  const left = aboard
+    ? -80 - CELLS.width * cell
+    : place
+      ? place.left + HELD.left * cell
+      : -INSET - CELLS.width * cell
+  const top = place && !aboard ? place.top + HELD.top * cell : -CELLS.height * cell
   const open = () => openLetter(true, post.current?.getBoundingClientRect() ?? null)
   const draw = () => void import('./art').then(({ readyArt }) => readyArt()).catch(() => {})
   const hide = () => {
@@ -91,11 +101,19 @@ export function PetLetter({ place }: { place: PetPlace | null }) {
       <ContextMenu open={menuOpen} onOpenChange={setMenuOpen}>
         <Tooltip disabled={menuOpen}>
           <TooltipTrigger
+            ref={aboard}
             render={<ContextMenuTrigger render={<button type="button" />} />}
             className="kettu-letter-post focus-ring"
             data-letter-home=""
             aria-label={t('letter.post.label')}
-            style={{ '--cell': `${cell}px`, left, top } as CSSProperties}
+            style={
+              {
+                '--cell': `${cell}px`,
+                left,
+                top,
+                transformOrigin: aboard ? 'bottom right' : undefined,
+              } as CSSProperties
+            }
             onPointerEnter={draw}
             onFocus={draw}
             onClick={open}
@@ -123,7 +141,10 @@ export function PetLetter({ place }: { place: PetPlace | null }) {
 function useBeat(post: RefObject<HTMLElement | null>, on: boolean) {
   const still = usePrefersReducedMotion()
   useEffect(() => {
-    if (!on || still) return
+    if (!on || still) {
+      post.current?.parentElement?.removeAttribute('data-beat')
+      return
+    }
     let timer: ReturnType<typeof setInterval> | undefined
     let beat = 0
     const follow = (quiet: boolean) => {

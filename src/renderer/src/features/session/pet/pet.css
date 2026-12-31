@@ -31,3 +31,27 @@
   cursor: default;
   pointer-events: auto;
 }
+
+.kettu-pet[data-boat] {
+  width: 52px;
+  height: 52px;
+  image-rendering: auto;
+}
+.kettu-pet[data-boat] > canvas {
+  position: absolute;
+  bottom: -20px;
+  left: -49px;
+  width: 150px;
+  max-width: none;
+  height: 92px;
+  pointer-events: none;
+}
+.kettu-pet[data-boat] .kettu-pet__hit {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.kettu-letter__guest.kettu-pet[data-boat] {
+  top: -52px;
+  right: 28px;
+}

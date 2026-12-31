@@ -9,7 +9,6 @@ import {
   type CSSProperties,
   type RefCallback,
 } from 'react'
-import { flushSync } from 'react-dom'
 import {
   Exchange01Icon,
   MailOpen01Icon,
@@ -28,7 +27,6 @@ import {
 } from '@renderer/components/ui/context-menu'
 import { toast, undoToast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
-import { quietPage, watchPage } from '@renderer/features/bots/yuyu/seen'
 import { MenuGlyph } from '@renderer/features/shell/glyph'
 import { errorMessage } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
@@ -39,7 +37,7 @@ import { PetLetter } from '../letter/pet-letter'
 import { useErrand, useLetter } from '../letter/use-letter'
 import { createPet } from './actor'
 import { dayOf, holidayOn, nextTurn, petOn } from './days'
-import { createFigure } from './figure'
+import { createFigure, useFigure, usePetMotion } from './figure'
 import { petPlace, watchScale, type PetPlace } from './place'
 import { petSheet } from './sheets'
 import { useSkipped } from './skipped'
@@ -68,35 +66,31 @@ export function NewSessionPet({
   const still = usePrefersReducedMotion()
   /** Hidden from its own menu, and still on its way into the composer. */
   const [leaving, setLeaving] = useState(false)
+  const hiddenHere = useRef(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const [tipOpen, setTipOpen] = useState(false)
-  const [seat, place] = usePetPlace()
+  const [boat, setBoat] = useState(pet === 'yu')
+  const [seat, place] = usePetPlace(boat)
   const seated = place !== null
   const box = useRef<HTMLDivElement>(null)
   const [figure] = useState(createFigure)
   const [actor] = useState(() =>
-    createPet({ draw: figure.draw, gone: () => setLeaving(false) }, pet),
+    createPet({ ...figure, changed: setBoat, gone: () => setLeaving(false) }, pet),
   )
 
-  useLayoutEffect(() => figure.on(box.current), [figure, seated])
-  useLayoutEffect(() => figure.wear(wear), [figure, wear])
+  useFigure(figure, box, seated, wear, place?.travel)
   useLayoutEffect(() => actor.dress(pet), [actor, pet])
   useLayoutEffect(() => actor.setStill(still), [actor, still])
+  // Not at midnight in front of someone, only when they come back.
+  usePetMotion(actor, seated, boat, () => setDay(dayOf(new Date())))
+  // Undo, turning it back on in Settings and a failed hide all restore the same companion.
   useLayoutEffect(() => {
-    if (!seated) return
-    const follow = () => {
-      const quiet = quietPage()
-      // Not at midnight in front of someone, only when they come back.
-      if (!quiet) setDay(dayOf(new Date()))
-      actor.setPaused(quiet)
+    if (choice.showPet && seated && hiddenHere.current) {
+      hiddenHere.current = false
+      setLeaving(false)
+      actor.comeBack()
     }
-    follow()
-    const stop = watchPage(follow)
-    return () => {
-      stop()
-      actor.setPaused(true)
-    }
-  }, [actor, seated])
+  }, [actor, choice.showPet, seated])
   useEffect(
     () =>
       onAppEvent((event) => {
@@ -123,20 +117,14 @@ export function NewSessionPet({
     const read = ownLetter(useLetterStore.getState())?.read === true
     openLetter(!read, box.current?.getBoundingClientRect() ?? null)
   }
-  const comeBack = () => {
-    // On the page first, so that all of its climb shows.
-    flushSync(() => void ask({ showPet: true }))
-    actor.comeBack()
-  }
   const hide = () => {
+    hiddenHere.current = true
     setLeaving(true)
     actor.leave()
-    void ask({ showPet: false }).then((hidden) => {
-      if (!hidden) actor.comeBack()
-    })
+    void ask({ showPet: false })
     undoToast(
       { title: t('newSession.pet.hidden') },
-      { label: t('common:actions.undo'), onClick: comeBack },
+      { label: t('common:actions.undo'), onClick: () => void ask({ showPet: true }) },
       { icon: ViewOffSlashIcon },
     )
   }
@@ -150,7 +138,7 @@ export function NewSessionPet({
             onOpenChange={(open) => {
               setMenuOpen(open)
               // The next one's sheet, so that it is there when it climbs out.
-              if (open) new Image().src = petSheet(next, wear)
+              if (open && next !== 'yu') new Image().src = petSheet(next, wear)
             }}
           >
             <Tooltip disabled={!holiday} open={tipOpen && !menuOpen} onOpenChange={setTipOpen}>
@@ -204,7 +192,7 @@ export function NewSessionPet({
           </ContextMenu>
         )}
       </div>
-      <PetLetter place={place} />
+      <PetLetter place={place} aboard={boat && seated ? figure.post : undefined} />
     </>
   )
 }
@@ -241,7 +229,7 @@ function usePetChoice(): [Choice, (change: Partial<Choice>) => Promise<boolean>]
 }
 
 /** The pet's place on the composer that `seat` goes in, kept as the window and the heading change. */
-function usePetPlace(): [seat: RefCallback<HTMLElement>, place: PetPlace | null] {
+function usePetPlace(boat: boolean): [seat: RefCallback<HTMLElement>, place: PetPlace | null] {
   const [seat, setSeat] = useState<HTMLElement | null>(null)
   const [place, setPlace] = useState<PetPlace | null>(null)
   useLayoutEffect(() => {
@@ -254,13 +242,18 @@ function usePetPlace(): [seat: RefCallback<HTMLElement>, place: PetPlace | null]
     const measure = () => {
       words.selectNodeContents(title)
       const now = petPlace({
+        boat,
         corner: seat.getBoundingClientRect(),
         width: composer.offsetWidth,
         titleRight: words.getBoundingClientRect().right,
         scale: window.devicePixelRatio,
         returning: last === null,
       })
-      const same = now?.cell === last?.cell && now?.left === last?.left && now?.top === last?.top
+      const same =
+        now?.cell === last?.cell &&
+        now?.left === last?.left &&
+        now?.top === last?.top &&
+        now?.travel === last?.travel
       last = now
       if (!same) setPlace(now)
     }
@@ -278,6 +271,6 @@ function usePetPlace(): [seat: RefCallback<HTMLElement>, place: PetPlace | null]
       stopScale()
       setPlace(null)
     }
-  }, [seat])
+  }, [seat, boat])
   return [setSeat, place]
 }

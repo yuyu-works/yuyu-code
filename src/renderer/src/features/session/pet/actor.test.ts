@@ -1,7 +1,8 @@
+// @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Pet } from '@shared/settings'
 import { ACTS, type PetAct } from './acts'
-import { createPet, LOOK_MS, NAP_MS } from './actor'
+import { createPet, LOOK_MS, NAP_MS, type PetView } from './actor'
 
 const lasts = (...acts: PetAct[]) =>
   acts.reduce((sum, act) => sum + ACTS[act].frames * ACTS[act].ms * (ACTS[act].times ?? 1), 0)
@@ -22,8 +23,12 @@ function setup(still = false) {
   let drawn: { pet: Pet; act: PetAct; frame: number }[] = []
   let gone = 0
   const actor = createPet(
-    { draw: (pet, act, frame) => drawn.push({ pet, act, frame }), gone: () => (gone += 1) },
-    'yu',
+    {
+      sail: () => {},
+      draw: (pet, act, frame) => drawn.push({ pet, act, frame }),
+      gone: () => (gone += 1),
+    },
+    'horse',
   )
   actor.setStill(still)
   actor.setPaused(false)
@@ -44,7 +49,7 @@ function setup(still = false) {
       vi.advanceTimersByTime(ms)
       expect(vi.getTimerCount()).toBe(0)
     },
-    /** What it did since the last time this was asked, such as `yu send`. */
+    /** What it did since the last time this was asked, such as `horse send`. */
     did() {
       const acts = drawn.map(({ pet, act }) => `${pet} ${act}`)
       drawn = drawn.slice(-1)
@@ -58,17 +63,17 @@ describe('The pet left alone', () => {
     const { actor, advance, pass, did, now } = setup()
     expect(vi.getTimerCount()).toBe(1)
     advance(BLINK_AT - 10)
-    expect(did()).toEqual(['yu sit'])
+    expect(did()).toEqual(['horse sit'])
     advance(10 + lasts('blink'))
-    expect(did()).toEqual(['yu sit', 'yu blink', 'yu sit'])
+    expect(did()).toEqual(['horse sit', 'horse blink', 'horse sit'])
     advance(PLAY_AT - BLINK_AT)
-    expect(did()).toContain('yu play')
+    expect(did()).toContain('horse play')
     advance(NAP_MS - PLAY_AT + lasts('play', 'nap', 'sleep'))
-    expect(did().slice(-2)).toEqual(['yu nap', 'yu sleep'])
+    expect(did().slice(-2)).toEqual(['horse nap', 'horse sleep'])
     pass(10 * NAP_MS)
-    expect(now()).toEqual({ pet: 'yu', act: 'sleep', frame: 1 })
+    expect(now()).toEqual({ pet: 'horse', act: 'sleep', frame: 1 })
     actor.pressed()
-    expect(did()).toEqual(['yu sleep', 'yu wake'])
+    expect(did()).toEqual(['horse sleep', 'horse wake'])
     advance(lasts('wake'))
     expect(now().act).toBe('sit')
     expect(vi.getTimerCount()).toBe(1)
@@ -81,13 +86,13 @@ describe('The pet left alone', () => {
       advance(90)
       actor.setPaused(true)
       expect(vi.getTimerCount()).toBe(0)
-      expect(now()).toEqual({ pet: 'yu', act: 'sit', frame: 0 })
+      expect(now()).toEqual({ pet: 'horse', act: 'sit', frame: 0 })
       did()
       pass(10 * NAP_MS)
-      expect(did()).toEqual(['yu sit'])
+      expect(did()).toEqual(['horse sit'])
       actor.setPaused(false)
       advance(BLINK_AT - 10)
-      expect(did()).toEqual(['yu sit'])
+      expect(did()).toEqual(['horse sit'])
       advance(20)
       expect(now().act).toBe('blink')
       advance(lasts('blink'))
@@ -102,11 +107,11 @@ describe('Typing', () => {
     actor.typed(false)
     for (let n = 0; n < 5; n += 1) {
       advance(LOOK_MS - 10)
-      expect(now()).toEqual({ pet: 'yu', act: 'look', frame: 1 })
+      expect(now()).toEqual({ pet: 'horse', act: 'look', frame: 1 })
       actor.typed(false)
     }
     // Neither a blink nor its little act cut in.
-    expect(did()).toEqual(['yu sit', 'yu look'])
+    expect(did()).toEqual(['horse sit', 'horse look'])
     advance(LOOK_MS - 10)
     expect(now().act).toBe('look')
     advance(20)
@@ -128,7 +133,7 @@ describe('Typing', () => {
     actor.typed(false)
     actor.typed(false)
     advance(lasts('wake', 'look'))
-    expect(did()).toEqual(['yu sleep', 'yu wake', 'yu look'])
+    expect(did()).toEqual(['horse sleep', 'horse wake', 'horse look'])
   })
 })
 
@@ -143,25 +148,25 @@ describe('Sending', () => {
     actor.typed(true)
     actor.pressed()
     advance(lasts('send'))
-    expect(did()).toEqual(['yu sit', 'yu look', 'yu send'])
+    expect(did()).toEqual(['horse sit', 'horse look', 'horse send'])
     expect(now().frame).toBe(ACTS.send.frames - 1)
     expect(vi.getTimerCount()).toBe(0)
     // Nor does it come out because the window was in the background.
     actor.setPaused(true)
     actor.setPaused(false)
-    expect(now()).toEqual({ pet: 'yu', act: 'send', frame: ACTS.send.frames - 1 })
+    expect(now()).toEqual({ pet: 'horse', act: 'send', frame: ACTS.send.frames - 1 })
     expect(vi.getTimerCount()).toBe(0)
   })
 
   it('climbs out again when the message did not go', () => {
     const { actor, advance, did } = setup()
     actor.notSent()
-    expect(did()).toEqual(['yu sit'])
+    expect(did()).toEqual(['horse sit'])
     actor.sent()
     advance(200)
     actor.notSent()
     advance(lasts('back'))
-    expect(did()).toEqual(['yu sit', 'yu send', 'yu back', 'yu sit'])
+    expect(did()).toEqual(['horse sit', 'horse send', 'horse back', 'horse sit'])
   })
 })
 
@@ -170,7 +175,7 @@ describe('Clicking the pet', () => {
     const { actor, advance, did } = setup()
     actor.pressed()
     advance(lasts('hop', 'happy'))
-    expect(did()).toEqual(['yu sit', 'yu hop', 'yu happy', 'yu sit'])
+    expect(did()).toEqual(['horse sit', 'horse hop', 'horse happy', 'horse sit'])
   })
 
   it('makes it roll over once for three clicks in a row', () => {
@@ -180,12 +185,12 @@ describe('Clicking the pet', () => {
       advance(100)
     }
     advance(lasts('roll', 'dizzy') - 1000)
-    expect(did()).toEqual(['yu sit', 'yu hop', 'yu roll', 'yu dizzy', 'yu sit'])
+    expect(did()).toEqual(['horse sit', 'horse hop', 'horse roll', 'horse dizzy', 'horse sit'])
     for (let n = 0; n < 4; n += 1) {
       actor.pressed()
       advance(460)
     }
-    expect(did()).not.toContain('yu roll')
+    expect(did()).not.toContain('horse roll')
   })
 })
 
@@ -194,9 +199,9 @@ describe('Changing the pet', () => {
     const { actor, advance, did } = setup()
     actor.swap('axo')
     advance(lasts('send') - 10)
-    expect(did()).toEqual(['yu sit', 'yu send'])
+    expect(did()).toEqual(['horse sit', 'horse send'])
     advance(10 + lasts('back', 'hop', 'happy'))
-    expect(did()).toEqual(['yu send', 'axo back', 'axo hop', 'axo happy', 'axo sit'])
+    expect(did()).toEqual(['horse send', 'axo back', 'axo hop', 'axo happy', 'axo sit'])
     expect(lasts('send', 'back', 'hop', 'happy')).toBeLessThanOrEqual(2000)
   })
 
@@ -232,7 +237,7 @@ describe('Changing the pet', () => {
   it('only changes the picture for a change made elsewhere', () => {
     const { actor, advance, did, now } = setup()
     actor.dress('seal')
-    expect(did()).toEqual(['yu sit', 'seal sit'])
+    expect(did()).toEqual(['horse sit', 'seal sit'])
     actor.swap('bird')
     advance(200)
     actor.dress('duck')
@@ -250,11 +255,11 @@ describe('Hiding the pet', () => {
     expect(gone()).toBe(0)
     advance(10)
     expect(gone()).toBe(1)
-    expect(did()).toEqual(['yu sit', 'yu send'])
+    expect(did()).toEqual(['horse sit', 'horse send'])
     expect(vi.getTimerCount()).toBe(0)
     actor.comeBack()
     advance(lasts('back', 'hop', 'happy'))
-    expect(did()).toEqual(['yu send', 'yu back', 'yu hop', 'yu happy', 'yu sit'])
+    expect(did()).toEqual(['horse send', 'horse back', 'horse hop', 'horse happy', 'horse sit'])
     expect(gone()).toBe(1)
   })
 
@@ -263,7 +268,7 @@ describe('Hiding the pet', () => {
     actor.leave()
     advance(300)
     actor.comeBack()
-    expect(now()).toEqual({ pet: 'yu', act: 'back', frame: 0 })
+    expect(now()).toEqual({ pet: 'horse', act: 'back', frame: 0 })
     advance(2000)
     expect(gone()).toBe(0)
     expect(now().act).toBe('sit')
@@ -290,13 +295,13 @@ describe('Reduced motion', () => {
     actor.sent()
     advance(1000)
     actor.notSent()
-    expect(did()).toEqual(['yu sit'])
+    expect(did()).toEqual(['horse sit'])
     actor.swap('axo')
     expect(now()).toEqual({ pet: 'axo', act: 'sit', frame: 0 })
     actor.leave()
     expect(gone()).toBe(1)
     actor.comeBack()
-    expect(did()).toEqual(['yu sit', 'axo sit'])
+    expect(did()).toEqual(['horse sit', 'axo sit'])
     expect(vi.getTimerCount()).toBe(0)
   })
 
@@ -305,9 +310,223 @@ describe('Reduced motion', () => {
     actor.pressed()
     advance(100)
     actor.setStill(true)
-    expect(now()).toEqual({ pet: 'yu', act: 'sit', frame: 0 })
+    expect(now()).toEqual({ pet: 'horse', act: 'sit', frame: 0 })
     expect(vi.getTimerCount()).toBe(0)
     actor.setStill(false)
     expect(vi.getTimerCount()).toBe(1)
+  })
+})
+
+function launch(first: Pet = 'yu', still = false) {
+  const frames: Parameters<PetView['sail']>[0][] = []
+  const visits: Pet[] = []
+  const visit = (id: Pet) => {
+    if (visits.at(-1) !== id) visits.push(id)
+  }
+  const gone = vi.fn()
+  const actor = createPet(
+    {
+      draw: visit,
+      sail: (frame) => {
+        visit('yu')
+        frames.push({ ...frame })
+      },
+      gone,
+    },
+    first,
+  )
+  actor.setStill(still)
+  actor.setPaused(false)
+  return { actor, frames, last: () => frames.at(-1)!, visits, gone }
+}
+
+describe('The paper boat', () => {
+  const tick = (ms: number) => vi.advanceTimersByTime(ms)
+
+  it('settles, waits on one timer, catches a breeze, then drops sail and sleeps until stirred', () => {
+    const { actor, frames, last } = launch()
+    tick(6100)
+    expect(frames.length).toBeGreaterThan(10)
+    expect(frames.length).toBeLessThanOrEqual(185)
+    expect(last()).toMatchObject({ x: 0, roll: 0, lower: 0 })
+    const count = frames.length
+    expect(vi.getTimerCount()).toBe(1)
+    tick(19000)
+    expect(frames).toHaveLength(count)
+    tick(15000)
+    expect(frames.slice(count).some((f) => f.wind > 0.4)).toBe(true)
+    tick(23000)
+    expect(last()).toMatchObject({ lower: 1, chop: 0, roll: 0 })
+    expect(vi.getTimerCount()).toBe(0)
+    actor.setPaused(true)
+    actor.setPaused(false)
+    tick(NAP_MS)
+    expect(vi.getTimerCount()).toBe(0)
+    actor.typed(false)
+    tick(1100)
+    expect(last().lower).toBeLessThan(0.1)
+    expect(last().x).toBeLessThan(-22)
+  })
+
+  it('pushes on each keystroke and returns 2.2 seconds after the last one', () => {
+    const { actor, last } = launch()
+    actor.typed(false)
+    tick(1800)
+    expect(last()?.x).toBeCloseTo(-26, 0)
+    const wind = last().wind
+    actor.typed(false)
+    tick(300)
+    expect(last().wind).toBeGreaterThan(wind)
+    expect(last().x).toBeLessThan(-26)
+    tick(LOOK_MS - 330)
+    expect(last().x).toBeLessThan(-24)
+    tick(6400)
+    expect(last().x).toBe(0)
+    expect(vi.getTimerCount()).toBe(1)
+  })
+
+  it('leaves a wake, stays away after a send and returns from the right on failure', () => {
+    const { actor, last, gone } = launch()
+    actor.sent()
+    tick(800)
+    actor.typed(true)
+    actor.pressed()
+    expect(last()?.x).toBeLessThan(-50)
+    expect(last().wind).toBeGreaterThan(1)
+    expect(last().ripples.length).toBeGreaterThan(0)
+    tick(700)
+    expect(last().opacity).toBe(0)
+    expect(vi.getTimerCount()).toBe(0)
+    expect(gone).not.toHaveBeenCalled()
+    actor.notSent()
+    tick(300)
+    expect(last().x).toBeGreaterThan(20)
+    tick(2000)
+    expect(Math.abs(last().x)).toBeLessThan(4)
+  })
+
+  it('rocks with ripples and turns twice after three clicks within 900 ms', () => {
+    const { actor, frames, last } = launch()
+    actor.pressed()
+    tick(180)
+    expect(last()?.roll).toBeGreaterThan(0.3)
+    expect(last().ripples).toHaveLength(2)
+    actor.pressed()
+    tick(300)
+    actor.pressed()
+    tick(2400)
+    expect(frames.filter((f, i) => f.turn < 0 && frames[i - 1]?.turn >= 0)).toHaveLength(2)
+    expect(last().turn).toBe(1)
+  })
+
+  it.each([300, 1600])('undoes hiding after %i ms, even mid-departure', (delay) => {
+    const { actor, last, gone } = launch()
+    actor.leave()
+    tick(delay)
+    actor.comeBack()
+    tick(200)
+    expect(last()?.x).toBeGreaterThan(0)
+    tick(6000)
+    expect(gone).toHaveBeenCalledTimes(delay < 1000 ? 0 : 1)
+    expect(last().opacity).toBe(1)
+  })
+
+  it('stops immediately when hidden and never repaints for reduced motion', () => {
+    const { actor, frames } = launch('yu', true)
+    actor.typed(false)
+    actor.sent()
+    actor.pressed()
+    actor.notSent()
+    tick(NAP_MS)
+    expect(frames).toHaveLength(1)
+    expect(vi.getTimerCount()).toBe(0)
+    actor.setStill(false)
+    actor.pressed()
+    tick(100)
+    actor.setPaused(true)
+    const count = frames.length
+    expect(vi.getTimerCount()).toBe(0)
+    tick(NAP_MS)
+    expect(frames).toHaveLength(count)
+    actor.setPaused(false)
+    expect(vi.getTimerCount()).toBe(1)
+  })
+
+  it('keeps filling the sail if typing resumes during a failed send return', () => {
+    const { actor, last } = launch()
+    actor.sent()
+    tick(1400)
+    actor.notSent()
+    actor.typed(false)
+    tick(1300)
+    expect(last().opacity).toBe(1)
+    expect(last().wind).toBeGreaterThan(0.5)
+  })
+
+  it.each([100, 1600])('remembers the choice while away with a letter for %i ms', (delay) => {
+    const { actor, visits } = launch()
+    actor.swap('seal')
+    actor.dress('seal')
+    tick(200)
+    actor.leave()
+    tick(delay)
+    actor.comeBack()
+    tick(2500)
+    expect(visits).toEqual(['yu', 'seal'])
+  })
+
+  it('cancels the breeze alarm when reduced motion starts between acts', () => {
+    const { actor, frames } = launch()
+    tick(6200)
+    expect(vi.getTimerCount()).toBe(1)
+    actor.setStill(true)
+    const count = frames.length
+    expect(vi.getTimerCount()).toBe(0)
+    tick(NAP_MS)
+    expect(frames).toHaveLength(count)
+    actor.setStill(false)
+    tick(6300)
+    expect(vi.getTimerCount()).toBe(1)
+  })
+
+  it('keeps a key from interrupting a crossing and finishes one on blur', () => {
+    const { actor, visits, gone } = launch('pearl')
+    actor.swap('yu')
+    tick(250)
+    actor.typed(false)
+    actor.pressed()
+    expect(visits).toEqual(['pearl'])
+    actor.setPaused(true)
+    expect(visits).toEqual(['pearl', 'yu'])
+    expect(vi.getTimerCount()).toBe(0)
+    actor.setPaused(false)
+    actor.leave()
+    tick(100)
+    actor.setPaused(true)
+    expect(gone).toHaveBeenCalledOnce()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('completes a departure before the last choice boards, from the menu or settings', () => {
+    const { actor, visits } = launch()
+    actor.swap('axo')
+    actor.dress('axo')
+    tick(200)
+    actor.swap('bird')
+    actor.dress('bird')
+    tick(250)
+    expect(visits).toEqual(['yu'])
+    tick(1500)
+    expect(visits).toEqual(['yu', 'bird'])
+    actor.dress('yu')
+    tick(300)
+    expect(visits.at(-1)).toBe('bird')
+    tick(600)
+    expect(visits).toEqual(['yu', 'bird', 'yu'])
+    actor.swap('seal')
+    tick(200)
+    actor.swap('yu')
+    tick(2200)
+    expect(visits.at(-1)).toBe('yu')
   })
 })

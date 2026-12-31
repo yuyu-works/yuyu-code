@@ -2,14 +2,10 @@
 // of its look at the composer, or whichever of blinking, its own little act and nodding off is due
 // first. Asleep, holding still or out of sight, it has none.
 import type { Pet } from '@shared/settings'
-import { ACTS, runAct, type PetAct } from './acts'
+import { ACTS, runAct, CLICKS_MS, LOOK_MS, NAP_MS, type PetAct } from './acts'
+import { createBoat, type BoatFrame } from './boat'
 
-/** How long the pet looks at the composer after the last key. */
-export const LOOK_MS = 2200
-/** How long it goes without a key or a click before it nods off. */
-export const NAP_MS = 60_000
-/** Three clicks this close together make it roll over. */
-const CLICKS_MS = 900
+export { LOOK_MS, NAP_MS } from './acts'
 const BLINK_MS = [4000, 8000] as const
 const PLAY_MS = [20_000, 40_000] as const
 
@@ -17,12 +13,14 @@ const between = ([from, to]: readonly [number, number]) => from + Math.random() 
 
 export interface PetView {
   draw(pet: Pet, act: PetAct, frame: number): void
+  sail(frame: BoatFrame): void
+  changed?(boat: boolean): void
   /** The pet asked to leave is out of sight. */
   gone(): void
 }
 
 export interface PetActor {
-  /** Shows another pet in its place, without a show. */
+  /** Follows a change in Settings, including the echo of a menu choice. */
   dress(pet: Pet): void
   /** Dives into the composer, and `pet` climbs out and says hello. */
   swap(pet: Pet): void
@@ -43,7 +41,83 @@ export interface PetActor {
   setPaused(paused: boolean): void
 }
 
+// Keep the outgoing figure, its hit area and its clock until it has gone. Repeated choices
+// during the crossing only replace the destination. Pixel-to-pixel swaps use the same sheet acts.
 export function createPet(view: PetView, first: Pet): PetActor {
+  let paused = true
+  let still = false
+  let boat = first === 'yu'
+  // Opening the letter or hiding the companion may interrupt a swap.
+  let away: 'leaving' | 'gone' | null = null
+  let next: Pet | null = null
+  const make = (id: Pet) =>
+    id === 'yu' ? createBoat(view.sail, left) : createPixel({ draw: view.draw, gone: left }, id)
+  let active = make(first)
+
+  function left() {
+    if (away) {
+      away = 'gone'
+      return view.gone()
+    }
+    if (!next) return
+    const id = next
+    next = null
+    boat = id === 'yu'
+    active = make(id)
+    view.changed?.(boat)
+    active.setStill(still)
+    active.setPaused(paused)
+    if (!still && !paused) active.comeBack()
+  }
+
+  function change(to: Pet, swap: boolean) {
+    if (away || next) {
+      next = to
+      return
+    }
+    if (boat !== (to === 'yu')) {
+      next = to
+      active.leave()
+    } else if ('dress' in active) {
+      if (swap) active.swap(to)
+      else active.dress(to)
+    }
+  }
+
+  return {
+    dress: (to) => change(to, false),
+    swap: (to) => change(to, true),
+    leave() {
+      if (away) return
+      away = 'leaving'
+      if (!next) active.leave()
+    },
+    comeBack() {
+      const gone = away === 'gone'
+      away = null
+      if (!next) active.comeBack()
+      else if (gone) left()
+    },
+    typed(empty) {
+      if (!away) active.typed(empty)
+    },
+    pressed() {
+      if (!away) active.pressed()
+    },
+    sent: () => active.sent(),
+    notSent: () => active.notSent(),
+    setStill(on) {
+      still = on
+      active.setStill(on)
+    },
+    setPaused(on) {
+      paused = on
+      active.setPaused(on)
+    },
+  }
+}
+
+function createPixel(view: Pick<PetView, 'draw' | 'gone'>, first: Pet): PetActor {
   let pet = first
   /** Who climbs out once the pet has dived in. */
   let next: Pet | null = null
