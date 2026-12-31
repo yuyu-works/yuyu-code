@@ -782,11 +782,44 @@ import Testing
 
 /// Exercise the same encrypted viewer used for desktop sound, with just control and video open.
 @MainActor @Suite struct RemoteDesktopShortcutSessionTests {
+  @Test(arguments: [true, false])
+  func onlyThePastePresetOffersTheLocalClipboard(mac: Bool) async throws {
+    let desktop = try AudioDesktop()
+    defer { desktop.close() }
+    let phone = RemoteDesktopAudioListener(hostID: "viewer", access: .init(), decoder: nil, player: SilentOutput())
+    try await desktop.open(phone, offersAudio: false)
+    let input = RemoteDesktopShortcutInput(
+      canControl: true, connection: .connected, foreground: true, session: desktop.session)
+    let paste = try #require(RemoteDesktopShortcut(id: "paste"))
+    let key = paste.key(isMac: mac)
+    let custom = try #require(RemoteDesktopShortcut(id: "u-1234abcd", key: key))
+    var offers = 0
+    func press(_ item: RemoteDesktopShortcut, shared: Bool) -> Bool {
+      input.send(
+        item, isMac: mac,
+        paste: {
+          offers += 1
+          return shared
+        },
+        legacy: { _ in Issue.record("A binary shortcut must not use RPC") })
+    }
+    #expect(press(paste, shared: true))
+    try await desktop.exchange()
+    #expect(desktop.messages.allSatisfy { $0["type"] != "input" || $0["event"]?["code"] == "Tab" })
+    #expect(press(paste, shared: false))
+    #expect(press(custom, shared: true))
+    #expect(offers == 2)
+    try await desktop.exchange()
+    let messages = desktop.messages.filter { $0["type"] == "input" && $0["event"]?["code"] != "Tab" }
+    let expected = key.events.map { RemoteDesktopViewerToHostControl.input($0).json }
+    #expect(messages == expected + expected)
+  }
+
   @Test(arguments: ["live", "view", "waiting", "inactive", "disconnected", "closed"])
   func onlyTheInteractiveViewerSendsShortcutEdges(_ state: String) async throws {
     let desktop = try AudioDesktop(mode: state == "view" ? .view : .control)
     defer { desktop.close() }
-    let phone = RemoteDesktopAudioListener(hostID: "viewer", decoder: nil, player: SilentOutput())
+    let phone = RemoteDesktopAudioListener(hostID: "viewer", access: .init(), decoder: nil, player: SilentOutput())
     try await desktop.open(phone, offersAudio: false)
     if state == "closed" { desktop.session.close() }
     let input = RemoteDesktopShortcutInput(

@@ -14,6 +14,16 @@ public struct RemoteDesktopShortcutInput: Sendable {
     enabled && !typing && !dictating && !panelOpen
   }
 
+  /// A handled paste must not also paste the computer's previous clipboard contents.
+  @discardableResult
+  public func send(
+    _ item: RemoteDesktopShortcut, isMac: Bool, paste: () -> Bool, legacy: (RemoteDesktopInputEvent) -> Void
+  ) -> Bool {
+    guard enabled else { return false }
+    if item.id == "paste", paste() { return true }
+    return send(item.key(isMac: isMac), legacy: legacy)
+  }
+
   /// Each combination owns its modifiers. It never consumes the keyboard's sticky keys.
   @discardableResult
   public func send(_ key: RemoteDesktopShortcut.Key, legacy: (RemoteDesktopInputEvent) -> Void) -> Bool {

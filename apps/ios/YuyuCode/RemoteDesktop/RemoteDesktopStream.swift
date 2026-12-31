@@ -1067,18 +1067,22 @@ final class RemoteDesktopStream {
   @discardableResult
   func sendShortcut(_ item: RemoteDesktopShortcut) -> Bool {
     guard shortcutInput.enabled, shortcuts.activeItems.contains(item) else { return false }
-    if item.id == "paste", pasteFromHere() { return true }
-    return tryShortcut(item.key(isMac: hostIsMacOS))
+    prepareShortcut()
+    return shortcutInput.send(item, isMac: hostIsMacOS, paste: pasteFromHere, legacy: enqueueInput)
   }
 
   @discardableResult
   func tryShortcut(_ key: RemoteDesktopShortcut.Key) -> Bool {
     guard shortcutInput.enabled else { return false }
+    prepareShortcut()
+    return shortcutInput.send(key, legacy: enqueueInput)
+  }
+
+  private func prepareShortcut() {
     stopScrollGlide()
     settleTap()
     settleLeftKey()
     flushPendingBinaryInputs()
-    return shortcutInput.send(key, legacy: enqueueInput)
   }
 
   /// Sends a shortcut as the computer's own system has it.
