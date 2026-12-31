@@ -97,7 +97,8 @@ export interface RemoteDesktopSessionSnapshot {
 }
 
 export interface RemoteDesktopCanvasSink {
-  small?: boolean
+  /** A floating viewer can share its decoded frames with one mounted computer pane. */
+  small?: { mirror?: RemoteDesktopCanvasSink; setPaneActive(active: boolean): void }
   canvas?: { style: Pick<CSSStyleDeclaration, 'cursor'> } | null
   interactive?: boolean
   drawFrame(source: VideoFrame | ImageBitmap, width: number, height: number): boolean | void

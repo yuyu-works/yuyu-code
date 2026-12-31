@@ -14,6 +14,9 @@ import {
   disconnectRemoteDesktopSession,
   releaseRemoteDesktopInputs,
   switchDisplayControl,
+  pasteIntoRemoteDesktop,
+  offerRemoteDesktopClipboard,
+  type RemoteDesktopCanvasSink,
   sendRemoteDesktopKeyEvent,
   setRemoteDesktopCanvasInteractive,
   useRemoteDesktopSessionsStore,
@@ -48,6 +51,7 @@ function SmallPicture({
   const session = useRemoteDesktopSessionsStore((s) => s.byKey[key])
   const canvas = useRef<HTMLCanvasElement>(null)
   const [control, setControl] = useState(false)
+  const [paneActive, setPaneActive] = useState(false)
   const [focused, setFocused] = useState(true)
   const drag = useRef<{ x: number; y: number } | null>(null)
   const current = session ?? initial
@@ -72,6 +76,7 @@ function SmallPicture({
       return t('viewer.screenSaver.title')
     if (mode === 'view' && !displayController(current))
       return activeController ? t('viewer.smallWindow.taken') : t('viewer.readOnly')
+    if (paneActive) return t('viewer.readOnly')
     if (!current.hasFirstFrame) return t('viewer.waitingFrame')
     return null
   }
@@ -95,22 +100,26 @@ function SmallPicture({
       return true
     }
     drawFrame(source, source.width, source.height)
-    attachRemoteDesktopViewer(hostId, initial.hostName, {
+    const sink: RemoteDesktopCanvasSink = {
       canvas: picture,
-      small: true,
+      small: { setPaneActive },
       interactive: false,
       resizeCanvas,
       drawFrame(frame, width, height) {
         const drawn = drawFrame(frame, width, height)
-        smallScreens.getState()[key]?.mirror?.(frame, width, height)
+        sink.small?.mirror?.drawFrame(frame, width, height)
         return drawn
       },
-    })
-  }, [hostId, initial, source, key])
+    }
+    attachRemoteDesktopViewer(hostId, initial.hostName, sink)
+  }, [hostId, initial, source])
   useEffect(() => {
     const resize = () => setStage({ width: child.innerWidth, height: child.innerHeight })
     child.addEventListener('resize', resize)
-    const blur = () => setFocused(false)
+    const blur = () => {
+      setRemoteDesktopCanvasInteractive(hostId, canvas.current, false)
+      setFocused(false)
+    }
     const focus = () => setFocused(true)
     child.addEventListener('blur', blur)
     child.addEventListener('focus', focus)
@@ -119,7 +128,7 @@ function SmallPicture({
       child.removeEventListener('blur', blur)
       child.removeEventListener('focus', focus)
     }
-  }, [child])
+  }, [child, hostId])
   useEffect(() => {
     if (!session) queueMicrotask(close)
   }, [session, close])
@@ -131,6 +140,10 @@ function SmallPicture({
       if (active) releaseRemoteDesktopInputs(hostId)
     }
   }, [active, message, hostId, mode])
+  useEffect(() => {
+    if (active && current.sharesClipboard && child.document.hasFocus())
+      offerRemoteDesktopClipboard(hostId)
+  }, [active, child, current.sharesClipboard, hostId])
   const pointer = useRemotePointer(hostId, active, canvas, platform)
 
   function down(event: PointerEvent<HTMLCanvasElement>) {
@@ -166,7 +179,14 @@ function SmallPicture({
             drag.current = null
             pointer.handlers.onLostPointerCapture?.(e)
           }}
-          onDoubleClick={restore}
+          onDoubleClick={control ? pointer.handlers.onDoubleClick : restore}
+          onPaste={(event) => {
+            if (!active) return
+            const text = event.clipboardData.getData('text/plain')
+            if (!text) return
+            event.preventDefault()
+            pasteIntoRemoteDesktop(hostId, text)
+          }}
           onContextMenu={(e) => e.preventDefault()}
           onKeyDown={(e) => {
             if (

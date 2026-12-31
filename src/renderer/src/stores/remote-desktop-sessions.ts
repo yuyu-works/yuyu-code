@@ -1,6 +1,7 @@
 // Viewer transports and decoders outlive the canvas. Detached sessions pause until idle expiry.
 
 import { create } from 'zustand'
+import { inputCanvas, setCanvasInteractive, syncNativeCursor } from './remote-desktop-canvas'
 import { createViewerControl, ViewerAccess, latestChoice } from './remote-desktop-control'
 import { useScreenWindowsStore } from './screen-window-list'
 import type { HostConnection } from '@shared/remote/hosts'
@@ -89,6 +90,8 @@ export type RemoteDesktopSessionPhase = ViewerPhase | 'reconnecting-p2p'
 export interface RemoteDesktopSessionSnapshot extends Omit<ViewerSnapshot, 'phase'>, ScreenChoice {
   phase: RemoteDesktopSessionPhase
   displayPeers?: string[] | null
+  /** A paused picture can remain clear while the new canvas is still input-locked. */
+  resumingPreview?: boolean
   lastConnection?: RemoteDesktopLastConnection | null
 }
 
@@ -138,56 +141,28 @@ export const useRemoteDesktopSessionsStore = create<RemoteDesktopSessionsState>(
   recentActivity: [],
 }))
 
-const {
-  applyHandoff,
-  probe,
-  remoteDesktopHandover,
-  syncDisplay,
-  switchDisplayControl,
-  prepareCardWindow,
-  alignComputerPane,
-  takeOverComputer,
-  paneMode,
-  mergeWindowChoice,
-  markHandBack,
-  handBackComputer,
-  setRemoteDesktopMode,
-  takeOverRemoteDesktopSession,
-  toggleRemoteDesktopReadOnly,
-} = createViewerControl(
+const { applyHandoff, probe, syncDisplay, ...viewerControl } = createViewerControl(
   managed,
   getOrCreateEntry,
   (...args) => transport.request(...args),
   commitSnapshot,
   releaseEntryInputs,
 )
-export {
-  remoteDesktopHandover,
+export const {
   switchDisplayControl,
   prepareCardWindow,
+  remoteDesktopHandover,
   alignComputerPane,
   takeOverComputer,
   paneMode,
+  canControlPane,
   mergeWindowChoice,
   markHandBack,
   handBackComputer,
   setRemoteDesktopMode,
   takeOverRemoteDesktopSession,
   toggleRemoteDesktopReadOnly,
-}
-
-function syncNativeCursor(entry: ManagedSession): void {
-  const { phase, mode, cursorIncluded, hasFirstFrame } = entry.snapshot
-  entry.pointer.attach(
-    phase === 'live' &&
-      mode === 'control' &&
-      entry.sink?.interactive !== false &&
-      hasFirstFrame &&
-      !cursorIncluded
-      ? entry.sink?.canvas?.style
-      : undefined,
-  )
-}
+} = viewerControl
 
 export function setRemoteDesktopCanvasInteractive(
   hostId: string | null,
@@ -195,10 +170,7 @@ export function setRemoteDesktopCanvasInteractive(
   interactive: boolean,
 ): void {
   const entry = managed.get(remoteDesktopSessionKey(hostId))
-  if (!canvas || !entry?.sink || entry.sink.canvas !== canvas) return
-  if (!interactive) entry.moves.clear()
-  entry.sink.interactive = interactive
-  syncNativeCursor(entry)
+  if (entry) setCanvasInteractive(entry, canvas, interactive)
 }
 
 function showWatchedCursor(entry: ManagedSession): void {
@@ -568,6 +540,7 @@ function scheduleFirstFrameWatchdog(entry: ManagedSession, epoch: number): void 
   const trigger = (): void => {
     if (entry.connectEpoch !== epoch) return
     if (entry.snapshot.phase !== 'live' || entry.snapshot.hasFirstFrame) return
+    if (entry.snapshot.resumingPreview) commitSnapshot(entry, { resumingPreview: false })
     recoverDisplay(entry, false)
   }
   const timeout = (): void => {
@@ -652,6 +625,7 @@ function recordFrameMetrics(
     return
   commitSnapshot(entry, {
     hasFirstFrame: true,
+    resumingPreview: false,
     heldFrame: false,
     lastFrameDataUrl: null,
     ...(awake || entry.snapshot.notice?.code === 'display_waiting' ? { notice: null } : {}),
@@ -984,15 +958,14 @@ function startConnection(
     bypassP2pBackoff?: boolean
     /** Continues the dropped connection: its activity entry, start time and last picture stay. */
     automatic?: boolean
+    retry?: boolean
   },
 ): void {
   const { mode: requestedMode, ...selection } = entry.access.open(entry.snapshot, options)
   const continuing = !!(options?.automatic || options?.replaces)
+  const retrying = options?.automatic || options?.bypassP2pBackoff
   const displayIndex =
-    options?.displayIndex ??
-    (options?.automatic || options?.bypassP2pBackoff
-      ? entry.snapshot.activeDisplayIndex
-      : undefined)
+    options?.displayIndex ?? (retrying ? entry.snapshot.activeDisplayIndex : undefined)
   const lastFrameDataUrl = thumbnail(entry)
   const previous = options?.automatic ? {} : lastConnectionPatch(entry)
   teardownTransport(entry, true)
@@ -1025,6 +998,7 @@ function startConnection(
       viewerId: null,
       codec: requestedCodec,
       hasFirstFrame: false,
+      resumingPreview: false,
       notice: null,
       locked: null,
       closedReason: null,
@@ -1047,6 +1021,15 @@ function startConnection(
   )
   scheduleConnectTimeout(entry, epoch)
 
+  const openParams = () => ({
+    mode: requestedMode,
+    ...(displayIndex !== undefined ? { displayIndex } : {}),
+    quality: entry.snapshot.quality,
+    ...(options?.replaces ? { replaces: options.replaces } : {}),
+    codec: requestedCodec,
+    localCursor: true,
+    cursorImages: true,
+  })
   const startLegacyRpc = (fallbackRoute?: RemoteDesktopRouteKind): void => {
     if (entry.connectEpoch !== epoch) return
     entry.binary = null
@@ -1136,15 +1119,7 @@ function startConnection(
     })
 
     void transport
-      .request(entry.hostId, 'remoteDesktop.open', {
-        mode: requestedMode,
-        ...(displayIndex !== undefined ? { displayIndex } : {}),
-        quality: entry.snapshot.quality,
-        ...(options?.replaces ? { replaces: options.replaces } : {}),
-        codec: requestedCodec,
-        localCursor: true,
-        cursorImages: true,
-      })
+      .request(entry.hostId, 'remoteDesktop.open', openParams())
       .then((res) => {
         if (entry.connectEpoch !== epoch) {
           openBuffer.clear()
@@ -1248,10 +1223,11 @@ function startConnection(
         sessionClosed(entry, msg.reason)
         break
       case 'clipboard':
-        if (entry.snapshot.mode === 'control') void entry.clipboard.receive(msg)
+        if (controlled(entry.hostId) && entry.sink?.interactive !== false)
+          void entry.clipboard.receive(msg)
         break
       case 'clipboard.long':
-        if (entry.snapshot.mode === 'control')
+        if (controlled(entry.hostId) && entry.sink?.interactive !== false)
           commitSnapshot(entry, { clipboardNotice: { kind: 'long' } })
         break
       case 'session.pong': {
@@ -1263,15 +1239,9 @@ function startConnection(
   }
 
   const binary = transport.openBinaryViewer(entry.hostId, {
-    mode: requestedMode,
-    quality: entry.snapshot.quality,
-    codec: requestedCodec,
-    localCursor: true,
-    cursorImages: true,
+    ...openParams(),
     clipboard: true,
-    ...(options?.replaces ? { replaces: options.replaces } : {}),
     ...(options?.bypassP2pBackoff ? { bypassP2pBackoff: true } : {}),
-    ...(displayIndex !== undefined ? { displayIndex } : {}),
     ...(options?.automatic ? entry.comeback.params() : {}),
   })
 
@@ -1444,7 +1414,11 @@ export function attachRemoteDesktopViewer(
   options?: RemoteDesktopAttachOptions,
 ): void {
   const entry = getOrCreateEntry(hostId, hostName)
-  if (entry.sink?.small && options?.initialMode && !options.handover) return
+  if (entry.sink?.small && options?.initialMode && !options.handover) {
+    entry.sink.small.mirror = sink
+    if (entry.snapshot.phase === 'live') requestFreshKeyframe(entry, true)
+    return
+  }
   const small = sink.small || entry.sink?.small
   const changed = entry.sink !== sink
   if (changed) {
@@ -1459,9 +1433,14 @@ export function attachRemoteDesktopViewer(
   const phase = entry.snapshot.phase
   // Borrow the picture in either direction without renegotiating access.
   if (small) {
+    const paused = entry.documentHidden
     entry.documentHidden = false
     commitSnapshot(entry, { hasFirstFrame: false })
-    if (phase === 'live') requestFreshKeyframe(entry, true)
+    if (phase === 'live') {
+      if (paused) sendPause(entry, false)
+      requestFreshKeyframe(entry, true)
+      scheduleFirstFrameWatchdog(entry, entry.connectEpoch)
+    }
     return
   }
 
@@ -1492,7 +1471,13 @@ export function attachRemoteDesktopViewer(
       {
         attached: true,
         ...selection,
-        ...(changed ? { hasFirstFrame: false } : {}),
+        ...(changed
+          ? {
+              hasFirstFrame: false,
+              resumingPreview:
+                resume && !!entry.snapshot.lastFrameDataUrl && entry.snapshot.hasFirstFrame,
+            }
+          : {}),
         heldFrame: false,
         ...(resume ? { phase: 'live' as const, pausedAt: null, pauseExpiresAt: null } : {}),
       },
@@ -1561,6 +1546,14 @@ export function detachRemoteDesktopViewer(
 ): void {
   const entry = managed.get(remoteDesktopSessionKey(hostId))
   if (!entry) return
+  if (expectedSink && entry.sink?.small?.mirror === expectedSink) {
+    const small = entry.sink.small
+    if (expectedSink.interactive) releaseEntryInputs(entry)
+    delete small.mirror
+    small.setPaneActive(false)
+    syncNativeCursor(entry)
+    return
+  }
   if (expectedSink && entry.sink !== expectedSink) return
   const lastFrameDataUrl = thumbnail(entry, thumbnailDataUrl)
   entry.pendingIntent = false
@@ -1729,7 +1722,11 @@ export function reconnectRemoteDesktopSession(
   options?: { initialMode?: RemoteDesktopMode },
 ): void {
   const entry = getOrCreateEntry(hostId, hostName ?? '')
-  startConnection(entry, { bypassP2pBackoff: true, initialMode: options?.initialMode })
+  startConnection(entry, {
+    bypassP2pBackoff: true,
+    initialMode: options?.initialMode,
+    retry: entry.snapshot.attached && !options?.initialMode,
+  })
 }
 
 export function toggleRemoteDesktopPrivacy(hostId: string | null): void {
@@ -1813,7 +1810,7 @@ function controlled(
 ): ManagedSession | null {
   const entry = managed.get(remoteDesktopSessionKey(hostId))
   if (!entry || entry.documentHidden || entry.target.selecting) return null
-  if (entry.sink?.small && !entry.sink.interactive) return null
+  if (entry.sink?.small && !inputCanvas(entry)?.interactive) return null
   const { phase, mode, hasFirstFrame, notice, attached } = entry.snapshot
   if (
     phase !== 'live' ||

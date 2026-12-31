@@ -236,6 +236,7 @@ it('keeps a small window on screen and restores the original standalone window',
     setAlwaysOnTop: vi.fn(),
     setVisibleOnAllWorkspaces: vi.fn(),
     setAspectRatio: vi.fn(),
+    setMinimumSize: vi.fn(),
     show: vi.fn(),
     getBounds: () => rect,
     setBounds: (value: typeof rect) => {
@@ -285,6 +286,47 @@ it('keeps a small window on screen and restores the original standalone window',
   expect(rect.y + rect.height).toBeLessThanOrEqual(450)
   contents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
   expect(child.destroy).toHaveBeenCalledOnce()
+  child.emit('closed')
+
+  // With a tall picture the usual minimum width would hide the bottom controls.
+  const ratio = 9 / 16
+  const short = { workArea: { x: 0, y: 0, width: 800, height: 450 } }
+  const tall = { workArea: { x: 800, y: 0, width: 1440, height: 1200 } }
+  const available = [short]
+  fake.screen.getDisplayMatching.mockImplementation(() => available.at(-1))
+  fake.screen.getAllDisplays.mockImplementation(() => available)
+  const portrait = await prepare(caller, ratio)
+  fake.create.mockReturnValueOnce(child)
+  open({ url: 'about:blank', frameName: portrait }).createWindow({})
+  const options = fake.create.mock.calls.at(-1)![0]
+  rect = { x: options.x, y: options.y, width: options.width, height: options.height }
+  const fits = (area: typeof short.workArea) => {
+    expect(rect.x).toBeGreaterThanOrEqual(area.x)
+    expect(rect.y).toBeGreaterThanOrEqual(area.y)
+    expect(rect.x + rect.width).toBeLessThanOrEqual(area.x + area.width)
+    expect(rect.y + rect.height).toBeLessThanOrEqual(area.y + area.height)
+    expect(rect.height).toBe(Math.round(rect.width / ratio))
+  }
+  fits(short.workArea)
+  expect(options).toMatchObject({ minWidth: 253, minHeight: 450 })
+  available.push(tall)
+  rect = { x: 900, y: 50, width: 420, height: 747 }
+  fake.screen.emit('display-metrics-changed')
+  fits(tall.workArea)
+  expect(child.setMinimumSize).toHaveBeenLastCalledWith(280, 498)
+  available.pop()
+  fake.screen.emit('display-removed')
+  fits(short.workArea)
+  expect(child.setMinimumSize).toHaveBeenLastCalledWith(253, 450)
+  short.workArea.height = 320
+  fake.screen.emit('display-metrics-changed')
+  fits(short.workArea)
+  expect(child.setMinimumSize).toHaveBeenLastCalledWith(180, 320)
+  short.workArea.height = 900
+  fake.screen.emit('display-metrics-changed')
+  fits(short.workArea)
+  expect(rect.width).toBe(280)
+  expect(child.setMinimumSize).toHaveBeenLastCalledWith(280, 498)
   child.emit('closed')
 })
 
@@ -366,7 +408,10 @@ it('opens a second display without moving the first and closes only the requeste
   expect(extra.close).not.toHaveBeenCalled()
   expect(windows.list()).toHaveLength(1)
   expect(windows.targetOf(peer)?.displayIndex).toBe(1)
+  const reopened = make()
+  windows.open(target)
   windows.closeAll()
+  expect(reopened.close).toHaveBeenCalledOnce()
   expect(extra.close).toHaveBeenCalledOnce()
   expect(windows.list()).toHaveLength(0)
 })

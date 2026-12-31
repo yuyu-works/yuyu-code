@@ -42,7 +42,7 @@ export async function prepareSmallWindow(
   return name
 }
 
-function place(owner: BrowserWindow, ratio: number, rect?: Rectangle): Rectangle {
+function place(owner: BrowserWindow, ratio: number, rect?: Rectangle) {
   const display =
     rect &&
     screen
@@ -55,10 +55,10 @@ function place(owner: BrowserWindow, ratio: number, rect?: Rectangle): Rectangle
           rect.y + rect.height > a.y,
       )
   const area = (display || screen.getDisplayMatching(owner.getBounds())).workArea
-  const width = Math.max(
-    MIN,
-    Math.min(rect?.width ?? WIDTH, MAX, area.width, Math.floor(area.height * ratio)),
-  )
+  // On a short display, a portrait picture may not fit at the usual minimum width.
+  const available = Math.max(1, Math.min(area.width, Math.floor(area.height * ratio)))
+  const minWidth = Math.min(MIN, available)
+  const width = Math.max(minWidth, Math.min(rect?.width ?? WIDTH, MAX, available))
   const height = Math.round(width / ratio)
   const right = area.x + area.width - width
   const x = display && rect ? rect.x : right - GAP
@@ -68,6 +68,8 @@ function place(owner: BrowserWindow, ratio: number, rect?: Rectangle): Rectangle
     y: Math.max(area.y, Math.min(area.y + area.height - height, y)),
     width,
     height,
+    minWidth,
+    minHeight: Math.round(minWidth / ratio),
   }
 }
 
@@ -89,9 +91,7 @@ export function openSmallWindow(
       const win = create({
         ...options,
         ...place(owner, ratio, saved),
-        minWidth: MIN,
         maxWidth: MAX,
-        minHeight: Math.round(MIN / ratio),
         maxHeight: Math.round(MAX / ratio),
         frame: false,
         titleBarStyle: 'default',
@@ -119,11 +119,14 @@ export function openSmallWindow(
         writer?.schedule(saved)
       }
       const reposition = () => {
-        if (!win.isDestroyed() && !owner.isDestroyed())
-          win.setBounds(place(owner, ratio, win.getBounds()))
+        if (win.isDestroyed() || owner.isDestroyed()) return
+        const { minWidth, minHeight, ...bounds } = place(owner, ratio, win.getBounds())
+        win.setMinimumSize(minWidth, minHeight)
+        win.setBounds(bounds)
       }
       win.on('move', remember)
       win.on('resize', remember)
+      screen.on('display-added', reposition)
       screen.on('display-removed', reposition)
       screen.on('display-metrics-changed', reposition)
       const close = () => {
@@ -141,6 +144,7 @@ export function openSmallWindow(
       win.once('closed', () => {
         owner.off('closed', close)
         source.off('did-start-navigation', navigate)
+        screen.off('display-added', reposition)
         screen.off('display-removed', reposition)
         screen.off('display-metrics-changed', reposition)
         if (throttled) liveContents(owner)?.setBackgroundThrottling(true)
