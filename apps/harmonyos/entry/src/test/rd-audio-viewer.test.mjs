@@ -276,7 +276,7 @@ test('audio returns receive credit and stale player failures cannot stop a repla
   await f.sound.write(Buffer.alloc(count * packet.length, packet));
   assert.equal(first.packets.length, count);
   assert.equal(f.sound.sendCredit, credit);
-  first.events.failed();
+  await f.sound.cancel(reason('audio_failed'));
   assert.equal(f.sound.closed, true);
   await f.draw();
   await f.checkInput();
@@ -287,6 +287,12 @@ test('audio returns receive credit and stale player failures cannot stop a repla
   await setImmediate();
   f.check(true);
   assert.deepEqual(f.notices, []);
+  f.playing()[0].events.failed();
+  t.mock.timers.tick(10000);
+  await setImmediate();
+  assert.deepEqual(f.notices, ['audio_failed']);
+  assert.equal(f.opens.length, 4);
+  f.check(false);
 });
 
 for (const code of ['audio_denied', 'audio_unsupported', 'audio_failed']) {
@@ -325,7 +331,7 @@ for (const code of ['audio_denied', 'audio_unsupported', 'audio_failed']) {
   }
 }
 
-test('bad framing ends only audio and EOF after a successful retry exhausts it', async t => {
+test('bad framing ends only audio and a second bad header exhausts the retry', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = await desktop(t);
   await f.tap();
@@ -339,7 +345,7 @@ test('bad framing ends only audio and EOF after a successful retry exhausts it',
   f.check(true);
   await f.sendVector('joined');
   assert.deepEqual(f.playing()[0].packets.map(row => row.packet.seq), [0, 1]);
-  await untilCancelled(f.sound.end());
+  await f.sendVector('oversize');
   await setImmediate();
   t.mock.timers.tick(10000);
   await setImmediate();
@@ -350,12 +356,42 @@ test('bad framing ends only audio and EOF after a successful retry exhausts it',
   await f.checkInput();
 });
 
+for (const ending of ['end', 'cancel', 'other code']) {
+  test(`audio ${ending} clears the selection without retrying or changing the saved choice`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+    const system = soundSystem();
+    const f = await desktop(t, { system });
+    soundTile(f.stage).onClick[0]();
+    await setImmediate();
+    assert.equal(soundTile(f.stage).accessibilitySelected[0], true);
+    if (ending === 'end') await untilCancelled(f.sound.end());
+    else await f.sound.cancel(ending === 'cancel' ? undefined : reason('unavailable'));
+    await setImmediate();
+    assert.equal(soundTile(f.stage).accessibilitySelected[0], false);
+    assert.equal(system.renderers[0].state, 5);
+    assert.equal(system.decoders[0].closed, true);
+    assert.equal(system.output().load('one'), true);
+    t.mock.timers.tick(10000);
+    await setImmediate();
+    await f.ready(['audio.listen']);
+    await f.draw();
+    await f.checkInput();
+    assert.deepEqual(f.channels(), [...pair, 'rd/audio']);
+    assert.ok(f.sound.closed);
+    assert.deepEqual(f.notices, []);
+    f.stage.leave();
+    const reopened = await desktop(t, { system });
+    assert.equal(soundTile(reopened.stage).accessibilitySelected[0], true);
+    assert.deepEqual(reopened.channels(), [...pair, 'rd/audio']);
+  });
+}
+
 test('turning off or leaving while waiting for a retry cancels the timer', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   for (const leave of [false, true]) {
     const f = await desktop(t);
     await f.tap();
-    await untilCancelled(f.sound.end());
+    await f.sound.cancel(reason('audio_failed'));
     await setImmediate();
     t.mock.timers.tick(999);
     if (leave) f.viewer.disconnected('background');

@@ -96,25 +96,33 @@ export class DesktopListening {
             this.interrupted = paused;
             this.sync();
           },
-          failed: () => { if (id === this.generation) this.failed('audio_failed'); },
+          failed: () => { if (id === this.generation) this.playbackFailed(); },
         });
       }
       const player = this.player;
       this.receiving = true;
       this.session.listen({
-        opened: () => player.start(),
-        packet: packet => player.packet(packet, this.now()),
-        failed: code => this.failed(code),
+        opened: () => {
+          try { player.start(); } catch { this.playbackFailed(); }
+        },
+        packet: packet => {
+          try { player.packet(packet, this.now()); } catch { this.playbackFailed(); }
+        },
+        ended: code => this.ended(code),
       });
     } catch {
-      this.failed('audio_failed');
+      this.playbackFailed();
     }
   }
 
-  private failed(code: DesktopAudioError): void {
+  private playbackFailed(): void {
+    this.ended('audio_failed', false);
+  }
+
+  private ended(code?: DesktopAudioError, remote = true): void {
     if (!this.wanted || !this.session.canListen) return;
     this.release();
-    if (code === 'audio_failed' && !this.retried) {
+    if (remote && code === 'audio_failed' && !this.retried) {
       this.retried = true;
       this.retry = setTimeout(() => {
         this.retry = undefined;
@@ -123,8 +131,10 @@ export class DesktopListening {
       return;
     }
     this.wanted = false;
-    this.output.save(this.hostId, false);
     this.publish();
+    // A clean end changes this viewer only. The next viewer restores the user's choice.
+    if (!code) return;
+    this.output.save(this.hostId, false);
     this.output.notice(code);
   }
 

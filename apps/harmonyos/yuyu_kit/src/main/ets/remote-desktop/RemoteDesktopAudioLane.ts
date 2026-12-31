@@ -10,7 +10,7 @@ export type DesktopAudioError = 'audio_failed' | 'audio_denied' | 'audio_unsuppo
 export interface DesktopAudioSink {
   opened(): void;
   packet(packet: RemoteDesktopAudioPacket): void;
-  failed(code: DesktopAudioError): void;
+  ended(code?: DesktopAudioError): void;
 }
 
 // A cancellation can land between a synchronous mux ACK and the continuation
@@ -45,11 +45,14 @@ export class RemoteDesktopAudioLane {
 
   private async receive(attempt: CancelController, sink: DesktopAudioSink): Promise<void> {
     const signal = attempt.signal;
-    const fail = (error?: Error): void => {
+    const finish = (code?: DesktopAudioError): void => {
       if (signal.aborted || this.lane.closed) return;
       this.listen();
+      sink.ended(code);
+    };
+    const closed = (error?: Error): void => {
       const code = error instanceof LaneRequestError ? error.code : '';
-      sink.failed(code === 'audio_unsupported' || code === 'audio_denied' ? code : 'audio_failed');
+      finish(code === 'audio_unsupported' || code === 'audio_denied' || code === 'audio_failed' ? code : undefined);
     };
     try {
       const stream = await this.lane.openStream({ kind: 'plugin', pluginId: RD_PLUGIN_ID, channel: 'rd/audio' },
@@ -57,8 +60,8 @@ export class RemoteDesktopAudioLane {
       const cancel = (): void => { void stream.cancel().catch(() => {}); };
       if (signal.aborted) { cancel(); return; }
       signal.onCancel(cancel);
-      stream.onClose(fail);
-      stream.onEnd(() => fail());
+      stream.onClose(closed);
+      stream.onEnd(() => finish());
       if (signal.aborted) return;
       const decoder = new RemoteDesktopAudioStreamDecoder();
       sink.opened();
@@ -66,18 +69,18 @@ export class RemoteDesktopAudioLane {
         if (signal.aborted) return;
         try {
           const result = decoder.push(bytes);
-          if (!result.ok) { fail(); return; }
+          if (!result.ok) { finish(result.code); return; }
           stream.consume(bytes.length);
           for (const packet of result.packets) {
             if (signal.aborted) return;
             sink.packet(packet);
           }
         } catch {
-          fail();
+          finish();
         }
       });
     } catch (error) {
-      fail(error instanceof Error ? error : undefined);
+      closed(error instanceof Error ? error : undefined);
     } finally {
       this.opening = false;
       this.connect();
