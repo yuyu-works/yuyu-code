@@ -24,7 +24,7 @@ import type { AppLanguage, YuyuStrings } from '../theme/Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { accountSession } from '../state/AccountState';
 import { securityLock } from '../state/SecurityLockStore';
-import { discoveredRepositories, projectChangedText, repositoryKey } from '../yuyu/parity/YuyuProjectModel';
+import { discoveredRepositories, projectChangedText, projectCheckText, repositoryKey } from '../yuyu/parity/YuyuProjectModel';
 import type { ProjectEditStart } from '../yuyu/parity/YuyuProjectModel';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import { HostFolderBrowser } from './HostFolderBrowser';
@@ -296,6 +296,12 @@ export struct EditProjectSheet {
       return false;
     }
     return this.canSubmit === undefined || this.canSubmit();
+  }
+
+  private removalHint(): string {
+    if (this.projectUnavailable()) return projectChangedText(this.lang() === 'zh-CN');
+    if (!this.hostOnline()) return projectStrings(this.lang()).computerOffline;
+    return this.projectListArrived() ? '' : projectCheckText(this.lang() === 'zh-CN');
   }
 
   private canSave(): boolean {
@@ -853,14 +859,22 @@ export struct EditProjectSheet {
               .borderRadius(14)
               .fontSize(scaledFont(14.5, this.store.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.dangerStrong)
-              .backgroundColor(this.palette.dangerTint)
+              .enabled(this.canSubmitNow())
+              .fontColor(this.canSubmitNow() ? this.palette.dangerStrong : this.palette.faint)
+              .backgroundColor(this.canSubmitNow() ? this.palette.dangerTint : this.palette.subtle)
+              .accessibilityDescription(this.removalHint())
               .onClick((): void => {
                 if (!this.hostOnline()) return;
                 if (this.rejectBlocked()) return;
                 this.onDismiss();
                 this.onRequestRemove();
               });
+            if (this.hostOnline() && !this.projectUnavailable() && !this.projectListArrived()) {
+              Text(this.removalHint())
+                .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                .fontColor(this.palette.ink2)
+                .width('100%');
+            }
           }
           .width('100%')
           .padding({ left: 16, right: 16, bottom: 26 + this.bottomInset });

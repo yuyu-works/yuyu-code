@@ -129,6 +129,7 @@ export struct TaskScreen {
   @State mending: boolean = false;
   @State actionBusy: boolean = false;
   @State draftRevision: number = 0;
+  private noteTouched: boolean = false;
   @State dockNeed: string = '';
   @State pickingStep: WorkflowStep | undefined = undefined;
   @State showDocsSheet: boolean = false;
@@ -174,6 +175,11 @@ export struct TaskScreen {
 
   aboutToDisappear(): void {
     clearInterval(this.clock);
+    // A split-view overview can stay mounted behind this task while typing.
+    if (this.noteTouched) {
+      this.noteTouched = false;
+      this.store.workflowNoteRevision++;
+    }
     this.asking = '';
     if (this.lostTold) this.onLost(false);
     if (this.watched.length > 0) this.store.unwatchPanelGit(this.hostId, this.watched);
@@ -562,6 +568,7 @@ export struct TaskScreen {
   private editDraft(text: string): void {
     if (text === this.note().text()) return;
     this.note().write(text);
+    this.noteTouched = true;
     this.draftRevision++;
   }
 

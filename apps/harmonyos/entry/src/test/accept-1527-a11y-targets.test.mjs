@@ -1064,9 +1064,12 @@ test('#1527 commit 2: NoticeCard clickable Text Buttons avoid fixed height and k
   for (const btn of actionButtons) {
     assert.match(
       btn.attrs.get('constraintSize') ?? '',
-      /\bminHeight:\s*32\b/,
-      `NoticeCard action Button at offset line ${btn.line} missing minHeight: 32`,
+      /\bminHeight:\s*48\b/,
+      `NoticeCard action Button at offset line ${btn.line} missing minHeight: 48`,
     );
+    const margin = btn.attrs.get('margin') ?? '';
+    assert.match(margin, /\bright:\s*6\b/);
+    assert.match(margin, /\btop:\s*6\b/);
     const pad = btn.attrs.get('padding') ?? '';
     assert.match(pad, /\btop:\s*4\b/, `NoticeCard action Button at offset line ${btn.line} missing top: 4 padding`);
     assert.match(pad, /\bbottom:\s*4\b/, `NoticeCard action Button at offset line ${btn.line} missing bottom: 4 padding`);

@@ -8,6 +8,10 @@ export interface ProjectEditStart {
   repository?: string;
 }
 
+export function projectCheckText(zh: boolean): string {
+  return zh ? '核对项目列表后才能移除项目。' : 'Wait for the project list to refresh before removing this project.';
+}
+
 export function projectChangedText(zh: boolean): string {
   return zh ? '项目已变，请重新打开' : 'The project changed. Reopen it to continue.';
 }
