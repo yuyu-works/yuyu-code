@@ -1034,11 +1034,15 @@ public struct RemoteDesktopFrameGate: Sendable {
   }
 
   public mutating func receive(
-    _ frame: RemoteDesktopFrame, display: RemoteDesktopDisplaySwitch, showingJPEG: Bool, atUs: Int64 = 0
+    _ frame: RemoteDesktopFrame, display: RemoteDesktopDisplaySwitch, showingJPEG: Bool, atUs: Int64 = 0,
+    requestKeyframe: () -> Void = {}
   ) -> Job? {
     guard display.accepts(frame) else { return nil }
     // A keyframe can be prefixed with a configuration recorded much earlier.
-    if frame.kind != .config && !fresh(frame.timestampUs, received: max(0, atUs), display: display) { return nil }
+    if frame.kind != .config && !fresh(frame.timestampUs, received: max(0, atUs), display: display) {
+      if display.needsPicture { requestKeyframe() }
+      return nil
+    }
     if !display.hasTarget { earlyIndices.insert(frame.displayIndex) }
     // A skipped enqueue still reports a successful decode. The first H.264 image must actually
     // replace what is on screen, including a JPEG covering the video layer.
@@ -1058,6 +1062,7 @@ public struct RemoteDesktopFrameGate: Sendable {
       captureOffsetUs = restarted ? gap : min(offset ?? gap, gap)
     }
     guard let loss = display.lostAtUs, loss > 0 else { return true }
+    if capture == 0 { return received - loss > 3_000_000 }
     // A first or restarted clock supplies a baseline, not evidence about that same frame.
     // Keep checking through skipped deltas and failed decodes until rendered() clears the cutoff.
     guard let offset, capture > previous else { return false }

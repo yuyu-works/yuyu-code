@@ -1946,8 +1946,10 @@ final class RemoteDesktopStream {
   // MARK: - Decode & Latest-Frame Rendering
 
   private func receiveFrame(_ frame: RemoteDesktopFrame, generation gen: Int, binaryMode: Bool, atUs: Int64) {
-    guard let job = gate.receive(frame, display: displaySwitch, showingJPEG: usingJpegFallback, atUs: atUs) else {
-      if displaySwitch.needsPicture && displaySwitch.accepts(frame) { requestKeyframeRecovery() }
+    guard let job = gate.receive(
+      frame, display: displaySwitch, showingJPEG: usingJpegFallback, atUs: atUs,
+      requestKeyframe: { requestKeyframeRecovery() })
+    else {
       // Binary receipt was already recorded. A stale picture still needs its legacy acknowledgement.
       if !binaryMode {
         recordLegacyAck(seq: frame.seq, decodeMs: nil)

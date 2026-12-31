@@ -640,23 +640,58 @@ import Testing
     #expect(screen.wakeGeneration == nil)
   }
 
-  @Test(arguments: [true, false])
-  func recoveryWaitsForATimedPictureAfterClockLoss(restarted: Bool) throws {
+  @Test(arguments: [false, true], [RemoteDesktopFrame.Kind.jpeg, .key])
+  func untimedRecoveryWaitsStrictlyMoreThanThreeSeconds(legacy: Bool, kind: RemoteDesktopFrame.Kind) throws {
     var screen = RemoteDesktopDisplaySwitch()
     var gate = RemoteDesktopFrameGate()
-    _ = gate.receive(try frame(0), display: screen, showingJPEG: false, atUs: 10_000)
-    screen.rendered()
-    _ = try notice(.displayAsleep, rpc: false, screen: &screen, atUs: 20_000)
-    let early = gate.receive(try frame(0, capture: 0), display: screen, showingJPEG: false, atUs: 3_020_000)
-    #expect(early == nil)
-    let late = gate.receive(try frame(0, capture: 0), display: screen, showingJPEG: false, atUs: 3_020_001)
-    #expect(late == nil && screen.needsPicture)
-    if restarted {
-      let baseline = gate.receive(try frame(0, capture: 1), display: screen, showingJPEG: false, atUs: 3_020_001)
-      #expect(baseline == nil && screen.needsPicture)
+    func receive(_ arrival: Int64) throws -> RemoteDesktopFrameGate.Job? {
+      gate.receive(try frame(0, kind: kind, capture: 0, rpc: legacy), display: screen, showingJPEG: false, atUs: arrival)
     }
-    let next = gate.receive(
-      try frame(0, capture: restarted ? 2 : 40_000), display: screen, showingJPEG: false, atUs: 3_020_002)
-    #expect(next?.step == .jpeg)
+    _ = screen.receive(try binary("session.ready", index: 0, id: 1), foreground: true)
+    let first = try receive(10_000)
+    #expect(first != nil)
+    screen.rendered()
+    let loss: Int64 = 20_000
+    _ = screen.receive(.displaysChanged(displays: [], activeDisplayIndex: 0), foreground: true, atUs: loss)
+    gate.lost()
+    _ = screen.receive(try binary("displays.changed", index: 0, id: 1), foreground: true, atUs: loss + 500_000)
+    for elapsed: Int64 in [2_900_000, 3_000_000] {
+      let early = try receive(loss + elapsed)
+      #expect(early == nil && screen.needsPicture && gate.waitingForKey)
+    }
+    let late = try receive(loss + 3_100_000)
+    let job = try #require(late)
+    #expect(screen.accepts(job) && job.step == (kind == .key ? .decode : .jpeg) && screen.needsPicture)
+    screen.rendered()
+    #expect(!screen.needsPicture)
+  }
+
+  @Test func restartedCaptureClockRequestsAnotherKeyframeOnAStillDesktop() throws {
+    var screen = RemoteDesktopDisplaySwitch()
+    var gate = RemoteDesktopFrameGate()
+    var requests: [RemoteDesktopViewerToHostControl] = []
+    func receive(_ capture: Int, _ arrival: Int64) throws -> RemoteDesktopFrameGate.Job? {
+      gate.receive(try frame(0, kind: .key, capture: capture), display: screen, showingJPEG: false, atUs: arrival,
+        requestKeyframe: { requests.append(.videoRequestKeyframe) })
+    }
+    _ = screen.receive(try binary("session.ready", index: 0, id: 1), foreground: true)
+    let first = try receive(20_000, 120_000)
+    #expect(first?.step == .decode && requests.isEmpty)
+    screen.rendered()
+    _ = try notice(.displayAsleep, rpc: false, screen: &screen, atUs: 160_000)
+    gate.lost()
+    // The clock restarted. Even after three seconds this timed frame only establishes the offset.
+    let baseline = try receive(1, 3_260_000)
+    #expect(baseline == nil && screen.needsPicture && gate.waitingForKey)
+    // A still desktop sends no more frames unless it receives the request.
+    var decoder = RemoteDesktopControlDecoder()
+    let request = try #require(requests.first)
+    let packets = try decoder.push(RemoteDesktopBinaryCodec.encodeControlMessage(request.json))
+    try #require(packets == [["type": "video.requestKeyframe"]])
+    let reply = try receive(2, 3_300_000)
+    let job = try #require(reply)
+    #expect(requests.count == 1 && job.step == .decode && screen.accepts(job) && screen.needsPicture)
+    screen.rendered()
+    #expect(!screen.needsPicture && screen.unavailable == nil)
   }
 }
