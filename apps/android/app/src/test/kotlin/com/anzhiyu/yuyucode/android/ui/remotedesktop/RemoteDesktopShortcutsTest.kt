@@ -1,0 +1,198 @@
+@file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+
+package com.anzhiyu.yuyucode.android.ui.remotedesktop
+
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopHostToViewerControl
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopModifier
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopRouteKind
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopViewerToHostControl
+import com.anzhiyu.yuyucode.kit.model.RemoteShortcut
+import com.anzhiyu.yuyucode.kit.model.RemoteShortcutKey
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class RemoteDesktopShortcutsTest {
+    private val saved = hashMapOf<String, Any?>()
+    private fun prefs() = RemoteDesktopPrefs(settings(saved), false)
+    private fun ControllerHarness.list(mac: Boolean = true, server: String = "one") =
+        DesktopShortcutList(host, prefs(), server, mac)
+    private val save = RemoteShortcut.presets.single { it.id == "save" }
+    private val combo = RemoteShortcut.custom(RemoteShortcutKey("KeyK", listOf(RemoteDesktopModifier.SHIFT)), "Commit")
+
+    private fun TestScope.connect(h: ControllerHarness): FakeBinarySession {
+        h.controller.start()
+        runCurrent()
+        val session = h.transport!!.openedSessions.single()
+        bringToLive(session, RemoteDesktopRouteKind.DIRECT)
+        return session
+    }
+
+    private fun hostSettings(lists: JsonObject?) = buildJsonObject {
+        put("remoteDesktop", buildJsonObject {
+            put("enabled", true)
+            if (lists != null) put("shortcuts", lists)
+        })
+    }
+
+    @Test
+    fun olderHostKeepsEditsLocallyByComputerServerAndOS() = runTest {
+        val h = createHarness(channel = FakeHostChannel().handle("settings.get") { _, _ -> hostSettings(null) })
+        try {
+            renderVideo(connect(h))
+            val list = h.list()
+            assertTrue(h.host.state.value.hostSettingsLoaded)
+            assertEquals(RemoteShortcut.defaults, list.items(h.host.state.value))
+            list.edit { listOf(combo, save) }
+            assertEquals(listOf(combo, save), h.list().items(h.host.state.value))
+            assertEquals(RemoteShortcut.defaults, h.list(false).items(h.host.state.value))
+            assertEquals(RemoteShortcut.defaults, h.list(server = "two").items(h.host.state.value))
+            list.edit { emptyList() }
+            assertTrue(h.list().items(h.host.state.value).isEmpty())
+            runCurrent()
+            assertEquals(0, h.channel.count("settings.update"))
+            prefs().setShortcutsShown(false, false)
+            assertFalse(prefs().shortcutsShown(false))
+            assertTrue(prefs().shortcutsShown(true))
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    @Test
+    fun phonesShareOnlyTheEditedListAndALateReplyCannotOverrideANewerPush() = runTest {
+        var lists = buildJsonObject { put("windows", JsonArray(emptyList())) }
+        val phones = mutableListOf<FakeHostChannel>()
+        val gate = CompletableDeferred<Unit>()
+        val writes = mutableListOf<JsonObject>()
+        fun phone() = FakeHostChannel()
+            .handle("settings.get") { _, _ -> hostSettings(lists) }
+            .handle("settings.update") { _, params ->
+                writes += params
+                val patch = params.getValue("patch").jsonObject.getValue("remoteDesktop").jsonObject
+                lists = JsonObject(lists + patch.getValue("shortcuts").jsonObject)
+                val reply = hostSettings(lists)
+                phones.forEach {
+                    it.emit(buildJsonObject {
+                        put("type", "settings.changed")
+                        put("settings", reply)
+                    })
+                }
+                if (writes.size == 1) gate.await()
+                reply
+            }.also { phones += it }
+        val a = createHarness(channel = phone())
+        var other: ControllerHarness? = null
+        try {
+            renderVideo(connect(a))
+            val first = a.list()
+            assertEquals(RemoteShortcut.defaults, first.items(a.host.state.value))
+            first.edit { listOf(combo, save) }
+            assertEquals(listOf(combo, save), first.items(a.host.state.value))
+            runCurrent()
+            assertEquals(Json.parseToJsonElement(
+                """{"patch":{"remoteDesktop":{"shortcuts":{"mac":${RemoteShortcut.encode(listOf(combo, save))}}}}}""",
+            ), writes.single())
+            val b = createHarness(channel = phone()).also { other = it }
+            renderVideo(connect(b))
+            val second = b.list()
+            assertEquals(listOf(combo, save), second.items(b.host.state.value))
+            second.edit { it.reversed() }
+            runCurrent()
+            gate.complete(Unit)
+            runCurrent()
+            assertEquals(listOf(save, combo), first.items(a.host.state.value))
+            assertEquals(listOf(save, combo), second.items(b.host.state.value))
+            assertEquals(JsonArray(emptyList()), lists["windows"])
+            assertEquals(2, writes.size)
+            assertTrue(saved.isEmpty())
+        } finally {
+            gate.complete(Unit)
+            other?.tearDown()
+            a.tearDown()
+        }
+    }
+
+    @Test
+    fun rapidEditsSerializeAndFailedReadsNeverBecomeALocalList() = runTest {
+        var available = false
+        val gate = CompletableDeferred<Unit>()
+        val channel = FakeHostChannel()
+            .handle("settings.get") { _, _ ->
+                check(available)
+                hostSettings(buildJsonObject {})
+            }
+            .handle("settings.update") { count, params ->
+                if (count == 1) gate.await()
+                params.getValue("patch")
+            }
+        val h = createHarness(channel = channel)
+        try {
+            renderVideo(connect(h))
+            val list = h.list()
+            list.edit { listOf(save) }
+            assertTrue(saved.isEmpty())
+            available = true
+            h.host.refreshHostSettings()
+            list.edit { listOf(combo) }
+            runCurrent()
+            list.edit { it + save }
+            runCurrent()
+            assertEquals(1, channel.count("settings.update"))
+            gate.complete(Unit)
+            runCurrent()
+            assertEquals(2, channel.count("settings.update"))
+            assertEquals(listOf(combo, save), h.list().items(h.host.state.value))
+        } finally {
+            gate.complete(Unit)
+            h.tearDown()
+        }
+    }
+
+    @Test
+    fun shortcutAndTrialRequireControlAndAPictureOnTheCurrentConnection() = runTest {
+        val channel = FakeHostChannel().handle("settings.get") { _, _ -> hostSettings(buildJsonObject {}) }
+        val h = createHarness(channel = channel)
+        try {
+            val session = connect(h)
+            val input = RemoteDesktopInput(h.controllerScope, { false }, h.controller::sendInput)
+            fun press(item: RemoteShortcut = save, locked: Boolean = false) =
+                h.controller.sendShortcut(input, item, mac = true, locked = locked)
+            fun received() = session.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.Input>().map { it.event }
+            assertFalse(press())
+            renderVideo(session)
+            assertFalse(press(locked = true))
+            assertTrue(press())
+            assertTrue(press(combo))
+            val expected = save.resolve(true).events() + combo.resolve(true).events()
+            assertEquals(expected, received())
+            session.emit(RemoteDesktopBinaryInbound.Control(
+                RemoteDesktopHostToViewerControl.ModeChanged(session.viewerId, RemoteDesktopMode.VIEW, null),
+            ))
+            runCurrent()
+            assertFalse(press())
+            session.emit(RemoteDesktopBinaryInbound.Control(sampleSessionReady(session.viewerId)))
+            runCurrent()
+            assertTrue(h.controller.uiState.value.canControl)
+            session.emit(RemoteDesktopBinaryInbound.Closed(null, true, RemoteDesktopRouteKind.DIRECT))
+            runCurrent()
+            assertFalse(press(combo))
+            assertEquals(expected, received())
+        } finally {
+            h.tearDown()
+        }
+    }
+}

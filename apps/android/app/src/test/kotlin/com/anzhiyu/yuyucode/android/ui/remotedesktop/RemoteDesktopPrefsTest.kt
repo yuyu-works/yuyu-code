@@ -26,17 +26,6 @@ class RemoteDesktopPrefsTest {
         assertFalse(RemoteDesktopPrefs(settings(hashMapOf()), tablet = false).sound("home"))
     }
 
-    /** Settings that are kept nowhere but in [saved]. */
-    private fun settings(saved: MutableMap<String, Any?>): SharedPreferences {
-        val loader = javaClass.classLoader
-        val editor = Proxy.newProxyInstance(loader, arrayOf(SharedPreferences.Editor::class.java)) { self, method, args ->
-            if (method.name == "apply") null else self.also { saved[args[0] as String] = args[1] }
-        }
-        return Proxy.newProxyInstance(loader, arrayOf(SharedPreferences::class.java)) { _, method, args ->
-            if (method.name == "edit") editor else saved[args[0]] ?: args[1]
-        } as SharedPreferences
-    }
-
     private fun RemoteDesktopPrefs.drawsPointer(mode: RemoteDesktopTouchMode) = drawsPointer(
         hasPicture = true,
         mode = mode,
@@ -85,4 +74,15 @@ class RemoteDesktopPrefsTest {
             assertFalse(prefs.mouseKeysShown(DIRECT))
         }
     }
+}
+
+/** Settings that are kept nowhere but in [saved]. */
+internal fun settings(saved: MutableMap<String, Any?>): SharedPreferences {
+    val loader = RemoteDesktopPrefs::class.java.classLoader
+    val editor = Proxy.newProxyInstance(loader, arrayOf(SharedPreferences.Editor::class.java)) { self, method, args ->
+        if (method.name == "apply") null else self.also { saved[args[0] as String] = args[1] }
+    }
+    return Proxy.newProxyInstance(loader, arrayOf(SharedPreferences::class.java)) { _, method, args ->
+        if (method.name == "edit") editor else saved[args[0]] ?: args[1]
+    } as SharedPreferences
 }

@@ -98,6 +98,7 @@ data class HostSettings(
     /** Detailed records window on the host; absent from older hosts (treated as off). */
     val diagnostics: Diagnostics? = null,
     val agentOrder: List<String> = emptyList(),
+    @kotlinx.serialization.Transient val desktopShortcuts: JsonObject? = null,
     @kotlinx.serialization.Transient val reportsDefaultAgent: Boolean = false,
     @kotlinx.serialization.Transient val reportsDisabledAgents: Boolean = false,
 ) {
@@ -3114,6 +3115,7 @@ fun resolveDefaultAgentSetting(
 internal fun decodeHostSettings(raw: JsonElement): HostSettings {
     val json = raw as JsonObject
     return ModelJson.decodeFromJsonElement<HostSettings>(raw).copy(
+        desktopShortcuts = (json["remoteDesktop"] as? JsonObject)?.get("shortcuts") as? JsonObject,
         reportsDefaultAgent = (json["general"] as? JsonObject)?.containsKey("defaultAgent") == true,
         reportsDisabledAgents = json["disabledAgents"] is JsonArray,
     )

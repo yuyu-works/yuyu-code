@@ -931,6 +931,15 @@ internal class RemoteDesktopPrefs(private val prefs: SharedPreferences, private 
 
     fun setSound(hostId: String, enabled: Boolean) = prefs.edit { putBoolean("sound-$hostId", enabled) }
 
+    fun shortcutsShown(landscape: Boolean): Boolean = prefs.getBoolean("shortcut-strip-$landscape", true)
+
+    fun setShortcutsShown(landscape: Boolean, shown: Boolean) =
+        prefs.edit { putBoolean("shortcut-strip-$landscape", shown) }
+
+    fun shortcuts(owner: String): String? = prefs.getString("shortcuts-$owner", null)
+
+    fun setShortcuts(owner: String, json: String) = prefs.edit { putString("shortcuts-$owner", json) }
+
     var showsLatency: Boolean
         get() = prefs.getBoolean("latency", true)
         set(value) = prefs.edit { putBoolean("latency", value) }
