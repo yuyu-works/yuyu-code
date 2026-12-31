@@ -14,7 +14,9 @@ export type DesktopImageRead = (current: () => boolean) => Promise<DesktopImageD
 export interface ImageDestination {
   active(): boolean;
   invalidateText(): void;
-  write(bytes: Uint8Array, current: () => boolean): Promise<number | undefined>;
+  change?(): number | undefined;
+  watch?(changed: () => void): () => void;
+  write(bytes: Uint8Array, current: () => boolean, written: (change: number) => void): Promise<number | undefined>;
   notice(kind: 'large' | 'stored' | 'imageFailed'): void;
   publish(): void;
 }
@@ -29,6 +31,8 @@ export class DesktopClipboardImage implements DesktopClipSink {
   private generation = 0;
   private reading = false;
   private focus = 0;
+  private unwatch?: () => void;
+  private unchanged?: () => boolean;
   private timer?: ReturnType<typeof setTimeout>;
   private fraction = 0;
   percent?: number;
@@ -65,6 +69,11 @@ export class DesktopClipboardImage implements DesktopClipSink {
   }
 
   offered(): void {
+    const before = this.destination.change?.();
+    let replaced = false;
+    this.unwatch = this.destination.watch?.(() => { replaced = true; });
+    this.unchanged = () => !replaced && (!this.destination.change ||
+      (before !== undefined && this.destination.change() === before));
     this.generation++;
     this.reading = false;
     this.both = undefined;
@@ -72,10 +81,16 @@ export class DesktopClipboardImage implements DesktopClipSink {
   }
 
   async image(bytes: Uint8Array, offer: IncomingClip): Promise<void> {
-    const current = (): boolean => offer.current() && this.active();
+    const unchanged = this.unchanged;
+    const live = (): boolean => offer.current() && this.active();
+    const current = (): boolean => live() && !!unchanged?.();
+    if (!current()) return;
+    const written = (change: number): void => {
+      if (live()) this.both = change;
+    };
     try {
-      const change = await this.destination.write(bytes, current);
-      if (current()) this.both = change;
+      const change = await this.destination.write(bytes, current, written);
+      if (change !== undefined && current()) written(change);
     } catch {
       if (current()) this.destination.notice('imageFailed');
       throw new Error('Image write failed');
@@ -98,6 +113,9 @@ export class DesktopClipboardImage implements DesktopClipSink {
 
   progress(part: number | null): void {
     if (part === null) {
+      this.unwatch?.();
+      this.unwatch = undefined;
+      this.unchanged = undefined;
       clearTimeout(this.timer);
       this.timer = undefined;
       this.offeredChange = undefined;

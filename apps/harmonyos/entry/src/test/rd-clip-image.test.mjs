@@ -57,7 +57,7 @@ function fixture(mime = png, width = 32, height = 20) {
         f.operations.push(['scale', x, y]);
         return pixel(Math.round(w * x), Math.round(h * y));
       },
-      async release() { f.releases.push('pixels'); },
+      async release() { f.releases.push('pixels'); await f.releasing?.(); },
     };
   }
   f.pixels = () => pixel(width, height);
@@ -112,6 +112,7 @@ function fixture(mime = png, width = 32, height = 20) {
     MIMETYPE_TEXT_URI: 'text/uri', MIMETYPE_PIXELMAP: 'pixelMap',
     createData: (type, bitmap) => ({ type, bitmap }),
     getSystemPasteboard: () => ({
+      getChangeCount: () => f.change,
       async setData(value) {
         f.writes.push({ type: value.type, ...(await value.bitmap.getImageInfo()).size });
         await f.write?.();
@@ -124,6 +125,7 @@ function fixture(mime = png, width = 32, height = 20) {
   const deps = { image, fileIo, pasteboard, bundleManager, parseExifOrientation, isForeignShareUri,
     imageInfo, MAX_IMAGE_BYTES, MAX_PIXELS };
   const { readDesktopImage, writeDesktopImage } = load('state/DesktopImage.ets', deps);
+  Object.assign(f, load('state/DesktopPasteboard.ets', { pasteboard, writeDesktopImage, readDesktopImage }));
   f.read = (options, current = active) => readDesktopImage(clipboard(options), current);
   f.writeImage = (bytes = f.original, current = active) => writeDesktopImage(bytes, current);
   return f;
@@ -276,4 +278,15 @@ test('alternate plain text on this or a later record wins before any picture is 
     assert.equal(await desktopPaste(active, false), undefined);
     assert.equal(reads.length, records.length);
   }
+});
+
+test('remember the successful pasteboard write before releasing pixels, not after a newer copy', async () => {
+  const f = fixture();
+  f.change = 8;
+  f.write = () => { f.change++; };
+  const observed = [];
+  f.releasing = () => { observed.push('release'); f.change++; };
+  const result = await f.desktopWriteImage(f.original, active, count => observed.push(count));
+  assert.deepEqual(observed, [9, 'release']);
+  assert.equal(result, 9);
 });

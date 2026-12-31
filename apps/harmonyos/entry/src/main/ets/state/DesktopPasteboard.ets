@@ -24,6 +24,20 @@ async function plainText(data: pasteboard.PasteData, active: () => boolean): Pro
   return '';
 }
 
+// Clearing or expiring content may not increment getChangeCount().
+export function watchDesktopClipboard(changed: () => void): () => void {
+  const board = pasteboard.getSystemPasteboard();
+  try {
+    board.on('update', changed);
+  } catch {
+    changed();
+    return (): void => {};
+  }
+  return (): void => {
+    try { board.off('update', changed); } catch {}
+  };
+}
+
 // Start the system read inside the user gesture. Leave photo decoding to the
 // viewer so it can deduplicate, invalidate and cancel it independently of input.
 export async function desktopPaste(active: () => boolean, fallback: boolean): Promise<DesktopPaste | undefined> {
@@ -48,7 +62,16 @@ export async function desktopPaste(active: () => boolean, fallback: boolean): Pr
   return { text: '', shareable, change, image: current => readDesktopImage(data, current) };
 }
 
-export async function desktopWriteImage(bytes: Uint8Array, current: () => boolean): Promise<number | undefined> {
-  await writeDesktopImage(bytes, current);
-  return current() ? changeCount(pasteboard.getSystemPasteboard()) : undefined;
+export async function desktopWriteImage(bytes: Uint8Array, current: () => boolean,
+  written: (change: number) => void): Promise<number | undefined> {
+  const before = desktopChange();
+  let saved: number | undefined;
+  await writeDesktopImage(bytes, current, (): void => {
+    const change = desktopChange();
+    if (before !== undefined && change === before + 1) {
+      saved = change;
+      written(change);
+    }
+  });
+  return saved;
 }

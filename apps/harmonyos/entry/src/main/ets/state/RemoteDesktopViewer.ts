@@ -165,7 +165,8 @@ export interface DesktopOutput {
   audio?: DesktopAudioOutput;
   writeClipboard(text: string): Promise<void>;
   clipboardChange?(): number | undefined;
-  writeImage?(bytes: Uint8Array, current: () => boolean): Promise<number | undefined>;
+  watchClipboard?(changed: () => void): () => void;
+  writeImage?(bytes: Uint8Array, current: () => boolean, written: (change: number) => void): Promise<number | undefined>;
   clipboardNotice(notice: DesktopClipboardNotice): void;
   network?: ViewerNetwork;
   log?: (line: string) => void;
@@ -389,7 +390,9 @@ export class RemoteDesktopViewer {
     this.images = new DesktopClipboardImage({
       active: () => this.canShareClipboard(),
       invalidateText: () => this.resetText(),
-      write: (bytes, current) => this.writeImage(bytes, current),
+      change: output.clipboardChange,
+      watch: output.watchClipboard,
+      write: (bytes, current, written) => this.writeImage(bytes, current, written),
       notice: kind => this.output.clipboardNotice(kind),
       publish: () => { if (!this.closed) this.publish(); },
     });
@@ -1152,7 +1155,7 @@ export class RemoteDesktopViewer {
   }
 
   // Images use the same serialized system pasteboard as text, including across viewers.
-  private writeImage(bytes: Uint8Array, current: () => boolean): Promise<number | undefined> {
+  private writeImage(bytes: Uint8Array, current: () => boolean, written: (change: number) => void): Promise<number | undefined> {
     return new Promise((resolve, reject) => {
       const revision = this.clipboardRevision;
       let change: number | undefined;
@@ -1160,7 +1163,11 @@ export class RemoteDesktopViewer {
       const active = (): boolean => !done && current() && revision === this.clipboardRevision;
       const job: ClipboardWriteJob = {
         isActive: active,
-        write: async () => { change = await this.output.writeImage?.(bytes, active); },
+        write: async () => {
+          change = await this.output.writeImage?.(bytes, active, value => {
+            if (!done && revision === this.clipboardRevision) written(value);
+          });
+        },
         onStart: () => { if (this.pendingClipboard === job) this.pendingClipboard = undefined; },
         skipped: () => resolve(undefined),
         onSuccess: () => { done = true; resolve(change); },

@@ -15,7 +15,7 @@ import { RemoteDesktopKeyRow } from '../components/RemoteDesktopKeyRow';
 import { DesktopFact, DesktopNodeRow, RemoteDesktopPanel } from '../components/RemoteDesktopPanel';
 import { RemoteDesktopVideoController } from '../components/RemoteDesktopVideoSurface';
 import { dismissAppToast, showAppToast } from '../components/ToastOverlay';
-import { desktopChange, desktopPaste, desktopWriteImage } from '../state/DesktopPasteboard';
+import { desktopChange, desktopPaste, desktopWriteImage, watchDesktopClipboard } from '../state/DesktopPasteboard';
 import { TurnDots } from '../components/TurnDots';
 import { VoiceRecordingBar } from '../components/VoiceRecordingBar';
 import { YuyuIcon } from '../components/YuyuIcon';
@@ -293,8 +293,9 @@ struct DesktopStage {
         return pasteboard.getSystemPasteboard().setData(data);
       },
       clipboardChange: (): number | undefined => desktopChange(),
-      writeImage: (bytes: Uint8Array, current: () => boolean): Promise<number | undefined> =>
-        desktopWriteImage(bytes, current),
+      watchClipboard: (changed: () => void): (() => void) => watchDesktopClipboard(changed),
+      writeImage: (bytes: Uint8Array, current: () => boolean, written: (change: number) => void):
+        Promise<number | undefined> => desktopWriteImage(bytes, current, written),
       clipboardNotice: (notice: DesktopClipboardNotice): void => {
         const copy = desktopControlsStrings(this.language);
         if (notice === 'pasteButton') showAppToast(copy.pasteButtonHint);

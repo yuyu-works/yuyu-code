@@ -214,7 +214,7 @@ export async function readDesktopImage(data: pasteboard.PasteData, active: Activ
   return data.hasType(pasteboard.MIMETYPE_PIXELMAP) ? fromPixels(data.getPrimaryPixelMap(), active) : undefined;
 }
 
-export async function writeDesktopImage(bytes: Uint8Array, active: Active): Promise<void> {
+export async function writeDesktopImage(bytes: Uint8Array, active: Active, written?: () => void): Promise<void> {
   if (!active()) return;
   const info = imageInfo(bytes);
   if (!info || info === 'large') throw new Error('Invalid clipboard image');
@@ -233,7 +233,10 @@ export async function writeDesktopImage(bytes: Uint8Array, active: Active): Prom
     try {
       if (!active()) return;
       const data = pasteboard.createData(pasteboard.MIMETYPE_PIXELMAP, pixels);
-      await pasteboard.getSystemPasteboard().setData(data);
+      const board = pasteboard.getSystemPasteboard();
+      if (!active()) return;
+      await board.setData(data);
+      written?.();
     } finally {
       await pixels.release();
     }

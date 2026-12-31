@@ -87,10 +87,12 @@ async function desktop(t, {
     video(frame) { f.pictures.push(frame.seq); },
     resetDisplay(presented) { f.presented = presented; },
     nowMs: () => Date.now(), depth: () => 0, cursor() {},
-    clipboardChange: () => f.change,
+    clipboardChange: () => f.change ?? 1,
+    watchClipboard(fn) { f.changed = fn; return () => { f.changed = undefined; }; },
     clipboardNotice(code) { f.notices.push(code); },
     async writeClipboard(text) { f.texts.push(text); },
-    async writeImage(bytes, current) {
+    async writeImage(bytes, current, written) {
+      if (f.onWrite) return f.onWrite(bytes, current, written);
       if (f.writing) await f.writing;
       if (!current()) return;
       f.images.push(bytes);
@@ -670,4 +672,61 @@ test('a missing image representation is reported without sending a paste key', a
   assert.deepEqual(f.notices, ['imageFailed']);
   assert.deepEqual(f.messages('input'), []);
   assert.deepEqual(f.frames(OFFER), []);
+});
+
+test('a local copy or clear after OFFER wins during receive, queueing and decode', async t => {
+  for (const phase of ['receiving', 'decoding', 'clear', 'unknown']) {
+    const f = await desktop(t, { change: 8 });
+    const gate = Promise.withResolvers();
+    f.writing = gate.promise;
+    await f.write(offer(40));
+    if (phase === 'receiving') f.change++;
+    await f.write(clipFrame(CONTENT, 40, 0, png));
+    if (phase === 'decoding') f.change++;
+    if (phase === 'clear') f.changed?.();
+    if (phase === 'unknown') f.change = 0;
+    gate.resolve();
+    await setImmediate();
+    assert.deepEqual(f.images, [], phase);
+    assert.equal(f.changed, undefined);
+    f.change = 10;
+    await f.write(offer(41), clipFrame(CONTENT, 41, 0, png));
+    assert.deepEqual(f.images, [png]);
+    assert.deepEqual(f.notices, []);
+    f.viewer.close('paused');
+  }
+});
+
+test('a local copy while another viewer holds the system write queue retires the queued image', async t => {
+  const a = await desktop(t), b = await desktop(t, { change: 55 });
+  const gate = Promise.withResolvers();
+  a.writing = gate.promise;
+  await a.write(offer(1), clipFrame(CONTENT, 1, 0, png));
+  await b.write(offer(2), clipFrame(CONTENT, 2, 0, png));
+  b.change++;
+  gate.resolve();
+  await setImmediate();
+  assert.deepEqual(b.images, []);
+});
+
+test('a paste during native cleanup uses the just-written version but not a later copy', async t => {
+  const f = await desktop(t, { change: 8 });
+  const gate = Promise.withResolvers();
+  f.onWrite = async (bytes, current, written) => {
+    if (!current()) return;
+    f.change++;
+    written?.(f.change);
+    await gate.promise;
+    return f.change;
+  };
+  await f.write(offer(8), clipFrame(CONTENT, 8, 0, png));
+  await f.paste(local(9));
+  const keys = f.messages('input');
+  f.change++;
+  gate.resolve();
+  await setImmediate();
+  assert.deepEqual(keys.map(m => m.event.code), ['KeyV']);
+  assert.deepEqual(f.frames(OFFER), []);
+  await f.paste(local(10));
+  assert.equal(f.frames(OFFER).length, 1);
 });
