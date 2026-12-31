@@ -63,7 +63,7 @@ final class AgentInboxStore {
 
   /// Hosts currently syncing `agentInbox.list`, avoiding redundant duplicate calls.
   @ObservationIgnored private var loadingHosts:
-    [String: (request: UUID, generation: Int, task: Task<ListResult, Never>)] = [:]
+    [String: (request: UUID, generation: Int, invalidated: Bool, task: Task<ListResult, Never>)] = [:]
   @ObservationIgnored private var lastRemovals: [String: AgentInboxRemoveSenderResult] = [:]
 
   private func owns(_ host: HostModel) -> Bool {
@@ -168,6 +168,11 @@ final class AgentInboxStore {
   }
 
   func applyEvent(hostId: String, event: AgentInboxChangedEvent) {
+    if loadingHosts[hostId] != nil, event.allRead == true || event.removedId?.isEmpty == false {
+      // An earlier page can still contain a message that has never reached the store.
+      loadingHosts[hostId]?.invalidated = true
+      state.beginFullReload(hostId: hostId)
+    }
     offlineReads(hostId)?.received(event)
     if let read = state.applyHostEvent(hostId: hostId, event: event) {
       Task { await NotificationsModel.shared.clearMessageNotifications(hostId: hostId, matching: read) }
@@ -234,7 +239,7 @@ final class AgentInboxStore {
     }
     let request = UUID()
     let task = Task { await refresh(host: host, request: request) }
-    loadingHosts[id] = (request, host.welcomeGeneration, task)
+    loadingHosts[id] = (request, host.welcomeGeneration, false, task)
     return task
   }
 
@@ -246,10 +251,11 @@ final class AgentInboxStore {
     while !Task.isCancelled, loadingHosts[id]?.request == request, owns(host), host.state.isConnected {
       let generation = host.welcomeGeneration
       loadingHosts[id]?.generation = generation
+      loadingHosts[id]?.invalidated = false
       let start = state
       let response = try? await host.client.agentInboxListResponse(status: .all, finished: true)
       guard !Task.isCancelled, loadingHosts[id]?.request == request, owns(host), host.state.isConnected else { break }
-      if host.welcomeGeneration != generation { continue }
+      if host.welcomeGeneration != generation || loadingHosts[id]?.invalidated == true { continue }
       guard let response else { return .failed }
       let previous = state
       state.clockOffsets[id] = host.clock.offset

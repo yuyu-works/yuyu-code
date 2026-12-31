@@ -292,3 +292,84 @@ func coldTapResolvesAfterListOrFailure(page: Int, scenario: String) async throws
     }
   }
 }
+
+@Test(arguments: ["before", "between", "after"], [true, false])
+func inboxChangesInvalidateOnlyInFlightPages(order: String, removed: Bool) async {
+  let store = AgentInboxStore()
+  let mac = HostModel("mac")
+  let pc = HostModel("pc")
+  let a = message("a", unread: true)
+  let b = message("b", unread: true)
+  let other = message("other", unread: true)
+  let updated = removed ? [b] : [message("a"), b]
+  func change() {
+    let event = removed ? AgentInboxChangedEvent(removedId: "a") : AgentInboxChangedEvent(allRead: true)
+    store.applyEvent(hostId: mac.id, event: event)
+    store.applyEvent(hostId: mac.id, event: AgentInboxChangedEvent(item: b))
+  }
+  if order == "before" { change() }
+  pc.page = { _ in try list([other]) }
+  mac.page = { number in
+    switch number {
+    case 1: return try list(order == "before" ? updated : [a], more: true)
+    case 2:
+      // Hold page two until both changes have reached the store.
+      if order == "between" { change() }
+      return try list([message("old")])
+    case 3:
+      #expect(store.state.items["mac/a"] == nil)
+      #expect(store.state.items["mac/old"] == nil)
+      return try list(updated, more: true)
+    case 4: return try list([message("new")])
+    default: throw URLError(.badServerResponse)
+    }
+  }
+  await store.refresh(hosts: [mac, pc])
+  if order == "after" { change() }
+  #expect(mac.pages == (order == "between" ? 4 : 2))
+  #expect(pc.pages == 1)
+  #expect(store.state.items["pc/other"]?.item == other)
+  #expect(store.state.items["mac/a"]?.item == (removed ? nil : message("a")))
+  #expect(store.state.items["mac/b"]?.item == b)
+  if order == "between" {
+    #expect(store.state.items["mac/old"] == nil)
+    #expect(store.state.items["mac/new"] != nil)
+  }
+}
+
+@Test(arguments: [true, false])
+func failedReplacementKeepsUnnumberedAlert(previousList: Bool) async {
+  let store = AgentInboxStore()
+  let mac = HostModel("mac")
+  let a = message("a", unread: true)
+  let alert = PushNotice(host: "key", hostName: "Mac", tag: "s", kind: .routineEnded, sessionId: "s")
+  if previousList {
+    mac.page = { _ in try list([a]) }
+    await store.refresh(hosts: [mac])
+  } else {
+    store.applyEvent(hostId: mac.id, event: AgentInboxChangedEvent(item: message("seen")))
+  }
+  let start = mac.pages
+  mac.page = { number in
+    switch number - start {
+    case 1: return try list([a], more: true)
+    case 2:
+      store.applyEvent(hostId: mac.id, event: AgentInboxChangedEvent(allRead: true))
+      store.applyEvent(hostId: mac.id, event: AgentInboxChangedEvent(removedId: "other"))
+      return try list([])
+    case 3: return try list([message("a")], more: true)
+    default: throw URLError(.timedOut)
+    }
+  }
+  await store.refresh(hosts: [mac])
+  #expect(mac.pages == start + 4)
+  #expect(!store.state.loadedHosts.contains(mac.id))
+  #expect(store.state.hasDeferredReads(hostId: mac.id))
+  #expect(!store.state.canClearNotification(alert, hostId: mac.id))
+  #expect(store.state.items["mac/a"]?.item.unread != true)
+  mac.page = { _ in try list([message("a"), message("b", unread: true)]) }
+  await store.refresh(hosts: [mac])
+  #expect(store.state.loadedHosts.contains(mac.id))
+  #expect(!store.state.canClearNotification(alert, hostId: mac.id))
+  #expect(!store.state.hasDeferredReads(hostId: mac.id))
+}
