@@ -87,6 +87,7 @@ import Testing
     var played: [[Float]] = []
     var delayRendering = false
     var pending: [[Float]] = []
+    var pendingPackets: Int { pending.count }
     var resets = 0
     var stops = 0
     var levels: [Int] { played.map { Int($0[960] * 128) } }
@@ -131,6 +132,27 @@ import Testing
     #expect(sound.levels == [10, 20, 30])
     #expect(sound.stops == 0)
     #expect(sound.played.allSatisfy { $0.count == 1_920 })
+  }
+
+  @Test(arguments: [false, true])
+  func unstartedOutputCountsTowardTwoHundredMilliseconds(afterUnderrun: Bool) throws {
+    let sound = Sound()
+    sound.delayRendering = true
+    let buffer = RemoteDesktopAudioBuffer(decoder: sound, player: sound)
+    try buffer.receive(packet(0, 0) + packet(1, 10) + packet(2, 20), atMs: 0)
+    let pending = afterUnderrun ? 3 : 1
+    for _ in 0..<pending { try buffer.tick() }
+    #expect(sound.pending.count == pending)
+    for seq in 3...11 {
+      try buffer.receive(packet(UInt32(seq), UInt8(seq * 10)), atMs: afterUnderrun ? 300 : 20)
+      #expect(buffer.bufferedFrames + sound.pending.count <= 10)
+    }
+    #expect(buffer.bufferedFrames == 10 - pending)
+    sound.render()
+    sound.delayRendering = false
+    for _ in pending..<10 { try buffer.tick() }
+    let first = afterUnderrun ? [0, 10, 20] : [0, 30, 40]
+    #expect(sound.levels == first + [50, 60, 70, 80, 90, 100, 110])
   }
 
   @Test func delayedPacketsRaiseTheTargetButNeverPastTwoHundredMilliseconds() throws {
@@ -268,10 +290,13 @@ import Testing
     }
     let full = queue.enqueue(Array(repeating: 6, count: 1_920))
     #expect(!full)
+    #expect(queue.pendingPackets == 5)
     var heard: [Float] = []
     // Cross a packet boundary, leaving 720 stereo frames of packet 2.
     _ = queue.render(1_200) { _, left, _ in heard.append(left) }
+    #expect(queue.pendingPackets == 3)
     queue.discardPending()
+    #expect(queue.pendingPackets == 0)
     let queued = queue.enqueue(Array(repeating: 7, count: 1_920))
     try #require(queued)
     let written = queue.render(2_000) { _, _, right in heard.append(right) }

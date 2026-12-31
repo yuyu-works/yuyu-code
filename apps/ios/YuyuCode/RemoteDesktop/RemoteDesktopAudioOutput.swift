@@ -74,6 +74,8 @@ private enum DesktopAudio {
 @MainActor final class RemoteDesktopAudioOutput: RemoteDesktopAudioPlaying {
   private var output: Output?
 
+  var pendingPackets: Int { output?.queue.withLock { $0.pendingPackets } ?? 0 }
+
   func play(_ samples: [Float]) throws {
     guard let format = DesktopAudio.pcm else { throw DesktopAudio.Failure.output }
     if output == nil { output = try Output(format: format) }

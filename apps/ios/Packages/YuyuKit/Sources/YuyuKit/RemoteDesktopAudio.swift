@@ -58,6 +58,7 @@ struct RemoteDesktopAudioStreamDecoder: Sendable {
 }
 
 @MainActor public protocol RemoteDesktopAudioPlaying: AnyObject {
+  var pendingPackets: Int { get }
   func play(_ samples: [Float]) throws
   func discardPending()
   func stop()
@@ -71,6 +72,9 @@ public struct RemoteDesktopAudioRenderQueue: Sendable {
   private var offset = 0
 
   public init() {}
+
+  /// A packet already playing no longer counts toward the waiting time.
+  public var pendingPackets: Int { count - (offset == 0 ? 0 : 1) }
 
   public mutating func enqueue(_ samples: [Float]) -> Bool {
     guard samples.count == 1_920, count < packets.count else { return false }
@@ -171,7 +175,9 @@ public struct RemoteDesktopAudioRenderQueue: Sendable {
   }
 
   private func enqueue(_ frame: Frame) {
-    if queue.count == Self.limit {
+    let capacity = Self.limit - player.pendingPackets
+    guard capacity > 0 else { return }
+    if queue.count >= capacity {
       // The incoming frame can itself be the only quiet one.
       if let index = queue.firstIndex(where: { $0.quiet }) {
         queue.remove(at: index)
@@ -183,6 +189,8 @@ public struct RemoteDesktopAudioRenderQueue: Sendable {
       }
     }
     queue.append(frame)
+    // A full buffer must start even if the output drains before the first tick.
+    if queue.count == capacity { playing = true }
   }
 
   var canPlay: Bool { queue.count >= (playing ? 1 : target) }
