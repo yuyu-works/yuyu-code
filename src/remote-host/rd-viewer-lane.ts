@@ -216,7 +216,7 @@ export class HostViewer {
   }
 
   /** Whether the host has read all that was written here before, asked `within` milliseconds. */
-  readUp(within: number, onRead?: () => void): Promise<boolean> {
+  readUp(within: number): Promise<boolean> {
     if (this.closed) return Promise.resolve(false)
     const id = this.barrier--
     return new Promise((resolve) => {
@@ -224,8 +224,6 @@ export class HostViewer {
         clearTimeout(timer)
         this.barriers.delete(id)
         resolve(answered)
-        // A message following the pong can be in the very same chunk.
-        if (answered) onRead?.()
       }
       const timer = setTimeout(() => done(false), within)
       this.barriers.set(id, done)

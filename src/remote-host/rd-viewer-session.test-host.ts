@@ -1,0 +1,324 @@
+import { PortRequestError, type PortError } from '@shared/port-rpc'
+import {
+  encodeRemoteDesktopControlMessage,
+  encodeRemoteDesktopVideoFrame,
+  REMOTE_DESKTOP_CONTROL_CHANNEL,
+  RemoteDesktopControlDecoder,
+  type RemoteDesktopCodec,
+  type RemoteDesktopFrameKind,
+  type RemoteDesktopHostToViewerControl,
+  type RemoteDesktopMode,
+  type RemoteDesktopViewerToHostControl,
+} from '@shared/remote-desktop'
+import { REMOTE_DESKTOP_PRIVACY_CAPABILITY } from '@shared/remote-desktop-privacy'
+import type { LaneTarget } from '@shared/remote/data-lane'
+import type { MuxStream } from '@shared/remote/stream-mux'
+import type { RemoteDesktopHostService } from '../main/remote-desktop/host-service'
+import type { DataLaneRouteKind } from './data-lane'
+import type { ViewerLane } from './rd-viewer-lane'
+
+export const RTT = 100
+
+export function passing(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+export class Line implements ViewerLane {
+  closed = false
+  silent = false
+  /** Pictures sent on this line never arrive. */
+  dark = false
+  /** One way, for what its streams carry. */
+  delay = RTT / 2
+  readonly streams = new Set<Stream>()
+  readonly welcome = { features: ['remote-desktop-media'] }
+  readonly probes: number[] = []
+
+  constructor(
+    readonly host: Host,
+    readonly routeKind: DataLaneRouteKind,
+  ) {}
+
+  // The data lane has no ping IDs. Any pong, including a keepalive, answers the pending question.
+  pong = () => {}
+  async answers(within: number): Promise<boolean> {
+    this.probes.push(performance.now())
+    const rtt = this.host.samples.shift() ?? RTT
+    const answered = await Promise.race([
+      passing(Math.min(rtt, within)).then(() => rtt <= within),
+      new Promise<boolean>((resolve) => {
+        this.pong = () => resolve(true)
+      }),
+    ])
+    return answered && !this.closed && !this.silent
+  }
+
+  async openStream(target: LaneTarget, meta?: Record<string, unknown>): Promise<MuxStream> {
+    await passing(RTT)
+    if (this.closed) throw new PortRequestError({ code: 'unavailable', message: 'Lane closed' })
+    if (this.host.refusal) throw new PortRequestError(this.host.refusal)
+    const stream = new Stream(this)
+    this.host.open(stream, (target as { channel: string }).channel, meta as never)
+    return stream as unknown as MuxStream
+  }
+
+  drop(): void {
+    this.closed = true
+    for (const stream of [...this.streams]) stream.end()
+  }
+}
+
+class Stream {
+  closed = false
+  read: (message: Record<string, unknown>) => void = () => {}
+  gone: () => void = () => {}
+  private readonly decoder = new RemoteDesktopControlDecoder()
+  private hear: ((chunk: Uint8Array) => void) | null = null
+  private readonly early: Uint8Array[] = []
+  private readonly closing: ((error?: PortError) => void)[] = []
+
+  constructor(readonly line: Line) {
+    line.streams.add(this)
+  }
+
+  /** From the host to the window. */
+  send(bytes: Uint8Array, delay = this.line.delay): void {
+    setTimeout(() => {
+      if (this.closed) return
+      if (this.hear) this.hear(bytes)
+      else this.early.push(bytes)
+    }, delay)
+  }
+
+  onData(listener: (chunk: Uint8Array) => void): void {
+    this.hear = listener
+    for (const chunk of this.early.splice(0)) listener(chunk)
+  }
+
+  onClose(listener: (error?: PortError) => void): void {
+    this.closing.push(listener)
+  }
+
+  async write(bytes: Uint8Array): Promise<void> {
+    setTimeout(() => {
+      if (this.line.closed) return
+      const decoded = this.decoder.push(bytes)
+      if (decoded.ok) for (const one of decoded.messages) this.read(one as never)
+    }, this.line.delay)
+  }
+
+  consume(): void {}
+
+  async cancel(): Promise<void> {
+    this.end()
+  }
+
+  /** The host names a reason in `error` when it closes one. */
+  end(error?: PortError): void {
+    if (this.closed) return
+    this.closed = true
+    this.line.streams.delete(this)
+    this.gone()
+    for (const listener of this.closing) listener(error)
+  }
+}
+
+interface Viewer {
+  id: string
+  mode: RemoteDesktopMode
+  asked: RemoteDesktopMode
+  displayIndex: number
+  replaces: string | undefined
+  control: Stream
+  video: Stream | null
+  sent: number
+  acked: number[]
+  read: RemoteDesktopViewerToHostControl[]
+  closed: boolean
+}
+
+/** Grants the control to one viewer at a time, and numbers each viewer's frames from 1. */
+export class Host {
+  readonly viewers = new Map<string, Viewer>()
+  controlHost?: RemoteDesktopHostService
+  readonly typed: string[] = []
+  controller: string | null = null
+  displays = [
+    { id: 1, index: 0, name: 'Main', width: 64, height: 48, scaleFactor: 1, primary: true },
+  ]
+  samples: number[] = []
+  rate = false
+  privacy = false
+  /** Newer hosts give a viewer the control of the one it names, by the owner's leave. */
+  handsOver = false
+  /** What it answers every viewer with. */
+  refusal: PortError | null = null
+
+  open(
+    stream: Stream,
+    channel: string,
+    meta: { viewerId: string; mode: RemoteDesktopMode; replaces?: string; displayIndex?: number },
+  ): void {
+    const id = meta.viewerId
+    if (channel !== REMOTE_DESKTOP_CONTROL_CHANNEL) {
+      const viewer = this.viewers.get(id)!
+      viewer.video = stream
+      stream.gone = () => (viewer.video = null)
+      if (!stream.line.dark) for (const kind of ['config', 'key'] as const) this.frame(id, kind)
+      return
+    }
+    const viewer: Viewer = {
+      id,
+      mode: 'view',
+      asked: meta.mode,
+      displayIndex: meta.displayIndex ?? 0,
+      replaces: meta.replaces,
+      control: stream,
+      video: null,
+      sent: 0,
+      acked: [],
+      read: [],
+      closed: false,
+    }
+    this.viewers.set(id, viewer)
+    if (this.controlHost) {
+      // Keep the synthetic pictures, but let the host handle the actual control stream.
+      const via = stream.line.routeKind === 'lan-direct' ? 'direct' : 'relay'
+      const decoder = new RemoteDesktopControlDecoder()
+      this.controlHost.connectDataLanePort(
+        { deviceId: '8'.repeat(32), deviceName: 'Laptop', via, role: 'owner' },
+        channel,
+        meta,
+        {
+          send: (message) => {
+            if (message.type === 'lane.data') stream.send(message.data)
+            if (message.type === 'lane.ack' && !message.ok) stream.end(message.error)
+          },
+          onMessage: (receive) => {
+            stream.write = async (data) => {
+              await passing(stream.line.delay)
+              if (stream.closed) return
+              const decoded = decoder.push(data)
+              if (decoded.ok)
+                viewer.read.push(...(decoded.messages as RemoteDesktopViewerToHostControl[]))
+              receive({ type: 'lane.data', data })
+            }
+          },
+          onClose: (close) => {
+            stream.gone = () => {
+              viewer.closed = true
+              close()
+            }
+          },
+          close: () => stream.end(),
+        },
+      )
+      return
+    }
+    const own = this.handsOver && !!meta.replaces && this.controller === meta.replaces
+    if (meta.mode === 'control' && (own || this.controller === null)) this.promote(viewer, false)
+    stream.read = (message) => this.read(viewer, message as RemoteDesktopViewerToHostControl)
+    stream.gone = () => {
+      viewer.closed = true
+      if (this.controller === id) this.controller = null
+    }
+    this.ready(viewer)
+  }
+
+  /** Said at the start, and again whenever the picture is made another way. */
+  ready(viewer: Viewer, codec: RemoteDesktopCodec = 'h264'): void {
+    const capabilities: string[] = []
+    if (this.rate) capabilities.push('video.rate')
+    if (this.privacy) capabilities.push(REMOTE_DESKTOP_PRIVACY_CAPABILITY)
+    this.say(viewer, {
+      type: 'session.ready',
+      viewerId: viewer.id,
+      mode: viewer.mode,
+      displays: this.displays,
+      activeDisplayIndex: viewer.displayIndex,
+      codec,
+      hardware: true,
+      width: 64,
+      height: 48,
+      activeController: this.holder(),
+      ...(capabilities.length ? { capabilities } : {}),
+    })
+  }
+
+  frame(id: string, kind: RemoteDesktopFrameKind = 'delta'): void {
+    const viewer = this.viewers.get(id)!
+    viewer.sent++
+    viewer.video?.send(
+      encodeRemoteDesktopVideoFrame({
+        kind,
+        displayIndex: viewer.displayIndex,
+        cursorIncluded: false,
+        hardwareEncoded: true,
+        seq: viewer.sent,
+        timestampUs: 1_000,
+        width: 64,
+        height: 48,
+        payload: new TextEncoder().encode(`${id} ${viewer.sent}`),
+      }),
+    )
+  }
+
+  /** Another device takes the control. */
+  taken(by: string): void {
+    const previous = this.viewers.get(this.controller ?? '')
+    this.controller = by
+    if (!previous) return
+    previous.mode = 'view'
+    this.changed(previous)
+  }
+
+  say(viewer: Viewer, message: RemoteDesktopHostToViewerControl): void {
+    viewer.control.send(encodeRemoteDesktopControlMessage(message as never))
+  }
+
+  private read(viewer: Viewer, message: RemoteDesktopViewerToHostControl): void {
+    viewer.read.push(message)
+    if (message.type === 'video.ack') viewer.acked.push(message.seq)
+    if (message.type === 'session.takeOver') this.promote(viewer, true)
+    if (message.type === 'session.ping') {
+      const { line } = viewer.control
+      line.probes.push(performance.now() - line.delay)
+      const rtt = this.samples.shift() ?? 2 * line.delay
+      viewer.control.send(
+        encodeRemoteDesktopControlMessage({ ...message, type: 'session.pong', hostTimeMs: 0 }),
+        rtt - line.delay,
+      )
+    }
+    if (message.type === 'input' && message.event.kind === 'key') {
+      const { code, action } = message.event
+      if (viewer.mode === 'control') this.typed.push(`${code} ${action}`)
+    }
+  }
+
+  private promote(viewer: Viewer, tell: boolean): void {
+    const previous = this.viewers.get(this.controller ?? '')
+    if (previous === viewer) return
+    this.controller = viewer.id
+    viewer.mode = 'control'
+    if (previous) {
+      previous.mode = 'view'
+      this.changed(previous)
+    }
+    if (tell) this.changed(viewer)
+  }
+
+  private changed(viewer: Viewer): void {
+    this.say(viewer, {
+      type: 'mode.changed',
+      viewerId: viewer.id,
+      mode: viewer.mode,
+      activeController: this.holder(),
+    })
+  }
+
+  private holder() {
+    return this.controller === null
+      ? null
+      : { viewerId: this.controller, deviceId: 'd', deviceName: 'Laptop', via: 'p2p' as const }
+  }
+}
