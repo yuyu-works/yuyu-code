@@ -444,7 +444,7 @@ function useWorkflowMenu(
   const cloudOff = useCloudOffHere()
   const publishing = useCanPublishNow()
   const catalogOff = useMarketplaceCatalogOffHere()
-  const removal = () => ({ target: workflowRemoval(entry), scope, entry, name, onRemoved })
+  const removal = () => ({ target: workflowRemoval(entry), scope, entry, name })
   const [removing, setRemoving] = useState<ReturnType<typeof removal> | null>(null)
   const askRemove = () => setRemoving(removal())
   const [reporting, setReporting] = useState(false)
@@ -596,10 +596,15 @@ function useWorkflowMenu(
             confirm={listed ? undefined : t('workflow.remove.confirm')}
             action={async () => {
               const result = await removeWorkflow(removing.scope, removing.target)
-              if (result === 'removed') removing.onRemoved()
+              if (
+                result === 'removed' &&
+                removing.scope.hostId === scope.hostId &&
+                removing.entry.id === entry.id
+              )
+                onRemoved()
               toast(
                 result === 'remaining'
-                  ? t('workflow.remove.remaining')
+                  ? t('workflow.remove.remaining', { name: removing.name })
                   : t('market.get.gone', { name: removing.name }),
                 undefined,
                 { tone: 'success' },

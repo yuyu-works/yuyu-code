@@ -6173,6 +6173,15 @@ describe('worktree requests', () => {
     }
   })
 
+  it('requires an exact file and hash to remove a broken workflow', () => {
+    const check = posix['workflows.removeBroken']
+    const params = { workflowId: 'draft', file: '/workflows/draft.yml', hash: 'b'.repeat(64) }
+    expect(check(params)).toEqual(params)
+    rejects(() => check({ ...params, hash: '' }))
+    rejects(() => check({ ...params, file: '' }))
+    rejects(() => check({ ...params, workflowId: '../draft' }))
+  })
+
   it('validates optional permissionMode on tasks.start and workflows.answerSuggestion (#3312)', () => {
     for (const permissionMode of ['inherit', 'ask', 'accept-edits', 'auto', 'full-access']) {
       expect(

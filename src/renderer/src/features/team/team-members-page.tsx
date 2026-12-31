@@ -96,7 +96,17 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
 
   const asking = detail?.enrollmentRequests.length ?? 0
   const isApproved = !isWebShrinkOnly && detail?.summary.myDeviceStatus === 'approved'
-  useTeamPolling(detail?.summary, !isApproved ? null : asking > 0 ? 10_000 : 30_000)
+  // One resource read per item can consume the entire 120-request window before approval.
+  const comparing =
+    detail &&
+    detail.resources.length >= 120 &&
+    detail.enrollmentRequests.some(
+      (r) => !r.checkTimedOut && r.checkExpiresAt && Date.parse(r.checkExpiresAt) > now,
+    )
+  useTeamPolling(
+    detail?.summary,
+    !isApproved || comparing || busy ? null : asking > 0 ? 10_000 : 30_000,
+  )
 
   if (!loaded) {
     return (

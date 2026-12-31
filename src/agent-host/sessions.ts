@@ -10066,7 +10066,7 @@ export class SessionManager {
         )
           return
         if (!runAccessReduced(live, access)) return
-        this.dropGivenAccess(record)
+        this.runRemovals.dropGivenAccess(record)
         await this.stopRun(live.id)
         if (this.live.get(live.id) !== live || !managedRun(record)) return
         if (!live.turn) await this.restoreRoutine(live, true)
@@ -10122,7 +10122,7 @@ export class SessionManager {
     delete record.botResumedAt
     delete record.botWorkScope
     delete record.botWorkPermission
-    this.dropGivenAccess(record)
+    this.runRemovals.dropGivenAccess(record)
     if (live) {
       live.routineUserTakenOver = false
       delete live.startSignal
@@ -10132,21 +10132,6 @@ export class SessionManager {
     }
     this.saveRecord(sessionId)
     this.updateBadge()
-  }
-
-  /** Drops what a run or a session it started was allowed to do unasked, besides its mode. */
-  private dropGivenAccess(record: SessionRecord): void {
-    delete record.permissionPolicy
-    delete record.sessionAlwaysAllow
-    delete record.modeChosen
-    const live = this.live.get(record.id)
-    if (!live) return
-    live.routineScope = null
-    live.routineMode = null
-    live.routineReadRoots = []
-    live.startedMode = null
-    live.taskPermission = null
-    live.sessionAlwaysAllow = false
   }
 
   /** Limit all descendants of a run to the permissions of user-started sessions. */
@@ -10163,7 +10148,7 @@ export class SessionManager {
       if (!this.has(id)) continue
       const record = this.recordOf(id)
       await this.narrowMode(record)
-      this.dropGivenAccess(record)
+      this.runRemovals.dropGivenAccess(record)
       this.saveRecord(id)
     }
   }
@@ -10187,17 +10172,6 @@ export class SessionManager {
       restore.value = narrowedMode(harness, restore.value, limit, option?.choices)
     }
     lowerRestore()
-    // Others may join the queue while this waits, such as a choice of the user or a mode put back.
-    // One on its way to its agent takes on the mode it set out with, so it has to be there as well.
-    const quiet = async () => {
-      for (;;) {
-        const live = this.live.get(record.id)
-        const coming: Promise<unknown> | null | undefined =
-          this.configQueues.get(record.id) ?? live?.opening ?? live?.attaching
-        if (!coming) return
-        await coming.catch(() => {})
-      }
-    }
     const narrow = (option: ConfigOption): ConfigOption => {
       if (option.category !== 'mode' || typeof option.value !== 'string') return option
       const value = narrowedMode(harness, option.value, limit, option.choices)
@@ -10208,7 +10182,7 @@ export class SessionManager {
         .get(record.id)
         ?.thread.session.config.find((option) => !option.pending && narrow(option) !== option)
     // Read only once all of them are through, or this would undo what the user just lowered.
-    await quiet()
+    await this.runRemovals.quiet(record.id, this.configQueues)
     if (this.live.get(record.id)?.thread.session.status === 'starting') {
       await this.closeAll([record], true)
     }
@@ -10280,11 +10254,11 @@ export class SessionManager {
       this.persist(live)
     }
     // A Bot's turn that began meanwhile may have noted the mode from before this.
-    await quiet()
+    await this.runRemovals.quiet(record.id, this.configQueues)
     await this.flushed(live)
     lowerRestore()
     // One that also ended by now may have that mode on its way back, in no store yet.
-    await quiet()
+    await this.runRemovals.quiet(record.id, this.configQueues)
     // A write that failed goes out again later, and some agents leave a mode only after the turn.
     if (wide() || (await storedWide())) {
       throw new Error(`The mode of session ${record.id} is not stored yet`)
@@ -16346,6 +16320,9 @@ export class SessionManager {
     if (params.projectPath === null && isExistingWorktreeRequest(params.worktree)) {
       throw invalidParams(t('session.worktreeNeedsRepo'))
     }
+    const starter = params.startedBy ?? params.modeStarterId
+    const keeping = this.runRemovals.beforeChild(params.parentId, starter)
+    if (keeping) await keeping
     if (params.parentId !== undefined) {
       this.assertValidParentForChild(params.parentId, {
         allowNonUserOrigin: params.startedBy !== undefined,
@@ -16645,21 +16622,24 @@ export class SessionManager {
     if (startedOutside) record.startedOutside = true
     if (params.startedBy !== undefined) record.startedBy = params.startedBy
     if (params.remoteStartedBy !== undefined) record.remoteStartedBy = params.remoteStartedBy
-    if (stepAllowedPaths) {
-      record.stepAllowedPaths = [...stepAllowedPaths]
-      try {
+    let externalConfigChanged: boolean
+    try {
+      if (stepAllowedPaths) {
+        record.stepAllowedPaths = [...stepAllowedPaths]
         await this.recordStepBase(record)
-      } catch (error) {
-        if (newWorktree && worktree) void this.worktrees.discardWorktree(projectPath, worktree)
-        throw error
       }
+      externalConfigChanged =
+        (await agents.syncExternalConfig?.(params.agentId, projectPath)) === true
+      const pending = this.runRemovals.beforeChild(params.parentId, starter)
+      if (pending) await pending
+    } catch (error) {
+      if (newWorktree && worktree) void this.worktrees.discardWorktree(projectPath, worktree)
+      throw error
     }
     const kept = joinNeeds(commandTools, roleTools)
     if (kept) record.commandTools = kept
     if (role) record.role = sessionRole(role)
     const options = resolvedProvider.options
-    const externalConfigChanged =
-      (await agents.syncExternalConfig?.(params.agentId, projectPath)) === true
     const live = this.makeLive(record, false, 'starting')
     live.followedBrowser = params.followedBrowser ?? null
     if (externalConfigChanged) live.externalConfigChanged = true
@@ -23258,6 +23238,8 @@ export class SessionManager {
     switchAgent?: RetrySwitchAgentParams,
     failure?: RetryTarget,
   ): Promise<RetryResult> {
+    const keeping = this.runRemovals.beforeWrite(sessionId)
+    if (keeping) await keeping
     return this.retryInternal(sessionId, portId, { switchAgent, failure })
   }
 
@@ -33317,6 +33299,7 @@ export class SessionManager {
   }
 
   private async runTurn(live: Live, turn: Turn): Promise<void> {
+    const since = this.runRemovals.revision
     const expectedAgentId = live.record.agentId
     // What goes to an account elsewhere is the user's own words, once: nothing added, no retry.
     const external = isExternalAgent(expectedAgentId)
@@ -33680,6 +33663,16 @@ export class SessionManager {
             return
           }
           connection = live.connection ?? connection
+        }
+        // Preparation can overlap cleanup even after the user send was accepted.
+        // A Bot already confined to read-only by outsideTurns.apply can finish and restore
+        // its mode while the routine's lower mode is being stored.
+        const readOnlyBot = live.botTurn && isReadOnlyModeValue(live.botTurnMode?.mode)
+        const cleanup = !readOnlyBot && this.runRemovals.beforeWrite(live.id, live, since)
+        if (cleanup) {
+          await cleanup
+          if (cancelledBeforePrompt()) return
+          if (leaveIfWidened()) return this.runningTurns.kept()
         }
         const runtimeConnection = this.deps.agents.runtime(expectedAgentId)?.connection
         if (

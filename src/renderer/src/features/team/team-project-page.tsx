@@ -1179,6 +1179,22 @@ function Project({
 
       <Head title={t('teamWorkspace.project.membersHeading')} />
       <TeamCard>
+        {canManageProjectDesktop &&
+          !infoReadOnly &&
+          project.pendingInvitees?.map((id) => (
+            <TeamLine
+              key={id}
+              title={t('teamWorkspace.project.invitePending', { name: personName(t, detail, id) })}
+            >
+              <Button
+                size="sm"
+                disabled={busy !== null}
+                onClick={() => void handleSetMemberRole(id, 'member')}
+              >
+                {t('teamWorkspace.project.membersAddBtn')}
+              </Button>
+            </TeamLine>
+          ))}
         {canManageProjectDesktop && nonProjectTeamMembers.length > 0 && (
           <TeamLine title={t('teamWorkspace.project.membersAddLabel')}>
             <SettingSelect
