@@ -62,6 +62,7 @@ private let png = Data(
   let phone: RemoteDesktopViewerClipboard
   var channels: [String] = []
   var control: MuxStream?
+  var controlWindow: Int?
   var videoRequest: MuxIncomingRequest?
   var video: MuxStream?
   var audio: MuxStream?
@@ -132,13 +133,13 @@ private let png = Data(
     channels.append(channel)
     switch channel {
     case "rd/control":
-      let stream = request.accept()
+      let stream = request.accept(initWindow: controlWindow)
       control = stream
       Task { [weak self] in
         var decoder = RemoteDesktopControlDecoder()
         for await event in stream.events {
           guard case .data(let bytes) = event else { continue }
-          stream.consume(bytes.count)
+          if self?.controlWindow == nil { stream.consume(bytes.count) }
           guard let messages = try? decoder.push(bytes) else { Issue.record("Bad control frame"); return }
           self?.messages += messages
         }
@@ -1138,6 +1139,35 @@ private let png = Data(
       try await eventually { host.keyEvents.count >= events.count }
       #expect(host.keyEvents == events.map(\.json))
     }
+  }
+
+  @Test(arguments: [0, 1, 2])
+  func lockingWhileTheControlStreamIsFullReleasesOnlySentKeys(sent: Int) async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    let key = try #require(RemoteDesktopShortcut(id: "screenshot")).key(isMac: false)
+    let edges = key.events
+    let fence = RemoteDesktopViewerToHostControl.input(.text("before"))
+    let allowed = [fence] + edges.prefix(sent).map { RemoteDesktopViewerToHostControl.input($0) }
+    host.controlWindow = try allowed.reduce(0) { try $0 + RemoteDesktopBinaryCodec.encodeControlMessage($1.json).count }
+    try await host.open(images: false)
+    let input = RemoteDesktopShortcutInput(
+      canControl: true, connection: .connected, foreground: true, session: host.session)
+    host.session.send(fence)
+    let queued = input.send(key) { _ in Issue.record("Unexpected RPC") }
+    #expect(queued)
+    try await eventually { host.messages.count == allowed.count }
+    #expect(host.messages == allowed.map(\.json))
+    try await host.say(["type": "notice", "code": "screen_locked", "message": "locked"])
+    try await host.say(["type": "notice", "code": "screen_unlocked", "message": "unlocked"])
+    host.control?.grantCredit(8192)
+    try await host.flushInput()
+    let expected = Array(edges.prefix(sent)) + Array(edges.suffix(sent))
+    #expect(host.keyEvents == expected.map(\.json))
+    let next = input.send(key) { _ in Issue.record("Unexpected RPC") }
+    #expect(next)
+    try await host.flushInput()
+    #expect(host.keyEvents == (expected + edges).map(\.json))
   }
 
   @Test func repeatedPasteShortcutOffersOneImageAndRespectsLaterInput() async throws {

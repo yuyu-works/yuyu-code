@@ -184,7 +184,15 @@ public final class MuxStream: Sendable {
 
   /// Publish delivery before resuming the caller. A reply can run on another stream in the meantime.
   func write(_ data: Data, onSent: @Sendable () -> Void) async throws {
-    guard !data.isEmpty else { return }
+    _ = try await writeIfCurrent(data, onSent: onSent) { true }
+  }
+
+  /// The writer may have waited for both the transport and credit. Recheck before the
+  /// first byte only. Once started, a length-prefixed message must be completed.
+  func writeIfCurrent(
+    _ data: Data, onSent: @Sendable () -> Void = {}, allowed: @Sendable () -> Bool
+  ) async throws -> Bool {
+    guard !data.isEmpty else { return false }
     try await acquireWriteTurn()
     defer { releaseWriteTurn() }
 
@@ -203,6 +211,10 @@ public final class MuxStream: Sendable {
       // Reserve send credit, waiting if currently exhausted.
       let reserved: Int = try await reserveSendCredit(
         maxDesired: min(DataLaneConstants.bytesPerFrame, data.count - offset))
+      if offset == 0 && !allowed() {
+        applyRemoteCredit(reserved)
+        return false
+      }
       let slice = data.subdata(in: offset..<(offset + reserved))
       offset += reserved
 
@@ -218,6 +230,7 @@ public final class MuxStream: Sendable {
       }
     }
     onSent()
+    return true
   }
 
   /// Sends `stream.end` (half-close local send direction).

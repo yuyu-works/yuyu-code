@@ -1247,7 +1247,52 @@ private final class RemoteDesktopStubChannel: HostChannel {
   }
 }
 
+@MainActor private final class HeldShortcutChannel: HostChannel {
+  var calls: [String] = []
+  var reply: CheckedContinuation<Void, Never>?
+
+  nonisolated func messages() -> AsyncStream<ChannelMessage> { AsyncStream { $0.finish() } }
+
+  func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
+    calls.append(method)
+    if calls.count == 1 {
+      #expect(params["event"]?["action"] == "down")
+      await withCheckedContinuation { reply = $0 }
+    }
+    return .null
+  }
+}
+
 @Suite struct RemoteDesktopShortcutRPCTests {
+  @MainActor @Test func aLockReleasesALegacyShortcutBeforeItsFirstReply() async throws {
+    let channel = HeldShortcutChannel()
+    let client = RemoteDesktopClient(channel: channel)
+    let input = RemoteDesktopShortcutInput(canControl: true, connection: .connected, foreground: true, session: nil)
+    let key = try #require(RemoteDesktopShortcut(id: "screenshot")).key(isMac: false)
+    var queue = RemoteDesktopInputQueue()
+    input.send(key) { queue.add($0) }
+    let first = queue.next()
+    let event = try #require(first)
+    let sending = Task { try await client.input(viewerId: "viewer", event: event) }
+    defer { channel.reply?.resume() }
+    let deadline = ContinuousClock.now + patience
+    while channel.reply == nil && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+    try #require(channel.reply != nil)
+    var screen = RemoteDesktopDisplaySwitch()
+    let lock = try RemoteDesktopEvent(json: [
+      "type": "remoteDesktop.notice", "code": "screen_locked", "viewerId": "viewer", "message": "",
+    ])
+    if screen.receive(lock, foreground: true).releaseInput {
+      queue.clear()
+      try await client.releaseAll(viewerId: "viewer")
+    }
+    channel.reply?.resume()
+    channel.reply = nil
+    try await sending.value
+    #expect(queue.isEmpty)
+    #expect(channel.calls == ["remoteDesktop.input", "remoteDesktop.releaseAll"])
+  }
+
   @Test func legacyShortcutUsesOrderedEdgesWithoutStickyModifiers() async throws {
     let channel = RemoteDesktopStubChannel()
     let client = RemoteDesktopClient(channel: channel)

@@ -775,6 +775,7 @@ public final class RemoteDesktopBinarySession: Sendable {
 
   private struct Outbound: Sendable {
     let message: RemoteDesktopViewerToHostControl
+    var shortcutRevision: Int?
     var sent: (@Sendable (Bool) -> Void)?
   }
 
@@ -793,6 +794,7 @@ public final class RemoteDesktopBinarySession: Sendable {
     var controls = false
     var locked = false
     var permissionLost = false
+    var shortcutRevision = 0
     var acceptsShortcuts: Bool { controls && !locked && !permissionLost }
     var focus = 0
     /// What goes to the computer, in order.
@@ -1027,9 +1029,16 @@ public final class RemoteDesktopBinarySession: Sendable {
         viewer.path.viewerId == id, viewer.acceptsShortcuts, viewer.closing == nil, let outbound = viewer.outbound
       else { return false }
       state.viewer?.focus &+= 1
-      for event in events { outbound.yield(Outbound(message: .input(event))) }
+      for event in events {
+        outbound.yield(Outbound(message: .input(event), shortcutRevision: viewer.shortcutRevision))
+      }
       return true
     }
+  }
+
+  /// Stale presses must not resume when the screen returns. The writer still releases held keys.
+  public func cancelShortcutPresses() {
+    state.withLock { $0.viewer?.shortcutRevision &+= 1 }
   }
 
   var clipboardViewer: String? {
@@ -1399,17 +1408,25 @@ public final class RemoteDesktopBinarySession: Sendable {
             state.withLock { state in
               guard state.viewer?.path.viewerId == path.viewerId else { return }
               state.viewer?.images = id == path.viewerId && shares && capabilities.names.contains("clipboard.image")
+              if id != path.viewerId || mode != .control { state.viewer?.shortcutRevision &+= 1 }
               state.viewer?.controls = id == path.viewerId && mode == .control
               state.viewer?.offersAudio =
                 id == path.viewerId && capabilities.names.contains(RemoteDesktopCapabilities.audioListen)
             }
           }
           if case .modeChanged(let id, let mode, _) = msg, id == path.viewerId {
-            state.withLock { if $0.viewer?.path.viewerId == id { $0.viewer?.controls = mode == .control } }
+            state.withLock {
+              guard $0.viewer?.path.viewerId == id else { return }
+              if mode != .control { $0.viewer?.shortcutRevision &+= 1 }
+              $0.viewer?.controls = mode == .control
+            }
           }
           if case .notice(let code, _, _) = msg {
             state.withLock {
               guard $0.viewer?.path.viewerId == path.viewerId else { return }
+              if code == .screenLocked || code == .permissionLost || code == .displayAsleep || code == .noActiveDisplay {
+                $0.viewer?.shortcutRevision &+= 1
+              }
               switch code {
               case .screenLocked: $0.viewer?.locked = true
               case .screenUnlocked: $0.viewer?.locked = false
@@ -1458,12 +1475,27 @@ public final class RemoteDesktopBinarySession: Sendable {
   }
 
   private func write(_ messages: AsyncStream<Outbound>, to stream: MuxStream) async {
+    var held = Set<String>()
     for await item in messages {
       let message = item.message
       if isClosed || stream.isClosed { return }
       guard let encoded = try? RemoteDesktopBinaryCodec.encodeControlMessage(message.json) else { continue }
       do {
-        try await stream.write(encoded)
+        if let revision = item.shortcutRevision, case .input(.key(let code, let action, _)) = message {
+          if action == .down {
+            let sent = try await stream.writeIfCurrent(encoded) {
+              guard self.canSendShortcuts else { return false }
+              return self.state.withLock {
+                $0.viewer?.control === stream && $0.viewer?.shortcutRevision == revision
+              }
+            }
+            if sent { held.insert(code) }
+          } else if held.remove(code) != nil {
+            try await stream.write(encoded)
+          }
+        } else {
+          try await stream.write(encoded)
+        }
         item.sent?(true)
       } catch {
         item.sent?(false)

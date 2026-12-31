@@ -88,6 +88,7 @@ final class RemoteDesktopStream {
   }
 
   func attachCanvas(_ id: UUID, onFrame: @escaping (UUID) -> Void) {
+    binarySession?.cancelShortcutPresses()
     shortcutSurface.attach(id)
     showShortcutFrame = onFrame
     if foreground && hasRenderedFrame { requestKeyframeRecovery() }
@@ -95,6 +96,7 @@ final class RemoteDesktopStream {
 
   func detachCanvas(_ id: UUID) {
     guard shortcutSurface.detach(id) else { return }
+    binarySession?.cancelShortcutPresses()
     showShortcutFrame = nil
     onStopScrollGlide = nil
     onSettleTap = nil
@@ -603,6 +605,7 @@ final class RemoteDesktopStream {
 
   /// Lets go of what is held and drops what has not gone out, as when something covers the app.
   func releaseInput() {
+    binarySession?.cancelShortcutPresses()
     stopScrollGlide()
     inputs.clear()
     releaseHeldButtons()
