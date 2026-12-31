@@ -565,6 +565,8 @@ internal class RemoteDesktopSessionController(
     /** The user pasted. Gives false when the computer is to paste what its own clipboard holds. */
     fun pasteFromPhone(onUnavailable: () -> Unit = {}): Boolean = clipboard?.paste(onUnavailable) == true
 
+    val imagesNegotiated get() = clipboard?.imagesNegotiated == true
+
     fun pasteShortcut(key: RemoteKey, mac: Boolean): Boolean =
         key == shortcutKey(RemoteDesktopShortcut.PASTE, mac) && pasteFromPhone {
             sendInput(RemoteDesktopInputEvent.Key(key.code, modifiers = key.modifiers))

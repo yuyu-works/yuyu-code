@@ -44,12 +44,16 @@ class RemoteDesktopClipEntryTest {
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
     )
     private var text = ""
+    private var inspections = 0
     private var reads = 0
     private var opens = 0
     private val phone = object : RemoteDesktopPhoneClipboard {
         override var stamp = 1L
         override val revision get() = RemoteDesktopPhoneClipboard.Revision(stamp)
-        override fun pasteStamp(images: Boolean) = stamp.takeIf { images || text.isNotEmpty() }
+        override fun pasteStamp(images: Boolean): Long? {
+            inspections++
+            return stamp.takeIf { images || text.isNotEmpty() }
+        }
         override fun read(): RemoteDesktopPhoneClipboard.Held {
             reads++
             return RemoteDesktopPhoneClipboard.Held(text, false) { opens++; png }
@@ -129,6 +133,46 @@ class RemoteDesktopClipEntryTest {
             val message = decoder.push(bytes).single()
             if (message.str("type") in listOf("input", "clipboard", "clipboard.target")) return message
         }
+    }
+
+    @Test
+    fun oldHostForwardsEveryPressWithoutInspectingThePhone() = desktop(images = false) {
+        for (mac in listOf(true, false)) {
+            for (copy in listOf("new words", "")) {
+                text = copy
+                phone.stamp++
+                physical(mac)
+                physical(mac, repeat = 1)
+                physical(mac, action = KeyEvent.ACTION_UP)
+                val key = shortcutKey(RemoteDesktopShortcut.PASTE, mac)
+                val event = RemoteDesktopInputEvent.Key(key.code, modifiers = key.modifiers)
+                repeat(2) { assertEquals(RemoteDesktopViewerToHostControl.Input(event).toJson(), nextControl()) }
+            }
+        }
+        assertEquals(0, inspections)
+        assertEquals(0, reads)
+        assertEquals(0, opens)
+        text = "panel"
+        phone.stamp++
+        panel()
+        assertEquals("panel", nextControl().str("text"))
+        assertEquals(1, reads)
+    }
+
+    @Test
+    fun newHostSharesOneImageAcrossRepeatedPresses() = desktop { request ->
+        val clip = requireNotNull(request).accept()
+        physical()
+        physical(repeat = 1)
+        physical(action = KeyEvent.ACTION_UP)
+        physical(mac = true)
+        until { opens == 1 }
+        until { clip.events.tryReceive().getOrNull()?.let { (it as MuxStreamEvent.Data).data[1].toInt() == 1 } == true }
+        assertEquals("clipboard.target", nextControl().str("type"))
+        sendKey(RemoteKey("KeyA"))
+        assertEquals(RemoteDesktopViewerToHostControl.Input(RemoteDesktopInputEvent.Key("KeyA")).toJson(), nextControl())
+        assertEquals(1, reads)
+        assertEquals(1, opens)
     }
 
     private fun brokenPath(reject: Boolean) = desktop { request ->
