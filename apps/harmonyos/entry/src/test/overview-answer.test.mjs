@@ -558,6 +558,24 @@ function commandRequest(line) {
   )
 }
 
+test('Overview counts the path of a formatted Claude Read and rejects controls in the path', () => {
+  for (const path of ['notes.txt', 'notes\n.txt', 'notes\t.txt']) {
+    const { page } = fixture('en', true, (rows) => {
+      rows[2].request = decodedRequest({
+        locations: [{ path, line: 1 }],
+        rawInput: JSON.stringify({ file_path: path }, null, 2),
+      })
+    })
+    assert.equal(offered(page), path === 'notes.txt', JSON.stringify(path))
+  }
+  for (const input of [{ file_path: 'other.txt' }, { file_path: 'notes.txt', offset: 1 }]) {
+    const { page } = fixture('en', true, (rows) => {
+      rows[2].request = decodedRequest({ rawInput: JSON.stringify(input, null, 2) })
+    })
+    assert.equal(offered(page), false)
+  }
+})
+
 test('Overview counts the original command in columns before showing the menu', () => {
   for (const [line, expected] of [
     ['x'.repeat(58) + '\u2705', true],

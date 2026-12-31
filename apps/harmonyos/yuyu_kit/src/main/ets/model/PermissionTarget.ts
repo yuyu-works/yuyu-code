@@ -767,8 +767,11 @@ export function permissionFitsLine(
   if (target.missing || target.inputMissing) return false;
   if (layout === 'overview') {
     const original = target.kind === 'tool' ? permission.title : target.text;
+    // The host indents Claude's single-path object. Only ignore that exact serialization.
+    const formattedRead = permission.toolKind === 'read' && permission.locationPaths?.length === 1 &&
+      permission.rawInput === JSON.stringify({ file_path: permission.locationPaths[0] }, null, 2);
     if (permission.description || permission.summary || target.detail.length > 0 || target.text.includes(' '.repeat(16)) ||
-      OVERVIEW_CONTROL.test(permission.rawInput ?? '') || OVERVIEW_CONTROL.test(permission.command ?? '') ||
+      (!formattedRead && OVERVIEW_CONTROL.test(permission.rawInput ?? '')) || OVERVIEW_CONTROL.test(permission.command ?? '') ||
       OVERVIEW_CONTROL.test(permission.filePath ?? '') || permission.locationPaths?.some(path => OVERVIEW_CONTROL.test(path)) ||
       OVERVIEW_CONTROL.test(original) || overviewColumns(original) > TARGET_LINE_UNITS) return false;
     if (original !== target.text && (OVERVIEW_CONTROL.test(target.text) ||
