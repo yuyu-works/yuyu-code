@@ -8,12 +8,15 @@ import * as pointer from '../main/ets/state/RemoteDesktopPointer.ts';
 import * as layout from '../main/ets/state/RemoteDesktopLayout.ts';
 import * as toolbar from '../main/ets/state/RemoteDesktopToolbarInput.ts';
 import { BackSteps } from '../main/ets/state/BackSteps.ts';
+import { DesktopMouseAxis } from '../main/ets/state/DesktopMouseAxis.ts';
 import { VoiceInputController } from '../main/ets/state/VoiceInputController.ts';
 import { voiceFailure, voiceText } from '../main/ets/yuyu/YuyuVoiceText.ts';
 import { DesktopChoices, DesktopReconnect, DesktopViewState } from '../main/ets/state/RemoteDesktopViewer.ts';
 
 const parts = { ...kit, ...gestures, ...pointer, ...layout, ...toolbar, desktopHaptic() {}, supportsVoiceInput: () => true, $r: s => s };
-const { RemoteDesktopCanvas } = load('components/RemoteDesktopCanvas.ets', parts);
+const { RemoteDesktopCanvas } = load('components/RemoteDesktopCanvas.ets', {
+  ...parts, DesktopMouseAxis, DesktopMouseCursor: class { update() { return true; } restore() {} },
+});
 
 // Opens the desktop of a computer on a phone, which finds in `kept` what it stored before.
 function desktop(kept = {}, firstFrame = true, system = {}) {
@@ -30,6 +33,7 @@ function desktop(kept = {}, firstFrame = true, system = {}) {
   prefs.initializeAppearancePrefs({});
   const draws = name => props => { drawn[name] = props; };
   const { DesktopStage } = load('pages/RemoteDesktopPage.ets', {
+    ...load('state/DesktopMouseDevices.ets', { canIUse: () => false }),
     emptyRelaySnapshot: () => ({ relayOn: true, rdNodes: [], preference: 'auto' }),
     relayRegions: { async refreshDesktopNodes() {} },
     ...parts, ...prefs, ...system, ...load('yuyu/RemoteDesktopStrings.ets'), DesktopChoices, DesktopViewState,

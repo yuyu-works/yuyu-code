@@ -29,6 +29,7 @@ import {
 } from '../state/AppearancePrefs';
 import type { AppStore } from '../state/AppStore';
 import { backSteps } from '../state/BackSteps';
+import { DesktopMouseDevices } from '../state/DesktopMouseDevices';
 import { DesktopSound } from '../state/DesktopSound';
 import { hasPhoneScreen, readOrientation, writeOrientation } from '../state/MainWindow';
 import { emptyRelaySnapshot, relayRegions, RelayRegionSnapshot, RELAY_REGION_STATE_KEY } from '../state/RelayRegionStore';
@@ -192,6 +193,14 @@ struct DesktopStage {
   // Whether the mouse buttons are on the screen. Pointer mode and direct touch each remember that.
   @State private pointerButtons: boolean = true;
   @State private touchButtons: boolean = false;
+  @State private mouseConnected: boolean = false;
+  @State private mouseEpoch: number = 0;
+  private mouseDevices: DesktopMouseDevices = new DesktopMouseDevices((connected: boolean, removed: boolean): void => {
+    if (removed) this.mouseEpoch++;
+    if (this.mouseConnected === connected) return;
+    this.mouseConnected = connected;
+    if (this.visible) this.arrange();
+  });
   @State private chrome: boolean = true;
   @State private ime: boolean = false;
   @State private panel: boolean = false;
@@ -264,6 +273,7 @@ struct DesktopStage {
       return;
     }
     this.choices.reopen = (): void => this.reopen();
+    this.watchMouse();
     this.openViewer(this.retry);
   }
 
@@ -386,6 +396,7 @@ struct DesktopStage {
 
   aboutToDisappear(): void {
     this.visible = false;
+    this.mouseDevices.stop();
     this.imageProgress();
     this.closeVoice();
     this.answerSwitch?.(false);
@@ -397,6 +408,7 @@ struct DesktopStage {
   }
 
   private pause(): void {
+    this.mouseDevices.stop();
     this.pasteHeld = false;
     this.closeVoice();
     if (this.security.locked) this.cancelResume();
@@ -406,7 +418,14 @@ struct DesktopStage {
     this.video.close();
   }
 
+  private watchMouse(): void {
+    if (this.visible && !this.setupOnly && this.foreground && !this.inactive && !this.security.locked) {
+      this.mouseDevices.start();
+    } else this.mouseDevices.stop();
+  }
+
   private checkVisibility(): void {
+    this.watchMouse();
     if (this.security.locked || !this.foreground || this.inactive) this.answerSwitch?.(false);
     if (this.security.locked || !this.foreground) this.pause();
     else if (this.inactive) {
@@ -443,6 +462,7 @@ struct DesktopStage {
   }
 
   private leave(): void {
+    this.mouseDevices.stop();
     this.closeVoice();
     this.cancelResume();
     this.reconnect?.stop();
@@ -456,7 +476,7 @@ struct DesktopStage {
       desktopHeight(this.areaHeight, this.windowHeight) : this.areaHeight;
     this.plan = desktopLayout({
       width: this.areaWidth, height: this.fullHeight, top: this.top, bottom: this.bottom, side: this.side,
-      showsLatency: this.showsLatency,
+      showsLatency: this.showsLatency, buttons: this.screenButtons(),
       aspect: this.videoSize.height > 0 ? this.videoSize.width / this.videoSize.height : 0,
     });
   }
@@ -639,6 +659,7 @@ struct DesktopStage {
   private choosePointer(pointer: boolean): void {
     this.release();
     this.trackpad = pointer;
+    this.arrange();
     writeAppearancePref(APPEARANCE_KEY_DESKTOP_POINTER, pointer);
     desktopHaptic();
   }
@@ -651,9 +672,12 @@ struct DesktopStage {
 
   private buttons(): boolean { return this.trackpad ? this.pointerButtons : this.touchButtons; }
 
+  private screenButtons(): boolean { return !this.mouseConnected && this.buttons(); }
+
   private showButtons(shown: boolean): void {
     if (this.trackpad) this.pointerButtons = shown;
     else this.touchButtons = shown;
+    this.arrange();
     writeAppearancePref(
       this.trackpad ? APPEARANCE_KEY_DESKTOP_MOUSE_BUTTONS : APPEARANCE_KEY_DESKTOP_TOUCH_BUTTONS, shown);
   }
@@ -1218,7 +1242,7 @@ struct DesktopStage {
     } else {
       RemoteDesktopControls({
         palette: this.dark, language: this.language, plan: this.plan, ready: this.ready(),
-        buttons: !this.voiceStep && this.buttons() && this.info.control, zoomed: this.zoomed, shaded: this.shaded,
+        buttons: !this.voiceStep && this.screenButtons() && this.info.control, zoomed: this.zoomed, shaded: this.shaded,
         panelOpen: this.panel, motion: this.motion(),
         onView: (view: ToolbarView): void => {
           this.closeVoice();
@@ -1263,7 +1287,12 @@ struct DesktopStage {
         RemoteDesktopCanvas({
           controller: this.video, videoSize: this.videoSize, free: this.plan.free,
           trackpad: this.trackpad, pointerSpeed: this.pointerSpeed, countsClicks: this.info.countsClicks,
-          canControl: !this.voiceStep && this.canSendInput(), imeOpen: this.ime, buttons: this.buttons(),
+          canControl: !this.voiceStep && this.canSendInput(), imeOpen: this.ime, buttons: this.screenButtons(),
+          mouseReady: this.info.hasPicture && this.info.phase === 'live' && !this.reconnecting && !this.info.askingHost &&
+            !this.info.approval && !this.panel && !this.switchPrompt && !this.voiceStep &&
+            !this.security.locked && this.foreground && !this.inactive,
+          mouseEpoch: this.mouseEpoch,
+          onMouseDetected: (deviceId: number): void => this.mouseDevices.detected(deviceId),
           mac: toolbarIsMac(this.platform()), screenWidth: this.info.screenWidth,
           cursorX: this.cursorX, cursorY: this.cursorY, rtt: this.info.rtt, controlling: this.info.control,
           cursorIncluded: this.info.cursorIncluded, cursorVisible: this.cursorVisible, cursorShape: this.cursorShape, resetId: this.resetId,

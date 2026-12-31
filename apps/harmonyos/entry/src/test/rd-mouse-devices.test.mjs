@@ -1,0 +1,328 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { setImmediate } from 'node:timers/promises';
+import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { all, load, mountedComponent, open } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { BackSteps } from '../main/ets/state/BackSteps.ts';
+import { DesktopMouseAxis } from '../main/ets/state/DesktopMouseAxis.ts';
+import * as gestures from '../main/ets/state/RemoteDesktopGestures.ts';
+import * as layout from '../main/ets/state/RemoteDesktopLayout.ts';
+import * as pointer from '../main/ets/state/RemoteDesktopPointer.ts';
+import * as toolbar from '../main/ets/state/RemoteDesktopToolbarInput.ts';
+import { DesktopChoices, DesktopViewState } from '../main/ets/state/RemoteDesktopViewer.ts';
+
+const parts = { ...kit, ...gestures, ...layout, ...pointer, ...toolbar, desktopHaptic() {}, supportsVoiceInput: () => true };
+const { RemoteDesktopCanvas } = load('components/RemoteDesktopCanvas.ets', {
+  ...parts, DesktopMouseAxis, DesktopMouseCursor: class { update() { return true; } restore() {} },
+  watchDesktopCoast: () => () => {},
+});
+
+// Feed the system device list and hot-plug callbacks into the stage. Mouse
+// events go to its mounted ArkUI canvas, including the mouseEpoch watcher.
+function desktop(t, { devices = [], kept = {}, unavailable, noList, noWatch, listWait } = {}) {
+  const f = { kept, sent: [], starts: 0, releases: 0, scans: 0, lookups: [], listeners: new Set(), devices: new Map(devices) };
+  const inputDevice = {
+    on(type, listener) {
+      if (noWatch) throw new Error('denied');
+      if (type === 'change') f.listeners.add(listener);
+    },
+    off(type, listener) { if (type === 'change') f.listeners.delete(listener); },
+    async getDeviceList() {
+      f.scans++;
+      if (noList) throw new Error('denied');
+      const ids = [...f.devices.keys()];
+      await listWait;
+      return ids;
+    },
+    async getDeviceInfo(id) {
+      f.lookups.push(id);
+      const device = f.devices.get(id);
+      if (!device || device.denied) throw new Error('unavailable');
+      await device.wait;
+      return device;
+    },
+  };
+  f.change = (deviceId, device) => {
+    if (device) f.devices.set(deviceId, device);
+    else f.devices.delete(deviceId);
+    for (const listener of f.listeners) listener({ type: device ? 'add' : 'remove', deviceId });
+  };
+  const prefs = load('state/AppearancePrefs.ets', { preferences: { getPreferencesSync: () => ({
+    getSync: (key, fallback) => kept[key] ?? fallback,
+    putSync: (key, value) => { kept[key] = value; },
+    async flush() {},
+  }) } });
+  prefs.initializeAppearancePrefs({});
+  const { DesktopStage } = load('pages/RemoteDesktopPage.ets', {
+    ...parts, ...prefs, ...load('yuyu/RemoteDesktopStrings.ets'),
+    ...load('state/DesktopMouseDevices.ets', { canIUse: () => !unavailable, inputDevice }),
+    backSteps: new BackSteps(), DesktopChoices, DesktopViewState, RemoteDesktopCanvas,
+    emptyRelaySnapshot: () => ({ relayOn: false }), emptySecuritySnapshot: () => ({ locked: false }),
+    resolveProtectedPalette: () => ({}), TransitionEffect: { translate: () => ({ animation() {} }) },
+    RemoteDesktopVideoController: class { close() {} },
+    RemoteDesktopViewer: class {
+      constructor(output) { f.output = this.output = output; }
+      start() { f.starts++; }
+      allowsNodes() { return false; }
+      close(issue) { this.output.update({ ...new DesktopViewState(), phase: 'stopped', issue }); }
+      release() { f.releases++; }
+      input(event) { f.sent.push(event); }
+    },
+    RemoteDesktopControls: props => { f.controls = props; },
+    RemoteDesktopPanel: props => { f.panel = props; },
+  });
+  const store = { hostById: () => ({ platform: 'darwin' }), hostPlugins: () => [],
+    desktopConnection: () => ({ observe: () => () => {} }) };
+  const stage = f.stage = open(DesktopStage, { store, hostId: 'mac', language: 'en', palette: {}, phone: true,
+    getUIContext: () => ({ animateTo: (_, change) => change(), vp2px: value => value }) });
+  f.live = more => f.output.update({ ...new DesktopViewState(), phase: 'live', control: true, hasPicture: true, ...more });
+  f.canvas = () => mountedComponent(stage, RemoteDesktopCanvas);
+  f.stack = () => all(stage, 'Stack').find(s => s.onMouse);
+  f.resize = (width, height, w, h) => {
+    Object.assign(stage, { areaWidth: width, areaHeight: height, windowWidth: width, windowHeight: height });
+    stage.video.onVideoSizeChanged(w, h);
+    f.stack().onAreaChange[0]({}, { width, height });
+  };
+  f.mouse = (deviceId, action, x = 195, y = 420) =>
+    f.stack().onMouse[0]({ deviceId, action: `MouseAction.${action}`, button: 'MouseButton.Right', x, y });
+  f.buttons = () => f.sent.filter(event => event.kind === 'mouseButton').map(e => `${e.button} ${e.action}`);
+  f.live();
+  f.resize(390, 840, 1600, 900);
+  t.after(() => stage.aboutToDisappear());
+  return f;
+}
+
+const mouse = { sources: ['mouse'] };
+const pad = { sources: ['keyboard', 'touchpad'] };
+
+test('the initial scan hides only the floating mouse keys and preserves the phone layout in both orientations', async t => {
+  const f = desktop(t, { devices: [[1, { sources: ['keyboard', 'touchscreen'] }], [2, { denied: true }],
+    [3, { ...mouse, isVirtual: true }], [4, pad]] });
+  const before = f.canvas().free;
+  const portraitBar = f.controls.plan.bar;
+  assert.equal(f.controls.buttons, true);
+  await setImmediate();
+  assert.deepEqual(f.canvas().free, before);
+  assert.deepEqual(f.controls.plan.bar, portraitBar);
+  assert.equal(f.controls.buttons, false);
+  f.resize(844, 390, 1200, 900);
+  const room = f.canvas().free;
+  const bar = f.controls.plan.bar;
+  assert.equal(f.canvas().buttons, false);
+  f.change(4);
+  assert.deepEqual(f.canvas().free, room);
+  assert.deepEqual(f.controls.plan.bar, bar);
+  assert.equal(f.controls.buttons, true);
+  assert.deepEqual(f.kept, {});
+  assert.equal(f.starts, 1);
+});
+
+test('a narrow tablet returns the mouse row to the picture on connect or when its buttons are hidden', async t => {
+  const f = desktop(t);
+  f.stage.phone = false;
+  f.resize(768, 1024, 1600, 900);
+  const height = f.canvas().free.height;
+  f.change(4, pad);
+  await setImmediate();
+  assert.ok(f.canvas().free.height > height);
+  assert.equal(f.canvas().free.height, f.controls.plan.bar.y);
+  f.change(4);
+  assert.equal(f.canvas().free.height, height);
+  f.controls.onPanel();
+  f.canvas();
+  f.panel.onPointer(false);
+  assert.equal(f.canvas().free.height, f.controls.plan.bar.y);
+  f.panel.onButtons(true);
+  assert.equal(f.canvas().free.height, height);
+});
+
+test('connecting and removing devices preserves the two user switches, even when changed while connected', async t => {
+  const f = desktop(t);
+  f.change(7, mouse);
+  await setImmediate();
+  assert.equal(f.canvas().buttons, false);
+  f.controls.onPanel();
+  assert.equal(f.canvas().mouseReady, false);
+  assert.equal(f.panel.buttons, true);
+  f.panel.onButtons(false);
+  f.panel.onPointer(false);
+  f.canvas();
+  assert.equal(f.panel.buttons, false);
+  f.panel.onButtons(true);
+  f.panel.onClose();
+  assert.equal(f.canvas().buttons, false);
+  f.change(7);
+  assert.equal(f.canvas().buttons, true);
+  assert.equal(f.controls.buttons, true);
+  assert.equal(f.canvas().trackpad, false);
+  assert.deepEqual(f.kept, { desktopMouseButtons: false, desktopPointer: false, desktopTouchMouseButtons: true });
+});
+
+test('only removal of the dragging device lifts its button, even with another mouse still present', async t => {
+  const f = desktop(t, { devices: [[1, mouse], [2, pad]] });
+  await setImmediate();
+  f.mouse(1, 'Press');
+  f.mouse(2, 'Move', 10, 10); // spare pointer over the black margin
+  f.change(2);
+  assert.equal(f.canvas().buttons, false);
+  assert.deepEqual(f.buttons(), ['right down']);
+  f.change(3, pad);
+  await setImmediate();
+  f.mouse(3, 'Move', 10, 10);
+  f.change(1);
+  assert.equal(f.canvas().buttons, false);
+  assert.deepEqual(f.buttons(), ['right down', 'right up']);
+  f.mouse(1, 'Release');
+  f.change(1);
+  f.change(3);
+  assert.equal(f.canvas().buttons, true);
+  assert.deepEqual(f.buttons(), ['right down', 'right up']);
+  assert.equal(f.starts, 1);
+});
+
+test('restoring the on-screen buttons after unplug does not release a drag taken over by a finger', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 5000 });
+  const f = desktop(t, { devices: [[1, mouse]], kept: { desktopPointer: false, desktopTouchMouseButtons: true } });
+  await setImmediate();
+  const room = f.canvas().free.height;
+  f.mouse(1, 'Press');
+  const touch = (type, x) => {
+    const finger = { id: 2, x, y: 420 };
+    f.stack().onTouch[0]({ type: `TouchType.${type}`, touches: type === 'Up' ? [] : [finger],
+      changedTouches: [finger], stopPropagation() {} });
+  };
+  touch('Down', 180);
+  touch('Move', 210);
+  t.mock.timers.tick(120);
+  const held = ['right down', 'right up', 'left down'];
+  assert.deepEqual(f.buttons(), held);
+  const releases = f.releases;
+  f.change(1);
+  assert.equal(f.canvas().free.height, room);
+  assert.equal(f.controls.buttons, true);
+  assert.equal(f.releases, releases);
+  assert.deepEqual(f.buttons(), held);
+  touch('Up', 210);
+  assert.deepEqual(f.buttons(), [...held, 'left up']);
+});
+
+test('late device lists and details never put a removed or reused device back', async t => {
+  const list = Promise.withResolvers();
+  const details = Promise.withResolvers();
+  const f = desktop(t, { devices: [[1, mouse]], listWait: list.promise });
+  f.change(1);
+  f.change(2, { ...mouse, wait: details.promise });
+  f.change(2);
+  f.change(2, { sources: ['keyboard'] });
+  list.resolve();
+  details.resolve();
+  await setImmediate();
+  assert.deepEqual(f.lookups, [2, 2]);
+  assert.equal(f.canvas().buttons, true);
+  f.change(2, pad);
+  await setImmediate();
+  assert.equal(f.canvas().buttons, false);
+});
+
+test('a late virtual-device result restores the keys without losing the pending button release', async t => {
+  const details = Promise.withResolvers();
+  const f = desktop(t);
+  f.change(8, { ...mouse, isVirtual: true, wait: details.promise });
+  f.mouse(8, 'Press');
+  assert.equal(f.canvas().buttons, false);
+  details.resolve();
+  await setImmediate();
+  assert.equal(f.canvas().buttons, true);
+  assert.deepEqual(f.buttons(), ['right down']);
+  f.change(8);
+  f.canvas();
+  assert.deepEqual(f.buttons(), ['right down', 'right up']);
+});
+
+test('returning to the app scans afresh and rejects callbacks and lookups from the old visit', async t => {
+  const pending = Promise.withResolvers();
+  const f = desktop(t, { devices: [[1, { ...mouse, wait: pending.promise }]] });
+  await setImmediate();
+  const [old] = f.listeners;
+  f.stage.inactive = true;
+  assert.equal(f.canvas().mouseReady, false);
+  assert.equal(f.listeners.size, 0);
+  f.change(1);
+  f.change(2, pad);
+  f.stage.inactive = false;
+  f.canvas();
+  await setImmediate();
+  assert.equal(f.listeners.size, 1);
+  old({ type: 'remove', deviceId: 2 });
+  assert.equal(f.canvas().buttons, false);
+  f.change(2);
+  pending.resolve();
+  await setImmediate();
+  assert.equal(f.canvas().buttons, true);
+  f.stage.foreground = false;
+  f.stage.checkVisibility();
+  assert.equal(f.listeners.size, 0);
+  f.change(3, mouse);
+  f.stage.foreground = true;
+  f.stage.checkVisibility();
+  await setImmediate();
+  assert.equal(f.scans, 3);
+  assert.equal(f.stage.mouseConnected, true);
+  f.stage.leave();
+  assert.equal(f.listeners.size, 0);
+});
+
+test('mouse events still work with denied enumeration, a missing subscription or no input-device API', async t => {
+  for (const options of [{ noList: true }, { noWatch: true }, { unavailable: true }]) {
+    const f = desktop(t, options);
+    f.change(9, { denied: true });
+    await setImmediate();
+    assert.equal(f.canvas().buttons, true);
+    f.mouse(9, 'Press');
+    assert.equal(f.canvas().buttons, false);
+    if (options.noList) {
+      f.change(9);
+      assert.equal(f.canvas().buttons, true);
+    } else {
+      f.mouse(9, 'Release');
+      f.stage.inactive = true;
+      f.canvas();
+      f.stage.inactive = false;
+      assert.equal(f.canvas().buttons, true);
+    }
+    assert.deepEqual(f.buttons(), ['right down', 'right up']);
+    assert.deepEqual(f.kept, {});
+  }
+});
+
+test('mouse buttons and scroll are gated by the current picture, mode, panel and reconnect state', t => {
+  const f = desktop(t);
+  const attempt = () => {
+    f.mouse(1, 'Press');
+    f.mouse(1, 'Release');
+    f.stack().onAxisEvent[0]({ action: 'AxisAction.BEGIN', x: 195, y: 420, deviceId: 1,
+      getHorizontalAxisValue: () => 0, getVerticalAxisValue: () => 15, getPinchAxisScaleValue: () => 0 });
+  };
+  for (const state of [{ hasPicture: false }, { askingHost: true }, { approval: 'relay' }, { phase: 'opening' }]) {
+    f.live(state);
+    assert.equal(f.canvas().mouseReady, false);
+    attempt();
+  }
+  f.live({ control: false });
+  assert.equal(f.canvas().mouseReady, true);
+  assert.equal(f.canvas().canControl, false);
+  attempt();
+  f.live();
+  for (const [flag, value] of Object.entries({ reconnecting: true, panel: true,
+    voiceStep: 1, switchPrompt: 'relay' })) {
+    const original = f.stage[flag];
+    f.stage[flag] = value;
+    assert.equal(f.canvas().mouseReady, false, flag);
+    attempt();
+    f.stage[flag] = original;
+  }
+  assert.deepEqual(f.sent, []);
+  attempt();
+  assert.deepEqual(f.buttons(), ['right down', 'right up']);
+  assert.ok(f.sent.some(event => event.kind === 'wheel'));
+});

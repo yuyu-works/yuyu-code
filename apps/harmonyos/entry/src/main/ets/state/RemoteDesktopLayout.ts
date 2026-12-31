@@ -17,6 +17,7 @@ export interface DesktopSpace {
   side: number;
   aspect: number;
   showsLatency?: boolean;
+  buttons?: boolean;
 }
 
 export interface DesktopLayout {

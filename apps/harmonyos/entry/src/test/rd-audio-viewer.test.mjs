@@ -177,6 +177,7 @@ async function desktop(t, {
     const parts = { ...kit, ...layout, ...system.prefs, ...load('yuyu/RemoteDesktopStrings.ets'), $r: name => name };
     const { DesktopStage } = load('pages/RemoteDesktopPage.ets', {
       ...parts, ...load('components/RemoteDesktopPanel.ets', parts),
+      ...load('state/DesktopMouseDevices.ets', { canIUse: () => false }),
       DesktopChoices, DesktopViewState, RemoteDesktopViewer, DesktopSound: system.DesktopSound,
       RemoteDesktopVideoController: class {
         submit(packet) { view.video(packet); }
