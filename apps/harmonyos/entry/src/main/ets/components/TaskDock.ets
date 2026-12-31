@@ -3,7 +3,7 @@
 // Handles review, person, asking, blocked, stuck, and end_merge TaskNeedSummary
 // items with multi-item paging.
 
-import { AnswerPause, compareStableVersion, isNoteOnlyReview, parseStableVersionParts, wordedText, workflowOutcomeName, workflowStepDisplayName } from '@yuyu/kit';
+import { actionableTaskNeeds, taskRetryIdentity, AnswerPause, compareStableVersion, isNoteOnlyReview, parseStableVersionParts, wordedText, workflowOutcomeName, workflowStepDisplayName } from '@yuyu/kit';
 import type {
   AskedRequest,
   DockEntry,
@@ -42,7 +42,12 @@ export function taskNeedKey(need: TaskNeedSummary): string {
 
 @Component
 export struct TaskDock {
-  @Prop @Watch('onTaskViewChange') taskView: TaskViewSummary;
+  @Link @Watch('onTaskViewChange') taskView: TaskViewSummary | undefined;
+  // A detail reply can arrive before the parent's first store notification.
+  readView?: () => TaskViewSummary | undefined;
+  private snapshot(): TaskViewSummary {
+    return (this.taskView ?? this.readView?.())!;
+  }
   /** The item it shows, by its key. The page may set it, too, to open another. */
   @Link @Watch('onTaskViewChange') shownNeed: string;
   @Prop @Watch('onTaskViewChange') hostId: string = '';
@@ -62,7 +67,7 @@ export struct TaskDock {
   onReview?: (roundId: string, approve: boolean, note?: string) => Promise<boolean>;
   onAnswer?: (roundId: string, outcome: string, note?: string) => Promise<boolean>;
   agentNameOf?: (id: string) => string;
-  onRetryStep?: (stepId: string, note?: string) => Promise<boolean>;
+  onRetryStep?: (stepId: string, identity: string, note?: string) => Promise<boolean>;
   onExtend?: (by: TaskExtendLimit, note?: string) => Promise<boolean>;
   /** Someone else takes over a step that is stuck. */
   onPickAgent?: (stepId: string) => void;
@@ -85,7 +90,7 @@ export struct TaskDock {
   });
 
   aboutToAppear(): void {
-    this.lastTaskId = `${this.hostId}/${this.taskView.summary.id}`;
+    this.lastTaskId = `${this.hostId}/${this.snapshot().summary.id}`;
     this.pause.setActive(this.hostForeground);
     this.pause.comeUp(this.arrival, this.keyboardUp);
     this.onTaskViewChange();
@@ -111,7 +116,7 @@ export struct TaskDock {
   }
 
   onTaskViewChange(): void {
-    const taskKey = `${this.hostId}/${this.taskView.summary.id}`;
+    const taskKey = `${this.hostId}/${this.snapshot().summary.id}`;
     if (this.lastTaskId.length > 0 && taskKey !== this.lastTaskId) {
       this.lastTaskId = taskKey;
       this.shownAt = 0;
@@ -131,7 +136,7 @@ export struct TaskDock {
       this.shownNeed = key;
     }
     this.pauseIfMoved();
-    const owner = JSON.stringify([this.hostId, this.taskView.summary?.id, key]);
+    const owner = JSON.stringify([this.hostId, this.snapshot().summary?.id, key]);
     if (owner === this.noteNeed) return;
     this.noteNeed = owner;
     this.noteText = this.readDraft?.(key) ?? '';
@@ -142,7 +147,7 @@ export struct TaskDock {
     if (list.length === 0) return undefined;
     const item = list[this.shownIndex()];
     // Answering one step on a task page never skips the pause for the next step.
-    return { key: `${this.hostId}/${this.taskView.summary.id}\n${taskNeedKey(item)}`, answers: [] };
+    return { key: `${this.hostId}/${this.snapshot().summary.id}\n${taskNeedKey(item)}`, answers: [] };
   }
 
   private pauseIfMoved(): void {
@@ -175,7 +180,7 @@ export struct TaskDock {
   }
 
   private items(): TaskNeedSummary[] {
-    return this.taskView.needs;
+    return actionableTaskNeeds(this.snapshot(), true);
   }
 
   private current(): TaskNeedSummary | undefined {
@@ -195,14 +200,14 @@ export struct TaskDock {
     const round = this.roundOf(item.roundId);
     if (round === undefined || !isNoteOnlyReview(round)) return '';
     const outcome = round.outcome !== undefined && round.outcome.length > 0
-      ? workflowOutcomeName(this.taskView, round.stepId, round.outcome, this.lang)
+      ? workflowOutcomeName(this.snapshot(), round.stepId, round.outcome, this.lang)
       : '';
     return [outcome, round.note ?? ''].filter((part: string): boolean => part.length > 0).join('\n');
   }
 
   private stepOf(stepId: string | undefined): WorkflowStep | undefined {
     if (stepId === undefined || stepId.length === 0) return undefined;
-    const steps = this.taskView.fullWorkflow?.steps ?? [];
+    const steps = this.snapshot().fullWorkflow?.steps ?? [];
     for (let i = 0; i < steps.length; i++) {
       if (steps[i].id === stepId) return steps[i];
     }
@@ -211,7 +216,7 @@ export struct TaskDock {
 
   private roundOf(roundId: string | undefined): RoundView | undefined {
     if (roundId === undefined || roundId.length === 0) return undefined;
-    const rounds = this.taskView.fullRounds ?? [];
+    const rounds = this.snapshot().fullRounds ?? [];
     for (let i = 0; i < rounds.length; i++) {
       if (rounds[i].id === roundId) return rounds[i];
     }
@@ -222,10 +227,11 @@ export struct TaskDock {
     if (stepId === undefined || stepId.length === 0) {
       return kind === 'end_merge' ? workflowCopy(this.lang).endMergeOpen : workflowCopy(this.lang).statusWaiting;
     }
-    if (this.taskView.fullWorkflow !== undefined) {
-      return workflowStepDisplayName(this.taskView.fullWorkflow, stepId, this.lang);
+    const snapshot = this.snapshot();
+    if (snapshot.fullWorkflow !== undefined) {
+      return workflowStepDisplayName(snapshot.fullWorkflow, stepId, this.lang);
     }
-    const brief = this.taskView.workflow?.steps ?? [];
+    const brief = snapshot.workflow?.steps ?? [];
     for (let i = 0; i < brief.length; i++) {
       if (brief[i].id === stepId) return brief[i].name;
     }
@@ -270,7 +276,7 @@ export struct TaskDock {
       compareStableVersion(this.hostVersion, '0.2.14') >= 0) {
       return this.lang === 'zh-CN' ? '允许再退回 1 轮' : 'Allow 1 more round';
     }
-    return workflowCopy(this.lang).stuckRetry;
+    return workflowCopy(this.lang).blockedRetry;
   }
 
   private stuckSummary(item: TaskNeedSummary): string {
@@ -296,7 +302,8 @@ export struct TaskDock {
   }
 
   private needIdentity(item: TaskNeedSummary): string {
-    return JSON.stringify([this.hostId, this.taskView.summary.id, item]);
+    if (item.kind === 'blocked' || item.kind === 'stuck') return taskRetryIdentity(this.snapshot(), item);
+    return JSON.stringify([this.hostId, this.snapshot().summary.id, item]);
   }
 
   private canAnswer(identity: string): boolean {
@@ -334,9 +341,9 @@ export struct TaskDock {
     if (sent) went();
   }
 
-  private async retryStep(stepId: string): Promise<void> {
+  private async retryStep(stepId: string, identity: string): Promise<void> {
     const went = this.noteGoes();
-    if (await this.onRetryStep?.(stepId, this.noteText.trim() || undefined)) went();
+    if (await this.onRetryStep?.(stepId, identity, this.noteText.trim() || undefined)) went();
   }
 
   private async extendLimit(by: TaskExtendLimit): Promise<void> {
@@ -584,7 +591,7 @@ export struct TaskDock {
               this.outcomesForStep(item.stepId),
               (oc: WorkflowOutcome, idx: number) => {
                 Button({ type: ButtonType.Normal }) {
-                  Text(workflowOutcomeName(this.taskView, item.stepId ?? '', oc.name, this.lang))
+                  Text(workflowOutcomeName(this.snapshot(), item.stepId ?? '', oc.name, this.lang))
                     .fontSize(13.5)
                     .fontWeight(idx === 0 ? 600 : 500)
                     .fontColor(idx === 0 ? this.approvalPalette().onFill : this.approvalPalette().ink);
@@ -690,7 +697,7 @@ export struct TaskDock {
         .onAreaChange((): void => this.pause.buttonsMoved())
         .onClick((): void => {
           if (!this.canAnswer(identity)) return;
-          if (item.stepId !== undefined) void this.retryStep(item.stepId);
+          if (item.stepId !== undefined) void this.retryStep(item.stepId, identity);
         });
       } else if (item.kind === 'stuck') {
         Text(this.stuckSummary(item))
@@ -734,7 +741,7 @@ export struct TaskDock {
           .enabled(this.hostOnline && !this.busy && !this.answersWait && item.stepId !== undefined)
           .onClick((): void => {
             if (!this.canAnswer(identity)) return;
-            if (item.stepId !== undefined) void this.retryStep(item.stepId);
+            if (item.stepId !== undefined) void this.retryStep(item.stepId, identity);
           });
         }
         .width('100%')

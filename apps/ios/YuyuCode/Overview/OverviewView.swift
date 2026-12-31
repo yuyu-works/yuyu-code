@@ -330,20 +330,23 @@ struct OverviewView: View {
       await app.agentInbox.refresh(hosts: app.hosts)
     }
     // Single workflow stop confirmation (stopping a workflow ends it permanently).
-    .alert(
-      stopWorkflowAlertTitle,
+    .stopWorkflowAlert(
       isPresented: Binding(
         get: { store.pendingStopWorkflow != nil },
         set: { if !$0 { store.pendingStopWorkflow = nil } }
       ),
-      presenting: store.pendingStopWorkflow
-    ) { item in
-      Button("Keep going", role: .cancel) {}
-      Button("Stop", role: .destructive) {
-        store.confirmStopWorkflow(item, in: app)
+      prompt: store.pendingStopWorkflow.map { item in
+        if let task = item.task {
+          WorkflowStopPrompt(summary: task)
+        } else {
+          WorkflowStopPrompt(title: item.title)
+        }
       }
-    } message: { _ in
-      Text("Running steps will stop and cannot be resumed. Step sessions, worktrees, and branches are kept.")
+    ) { [pending = store.pendingStopWorkflow] in
+      guard let pending, let item = store.pendingStopWorkflow,
+        item.host === pending.host, item.id == pending.id, item.task?.id == pending.task?.id
+      else { return }
+      store.confirmStopWorkflow(item, in: app)
     }
     // Batch stop confirmation.
     .alert(
@@ -420,11 +423,6 @@ struct OverviewView: View {
   private var refreshKey: String {
     let connected = app.hosts.filter { $0.state.isConnected }.map(\.id).joined(separator: ",")
     return "\(phase == .active && app.tabRootShows)|\(connected)"
-  }
-
-  private var stopWorkflowAlertTitle: String {
-    guard let item = app.overviewStore.pendingStopWorkflow else { return String(localized: "Stop workflow?") }
-    return String(localized: "Stop \u{201C}\(item.title)\u{201D}?")
   }
 
   private var batchStopAlertTitle: String {

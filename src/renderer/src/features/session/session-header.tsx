@@ -1,4 +1,4 @@
-import { memo, useMemo, useRef, useState, type MouseEvent } from 'react'
+import { memo, useMemo, useRef, useState } from 'react'
 import { ArrowRight01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
@@ -414,6 +414,7 @@ export const SessionHeader = memo(function SessionHeader({
         className={cn(
           'ks-header-group ks-glide-zone overflow-x-clip',
           BAR_TITLE,
+          layout.tier === 'xs' && 'min-w-0',
           compactBar || originTask ? 'gap-1' : 'gap-1.5',
           originTask && !crumbs && 'k-tabbed',
         )}
@@ -455,19 +456,20 @@ export const SessionHeader = memo(function SessionHeader({
             >
               <AgentMark agent={summary.agentId} size={16} hostId={sessionHostId} />
             </span>
-            {summary.task && stepTitleParts.prefix && (
-              <span
-                data-step-prefix=""
-                title={stepTitleParts.full}
-                className="inline-flex h-5 shrink-0 items-center rounded bg-(--shell-chip) px-1.5 text-[calc(11px*var(--ui-scale))] font-medium text-(--shell-muted) tabular-nums"
-              >
-                {stepTitleParts.prefix}
-              </span>
-            )}
+            {summary.task &&
+              stepTitleParts.prefix &&
+              (stepTitleParts.suffix || rename.renaming) && (
+                <span
+                  data-step-prefix=""
+                  title={stepTitleParts.full}
+                  className="inline-flex h-5 shrink-0 items-center rounded bg-(--shell-chip) px-1.5 text-[calc(11px*var(--ui-scale))] font-medium text-(--shell-muted) tabular-nums"
+                >
+                  {stepTitleParts.prefix}
+                </span>
+              )}
             {rename.renaming && !botWork && !keptPage ? (
               <SessionTitleField
                 summary={summary}
-                caretAt={rename.caretAt}
                 onDone={rename.finish}
                 style={{ minWidth: titleWidth }}
                 className={TITLE_FIELD}
@@ -484,10 +486,10 @@ export const SessionHeader = memo(function SessionHeader({
                 onRename={
                   botWork
                     ? undefined
-                    : (press) => {
+                    : () => {
                         if (pageIsKept(summary.id)) return
                         measureTitle()
-                        rename.start(press)
+                        rename.start()
                       }
                 }
               />
@@ -585,7 +587,7 @@ export const SessionHeader = memo(function SessionHeader({
               )}
             </HeaderChips>
           </BarGroup>
-          <span aria-hidden className="ks-header-sep" />
+          {layout.tier !== 'xs' && <span aria-hidden className="ks-header-sep" />}
         </>
       )}
       {workspaceModel && !visibleChipSet.has('workspace') && (
@@ -653,7 +655,7 @@ function TitleButton({
   regenerating?: boolean
   description: string
   focused: boolean
-  onRename?: (press: MouseEvent) => void
+  onRename?: () => void
 }) {
   const { t } = useTranslation('sidebar')
   const drag = usePaneDragSource(paneId ?? '', sessionId, !paneId)

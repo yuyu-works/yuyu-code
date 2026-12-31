@@ -1,3 +1,8 @@
+import {
+  canonicalizeOpenCodeEntry,
+  sortOpenCodeEntries,
+  type OpenCodeCachedEntry,
+} from './opencode-entries'
 // 协调按智能体维度的纯静态模型服务商绑定、终端配置直写（自动加密备份）、只读配置发现与导入、
 // OpenCode 进程级 `OPENCODE_CONFIG_CONTENT` 注入镜像，以及会话静态直连启动参数装配。
 
@@ -24,6 +29,7 @@ import {
 import type { Platform } from '@shared/platform'
 import {
   freeProviderName,
+  isModelMissingUpstream,
   providerModelsCleared,
   type ModelProvider,
   type ProviderProtocol,
@@ -139,42 +145,9 @@ function startingModel(harnessId: HarnessId, provider: ModelProvider): string {
   return providerModelsCleared(provider) ? '' : defaultProviderModel(harnessId, provider.models)
 }
 
-interface OpenCodeCachedEntry {
-  providerKey: string
-  config: Record<string, unknown>
-}
-
 interface OpenCodeSessionProviderState {
   activeModel?: string
   dynamicModels: Set<string>
-}
-
-function sortRecordKeys<T>(record: Readonly<Record<string, T>>): Record<string, T> {
-  const sorted: Record<string, T> = {}
-  for (const key of Object.keys(record).sort()) {
-    sorted[key] = record[key]!
-  }
-  return sorted
-}
-
-function canonicalizeOpenCodeEntry(entry: OpenCodeCachedEntry): OpenCodeCachedEntry {
-  const models =
-    typeof entry.config.models === 'object' && entry.config.models !== null
-      ? sortRecordKeys(entry.config.models as Record<string, unknown>)
-      : entry.config.models
-  return {
-    providerKey: entry.providerKey,
-    config: {
-      ...entry.config,
-      models,
-    },
-  }
-}
-
-function sortOpenCodeEntries(entries: readonly OpenCodeCachedEntry[]): OpenCodeCachedEntry[] {
-  return [...entries].sort((a, b) =>
-    a.providerKey < b.providerKey ? -1 : a.providerKey > b.providerKey ? 1 : 0,
-  )
 }
 
 function formatBridgeBaseUrl(origin: string, agentProtocol: ProviderProtocol): string {
@@ -387,7 +360,8 @@ export class AgentProviderManager {
       const candidateId = trimmed.startsWith(prefix) ? trimmed.slice(prefix.length).trim() : trimmed
       if (!candidateId) return null
       const modelMeta = provider.models.find(
-        (m) => m.id === candidateId && (!requireEnabled || (m.enabled && !m.missingUpstream)),
+        (m) =>
+          m.id === candidateId && (!requireEnabled || (m.enabled && !isModelMissingUpstream(m))),
       )
       if (!modelMeta) return null
       if (resolveProviderRoute(harnessId, provider, binding, modelMeta).kind === 'unavailable') {
@@ -809,9 +783,9 @@ export class AgentProviderManager {
     if (fromBinding) return fromBinding
 
     const orderedModels = [
-      ...provider.models.filter((m) => m.enabled && !m.missingUpstream),
-      ...provider.models.filter((m) => !m.enabled && !m.missingUpstream),
-      ...provider.models.filter((m) => m.missingUpstream),
+      ...provider.models.filter((m) => m.enabled && !isModelMissingUpstream(m)),
+      ...provider.models.filter((m) => !m.enabled && !isModelMissingUpstream(m)),
+      ...provider.models.filter((m) => isModelMissingUpstream(m)),
     ]
     for (const model of orderedModels) {
       const hit = attempt(model.id)

@@ -467,4 +467,36 @@ class ArtifactsAndMcpLogicTest {
             existingChoice,
         )
     }
+
+    @Test
+    fun mcpCommandSplitPreservesWindowsBackslashesAndMatchesDesktopRules() {
+        assertEquals(listOf("""C:\tools\mcp.exe""", "--dir", """C:\Users\me"""), McpCommand.split("""C:\tools\mcp.exe --dir C:\Users\me"""))
+        assertEquals(listOf("""\\fileserver\share\mcp.exe"""), McpCommand.split("""\\fileserver\share\mcp.exe"""))
+        assertEquals(listOf(""".\mcp.exe""", "--port", "3000"), McpCommand.split(""".\mcp.exe --port 3000"""))
+        assertEquals(listOf("""C:\dir next"""), McpCommand.split("""C:\dir\ next"""))
+        assertEquals(listOf("""foo\bar""", "baz"), McpCommand.split("""foo\bar baz"""))
+        assertEquals(
+            listOf("""C:\Program Files\My Server\mcp.exe""", "--dir", """C:\Users\My Name\Documents"""),
+            McpCommand.split("\"C:\\Program Files\\My Server\\mcp.exe\" --dir \"C:\\Users\\My Name\\Documents\""),
+        )
+        assertEquals(listOf("""a\\b""", """a\nb""", "a\"b"), McpCommand.split("\"a\\\\b\" \"a\\nb\" \"a\\\"b\""))
+        assertNull(McpCommand.split("\"C:\\dir\\\\\""))
+        assertNull(McpCommand.split("\"C:\\dir\\\""))
+        assertNull(McpCommand.split("""C:\Users\O'Brien\mcp.exe"""))
+        assertEquals(listOf("cmd", "don't", "foobar bazqux"), McpCommand.split("""cmd 'don'\''t' foo"bar baz"qux"""))
+        assertEquals(listOf("""a\ b""", """a\"b""", """a\\b"""), McpCommand.split("""'a\ b' 'a\"b' 'a\\b'"""))
+        assertEquals(listOf("npx", "-y", "@modelcontextprotocol/server-memory"), McpCommand.split("npx\u00A0-y @modelcontextprotocol/server-memory"))
+
+        val base = McpSpec(JsonObject(mapOf("command" to JsonPrimitive("npx"), "args" to JsonArray(emptyList()))))
+        val edited = base.running("""C:\tools\mcp.exe --dir C:\Users\me""")
+        assertEquals(
+            McpCommand.format("""C:\tools\mcp.exe""", listOf("--dir", """C:\Users\me""")),
+            edited?.commandLine,
+        )
+        assertEquals(
+            listOf("""C:\tools\mcp.exe""", "--dir", """C:\Users\me"""),
+            McpCommand.split(edited!!.commandLine),
+        )
+        assertNull(base.running("\"C:\\dir\\\\\""))
+    }
 }
