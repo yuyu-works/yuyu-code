@@ -826,3 +826,27 @@ test('Codex credits follow the computer with the newest limits', () => {
   delete latest.agents[0].balances;
   assert.deepEqual(card().balances, []);
 });
+
+test('new and legacy New API copies show one quota card and never add the old amount to the wallet', async () => {
+  const provider = (total, fetchedAt, scope) => ({
+    id: 'p', name: 'Gateway', enabled: true, last4: '1234', endpoints: { openaiChat: 'https://api.example/v1' },
+    balanceReader: 'new-api', balance: { total, fetchedAt, currency: 'USD', scope },
+  });
+  for (const hosts of [[a, b], [b, a]]) {
+    const store = storeFor(hosts, await reading(hosts));
+    store.usageLimits = { cards: [], unreported: [] };
+    store.usageLimitsPhase = 'empty';
+    store.hostProvidersByHost = { a: [provider(8, 2, 'key')], b: [provider(12, 1)] };
+    const page = open(usagePage(), { store, openQuota: true, palette: {} });
+    assert.equal(page.providers.cards.length, 1);
+    assert.match(textOn(page), /Key quota.*\$8.00.*Gateway.*Key quota.*\$8.00/);
+    store.hostProvidersByHost.a.push({ ...provider(30, 2, 'account'), id: 'w', name: 'Wallet',
+      endpoints: { openaiChat: 'https://different.example/v1' } });
+    page.update();
+    assert.equal(page.providers.cards.length, 2);
+    assert.equal(page.providers.total, '$30.00');
+    assert.match(textOn(page), /Balance.*\$30.00/);
+    assert.doesNotMatch(textOn(page), /\$12.00|\$42.00/);
+    assert.equal(store.hostProvidersByHost.b[0].balance.scope, undefined);
+  }
+});

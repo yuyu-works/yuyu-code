@@ -58,6 +58,7 @@ interface Copy {
   origins: string[];
   currency: string;
   refreshFailed: boolean;
+  scope?: 'account' | 'key';
 }
 
 function serviceOrigins(provider: HostModelProvider): string[] {
@@ -92,7 +93,7 @@ function newer(a: Copy, b: Copy): Copy {
 
 function reading(copy: Copy, id: string): UsageProvider {
   const b = copy.provider.balance;
-  const balance = b && copy.currency ? { ...b, currency: copy.currency } : b;
+  const balance = b ? { ...b, currency: copy.currency || b.currency, scope: copy.scope } : b;
   return { id, reader: copy.provider.balanceReader, balance, failed: copy.refreshFailed };
 }
 
@@ -146,14 +147,27 @@ export class ProviderBoard {
       }
     }
 
+    // Older computers may omit the scope. Resolve it across synchronized copies before selecting a reading.
+    const scopes = new Map<string, 'account' | 'key' | 'mixed'>();
+    for (const copy of copies) {
+      if (!copy.currency) copy.currency = currencies.get(copy.service) ?? '';
+      const scope = copy.provider.balance?.scope;
+      if (!scope) continue;
+      const group = JSON.stringify([copy.service, copy.currency]);
+      const previous = scopes.get(group);
+      scopes.set(group, previous === undefined || previous === scope ? scope : 'mixed');
+    }
+
     // Billing identity and card labels are independent. Only opaque source IDs reach the UI.
     const accounts = new Map<string, Copy>();
     const originsByAccount = new Map<string, Set<string>>();
     const groups = new Map<string, Copy[]>();
     const names = new Map<string, number>();
     for (const copy of copies) {
-      if (!copy.currency) copy.currency = currencies.get(copy.service) ?? '';
-      const account = JSON.stringify([copy.service, copy.currency, keyBalance(copy.provider.balance)]);
+      const scope = scopes.get(JSON.stringify([copy.service, copy.currency]));
+      copy.scope = copy.provider.balance?.scope ?? (scope === 'mixed' ? undefined : scope);
+      const key = copy.scope ? copy.scope === 'key' : keyBalance(copy.provider.balance);
+      const account = JSON.stringify([copy.service, copy.currency, key]);
       const origins = originsByAccount.get(account) ?? new Set<string>();
       for (const origin of copy.origins) origins.add(origin);
       originsByAccount.set(account, origins);

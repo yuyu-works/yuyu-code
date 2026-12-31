@@ -207,3 +207,28 @@ test('wallet matching checks every endpoint of synced copies without counting on
   assert.equal(board({ a: { ...a, responses: a.endpoint } }).total, '$10.00');
   assert.equal(board({ a, b, c }).total, '');
 });
+
+test('synced legacy amounts inherit only an unambiguous scope before choosing a reading', () => {
+  const key = { scope: 'key', total: 8, at: 2 };
+  const wallet = { scope: 'account', total: 30, at: 2 };
+  for (const total of [12, 8]) {
+    const old = { total, at: 1 };
+    for (const copies of [{ a: key, b: old }, { b: old, a: key }]) {
+      const data = board(copies);
+      assert.equal(data.cards.length, 1);
+      assert.equal(data.cards[0].read.left, 8);
+      assert.equal(data.total, '');
+      const mixed = board({ ...copies, c: { ...wallet, preset: 'independent' } });
+      assert.equal(mixed.total, '$30.00');
+      assert.equal(mixed.cards.length, 2);
+    }
+  }
+  const newest = board({ a: key, b: { at: 3, total: 12 } });
+  assert.equal(newest.cards[0].read.left, 12);
+  assert.equal(newest.total, '');
+  const conflict = board({ a: key, b: wallet });
+  assert.equal(conflict.cards.length, 2);
+  assert.equal(conflict.total, '$30.00');
+  assert.equal(board({ a: key, b: { currency: 'CNY' } }).total, '¥10.00');
+  assert.equal(board({ a: key, b: { suffix: '2222' } }).total, '$10.00');
+});
