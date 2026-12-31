@@ -1692,7 +1692,7 @@ internal class RemoteDesktopSessionController(
         if (bin != null && !bin.isClosed) {
             trackHeldInput(event)
             clipboard?.noteInput(event)
-            bin.send(RemoteDesktopViewerToHostControl.Input(event))
+            bin.send(inputCoalescer.message(event))
             return
         }
         val vid = _uiState.value.viewerId ?: return

@@ -609,7 +609,9 @@ class RemoteDesktopControlDecoder(
 
 /** Control messages sent from viewer to host over the binary Data Lane `rd/control` stream. */
 sealed class RemoteDesktopViewerToHostControl {
-    data class Input(val event: RemoteDesktopInputEvent) : RemoteDesktopViewerToHostControl()
+    data class Input(val event: RemoteDesktopInputEvent) : RemoteDesktopViewerToHostControl() {
+        internal var delivery = event.pasteDelivery
+    }
     data class VideoAck(
         val seq: Int,
         val recvAtUs: Long? = null,
@@ -1440,7 +1442,7 @@ class RemoteDesktopBinarySession internal constructor(
             try {
                 val delivery = when (message) {
                     is RemoteDesktopViewerToHostControl.Clipboard -> message.part.delivery
-                    is RemoteDesktopViewerToHostControl.Input -> message.event.pasteDelivery
+                    is RemoteDesktopViewerToHostControl.Input -> message.delivery
                     is RemoteDesktopViewerToHostControl.ClipboardTarget -> message.delivery
                     else -> null
                 }

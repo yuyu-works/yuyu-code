@@ -19,6 +19,7 @@ import com.anzhiyu.yuyucode.android.system.CLIPBOARD_EXTRA_IS_SENSITIVE
 import com.anzhiyu.yuyucode.kit.core.jsonObj
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.model.ClipImage
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopKeyAction
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseAction
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseButton
@@ -446,6 +447,55 @@ class RemoteDesktopClipEntryTest {
         assertEquals(RemoteDesktopViewerToHostControl.Input(
             RemoteDesktopInputEvent.Key(key.code, modifiers = key.modifiers),
         ).toJson(), nextControl())
+        sendKey(RemoteKey("KeyC"))
+        assertEquals(RemoteDesktopViewerToHostControl.Input(RemoteDesktopInputEvent.Key("KeyC")).toJson(), nextControl())
+    }
+
+    private val paired = listOf(
+        RemoteDesktopInputEvent.Key("KeyA", RemoteDesktopKeyAction.DOWN),
+        RemoteDesktopInputEvent.Key("KeyA", RemoteDesktopKeyAction.UP),
+        RemoteDesktopInputEvent.MouseButton(RemoteDesktopMouseButton.LEFT, RemoteDesktopMouseAction.DOWN),
+        RemoteDesktopInputEvent.MouseButton(RemoteDesktopMouseButton.LEFT, RemoteDesktopMouseAction.UP),
+        RemoteDesktopInputEvent.MouseButton(RemoteDesktopMouseButton.RIGHT, RemoteDesktopMouseAction.CLICK),
+    )
+
+    @Test
+    fun ordinaryReleasesKeepEarlierPairsAndClicksInOrderBehindText() = desktop { request ->
+        requireNotNull(request).accept()
+        val blocked = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        drain = { blocked.complete(Unit); release.await() }
+        text = "first"
+        physical()
+        until { blocked.isCompleted }
+        paired.forEach(controller::sendInput)
+        physical(action = KeyEvent.ACTION_UP)
+        physical()
+        release.complete(Unit)
+        assertEquals("first", nextControl().str("text"))
+        for (event in paired) assertEquals(RemoteDesktopViewerToHostControl.Input(event).toJson(), nextControl())
+        assertEquals("first", nextControl().str("text"))
+    }
+
+    @Test
+    fun backgroundDropsUnsentPairsButReleasesWhatTheHostReceived() = desktop { request ->
+        requireNotNull(request).accept()
+        val held = RemoteDesktopInputEvent.Key("ShiftLeft", RemoteDesktopKeyAction.DOWN)
+        controller.sendInput(held)
+        assertEquals(RemoteDesktopViewerToHostControl.Input(held).toJson(), nextControl())
+        val blocked = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        drain = { blocked.complete(Unit); release.await() }
+        paired.forEach(controller::sendInput)
+        until { blocked.isCompleted }
+        denied = true
+        physical()
+        controller.setLifecyclePaused(true)
+        controller.setLifecyclePaused(false)
+        until { controller.uiState.value.canControl }
+        release.complete(Unit)
+        val up = held.copy(action = RemoteDesktopKeyAction.UP)
+        assertEquals(RemoteDesktopViewerToHostControl.Input(up).toJson(), nextControl())
         sendKey(RemoteKey("KeyC"))
         assertEquals(RemoteDesktopViewerToHostControl.Input(RemoteDesktopInputEvent.Key("KeyC")).toJson(), nextControl())
     }

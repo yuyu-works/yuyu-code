@@ -873,6 +873,11 @@ class RemoteDesktopOpenEventBuffer(
  */
 class RemoteDesktopInputCoalescer {
     private val lock = Any()
+    private val pending = RemoteDesktopQueuedInput()
+
+    /** Bind discrete events and flushed moves to this period of control before joining the FIFO. */
+    fun message(event: RemoteDesktopInputEvent) = synchronized(lock) { pending.message(event) }
+
     private var pendingMove: RemoteDesktopInputEvent.MouseMove? = null
     private var pendingRel: RemoteDesktopInputEvent.MouseMoveRel? = null
     private var pendingWheel: RemoteDesktopInputEvent.Wheel? = null
@@ -933,6 +938,7 @@ class RemoteDesktopInputCoalescer {
         }
 
     fun reset() = synchronized(lock) {
+        pending.invalidate()
         pendingMove = null
         pendingRel = null
         pendingWheel = null
