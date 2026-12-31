@@ -5,6 +5,10 @@ export interface HostedAccess {
   canCreate: boolean
 }
 
+function isTeamList(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && 'teams' in value && Array.isArray(value.teams)
+}
+
 interface GateOptions {
   request: (id: string) => Promise<Response>
   changed: (access: HostedAccess | null, list?: Record<string, unknown>) => void
@@ -79,7 +83,7 @@ export class HostedTeamGate {
       const response = await this.options.request(id)
       if (response.status === 200) {
         const body = await response.json()
-        if (!Array.isArray(body?.teams)) throw new Error('Invalid team list')
+        if (!isTeamList(body)) throw new Error('Invalid team list')
         list = body
         value = body.canCreate === true
       } else if (response.status !== 404) {

@@ -117,7 +117,9 @@ export function hostedWebTeams(
           credentials: 'omit',
         })
         if (!res.ok) return { ok: false, code: 'network' } as const
-        const info = await res.json()
+        const info: unknown = await res.json()
+        if (!info || typeof info !== 'object' || !('instanceId' in info))
+          return { ok: false, code: 'network' } as const
         if (info.instanceId !== native.instanceId)
           return { ok: false, code: 'needs-server' } as const
         link = origin + '/team/invite#' + native.token
