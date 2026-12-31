@@ -27,6 +27,53 @@ import { INLINE_MEDIA_LIMIT } from '../threads/model'
 
 vi.setConfig({ testTimeout: 60_000 })
 
+it('checks added Codex registrations before a phone uninstalls the program', async () => {
+  const test = await startTestHost({ fakeAs: ['codex'] })
+  try {
+    const { host } = test
+    const { settings } = host as unknown as { settings: HostSettings }
+    const result = { command: null, error: null }
+    const uninstall = vi.spyOn(host.agents, 'uninstall').mockResolvedValue(result)
+    const configDir = path.join(test.dir, 'work')
+    await mkdir(configDir)
+    await writeFile(path.join(configDir, 'auth.json'), '{}')
+    const added = { id: 'codex~work', name: 'Work', configDir, created: true } as const
+    const params = { agentId: 'codex', removeProgram: true } as const
+    const device = (kind: string) => test.connect({ id: kind, name: kind, kind })
+    for (const enabled of [true, false]) {
+      await host.updateSettings({
+        ...settings,
+        agents: { ...settings.agents, codex: { enabled } },
+        addedAgents: [added],
+      })
+      expect(host.agents.has('codex')).toBe(enabled)
+      for (const kind of ['ios', 'android', 'harmonyos']) {
+        const phone = device(kind)
+        for (const agentId of ['codex', added.id] as const) {
+          await expect(phone.request('agents.uninstall', { ...params, agentId })).rejects.toThrow(
+            'Verify and remove',
+          )
+        }
+      }
+      expect(host.agents.has(added.id)).toBe(true)
+      expect(uninstall).not.toHaveBeenCalled()
+    }
+    await expect(device('web').request('agents.uninstall', params)).resolves.toEqual(result)
+    await expect(device('ios').request('agents.uninstall', { agentId: 'pi' })).resolves.toEqual(
+      result,
+    )
+    await host.updateSettings(settings)
+    await expect(device('android').request('agents.uninstall', params)).resolves.toEqual(result)
+    expect(uninstall.mock.calls).toEqual([
+      ['codex', true],
+      ['pi', false],
+      ['codex', true],
+    ])
+  } finally {
+    await test.stop()
+  }
+})
+
 describe('sign-in', () => {
   const hosts: TestHost[] = []
 

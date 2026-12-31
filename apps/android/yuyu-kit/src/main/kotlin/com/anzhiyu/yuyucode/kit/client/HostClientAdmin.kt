@@ -640,6 +640,8 @@ suspend fun HostClient.uninstallHarness(agentId: String, removeProgram: Boolean)
         put("removeProgram", removeProgram)
     })
 
+const val REMOVE_CODEX_ACCOUNTS_FIRST = "Verify and remove each added Codex account before uninstalling Codex."
+
 /**
  * Uninstalls a harness on the host in the same 3-step sequence as desktop and iOS:
  * 1. `agents.uninstall` to remove files managed by Yuyu Code (and optionally run the CLI uninstaller).
@@ -651,8 +653,16 @@ suspend fun HostClient.uninstallHarnessAndUpdateSettings(
     agents: List<AgentStatus>,
     removeProgram: Boolean,
 ): HarnessUninstall {
+    // Older hosts cannot verify individual logins during a group uninstall.
+    val current = if (harnessId == "codex") {
+        fun List<AgentStatus>.hasAddedCodex() = any { it.id.startsWith("codex~") && it.registered != false }
+        if (agents.hasAddedCodex()) return HarnessUninstall(error = REMOVE_CODEX_ACCOUNTS_FIRST)
+        val fresh = this.agents()
+        if (fresh.hasAddedCodex()) return HarnessUninstall(error = REMOVE_CODEX_ACCOUNTS_FIRST)
+        fresh
+    } else agents
     val result = uninstallHarness(harnessId, removeProgram = removeProgram)
-    val registeredIds = agents
+    val registeredIds = current
         .filter { it.harnessKey == harnessId && it.registered != false }
         .map { it.id }
         .distinct()

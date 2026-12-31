@@ -25,6 +25,7 @@ import type {
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import { hostMessage, isHostVersionKnownOlderThan, parseHostMessage } from '../../../../../yuyu_kit/src/main/ets/index';
 import { AGENT_DOT_COLORS } from '../../../../../yuyu_kit/src/main/ets/model/HostAdminModels';
+import { yuyuAgentText } from '../yuyu/YuyuAgentText';
 
 type WireObject = Record<string, unknown>;
 
@@ -429,8 +430,8 @@ export async function runHostHarnessUninstall(
   allAgents: ReadonlyArray<HostUninstallAgentEntry>,
   ops: HostHarnessUninstallOps,
   removeProgram: boolean = false,
+  language: string = 'en',
 ): Promise<string | undefined> {
-  const uninstallError = await ops.uninstall(harnessId, removeProgram);
   const registeredIds: string[] = [];
   for (let i = 0; i < allAgents.length; i++) {
     const candidate = allAgents[i];
@@ -439,6 +440,11 @@ export async function runHostHarnessUninstall(
       registeredIds.push(candidate.id);
     }
   }
+  // Every added Codex account needs its own confirmation, even on an older computer.
+  if (harnessId === 'codex' && registeredIds.some((id: string): boolean => id !== harnessId)) {
+    throw new Error(yuyuAgentText(language).removeCodexAccountsFirst);
+  }
+  const uninstallError = await ops.uninstall(harnessId, removeProgram);
   for (let i = 0; i < registeredIds.length; i++) {
     await ops.removeAgent(registeredIds[i]);
   }

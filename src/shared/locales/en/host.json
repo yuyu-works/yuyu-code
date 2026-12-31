@@ -867,6 +867,7 @@
     "noProviders": "This agent has no provider accounts",
     "disabled": "{{agent}} is turned off. Turn it on in Settings › Agents to use it.",
     "uninstall": {
+      "addedCodex": "Verify and remove each added Codex account before uninstalling Codex.",
       "busy": "{{agent}} is being installed or updated. Wait for it to finish, then uninstall."
     },
     "unknown": "Unknown agent {{agent}}",

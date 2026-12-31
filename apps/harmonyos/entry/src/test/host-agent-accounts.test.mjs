@@ -6,6 +6,9 @@ import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { HostSessions } from '../main/ets/state/HostSessions.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { attachmentsReady } from '../main/ets/state/AttachmentDraft.ts';
+import { runHostHarnessUninstall } from '../main/ets/state/HostAgentsProtocol.ts';
+import { yuyuAgentText } from '../main/ets/yuyu/YuyuAgentText.ts';
+import { rpcFailureWords } from '../main/ets/yuyu/YuyuServerCopy.ts';
 import { openApp } from './app-store.mjs';
 
 const { NewSessionPage } = load('pages/NewSessionPage.ets', {
@@ -19,7 +22,7 @@ const [A, B, C] = ['codex', 'codex~b', 'codex~c'];
 const turn = () => new Promise(setImmediate);
 
 async function paired() {
-  const { store } = openApp();
+  const { store } = openApp(new Map(), { runHostHarnessUninstall });
   const mac = {
     settings: { general: { defaultAgent: A }, disabledAgents: ['other'], agentOrder: [A, B, C] },
     agents: [A, B, C].map(account), calls: [], store,
@@ -238,6 +241,69 @@ test('a signed-out state must match the confirmation even when the label stays t
   mac.agents[1].account.kind = 'none';
   await assert.rejects(mac.store.removeHostAgent('h1', B, current));
   assert.deepEqual(mac.writes(), []);
+});
+
+function uninstallWrites(mac) {
+  return mac.calls.filter(([method]) => ['agents.uninstall', 'settings.removeAgent', 'settings.update'].includes(method));
+}
+
+test('Codex uninstall checks the current registrations before writing, even on older computers', async () => {
+  for (const withBase of [true, false]) {
+    const mac = await paired();
+    mac.agents = [account(A)];
+    await mac.store.refreshHostAgents('h1');
+    const added = account(B);
+    if (!withBase) delete added.canVerifyLogin;
+    mac.agents = withBase ? [account(A), added] : [added];
+    const before = structuredClone([mac.agents, mac.settings]);
+    await assert.rejects(mac.store.uninstallHostAgent('h1', A, true),
+      { message: 'Verify and remove each added Codex account before uninstalling Codex.' });
+    assert.deepEqual(uninstallWrites(mac), []);
+    assert.deepEqual([mac.agents, mac.settings], before);
+  }
+});
+
+test('the harness page explains how to uninstall Codex when only an added account is registered', async () => {
+  const mac = await paired();
+  mac.store.effectiveAppLanguage = () => 'zh-CN';
+  mac.agents = [{ ...account(A), registered: false, supportsUninstall: true }, account(B)];
+  await mac.store.refreshHostAgents('h1');
+  const toasts = [];
+  const { HostAgentDetailPage } = load('pages/HostAgentDetailPage.ets', {
+    ...kit, yuyuAgentText, rpcFailureWords, showAppToast: message => toasts.push(message),
+  });
+  const page = Object.assign(new HostAgentDetailPage.struct(), {
+    hostId: 'h1', agentId: A, store: mac.store, strings: { language: 'zh-CN' }, onBack: () => assert.fail('left the page'),
+  });
+  page.confirmRemove = page.uninstallTarget();
+  await page.confirmUninstallHarness();
+  assert.deepEqual(toasts, ['请先逐个核实并移除附加的 Codex 账号，再卸载 Codex。']);
+  assert.deepEqual(uninstallWrites(mac), []);
+});
+
+test('a failed Codex registration read stops uninstall before the first write', async () => {
+  const mac = await paired();
+  mac.agents = [account(A)];
+  await mac.store.refreshHostAgents('h1');
+  mac.failList = true;
+  await assert.rejects(mac.store.uninstallHostAgent('h1', A));
+  assert.deepEqual(uninstallWrites(mac), []);
+});
+
+test('Codex without added registrations and other harnesses still finish uninstalling', async () => {
+  for (const id of [A, 'claude-code']) {
+    const mac = await paired();
+    const registrations = id === A ? [A] : [id, id + '~work'];
+    mac.agents = registrations.map(account);
+    mac.agents.push({ ...account(B), registered: id !== A });
+    await mac.store.refreshHostAgents('h1');
+    await mac.store.uninstallHostAgent('h1', id);
+    assert.deepEqual(uninstallWrites(mac), [
+      ['agents.uninstall', { agentId: id, removeProgram: false }],
+      ...registrations.map(agentId => ['settings.removeAgent', { agentId, trash: false }]),
+      ['settings.update', { patch: { agents: { [id]: { uninstalled: true, enabled: false } } } }],
+    ]);
+  }
 });
 
 test('confirmation expires on navigation, reconnection or sign-in change and rejects repeated taps', async () => {

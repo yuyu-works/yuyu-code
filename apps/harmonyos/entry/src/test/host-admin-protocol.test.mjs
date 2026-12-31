@@ -1960,22 +1960,25 @@ test('harness uninstall encodes agents patch, respects install state, and writes
     { id: 'codex~off', harnessId: 'codex', registered: false },
     { id: 'claude-code', harnessId: 'claude-code', registered: true },
   ];
-  const err = await runHostHarnessUninstall('codex', allAgents, {
+  const ops = {
     uninstall: async (id, removeProgram) => { steps.push(['uninstall', id, removeProgram]); return 'cli failed'; },
     removeAgent: async (id) => { steps.push(['removeAgent', id]); },
     markUninstalled: async (id) => { steps.push(['markUninstalled', id]); },
-  }, false);
+  };
+  await assert.rejects(runHostHarnessUninstall('codex', allAgents, ops), /Verify and remove each added Codex account/);
+  assert.deepEqual(steps, []);
+  const withoutAdded = allAgents.filter(a => a.id !== 'codex~work');
+  const err = await runHostHarnessUninstall('codex', withoutAdded, ops);
   assert.equal(err, 'cli failed');
   assert.deepEqual(steps, [
     ['uninstall', 'codex', false],
     ['removeAgent', 'codex'],
-    ['removeAgent', 'codex~work'],
     ['markUninstalled', 'codex'],
   ]);
 
   // Failing settings.update surfaces the error instead of succeeding silently.
   await assert.rejects(
-    () => runHostHarnessUninstall('codex', allAgents, {
+    () => runHostHarnessUninstall('codex', withoutAdded, {
       uninstall: async () => undefined,
       removeAgent: async () => {},
       markUninstalled: async () => { throw new Error('settings refused'); },

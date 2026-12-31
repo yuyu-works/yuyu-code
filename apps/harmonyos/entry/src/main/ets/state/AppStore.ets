@@ -20992,9 +20992,15 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   ): Promise<string | undefined> {
     const client = this.requireHostClient(hostId);
     const current = this.hostWriteGuard(hostId);
-    const allAgents = this.allAgentsByHost[hostId] ?? [];
-    const status = findLiveAgentStatus(allAgents, agentId);
+    const status = findLiveAgentStatus(this.allAgentsByHost[hostId], agentId);
     const harnessId = this.hostRichAgent(hostId, agentId)?.harnessId ?? harnessKeyForAgent(agentId, status);
+    // The computer may have added another registration while confirmation was open.
+    if (harnessId === 'codex') {
+      await this.availableAgents(hostId);
+      if (!current() || !this.allAgentsByHost[hostId]?.some((a: LiveAgentStatus): boolean =>
+        harnessKeyForAgent(a.id, a) === harnessId)) throw new Error(this.fallbackError('request_failed'));
+    }
+    const allAgents = this.allAgentsByHost[hostId] ?? [];
     // Keep all three writes on the connection and account that confirmed the uninstall.
     const ops: HostHarnessUninstallOps = {
       uninstall: async (id: string, removeCli: boolean): Promise<string | undefined> => {
@@ -21011,7 +21017,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       },
     };
     try {
-      return await runHostHarnessUninstall(harnessId, allAgents, ops, removeProgram);
+      return await runHostHarnessUninstall(harnessId, allAgents, ops, removeProgram, this.effectiveAppLanguage());
     } finally {
       if (current()) await this.refreshHostAgents(hostId);
     }

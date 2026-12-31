@@ -40,8 +40,42 @@ extension HostClient {
 
   /// Removes what Kettu installed for the harness, and the user's own program too when asked; the
   /// agents go with the settings change that follows.
-  public func uninstallHarness(_ agentId: String, removeProgram: Bool) async throws -> HarnessUninstall {
-    try await call("agents.uninstall", ["agentId": .string(agentId), "removeProgram": .bool(removeProgram)])
+  @MainActor public func uninstallHarness(
+    _ agentId: String, removeProgram: Bool, registeredAgents: @MainActor () -> [AgentStatus] = { [] }
+  ) async throws -> HarnessUninstall {
+    if agentId == "codex" || agentId.hasPrefix("codex~") {
+      func check(_ statuses: [AgentStatus]) throws {
+        if agentId.hasPrefix("codex~") || statuses.contains(where: { $0.registered != false && $0.id.hasPrefix("codex~") }) {
+          throw HostRequestError(
+            code: "invalid_params",
+            message: ShownLanguage.localized("Verify and remove each added Codex account before uninstalling Codex."))
+        }
+      }
+      try check(registeredAgents())
+      let fresh = try await agents()
+      try check(fresh)
+      try check(registeredAgents())
+      try Task.checkCancellation()
+    }
+    return try await call("agents.uninstall", ["agentId": .string(agentId), "removeProgram": .bool(removeProgram)])
+  }
+
+  /// Keep the checked Codex registrations fixed across the uninstall request.
+  @MainActor public func uninstallHarnessGroup(
+    _ agentId: String, harnessId: String, removeProgram: Bool, registeredAgents: @MainActor () -> [AgentStatus],
+    update: @MainActor (HostSettingsPatch) async throws -> Void
+  ) async throws -> HarnessUninstall {
+    var confirmed: [AgentStatus]?
+    let result = try await uninstallHarness(agentId, removeProgram: removeProgram) {
+      let current = registeredAgents()
+      confirmed = current
+      return current
+    }
+    for agent in confirmed ?? registeredAgents() {
+      try await removeAgent(agent.id, trash: false)
+    }
+    try await update(HostSettingsPatch().uninstalled(harnessId))
+    return result
   }
 
   /// Starts an agent that failed to start again.
