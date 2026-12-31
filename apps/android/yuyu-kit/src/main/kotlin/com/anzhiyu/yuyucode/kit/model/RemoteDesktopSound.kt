@@ -66,6 +66,7 @@ class RemoteDesktopAudioPath internal constructor(
                 stream = audio
             }
             job.ensureActive()
+            if (audio.isClosed) return RemoteDesktopAudioFailure.entries.find { it.code == audio.finalError?.code }
             createOutput().use { output -> return read(audio, RemoteDesktopAudioBuffer(output)) }
         } catch (cancel: CancellationException) {
             throw cancel

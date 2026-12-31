@@ -1054,11 +1054,13 @@ class RemoteDesktopBinarySession internal constructor(
     ) {
         // Drain any final session.closed before a simultaneous video close wins.
         if (video && controlStream?.isClosed == true) controlReader?.join()
-        val path = synchronized(lock) {
+        val (path, sound) = synchronized(lock) {
             if (_closed || deciding) return
             deciding = true
-            lane
-        } ?: return
+            (lane ?: return) to audio
+        }
+        // The host probe can take longer than a sound retry. Retire the old viewer first.
+        sound?.retire()
         val cause = listOfNotNull(error, controlStream?.finalError, videoStream?.finalError)
             .firstOrNull { it.desktopReason() != null } ?: error
         if (cause?.isOfficialRelayRestricted == true) return closeWithEvent(RemoteDesktopBinaryInbound.Error(cause))

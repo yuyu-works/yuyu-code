@@ -1006,6 +1006,7 @@ internal class RemoteDesktopSessionController(
                     }
 
                     RemoteDesktopBinaryInbound.Asking -> {
+                        sound?.attach(null)
                         releaseHeldInputs()
                         decoder.reset()
                         pausePrivacy()

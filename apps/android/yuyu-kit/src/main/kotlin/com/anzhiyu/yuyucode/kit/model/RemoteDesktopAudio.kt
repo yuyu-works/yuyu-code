@@ -76,6 +76,7 @@ internal class RemoteDesktopAudioBuffer(private val output: RemoteDesktopAudioOu
     private var stable = 0
     private var cooldown = 0
     private var playing = false
+    private var growing = false
     private var fadeIn = true
     private var target = INITIAL
     val targetMs get() = target * FRAME_MS
@@ -91,7 +92,11 @@ internal class RemoteDesktopAudioBuffer(private val output: RemoteDesktopAudioOu
                 val late = atMs - lastMs - (missing.toLong() + 1) * FRAME_MS
                 if (late > FRAME_MS / 2) {
                     val extra = (late.coerceAtMost(200) + FRAME_MS - 1) / FRAME_MS
-                    target = maxOf(target, minOf(LIMIT, INITIAL + extra.toInt()))
+                    val higher = minOf(LIMIT, INITIAL + extra.toInt())
+                    if (higher > target) {
+                        target = higher
+                        growing = playing
+                    }
                     stable = 0
                 } else if (target > INITIAL && ++stable == 50) {
                     target--
@@ -119,6 +124,7 @@ internal class RemoteDesktopAudioBuffer(private val output: RemoteDesktopAudioOu
         stable = 0
         cooldown = 0
         playing = false
+        growing = false
         fadeIn = true
         target = INITIAL
         output.reset()
@@ -126,6 +132,9 @@ internal class RemoteDesktopAudioBuffer(private val output: RemoteDesktopAudioOu
 
     fun tick() {
         if (!canPlay) return
+        // Fade out one frame before refilling, unless a burst has already filled the gap.
+        val refill = growing && queue.size < target
+        growing = false
         var payload = queue.removeFirst()
         var samples = decode(payload)
         if (cooldown > 0) {
@@ -137,8 +146,8 @@ internal class RemoteDesktopAudioBuffer(private val output: RemoteDesktopAudioOu
             samples = decode(payload)
             fadeIn = true
         }
-        playing = queue.isNotEmpty()
-        val fadeOut = queue.firstOrNull() == null
+        playing = !refill && queue.isNotEmpty()
+        val fadeOut = !playing || queue.firstOrNull() == null
         if (payload != null) {
             if (fadeIn) fade(samples, true)
             if (fadeOut) fade(samples, false)

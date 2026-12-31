@@ -111,6 +111,22 @@ class RemoteDesktopAudioTest {
     }
 
     @Test
+    fun jitterDuringPlaybackFadesOutAndRefillsBeforeUnderrun() {
+        for (i in 0..2) buffer.receive(frame(i), i * 20L)
+        buffer.tick()
+        buffer.receive(frame(3), 90)
+        assertEquals(100, buffer.targetMs)
+        buffer.tick()
+        assertEquals(0, played.last().last().toInt())
+        assertFalse(buffer.canPlay)
+        for (i in 4..6) buffer.receive(frame(i), i * 20L + 30)
+        assertTrue(buffer.canPlay)
+        buffer.tick()
+        assertEquals(0, played.last().first().toInt())
+        assertTrue(buffer.canPlay)
+    }
+
+    @Test
     fun catchesUpAtQuietFramesWithoutSpeedingUpSpeech() {
         buffer.receive(frame(0, 8) + frame(1, 0) + frame(2, 9) + frame(3, 0) + frame(4) + frame(5), 0)
         repeat(3) { buffer.tick() }
