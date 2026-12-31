@@ -557,7 +557,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "部分余额没刷到"
+            "value": "部分余额未能刷新"
           }
         }
       }
@@ -591,7 +591,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "没刷到 %@ 的余额"
+            "value": "未能刷新 %@ 的余额"
           }
         }
       }

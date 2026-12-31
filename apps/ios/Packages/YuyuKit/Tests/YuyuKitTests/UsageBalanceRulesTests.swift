@@ -67,6 +67,21 @@ import Testing
     }
   }
 
+  @Test func refreshFailureMessagesNameTheProviderInChinese() throws {
+    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let data = try Data(contentsOf: root.appendingPathComponent("YuyuCode/Resources/Yuyu.xcstrings"))
+    let catalog = try JSONDecoder().decode(JSONValue.self, from: data)
+    for (key, expected) in [
+      ("Some balances couldn’t be refreshed", "部分余额未能刷新"),
+      ("Couldn’t refresh balances for %@", "未能刷新 %@ 的余额"),
+    ] {
+      let labels = catalog["strings"]?[key]?["localizations"]
+      #expect(labels?["zh-Hans"]?["stringUnit"]?["value"]?.stringValue == expected)
+      #expect(labels?["en"]?["stringUnit"]?["value"]?.stringValue == key)
+    }
+  }
+
   @Test func singleProviderFailureReachesUsagePage() throws {
     let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
       .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
