@@ -788,7 +788,7 @@ class NewSessionLogicTest {
                     type = "image",
                     name = name,
                     mimeType = "image/png",
-                    size = bytes.size,
+                    size = bytes.size.toLong(),
                 ),
                 source = saved,
             )
