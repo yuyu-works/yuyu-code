@@ -2365,6 +2365,42 @@ describe('returning to a reading position from a kept page', () => {
       expect(closed.onSent).not.toHaveBeenCalled()
     })
 
+    it.each(['sending a new question', 'switching sessions'])(
+      'ignores a late preview stop failure after %s',
+      async (action) => {
+        const paneRef = { current: null }
+        const chat = (sessionId: string) => (
+          <TooltipProvider>
+            <PreviewFloatingChat panel="preview" sessionId={sessionId} paneRef={paneRef} />
+          </TooltipProvider>
+        )
+        const view = render(chat('waiting'))
+        try {
+          const stop = view.container.querySelector('[data-preview-chat-stop]')!
+          fireEvent.click(stop)
+          const cancel = refreshes.findLast(({ method }) => method === 'sessions.cancel')!
+          if (action === 'sending a new question') {
+            fireEvent.change(view.container.querySelector('textarea')!, {
+              target: { value: 'Next question' },
+            })
+            fireEvent.click(view.container.querySelector('[data-preview-chat-send]')!)
+            const send = refreshes.findLast(({ method }) => method === 'sessions.queue')!
+            await act(async () => send.answer({ itemId: null }))
+          } else {
+            const panel = view.container.querySelector('[data-preview-floating-chat]')!
+            view.rerender(chat('finished'))
+            expect(view.container.querySelector('[data-preview-floating-chat]')).toBe(panel)
+            expect(view.container.querySelector('[data-preview-chat-stop]')).toBeNull()
+          }
+          await act(async () => cancel.fail({ code: 'busy', message: 'Stop failed' }))
+          expect(view.container.querySelector('[role="alert"]')).toBeNull()
+        } finally {
+          forgetSession('waiting')
+          forgetSession('finished')
+        }
+      },
+    )
+
     it('keeps another session stop error and draft when a retried preview receipt arrives on a reused floating chat', async () => {
       vi.useFakeTimers()
       const paneRef = { current: null }
