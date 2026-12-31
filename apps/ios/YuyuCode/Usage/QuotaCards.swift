@@ -379,7 +379,13 @@ struct QuotaCard: Identifiable {
       case .other: nil
       }
     let days = card.subscription.map { SubscriptionWords($0, now: UsageFormat.date(now)) }?.left
-    let windows = groups.map { group in
+    account = UsagePageRules.Account(
+      id: card.key, agent: AgentMark.harness(card.agentId),
+      state: String(describing: card.state), attention: attention, days: days, groups: Self.pageGroups(groups))
+  }
+
+  static func pageGroups(_ groups: [QuotaGroup]) -> [UsagePageRules.Group] {
+    groups.map { group in
       UsagePageRules.Group(
         kind: group.kind == .extraUsage ? "extra" : "plan",
         name: QuotaCardView.name(group.kind),
@@ -391,9 +397,6 @@ struct QuotaCard: Identifiable {
             resetsAt: window.resetsAt, runsOutAt: window.runsOutAt)
         })
     }
-    account = UsagePageRules.Account(
-      id: card.key, agent: AgentMark.harness(card.agentId),
-      state: String(describing: card.state), attention: attention, days: days, groups: windows)
   }
 }
 
@@ -420,6 +423,7 @@ struct QuotaBoard {
   let balances: UsageBalances
   var fleet: QuotaFleet?
   var accounts: [UsagePageRules.Account]
+  var included: [QuotaSource]
   /// The agents with usage that report no quota.
   var silent: [String]
 
@@ -502,6 +506,14 @@ struct QuotaBoard {
 
     accounts = plans.map(\.account)
     if plans.count >= 17 { fleet = QuotaFleet(accounts: accounts, cards: plans, now: now) }
+    included = sources.filter {
+      !$0.card.limits.isEmpty && shared.ring.contains(QuotaSources.key($0.hostId, $0.card.sourceKey))
+    }
+    accounts += included.map { source in
+      UsagePageRules.Account(
+        id: source.id, agent: source.card.sourceKey, state: "ready", attention: nil, days: nil,
+        groups: QuotaCard.pageGroups(source.card.limits.quotaGroups(now: now)))
+    }
     if hosts.contains(where: { $0.mayAnswer && !$0.known.contains(.agents) && $0.gaps[.agents] == nil }) {
       summary = .reading
     } else {

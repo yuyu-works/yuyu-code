@@ -34,6 +34,9 @@ struct QuotaView: View {
         } else if !board.cards.isEmpty && board.fleet == nil {
           accountList
         }
+        ForEach(board.included) { source in
+          IncludedQuota(source: source, now: board.now, mode: displayMode).padding(.top, 10)
+        }
         if !board.balances.entries.isEmpty {
           UsageBalanceSection(
             balances: board.balances, selected: $selected, mixed: !board.cards.isEmpty,

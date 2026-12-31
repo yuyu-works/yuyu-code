@@ -38,7 +38,7 @@ struct QuotaRings: View {
   }
 
   private func value(_ window: QuotaWindow) -> Int {
-    mode.shownPercent(usedPercent: window.percent, reached: window.reached)
+    mode.showsRemaining ? 100 - window.percent : window.percent
   }
 
   var body: some View {
@@ -165,5 +165,40 @@ struct QuotaHeadline: View {
     default: break
     }
     return words.joined(separator: String(localized: "Usage separator", table: "Yuyu"))
+  }
+}
+
+/// A source selected for the main rings keeps its detailed controls under Other sources.
+struct IncludedQuota: View {
+  let source: QuotaSource
+  let now: Double
+  let mode: PlanLimitDisplayMode
+
+  var body: some View {
+    let limits = source.card.limits
+    let primary = limits.quotaRings(now: now)
+    let windows = primary.isEmpty ? limits.filter { $0.usedPercent != nil }.map { QuotaWindow($0, now: now) } : primary
+    if !windows.isEmpty {
+      HStack(spacing: 12) {
+        ZStack {
+          ForEach(Array(windows.prefix(3).enumerated()), id: \.offset) { index, window in
+            QuotaRing(
+              progress: Double(mode.showsRemaining ? 100 - window.percent : window.percent) / 100,
+              elapsed: window.passed ?? 0, ink: Palette.quota(window.tone), weight: 5
+            ).padding(CGFloat(index) * 7)
+          }
+        }.frame(width: 62, height: 62)
+        VStack(alignment: .leading) {
+          Text(verbatim: source.card.title).font(.headline)
+          ForEach(windows.prefix(3)) { window in
+            HStack {
+              Text(verbatim: QuotaWindowRow.name(window.limit)).font(Typography.facts)
+              Spacer()
+              UsageNumber.text(String(mode.showsRemaining ? 100 - window.percent : window.percent) + "%", 14)
+            }.lineLimit(1).minimumScaleFactor(0.65)
+          }
+        }
+      }.padding(14).usageSurface(18)
+    }
   }
 }

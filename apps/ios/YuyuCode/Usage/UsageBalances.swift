@@ -270,8 +270,8 @@ private struct UsageBalanceCard: View {
       Task {
         guard let id = item.provider.presetId,
           let state = try? await item.host.client.providerPresets(),
-          let link = state.presets.first(where: { $0.id == id })?.keyUrl,
-          let url = URL(string: link), url.scheme == "https"
+          let link = state.presets.first(where: { $0.id == id })?.dashboardUrl,
+          let url = URL(string: link), url.scheme == "https", url.host != nil, url.user == nil, url.password == nil
         else { settings(); return }
         openURL(url)
       }

@@ -414,6 +414,7 @@ public struct ProviderPreset: Codable, Hashable, Sendable, Identifiable {
   public var zhDescription: String?
   public var currency: String?
   public var keyUrl: String?
+  public var dashboardUrl: String?
   public var isCodingPlan: Bool?
   public var modelKeywords: [String]?
   public var endpoints: ProviderEndpoints
@@ -449,7 +450,7 @@ public struct ProviderPreset: Codable, Hashable, Sendable, Identifiable {
   }
 
   private enum CodingKeys: String, CodingKey {
-    case id, name, zhName, icon, category, description, zhDescription, currency, keyUrl, isCodingPlan
+    case id, name, zhName, icon, category, description, zhDescription, currency, keyUrl, dashboardUrl, isCodingPlan
     case modelKeywords, endpoints, authKind, headers, balance, models
   }
 
@@ -463,6 +464,7 @@ public struct ProviderPreset: Codable, Hashable, Sendable, Identifiable {
     description = try c.decodeIfPresent(String.self, forKey: .description)
     zhDescription = try c.decodeIfPresent(String.self, forKey: .zhDescription)
     currency = try c.decodeIfPresent(String.self, forKey: .currency)
+    dashboardUrl = try c.decodeIfPresent(String.self, forKey: .dashboardUrl)
     keyUrl = try c.decodeIfPresent(String.self, forKey: .keyUrl)
     isCodingPlan = try c.decodeIfPresent(Bool.self, forKey: .isCodingPlan)
     modelKeywords = try c.decodeIfPresent([String].self, forKey: .modelKeywords)

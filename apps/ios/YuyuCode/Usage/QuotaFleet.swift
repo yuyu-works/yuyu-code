@@ -41,8 +41,12 @@ struct QuotaFleet {
     }
   }
 
+  static func key(_ group: UsagePageRules.Agent) -> String {
+    group.agent.map { "agent/" + $0 } ?? "other"
+  }
+
   static func name(_ group: UsagePageRules.Agent, _ names: UsageNames) -> String {
-    if let key = group.agent { return names.hosts.first?.agentName(key) ?? key }
+    if let key = group.agent { return names.hosts.first?.harnessName(key) ?? key }
     return String(localized: "\(group.kinds ?? 0) other agents", table: "Yuyu")
   }
 
@@ -154,14 +158,14 @@ private struct FleetPaint: View, Equatable {
   let cells: [[QuotaFleet.Cell]]
   let geometry: FleetGeometry
   let kind: String
-  let group: String?
+  let selectedGroup: Int?
 
   var body: some View {
     Canvas { context, _ in
       for (g, row) in cells.enumerated() {
         for (index, cell) in row.enumerated() {
           let rect = geometry.rect(g, index, count: row.count)
-          let dim = (kind != "all" && kind != cell.kind) || (group != nil && group != row.first?.id)
+          let dim = (kind != "all" && kind != cell.kind) || (selectedGroup != nil && selectedGroup != g)
           let ink = cell.ink.opacity(dim ? 0.18 : 1)
           if geometry.fit == nil {
             context.fill(Path(rect), with: .color(ink))
@@ -186,14 +190,16 @@ struct FleetSummary: View {
   let now: Double
   let show: (String) -> Void
   @State private var width: CGFloat = 340
+  @AppStorage(PlanLimitDisplayMode.storageKey) private var mode = PlanLimitDisplayMode.used
   @State private var hit: FleetGeometry.Hit?
 
   var body: some View {
+    let selected = filter.group.flatMap { key in fleet.groups.firstIndex { QuotaFleet.key($0) == key } }
     let geometry = FleetGeometry(counts: fleet.groups.map(\.count), width: width)
     VStack(alignment: .leading, spacing: 0) {
       heading.frame(minHeight: 58, alignment: .leading)
       ZStack(alignment: .topLeading) {
-        FleetPaint(cells: fleet.cells, geometry: geometry, kind: filter.kind, group: filter.group).equatable()
+        FleetPaint(cells: fleet.cells, geometry: geometry, kind: filter.kind, selectedGroup: selected).equatable()
         ForEach(fleet.groups.indices, id: \.self) { index in
           header(fleet.groups[index]).offset(y: geometry.offsets[index])
         }
@@ -223,7 +229,9 @@ struct FleetSummary: View {
   @ViewBuilder private var heading: some View {
     if let hit, let card = fleet.byID[hit.id] {
       Text(verbatim: card.name).font(.headline).lineLimit(1).truncationMode(.middle)
-      Text(verbatim: card.fleetStatus(now)).font(Typography.facts).foregroundStyle(Palette.ink2).lineLimit(1)
+      Text(verbatim: card.fleetStatus(now, left: mode.showsRemaining)).font(Typography.facts).foregroundStyle(
+        Palette.ink2
+      ).lineLimit(1)
     } else {
       let ready = fleet.counts["ok", default: 0] + fleet.counts["early", default: 0]
       Text("\(UsageNumber.text(String(ready), 27)) accounts ready", tableName: "Yuyu")

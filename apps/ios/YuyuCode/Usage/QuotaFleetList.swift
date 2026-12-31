@@ -35,7 +35,7 @@ struct FleetList: View {
   private var rows: [QuotaCard] {
     var rows = sort == .risk ? fleet.ordered : sorted
     if filter.kind != "all" { rows = rows.filter { $0.account.kind == filter.kind } }
-    if let key = filter.group, let group = fleet.groups.first(where: { $0.ids.first == key }) {
+    if let key = filter.group, let group = fleet.groups.first(where: { QuotaFleet.key($0) == key }) {
       let members = Set(group.ids)
       rows = rows.filter { members.contains($0.id) }
     }
@@ -81,7 +81,7 @@ struct FleetList: View {
             if number > 0 {
               Button {
                 filter.kind = "ok"
-                filter.group = group.ids.first
+                filter.group = QuotaFleet.key(group)
               } label: {
                 HStack {
                   if let key = group.agent { AgentMark(key, size: 21) }
@@ -141,7 +141,7 @@ private struct FleetAccount: View, Equatable {
                 .foregroundStyle(card.risk == .other ? Palette.ink3 : Palette.usageWarn).font(Typography.facts)
             }
             Spacer(minLength: 0)
-            if card.risk == .other {
+            if !card.blocked {
               VStack(alignment: .trailing, spacing: 3) {
                 if let tight = card.account.fullest {
                   UsageNumber.text(String(mode.showsRemaining ? 100 - tight.percent : tight.percent) + "%", 16)
@@ -156,7 +156,7 @@ private struct FleetAccount: View, Equatable {
             }
           }.frame(minHeight: 50).contentShape(Rectangle())
         }.buttonStyle(.plain)
-        if card.risk != .other { QuotaAttention(card: card, compact: true) }
+        if card.blocked { QuotaAttention(card: card, compact: true) }
       }
       if let failure = card.card.failure, !card.blocked {
         QuotaFailureRow(failure: failure, card: card, now: now, retry: retry, compact: true)
