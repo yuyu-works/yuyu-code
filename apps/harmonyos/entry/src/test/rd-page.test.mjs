@@ -1180,3 +1180,22 @@ test('desktop notices distinguish display sleep, no active display, screen lock 
     assert.ok(!textOn(f.stage).includes(expected.screen_locked));
   }
 });
+
+test('connection details show an em dash instead of 0 ms when latency has not been measured', () => {
+  const f = desktop();
+  f.live({ route: 'direct', rtt: 0, fps: 60 });
+  f.see().controls.onPanel();
+  const initial = f.see().panel;
+  assert.equal(initial.connection, 'Direct  ·  60 FPS');
+  assert.deepEqual(initial.facts.find(item => item.label === 'Latency'), { label: 'Latency', value: '—' });
+  assert.doesNotMatch(textOn(f.stage), /0 ms/);
+
+  f.stage.language = 'zh-CN';
+  assert.deepEqual(f.see().panel.facts.find(item => item.label === '延迟'), { label: '延迟', value: '—' });
+
+  f.live({ route: 'direct', rtt: 38, fps: 60 });
+  f.stage.language = 'en';
+  const measured = f.see().panel;
+  assert.equal(measured.connection, 'Direct  ·  38 ms  ·  60 FPS');
+  assert.deepEqual(measured.facts.find(item => item.label === 'Latency'), { label: 'Latency', value: '38 ms' });
+});

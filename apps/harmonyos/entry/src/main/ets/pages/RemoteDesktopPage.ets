@@ -703,11 +703,16 @@ struct DesktopStage {
     return this.info.operator ? this.copy().operator : '';
   }
 
+  private rttLabel(): string {
+    return this.info.rtt > 0 ? this.info.rtt + ' ms' : '';
+  }
+
   private connection(): string {
     if (this.info.phase !== 'live' || this.info.askingHost) return this.waiting();
     const parts: string[] = [];
     if (this.route()) parts.push(this.route());
-    if (this.info.rtt) parts.push(this.info.rtt + ' ms');
+    const rtt = this.rttLabel();
+    if (rtt) parts.push(rtt);
     parts.push(this.info.fps + ' FPS');
     return parts.join('  ·  ');
   }
@@ -717,7 +722,7 @@ struct DesktopStage {
     const copy = this.copy();
     return [
       { label: copy.codec, value: this.info.codec + '   ' + this.videoSize.width + ' × ' + this.videoSize.height },
-      { label: copy.latency, value: this.info.rtt + ' ms' },
+      { label: copy.latency, value: this.rttLabel() || '—' },
       { label: copy.frames, value: this.info.fps + ' FPS' },
       { label: copy.speed, value: (this.info.bitrate / 1000000).toFixed(1) + ' Mbps' },
       { label: copy.dropped, value: this.info.dropped.toString() },
