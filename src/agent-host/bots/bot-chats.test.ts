@@ -2619,7 +2619,10 @@ describe('BotManager chats', () => {
 
     it('lights up for replies in either chat while the other is shown', async () => {
       const { manager, bot, main, other, reply } = await twoChats()
-      for (const [shown, background] of [[main, other], [other, main]] as const) {
+      for (const [shown, background] of [
+        [main, other],
+        [other, main],
+      ] as const) {
         await manager.show(bot.id, 'port', shown)
         expect((await manager.get(bot.id)).unread).toBe(false)
         await reply(background)
@@ -2639,14 +2642,17 @@ describe('BotManager chats', () => {
       expect((await manager.get(bot.id)).unread).toBe(false)
     })
 
-    it.each(['archiveChat', 'deleteChat'] as const)('recomputes the badge on %s', async (action) => {
-      const { manager, bot, main, other, chatId, reply } = await twoChats()
-      await reply(other)
-      expect((await manager.get(bot.id)).unread).toBe(true)
-      expect((await manager[action](bot.id, chatId)).unread).toBe(false)
-      await reply(main)
-      expect((await manager.get(bot.id)).unread).toBe(true)
-    })
+    it.each(['archiveChat', 'deleteChat'] as const)(
+      'recomputes the badge on %s',
+      async (action) => {
+        const { manager, bot, main, other, chatId, reply } = await twoChats()
+        await reply(other)
+        expect((await manager.get(bot.id)).unread).toBe(true)
+        expect((await manager[action](bot.id, chatId)).unread).toBe(false)
+        await reply(main)
+        expect((await manager.get(bot.id)).unread).toBe(true)
+      },
+    )
   })
 
   it('marks only the explicitly viewed archived chat as read', async () => {

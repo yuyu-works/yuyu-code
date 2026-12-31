@@ -1,6 +1,7 @@
 import { CLOUD_SYNC, HOSTED_TEAMS, TEAM_INSTANCES, TEAM_TASKS } from '@shared/yuyu/features'
 import type { HostEvent, SessionSummary } from '@shared/agent-host'
 import { hasValidAgentId, type AgentId } from '@shared/agents'
+import { botChatCount } from '@shared/bot-paging'
 import {
   FrontBotTracker,
   FrontSessionsTracker,
@@ -1195,7 +1196,9 @@ function showFront(again = false): void {
       }
     },
   })
-  const botUnreadWhileShown = activeBotId !== null && activeBot?.unread === true
+  // A sibling, even one outside the loaded page, may own the Bot's unread badge.
+  const onlyChat = activeBot !== undefined && botChatCount(activeBot, 'open') <= 1
+  const botUnreadWhileShown = onlyChat && activeBot.unread === true
   frontBot.sync({
     hostId: botHome,
     botId: activeBotId,
@@ -1205,7 +1208,7 @@ function showFront(again = false): void {
     // `sessions.show` tells which chat was opened.
     send: (targetHost, params) => hostAt(targetHost, 'bots.show', { ...params, opened: false }),
     onClearUnread: () => {
-      if (activeBotId !== null) {
+      if (activeBotId !== null && onlyChat) {
         botsState.clearUnreadLocal(activeBotId)
       }
       if (activeBotId !== null && botMainSessionId !== null) {

@@ -106,6 +106,19 @@ const changeDraft = (change: () => void) =>
 const write = (id: string, text: string) => changeDraft(() => writeDraft(id, text))
 
 describe("a Bot's chat rows", () => {
+  it('keeps the Bot badge visible for another chat while this Bot is open', async () => {
+    useViewStore.setState({ main: { kind: 'bot', botId: BOT_ID } as never })
+    useBotsStore.setState({ chatShown: { [BOT_ID]: 'main' } })
+    patchBot({ unread: true })
+    const { botRow } = await mount()
+    const unread = () => botRow().querySelector('.kettu-bot-row__sub[data-unread]')
+    expect(unread()).not.toBeNull()
+    act(() => patchBot({ unread: false }))
+    expect(unread()).toBeNull()
+    act(() => patchBot({ unread: true, chats: [chat('main', 'bot-main', 'main')] }))
+    expect(unread()).toBeNull()
+  })
+
   it('show the sub-agent badge, which the folded Bot adds up (#10150)', async () => {
     const helper = { origin: 'subagent', status: 'running' } as const
     setSession('a1', { ...helper, parentId: 'other', bot: undefined })

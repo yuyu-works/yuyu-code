@@ -10707,6 +10707,12 @@ export class SessionManager {
     return record !== undefined && this.markedUnread(record)
   }
 
+  isSessionUnread(sessionId: string): boolean {
+    const live = this.live.get(sessionId)
+    const record = live?.record ?? this.records.get(sessionId)
+    return !!record && !this.isArchived(record) && this.isUnread(record, live)
+  }
+
   /** Returns whether a local session currently has an active turn running. */
   isSessionWorking(sessionId: string): boolean {
     const live = this.live.get(sessionId)

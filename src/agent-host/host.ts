@@ -5380,6 +5380,7 @@ export class AgentHost {
         },
         isSessionRunning: (sessionId) => this.sessions.isSessionWorking(sessionId),
         isMarkedUnread: (sessionId) => this.sessions.isMarkedUnread(sessionId),
+        isChatUnread: (sessionId) => this.sessions.isSessionUnread(sessionId),
         workActivity: (sessionId) => this.sessions.workActivity(sessionId),
         sessionHoldReason: (sessionId) => this.sessions.sessionHoldReason(sessionId),
         isSessionWaiting: (sessionId) => this.sessions.isSessionWaiting(sessionId),
