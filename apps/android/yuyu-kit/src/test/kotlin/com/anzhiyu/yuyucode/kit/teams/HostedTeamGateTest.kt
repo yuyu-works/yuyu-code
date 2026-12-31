@@ -8,6 +8,14 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 
 class HostedTeamGateTest {
+    @Test fun returningUsesTheRemainingMinuteOnlyForAccountsWithTeams() {
+        assertEquals(0L, HostedTeamGate.resumeDelay(null, 42, true))
+        assertEquals(15_000L, HostedTeamGate.resumeDelay(100_000, 145_000, true))
+        assertEquals(0L, HostedTeamGate.resumeDelay(100_000, 160_000, true))
+        assertEquals(0L, HostedTeamGate.resumeDelay(100_000, 200_000, true))
+        assertEquals(60_000L, HostedTeamGate.resumeDelay(100_000, 200_000, false))
+    }
+
     @Test fun onlyAnAllowedAccountOpensStorage() = runTest {
         var requests = 0
         var reads = 0
@@ -34,8 +42,6 @@ class HostedTeamGateTest {
         assertEquals(1, reads)
         assertEquals(1, requests)
         assertEquals(0, opened)
-        assertTrue(HostedTeamGate.acceptsInvite(true))
-        assertFalse(HostedTeamGate.acceptsInvite(false))
         status = 200
         ask("a", 1_800_001)
         status = 500

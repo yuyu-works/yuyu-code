@@ -78,6 +78,7 @@ import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import com.anzhiyu.yuyucode.kit.account.AccountStatus
 import com.anzhiyu.yuyucode.kit.instance.InstanceOrigin
 import com.anzhiyu.yuyucode.kit.instance.ServerInstance
+import com.anzhiyu.yuyucode.kit.teams.HostedTeamGate
 import com.anzhiyu.yuyucode.kit.teams.InviteAnswer
 import com.anzhiyu.yuyucode.kit.teams.InvitePreview
 import com.anzhiyu.yuyucode.kit.teams.InvitedTo
@@ -130,8 +131,7 @@ internal fun JoinTeamScreen(
     val named = invitation?.let { ui.serverNamedBy(it, isSignedIn = account is AccountStatus.SignedIn) }
     val server = when {
         YuyuBrand.TEAM_INSTANCES -> named ?: ui.usableServers.firstOrNull { it.key == open.server }
-        invitation?.to == InvitedTo.Unsaid -> ui.activeInstance
-        else -> named?.takeIf { it.isOfficial }
+        else -> invitation?.let { HostedTeamGate.inviteServer(it, ui.activeInstance) }
     }
     val progress = invitationProgress(app)
     val leave = {
@@ -872,7 +872,6 @@ private fun JoinTrouble(
 
 private fun closeButton(place: JoinPlace) = TeamPageButton(YuyuStrings.t("Close"), onClick = place.onLeave)
 
-/** One thing about the invitation, with [heading] and [text] in English. */
 @Composable
 private fun UnsupportedInvite(place: JoinPlace) {
     JoinNotice(
@@ -881,6 +880,7 @@ private fun UnsupportedInvite(place: JoinPlace) {
     )
 }
 
+/** One thing about the invitation, with [heading] and [text] in English. */
 @Composable
 private fun JoinNotice(
     place: JoinPlace,

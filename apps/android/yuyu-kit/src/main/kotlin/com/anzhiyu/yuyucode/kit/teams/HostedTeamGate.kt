@@ -3,6 +3,7 @@ package com.anzhiyu.yuyucode.kit.teams
 import com.anzhiyu.yuyucode.kit.account.AccountHttpFetcher
 import com.anzhiyu.yuyucode.kit.account.AccountHttpResponse
 import com.anzhiyu.yuyucode.kit.account.YuyuAccount
+import com.anzhiyu.yuyucode.kit.instance.ServerInstance
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import java.util.concurrent.atomic.AtomicReference
 
@@ -49,6 +50,17 @@ class HostedTeamGate {
     }
 
     companion object {
-        fun acceptsInvite(signedIn: Boolean) = YuyuBrand.HOSTED_TEAMS && signedIn
+        fun acceptsInvite(signedIn: Boolean, isLink: Boolean) = YuyuBrand.HOSTED_TEAMS && (signedIn || isLink)
+
+        /** Native links name a server by ID. The official service verifies that ID after sign-in. */
+        fun inviteServer(invitation: TeamInvitation, active: ServerInstance): ServerInstance? =
+            active.takeIf { it.isOfficial && (invitation.to !is InvitedTo.Address || invitation.isFrom(it)) }
+
+        fun resumeDelay(last: Long?, now: Long, hasTeams: Boolean): Long {
+            if (last == null) return 0L
+            val elapsed = now - last
+            if (!hasTeams) return if (elapsed < 1_800_000L) 60_000L else 0L
+            return (60_000L - elapsed).coerceAtLeast(0L)
+        }
     }
 }

@@ -482,7 +482,9 @@ class AppModel(val context: Context) {
     internal val hostedTeams = HostedTeams(scope, prefs, instanceManager, teams).also { instanceManager.hostedTeams = it }
     internal val teamsVisible get() = YuyuBrand.TEAM_INSTANCES || hostedTeams.visible
     internal val acceptsTeamInvite get() = YuyuBrand.TEAM_INSTANCES ||
-        HostedTeamGate.acceptsInvite(account.status.value is AccountStatus.SignedIn)
+        HostedTeamGate.acceptsInvite(account.status.value is AccountStatus.SignedIn, teams.invitation.isLink)
+
+    private val acceptsTeamLink get() = YuyuBrand.TEAM_INSTANCES || YuyuBrand.HOSTED_TEAMS
 
     val secureStore: AndroidSecureStore get() = activeScope.secureStore
     /** Device-only Volcengine credentials. This value is never part of AppUiState or sync. */
@@ -2496,7 +2498,7 @@ class AppModel(val context: Context) {
         return true
     }
 
-    private fun isInviteLink(text: String) = "://" in text && acceptsTeamInvite && TeamInvitation.of(text) != null
+    private fun isInviteLink(text: String) = "://" in text && acceptsTeamLink && TeamInvitation.of(text) != null
 
     internal fun isApprovalCode(text: String): Boolean = approvalCode(text) != null || isInviteLink(text)
 
@@ -3803,7 +3805,7 @@ class AppModel(val context: Context) {
         }
         val isInvitation = uri.scheme.equals(YuyuBrand.URL_SCHEME, ignoreCase = true) && uri.host == "team" &&
             uri.pathSegments.firstOrNull() == "invite"
-        if (acceptsTeamInvite && (isInvitation || isInviteLink(uri.toString()))) {
+        if (acceptsTeamLink && ((isInvitation && YuyuBrand.TEAM_INSTANCES) || isInviteLink(uri.toString()))) {
             // Opened from the recent apps, the same link comes once more.
             if (!fromHistory) openInvitation(uri.toString())
             return

@@ -338,9 +338,9 @@ class InstanceManager(
         }.getOrDefault(emptyList())
     }
 
-    /** The teams on [server], in use or not. Null without teams, and while the saved servers are lost. */
     internal var hostedTeams: HostedTeams? = null
 
+    /** The teams on [server], in use or not. Null without teams, and while the saved servers are lost. */
     fun teamsOf(server: ServerInstance): ServerTeams? {
         if (server.isRecoveryBlocked) return null
         if (!hasTeams) return hostedTeams?.takeIf { server.isOfficial && it.visible }?.active

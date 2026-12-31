@@ -240,9 +240,9 @@ internal class AppTeams(
         }
     }
 
-    /** Lets go of what was about the teams of another server or account. */
     fun detachHosted() = turnTo(null)
 
+    /** Lets go of what was about the teams of another server or account. */
     private fun turnTo(directory: TeamDirectory?) {
         if (current === directory) return
         current = directory
@@ -536,12 +536,12 @@ internal class AppTeams(
         for (kind in listOf(TeamTask.Kind.JOIN, TeamTask.Kind.TURN_DOWN)) work.end(TeamTask(kind, team))
     }
 
-    /** The text of a resource, or null when it is not on this phone. */
     fun canCopy(view: TeamView, resource: TeamResourceView, fromProject: String?): Boolean {
         val current = directory?.state?.value?.teams?.firstOrNull { it.id == view.id } ?: return false
         return current === view && current.canCopy(resource, fromProject)
     }
 
+    /** The text of a resource, or null when it is not on this phone. */
     suspend fun text(team: String, resource: TeamResourceView): String? = directory?.text(team, resource)
 
     private val directory: TeamDirectory? get() = inUse()?.directory?.value

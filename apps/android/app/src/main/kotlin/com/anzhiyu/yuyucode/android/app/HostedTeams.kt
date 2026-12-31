@@ -149,14 +149,15 @@ internal class HostedTeams(
     private fun startPolling() {
         if (poll != null) return
         poll = scope.launch {
-            var last = 0L
+            var timed = false
             teams.reads.repeatWhileActive {
-                // Resume the normal minute poll without adding a request for every short foreground.
-                if (last != 0L && SystemClock.elapsedRealtime() - last < 1_800_000L) delay(60_000L)
+                val directory = active?.directory?.value ?: return@repeatWhileActive
+                // The directory also knows about manual refreshes between polls.
+                if (timed) delay(directory.hostedResumeDelay())
                 while (true) {
-                    val timed = last != 0L
-                    last = SystemClock.elapsedRealtime()
-                    teams.reads.read(timed)
+                    val isTimed = timed
+                    timed = true
+                    teams.reads.read(isTimed)
                     delay(60_000L)
                 }
             }
