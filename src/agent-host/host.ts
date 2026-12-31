@@ -13710,7 +13710,8 @@ export class AgentHost {
       'workflows.undoApprove': ({ workflowId, copyId }) =>
         this.workflowLibrary.undoApprove(workflowId, copyId),
       'workflows.remove': ({ workflowId }) => this.workflowLibrary.remove(workflowId),
-      'workflows.removeBroken': (params) => this.workflowLibrary.removeBroken(params),
+      'workflows.removeBroken': ({ workflowId, file, hash }) =>
+        this.workflowLibrary.removeBroken(workflowId, file, hash),
       'workflows.suggestions': ({ sessionId }) => this.workflowSuggestions.forSession(sessionId),
       'workflows.suggestionFile': async ({ id }) => ({
         text: await this.workflowSuggestions.file(id),
