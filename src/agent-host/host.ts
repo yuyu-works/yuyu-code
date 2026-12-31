@@ -11756,12 +11756,21 @@ export class AgentHost {
           [
             'closing the thread database',
             async () => {
-              // Again, for an edit that came in while the artifact service stopped.
-              await runQuitStage(
-                [['saving the last artifact edits', () => this.artifacts.flush()]],
-                LAST_EDITS_MS,
-                log,
-              )
+              // Bot storage still uses the thread worker after a slow bot.json write.
+              // Leave at least a quarter of this stage for the database close.
+              await Promise.all([
+                runQuitStage(
+                  [['saving the last Bot changes', () => botsSaved]],
+                  (QUIT_LIMITS.saveMs * 3) / 4,
+                  log,
+                ),
+                // Again, for an edit that came in while the artifact service stopped.
+                runQuitStage(
+                  [['saving the last artifact edits', () => this.artifacts.flush()]],
+                  LAST_EDITS_MS,
+                  log,
+                ),
+              ])
               this.artifacts.canvases.dropAll()
               await this.threads?.close()
             },
@@ -11792,7 +11801,11 @@ export class AgentHost {
         log,
       )
       await runQuitStage(
-        [...this.stateFiles(), ['closing the process record', () => this.trees.close()]],
+        [
+          ...this.stateFiles(),
+          ['finishing Bot writes', () => botsSaved],
+          ['closing the process record', () => this.trees.close()],
+        ],
         QUIT_LIMITS.finishMs,
         log,
       )

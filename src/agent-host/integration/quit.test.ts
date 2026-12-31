@@ -2,6 +2,7 @@
 // stays inside the time main and the daemon give it, whatever does not answer.
 
 import { statSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { STOP_TIMEOUT_MS } from '@shared/host-stop'
@@ -198,6 +199,51 @@ it.each(['quit', 'update restart'] as const)(
     expect(sessions.find((session) => session.id === id)?.interrupted).toBeTruthy()
   },
 )
+
+it('finishes a slow Bot settings write before closing the thread database', async () => {
+  const dir = await tempFolder('kettu-quit-')
+  const host = await startTestHost({ userDataPath: dir })
+  hosts.push(host)
+  const { bots, projects, threads } = host.host
+  const { id } = await host.connect().request('bots.create', {
+    name: 'Writer',
+    handle: 'writer',
+    agentId: 'fake-agent',
+    grants: [],
+  })
+
+  // Hold the file past the first quit stage, until the state files start to flush.
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const files = bots['storage'].settingsFiles
+  const write = files.write.bind(files)
+  const written = vi.fn()
+  vi.spyOn(files, 'write').mockImplementationOnce(async (...args) => {
+    entered.resolve()
+    await release.promise
+    await write(...args)
+    written()
+  })
+  const flush = projects.flush.bind(projects)
+  vi.spyOn(projects, 'flush').mockImplementationOnce(async () => {
+    await flush()
+    release.resolve()
+  })
+  const close = vi.spyOn(threads!, 'close')
+  const change = bots.dismissIdle([id])
+  try {
+    await entered.promise
+    await host.stop()
+    expect(close).toHaveBeenCalledOnce()
+    expect(written).toHaveBeenCalledBefore(close)
+  } finally {
+    release.resolve()
+    await change
+    await bots.dispose()
+  }
+  const file = path.join(dir, 'bots', id, 'bot.json')
+  expect(JSON.parse(await readFile(file, 'utf8')).idleDismissedAt).toBeGreaterThan(0)
+})
 
 it('has limits that add up to less than the host is given', () => {
   const longest = Object.values(QUIT_LIMITS).reduce((sum, ms) => sum + ms, 0)
