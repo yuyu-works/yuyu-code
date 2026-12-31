@@ -419,6 +419,14 @@
     --k-u-side: 24px;
   }
 }
+.k-u-tile__num > span:not(.k-u-tile__word),
+.k-u-tile__foot b,
+.k-u-ring__dial[data-more],
+.k-u-ring > b,
+.k-u-wins > b {
+  font-family: Outfit, var(--face-system);
+  letter-spacing: -0.015em;
+}
 .k-u-tile__num > span {
   min-width: 0;
   overflow: hidden;
