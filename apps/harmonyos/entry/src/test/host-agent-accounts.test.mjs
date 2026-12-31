@@ -1157,3 +1157,120 @@ test('new session follows host lastUsedAgent when defaultAgentUnset is last with
   assert.equal(page.agentId, A);
   assert.equal(store.configuredStartAgentId('h1'), '');
 });
+
+test('shared and ordinary new session pages sync lastUsedAgent through workflowListChanged while keeping manual, draft, and role guards', async () => {
+  const shownAgent = (page) => (page.accountUnavailable() ? '' : page.agentId);
+  async function setup(share) {
+    const mac = await paired();
+    mac.settings = {
+      general: { defaultAgent: null, defaultAgentUnset: 'last', lastUsedAgent: B },
+      disabledAgents: [],
+      agentOrder: [A, B, C],
+    };
+    mac.store.hostSettingsByHost = {};
+    const page = await openComposer(mac, share);
+    page.onCreated = () => {};
+    if (share) {
+      const key = mac.store.newDraftKey('item');
+      mac.store.setDraft(key, page.prompt);
+      mac.store.changeDraft(key, { sharedFileIds: [], attachmentHost: 'h1' });
+      mac.store.persistDraft = async () => true;
+      page.keepOptions();
+    }
+    return { mac, page };
+  }
+
+  for (const kind of ['ordinary', 'automatic-share', 'manual-share']) {
+    const share = kind === 'ordinary' ? undefined : kind === 'automatic-share' ? {} : { agentId: B, agentAccountId: B };
+    const { mac, page } = await setup(share);
+    assert.equal(shownAgent(page), B, kind);
+    assert.equal(page.preparedId, 'held-' + B, kind);
+
+    mac.settings.general.lastUsedAgent = C;
+    mac.push();
+    page.workflowListChanged();
+    await turn();
+
+    const expected = kind === 'manual-share' ? B : C;
+    assert.equal(shownAgent(page), expected, kind);
+    assert.equal(page.preparedId, 'held-' + expected, kind);
+
+    const beforeCreate = mac.calls.length;
+    await page.start();
+    const created = mac.calls.slice(beforeCreate).filter(([m]) => m === 'sessions.create');
+    assert.deepEqual(created.map(([, params]) => [params.agentId, params.preparedId]), [[expected, 'held-' + expected]], kind);
+  }
+
+  // A shared draft with a stale picked login stays blocked across workflowListChanged.
+  {
+    const { mac, page } = await setup({ agentId: B, agentAccountId: 'previous-login' });
+    assert.equal(page.accountUnavailable(), true);
+    assert.equal(page.preparedId, '');
+    mac.settings.general.lastUsedAgent = C;
+    mac.push();
+    page.workflowListChanged();
+    await turn();
+    assert.equal(page.agentId, B);
+    assert.equal(page.accountUnavailable(), true);
+    assert.equal(page.preparedId, '');
+    const beforeCreate = mac.calls.length;
+    await page.start();
+    assert.deepEqual(mac.calls.slice(beforeCreate).filter(([m]) => m === 'sessions.create'), []);
+  }
+
+  // An active role on an automatic share page is preserved across workflowListChanged.
+  {
+    const { mac, page } = await setup({});
+    page.selectedRole = { ref: 'r1', name: 'Role', source: 'user', body: '', suggests: {} };
+    mac.settings.general.lastUsedAgent = C;
+    mac.push();
+    page.workflowListChanged();
+    await turn();
+    assert.equal(shownAgent(page), B);
+    assert.equal(page.preparedId, 'held-' + B);
+  }
+});
+
+test('submitting right after a lastUsedAgent push updates the page and aborts instead of creating with an unseen account', async () => {
+  const shownAgent = (page) => (page.accountUnavailable() ? '' : page.agentId);
+  for (const share of [undefined, {}]) {
+    const label = share ? 'automatic-share' : 'ordinary';
+    const mac = await paired();
+    mac.settings = {
+      general: { defaultAgent: null, defaultAgentUnset: 'last', lastUsedAgent: B },
+      disabledAgents: [],
+      agentOrder: [A, B, C],
+    };
+    mac.store.hostSettingsByHost = {};
+    const page = await openComposer(mac, share);
+    page.onCreated = () => {};
+    if (share) {
+      const key = mac.store.newDraftKey('item');
+      mac.store.setDraft(key, page.prompt);
+      mac.store.changeDraft(key, { sharedFileIds: [], attachmentHost: 'h1' });
+      mac.store.persistDraft = async () => true;
+      page.keepOptions();
+    }
+    assert.equal(shownAgent(page), B, label);
+    assert.equal(page.preparedId, 'held-' + B, label);
+
+    // Settings push lands right before submit, before the watcher has synced the page.
+    mac.settings.general.lastUsedAgent = C;
+    mac.push();
+    const beforeFirstTap = mac.calls.length;
+    await page.start();
+    await turn();
+
+    assert.deepEqual(mac.calls.slice(beforeFirstTap).filter(([m]) => m === 'sessions.create'), [], label);
+    assert.equal(shownAgent(page), C, label);
+    assert.equal(page.preparedId, 'held-' + C, label);
+    assert.equal(page.prompt, 'Test', label);
+    assert.equal(page.starting, false, label);
+
+    // Once the user sees C and taps send again, creation proceeds with C and its preparation.
+    const beforeSecondTap = mac.calls.length;
+    await page.start();
+    const created = mac.calls.slice(beforeSecondTap).filter(([m]) => m === 'sessions.create');
+    assert.deepEqual(created.map(([, params]) => [params.agentId, params.preparedId]), [[C, 'held-' + C]], label);
+  }
+});

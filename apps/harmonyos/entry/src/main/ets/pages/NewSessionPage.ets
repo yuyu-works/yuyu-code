@@ -1511,8 +1511,9 @@ export struct NewSessionPage {
       if (this.visible) this.restoreDraft();
       return;
     }
-    if (!this.optionsReady || this.shareId || !this.shareCurrent()) return;
+    if (!this.optionsReady || !this.shareCurrent()) return;
     if (this.visible) this.syncAgentsFromStore();
+    if (this.shareId) return;
     if (this.syncWorkflowOwner()) {
       this.restoreWorkflow();
       this.keepOptions();
@@ -1801,10 +1802,11 @@ export struct NewSessionPage {
         return;
       }
     }
+    const beforeAgent = this.agentId;
     this.syncAgentsFromStore();
     const host = this.host();
     const agent = this.agentId;
-    if (host === undefined || agent.length === 0 || this.accountUnavailable()) return;
+    if (host === undefined || agent.length === 0 || agent !== beforeAgent || this.accountUnavailable()) return;
     if (this.modeTab === 'workflow' ? !this.canStartWorkflow() : !this.canStartSession()) return;
     const trial = this.roleDraft?.trial;
     if (trial) trial.starting = true;
