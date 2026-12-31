@@ -294,6 +294,7 @@ export interface SyncApplyBatch {
     replaces?: boolean
   }>
   expectedPluginSecrets?: MarketKeyValues
+  expectedMemories?: ExportedSyncItems['memory']
   expectedRunningSend?: unknown
   pluginChoiceCurrent?: PluginVersionCheck
   providerKeyHolds?: Array<{ id: string; waiting: boolean }>
@@ -4392,6 +4393,7 @@ export class ConfigSyncManager {
     const result = await this.applyLocally({
       ...batch,
       settings: this.withClearedModes(before, incoming),
+      expectedMemories: before.exported.memory,
       expectedRunningSend: before.exported.settings['general.runningSend.choice'],
       upserts: batch.upserts.map((item) => {
         const entry = state.items[itemKey(item.domain, item.itemId)]
@@ -4417,6 +4419,8 @@ export class ConfigSyncManager {
       const key = itemKey(outcome.domain, outcome.itemId)
       const previous = incoming.touched.get(key)
       if (outcome.status === 'applied') continue
+      // Keep the remote deletion for conflict resolution against the new local read.
+      if (outcome.domain === 'memory' && outcome.reason === 'local_change') continue
       if (outcome.reason !== 'single_host_local_owner') {
         const isDue =
           projectDeletes.needsRetry(outcome) || outcome.reason === 'plugin_field_conflict'
@@ -4437,8 +4441,12 @@ export class ConfigSyncManager {
     const after = await this.readLocal(state)
     const outcomes = [...(result?.upserts ?? []), ...(result?.deletes ?? [])]
     for (const { domain, itemId, reason } of outcomes) {
-      if (domain !== 'skills' && domain !== 'mcp') continue
+      if (domain !== 'skills' && domain !== 'mcp' && domain !== 'memory') continue
       if (reason !== 'local_change' || after.gaps.has(domain, itemId)) continue
+      if (domain === 'memory') {
+        const write = writes.find((item) => item.domain === domain && item.itemId === itemId)
+        if (write && !this.settleOtherKey(round, after, incoming, writes, write)) continue
+      }
       const entry = state.items[itemKey(domain, itemId)]
       const here = exportedItem(after.exported, domain, itemId)
       if (entry) this.keepConcurrentChange(round, entry, here)

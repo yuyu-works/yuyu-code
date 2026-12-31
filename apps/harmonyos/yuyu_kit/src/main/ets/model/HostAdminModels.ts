@@ -5,6 +5,7 @@
 // Pure ArkTS-strict TypeScript (no any/unknown, no object spread).
 
 import { decodeBase64Url, encodeBase64Url } from '../crypto/BaseEncoding';
+import { isHostVersionKnownOlderThan, parseStableVersionParts } from '../yuyu/StableVersion';
 import type { RelayGroup, RelayRoutingMode } from '../protocol/ProtocolTypes';
 import { parseHttpOrigin, RELAY_URL, trustedRelay } from '../protocol/Relay';
 import { isValidPin, pinnedTarget } from '../protocol/RelayPin';
@@ -1581,8 +1582,15 @@ export type NotificationKindKey =
   | 'updates'
   | 'device';
 
+// Only the settings page supplies a version. Bulk changes and delivery use the reported choices.
+function canOfferPlanLimits(version?: string): boolean {
+  if (!version) return false;
+  const parts = parseStableVersionParts(version);
+  return parts !== null && parts.some(part => part > 0) && !isHostVersionKnownOlderThan(version, '0.2.14');
+}
+
 export function offeredNotificationKinds(
-  choices: HostNotificationChoices, includeExpiry: boolean = true,
+  choices: HostNotificationChoices, includeExpiry: boolean = true, settingsHostVersion?: string,
 ): NotificationKindKey[] {
   const list: NotificationKindKey[] = [];
   if (choices.permission !== undefined) list.push('permission');
@@ -1590,7 +1598,7 @@ export function offeredNotificationKinds(
   if (choices.errors !== undefined) list.push('errors');
   if (choices.routines !== undefined) list.push('routines');
   if (choices.tasks !== undefined) list.push('tasks');
-  if (choices.planLimits !== undefined) list.push('planLimits');
+  if (choices.planLimits !== undefined || canOfferPlanLimits(settingsHostVersion)) list.push('planLimits');
   if (includeExpiry && choices.subscriptionExpiry !== undefined) list.push('subscriptionExpiry');
   if (choices.updates !== undefined) list.push('updates');
   if (choices.device !== undefined) list.push('device');
@@ -1641,7 +1649,7 @@ export function notificationKindsPatch(
   let active = offered.filter((kind: NotificationKindKey): boolean => restore.includes(kind));
   if (active.length === 0) {
     active = offered.filter((kind: NotificationKindKey): boolean =>
-      peers.some((other: HostNotificationChoices): boolean => isNotificationKindEnabled(other, kind)));
+      kind !== 'planLimits' && peers.some((other: HostNotificationChoices): boolean => isNotificationKindEnabled(other, kind)));
   }
   if (active.length === 0) {
     active = offered.filter((kind: NotificationKindKey): boolean =>
@@ -1853,6 +1861,11 @@ export interface ProviderModel {
 }
 
 export interface ProviderBalance {
+  fetchedAt?: number;
+  limit?: number;
+  unlimited?: boolean;
+  toppedUp?: number;
+  granted?: number;
   amount?: number;
   currency?: string;
   total?: number;
@@ -1906,6 +1919,11 @@ export function consoleInText(name: string, language: string): string {
 }
 
 export interface HostModelProvider {
+  /** Only for matching synchronized copies in memory. */
+  last4?: string;
+  currency?: string;
+  balanceReader?: string;
+  isLocal?: boolean;
   id: string;
   icon?: string;
   name: string;

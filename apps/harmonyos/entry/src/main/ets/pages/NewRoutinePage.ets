@@ -57,9 +57,9 @@ export struct NewRoutinePage {
   @State timeLimitMinutes: number = 60;
   @State saving: boolean = false;
   @State errorText: string = '';
+  @State agentChanged: boolean = false;
   private copiedDraft?: RoutineDraft;
   private copiedHostId?: string;
-  private agentChanged: boolean = false;
   private scopeChanged: boolean = false;
 
   aboutToAppear(): void {
@@ -96,6 +96,14 @@ export struct NewRoutinePage {
     } else {
       this.agentId = defaultAgent;
     }
+  }
+
+  private followingBotName(): string {
+    const draft = this.copiedDraft;
+    if (!draft?.botId || draft.inheritBotAgent !== true || this.agentChanged || this.hostId !== this.copiedHostId) {
+      return '';
+    }
+    return this.store.botById(this.hostId, draft.botId)?.name.trim() || 'Bot';
   }
 
   /** The clock the routine will run by: a copy keeps the zone it was given, others go by the computer. */
@@ -274,10 +282,11 @@ export struct NewRoutinePage {
               projectPath: this.projectPath,
               agentId: this.agentId,
               options: this.options,
+              botName: this.followingBotName(),
               palette: this.palette,
               lang: this.lang,
               onChange: (sel: RoutineWhereSelection): void => {
-                if (sel.agentId !== this.agentId || sel.options !== this.options) this.agentChanged = true;
+                if (sel.runnerPicked) this.agentChanged = true;
                 this.hostId = sel.hostId;
                 this.projectPath = sel.projectPath;
                 this.agentId = sel.agentId;

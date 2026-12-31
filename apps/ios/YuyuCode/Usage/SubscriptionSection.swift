@@ -20,9 +20,9 @@ struct SubscriptionWords {
 
   var date: String {
     guard let date = plan.date else { return String(localized: "Set end date", table: "Yuyu") }
-    // Keep an upcoming monthly renewal compact even when it falls in January.
+    // Keep future subscription dates compact across a year boundary.
     let label: String
-    if let left, (0...31).contains(left), let day = SubscriptionDay.date(date.day) {
+    if let left, left >= 0, let day = SubscriptionDay.date(date.day) {
       label = day.formatted(.dateTime.month(.abbreviated).day())
     } else {
       label = Self.display(date.day)
@@ -118,7 +118,8 @@ struct SubscriptionSection: View {
   let host: HostModel
   let agent: AgentStatus
   let plan: AgentStatus.Subscription
-  var inDrawer = false
+  var overview: QuotaAccountInfo?
+  private var inDrawer: Bool { overview != nil }
   let changeAccount: () -> Void
   @Environment(AppModel.self) private var app
   @State private var editing = false
@@ -173,11 +174,40 @@ struct SubscriptionSection: View {
   }
 
   var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      if let overview {
+        summary(overview)
+        controls.padding(.horizontal, 16).quotaSurface()
+      } else {
+        controls
+      }
+    }
+    .font(Typography.scaled(16, relativeTo: .callout)).foregroundStyle(Palette.ink)
+    .multilineTextAlignment(.leading)
+    .drawer(isPresented: $editing) { editor }
+    .onDisappear { if !editing { operation?.cancel() } }
+  }
+
+  private func summary(_ info: QuotaAccountInfo) -> QuotaAccountInfo {
+    var info = info
+    if !stopped && !editable.isEmpty && !working { info.edit = edit }
+    return info
+  }
+
+  private func edit() {
+    selection = plan.date.flatMap { SubscriptionDay.date($0.day) } ?? .now
+    editing = true
+  }
+
+  private var controls: some View {
     VStack(alignment: .leading, spacing: 0) {
-      header.padding(.vertical, 14)
-        .background {
-          if inDrawer && stopped { Palette.dangerTint.padding(.horizontal, -14) }
-        }
+      if !inDrawer {
+        header.padding(.vertical, 14)
+      } else {
+        Text(verbatim: explanation).font(Typography.scaled(13, relativeTo: .footnote))
+          .foregroundStyle(Palette.ink3).padding(.vertical, 10)
+        if stopped { actions.padding(.bottom, 10).buttonStyle(QuotaPill()) }
+      }
       if stopped || soon {
         Divider()
         ViewThatFits(in: .horizontal) {
@@ -211,16 +241,14 @@ struct SubscriptionSection: View {
             }
             .buttonStyle(.quiet(.small, pill: true)).disabled(working || editable.isEmpty)
           }
-          Divider()
-          Button {
-            selection = plan.date.flatMap { SubscriptionDay.date($0.day) } ?? .now
-            editing = true
-          } label: {
-            row(Text(plan.date == nil ? "Set end date" : "Change date", tableName: "Yuyu"), .chevronRight)
+          if !inDrawer {
+            Divider()
+            Button(action: edit) {
+              row(Text(plan.date == nil ? "Set end date" : "Change date", tableName: "Yuyu"), .chevronRight)
+            }.buttonStyle(.plain).disabled(working || editable.isEmpty)
           }
-          .buttonStyle(.plain).disabled(working || editable.isEmpty)
         }
-        if let url = SubscriptionWebsite.url(for: agent.id) {
+        if !inDrawer, let url = SubscriptionWebsite.url(for: agent.id) {
           Divider()
           Link(destination: url) {
             row(Text("Manage subscription", tableName: "Yuyu"), .external)
@@ -229,10 +257,6 @@ struct SubscriptionSection: View {
       }
       if !editing { feedback }
     }
-    .font(Typography.scaled(16, relativeTo: .callout)).foregroundStyle(Palette.ink)
-    .multilineTextAlignment(.leading)
-    .drawer(isPresented: $editing) { editor }
-    .onDisappear { if !editing { operation?.cancel() } }
   }
 
   private func row(_ text: Text, _ icon: ImageResource) -> some View {
@@ -300,7 +324,7 @@ struct SubscriptionSection: View {
       Text("Recheck", tableName: "Yuyu")
     }
     .disabled(working || targets.isEmpty)
-    SubscriptionWebsite(agentId: agent.id)
+    if !inDrawer { SubscriptionWebsite(agentId: agent.id) }
   }
 
   @ViewBuilder private var impact: some View {
