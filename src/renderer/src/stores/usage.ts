@@ -713,6 +713,12 @@ function tileOf(
   today: number,
 ): Pick<UsageStore, 'tile' | 'tileMissing'> {
   const range = { from: addDays(today, 1 - TILE_SPARK_DAYS), to: addDays(today, 1) }
+  const { tile: shown, tileMissing: missing, hostFilter } = useUsageStore.getState()
+  const key = hostFilter ?? ALL_HOSTS
+  const waiting =
+    shown?.key === key && shown.scope === scope && shown.today === today
+      ? { tile: shown, tileMissing: missing }
+      : { tile: null, tileMissing: [] }
   const tileMissing: (string | null)[] = []
   const days: UsageSummary['days'] = []
   let read = 0
@@ -723,7 +729,7 @@ function tileOf(
     const online = reachable(host)
     if (online && !kept.days && kept.firstReadAt !== null) {
       // Selection can precede dispatch. Only the first request starts the clock.
-      if (kept.firstReadAt === undefined) return { tile: null, tileMissing: [] }
+      if (kept.firstReadAt === undefined) return waiting
       waitUntil = Math.max(waitUntil, kept.firstReadAt + FIRST_TILE_WAIT_MS)
     }
     if (!online || kept.confirmFrom !== undefined || !kept.days) tileMissing.push(host)
@@ -738,12 +744,12 @@ function tileOf(
         if (dayOf(Date.now()) === today) useUsageStore.setState(tileOf(hosts, scope, today))
       }, wait)
     }
-    return { tile: null, tileMissing: [] }
+    return waiting
   }
   // Empty answers cannot establish zero for a computer we have never read.
   if (!read || (read < hosts.length && !days.length)) return { tile: null, tileMissing }
   const tile = {
-    key: usageKey(hosts),
+    key,
     scope,
     today,
     ...usageTileStats(dayTotals({ days }, dayStarts(range), 'all'), today),

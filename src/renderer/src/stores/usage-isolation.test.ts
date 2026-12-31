@@ -911,6 +911,34 @@ describe('usage changes across computers', () => {
     expect(useUsageStore.getState()).toMatchObject({ tile: { todayTokens: 71 }, tileMissing: [] })
   })
 
+  it.each(['reconnect', 'pair'])(
+    'keeps the displayed tile during a first reply (%s)',
+    async (mode) => {
+      setOffline(true, undefined, mode === 'pair' ? 'removed' : undefined)
+      firstSourceRead(600, null)
+      await vi.advanceTimersByTimeAsync(200)
+      const { tile, tileMissing } = useUsageStore.getState()
+      expect(tile?.todayTokens).toBe(10)
+      expect(tileMissing).toEqual(mode === 'pair' ? [] : ['remote'])
+      const readings: (number | undefined)[] = []
+      const off = useUsageStore.subscribe((s) => readings.push(s.tile?.todayTokens))
+      try {
+        setOffline(false)
+        await vi.advanceTimersByTimeAsync(599)
+        expect(useUsageStore.getState().tile).toBe(tile)
+        expect(useUsageStore.getState().tileMissing).toBe(tileMissing)
+        await vi.advanceTimersByTimeAsync(1)
+        expect(useUsageStore.getState()).toMatchObject({
+          tile: { todayTokens: 81 },
+          tileMissing: [],
+        })
+        expect([...new Set(readings)]).toEqual([10, 81])
+      } finally {
+        off()
+      }
+    },
+  )
+
   it('waits for the first source answer before naming an offline peer', async () => {
     setOffline(true)
     await vi.advanceTimersByTimeAsync(0)
@@ -1168,14 +1196,17 @@ describe('usage changes across computers', () => {
       await loadUsagePage()
       setUsageFilters({ project: '/work' })
       await vi.advanceTimersByTimeAsync(0)
-      setOffline(true)
-      await vi.advanceTimersByTimeAsync(0)
       if (local) clockAt('UTC', '2026-12-22T00:01:00Z')
+      else {
+        setOffline(true)
+        await vi.advanceTimersByTimeAsync(0)
+      }
       record(null, local)
       record('remote', 89)
-      if (local) usageDayTurned(dayOf(Date.now()))
-      else setUsageFilters({ scope: 'kettu' })
-      await vi.advanceTimersByTimeAsync(0)
+      if (!local) {
+        setUsageFilters({ scope: 'kettu' })
+        await vi.advanceTimersByTimeAsync(0)
+      }
       const gate = Promise.withResolvers<void>()
       const normal = hostAt.getMockImplementation()!
       hostAt.mockImplementation((...args) =>
@@ -1183,7 +1214,8 @@ describe('usage changes across computers', () => {
           ? gate.promise
           : normal(...args),
       )
-      setOffline(false)
+      if (local) usageDayTurned(dayOf(Date.now()))
+      else setOffline(false)
       await vi.advanceTimersByTimeAsync(1999)
       waitingForTile()
       await vi.advanceTimersByTimeAsync(1)
