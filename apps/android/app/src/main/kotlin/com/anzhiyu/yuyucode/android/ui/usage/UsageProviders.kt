@@ -259,11 +259,13 @@ internal fun LazyListScope.balances(
     items(data.page.order.cards.chunked(columns), key = { "balance-${it.first()}" }) { keys ->
         val scope = rememberCoroutineScope()
         val context = LocalContext.current
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp).height(IntrinsicSize.Min),
+        val base = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)
+        Row(if (columns == 1) base else base.height(IntrinsicSize.Min),
             horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             for (key in keys) {
                 val row = data.rows.getValue(key)
-                BalanceCard(row, Modifier.weight(1f).fillMaxHeight(), { edit(row) }, { scope.launch { website(row, context) } },
+                val tile = if (columns == 1) Modifier.weight(1f) else Modifier.weight(1f).fillMaxHeight()
+                BalanceCard(row, tile, { edit(row) }, { scope.launch { website(row, context) } },
                     { scope.launch { data.refresh(app, row) } })
             }
             if (keys.size < columns) Spacer(Modifier.weight((columns - keys.size).toFloat()))
