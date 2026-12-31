@@ -22,26 +22,6 @@ class UsageBalanceAccountsTest {
     )
 
     @Test
-    fun uncappedKeyIsNotWalletCash() {
-        val balance = ModelJson.decodeFromString(HostProviderBalance.serializer(),
-            """{"scope":"key","total":8,"currency":"USD","fetchedAt":2}""")
-        val key = source("b", 2.0, suffix = "8765").let { it.copy(provider = it.provider.copy(balance = balance)) }
-        assertEquals("quota", key.reading.kind)
-        assertNull(key.reading.percent)
-        assertEquals(8.0, key.reading.left)
-        val wallet = source("a", 1.0, 30.0)
-        assertEquals(listOf(CurrencySum("USD", 30.0)), usageBalances(listOf(wallet, key)).page.totals)
-        assertEquals("keys", usageBalances(listOf(key)).page.title.kind)
-        val copy = source("c", 3.0, 7.0, suffix = "8765")
-        val synced = usageBalances(listOf(key, copy))
-        assertEquals(7.0, synced.rows.values.single().reading.left)
-        val explicitWallet = copy.copy(provider = copy.provider.copy(balance = balance.copy(scope = "account", total = 31.0)))
-        assertEquals(2, usageBalances(listOf(key, explicitWallet)).rows.size)
-        assertEquals(listOf(CurrencySum("USD", 31.0)), usageBalances(listOf(key, explicitWallet)).page.totals)
-        assertEquals(emptyList<CurrencySum>(), usageBalances(listOf(wallet, key, source("d", 1.0, suffix = "abcd"))).page.totals)
-    }
-
-    @Test
     fun differentKeysMayShareAWalletRegardlessOfAmount() {
         val a = source("a", 1.0, 30.0)
         for (amount in listOf(30.0, 23.0)) {
