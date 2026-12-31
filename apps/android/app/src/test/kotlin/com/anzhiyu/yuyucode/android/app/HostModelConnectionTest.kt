@@ -32,6 +32,7 @@ import com.anzhiyu.yuyucode.kit.model.GenUiStatus
 import com.anzhiyu.yuyucode.kit.model.GenUiValue
 import com.anzhiyu.yuyucode.kit.model.HostAppIssue
 import com.anzhiyu.yuyucode.kit.remote.Base64Url
+import com.anzhiyu.yuyucode.kit.remote.ChannelMessage
 import com.anzhiyu.yuyucode.kit.remote.ClientInfo
 import com.anzhiyu.yuyucode.kit.remote.ConnectionState
 import com.anzhiyu.yuyucode.kit.remote.DirectAddress
@@ -66,6 +67,35 @@ class HostModelConnectionTest {
         hosts.forEach { it.stop() }
         channel.stop()
         computer.stop()
+    }
+
+    @Test
+    fun boardWaitsOnlyForTheFirstForegroundRound() {
+        val host = model()
+        host.onEnterBackground()
+        host.handleChannelMessage(ChannelMessage.State(ConnectionState.Failed()))
+        host.handleChannelMessage(ChannelMessage.Waiting(2, 0L))
+        assertEquals(false, host.state.value.boardRoundPending)
+        host.onEnterForeground()
+        assertEquals(true, host.state.value.boardRoundPending)
+        host.handleChannelMessage(ChannelMessage.State(ConnectionState.Reconnecting))
+        host.handleChannelMessage(ChannelMessage.State(ConnectionState.Failed()))
+        assertEquals(true, host.state.value.boardRoundPending)
+        host.handleChannelMessage(ChannelMessage.Waiting(2, 0L))
+        host.handleChannelMessage(ChannelMessage.State(ConnectionState.Reconnecting))
+        assertEquals(false, host.state.value.boardRoundPending)
+    }
+
+    @Test
+    fun resumeAfterFailureReadsTheMissingList(): Unit = runBlocking {
+        val host = connected()
+        host.handleChannelMessage(ChannelMessage.State(ConnectionState.Failed()))
+        host.handleChannelMessage(ChannelMessage.Resumed)
+        host.handleChannelMessage(ChannelMessage.State(ConnectionState.Online))
+        assertTrue(host.state.value.sessionListPending)
+        main.catchUp { computer.listsRead.get() >= 2 && !host.sessionsPending }
+        assertEquals(2, computer.listsRead.get())
+        assertEquals(false, host.state.value.sessionListPending)
     }
 
     /** A computer on the same network answers before the main thread gets to what the model queued. */
