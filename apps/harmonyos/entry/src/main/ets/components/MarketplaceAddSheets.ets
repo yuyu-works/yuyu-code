@@ -19,6 +19,7 @@ import type {
   InspectedPluginPlan,
   McpDiscoveryRowFull,
   McpImportChoice,
+  McpLibraryServer,
   ParsedBuiltinSkillInfo,
   ParsedBundlePlan,
   ParsedExternalSkill,
@@ -32,6 +33,10 @@ import { YuyuIcon } from './YuyuIcon';
 import { MarketItemTile, MarketRadioDot } from './MarketplaceTiles';
 import { TurnDots } from './TurnDots';
 import type { AppStore } from '../state/AppStore';
+import { showAppAlert } from '../state/AppAlert';
+import { HostCallError } from '../state/HostSessions';
+import type { McpInstallChange } from '../state/McpProtocol';
+import { formatRpcFailure } from '../yuyu/YuyuServerCopy';
 import { PluginInstallBatch, PluginTarget, needsInstallCheck, pendingTargets, pluginInstallLabel, replacementVersion } from '../state/PluginInstallBatch';
 import { PluginInstallTargets } from './PluginInstallTargets';
 import { MarketplaceStrings, marketplaceStrings } from '../theme/MarketplaceStrings';
@@ -1003,6 +1008,13 @@ export struct MarketplaceAddGitHubSheet {
 // 3. Add from a Folder on <computer> Sheet (Skill / Plugin / .mcpb bundle)
 // ============================================================================
 
+interface LocalBundleServer {
+  id: string;
+  title: string;
+  version: string;
+  spec: Object;
+}
+
 @Component
 export struct MarketplaceAddFolderSheet {
   @ObjectLink store: AppStore;
@@ -1023,6 +1035,9 @@ export struct MarketplaceAddFolderSheet {
   @State private pluginPlan: InspectedPluginPlan | null = null;
   @State private bundlePlan: ParsedBundlePlan | null = null;
   @State private bundleValues: Record<string, string> = {};
+  @State private committedBundle: LocalBundleServer | null = null;
+  private bundleChange: McpInstallChange | null = null;
+  private bundleGuard: () => boolean = (): boolean => false;
 
   aboutToDisappear(): void {
     this.cleanupPlans();
@@ -1047,11 +1062,13 @@ export struct MarketplaceAddFolderSheet {
       this.pluginPlan = null;
       void this.store.discardInspectedPlugin(this.planHost, tok).catch((): void => {});
     }
-    if (this.bundlePlan !== null && this.bundlePlan.token !== null) {
-      const tok = this.bundlePlan.token;
-      this.bundlePlan = null;
-      void this.store.cancelBundle(this.planHost, tok).catch((): void => {});
+    if (this.bundlePlan?.token && !this.committedBundle) {
+      void this.store.cancelBundle(this.planHost, this.bundlePlan.token).catch((): void => {});
     }
+    this.bundlePlan = null;
+    this.bundleValues = {};
+    this.committedBundle = null;
+    if (!this.busy) void this.releaseBundleChange();
   }
 
   private ms(): MarketplaceStrings {
@@ -1086,6 +1103,7 @@ export struct MarketplaceAddFolderSheet {
         }
         this.pluginPlan = plan;
       } else {
+        this.bundleGuard = this.store.hostWriteGuard(host);
         const plan = await this.store.prepareLocalBundle(host, trimmed);
         if (host !== this.hostId || generation !== this.folderGeneration) {
           if (plan?.token) void this.store.cancelBundle(host, plan.token).catch((): void => {});
@@ -1117,6 +1135,80 @@ export struct MarketplaceAddFolderSheet {
     return false;
   }
 
+  private async releaseBundleChange(): Promise<void> {
+    const change = this.bundleChange;
+    this.bundleChange = null;
+    if (!change) return;
+    try {
+      await this.store.rollbackDiscoverMcpServer(change);
+    } catch {
+      this.store.showToast(marketControls(this.strings.language).restoreFailed, '', undefined, 'alert');
+    }
+  }
+
+  private confirmBundleReplacement(server: McpLibraryServer, title: string, current: () => boolean): Promise<boolean> {
+    const copy = marketControls(this.strings.language);
+    return new Promise<boolean>((resolve): void => {
+      showAppAlert(this.getUIContext(), {
+        title: copy.replace,
+        message: copy.replaceServer.replace('{host}', this.hostName).replace('{name}', server.title).replace('{new}', title),
+        primaryButton: { value: this.ms().actionCancel, action: (): void => resolve(false) },
+        secondaryButton: { value: copy.replace, action: (): void => resolve(true) },
+      }, current, (): void => resolve(false));
+    });
+  }
+
+  private async installLocalBundle(plan: ParsedBundlePlan, token: string): Promise<boolean> {
+    const host = this.planHost;
+    const generation = this.folderGeneration;
+    const current = (): boolean => generation === this.folderGeneration && host === this.hostId && this.bundleGuard();
+    const copy = marketControls(this.strings.language);
+    if (!current()) throw new Error(copy.serverChanged);
+    const args: Record<string, string> = {};
+    const env: Record<string, string> = {};
+    for (const field of plan.inputs) {
+      const value = (this.bundleValues[field.key] ?? '').trim();
+      if (field.required && !value) throw new Error(field.title + ' · ' + this.ms().installSheetRequiredHint);
+      if (field.args && !field.secret) args[field.key] = value;
+      if (field.env && value) env[field.env] = value;
+    }
+
+    // Commit consumes the token. A failed registration or key write can retry on this computer.
+    if (!this.committedBundle) {
+      const made = await this.store.commitBundle(host, token, args, current) as LocalBundleServer | null;
+      if (!current()) return false;
+      if (!made?.spec || !made.id?.startsWith('local-mcpb:')) throw new Error(copy.serverChanged);
+      this.committedBundle = made;
+    }
+    const server = this.committedBundle;
+    let change = this.bundleChange;
+    if (!change) {
+      try {
+        change = await this.store.installDiscoverMcpServer(host, server.id, server.title, 'manual', server.version,
+          server.spec, 'all', (old: McpLibraryServer): Promise<boolean> =>
+            this.confirmBundleReplacement(old, server.title, current), current,
+          (writing: McpInstallChange): void => { this.bundleChange = writing; });
+      } catch (err) {
+        await this.releaseBundleChange();
+        if (err instanceof HostCallError && err.hostText.includes('must be manual: and a UUID')) {
+          throw new Error(formatRpcFailure('unknown_method', undefined, undefined, this.strings.language, undefined, this.hostName));
+        }
+        throw err as Error;
+      }
+    }
+    if (!change || !current()) return false;
+    try {
+      await this.store.saveDiscoverMcpInputs(change, env, current);
+    } catch {
+      // Never display a key echoed by a failed request.
+      throw new Error(yuyuUiCopy(this.strings.language).saveKeyFailed);
+    }
+    if (!current() || !this.store.hasMcpInstall(change)) return false;
+    this.store.finishMcpInstall(change);
+    this.bundleChange = null;
+    return true;
+  }
+
   private async confirmInstall(): Promise<void> {
     if (this.busy || this.folderPlanBlocked()) return;
     this.busy = true;
@@ -1138,9 +1230,10 @@ export struct MarketplaceAddFolderSheet {
           throw err instanceof Error ? err : new Error(String(err));
         }
       } else if (this.bundlePlan !== null && this.bundlePlan.token !== null) {
-        const tok = this.bundlePlan.token;
-        await this.store.commitBundle(this.hostId, tok, this.bundleValues);
+        if (!await this.installLocalBundle(this.bundlePlan, this.bundlePlan.token)) return;
         this.bundlePlan = null;
+      } else {
+        return;
       }
       this.onAdded();
       this.store.showToast(this.ms().addGitHubAddedToast.replace('{host}', this.hostName));
@@ -1148,6 +1241,7 @@ export struct MarketplaceAddFolderSheet {
     } catch (err) {
       this.errorText = err instanceof Error ? err.message : String(err);
     } finally {
+      if (!this.bundlePlan && this.bundleChange) await this.releaseBundleChange();
       this.busy = false;
     }
   }
@@ -1391,6 +1485,7 @@ export struct MarketplaceAddFolderSheet {
                     })
                       .placeholderColor(this.palette.faint)
                       .type(inp.secret ? InputType.Password : InputType.Normal)
+                      .enabled(!this.busy && (!this.committedBundle || (!inp.args && inp.env !== null)))
                       .height(40)
                       .borderRadius(12)
                       .backgroundColor(this.palette.subtle)

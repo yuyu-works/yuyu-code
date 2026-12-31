@@ -6,6 +6,8 @@ import { all, controls, load } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as sessions from '../main/ets/state/HostSessions.ts';
 import * as mcp from '../main/ets/state/McpProtocol.ts';
 import * as market from '../main/ets/state/MarketplaceProtocol.ts';
+import { yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
+import { formatRpcFailure } from '../main/ets/yuyu/YuyuServerCopy.ts';
 import * as copy from '../main/ets/yuyu/YuyuMarketText.ts';
 import { openApp } from './app-store.mjs';
 
@@ -1073,4 +1075,126 @@ test('an expired browser login cannot finish while its replacement is starting',
   assert.equal(s.page.stage, 'waiting');
   assert.equal(s.page.connectInfo.loginId, 'next');
   assert.equal(s.page.earlyResults.size, 0);
+});
+
+async function localBundle() {
+  const s = install([]);
+  const { store } = s.page;
+  const { MarketplaceAddFolderSheet } = load('components/MarketplaceAddSheets.ets', {
+    ...kit, ...mcp, ...market, ...copy, ...sessions, ...strings, formatRpcFailure, yuyuUiCopy, DARK_PALETTE: {},
+  });
+  const sheet = Object.assign(new MarketplaceAddFolderSheet.struct(), {
+    store, hostId: 'B', hostName: 'Computer B', kind: 'bundle', folderPath: '/echo.mcpb',
+    strings: { language: 'en' }, onAdded: () => s.done.push('added'),
+    onClose: () => sheet.aboutToDisappear(),
+  });
+  const server = {
+    id: 'local-mcpb:echo-1234abcd', title: 'Echo', version: '1.0.0',
+    spec: { type: 'stdio', command: 'node', args: ['echo.js', 'room'],
+      env: [{ name: 'ECHO_KEY', input: true, secret: true, required: true }] },
+  };
+  const request = store.requestHost;
+  const calls = [];
+  store.requestHost = async (host, method, params) => {
+    assert.equal(host, 'B');
+    if (method === 'market.bundlePrepareLocal') {
+      return { token: 'once', name: 'Echo', version: server.version, type: 'node', inputs: [
+        { key: 'channel', args: true }, { key: 'key', env: 'ECHO_KEY', secret: true, required: true },
+      ] };
+    }
+    if (method !== 'settings.get') calls.push([method, params]);
+    if (method === 'market.bundleCommit') return server;
+    if (method === 'settings.update' && s.reject) throw new HostCallError('invalid_params', s.reject);
+    if (method === 'marketplace.setKeys' && s.keyError) throw new Error('sample-secret');
+    const result = await request(host, method, params);
+    if (method === 'settings.get') result.mcpKeyTargetVersions = { [server.id]: 'b'.repeat(64) };
+    return result;
+  };
+  await sheet.handleContinue();
+  assert.equal(sheet.bundlePlan?.token, 'once', sheet.errorText);
+  sheet.bundleValues = { channel: ' room ', key: 'sample-secret' };
+  return { s, sheet, server, calls };
+}
+
+test('local bundle retries registration without recommitting or putting secrets in arguments', async () => {
+  const { s, sheet, server, calls } = await localBundle();
+  s.reject = 'invalid name';
+  await sheet.confirmInstall();
+  assert.deepEqual(calls[0], ['market.bundleCommit', { token: 'once', values: { channel: 'room' } }]);
+  assert.deepEqual(s.done, []);
+  assert.ok(sheet.errorText);
+  s.reject = null;
+  await sheet.confirmInstall();
+  assert.deepEqual(calls.map(([method]) => method),
+    ['market.bundleCommit', 'settings.update', 'settings.update', 'marketplace.setKeys'], sheet.errorText);
+  assert.equal(s.B.length, 1);
+  assert.equal(s.B[0].id, server.id);
+  assert.equal(s.B[0].source, 'manual');
+  assert.deepEqual(s.B[0].spec, server.spec);
+  assert.deepEqual(calls.at(-1)[1].patch, { serverId: server.id, values: { ECHO_KEY: 'sample-secret' } });
+  assert.equal(calls.at(-1)[1].expectedTargetVersion, 'b'.repeat(64));
+  assert.deepEqual(s.done, ['added']);
+});
+
+test('local bundle reports an old computer without claiming success or writing keys', async () => {
+  const { s, sheet, calls } = await localBundle();
+  s.reject = '"marketplace.mcpEdit.put[0].id" must be manual: and a UUID';
+  await sheet.confirmInstall();
+  assert.match(sheet.errorText, /update/i);
+  assert.deepEqual(s.done, []);
+  assert.deepEqual(s.messages, []);
+  assert.deepEqual(s.B, []);
+  sheet.aboutToDisappear();
+  assert.deepEqual(calls.map(([method]) => method), ['market.bundleCommit', 'settings.update', 'settings.update']);
+});
+
+test('local bundle key failure keeps the registration and retries only the new value', async () => {
+  const { s, sheet, calls } = await localBundle();
+  s.keyError = true;
+  await sheet.confirmInstall();
+  assert.deepEqual(s.done, []);
+  assert.match(sheet.errorText, /key/i);
+  assert.doesNotMatch(sheet.errorText, /sample-secret/);
+  sheet.bundleValues.key = 'retry';
+  s.keyError = false;
+  await sheet.confirmInstall();
+  assert.deepEqual(calls.map(([method]) => method),
+    ['market.bundleCommit', 'settings.update', 'marketplace.setKeys', 'marketplace.setKeys']);
+  assert.deepEqual(calls.at(-1)[1].patch.values, { ECHO_KEY: 'retry' });
+  assert.deepEqual(s.done, ['added']);
+});
+
+test('local bundle cannot continue across a computer switch or a missing commit result', async () => {
+  for (const problem of ['switch', 'invalid']) {
+    const { s, sheet, calls } = await localBundle();
+    const commit = sheet.store.commitBundle.bind(sheet.store);
+    sheet.store.commitBundle = async (...args) => {
+      const server = await commit(...args);
+      if (problem === 'invalid') return null;
+      sheet.hostId = 'A';
+      sheet.folderHostChanged();
+      return server;
+    };
+    await sheet.confirmInstall();
+    assert.deepEqual(s.done, []);
+    assert.deepEqual(s.B, []);
+    assert.deepEqual(s.A, []);
+    assert.equal(calls.some(([method]) => method === 'marketplace.setKeys'), false);
+    if (problem === 'invalid') assert.ok(sheet.errorText);
+  }
+});
+
+test('closing the local bundle form before committing removes its staging directory', async () => {
+  const { sheet, calls } = await localBundle();
+  sheet.aboutToDisappear();
+  assert.deepEqual(calls, [['market.bundleCancel', { token: 'once' }]]);
+});
+
+test('a required local bundle key must be filled before consuming the token', async () => {
+  const { s, sheet, calls } = await localBundle();
+  sheet.bundleValues.key = ' ';
+  await sheet.confirmInstall();
+  assert.deepEqual(calls, []);
+  assert.deepEqual(s.done, []);
+  assert.ok(sheet.errorText);
 });
