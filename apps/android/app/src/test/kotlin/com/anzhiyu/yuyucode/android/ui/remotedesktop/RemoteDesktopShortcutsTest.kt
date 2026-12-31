@@ -8,6 +8,7 @@ import com.anzhiyu.yuyucode.android.ui.home.VerticalDragLayoutSnapshot
 import com.anzhiyu.yuyucode.android.ui.home.VerticalDragReorderState
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopControllerInfo
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopFrameKind
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopHostToViewerControl
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
@@ -317,6 +318,50 @@ class RemoteDesktopShortcutsTest {
             assertTrue(h.controller.sendShortcut(input, custom, mac = false, locked = false))
             assertEquals(2, localPastes())
             assertEquals(paste.resolve(false).events(), keys())
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    @Test
+    fun hostLockBlocksShortcutsTrialsAndPasteEvenAfterAnotherFrame() = runTest {
+        val phone = object : RemoteDesktopPhoneClipboard {
+            override var stamp = 1L
+            override fun read() = RemoteDesktopPhoneClipboard.Held("words", false)
+            override fun write(text: String) = true
+        }
+        val h = createHarness(phoneClipboard = phone)
+        try {
+            val controller = h.controller
+            controller.start()
+            runCurrent()
+            val session = h.transport!!.openedSessions.single()
+            bringToLive(session, RemoteDesktopRouteKind.DIRECT, ready = sampleSessionReady(session.viewerId).copy(clipboard = true))
+            renderVideo(session)
+            val input = RemoteDesktopInput(h.controllerScope, { false }, controller::sendInput)
+            val trial = checkNotNull(ShortcutDraft().type("k").item())
+            val paste = RemoteShortcut.defaults.single { it.id == "paste" }
+            fun press(item: RemoteShortcut) = controller.sendShortcut(input, item, mac = true, locked = false)
+            fun visible() = controller.uiState.value.showShortcutStrip(false, false, false, false)
+            assertTrue(visible())
+            notify(h, "screen_locked")
+            controller.dismissNotice()
+            sendVideoPacket(session, RemoteDesktopFrameKind.KEY, 3u)
+            phone.stamp++
+            assertTrue(controller.uiState.value.canControl)
+            assertFalse(visible())
+            assertFalse(press(save))
+            assertFalse(press(trial))
+            assertFalse(press(paste))
+            runCurrent()
+            assertTrue(session.sentMessages.none {
+                it is RemoteDesktopViewerToHostControl.Input || it is RemoteDesktopViewerToHostControl.Clipboard
+            })
+            notify(h, "screen_unlocked")
+            assertTrue(visible())
+            assertTrue(press(trial))
+            assertEquals(trial.resolve(true).events(),
+                session.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.Input>().map { it.event })
         } finally {
             h.tearDown()
         }

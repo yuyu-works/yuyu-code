@@ -72,7 +72,7 @@ internal fun RemoteDesktopSessionController.sendShortcut(
 }
 
 internal val RemoteDesktopSessionUiState.allowsShortcuts: Boolean
-    get() = canControl && (activeController == null || activeController.viewerId == viewerId)
+    get() = canControl && !hostWait.locked && (activeController == null || activeController.viewerId == viewerId)
 
 internal fun RemoteDesktopSessionUiState.showShortcutStrip(
     locked: Boolean,
