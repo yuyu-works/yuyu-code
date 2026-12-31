@@ -944,7 +944,6 @@ class NewSessionLogicTest {
         initialDraft = draft,
         initialPluginMentions = emptyList(),
         initialDocuments = emptyList(),
-        draftHostId = hostId,
     )
 
     @Test
@@ -952,7 +951,7 @@ class NewSessionLogicTest {
         val codex = agent("codex", "Codex")
         val other = agent("other", "Other")
         val agents = listOf(codex, other)
-        fun automatic() = NewSessionFormState("h", null, true, codex.id, null, "", emptyList(), emptyList(), null)
+        fun automatic() = NewSessionFormState("h", null, true, codex.id, null, "", emptyList(), emptyList())
         val state = HostUiState("h", "Home", agents = agents, settingsReadFinished = true)
         val fixed = automatic()
         assertFalse(fixed.pinModeAgent(state.copy(id = "away"), codex))
@@ -971,26 +970,45 @@ class NewSessionLogicTest {
         assertEquals(role.suggests, following.roleHints)
     }
 
+    private fun emptyForm() = NewSessionFormState(null, "/repo", false, null, null, "", emptyList(), emptyList())
+
     @Test
-    fun onlyAnUntouchedAutomaticFormCanFollowAnotherComputer() {
-        val rig = submitHostRig(listOf(agent("codex", "Codex")))
-        try {
-            val host = rig.host
-            fun form(text: String = "") = NewSessionFormState(
-                host.id, null, true, "codex", null, text, emptyList(), emptyList(), null,
-            )
-            val empty = NewSessionAttachmentsState()
-            val automatic = form()
-            assertTrue(automatic.canFollowAnotherHost(empty))
-            assertFalse(form("draft").canFollowAnotherHost(empty))
-            assertFalse(automatic.canFollowAnotherHost(empty.copy(processing = 1)))
-            val file = SubmitTestAttachmentStorage().stage("1", "one.png")
-            assertFalse(automatic.canFollowAnotherHost(empty.copy(items = listOf(file))))
-            automatic.switchHost(host, host.id, host.state.value, host.state.value)
-            assertFalse(automatic.canFollowAnotherHost(empty))
-        } finally {
-            rig.stop()
-        }
+    fun losingTheFirstComputerKeepsBranchPinsAndRole() {
+        val form = emptyForm()
+        form.settleHost(newSessionHostId(null, setOf("a", "b"), true, "a"))
+        form.worktree = WorktreeChoice(customSlug = "my-branch")
+        val pin = com.anzhiyu.yuyucode.kit.model.StepPick("codex")
+        form.stepPins["review"] = pin
+        val role = com.anzhiyu.yuyucode.kit.model.YuyuRole(
+            "review", "Review", origin = com.anzhiyu.yuyucode.kit.model.CommandOrigin.User,
+        )
+        form.selectRole(role, emptyList(), emptyList())
+        form.settleHost(newSessionHostId(null, setOf("a", "b"), true, "b"))
+        assertEquals("a", form.selectedHostId)
+        assertEquals("my-branch", form.worktree.customSlug)
+        assertEquals(pin, form.stepPins["review"])
+        assertEquals(role, form.activeRole)
+    }
+
+    @Test
+    fun onlyFallBackForARemovedComputerAfterPairingLoads() {
+        val form = emptyForm()
+        form.settleHost(newSessionHostId("a", setOf("b"), false, "b"))
+        assertNull(form.selectedHostId)
+        form.settleHost(newSessionHostId("a", setOf("b"), true, "b"))
+        assertEquals("b", form.selectedHostId)
+        assertEquals("a", newSessionHostId("a", setOf("a", "b"), true, "b"))
+    }
+
+    @Test
+    fun waitForTheFirstConnectionAndKeepIt() {
+        val form = emptyForm()
+        val paired = setOf("a", "b")
+        form.settleHost(newSessionHostId(null, paired, true, null))
+        assertNull(form.selectedHostId)
+        form.settleHost(newSessionHostId(null, paired, true, "b"))
+        form.settleHost(newSessionHostId(null, paired, true, "a"))
+        assertEquals("b", form.selectedHostId)
     }
 
     @Test

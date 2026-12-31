@@ -260,6 +260,18 @@ internal enum class NewSessionSheetKind {
     Model,
 }
 
+internal fun newSessionHostId(
+    requested: String?,
+    paired: Set<String>,
+    initialized: Boolean,
+    firstOnline: String?,
+): String? = when {
+    requested == null -> firstOnline
+    requested in paired -> requested
+    initialized -> firstOnline
+    else -> null
+}
+
 /**
  * Stable state holder for New Session form selections, async metadata, mentions, and sheets.
  * Keeping mutable fields on a `@Stable` holder avoids monolithic local-variable state inside a
@@ -275,16 +287,14 @@ internal class NewSessionFormState(
     initialDraft: String,
     initialPluginMentions: List<PluginMentionRef>,
     initialDocuments: List<NewSessionDraftDocument>,
-    /** The computer of the draft the page opened with, kept while it is offline too. */
-    draftHostId: String?,
 ) {
     var nowMs by mutableLongStateOf(System.currentTimeMillis())
     var selectedHostId by mutableStateOf(initialHostId)
-    private var hostPicked by mutableStateOf(draftHostId != null)
+        private set
 
-    fun canFollowAnotherHost(files: NewSessionAttachmentsState): Boolean =
-        !hostPicked && !agentUserSelected && !submitting && draftFieldValue.text.isEmpty() &&
-            documents.isEmpty() && files.isEmpty && !files.isBusy
+    fun settleHost(candidate: String?) {
+        if (selectedHostId == null) selectedHostId = candidate
+    }
 
     var noProject by mutableStateOf(initialNoProject)
     var projectNeedsChoice by mutableStateOf(false)
@@ -437,11 +447,8 @@ internal class NewSessionFormState(
         prevHostId: String?,
         prevHostState: HostUiState?,
         nextHostState: HostUiState,
-        explicit: Boolean = true,
     ) {
-        if (submitting) return
-        if (explicit) hostPicked = true
-        if (nextHost.id == (prevHostId ?: selectedHostId)) return
+        if (submitting || nextHost.id == (prevHostId ?: selectedHostId)) return
         val prevProjPath = if (projectNeedsChoice || noProject) null else selectedProjectPath
         val prevProjName = prevProjPath?.let { p ->
             prevHostState?.projects?.firstOrNull { it.path == p }?.name ?: ProjectRpcActions.folderName(p)
@@ -524,12 +531,12 @@ fun NewSessionScreen(
         drafts.open(savedDraftId.value, target).also { savedDraftId.value = it.draft.id }
     }
 
+    val draftPlaceAtOpen = opened.draft.place.takeIf { opened.restored }
+    val requestedHost = remember(opened) { draftPlaceAtOpen?.hostId ?: target.hostId ?: ui.hostFilter }
+    val candidate = newSessionHostId(requestedHost, hostStates.keys, ui.visibleHostsInitialized, onlineHosts.firstOrNull()?.id)
     val form = remember(opened) {
-        val draftPlace = opened.draft.place.takeIf { opened.restored }
-        val pinnedHost = draftPlace?.hostId ?: target.hostId ?: ui.hostFilter
-        val resolvedHost = if (pinnedHost != null) ui.hosts.firstOrNull { it.id == pinnedHost }
-            else onlineHosts.firstOrNull() ?: ui.hosts.firstOrNull()
-        val initHostState = resolvedHost?.let { hostStates[it.id] }
+        val draftPlace = draftPlaceAtOpen
+        val initHostState = candidate?.let { hostStates[it] }
         val initProjects = initHostState?.projects?.filterNot { it.missing || it.archivedAt != null }.orEmpty()
         val initProjPath = when {
             draftPlace?.noProject == true -> null
@@ -552,7 +559,7 @@ fun NewSessionScreen(
             explicitTargetAgentId = explicitTargetAgent,
         )
         NewSessionFormState(
-            initialHostId = pinnedHost ?: resolvedHost?.id,
+            initialHostId = candidate,
             initialProjectPath = initProjPath,
             initialNoProject = initNoProj,
             initialAgentId = selection.agentId,
@@ -564,7 +571,6 @@ fun NewSessionScreen(
             initialDraft = opened.draft.text,
             initialPluginMentions = opened.draft.pluginMentions,
             initialDocuments = opened.draft.documents,
-            draftHostId = pinnedHost,
         )
     }
 
@@ -575,17 +581,10 @@ fun NewSessionScreen(
         }
     }
 
-    val attachmentsController = remember(opened) { drafts.attachments(opened.draft.id).also { it.dismissErrors() } }
-    val attachmentsState by attachmentsController.state.collectAsState()
+    LaunchedEffect(form, candidate) { form.settleHost(candidate) }
     val selectedHost = ui.hosts.firstOrNull { it.id == form.selectedHostId }
     val selectedHostState = selectedHost?.let { hostStates[it.id] }
     val isOnline = selectedHostState?.effectiveLinkVisual(form.nowMs) == HostLinkVisual.Online
-    val canFollow = form.canFollowAnotherHost(attachmentsState)
-    LaunchedEffect(selectedHost, onlineHosts, canFollow) {
-        if (selectedHost?.isOnline == true || !form.canFollowAnotherHost(attachmentsController.state.value)) return@LaunchedEffect
-        val next = onlineHosts.firstOrNull { it.isOnline } ?: return@LaunchedEffect
-        form.switchHost(next, selectedHost?.id, selectedHostState, next.state.value, explicit = false)
-    }
     val effectiveProjectPath = form.effectiveProjectPath
     val usableAgents = remember(selectedHostState?.agents) {
         selectedHostState?.agents?.menuAgents().orEmpty()
@@ -727,6 +726,8 @@ fun NewSessionScreen(
     }
 
     // Attachments controller & pickers
+    val attachmentsController = remember(opened) { drafts.attachments(opened.draft.id).also { it.dismissErrors() } }
+    val attachmentsState by attachmentsController.state.collectAsState()
     val editorFocusRequester = remember { FocusRequester() }
     var viewingComposerImages by remember(attachmentsController) { mutableStateOf<ComposerViewerState?>(null) }
     LaunchedEffect(
@@ -763,9 +764,7 @@ fun NewSessionScreen(
 
     // Keep the draft with the place it is written for
     val draftText = form.draftFieldValue.text
-    val draftPlace = selectedHost?.takeIf {
-        !form.agentNeedsChoice && (form.selectedHostId == null || it.id == form.selectedHostId)
-    }?.let {
+    val draftPlace = selectedHost?.takeUnless { form.agentNeedsChoice }?.let {
         NewSessionPlace(hostId = it.id, projectPath = effectiveProjectPath, noProject = form.noProject,
             agentId = form.effectiveAgentId?.takeIf { form.agentUserSelected }, accountId = form.accountChoice?.accountId)
     }
@@ -1727,7 +1726,7 @@ private fun NewSessionBodyList(
             }
         }
 
-        if (onlineHosts.isEmpty() || selectedHost == null || selectedHostState == null) {
+        if (onlineHosts.isEmpty()) {
             item(key = "no_host") {
                 NewSessionNoHostCard(
                     pairedHosts = hosts,
@@ -1738,7 +1737,7 @@ private fun NewSessionBodyList(
                     onAddComputer = { onNavigate(AppRoute.AddComputer) },
                 )
             }
-        } else {
+        } else if (selectedHost != null && selectedHostState != null) {
             if (form.composeKind == ComposeKind.Session && draft.isBlank()) {
                 item(key = "pick_up") {
                     NewSessionPickUpRow(
