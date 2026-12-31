@@ -1056,7 +1056,7 @@ struct DesktopStage {
     if (issue === 'install') return copy.install;
     if (issue === 'enable') return copy.enable;
     if (issue === 'unsupported') return copy.unsupported.replace('%s', brand);
-    if (issue === 'permission') return copy.permission;
+    if (issue === 'permission') return this.permissionText();
     if (issue === 'timeout') return copy.timeout;
     if (issue === 'resolution') return copy.resolution;
     if (issue === 'paused') return copy.paused;
@@ -1155,6 +1155,10 @@ struct DesktopStage {
     this.viewer?.input({ kind: 'key', action: 'press', code: 'ShiftLeft' });
   }
 
+  private permissionText(): string {
+    return this.copy().permission.replace('%s', yuyuShownName(this.language.toLowerCase().startsWith('zh')));
+  }
+
   private permissionWait(): boolean {
     return this.info.checkingPermission && !this.info.hasPicture && !this.info.lockCover &&
       (!this.info.notice || this.info.notice === 'permission_lost');
@@ -1168,7 +1172,7 @@ struct DesktopStage {
 
   private notice(): string {
     const copy = this.copy();
-    if (this.permissionWait()) return copy.permission;
+    if (this.permissionWait()) return this.permissionText();
     if (this.info.notice === 'display_asleep') return this.info.control ? copy.asleep : copy.asleepViewOnly;
     if (this.info.notice === 'capture_failed') return copy.captureFailed;
     if (this.info.notice === 'no_active_display') return copy.noActiveDisplay;
@@ -1330,11 +1334,20 @@ struct DesktopStage {
             }
           }.backgroundColor('#B3000000').padding(11).borderRadius(15).hitTestBehavior(HitTestMode.None);
         }
-      } else if (this.info.notice === 'permission_lost' && this.info.hasPicture) {
-        Row({ space: 8 }) {
-          Text(this.copy().permission).fontColor(this.dark.ink).fontSize(13).maxFontScale(1.3).layoutWeight(1);
-          Button(this.copy().leave).height(44).onClick((): void => this.viewer?.dismissPermission());
-        }.padding(11).borderRadius(15).backgroundColor(this.dark.warningTint);
+      } else if (this.permissionWait() || (this.info.notice === 'permission_lost' && this.info.hasPicture)) {
+        Column({ space: 8 }) {
+          // Keep the action within reach even when the system setting names wrap at large text sizes.
+          Scroll() {
+            Text(this.permissionText()).fontColor(this.info.hasPicture ? this.dark.ink : Color.White)
+              .fontSize(13).maxFontScale(1.45).textAlign(TextAlign.Center).width('100%');
+          }.width('100%').constraintSize({ maxHeight: this.plan.free.height * 0.4 }).scrollBar(BarState.Auto);
+          if (this.info.hasPicture) {
+            Button(this.copy().leave).height(44).onClick((): void => this.viewer?.dismissPermission());
+          } else {
+            Button(this.copy().retry).height(44).onClick((): void => { if (this.retryPicture()) this.onRetry(); });
+          }
+        }.width('100%').padding(11).borderRadius(15)
+          .backgroundColor(this.info.hasPicture ? this.dark.warningTint : '#B3000000');
       } else if (this.notice()) {
         Column({ space: 8 }) {
           Text(this.notice()).fontColor(Color.White).fontSize(13).maxFontScale(1.3).textAlign(TextAlign.Center);
