@@ -72,6 +72,24 @@ import Testing
     #expect(screen.pointer.location == nil)
   }
 
+  @Test func hidingToolbarExposesOnlyTheUncoveredPicture() throws {
+    var screen = Screen()
+    screen.context.viewport = .init(scale: 2)
+    screen.context.viewport.covers = .init(bottom: 60, right: 72)
+    let side = Point(x: 370, y: 80)
+    let bottom = Point(x: 200, y: 155)
+    #expect(screen.send(.hover, at: side).isEmpty && screen.send(.hover, at: bottom).isEmpty)
+    screen.context.visibleCovers = .init(bottom: 10, right: 12)
+    let target = try #require(screen.context.target(at: side))
+    #expect(screen.send(.hover, at: side) == [.mouseMove(x: target.x, y: target.y)])
+    #expect(screen.send(.buttons([.right], taps: 1), at: bottom).count == 1)
+    _ = screen.send(.buttons([]), at: bottom)
+    screen.context.keyboardTop = 145
+    #expect(screen.send(.hover, at: bottom).isEmpty)
+    #expect(screen.send(.hover, at: .init(x: 395, y: 80)).isEmpty)
+    #expect(screen.send(.hover, at: side) == [.mouseMove(x: target.x, y: target.y)])
+  }
+
   @Test func chordsAndCountedClicksHaveMatchingReleases() {
     var screen = Screen()
     func button(_ key: Event.MouseButton, _ action: Event.MouseAction, _ count: Int? = nil) -> Event {
@@ -144,6 +162,34 @@ import Testing
     #expect(screen.context.target(at: .init(x: 360, y: 100))?.x == 1)
     screen.context.viewport = .init(scale: 2)
     screen.pointer.leave()
+    #expect(screen.pointer.pan(in: screen.context, seconds: 0.016) == nil)
+  }
+
+  @Test func dragAndWheelKeepPanningFromTheLatestEdge() throws {
+    var screen = Screen()
+    screen.context.viewport = .init(scale: 2)
+    let edge = Point(x: 398, y: 100)
+    _ = screen.send(.hover, at: edge)
+    _ = screen.send(.buttons([.right], taps: 1), at: edge)
+    screen.pointer.endHover()
+    let first = try #require(screen.pointer.pan(in: screen.context, seconds: 0.016))
+    screen.context.viewport = first
+    let bottom = Point(x: 398, y: 198)
+    _ = screen.send(.buttons([.right]), at: bottom)
+    let drag = try #require(screen.pointer.pan(in: screen.context, seconds: 0.016))
+    #expect(drag.panX < first.panX && drag.panY < first.panY)
+    screen.context.viewport = drag
+    _ = screen.send(.buttons([]), at: bottom)
+    _ = screen.send(.scroll(dx: 0, dy: 1, discrete: true, began: true), at: edge)
+    let wheel = try #require(screen.pointer.pan(in: screen.context, seconds: 0.016))
+    #expect(wheel.panX < drag.panX && wheel.panY == drag.panY)
+    screen.pointer.endHover()
+    #expect(screen.pointer.pan(in: screen.context, seconds: 0.016) == nil)
+    _ = screen.send(.hover, at: edge)
+    screen.pointer.fingerMoved()
+    #expect(screen.pointer.pan(in: screen.context, seconds: 0.016) == nil)
+    _ = screen.send(.hover, at: edge)
+    screen.context.canControl = false
     #expect(screen.pointer.pan(in: screen.context, seconds: 0.016) == nil)
   }
 

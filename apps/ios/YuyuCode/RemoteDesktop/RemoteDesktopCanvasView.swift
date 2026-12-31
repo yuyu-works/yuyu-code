@@ -48,6 +48,7 @@ struct RemoteDesktopCanvasView: UIViewRepresentable {
   let hasStickyModifiers: Bool
   let showsMouseKeys: Bool
   let pointerEnabled: Bool
+  let pointerCovers: RemoteDesktopViewport.Covers
   /// Where the keyboard's keys start, while it is up.
   let keyboardTop: CGFloat?
   let covers: RemoteDesktopViewport.Covers
@@ -79,6 +80,7 @@ struct RemoteDesktopCanvasView: UIViewRepresentable {
       hasStickyModifiers: hasStickyModifiers,
       showsMouseKeys: showsMouseKeys,
       pointerEnabled: pointerEnabled,
+      pointerCovers: pointerCovers,
       keyboardTop: keyboardTop,
       covers: covers,
       viewport: viewport
@@ -109,6 +111,7 @@ final class RemoteDesktopCanvasUIView: UIView {
   private var hasStickyModifiers = false
   private var showsMouseKeys = true
   private var pointerEnabled = false
+  private var pointerCovers = RemoteDesktopViewport.Covers()
   private lazy var pointerInput = RemoteDesktopPointerInput(canvas: self)
   private var edgeClock: CADisplayLink?
   private var keyboardTop: CGFloat?
@@ -222,6 +225,7 @@ final class RemoteDesktopCanvasUIView: UIView {
     hasStickyModifiers: Bool,
     showsMouseKeys: Bool,
     pointerEnabled: Bool,
+    pointerCovers: RemoteDesktopViewport.Covers,
     keyboardTop: CGFloat?,
     covers: RemoteDesktopViewport.Covers,
     viewport: RemoteDesktopViewport
@@ -281,6 +285,7 @@ final class RemoteDesktopCanvasUIView: UIView {
     self.hasStickyModifiers = hasStickyModifiers
     self.showsMouseKeys = showsMouseKeys
     self.pointerEnabled = pointerEnabled
+    self.pointerCovers = pointerCovers
     if !pointerEnabled || !hasPicture || !canControl { releasePointer() }
     var viewport = viewport
     viewport.covers = covers
@@ -412,7 +417,7 @@ final class RemoteDesktopCanvasUIView: UIView {
       viewport: viewport, video: video, container: container, lift: lift, keyboardTop: keyboardTop.map { Double($0) },
       canControl: canControl && stream.canControl, hasPicture: hasPicture && !stream.isSwitchingDisplay,
       live: pointerEnabled && stream.pointerLive && window != nil, isMac: hostIsMacOS,
-      screenWidth: activeDisplayScrollWidth)
+      screenWidth: activeDisplayScrollWidth, visibleCovers: pointerCovers)
   }
 
   func mouseChanged(connected: Bool) {
@@ -448,9 +453,9 @@ final class RemoteDesktopCanvasUIView: UIView {
     edgeClock = nil
   }
 
-  func leavePointer() {
-    stopEdgeClock()
-    stream.leavePointer()
+  func leavePointer(hoverEnded: Bool = false) {
+    stream.leavePointer(hoverEnded: hoverEnded)
+    if stream.pointer.location == nil { stopEdgeClock() }
     updateCursorOverlay()
   }
 
@@ -770,6 +775,7 @@ private final class RemoteDesktopSurfaceGesture: UIGestureRecognizer {
 
   override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
     pruneEndedTouches()
+    (view as? RemoteDesktopCanvasUIView)?.leavePointer()
     let existing = activeTouches.map { makeFinger(for: $0) }
     var added: [RemoteDesktopCanvasTouch.Finger] = []
     var time: TimeInterval = 0

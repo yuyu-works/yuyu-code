@@ -135,6 +135,8 @@ struct RemoteDesktopView: View {
 
   private func screen(_ layout: RemoteDesktopLayout) -> some View {
     let sideways = layout.form == .sideways
+    let showsToolbar = !typing && !dictating
+    let safe = layout.safe
     return ZStack(alignment: .topLeading) {
       RemoteDesktopCanvasView(
         stream: stream,
@@ -155,6 +157,8 @@ struct RemoteDesktopView: View {
         hasStickyModifiers: stream.stickyModifiers.hasActiveModifiers,
         showsMouseKeys: showsMouseKeys,
         pointerEnabled: stream.pointerLive && !showsState && !panelOpen && !dictating,
+        pointerCovers: showsToolbar
+          ? layout.covers : .init(top: safe.top, left: safe.left, bottom: safe.bottom, right: safe.right),
         keyboardTop: keyboardTop,
         covers: layout.covers,
         viewport: $viewport
@@ -185,7 +189,7 @@ struct RemoteDesktopView: View {
         .zIndex(sideways ? 1 : 0)
       }
 
-      if !typing, !dictating {
+      if showsToolbar {
         RemoteDesktopToolbar(
           layout: layout, overPicture: layout.toolbarCoversPicture(in: viewport), canControl: stream.canControl,
           panelOpen: panelOpen, onTap: tap

@@ -160,7 +160,7 @@ final class RemoteDesktopPointerInput: NSObject, UIPointerInteractionDelegate, U
     case .began, .changed:
       canvas?.receivePointer(.hover, at: gesture.location(in: canvas), flags: gesture.modifierFlags)
     case .ended, .cancelled, .failed:
-      canvas?.leavePointer()
+      canvas?.leavePointer(hoverEnded: true)
     default: break
     }
   }

@@ -923,8 +923,8 @@ final class RemoteDesktopStream {
     sendWheel(deltaX: deltaX, deltaY: deltaY, x: cursor.x, y: cursor.y)
   }
 
-  func leavePointer() {
-    pointer.leave()
+  func leavePointer(hoverEnded: Bool) {
+    if hoverEnded { pointer.endHover() } else { pointer.fingerMoved() }
   }
 
   /// Keep releases behind the presses in the legacy request queue. Session teardown releases directly.

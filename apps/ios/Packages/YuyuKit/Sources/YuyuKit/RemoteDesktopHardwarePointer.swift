@@ -20,6 +20,8 @@ public struct RemoteDesktopHardwarePointer: Sendable {
     public var container: Size
     public var lift: Double
     public var keyboardTop: Double?
+    /// Hit testing can expose a hidden toolbar without moving the picture underneath it.
+    public var visibleCovers: RemoteDesktopViewport.Covers?
     public var canControl: Bool
     public var hasPicture: Bool
     public var live: Bool
@@ -28,13 +30,15 @@ public struct RemoteDesktopHardwarePointer: Sendable {
 
     public init(
       viewport: RemoteDesktopViewport, video: Size, container: Size, lift: Double, keyboardTop: Double?,
-      canControl: Bool, hasPicture: Bool, live: Bool, isMac: Bool, screenWidth: Double
+      canControl: Bool, hasPicture: Bool, live: Bool, isMac: Bool, screenWidth: Double,
+      visibleCovers: RemoteDesktopViewport.Covers? = nil
     ) {
       self.viewport = viewport
       self.video = video
       self.container = container
       self.lift = lift
       self.keyboardTop = keyboardTop
+      self.visibleCovers = visibleCovers
       self.canControl = canControl
       self.hasPicture = hasPicture
       self.live = live
@@ -50,7 +54,7 @@ public struct RemoteDesktopHardwarePointer: Sendable {
     public var region: RemoteDesktopViewport.Rect? {
       guard canControl, hasPicture, live, video.width > 0, video.height > 0 else { return nil }
       let rect = picture
-      let covers = viewport.covers
+      let covers = visibleCovers ?? viewport.covers
       let x = max(rect.x, covers.left)
       let y = max(rect.y - lift, covers.top)
       let endX = min(rect.x + rect.width, container.width - covers.right)
@@ -106,6 +110,11 @@ public struct RemoteDesktopHardwarePointer: Sendable {
   public mutating func fingerMoved() {
     lastMoveWasMouse = false
     leave()
+  }
+
+  /// UIKit can end hover when the button contact takes over. That contact still reports exits.
+  public mutating func endHover() {
+    if mask.isEmpty { leave() }
   }
 
   /// A finger may take over motion while another device still holds a button.
