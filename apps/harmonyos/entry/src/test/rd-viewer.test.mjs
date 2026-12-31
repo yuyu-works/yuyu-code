@@ -5,6 +5,7 @@ import { setImmediate } from 'node:timers/promises';
 import {
   ClientDataLane, DATA_LANE_FEATURE, DataLaneFailure, LaneRequestError, RemoteDesktopControlDecoder,
   currentCryptoPrimitives, encodeBase64Url, encodeRemoteDesktopControlMessage, encodeRemoteDesktopVideoFrame,
+  shortcutEvents, shortcutKey,
 } from '@yuyu/kit';
 import * as viewer from '../main/ets/state/RemoteDesktopViewer.ts';
 import {
@@ -3228,6 +3229,71 @@ test('waiting input drains one write at a time and preserves the next paste posi
   gate.resolve();
   await setImmediate();
   assert.deepEqual(f.actions().slice(5).map(m => m.event?.code ?? m.text), ['KeyA', 'KeyB', 'next', 'Enter']);
+});
+
+test('a Windows screenshot joins the paste queue only when the whole chord fits', async t => {
+  const screenshot = shortcutEvents(shortcutKey({ id: 'screenshot' }, 'windows'));
+  for (const slots of [2, screenshot.length]) {
+    const f = await heldPaste(t);
+    for (let i = 0; i < 128 - slots; i++) f.viewer.input(enterKey);
+    f.viewer.shortcut(screenshot);
+    await f.resume();
+    const keys = f.actions().filter(m => m.event).map(m => m.event);
+    assert.deepEqual(keys.slice(128 - slots), slots === 2 ? [] : screenshot);
+  }
+});
+
+test('a queued shortcut checks live access when its paste finishes', async t => {
+  const f = await heldPaste(t);
+  f.viewer.shortcut(shortcutEvents(shortcutKey({ id: 'copy' }, 'mac')));
+  f.binding.allowed = () => false;
+  await f.resume();
+  assert.deepEqual(f.actions().filter(m => m.event), []);
+});
+
+for (const interrupt of ['lock', 'release', 'surface loss']) {
+  test('a queued shortcut releases its held keys on ' + interrupt + ' during a legacy input reply', async t => {
+    const f = fixture(t, 'direct', '1.1.0');
+    await f.start();
+    f.frame(1);
+    f.presented();
+    const read = Promise.withResolvers();
+    const reply = Promise.withResolvers();
+    const keys = () => f.sent('input').map(p => [p.event.action, p.event.code]);
+    const downs = interrupt === 'lock' ? ['ControlLeft'] : ['MetaLeft', 'ShiftLeft'];
+    f.answers.input = () => keys().length === downs.length ? reply.promise : { ok: true };
+    f.viewer.paste('win32', () => read.promise);
+    f.viewer.shortcut(shortcutEvents(shortcutKey({ id: interrupt === 'lock' ? 'copy' : 'screenshot' }, 'windows')));
+    read.resolve(undefined);
+    await setImmediate();
+    assert.deepEqual(keys(), downs.map(code => ['down', code]));
+    if (interrupt === 'lock') {
+      f.emit('notice', { code: 'screen_locked' });
+      f.emit('notice', { code: 'screen_unlocked' });
+    } else if (interrupt === 'release') f.viewer.release();
+    else f.viewer.surfaceLost();
+    const released = [...downs.map(code => ['down', code]), ...downs.toReversed().map(code => ['up', code])];
+    assert.deepEqual(keys(), released);
+    reply.resolve({ ok: true });
+    await setImmediate();
+    assert.deepEqual(keys(), released);
+    assert.equal(f.viewer.keys.size, 0);
+  });
+}
+
+test('a quick lock while a binary shortcut is writing releases the chord and stops its remaining keys', async t => {
+  const f = await heldPaste(t);
+  const reply = Promise.withResolvers();
+  f.inputHold = reply.promise;
+  f.viewer.shortcut(shortcutEvents(shortcutKey({ id: 'copy' }, 'mac')));
+  await f.resume();
+  assert.equal(f.actions().at(-1).event.code, 'MetaLeft');
+  f.control('notice', { code: 'screen_locked' });
+  f.control('notice', { code: 'screen_unlocked' });
+  reply.resolve();
+  await setImmediate();
+  assert.deepEqual(f.messages.filter(m => m.type.startsWith('input')).map(m => m.type), ['input', 'input.releaseAll']);
+  assert.equal(f.viewer.binary.keys.size, 0);
 });
 
 test('a full paste queue retains accepted input and suppresses both halves of rejected holds', async t => {

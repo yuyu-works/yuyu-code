@@ -1448,3 +1448,17 @@ test('latency taps avoid the fitted desktop and the disabled switch keeps the or
     assert.match(f.stage.latencyWords(), /Reconnecting/);
   }
 });
+
+test('strip taps and Try send each chord to the viewer as one group', () => {
+  const f = desktop();
+  f.live({ hasPicture: true });
+  const chords = [];
+  f.stage.viewer.shortcut = events => chords.push(events);
+  const item = { id: 'copy' };
+  const expected = kit.shortcutEvents(kit.shortcutKey(item, 'mac'));
+  f.see().strip.onPress(item);
+  f.see().strip.onEdit();
+  f.see().editor.onTry(item);
+  assert.deepEqual(chords, [expected, expected]);
+  assert.deepEqual(f.sent, []);
+});

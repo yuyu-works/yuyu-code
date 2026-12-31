@@ -1,5 +1,5 @@
 import { sanitizeRemoteDesktopInputEvent } from '../../../../../yuyu_kit/src/main/ets/index';
-import type { RemoteDesktopInputEvent } from '../../../../../yuyu_kit/src/main/ets/index';
+import type { RemoteDesktopInputEvent, RemoteDesktopKeyInputEvent } from '../../../../../yuyu_kit/src/main/ets/index';
 import type { DesktopPaste, DesktopPasteReader } from './RemoteDesktopViewer';
 
 const MAX_WAITING = 128;
@@ -15,7 +15,12 @@ interface WaitingPaste {
   revision: number;
 }
 
-type WaitingInput = RemoteDesktopInputEvent | WaitingPaste;
+interface WaitingShortcut {
+  kind: 'shortcut';
+  events: RemoteDesktopKeyInputEvent[];
+}
+
+type WaitingInput = RemoteDesktopInputEvent | WaitingPaste | WaitingShortcut;
 
 function delta(total: number): number {
   return Math.max(-MAX_DELTA, Math.min(MAX_DELTA, total));
@@ -24,12 +29,13 @@ function delta(total: number): number {
 // A paste and the input that follows it share one order, even across a second tap.
 export class RemoteDesktopPasteQueue {
   private waiting: WaitingInput[] = [];
+  private extraKeys = 0;
   private readonly reads = new Set<() => void>();
   // Each unsent down reserves a slot for its up, even if other input fills the queue.
   private readonly downs = new Map<string, RemoteDesktopInputEvent>();
 
   private room(): number {
-    return MAX_WAITING - this.waiting.length - this.downs.size;
+    return MAX_WAITING - this.waiting.length - this.downs.size - this.extraKeys;
   }
 
   paste(platform: string, share: boolean, read: DesktopPasteReader, failed: () => void, target = 0, revision = 0): void {
@@ -52,6 +58,13 @@ export class RemoteDesktopPasteQueue {
       }
     });
     this.waiting.push({ kind: 'paste', platform, held, target, revision });
+  }
+
+  // The entire chord is one queue item but each transition costs a slot.
+  shortcut(events: RemoteDesktopKeyInputEvent[]): void {
+    if (!events.length || this.room() < events.length) return;
+    this.waiting.push({ kind: 'shortcut', events: events.slice() });
+    this.extraKeys += events.length - 1;
   }
 
   input(value: RemoteDesktopInputEvent): void {
@@ -106,6 +119,8 @@ export class RemoteDesktopPasteQueue {
         first.deltaY -= deltaY;
         return { kind: 'wheel', deltaX, deltaY, x: first.x, y: first.y };
       }
+    } else if (first.kind === 'shortcut') {
+      this.extraKeys -= first.events.length - 1;
     } else if (first.kind === 'key' || first.kind === 'mouseButton') {
       const id = first.kind === 'key' ? 'key:' + first.code : first.button;
       if (this.downs.get(id) === first) this.downs.delete(id);
@@ -115,13 +130,15 @@ export class RemoteDesktopPasteQueue {
 
   release(): void {
     this.downs.clear();
-    this.waiting = this.waiting.filter(event => (event.kind !== 'key' && event.kind !== 'mouseButton') ||
-      (event.action !== 'down' && event.action !== 'up'));
+    this.extraKeys = 0;
+    this.waiting = this.waiting.filter(event => event.kind !== 'shortcut' &&
+      ((event.kind !== 'key' && event.kind !== 'mouseButton') || (event.action !== 'down' && event.action !== 'up')));
   }
 
   clear(): void {
     this.reads.forEach(cancel => cancel());
     this.downs.clear();
+    this.extraKeys = 0;
     this.waiting = [];
   }
 }

@@ -588,7 +588,7 @@ struct DesktopStage {
     desktopHaptic();
     this.gestures?.stopGlide();
     // A shortcut owns its whole chord, independent of the keyboard's sticky modifiers.
-    for (const event of shortcutEvents(shortcutKey(item, this.shortcutOS))) this.viewer?.input(event);
+    this.viewer?.shortcut(shortcutEvents(shortcutKey(item, this.shortcutOS)));
   }
 
   private motion(): number { return this.store.reduceMotion ? 0 : 220; }

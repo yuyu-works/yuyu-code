@@ -6,7 +6,7 @@ import {
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import type {
   ViewerNetwork, DataLaneRoute, RdNode, RdSwitch, DesktopEnd, DesktopConnection, DesktopEvent, RemoteDesktopBinarySession, RemoteDesktopInputEvent,
-  RemoteDesktopMode, RemoteDesktopMouseButton, RemoteDesktopOpenParams, RemoteDesktopQuality, RemoteDesktopVideoPacket,
+  RemoteDesktopKeyInputEvent, RemoteDesktopMode, RemoteDesktopMouseButton, RemoteDesktopOpenParams, RemoteDesktopQuality, RemoteDesktopVideoPacket,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import { RemoteDesktopPasteQueue } from './RemoteDesktopPasteQueue';
 import { DesktopClipboardImage } from './DesktopClipboardImage';
@@ -331,6 +331,7 @@ export class RemoteDesktopViewer {
   private clipboardRevision = 0;
   private pendingClipboard?: ClipboardWriteJob;
   private pasting?: RemoteDesktopPasteQueue;
+  private writingShortcut?: RemoteDesktopKeyInputEvent[];
   private legacy = false;
   private modern = false;
   private replacing = false;
@@ -696,7 +697,9 @@ export class RemoteDesktopViewer {
     this.revision++;
     const owner = record(e.activeController);
     const operator = record(e.agentOperator);
-    this.state.control = mode === 'control' && !this.locked && (!owner || owner.viewerId === this.id);
+    const control = mode === 'control' && !this.locked && (!owner || owner.viewerId === this.id);
+    if (!control && this.writingShortcut) this.release();
+    this.state.control = control;
     this.state.operator = !!operator || owner?.callerKind === 'agent';
     this.state.owner = this.state.control ? '' :
       name(operator?.agentName) || name(owner?.agentName) || name(owner?.deviceName);
@@ -833,7 +836,7 @@ export class RemoteDesktopViewer {
       if (e.code === 'no_active_display') {
         this.missingDisplay = true;
         this.clearDecodeRetry();
-        this.cancelPaste();
+        this.cancelPaste(true);
         this.release();
       }
       if (e.code === 'permission_lost') { this.close('permission'); return; }
@@ -867,7 +870,7 @@ export class RemoteDesktopViewer {
       case 'display_asleep': {
         const receivedUs = this.output.nowMs() * 1000;
         this.clearDecodeRetry();
-        this.cancelPaste();
+        this.cancelPaste(this.streaming());
         if (this.streaming()) {
           this.displayRevision++;
           this.release();
@@ -1046,7 +1049,7 @@ export class RemoteDesktopViewer {
   // A new local surface needs its own first draw, even on an uninterrupted desktop stream.
   surfaceLost(): void {
     if (this.closed || !this.ready || this.missingDisplay || (this.sleep && !this.sleep.awaitingDraw)) return;
-    this.cancelPaste();
+    this.cancelPaste(true);
     this.release();
     this.awaitPicture(this.sleep, true);
     this.publish();
@@ -1126,7 +1129,9 @@ export class RemoteDesktopViewer {
     void work.catch((): void => { if (!this.state.askingHost) this.lose(); });
   }
 
-  private cancelPaste(): void {
+  private cancelPaste(releasing = false): void {
+    if (this.writingShortcut && !releasing) this.release();
+    this.writingShortcut = undefined;
     this.pasting?.clear();
     this.pasting = undefined;
   }
@@ -1224,6 +1229,10 @@ export class RemoteDesktopViewer {
       while (current()) {
         const next = queue.next();
         if (!next) break;
+        if (next.kind === 'shortcut') {
+          await this.writeShortcut(next.events);
+          continue;
+        }
         if (next.kind !== 'paste') {
           await this.writeInput(next);
           continue;
@@ -1284,6 +1293,35 @@ export class RemoteDesktopViewer {
     }
   }
 
+  private canShortcut(): boolean {
+    return this.canInput() && this.state.hasPicture && !this.state.screenLocked &&
+      !this.state.askingHost && !this.state.approval && !!this.binding?.allowed();
+  }
+
+  shortcut(events: RemoteDesktopKeyInputEvent[]): void {
+    if (!this.canShortcut()) return;
+    if (this.pasting) {
+      for (const event of events) this.images.note(event);
+      this.pasting.shortcut(events);
+    } else {
+      for (const event of events) this.input(event);
+    }
+  }
+
+  // A release invalidates the remaining transitions even if control returns before the reply.
+  private async writeShortcut(events: RemoteDesktopKeyInputEvent[]): Promise<void> {
+    if (!this.canShortcut()) return;
+    this.writingShortcut = events;
+    for (const event of events) {
+      if (this.writingShortcut !== events) return;
+      if (!this.canShortcut() || !await this.writeInput(event)) {
+        if (this.writingShortcut === events) this.release();
+        return;
+      }
+    }
+    if (this.writingShortcut === events) this.writingShortcut = undefined;
+  }
+
   input(event: RemoteDesktopInputEvent): void {
     if (!this.canInput(event)) return;
     this.images.note(event);
@@ -1322,6 +1360,7 @@ export class RemoteDesktopViewer {
   }
 
   release(): void {
+    this.writingShortcut = undefined;
     this.pasting?.release();
     if (this.closed || !this.state.control) return;
     this.releaseButtons();
@@ -1385,7 +1424,7 @@ export class RemoteDesktopViewer {
       if (this.legacy) this.release();
       else this.releaseButtons();
     }
-    this.cancelPaste();
+    this.cancelPaste(mode === 'view');
     this.resetClipboard();
     this.locked = mode === 'view';
     this.choices.viewOnly = this.locked;
@@ -1556,7 +1595,7 @@ export class RemoteDesktopViewer {
   selectDisplay(index: number): void {
     if (this.closed || !this.ready || !this.streaming() || index === this.state.screen ||
         !this.state.screens.includes(index)) return;
-    this.cancelPaste();
+    this.cancelPaste(true);
     if (this.binary) this.releaseButtons();
     this.selecting = index;
     this.rollingBack = false;
@@ -1613,7 +1652,7 @@ export class RemoteDesktopViewer {
 
   close(reason: DesktopIssue): void {
     if (this.closed) return;
-    this.cancelPaste();
+    this.cancelPaste(true);
     this.release();
     this.closed = true;
     this.stopAudio();
