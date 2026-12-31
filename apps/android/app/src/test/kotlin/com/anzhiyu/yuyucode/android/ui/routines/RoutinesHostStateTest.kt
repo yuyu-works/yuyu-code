@@ -33,6 +33,7 @@ import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
+import com.anzhiyu.yuyucode.kit.model.Project
 import com.anzhiyu.yuyucode.kit.model.Routine
 import com.anzhiyu.yuyucode.kit.model.RoutineAgentSelection
 import com.anzhiyu.yuyucode.kit.model.RoutineList
@@ -120,6 +121,51 @@ class RoutinesHostStateTest {
             driver.settleFrames()
             assertTrue(ready)
             assertEquals(codex.id, selection.agentId)
+        }
+    }
+
+    @Test
+    fun routineCopyRestoresTheOriginalProjectUnlessTheUserPickedOneOrNone() = runTest {
+        val original = Project("/work/original", "Original")
+        val shared = Project("/work/shared", "Shared")
+        val source = hostState("a", "A", HostLinkVisual.Online).copy(projects = listOf(original, shared))
+        val other = hostState("b", "B", HostLinkVisual.Online).copy(projects = listOf(shared))
+        var host by mutableStateOf(source)
+        var path: String? = null
+        lateinit var select: (String?) -> Unit
+        withComposition(content = {
+            val (current, pick) = rememberRoutineProject(host, source.id, original.path)
+            path = current
+            select = pick
+        }) { driver ->
+            assertEquals(original.path, path)
+            host = other
+            driver.settleFrames()
+            assertNull(path)
+            host = source
+            driver.settleFrames()
+            assertEquals(original.path, path)
+
+            host = source.copy(projects = emptyList())
+            driver.settleFrames()
+            assertNull(path)
+            host = source
+            driver.settleFrames()
+            assertEquals(original.path, path)
+
+            for (choice in listOf(null, shared.path)) {
+                host = other
+                driver.settleFrames()
+                select(choice)
+                driver.settleFrames()
+                assertEquals(choice, path)
+                host = source.copy(projects = emptyList())
+                driver.settleFrames()
+                assertNull(path)
+                host = source
+                driver.settleFrames()
+                assertEquals(choice, path)
+            }
         }
     }
 

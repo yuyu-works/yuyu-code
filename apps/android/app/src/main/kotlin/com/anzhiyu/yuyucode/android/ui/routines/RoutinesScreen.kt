@@ -2830,7 +2830,7 @@ fun NewRoutineScreen(
 
     var name by remember { mutableStateOf(stagedDraft?.name ?: "") }
     var prompt by remember { mutableStateOf(stagedDraft?.prompt ?: "") }
-    var projectPath by remember { mutableStateOf(stagedDraft?.projectPath) }
+    val (projectPath, selectProject) = rememberRoutineProject(hState, stagedHostId, stagedDraft?.projectPath)
     val initialSelection = remember {
         val initialAgent = stagedDraft?.agentId
             ?: selectedHost?.state?.value?.agents?.menuAgents()?.firstOrNull()?.id
@@ -2869,12 +2869,6 @@ fun NewRoutineScreen(
 
     val agentState = reconcileRoutineAgent(hState, selection, followingBot, stagedHostId, initialSelection) {
         selection = it
-    }
-    LaunchedEffect(selectedHost?.id, hState?.agents?.size) {
-        val projects = hState?.projects.orEmpty()
-        if (projectPath != null && projects.none { it.path == projectPath }) {
-            projectPath = null
-        }
     }
 
     var hostTimeZone by remember(selectedHost?.id) { mutableStateOf<String?>(null) }
@@ -3280,7 +3274,7 @@ fun NewRoutineScreen(
             selectedPath = projectPath,
             isZh = isZh,
             onSelect = { path ->
-                projectPath = path
+                selectProject(path)
                 showProjectPicker = false
             },
             onDismiss = { showProjectPicker = false },
