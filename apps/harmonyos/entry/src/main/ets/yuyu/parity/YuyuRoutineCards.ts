@@ -1,4 +1,6 @@
 // Enabled by default in debug and release builds; debug demo launches may still open sample scenes.
+import type { RoutineWaitReason } from '../../../../../../yuyu_kit/src/main/ets/index';
+
 export const ROUTINE_CARDS = true;
 
 interface RoutineLaunch {
@@ -77,6 +79,14 @@ export interface RoutineCardWords {
   paused: string;
   nearLimit: string;
   owed: string;
+  waitLimit: string;
+  waitOverlap: string;
+  waitBot: string;
+  waitPlanAfter: string;
+  waitPlanRoom: string;
+  waitOverlapNote: string;
+  waitBotSlotsNote: string;
+  waitBotDailyNote: string;
   unknown: string;
   never: string;
   noOutput: string;
@@ -97,6 +107,10 @@ const zh: RoutineCardWords = {
   draftBusy: '请先处理新会话里已有的草稿。', noMatch: '没有匹配的定时任务',
   fix: '让 {agent} 修复', resumes: '恢复', once: '只一次', last: '上次 {day}：',
   paused: '额度用了 {percent}，先停着', nearLimit: '额度快用完了，先停着', owed: '等待套餐额度',
+  waitLimit: '等待套餐额度', waitOverlap: '等待上次运行结束', waitBot: '等待 Bot 名额',
+  waitPlanAfter: '{time} 额度恢复后补跑一次。', waitPlanRoom: '额度恢复后补跑一次。',
+  waitOverlapNote: '上次运行结束后补跑一次。', waitBotSlotsNote: '它的 Bot 有空闲名额后补跑一次。',
+  waitBotDailyNote: '它的 Bot 每日上限重新计算后补跑一次。',
   unknown: '未知', never: '还没跑过', noOutput: '已完成，没有留下内容。', limit: '套餐额度用到 {limit} 时先停着，恢复后接着跑。',
   allRoutines: '所有定时任务', botNote: '它们也在「定时任务」标签页里。', botScope: '{bot} 运行的定时任务不会超出你给它的授权。',
 };
@@ -112,6 +126,10 @@ const en: RoutineCardWords = {
   draftBusy: 'Finish the existing new session draft first.', noMatch: 'No matching routines',
   fix: 'Ask {agent} to fix it', resumes: 'resumes', once: 'once', last: 'Last run {day}: ',
   paused: '{percent} used, on hold', nearLimit: 'Near the plan limit, on hold', owed: 'Waiting for plan usage to reset',
+  waitLimit: 'Waiting for limit', waitOverlap: 'Waiting for last run', waitBot: 'Waiting for its Bot',
+  waitPlanAfter: 'Runs once after {time}.', waitPlanRoom: 'Runs once when the plan has room again.',
+  waitOverlapNote: 'Runs once when the run before it ends.', waitBotSlotsNote: 'Runs once when its Bot has a free slot.',
+  waitBotDailyNote: "Runs once when its Bot's daily limit starts over.",
   unknown: 'Unknown', never: 'Hasn’t run yet', noOutput: 'Completed without leaving a message.',
   limit: 'Routines pause at {limit} of the plan limit and resume when it resets.',
   allRoutines: 'All routines', botNote: 'These also appear in the Routines tab. ',
@@ -124,4 +142,11 @@ export function routineCardWords(language: string): RoutineCardWords {
 
 export function routineFresh(count: number, language: string): string {
   return count > 0 ? routineCardWords(language).fresh.replace('{n}', String(count)) : '';
+}
+
+export function routineWaitTitle(wait: RoutineWaitReason, language: string): string {
+  const words = routineCardWords(language);
+  if (wait === 'overlap') return words.waitOverlap;
+  if (wait === 'bot_slots' || wait === 'bot_daily') return words.waitBot;
+  return words.waitLimit;
 }

@@ -1,6 +1,6 @@
 import {
   isBatchSafePermission, isRunActive, isRunFailed, markdownPlainText, mcpToolOfTitle, permissionFitsLine, permissionNotice,
-  permissionTarget, routineActivity, routineRunTime, waitingOpenRequests,
+  permissionTarget, routineActivity, routineOwedWait, routineRunTime, waitingOpenRequests,
 } from '../../../../../../yuyu_kit/src/main/ets/index';
 import type { HostSummary, PermissionRequest, Routine, RoutineRun, SessionSummary, ThreadEntry } from '../../../../../../yuyu_kit/src/main/ets/index';
 import { routineDay, routineListPlan } from '../../../../../../yuyu_kit/src/main/ets/model/RoutineListPlan';
@@ -141,8 +141,9 @@ export function routineSource(card: RoutineCard, history: RoutineRun[], needs: N
 function itemFor(source: RoutineCardSource): RoutineListItem {
   const r = source.card.routine;
   const asks: RoutineAsk[] = source.needs.map((): RoutineAsk => source.quick ? 'quick' : 'look');
+  const state = routineOwedWait(r) !== undefined ? 'owed' : r.state === 'done' ? 'done' : !r.enabled ? 'off' : r.state;
   return {
-    host: r.hostId, id: r.id, name: r.name, state: r.state === 'done' ? 'done' : !r.enabled ? 'off' : r.state,
+    host: r.hostId, id: r.id, name: r.name, state,
     active: r.activeRun?.status, last: source.last?.status, next: r.nextRunAt, resumes: r.pause?.resetsAt,
     since: source.since, unseen: routineUnread(r), asks,
   };
@@ -380,7 +381,8 @@ export function routineGallery(scene: string, language: string): RoutineGallery 
     once.state = 'done';
     once.nextRunAt = undefined;
     const owed = exampleRoutine('owed', zh ? '检查今日用量' : 'Check usage', 0, 0, '');
-    owed.state = 'owed';
+    owed.state = 'paused';
+    owed.waiting = 'plan_limit';
     owed.lastRun = undefined;
     owed.nextRunAt = undefined;
     rows.push(once, owed);
