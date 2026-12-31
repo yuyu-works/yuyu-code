@@ -675,17 +675,14 @@ export class QuitFlow {
         hasAdditions(files, this.unsaved.get(contentsId), fileKey) ||
         hasAdditions(guards, this.unsavedGuards.get(contentsId), guardKey)
       const current = this.pendingFlush.get(contentsId)
-      const complete = current?.background || (status === 'saved' && !current)
       answer =
-        this.phase === 'idle' &&
-        !edited &&
-        (complete || (pending.warned && (!current || current.version === pending.version)))
+        this.phase === 'idle' && !edited && (!current || current.background || current.warned)
       if (!answer && this.phase === 'idle' && !this.systemShuttingDown && !queued) {
         this.warnBeforeClose(
           contentsId,
           edited
             ? 'changed'
-            : status === 'failed' && (!current || current.version === pending.version)
+            : status === 'failed' && current?.version === pending.version
               ? 'failed'
               : 'pending',
         )
@@ -877,24 +874,19 @@ export class QuitFlow {
       const files = new Map(this.unsaved)
       const guards = new Map(this.unsavedGuards)
       const pending = new Map(this.pendingFlush)
-      const results = await this.flushPendingWindows()
+      const results = await this.flushPendingWindows([...pending.keys()], true)
       // The windows are still visible. The earlier confirmation did not cover new edits.
       const edited =
         [...this.unsaved].find(([id, list]) => hasAdditions(files.get(id), list, fileKey))?.[0] ??
         [...this.unsavedGuards].find(([id, list]) =>
           hasAdditions(guards.get(id), list, guardKey),
         )?.[0]
-      const added = [...this.pendingFlush].find(
-        ([id, batch]) => !batch.background && pending.get(id)?.version !== batch.version,
+      // A stalled page may never have acknowledged the request. Only a live
+      // registration can still lose input, even if an older flush reported failure.
+      const unfinished = [...this.pendingFlush].find(
+        ([id, batch]) => !batch.background && !batch.warned && this.windowFor(id),
       )?.[0]
-      const unfinished = [...results].find(
-        ([id, status]) =>
-          !this.pendingFlush.get(id)?.background &&
-          !pending.get(id)?.warned &&
-          (status === 'failed' || this.pendingFlush.has(id)) &&
-          this.windowFor(id),
-      )?.[0]
-      const blocked = edited ?? added ?? unfinished
+      const blocked = edited ?? unfinished
       if (blocked !== undefined && !this.systemShuttingDown) {
         this.relaunch = null
         this.phase = 'idle'
@@ -902,7 +894,8 @@ export class QuitFlow {
           blocked,
           edited !== undefined
             ? 'changed'
-            : added !== undefined || results.get(blocked) !== 'failed'
+            : pending.get(blocked)?.version !== this.pendingFlush.get(blocked)?.version ||
+                results.get(blocked) !== 'failed'
               ? 'pending'
               : 'failed',
         )
@@ -1101,6 +1094,7 @@ export class QuitFlow {
    */
   private async flushPendingWindows(
     ids = [...this.pendingFlush.keys()],
+    waitForUnresponsive = false,
   ): Promise<Map<number, FlushStatus>> {
     const results = new Map<number, FlushStatus>()
     const targets: { window: BrowserWindow; contents: WebContents }[] = []
@@ -1112,7 +1106,7 @@ export class QuitFlow {
         !contents ||
         contents.isLoadingMainFrame() ||
         contents.isCrashed() ||
-        this.unresponsiveWindows.has(window)
+        (!waitForUnresponsive && this.unresponsiveWindows.has(window))
       ) {
         continue
       }
@@ -1136,7 +1130,7 @@ export class QuitFlow {
           if (details.isMainFrame && !details.isSameDocument) settle()
         }
         const onUnresponsive = (): void => {
-          settle()
+          if (!waitForUnresponsive) settle()
         }
         const cleanup = (): void => {
           this.flushResolvers.delete(key)

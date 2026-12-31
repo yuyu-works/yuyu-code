@@ -777,11 +777,11 @@ describe('QuitFlow pre-shutdown window flush', () => {
     const flush = mockState.sendEvent.mock.calls.find(
       ([, channel]) => channel === 'app:flush-before-quit',
     )
-    quit.setPendingFlush(win.webContents as never, false)
     quit.flushedBeforeQuit(flush![2] as number, win.webContents as never, false)
     await flushMicrotasks()
     expect(win.hide).not.toHaveBeenCalled()
     expect(shutDown).not.toHaveBeenCalled()
+    quit.setPendingFlush(win.webContents as never, false)
     expect(quit.request('quit')).toBe(true)
     await flushMicrotasks()
     expect(shutDown).toHaveBeenCalledOnce()
@@ -808,7 +808,6 @@ describe('QuitFlow pre-shutdown window flush', () => {
     const flush = mockState.sendEvent.mock.calls.find(
       ([, channel]) => channel === 'app:flush-before-quit',
     )
-    quit.setPendingFlush(win.webContents as never, false)
     quit.flushedBeforeQuit(flush![2] as number, win.webContents as never, false)
     await flushMicrotasks()
     expect(win.close).not.toHaveBeenCalled()
@@ -1041,34 +1040,92 @@ describe('QuitFlow pre-shutdown window flush', () => {
     },
   )
 
-  it('caps waiting at FLUSH_BEFORE_QUIT_TIMEOUT_MS and still quits when a window hangs', async () => {
-    vi.useFakeTimers()
-    const win = new FakeWindow(23)
-    mockState.windows = [win]
-    mockState.currentWindow = win
+  it.each(['silent', 'unresponsive'])(
+    'warns once at the deadline for a %s page that never starts saving',
+    async (state) => {
+      vi.useFakeTimers()
+      const win = new FakeWindow(23)
+      mockState.windows = [win]
+      mockState.currentWindow = win
 
-    const { quit, shutDown } = makeQuitFlow({
-      busySessions: async () => [],
-    })
-    quit.setPendingFlush(win.webContents as never, true)
+      const { quit, shutDown } = makeQuitFlow({
+        busySessions: async () => [],
+      })
+      quit.watchWindow(win as never)
+      if (state === 'unresponsive') win.emit('unresponsive')
+      quit.setPendingFlush(win.webContents as never, true)
 
-    expect(quit.request('quit')).toBe(true)
-    await flushMicrotasks()
+      expect(quit.request('quit')).toBe(true)
+      await flushMicrotasks()
 
-    expect(
-      mockState.sendEvent.mock.calls.filter(([, channel]) => channel === 'app:flush-before-quit'),
-    ).toHaveLength(1)
-    expect(shutDown).not.toHaveBeenCalled()
+      expect(
+        mockState.sendEvent.mock.calls.filter(([, channel]) => channel === 'app:flush-before-quit'),
+      ).toHaveLength(1)
+      expect(shutDown).not.toHaveBeenCalled()
 
-    await vi.advanceTimersByTimeAsync(FLUSH_BEFORE_QUIT_TIMEOUT_MS - 1)
-    await flushMicrotasks()
-    expect(shutDown).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(FLUSH_BEFORE_QUIT_TIMEOUT_MS - 1)
+      await flushMicrotasks()
+      expect(mockState.showMessageBox).not.toHaveBeenCalled()
+      expect(shutDown).not.toHaveBeenCalled()
 
-    await vi.advanceTimersByTimeAsync(1)
-    await flushMicrotasks()
-    expect(shutDown).toHaveBeenCalledTimes(1)
-    expect(mockState.quit).toHaveBeenCalledTimes(1)
-  })
+      await vi.advanceTimersByTimeAsync(1)
+      await flushMicrotasks()
+      expect(shutDown).not.toHaveBeenCalled()
+      expect(mockState.showMessageBox).toHaveBeenCalledExactlyOnceWith(
+        win,
+        expect.objectContaining({ type: 'warning' }),
+      )
+      expect(quit.request('quit')).toBe(true)
+      await vi.advanceTimersByTimeAsync(FLUSH_BEFORE_QUIT_TIMEOUT_MS)
+      expect(mockState.showMessageBox).toHaveBeenCalledOnce()
+      expect(shutDown).toHaveBeenCalledTimes(1)
+      expect(mockState.quit).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  it.each(['cleared', 'closed', 'shutdown', 'update'])(
+    'does not warn for a silent page on %s',
+    async (state) => {
+      vi.useFakeTimers()
+      const win = new FakeWindow()
+      mockState.windows = [win]
+      const { quit, shutDown } = makeQuitFlow({ busySessions: async () => [] })
+      const page = win.webContents as never
+      quit.setPendingFlush(page, true)
+      quit.request(state === 'update' ? 'update' : 'quit')
+      await flushMicrotasks()
+      if (state === 'shutdown') quit.systemShutdown()
+      if (state === 'cleared') quit.setPendingFlush(page, false)
+      if (state === 'closed') {
+        win.webContents.destroyed = true
+        win.webContents.emit('destroyed')
+        win.destroyed = true
+      }
+      await vi.advanceTimersByTimeAsync(FLUSH_BEFORE_QUIT_TIMEOUT_MS)
+      expect(mockState.showMessageBox).not.toHaveBeenCalled()
+      expect(shutDown).toHaveBeenCalledOnce()
+    },
+  )
+
+  it.each(['quit', 'close'])(
+    'ignores a stale failure after the page cleared its last draft on %s',
+    async (action) => {
+      const win = new FakeWindow()
+      mockState.windows = [win, new FakeWindow(2)]
+      const { quit, shutDown } = makeQuitFlow({ busySessions: async () => [] })
+      const page = win.webContents as never
+      quit.watchWindow(win as never)
+      quit.setPendingFlush(page, true)
+      if (action === 'quit') quit.request('quit')
+      else win.emit('close', { preventDefault: vi.fn() })
+      await flushMicrotasks()
+      quit.setPendingFlush(page, false)
+      quit.flushedBeforeQuit(mockState.sendEvent.mock.lastCall![2] as number, page, false)
+      await flushMicrotasks()
+      expect(mockState.showMessageBox).not.toHaveBeenCalled()
+      expect(action === 'quit' ? shutDown : win.close).toHaveBeenCalledOnce()
+    },
+  )
 
   it('does not flush when the user cancels quit or when no window reported pending work', async () => {
     const win = new FakeWindow(24)
