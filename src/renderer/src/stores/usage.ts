@@ -106,7 +106,7 @@ export interface UsagePage {
   sameTime: UsageSummary | null
   /** The answers it adds up, for narrowing it to one account's computers. */
   byHost: HostSummaries
-  /** The computers whose usage it should hold but does not: away, or without a full answer. */
+  /** Computers without a fresh answer. Mixed totals may include their last matching reading. */
   missing: (string | null)[]
   /** None of its computers answered, so its figures are unknown rather than nothing. */
   unread: boolean
@@ -597,8 +597,11 @@ export function reachable(hostId: string | null): boolean {
 }
 
 const keptPages = new UsagePages()
-/** The last tile per choice of hosts; the range and the drill-downs never shift it. */
-const keptTiles = new BoundedMap<string, UsageTileSnapshot>(20)
+/** Tile days are independent of the selected range. Keep just the last 30 days per computer. */
+const keptTiles = new BoundedMap<
+  string | null,
+  { today: number; scope: UsageScope; days: UsageSummary['days'] }
+>(20)
 let tileRequest = 0
 // A page narrowed to a model or a project reads one shared tile. Its query covers all changes up to
 // its start, including changes on computers whose narrowed answers are still on the way.
@@ -609,14 +612,40 @@ const tileReads = new UsageRefresh((_, kind) => {
   void loadUsageTile(page, usageHosts().filter(reachable), kind)
 })
 
-/** A page's tile, from its own days or from those read apart for it. */
+/** Day indexes on the wire belong to that query. Rebase each answer on the tile's own dates. */
 function tileOf(
-  page: UsagePage,
-  { summary, starts }: Pick<UsagePage, 'summary' | 'starts'> = page,
-): UsageTileSnapshot {
-  const { key, filters, today } = page
-  const days = dayTotals(summary, starts, 'all')
-  return { key, scope: filters.scope, today, ...usageTileStats(days, today) }
+  hosts: readonly (string | null)[],
+  scope: UsageScope,
+  today: number,
+  answers?: HostSummaries['summaries'],
+  starts?: number[],
+  save = false,
+): UsageTileSnapshot | null {
+  const range = { from: addDays(today, 1 - TILE_SPARK_DAYS), to: addDays(today, 1) }
+  const offset = starts?.indexOf(range.from) ?? 0
+  const days: UsageSummary['days'] = []
+  let read = false
+  for (const host of hosts) {
+    const answer = answers?.get(host)
+    const kept = keptTiles.get(host)
+    if (kept?.today === today && kept.scope === scope && (!answers || !reachable(host))) {
+      days.push(...kept.days)
+    } else if (answer && offset >= 0) {
+      const rows = answer.days
+        .filter((row) => row.day >= offset && row.day < offset + TILE_SPARK_DAYS)
+        .map((row) => ({ ...row, day: row.day - offset }))
+      if (save) keptTiles.set(host, { today, scope, days: rows })
+      days.push(...rows)
+    } else continue
+    read = true
+  }
+  if (!read) return null
+  return {
+    key: usageKey(hosts),
+    scope,
+    today,
+    ...usageTileStats(dayTotals({ days }, dayStarts(range), 'all'), today),
+  }
 }
 
 /** Whether a page's days hold its tile: they reach back a year whatever the range. */
@@ -624,10 +653,27 @@ function holdsTile({ filters }: UsagePage): boolean {
   return filters.model === null && filters.project === null
 }
 
-/** The tile last read for a page's computers, unless it counts another source. */
-function keptTile({ key, filters }: UsagePage): UsageTileSnapshot | null {
-  const tile = keptTiles.get(key)
-  return tile?.scope === filters.scope && tile.today === dayOf(Date.now()) ? tile : null
+/** A single offline host keeps its last actual range when the requested one was never read. */
+function offlinePage(
+  host: string | null,
+  filters: UsageFilters,
+  today: number,
+  firstDay: number,
+  current: UsagePage | null,
+): UsagePage | null {
+  const last = keptPages.lastFor(host, filters, today, firstDay, current, true)
+  if (!last || last.key === usageKey([host])) return last
+  const { summaries, hours, sameTime } = last.byHost
+  const only = (map: HostSummaries['summaries']) =>
+    new Map(map.has(host) ? [[host, map.get(host)!]] : [])
+  return withAnswers(
+    { ...last, key: usageKey([host]) },
+    {
+      summaries: only(summaries),
+      hours: only(hours),
+      sameTime: only(sameTime),
+    },
+  )
 }
 
 /** Publish the selection and its exact snapshot together, including on account jumps. */
@@ -638,9 +684,13 @@ function selectedPage(filters: UsageFilters, generation: number) {
   const firstDay = firstDayOfWeek(currentLocale())
   const key = pageKey(hosts, filters, today, firstDay, now)
   const targets = hosts.filter(reachable)
-  const page = targets.length === hosts.length ? keptPages.get(key, filters, generation) : null
-  const tile = keptTiles.get(usageKey(hosts))
   const state = useUsageStore.getState()
+  const page =
+    !targets.length && hosts.length === 1
+      ? offlinePage(hosts[0]!, filters, today, firstDay, state.page)
+      : targets.length === hosts.length
+        ? keptPages.get(key, filters, generation)
+        : null
   const previous = state.page ?? state.preview
   // A partial preview can be used only with exactly the same unavailable computers, and
   // retains their warning. A changed connection or a failed online read needs a fresh reply.
@@ -657,10 +707,8 @@ function selectedPage(filters: UsageFilters, generation: number) {
     preview,
     tile:
       page && holdsTile(page)
-        ? tileOf(page)
-        : tile?.scope === filters.scope && tile.today === today
-          ? tile
-          : null,
+        ? tileOf(hosts, filters.scope, today, page.byHost.summaries, page.starts)
+        : tileOf(hosts, filters.scope, today),
     loading: targets.length > 0,
     error: null,
   }
@@ -709,16 +757,27 @@ async function loadUsageTile(
   const range: DayRange = { from: addDays(today, 1 - TILE_SPARK_DAYS), to: addDays(today, 1) }
   const starts = dayStarts(range)
   try {
-    const summaries = await readEach(targets, (hostId) =>
-      hostAt(
-        hostId,
-        'usage.summary',
-        summaryParams(range, page.filters.scope, starts, null, null, null),
-      ),
+    const summaries = await readEach(
+      targets,
+      async (hostId) =>
+        [
+          hostId,
+          await hostAt(
+            hostId,
+            'usage.summary',
+            summaryParams(range, page.filters.scope, starts, null, null, null),
+          ),
+        ] as const,
     )
     if (id !== tileRequest) return
-    const snapshot = tileOf(page, { summary: mergeSummaries(summaries), starts })
-    keptTiles.set(key, snapshot)
+    const snapshot = tileOf(
+      usageHosts(),
+      page.filters.scope,
+      today,
+      new Map(summaries),
+      starts,
+      true,
+    )
     if (usageKey(usageHosts()) === key) {
       useUsageStore.setState({ tile: snapshot })
     }
@@ -845,7 +904,7 @@ async function readEach<H, T>(hosts: readonly H[], read: (host: H) => Promise<T>
 
 /**
  * Reads the page's figures for its filters, from the window's hosts added up; a slower answer to an
- * older request is dropped. Unavailable hosts are excluded from every panel.
+ * older request is dropped. Offline hosts contribute their last matching answers.
  */
 export async function loadUsagePage(kind: UsageReadKind = 'manual'): Promise<void> {
   const id = ++request
@@ -862,26 +921,19 @@ export async function loadUsagePage(kind: UsageReadKind = 'manual'): Promise<voi
   if (targets.length === 0) {
     parts = null
     pageReadAt = 0
-    useUsageStore.setState({ page: null, preview: null, tile: null, loading: false, error: null })
+    const { filters, generations } = useUsageStore.getState()
+    useUsageStore.setState(selectedPage(filters, generations.figures))
     return
   }
   const today = dayOf(Date.now())
   discardPreviousDay(today)
-  const { filters, generations, page, preview } = useUsageStore.getState()
+  const { filters, generations, page } = useUsageStore.getState()
   const firstDay = firstDayOfWeek(currentLocale())
   const cacheKey = pageKey(hosts, filters, today, firstDay, Date.now())
   const finish = targets.map((hostId) => partReads.start(hostId, kind))
   useUsageStore.setState({ loading: true })
   try {
-    const result = await fetchRange(
-      id,
-      hosts,
-      filters,
-      generations.figures,
-      today,
-      firstDay,
-      page ?? preview,
-    )
+    const result = await fetchRange(id, hosts, filters, generations.figures, today, firstDay, page)
     if (!result || id !== request) return
     if (dayOf(Date.now()) !== today) return loadUsagePage(kind)
     const next =
@@ -905,8 +957,7 @@ export async function loadUsagePage(kind: UsageReadKind = 'manual'): Promise<voi
     pageReadAt = whole && startedDirty === dirtyEpoch ? Date.now() : 0
     if (holdsTile(next)) {
       tileEpoch = startedDirty
-      const snapshot = tileOf(next)
-      keptTiles.set(key, snapshot)
+      const snapshot = tileOf(hosts, filters.scope, today, next.byHost.summaries, next.starts, true)
       useUsageStore.setState({
         page: next,
         preview: null,
@@ -915,7 +966,7 @@ export async function loadUsagePage(kind: UsageReadKind = 'manual'): Promise<voi
         error: null,
       })
     } else {
-      const existingTile = keptTile(next)
+      const existingTile = tileOf(hosts, filters.scope, today)
       useUsageStore.setState({
         page: next,
         preview: null,
@@ -948,16 +999,32 @@ async function fetchRange(
   let answering = hosts.filter(reachable)
   if (!answering.length) return null
   const key = usageKey(hosts)
+  const offline = hosts.flatMap((hostId) => {
+    if (answering.includes(hostId)) return []
+    const last = keptPages.lastFor(hostId, filters, today, firstDay, page)
+    return last ? [{ hostId, last }] : []
+  })
   let first =
     page?.key === key && page.filters.scope === filters.scope
       ? page.summary.first
       : firstRecord?.key === key && firstRecord.scope === filters.scope
         ? firstRecord.at
         : null
+  for (const { last } of offline) {
+    if (last.summary.first !== null)
+      first = Math.min(first ?? last.summary.first, last.summary.first)
+  }
   for (let pass = 0; ; pass++) {
     const range = rangeOf(filters.range, today, first)
     const heat = heatmapRange(today, firstDay)
-    const compare = comparison(filters.range, range, today, Date.now())
+    // Compare all computers at the same cutoff, even after the next quarter starts.
+    const compare =
+      offline.find(
+        ({ last }) =>
+          last.compare.kind === 'sameTime' &&
+          last.range.from === range.from &&
+          last.range.to === range.to,
+      )?.last.compare ?? comparison(filters.range, range, today, Date.now())
     const window = filters.range.kind === 'window'
     // The heatmap always shows the last 53 weeks, whatever the range, and the days before the
     // range are what it is set against. A plan window's own days are read apart, being cut.
@@ -996,6 +1063,23 @@ async function fetchRange(
       return { hostId, ...result }
     })
     if (id !== request) return null
+    for (const { hostId, last } of offline) {
+      // Never relabel a breakdown or combine day indexes from different spans.
+      if (
+        last.range.from !== range.from ||
+        last.range.to !== range.to ||
+        last.starts.length !== starts.length ||
+        !last.starts.every((at, i) => starts[i] === at) ||
+        (sameTime && (last.compare.kind !== 'sameTime' || last.compare.range.to !== sameTime.to))
+      )
+        continue
+      answers.push({
+        hostId,
+        summary: last.byHost.summaries.get(hostId)!,
+        hours: last.byHost.hours.get(hostId) ?? null,
+        before: last.byHost.sameTime.get(hostId) ?? null,
+      })
+    }
     // Only All time can change its start once the hosts report their first record.
     if (filters.range.kind === 'all') {
       const earliest = answers.reduce<number | null>(
@@ -1008,7 +1092,7 @@ async function fetchRange(
         // Bound retries if a live import keeps moving the first record.
         if (pass > hosts.length) throw new Error('Usage history changed while reading')
         first = earliest
-        answering = answers.map((a) => a.hostId)
+        answering = answers.map((a) => a.hostId).filter(reachable)
         continue
       }
     }
@@ -1104,12 +1188,14 @@ function warmRanges(): void {
   schedule()
 }
 
-/** The hosts shown whose usage is not among the answers. */
+/** Keep the warning on mixed totals containing a last reading. A single host has its own notice. */
 function missingFrom(
   hosts: readonly (string | null)[],
   { summaries }: HostSummaries,
 ): (string | null)[] {
-  return hosts.filter((hostId) => !summaries.has(hostId))
+  return hosts.filter(
+    (hostId) => !summaries.has(hostId) || (hosts.length > 1 && !reachable(hostId)),
+  )
 }
 
 /** Each answering host's agents with usage in the range, as `UsagePage.used` holds them. */
@@ -1225,8 +1311,14 @@ async function readHostPart(hostId: string | null, kind: UsageReadKind): Promise
   }
   if (holdsTile(next)) {
     tileEpoch = Math.max(tileEpoch, startedDirty)
-    const snapshot = tileOf(next)
-    keptTiles.set(next.key, snapshot)
+    const snapshot = tileOf(
+      usageHosts(),
+      next.filters.scope,
+      next.today,
+      next.byHost.summaries,
+      next.starts,
+      true,
+    )
     useUsageStore.setState({ page: next, tile: snapshot, error: null })
   } else {
     useUsageStore.setState({ page: next, error: null })
@@ -1349,7 +1441,7 @@ export function usageChanged(hostId: string | null = null): void {
   // 无论当前是否停留在用量页，只要有新用量事件到达即标脏，保证下次切回立刻刷新。
   dirtyEpoch += 1
   pageReadAt = 0
-  keptPages.clear(hostId)
+  keptPages.invalidate(hostId)
   if (sidebarUsageHosts().includes(hostId)) todayReads.changed(hostId)
   if (pageOpen && usageHosts().includes(hostId)) partReads.changed(hostId)
 }
@@ -1413,11 +1505,11 @@ export function followUsageHosts(): () => void {
       useUsageStore.setState({ hostFilter: safeFilter })
     }
     const hosts = usageHosts()
-    const key = usageKey(hosts)
-    const reach = JSON.stringify(hosts.map((h) => [h, reachable(h)]))
+    const key = JSON.stringify(hosts)
+    const reach = JSON.stringify(hosts.map(reachable))
     if (key === followedPageKey && reach === followedPageReach) return
     const first = followedPageKey === null
-    const moved = key !== followedPageKey
+    const changedSelection = key !== followedPageKey
     followedPageKey = key
     followedPageReach = reach
     if (first) return
@@ -1428,12 +1520,12 @@ export function followUsageHosts(): () => void {
     selecting = null
     parts = null
     firstRecord = null
-    if (!moved) {
-      keptPages.clear()
-      keptTiles.clear()
+    // A connection change leaves the current reading in place until the next answers arrive.
+    // It may be newer than (or too large for) the range cache.
+    if (changedSelection || !pageOpen) {
+      const { filters, generations } = useUsageStore.getState()
+      useUsageStore.setState(selectedPage(filters, generations.figures))
     }
-    const { filters, generations } = useUsageStore.getState()
-    useUsageStore.setState(selectedPage(filters, generations.figures))
     if (pageOpen) void loadUsagePage()
   }
 
@@ -1445,11 +1537,13 @@ export function followUsageHosts(): () => void {
   })
   const offHosts = useHostsStore.subscribe((state, previous) => {
     if (state.status !== previous.status || state.kept !== previous.kept) {
-      const connections = (state: Parameters<typeof otherHosts>[0]) =>
-        JSON.stringify(otherHosts(state).map((h) => [h.id, h.connection.state]))
-      if (connections(state) !== connections(previous)) {
-        keptPages.clear()
-        keptTiles.clear()
+      // A disconnected host still owns its readings. Forget them when it is removed.
+      const known = new Map(otherHosts(state).map((host) => [host.id, host.connection.state]))
+      for (const { id, connection } of otherHosts(previous)) {
+        if (!known.has(id)) {
+          keptPages.clear(id)
+          keptTiles.delete(id)
+        } else if (known.get(id) !== connection.state) keptPages.invalidate(id)
       }
       followSidebar()
       followPage()
@@ -1528,8 +1622,7 @@ async function replaceUsageRecord(
   const invalidate = () => {
     firstRecord = null
     keptPages.clear(hostId)
-    keptTiles.delete(hostId ?? '')
-    keptTiles.delete(ALL_HOSTS)
+    keptTiles.delete(hostId)
     cancelWarm?.()
     cancelWarm = null
     if (!usageHosts().includes(hostId)) return

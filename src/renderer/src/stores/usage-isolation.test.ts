@@ -14,9 +14,11 @@ interface Used {
   tokens: number
 }
 
-const { used, away, hostAt } = vi.hoisted(() => ({
+type Connection = { status: boolean }
+const { used, away, hostAt, listeners } = vi.hoisted(() => ({
   used: new Map<string | null, Used[]>(),
   away: { remote: false },
+  listeners: new Set<(state: Connection, previous: Connection) => void>(),
   hostAt: vi.fn(),
 }))
 
@@ -41,10 +43,18 @@ vi.mock('./view', () => ({
 }))
 vi.mock('./hosts', () => ({
   isAway: () => false,
-  otherHosts: () => [{ id: 'remote', connection: { state: away.remote ? 'offline' : 'online' } }],
+  otherHosts: ({ status }: Connection) => [
+    { id: 'remote', connection: { state: status ? 'offline' : 'online' } },
+  ],
   shownHosts: (_: unknown, filter: string | null) =>
     filter === 'remote' ? ['remote'] : [null, 'remote'],
-  useHostsStore: { getState: () => ({}), subscribe: () => () => {} },
+  useHostsStore: {
+    getState: () => ({ status: away.remote }),
+    subscribe: (listener: (state: Connection, previous: Connection) => void) => {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+  },
 }))
 
 import { formatUsageCsv, formatUsageJson } from '@renderer/features/usage/export'
@@ -189,6 +199,9 @@ beforeEach(() => {
   )
 })
 
+// The page cache outlives the store state. End each host subscription along with its readings.
+beforeEach(() => followUsageHosts())
+
 afterEach(() => {
   vi.useRealTimers()
   if (zone === undefined) delete process.env.TZ
@@ -196,7 +209,6 @@ afterEach(() => {
 })
 
 describe('usage changes across computers', () => {
-  let stop: () => void
   const visibility = (hidden: boolean) => {
     Object.assign(document, { hidden, visibilityState: hidden ? 'hidden' : 'visible' })
     document.dispatchEvent(new Event('visibilitychange'))
@@ -219,7 +231,6 @@ describe('usage changes across computers', () => {
         return Promise.resolve(answer(used.get(id) ?? [], params))
       },
     )
-    stop = followUsageHosts()
     useUsageStore.setState((s) => ({ filters: { ...s.filters, range: { kind: '7' } } }))
     usagePageShown(true)
     await loadToday()
@@ -230,7 +241,6 @@ describe('usage changes across computers', () => {
 
   afterEach(() => {
     usagePageShown(false)
-    stop()
     vi.unstubAllGlobals()
   })
 
@@ -607,7 +617,105 @@ describe('usage changes across computers', () => {
     },
   )
 
-  it('does not restore an offline page when switching sources', async () => {
+  function setOffline(status: boolean): void {
+    const previous = { status: away.remote }
+    away.remote = status
+    for (const listener of listeners) listener({ status }, previous)
+  }
+
+  it('keeps the last remote reading until reconnect', async () => {
+    used.set('remote', [{ at: Date.now(), agentId: 'codex', tokens: 71 }])
+    useUsageStore.setState({ hostFilter: 'remote' })
+    await vi.advanceTimersByTimeAsync(0)
+    const { page, tile } = useUsageStore.getState()
+    expect(tile?.todayTokens).toBe(71)
+    hostAt.mockClear()
+    setOffline(true)
+    expect(useUsageStore.getState().tile?.todayTokens).toBe(71)
+    expect(useUsageStore.getState().page?.summary).toEqual(page?.summary)
+    expect(useUsageStore.getState().loading).toBe(false)
+    setUsageFilters({ range: { kind: '30' } })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(useUsageStore.getState().page?.filters.range.kind).toBe('7')
+    expect(useUsageStore.getState().tile).toEqual(tile)
+    expect(reads('usage.summary')).toEqual([])
+    used.set('remote', [{ at: Date.now(), agentId: 'codex', tokens: 89 }])
+    setOffline(false)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(useUsageStore.getState().page?.filters.range.kind).toBe('30')
+    expect(useUsageStore.getState().tile?.todayTokens).toBe(89)
+  })
+
+  it('adds the offline reading to fresh answers only for matching ranges', async () => {
+    used.set(null, [{ at: Date.now(), agentId: 'codex', tokens: 10 }])
+    used.set('remote', [{ at: Date.now(), agentId: 'codex', tokens: 71 }])
+    await loadUsagePage()
+    used.set(null, [{ at: Date.now(), agentId: 'codex', tokens: 14 }])
+    setOffline(true)
+    await vi.advanceTimersByTimeAsync(0)
+    const { page, tile } = useUsageStore.getState()
+    expect(tile?.todayTokens).toBe(85)
+    expect(page?.summary.models[0]?.input).toBe(85)
+    expect(page?.byHost.summaries.get('remote')?.days[0]?.input).toBe(71)
+    expect(page?.missing).toEqual(['remote'])
+    usageChanged(null)
+    await vi.advanceTimersByTimeAsync(0)
+    setUsageFilters({ range: { kind: '30' } })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(useUsageStore.getState().page?.missing).toEqual(['remote'])
+    expect(useUsageStore.getState().page?.summary.models[0]?.input).toBe(14)
+    expect(useUsageStore.getState().tile?.todayTokens).toBe(85)
+    setUsageFilters({ range: { kind: '7' } })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(useUsageStore.getState().page?.summary.models[0]?.input).toBe(85)
+  })
+
+  it('keeps the same hourly and daily readings when a computer goes offline', async () => {
+    used.set('remote', [{ at: Date.now(), agentId: 'codex', tokens: 71 }])
+    setUsageFilters({ range: { kind: '1' } })
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(HOUR)
+    setOffline(true)
+    await vi.advanceTimersByTimeAsync(0)
+    const { page } = useUsageStore.getState()
+    expect(page?.hours?.summary.days[0]?.input).toBe(71)
+    expect(page?.summary.days[0]?.input).toBe(71)
+    used.set(null, [{ at: Date.now(), agentId: 'codex', tokens: 10 }])
+    usageChanged(null)
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(useUsageStore.getState().tile?.todayTokens).toBe(81)
+    setOffline(false)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(useUsageStore.getState().tile?.todayTokens).toBe(81)
+    expect(useUsageStore.getState().page?.missing).toEqual([])
+  })
+
+  it('keeps a newer tile when an offline computer has an older matching range', async () => {
+    used.set('remote', [{ at: Date.now(), agentId: 'codex', tokens: 10 }])
+    await loadUsagePage()
+    used.set('remote', [{ at: Date.now(), agentId: 'codex', tokens: 17 }])
+    setUsageFilters({ range: { kind: '30' } })
+    await vi.advanceTimersByTimeAsync(0)
+    setOffline(true)
+    await vi.advanceTimersByTimeAsync(0)
+    setUsageFilters({ range: { kind: '7' } })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(useUsageStore.getState().tile?.todayTokens).toBe(17)
+  })
+
+  it('never labels yesterday’s offline reading as today', async () => {
+    used.set('remote', [{ at: Date.now(), agentId: 'codex', tokens: 71 }])
+    useUsageStore.setState({ hostFilter: 'remote' })
+    await vi.advanceTimersByTimeAsync(0)
+    setOffline(true)
+    usagePageShown(false)
+    clockAt('UTC', '2026-12-22T00:01:00Z')
+    usagePageShown(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(useUsageStore.getState()).toMatchObject({ page: null, tile: null, loading: false })
+  })
+
+  it('restores an offline page and tile only for the selected source', async () => {
     useUsageStore.setState({ hostFilter: 'remote' })
     await loadUsagePage()
     const { page, tile } = useUsageStore.getState()
@@ -621,7 +729,8 @@ describe('usage changes across computers', () => {
     expect(useUsageStore.getState()).toMatchObject({ page: null, tile: null })
     setUsageFilters({ scope: 'computer' })
     await vi.advanceTimersByTimeAsync(0)
-    expect(useUsageStore.getState()).toMatchObject({ page: null, tile: null })
+    expect(useUsageStore.getState().page?.summary).toEqual(page?.summary)
+    expect(useUsageStore.getState().tile).toEqual(tile)
   })
 
   it('does not leave another source on screen when the new read fails', async () => {
@@ -635,7 +744,7 @@ describe('usage changes across computers', () => {
     })
   })
 
-  it('drops an offline tile even if a different computer cleared its record', async () => {
+  it('keeps the last tile of an offline computer when clearing the local record', async () => {
     useUsageStore.setState({ hostFilter: 'remote' })
     await loadUsagePage()
     const previous = useUsageStore.getState().tile
@@ -643,7 +752,11 @@ describe('usage changes across computers', () => {
     away.remote = true
     await clearUsageRecord(null)
     await loadUsagePage()
-    expect(useUsageStore.getState().tile).toBeNull()
+    expect(useUsageStore.getState().tile).toEqual(previous)
+    await clearUsageRecord('remote')
+    await vi.advanceTimersByTimeAsync(0)
+    await loadUsagePage()
+    expect(useUsageStore.getState()).toMatchObject({ page: null, tile: null, loading: false })
   })
 
   it('does not mark another computer fresh when its change is still pending', async () => {

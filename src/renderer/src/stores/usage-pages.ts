@@ -102,7 +102,10 @@ export function unchanged(a: UsagePage, b: UsagePage): boolean {
 }
 
 export class UsagePages {
-  private entries = new Map<string, { page: UsagePage; bytes: number; idle: boolean }>()
+  private entries = new Map<
+    string,
+    { page: UsagePage; bytes: number; idle: boolean; stale: boolean }
+  >()
   private day: number | null = null
   private active: string | null = null
 
@@ -112,8 +115,54 @@ export class UsagePages {
     }
   }
 
+  // A write invalidates the combined result, but other computers may now be offline.
+  invalidate(host: Host): void {
+    for (const entry of this.entries.values()) {
+      if (entry.page.byHost.summaries.has(host)) entry.stale = true
+    }
+  }
+
   has(key: string): boolean {
-    return this.entries.has(key)
+    return this.entries.get(key)?.stale === false
+  }
+
+  // An offline computer cannot advance yesterday's same-time cutoff. Prefer the displayed
+  // answer (it may be too large to cache), then a visited range, before any idle read.
+  lastFor(
+    host: Host,
+    filters: UsageFilters,
+    today: number,
+    firstDay: number,
+    current: UsagePage | null,
+    allowOtherRange = false,
+  ): UsagePage | null {
+    const entries = [...this.entries.values()].reverse()
+    const candidates = [
+      current,
+      ...entries.filter((entry) => !entry.idle).map((entry) => entry.page),
+      ...entries.filter((entry) => entry.idle).map((entry) => entry.page),
+    ]
+    let fallback: UsagePage | null = null
+    for (const page of candidates) {
+      if (
+        !page ||
+        page.today !== today ||
+        page.firstDay !== firstDay ||
+        page.filters.scope !== filters.scope ||
+        page.filters.model !== filters.model ||
+        page.filters.project !== filters.project ||
+        !page.byHost.summaries.has(host)
+      )
+        continue
+      if (equal(page.filters.range, filters.range)) return page
+      if (
+        allowOtherRange &&
+        filters.range.kind !== 'window' &&
+        page.filters.range.kind !== 'window'
+      )
+        fallback ??= page
+    }
+    return fallback
   }
 
   private trim(): void {
@@ -128,7 +177,7 @@ export class UsagePages {
   }
 
   get(key: string, filters: UsageFilters, generation: number): UsagePage | null {
-    const entry = this.entries.get(key)
+    const entry = this.has(key) ? this.entries.get(key) : undefined
     this.active = entry ? key : null
     if (!entry) {
       this.trim()
@@ -157,13 +206,12 @@ export class UsagePages {
         }
       }
     }
-    if (this.entries.get(key)?.page === page) return
+    if (this.entries.get(key)?.page === page && this.has(key)) return
     this.entries.delete(key)
     if (!idle) this.active = key
-    if (!page.missing.length) {
-      const bytes = weight(page) + textBytes(key)
-      if (bytes <= MAX_BYTES) this.entries.set(key, { page, bytes, idle })
-    }
+    const bytes = weight(page) + textBytes(key)
+    if (bytes <= MAX_BYTES)
+      this.entries.set(key, { page, bytes, idle, stale: page.missing.length > 0 })
     this.trim()
   }
 }
