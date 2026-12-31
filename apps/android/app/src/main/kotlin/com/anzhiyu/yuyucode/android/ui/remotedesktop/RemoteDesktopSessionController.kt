@@ -528,11 +528,15 @@ internal class RemoteDesktopSessionController(
         }
     }
 
+    val acceptsPointer: Boolean
+        get() = !stopped && !pausedByLifecycle && _uiState.value.canControl &&
+            (binarySession?.let { !it.isClosed && it.pendingMode != RemoteDesktopMode.VIEW } ?: usingLegacyRpc)
+
     /** Enqueues a pointer, scroll, key, or text event with per-frame coalescing and zero-drop discrete edges. */
     fun sendInput(event: RemoteDesktopInputEvent) {
         if (stopped) return
         val state = _uiState.value
-        if (!state.canControl) {
+        if (!state.canControl || binarySession?.pendingMode == RemoteDesktopMode.VIEW) {
             if (event.isRelease() && canSendRelease(state, event)) {
                 dispatchSingleInput(event)
             }
@@ -1131,7 +1135,7 @@ internal class RemoteDesktopSessionController(
 
             is RemoteDesktopHostToViewerControl.ModeChanged -> {
                 if (message.mode != RemoteDesktopMode.CONTROL) {
-                    clearPendingAndHeldInputs()
+                    releaseHeldInputs()
                 }
                 claim.granted(message.mode, null, false)
                 _uiState.update { cur ->
@@ -1346,7 +1350,7 @@ internal class RemoteDesktopSessionController(
                     is RemoteDesktopEvent.ModeChanged -> {
                         if (ev.viewerId != currentId) return
                         if (ev.mode != RemoteDesktopMode.CONTROL) {
-                            clearPendingAndHeldInputs()
+                            releaseHeldInputs()
                         }
                         claim.granted(ev.mode, null, false)
                         _uiState.update {
@@ -1684,6 +1688,7 @@ internal class RemoteDesktopSessionController(
     private fun dispatchSingleInput(event: RemoteDesktopInputEvent) {
         val bin = binarySession
         if (bin != null && !bin.isClosed) {
+            if (bin.pendingMode == RemoteDesktopMode.VIEW && !event.isRelease()) return
             trackHeldInput(event)
             clipboard?.noteInput(event)
             bin.send(RemoteDesktopViewerToHostControl.Input(event))

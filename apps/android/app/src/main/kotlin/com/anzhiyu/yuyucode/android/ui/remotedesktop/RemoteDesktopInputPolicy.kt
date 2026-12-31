@@ -63,16 +63,20 @@ internal fun drawsPointer(
     mouseKeysShown: Boolean,
     hostShowsPointer: Boolean,
     pointerInPicture: Boolean,
+    mouseOver: Boolean = false,
 ): Boolean = when {
     !hasPicture -> false
     // Never draw a second pointer when the frame already contains a visible one.
     pointerInPicture && hostShowsPointer -> false
+    canControl && mouseOver -> !pointerInPicture
     // The finger is not on the pointer, so losing sight of it means losing track of it.
     canControl && mode == RemoteDesktopTouchMode.TRACKPAD -> true
     pointerInPicture -> false
     canControl -> mouseKeysShown
     else -> hostShowsPointer
 }
+
+internal fun mouseKeysVisible(preferred: Boolean, connected: Boolean): Boolean = preferred && !connected
 
 private const val WHEEL_DEAD_ZONE = 4f
 private const val WHEEL_SLOWEST = 40f

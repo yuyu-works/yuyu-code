@@ -3,6 +3,7 @@ package com.anzhiyu.yuyucode.android.ui.remotedesktop
 import com.anzhiyu.yuyucode.kit.model.REMOTE_DESKTOP_MAX_CLICKS
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopModifier
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouse
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseAction
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseButton
 import kotlin.math.hypot
@@ -30,7 +31,7 @@ internal class RemoteDesktopInput(
     val takesClicks: () -> Boolean,
     private val sink: (RemoteDesktopInputEvent) -> Unit,
 ) {
-    enum class Source { PICTURE, KEY }
+    enum class Source { PICTURE, KEY, MOUSE }
 
     /** Presses of the left key in a row, which all go with the modifiers of the first one. */
     private class Presses(
@@ -62,8 +63,17 @@ internal class RemoteDesktopInput(
 
     private val held = HashMap<RemoteDesktopMouseButton, MutableSet<Source>>()
 
-    /** Which click in a row the left button is down for. */
-    private var leftClicks = 1
+    private val heldClicks = mutableMapOf<RemoteDesktopMouseButton, Int>()
+
+    // The first physical owner presses, the last one releases. A disconnect only retires the mouse.
+    val mouse = RemoteDesktopMouse { event ->
+        when {
+            event !is RemoteDesktopInputEvent.MouseButton -> ordered(event)
+            event.action == RemoteDesktopMouseAction.DOWN ->
+                press(event.button, Source.MOUSE, event.modifiers, event.x, event.y, event.clicks ?: 1)
+            else -> release(event.button, Source.MOUSE)
+        }
+    }
 
     /** Last known normalized pointer coordinates, for gauging absolute-move tremble between presses. */
     private var lastX: Double? = null
@@ -84,6 +94,12 @@ internal class RemoteDesktopInput(
         get() = pressing != null || held.values.any { Source.KEY in it }
 
     fun send(event: RemoteDesktopInputEvent) {
+        if (event is RemoteDesktopInputEvent.MouseButton && !held[event.button].isNullOrEmpty()) return
+        if (event is RemoteDesktopInputEvent.MouseMove || event is RemoteDesktopInputEvent.Wheel) mouse.touch()
+        ordered(event)
+    }
+
+    private fun ordered(event: RemoteDesktopInputEvent) {
         settle()
         presses = presses?.takeIf { it.outlast(event) }
         if (event is RemoteDesktopInputEvent.MouseMove) {
@@ -110,7 +126,7 @@ internal class RemoteDesktopInput(
         }
         val sources = held.getOrPut(button) { HashSet() }
         if (sources.isEmpty()) {
-            if (button == RemoteDesktopMouseButton.LEFT) leftClicks = clicks
+            if (button == RemoteDesktopMouseButton.LEFT || source == Source.MOUSE) heldClicks[button] = clicks
             sink(
                 RemoteDesktopInputEvent.MouseButton(
                     button, RemoteDesktopMouseAction.DOWN, x, y, modifiers, clicksOf(button),
@@ -124,15 +140,20 @@ internal class RemoteDesktopInput(
         val sources = held[button] ?: return
         if (!sources.remove(source) || sources.isNotEmpty()) return
         settle()
-        if (x != null && y != null) {
+        val movedByMouse = source == Source.PICTURE && mouse.pointing
+        if (!movedByMouse && x != null && y != null) {
             lastX = x
             lastY = y
         }
-        sink(RemoteDesktopInputEvent.MouseButton(button, RemoteDesktopMouseAction.UP, x, y, clicks = clicksOf(button)))
+        sink(RemoteDesktopInputEvent.MouseButton(
+            button, RemoteDesktopMouseAction.UP, x.takeUnless { movedByMouse }, y.takeUnless { movedByMouse },
+            clicks = clicksOf(button),
+        ))
+        heldClicks.remove(button)
     }
 
     private fun clicksOf(button: RemoteDesktopMouseButton): Int? =
-        leftClicks.takeIf { button == RemoteDesktopMouseButton.LEFT && takesClicks() }
+        heldClicks[button]?.takeIf { takesClicks() }
 
     /** [time] is when the finger came down, in milliseconds. */
     fun keyDown(button: RemoteDesktopMouseButton, modifiers: List<RemoteDesktopModifier>, time: Long) {
