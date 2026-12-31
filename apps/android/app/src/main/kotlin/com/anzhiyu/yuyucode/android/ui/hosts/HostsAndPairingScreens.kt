@@ -357,6 +357,7 @@ internal fun HostNavRow(
     titleColor: Color = Palette.colors.ink,
     enabled: Boolean = true,
     showChevron: Boolean = true,
+    leading: (@Composable () -> Unit)? = null,
     onClick: (() -> Unit)? = null,
 ) {
     val colors = Palette.colors
@@ -369,7 +370,9 @@ internal fun HostNavRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (icon != null) {
+        if (leading != null) {
+            leading()
+        } else if (icon != null) {
             Box(
                 modifier = Modifier
                     .size(30.dp)

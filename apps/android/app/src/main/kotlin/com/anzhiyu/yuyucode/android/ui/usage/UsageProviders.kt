@@ -148,14 +148,7 @@ private fun ProviderName(row: ProviderRow, modifier: Modifier = Modifier, list: 
     Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         // Initials are fallback artwork within the same fixed bounds as a provider logo.
         CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1f)) {
-            val mark = when (provider.presetId) {
-                "bailian", "dashscope" -> "bailian"
-                "zhipu", "zhipu-coding" -> "zhipu"
-                "siliconflow" -> "siliconflow"
-                "openrouter" -> "openrouter"
-                else -> provider.icon.ifBlank { provider.presetId ?: provider.name }
-            }
-            AgentMark(mark, size = if (list) 22.dp else 18.dp)
+            ProviderMark(provider, size = if (list) 22.dp else 18.dp)
         }
         Column(Modifier.weight(1f)) {
             Text(provider.name, color = Palette.colors.ink, fontSize = if (list) 15.5.sp else 15.sp,

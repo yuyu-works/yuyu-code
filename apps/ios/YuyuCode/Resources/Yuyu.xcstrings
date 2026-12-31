@@ -7768,6 +7768,18 @@
         }
       }
     },
+    "Get an API key from %@": {
+      "comment": "The console name includes any spaces needed in Chinese.",
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "去%@获取 API 密钥"
+          }
+        }
+      }
+    },
     "Get it in person, by phone or in a ticket, not from this page.": {
       "extractionState": "manual",
       "localizations": {
