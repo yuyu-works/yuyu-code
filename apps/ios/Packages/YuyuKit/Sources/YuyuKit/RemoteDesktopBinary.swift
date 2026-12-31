@@ -741,7 +741,7 @@ public enum RemoteDesktopBinaryInbound: Sendable {
   case phase(Phase, routeKind: RemoteDesktopRouteKind?)
   case control(RemoteDesktopHostToViewerControl)
   case video(RemoteDesktopVideoPacket)
-  /// Stop optional sound even if control is still open and has not said why the picture ended.
+  /// The picture ended even if control is still open and has not said why.
   case videoEnded
   /// Older host without `"data-lane"` on a non-official-relay route; caller may fall back to legacy RPC.
   case fallbackRpc(routeKind: RemoteDesktopRouteKind)
@@ -1524,7 +1524,7 @@ public final class RemoteDesktopBinarySession: Sendable {
         }
       case .end, .closed:
         state.withLock { $0.viewer?.video === stream ? $0.viewer?.clip : nil }?.cancel()
-        if state.withLock({ $0.viewer?.video === stream && $0.viewer?.offersAudio == true }) {
+        if state.withLock({ $0.viewer?.video === stream && !$0.receivedServerClose }) {
           emit(.videoEnded)
         }
         return

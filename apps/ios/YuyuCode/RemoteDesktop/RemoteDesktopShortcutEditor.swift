@@ -6,9 +6,7 @@ struct RemoteDesktopShortcutEditor: View {
   private typealias Shortcut = RemoteDesktopShortcut
   let stream: RemoteDesktopStream
   @Environment(\.dismiss) private var dismiss
-  @State private var making = false
-  @State private var draft = RemoteDesktopShortcutDraft()
-  @State private var name = ""
+  @Bindable var editor: RemoteDesktopShortcutStore.Editor
   @State private var typed = ""
   @FocusState private var focus: Field?
 
@@ -42,7 +40,7 @@ struct RemoteDesktopShortcutEditor: View {
             .contentShape(Rectangle())
         }
         Spacer()
-      } else if making {
+      } else if editor.making {
         composer.disabled(!stream.shortcutInput.enabled)
       } else {
         list.disabled(!stream.shortcutInput.enabled)
@@ -56,14 +54,12 @@ struct RemoteDesktopShortcutEditor: View {
     .presentationDragIndicator(.visible)
     .presentationDetents([.fraction(0.88), .large])
     .presentationCompactAdaptation(.sheet)
-    .onChange(of: stream.connectionState) { if !stream.connectionState.isConnected { dismiss() } }
-    .onChange(of: mac) { dismiss() }
   }
 
   private var header: some View {
     HStack(spacing: 4) {
-      if making {
-        Button { making = false } label: {
+      if editor.making {
+        Button { editor.making = false } label: {
           Image(icon: .arrowLeft).font(Typography.icon(22)).frame(width: 52, height: 44)
         }
         .accessibilityLabel(Text("Back"))
@@ -71,18 +67,18 @@ struct RemoteDesktopShortcutEditor: View {
         Color.clear.frame(width: 52, height: 1)
       }
       Group {
-        if making { Text("Make your own", tableName: "Yuyu") } else { Text("Shortcuts") }
+        if editor.making { Text("Make your own", tableName: "Yuyu") } else { Text("Shortcuts") }
       }
       .font(.desktop(17, .semibold))
       .foregroundStyle(.white)
       .multilineTextAlignment(.center)
       .frame(maxWidth: .infinity)
       .accessibilityAddTraits(.isHeader)
-      if making {
+      if editor.making {
         Button(action: addCustom) {
           Text("Add (shortcut)", tableName: "Yuyu").frame(minWidth: 52, minHeight: 44)
         }
-        .disabled(!store.isReady || !stream.shortcutInput.enabled || full || draft.key == nil)
+        .disabled(!store.isReady || !stream.shortcutInput.enabled || full || editor.draft.key == nil)
       } else {
         Button { dismiss() } label: { Text("Done").frame(minWidth: 52, minHeight: 44) }
       }
@@ -128,10 +124,10 @@ struct RemoteDesktopShortcutEditor: View {
               }
             }
             Button {
-              draft = RemoteDesktopShortcutDraft()
+              editor.draft = RemoteDesktopShortcutDraft()
               typed = ""
-              name = ""
-              making = true
+              editor.name = ""
+              editor.making = true
             } label: {
               largeButton(Text("Make your own", tableName: "Yuyu"))
             }
@@ -205,9 +201,9 @@ struct RemoteDesktopShortcutEditor: View {
   }
 
   private func addCustom() {
-    guard let key = draft.key, let item = Shortcut.custom(name: name, key: key), !full else { return }
+    guard let key = editor.draft.key, let item = Shortcut.custom(name: editor.name, key: key), !full else { return }
     append(item)
-    making = false
+    editor.making = false
   }
 
   private func largeButton(_ text: Text) -> some View {
@@ -228,15 +224,15 @@ struct RemoteDesktopShortcutEditor: View {
         specials
         HStack(spacing: 14) {
           Text("Name (shortcut)", tableName: "Yuyu").foregroundStyle(.secondary)
-          TextField("", text: $name)
+          TextField("", text: $editor.name)
             .frame(minWidth: 44, minHeight: 44)
             .accessibilityLabel(Text("Name (shortcut)", tableName: "Yuyu"))
             .focused($focus, equals: .name)
             .submitLabel(.done)
-            .onChange(of: name) { _, text in
+            .onChange(of: editor.name) { _, text in
               let clean = text.unicodeScalars.filter { $0.properties.generalCategory != .control }
               let limited = String(String.UnicodeScalarView(clean.prefix(Shortcut.nameLimit)))
-              if limited != text { name = limited }
+              if limited != text { editor.name = limited }
             }
         }
         .font(.desktop(16))
@@ -246,14 +242,14 @@ struct RemoteDesktopShortcutEditor: View {
         .frame(minHeight: 50)
         .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 14))
         Button {
-          guard let key = draft.key, stream.tryShortcut(key) else { return }
+          guard let key = editor.draft.key, stream.tryShortcut(key) else { return }
           UIImpactFeedbackGenerator(style: .light).impactOccurred()
         } label: {
           largeButton(Text("Try on the computer", tableName: "Yuyu"))
         }
         .buttonStyle(RemoteDesktopPressStyle())
-        .disabled(draft.key == nil || !stream.shortcutInput.enabled)
-        .opacity(draft.key == nil || !stream.shortcutInput.enabled ? 0.45 : 1)
+        .disabled(editor.draft.key == nil || !stream.shortcutInput.enabled)
+        .opacity(editor.draft.key == nil || !stream.shortcutInput.enabled ? 0.45 : 1)
       }
       .padding(.horizontal, 16)
       .padding(.vertical, 4)
@@ -277,10 +273,10 @@ struct RemoteDesktopShortcutEditor: View {
   }
 
   @ViewBuilder private var keycaps: some View {
-    ForEach(draft.modifiers, id: \.self) { mod in
+    ForEach(editor.draft.modifiers, id: \.self) { mod in
       cap(mod.shortcutSymbol(isMac: mac))
     }
-    if let code = draft.code {
+    if let code = editor.draft.code {
       cap(Shortcut.Key(code: code).symbol(isMac: mac, space: RemoteDesktopText.string("Space")))
     } else {
       Text("Press a key", tableName: "Yuyu")
@@ -303,7 +299,7 @@ struct RemoteDesktopShortcutEditor: View {
       .focused($focus, equals: .key)
       .onChange(of: typed) { _, text in
         guard !text.isEmpty else { return }
-        draft.type(text)
+        editor.draft.type(text)
         typed = ""
       }
       .frame(width: 1, height: 1)
@@ -321,14 +317,14 @@ struct RemoteDesktopShortcutEditor: View {
   }
 
   private func modifier(_ mod: RemoteDesktopModifier) -> some View {
-    let on = draft.modifiers.contains(mod)
+    let on = editor.draft.modifiers.contains(mod)
     let title: String = switch mod {
     case .ctrl: "Control"
     case .alt: "Option"
     case .shift: "Shift"
     case .meta: "Command"
     }
-    return Button { draft.toggle(mod) } label: {
+    return Button { editor.draft.toggle(mod) } label: {
       VStack(spacing: 1) {
         Text(verbatim: mod.shortcutSymbol(isMac: mac)).font(.desktop(18, .medium))
         if mac { Text(verbatim: title).font(.desktop(11.5)).foregroundStyle(.white.opacity(on ? 0.9 : 0.58)) }
@@ -347,8 +343,8 @@ struct RemoteDesktopShortcutEditor: View {
     return ScrollView(.horizontal) {
       HStack(spacing: 6) {
         ForEach(keys, id: \.self) { code in
-          let on = draft.code == code
-          Button { draft.select(code) } label: {
+          let on = editor.draft.code == code
+          Button { editor.draft.select(code) } label: {
             special(code)
               .font(.desktop(15))
               .foregroundStyle(.white)

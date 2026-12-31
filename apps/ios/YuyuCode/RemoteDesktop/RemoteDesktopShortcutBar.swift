@@ -17,7 +17,6 @@ struct RemoteDesktopShortcutBar: View {
   let stream: RemoteDesktopStream
   let bounds: CGRect
   let sideways: Bool
-  @Binding var editing: Bool
 
   var body: some View {
     let stack = sideways ? AnyLayout(VStackLayout(spacing: 6)) : AnyLayout(HStackLayout(spacing: 6))
@@ -26,7 +25,7 @@ struct RemoteDesktopShortcutBar: View {
         ForEach(stream.shortcuts.activeItems) { item in
           let title = item.title(mac: stream.hostIsMacOS)
           Button {
-            guard !editing, stream.sendShortcut(item) else { return }
+            guard stream.shortcuts.editor == nil, stream.sendShortcut(item) else { return }
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
           } label: {
             label(title)
@@ -84,8 +83,7 @@ struct RemoteDesktopShortcutBar: View {
     guard stream.shortcutInput.enabled else { return }
     stream.stopScrollGlide()
     stream.releaseHeldButtons()
-    stream.shortcuts.reload()
-    editing = true
+    stream.shortcuts.openEditor()
   }
 }
 

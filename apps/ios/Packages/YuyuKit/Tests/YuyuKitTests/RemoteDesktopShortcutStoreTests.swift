@@ -327,6 +327,185 @@ import Testing
     #expect(phone.failure == .save && host.writes.count == 1)
   }
 
+  @Test(arguments: ["session.closed", "remoteDesktop.closed", "video", "offline"])
+  func losingTheViewerClosesTheEditorAndFinishesTheWrite(ending: String) async throws {
+    let host = ShortcutComputer(["mac": [copy.json]])
+    let phone = viewer(host)
+    defer {
+      host.resume()
+      phone.stop()
+    }
+    phone.openEditor()
+    try await wait { phone.isReady }
+    let editor = try #require(phone.editor)
+    editor.making = ending != "video" && ending != "offline"
+    editor.name = "Half"
+    phone.foregrounded()
+    try await wait { phone.isReady }
+    #expect(phone.editor === editor && editor.name == "Half")
+    host.hold = "settings.update"
+    phone.replace([save])
+    try await wait { host.waiting }
+    switch ending {
+    case "offline":
+      phone.setConnected(false)
+    case "remoteDesktop.closed":
+      var buffer = RemoteDesktopOpenEventBuffer()
+      _ = buffer.resolve(viewerId: "current")
+      for id in ["other", "current"] {
+        let event = try RemoteDesktopEvent(json: [
+          "type": "remoteDesktop.closed", "viewerId": .string(id), "reason": "kicked_by_owner",
+        ])
+        if let selected = buffer.push(event) { phone.receive(selected, viewerId: "current") }
+        if id == "other" { #expect(phone.editor === editor) }
+      }
+    default:
+      let setup = await Setup()
+      defer { try? FileManager.default.removeItem(at: setup.storeFile) }
+      let desktop = FakeDesktop(key: setup.host.key)
+      let channel = setup.channel(connect: { _ in desktop.connect() })
+      let lane = try await ClientDataLane.dial(via: channel)
+      let session = RemoteDesktopBinarySession.attach(lane: lane, params: .init(mode: .control))
+      var switched = false
+      let reader = Task {
+        for await event in session.events {
+          phone.receive(event)
+          if case .control(.displaysChanged) = event { switched = true }
+        }
+      }
+      defer {
+        reader.cancel()
+        session.close()
+        lane.close()
+      }
+      try await wait { session.canSendShortcuts }
+      try await desktop.say(["type": "notice", "code": "display_asleep"])
+      try await desktop.say(["type": "displays.changed", "displays": [], "activeDisplayIndex": 1])
+      try await wait { switched }
+      #expect(phone.editor === editor)
+      if ending == "video" {
+        desktop.endVideo()
+      } else {
+        let id = try #require(session.viewerIds.last)
+        try await desktop.say(["type": "session.closed", "viewerId": .string(id), "reason": "kicked_by_owner"])
+      }
+      try await wait { phone.editor == nil }
+      #expect(!lane.isClosed)
+      await channel.stop()
+    }
+    #expect(phone.editor == nil && phone.isSaving)
+    host.resume()
+    try await wait { !phone.isSaving }
+    #expect(host.writes.count == 1 && host.shortcuts == ["mac": [save.json]])
+  }
+
+  @Test func quietWelcomeKeepsTheEditorAndWaitsForTheFailedWrite() async throws {
+    let setup = await Setup()
+    defer { try? FileManager.default.removeItem(at: setup.storeFile) }
+    await setup.host.speak(3)
+    var timing = fastTiming
+    timing.hostSilence = .milliseconds(50)
+    timing.returning = .milliseconds(300)
+    timing.reconnecting = .seconds(1)
+    let channel = setup.channel(timing: timing)
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected && $0.features.count == 1 }
+    let host = ShortcutComputer(["mac": [copy.json]])
+    let phone = RemoteDesktopShortcutStore(client: .init(channel: host)) {
+      .init(instanceKey: "site", accountID: nil, hostID: "one", hostIsMacOS: true, connection: recorder.features.count)
+    }
+    defer {
+      host.resume()
+      phone.stop()
+    }
+    phone.start(events: host.events(), connected: true)
+    phone.openEditor()
+    try await wait { phone.isReady }
+    let editor = try #require(phone.editor)
+    editor.name = "Half"
+    editor.draft.type("c")
+    let reads = host.reads
+    host.rejectHeldWrite = true
+    phone.replace([save])
+    try await wait { host.waiting }
+    try await waitFor { await setup.host.pings >= 1 }
+    await channel.setForeground(false)
+    await setup.host.silence()
+    try await Task.sleep(for: .milliseconds(80))
+    await channel.setForeground(true)
+    try await recorder.until { $0.features.count == 2 }
+    #expect(recorder.states == [.connecting, .connected] && recorder.resumes == 0)
+    #expect(!phone.isCurrent)
+    let kept = phone.updateScope()
+    #expect(kept && phone.isReading && !phone.isReady && host.reads == reads)
+    host.shortcuts = ["mac": []]
+    host.resume()
+    try await wait { phone.isReady }
+    #expect(phone.editor === editor && editor.name == "Half" && editor.draft.code == "KeyC")
+    #expect(phone.failure == .save && phone.items.isEmpty)
+    #expect(host.reads == reads + 1 && host.writes.count == 1 && host.subscriptions == 1)
+    await channel.stop()
+  }
+
+  @Test func failedWriteCanArriveBeforeTheViewNoticesTheNewConnection() async throws {
+    let host = ShortcutComputer(["mac": [copy.json]])
+    var generation = 1
+    let phone = RemoteDesktopShortcutStore(client: .init(channel: host)) {
+      .init(instanceKey: "site", accountID: nil, hostID: "one", hostIsMacOS: true, connection: generation)
+    }
+    defer {
+      host.resume()
+      phone.stop()
+    }
+    phone.start(events: host.events(), connected: true)
+    try await wait { phone.isReady }
+    host.rejectHeldWrite = true
+    phone.replace([save])
+    try await wait { host.waiting }
+    generation += 1
+    host.resume()
+    try await wait { !phone.isSaving }
+    #expect(phone.failure == .save && !phone.isReady)
+    let kept = phone.updateScope()
+    try await wait { phone.isReady }
+    #expect(kept && phone.failure == .save && host.reads == 2 && host.writes.count == 1)
+  }
+
+  @Test(arguments: ["account", "host", "unpaired", "platform", "signIn"])
+  func quietWelcomeReplacesTheOldReadButIdentityChangesCloseTheEditor(change: String) async throws {
+    let host = ShortcutComputer(["mac": [copy.json]])
+    var generation = 1
+    var changed = false
+    let owner = NSObject()
+    let another = NSObject()
+    let phone = RemoteDesktopShortcutStore(client: .init(channel: host)) {
+      if changed && change == "unpaired" { return nil }
+      return .init(
+        instanceKey: "site", accountID: changed && change == "account" ? "new" : "old",
+        hostID: changed && change == "host" ? "two" : "one", hostIsMacOS: !changed || change != "platform",
+        connection: generation, owner: ObjectIdentifier(changed && change == "signIn" ? another : owner))
+    }
+    defer {
+      host.resume()
+      phone.stop()
+    }
+    phone.start(events: host.events(), connected: true)
+    host.hold = "settings.get"
+    phone.openEditor()
+    try await wait { host.waiting }
+    let editor = try #require(phone.editor)
+    generation += 1
+    host.shortcuts = ["mac": [save.json]]
+    let kept = phone.updateScope()
+    try await wait { phone.isReady }
+    host.resume()
+    await Task.yield()
+    #expect(kept && phone.editor === editor && phone.items == [save])
+    changed = true
+    let reused = phone.updateScope()
+    #expect(!reused && phone.editor == nil && !phone.isReady)
+  }
+
   @Test func settingsNoticesOnlyInvalidateEvenWithMissingOrStaleContents() async throws {
     let host = ShortcutComputer(["mac": [copy.json]])
     let phone = viewer(host)

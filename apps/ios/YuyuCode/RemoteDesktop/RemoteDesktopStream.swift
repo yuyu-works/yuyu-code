@@ -505,9 +505,7 @@ final class RemoteDesktopStream {
 
   /// Replace the subscription and editor together on a change of account, site or platform.
   func shortcutScopeChanged() {
-    guard started, !shortcuts.isCurrent else { return }
-    shortcuts.setConnected(false)
-    shortcuts.stop()
+    guard started, !shortcuts.updateScope() else { return }
     shortcuts = Self.makeShortcutStore(host, window: shortcutWindow)
     if shortcutsVisible { showShortcuts(true) }
   }
@@ -1501,6 +1499,7 @@ final class RemoteDesktopStream {
 
   private func handleBinaryInbound(_ inbound: RemoteDesktopBinaryInbound, generation gen: Int) {
     guard self.generation == gen else { return }
+    shortcuts.receive(inbound)
     if let binarySession { clipboard.receive(inbound, from: binarySession) }
     switch inbound {
     case .phase(let nextPhase, let route):
@@ -1684,6 +1683,7 @@ final class RemoteDesktopStream {
     _ ending: RemoteDesktopReconnect.Ending, closeRemoteViewer: Bool = false,
     show: @escaping @MainActor (RemoteDesktopStream) -> Void
   ) {
+    shortcuts.editor = nil
     generation += 1
     teardownActiveSession(closeRemoteViewer: closeRemoteViewer)
     clearNumbers()
@@ -1709,6 +1709,7 @@ final class RemoteDesktopStream {
   private func readiness() async -> RemoteChannel.Readiness { await host.remote?.checkedReadiness() ?? .over }
 
   private func giveUp() {
+    shortcuts.editor = nil
     privacy.end()
     requiresManualRetry = true
     showEnding(self)
@@ -1893,6 +1894,7 @@ final class RemoteDesktopStream {
   }
 
   private func apply(_ event: RemoteDesktopEvent, surface: UUID?) {
+    shortcuts.receive(event, viewerId: viewerId)
     switch event {
     case .status(let status):
       displaySwitch.offer(status.displays)

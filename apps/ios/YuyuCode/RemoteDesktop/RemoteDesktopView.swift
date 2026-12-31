@@ -17,7 +17,6 @@ struct RemoteDesktopView: View {
   @AppStorage("remoteDesktop.latency") private var showsLatency = true
   @AppStorage("remoteDesktop.shortcuts.portrait") private var portraitShortcuts = true
   @AppStorage("remoteDesktop.shortcuts.landscape") private var landscapeShortcuts = true
-  @State private var editingShortcuts = false
   @State private var stream: RemoteDesktopStream
   @State private var viewport = RemoteDesktopViewport()
   /// Until the window tells, both sides stay clear of a camera cutout.
@@ -44,13 +43,14 @@ struct RemoteDesktopView: View {
   }
 
   var body: some View {
+    @Bindable var shortcuts = stream.shortcuts
     ZStack {
       Color(red: 0.043, green: 0.047, blue: 0.055).ignoresSafeArea()
 
       GeometryReader { proxy in
         let layout = layout(in: proxy)
         screen(layout)
-          .onChange(of: layout.shortcuts != nil || editingShortcuts, initial: true) { _, visible in
+          .onChange(of: layout.shortcuts != nil || shortcuts.editor != nil, initial: true) { _, visible in
             stream.showShortcuts(visible)
           }
           .frame(width: layout.size.width, height: layout.size.height, alignment: .topLeading)
@@ -61,8 +61,8 @@ struct RemoteDesktopView: View {
       RemoteDesktopKeyboard(stream: stream, isUp: $typing, top: $keyboardTop)
       RemoteDesktopVoice(stream: stream, isOpen: $dictating)
     }
-    .sheet(isPresented: $editingShortcuts) {
-      RemoteDesktopShortcutEditor(stream: stream)
+    .sheet(item: $shortcuts.editor) { editor in
+      RemoteDesktopShortcutEditor(stream: stream, editor: editor)
     }
     .background(CutoutSide(isRight: $cutoutOnRight))
     .preferredColorScheme(.dark)
@@ -92,8 +92,7 @@ struct RemoteDesktopView: View {
     .onChange(of: host.app?.account.account?.profile.id) { _, _ in
       if stream.nodePrompt != nil { disconnectAndClose() }
     }
-    .onChange(of: stream.shortcutScope) { previous, _ in
-      if previous != nil { editingShortcuts = false }
+    .onChange(of: stream.shortcutScope) { _, _ in
       stream.shortcutScopeChanged()
     }
     .onChange(of: stream.activeDisplayIndex) { _, _ in
@@ -185,7 +184,7 @@ struct RemoteDesktopView: View {
       }
 
       if let bounds = layout.shortcuts {
-        RemoteDesktopShortcutBar(stream: stream, bounds: bounds, sideways: sideways, editing: $editingShortcuts)
+        RemoteDesktopShortcutBar(stream: stream, bounds: bounds, sideways: sideways)
           .transition(.opacity)
       }
 

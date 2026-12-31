@@ -75,6 +75,10 @@ final class FakeDesktop: Sendable {
     for lane in state.withLock({ $0.lanes }) { lane.close() }
   }
 
+  func endVideo() {
+    for picture in state.withLock({ $0.pictures }) { picture.cancel() }
+  }
+
   /// Closes every viewer's streams and leaves their connections. A computer does as it ends them
   /// over a full one, where its last word waits for room and the close does not. Only newer ones
   /// say `why`.
