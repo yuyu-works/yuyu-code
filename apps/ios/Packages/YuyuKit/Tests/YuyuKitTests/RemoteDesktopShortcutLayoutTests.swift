@@ -85,13 +85,23 @@ import Testing
     try checkTargets(rotated)
 
     func landscape(margin: CGFloat, enabled: Bool = true, zoom: Double = 1) -> Layout {
-      Layout(
+      // A centered picture moves left if its right margin cannot fit the toolbar.
+      let width = 832 - max(76, margin) - margin
+      return Layout(
         size: CGSize(width: 832, height: 400), safe: .init(),
-        video: CGSize(width: 832 - 2 * margin, height: 400), cutoutOnRight: false, showsLatency: true,
+        video: CGSize(width: width, height: 400), cutoutOnRight: false, showsLatency: true,
         showsShortcuts: enabled, viewport: .init(scale: zoom))
     }
-    #expect(landscape(margin: 65).shortcuts == nil)
-    #expect(landscape(margin: 66).shortcuts?.width == 58)
+    let short = landscape(margin: 65)
+    let exact = landscape(margin: 66)
+    #expect(short.picture(in: .init()).minX == 65)
+    #expect(exact.picture(in: .init()).minX == 66)
+    #expect(short.shortcuts == nil)
+    #expect(exact.shortcuts?.width == 58)
+    try checkTargets(exact)
+    let original = landscape(margin: 56)
+    #expect(original.video.width == 700 && original.picture(in: .init()).minX == 56)
+    #expect(original.shortcuts == nil)
     #expect(landscape(margin: 66, enabled: false).shortcuts == nil)
     #expect(landscape(margin: 66, zoom: 1.1).shortcuts == nil)
     let zoomed = landscape(margin: 200, zoom: 1.2)
