@@ -108,8 +108,10 @@ export class UsagePages {
   >()
   private day: number | null = null
   private active: string | null = null
+  private idleFull = false
 
   clear(host?: Host): void {
+    this.idleFull = false
     for (const [key, { page }] of this.entries) {
       if (host === undefined || page.byHost.summaries.has(host)) this.entries.delete(key)
     }
@@ -120,6 +122,22 @@ export class UsagePages {
     for (const entry of this.entries.values()) {
       if (entry.page.byHost.summaries.has(host)) entry.stale = true
     }
+  }
+
+  // Never re-read a range on every visit just to evict it immediately. Keep the last
+  // answers of disconnected hosts even when a different computer invalidated the page.
+  canWarm(online: (host: Host) => boolean): boolean {
+    for (const [key, entry] of this.entries) {
+      if (
+        key !== this.active &&
+        entry.stale &&
+        [...entry.page.byHost.summaries.keys()].every(online)
+      ) {
+        this.entries.delete(key)
+        this.idleFull = false
+      }
+    }
+    return !this.idleFull && this.entries.size < MAX_PAGES
   }
 
   has(key: string): boolean {
@@ -200,8 +218,18 @@ export class UsagePages {
     }
     if (this.entries.get(key)?.page === page && this.has(key)) return
     this.entries.delete(key)
-    if (!idle) this.active = key
     const bytes = weight(page) + textBytes(key)
+    if (!idle) {
+      this.active = key
+      this.idleFull = false
+    } else {
+      let required = bytes
+      for (const [other, entry] of this.entries) if (other !== this.active) required += entry.bytes
+      if (required > MAX_BYTES || this.entries.size >= MAX_PAGES) {
+        this.idleFull = true
+        return
+      }
+    }
     if (bytes <= MAX_BYTES)
       this.entries.set(key, { page, bytes, idle, stale: page.missing.length > 0 })
     this.trim()

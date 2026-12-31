@@ -414,6 +414,50 @@ describe('usage changes across computers', () => {
     expect(useUsageStore.getState().page?.filters.range.kind).toBe('90')
   })
 
+  it('does not repeatedly prefetch ranges behind stale project pages', async () => {
+    for (let i = 0; i < 7; i++) {
+      setUsageFilters({ project: '/work/' + i })
+      await vi.advanceTimersByTimeAsync(0)
+    }
+    usagePageShown(false)
+    usageChanged(null)
+    vi.stubGlobal('requestIdleCallback', (run: () => void) => setTimeout(run, 0))
+    vi.stubGlobal('cancelIdleCallback', clearTimeout)
+    setUsageFilters({ project: null })
+    usagePageShown(true)
+    await vi.advanceTimersByTimeAsync(2_000)
+    for (let visit = 0; visit < 2; visit++) {
+      hostAt.mockClear()
+      usagePageShown(false)
+      usagePageShown(true)
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(reads('usage.summary')).toEqual([])
+    }
+  })
+
+  it('skips idle reads when visited ranges and offline answers fill the cache', async () => {
+    used.set('remote', [{ at: Date.now(), agentId: 'codex', tokens: 71 }])
+    await loadUsagePage()
+    setOffline(true)
+    await vi.advanceTimersByTimeAsync(0)
+    useUsageStore.setState({ hostFilter: 'this' })
+    await vi.advanceTimersByTimeAsync(0)
+    for (let i = 0; i < 6; i++) {
+      setUsageFilters({ project: '/work/' + i })
+      await vi.advanceTimersByTimeAsync(0)
+    }
+    setUsageFilters({ project: null })
+    await vi.advanceTimersByTimeAsync(0)
+    vi.stubGlobal('requestIdleCallback', (run: () => void) => setTimeout(run, 0))
+    vi.stubGlobal('cancelIdleCallback', clearTimeout)
+    hostAt.mockClear()
+    usagePageShown(true)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(reads('usage.summary')).toEqual([])
+    useUsageStore.setState({ hostFilter: 'remote' })
+    expect(useUsageStore.getState().page?.summary.models[0]?.input).toBe(71)
+  })
+
   it('primes a common range on idle without replacing the visible selection', async () => {
     vi.stubGlobal('requestIdleCallback', (run: () => void) => setTimeout(run, 0))
     vi.stubGlobal('cancelIdleCallback', clearTimeout)

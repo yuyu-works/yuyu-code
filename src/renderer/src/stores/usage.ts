@@ -1173,6 +1173,7 @@ function warmRanges(): void {
         const choice = { ...filters, range }
         const key = pageKey(hosts, choice, today, firstDay, Date.now())
         if (keptPages.has(key) || range.kind === filters.range.kind) return schedule()
+        if (!keptPages.canWarm(reachable)) return
         const epoch = dirtyEpoch
         void fetchRange(id, hosts, choice, generations.figures, today, firstDay, state.page)
           .then((result) => {
