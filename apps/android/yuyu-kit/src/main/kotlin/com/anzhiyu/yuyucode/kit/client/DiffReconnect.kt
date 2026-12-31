@@ -4,13 +4,13 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.firstOrNull
 
 /** Read immediately, then retry a failed request once on each new connection. */
-suspend fun readDiffOnReconnect(epochs: Flow<Long?>, read: suspend () -> Boolean) {
+suspend fun readDiffOnReconnect(connections: Flow<Any?>, read: suspend () -> Boolean) {
     var attempted = false
-    var last: Long? = null
-    epochs.firstOrNull { epoch ->
-        if (attempted && (epoch == null || epoch == last)) return@firstOrNull false
+    var last: Any? = null
+    connections.firstOrNull { connection ->
+        if (attempted && (connection == null || connection == last)) return@firstOrNull false
         attempted = true
-        last = epoch
+        last = connection
         read()
     }
 }
