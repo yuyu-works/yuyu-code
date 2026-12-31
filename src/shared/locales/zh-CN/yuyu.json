@@ -1560,6 +1560,7 @@
       "membersAddLabel": "添加团队成员",
       "membersPick": "选一位成员",
       "membersRoleLabel": "项目角色",
+      "invitePending": "{{name}}已接受邀请，还没拿到项目内容。",
       "membersAddBtn": "加入项目",
       "makeLead": "设为负责人",
       "makeProjectMember": "设为成员",

@@ -1597,6 +1597,7 @@
       "membersAddLabel": "Add team member",
       "membersPick": "Choose a person",
       "membersRoleLabel": "Project role",
+      "invitePending": "{{name}} accepted the invitation but still needs access to the project content.",
       "membersAddBtn": "Add to project",
       "makeLead": "Make lead",
       "makeProjectMember": "Set as member",

@@ -364,6 +364,7 @@ export interface TeamProjectSummary {
   leaderless: boolean
   empty: boolean
   members: TeamProjectMemberRecord[]
+  pendingInvitees?: string[]
   hasProjectRecovery: boolean
   projectRecoveryCustodianId: string | null
   projectRecoveryCustodianName: string | null
