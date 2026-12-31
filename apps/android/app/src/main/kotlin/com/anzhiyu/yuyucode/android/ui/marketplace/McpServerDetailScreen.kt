@@ -163,7 +163,8 @@ fun McpServerDetailScreen(
     var showActivitySheet by remember { mutableStateOf(false) }
     var showLogsSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
-    var keyForm by remember(host, serverId) { mutableStateOf<MarketSettings?>(null) }
+    val profile by app.account.profileIdentities.collectAsState()
+    var keyForm by remember(host, serverId, profile, hostUi.accountId) { mutableStateOf<ServerKeyForm?>(null) }
     var showTerminalAppsSheet by remember { mutableStateOf(false) }
     var terminalAction by remember { mutableStateOf<TerminalSheetAction?>(null) }
     var confirmRemove by remember { mutableStateOf(false) }
@@ -173,9 +174,18 @@ fun McpServerDetailScreen(
 
     val server = remember(settings.mcp, serverId) { settings.mcp.firstOrNull { it.id == serverId } }
 
-    suspend fun reloadKeys() {
-        keyNames = runCatching { host.client.marketKeys() }.getOrDefault(keyNames)
-        heldKeys = runCatching { host.client.marketHeldKeys() }.getOrDefault(heldKeys)
+    fun openKeys() {
+        val opened = settings
+        val target = opened.mcp.firstOrNull { it.id == serverId } ?: return
+        keyForm = ServerKeyForm(target, opened.mcpKeyTargetVersions[serverId], profile)
+    }
+
+    suspend fun reloadKeys(current: () -> Boolean = { true }) {
+        val names = runCatchingActive { host.client.marketKeys() }.getOrDefault(keyNames)
+        if (!current()) return
+        keyNames = names
+        val held = runCatchingActive { host.client.marketHeldKeys() }.getOrDefault(heldKeys)
+        if (current()) heldKeys = held
     }
 
     suspend fun reloadDetail() {
@@ -358,7 +368,7 @@ fun McpServerDetailScreen(
                                 text = { Text(YuyuStrings.t("Keys & secrets"), color = colors.ink) },
                                 onClick = {
                                     showOverflowMenu = false
-                                    keyForm = settings
+                                    openKeys()
                                 },
                             )
                         }
@@ -623,7 +633,7 @@ fun McpServerDetailScreen(
                                 text = YuyuStrings.t("Set up keys"),
                                 variant = MarketPillButtonVariant.Primary,
                                 modifier = Modifier.fillMaxWidth(),
-                                onClick = { keyForm = settings },
+                                onClick = { openKeys() },
                             )
                         }
                     }
@@ -1379,27 +1389,37 @@ fun McpServerDetailScreen(
     }
 
     keyForm?.let { opened ->
-        val target = opened.mcp.firstOrNull { it.id == serverId } ?: return@let
+        fun refreshAfterEdit(saved: Boolean) {
+            val owner = app.account.profileIdentities.value
+            val place = app.currentNavigationPlace()
+            val sheet = keyForm
+            fun current() = app.account.profileIdentities.value === owner && keyForm === sheet &&
+                app.hostById(host.id) === host && app.currentNavigationPlace() == place
+            scope.launch {
+                if (!current()) return@launch
+                reloadKeys(::current)
+                if (saved && current()) runCatchingActive { host.client.checkMcp(serverId) }
+            }
+        }
+
         ServerKeysSheet(
+            app = app,
             host = host,
-            server = target,
-            expectedTargetVersion = opened.mcpKeyTargetVersions[serverId],
+            form = opened,
+            currentForm = { keyForm },
             setKeys = keyNames[serverId].orEmpty().toSet(),
             heldKeys = heldKeys[serverId].orEmpty().toSet(),
-            onDismiss = { keyForm = null },
+            onDismiss = { if (keyForm === opened) keyForm = null },
             onTargetChanged = { latest ->
                 settings = latest
                 host.marketplaceState.markInstalledDirty()
-                scope.launch { reloadKeys() }
+                refreshAfterEdit(saved = false)
             },
             onSaved = { updatedKeys ->
                 keyNames = updatedKeys
                 keyForm = null
                 app.showToast(YuyuStrings.t("Keys saved"))
-                scope.launch {
-                    reloadKeys()
-                    runCatching { host.client.checkMcp(serverId) }
-                }
+                refreshAfterEdit(saved = true)
             },
         )
     }

@@ -6,9 +6,12 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.kit.client.HostClient
+import com.anzhiyu.yuyucode.kit.client.marketplace
+import com.anzhiyu.yuyucode.kit.client.setMarketKeys
 import com.anzhiyu.yuyucode.kit.client.setPluginSecret
 import com.anzhiyu.yuyucode.kit.client.setPluginSetting
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
@@ -17,13 +20,16 @@ import com.anzhiyu.yuyucode.kit.model.MarketServer
 import com.anzhiyu.yuyucode.kit.model.MarketSettings
 import com.anzhiyu.yuyucode.kit.model.PluginSetting
 import com.anzhiyu.yuyucode.kit.model.PluginSettingValue
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import java.net.URI
 
 /** Kept only by the open sheet, scoped to the computer and server that supplied the inputs. */
-internal class ServerKeyForm(private val server: MarketServer, private var version: String?) {
+internal class ServerKeyForm(
+    val server: MarketServer,
+    private var version: String?,
+    private val profile: Any? = null,
+) {
     class Review(val origin: String?, val nextVersion: String?, val checkOnComputer: Boolean) {
         fun message(): String {
             if (nextVersion == null) {
@@ -52,10 +58,31 @@ internal class ServerKeyForm(private val server: MarketServer, private var versi
         review = null
     }
 
+    suspend fun saveOnHost(
+        host: HostModel,
+        routes: MarketRouteCache,
+        currentProfile: () -> Any,
+        currentForm: () -> ServerKeyForm?,
+        canReceive: () -> Boolean,
+        onTargetChanged: (MarketSettings) -> Unit,
+        onSaved: (Map<String, List<String>>) -> Unit,
+    ) {
+        save(
+            send = { values, version -> host.client.setMarketKeys(server.id, values, version) },
+            refresh = { host.client.marketplace() },
+            isCurrent = { currentForm() === this && currentProfile() === profile },
+            sameConnection = { host.isOnline && host.state.value.marketRoutes === routes },
+            canReceive = canReceive,
+            onTargetChanged = onTargetChanged,
+        )?.let(onSaved)
+    }
+
     suspend fun save(
         send: suspend (Map<String, String?>, String?) -> Map<String, List<String>>,
         refresh: suspend () -> MarketSettings,
         isCurrent: () -> Boolean = { true },
+        sameConnection: () -> Boolean = { true },
+        canReceive: () -> Boolean = { true },
         onTargetChanged: (MarketSettings) -> Unit = {},
     ): Map<String, List<String>>? {
         if (!canSave || !isCurrent()) return null
@@ -64,18 +91,20 @@ internal class ServerKeyForm(private val server: MarketServer, private var versi
 
         // A field can change without changing the computer's destination version.
         suspend fun checkTarget(): Boolean {
-            val latest = runCatchingActive { refresh() }.getOrElse {
-                error = YuyuStrings.t("Could not load MCP server")
-                return false
-            }
+            val latest = if (sameConnection()) runCatchingActive { refresh() }.getOrNull() else null
             currentCoroutineContext().ensureActive()
             if (!isCurrent()) return false
+            if (latest == null || !sameConnection()) {
+                error = YuyuStrings.tf("Couldn't read %@. Try again.", YuyuStrings.t("Server settings"))
+                return false
+            }
             val target = latest.mcp.singleOrNull { it.id == server.id }
             val next = latest.mcpKeyTargetVersions[server.id]
             val matches = target?.bindings() == server.bindings()
             val address = target?.origin()
             val sameDestination = if (version == null) target?.spec?.runs == server.spec.runs else address == origin
             if (matches && next == version && sameDestination) return true
+            if (!canReceive()) return false
 
             review = Review(
                 origin = address,
@@ -90,16 +119,25 @@ internal class ServerKeyForm(private val server: MarketServer, private var versi
         try {
             val values = drafts.filterValues { it.isNotBlank() }.mapValues { it.value.trim() }
             if (!checkTarget()) return null
-            val result = send(values, version)
+            // A resumed request can still return its answer after the route cache was replaced.
+            val result = runCatchingActive { send(values, version) }
             currentCoroutineContext().ensureActive()
-            return result.takeIf { isCurrent() }
-        } catch (failure: CancellationException) {
-            throw failure
-        } catch (failure: Exception) {
-            if (!isCurrent()) return null
-            error = YuyuStrings.t("Could not save settings")
-            // The destination may have changed between the read and the write. Never resend here.
-            if (failure is HostRpcException && failure.code == "invalid_params") checkTarget()
+            if (!isCurrent() || !canReceive()) return null
+            val failure = result.exceptionOrNull() ?: return result.getOrThrow()
+            if (failure is HostRpcException && failure.code == "invalid_params") {
+                error = YuyuStrings.t("Could not save settings")
+                // A refusal can warrant a fresh read, never a second write.
+                if (sameConnection()) checkTarget()
+            } else if (failure !is HostRpcException || !sameConnection() ||
+                failure.code in setOf("offline", "host_offline", "host_restarted", "timeout") ||
+                failure.reason == HostRpcException.REASON_CONNECTION_DROPPED ||
+                failure.reason == HostRpcException.REASON_MALFORMED_RESPONSE
+            ) {
+                error = YuyuStrings.t("Save keys") + " · " + YuyuStrings.t("not confirmed") +
+                    "\n" + YuyuStrings.t("Check the key")
+            } else {
+                error = YuyuStrings.t("Could not save settings")
+            }
             return null
         } finally {
             busy = false

@@ -1,14 +1,24 @@
 package com.anzhiyu.yuyucode.android.ui.marketplace
 
+import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.MarketServer
 import com.anzhiyu.yuyucode.kit.model.MarketSettings
 import com.anzhiyu.yuyucode.kit.model.McpSpec
+import com.anzhiyu.yuyucode.kit.remote.ChannelMessage
+import com.anzhiyu.yuyucode.kit.remote.ConnectionState
+import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.encodeToJsonElement
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -190,6 +200,152 @@ class ServerKeyFormTest {
         assertNull(saving.await())
         assertEquals(0, sends)
         assertFalse(form.busy)
+    }
+
+    @Test
+    fun reconnectDuringReadRequiresAnotherTapBeforeWriting() = runTest {
+        withSheet {
+            val pending = async(start = CoroutineStart.UNDISPATCHED) { save() }
+            assertTrue(form.busy)
+            assertEquals(0, writes)
+            reconnect()
+            read.complete(Unit)
+            pending.await()
+            assertEquals(0, writes)
+            assertEquals(0, saved)
+            assertTrue(current === form && form.canSave)
+            assertTrue(form.drafts["Authorization"] == "sample")
+            assertEquals(YuyuStrings.tf("Couldn't read %@. Try again.", YuyuStrings.t("Server settings")), form.error)
+            reply.complete(Unit)
+            save()
+            assertEquals(1, writes)
+            assertEquals(1, saved)
+        }
+    }
+
+    @Test
+    fun resumedWriteClosesTheSameSheetAndReportsSuccessOnce() = runTest {
+        withSheet {
+            read.complete(Unit)
+            val pending = async(start = CoroutineStart.UNDISPATCHED) { save() }
+            assertEquals(1, writes)
+            reconnect()
+            assertTrue(form.busy)
+            save()
+            reply.complete(Unit)
+            pending.await()
+            assertEquals(1, writes)
+            assertEquals(1, saved)
+            assertNull(current)
+            assertFalse(form.busy)
+            assertNull(form.error)
+        }
+    }
+
+    @Test
+    fun lostWriteReplyKeepsDraftAndAsksForVerificationWithoutResending() = runTest {
+        withSheet {
+            read.complete(Unit)
+            val pending = async(start = CoroutineStart.UNDISPATCHED) { save() }
+            assertEquals(1, writes)
+            reconnect()
+            reply.completeExceptionally(
+                HostRpcException("host_restarted", "Dropped", HostRpcException.REASON_CONNECTION_DROPPED),
+            )
+            pending.await()
+            assertEquals(1, writes)
+            assertEquals(0, saved)
+            assertTrue(current === form && form.canSave)
+            assertTrue(form.drafts["Authorization"] == "sample")
+            assertTrue(form.error.orEmpty().contains(YuyuStrings.t("not confirmed")))
+            assertTrue(form.error.orEmpty().contains(YuyuStrings.t("Check the key")))
+            assertFalse(form.error.orEmpty().contains("Dropped"))
+        }
+    }
+
+    @Test
+    fun aLateReplyCannotReachAnotherAccountPageOrReopenedSheet() = runTest {
+        for (change in listOf("account", "page", "sheet")) for (success in listOf(true, false)) {
+            withSheet {
+                read.complete(Unit)
+                val pending = async(start = CoroutineStart.UNDISPATCHED) { save() }
+                assertEquals(1, writes)
+                reconnect()
+                when (change) {
+                    "account" -> profile = Any()
+                    "page" -> viewing = false
+                    "sheet" -> current = ServerKeyForm(opened, "old", profile)
+                }
+                val showing = current
+                if (success) reply.complete(Unit) else reply.completeExceptionally(IllegalStateException("Offline"))
+                pending.await()
+                assertEquals(1, writes)
+                assertEquals(0, saved)
+                assertTrue(current === showing)
+                assertNull(form.error)
+                assertNull(showing?.error)
+                assertFalse(form.busy)
+            }
+        }
+    }
+
+    private inner class Sheet(scope: TestScope) {
+        var profile = Any()
+        var viewing = true
+        val form = ServerKeyForm(opened, "old", profile).apply { drafts["Authorization"] = "sample" }
+        var current: ServerKeyForm? = form
+        var saved = 0
+        val read = CompletableDeferred<Unit>()
+        val reply = CompletableDeferred<Unit>()
+        private val channel = FixtureChannel()
+            .handle("settings.get") {
+                read.await()
+                buildJsonObject {
+                    put("marketplace", Json.encodeToJsonElement(original))
+                    put("mcpKeyTargetVersions", Json.encodeToJsonElement(original.mcpKeyTargetVersions))
+                }
+            }
+            .handle("marketplace.setKeys") {
+                reply.await()
+                Json.parseToJsonElement("""{"service":["Authorization"]}""")
+            }
+        val host = HostModel(
+            knownHost = KnownHost(name = "Studio", publicKey = ByteArray(32) { 0x11 }),
+            channel = channel, deviceCache = null, dispatcher = StandardTestDispatcher(scope.testScheduler),
+        )
+        val writes get() = channel.recorded.count { it.method == "marketplace.setKeys" }
+
+        fun reconnect() {
+            val before = host.state.value.marketRoutes
+            assertTrue(host.isOnline)
+            host.handleChannelMessage(ChannelMessage.State(ConnectionState.Reconnecting))
+            assertFalse(host.isOnline)
+            host.handleChannelMessage(ChannelMessage.Resumed)
+            host.handleChannelMessage(ChannelMessage.State(ConnectionState.Online))
+            assertTrue(host.isOnline && host.state.value.marketRoutes !== before)
+        }
+
+        suspend fun save() {
+            form.saveOnHost(
+                host = host, routes = host.state.value.marketRoutes,
+                currentProfile = { profile }, currentForm = { current }, canReceive = { viewing },
+                onTargetChanged = { error("Unexpected change") },
+                onSaved = {
+                    assertEquals(listOf("Authorization"), it["service"])
+                    current = null
+                    saved++
+                },
+            )
+        }
+    }
+
+    private suspend fun TestScope.withSheet(block: suspend Sheet.() -> Unit) {
+        val sheet = Sheet(this)
+        try {
+            sheet.block()
+        } finally {
+            sheet.host.stop()
+        }
     }
 
     @Test

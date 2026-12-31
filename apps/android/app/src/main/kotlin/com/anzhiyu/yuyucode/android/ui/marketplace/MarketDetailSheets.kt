@@ -38,7 +38,6 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,6 +48,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.AppModel
+import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.kit.client.MarketServerInstall
@@ -97,7 +97,6 @@ import com.anzhiyu.yuyucode.kit.client.mcpTerminalResolve
 import com.anzhiyu.yuyucode.kit.client.mcpTerminalRestore
 import com.anzhiyu.yuyucode.kit.client.previewMcp
 import com.anzhiyu.yuyucode.kit.client.reportCommunity
-import com.anzhiyu.yuyucode.kit.client.setMarketKeys
 import com.anzhiyu.yuyucode.kit.client.editMarketSkills
 import com.anzhiyu.yuyucode.kit.model.BundleInput
 import com.anzhiyu.yuyucode.kit.model.BundlePlan
@@ -1224,9 +1223,10 @@ internal fun PluginInstallPlanSheet(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ServerKeysSheet(
+    app: AppModel,
     host: HostModel,
-    server: MarketServer,
-    expectedTargetVersion: String?,
+    form: ServerKeyForm,
+    currentForm: () -> ServerKeyForm?,
     setKeys: Set<String>,
     heldKeys: Set<String>,
     onDismiss: () -> Unit,
@@ -1236,8 +1236,7 @@ internal fun ServerKeysSheet(
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
     val hostName by host.state.collectSliceAsState { it.name }
-    val form = remember(host, server, expectedTargetVersion) { ServerKeyForm(server, expectedTargetVersion) }
-    val currentForm by rememberUpdatedState(form)
+    val server = form.server
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1298,16 +1297,20 @@ internal fun ServerKeysSheet(
                 modifier = Modifier.fillMaxWidth(),
                 onClick = {
                     val routes = host.state.value.marketRoutes
+                    val place = app.currentNavigationPlace()
                     scope.launch {
-                        form.save(
-                            send = { values, version -> host.client.setMarketKeys(server.id, values, version) },
-                            refresh = { host.client.marketplace() },
-                            isCurrent = {
-                                currentForm === form && host.app?.hostById(host.id) === host &&
-                                    host.state.value.marketRoutes === routes
+                        form.saveOnHost(
+                            host = host,
+                            routes = routes,
+                            currentProfile = { app.account.profileIdentities.value },
+                            currentForm = { if (host.app?.hostById(host.id) === host) currentForm() else null },
+                            canReceive = {
+                                app.currentNavigationPlace() == place &&
+                                    app.viewing(host, AppRoute.McpServerDetail(host.id, server.id))
                             },
                             onTargetChanged = onTargetChanged,
-                        )?.let(onSaved)
+                            onSaved = onSaved,
+                        )
                     }
                 },
             )
