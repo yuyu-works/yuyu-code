@@ -463,6 +463,7 @@ async function dictating(t, { cloud = false, offline = true, pause } = {}) {
   let callChanged;
   const system = {
     backSteps, VoiceInputController, voiceText, voiceFailure, supportsVoiceInput: () => offline,
+    holdDesktopPlayback: () => ({ ready: Promise.resolve(), release() {} }),
     VOLCENGINE_SELECTED: 'cloud', voiceVault, VolcengineVoiceInput: Volcengine,
     emptySecuritySnapshot: () => ({ locked: false }), requestMicrophone: async () => true,
     HOST_FOREGROUND_KEY: 'foreground', APP_INACTIVE_PRIVACY_KEY: 'inactive', SECURITY_LOCK_STATE_KEY: 'security',

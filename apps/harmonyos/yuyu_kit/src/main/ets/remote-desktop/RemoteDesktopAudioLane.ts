@@ -9,9 +9,20 @@ export type DesktopAudioError = 'audio_failed' | 'audio_denied' | 'audio_unsuppo
 
 export interface DesktopAudioSink {
   opened(): void;
-  packet(packet: RemoteDesktopAudioPacket): void;
+  nowMs(): number;
+  packet(packet: RemoteDesktopAudioPacket, done: () => void, receivedMs: number): void;
   ended(code?: DesktopAudioError): void;
 }
+
+interface WaitingPacket {
+  packet: RemoteDesktopAudioPacket;
+  receivedMs: number;
+}
+
+// Leave room for a full 1291-byte packet even when the mux is holding
+// nearly a quarter of the window in unannounced credit.
+const AUDIO_WINDOW = 16 * 1024;
+const HEADER_BYTES = 16;
 
 // A cancellation can land between a synchronous mux ACK and the continuation
 // that receives the stream. Retire that stream before opening its replacement.
@@ -56,27 +67,59 @@ export class RemoteDesktopAudioLane {
     };
     try {
       const stream = await this.lane.openStream({ kind: 'plugin', pluginId: RD_PLUGIN_ID, channel: 'rd/audio' },
-        { initWindow: 64 * 1024, meta: { viewerId: this.viewerId, v: 1 }, signal });
-      const cancel = (): void => { void stream.cancel().catch(() => {}); };
+        { initWindow: AUDIO_WINDOW, meta: { viewerId: this.viewerId, v: 1 }, signal });
+      const waiting: WaitingPacket[] = [];
+      let decoding: WaitingPacket | undefined;
+      const cancel = (): void => {
+        waiting.length = 0;
+        decoding = undefined;
+        void stream.cancel().catch(() => {});
+      };
       if (signal.aborted) { cancel(); return; }
       signal.onCancel(cancel);
       stream.onClose(closed);
       stream.onEnd(() => finish());
       if (signal.aborted) return;
       const decoder = new RemoteDesktopAudioStreamDecoder();
+      // All undecoded bytes, including the partial packet, stay charged to
+      // the mux window. Only the PCM buffer can choose a quiet frame to drop.
+      let draining = false;
+      const drain = (): void => {
+        if (draining) return;
+        draining = true;
+        try {
+          while (!signal.aborted && !stream.closed && !decoding) {
+            const next = waiting.shift();
+            if (!next) break;
+            decoding = next;
+            sink.packet(next.packet, (): void => {
+              if (signal.aborted || stream.closed || decoding !== next) return;
+              // Returning credit may itself deliver more bytes. Keep this
+              // packet marked busy until that synchronous call returns.
+              stream.consume(HEADER_BYTES + next.packet.payload.length);
+              decoding = undefined;
+              drain();
+            }, next.receivedMs);
+          }
+        } catch {
+          finish('audio_failed');
+        } finally {
+          draining = false;
+        }
+      };
       sink.opened();
       stream.onData(bytes => {
         if (signal.aborted) return;
         try {
+          const receivedMs = sink.nowMs();
           const result = decoder.push(bytes);
           if (!result.ok) { finish(result.code); return; }
-          stream.consume(bytes.length);
           for (const packet of result.packets) {
-            if (signal.aborted) return;
-            sink.packet(packet);
+            waiting.push({ packet, receivedMs });
           }
+          drain();
         } catch {
-          finish();
+          finish('audio_failed');
         }
       });
     } catch (error) {

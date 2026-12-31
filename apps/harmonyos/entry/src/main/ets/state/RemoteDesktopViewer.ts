@@ -547,6 +547,10 @@ export class RemoteDesktopViewer {
         if (this.ready && !this.presentation) {
           this.live();
           if (this.closed) return;
+        } else if (this.sleep && this.streaming()) {
+          // Ready and the sleep notice may both precede the return from open().
+          this.syncAudio();
+          this.publish();
         }
         if (this.reclaim) this.setMode('control', true);
         // Older hosts can exhaust the encoder window before rd/video opens. Resume clears
@@ -970,7 +974,10 @@ export class RemoteDesktopViewer {
   private allowWake(): void {
     if (!this.ready || this.sleep?.awaitingDraw || this.selecting !== undefined) return;
     if (this.initialPicture) this.state.phase = 'live';
-    if (this.streaming()) clearTimeout(this.timeout);
+    if (this.streaming()) {
+      clearTimeout(this.timeout);
+      this.syncAudio();
+    }
   }
 
   // Notice and video have separate queues. Estimate the notice time on the capture clock
@@ -1314,7 +1321,8 @@ export class RemoteDesktopViewer {
     const session = this.binary;
     const output = this.output.audio;
     const host = this.binding?.link.hostId;
-    if (!session?.canListen || !host || !output) { this.stopAudio(); return; }
+    if (!session?.canListen || !host || !output || !this.binding?.allowed()) { this.stopAudio(); return; }
+    if (this.change && (!session.node || !sameRdNode(this.change.target.node, session.node))) return;
     if (this.audio || !this.streaming() || this.closed) return;
     try {
       if (!output.supported()) return;

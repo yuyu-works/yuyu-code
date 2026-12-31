@@ -2,13 +2,18 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
+import { gzipSync } from 'node:zlib';
 import {
   ClientDataLane, DATA_LANE_FEATURE, LANE_CREDIT_THRESHOLD, REMOTE_DESKTOP_REPLACES, RemoteDesktopControlDecoder,
   StreamMux, encodeRemoteDesktopControlMessage, encodeRemoteDesktopVideoFrame,
 } from '@yuyu/kit';
 import * as kit from '@yuyu/kit';
-import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { BackSteps } from '../main/ets/state/BackSteps.ts';
+import { toolbarIsMac } from '../main/ets/state/RemoteDesktopToolbarInput.ts';
 import { DesktopChoices, DesktopViewState, RemoteDesktopViewer } from '../main/ets/state/RemoteDesktopViewer.ts';
+import { VoiceInputController } from '../main/ets/state/VoiceInputController.ts';
+import { voiceFailure, voiceText } from '../main/ets/yuyu/YuyuVoiceText.ts';
 import * as layout from '../main/ets/state/RemoteDesktopLayout.ts';
 import { soundSystem } from './rd-audio-system.mjs';
 
@@ -29,7 +34,7 @@ async function untilCancelled(write) {
 async function desktop(t, {
   hostId = 'one', saved = new Map(), choices = new DesktopChoices(), retry = false,
   capabilities = ['audio.listen'], supported = () => true, mode = 'control',
-  node, route = node ? 'rdRelay' : 'direct', early = false, output = true, system,
+  node, route = node ? 'rdRelay' : 'direct', early = false, asleep = false, output = true, system, voice,
 } = {}) {
   const f = { opens: [], controls: [], frames: [], players: [], notices: [], upstream: [], held: [], peak: 0 };
   const decoder = new RemoteDesktopControlDecoder();
@@ -75,7 +80,7 @@ async function desktop(t, {
         start() { this.active = true; },
         pause() { this.active = false; },
         close() { this.active = false; this.closed = true; },
-        packet(packet, time) { this.packets.push({ packet, time }); },
+        packet(packet, time, done) { this.packets.push({ packet, time }); done(); },
       };
       f.players.push(player);
       return player;
@@ -92,9 +97,17 @@ async function desktop(t, {
   f.channels = () => f.opens.map(open => open.target.channel);
   f.playing = () => f.players.filter(player => player.active && !player.closed);
   f.controlMessage = message => f.control.write(encodeRemoteDesktopControlMessage(message));
-  f.ready = caps => f.controlMessage({
-    type: 'session.ready', viewerId: f.id, mode, activeDisplayIndex: 0, displays, capabilities: caps ?? undefined,
-  });
+  f.ready = caps => {
+    const ready = {
+      type: 'session.ready', viewerId: f.id, mode, activeDisplayIndex: 0, displays, capabilities: caps ?? undefined,
+    };
+    if (!asleep) return f.controlMessage(ready);
+    // Keep the notice with ready so both can arrive before open() returns.
+    return f.control.write(Buffer.concat([
+      encodeRemoteDesktopControlMessage(ready),
+      encodeRemoteDesktopControlMessage({ type: 'notice', viewerId: f.id, code: 'display_asleep' }),
+    ]));
+  };
   f.draw = async (displayIndex = 0) => {
     const seq = f.frames.length + 1;
     await f.video.write(encodeRemoteDesktopVideoFrame({
@@ -174,10 +187,17 @@ async function desktop(t, {
       emptyRelaySnapshot: () => ({ relayOn: false }), emptySecuritySnapshot: () => ({ locked: false }),
       resolveProtectedPalette: () => ({}), supportsVoiceInput: () => true, hilog: { info() {} },
       systemDateTime: { getUptime: view.nowMs, TimeType: {} }, showAppToast: text => f.notices.push(text),
+      ...voice?.parts,
     });
-    const store = { hostById: () => ({ name: 'Test' }), hostPlugins: () => [], desktopConnection: () => binding };
-    f.stage = open(DesktopStage, { store, hostId, language: 'en', palette: {}, phone: true });
-    f.stage.build = () => f.stage.Panel();
+    const store = {
+      hostById: () => ({ name: 'Test' }), hostPlugins: () => [], desktopConnection: () => binding,
+      hostConnectionGeneration: () => 1,
+    };
+    f.stage = open(DesktopStage, { store, hostId, language: 'en', palette: {}, phone: true, choices, retry });
+    if (voice) {
+      f.stage.getUIContext = voice.getUIContext;
+      f.stage.cloudVoice = voice.storage.cloud;
+    } else f.stage.build = () => f.stage.Panel();
     f.viewer = f.stage.viewer;
     Object.defineProperty(f, 'state', { get: () => f.stage.info });
     await setImmediate();
@@ -188,11 +208,66 @@ async function desktop(t, {
   }
   dial.mock.restore();
   if (!early) await f.ready(capabilities);
-  await f.draw();
+  if (asleep) await setImmediate();
+  else await f.draw();
   assert.equal(f.state.route, route);
   assert.equal(f.opens[1].meta.viewerId, f.id);
   if (node) assert.equal(f.id, phone.nodeViewerId);
   return f;
+}
+
+for (const pause of ['worker', 'callback', 'renderer']) {
+  for (const pattern of ['middle', 'loss', 'tail', 'loud']) {
+    test(`a stalled ${pause} leaves PCM to select ten frames from a ${pattern} burst`, async t => {
+      const system = soundSystem();
+      const f = await desktop(t, { system });
+      await f.tap();
+      const decoder = system.decoders[0];
+      const pending = [];
+      const submitted = [];
+      decoder.submit = (seq, flags, ms, data) => {
+        assert.equal(pending.length, 0);
+        submitted.push(seq);
+        const decode = () => {
+          const pcm = new Int16Array(1920).fill(data[0] * 100);
+          const dispatch = () => decoder.output(seq, flags, ms, pcm);
+          if (pause === 'callback') pending.push(dispatch);
+          else dispatch();
+        };
+        if (pause === 'worker') pending.push(decode);
+        else decode();
+        return true;
+      };
+      const packets = [];
+      const expected = [];
+      for (let seq = 0; seq < 11; seq++) {
+        if (seq === 1 && pattern === 'loss') continue;
+        const quiet = (seq === 1 && pattern === 'middle') || (seq === 10 && pattern === 'tail');
+        const packet = Buffer.alloc(1024);
+        packet[0] = 1;
+        packet.writeUInt16BE(1008, 2);
+        packet.writeUInt32BE(seq, 4);
+        packet[16] = quiet ? 0 : 10 + seq;
+        if (!quiet) expected.push(packet[16] * 100);
+        packets.push(packet);
+      }
+      const burst = Buffer.concat(packets);
+      const credit = f.sound.sendCredit;
+      await f.sound.write(burst);
+      if (pause !== 'renderer') {
+        assert.deepEqual(submitted, [0]);
+        assert.equal(f.sound.sendCredit, credit - burst.length);
+        await f.draw();
+        await f.checkInput();
+        for (let i = 0; i < 4; i++) pending.shift()();
+        assert.equal(f.sound.sendCredit, credit - burst.length + 4096);
+        while (pending.length) pending.shift()();
+      }
+      assert.deepEqual(submitted, packets.map(packet => packet.readUInt32BE(4)));
+      assert.deepEqual(Array.from({ length: 10 }, () => system.renderers[0].pull()[960]), expected.slice(-10));
+      assert.deepEqual(f.notices, []);
+    });
+  }
 }
 
 test('only a full viewer with both audio capabilities can listen', async t => {
@@ -294,6 +369,65 @@ test('audio returns receive credit and stale player failures cannot stop a repla
   assert.equal(f.opens.length, 4);
   f.check(false);
 });
+
+for (const second of ['local', 'remote']) {
+  test(`empty PCM retries after one second and a second ${second} failure exhausts that retry`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+    const system = soundSystem();
+    const f = await desktop(t, { system });
+    soundTile(f.stage).onClick[0]();
+    await setImmediate();
+    const first = system.decoders[0];
+    // Hold the real packet's completion until after the mux has acknowledged the write.
+    let submitted;
+    first.submit = (seq, flags, arrival) => { submitted = [seq, flags, arrival]; return true; };
+    await f.sendVector('single');
+    assert.deepEqual(submitted, [0, 0, 3456]);
+    const fail = () => first.output(...submitted, new Int16Array());
+    fail();
+    await setImmediate();
+    assert.ok(first.closed && f.sound.closed);
+    assert.equal(system.renderers[0].state, 5);
+    const selected = on => {
+      assert.equal(soundTile(f.stage).accessibilitySelected[0], on);
+      assert.equal(system.output().load('one'), on);
+    };
+    selected(true);
+    assert.deepEqual(f.notices, []);
+    await f.draw();
+    await f.checkInput();
+    t.mock.timers.tick(999);
+    await setImmediate();
+    assert.deepEqual(f.channels(), [...pair, 'rd/audio']);
+    selected(true);
+    assert.deepEqual(f.notices, []);
+    t.mock.timers.tick(1);
+    await setImmediate();
+    const retried = [...pair, 'rd/audio', 'rd/audio'];
+    assert.deepEqual(f.channels(), retried);
+    assert.equal(system.renderers[1].state, 2);
+    fail(); // A late completion from the closed decoder must not consume the new stream.
+    await setImmediate();
+    assert.equal(f.sound.closed, false);
+    selected(true);
+    assert.deepEqual(f.notices, []);
+    if (second === 'local') {
+      system.decoders[1].submit = () => false;
+      const packet = vectors.cases.find(c => c.name === 'single').chunks[0];
+      await untilCancelled(f.sound.write(Buffer.from(packet, 'hex')));
+    } else await f.sound.cancel(reason('audio_failed'));
+    await setImmediate();
+    assert.ok(system.decoders[1].closed && f.sound.closed);
+    assert.equal(system.renderers[1].state, 5);
+    selected(false);
+    t.mock.timers.tick(10000);
+    await setImmediate();
+    assert.deepEqual(f.channels(), retried);
+    assert.deepEqual(f.notices, ['The sound stopped. Tap to try again']);
+    await f.draw();
+    await f.checkInput();
+  });
+}
 
 for (const code of ['audio_denied', 'audio_unsupported', 'audio_failed']) {
   for (const when of ['refused', 'cancelled']) {
@@ -463,6 +597,67 @@ for (const on of [true, false]) {
   });
 }
 
+for (const mode of ['view', 'control']) {
+  for (const on of [false, true]) {
+    test(`a sleeping ${mode} desktop restores Sound ${on ? 'on' : 'off'} before the first picture`, async t => {
+      t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+      const system = soundSystem();
+      const choices = new DesktopChoices();
+      let previous = await desktop(t, { system, mode, choices });
+      if (on) {
+        soundTile(previous.stage).onClick[0]();
+        await setImmediate();
+      }
+      for (const early of [true, false]) {
+        previous.stage.foreground = false;
+        previous.stage.checkVisibility();
+        await setImmediate();
+        assert.equal(previous.state.phase, 'stopped');
+        if (on) assert.ok(previous.sound.closed);
+        const route = early ? 'p2p' : 'rdRelay';
+        const f = await desktop(t, {
+          system, mode, choices, route, node: early ? undefined : { id: 'next' }, early, retry: true, asleep: true,
+        });
+        assert.notEqual(f.id, previous.id);
+        const channels = on ? [...pair, 'rd/audio'] : pair;
+        const checkSound = () => {
+          assert.equal(soundTile(f.stage).accessibilitySelected[0], on);
+          assert.deepEqual(f.channels(), channels);
+          if (on) {
+            assert.deepEqual(f.opens[2].meta, { ...vectors.meta, viewerId: f.id });
+            assert.equal(f.sound.closed, false);
+            assert.equal(system.renderers.at(-1).state, 2);
+          }
+          assert.deepEqual(f.notices, []);
+        };
+        checkSound();
+        t.mock.timers.tick(16000);
+        await setImmediate();
+        assert.equal(f.state.phase, 'live');
+        assert.equal(f.state.notice, 'display_asleep');
+        assert.equal(f.state.control, mode === 'control');
+        assert.deepEqual(f.frames, []);
+        assert.equal(choices.lastRoute, previous.state.route);
+        checkSound();
+        const text = { kind: 'text', text: 'hidden' };
+        const inputs = () => f.controls.filter(m => m.type === 'input').map(m => m.event);
+        f.viewer.input(move);
+        f.viewer.input(text);
+        await setImmediate();
+        assert.deepEqual(inputs(), mode === 'control' ? [move] : []);
+        await f.draw();
+        assert.equal(f.state.notice, '');
+        assert.equal(choices.lastRoute, route);
+        checkSound();
+        f.viewer.input(text);
+        await setImmediate();
+        assert.deepEqual(inputs(), mode === 'control' ? [move, text] : []);
+        previous = f;
+      }
+    });
+  }
+}
+
 test('voice and exclusive audio must both finish before listening resumes', async t => {
   const f = await desktop(t);
   await f.tap();
@@ -533,6 +728,172 @@ test('the listening preference survives a fresh viewer only on the chosen comput
 
 function soundTile(stage, label = 'Sound') {
   return all(stage, 'Column').find(node => node.accessibilityText?.[0] === label);
+}
+
+// Count starts at the OS boundary, after each real voice engine has acquired its resources.
+function recording(system, cloud) {
+  const starts = [];
+  const storage = { cloud, foreground: true, inactive: false, security: { locked: false } };
+  const AppStorage = { get: key => storage[key] };
+  const getUIContext = () => ({ getHostContext: () => ({}), getPromptAction: () => ({ showToast() {} }) });
+  const voiceVault = {
+    revision: 1, load: () => ({ selected: cloud, consent: true, polish: kit.defaultPolish(), auth: {} }),
+    watch: () => () => {}, watchAccount: () => () => {},
+  };
+  const parts = {
+    AppStorage, voiceVault, backSteps: new BackSteps(), VoiceInputController, voiceFailure, voiceText, toolbarIsMac,
+    HOST_FOREGROUND_KEY: 'foreground', APP_INACTIVE_PRIVACY_KEY: 'inactive', SECURITY_LOCK_STATE_KEY: 'security',
+    VOLCENGINE_SELECTED: 'cloud', emptySecuritySnapshot: () => storage.security, $r: name => name,
+    holdDesktopPlayback: system.holdDesktopPlayback, requestMicrophone: async () => true,
+    commonEventManager: { Support: {}, createSubscriberSync: () => ({}), subscribe() {}, unsubscribe() {} },
+    canIUse: () => false, supportsVoiceInput: () => true, TransitionEffect: { translate: () => ({ animation() {} }) },
+    createVoiceEngine: load('state/SystemVoiceInput.ets', {
+      speechRecognizer: {
+        async createEngine() {
+          return {
+            setListener(listener) { this.listener = listener; },
+            startListening({ sessionId }) {
+              starts.push(['system', system.renderers[0].state]);
+              this.listener.onStart(sessionId);
+            },
+            cancel() {}, shutdown() {},
+          };
+        },
+      },
+    }).createVoiceEngine,
+    VolcengineVoiceInput: load('state/VolcengineVoiceInput.ets', {
+      ...kit, voiceVault, AppStorage, DEMO_LAUNCH_KEY: 'demo',
+      instanceStore: { activePolicy: () => ({ allowOfficialAccount: true }) },
+      HarmonyAsrSocket: class {
+        async connect() {}
+        async send() {}
+        read() { return new Promise(resolve => { this.close = resolve; }); }
+      },
+      HarmonyChannelCompression: class { async deflate(data) { return gzipSync(data); } },
+      audio: {
+        AudioSamplingRate: {}, AudioChannel: {}, AudioSampleFormat: {}, AudioEncodingType: {}, SourceType: {},
+        async createAudioCapturer() {
+          return {
+            on() {}, off() {}, async stop() {}, async release() {},
+            async start() { starts.push(['cloud', system.renderers[0].state]); },
+          };
+        },
+      },
+    }).VolcengineVoiceInput,
+  };
+  Object.assign(parts, load('components/VoiceRecordingBar.ets', parts, storage));
+  return { parts, storage, starts, getUIContext };
+}
+
+function newSession(t, voice) {
+  const { NewSessionComposer } = load('components/NewSessionComposer.ets', {
+    ...voice.parts, scaledFont: size => size, sessionStrings: () => ({}),
+  });
+  const page = open(NewSessionComposer, {
+    host: { id: 'one' }, draftOwner: 'new', strings: { language: 'en' }, palette: {},
+    hideLocationRow: true, getUIContext: voice.getUIContext,
+  });
+  const mic = all(page, 'Button').find(b => b.accessibilityText?.[0] === voiceText('en').title);
+  mic.onClick[0]();
+  const bar = mountedComponent(page, voice.parts.VoiceRecordingBar);
+  assert.ok(bar);
+  t.after(() => bar.aboutToDisappear());
+  return page;
+}
+
+async function waitingForRelease(t, cloud, action) {
+  const system = soundSystem();
+  const voice = recording(system, cloud);
+  const f = await desktop(t, { system, voice });
+  const { stage } = f;
+  stage.openPanel();
+  soundTile(stage).onClick[0]();
+  await setImmediate();
+  assert.equal(system.renderers[0].state, 2);
+  const release = Promise.withResolvers();
+  system.release = release.promise;
+  t.after(() => release.resolve());
+  system.rejectPause = action === 'pause';
+  system.rejectFlush = action === 'flush';
+  let page = stage;
+  if (action === 'new session') {
+    soundTile(stage, 'Disconnect').onClick[0]();
+    stage.aboutToDisappear();
+    page = newSession(t, voice);
+  } else {
+    if (action === 'mute') soundTile(stage).onClick[0]();
+    soundTile(stage, 'Voice input').onClick[0]();
+    assert.ok(stage.voiceStep);
+    textOn(stage);
+  }
+  // Force a redraw while release is still pending, including after pause/flush rejected.
+  await setImmediate();
+  textOn(page);
+  await setImmediate();
+  assert.ok(system.calls.includes('release'));
+  assert.notEqual(system.renderers[0].state, 5);
+  assert.equal(f.sound.closed, true);
+  assert.deepEqual(voice.starts, []);
+  if (page === stage) {
+    await f.draw();
+    await f.checkInput();
+  }
+  const finish = async () => {
+    release.resolve();
+    await setImmediate();
+    if (page !== stage || stage.foreground) textOn(page);
+    await setImmediate();
+  };
+  return { system, voice, stage, page, finish };
+}
+
+for (const backend of ['system', 'cloud']) {
+  for (const action of ['mute', 'new session', 'pause', 'flush']) {
+    test(`${backend} recording waits for desktop release after ${action}`, async t => {
+      const { system, voice, page, finish } = await waitingForRelease(t, backend === 'cloud', action);
+      await finish();
+      assert.equal(system.renderers[0].state, 5);
+      assert.deepEqual(voice.starts, [[backend, 5]]);
+      const bar = mountedComponent(page, voice.parts.VoiceRecordingBar);
+      assert.equal(bar.phase, 'recording');
+      controls(page).find(c => c.label === 'Cancel').press();
+      assert.equal(bar.phase, 'idle');
+    });
+  }
+
+  for (const outcome of ['cancel', 'background', 'replace', 'reject release']) {
+    test(`${backend} recording rechecks the pending request after ${outcome}`, async t => {
+      const { system, voice, stage, finish } = await waitingForRelease(t, backend === 'cloud', 'mute');
+      if (outcome === 'background') {
+        voice.storage.foreground = stage.foreground = false;
+        stage.checkVisibility();
+        assert.equal(stage.voiceStep, 0);
+      } else if (outcome === 'reject release') {
+        system.rejectRelease = true;
+      } else {
+        const old = stage.voiceStep;
+        assert.equal(voice.parts.backSteps.back(), true);
+        assert.equal(stage.voiceStep, 0);
+        textOn(stage);
+        if (outcome === 'replace') {
+          stage.openPanel();
+          soundTile(stage, 'Voice input').onClick[0]();
+          assert.ok(stage.voiceStep && stage.voiceStep !== old);
+          textOn(stage);
+        }
+      }
+      await setImmediate();
+      assert.deepEqual(voice.starts, []);
+      await finish();
+      if (outcome === 'replace') {
+        assert.deepEqual(voice.starts, [[backend, 5]]);
+        const bar = mountedComponent(stage, voice.parts.VoiceRecordingBar);
+        assert.equal(bar.phase, 'recording');
+        assert.equal(bar.target, stage.voiceStep.toString());
+        controls(stage).find(c => c.label === 'Cancel').press();
+      } else assert.deepEqual(voice.starts, []);
+    });
+  }
 }
 
 test('the actual panel hides Sound without the capability, then plays the selected viewer in view only', async t => {

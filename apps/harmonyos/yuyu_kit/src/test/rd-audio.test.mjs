@@ -128,6 +128,47 @@ test('rd/audio catches up one quiet packet at a time without changing loud packe
   assert.equal(out[samples], 0);
 });
 
+for (const [name, quiet, missing, dropped] of [
+  ['quiet second packet', 1, -1, 1],
+  ['missing second packet', -1, 1, 1],
+  ['quiet last packet', 10, -1, 10],
+  ['all loud packets', -1, -1, 0],
+]) {
+  test('rd/audio selects ten of eleven packets before the first pull: ' + name, () => {
+    for (const spacing of [0, 40]) {
+      const buffer = new RemoteDesktopAudioBuffer();
+      const expected = [];
+      for (let seq = 0; seq <= 10; seq++) {
+        if (seq !== dropped) expected.push(1000 + seq);
+        if (seq !== missing) buffer.push(seq, 0, stereo(seq === quiet ? 40 : 1000 + seq), seq * spacing);
+      }
+      assert.equal(buffer.targetMs, spacing ? 200 : 60);
+      assert.deepEqual(levels(pull(buffer, 11 * samples)), [...expected, 0]);
+    }
+  });
+}
+
+test('rd/audio skips a quiet arrival and fades into its successor without rebuffering', () => {
+  const buffer = new RemoteDesktopAudioBuffer();
+  for (let seq = 0; seq < 10; seq++) buffer.push(seq, 0, stereo(1000 + seq), seq * 20);
+  buffer.push(10, 0, stereo(10), 200);
+  assert.deepEqual(levels(pull(buffer)), [1000]);
+  buffer.push(11, 0, stereo(1011), 220);
+  const out = pull(buffer, 10 * samples);
+  assert.deepEqual(levels(out), [1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1011]);
+  assert.equal(out[9 * samples - 2], 0);
+  assert.equal(out[9 * samples], 0);
+});
+
+test('rd/audio finishes a partially rendered loud packet before dropping the oldest whole one', () => {
+  const buffer = new RemoteDesktopAudioBuffer();
+  for (let seq = 0; seq < 10; seq++) buffer.push(seq, 0, stereo(1000 + seq), seq * 20);
+  pull(buffer, samples / 2);
+  buffer.push(10, 0, stereo(1010), 200);
+  assert.equal(pull(buffer, samples / 2)[0], 1000);
+  assert.deepEqual(levels(pull(buffer, 9 * samples)), [1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1010]);
+});
+
 test('rd/audio bounds a stalled renderer even without a quiet packet', () => {
   const buffer = new RemoteDesktopAudioBuffer();
   for (let i = 0; i < 100; i++) buffer.push(i, 0, stereo(1000 + i), i * 20);

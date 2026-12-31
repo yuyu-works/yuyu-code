@@ -21,7 +21,8 @@ export function soundSystem() {
     getPreferredOutputDeviceForRendererInfoSync: () => [{ deviceType: f.device }],
     async activateAudioSession(policy) { f.calls.push(['mix', policy.concurrencyMode]); },
     async deactivateAudioSession() { f.calls.push('deactivate'); },
-    isStreamActive: usage => usage === f.busy,
+    isStreamActive: usage => usage === f.busy || (usage === 1 && f.music),
+    getCurrentAudioCapturerInfoArraySync: () => f.recording ? [{ capturerInfo: { source: 0 } }] : [],
     on, off,
   };
   const audio = {
@@ -29,10 +30,12 @@ export function soundSystem() {
     AudioSamplingRate: { SAMPLE_RATE_48000: 48000 }, AudioChannel: { CHANNEL_2: 2 },
     AudioSampleFormat: { SAMPLE_FORMAT_S16LE: 's16' }, AudioEncodingType: { ENCODING_TYPE_RAW: 'raw' },
     AudioPrivacyType: { PRIVACY_TYPE_PRIVATE: 1 }, DeviceFlag: { OUTPUT_DEVICES_FLAG: 1 },
-    StreamUsage: { STREAM_USAGE_MOVIE: 10, STREAM_USAGE_MUSIC: 1 },
+    StreamUsage: { STREAM_USAGE_MOVIE: 10, STREAM_USAGE_MUSIC: 1, STREAM_USAGE_ALARM: 4,
+      STREAM_USAGE_VOICE_COMMUNICATION: 2, STREAM_USAGE_VIDEO_COMMUNICATION: 17, STREAM_USAGE_RINGTONE: 6 },
+    SourceType: { SOURCE_TYPE_PLAYBACK_CAPTURE: 2, SOURCE_TYPE_INVALID: -1 },
     DeviceType: { SPEAKER: 2, WIRED_HEADPHONES: 4, BLUETOOTH_A2DP: 8 },
     DeviceChangeType: { DISCONNECT: 1 }, AudioStreamDeviceChangeReason: { REASON_OLD_DEVICE_UNAVAILABLE: 2 },
-    AudioState: { STATE_RUNNING: 2, STATE_PAUSED: 3, STATE_STOPPED: 4 },
+    AudioState: { STATE_RUNNING: 2, STATE_PAUSED: 3, STATE_STOPPED: 4, STATE_RELEASED: 5, STATE_PREPARED: 1 },
     AudioConcurrencyMode: { CONCURRENCY_MIX_WITH_OTHERS: 1 },
     InterruptHint: { INTERRUPT_HINT_RESUME: 1, INTERRUPT_HINT_PAUSE: 2, INTERRUPT_HINT_STOP: 3 },
     async createAudioRenderer(options) {
@@ -40,9 +43,18 @@ export function soundSystem() {
         options, state: 1,
         on(name, fn) { this[name] = fn; },
         async start() { this.state = 2; f.calls.push('start'); },
-        async pause() { this.state = 3; f.calls.push('pause'); },
-        async flush() { f.calls.push('flush'); },
-        async release() { this.state = 5; f.calls.push('release'); },
+        async pause() {
+          if (f.rejectPause) throw new Error('pause');
+          this.state = 3;
+          f.calls.push('pause');
+        },
+        async flush() { if (f.rejectFlush) throw new Error('flush'); f.calls.push('flush'); },
+        async release() {
+          f.calls.push('release');
+          await f.release;
+          if (f.rejectRelease) throw new Error('release');
+          this.state = 5;
+        },
         pull() {
           const out = new Int16Array(1920).fill(-1);
           this.writeData(out.buffer);
@@ -54,7 +66,7 @@ export function soundSystem() {
       return renderer;
     },
   };
-  const { DesktopSound } = load('state/DesktopSound.ets', {
+  const { DesktopSound, holdDesktopPlayback } = load('state/DesktopSound.ets', {
     ...prefs, audio, RemoteDesktopAudioBuffer, currentHostStorageScope: () => f.scope,
     LiveHost: { pairingKey: id => JSON.stringify([f.scope, id, f.pairing]) },
     canIUse: () => true, supportsOpus: () => !f.unsupported,
@@ -73,6 +85,7 @@ export function soundSystem() {
   });
   f.output = () => new DesktopSound(code => f.errors.push(code));
   f.DesktopSound = DesktopSound;
+  f.holdDesktopPlayback = holdDesktopPlayback;
   f.emit = (key, event) => listeners.get(key)?.(event);
   f.listeners = listeners;
   return f;

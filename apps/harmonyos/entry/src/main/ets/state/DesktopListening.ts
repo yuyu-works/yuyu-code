@@ -10,7 +10,7 @@ export interface DesktopAudioEvents {
 
 export interface DesktopAudioPlayer {
   start(): void;
-  packet(packet: RemoteDesktopAudioPacket, receivedMs: number): void;
+  packet(packet: RemoteDesktopAudioPacket, receivedMs: number, done: () => void): void;
   pause(): Promise<void>;
   close(): void;
 }
@@ -105,8 +105,9 @@ export class DesktopListening {
         opened: () => {
           try { player.start(); } catch { this.playbackFailed(); }
         },
-        packet: packet => {
-          try { player.packet(packet, this.now()); } catch { this.playbackFailed(); }
+        nowMs: this.now,
+        packet: (packet, done, receivedMs) => {
+          try { player.packet(packet, receivedMs, done); } catch { this.playbackFailed(); }
         },
         ended: code => this.ended(code),
       });
@@ -116,13 +117,13 @@ export class DesktopListening {
   }
 
   private playbackFailed(): void {
-    this.ended('audio_failed', false);
+    if (this.receiving) this.ended('audio_failed');
   }
 
-  private ended(code?: DesktopAudioError, remote = true): void {
+  private ended(code?: DesktopAudioError): void {
     if (!this.wanted || !this.session.canListen) return;
     this.release();
-    if (remote && code === 'audio_failed' && !this.retried) {
+    if (code === 'audio_failed' && !this.retried) {
       this.retried = true;
       this.retry = setTimeout(() => {
         this.retry = undefined;
