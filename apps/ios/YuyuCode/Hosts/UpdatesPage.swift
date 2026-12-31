@@ -179,20 +179,19 @@ struct UpdatesPage: View {
             get: { able.allSatisfy { ["download", "restart"].contains($0.admin.settings?.updates.automatic) } },
             set: { on in setAutomaticUpdates(able, on: on) }))
         let channels = able.filter { $0.admin.settings?.updates.channel != nil }
-        if !channels.isEmpty {
-          let beta = channels.allSatisfy { $0.admin.settings?.updates.channel == "beta" }
+        if let channel = HostSettings.Updates.channelSummary(channels.map { $0.admin.settings?.updates.channel }) {
           PopButton {
             [
-              .row(String(localized: "Stable"), on: !beta) {
+              .row(String(localized: "Stable"), on: channel == .stable) {
                 change(channels) { HostSettingsPatch().updateChannel("stable") }
               },
-              .row(String(localized: "Beta"), on: beta) {
+              .row(String(localized: "Beta"), on: channel == .beta) {
                 change(channels) { HostSettingsPatch().updateChannel("beta") }
               },
             ]
           } label: {
             LabeledContent {
-              MenuValue(text: beta ? Text("Beta") : Text("Stable"))
+              MenuValue(text: Self.channelTitle(channel))
             } label: {
               Text("Channel").foregroundStyle(Palette.ink)
             }
@@ -211,6 +210,14 @@ struct UpdatesPage: View {
           Text("A computer with unsaved files is never restarted by itself.")
         }
       }
+    }
+  }
+
+  private static func channelTitle(_ channel: HostSettings.Updates.ChannelSummary) -> Text {
+    switch channel {
+    case .stable: Text("Stable")
+    case .beta: Text("Beta")
+    case .mixed: Text("Mixed", tableName: "Yuyu")
     }
   }
 

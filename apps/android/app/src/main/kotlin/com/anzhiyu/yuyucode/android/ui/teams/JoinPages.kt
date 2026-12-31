@@ -771,12 +771,14 @@ private fun AfterJoining(inviter: String) {
     val tint = Palette.colors.ink2
     SettingsGroupSection(header = t("After you join"), contentPadding = PaddingValues(14.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            PolicyBulletRow(
-                icon = YuyuIcon.Computer,
-                iconTint = tint,
-                title = t("Your computer is never handed over to anyone"),
-                detail = t("Every task waits for your review and confirmation before running on your computer."),
-            )
+            YuyuTeamStrings.computerReview()?.let { review ->
+                PolicyBulletRow(
+                    icon = YuyuIcon.Computer,
+                    iconTint = tint,
+                    title = t("Your computer is never handed over to anyone"),
+                    detail = review,
+                )
+            }
             PolicyBulletRow(
                 icon = YuyuIcon.User,
                 iconTint = tint,
@@ -786,7 +788,7 @@ private fun AfterJoining(inviter: String) {
             PolicyBulletRow(
                 icon = YuyuIcon.Key,
                 iconTint = tint,
-                title = YuyuTeamStrings.tf("Task details unlock once %@ checks your device", inviter),
+                title = YuyuTeamStrings.deviceApproval(inviter),
                 detail = t("Until then, only IDs and status are shown."),
             )
         }

@@ -173,7 +173,7 @@ export class DisplayedSubscriptions {
     for (const row of rows) {
       const fields = row.split(':');
       const id = fields.shift();
-      if (!id || !/^[1-7][0-9]{5}$/.test(id) || fields.length === 0) continue;
+      if (!id || !/^1?[1-7][0-9]{5}$/.test(id) || fields.length === 0) continue;
       // A failed sign-out cancellation can leave an id with unknown members.
       if (fields.length === 1 && fields[0] === '') fields.pop();
       if (!fields.every((field: string): boolean => /^[a-f0-9]{32}$/.test(field))) continue;
@@ -203,7 +203,7 @@ export class SubscriptionRemovals {
     const rows = text.split('\n');
     if (rows.shift() !== '1') return;
     for (const row of rows) {
-      if (!/^[a-f0-9]{32}:[1-7][0-9]{5}$/.test(row)) continue;
+      if (!/^[a-f0-9]{32}:1?[1-7][0-9]{5}$/.test(row)) continue;
       this.pending.set(row.slice(0, 32), Number(row.slice(33)));
     }
   }

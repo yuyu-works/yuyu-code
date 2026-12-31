@@ -319,6 +319,34 @@ describe('usage changes across computers', () => {
     },
   )
 
+  it('restores an offline page and tile only for the selected source', async () => {
+    useUsageStore.setState({ hostFilter: 'remote' })
+    await loadUsagePage()
+    const { page, tile } = useUsageStore.getState()
+    expect(page?.filters.scope).toBe('computer')
+    expect(tile?.scope).toBe('computer')
+    away.remote = true
+    setUsageFilters({ scope: 'kettu' })
+    expect(useUsageStore.getState()).toMatchObject({ page: null, tile: null })
+    useUsageStore.setState({ hostFilter: null })
+    useUsageStore.setState({ hostFilter: 'remote' })
+    expect(useUsageStore.getState()).toMatchObject({ page: null, tile: null })
+    setUsageFilters({ scope: 'computer' })
+    expect(useUsageStore.getState().page).toBe(page)
+    expect(useUsageStore.getState().tile).toBe(tile)
+  })
+
+  it('does not leave another source on screen when the new read fails', async () => {
+    hostAt.mockRejectedValue(new Error('offline'))
+    setUsageFilters({ scope: 'kettu' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(useUsageStore.getState()).toMatchObject({
+      page: null,
+      tile: null,
+      error: expect.stringContaining('offline'),
+    })
+  })
+
   it('keeps the last tile of an offline computer when clearing the local record', async () => {
     useUsageStore.setState({ hostFilter: 'remote' })
     await loadUsagePage()

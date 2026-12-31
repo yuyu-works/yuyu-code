@@ -28,6 +28,7 @@ import {
   openTeamServerAdd,
   useViewStore,
 } from '@renderer/stores/view'
+import { useTeamDraft } from './use-team-draft'
 import { RecoveryCodeConfirmPanel } from './recovery-code-panel'
 import { buildConfirmedGroups, recoveryAnswersMatch } from './team-ui-model'
 import { formatTeamError, useTeamText, useTeamWorkspaceText } from './team-i18n'
@@ -103,7 +104,6 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
   const [selectedServerId, setSelectedServerId] = useState<string>(
     initialInstanceId ?? signedInServers[0]?.id ?? '',
   )
-  const [name, setName] = useState('')
   const [recoveryMode, setRecoveryMode] = useState<TeamRecoveryMode>('members-only')
   const [itFp, setItFp] = useState('')
   const [prepared, setPrepared] = useState<PreparedRecoveryCode | null>(null)
@@ -122,6 +122,18 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
     () => signedInServers.find((s) => s.id === selectedServerId) ?? signedInServers[0] ?? null,
     [selectedServerId, signedInServers],
   )
+  const myAccountId =
+    currentServer?.id === OFFICIAL_INSTANCE_ID
+      ? officialStatus?.state === 'signed-in'
+        ? officialStatus.account.id
+        : null
+      : currentServer && instancesSnap?.accounts[currentServer.id]?.account?.id
+  const draft = useTeamDraft(
+    currentServer && myAccountId && teamsLoaded && teamsSnap?.keyringAvailable
+      ? { form: 'team', instanceId: currentServer.id, myAccountId }
+      : null,
+  )
+  const { name } = draft.values
   const hosted = !TEAM_INSTANCES || currentServer?.id === OFFICIAL_INSTANCE_ID
   const { t } = useTeamWorkspaceText(hosted)
   const { companyOrigin, companyKeyFp } = currentServer ?? {}
@@ -139,7 +151,7 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
   }, [companyOrigin])
 
   const leave = useCallback(() => {
-    if (prepared?.draftToken) {
+    if (!submitting && prepared?.draftToken) {
       void window.kettu?.teams?.cancelRecoveryDraft(prepared.draftToken)
     }
     if (useViewStore.getState().history.back.length > 0) {
@@ -147,7 +159,7 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
       return
     }
     openNewSession(null, null)
-  }, [prepared])
+  }, [prepared, submitting])
 
   useEffect(() => {
     nameInputRef.current?.focus()
@@ -174,7 +186,7 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
     try {
       const res = await api.prepareRecoveryCode(3)
       if (!res.ok || !res.data) {
-        setError(formatTeamError(t, res.ok ? 'service' : res.code))
+        setError(formatTeamError(t, res.ok ? 'service' : res))
         return
       }
       setEarlier(null)
@@ -195,16 +207,27 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
     recoveryAnswersMatch(prepared, answers) &&
     !submitting
 
-  const openCreatedTeam = async (teamId: string) => {
-    await syncAllTeams()
-    await selectActiveTeam(teamId)
-    openTeamMembers(teamId)
+  const openCreatedTeam = async (teamId: string, page = useViewStore.getState().main) => {
+    if (page !== useViewStore.getState().main) return
+    setSubmitting(true)
+    try {
+      await syncAllTeams()
+      if (page !== useViewStore.getState().main) return
+      if (!(await selectActiveTeam(teamId))) {
+        setError(formatTeamError(t, 'service'))
+        return
+      }
+      if (page === useViewStore.getState().main) openTeamMembers(teamId)
+    } finally {
+      setSubmitting(false)
+    }
   }
 
   const handleCreate = async () => {
     if (!canCreate || !currentServer || !prepared) return
     const api = window.kettu?.teams
     if (!api) return
+    const page = useViewStore.getState().main
     setSubmitting(true)
     setEarlier(null)
     setError(null)
@@ -223,11 +246,14 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
         setError(
           !res.ok && res.code === 'network'
             ? t('teamWorkspace.create.retryCreate')
-            : formatTeamError(t, res.ok ? 'service' : res.code, res.ok ? undefined : res.limit),
+            : formatTeamError(t, res.ok ? 'service' : res),
         )
         return
       }
       if (res.data.previous) {
+        // An earlier submission may have used a different name from the one still being edited.
+        if (res.data.previous.usedCurrentCode && res.data.previous.name === name.trim())
+          draft.discard()
         setEarlier(res.data)
         if (res.data.previous.usedCurrentCode) {
           setPrepared(null)
@@ -235,7 +261,8 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
         }
         return
       }
-      await openCreatedTeam(res.data.teamId)
+      draft.discard()
+      await openCreatedTeam(res.data.teamId, page)
     } catch {
       setError(t('teamWorkspace.create.errCreateFailed'))
     } finally {
@@ -480,7 +507,15 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
                     : t('teamWorkspace.create.nextReady')}
           </span>
           <span className="yy-team-dock-actions">
-            <Button size="md" variant="secondary" onClick={leave}>
+            <Button
+              size="md"
+              variant="secondary"
+              disabled={submitting}
+              onClick={() => {
+                draft.discard()
+                leave()
+              }}
+            >
               {t('teamWorkspace.common.cancel')}
             </Button>
             <Button size="md" disabled={!canCreate} onClick={() => void handleCreate()}>
@@ -501,7 +536,8 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
             aria-label={t('teamWorkspace.create.nameLabel')}
             placeholder={t('teamWorkspace.create.namePlaceholder')}
             value={name}
-            onChange={(e) => setName(e.target.value)}
+            disabled={submitting}
+            onChange={(e) => draft.change({ name: e.target.value })}
           />
         </TeamLine>
 
@@ -514,6 +550,7 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
               label={t('teamWorkspace.create.serverLabel')}
               value={currentServer?.id ?? ''}
               options={signedInServers.map((srv) => ({ value: srv.id, label: srv.name }))}
+              disabled={submitting}
               onChange={setSelectedServerId}
             />
           ) : (
@@ -582,7 +619,7 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
           >
             <Button
               size="md"
-              disabled={preparing}
+              disabled={preparing || submitting}
               icon={<TeamIcon icon={Key01Icon} size={14} />}
               onClick={() => void handleGenerateCode()}
             >

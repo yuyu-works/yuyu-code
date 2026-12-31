@@ -86,6 +86,20 @@ class UsagePageRulesTest {
     }
 
     @Test
+    fun resetGroupsKeepRowOrderAndSkipEmptyPeriods() {
+        val start = 0.0
+        fun row(id: String, vararg hours: Int?) = accountWith(*hours.map {
+            PageWindow("quota", null, 100, true, false, false, it?.times(3_600_000.0), null)
+        }.toTypedArray()).copy(id = id)
+        val rows = listOf(row("unknown", null), row("both", 1, 24), row("three", 3),
+            row("one", 1), row("two", 2), accountWith())
+        val groups = resetGroups(rows, start, ZoneOffset.UTC) { it }
+        assertEquals(listOf(0, 1, 3, 5), groups.keys.toList())
+        assertEquals(listOf(listOf("one"), listOf("three", "two"), listOf("both"), listOf("unknown")),
+            groups.values.map { group -> group.map { it.id } })
+    }
+
+    @Test
     fun gridAndCalendar() {
         for (c in cases("steps")) assertEquals(c.read<Int>("want"), usageStep(c.read("percent")))
         for (c in cases("fits")) {

@@ -14,6 +14,7 @@ import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -33,7 +34,9 @@ import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.SessionWork
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.work
+import com.anzhiyu.yuyucode.kit.push.AgentAttention
 import com.anzhiyu.yuyucode.kit.push.HostAttention
+import com.anzhiyu.yuyucode.kit.push.NotificationChoices
 import com.anzhiyu.yuyucode.kit.push.PushPresentation
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import java.util.concurrent.ConcurrentHashMap
@@ -379,6 +382,7 @@ class YuyuNotificationManager(
     }
 
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    internal val tasks = TaskNotifications(context, this)
     private val shown = ConcurrentHashMap<String, Shown>()
     private var waitingSince = 0L
 
@@ -399,6 +403,7 @@ class YuyuNotificationManager(
                 onCancelLiveUpdates?.invoke()
                 YuyuKeepAliveService.stop(context)
                 shown.clear()
+                tasks.clear()
                 NotificationManagerCompat.from(context).cancelAll()
             }
         }
@@ -480,6 +485,24 @@ class YuyuNotificationManager(
         YuyuKeepAliveService.ensureChannel(context)
         AppUpdateDownloadService.ensureChannel(context)
     }
+
+    private fun attentionChannel(scenario: YuyuNotificationSoundScenario) =
+        resolveChannelForScenario(
+            defaultChannelId = CHANNEL_ATTENTION,
+            channelTitle = YuyuStrings.t("Needs your answer"),
+            channelDescription = YuyuStrings.t("Permission approvals, questions, and plan reviews"),
+            importance = NotificationManager.IMPORTANCE_HIGH,
+            scenario = scenario,
+        )
+
+    private fun updatesChannel(scenario: YuyuNotificationSoundScenario) =
+        resolveChannelForScenario(
+            defaultChannelId = CHANNEL_UPDATES,
+            channelTitle = YuyuStrings.t("Session updates"),
+            channelDescription = YuyuStrings.t("Finished turns and errors"),
+            importance = NotificationManager.IMPORTANCE_DEFAULT,
+            scenario = scenario,
+        )
 
     /**
      * Resolves the notification channel ID for [scenario], creating a themed sound channel when
@@ -736,13 +759,7 @@ class YuyuNotificationManager(
         val body = content.body
         val subText = if (showsDetails) buildHeaderSubText(agentName, hostName) else null
 
-        val attentionChannelId = resolveChannelForScenario(
-            defaultChannelId = CHANNEL_ATTENTION,
-            channelTitle = YuyuStrings.t("Needs your answer"),
-            channelDescription = YuyuStrings.t("Permission approvals, questions, and plan reviews"),
-            importance = NotificationManager.IMPORTANCE_HIGH,
-            scenario = soundScenario,
-        )
+        val attentionChannelId = attentionChannel(soundScenario)
         val alertConfig = resolveNotificationAlertConfig(silent)
         val builder = NotificationCompat.Builder(context, attentionChannelId)
             .setSmallIcon(R.drawable.ic_notification_icon)
@@ -1043,13 +1060,7 @@ class YuyuNotificationManager(
         val finalTitle = if (showsDetails) title.ifBlank { hostName } else hostName
         val finalBody = if (showsDetails) BackgroundWords.notification(backgroundTasks, body) else activity
         val subText = if (showsDetails) buildHeaderSubText(agentName, hostName) else null
-        val updatesChannelId = resolveChannelForScenario(
-            defaultChannelId = CHANNEL_UPDATES,
-            channelTitle = YuyuStrings.t("Session updates"),
-            channelDescription = YuyuStrings.t("Finished turns and errors"),
-            importance = NotificationManager.IMPORTANCE_DEFAULT,
-            scenario = soundScenario,
-        )
+        val updatesChannelId = updatesChannel(soundScenario)
         val alertConfig = resolveNotificationAlertConfig(silent)
         val notif = NotificationCompat.Builder(context, updatesChannelId)
             .setSmallIcon(R.drawable.ic_notification_icon)
@@ -1144,13 +1155,7 @@ class YuyuNotificationManager(
         val finalTitle = if (showsDetails) resolvedTitle else hostName
         val finalBody = if (showsDetails) resolvedBody else activity
         val subText = if (showsDetails) buildHeaderSubText(botName ?: agentName, hostName) else null
-        val updatesChannelId = resolveChannelForScenario(
-            defaultChannelId = CHANNEL_UPDATES,
-            channelTitle = YuyuStrings.t("Session updates"),
-            channelDescription = YuyuStrings.t("Finished turns and errors"),
-            importance = NotificationManager.IMPORTANCE_DEFAULT,
-            scenario = soundScenario,
-        )
+        val updatesChannelId = updatesChannel(soundScenario)
         val builder = NotificationCompat.Builder(context, updatesChannelId)
             .setSmallIcon(R.drawable.ic_notification_icon)
             .setContentTitle(finalTitle)
@@ -1240,13 +1245,7 @@ class YuyuNotificationManager(
                     summaryId,
                     sessionIntent(context, hostId, latestChild.sessionId),
                 )
-                val updatesChannelId = resolveChannelForScenario(
-                    defaultChannelId = CHANNEL_UPDATES,
-                    channelTitle = YuyuStrings.t("Session updates"),
-                    channelDescription = YuyuStrings.t("Finished turns and errors"),
-                    importance = NotificationManager.IMPORTANCE_DEFAULT,
-                    scenario = YuyuNotificationSoundScenario.BOT,
-                )
+                val updatesChannelId = updatesChannel(YuyuNotificationSoundScenario.BOT)
                 val title = if (showsDetails) plan.summaryTitle else plan.redactedTitle
                 val body = if (showsDetails) plan.summaryBody else plan.redactedBody
                 val style: NotificationCompat.Style = if (showsDetails && plan.summaryLines.isNotEmpty()) {
@@ -1374,6 +1373,90 @@ class YuyuNotificationManager(
                 }
             }
         }
+    }
+
+    internal fun showAgentNotification(
+        hostId: String,
+        hostName: String,
+        attention: AgentAttention,
+        choices: NotificationChoices,
+    ) {
+        when (attention) {
+            is AgentAttention.PlanLimit -> {
+                if (choices.planLimits != true) return
+                postTaggedNotification(
+                    tag = "limit:$hostId:${attention.key}",
+                    hostName = hostName,
+                    title = attention.title,
+                    body = attention.body,
+                    details = choices.details,
+                    kind = if (attention.level == "reached") HostAttention.Kind.ERROR else HostAttention.Kind.TURN_ENDED,
+                ) {
+                    val sessionId = attention.sessionId
+                    if (sessionId != null) {
+                        // One window can switch between usage and different affected sessions.
+                        addCategory("limit-session/${Uri.encode(sessionId)}")
+                        putExtra(EXTRA_HOST_ID, hostId)
+                        putExtra(EXTRA_SESSION_ID, sessionId)
+                        putExtra(MainActivity.EXTRA_OPEN_LIMIT_SESSION, true)
+                    } else {
+                        putExtra(MainActivity.EXTRA_OPEN_USAGE_HOST_ID, hostId)
+                        putExtra(MainActivity.EXTRA_USAGE_QUOTA, true)
+                    }
+                }
+            }
+            is AgentAttention.RoutinePaused -> {
+                if (!choices.routines) return
+                postTaggedNotification(
+                    tag = "routine-paused:$hostId:${attention.agentId}",
+                    hostName = hostName,
+                    title = attention.title,
+                    body = attention.body,
+                    details = choices.details,
+                    kind = HostAttention.Kind.ERROR,
+                ) {
+                    putExtra(MainActivity.EXTRA_OPEN_ROUTINES_HOST_ID, hostId)
+                }
+            }
+        }
+    }
+
+    /** The tag also identifies the tap because Android ignores extras when matching intents. */
+    internal fun postTaggedNotification(
+        tag: String,
+        hostName: String,
+        title: String,
+        body: String,
+        details: Boolean,
+        kind: HostAttention.Kind,
+        extras: Bundle? = null,
+        target: Intent.() -> Unit,
+    ): Boolean {
+        if (!enabled || !hasPermission()) return false
+        ensureChannels()
+        val scenario = ThemeSoundManager.scenarioFor(kind)
+        val channel = if (kind == HostAttention.Kind.PERMISSION) attentionChannel(scenario) else updatesChannel(scenario)
+        val intent = Intent(context, MainActivity::class.java).apply {
+            action = tag
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            target()
+        }
+        val tap = openAppPendingIntent(context, 0, intent)
+        val activity = YuyuStrings.t("Activity on your computer")
+        val visible = details && showLockScreenDetails
+        val text = if (visible) body else activity
+        val notification = NotificationCompat.Builder(context, channel)
+            .setSmallIcon(R.drawable.ic_notification_icon)
+            .setContentTitle(if (visible) title.ifBlank { hostName } else hostName)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setContentIntent(tap)
+            .setAutoCancel(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(lockScreenVersion(channel, hostName, activity, tap))
+            .build()
+        if (extras != null) notification.extras.putAll(extras)
+        return runCatching { NotificationManagerCompat.from(context).notify(tag, 0, notification) }.isSuccess
     }
 
     /** A tagged notification cannot replace or withdraw a session's untagged notification. */

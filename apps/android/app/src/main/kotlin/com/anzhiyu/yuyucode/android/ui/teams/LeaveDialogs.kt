@@ -169,7 +169,7 @@ internal fun rememberLeaveButton(
                             },
                         ),
                     )
-                    add(YuyuStrings.t("Your running tasks here will stop. Code on your computers, including undelivered changes, will be kept, but you may lose access to it in the app. To review or deliver your work first, cancel and use your computer."))
+                    add(YuyuTeamStrings.leaveCode)
                     if (project == null) add(result.projectList(view, server.isOfficial))
                 }.joinToString("\n\n"),
                 confirm = StepAction(t("Leave and keep code"), isBusy = busy, isEnabled = !busy) { confirm(result) },

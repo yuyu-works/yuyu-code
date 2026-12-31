@@ -65,18 +65,28 @@ export class McpCheckTracker {
   }
 
   /** Runs a check, or joins the one already going for `serverId`, and reports every state change. */
-  run(serverId: string, runCheck: () => Promise<McpCheck>): Promise<McpCheck> {
+  run(
+    serverId: string,
+    runCheck: (current: () => boolean) => Promise<McpCheck>,
+  ): Promise<McpCheck> {
     const going = this.checking.get(serverId)
     if (going) return going
     this.pending.delete(serverId)
-    this.set(serverId, { state: 'checking' })
-    const checked = runCheck()
-      .then(
-        (result) => this.set(serverId, result),
-        () => this.set(serverId, { state: 'error', reason: 'cannot-connect' }),
-      )
-      .finally(() => this.checking.delete(serverId))
+    const job = Promise.withResolvers<McpCheck>()
+    const current = (): boolean => this.checking.get(serverId) === checked
+    const checked: Promise<McpCheck> = job.promise
+      .catch((): McpCheck => ({ state: 'error', reason: 'cannot-connect' }))
+      .then((result) => (current() ? this.set(serverId, result) : result))
+      .finally(() => {
+        if (current()) this.checking.delete(serverId)
+      })
     this.checking.set(serverId, checked)
+    this.set(serverId, { state: 'checking' })
+    try {
+      job.resolve(runCheck(current))
+    } catch (error) {
+      job.reject(error)
+    }
     return checked
   }
 
@@ -114,8 +124,11 @@ export class McpCheckTracker {
     this.checkAfterFailure(serverId, sessionId)
   }
 
-  /** Clears pending recovery when a server is removed or its settings changed. */
+  /** Stop publishing a removed or replaced server's checks, including late tool lists. */
   invalidate(serverId: string): void {
+    this.checking.delete(serverId)
+    this.states.delete(serverId)
+    this.failureChecks.delete(serverId)
     this.pending.delete(serverId)
   }
 

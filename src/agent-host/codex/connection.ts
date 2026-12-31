@@ -77,7 +77,7 @@ import {
 import { forkPrompt, sidePromptBlocks } from '../side-chat'
 import { readCodexAccountId } from '../vendor-usage/codex'
 import { projectRoots } from '../project-settings'
-import { paced, ReplayGate, type PaceOptions } from '../replay-pace'
+import { paced, ReplayGate } from '../replay-pace'
 import {
   chatGptPlanLabel,
   mapAccount,
@@ -268,6 +268,7 @@ import {
 } from './thread-lifecycle'
 import { ranOn } from './ran-on'
 import { readThreadHistory } from './thread-history'
+import { replaySubagents } from './subagent-replay'
 import { threadRecord, type Prompting, type ThreadEvent, type ThreadRecord } from './thread-record'
 import { SkillLists } from './skill-lists'
 import { firstUserItemText, listedTitle, subagentParentId, subagentTitle } from './thread-titles'
@@ -2037,6 +2038,7 @@ export class CodexConnection implements AgentConnection {
     await this.gate.run(record.id, () =>
       this.replayTree(record, Boolean(thread.preview), options.signal),
     )
+    options.signal?.throwIfAborted()
     this.scheduleContextSync(record.id)
     return this.setup(record, record.customProvider ? null : record.settings.serviceTier)
   }
@@ -2073,56 +2075,41 @@ export class CodexConnection implements AgentConnection {
     hasPreview: boolean,
     signal: AbortSignal | undefined,
   ): Promise<void> {
-    const pace: PaceOptions = {
-      signal,
-      check: () => {
-        if (this.isClosed) throw new AgentRequestError('closed', 'The agent connection closed')
-      },
+    const check = (): void => {
+      signal?.throwIfAborted()
+      if (this.isClosed) throw new AgentRequestError('closed', 'The agent connection closed')
     }
-    const replayed = new Set<string>([record.id])
-    const queue: Array<{ childId: string; parentId: string }> = []
-    const enqueue = (parentId: string, children: string[]): void => {
-      for (const childId of children) {
-        if (replayed.has(childId)) continue
-        replayed.add(childId)
-        queue.push({ childId, parentId })
-      }
-    }
-    const rootReplay = await this.replay(record, record.id, pace, hasPreview)
-    enqueue(record.id, rootReplay.children)
-    while (queue.length > 0) {
-      const { childId, parentId } = queue.shift()!
-      const effectiveParentId = this.parents.get(childId) ?? parentId
-      // A subagent's own history, for a child Kettu shows; still backfill its title from metadata.
-      if (!this.targets.has(childId)) {
-        await this.backfillSubagentTitle(childId, effectiveParentId, null, null)
-        continue
-      }
-      const childRecord = this.threads.get(childId) ?? this.child(childId, effectiveParentId)
-      try {
-        const childReplay = await this.replay(childRecord, record.id, pace)
-        await this.backfillSubagentTitle(
-          childId,
-          this.parents.get(childId) ?? effectiveParentId,
-          childReplay.thread,
-          childReplay.firstUserText,
+    check()
+    const { entries } = await this.readHistory(record.id, hasPreview, undefined, signal)
+    const root = await this.applyReplay(record, record.id, entries, check)
+    check()
+    await replaySubagents(record.id, root.children, {
+      check,
+      visible: (id) => this.targets.has(id),
+      history: (id) => this.readHistory(id, false, undefined, signal),
+      metadata: async (id) => {
+        const { thread } = await this.lifecycle.call<ThreadReadResponse>(
+          'thread/read',
+          id,
+          { includeTurns: false },
+          undefined,
+          signal,
         )
-        enqueue(childId, childReplay.children)
-      } catch (error: unknown) {
-        signal?.throwIfAborted()
-        pace.check?.()
+        return thread
+      },
+      apply: (id, parent, items) => {
+        const child = this.threads.get(id) ?? this.child(id, this.parents.get(id) ?? parent)
+        return this.applyReplay(child, record.id, items, check)
+      },
+      title: (id, parent, thread, text) =>
+        this.backfillSubagentTitle(id, this.parents.get(id) ?? parent, thread, text),
+      failed: (id, error) =>
         this.hooks.log(
           'warn',
-          `Could not replay Codex subagent ${childId}: ${(error as Error).message}`,
-        )
-        await this.backfillSubagentTitle(
-          childId,
-          this.parents.get(childId) ?? effectiveParentId,
-          null,
-          null,
-        )
-      }
-    }
+          `Could not replay Codex subagent ${id}: ${(error as Error).message}`,
+        ),
+    })
+    check()
   }
 
   /** The thread's history, oldest first, each item with its turn. */
@@ -2134,9 +2121,11 @@ export class CodexConnection implements AgentConnection {
     threadId: string,
     hasPreview = false,
     legacy = this.threads.get(threadId)?.historyMode === 'legacy',
+    signal?: AbortSignal,
   ): Promise<{ entries: ThreadItemsListResponse['data']; thread: Thread | null }> {
     return readThreadHistory(
-      (method, params) => this.lifecycle.run(threadId, () => this.call(method, params)),
+      (method, params) =>
+        this.lifecycle.run(threadId, () => this.call(method, params, signal), { signal }),
       threadId,
       hasPreview,
       legacy,
@@ -2144,29 +2133,27 @@ export class CodexConnection implements AgentConnection {
   }
 
   /** Replays a thread's items to its target; returns discovered subagents and metadata. */
-  private async replay(
+  private async applyReplay(
     record: ThreadRecord,
     rootId: string,
-    pace: PaceOptions,
-    hasPreview = false,
-  ): Promise<{
-    children: string[]
-    thread: Thread | null
-    firstUserText: string | null
-  }> {
-    const { entries, thread } = await this.readHistory(record.id, hasPreview)
+    entries: ThreadItemsListResponse['data'],
+    check: () => void,
+  ): Promise<{ children: string[]; firstUserText: string | null }> {
+    check()
     record.mapper.resetSubagentFallbackTitles()
     const children: string[] = []
     const codexHome = this.effectiveCodexHome()
     let firstUserText: string | null = null
     this.gate.seal(rootId)
     const apply = (item: ThreadItem): void => {
+      check()
       const target = this.targets.get(record.id)
       if (target) target.apply(record.mapper.replay(item, target.context(), record.id))
     }
     await paced(
       entries,
       ({ item }) => {
+        check()
         if (firstUserText === null && item.type === 'userMessage') {
           firstUserText = firstUserItemText(item.content)
         }
@@ -2176,31 +2163,22 @@ export class CodexConnection implements AgentConnection {
         if (!lacksGeneratedImage(item) || !codexHome) return apply(item)
         return this.hydrateGeneratedImage(record.id, codexHome, item).then(apply)
       },
-      pace,
+      { check },
     )
-    for (const child of children) this.flushOrphanChildTurns(child)
-    return { children, thread, firstUserText }
+    for (const child of children) {
+      check()
+      this.flushOrphanChildTurns(child)
+    }
+    return { children, firstUserText }
   }
 
-  /** Reads subagent thread metadata during replay and backfills a readable title on its parent. */
-  private async backfillSubagentTitle(
+  /** Backfills a readable title on a subagent's parent in replay order. */
+  private backfillSubagentTitle(
     childId: string,
     parentId: string,
-    loadedThread: Thread | null,
+    thread: Thread | null,
     firstUserText: string | null,
-  ): Promise<void> {
-    if (this.isClosed) return
-    let thread = loadedThread
-    if (!thread) {
-      try {
-        const response = await this.lifecycle.call<ThreadReadResponse>('thread/read', childId, {
-          includeTurns: false,
-        })
-        thread = response.thread
-      } catch {
-        thread = null
-      }
-    }
+  ): void {
     const formal =
       (thread ? subagentTitle(thread) : null) ?? this.subagentTitles.get(childId) ?? null
     if (formal) {

@@ -132,7 +132,7 @@ internal fun accountRows(cards: List<PlanCardItem>, now: Double, reading: Boolea
 
 internal fun TitlePart.headline(now: Double, left: Boolean): String {
     val time = at?.let { remaining(it, now) }
-    val back = time?.let { words("One back in $it", "${it}后恢复一个") }
+    val back = time?.let { words(if (kind == "used") "one back in $it" else "One back in $it", "${it}后恢复一个") }
     fun join(vararg parts: String?) = parts.filterNotNull().joinToString(words(", ", "，"))
     return when (kind) {
         "need" -> if (count != null) words(CountForms.english("%lld {needs|need} attention", count), "$count 个要你处理")
