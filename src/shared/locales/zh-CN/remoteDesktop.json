@@ -1,6 +1,23 @@
 {
   "title": "远程桌面",
   "turnedOff": "远程桌面关掉了，要用请重新打开。",
+  "shortcuts": {
+    "copy": "复制",
+    "paste": "粘贴",
+    "undo": "撤销",
+    "switchApp": "切换应用",
+    "screenshot": "截图",
+    "selectAll": "全选",
+    "save": "保存",
+    "closeWindow": "关窗口",
+    "newTab": "新标签页",
+    "search": "聚焦搜索",
+    "inputSource": "切输入法",
+    "forceQuit": "强制退出",
+    "searchWindows": "搜索",
+    "taskManager": "任务管理器",
+    "space": "空格"
+  },
   "entry": {
     "open": "打开远程桌面",
     "close": "关闭远程桌面",
