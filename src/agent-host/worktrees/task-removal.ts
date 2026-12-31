@@ -1,4 +1,4 @@
-import { lstat } from 'node:fs/promises'
+import { lstat, realpath, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type {
   WorktreeKeptRepository,
@@ -9,7 +9,7 @@ import type {
 import type { Platform } from '@shared/platform'
 import { HostError } from '../errors'
 import { t } from '../i18n'
-import { folderName, isInside, pathKey } from '../paths'
+import { folderName, isInside, pathKey, samePath } from '../paths'
 import type { RemoveWorktreeOptions, RemoveWorktreeResult } from './api'
 import { verifyWorktreeDotGit } from './checkout-env'
 import { readRefLog } from './ref-log'
@@ -17,6 +17,30 @@ import { readRefLog } from './ref-log'
 export function requireWanted(options?: RemoveWorktreeOptions): void {
   if (options?.stillWanted?.() === false) {
     throw new HostError('conflict', t('worktree.changedSinceInspected'))
+  }
+}
+
+// The marker is private to this Git registration and goes with it on worktree removal.
+// Old records have no marker. Never create one while inspecting an existing checkout.
+function marker(id?: string): string | null {
+  return id && /^wt-[a-f0-9]{32}$/.test(id) ? 'yuyu-' + id : null
+}
+
+export function checkoutMarker(platform: Platform, common: (repo: string) => Promise<string>) {
+  const p = platform === 'win32' ? path.win32 : path.posix
+  return async (repo: string, gitDir: string, id?: string): Promise<void> => {
+    const name = marker(id)
+    if (!name) return
+    const dir = await realpath(gitDir)
+    const parent = p.dirname(dir)
+    const usual = p.join(repo, '.git', 'worktrees')
+    if (
+      !samePath(parent, usual, platform) &&
+      !samePath(parent, p.join(await common(repo), 'worktrees'), platform)
+    ) {
+      throw new HostError('conflict', t('worktree.notOfProject'))
+    }
+    await writeFile(p.join(dir, name), '', { flag: 'wx', mode: 0o600 })
   }
 }
 
@@ -29,12 +53,19 @@ export async function requireOriginalCheckout(
   branch: string,
   current: string | null,
   platform: Platform,
+  id?: string,
 ): Promise<void> {
   if ((await lstat(folder)).isDirectory()) {
-    if (current === branch) return
+    const name = marker(id)
+    if (!name && current === branch) return
     const linked = await verifyWorktreeDotGit(folder, platform)
     if (linked.ok) {
       const p = platform === 'win32' ? path.win32 : path.posix
+      if (name) {
+        const file = await lstat(p.join(linked.gitDir, name)).catch(() => null)
+        if (file?.isFile()) return
+        throw new HostError('conflict', t('worktree.notOfProject'))
+      }
       const moves = await readRefLog(p.join(linked.gitDir, 'logs', 'HEAD'))
       if (moves?.some((move) => move.why.startsWith(`checkout: moving from ${branch} to `))) return
     }

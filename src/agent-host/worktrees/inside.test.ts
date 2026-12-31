@@ -1736,6 +1736,15 @@ describe('local file retention', () => {
     }
   }
 
+  it('does not remove a manual replacement with the same path and branch', async () => {
+    const { project, record, at, remove } = await setup()
+    git(project, 'worktree', 'remove', at)
+    git(project, 'worktree', 'add', '-q', at, record.branch)
+    await expect(remove()).rejects.toMatchObject({ code: 'conflict' })
+    expect(await isThere(path.join(at, 'a.txt'))).toBe(true)
+    expect(git(at, 'branch', '--show-current')).toBe(record.branch)
+  })
+
   it('keeps a unique ignored draft in a completed task without a restore target', async () => {
     const { manager, project, record, at } = await setup()
     const file = path.join(at, '.env')
