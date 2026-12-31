@@ -161,6 +161,7 @@ internal class RemoteDesktopSessionController(
     decoderExecutor: DecoderExecutor? = null,
     codecFactory: VideoCodecFactory = AndroidMediaCodecFactory,
     private val sound: RemoteDesktopSound? = null,
+    private var pausedByLifecycle: Boolean = false,
     val place: RemoteDesktopReturn = RemoteDesktopReturn(),
     private val newTrace: (Boolean) -> RdDesktopTrace? = { null },
 ) {
@@ -174,7 +175,8 @@ internal class RemoteDesktopSessionController(
 
     private var preferredCodec: RemoteDesktopCodec = RemoteDesktopCodec.H264
     private var generation: Int = 0
-    private var pausedByLifecycle: Boolean = false
+    private var covered: () -> Boolean = { false }
+    private val canView get() = !stopped && !pausedByLifecycle && !covered()
     private var wasActiveOrConnectingBeforePause: Boolean = false
     private var lastRoute: RemoteDesktopRouteKind? = null
     private var lastNode: RdNodeRef? = null
@@ -339,8 +341,14 @@ internal class RemoteDesktopSessionController(
         }
     }
 
+    fun visibilityChanged(blocked: Boolean, current: () -> Boolean) {
+        covered = current
+        setLifecyclePaused(blocked)
+        if (generation == 0 && canView) start()
+    }
+
     fun start() {
-        if (stopped) return
+        if (!canView) return
         if (changes == null && remoteTransport != null) {
             changes = scope.launch {
                 launch { remoteTransport.networks.drop(1).collect { if (!pausedByLifecycle) retry.networkChanged() } }
@@ -425,7 +433,7 @@ internal class RemoteDesktopSessionController(
     }
 
     fun reconnect(bypassBackoff: Boolean = true) {
-        if (stopped) return
+        if (!canView) return
         retry.stop()
         nodeDeclined = false
         nodeChange = null
@@ -434,9 +442,9 @@ internal class RemoteDesktopSessionController(
         openSession(bypassBackoff = bypassBackoff)
     }
 
-    /** Lifecycle transition (`ON_STOP` / `ON_START`). Release pending dials, P2P connections and dedicated video slots when leaving. */
+    /** Release pending dials, P2P connections and dedicated video slots while the page is covered. */
     fun setLifecyclePaused(paused: Boolean) {
-        if (stopped || pausedByLifecycle == paused) return
+        if (stopped || pausedByLifecycle == paused || (!paused && covered())) return
         pausedByLifecycle = paused
         if (paused) clipboard?.interrupt()
         sound?.setActive(!paused)
@@ -518,6 +526,7 @@ internal class RemoteDesktopSessionController(
                 if (vid != null && currentPhase is RemoteDesktopSessionUiState.Phase.Paused) {
                     _uiState.update { it.copy(phase = RemoteDesktopSessionUiState.Phase.Live) }
                     scope.launch {
+                        if (!canView || vid != _uiState.value.viewerId) return@launch
                         runCatching { host.remoteDesktop.pause(vid, false) }.onFailure { err ->
                             if (err is HostRpcException && err.isOfficialRelayRestricted) {
                                 enterRestricted(err)
@@ -846,6 +855,7 @@ internal class RemoteDesktopSessionController(
     // ==================== Session Opening & Protocol Loops ====================
 
     private fun openSession(bypassBackoff: Boolean, automatic: Boolean = false) {
+        if (!canView) return
         val gen = ++generation
         val returning = automatic && lastRoute != null
         if (!tearDownSession(closeRemoteViewer = true, resetPhase = false)) return
@@ -1318,6 +1328,7 @@ internal class RemoteDesktopSessionController(
         sessionJob = scope.launch {
             // Stay cancellable until the channel can send open or reject it immediately.
             remote?.connectionState?.first { it == ConnectionState.Online || it is ConnectionState.Failed }
+            if (!canView) return@launch
             val openBuffer = RemoteDesktopOpenEventBuffer()
             var resolvedViewerId: String? = null
 
@@ -1630,7 +1641,7 @@ internal class RemoteDesktopSessionController(
                 if (!stillNeeded()) return@launch
                 runCatching {
                     host.remoteDesktop.pause(vid, true)
-                    if (currentViewer() && !pausedByLifecycle) host.remoteDesktop.pause(vid, false)
+                    if (currentViewer() && canView) host.remoteDesktop.pause(vid, false)
                 }.onFailure { err ->
                     if (currentViewer() && err is HostRpcException && err.isOfficialRelayRestricted) {
                         enterRestricted(err)

@@ -104,9 +104,6 @@ import androidx.core.content.edit
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.RelayDisplay
@@ -190,7 +187,6 @@ fun RemoteDesktopScreen(
     val haptics = rememberYuyuHaptics()
     val context = LocalContext.current
     val view = LocalView.current
-    val lifecycleOwner = LocalLifecycleOwner.current
     val configuration = LocalConfiguration.current
 
     val isTablet = configuration.smallestScreenWidthDp >= 600
@@ -228,6 +224,7 @@ fun RemoteDesktopScreen(
             host = host,
             scope = scope,
             place = place,
+            pausedByLifecycle = true,
             onRemoteCursorUpdate = { cursor ->
                 // What the computer says while a finger moves the pointer, and just after, is where it was.
                 val echo = SystemClock.uptimeMillis() - lastTouchEndMs < CURSOR_ECHO_MS
@@ -250,7 +247,7 @@ fun RemoteDesktopScreen(
             phoneClipboard = AndroidPhoneClipboard(context.applicationContext, view::hasWindowFocus),
         )
     }
-    WatchDesktopSound(sound, app.lock, controller.clipboardAccess)
+    WatchDesktopSound(sound, app.lock, controller)
     controller.clipboardAccess.WatchFocus(view)
     val session by controller.uiState.collectAsState()
     val zoomed by remember(place) { derivedStateOf { viewport.zoom > ZOOMED } }
@@ -265,10 +262,6 @@ fun RemoteDesktopScreen(
     // It slows down like the lists of this device. That goes by dp, so it takes no density.
     val scroll = remember(controller) { RemoteDesktopScroll(SplineBasedFloatDecayAnimationSpec(Density(1f))) }
 
-    LaunchedEffect(controller) {
-        controller.start()
-    }
-
     DisposableEffect(controller) {
         input.onReset = {
             scroll.stop()
@@ -278,18 +271,6 @@ fun RemoteDesktopScreen(
             input.onReset = {}
             controller.closeAndRelease()
         }
-    }
-
-    DisposableEffect(lifecycleOwner, controller) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_STOP -> controller.setLifecyclePaused(true)
-                Lifecycle.Event.ON_START -> controller.setLifecyclePaused(false)
-                else -> Unit
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     var voicePreview by remember(session.viewerId, canControl) { mutableStateOf<String?>(null) }

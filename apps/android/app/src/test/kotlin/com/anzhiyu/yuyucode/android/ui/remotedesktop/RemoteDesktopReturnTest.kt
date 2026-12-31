@@ -1,5 +1,15 @@
 package com.anzhiyu.yuyucode.android.ui.remotedesktop
 
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import com.anzhiyu.yuyucode.android.system.AppLockAndPrivacyTest.FakeAppLockPrefs
+import com.anzhiyu.yuyucode.android.system.AppLockController
+import com.anzhiyu.yuyucode.android.system.BiometricAuthOutcome
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopKeyAction
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopViewerToHostControl
+import com.anzhiyu.yuyucode.kit.remote.RemoteChannel
+import kotlinx.coroutines.test.advanceTimeBy
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.kit.model.HostUpdateTracker
@@ -49,6 +59,89 @@ class RemoteDesktopReturnTest {
         page.show()
         page.layout()
         assertEquals(TrackpadViewportState(), page.viewport.value)
+    }
+
+    @Test
+    fun lockGatesFirstOpenResumeAndBothOrdersOfOnlineAndForeground() = runTest {
+        for (route in listOf("direct", "p2p", "rpc", "retry", "leave")) for (onlineFirst in listOf(true, false)) {
+            val h = createHarness(useBinaryTransport = route != "rpc", paused = true,
+                channel = FakeHostChannel().handle("remoteDesktop.open") { _, _ -> legacyOpen("rpc") })
+            val c = h.controller
+            val user = object : LifecycleOwner {
+                override val lifecycle = LifecycleRegistry.createUnsafe(this)
+            }
+            var approve = true
+            val lock = AppLockController(
+                prefs = FakeAppLockPrefs(mutableMapOf(AppLockController.KEY_LOCK_APP to true),
+                    mutableMapOf(AppLockController.KEY_LOCK_DELAY_SECONDS to 0)),
+                authenticateOutcome = { _, _, _, done -> done(if (approve) BiometricAuthOutcome.Confirmed else BiometricAuthOutcome.Cancelled) },
+            )
+            val observer = DesktopSoundLifecycle(user.lifecycle, lock, { false }, c.clipboardAccess, c) {}
+            val watch = observer.watch(backgroundScope)
+            user.lifecycle.addObserver(observer)
+            val transport = h.transport
+            fun opens() = transport?.openedSessions?.size ?: h.channel.count("remoteDesktop.open")
+            fun online() {
+                transport?.readiness = RemoteChannel.DesktopReadiness.READY
+                for (id in 2..3) {
+                    transport?.sessions?.value = id
+                    runCurrent()
+                }
+            }
+            try {
+                c.start()
+                assertEquals(0, opens())
+                user.lifecycle.currentState = Lifecycle.State.RESUMED
+                c.reconnect()
+                runCurrent()
+                assertEquals(0, opens())
+                lock.unlockInternal(null, "Unlock")
+                runCurrent()
+                observer.refresh()
+                assertEquals(1, opens())
+                val first = transport?.openedSessions?.single()
+                val shift = RemoteDesktopInputEvent.Key("ShiftLeft", RemoteDesktopKeyAction.DOWN)
+                if (first != null) {
+                    bringToLive(first, if (route == "direct") RemoteDesktopRouteKind.DIRECT else RemoteDesktopRouteKind.P2P)
+                    renderVideo(first)
+                    c.sendInput(shift)
+                    if (route == "retry") {
+                        requireNotNull(transport).readiness = RemoteChannel.DesktopReadiness.WAITING
+                        first.emit(RemoteDesktopBinaryInbound.Closed(null, true, RemoteDesktopRouteKind.P2P))
+                        runCurrent()
+                    }
+                }
+                lock.onEnterBackground()
+                runCurrent()
+                if (first != null) assertTrue(first.sentMessages.contains(
+                    RemoteDesktopViewerToHostControl.Input(shift.copy(action = RemoteDesktopKeyAction.UP))))
+                user.lifecycle.currentState = Lifecycle.State.CREATED
+                if (onlineFirst) online()
+                lock.onEnterForeground()
+                user.lifecycle.currentState = Lifecycle.State.RESUMED
+                approve = false
+                lock.unlockInternal(null, "Unlock")
+                if (!onlineFirst) online()
+                c.reconnect()
+                advanceTimeBy(11_000)
+                assertEquals(1, opens())
+                fun resumes() = first?.sentMessages?.count { it == RemoteDesktopViewerToHostControl.VideoPause(false) }
+                    ?: h.channel.pauseCalls.count { !it.second }
+                assertEquals(0, resumes())
+                if (route == "leave") c.closeAndRelease()
+                approve = true
+                lock.unlockInternal(null, "Unlock")
+                runCurrent()
+                observer.refresh()
+                runCurrent()
+                assertEquals(if (route == "p2p" || route == "retry") 2 else 1, opens())
+                assertEquals(if (route == "direct" || route == "rpc") 1 else 0, resumes())
+            } finally {
+                watch.cancel()
+                user.lifecycle.removeObserver(observer)
+                h.tearDown()
+            }
+        }
     }
 
     @Test

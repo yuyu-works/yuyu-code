@@ -230,6 +230,7 @@ internal fun TestScope.createHarness(
     onToast: (String) -> Unit = {},
     mainExecutor: (() -> Unit) -> Unit = { it() },
     attachSurface: Boolean = true,
+    paused: Boolean = false,
     place: RemoteDesktopReturn = RemoteDesktopReturn(),
     confirm: suspend (String) -> Boolean = { false },
 ): ControllerHarness {
@@ -247,6 +248,7 @@ internal fun TestScope.createHarness(
         scope = controllerScope,
         onRemoteCursorUpdate = {},
         onToast = onToast,
+        pausedByLifecycle = paused,
         place = place,
         confirmRdRelay = confirm,
         remoteTransport = transport,

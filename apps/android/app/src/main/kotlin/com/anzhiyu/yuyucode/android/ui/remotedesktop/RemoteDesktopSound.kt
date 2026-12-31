@@ -49,6 +49,7 @@ internal class DesktopSoundLifecycle(
     private val appLock: AppLockController,
     private val blocked: () -> Boolean,
     private val clipboard: RemoteDesktopClipboardAccess? = null,
+    private val viewer: RemoteDesktopSessionController? = null,
     private val setLocked: (Boolean) -> Unit,
 ) : LifecycleEventObserver {
     private fun lockedNow() = !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
@@ -60,6 +61,7 @@ internal class DesktopSoundLifecycle(
     private fun update(locked: Boolean) {
         setLocked(locked)
         clipboard?.updateLock(locked, ::lockedNow)
+        viewer?.visibilityChanged(locked, ::lockedNow)
     }
 
     override fun onStateChanged(source: LifecycleOwner, event: Lifecycle.Event) {
@@ -108,14 +110,14 @@ internal fun rememberDesktopSound(
 internal fun WatchDesktopSound(
     sound: RemoteDesktopSound,
     appLock: AppLockController,
-    clipboard: RemoteDesktopClipboardAccess,
+    viewer: RemoteDesktopSessionController,
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current.applicationContext
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     // Keep the route watch during interruptions. Unplugging while recording or on a call
     // must clear the saved choice before the phone can resume on its speaker.
-    DisposableEffect(sound, lifecycle, appLock, clipboard) {
+    DisposableEffect(sound, lifecycle, appLock, viewer) {
         val keyguard = context.getSystemService(KeyguardManager::class.java)
         val power = context.getSystemService(PowerManager::class.java)
         val audio = context.getSystemService(AudioManager::class.java)
@@ -123,7 +125,8 @@ internal fun WatchDesktopSound(
         val observer = DesktopSoundLifecycle(
             lifecycle, appLock,
             blocked = { !watching || keyguard?.isKeyguardLocked == true || power?.isInteractive == false },
-            clipboard = clipboard,
+            clipboard = viewer.clipboardAccess,
+            viewer = viewer,
             setLocked = sound::setLocked,
         )
         val receiver = object : BroadcastReceiver() {
