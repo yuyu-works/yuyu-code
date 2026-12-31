@@ -75,7 +75,7 @@ async function desktop(t, {
         start() { this.active = true; },
         pause() { this.active = false; },
         close() { this.active = false; this.closed = true; },
-        packet(packet, time) { this.packets.push({ packet, time }); },
+        packet(packet, time, done) { this.packets.push({ packet, time }); done(); },
       };
       f.players.push(player);
       return player;
@@ -202,6 +202,60 @@ async function desktop(t, {
   assert.equal(f.opens[1].meta.viewerId, f.id);
   if (node) assert.equal(f.id, phone.nodeViewerId);
   return f;
+}
+
+for (const pause of ['worker', 'callback', 'renderer']) {
+  for (const pattern of ['middle', 'loss', 'tail', 'loud']) {
+    test(`a stalled ${pause} leaves PCM to select ten frames from a ${pattern} burst`, async t => {
+      const system = soundSystem();
+      const f = await desktop(t, { system });
+      await f.tap();
+      const decoder = system.decoders[0];
+      const pending = [];
+      const submitted = [];
+      decoder.submit = (seq, flags, ms, data) => {
+        assert.equal(pending.length, 0);
+        submitted.push(seq);
+        const decode = () => {
+          const pcm = new Int16Array(1920).fill(data[0] * 100);
+          const dispatch = () => decoder.output(seq, flags, ms, pcm);
+          if (pause === 'callback') pending.push(dispatch);
+          else dispatch();
+        };
+        if (pause === 'worker') pending.push(decode);
+        else decode();
+        return true;
+      };
+      const packets = [];
+      const expected = [];
+      for (let seq = 0; seq < 11; seq++) {
+        if (seq === 1 && pattern === 'loss') continue;
+        const quiet = (seq === 1 && pattern === 'middle') || (seq === 10 && pattern === 'tail');
+        const packet = Buffer.alloc(1024);
+        packet[0] = 1;
+        packet.writeUInt16BE(1008, 2);
+        packet.writeUInt32BE(seq, 4);
+        packet[16] = quiet ? 0 : 10 + seq;
+        if (!quiet) expected.push(packet[16] * 100);
+        packets.push(packet);
+      }
+      const burst = Buffer.concat(packets);
+      const credit = f.sound.sendCredit;
+      await f.sound.write(burst);
+      if (pause !== 'renderer') {
+        assert.deepEqual(submitted, [0]);
+        assert.equal(f.sound.sendCredit, credit - burst.length);
+        await f.draw();
+        await f.checkInput();
+        for (let i = 0; i < 4; i++) pending.shift()();
+        assert.equal(f.sound.sendCredit, credit - burst.length + 4096);
+        while (pending.length) pending.shift()();
+      }
+      assert.deepEqual(submitted, packets.map(packet => packet.readUInt32BE(4)));
+      assert.deepEqual(Array.from({ length: 10 }, () => system.renderers[0].pull()[960]), expected.slice(-10));
+      assert.deepEqual(f.notices, []);
+    });
+  }
 }
 
 test('only a full viewer with both audio capabilities can listen', async t => {

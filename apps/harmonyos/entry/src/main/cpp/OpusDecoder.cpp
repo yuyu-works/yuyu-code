@@ -5,7 +5,6 @@
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
-#include <deque>
 #include <iterator>
 #include <memory>
 #include <mutex>
@@ -28,7 +27,6 @@ constexpr int MaxPayload = 1275;
 constexpr int FrameBytes = 960 * Channels * sizeof(int16_t);
 constexpr int64_t FrameUs = 20000;
 constexpr int64_t CodecTimeoutUs = 250000;
-constexpr size_t MaxPackets = 10;
 constexpr uint32_t Discontinuity = 1;
 
 bool Supported()
@@ -48,7 +46,6 @@ struct Frame {
     uint32_t flags;
     double arrivalMs;
     std::vector<uint8_t> bytes;
-    uint64_t generation = 0;
 };
 
 // Only the worker calls the codec. There is exactly one packet in flight, so no
@@ -166,8 +163,6 @@ public:
         {
             std::lock_guard lock(mutex_);
             events = std::exchange(events_, nullptr);
-            input_.clear();
-            output_.clear();
             wake_.notify_one();
         }
         if (release && events) napi_release_threadsafe_function(events, napi_tsfn_release);
@@ -176,75 +171,39 @@ public:
     bool Submit(Frame frame)
     {
         std::lock_guard lock(mutex_);
-        if (!events_ || failed_) return false;
-        if (frame.flags & Discontinuity) {
-            ++generation_;
-            input_.clear();
-            output_.clear();
-        }
-        frame.generation = generation_;
-        Push(input_, std::move(frame));
+        if (!events_ || stage_ != Stage::Idle) return false;
+        frame_ = std::move(frame);
+        stage_ = Stage::Decoding;
         wake_.notify_one();
         return true;
     }
 
 private:
-    // Keep the latest 200 ms even if the decoder or ArkUI stalls. Tell the
-    // jitter buffer to start fresh rather than treating overflow as loss.
-    static void Push(std::deque<Frame>& queue, Frame frame)
-    {
-        queue.push_back(std::move(frame));
-        if (queue.size() > MaxPackets) {
-            queue.pop_front();
-            queue.front().flags |= Discontinuity;
-        }
-    }
+    enum class Stage { Idle, Decoding, Delivering };
 
     void Run()
     {
         std::unique_ptr<Codec> codec;
-        uint64_t generation = 0;
         for (;;) {
-            Frame frame;
             {
                 std::unique_lock lock(mutex_);
-                wake_.wait(lock, [this] { return !events_ || !input_.empty(); });
+                wake_.wait(lock, [this] { return !events_ || stage_ == Stage::Decoding; });
                 if (!events_) return;
-                frame = std::move(input_.front());
-                input_.pop_front();
             }
-            // A discontinuity may mark a newly started encoder. Retire the old
-            // predictor here, outside the lock, along with any stale failure.
-            if (generation != frame.generation) {
-                codec.reset();
-                generation = frame.generation;
-            }
-            if (!codec) {
+            // During Decoding only this worker touches frame_. Closing neither
+            // mutates it nor waits for an in-progress driver call.
+            if (!codec || (frame_.flags & Discontinuity)) {
                 codec = std::make_unique<Codec>();
                 if (!codec->Start()) codec.reset();
             }
-            const bool ok = codec && codec->Decode(frame);
+            const bool ok = codec && codec->Decode(frame_);
             std::lock_guard lock(mutex_);
             if (!events_) return;
-            if (frame.generation != generation_) continue;
-            if (!ok) {
-                failed_ = true;
-                input_.clear();
-                output_.clear();
-                frame.bytes.clear();
-            }
-            Push(output_, std::move(frame));
-            // One outstanding notification bounds the native-to-ArkTS queue.
-            if (!scheduled_) {
-                auto status = napi_call_threadsafe_function(events_, this, napi_tsfn_nonblocking);
-                if (status != napi_ok) {
-                    if (status == napi_closing) events_ = nullptr;
-                    failed_ = true;
-                    return;
-                }
-                scheduled_ = true;
-            }
-            if (failed_) return;
+            if (!ok) frame_.bytes.clear();
+            stage_ = Stage::Delivering;
+            const auto status = napi_call_threadsafe_function(events_, this, napi_tsfn_nonblocking);
+            if (status == napi_closing) events_ = nullptr;
+            if (!ok || status != napi_ok) return;
         }
     }
 
@@ -252,46 +211,37 @@ private:
     {
         if (!env || !callback) return;
         const Owner owner = *static_cast<Owner*>(context);
-        std::deque<Frame> frames;
+        Frame frame;
         {
             std::lock_guard lock(owner->mutex_);
-            owner->scheduled_ = false;
-            frames.swap(owner->output_);
+            if (!owner->events_ || owner->stage_ != Stage::Delivering) return;
+            frame = std::move(owner->frame_);
+            // ArkTS can submit the next packet from inside the PCM callback.
+            if (!frame.bytes.empty()) owner->stage_ = Stage::Idle;
         }
-        for (const auto& frame : frames) {
-            {
-                std::lock_guard lock(owner->mutex_);
-                if (!owner->events_) return;
-                if (!frame.bytes.empty() && frame.generation != owner->generation_) continue;
-            }
-            napi_value args[4], buffer, receiver;
-            void* dest = nullptr;
-            const size_t size = frame.bytes.size();
-            if (napi_get_undefined(env, &receiver) != napi_ok ||
-                napi_create_uint32(env, frame.seq, &args[0]) != napi_ok ||
-                napi_create_uint32(env, frame.flags, &args[1]) != napi_ok ||
-                napi_create_double(env, frame.arrivalMs, &args[2]) != napi_ok ||
-                napi_create_arraybuffer(env, size, &dest, &buffer) != napi_ok || (size && !dest) ||
-                napi_create_typedarray(env, napi_int16_array, size / sizeof(int16_t), buffer, 0, &args[3]) != napi_ok) {
-                owner->Close();
-                return;
-            }
-            if (size) std::memcpy(dest, frame.bytes.data(), size);
-            if (napi_call_function(env, receiver, callback, std::size(args), args, nullptr) != napi_ok) {
-                owner->Close();
-                return;
-            }
+        napi_value args[4], buffer, receiver;
+        void* dest = nullptr;
+        const size_t size = frame.bytes.size();
+        if (napi_get_undefined(env, &receiver) != napi_ok ||
+            napi_create_uint32(env, frame.seq, &args[0]) != napi_ok ||
+            napi_create_uint32(env, frame.flags, &args[1]) != napi_ok ||
+            napi_create_double(env, frame.arrivalMs, &args[2]) != napi_ok ||
+            napi_create_arraybuffer(env, size, &dest, &buffer) != napi_ok || (size && !dest) ||
+            napi_create_typedarray(env, napi_int16_array, size / sizeof(int16_t), buffer, 0, &args[3]) != napi_ok) {
+            owner->Close();
+            return;
+        }
+        if (size) std::memcpy(dest, frame.bytes.data(), size);
+        if (napi_call_function(env, receiver, callback, std::size(args), args, nullptr) != napi_ok) {
+            owner->Close();
         }
     }
 
     std::mutex mutex_;
     std::condition_variable wake_;
-    std::deque<Frame> input_;
-    std::deque<Frame> output_;
+    Frame frame_{};
     napi_threadsafe_function events_ = nullptr;
-    uint64_t generation_ = 0;
-    bool scheduled_ = false;
-    bool failed_ = false;
+    Stage stage_ = Stage::Idle;
 };
 
 napi_value Error(napi_env env)

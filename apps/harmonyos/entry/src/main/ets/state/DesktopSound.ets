@@ -102,6 +102,7 @@ class DesktopPlayer implements DesktopAudioPlayer {
   private readonly streams: audio.AudioStreamManager = this.manager.getStreamManager();
   private renderer?: audio.AudioRenderer;
   private decoder?: OpusDecoder;
+  private decoded?: () => void;
   private epoch: number = 0;
   private playing: boolean = false;
   private closed: boolean = false;
@@ -210,6 +211,9 @@ class DesktopPlayer implements DesktopAudioPlayer {
       if (id !== this.epoch) return;
       if (pcm.length !== 1920) { this.events.failed(); return; }
       this.pcm.push(seq, flags, pcm, arrival);
+      const done = this.decoded;
+      this.decoded = undefined;
+      done?.();
     });
     transition = transition.then((): Promise<void> => this.play(id)).catch((): void => {
       if (id === this.epoch) this.events.failed();
@@ -248,13 +252,15 @@ class DesktopPlayer implements DesktopAudioPlayer {
     if (id === this.epoch) this.playing = true;
   }
 
-  packet(packet: RemoteDesktopAudioPacket, receivedMs: number): void {
-    if (this.decoder && !this.decoder.submit(packet.seq, packet.flags, receivedMs, packet.payload)) this.events.failed();
+  packet(packet: RemoteDesktopAudioPacket, receivedMs: number, done: () => void): void {
+    this.decoded = done;
+    if (!this.decoder?.submit(packet.seq, packet.flags, receivedMs, packet.payload)) this.events.failed();
   }
 
   private silence(): void {
     this.epoch++;
     this.playing = false;
+    this.decoded = undefined;
     this.pcm.reset();
     try { this.decoder?.close(); } catch { /* Still release the renderer and route listeners. */ }
     this.decoder = undefined;
