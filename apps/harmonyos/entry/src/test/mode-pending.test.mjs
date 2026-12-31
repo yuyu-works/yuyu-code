@@ -7,6 +7,7 @@ import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { controls, load, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as accessText from '../main/ets/yuyu/YuyuNewBotText.ts';
 import { DEMO_MAC_HOST_ID, DemoHostResponder } from '../main/ets/state/DemoHostResponder.ts';
+import { parseBotView } from '../main/ets/state/BotProtocol.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { isSessionPending, pendingAskReadKey } from '../main/ets/state/RequestStore.ts';
 import {
@@ -3135,4 +3136,30 @@ test('BotChatPage prefers hostById version over stale hostDetailsByHost for Droi
     },
   });
   assert.equal(fallbackOnly.page.effectiveModeValue(), 'normal');
+});
+
+test('An open Bot chat refreshes its first mode, menu and footer without writing channel settings', () => {
+  const samples = JSON.parse(readFileSync(new URL(
+    '../../../../ios/Packages/YuyuKit/Tests/YuyuKitTests/Resources/bot-chat-ceilings.json', import.meta.url,
+  ), 'utf8'));
+  const group = { id: 'g', kind: 'channel', channel: { channelKey: 'plugin:tg:bot', chatId: 'g' } };
+  const config = [{ ...wireModeOption(), choices: ['default', 'bypassPermissions'].map(value => ({ value, name: value })) }];
+  let bot;
+  const writes = [];
+  const page = modePage('BotChatPage', gate(), {
+    currentChatId: 'g',
+    store: {
+      botById: () => bot, agentOptionsByHost: { h1: [{ agentId: 'claude-code', config }] },
+      updateBot: (...args) => writes.push(args), bindBotChannel: (...args) => writes.push(args),
+    },
+  }, { botV2Strings: () => ({ outsideGroupModeFooter: 'Limit: {level}' }), grantLevelTitle: level => level });
+  for (const { bot: wire, readOnly, name } of samples) {
+    bot = parseBotView({ ...wire, chats: [group] }, 'h1');
+    const full = page.firstModeMenuItems().find(item => item.key === 'mode-bypassPermissions');
+    assert.equal(full.enabled, !readOnly, name);
+    assert.equal(full.selected, !readOnly, name);
+    assert.equal(page.modeFooterNote(), readOnly ? 'Limit: read' : kit.botOutsideUncappedModeFooter('en'), name);
+    if (readOnly) full.action();
+  }
+  assert.deepEqual(writes, []);
 });
