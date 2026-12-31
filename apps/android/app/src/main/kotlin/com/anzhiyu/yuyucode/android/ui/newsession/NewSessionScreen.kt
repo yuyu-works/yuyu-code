@@ -261,12 +261,12 @@ internal enum class NewSessionSheetKind {
     Model,
 }
 
+private fun NewSessionComposerPillsState.usesPermissionSwitch(pick: ConfigValue? = null): Boolean =
+    (pick is ConfigValue.Bool || mode?.choices.isNullOrEmpty()) &&
+        modelSheetOptions.any { it.category == ConfigOption.Category.MODE && it.isBoolean }
+
 internal val NewSessionComposerPillsState.permissionSheet: NewSessionSheetKind
-    get() {
-        if (!mode?.choices.isNullOrEmpty()) return NewSessionSheetKind.Mode
-        val hasSwitch = modelSheetOptions.any { it.category == ConfigOption.Category.MODE && it.isBoolean }
-        return if (hasSwitch) NewSessionSheetKind.Model else NewSessionSheetKind.Mode
-    }
+    get() = if (usesPermissionSwitch()) NewSessionSheetKind.Model else NewSessionSheetKind.Mode
 
 private const val RESELECT_MODE = "The permission mode you chose is unavailable. Choose again."
 
@@ -428,6 +428,12 @@ internal class NewSessionFormState(
         manualMode = key to value
         if (errorText == YuyuStrings.t(RESELECT_MODE)) errorText = null
         return true
+    }
+
+    fun showUnavailableMode(pills: NewSessionComposerPillsState) {
+        // A switch cannot reselect its current value. After the warning, another send accepts it.
+        if (pills.usesPermissionSwitch(manualMode?.second)) manualMode = null
+        errorText = YuyuStrings.t(RESELECT_MODE)
     }
 
     fun pickModelOption(
@@ -1428,7 +1434,7 @@ internal fun submitNewSession(
         )
         val mode = form.manualMode
         if (composeKind == ComposeKind.Session && mode != null && startOpts[mode.first] != mode.second) {
-            form.errorText = YuyuStrings.t(RESELECT_MODE)
+            form.showUnavailableMode(resolveNewSessionComposerPills(usedConfig, agentId, selectedAgent.name))
             form.submitting = false
             return@launch
         }

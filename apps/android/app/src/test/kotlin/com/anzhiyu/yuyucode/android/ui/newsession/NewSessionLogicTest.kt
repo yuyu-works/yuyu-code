@@ -1231,18 +1231,21 @@ class NewSessionLogicTest {
                 sync(host.state.value)
             }
             show(if (missing) submitModelOption("sonnet") else writable)
-            send()
             if (manual) {
-                assertTrue(rig.createCalls.isEmpty())
-                assertTrue(rig.uploadedNames.isEmpty())
-                assertEquals("Review this", form.draftFieldValue.text)
-                assertEquals(items, files.state.value.items)
-                assertEquals("The permission mode you chose is unavailable. Choose again.", form.errorText)
+                repeat(2) {
+                    send()
+                    assertTrue(rig.createCalls.isEmpty())
+                    assertTrue(rig.uploadedNames.isEmpty())
+                    assertEquals("Review this", form.draftFieldValue.text)
+                    assertEquals(items, files.state.value.items)
+                    assertEquals("The permission mode you chose is unavailable. Choose again.", form.errorText)
+                    assertEquals(optionId to read, form.manualMode)
+                }
                 if (missing) return@runBlocking
                 assertTrue(form.selectMode(host.state.value, codex, optionId, write))
                 controller.pickOption(host, codex.id, optionId, write)
-                send()
             }
+            send()
             assertEquals(listOf("draft.png"), rig.uploadedNames)
             val options = rig.createCalls.single().getValue("options").jsonObject
             assertEquals(if (manual) write.value else null, options.str(optionId))
@@ -1259,7 +1262,11 @@ class NewSessionLogicTest {
     @Test
     fun rejectedPermissionSwitchStopsBeforeUploadAndKeepsDraft() = checkPermissionSwitch(rejected = true)
 
-    private fun checkPermissionSwitch(rejected: Boolean) = runBlocking {
+    @Test
+    fun removedTextModeAllowsCurrentSwitchOnSecondSend() =
+        checkPermissionSwitch(rejected = false, keepCurrent = true)
+
+    private fun checkPermissionSwitch(rejected: Boolean, keepCurrent: Boolean = false) = runBlocking {
         val codex = agent("codex", "Work")
         val rig = submitHostRig(listOf(codex), onSetConfigOption = {
             if (rejected) error("Permission change refused")
@@ -1291,6 +1298,22 @@ class NewSessionLogicTest {
             coroutineContext.job.children.toList().joinAll()
             assertFalse(form.submitting)
         }
+        suspend fun blockedOnce() {
+            send()
+            assertTrue(rig.createCalls.isEmpty())
+            assertTrue(rig.uploadedNames.isEmpty())
+            assertEquals("Review this", form.draftFieldValue.text)
+            assertEquals(items, files.state.value.items)
+            assertEquals("The permission mode you chose is unavailable. Choose again.", form.errorText)
+            assertNull(form.manualMode)
+        }
+        suspend fun sendWithSwitch(enabled: Boolean) {
+            send()
+            assertEquals(listOf("draft.png"), rig.uploadedNames)
+            val options = rig.createCalls.single().getValue("options").jsonObject
+            assertEquals(JsonPrimitive(enabled), options[toggle.id])
+            assertFalse("autonomy_level" in options)
+        }
         try {
             rig.loadInitial()
             controller.syncTarget(
@@ -1307,6 +1330,13 @@ class NewSessionLogicTest {
                 assertTrue(form.selectMode(host.state.value, codex, mode.id, read))
                 controller.pickOption(host, codex.id, mode.id, read)
                 controller.awaitSettled()
+                if (keepCurrent) {
+                    show(toggle)
+                    blockedOnce()
+                    sendWithSwitch(false)
+                    assertEquals(1, rig.setOptionCalls)
+                    return@runBlocking
+                }
                 for (other in listOf(
                     toggle.copy(id = "fast", category = ConfigOption.Category.MODEL_CONFIG),
                     toggle.copy(id = "reasoning", category = ConfigOption.Category.THOUGHT_LEVEL),
@@ -1317,10 +1347,7 @@ class NewSessionLogicTest {
                     assertEquals(mode.id to read, form.manualMode)
                 }
                 show(toggle)
-                send()
-                assertTrue(rig.createCalls.isEmpty())
-                assertTrue(rig.uploadedNames.isEmpty())
-                assertNotNull(form.errorText)
+                blockedOnce()
             }
             val pills = show(toggle)
             assertEquals(NewSessionSheetKind.Model, pills.permissionSheet)
@@ -1333,21 +1360,14 @@ class NewSessionLogicTest {
             assertEquals(JsonPrimitive(true), request.params["value"])
             assertEquals(toggle.id to picked, form.manualMode)
             assertNull(form.errorText)
-            if (!rejected) show(toggle.copy(value = picked))
-            send()
             if (rejected) {
-                assertEquals(1, rig.setOptionCalls)
                 assertTrue(controller.state.value.optionPicks.isEmpty())
-                assertTrue(rig.createCalls.isEmpty())
-                assertTrue(rig.uploadedNames.isEmpty())
-                assertEquals("Review this", form.draftFieldValue.text)
-                assertEquals(items, files.state.value.items)
-                assertEquals("The permission mode you chose is unavailable. Choose again.", form.errorText)
+                blockedOnce()
+                sendWithSwitch(false)
+                assertEquals(1, rig.setOptionCalls)
             } else {
-                assertEquals(listOf("draft.png"), rig.uploadedNames)
-                val options = rig.createCalls.single().getValue("options").jsonObject
-                assertEquals(JsonPrimitive(true), options[toggle.id])
-                assertFalse("autonomy_level" in options)
+                show(toggle.copy(value = picked))
+                sendWithSwitch(true)
             }
         } finally {
             controller.dispose()
