@@ -6,7 +6,7 @@ import { ViewerAudioLane, audioTarget, audioMeta } from '@shared/remote/rd-audio
 
 import { expiryHostName, SUBSCRIPTION_NOTICES } from '@shared/subscription-expiry'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
-import { DEFAULT_INBOX_DIR_NAME } from '@shared/settings'
+import { DEFAULT_INBOX_DIR_NAME, type SettingsFile } from '@shared/settings'
 import { TEAM_INSTANCES } from '@shared/yuyu/features'
 import {
   attentionSetting,
@@ -126,7 +126,6 @@ import {
 } from './notifications'
 import { playWebAudioBytes, playWebNotificationSound } from '@renderer/lib/notification-sound'
 import type { NotificationSoundScenario } from '@shared/notification-sounds'
-import type { SettingsFile } from '@shared/settings'
 import { readThemeMix, resolveMixOwner } from '@shared/theme-mix'
 import { resolveEffectiveTheme } from '@shared/theme-tweaks'
 import { pushProblem, usePlanLimitNotices, type WebPush } from './push'

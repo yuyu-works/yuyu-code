@@ -31,13 +31,13 @@ export function ReadOnlyTag({
   )
   const available = !blocked && !unavailable
   const expanded = available && side !== null
+  if (!available && (side !== null || focused)) {
+    setSide(null)
+    setFocused(false)
+  }
   useLayoutEffect(() => {
     if (!watching) prompted.current = false
-    if (!available) {
-      setSide(null)
-      setFocused(false)
-    }
-  }, [watching, available])
+  }, [watching])
   useLayoutEffect(() => {
     if (!expanded || focused) return
     const dismiss = setTimeout(() => setSide(null), 5000)

@@ -11,7 +11,7 @@ import type {
   RemoteDesktopSessionPhase,
 } from './remote-desktop-sessions'
 import {
-  isLostRemoteDesktopHost,
+  remoteDesktopLoss,
   isRemoteDesktopSessionAlive as isAlive,
 } from './remote-desktop-session-model'
 
@@ -51,7 +51,7 @@ export function bindRemoteDesktopPruner(prune: SessionPruner): void {
 export function pruneRemoteDesktopSessions(
   hosts: readonly { id: string; connection: HostConnection }[],
 ): void {
-  const kept = new Set(hosts.filter((h) => !isLostRemoteDesktopHost(h.connection)).map((h) => h.id))
+  const kept = new Set(hosts.filter((h) => !remoteDesktopLoss(h.connection)).map((h) => h.id))
   useScreenWindowsStore.getState().pruneWindows?.(kept)
   pruneSessions?.(kept)
 }

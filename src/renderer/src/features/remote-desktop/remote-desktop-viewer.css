@@ -532,9 +532,9 @@
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  height: 24px;
+  height: 28px;
   padding: 0 10px;
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--rd-tag-bg);
   color: var(--rd-on-dark);
   font-size: var(--text-caption);
@@ -557,7 +557,22 @@
   padding: 4px 4px 4px 10px;
 }
 
+.k-rd-tag .k-rd-btn {
+  --primary-from: var(--canvas);
+  --primary-hover-from: color-mix(in srgb, var(--canvas) 90%, var(--night));
+  --primary-foreground: var(--night);
+}
+
+.k-rd-tag:not([data-side]) .k-rd-tag-toggle {
+  height: 28px;
+  margin: 0 -10px;
+  padding: 0 10px;
+  border-radius: inherit;
+  font-size: var(--ui-size);
+}
+
 .k-rd-tag-toggle {
+  cursor: pointer;
   padding: 0;
   border: 0;
   color: inherit;
