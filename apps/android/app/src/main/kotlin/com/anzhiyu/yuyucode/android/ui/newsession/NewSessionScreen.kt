@@ -215,6 +215,7 @@ import com.anzhiyu.yuyucode.kit.model.ContentRef
 import com.anzhiyu.yuyucode.kit.model.GitHubStarState
 import com.anzhiyu.yuyucode.kit.model.GitStatus
 import com.anzhiyu.yuyucode.kit.model.YuyuRole
+import com.anzhiyu.yuyucode.kit.model.NewSessionDraft
 import com.anzhiyu.yuyucode.kit.model.NewSessionDraftDocument
 import com.anzhiyu.yuyucode.kit.model.NewSessionPlace
 import com.anzhiyu.yuyucode.kit.model.NewSessionWorkspace
@@ -263,15 +264,19 @@ internal enum class NewSessionSheetKind {
 private const val RESELECT_MODE = "The permission mode you chose is unavailable. Choose again."
 
 internal fun newSessionHostId(
-    requested: String?,
+    target: NewSessionTarget,
     paired: Set<String>,
     initialized: Boolean,
     firstOnline: String?,
-): String? = when {
-    requested == null -> firstOnline
-    requested in paired -> requested
-    initialized -> firstOnline
-    else -> null
+    draft: NewSessionDraft? = null,
+    hostFilter: String? = null,
+): String? {
+    val requested = draft?.place?.hostId ?: target.hostId ?: hostFilter ?: return firstOnline
+    if (requested in paired || draft?.place != null || draft?.isEmpty == false ||
+        target.draftIsTyped || target.draft.isNotEmpty() || target.sharedFiles.isNotEmpty() || !target.carried.isNullOrEmpty() ||
+        !target.agentId.isNullOrBlank() || !target.projectPath.isNullOrBlank() || target.shareLogin != null
+    ) return requested
+    return firstOnline.takeIf { initialized }
 }
 
 /**
@@ -542,11 +547,12 @@ fun NewSessionScreen(
         drafts.open(savedDraftId.value, target).also { savedDraftId.value = it.draft.id }
     }
 
-    val draftPlaceAtOpen = opened.draft.place.takeIf { opened.restored }
-    val requestedHost = remember(opened) { draftPlaceAtOpen?.hostId ?: target.hostId ?: ui.hostFilter }
-    val candidate = newSessionHostId(requestedHost, hostStates.keys, ui.visibleHostsInitialized, onlineHosts.firstOrNull()?.id)
+    val hostFilterAtOpen = remember(opened) { ui.hostFilter }
+    val candidate = newSessionHostId(
+        target, hostStates.keys, ui.visibleHostsInitialized, onlineHosts.firstOrNull()?.id, opened.draft, hostFilterAtOpen,
+    )
     val form = remember(opened) {
-        val draftPlace = draftPlaceAtOpen
+        val draftPlace = opened.draft.place.takeIf { opened.restored }
         val initHostState = candidate?.let { hostStates[it] }
         val initProjects = initHostState?.projects?.filterNot { it.missing || it.archivedAt != null }.orEmpty()
         val initProjPath = when {
@@ -1978,7 +1984,9 @@ private fun NewSessionComposerBar(
     ) {
         if (!isOnline && form.selectedHostId != null) {
             Text(
-                text = YuyuStrings.tf("%@ is offline.", selectedHostState?.name ?: form.selectedHostId.orEmpty()),
+                text = selectedHostState?.name?.takeIf { it.isNotBlank() && it != form.selectedHostId }
+                    ?.let { YuyuStrings.tf("%@ is offline.", it) }
+                    ?: YuyuStrings.t("Choose a computer"),
                 style = YuyuType.facts,
                 color = colors.primaryInk,
                 modifier = Modifier.fillMaxWidth().clickable { form.activeSheet = NewSessionSheetKind.Computer }

@@ -26,6 +26,7 @@ import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
+import com.anzhiyu.yuyucode.android.app.NewSessionTarget
 import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.app.SharedFile
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
@@ -983,7 +984,7 @@ class NewSessionLogicTest {
     @Test
     fun losingTheFirstComputerKeepsBranchPinsAndRole() {
         val form = emptyForm()
-        form.settleHost(newSessionHostId(null, setOf("a", "b"), true, "a"))
+        form.settleHost(newSessionHostId(NewSessionTarget(), setOf("a", "b"), true, "a"))
         form.worktree = WorktreeChoice(customSlug = "my-branch")
         val pin = com.anzhiyu.yuyucode.kit.model.StepPick("codex")
         form.stepPins["review"] = pin
@@ -991,7 +992,7 @@ class NewSessionLogicTest {
             "review", "Review", origin = com.anzhiyu.yuyucode.kit.model.CommandOrigin.User,
         )
         form.selectRole(role, emptyList(), emptyList())
-        form.settleHost(newSessionHostId(null, setOf("a", "b"), true, "b"))
+        form.settleHost(newSessionHostId(NewSessionTarget(), setOf("a", "b"), true, "b"))
         assertEquals("a", form.selectedHostId)
         assertEquals("my-branch", form.worktree.customSlug)
         assertEquals(pin, form.stepPins["review"])
@@ -1001,21 +1002,52 @@ class NewSessionLogicTest {
     @Test
     fun onlyFallBackForARemovedComputerAfterPairingLoads() {
         val form = emptyForm()
-        form.settleHost(newSessionHostId("a", setOf("b"), false, "b"))
+        form.settleHost(newSessionHostId(NewSessionTarget(hostId = "a"), setOf("b"), false, "b"))
         assertNull(form.selectedHostId)
-        form.settleHost(newSessionHostId("a", setOf("b"), true, "b"))
+        form.settleHost(newSessionHostId(NewSessionTarget(hostId = "a"), setOf("b"), true, "b"))
         assertEquals("b", form.selectedHostId)
-        assertEquals("a", newSessionHostId("a", setOf("a", "b"), true, "b"))
+        assertEquals("a", newSessionHostId(NewSessionTarget(hostId = "a"), setOf("a", "b"), true, "b"))
+    }
+
+    @Test
+    fun sharesOwnedDraftsAndAgentTargetsKeepAMissingComputer() {
+        val target = NewSessionTarget(hostId = "a")
+        fun settle(entry: NewSessionTarget, draft: NewSessionDraft? = null) =
+            newSessionHostId(entry, setOf("b"), true, "b", draft)
+        assertEquals("b", settle(target))
+        assertEquals("a", settle(target.copy(draft = "From A")))
+        assertEquals("a", settle(target.copy(sharedFiles = listOf(SharedFile("/tmp/a", "a")))))
+        assertEquals("a", settle(target.copy(agentId = "codex")))
+        assertEquals("a", settle(target.copy(projectPath = "/work/repo")))
+        assertEquals("a", settle(NewSessionTarget(hostId = "b"), NewSessionDraft("saved", NewSessionPlace("a"))))
+        assertEquals("b", settle(NewSessionTarget(), NewSessionDraft("unassigned", text = "kept")))
+    }
+
+    @Test
+    fun choosingAnotherComputerClearsThePermissionAndKeepsText() {
+        val codex = agent("codex", "Work")
+        val rig = submitHostRig(listOf(codex))
+        try {
+            val state = HostUiState("a", "A", agents = listOf(codex), settingsReadFinished = true)
+            val form = newForm("a", codex, "Text from A", projectPath = null)
+            assertTrue(form.selectMode(state, codex, "__mode", ConfigValue.Text("read-only")))
+            form.switchHost(rig.host, null, null, rig.host.state.value)
+            assertEquals(rig.host.id, form.selectedHostId)
+            assertNull(form.manualMode)
+            assertEquals("Text from A", form.draftFieldValue.text)
+        } finally {
+            rig.stop()
+        }
     }
 
     @Test
     fun waitForTheFirstConnectionAndKeepIt() {
         val form = emptyForm()
         val paired = setOf("a", "b")
-        form.settleHost(newSessionHostId(null, paired, true, null))
+        form.settleHost(newSessionHostId(NewSessionTarget(), paired, true, null))
         assertNull(form.selectedHostId)
-        form.settleHost(newSessionHostId(null, paired, true, "b"))
-        form.settleHost(newSessionHostId(null, paired, true, "a"))
+        form.settleHost(newSessionHostId(NewSessionTarget(), paired, true, "b"))
+        form.settleHost(newSessionHostId(NewSessionTarget(), paired, true, "a"))
         assertEquals("b", form.selectedHostId)
     }
 

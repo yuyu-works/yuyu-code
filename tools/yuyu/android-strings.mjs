@@ -295,6 +295,7 @@ function brandTable(source) {
       '一个 Bot、一个项目在首页列几个，其余的收在最后一叠。等你处理的没列进来时，会多列一个。',
     ],
     ['Account limits', '账号额度'],
+    ['Choose a computer', '请选择电脑'],
     ['This account is unavailable. Choose another account.', '此账号不可用，请重新选择账号。'],
     [
       'The permission mode you chose is unavailable. Choose again.',
