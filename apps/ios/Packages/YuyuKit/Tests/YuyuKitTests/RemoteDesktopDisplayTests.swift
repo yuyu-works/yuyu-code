@@ -544,6 +544,38 @@ import Testing
     #expect(screen.pictureNotice(.permissionLost).card == .permissionLost)
   }
 
+  @Test(arguments: [false, true])
+  func onlyANewViewerRetiresThePermissionNotice(legacy: Bool) throws {
+    var screen = try shownSide()
+    let lost = RemoteDesktopNoticeCode.permissionLost
+    _ = try notice(lost, rpc: legacy, screen: &screen)
+    var repeated: Set<String> = [lost.rawValue]
+    screen.reset()
+    #expect(screen.pictureNotice(lost).card == lost)
+    let id: String
+    if legacy {
+      let result = try JSONValue.object(["viewerId": "new"]).decode(as: RemoteDesktopOpenResult.self)
+      _ = screen.open(result, foreground: true)
+      id = result.viewerId
+    } else {
+      let ready = try binary("session.ready", index: 2, id: 12)
+      _ = screen.receive(ready, foreground: true)
+      guard case .sessionReady(let viewer, _, _, _, _, _, _, _, _, _, _, _) = ready else {
+        Issue.record("Expected a new viewer")
+        return
+      }
+      id = viewer
+    }
+    let effect = RemoteDesktopNoticeCode.viewerReady(id, previous: nil, showing: lost, repeated: &repeated)
+    #expect(effect == .clear && !repeated.contains(lost.rawValue))
+    screen.rendered()
+    _ = try notice(lost, rpc: legacy, screen: &screen)
+    let same = RemoteDesktopNoticeCode.viewerReady(id, previous: id, showing: lost, repeated: &repeated)
+    #expect(same == .keep && screen.pictureNotice(lost).banner != nil)
+    let lock = RemoteDesktopNoticeCode.viewerReady("next", previous: id, showing: .screenLocked, repeated: &repeated)
+    #expect(lock == .clear)
+  }
+
   @MainActor @Test(arguments: [false, true])
   func onlyControllerCanRetryWakeAfterFiveSeconds(legacy: Bool) async throws {
     let time = DesktopClock()
@@ -556,29 +588,37 @@ import Testing
     #expect(card.pictureMessage(hasControl: true) != card.pictureMessage(hasControl: false))
     #expect(!card.offersRetry && !screen.canWake(hasControl: false, foreground: true))
     #expect(!screen.offersWakeRetry)
-    let first = screen.wake(hasControl: true, foreground: true)
+    let first = screen.wake(hasControl: true, foreground: true, now: time.now)
     #expect(first == .key(code: "ShiftLeft", action: .press))
-    let token = screen.generation
-    let timer = watch.retryWake { screen.allowWakeRetry(for: token) }
+    let due = try #require(screen.nextWakeAt)
+    let timer = watch.retryWake(at: due) { screen.allowWakeRetry(at: due) }
     defer { timer.cancel() }
     try await waitFor { time.isSlept }
+    time.skip(.seconds(2))
+    _ = try notice(.screenLocked, rpc: legacy, screen: &screen)
     _ = try notice(.displayAsleep, rpc: legacy, screen: &screen)
     _ = screen.receive(try binary("displays.changed", index: 2, id: 12), foreground: true)
-    time.skip(.milliseconds(4999))
+    time.skip(.milliseconds(2999))
+    let motion = screen.wake(hasControl: true, foreground: true, motion: .init(x: 1, y: 0), now: time.now)
+    #expect(motion == nil && screen.nextWakeAt == .seconds(5))
     #expect(time.isSlept && !screen.canWake(hasControl: true, foreground: true))
     #expect(!screen.offersWakeRetry)
     time.skip(.milliseconds(1))
     try #require(!time.isSlept)
     await timer.value
     #expect(screen.canWake(hasControl: true, foreground: true) && screen.offersWakeRetry)
-    let second = screen.wake(hasControl: true, foreground: true)
+    #expect(!screen.canWake(hasControl: false, foreground: true))
+    let second = screen.wake(hasControl: true, foreground: true, now: time.now)
     #expect(second == first)
     _ = try notice(.displayReady, rpc: legacy, screen: &screen)
     _ = try notice(.displayAsleep, rpc: legacy, screen: &screen)
     #expect(!screen.offersWakeRetry)
-    _ = screen.wake(hasControl: true, foreground: true)
-    screen.allowWakeRetry(for: token)
+    screen.allowWakeRetry(at: due)
+    #expect(screen.nextWakeAt == .seconds(10))
     #expect(!screen.canWake(hasControl: true, foreground: true))
+    screen.reset()
+    _ = try notice(.displayAsleep, rpc: legacy, screen: &screen)
+    #expect(screen.canWake(hasControl: true, foreground: true))
   }
 
   @Test(arguments: [false, true])
@@ -587,13 +627,15 @@ import Testing
     _ = try notice(.displayAsleep, rpc: legacy, screen: &screen)
     let motion = screen.wake(hasControl: true, foreground: true, motion: .init(x: 1, y: 0))
     #expect(motion == .mouseMoveRel(dx: 1, dy: 0))
-    screen.allowWakeRetry(for: screen.generation)
+    let motionDue = try #require(screen.nextWakeAt)
+    screen.allowWakeRetry(at: motionDue)
     #expect(!screen.offersWakeRetry)
     _ = screen.wake(hasControl: true, foreground: true)
-    let token = screen.generation
+    let due = try #require(screen.nextWakeAt)
     screen.rendered()
     _ = try notice(.displayAsleep, rpc: legacy, screen: &screen)
-    screen.allowWakeRetry(for: token)
+    #expect(!screen.canWake(hasControl: true, foreground: true))
+    screen.allowWakeRetry(at: due)
     #expect(!screen.offersWakeRetry && screen.canWake(hasControl: true, foreground: true))
   }
 
@@ -892,8 +934,12 @@ import Testing
     _ = try notice(.displayReady, rpc: true, screen: &screen, atUs: 120_000)
     #expect(screen.wakeGeneration == nil)
     _ = try notice(.displayAsleep, rpc: true, screen: &screen, atUs: 130_000)
-    _ = screen.wake(hasControl: true, foreground: true, motion: motion)
-    #expect(screen.wakeGeneration != token)
+    let early = screen.wake(hasControl: true, foreground: true, motion: motion)
+    #expect(early == nil && screen.wakeGeneration == nil)
+    let due = try #require(screen.nextWakeAt)
+    screen.allowWakeRetry(at: due)
+    let next = screen.wake(hasControl: true, foreground: true, motion: motion)
+    #expect(next == event && screen.wakeGeneration != token)
     screen.begin(index: 1)
     #expect(screen.wakeGeneration == nil)
   }

@@ -754,6 +754,15 @@ public enum RemoteDesktopNoticeCode: String, Codable, Hashable, Sendable {
 
   public var offersRetry: Bool { self == .captureFailed || self == .noActiveDisplay || self == .permissionLost }
 
+  /// Only a successful open retires the previous viewer's permission and lock notices.
+  public static func viewerReady(
+    _ viewer: String, previous: String?, showing code: Self?, repeated: inout Set<String>
+  ) -> Effect {
+    guard viewer != previous else { return .keep }
+    repeated.remove(Self.permissionLost.rawValue)
+    return code == .permissionLost || code == .screenLocked ? .clear : .keep
+  }
+
   public func pictureMessage(hasControl: Bool) -> String? {
     switch self {
     case .displayAsleep:

@@ -13,14 +13,14 @@ private extension RDMediaInputCopies {
 struct RDMediaCopiesTests {
   @Test func sideWireVectors() throws {
     let vectors = try rdMediaVectors()
-    let sides = try #require(vectors["sides"]).decode(as: [JSONValue].self)
+    let sides = try #require(try vectors["sides"]?.decode(as: [JSONValue].self))
     for side in sides {
-      let payload = try #require(side["payload"]).decode(as: Data.self)
+      let payload = try #require(try side["payload"]?.decode(as: Data.self))
       let encoded = RDMediaSide.encode(payload)
       if side["bytes"] == .null {
         #expect(encoded == nil)
       } else {
-        let expected = try #require(side["bytes"]).decode(as: Data.self)
+        let expected = try #require(try side["bytes"]?.decode(as: Data.self))
         #expect(encoded == expected)
         let slice = (Data([0]) + expected).dropFirst()
         #expect(RDMediaSide.decode(slice) == payload)
@@ -35,8 +35,8 @@ struct RDMediaCopiesTests {
   @Test func inputVectorsIncludeEachReliableWriteAndRepeat() throws {
     let vectors = try rdMediaVectors()
     let inputs = try #require(vectors["inputs"])
-    let steps = try #require(inputs["steps"]).decode(as: [JSONValue].self)
-    let expected = try #require(inputs["send"]).decode(as: [JSONValue].self)
+    let steps = try #require(try inputs["steps"]?.decode(as: [JSONValue].self))
+    let expected = try #require(try inputs["send"]?.decode(as: [JSONValue].self))
     var copies = RDMediaInputCopies()
     var sent: [JSONValue] = []
     func record(_ data: Data, at: Double) {
@@ -66,7 +66,7 @@ struct RDMediaCopiesTests {
 
   @Test func cursorVectorsShareOneSequence() throws {
     let vectors = try rdMediaVectors()
-    let steps = try #require(vectors["cursors"]).decode(as: [JSONValue].self)
+    let steps = try #require(try vectors["cursors"]?.decode(as: [JSONValue].self))
     var gate = RDMediaCursorGate()
     for step in steps {
       if let id = step["image"]?.stringValue {
@@ -75,7 +75,7 @@ struct RDMediaCopiesTests {
         let accept = gate.reliable(state)
         #expect(accept == step["accept"]?.boolValue)
       } else {
-        let data = try #require(step["copy"]).decode(as: Data.self)
+        let data = try #require(try step["copy"]?.decode(as: Data.self))
         let cursor = gate.copy(data)
         #expect((cursor != nil) == step["accept"]?.boolValue)
         if let cursor { #expect(try JSONValue(parsing: data) == cursor) }

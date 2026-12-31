@@ -331,8 +331,10 @@ final class RemoteDesktopStream {
       let event = displaySwitch.wake(hasControl: waitingWithControl, foreground: foreground, motion: motion)
     else { return }
     let token = displayGeneration
-    firstFrameWatchdog.retryWake { [weak self] in
-      if self?.viewerId == viewerId { self?.displaySwitch.allowWakeRetry(for: token) }
+    if let due = displaySwitch.nextWakeAt {
+      firstFrameWatchdog.retryWake(at: due) { [weak self] in
+        if self?.viewerId == viewerId { self?.displaySwitch.allowWakeRetry(at: due) }
+      }
     }
     if let binarySession {
       binarySession.send(.input(event))
@@ -1851,12 +1853,11 @@ final class RemoteDesktopStream {
           Task.detached(priority: .utility) { try? await client.close(viewerId: orphan) }
           return
         }
-        self.viewerId = result.viewerId
         self.ownViewerIds.insert(result.viewerId)
         self.mode = result.mode
         let update = self.displaySwitch.open(
           result, foreground: self.sceneActive && !self.pausedByScene, atUs: Self.monotonicMicros())
-        self.applyDisplaysUpdate(update)
+        self.applyDisplaysUpdate(update, readyViewer: result.viewerId)
         self.codec = result.codec
         self.hardwareEncoded = result.hardwareEncoder
         self.activeController = result.activeController
@@ -2267,9 +2268,8 @@ final class RemoteDesktopStream {
     }
   }
 
-  private func scheduleFirstFrameWatchdog(for targetViewerId: String, generation gen: Int) {
-    guard sceneActive, !pausedByScene, displaySwitch.needsPicture, !displaySwitch.missing, !firstFrameWatchdog.isArmed,
-      displaySwitch.unavailable == nil || displaySwitch.wakeSent
+  private func scheduleFirstFrameWatchdog(for targetViewerId: String, generation gen: Int, recovered: Bool = false) {
+    guard sceneActive, !pausedByScene, firstFrameWatchdog.prepareToArm(for: displaySwitch, recovered: recovered)
     else { return }
     firstFrameWatchdog.arm(
       viewerId: targetViewerId,
@@ -2528,7 +2528,11 @@ final class RemoteDesktopStream {
   }
 
   private func applyDisplaysUpdate(_ update: RemoteDesktopDisplaySwitch.Change, readyViewer: String? = nil) {
-    if let readyViewer { viewerId = readyViewer }
+    if let readyViewer {
+      if RemoteDesktopNoticeCode.viewerReady(readyViewer, previous: viewerId, showing: notice?.code,
+        repeated: &repeatedNotices) == .clear { dismissNotice() }
+      viewerId = readyViewer
+    }
     // Correcting a restored display already clears input and the old picture in selectDisplay.
     let selecting = viewerId != nil && update.select != nil
     if update.releaseInput && !selecting { resetDisplayInput() }
@@ -2550,7 +2554,7 @@ final class RemoteDesktopStream {
     if let target = update.select, viewerId != nil { return selectDisplay(target, automatic: true) }
     // A display list can arrive before ready supplies the viewer needed to start the clock.
     if update.armWatchdog || readyViewer != nil, let viewerId {
-      scheduleFirstFrameWatchdog(for: viewerId, generation: generation)
+      scheduleFirstFrameWatchdog(for: viewerId, generation: generation, recovered: update.recovered)
     }
     if update.requestPicture || (readyViewer != nil && displaySwitch.coveredUntilPicture) {
       requestKeyframeRecovery()
