@@ -135,6 +135,7 @@ export class RemoteDesktopGestures {
   private readonly hardware = new Set<RemoteDesktopMouseButton>();
   private free: DesktopRect = { x: 0, y: 0, width: 1, height: 1 };
   private mouseArea: DesktopRect = this.free;
+  private mouseBar?: DesktopRect;
   private keyboardBottom = Infinity;
   private edgeTimer = -1;
   private axisAnchored = false;
@@ -152,17 +153,19 @@ export class RemoteDesktopGestures {
   layout(
     width: number, height: number, desktopWidth: number, desktopHeight: number,
     free: DesktopRect = { x: 0, y: 0, width, height },
-    mouseArea: DesktopRect = free,
+    mouseArea: DesktopRect = free, mouseBar?: DesktopRect,
   ): void {
     if (width <= 0 || height <= 0) return;
-    const old = this.mouseArea;
+    const old = this.mouseBounds(this.mousePoint);
     this.mouseArea = mouseArea;
+    this.mouseBar = mouseBar;
     const place = [width, height, free.x, free.y, free.width, free.height].join();
     const videoWidth = desktopWidth > 0 ? desktopWidth : 16;
     const videoHeight = desktopHeight > 0 ? desktopHeight : 9;
     if (place === this.place && videoWidth === this.desktopWidth && videoHeight === this.desktopHeight) {
-      if (this.mouseOver && (old.x !== mouseArea.x || old.y !== mouseArea.y ||
-          old.width !== mouseArea.width || old.height !== mouseArea.height)) {
+      const area = this.mouseBounds(this.mousePoint);
+      if (this.mouseOver && (old.x !== area.x || old.y !== area.y ||
+          old.width !== area.width || old.height !== area.height)) {
         // The desktop may already be panned to the old toolbar edge.
         this.viewport = this.framed();
         this.reprojectMouse();
@@ -191,12 +194,13 @@ export class RemoteDesktopGestures {
     // Turning the phone must not leave the pointer out of sight.
     if (this.mouseOver) {
       this.viewport = viewport;
+      this.limitMouseLift();
       this.reprojectMouse();
     } else this.update(!stays && this.pad && this.control ? viewport.withEdgeFollowPan() : viewport);
   }
 
   private framed(): TrackpadViewport {
-    const free = this.mouseOver ? this.mouseArea : this.free;
+    const free = this.mousePoint ? this.mouseBounds(this.mousePoint) : this.free;
     const picture = this.picture;
     return this.viewport.withFrame({
       left: (free.x - picture.x) / picture.width, top: (free.y - picture.y) / picture.height,
@@ -271,6 +275,13 @@ export class RemoteDesktopGestures {
     const point = this.cursor();
     if (!point || (!this.pad && this.fingers > 0)) return;
     this.lift = desktopLift(point.y, this.zoomed(), visible);
+  }
+
+  // A smaller picture may no longer cover the keyboard. Keep the lift fixed during edge pan.
+  private limitMouseLift(): void {
+    if (!this.ime || this.lift === 0) return;
+    const picture = this.zoomed();
+    this.lift = Math.max(0, Math.min(this.lift, picture.y + picture.height - this.keyboardBottom));
   }
 
   // The picture as it is shown, which can reach past the screen.
@@ -361,8 +372,16 @@ export class RemoteDesktopGestures {
     return this.mouseDevice === device && (this.mouseOver || this.hardware.size > 0);
   }
 
-  private hit(point: TrackpadPoint): boolean {
+  // Beside a floating toolbar the desktop extends to the system inset.
+  private mouseBounds(point?: TrackpadPoint): DesktopRect {
     const box = this.mouseArea;
+    const bar = this.mouseBar;
+    if (!point || !bar || point.x < bar.x || point.x >= bar.x + bar.width) return box;
+    return { x: box.x, y: box.y, width: box.width, height: bar.y - box.y };
+  }
+
+  private hit(point: TrackpadPoint): boolean {
+    const box = this.mouseBounds(point);
     return point.x >= box.x && point.x < box.x + box.width && point.y >= box.y &&
       point.y < Math.min(box.y + box.height, this.keyboardBottom) && this.inside(point);
   }
@@ -393,7 +412,8 @@ export class RemoteDesktopGestures {
       const point = this.mousePoint;
       if (!point || !this.control || this.axisAnchored) return;
       if (!this.hit(point)) { this.mouseLeave(); return; }
-      const next = desktopMousePan(this.viewport, point, this.picture, this.mouseArea, this.lift, this.keyboardBottom);
+      const next = desktopMousePan(this.viewport, point, this.picture, this.mouseBounds(point),
+        this.lift, this.keyboardBottom);
       if (next.panX === this.viewport.panX && next.panY === this.viewport.panY) return;
       this.viewport = next;
       this.reprojectMouse();
@@ -415,7 +435,10 @@ export class RemoteDesktopGestures {
     // on each pan tick would lift the picture away from the mouse.
     if (this.keyboardBottom > previous) this.viewport = this.framed();
     if (!this.ime) this.lift = 0;
-    else if (this.mousePoint && visible > 0) this.lift = desktopLift(this.mousePoint.y, this.zoomed(), visible);
+    else if (this.mousePoint && visible > 0 && this.keyboardBottom !== previous) {
+      this.lift = desktopLift(this.mousePoint.y, this.zoomed(), visible);
+      this.limitMouseLift();
+    }
     if (this.mouseOver) this.reprojectMouse();
     else if (this.keyboardBottom > previous) this.sink.changed();
   }
@@ -448,6 +471,7 @@ export class RemoteDesktopGestures {
     if (this.control) this.takeMouse(point, device);
     this.pinch(point, factor);
     if (this.control) {
+      this.limitMouseLift();
       const p = this.target(point);
       this.positioned = true;
       this.push(this.viewport.withRemoteCursor(p.x, p.y, false));

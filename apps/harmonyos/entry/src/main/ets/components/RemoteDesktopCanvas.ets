@@ -42,6 +42,7 @@ export struct RemoteDesktopCanvas {
   @Prop @Watch('layoutVideo') videoSize: DesktopSize;
   @Prop @Watch('layoutVideo') free: DesktopRect;
   @Prop @Watch('layoutVideo') mouseArea: DesktopRect | undefined = undefined;
+  @Prop @Watch('layoutVideo') mouseBar: DesktopRect | undefined = undefined;
   @Prop @Watch('syncMode') trackpad: boolean = true;
   @Prop @Watch('syncMode') canControl: boolean = false;
   @Prop @Watch('syncMouse') mouseReady: boolean = false;
@@ -129,7 +130,7 @@ export struct RemoteDesktopCanvas {
 
   private layoutVideo(): void {
     this.gestures.layout(this.areaWidth, this.areaHeight, this.videoSize.width, this.videoSize.height,
-      this.free, this.mouseArea);
+      this.free, this.mouseArea, this.mouseBar);
     this.picture = this.gestures.picture;
     this.syncSystemCursor(true);
   }

@@ -145,6 +145,30 @@ for (const sideways of [true, false]) {
   });
 }
 
+test('tablet pan stops at the floating toolbar in the middle and the safe bottom on either side', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 10000 });
+  for (const x of [512, 192, 832]) {
+    const f = desktop(t);
+    Object.assign(f.stage, { side: 12, bottom: 16 });
+    f.resize(1024, 768, 1024, 768);
+    const { bar, free } = f.stage.plan;
+    const g = f.canvas().gestures;
+    g.pinch({ x: 512, y: 344 }, 2);
+    const before = g.viewport.panY;
+    f.mouse(1, 'Move', x, bar.y - 4);
+    t.mock.timers.tick(16);
+    assert.equal(g.viewport.panY > before, x === 512, 'above the bar at x=' + x);
+    const edge = x === 512 ? bar.y : 768 - 16;
+    f.mouse(1, 'Move', x, edge - 4);
+    for (let i = 0; i < 60; i++) t.mock.timers.tick(16);
+    assert.equal(g.zoomed().y + g.zoomed().height, edge);
+    f.click(x, edge - 4);
+    f.click(x, edge + 1);
+    assert.deepEqual(f.buttons(), ['left down', 'left up']);
+    assert.deepEqual(f.canvas().free, free);
+  }
+});
+
 test('hiding the toolbar at full pan exposes the last columns instead of leaving a dead strip', t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 10000 });
   const f = desktop(t);

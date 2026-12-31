@@ -247,6 +247,59 @@ test('a pinch keeps the desktop position under the two-finger center and never s
   assert.deepEqual(f.sent, []);
 });
 
+test('a trackpad pinch or resize limits the mouse lift until a finger or hover exit takes over', t => {
+  const f = screen(t, { videoSize: { width: 800, height: 400 } });
+  const g = f.view.gestures;
+  const bottom = () => g.zoomed().y + g.zoomed().height - f.view.lift;
+  for (const change of ['pinch', 'resize']) {
+    const edge = { x: change === 'pinch' ? 200 : 160, y: 291 };
+    g.pinch({ x: 200, y: 200 }, 2 / g.viewport.zoom);
+    f.mouse('Move', edge);
+    f.view.imeOpen = true;
+    f.view.visibleHeight = 352; // The top of the key row is at 296.
+    f.root();
+    assert.equal(f.view.lift, 43, change);
+    if (change === 'pinch') {
+      f.pad('BEGIN', edge, 0, 0, 1);
+      f.pad('UPDATE', edge, 0, 0, 0.55);
+      f.pad('END', edge);
+      assert.equal(g.viewport.zoom, 1.1);
+    } else {
+      f.root().onAreaChange[0]({}, { width: 220, height: 400 });
+    }
+    assert.equal(bottom(), 296, change);
+    assert.equal(f.view.lift, 14);
+    assert.ok(g.mouseOver);
+    assert.equal(f.view.pointerY - f.view.lift, edge.y);
+    f.wait(16);
+    assert.equal(bottom(), 296);
+    if (change === 'resize') {
+      // The resized keyboard area can arrive after the canvas width.
+      f.view.visibleHeight = 353;
+      f.root();
+      assert.equal(bottom(), 297);
+      assert.ok(g.mouseOver);
+    }
+    if (change === 'pinch') f.root().onHover[0](false);
+    else f.touch('Down', a);
+    assert.equal(g.mouseOver, false);
+    assert.equal(f.view.lift, change === 'pinch' ? 38 : 37); // Touch avoidance leaves extra pointer room.
+    if (change === 'resize') f.touch('Up', a);
+    f.view.imeOpen = false;
+    f.root();
+  }
+  // At 1x the narrow window already has a natural black border.
+  const focus = { x: 110, y: 250 };
+  f.mouse('Move', focus);
+  f.view.imeOpen = true;
+  f.root();
+  f.pad('BEGIN', focus, 0, 0, 1);
+  f.pad('UPDATE', focus, 0, 0, 0.5);
+  f.pad('END', focus);
+  assert.equal(f.view.lift, 0);
+  assert.equal(bottom(), 255);
+});
+
 test('mouse drag, extra button, out-of-bounds release and unplug travel through the canvas', t => {
   const f = screen(t);
   f.mouse('Press', a, 'Left');

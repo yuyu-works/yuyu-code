@@ -515,7 +515,7 @@ struct DesktopStage {
   // Keep the video and touch geometry stable as the toolbar comes and goes.
   private mouseArea(): DesktopRect {
     const free = this.plan.free;
-    if (this.chrome && !this.ime) return free;
+    if (this.chrome && !this.ime && this.plan.sideways) return free;
     const bottom = this.ime ? this.areaHeight - DESKTOP_KEY_ROW -
       (this.fullHeight > this.areaHeight ? 0 : this.bottom) : this.fullHeight - this.bottom;
     return { x: free.x, y: free.y, width: this.areaWidth - 2 * this.side, height: Math.max(0, bottom - free.y) };
@@ -1319,6 +1319,7 @@ struct DesktopStage {
         RemoteDesktopCanvas({
           controller: this.video, videoSize: this.videoSize, free: this.plan.free,
           mouseArea: this.mouseArea(),
+          mouseBar: this.chrome && !this.ime && !this.plan.sideways ? this.plan.bar : undefined,
           trackpad: this.trackpad, pointerSpeed: this.pointerSpeed, countsClicks: this.info.countsClicks,
           canControl: !this.voiceStep && this.canSendInput(), imeOpen: this.ime, buttons: this.screenButtons(),
           mouseReady: this.mouseAvailable(),
