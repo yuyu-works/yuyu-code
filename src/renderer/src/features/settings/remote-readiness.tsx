@@ -1,59 +1,14 @@
-import { useState, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { remoteDesktopSwitch, type RemoteDesktopHostStatus } from '@shared/remote-desktop'
-import { errorMessage } from '@renderer/lib/host'
-import { isMac, isWindows } from '@renderer/lib/platform'
+import { isMac } from '@renderer/lib/platform'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openSettingsRow } from '@renderer/stores/view'
-import { ControlError, SetButton } from './controls'
+import { SetButton } from './controls'
 import { systemHas, type RowDef } from './model'
+import { ManualChecks, ReadinessAction } from './remote-section'
 import { group } from './section-group'
 import { useLoginItemStatus } from './use-login-item'
-
-function Action({ label, run }: { label: string; run: () => Promise<void> }) {
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const apply = async () => {
-    setBusy(true)
-    setError(null)
-    try {
-      await run()
-    } catch (e) {
-      setError(errorMessage(e))
-    } finally {
-      setBusy(false)
-    }
-  }
-  return (
-    <>
-      <ControlError error={error} wrap />
-      <SetButton disabled={busy} onClick={() => void apply()}>
-        {label}
-      </SetButton>
-    </>
-  )
-}
-
-function ManualChecks() {
-  const { t } = useTranslation('settings', { keyPrefix: 'remote.readiness' })
-  const [open, setOpen] = useState(false)
-  return (
-    <div className="ui-sg-hint">
-      <button type="button" className="k-link" aria-expanded={open} onClick={() => setOpen(!open)}>
-        {t('manual')}
-      </button>
-      {open && (
-        <ul className="list-none">
-          {isMac && <li>{t('macPower')}</li>}
-          {isWindows && <li>{t('windowsPower')}</li>}
-          <li>{t(isMac ? 'fileVault' : 'signIn')}</li>
-          {isMac && <li>{t('macLid')}</li>}
-          {isWindows && <li>{t('windowsLid')}</li>}
-        </ul>
-      )}
-    </div>
-  )
-}
 
 /** The desktop rows already read permissions. This summary only consumes their snapshot. */
 export function useReadinessRows(
@@ -115,7 +70,7 @@ export function useReadinessRows(
   if (login?.available && login.requiresApproval) {
     loginText = t('remote.readiness.pending')
     loginAction = (
-      <Action
+      <ReadinessAction
         label={t('remote.readiness.approve')}
         run={() => window.kettu.loginItem.openSettings()}
       />
@@ -124,7 +79,7 @@ export function useReadinessRows(
     loginText = login.enabled ? on : off
     if (!login.enabled) {
       loginAction = (
-        <Action
+        <ReadinessAction
           label={t('remote.readiness.turnOn')}
           run={() => update({ general: { openAtLogin: true } }).finally(refresh)}
         />
@@ -166,7 +121,7 @@ export function useReadinessRows(
       sleep ? t(`remote.preventSleep.${sleep}`) : unknown,
       awake,
       sleep === 'off' && (
-        <Action
+        <ReadinessAction
           label={t('remote.readiness.pluggedIn')}
           run={() => update({ remote: { preventSleep: 'ac' } })}
         />

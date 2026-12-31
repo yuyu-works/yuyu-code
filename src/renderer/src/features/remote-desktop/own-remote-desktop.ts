@@ -25,9 +25,7 @@ export function useOwnRemoteDesktopStatus(active: boolean) {
   const waiting = on && isMac && status !== null && status.installed && !status.permissionsReady
 
   // A plugin can publish status before failing to start. Only a probe can confirm this read.
-  const read = useEffectEvent((poll = false) => {
-    if (poll && phase === 'checking') return
-    if (poll) setPhase('checking')
+  const read = useEffectEvent(() => {
     const id = ++seq.current
     window.kettu.remoteDesktop.request('remoteDesktop.probePermissions', {}).then(
       (next) => {
@@ -50,15 +48,20 @@ export function useOwnRemoteDesktopStatus(active: boolean) {
     })
     return () => {
       live = false
-      seq.current++
+      seq.current += 1
       setPhase('checking')
       off()
     }
   }, [active, on])
 
+  const poll = useEffectEvent(() => {
+    if (phase === 'checking') return
+    setPhase('checking')
+    read()
+  })
   useEffect(() => {
     if (!active || !waiting) return
-    const timer = setInterval(() => read(true), PERMISSION_POLL_MS)
+    const timer = setInterval(poll, PERMISSION_POLL_MS)
     return () => clearInterval(timer)
   }, [active, waiting])
 

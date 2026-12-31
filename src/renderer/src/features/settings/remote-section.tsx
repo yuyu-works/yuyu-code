@@ -376,6 +376,51 @@ export function PreventSleepChoice({ label }: { label: string }) {
   )
 }
 
+export function ReadinessAction({ label, run }: { label: string; run: () => Promise<void> }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const apply = async () => {
+    setBusy(true)
+    setError(null)
+    try {
+      await run()
+    } catch (e) {
+      setError(errorMessage(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <>
+      <ControlError error={error} wrap />
+      <SetButton disabled={busy} onClick={() => void apply()}>
+        {label}
+      </SetButton>
+    </>
+  )
+}
+
+export function ManualChecks() {
+  const { t } = useTranslation('settings', { keyPrefix: 'remote.readiness' })
+  const [open, setOpen] = useState(false)
+  return (
+    <div className="ui-sg-hint">
+      <button type="button" className="k-link" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {t('manual')}
+      </button>
+      {open && (
+        <ul className="list-none">
+          {isMac && <li>{t('macPower')}</li>}
+          {isWindows && <li>{t('windowsPower')}</li>}
+          <li>{t(isMac ? 'fileVault' : 'signIn')}</li>
+          {isMac && <li>{t('macLid')}</li>}
+          {isWindows && <li>{t('windowsLid')}</li>}
+        </ul>
+      )}
+    </div>
+  )
+}
+
 /** A paired device in the list, which opens its page. */
 export function DeviceRow({ device, online }: { device: PairedDevice; online: boolean }) {
   const { t, i18n } = useTranslation('settings')

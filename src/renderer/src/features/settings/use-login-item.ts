@@ -22,15 +22,12 @@ export function useLoginItemStatus(
   const [phase, setPhase] = useState<LoginItemState['phase']>('checking')
   const seq = useRef(0)
 
-  const read = useCallback(async (): Promise<LoginItemStatus | null> => {
+  const read = useCallback(() => {
     const id = ++seq.current
-    let next: LoginItemStatus | null = null
-    try {
-      next = await window.kettu.loginItem.getStatus()
-    } catch {
-      // General keeps the last known value while the summary reports this read's failure.
-    }
-    if (seq.current === id) {
+    // General keeps the last known value while the summary reports this read's failure.
+    const pending = window.kettu.loginItem.getStatus().catch(() => null)
+    return pending.then((next) => {
+      if (seq.current !== id) return next
       const unreadable = next?.available && next.enabled === null
       if (next) {
         // Keep the last OS value and approval state, but show the latest write error.
@@ -41,8 +38,8 @@ export function useLoginItemStatus(
         )
       }
       setPhase(next && !unreadable ? 'read' : 'failed')
-    }
-    return next
+      return next
+    })
   }, [])
 
   const refresh = useCallback(() => {
@@ -55,7 +52,7 @@ export function useLoginItemStatus(
     void read()
     window.addEventListener('focus', refresh)
     return () => {
-      seq.current++
+      seq.current += 1
       window.removeEventListener('focus', refresh)
       setPhase('checking')
     }
