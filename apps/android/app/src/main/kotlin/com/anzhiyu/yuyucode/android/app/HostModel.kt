@@ -1980,6 +1980,12 @@ class HostModel(
         trimOldSessionModels()
     }
 
+    fun retryConnection() {
+        val channel = remote ?: return
+        _state.update { if (it.canRetry) it.copy(boardRoundPending = true) else it }
+        channel.retry()
+    }
+
     /** Enables or disables background auto-reconnect on this host's remote channel while keep-alive is active. */
     fun setBackgroundKeepAlive(enabled: Boolean) {
         remote?.setBackgroundKeepAlive(enabled)
