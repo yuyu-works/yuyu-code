@@ -13,6 +13,9 @@ import type { AppStore } from '../../state/AppStore';
 import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, securityLock, SecurityLockSnapshot } from '../../state/SecurityLockStore';
 import { TEAM_STATE_KEY } from '../../state/TeamState';
 import { teamOverviewRows } from '../YuyuTeamViewText';
+import { answerChoices, overviewAnswerRows, togetherLabel } from './YuyuNeedActions';
+import type { OverviewAnswerRow } from './YuyuNeedActions';
+import { overviewStrings } from '../../theme/OverviewStrings';
 import { BarSize } from '../../theme/Metrics';
 import type { ThemePalette } from '../../theme/Palette';
 import { stringsFor } from '../../theme/Strings';
@@ -33,6 +36,7 @@ import type { OverviewWords } from './YuyuOverviewText';
 
 const KINDS: OverviewKind[] = ['all', 'workflow', 'session', 'bot', 'routine'];
 const LIST_EDGE = 14;
+const ANSWER_PAGE = 'answer-together';
 
 // The inbox and project list replace each other. Returning to the list should not present a
 // dismissed batch again, or carry its dismissal to another account using the same store.
@@ -83,6 +87,9 @@ export struct YuyuOverviewView {
   @State private kind: OverviewKind = 'all';
   @State private editing: boolean = false;
   @State private selected: string[] = [];
+  @State private available: OverviewAnswerRow[] = [];
+  @State private answers: OverviewAnswerRow[] = [];
+  @State private checked: string[] = [];
   @State private folded: string[] = [];
   @State private children: string[] = [];
   @State private initialStep: string = '';
@@ -150,7 +157,9 @@ export struct YuyuOverviewView {
     const team = (TEAM_INSTANCES || this.teamState?.hosted) ? teamOverviewRows(this.teamState, this.language)
       .map(row => JSON.stringify([row.teamId, row.requestId])) : [];
     this.view = projectOverview(this.store, this.language, this.kind, this.away, team);
-    if (this.detailId && !this.detail() && !this.view.loading) this.close();
+    this.available = this.view.permissions.length >= 2 ?
+      overviewAnswerRows(this.store, this.view.permissions, this.language) : [];
+    if (this.detailId && this.detailId !== ANSWER_PAGE && !this.detail() && !this.view.loading) this.close();
     const route = JSON.stringify([this.targetHostId, this.targetId]);
     if (!this.targetId) this.target = '';
     if (this.targetId && this.target !== route) {
@@ -169,6 +178,8 @@ export struct YuyuOverviewView {
   }
 
   private close(): void {
+    this.answers = [];
+    this.checked = [];
     this.detailId = '';
     this.initialStep = '';
   }
@@ -320,6 +331,99 @@ export struct YuyuOverviewView {
     }
   }
 
+  private selectMenu(): MenuElement[] {
+    const items: MenuElement[] = [];
+    if (this.options().length) {
+      items.push({ value: this.w().select, action: () => {
+        if (!this.visible() || this.busy) return;
+        this.close();
+        this.editing = true;
+      } });
+    }
+    items.push({ value: togetherLabel(this.language), action: () => {
+      if (!this.visible() || this.busy || this.available.length < 2) return;
+      this.cancel();
+      this.answers = this.available.slice();
+      this.checked = [];
+      this.detailId = ANSWER_PAGE;
+    } });
+    return items;
+  }
+
+  private confirmAnswers(allow: boolean): void {
+    if (this.busy || !this.visible() || this.detailId !== ANSWER_PAGE) return;
+    const rows = this.answers.filter(row => this.checked.includes(row.id));
+    if (!rows.length) return;
+    const visit = this.off;
+    const page = this.answers;
+    const live = (): boolean => this.visible() && this.off === visit && this.detailId === ANSWER_PAGE &&
+      this.answers === page;
+    const strings = overviewStrings(this.language);
+    const label = allow ? strings.detailAllowOnce : strings.detailDeny;
+    this.busy = true;
+    const release = (): void => { if (this.off === visit) this.busy = false; };
+    showAppAlert(this.getUIContext(), {
+      title: label + ' (' + rows.length + ')',
+      message: rows.map(row => row.session + ' · ' + row.action).join('\n'),
+      primaryButton: { value: this.w().cancel, action: release },
+      secondaryButton: { value: label, fontColor: allow ? this.palette.control : this.palette.dangerStrong, action: () => {
+        const picks = rows.map(row => allow ? row.allow : row.deny);
+        void answerChoices(this.store, picks, allow, this.language, live, false, 'overview').finally(() => {
+          release();
+          if (live()) this.close();
+        });
+      } },
+    }, live, release);
+  }
+
+  @Builder
+  private SelectionMark(selected: () => boolean) {
+    Stack() {
+      if (selected()) {
+        YuyuIcon({ icon: 'check', iconSize: 17, tint: this.palette.onFill })
+          .accessibilityLevel('no-hide-descendants');
+      }
+    }.width(22).height(22).borderRadius(7).border({ width: 1, color: this.palette.lineStrong })
+    .backgroundColor(selected() ? this.palette.inkFill : this.palette.card);
+  }
+
+  @Builder
+  private AnswerPage() {
+    Column({ space: 10 }) {
+      Row({ space: 8 }) {
+        Text(togetherLabel(this.language)).fontSize(this.font(17)).fontWeight(600).fontColor(this.palette.ink).layoutWeight(1);
+        this.Chip(() => this.w().close, () => { if (!this.busy) this.close(); });
+      }.width('100%').padding({ left: LIST_EDGE, right: LIST_EDGE, top: 6 });
+      List({ space: 9 }) {
+        ForEach(this.answers, (row: OverviewAnswerRow) => {
+          ListItem() {
+            Row({ space: 9 }) {
+              this.SelectionMark(() => this.checked.includes(row.id));
+              Column({ space: 8 }) {
+                Text(row.session).fontSize(this.font(16)).fontColor(this.palette.ink).fontWeight(600).wordBreak(WordBreak.BREAK_WORD);
+                Text(row.action).fontSize(this.font(14)).fontColor(this.palette.ink2).wordBreak(WordBreak.BREAK_WORD);
+              }.alignItems(HorizontalAlign.Start).layoutWeight(1);
+            }.width('100%').padding(14).borderRadius(16)
+            .backgroundColor(this.checked.includes(row.id) ? this.palette.selected : this.palette.card)
+            .border({ color: this.palette.lineSubtle, width: 0.5 })
+            .constraintSize({ minHeight: BarSize.button }).accessibilityGroup(true)
+            .accessibilityText(row.session + ', ' + row.action).accessibilitySelected(this.checked.includes(row.id))
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .onClick(() => { if (!this.busy) this.checked = toggle(this.checked, row.id); });
+          }
+        }, (row: OverviewAnswerRow): string => row.id);
+      }.width('100%').layoutWeight(1).padding({ left: LIST_EDGE, right: LIST_EDGE });
+      Row({ space: 9 }) {
+        this.Chip(() => overviewStrings(this.language).detailDeny, () => this.confirmAnswers(false));
+        this.Chip(() => overviewStrings(this.language).detailAllowOnce, () => this.confirmAnswers(true), true);
+        if (this.busy) {
+          TurnDots({ color: this.palette.ink, dotGridSize: 24, reduceMotion: this.reduceMotion });
+        }
+      }.width('100%').padding(12).backgroundColor(this.palette.card).margin({ bottom: this.bottomInset })
+      .enabled(!this.busy && this.checked.length > 0).opacity(this.checked.length ? 1 : 0.5);
+    }.height('100%').layoutWeight(1).constraintSize({ maxWidth: 720 });
+  }
+
   @Builder
   private Chip(label: () => string, tap: () => void, selected: boolean = false) {
     Text(label()).fontSize(this.font(14)).fontColor(selected ? this.palette.onFill : this.palette.ink)
@@ -352,7 +456,12 @@ export struct YuyuOverviewView {
         }.padding({ right: 20 });
       }.layoutWeight(1).scrollable(ScrollDirection.Horizontal).align(Alignment.Start).scrollBar(BarState.Off)
       .overlay(this.FilterFade(), { align: Alignment.End });
-      if (this.options().length || this.editing) {
+      if (this.available.length >= 2 && !this.editing) {
+        Text(this.w().select + ' ▾').fontSize(this.font(14)).fontColor(this.palette.ink).fontWeight(500)
+          .padding({ top: 8, bottom: 8, left: 13, right: 13 }).backgroundColor(this.palette.subtle).borderRadius(18)
+          .constraintSize({ minHeight: BarSize.button, minWidth: BarSize.button })
+          .accessibilityRole(AccessibilityRoleType.BUTTON).bindMenu(this.selectMenu());
+      } else if (this.options().length || this.editing) {
         if (this.editing) {
           this.Chip(() => this.w().cancel, () => { if (!this.busy) this.cancel(); });
         } else {
@@ -454,13 +563,7 @@ export struct YuyuOverviewView {
     Column({ space: 8 }) {
       Row({ space: 9 }) {
         if (this.editing && this.canSelect(item)) {
-          Stack() {
-            if (this.selected.includes(item.id)) {
-              YuyuIcon({ icon: 'check', iconSize: 17, tint: this.palette.onFill })
-                .accessibilityLevel('no-hide-descendants');
-            }
-          }.width(22).height(22).borderRadius(7).border({ width: 1, color: this.palette.lineStrong })
-          .backgroundColor(this.selected.includes(item.id) ? this.palette.inkFill : this.palette.card);
+          this.SelectionMark(() => this.selected.includes(item.id));
         }
         Text(item.title).fontSize(this.font(16)).fontColor(this.palette.ink).fontWeight(600)
           .layoutWeight(1).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis });
@@ -630,17 +733,21 @@ export struct YuyuOverviewView {
 
   build() {
     Row() {
-      if (this.isWide || !this.detail()) {
-        this.WorkList();
-      }
-      if (this.isWide) {
-        Divider().vertical(true).height('100%').strokeWidth(0.5).color(this.palette.line);
-      }
-      if (this.detail()) {
-        this.Detail();
-      } else if (this.isWide) {
-        Text(this.w().selectItem).fontSize(this.font(16)).fontColor(this.palette.ink2)
-          .layoutWeight(1).padding(24).textAlign(TextAlign.Center);
+      if (this.detailId === ANSWER_PAGE) {
+        this.AnswerPage();
+      } else {
+        if (this.isWide || !this.detail()) {
+          this.WorkList();
+        }
+        if (this.isWide) {
+          Divider().vertical(true).height('100%').strokeWidth(0.5).color(this.palette.line);
+        }
+        if (this.detail()) {
+          this.Detail();
+        } else if (this.isWide) {
+          Text(this.w().selectItem).fontSize(this.font(16)).fontColor(this.palette.ink2)
+            .layoutWeight(1).padding(24).textAlign(TextAlign.Center);
+        }
       }
     }.width('100%').height('100%')
     .justifyContent(this.isWide || this.detail() ? FlexAlign.Start : FlexAlign.Center)

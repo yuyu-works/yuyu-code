@@ -1,6 +1,6 @@
 import {
   AnswerNotShown, KETTU_ALLOW_BOT_MCP_OPTION_ID, KETTU_ALLOW_SESSION_OPTION_ID, permissionTarget, permissionTargetLine,
-  permissionAnswerKey, resolveBatchPermissionTarget,
+  permissionAnswerKey, permissionHeadline, resolveBatchPermissionTarget,
 } from '@yuyu/kit';
 import type { BatchPermissionTarget } from '@yuyu/kit';
 import {
@@ -45,13 +45,14 @@ function choiceTarget(item: NeedItem, allow: boolean): BatchPermissionTarget | u
 // Rebuild just this answer, including the offered option. A reused list key alone cannot authorize anything.
 function currentChoice(
   store: AppStore, pick: NeedChoice, allow: boolean, phase: 'display' | 'select' | 'send' = 'send',
+  snapshot?: NeedItem[],
 ): NeedItem | undefined {
   if (!pick.connected() || !store.isCurrentOverviewResolution(pick)) return undefined;
   const target = pick.target;
   // A routine can still show the previous choice. A confirmed batch rechecks the exact
   // permission even if a placeholder remains, but never sends through a live read.
   if (phase !== 'display' && store.readingPendingAsks(target.sessionId, phase === 'select')) return undefined;
-  const rows = store.globalNeedItems().filter(row => {
+  const rows = (snapshot ?? store.globalNeedItems()).filter(row => {
     if (row.hostId !== pick.hostId) return false;
     const request = row.request?.asks ?? row.request;
     return row.id === target.id || (row.sessionId === target.sessionId &&
@@ -68,7 +69,7 @@ function currentChoice(
 
 export function choosePermissions(
   store: AppStore, items: NeedItem[], allow: boolean, language: AppLanguage, guard: (id: string) => () => boolean,
-  showPrevious: boolean = false,
+  showPrevious: boolean = false, snapshot?: NeedItem[],
 ): NeedChoice[] {
   const picked: NeedChoice[] = [];
   const seen = new Set<string>();
@@ -84,16 +85,70 @@ export function choosePermissions(
       readKey: store.pendingAsksBySession[target.sessionId]?.readKey,
       title: permissionTargetLine(permissionTarget(permission), language === 'zh-CN'),
     };
-    if (!currentChoice(store, pick, allow, showPrevious ? 'display' : 'select')) continue;
+    if (!currentChoice(store, pick, allow, showPrevious ? 'display' : 'select', snapshot)) continue;
     seen.add(key);
     picked.push(pick);
   }
   return picked;
 }
 
+export interface OverviewAnswerRow {
+  id: string;
+  session: string;
+  action: string;
+  allow: NeedChoice;
+  deny: NeedChoice;
+}
+
+export function togetherLabel(language: AppLanguage): string {
+  return language === 'zh-CN' ? '一起回答…' : 'Answer together…';
+}
+
+export function overviewAnswerRows(store: AppStore, items: NeedItem[], language: AppLanguage): OverviewAnswerRow[] {
+  const rows: OverviewAnswerRow[] = [];
+  const guard = (id: string): () => boolean => store.overviewBatchGuard(id);
+  const denials = new Map<string, NeedChoice>();
+  for (const deny of choosePermissions(store, items, false, language, guard, false, items)) {
+    denials.set(deny.identity, deny);
+  }
+  for (const allow of choosePermissions(store, items, true, language, guard, false, items)) {
+    const deny = denials.get(allow.identity);
+    const item = items.find(row => row.id === allow.target.id && row.hostId === allow.hostId);
+    const permission = (item?.request?.asks ?? item?.request)?.entry?.permission;
+    if (!deny || !item || !permission) continue;
+    rows.push({
+      id: JSON.stringify([allow.hostId, allow.target.sessionId, allow.target.requestId]),
+      session: allow.hostName + ' · ' + (item.session?.title || item.title),
+      action: permissionHeadline(permission, item.folder, language === 'zh-CN'),
+      allow, deny,
+    });
+  }
+  return rows;
+}
+
+function handledElsewhere(store: AppStore, pick: NeedChoice): boolean {
+  const id = pick.target.sessionId;
+  if (!pick.connected() || !store.isCurrentOverviewResolution(pick) || store.readingPendingAsks(id)) return false;
+  const state = store.pendingAsksBySession[id];
+  if (state?.failure || state?.readKey === '') return false;
+  // An empty read can leave a waiting session placeholder until the next summary.
+  return !state || state.answeredHere === true || !state.requests.some(request =>
+    (request.asks ?? request).entry?.permission?.requestId === pick.target.requestId);
+}
+
+function overviewResult(language: AppLanguage, allow: boolean, answered: number, handled: number,
+  skipped: number, failed: number): string {
+  const zh = language === 'zh-CN';
+  const parts = [zh ? (allow ? '允许了 ' : '拒绝了 ') + answered + ' 件' : (allow ? 'Allowed ' : 'Denied ') + answered];
+  if (handled) parts.push(handled + (zh ? ' 件已经处理过' : ' already handled'));
+  if (skipped) parts.push(skipped + (zh ? ' 件已跳过' : ' skipped'));
+  if (failed) parts.push(failed + (zh ? ' 件失败' : ' failed'));
+  return parts.join(zh ? '，' : ' · ');
+}
+
 export async function answerChoices(
   store: AppStore, picked: NeedChoice[], allow: boolean, language: AppLanguage, active: () => boolean,
-  stopOnChange: boolean = false, source: 'batch' | 'routine' = 'batch',
+  stopOnChange: boolean = false, source: 'batch' | 'routine' | 'overview' = 'batch',
 ): Promise<void> {
   const strings = overviewStrings(language);
   const words = needWords(language);
@@ -111,6 +166,8 @@ export async function answerChoices(
   let skipped = false;
   let unconfirmed = false;
   let answered = 0;
+  let handled = 0;
+  let failed = 0;
   const elsewhere = new Set<string>();
   if (needsVerification && !verifyAtSend) {
     try {
@@ -128,8 +185,24 @@ export async function answerChoices(
       skipped = true;
       break;
     }
+    if (source === 'overview' && pick.connected() && store.isCurrentOverviewResolution(pick)) {
+      // Fetch the current list after confirmation, even if its summary still has the same revision.
+      try {
+        store.refreshPendingAsks([pick.target.sessionId], true);
+        const error = await store.waitForPendingAsks(pick.target.sessionId);
+        if (!active()) return;
+        if (error) {
+          failed++;
+          continue;
+        }
+      } catch {
+        failed++;
+        continue;
+      }
+    }
     const item = currentChoice(store, pick, allow);
     if (!item) {
+      if (source === 'overview' && handledElsewhere(store, pick)) handled++;
       skipped = true;
       if (stopOnChange) break;
       continue;
@@ -150,11 +223,13 @@ export async function answerChoices(
         continue;
       }
       if (result.status === 'already_answered') {
+        handled++;
         elsewhere.add(target.sessionId);
         if (stopOnChange) break;
         continue;
       }
       if (result.status === 'failed') {
+        failed++;
         if (result.error) failure = result.error;
         else unconfirmed = true;
         if (stopOnChange) break;
@@ -176,7 +251,10 @@ export async function answerChoices(
     } catch (error) {
       if (!active()) return;
       if (error instanceof AnswerNotShown) skipped = true;
-      else failure = (error as Error).message || words.writeFailed;
+      else {
+        failed++;
+        failure = (error as Error).message || words.writeFailed;
+      }
       if (stopOnChange) break;
     }
   }
@@ -187,6 +265,12 @@ export async function answerChoices(
   const refresh = ids.filter(id => !elsewhere.has(id));
   if (reload.length) store.refreshPendingAsks(reload, true);
   if (refresh.length) store.refreshPendingAsks(refresh);
+  if (source === 'overview') {
+    const omitted = picked.length - answered - handled - failed;
+    store.showToast(overviewResult(language, allow, answered, handled, omitted, failed), '', undefined,
+      failed || omitted ? 'alert' : 'check-circle', 3);
+    return;
+  }
   if (unconfirmed || failure || skipped || elsewhere.size > 0) {
     const messages: string[] = [];
     if (elsewhere.size) messages.push(words.elsewhere);
