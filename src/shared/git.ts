@@ -1387,6 +1387,8 @@ export interface WorktreeRepositoryInspection {
   unpushed: number
   merged: boolean
   checkout?: string
+  /** Identifies the paths, index and working contents shown for a dirty checkout. */
+  draft?: string
   commits?: WorktreeCommit[]
   unsavedHead?: true
   unsaved?: WorktreeUnsavedCommits
@@ -1458,6 +1460,8 @@ export interface WorktreeInspection {
   merged: boolean
   /** The commit checked out in the folder; absent when it cannot be read and from older hosts. */
   checkout?: string
+  /** Identifies the paths, index and working contents shown for a dirty checkout. */
+  draft?: string
   /** The newest of the branch's commits that are neither pushed nor merged. */
   commits?: WorktreeCommit[]
   /**

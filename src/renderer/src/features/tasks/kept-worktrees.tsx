@@ -11,7 +11,7 @@ import { askRemoval, shownState } from '@renderer/features/worktrees/remove-work
 import { errorMessage, hostAt, taskHost } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
-import { useTasksStore } from '@renderer/stores/tasks'
+import { requestWorktreeRemoval } from '@renderer/stores/tasks'
 import { assertTaskHost, holdReasons, partialRemoval } from './left-worktrees'
 
 function askRemoveKept(view: TaskView, kept: TaskKeptWorktree): void {
@@ -34,16 +34,26 @@ function askRemoveKept(view: TaskView, kept: TaskKeptWorktree): void {
         saved,
         kept: holds,
         removedPaths,
-      } = await hostAt(owner, 'tasks.removeWorktree', {
-        ...at,
-        expected: shownState(shown),
-      })
-      if (taskHost(view.id) === owner) useTasksStore.getState().receive(task, owner)
-      const left = holds ?? task.keptWorktrees?.find((entry) => entry.lane === kept.lane)?.holds
+        notices,
+        taskRemoved,
+      } = await requestWorktreeRemoval(owner, () =>
+        hostAt(owner, 'tasks.removeWorktree', {
+          ...at,
+          expected: shownState(shown),
+        }),
+      )
+      const left =
+        holds ??
+        (taskRemoved
+          ? undefined
+          : task.keptWorktrees?.find((entry) => entry.lane === kept.lane)?.holds)
       return {
-        text: left
-          ? partialRemoval(kept.branch, left, removedPaths)
-          : i18n.t('tasks:kept.removed', { branch: kept.branch }),
+        text: [
+          left
+            ? partialRemoval(kept.branch, left, removedPaths)
+            : i18n.t('tasks:kept.removed', { branch: kept.branch }),
+          ...(notices ?? []),
+        ].join('\n'),
         ...(saved ? { saved } : {}),
       }
     },
@@ -86,13 +96,21 @@ function KeptRow({ view, kept }: { view: TaskView; kept: TaskKeptWorktree }) {
 export function KeptWorktreesCard({ view }: { view: TaskView }) {
   const { t } = useTranslation('tasks')
   const kept = view.keptWorktrees ?? []
-  if (kept.length === 0) return null
+  const notices = view.cleanupNotices ?? []
+  if (!kept.length && !notices.length) return null
   return (
     <section className="k-wfp__kept">
-      <h3>
-        <Glyph icon={Folder01Icon} size={14} />
-        {t('kept.title', { count: kept.length })}
-      </h3>
+      {notices.map((notice) => (
+        <p key={notice} className="text-hint wrap-anywhere text-secondary">
+          {notice}
+        </p>
+      ))}
+      {kept.length > 0 && (
+        <h3>
+          <Glyph icon={Folder01Icon} size={14} />
+          {t('kept.title', { count: kept.length })}
+        </h3>
+      )}
       <ul>
         {kept.map((entry) => (
           <KeptRow key={entry.lane} view={view} kept={entry} />

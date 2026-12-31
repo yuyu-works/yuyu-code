@@ -1184,6 +1184,8 @@
     "previewNotHtml": "{{path}} is not an HTML file"
   },
   "worktree": {
+    "branchOccupied": "Another worktree is using this branch",
+    "stashKept": "The stash for {{branch}} is still in {{repo}}. Run git stash list there to find it.",
     "branchDeleteFailed": "Could not delete {{branch}}: {{reason}}",
     "unknownPlaceholder": "Unknown placeholder in branch template: {{placeholder}}",
     "unusableBranch": "Unusable branch name {{name}}: {{reason}}",

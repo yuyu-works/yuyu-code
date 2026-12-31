@@ -1166,6 +1166,8 @@
     "previewNotHtml": "{{path}} 不是 HTML 文件"
   },
   "worktree": {
+    "branchOccupied": "另一个工作树正在使用这个分支",
+    "stashKept": "分支 {{branch}} 的暂存内容仍在 {{repo}}，可在该仓库运行 git stash list 查看。",
     "branchDeleteFailed": "无法删除分支 {{branch}}：{{reason}}",
     "unknownPlaceholder": "分支名模板里有未知的占位符：{{placeholder}}",
     "unusableBranch": "分支名 {{name}} 不可用，因为{{reason}}",

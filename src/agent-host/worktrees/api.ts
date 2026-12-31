@@ -162,6 +162,7 @@ export function worktreeOutOfReach(folder: string): HostError {
 
 /** Outcome of removing a worktree or task folder. */
 export interface RemoveWorktreeResult {
+  notices?: string[]
   branchDeleted: boolean
   /** Repositories left behind in a task folder (for example, due to uncommitted changes). */
   kept?: WorktreeKeptRepository[]

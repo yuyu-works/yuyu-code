@@ -1,6 +1,7 @@
 // Multi-repository task-folder layout, repository selection, non-repo entry sharing,
 // and safe container cleanup for worktree sessions.
 
+import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import {
   copyFile,
@@ -8,6 +9,8 @@ import {
   mkdir,
   open,
   readdir,
+  readlink,
+  rmdir,
   realpath,
   rm,
   stat,
@@ -28,6 +31,7 @@ import {
   isAsCopied,
   type AgentDirCopy,
 } from './agent-copies'
+import { fingerprint } from './local-store'
 import { folderNameFor, insideRoot } from './names'
 
 export const TASK_FOLDER_CONCURRENCY = 4
@@ -1376,6 +1380,99 @@ async function isUnmodifiedSharedCopy(
   return sameFileContent(filePath, p.join(p.resolve(sharedRoot.sourceDir), ...parts))
 }
 
+// Only unlink entries seen and checked before removing the first repository. A final
+// rmdir also protects files created after the last directory read.
+export class ContainerCleanup {
+  private readonly known = new Map<string, string>()
+  private readonly extras = createHash('sha256')
+
+  constructor(
+    private readonly root: string,
+    private readonly repositories: readonly { path: string; repo: string }[],
+  ) {}
+
+  private async hash(file: string): Promise<string> {
+    try {
+      return (await fingerprint(file)).hash
+    } catch {
+      throw new HostError('conflict', t('worktree.filesUnknown', { path: file }))
+    }
+  }
+
+  async extra(file: string, discard: boolean): Promise<void> {
+    const hash = await this.hash(file)
+    this.extras.update(JSON.stringify([file, hash]))
+    if (discard) this.known.set(file, hash)
+  }
+
+  token(): string {
+    return this.extras.digest('hex')
+  }
+
+  async remember(file: string, original = file): Promise<void> {
+    this.known.set(file, await this.hash(original))
+  }
+
+  async sharedLink(file: string, original: string | undefined, unchanged: boolean): Promise<void> {
+    const target = await readlink(file).catch(() => {
+      throw new HostError('conflict', t('worktree.filesUnknown', { path: file }))
+    })
+    const source = path.resolve(path.dirname(file), target)
+    // When the session starts inside one of the repositories, the plain project root
+    // is not the session cwd. Its links still have the same layout beside that repository.
+    const shared = original
+      ? original === source
+      : this.repositories.some(
+          ({ repo, path: folder }) => path.resolve(repo, path.relative(folder, file)) === source,
+        )
+    if (unchanged || shared) {
+      this.known.set(file, 'link:' + target)
+    }
+  }
+
+  async finish(folder: string, wanted: () => void, delays: readonly number[]): Promise<void> {
+    let at = folder
+    const collect = async (dir: string): Promise<void> => {
+      at = dir
+      if (!(await lstat(dir)).isDirectory()) throw new Error()
+      for (const entry of await readdir(dir, { withFileTypes: true })) {
+        const file = path.join(dir, entry.name)
+        at = file
+        if (entry.isDirectory()) {
+          await collect(file)
+          continue
+        }
+        const expected = this.known.get(file)
+        if (!expected) throw new HostError('conflict', t('worktree.hiddenChanges', { path: file }))
+        const actual = entry.isSymbolicLink()
+          ? 'link:' + (await readlink(file))
+          : (await fingerprint(file)).hash
+        if (actual !== expected)
+          throw new HostError('conflict', t('worktree.hiddenChanges', { path: file }))
+        wanted()
+        await unlink(file)
+      }
+      at = dir
+      wanted()
+      await rmdir(dir)
+    }
+    for (let attempt = 0; ; attempt++) {
+      try {
+        if ((await realpath(folder)) !== this.root) throw new Error()
+        await collect(this.root)
+        return
+      } catch (error) {
+        if (error instanceof HostError) throw error
+        if (isRetryableFsError(error) && attempt < delays.length) {
+          await sleep(delays[attempt]!)
+          continue
+        }
+        throw new HostError('conflict', t('worktree.filesUnknown', { path: at }))
+      }
+    }
+  }
+}
+
 /**
  * Counts real, non-symlink files living inside a multi-repo task container outside its registered
  * child repositories so removal risk detection does not silently discard container-only files.
@@ -1383,6 +1480,8 @@ async function isUnmodifiedSharedCopy(
  * the project's own files are excluded to prevent clean-container false positives.
  */
 export async function countContainerExtraFiles(input: {
+  cleanup?: ContainerCleanup
+  discardExtras?: boolean
   containerRoot: string
   repositoryPaths: readonly string[]
   platform: Platform
@@ -1404,7 +1503,7 @@ export async function countContainerExtraFiles(input: {
 
   let count = 0
 
-  async function walk(dir: string, inCopy?: AgentDirCopy): Promise<void> {
+  async function walk(dir: string, inCopy?: AgentDirCopy, unchanged = false): Promise<void> {
     if (count >= MAX_CONTAINER_EXTRA_FILES) return
     let entries
     try {
@@ -1416,30 +1515,50 @@ export async function countContainerExtraFiles(input: {
       if (count >= MAX_CONTAINER_EXTRA_FILES) return
       const target = p.join(dir, entry.name)
       if (repoKeys.has(pathKey(target, platform))) continue
-      if (entry.isSymbolicLink()) continue
+      if (entry.isSymbolicLink()) {
+        const original =
+          sharedRoot && isInside(target, sharedRoot.targetDir, platform)
+            ? p.resolve(sharedRoot.sourceDir, p.relative(sharedRoot.targetDir, target))
+            : undefined
+        await input.cleanup?.sharedLink(target, original, unchanged)
+        continue
+      }
       let info
       try {
         info = await lstat(target)
       } catch {
         throw new HostError('conflict', t('worktree.filesUnknown', { path: target }))
       }
-      if (info.isSymbolicLink()) continue
+      if (info.isSymbolicLink())
+        throw new HostError('conflict', t('worktree.filesUnknown', { path: target }))
       if (info.isDirectory()) {
         const copy = inCopy ?? copies.get(pathKey(target, platform))
         // The project's own files may have changed since; the copy holds nothing new while it has not.
-        if (copy && copy !== inCopy && (await isAsCopied(copy))) continue
-        await walk(target, copy)
+        if (copy && copy !== inCopy && (await isAsCopied(copy))) {
+          if (!input.cleanup) continue
+          await walk(target, copy, true)
+          if (!(await isAsCopied(copy)))
+            throw new HostError('conflict', t('worktree.changedSinceInspected'))
+        } else await walk(target, copy, unchanged)
         continue
       }
       if (!info.isFile()) continue
       const original = inCopy && p.join(inCopy.source, p.relative(inCopy.path, target))
-      if (original !== undefined && (await sameFileContent(target, original))) continue
+      if (unchanged || (original !== undefined && (await sameFileContent(target, original)))) {
+        await input.cleanup?.remember(target, unchanged ? target : original)
+        continue
+      }
       if (
         sharedRoot !== undefined &&
         (await isUnmodifiedSharedCopy(target, sharedRoot, resolvedRepos, platform, shareMode))
       ) {
+        await input.cleanup?.remember(
+          target,
+          p.resolve(sharedRoot.sourceDir, p.relative(sharedRoot.targetDir, target)),
+        )
         continue
       }
+      await input.cleanup?.extra(target, !!input.discardExtras)
       count += 1
     }
   }

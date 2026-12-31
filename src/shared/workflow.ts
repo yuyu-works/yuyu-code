@@ -1052,6 +1052,7 @@ export interface TaskView extends TaskSummary {
   deliverables?: TaskDeliverable[]
   /** Worktrees of its parallel branches that were not removed; absent when there are none. */
   keptWorktrees?: TaskKeptWorktree[]
+  cleanupNotices?: string[]
   /** Remote step sessions that could not be stopped while offline and wait to retry on reconnect. */
   pendingRemoteStops?: PendingRemoteStop[]
 }
@@ -1082,6 +1083,8 @@ export interface TaskLeftWorktree {
 }
 
 export interface TaskWorktreeRemoved {
+  notices?: string[]
+  taskRemoved?: true
   task: TaskView
   /** What keeps the rest of it on disk, when not all of it could go. */
   kept?: WorktreeHold[]

@@ -9,7 +9,8 @@ import { errorCode, hostAt, taskHost } from '@renderer/lib/host'
 import { onHost } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
 import { allowsTerminal } from '@renderer/stores/hosts'
-import { useTasksStore } from '@renderer/stores/tasks'
+import { toast } from '@renderer/components/ui/toast'
+import { requestWorktreeRemoval } from '@renderer/stores/tasks'
 import { killTerminal, loadTerminals, useTerminalsStore } from '@renderer/stores/terminals'
 
 export interface LeftWorktree extends TaskLeftWorktree {
@@ -104,14 +105,16 @@ export async function removeLeft(
 ): Promise<void> {
   const { hostId } = entry
   assertTaskHost(entry.task.id, hostId)
-  if (allowsTerminal(hostId)) await endTerminals(onHost(hostId, entry.path))
-  assertTaskHost(entry.task.id, hostId)
-  const { task, kept, ...removed } = await hostAt(hostId, 'tasks.removeWorktree', {
-    taskId: entry.task.id,
-    lane: entry.lane,
-    expected: shownState(entry.state),
+  const { kept, ...removed } = await requestWorktreeRemoval(hostId, async () => {
+    if (allowsTerminal(hostId)) await endTerminals(onHost(hostId, entry.path))
+    assertTaskHost(entry.task.id, hostId)
+    return hostAt(hostId, 'tasks.removeWorktree', {
+      taskId: entry.task.id,
+      lane: entry.lane,
+      expected: shownState(entry.state),
+    })
   })
-  if (taskHost(task.id) === hostId) useTasksStore.getState().receive(task, hostId)
+  if (removed.notices?.length) toast(removed.notices.join('\n'))
   saved.push(...(removed.saved ?? []))
   if (kept) throw new Error(partialRemoval(entry.branch, kept, removed.removedPaths))
 }

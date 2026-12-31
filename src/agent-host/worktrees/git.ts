@@ -26,7 +26,7 @@ import type {
 } from '@shared/git'
 import type { Platform } from '@shared/platform'
 import { HostError, invalidParams, isHostError, notFound } from '../errors'
-import { execBaseEnv, failureText, GIT_TIMEOUT_MS, type Exec, type ExecResult } from '../git/exec'
+import { execBaseEnv, GIT_TIMEOUT_MS, type Exec, type ExecResult } from '../git/exec'
 import { t } from '../i18n'
 import { mapLimit } from '../map-limit'
 import { canonicalizePath, folderName, isAbsolutePath, isInside, pathKey, samePath } from '../paths'
@@ -101,6 +101,7 @@ import { runSetup } from './setup'
 import type { AgentDirCopy } from './agent-copies'
 import {
   computeTaskFolderLayout,
+  ContainerCleanup,
   countContainerExtraFiles,
   formatTooManyReposMessage,
   groupByNestingLayers,
@@ -124,6 +125,8 @@ import {
   requireTaskFolders,
   requireWanted,
 } from './task-removal'
+import { branchRemoval, stashNotices } from './branch-removal'
+import { DraftChecks } from './draft-checks'
 import { countUncommitted, fileNotIn } from './unlisted'
 import { YUYU_HOME_FOLDER } from '@shared/storage'
 import { activeTurnKey, worktreeTurns } from './turns'
@@ -299,6 +302,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
           throw new HostError('conflict', t('worktree.changedSinceInspected'))
         }
       }
+      if (force.length) await drafts.recheck(worktreePath, state)
       requireWanted(options)
       return git(
         repoPath,
@@ -1902,36 +1906,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     return ok(result) && result.stdout.startsWith('160000 ')
   }
 
-  async function countEntries(
-    worktree: string,
-    managedChildPaths?: ReadonlySet<string>,
-  ): Promise<number> {
-    const result = await git(worktree, ['status', '--porcelain=v1', '-z', '--untracked-files=all'])
-    if (!ok(result)) throw gitError('git status', result)
-    const fields = result.stdout.split('\0')
-    let count = 0
-    for (let i = 0; i < fields.length; i++) {
-      const field = fields[i]!
-      if (field === '') continue
-      const isRenameOrCopy = field[0] === 'R' || field[0] === 'C'
-      // Skip unstaged-only submodule dirtiness for child worktrees tracked independently in this
-      // task folder; staged gitlink updates (`field[0] !== ' '`) are still counted.
-      if (
-        managedChildPaths &&
-        managedChildPaths.size > 0 &&
-        field[0] === ' ' &&
-        field[1] === 'M' &&
-        field.length > 3
-      ) {
-        const rel = field.slice(3).replace(/\\/g, '/').replace(/\/+$/, '')
-        if (managedChildPaths.has(platform === 'win32' ? rel.toLowerCase() : rel)) continue
-      }
-      count++
-      // A rename or copy is followed by the path it came from.
-      if (isRenameOrCopy) i++
-    }
-    return count
-  }
+  const drafts = new DraftChecks((cwd, args) => git(cwd, args), platform)
 
   /**
    * How many files are not committed in a worktree's folder that git does not list. One whose
@@ -2209,6 +2184,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     into?: readonly string[],
     id?: string,
     confirmed = false,
+    automaticTask = false,
   ): Promise<WorktreeInspection> {
     const folderThere = await isDirectory(worktreePath)
     const outOfReach = !folderThere && !(await isGoneForSure(worktreePath, container))
@@ -2239,16 +2215,21 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       folderThere && !there && (await isSafeLeftoverDir(repoPath, worktreePath, containerRoot))
     const existsOnDisk = there || leftoverThere
     const head = await branchHead(repoPath, branch)
-    const uncommitted = there
-      ? await countEntries(worktreePath, managedChildPaths)
-      : leftoverThere
+    const changes = !there
+      ? undefined
+      : automaticTask && !managedChildPaths
+        ? await local.taskStatus(worktreePath)
+        : await drafts.inspect(worktreePath, managedChildPaths)
+    const uncommitted =
+      changes?.uncommitted ??
+      (leftoverThere
         ? await countUnlisted(
             repoPath,
             worktreePath,
             head ?? (await resolveCommit(repoPath, baseOid)),
             managedChildPaths,
           )
-        : 0
+        : 0)
     const tips = [...new Set([head, own?.head ?? null])].filter(
       (oid): oid is string => oid !== null,
     )
@@ -2307,7 +2288,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       exists: existsOnDisk,
       branchExists: head !== null,
       head,
-      uncommitted,
+      ...(changes ?? { uncommitted }),
       unpushed,
       merged,
       ...(into && purpose === 'remove'
@@ -2344,6 +2325,8 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     return count === 0 ? null : { count, head: own.head }
   }
 
+  const cleanups = new WeakMap<WorktreeRepositoryInspection[], ContainerCleanup>()
+
   async function inspect(
     projectPath: string,
     record: WorktreeRecord & { [parallelTargets]?: readonly string[] },
@@ -2367,6 +2350,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         record[parallelTargets],
         record.localFilesId,
         options?.confirmed,
+        options?.task && !options.confirmed,
       )
     }
     const containerThere = await isDirectory(record.path)
@@ -2388,13 +2372,18 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
           purpose,
           record[parallelTargets],
           record.localFilesId,
+          options?.confirmed,
+          options?.task && !options.confirmed,
         )
         return { repo: entry.repo, path: entry.path, ...state }
       },
     )
     let extraFiles = 0
+    const canonicalContainer = containerThere
+      ? await canonical(record.path).catch(() => record.path)
+      : record.path
+    const cleanup = new ContainerCleanup(canonicalContainer, record.repositories)
     if (containerThere) {
-      const canonicalContainer = await canonical(record.path).catch(() => record.path)
       const canonicalProjectPath = await canonical(projectPath).catch(() => projectPath)
       const canonicalRepoPaths = await Promise.all(
         record.repositories.map((entry) => canonical(entry.path).catch(() => entry.path)),
@@ -2421,12 +2410,15 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
             }),
           }
       extraFiles = await countContainerExtraFiles({
+        cleanup,
+        discardExtras: options?.confirmed && !options.task,
         containerRoot: canonicalContainer,
         repositoryPaths: canonicalRepoPaths,
         platform,
         ...(sharedRoot === undefined ? {} : { sharedRoot }),
         ...(record.agentCopies ? { agentCopies: record.agentCopies } : {}),
       })
+      if (options) cleanups.set(repoStates, cleanup)
     }
     const existsOnDisk = containerThere || repoStates.some((r) => r.exists)
     const branchExists = repoStates.some((r) => r.branchExists)
@@ -2448,34 +2440,17 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       ...(repoStates.some((r) => r.unlisted) ? { unlisted: true as const } : {}),
       ...(repoStates.some((r) => r.outOfReach) ? { outOfReach: true as const } : {}),
       ...(repoStates.some((r) => r.unreachable) ? { unreachable: true as const } : {}),
+      ...(extraFiles ? { draft: cleanup.token() } : {}),
       repositories: repoStates,
     }
   }
 
-  async function deleteBranchSafely(
-    repoPath: string,
-    branch: string,
-    head: string | null,
-    merged: boolean,
-    discard = false,
-  ): Promise<boolean> {
-    if (head === null) return true
-    const deleted = await git(repoPath, ['branch', '-d', '--', branch])
-    if (ok(deleted)) return true
-    if (!merged && !discard) return false
-    // Another worktree still has it checked out.
-    const listed = await listWorktrees(repoPath)
-    if (listed.some((entry) => entry.branch === branch)) return false
-    // Squash-merged, or work the user threw away: delete only if it still points where it did.
-    const ref = await git(repoPath, ['update-ref', '-d', `refs/heads/${branch}`, head])
-    if (!ok(ref)) {
-      throw new HostError(
-        'conflict',
-        t('worktree.branchDeleteFailed', { branch, reason: failureText(ref) }),
-      )
-    }
-    return true
-  }
+  const deleteBranchSafely = branchRemoval(
+    git,
+    (repo) => listWorktrees(repo, { purpose: 'remove' }),
+    commonDirOf,
+    branchHead,
+  )
 
   /** Remove only this entry. A global prune could take other worktrees on disconnected drives. */
   async function dropEntry(
@@ -2518,24 +2493,35 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       if (!gitDir) throw new HostError('conflict', t('worktree.filesUnknown', { path: target }))
       missing.push(gitDir)
     }
-    let found = await findHiddenWork({
-      ...(review ? { review } : {}),
-      exec,
-      platform,
-      root: state?.exists ? await canonicalOrResolved(folder) : null,
-      missing,
-      own: await Promise.all(
-        seen
-          .filter((entry) => entry.exists)
-          .map(async (entry) => ({
-            path: await canonicalOrResolved(entry.path),
-            listed: !entry.unlisted,
-          })),
-      ),
-      resolve: (folder, named) => canonicalOrResolved(resolveGitPath(folder, named, platform)),
-    })
-    if (state && (record || !options) && (!found || (review && found.reason !== 'unknown'))) {
-      const files = review ?? (options?.task ? new HiddenWorkReview(folder, options.branch) : null)
+    // A task has nowhere to restore a backup. Stop at its first unique ignored file,
+    // before looking through the remaining directories for nested repositories.
+    const firstOnly = !!(options?.task && !review && state && record)
+    const files = review ?? (firstOnly ? new HiddenWorkReview(folder, options.branch) : null)
+    if (firstOnly && files) await local.prepare(projectPath, folder, state, record, files, true)
+    let found =
+      files?.first ??
+      (await findHiddenWork({
+        ...(review ? { review } : {}),
+        exec,
+        platform,
+        root: state?.exists ? await canonicalOrResolved(folder) : null,
+        missing,
+        own: await Promise.all(
+          seen
+            .filter((entry) => entry.exists)
+            .map(async (entry) => ({
+              path: await canonicalOrResolved(entry.path),
+              listed: !entry.unlisted,
+            })),
+        ),
+        resolve: (folder, named) => canonicalOrResolved(resolveGitPath(folder, named, platform)),
+      }))
+    if (
+      !firstOnly &&
+      state &&
+      (record || !options) &&
+      (!found || (review && found.reason !== 'unknown'))
+    ) {
       await local.prepare(projectPath, folder, state, record, files)
       found ??= files?.first ?? null
     }
@@ -2639,15 +2625,18 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       await dropEntry(projectPath, record.path, options, state)
     }
 
-    if (options.branch === 'keep') return { branchDeleted: false, ...saved }
+    const notices = options.task ? await stashNotices(git, [projectPath], record.branch) : undefined
+    if (options.branch === 'keep')
+      return { branchDeleted: false, ...saved, ...(notices?.length ? { notices } : {}) }
     const branchDeleted = await deleteBranchSafely(
       projectPath,
       record.branch,
       state.head,
       state.merged,
       options.branch === 'discard',
+      notices,
     )
-    return { branchDeleted, ...saved }
+    return { branchDeleted, ...saved, ...(notices?.length ? { notices } : {}) }
   }
 
   /**
@@ -2776,18 +2765,29 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       // Keep all branches if even the last step of removing the folder fails.
       if (kept.length === 0) {
         requireWanted(options)
-        await removeContainerSafely(record.path, platform, {
-          retryDelaysMs: removeRetryDelaysMs,
-        })
+        const cleanup = cleanups.get(state.repositories!)
+        // A superproject's checkout can itself be the container Git just removed.
+        if (cleanup && !(await isGoneForSure(record.path))) {
+          await cleanup.finish(record.path, () => requireWanted(options), removeRetryDelaysMs)
+        } else if (!cleanup && (await isDirectory(record.path))) {
+          throw new HostError('conflict', t('worktree.filesUnknown', { path: record.path }))
+        }
       }
     } catch (error) {
       if (!options.task) throw error
       // Git may fail after unlinking. An I/O error alone does not prove absence.
       if (target && (await isGoneForSure(target))) removedPaths.push(target)
-      if (!removedPaths.length) throw error
+      if (!removedPaths.length && state.repositories!.some((part) => part.exists)) throw error
       return interruptedRemoval(error, record.path, state.repositories!, kept, removedPaths, saved)
     }
 
+    const notices = options.task
+      ? await stashNotices(
+          git,
+          going.map((entry) => entry.repo),
+          record.branch,
+        )
+      : undefined
     for (const item of branchesToDelete) {
       const deleted = await deleteBranchSafely(
         item.repo,
@@ -2795,11 +2795,12 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         item.head,
         item.merged,
         options.branch === 'discard',
+        notices,
       )
       if (!deleted) allBranchesDeleted = false
     }
 
-    const told = saved.length > 0 ? { saved } : {}
+    const told = { ...(saved.length > 0 ? { saved } : {}), ...(notices?.length ? { notices } : {}) }
     if (kept.length === 0) return { branchDeleted: allBranchesDeleted, ...told }
     return { branchDeleted: false, kept, ...told, ...(removedPaths.length ? { removedPaths } : {}) }
   }

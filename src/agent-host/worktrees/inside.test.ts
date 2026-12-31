@@ -259,11 +259,12 @@ const DROP_PART: [string, (at: string) => Promise<void> | void][] = [
 ]
 
 /** Pushes a commit from a clone outside of the worktree. */
-async function pushFromElsewhere(work: Work, to: string): Promise<void> {
+async function pushFromElsewhere(work: Work, to: string, publish = false): Promise<void> {
   const folder = path.join(dir, `beside-${made}`)
   git(dir, 'clone', '-q', work.origin, folder)
   await commit(folder, 'new.txt')
   git(folder, 'push', '-q', to, 'main')
+  if (publish) git(folder, 'push', '-q', 'origin', 'main')
 }
 
 /** A commit that the remote has on none of its branches. */
@@ -484,6 +485,16 @@ const ONLY_HERE: [string, WorktreeUnsettled, Put][] = [
     },
   ],
   [
+    'a mirror whose only push cannot be verified at the upstream',
+    'unpushed',
+    async (work) => {
+      const mirror = clone(work, 'copy.git', '--mirror')
+      await pushFromElsewhere(work, mirror)
+      git(mirror, 'pack-refs', '--all')
+      return mirror
+    },
+  ],
+  [
     'a bare repository that others push to',
     'unpushed',
     async (work) => {
@@ -541,12 +552,12 @@ const ONLY_HERE: [string, WorktreeUnsettled, Put][] = [
 
 /** What can go along with the worktree. */
 const ELSEWHERE_TOO: [string, Put][] = [
-  // A mirror refresh replaces its refs, even a local-only push. Packing the refs changes nothing.
+  // A mirror refresh can recover a published push, including packed refs.
   [
     'a mirror that others push to',
     async (work) => {
       const mirror = clone(work, 'copy.git', '--mirror')
-      await pushFromElsewhere(work, mirror)
+      await pushFromElsewhere(work, mirror, true)
       return mirror
     },
   ],
@@ -554,7 +565,7 @@ const ELSEWHERE_TOO: [string, Put][] = [
     'such a mirror that git packed since',
     async (work) => {
       const mirror = clone(work, 'copy.git', '--mirror')
-      await pushFromElsewhere(work, mirror)
+      await pushFromElsewhere(work, mirror, true)
       git(mirror, 'pack-refs', '--all')
       return mirror
     },
@@ -609,6 +620,29 @@ async function discard({ manager, project, record }: Work) {
     expected: await manager.inspect(project, record),
   })
 }
+
+it('keeps the last commit shared only with a doomed mirror', async () => {
+  const work = await makeWork(['app'])
+  const mirror = clone(work, 'cache.git', '--mirror')
+  const checkout = path.join(work.inside, 'checkout')
+  git(work.inside, 'clone', '-q', mirror, checkout)
+  await commit(checkout, 'offline')
+  git(checkout, 'push', '-q', 'origin', 'main')
+  const oid = commitAt(checkout)!
+  expect(hasCommit(work.origin, oid)).toBe(false)
+  await expect(cleanUp(work)).rejects.toMatchObject({ found: { reason: 'unpushed' } })
+  expect(hasCommit(mirror, oid)).toBe(true)
+})
+
+it('keeps a whole ignored folder inside a nested checkout', async () => {
+  const work = await makeWork(['app'])
+  const checkout = clone(work, 'nested')
+  await mkdir(path.join(checkout, '.inside'))
+  const file = path.join(checkout, '.inside', '.env')
+  await writeFile(file, 'private')
+  await expect(cleanUp(work)).rejects.toMatchObject({ found: { reason: 'uncommitted' } })
+  expect(await readFile(file, 'utf8')).toBe('private')
+})
 
 it('keeps a nested checkout with its own ignored environment file', async () => {
   const work = await makeWork(['app'])
@@ -1745,6 +1779,49 @@ describe('local file retention', () => {
     expect(git(at, 'branch', '--show-current')).toBe(record.branch)
   })
 
+  it.skipIf(NO_RIGHTS)('names an unreadable file in an ignored folder and keeps it', async () => {
+    const { manager, project, record, at } = await setup()
+    const file = path.join(at, '.inside', 'private')
+    await writeFile(file, 'local', { mode: 0 })
+    const removal = taskWorktreeRemoval(manager, {
+      worktreeUsers: () => [],
+      usersBesideTask: () => [],
+      closeUsers: async () => {},
+    })
+    expect(
+      await removal.remove({ projectPath: project, record, into: [] }, 'delete'),
+    ).toMatchObject({
+      removed: false,
+      kept: [{ message: expect.stringContaining(file) }],
+    })
+    await chmod(file, 0o600)
+    expect(await readFile(file, 'utf8')).toBe('local')
+  })
+
+  it('keeps a whole ignored folder in a legacy checkout until the project has a copy', async () => {
+    const { manager, project, record, at } = await setup()
+    delete record.localFilesId
+    git(project, 'worktree', 'remove', at)
+    git(project, 'worktree', 'add', '-q', at, record.branch)
+    await mkdir(path.join(at, '.inside'))
+    const file = path.join(at, '.inside', '.env')
+    await writeFile(file, 'local')
+    const removal = taskWorktreeRemoval(manager, {
+      worktreeUsers: () => [],
+      usersBesideTask: () => [],
+      closeUsers: async () => {},
+    })
+    const target = { projectPath: project, record, into: [] }
+    expect(await removal.remove(target, 'delete')).toMatchObject({
+      removed: false,
+      kept: [{ message: expect.stringContaining('.env') }],
+    })
+    expect(await readFile(file, 'utf8')).toBe('local')
+    await mkdir(path.join(project, '.inside'))
+    await writeFile(path.join(project, '.inside', '.env'), 'local')
+    expect(await removal.remove(target, 'delete')).toMatchObject({ removed: true })
+  })
+
   it('keeps a unique ignored draft in a completed task without a restore target', async () => {
     const { manager, project, record, at } = await setup()
     const file = path.join(at, '.env')
@@ -1883,7 +1960,16 @@ describe('local file retention', () => {
   it('skips identical files, ignored directories, system files and links', async () => {
     const { project, at, files, remove } = await setup()
     for (const base of [project, at]) await writeFile(path.join(base, '.env'), 'same')
-    for (const name of ['node_modules', 'dist']) {
+    for (const name of [
+      'node_modules',
+      'dist',
+      'build',
+      'target',
+      '.gradle',
+      'DerivedData',
+      '.venv',
+    ]) {
+      await appendFile(path.join(project, '.git/info/exclude'), name + '/\n')
       await mkdir(path.join(at, name))
       await writeFile(path.join(at, name, 'output'), 'generated')
     }

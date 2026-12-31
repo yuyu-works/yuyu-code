@@ -23,7 +23,7 @@ const MAIN = 'main'
 const LOOKS_AT_ONCE = 4
 
 /** What became of a worktree that was to be removed. */
-export type BranchRemoval =
+export type BranchRemoval = { notices?: string[] } & (
   | { removed: true; saved?: WorktreeSavedCommits[] }
   /** `saved`: of the repositories of it that did go. */
   | {
@@ -32,6 +32,7 @@ export type BranchRemoval =
       removedPaths?: string[]
       saved?: WorktreeSavedCommits[]
     }
+)
 
 /** A branch's worktree, and the task's other branches its work may have been merged into. */
 export interface BranchWorktree {
@@ -126,7 +127,10 @@ export function taskWorktreeRemoval(
           ...(expected ? { confirmed: true as const, fromClient: true as const } : {}),
           ...(stillWanted ? { stillWanted } : {}),
         })
-        const told = result.saved ? { saved: result.saved } : {}
+        const told = {
+          ...(result.saved ? { saved: result.saved } : {}),
+          ...(result.notices ? { notices: result.notices } : {}),
+        }
         if (result.kept && result.kept.length > 0) {
           const holds = worktreeHolds(projectPath, record, state)
           const kept = result.kept.map(
@@ -326,6 +330,7 @@ export class BranchWorktrees {
 
   /** True when the record is to be saved. */
   private settle(lane: LaneRecord, result: BranchRemoval): boolean {
+    if (result.notices?.length) lane.cleanupNotices = result.notices
     if (result.removed) {
       lane.state = 'removed'
       delete lane.kept

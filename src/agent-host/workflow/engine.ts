@@ -7277,10 +7277,15 @@ export class TaskEngine implements TaskSessionHooks {
     expected: WorktreeInspection,
   ): Promise<TaskWorktreeRemoved> {
     const task = this.task(taskId)
+    // Older mobile clients require a view even when the task disappears during removal.
+    const before = this.view(task)
     const result = await this.branches.removeKept(task, lane, expected)
     if (!result) throw new HostError('conflict', t('worktree.changedSinceInspected'))
+    const taskRemoved = this.tasks.get(taskId) !== task
     return {
-      task: this.view(task),
+      task: taskRemoved ? before : this.view(task),
+      ...(taskRemoved ? { taskRemoved: true as const } : {}),
+      ...(result.notices ? { notices: result.notices } : {}),
       ...(result.removed ? {} : { kept: result.kept }),
       ...(!result.removed && result.removedPaths ? { removedPaths: result.removedPaths } : {}),
       ...(result.saved ? { saved: result.saved } : {}),

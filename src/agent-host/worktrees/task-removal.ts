@@ -81,7 +81,6 @@ export async function requireOriginalCheckout(
   const info = await lstat(folder)
   if (info.isDirectory() || (confirmed && info.isSymbolicLink())) {
     const name = marker(id)
-    if (!name && current === branch && info.isDirectory()) return
     const linked = await verifyWorktreeDotGit(folder, platform)
     if (linked.ok) {
       const p = platform === 'win32' ? path.win32 : path.posix
@@ -90,15 +89,29 @@ export async function requireOriginalCheckout(
         if (file?.isFile()) return
         throw new HostError('conflict', t('worktree.notOfProject'))
       }
-      if (info.isSymbolicLink()) {
-        const back = await readFile(p.join(linked.gitDir, 'gitdir'), 'utf8').catch(() => '')
-        if (!samePath(p.resolve(linked.gitDir, back.trim()), p.join(folder, '.git'), platform)) {
-          throw new HostError('conflict', t('worktree.notOfProject'))
-        }
-        if (current === branch) return
+      const back = await readFile(p.join(linked.gitDir, 'gitdir'), 'utf8').catch(() => '')
+      if (!samePath(p.resolve(linked.gitDir, back.trim()), p.join(folder, '.git'), platform)) {
+        throw new HostError('conflict', t('worktree.notOfProject'))
       }
+      if (current === branch) return
       const moves = await readRefLog(p.join(linked.gitDir, 'logs', 'HEAD'))
       if (moves?.some((move) => move.why.startsWith(`checkout: moving from ${branch} to `))) return
+      // Renaming the checked out branch does not produce a checkout entry.
+      let renamed = branch
+      for (let i = 0; moves && i < moves.length; i++) {
+        const { why, from, to } = moves[i]!
+        if (why.startsWith('checkout: ')) break
+        const change = /^Branch: renamed refs\/heads\/(.+) to refs\/heads\/(.+)$/i.exec(why)
+        if (!change) continue
+        if (change[1] !== renamed) break
+        // Some Git versions log the deletion and creation separately.
+        if (/^0+$/.test(to)) {
+          const next = moves[++i]
+          if (!next || next.why !== why || next.from || next.to !== from) break
+        } else if (from !== to) break
+        renamed = change[2]!
+      }
+      if (renamed === current) return
     }
   }
   throw new HostError('conflict', t('worktree.notOfProject'))

@@ -23,6 +23,8 @@ import { syncHostPlatforms } from '@renderer/stores/host-platforms'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useGitStore } from '@renderer/stores/git'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { useTasksStore } from '@renderer/stores/tasks'
+import { removeLeft } from '@renderer/features/tasks/left-worktrees'
 import { seedStores, settle } from './fixtures'
 
 const TREE = '/Users/me/.kettu/worktrees/topic'
@@ -190,6 +192,31 @@ describe('cancelling a hidden work warning', () => {
     expect(calls).toEqual([['worktrees.remove', undefined, '']])
     expect(page.queryAllByRole('alert')).toHaveLength(0)
     expect(remove().disabled).toBe(false)
+  })
+
+  it('ignores a late cleanup view after a task removal event', async () => {
+    const task = tasks[0]!
+    const api = window.kettu as unknown as Record<string, unknown>
+    api.agents = {
+      request: async () => {
+        useTasksStore.getState().removed(task.id)
+        return { task }
+      },
+    }
+    await removeLeft(
+      {
+        task,
+        lane: 'own',
+        path: TREE,
+        branch: 'own',
+        holds: [],
+        hostId: null,
+        state: inspected({}),
+      },
+      [],
+    )
+    expect(useTasksStore.getState().views[task.id]).toBeUndefined()
+    expect(useTasksStore.getState().summaries[task.id]).toBeUndefined()
   })
 
   it('stops before deleting the current task and retains only pending tasks', async () => {

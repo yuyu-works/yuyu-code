@@ -1,5 +1,5 @@
 // What goes with a worktree's folder that `git status` there does not show: changes git was told to
-// pass over, and repositories in folders it ignores. Every folder is opened to find them,
+// pass over, and repositories outside disposable build and dependency directories,
 // so look only on removal, just before anything is deleted.
 //
 // Whoever could write to the folder, such as an agent in a sandbox, also wrote the configuration of
@@ -7,13 +7,19 @@
 
 import { createHmac, randomBytes } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { lstat, readdir, readlink } from 'node:fs/promises'
+import { lstat, readdir, readlink, realpath } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
 import { devNull } from 'node:os'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import { HostError } from '../errors'
 import { commandFailureText, type Exec, type ExecResult } from '../git/exec'
-import { completeIgnoredList, ignoredFiles } from '../git/ignored-files'
+import {
+  completeIgnoredList,
+  generatedDirectory,
+  ignoredFileInfo,
+  ignoredPaths,
+} from '../git/ignored-files'
 import { isInside, pathKey, samePath } from '../paths'
 import type { HiddenWork, RemoveWorktreeOptions, WorktreeUnsettled } from './api'
 import { readRefLog } from './ref-log'
@@ -211,7 +217,8 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
       review.record([status.join('\0'), await ask(folder, 'ls-files', '--stage', '-z')])
       for (const entry of status) await review.file(folder, entry.slice(3))
     }
-    for (const file of await ignoredFiles(folder, ignored)) {
+    for await (const file of ignoredPaths(folder, ignored)) {
+      if (!(await ignoredFileInfo(folder, file))) continue
       if (!review) return 'uncommitted'
       await review.file(folder, file)
     }
@@ -294,14 +301,18 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
       // Require an unambiguous value, including for the checkout's origin.
       values.set(key, split < 0 || values.has(key) ? '' : entry.slice(split + 1))
     }
+    let upstream: string | undefined
     const mirror =
       !names.includes('worktrees') &&
       values.get('core.bare') === 'true' &&
       [...values].some(([key, value]) => {
         const remote = /^(remote\..+)\.mirror$/.exec(key)?.[1]
-        return remote && value === 'true' && values.get(`${remote}.fetch`) === '+refs/*:refs/*'
+        if (!remote || value !== 'true' || values.get(remote + '.fetch') !== '+refs/*:refs/*')
+          return false
+        upstream = values.get(remote + '.url')
+        return true
       })
-    return { mirror, origin: values.get('remote.origin.url') }
+    return { mirror, upstream, origin: values.get('remote.origin.url') }
   }
 
   /** An ambiguous or dependent mirror cannot vouch for the checkout's reflog. */
@@ -311,6 +322,7 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
     origin: string,
   ): Promise<string | typeof untrusted | null> => {
     if (!root || origin !== origin.trim() || /^[\\/]{2}/.test(origin)) return null
+    if (origin.startsWith('file://')) origin = fileURLToPath(origin)
     if (!p.isAbsolute(origin) && origin.includes(':')) return null
     // Resolving "link/.." lexically can name a different mirror. Leading parents are
     // relative to the checkout's real folder and need no such cancellation.
@@ -330,18 +342,43 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
     return dir
   }
 
-  /** Check objects in one batch, including detached commits and those left only in a reflog. */
-  const missingFromMirror = async (gitDir: string, source: string): Promise<boolean> => {
+  // A local mirror and its clients can disappear together. Only commits reachable
+  // from independent refs in its upstream will survive a fresh clone.
+  const published = new Map<string, Set<string>>()
+  const missingUpstream = async (
+    gitDir: string,
+    source: string,
+    url?: string,
+  ): Promise<boolean> => {
     const commits = await askGitDir(gitDir, 'rev-list', '--all', '--reflog', '--')
     if (review) review.record([gitDir, commits])
-    const check = '--batch-check=%(objectname) %(objecttype)'
-    const copies = await git(
-      source,
-      ['--git-dir=.', '--work-tree=.', 'cat-file', check, '--buffer'],
-      commits,
-    )
-    // A missing object produces an "<id> missing" line instead of "<id> commit".
-    return copies !== commits.replaceAll('\n', ' commit\n')
+    if (!commits) return false
+    if (!root || !url) return true
+    const local = url.startsWith('file://') ? fileURLToPath(url) : url
+    if (!p.isAbsolute(local) || /^[\\/]{2}/.test(local) || local.split(/[\\/]/).includes('..'))
+      return true
+    let known = published.get(source)
+    if (!known) {
+      const folder = await realpath(local)
+      if (samePath(folder, root, platform) || isInside(folder, root, platform)) return true
+      const dotGit = p.join(folder, '.git')
+      const checkout = await lstat(dotGit).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return null
+        throw error
+      })
+      if (checkout && !checkout.isDirectory()) return true
+      const dir = checkout ? dotGit : folder
+      const objects = p.join(dir, 'objects')
+      if (!(await lstat(objects)).isDirectory()) return true
+      for (const file of ['alternates', 'http-alternates']) {
+        if (await lstat(p.join(objects, 'info', file)).catch(({ code }) => code !== 'ENOENT'))
+          return true
+      }
+      const refs = await askGitDir(dir, 'rev-list', '--branches', '--tags', '--')
+      known = new Set(refs.split('\n'))
+      published.set(source, known)
+    }
+    return commits.split('\n').some((oid) => oid && !known.has(oid))
   }
 
   /** Whether a repository that goes along has commits that no remote of it is known to have. */
@@ -352,11 +389,19 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
     if (!module && (await isTracked(gitDir))) return false
     const checkout = isDotGit(p.basename(gitDir))
     if (!module && root && isInside(gitDir, root, platform) && !entries.includes('commondir')) {
-      const { mirror, origin } = await cacheConfig(gitDir, entries)
-      if (mirror) return false
+      const { mirror, upstream, origin } = await cacheConfig(gitDir, entries)
+      if (mirror) return missingUpstream(gitDir, gitDir, upstream)
       if (origin && checkout) {
         const source = await localMirror(p.dirname(gitDir), origin)
-        if (source && source !== untrusted) return missingFromMirror(gitDir, source)
+        if (source === untrusted) {
+          if (review)
+            review.record([gitDir, await askGitDir(gitDir, 'rev-list', '--all', '--reflog', '--')])
+          return true
+        }
+        if (source) {
+          const config = await cacheConfig(source, await readdir(source))
+          return missingUpstream(gitDir, source, config.upstream)
+        }
       }
     }
     const known = await remoteBranches((...args) => askGitDir(gitDir, ...args))
@@ -442,7 +487,9 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
         if (modules && entry.name === 'modules' && !entry.isDirectory()) {
           return { path: folder, reason: 'unknown' }
         }
-        if (entry.isDirectory()) inside.push(p.join(folder, entry.name))
+        if (entry.isDirectory() && (modules || !generatedDirectory(entry.name))) {
+          inside.push(p.join(folder, entry.name))
+        }
       }
     } catch (error) {
       return { path: folder, reason: 'unknown', cause: messageOf(error) }
