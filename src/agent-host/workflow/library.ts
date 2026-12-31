@@ -1669,7 +1669,8 @@ export class WorkflowLibrary {
         workflow: read.workflow,
         problems: read.problems,
         info,
-        hash: createHash('sha256').update(bytes).digest('hex'),
+        // Approved copies round-trip as text. Only broken files need a byte-exact deletion check.
+        hash: read.workflow ? workflowHash(text) : createHash('sha256').update(bytes).digest('hex'),
         mtimeMs: Number.isFinite(info.mtimeMs) ? info.mtimeMs : null,
       }
     }

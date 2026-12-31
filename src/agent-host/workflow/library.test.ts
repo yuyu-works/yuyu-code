@@ -1013,6 +1013,21 @@ describe('WorkflowLibrary removing a broken displayed workflow file', () => {
     },
   )
 
+  it('reads the approved copy of a valid workflow with malformed UTF-8 in a comment', async () => {
+    const { dir, library } = await makeLibrary(tempDir())
+    mkdirSync(dir, { recursive: true })
+    const file = path.join(dir, 'pair.yaml')
+    const bytes = Buffer.concat([Buffer.from(VALID_WORKFLOW('Pair') + '# '), Buffer.from([255])])
+    writeFileSync(file, bytes)
+    const { entry } = await library.read('pair')
+    await library.approve('pair', entry.hash)
+    writeFileSync(file, VALID_WORKFLOW('Edited'))
+    const changed = await library.read('pair')
+    expect(changed.entry.approval).toBe('changed')
+    expect(changed.approved?.text).toBe(bytes.toString('utf8'))
+    expect(changed.approved?.workflow?.name).toBe('Pair')
+  })
+
   it('rejects different malformed UTF-8 bytes with identical decoded text', async () => {
     const { dir, library } = await makeLibrary(tempDir())
     mkdirSync(dir, { recursive: true })
