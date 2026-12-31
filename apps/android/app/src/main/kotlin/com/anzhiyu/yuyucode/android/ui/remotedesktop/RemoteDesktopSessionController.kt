@@ -247,6 +247,8 @@ internal class RemoteDesktopSessionController(
         )
     }
 
+    val clipboardAccess = RemoteDesktopClipboardAccess { clipboard?.interrupt() }
+
     private var lastKeyframeReqAtMs: Long? = null
     private var pictureGeneration: Long = 0L
     private var lastVideoSeq: UInt? = null
@@ -578,7 +580,7 @@ internal class RemoteDesktopSessionController(
         val state = _uiState.value
         val session = binarySession ?: return false
         return !stopped && !pausedByLifecycle && !session.isClosed && state.viewerId == session.viewerId &&
-            state.sharesClipboard && state.canControl &&
+            clipboardAccess.allowed && state.sharesClipboard && state.canControl &&
             (state.activeController == null || state.activeController.viewerId == state.viewerId)
     }
 

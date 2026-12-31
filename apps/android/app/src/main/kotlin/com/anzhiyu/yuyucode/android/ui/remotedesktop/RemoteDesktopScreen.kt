@@ -205,7 +205,6 @@ fun RemoteDesktopScreen(
     var touchMode by remember(host.id) { mutableStateOf(prefs.touchMode) }
     var pointerSpeed by remember(host.id) { mutableFloatStateOf(prefs.pointerSpeed) }
     var mouseKeysShown by remember(host.id, touchMode) { mutableStateOf(prefs.mouseKeysShown(touchMode)) }
-    var localTouchLocked by remember(host.id) { mutableStateOf(false) }
     var showsLatency by remember(host.id) { mutableStateOf(prefs.showsLatency) }
     var panelOpen by remember(host.id) { mutableStateOf(false) }
     var keyboardOpen by remember(host.id) { mutableStateOf(false) }
@@ -247,6 +246,7 @@ fun RemoteDesktopScreen(
     val session by controller.uiState.collectAsState()
     val zoomed by remember(host.id) { derivedStateOf { viewport.zoom > ZOOMED } }
 
+    val localTouchLocked = controller.clipboardAccess.viewOnly
     val canControl = session.canControl && !localTouchLocked
     val otherController = session.activeController?.deviceName?.takeIf { it.isNotBlank() }
 
@@ -713,18 +713,9 @@ fun RemoteDesktopScreen(
                         }
                     },
                     onTogglePrivacy = controller::togglePrivacy,
-                    onToggleViewOnly = {
-                        val watching = session.mode == RemoteDesktopMode.VIEW
-                        if (watching && otherController != null && !localTouchLocked) {
-                            sayWhyNoControl()
-                        } else {
-                            localTouchLocked = !localTouchLocked && !watching
-                            haptics.toggle(localTouchLocked)
-                            if (watching && otherController == null) controller.requestControl()
-                        }
-                    },
+                    onToggleViewOnly = { controller.onToggleViewOnly(::sayWhyNoControl, haptics::toggle) },
                     onTakeOver = {
-                        localTouchLocked = false
+                        controller.clipboardAccess.setLocalViewOnly(false)
                         if (otherController != null) controller.takeOver() else controller.requestControl()
                     },
                     onSound = sound::toggle,

@@ -167,7 +167,11 @@ class MuxStream internal constructor(
                 val reserved = reserveSendCredit(desired, minimum)
                 if (frame != null) {
                     try {
-                        if (!frame.permitted()) throw CancellationException("Frame withdrawn")
+                        if (!frame.permitted()) {
+                            applyRemoteCredit(reserved)
+                            frame.written.cancel()
+                            return
+                        }
                         currentCoroutineContext().ensureActive()
                     } catch (error: Throwable) {
                         applyRemoteCredit(reserved)

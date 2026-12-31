@@ -1,6 +1,9 @@
 package com.anzhiyu.yuyucode.kit.model
 
+import com.anzhiyu.yuyucode.kit.remote.MuxStream
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -36,6 +39,9 @@ data class RemoteDesktopClipboardPart(
     /** The user pasted here: the computer is to paste the text as well. */
     val paste: Boolean = false,
 ) {
+    // Local only. A queued text must still belong to the same sharing interval at handoff.
+    internal var delivery: MuxStream.Frame? = null
+
     fun toJson(): JsonObject = buildJsonObject {
         put("type", "clipboard")
         put("id", id)
@@ -120,6 +126,10 @@ class RemoteDesktopClipboardShare(
 ) {
     enum class Notice { TOO_LONG, NOT_TAKEN, IMAGE_LARGE, IMAGE_STORED, IMAGE_FAILED }
 
+    private val owner = scope?.coroutineContext?.minusKey(Job)
+    private var interval = 0L
+    private var pendingText: MuxStream.Frame? = null
+
     private val images = scope?.let {
         RemoteDesktopClipTransfer(it, phone, { !screenLocked && active() }, say, progress) { stamp ->
             clearComing()
@@ -140,6 +150,9 @@ class RemoteDesktopClipboardShare(
     fun cancelImage() { images?.cancel() }
 
     fun interrupt() {
+        interval++
+        pendingText?.let { if (!it.written.isCompleted || it.written.isCancelled) both = null }
+        pendingText = null
         cancelImage()
         clearComing()
     }
@@ -210,7 +223,20 @@ class RemoteDesktopClipboardShare(
             for (piece in piecesOf(held.text, TYPED_CHARS)) input(RemoteDesktopInputEvent.Text(piece))
         } else {
             both = stamp
-            for (part in RemoteDesktopClipboardPart.of(nextId++, held.text, paste = true)) send(part)
+            val started = interval
+            for (part in RemoteDesktopClipboardPart.of(nextId++, held.text, paste = true)) {
+                if (owner != null) {
+                    // Never cut an already started control message in half.
+                    var writing = false
+                    part.delivery = MuxStream.Frame {
+                        writing || withContext(owner) {
+                            (interval == started && !screenLocked && active()).also { writing = it }
+                        }
+                    }
+                    pendingText = part.delivery
+                }
+                send(part)
+            }
         }
         return true
     }

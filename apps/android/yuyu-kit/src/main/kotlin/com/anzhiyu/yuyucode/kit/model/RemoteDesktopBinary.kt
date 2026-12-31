@@ -1441,7 +1441,8 @@ class RemoteDesktopBinarySession internal constructor(
             val encoded = runCatching { RemoteDesktopBinaryCodec.encodeControlMessage(message.toJson()) }.getOrNull()
                 ?: continue
             try {
-                stream.write(encoded)
+                val delivery = (message as? RemoteDesktopViewerToHostControl.Clipboard)?.part?.delivery
+                stream.write(encoded, delivery)
                 if (message is RemoteDesktopViewerToHostControl.ClipboardTarget) message.written.complete(Unit)
             } catch (_: Throwable) {
                 return
