@@ -41,35 +41,79 @@ import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
+import com.anzhiyu.yuyucode.android.ui.requests.PermissionRequestPresentation
 import com.anzhiyu.yuyucode.android.ui.requests.buildPermissionRequestPresentation
+import com.anzhiyu.yuyucode.android.ui.session.approvalTitle
+import com.anzhiyu.yuyucode.kit.model.SessionOrigin
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.PermissionRisk
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
 import com.anzhiyu.yuyucode.kit.yuyu.asksForAccess
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 internal data class OverviewAnswerChoices(
     val request: ThreadRequest.Permission,
     val allow: String,
     val deny: String,
+    val card: PermissionRequestPresentation,
 )
 
+private fun hasLineControl(text: String) =
+    text.any { it.isISOControl() || it == '\u2028' || it == '\u2029' }
+
 private fun fitsOverviewLine(text: String): Boolean {
-    if (text.isBlank() || text.contains(" ".repeat(16))) return false
+    if (hasLineControl(text) || text.isBlank() || text.contains(" ".repeat(16))) return false
     var width = 0
     var index = 0
     while (index < text.length) {
         val cp = text.codePointAt(index)
         index += Character.charCount(cp)
-        if (Character.isISOControl(cp) || Character.getType(cp) == Character.FORMAT.toInt()) return false
-        width += when (cp) {
-            in 0x1100..0x115f, in 0x2e80..0xa4cf, in 0xa960..0xa97f, in 0xac00..0xd7a3,
-            in 0xf900..0xfaff, in 0xfe10..0xfe19, in 0xfe30..0xfe6f, in 0xff01..0xff60,
-            in 0xffe0..0xffe6, in 0x16fe0..0x18dff, in 0x1aff0..0x1b2ff, in 0x1f000..0x3fffd -> 2
-            else -> 1
-        }
+        if (Character.getType(cp) == Character.FORMAT.toInt()) return false
+        width += if (cp in 0x20..0x7e || cp in 0xa0..0x24f) 1 else 2
         if (width > 60) return false
     }
     return true
+}
+
+// Check the shape before decoding. A JSON object decoder alone keeps the last duplicate key.
+private val readPathOnly = Regex(""" *\{ *"file_path" *: *"(?:[^"\\]++|\\.)*+" *\} *""")
+
+private fun repeatsReadPath(raw: String, path: String): Boolean {
+    if (!readPathOnly.matches(raw)) return false
+    val fields = try {
+        Json.parseToJsonElement(raw) as? JsonObject
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+    return fields?.get("file_path") == JsonPrimitive(path)
+}
+
+private val legacySearchTitles = listOf(Regex("Search for '(.+)' in (.+)"), Regex("在 (.+) 里搜索 '(.+)'"))
+
+private fun overviewAnswerCard(request: ThreadRequest.Permission): PermissionRequestPresentation? {
+    val tool = request.tool
+    val raw = tool.rawInput
+    if ((raw != null && hasLineControl(raw)) || tool.locations.any { hasLineControl(it.path) }) return null
+    val card = buildPermissionRequestPresentation(request)
+    if (tool.toolKind == ToolEntry.Kind.SEARCH && raw.isNullOrBlank()) {
+        // Older Codex hosts supplied the query and scope only in the original title.
+        val title = tool.title
+        val shown = tool.approvalTitle()
+        if (raw != null || tool.locations.isNotEmpty() || !fitsOverviewLine(title) ||
+            title.contains('…') || title.contains("...") || title != shown
+        ) return null
+        val search = legacySearchTitles.firstNotNullOfOrNull { it.matchEntire(title) } ?: return null
+        if (search.groupValues.drop(1).any { it.isBlank() }) return null
+        return card.copy(toolName = shown, toolLineForLayout = title, agentWords = emptyList())
+    }
+    if (tool.toolKind == ToolEntry.Kind.READ && raw != null && tool.locations.isNotEmpty()) {
+        val path = tool.locations.singleOrNull()?.path ?: return null
+        if (!repeatsReadPath(raw, path)) return null
+        return card.copy(inputText = null)
+    }
+    return card
 }
 
 /** Only the Overview menu and its confirmation use these stricter limits. */
@@ -77,11 +121,8 @@ internal fun overviewAnswerChoices(entry: WaitingRequestEntry, filter: String?):
     if (entry.sessionId.isNullOrBlank() || (filter != null && entry.host.id != filter) ||
         entry.hostState.linkVisual != HostLinkVisual.Online
     ) return null
-    when (val kind = entry.needItem.kind) {
-        is NeedItem.Kind.Session -> if (kind.summary.isBotWork || kind.summary.isBotMain || kind.summary.bot != null) return null
-        is NeedItem.Kind.Run -> if (!kind.routine.botId.isNullOrEmpty()) return null
-        else -> return null
-    }
+    val session = (entry.needItem.kind as? NeedItem.Kind.Session)?.summary ?: return null
+    if (session.origin == SessionOrigin.ROUTINE || session.isBotWork || session.isBotMain || session.bot != null) return null
     val request = entry.request as? ThreadRequest.Permission ?: return null
     val tool = request.tool
     val permission = request.permission
@@ -94,7 +135,7 @@ internal fun overviewAnswerChoices(entry: WaitingRequestEntry, filter: String?):
         (permission.risk != null && permission.risk != PermissionRisk.SAFE) || tool.asksForAccess ||
         permission.options.distinctBy { it.id }.size != permission.options.size
     ) return null
-    val card = buildPermissionRequestPresentation(request)
+    val card = overviewAnswerCard(request) ?: return null
     val line = card.targetText ?: card.toolLineForLayout ?: card.line
     if (!card.fitsOneLine || card.omittedInput != null || !fitsOverviewLine(line)) return null
     if (permission.risk == null) {
@@ -106,11 +147,12 @@ internal fun overviewAnswerChoices(entry: WaitingRequestEntry, filter: String?):
     }
     val allow = batchPermissionOptionId(permission, true) ?: return null
     val deny = batchPermissionOptionId(permission, false) ?: return null
-    return OverviewAnswerChoices(request, allow, deny)
+    return OverviewAnswerChoices(request, allow, deny, card)
 }
 
 internal class OverviewAnswerBatch private constructor(
     val rows: List<WaitingRequestEntry>,
+    val cards: Map<String, PermissionRequestPresentation>,
     private val targets: Map<String, BatchPermissionTarget>,
 ) {
     companion object {
@@ -121,12 +163,14 @@ internal class OverviewAnswerBatch private constructor(
             connection: (HostModel) -> Any?,
             answerer: (HostModel) -> RequestAnswerer = { it.answers },
         ): OverviewAnswerBatch? {
+            val cards = mutableMapOf<String, PermissionRequestPresentation>()
             val targets = linkedMapOf<String, BatchPermissionTarget>()
             val rows = scopeWaitingEntries(entries, filter).filter { entry ->
                 val session = entry.sessionId ?: return@filter false
                 val choices = overviewAnswerChoices(entry, filter) ?: return@filter false
                 val link = connection(entry.host) ?: return@filter false
                 if (entry.id in targets) return@filter false
+                cards[entry.id] = choices.card
                 targets[entry.id] = BatchPermissionTarget(
                     entry.id, session, choices.request, answerer(entry.host),
                     connected = { connection(entry.host) === link },
@@ -138,7 +182,7 @@ internal class OverviewAnswerBatch private constructor(
                 )
                 true
             }
-            return if (rows.size >= 2) OverviewAnswerBatch(rows, targets) else null
+            return if (rows.size >= 2) OverviewAnswerBatch(rows, cards, targets) else null
         }
     }
 
@@ -242,7 +286,7 @@ internal fun OverviewAnswerPage(page: OverviewAnswerBatch, submit: () -> Unit, c
                 val checked = entry.id in page.selected
                 val shape = RoundedCornerShape(15.dp)
                 var expanded by remember { mutableStateOf(false) }
-                val card = buildPermissionRequestPresentation(entry.request as ThreadRequest.Permission)
+                val card = page.cards.getValue(entry.id)
                 val lines = if (expanded) Int.MAX_VALUE else 2
                 Row(
                     Modifier.fillMaxWidth().clip(shape).background(colors.card).border(0.5.dp, colors.line, shape)

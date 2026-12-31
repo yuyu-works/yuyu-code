@@ -1380,7 +1380,10 @@ internal suspend fun executeBatchPermissionAnswers(
     val gone = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     val pending = mutableListOf<CompletableDeferred<String?>>()
     for (target in targets) {
-        if (allow && (target.request.tool.commandInput != null || target.request.tool.rawInput != null) &&
+        // Overview validates its own one-line presentation, including repeated Read paths.
+        if (target.stillEligible != null) {
+            if (!target.stillEligible.invoke(target.request)) continue
+        } else if (allow && (target.request.tool.commandInput != null || target.request.tool.rawInput != null) &&
             !buildPermissionRequestPresentation(target.request).fitsOneLine
         ) continue
         val (decision, payload) = batchPermissionAnswerSpec(target.request.permission, allow = allow) ?: continue

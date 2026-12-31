@@ -205,9 +205,10 @@
     },
     "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/overview/OverviewAnswerPage.kt": {
       "reads": {
-        "entry.request": 2
+        "entry.request": 1,
+        "tool.title": 1
       },
-      "reason": "Select permission requests and show their headlines with buildPermissionRequestPresentation, which uses the shared approvalTitle formatter."
+      "reason": "Select permission requests and measure the original legacy search title. Display it only if approvalTitle preserves it."
     },
     "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/overview/OverviewDecisionStage.kt": {
       "reads": {
