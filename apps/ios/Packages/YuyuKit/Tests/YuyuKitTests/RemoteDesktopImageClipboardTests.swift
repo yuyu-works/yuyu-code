@@ -635,6 +635,43 @@ private let png = Data(
     #expect(host.offers.count == 1)
   }
 
+  @Test(arguments: [true, false])
+  func stillUsesPrimaryImageAndAnimationUsesFirstFrame(still: Bool) async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    try await host.open()
+    let images = NSMutableData()
+    let type = still ? UTType.heic : UTType.gif
+    let writer = try #require(CGImageDestinationCreateWithData(images, type.identifier as CFString, 2, nil))
+    let bitmap = try #require(
+      CGContext(
+        data: nil, width: 128, height: 128, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+    let rect = CGRect(x: 0, y: 0, width: 128, height: 128)
+    for second in [false, true] {
+      bitmap.setFillColor(gray: second ? 1 : 0, alpha: 1)
+      bitmap.fill(rect)
+      let frame = try #require(bitmap.makeImage())
+      let properties = [kCGImagePropertyPrimaryImage: second] as CFDictionary
+      CGImageDestinationAddImage(writer, frame, still ? properties : nil)
+    }
+    try #require(CGImageDestinationFinalize(writer))
+    let source = try #require(CGImageSourceCreateWithData(images, nil))
+    try #require(CGImageSourceGetCount(source) == 2)
+    if still { try #require(CGImageSourceGetPrimaryImageIndex(source) == 1) }
+    host.board.image = images as Data
+    #expect(host.phone.paste())
+    try await eventually { host.offers.count == 1 }
+    try await host.send(.init(.want, host.offers[0].id))
+    try await eventually { host.frames.last?.kind == .content }
+    let jpeg = try #require(host.frames.last?.data)
+    let result = try #require(CGImageSourceCreateWithData(jpeg as CFData, nil))
+    let output = try #require(CGImageSourceCreateImageAtIndex(result, 0, nil))
+    bitmap.draw(output, in: rect)
+    let pixel = try #require(bitmap.data).load(as: UInt8.self)
+    #expect(still ? pixel > 230 : pixel < 25)
+  }
+
   @Test func recognizesImageReceipts() throws {
     let message = try #require(
       RemoteDesktopHostToViewerControl(json: [

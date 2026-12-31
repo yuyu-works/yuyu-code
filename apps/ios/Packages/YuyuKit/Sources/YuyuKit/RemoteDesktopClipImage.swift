@@ -19,30 +19,34 @@ struct RDClipImage: Codable, Equatable, Sendable {
 
   enum Failure: Error { case invalid, large }
 
-  private static func source(_ bytes: Data) throws -> (CGImageSource, RDClipImage, Int) {
+  private static func source(_ bytes: Data) throws -> (CGImageSource, RDClipImage, Int, Int) {
     guard !Task.isCancelled,
       let source = CGImageSourceCreateWithData(bytes as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
-      CGImageSourceGetCount(source) > 0, let type = CGImageSourceGetType(source) as String?,
-      let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+      CGImageSourceGetCount(source) > 0, let type = CGImageSourceGetType(source) as String?
+    else { throw Failure.invalid }
+    let still = type == UTType.heic.identifier || type == UTType.heif.identifier
+    let index = still ? CGImageSourceGetPrimaryImageIndex(source) : 0
+    guard index < CGImageSourceGetCount(source),
+      let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any],
       let width = properties[kCGImagePropertyPixelWidth] as? Int, width > 0,
       let height = properties[kCGImagePropertyPixelHeight] as? Int, height > 0
     else { throw Failure.invalid }
     let mime = type == UTType.png.identifier ? "image/png" : type == UTType.jpeg.identifier ? "image/jpeg" : ""
     return (
       source, Self(kind: "image", mime: mime, width: width, height: height),
-      properties[kCGImagePropertyOrientation] as? Int ?? 1
+      properties[kCGImagePropertyOrientation] as? Int ?? 1, index
     )
   }
 
   /// Inspect the bytes independently of the sender's declared format and dimensions.
   @concurrent func matches(_ bytes: Data) async -> Bool {
-    guard supported, bytes.count <= Self.maxBytes, let (source, actual, _) = try? Self.source(bytes) else {
+    guard supported, bytes.count <= Self.maxBytes, let (source, actual, _, _) = try? Self.source(bytes) else {
       return false
     }
     return actual == self && CGImageSourceGetStatus(source) == .statusComplete
   }
 
-  /// Keep ordinary screenshots intact. Render just frame zero of a photo or animation, applying
+  /// Keep screenshots intact. Render the primary still or the first animation frame, applying
   /// orientation before writing a new JPEG with no properties copied from the original.
   @concurrent static func prepare(
     _ bytes: Data, outputLimit: Int = maxBytes
@@ -51,7 +55,7 @@ struct RDClipImage: Codable, Equatable, Sendable {
   }
 
   private static func render(_ bytes: Data, outputLimit: Int) throws -> (RDClipImage, Data) {
-    let (source, image, orientation) = try Self.source(bytes)
+    let (source, image, orientation, index) = try Self.source(bytes)
     if image.supported, orientation == 1, CGImageSourceGetCount(source) == 1 {
       guard bytes.count <= maxBytes else { throw Failure.large }
       return (image, bytes)
@@ -69,7 +73,7 @@ struct RDClipImage: Codable, Equatable, Sendable {
       kCGImageSourceThumbnailMaxPixelSize: min(side, maxPixels / other),
     ]
     try Task.checkCancellation()
-    guard let frame = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+    guard let frame = CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary) else {
       throw Failure.invalid
     }
     let result = Self(kind: "image", mime: "image/jpeg", width: frame.width, height: frame.height)
