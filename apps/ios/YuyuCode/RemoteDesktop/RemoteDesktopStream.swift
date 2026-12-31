@@ -855,7 +855,10 @@ final class RemoteDesktopStream {
     session.send(.sessionSetPrivacy(on: on))
   }
 
+  var canDismissNotice: Bool { notice.map { displaySwitch.canDismissNotice($0.code) } ?? false }
+
   func dismissNotice() {
+    guard canDismissNotice else { return }
     notice = nil
   }
 
@@ -2531,7 +2534,7 @@ final class RemoteDesktopStream {
   private func applyDisplaysUpdate(_ update: RemoteDesktopDisplaySwitch.Change, readyViewer: String? = nil) {
     if let readyViewer {
       if RemoteDesktopNoticeCode.viewerReady(readyViewer, previous: viewerId, showing: notice?.code,
-        repeated: &repeatedNotices) == .clear { dismissNotice() }
+        repeated: &repeatedNotices) == .clear { notice = nil }
       viewerId = readyViewer
     }
     // Correcting a restored display already clears input and the old picture in selectDisplay.
@@ -2546,7 +2549,7 @@ final class RemoteDesktopStream {
       flushBinaryReceiveAcks()
     }
     if update.recovered {
-      if RemoteDesktopNoticeCode.displayReady.effect(on: notice?.code, message: "") == .clear { dismissNotice() }
+      if RemoteDesktopNoticeCode.displayReady.effect(on: notice?.code, message: "") == .clear { notice = nil }
       recovery.reset()
     }
     if let active = activeDisplay, active.width > 0, active.height > 0 {

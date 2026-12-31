@@ -385,8 +385,11 @@ struct RemoteDesktopView: View {
       if let sent = stream.notice, !stream.phase.isEnded || sent.code.staysAfterEnd || sent.isReturnFailure,
         let text = noticeText(sent)
       {
-        notice(Text(verbatim: text), icon: .alert, tint: Self.warning) { stream.dismissNotice() }
-          .transition(.move(edge: .top).combined(with: .opacity))
+        notice(
+          Text(verbatim: text), icon: .alert, tint: Self.warning,
+          onDismiss: stream.canDismissNotice ? { stream.dismissNotice() } : nil
+        )
+        .transition(.move(edge: .top).combined(with: .opacity))
       }
 
       if rotationRefused {

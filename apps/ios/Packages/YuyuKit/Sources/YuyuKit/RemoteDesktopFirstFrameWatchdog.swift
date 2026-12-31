@@ -196,6 +196,10 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
     }
   }
 
+  public func canDismissNotice(_ code: RemoteDesktopNoticeCode) -> Bool {
+    code != .screenLocked || !coveredUntilPicture
+  }
+
   /// Losing input permission can leave the video running. Keep that warning dismissible.
   public func pictureNotice(_ code: RemoteDesktopNoticeCode?) -> (card: RemoteDesktopNoticeCode?, banner: String?) {
     guard code == .permissionLost else { return (unavailable, nil) }

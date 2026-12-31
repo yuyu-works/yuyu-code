@@ -459,6 +459,16 @@ import Testing
     #expect(change.clearPicture && screen.active == nil)
   }
 
+  @Test(arguments: [false, true])
+  func lockWarningStaysUntilTheCoverLifts(legacy: Bool) throws {
+    var screen = try shownSide()
+    _ = try notice(.screenLocked, rpc: legacy, screen: &screen)
+    #expect(!screen.canDismissNotice(.screenLocked))
+    #expect(screen.canDismissNotice(.uipiBlocked))
+    screen.rendered()
+    #expect(screen.canDismissNotice(.screenLocked))
+  }
+
   private func notice(
     _ code: RemoteDesktopNoticeCode, rpc: Bool, screen: inout RemoteDesktopDisplaySwitch, atUs: Int64 = 0
   ) throws -> RemoteDesktopDisplaySwitch.Change {
