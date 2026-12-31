@@ -444,6 +444,8 @@ export type RemoteDesktopHostToPluginControl =
   | { type: 'input'; event: RemoteDesktopInputEvent }
   | { type: 'input.releaseAll' }
 
+export const REMOTE_DESKTOP_CONTROL_FROM = 'session.controlFrom'
+
 /** Control messages sent from viewer to host over the binary Data Lane `rd/control` channel. */
 export type RemoteDesktopViewerToHostControl =
   | RemoteDesktopSetPrivacy
@@ -460,7 +462,7 @@ export type RemoteDesktopViewerToHostControl =
   | { type: 'video.requestKeyframe' }
   | { type: 'session.setQuality'; quality: RemoteDesktopQuality }
   | { type: 'session.selectDisplay'; displayIndex: number }
-  | { type: 'session.setMode'; mode: RemoteDesktopMode }
+  | { type: 'session.setMode'; mode: RemoteDesktopMode; from?: string }
   | { type: 'session.setLocalCursor'; localCursor: boolean }
   | { type: 'session.takeOver' }
   | { type: 'session.ping'; id: number; sentAtMs: number }
@@ -975,9 +977,12 @@ function isClickCount(value: unknown): value is number {
 }
 
 /** The names in an untrusted list of capabilities that this version knows. */
-export function knownRemoteDesktopCapabilities(value: unknown): string[] {
+export function knownRemoteDesktopCapabilities(value: unknown, fromHost = false): string[] {
   if (!Array.isArray(value)) return []
-  return REMOTE_DESKTOP_CAPABILITIES.filter((name) => value.includes(name))
+  const names: string[] = REMOTE_DESKTOP_CAPABILITIES.filter((name) => value.includes(name))
+  if (fromHost && value.includes(REMOTE_DESKTOP_CONTROL_FROM))
+    names.push(REMOTE_DESKTOP_CONTROL_FROM)
+  return names
 }
 
 function parseModifiers(value: unknown): RemoteDesktopModifier[] | undefined | null {
@@ -1162,6 +1167,14 @@ export function parseRemoteDesktopViewerControl(
     case 'session.setPrivacy':
       return typeof value.on === 'boolean' ? { type: 'session.setPrivacy', on: value.on } : null
     case 'session.setMode':
+      if (value.from !== undefined) {
+        return value.mode === 'control' &&
+          typeof value.from === 'string' &&
+          value.from.trim() &&
+          value.from.length <= 128
+          ? { type: 'session.setMode', mode: 'control', from: value.from }
+          : null
+      }
       return isRemoteDesktopMode(value.mode) ? { type: 'session.setMode', mode: value.mode } : null
     case 'session.setLocalCursor':
       return typeof value.localCursor === 'boolean'

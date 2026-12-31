@@ -3246,7 +3246,7 @@ describe('Remote Desktop Data Lane', () => {
     ).toBe(true)
     // A viewer on the data lane has no open result and learns them here.
     expect(receivedControls.find((m) => m.type === 'session.ready')).toMatchObject({
-      capabilities: ['input.clicks', 'cursor.image'],
+      capabilities: ['input.clicks', 'cursor.image', 'session.controlFrom'],
     })
     expect(receivedControls.some((m) => m.type === 'session.pong' && m.id === 7)).toBe(true)
     expect(
@@ -8075,7 +8075,7 @@ describe('media controls on the video port', () => {
         const ready = control.sent[1]
         if (ready?.type !== 'lane.data') throw new Error('Missing session.ready')
         expect(new RemoteDesktopControlDecoder().push(ready.data)).toMatchObject({
-          messages: [{ capabilities: [] }],
+          messages: [{ capabilities: ['session.controlFrom'] }],
         })
       } finally {
         await service.dispose()
@@ -9180,12 +9180,13 @@ describe('controller-state change notifications across transports', () => {
       deviceName: string,
       mode: 'control' | 'view',
       takeOver = false,
+      replaces?: string,
     ) => {
       const harness = createControlLaneViewer()
       service.connectDataLanePort(
         { deviceId, deviceName, via: 'direct', role: 'owner' },
         REMOTE_DESKTOP_CONTROL_CHANNEL,
-        { viewerId, mode, takeOver },
+        { viewerId, mode, takeOver, replaces },
         harness.port,
       )
       await settle()
@@ -9214,6 +9215,83 @@ describe('controller-state change notifications across transports', () => {
 
     return { bridge, service, connectDataLane, connectRpc }
   }
+
+  async function displays() {
+    const h = await createMultiViewerHarness()
+    onTestFinished(() => h.service.dispose())
+    const a = await h.connectDataLane('rd_a', 'mac', 'Mac', 'control', false, 'rd_old')
+    const b = await h.connectDataLane('rd_b', 'mac', 'Mac', 'view')
+    const move = (to = b, from = 'rd_a') =>
+      to.sendControl({ type: 'session.setMode', mode: 'control', from })
+    return { ...h, a, b, move }
+  }
+
+  it('moves control directly between displays and releases the old keys', async () => {
+    const { a, b, move, bridge } = await displays()
+    const key = { kind: 'key', code: 'KeyX', modifiers: [] }
+    a.sendControl({ type: 'input', event: { ...key, action: 'down' } })
+    await settle()
+    for (let i = 0; i < 10; i++) {
+      const next = i % 2 ? a : b
+      move(next, i % 2 ? 'rd_b' : 'rd_a')
+      await settle()
+      for (const lane of [a, b]) {
+        expect(lane.modeChanges()).toHaveLength(i + 1)
+        expect(lane.modeChanges()[i]).toMatchObject({
+          mode: lane === next ? 'control' : 'view',
+          activeController: { viewerId: i % 2 ? 'rd_a' : 'rd_b' },
+        })
+      }
+    }
+    expect(bridge.viewerHandles.get('rd_a')!.sentControls).toContainEqual({
+      type: 'input',
+      event: { ...key, action: 'up' },
+    })
+  })
+
+  it.each([true, false])(
+    'honors owner read-only between displays (owner first: %s)',
+    async (first) => {
+      const { a, b, move, service, connectDataLane } = await displays()
+      if (!first) move()
+      const done = service.demoteActiveControllerToReadOnly()
+      if (first) move()
+      await done
+      await settle()
+      expect(a.modeChanges()).toHaveLength(first ? 1 : 2)
+      for (const lane of [a, b]) {
+        expect(lane.modeChanges().at(-1)).toMatchObject({ mode: 'view', activeController: null })
+      }
+      const retry = await connectDataLane(
+        'rd_c',
+        'mac',
+        'Mac',
+        'control',
+        false,
+        first ? 'rd_a' : 'rd_b',
+      )
+      expect(retry.controlMessages.find((m) => m.type === 'session.ready')).toMatchObject({
+        mode: 'view',
+      })
+    },
+  )
+
+  it('only follows the exact current display on the same device', async () => {
+    const { a, b, move, service, connectDataLane } = await displays()
+    const c = await connectDataLane('rd_c', 'other', 'Mac', 'view')
+    move(b, 'rd_old')
+    move(c)
+    await settle()
+    expect(a.modeChanges()).toHaveLength(0)
+    c.sendControl({ type: 'session.takeOver' })
+    move()
+    await settle()
+    expect(service.getStatus().activeController?.viewerId).toBe('rd_c')
+    c.sendControl({ type: 'session.setMode', mode: 'view' })
+    move()
+    await settle()
+    expect(service.getStatus().activeController?.viewerId).toBe('rd_b')
+  })
 
   it('notifies all connected viewers across Data Lane and RPC on takeOver without granting extra control', async () => {
     const h = await createMultiViewerHarness()
