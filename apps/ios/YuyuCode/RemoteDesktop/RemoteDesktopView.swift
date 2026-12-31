@@ -359,6 +359,15 @@ struct RemoteDesktopView: View {
         .transition(.move(edge: .top).combined(with: .opacity))
       }
 
+      if let percent = stream.imageProgress {
+        notice(Text("Transferring image · \(percent)%", tableName: "Yuyu"), icon: .image, tint: Palette.switchOn)
+          .contentShape(Rectangle())
+          .onTapGesture { stream.cancelImageTransfer() }
+          .accessibilityAddTraits(.isButton)
+          .accessibilityHint(Text("Cancel"))
+          .accessibilityAction { stream.cancelImageTransfer() }
+      }
+
       if let sent = stream.notice, !stream.phase.isEnded || sent.code.staysAfterEnd || sent.isReturnFailure {
         notice(Text(verbatim: noticeText(sent)), icon: .alert, tint: Self.warning) { stream.dismissNotice() }
           .transition(.move(edge: .top).combined(with: .opacity))

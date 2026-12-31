@@ -46,8 +46,50 @@ public final class RemoteDesktopTyping {
 /// A physical key belongs to the computer only if its down went there. The field gets the rest.
 public struct RemoteDesktopHardwareKeys: Sendable {
   private var held: [Int: String] = [:]
+  private var pasteUsage: Int?
 
   public init() {}
+
+  /// A computer without image sharing keeps the original sequence of physical key events.
+  @MainActor public mutating func forwardKeyboardKey(
+    usage: Int, action: RemoteDesktopInputEvent.KeyAction, special: String?, letterOrDigit: String?,
+    modifiers: [RemoteDesktopModifier], composing: Bool, canControl: Bool, hostIsMacOS: Bool,
+    clipboard: RemoteDesktopViewerClipboard, sticky: [RemoteDesktopModifier], paste: () -> Void,
+    sendKey: (String, RemoteDesktopInputEvent.KeyAction, [RemoteDesktopModifier]) -> Void
+  ) -> Bool {
+    let mapped = RemoteDesktopModifier.fromKeyboard(modifiers, hostIsMacOS: hostIsMacOS)
+    // The toolbar keys already use the host's layout. Leave modified shortcuts to sendKey.
+    let plain = sticky.allSatisfy { mapped.contains($0) }
+    if handlesPaste(
+      usage: usage, action: action, letterOrDigit: letterOrDigit, modifiers: mapped,
+      composing: composing, canControl: canControl && plain && clipboard.handlesKeyboardPaste, paste: paste)
+    {
+      return true
+    }
+    let event = self.event(
+      usage: usage, action: action, special: special, letterOrDigit: letterOrDigit,
+      modifiers: mapped, composing: composing, canControl: canControl)
+    guard case .key(let code, let edge, let held)? = event else { return false }
+    sendKey(code, edge, held)
+    return true
+  }
+
+  /// A local paste takes the whole press, including repeats and an up after the modifier went up.
+  public mutating func handlesPaste(
+    usage: Int, action: RemoteDesktopInputEvent.KeyAction, letterOrDigit: String?,
+    modifiers: [RemoteDesktopModifier], composing: Bool, canControl: Bool, paste: () -> Void
+  ) -> Bool {
+    if pasteUsage == usage {
+      if action == .up { pasteUsage = nil }
+      return true
+    }
+    guard action == .down, canControl, !composing, held[usage] == nil, letterOrDigit == "KeyV",
+      modifiers == [.meta] || modifiers == [.ctrl]
+    else { return false }
+    pasteUsage = usage
+    paste()
+    return true
+  }
 
   public mutating func event(
     usage: Int, action: RemoteDesktopInputEvent.KeyAction, special: String? = nil, letterOrDigit: String? = nil,
@@ -66,6 +108,7 @@ public struct RemoteDesktopHardwareKeys: Sendable {
   }
 
   public mutating func releaseAll() -> [RemoteDesktopInputEvent] {
+    pasteUsage = nil
     defer { held.removeAll() }
     return held.values.map { .key(code: $0, action: .up) }
   }

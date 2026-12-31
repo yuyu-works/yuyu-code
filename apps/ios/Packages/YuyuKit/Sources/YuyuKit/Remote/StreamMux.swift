@@ -179,6 +179,11 @@ public final class MuxStream: Sendable {
   /// Writes `data` in chunks bounded by frame limit and per-stream `sendCredit`.
   /// Waits for `lane.credit` when `sendCredit == 0` without blocking sibling streams.
   public func write(_ data: Data) async throws {
+    try await write(data, onSent: {})
+  }
+
+  /// Publish delivery before resuming the caller. A reply can run on another stream in the meantime.
+  func write(_ data: Data, onSent: @Sendable () -> Void) async throws {
     guard !data.isEmpty else { return }
     try await acquireWriteTurn()
     defer { releaseWriteTurn() }
@@ -212,6 +217,7 @@ public final class MuxStream: Sendable {
         throw err
       }
     }
+    onSent()
   }
 
   /// Sends `stream.end` (half-close local send direction).

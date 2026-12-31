@@ -16416,6 +16416,39 @@
         }
       }
     },
+    "The image is on the other computer’s clipboard.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图已经在那边的剪贴板里了"
+          }
+        }
+      }
+    },
+    "This image is too large to transfer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这张图太大，没有带过去"
+          }
+        }
+      }
+    },
+    "Transferring image · %lld%%": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在送图片 · %lld%%"
+          }
+        }
+      }
+    },
     "The sound stopped. Tap to try again": {
       "extractionState": "manual",
       "localizations": {

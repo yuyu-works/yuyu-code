@@ -1,0 +1,1140 @@
+import CoreGraphics
+import Foundation
+import ImageIO
+import Testing
+import UniformTypeIdentifiers
+
+@testable import YuyuKit
+
+private let png = Data(
+  base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")!
+
+@MainActor private func eventually(_ place: SourceLocation = #_sourceLocation, _ ready: () -> Bool) async throws {
+  let deadline = ContinuousClock.now + .seconds(5)
+  while !ready(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+  try #require(ready(), sourceLocation: place)
+}
+
+@MainActor private final class Board: RemoteDesktopPasteboard {
+  var changeCount = 1
+  var isPrivate = false
+  var textReads = 0
+  var text: String? {
+    get { textReads += 1; return storedText }
+    set { storedText = newValue }
+  }
+  private var storedText: String?
+  var image: Data? = png
+  var hasStrings: Bool { storedText != nil }
+  var hasImages: Bool { image != nil }
+  var imageReads = 0
+  var holdRead = false
+  var holdWrite = false
+  var writing = false
+  var written: [String] = []
+
+  func readImage(change: Int) async -> Data? {
+    imageReads += 1
+    while holdRead && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(3)) }
+    return change == changeCount ? image : nil
+  }
+
+  func writeImage(
+    _ bytes: Data, type: String, expectedChange: Int, ifCurrent: @escaping @Sendable () -> Bool
+  ) async -> Int? {
+    writing = true
+    defer { writing = false }
+    while holdWrite && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(3)) }
+    guard !Task.isCancelled, ifCurrent(), changeCount == expectedChange else { return nil }
+    written.append(type)
+    text = nil
+    image = bytes
+    changeCount += 1
+    return changeCount
+  }
+}
+
+@MainActor private final class ClipDesktop {
+  let device: MemoryTransport
+  let lane: ClientDataLane
+  let session: RemoteDesktopBinarySession
+  let board: Board
+  let phone: RemoteDesktopViewerClipboard
+  var channels: [String] = []
+  var control: MuxStream?
+  var videoRequest: MuxIncomingRequest?
+  var video: MuxStream?
+  var audio: MuxStream?
+  var clip: MuxStream?
+  var audioFirst = false
+  var refuse = false
+  var delay = false
+  var pending: MuxIncomingRequest?
+  var window = 32 * 1024
+  var holdCredit = false
+  var receiptOnLastByte = false
+  var withheld = 0
+  var messages: [JSONValue] = []
+  var frames: [RDClipFrame] = []
+  var notices: [RemoteDesktopViewerClipboard.Notice?] = []
+  var pictures = 0
+  var controls = 0
+  var live = false
+  var viewer: JSONValue { control?.meta?["viewerId"] ?? .null }
+  var offers: [RDClipFrame] { frames.filter { $0.kind == .offer } }
+  var cancels: [Int] { frames.filter { $0.kind == .cancel }.map(\.id) }
+
+  init(board: Board = Board(), using other: RemoteDesktopViewerClipboard? = nil, route: DataLaneRouteKind = .direct)
+    throws
+  {
+    self.board = board
+    phone = other ?? RemoteDesktopViewerClipboard(board: board)
+    let (device, computer) = MemoryTransport.pair()
+    self.device = device
+    let ciphers = try connectedCiphers()
+    lane = ClientDataLane(
+      transport: device, channel: NoiseChannel(ciphers: ciphers.device), routeKind: route,
+      welcomeVersion: 1, welcomeFeatures: [dataLaneFeature])
+    if route == .rdRelay {
+      let id = RemoteDesktopBinarySession.generateViewerId()
+      lane.restrictDesktop(to: id)
+      let node = RDNode(id: "desk", name: "Desk", origin: "https://node.test", pin: "", generation: 1, maxStreams: 4)
+      session = .attach(
+        path: .init(way: .node, viewerId: id, lane: lane, node: node), params: .init(clipboard: true), ownsLane: true)
+    } else {
+      session = .attach(lane: lane, params: .init(clipboard: true))
+    }
+    Task { [weak self] in
+      var incoming = NoiseChannel(ciphers: ciphers.host)
+      let transport = NoiseStreamMuxTransport(transport: computer, channel: incoming)
+      let mux = StreamMux(
+        role: .responder, transport: transport,
+        onIncoming: { [weak self] request in
+          // handleJson calls this synchronously on the host reader below.
+          MainActor.assumeIsolated { self?.accept(request) }
+        })
+      defer { mux.close() }
+      while let frame = try? await computer.receive() {
+        guard let opened = try? incoming.open(frame) else { continue }
+        switch opened {
+        case .json(let json): mux.handleJson(json)
+        case .bytes(let id, let data): mux.handleBytes(stream: id, data: data)
+        }
+      }
+    }
+  }
+
+  private func accept(_ request: MuxIncomingRequest) {
+    guard case .plugin(RemoteDesktopBinaryConstants.pluginId, let channel) = request.target else {
+      Issue.record("Unexpected stream target")
+      return request.reject()
+    }
+    channels.append(channel)
+    switch channel {
+    case "rd/control":
+      let stream = request.accept()
+      control = stream
+      Task { [weak self] in
+        var decoder = RemoteDesktopControlDecoder()
+        for await event in stream.events {
+          guard case .data(let bytes) = event else { continue }
+          stream.consume(bytes.count)
+          guard let messages = try? decoder.push(bytes) else { Issue.record("Bad control frame"); return }
+          self?.messages += messages
+        }
+      }
+    case "rd/video":
+      videoRequest = request
+    case "rd/audio":
+      audio = request.accept()
+    case "rd/clip":
+      #expect(request.meta == ["viewerId": viewer, "v": 1])
+      #expect(request.initWindow == 32 * 1024)
+      if refuse { return request.reject() }
+      if delay { pending = request; return }
+      acceptClip(request)
+    default: request.reject()
+    }
+  }
+
+  func acceptClip(_ request: MuxIncomingRequest) {
+    let stream = request.accept(initWindow: window)
+    clip = stream
+    Task { [weak self] in
+      var decoder = RDClipDecoder()
+      for await event in stream.events {
+        guard let self, case .data(let data) = event else { return }
+        if holdCredit { withheld += data.count } else { stream.consume(data.count) }
+        do {
+          for frame in try decoder.push(data) {
+            frames.append(frame)
+            if receiptOnLastByte, frame.kind == .content, let offer = offers.last,
+              frame.id == offer.id, frame.value + frame.data.count == offer.value
+            {
+              try await say(["type": "clipboard.image", "status": "stored", "id": .int(frame.id)])
+            }
+          }
+        } catch { Issue.record(error); return }
+      }
+    }
+  }
+
+  func say(_ json: JSONValue) async throws {
+    let count = controls
+    let control = try #require(control)
+    try await control.write(RemoteDesktopBinaryCodec.encodeControlMessage(json))
+    try await eventually { self.controls > count }
+  }
+
+  func open(readyFirst: Bool = false, images: Bool = true, shares: Bool = true, mode: String = "control") async throws {
+    phone.bind(session)
+    phone.onNotice = { [weak self] in self?.notices.append($0) }
+    Task { [weak self, session] in
+      for await event in session.events {
+        guard let self else { return }
+        if audioFirst, case .control(.sessionReady) = event, let id = viewer.stringValue {
+          do { _ = try await session.openAudio(for: id) } catch { Issue.record(error) }
+        }
+        phone.receive(event, from: session)
+        switch event {
+        case .phase(.live, _): live = true
+        case .control: controls += 1
+        case .video: pictures += 1
+        default: break
+        }
+      }
+    }
+    try await eventually { self.videoRequest != nil }
+    let request = try #require(videoRequest)
+    if !readyFirst {
+      video = request.accept()
+      try await eventually { self.live }
+    }
+    #expect(channels == ["rd/control", "rd/video"])
+    try await say([
+      "type": "session.ready", "viewerId": viewer, "mode": .string(mode), "clipboard": .bool(shares),
+      "capabilities": images ? ["clipboard.image", "audio.listen"] : ["audio.listen"],
+    ])
+    if readyFirst {
+      #expect(channels.count == 2)
+      video = request.accept()
+      try await eventually { self.live }
+    }
+    if shares && images {
+      try await eventually {
+        self.channels.contains("rd/clip") && (self.refuse || self.pending != nil || self.phone.connected)
+      }
+    }
+  }
+
+  func send(_ frame: RDClipFrame) async throws {
+    try await #require(clip).write(frame.encoded)
+  }
+
+  func offer(_ id: Int, size: Int = png.count, width: Int = 1) async throws {
+    try await send(
+      .init(
+        .offer, id, value: size,
+        data: Data(
+          """
+          {"kind":"image","mime":"image/png","width":\(width),"height":1}
+          """.utf8)))
+  }
+
+  func sendImage(_ id: Int) async throws {
+    try await offer(id)
+    try await eventually { self.frames.contains { $0.kind == .want && $0.id == id } }
+    try await send(.init(.content, id, data: png))
+  }
+
+  var keys = RemoteDesktopHardwareKeys()
+  var sticky = RemoteDesktopStickyModifiers()
+  var mac = true
+  var keyEvents: [JSONValue] { messages.map { $0["event"] ?? .null }.filter { $0["kind"] == "key" } }
+
+  func pasteFromPanel() {
+    phone.paste(primary: mac ? .meta : .ctrl) { session.send(.input($0)) }
+  }
+
+  func key(_ action: RemoteDesktopInputEvent.KeyAction, _ modifiers: [RemoteDesktopModifier], code: String = "KeyV") {
+    let sent = keys.forwardKeyboardKey(
+      usage: code == "KeyV" ? 25 : 6, action: action, special: nil, letterOrDigit: code, modifiers: modifiers,
+      composing: false, canControl: true, hostIsMacOS: mac, clipboard: phone, sticky: sticky.activeModifiers,
+      paste: {
+        _ = self.sticky.consumeForInput()
+        self.pasteFromPanel()
+      }
+    ) { code, edge, held in
+      var merged = held
+      if edge != .up {
+        for mod in sticky.consumeForInput() where !merged.contains(mod) { merged.append(mod) }
+      }
+      session.send(.input(.key(code: code, action: edge, modifiers: merged)))
+    }
+    #expect(sent)
+  }
+
+  func flushInput() async throws {
+    let fence = RemoteDesktopViewerToHostControl.input(.text("fence"))
+    let count = messages.filter { $0 == fence.json }.count
+    session.send(fence)
+    try await eventually { self.messages.filter { $0 == fence.json }.count > count }
+  }
+
+  func exchange() async throws {
+    session.send(.input(.text("typing")))
+    let picture = RemoteDesktopVideoPacket(
+      kind: .key, displayIndex: 0, cursorIncluded: false, hardwareEncoded: true, seq: 1,
+      timestampUs: 0, width: 1280, height: 800, payload: Data([1, 2, 3]))
+    try await #require(video).write(RemoteDesktopBinaryCodec.encodeVideoPacket(picture))
+    try await eventually { self.messages.contains { $0["type"] == "input" } && self.pictures > 0 }
+  }
+
+  func close() {
+    session.close()
+    lane.close()
+  }
+}
+
+@MainActor private final class StalledCodec {
+  enum Stage: Sendable { case decode, encode }
+  let stage: Stage
+  var active = 0
+  var peak = 0
+  var decoded = 0
+  var encoded = 0
+  var stalled: CheckedContinuation<Void, Never>?
+
+  init(_ stage: Stage) { self.stage = stage }
+
+  func prepare(_ bytes: Data) async throws -> (RDClipImage, Data) {
+    active += 1
+    peak = max(peak, active)
+    defer { active -= 1 }
+    decoded += 1
+    if stage == .decode && decoded == 1 { await withCheckedContinuation { stalled = $0 } }
+    try Task.checkCancellation()
+    encoded += 1
+    if stage == .encode && encoded == 1 { await withCheckedContinuation { stalled = $0 } }
+    return (RDClipImage(kind: "image", mime: "image/png", width: 1, height: 1), bytes)
+  }
+
+  func release() {
+    stalled?.resume()
+    stalled = nil
+  }
+}
+
+@MainActor @Suite(.serialized) struct RemoteDesktopImageClipboardTests {
+  @Test func dedicatedClipRequiresItsViewerAndBothDesktopStreams() {
+    let scope = RDStreamScope(viewerId: "desk")
+    let window = RDStreamScope(viewerId: "desk", purpose: .computerLive)
+    let plugin = RemoteDesktopBinaryConstants.pluginId
+    let clip = LaneTarget.plugin(pluginId: plugin, channel: "rd/clip")
+    let meta: JSONObject = ["viewerId": "desk", "v": 1]
+    #expect(!window.take(clip, meta: meta))
+    #expect(window.take(.core(service: .computerLive), meta: meta))
+    #expect(!window.take(clip, meta: meta))
+    for name in ["rd/control", "rd/video"] {
+      #expect(!scope.take(clip, meta: meta))
+      #expect(scope.take(.plugin(pluginId: plugin, channel: name), meta: ["viewerId": "desk"]))
+    }
+    #expect(!scope.take(.plugin(pluginId: "other", channel: "rd/clip"), meta: meta))
+    #expect(!scope.take(clip, meta: ["viewerId": "other", "v": 1]))
+    #expect(!scope.take(clip, meta: ["viewerId": "desk"]))
+    #expect(!scope.take(clip, meta: ["viewerId": "desk", "v": 2]))
+    #expect(!scope.take(clip, meta: ["viewerId": "desk", "v": 1, "extra": true]))
+    #expect(scope.take(clip, meta: meta))
+  }
+
+  @Test(arguments: [true, false])
+  func switchingToANodeSharesImagesInEitherAudioOrder(audioFirst: Bool) async throws {
+    let direct = try ClipDesktop()
+    defer { direct.close() }
+    try await direct.open()
+    let host = try ClipDesktop(board: direct.board, using: direct.phone, route: .rdRelay)
+    defer { host.close() }
+    host.audioFirst = audioFirst
+    try await host.open()
+    #expect(host.viewer != direct.viewer && host.session.routeKind == .rdRelay)
+    if !audioFirst { _ = try await host.session.openAudio(for: #require(host.viewer.stringValue)) }
+    let optional = audioFirst ? ["rd/audio", "rd/clip"] : ["rd/clip", "rd/audio"]
+    #expect(host.channels == ["rd/control", "rd/video"] + optional)
+    #expect(host.phone.paste())
+    try await eventually { host.offers.count == 1 }
+    let id = host.offers[0].id
+    try await host.send(.init(.want, id))
+    try await eventually { host.frames.last?.kind == .content }
+    #expect(host.frames.last?.data == png)
+    try await host.say(["type": "clipboard.image", "status": "pasted", "id": .int(id)])
+    try await host.sendImage(3)
+    try await eventually { host.board.written == ["public.png"] }
+    #expect(host.board.image == png && host.audio?.isClosed == false)
+    try await host.exchange()
+  }
+
+  @Test(arguments: [RemoteDesktopModifier.meta, .ctrl], [true, false])
+  func legacyKeyboardPasteForwardsEveryEdge(_ modifier: RemoteDesktopModifier, mac: Bool) async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    host.mac = mac
+    host.board.text = "panel only"
+    try await host.open(images: false)
+    host.key(.down, [modifier])
+    host.key(.down, [modifier])
+    host.key(.up, [])
+    try await host.flushInput()
+    let down = RemoteDesktopInputEvent.key(code: "KeyV", action: .down, modifiers: [mac ? .meta : .ctrl])
+    let up = RemoteDesktopInputEvent.key(code: "KeyV", action: .up)
+    #expect(host.keyEvents == [down.json, down.json, up.json])
+    #expect(host.board.textReads == 0 && host.board.imageReads == 0)
+    #expect(!host.messages.contains { $0["type"] == "clipboard" })
+    host.pasteFromPanel()
+    try await host.flushInput()
+    #expect(host.messages.contains { $0["type"] == "clipboard" && $0["text"] == "panel only" })
+    #expect(host.board.textReads == 1 && host.board.imageReads == 0)
+  }
+
+  @Test func capturedPasteStillOwnsItsRepeatAndReleaseWhenSharingEnds() async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    try await host.open()
+    host.key(.down, [.meta])
+    try await eventually { host.offers.count == 1 }
+    try await host.say([
+      "type": "session.ready", "viewerId": host.viewer, "mode": "control", "clipboard": true, "capabilities": [],
+    ])
+    host.key(.down, [.meta])
+    host.key(.up, [])
+    try await host.flushInput()
+    #expect(host.keyEvents.isEmpty && host.board.imageReads == 1)
+    host.key(.down, [.meta])
+    host.key(.up, [])
+    try await host.flushInput()
+    #expect(host.keyEvents.count == 2)
+  }
+
+  @Test(arguments: [true, false])
+  func failedImageStreamConsumesOnlyNewImages(refused: Bool) async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    host.refuse = refused
+    try await host.open()
+    if !refused {
+      try await host.sendImage(1)
+      try await eventually { host.board.written == ["public.png"] }
+      try await #require(host.clip).write(Data(repeating: 0, count: 16))
+      try await eventually { host.clip?.isClosed == true }
+    }
+    try await eventually { !host.phone.opening && !host.phone.connected }
+    let shortcut = RemoteDesktopInputEvent.key(code: "KeyV", action: .press, modifiers: [.meta]).json
+    if !refused {
+      host.pasteFromPanel()
+      try await host.flushInput()
+      #expect(host.keyEvents == [shortcut])
+    }
+    let previous = host.keyEvents
+    host.board.changeCount += 1
+    host.pasteFromPanel()
+    host.key(.down, [.meta])
+    host.key(.down, [.meta])
+    host.key(.up, [])
+    try await host.flushInput()
+    #expect(host.keyEvents == previous)
+    #expect(host.board.imageReads == 0 && host.offers.isEmpty)
+    #expect(!host.messages.contains { $0["type"] == "clipboard.target" })
+    host.board.changeCount += 1
+    host.board.text = "still works"
+    host.pasteFromPanel()
+    host.pasteFromPanel()
+    try await host.flushInput()
+    #expect(host.messages.contains { $0["type"] == "clipboard" && $0["text"] == "still works" })
+    #expect(host.keyEvents == previous + [shortcut])
+    #expect(host.channels.filter { $0 == "rd/clip" }.count == 1)
+  }
+
+  @Test(arguments: [true, false])
+  func localCopyWinsDuringReceiveOrWrite(duringWrite: Bool) async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    try await host.open()
+    host.board.holdWrite = duringWrite
+    try await host.offer(11)
+    try await eventually { host.frames.contains { $0.kind == .want && $0.id == 11 } }
+    if duringWrite {
+      try await host.send(.init(.content, 11, data: png))
+      try await eventually { host.board.writing }
+    }
+    host.board.text = "just copied"
+    host.board.image = nil
+    host.board.changeCount += 1
+    if duringWrite {
+      host.board.holdWrite = false
+    } else {
+      try await host.send(.init(.content, 11, data: png))
+    }
+    try await eventually { host.cancels.contains(11) || !host.board.written.isEmpty }
+    #expect(host.board.written.isEmpty && host.board.text == "just copied")
+    #expect(host.board.image == nil && host.board.changeCount == 2)
+    #expect(host.phone.paste())
+    try await eventually { host.messages.contains { $0["type"] == "clipboard" && $0["text"] == "just copied" } }
+    try await host.sendImage(12)
+    try await eventually { host.board.written == ["public.png"] }
+    #expect(host.board.image == png && !host.phone.paste())
+  }
+
+  @Test func oneShotShiftAppliesToPhysicalPasteOnly() async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    try await host.open()
+    host.sticky.tap(.shift, at: 1)
+    host.key(.down, [.meta])
+    host.key(.up, [])
+    host.key(.down, [.meta], code: "KeyC")
+    host.key(.up, [], code: "KeyC")
+    try await host.flushInput()
+    let expected: [RemoteDesktopInputEvent] = [
+      .key(code: "KeyV", action: .down, modifiers: [.meta, .shift]), .key(code: "KeyV", action: .up),
+      .key(code: "KeyC", action: .down, modifiers: [.meta]), .key(code: "KeyC", action: .up),
+    ]
+    #expect(host.keyEvents == expected.map { $0.json })
+    #expect(host.board.imageReads == 0 && host.offers.isEmpty)
+  }
+
+  @Test(arguments: [true, false])
+  func cancelDuringTransportDrainKeepsStreamUsable(earlyReceipt: Bool) async throws {
+    let host = try ClipDesktop()
+    defer { host.device.resume(); host.close() }
+    try await host.open()
+    #expect(host.phone.paste())
+    try await eventually { host.offers.count == 1 }
+    let id = host.offers[0].id
+    host.device.pause()
+    try await host.send(.init(.want, id))
+    try await eventually { host.device.waitingForDrain }
+    if earlyReceipt {
+      try await host.say(["type": "clipboard.image", "status": "stored", "id": .int(id)])
+      #expect(!host.notices.contains(.stored))
+      #expect(host.phone.paste())
+    }
+    host.phone.cancel()
+    host.device.resume()
+    try await eventually { host.cancels.contains(id) || host.frames.contains { $0.kind == .content } }
+    #expect(host.cancels == [id])
+    #expect(!host.frames.contains { $0.kind == .content && $0.id == id })
+    #expect(host.phone.connected && host.phone.paste())
+    try await eventually { host.offers.count == 2 }
+    let retry = host.offers[1].id
+    try await host.send(.init(.want, retry))
+    try await eventually { host.frames.contains { $0.kind == .content && $0.id == retry && $0.data == png } }
+    try await host.say(["type": "clipboard.image", "status": "pasted", "id": .int(retry)])
+    #expect(!host.phone.paste())
+    #expect(host.channels.filter { $0 == "rd/clip" }.count == 1)
+  }
+
+  @Test func receiptAtTheLastByteCompletesExactlyOnce() async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    host.receiptOnLastByte = true
+    try await host.open()
+    #expect(host.phone.paste())
+    try await eventually { host.offers.count == 1 }
+    let id = host.offers[0].id
+    try await host.send(.init(.want, id))
+    try await eventually { host.notices.contains(.stored) }
+    try await host.send(.init(.cancel, id))
+    try await host.say(["type": "clipboard.image", "status": "stored", "id": .int(id)])
+    #expect(!host.phone.paste())
+    #expect(host.notices.filter { $0 == .stored }.count == 1)
+  }
+
+  @Test(arguments: [false, true])
+  func retriesWaitForCancelledImageWork(encoding: Bool) async throws {
+    let board = Board()
+    let codec = StalledCodec(encoding ? .encode : .decode)
+    defer { codec.release() }
+    let oldPhone = RemoteDesktopViewerClipboard(board: board) { try await codec.prepare($0) }
+    let old = try ClipDesktop(board: board, using: oldPhone)
+    defer { old.close() }
+    try await old.open()
+    #expect(oldPhone.paste())
+    try await eventually { codec.stalled != nil }
+    oldPhone.cancel()
+    #expect(oldPhone.paste())
+    try await old.flushInput()
+    oldPhone.bind(nil)
+    old.close()
+    let phone = RemoteDesktopViewerClipboard(board: board) { try await codec.prepare($0) }
+    let fresh = try ClipDesktop(board: board, using: phone)
+    defer { fresh.close() }
+    try await fresh.open()
+    #expect(phone.paste())
+    try await fresh.flushInput()
+    phone.cancel()
+    #expect(phone.paste())
+    try await fresh.flushInput()
+    #expect(board.imageReads == 1 && codec.decoded == 1)
+    #expect(old.offers.isEmpty && fresh.offers.isEmpty)
+    codec.release()
+    try await eventually { !fresh.offers.isEmpty && codec.active == 0 }
+    #expect(codec.peak == 1 && codec.decoded == 2 && board.imageReads == 2)
+    #expect(codec.encoded == (encoding ? 2 : 1))
+    #expect(old.offers.isEmpty && fresh.offers.count == 1)
+    try await fresh.send(.init(.want, fresh.offers[0].id))
+    try await eventually { fresh.frames.last?.kind == .content }
+    #expect(fresh.frames.last?.data == png)
+  }
+
+  private func rotatedPhoto(width: Int, height: Int) throws -> Data {
+    try autoreleasepool {
+      let bitmap = try #require(
+        CGContext(
+          data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+          space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+      let photo = NSMutableData()
+      let writer = try #require(CGImageDestinationCreateWithData(photo, UTType.jpeg.identifier as CFString, 1, nil))
+      let frame = try #require(bitmap.makeImage())
+      CGImageDestinationAddImage(writer, frame, [kCGImagePropertyOrientation: 6] as CFDictionary)
+      try #require(CGImageDestinationFinalize(writer))
+      return photo as Data
+    }
+  }
+
+  @Test func oversizedPhotoTurnsAndShrinksBeforeSending() async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    try await host.open()
+    host.board.image = try rotatedPhoto(width: 8200, height: 5000)
+    #expect(host.phone.paste())
+    try await eventually { host.offers.count == 1 }
+    let offer = host.offers[0]
+    let image = try JSONDecoder().decode(RDClipImage.self, from: offer.data)
+    #expect(image.mime == "image/jpeg" && image.supported)
+    #expect(image.width < 5000 && image.height > image.width && image.height < 8200)
+    #expect(abs(Double(image.height) / Double(image.width) - 1.64) < 0.01)
+    try await host.send(.init(.want, offer.id))
+    try await eventually { host.frames.last.map { $0.value + $0.data.count == offer.value } == true }
+    let bytes = host.frames.filter { $0.kind == .content }.reduce(Data()) { $0 + $1.data }
+    #expect(await image.matches(bytes))
+  }
+
+  @Test func encoderLimitStopsTheOfferAndAllowsRetry() async throws {
+    let board = Board()
+    board.image = try rotatedPhoto(width: 256, height: 128)
+    let phone = RemoteDesktopViewerClipboard(board: board) { try await RDClipImage.prepare($0, outputLimit: 128) }
+    let host = try ClipDesktop(board: board, using: phone)
+    defer { host.close() }
+    try await host.open()
+    #expect(phone.paste())
+    try await eventually { host.notices.contains(.large) || !host.offers.isEmpty }
+    #expect(host.notices.contains(.large) && host.offers.isEmpty)
+    board.image = png
+    board.changeCount += 1
+    #expect(phone.paste())
+    try await eventually { host.offers.last?.value == png.count }
+    #expect(host.offers.count == 1)
+  }
+
+  @Test(arguments: [true, false])
+  func stillUsesPrimaryImageAndAnimationUsesFirstFrame(still: Bool) async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    try await host.open()
+    let images = NSMutableData()
+    let type = still ? UTType.heic : UTType.gif
+    let writer = try #require(CGImageDestinationCreateWithData(images, type.identifier as CFString, 2, nil))
+    let bitmap = try #require(
+      CGContext(
+        data: nil, width: 128, height: 128, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+    let rect = CGRect(x: 0, y: 0, width: 128, height: 128)
+    for second in [false, true] {
+      bitmap.setFillColor(gray: second ? 1 : 0, alpha: 1)
+      bitmap.fill(rect)
+      let frame = try #require(bitmap.makeImage())
+      let properties = [kCGImagePropertyPrimaryImage: second] as CFDictionary
+      CGImageDestinationAddImage(writer, frame, still ? properties : nil)
+    }
+    try #require(CGImageDestinationFinalize(writer))
+    let source = try #require(CGImageSourceCreateWithData(images, nil))
+    try #require(CGImageSourceGetCount(source) == 2)
+    if still { try #require(CGImageSourceGetPrimaryImageIndex(source) == 1) }
+    host.board.image = images as Data
+    #expect(host.phone.paste())
+    try await eventually { host.offers.count == 1 }
+    try await host.send(.init(.want, host.offers[0].id))
+    try await eventually { host.frames.last?.kind == .content }
+    let jpeg = try #require(host.frames.last?.data)
+    let result = try #require(CGImageSourceCreateWithData(jpeg as CFData, nil))
+    let output = try #require(CGImageSourceCreateImageAtIndex(result, 0, nil))
+    bitmap.draw(output, in: rect)
+    let pixel = try #require(bitmap.data).load(as: UInt8.self)
+    #expect(still ? pixel > 230 : pixel < 25)
+  }
+
+  @Test(arguments: [true, false])
+  func truncatedScreenshotCannotBeOfferedAndCanBeRetried(usePNG: Bool) async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    try await host.open()
+    let complete: Data
+    if usePNG {
+      complete = png
+    } else {
+      let photo = try rotatedPhoto(width: 256, height: 128)
+      complete = try await RDClipImage.prepare(photo).1
+    }
+    let cut = Data(complete.dropLast(usePNG ? 12 : 2))
+    let source = try #require(CGImageSourceCreateWithData(cut as CFData, nil))
+    let properties = try #require(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+    #expect(properties[kCGImagePropertyPixelWidth] != nil)
+    host.board.image = cut
+    #expect(host.phone.paste())
+    try await eventually { host.board.imageReads == 1 && (!host.phone.transferring || !host.offers.isEmpty) }
+    #expect(host.offers.isEmpty)
+    #expect(!host.messages.contains { $0["type"] == "clipboard.target" })
+    host.board.image = complete
+    #expect(host.phone.paste())
+    try await eventually { host.offers.last?.value == complete.count }
+    #expect(host.offers.count == 1)
+  }
+
+  @Test func recognizesImageReceipts() throws {
+    let message = try #require(
+      RemoteDesktopHostToViewerControl(json: [
+        "type": "clipboard.image", "status": "stored", "id": 5,
+      ]))
+    #expect(message == .clipboardImage(.stored, id: 5))
+  }
+
+  @Test func sharedClipVectors() async throws {
+    struct Vector: Decodable {
+      let name: String
+      let chunks: [String]
+      let events: [String]?
+      let invalid: Bool?
+      let offers: [Int]?
+      let cancelled: [Int]?
+    }
+    var root = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath()
+    for _ in 0..<7 { root.deleteLastPathComponent() }
+    let file = root.appending(path: "src/shared/remote/rd-clip-vectors.json")
+    let vectors = try JSONDecoder().decode([Vector].self, from: Data(contentsOf: file))
+    #expect(!vectors.isEmpty)
+    for vector in vectors {
+      let host = try ClipDesktop()
+      defer { host.close() }
+      try await host.open()
+      for id in vector.offers ?? [] { try await host.offer(id) }
+      var decoder = RDClipDecoder()
+      var events: [String] = []
+      var invalid = false
+      for hex in vector.chunks {
+        var bytes = Data()
+        var rest = hex[...]
+        while !rest.isEmpty {
+          bytes.append(try #require(UInt8(rest.prefix(2), radix: 16)))
+          rest = rest.dropFirst(2)
+        }
+        try await #require(host.clip).write(bytes)
+        do { events += try decoder.push(bytes).map { "\($0.kind.rawValue):\($0.id)" } } catch { invalid = true }
+      }
+      #expect(invalid == (vector.invalid ?? false), "\(vector.name)")
+      #expect(events == vector.events ?? [])
+      if invalid {
+        try await eventually { host.clip?.isClosed == true }
+        try await host.exchange()
+      } else if let ids = vector.cancelled {
+        try await eventually { host.cancels == ids }
+      }
+      #expect(host.board.written.isEmpty)
+    }
+  }
+
+  @Test(arguments: [true, false])
+  func pasteOnceAndWaitForMatchingReceipt(readyFirst: Bool) async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    try await host.open(readyFirst: readyFirst)
+    #expect(host.board.imageReads == 0)
+    host.board.holdRead = true
+    #expect(host.phone.paste())
+    #expect(host.phone.paste())
+    try await eventually { host.board.imageReads == 1 }
+    host.session.send(.input(.mouseMove(x: 0.1, y: 0.2)))
+    host.board.holdRead = false
+    try await eventually { host.offers.count == 1 }
+    let offer = try #require(host.offers.first)
+    #expect(offer.paste && offer.value == png.count)
+    try await eventually { host.messages.contains(["type": "clipboard.target", "id": .int(offer.id)]) }
+    try await host.send(.init(.want, offer.id))
+    try await host.send(.init(.want, offer.id))
+    try await eventually { host.frames.last?.kind == .content }
+    #expect(host.frames.last?.data == png)
+    try await host.say(["type": "clipboard.image", "status": "stored", "id": 5])
+    #expect(host.notices.isEmpty && host.phone.paste())
+    try await host.say(["type": "clipboard.image", "status": "pasted", "id": .int(offer.id)])
+    #expect(!host.phone.paste())
+    #expect(host.board.imageReads == 1 && host.frames.count == 2)
+  }
+
+  @Test(arguments: [
+    RemoteDesktopInputEvent.text("new"), .key(code: "Tab", action: .press), .mouseButton(button: .left, action: .click),
+  ])
+  func changedTargetOnlyStores(_ event: RemoteDesktopInputEvent) async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    try await host.open()
+    host.board.holdRead = true
+    #expect(host.phone.paste())
+    try await eventually { host.board.imageReads == 1 }
+    host.session.send(.input(event))
+    host.board.holdRead = false
+    try await eventually { !host.offers.isEmpty }
+    let offer = try #require(host.offers.first)
+    #expect(!offer.paste)
+    try await host.send(.init(.want, offer.id))
+    try await eventually { host.frames.last?.kind == .content }
+    try await host.say(["type": "clipboard.image", "status": "stored", "id": .int(offer.id)])
+    #expect(host.notices.contains(.stored))
+    #expect(!host.phone.paste())
+  }
+
+  @Test func remoteImageDoesNotBounceOrOverwriteNewText() async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    try await host.open()
+    host.board.image = nil
+    try await host.sendImage(1)
+    try await eventually { host.board.written == ["public.png"] }
+    #expect(host.board.image == png && host.notices.isEmpty)
+    #expect(!host.phone.paste())
+    #expect(host.board.imageReads == 0)
+    host.board.holdWrite = true
+    try await host.sendImage(2)
+    try await eventually { host.board.writing }
+    try await host.say(RemoteDesktopClipboardPart(id: 0, part: 0, parts: 1, text: "newer").json)
+    host.board.holdWrite = false
+    try await eventually { !host.board.writing }
+    #expect(host.board.text == "newer" && host.board.written.count == 1)
+  }
+
+  @Test(arguments: ["old", "noSharing", "refused", "invalid"])
+  func textInputVideoAndSoundSurvive(_ condition: String) async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    host.refuse = condition == "refused"
+    try await host.open(images: condition != "old", shares: condition != "noSharing")
+    if condition == "old" || condition == "noSharing" { #expect(host.channels == ["rd/control", "rd/video"]) }
+    let id = try #require(host.viewer.stringValue)
+    let sound = try await host.session.openAudio(for: id)
+    if condition == "invalid" {
+      try await #require(host.clip).write(Data(repeating: 0, count: 16))
+      try await eventually { host.clip?.isClosed == true && !host.phone.connected }
+    }
+    host.board.text = "preferred"
+    #expect(host.phone.paste() == (condition != "noSharing"))
+    try await host.exchange()
+    #expect(!sound.isClosed && host.board.imageReads == 0)
+    let texts = host.messages.filter { $0["type"] == "clipboard" }
+    #expect(texts.count == (condition == "noSharing" ? 0 : 1))
+    #expect(!host.phone.paste())
+    #expect(host.channels.count == (condition == "old" || condition == "noSharing" ? 3 : 4))
+  }
+
+  @Test(arguments: ["lock", "view", "inactive", "disconnect", "touchLock"])
+  func revocationStopsBothDirections(_ condition: String) async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    try await host.open()
+    host.board.holdRead = true
+    #expect(host.phone.paste())
+    try await eventually { host.board.imageReads == 1 }
+    switch condition {
+    case "lock": try await host.say(["type": "notice", "code": "screen_locked", "message": "locked"])
+    case "view": try await host.say(["type": "mode.changed", "viewerId": host.viewer, "mode": "view"])
+    case "disconnect": host.session.close()
+    default: host.phone.setActive(false)
+    }
+    host.board.holdRead = false
+    #expect(!host.phone.paste())
+    if condition != "disconnect" {
+      try await host.offer(1)
+      try await eventually { host.cancels.contains(1) }
+      try await host.send(.init(.content, 1, data: png))
+      try await host.exchange()
+    } else {
+      try await eventually { host.clip?.isClosed == true }
+    }
+    #expect(host.offers.isEmpty && host.board.written.isEmpty && host.board.imageReads == 1)
+  }
+
+  @Test func onlyUserPasteMayReadANonPrivateImage() async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    host.board.isPrivate = true
+    try await host.open()
+    #expect(!host.phone.paste())
+    host.board.text = "private"
+    #expect(!host.phone.paste())
+    try await host.exchange()
+    #expect(host.board.imageReads == 0 && host.offers.isEmpty)
+    #expect(!host.messages.contains { $0["type"] == "clipboard" })
+  }
+
+  @Test func progressCancelAndRetryUnderBackpressure() async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    host.window = 4096
+    host.board.image = png + Data(repeating: 0, count: 25000)
+    try await host.open()
+    #expect(host.phone.paste())
+    try await eventually { host.offers.count == 1 }
+    #expect(host.notices.isEmpty)
+    let first = host.offers[0].id
+    host.holdCredit = true
+    try await host.send(.init(.want, first))
+    try await eventually { host.withheld > 0 && !host.notices.isEmpty }
+    let received = host.frames.filter { $0.kind == .content && $0.id == first }.reduce(0) { $0 + $1.data.count }
+    let percent = received * 100 / host.offers[0].value
+    #expect(percent > 0 && host.notices.contains(.progress(percent)))
+    try await host.exchange()
+    host.phone.cancel()
+    #expect(host.notices.last == .some(nil))
+    host.holdCredit = false
+    host.clip?.consume(host.withheld)
+    try await eventually { host.cancels == [first] }
+    #expect(host.phone.paste())
+    try await eventually { host.offers.count == 2 }
+    let next = host.offers[1].id
+    #expect(next != first)
+    try await host.say(["type": "clipboard.image", "status": "stored", "id": .int(first)])
+    try await host.send(.init(.want, next))
+    try await eventually {
+      host.frames.filter { $0.kind == .content && $0.id == next }.reduce(0) { $0 + $1.data.count }
+        == host.offers[1].value
+    }
+    let chunks = host.frames.filter { $0.kind == .content && $0.id == next }
+    #expect(chunks.allSatisfy { $0.encoded.count <= 8192 })
+    #expect(chunks.reduce(Data()) { $0 + $1.data } == host.board.image)
+    #expect(!host.notices.contains(.stored))
+  }
+
+  @Test func largeAndMismatchedImagesAreRejected() async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    try await host.open()
+    try await host.offer(1, size: 20 * 1024 * 1024 + 1)
+    try await host.offer(2, width: 40000001)
+    try await host.offer(3, width: 2)
+    try await host.send(.init(.content, 3, data: png))
+    try await eventually { host.cancels == [1, 2, 3] }
+    #expect(host.board.written.isEmpty)
+    try await host.say(["type": "clipboard.image", "status": "large"])
+    #expect(host.notices.contains(.large))
+    host.board.image = png + Data(repeating: 0, count: 20 * 1024 * 1024)
+    host.notices = []
+    #expect(host.phone.paste())
+    try await eventually { host.notices.contains(.large) }
+    #expect(host.offers.isEmpty)
+  }
+
+  @Test(arguments: [DataLaneRouteKind.direct, .p2p])
+  func replacesViewerAndDropsLateWrites(_ next: DataLaneRouteKind) async throws {
+    let old = try ClipDesktop()
+    defer { old.close() }
+    try await old.open()
+    old.board.holdWrite = true
+    try await old.sendImage(1)
+    try await eventually { old.board.writing }
+    let fresh = try ClipDesktop(board: old.board, using: old.phone, route: next)
+    defer { fresh.close() }
+    try await fresh.open()
+    old.board.holdWrite = false
+    try await eventually { old.clip?.isClosed == true && !old.board.writing }
+    #expect(old.board.written.isEmpty)
+    #expect(old.viewer != fresh.viewer)
+    try await fresh.sendImage(1)
+    try await eventually { old.board.written == ["public.png"] }
+  }
+
+  @Test func sevenVideoBytesBuyThreeClipboardBytes() {
+    var pace = RDClipPace()
+    let now = ContinuousClock.now
+    pace.picture(7000, now: now)
+    #expect(pace.allow(3001, now: now) == false)
+    #expect(pace.allow(3000, now: now) == true)
+    #expect(pace.allow(1, now: now + .milliseconds(300)) == false)
+    #expect(pace.allow(8192, now: now + .milliseconds(301)) == true)
+    pace.picture(1_000_000, now: now + .seconds(1))
+    #expect(pace.allow(32768, now: now + .seconds(1)) == true)
+    #expect(pace.allow(1, now: now + .seconds(1)) == false)
+  }
+
+  @Test func photoTurnsUprightAndAnimationSendsOnlyFrameZero() async throws {
+    let bitmap = try #require(
+      CGContext(
+        data: nil, width: 6, height: 4, bitsPerComponent: 8,
+        bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+    let frame = try #require(bitmap.makeImage())
+    for type in [UTType.tiff, .gif] {
+      let host = try ClipDesktop()
+      defer { host.close() }
+      try await host.open()
+      let input = NSMutableData()
+      let destination = try #require(
+        CGImageDestinationCreateWithData(
+          input, type.identifier as CFString,
+          type == .gif ? 2 : 1, nil))
+      let properties: [CFString: Any] = [
+        kCGImagePropertyOrientation: 6,
+        kCGImagePropertyGPSDictionary: [kCGImagePropertyGPSLatitude: 10.0, kCGImagePropertyGPSLatitudeRef: "N"],
+      ]
+      CGImageDestinationAddImage(destination, frame, type == .gif ? nil : properties as CFDictionary)
+      if type == .gif { CGImageDestinationAddImage(destination, frame, nil) }
+      try #require(CGImageDestinationFinalize(destination))
+      host.board.image = input as Data
+      #expect(host.phone.paste())
+      try await eventually { !host.offers.isEmpty }
+      let offer = host.offers[0]
+      let info = try JSONDecoder().decode(RDClipImage.self, from: offer.data)
+      #expect(info.mime == "image/jpeg")
+      #expect(info.width == (type == .gif ? 6 : 4))
+      #expect(info.height == (type == .gif ? 4 : 6))
+      try await host.send(.init(.want, offer.id))
+      try await eventually { host.frames.last?.kind == .content }
+      let bytes = try #require(host.frames.last?.data)
+      let source = try #require(CGImageSourceCreateWithData(bytes as CFData, nil))
+      #expect(CGImageSourceGetCount(source) == 1)
+      let result = try #require(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+      #expect(result[kCGImagePropertyGPSDictionary] == nil)
+      #expect(result[kCGImagePropertyOrientation] as? Int ?? 1 == 1)
+      try await host.send(.init(.offer, 2, value: bytes.count, data: offer.data))
+      try await host.send(.init(.content, 2, data: bytes))
+      try await eventually { host.board.written == ["public.jpeg"] }
+      #expect(host.board.image == bytes)
+    }
+  }
+
+  @Test func newOfferReplacesAPendingLocalRead() async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    try await host.open()
+    host.board.holdRead = true
+    #expect(host.phone.paste())
+    try await eventually { host.board.imageReads == 1 }
+    try await host.sendImage(11)
+    try await eventually { host.board.written.count == 1 }
+    host.board.holdRead = false
+    try await host.exchange()
+    #expect(host.offers.isEmpty)
+    #expect(!host.phone.paste())
+  }
+
+  @Test(arguments: [RemoteDesktopModifier.ctrl, .meta])
+  func physicalPasteConsumesRepeatsAndItsRelease(_ key: RemoteDesktopModifier) async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    try await host.open()
+    var keys = RemoteDesktopHardwareKeys()
+    var pastes = 0
+    func handle(
+      _ action: RemoteDesktopInputEvent.KeyAction, _ modifiers: [RemoteDesktopModifier], composing: Bool = false
+    ) -> Bool {
+      keys.handlesPaste(
+        usage: 25, action: action, letterOrDigit: "KeyV", modifiers: modifiers, composing: composing,
+        canControl: true
+      ) {
+        pastes += 1
+        host.phone.paste()
+      }
+    }
+    #expect(!handle(.down, [key], composing: true))
+    #expect(!handle(.down, [key, .shift]))
+    #expect(handle(.down, [key]))
+    #expect(handle(.down, [key]))
+    #expect(handle(.up, []))
+    try await eventually { host.offers.count == 1 }
+    #expect(pastes == 1 && keys.releaseAll().isEmpty)
+  }
+
+  @Test func aReceiptBeforeTheRequestCannotCompleteAPaste() async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    try await host.open()
+    #expect(host.phone.paste())
+    try await eventually { host.offers.count == 1 }
+    let id = host.offers[0].id
+    try await host.say(["type": "clipboard.image", "status": "pasted", "id": .int(id)])
+    #expect(host.phone.paste())
+    try await host.send(.init(.want, id))
+    try await eventually { host.frames.last?.kind == .content }
+    try await host.say(["type": "clipboard.image", "status": "pasted", "id": .int(id)])
+    #expect(!host.phone.paste())
+  }
+
+  @Test func cancellingWhileTheLastFrameWaitsDoesNotFinishIt() async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    host.window = 4096
+    host.board.image = png + Data(repeating: 0, count: 5000)
+    try await host.open()
+    #expect(host.phone.paste())
+    try await eventually { host.offers.count == 1 }
+    let id = host.offers[0].id
+    host.holdCredit = true
+    try await host.send(.init(.want, id))
+    try await eventually { host.withheld > 0 }
+    host.phone.cancel()
+    host.holdCredit = false
+    host.clip?.consume(host.withheld)
+    try await eventually { host.cancels == [id] }
+    let delivered = host.frames.filter { $0.kind == .content }.reduce(0) { $0 + $1.data.count }
+    #expect(delivered < host.offers[0].value)
+  }
+
+  @Test func repeatedPasteShortcutOffersOneImageAndRespectsLaterInput() async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    host.delay = true
+    try await host.open()
+    let input = RemoteDesktopShortcutInput(
+      canControl: true, connection: .connected, foreground: true, session: host.session)
+    let paste = try #require(RemoteDesktopShortcut(id: "paste"))
+    for _ in 0..<2 {
+      let sent = input.send(paste, isMac: true, paste: { host.phone.paste() }) { _ in
+        Issue.record("Unexpected RPC")
+      }
+      #expect(sent)
+    }
+    let key = RemoteDesktopShortcut.Key(code: "KeyK", modifiers: [.meta])
+    input.send(key) { _ in Issue.record("Unexpected RPC") }
+    host.acceptClip(try #require(host.pending))
+    try await eventually { host.offers.count == 1 && host.keyEvents.count >= key.events.count }
+    #expect(!host.offers[0].paste && host.board.imageReads == 1)
+    #expect(host.keyEvents == key.events.map(\.json))
+  }
+
+  @Test(arguments: [true, false])
+  func pasteDuringOpenIsBoundToThatViewer(_ interrupted: Bool) async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    host.delay = true
+    try await host.open()
+    #expect(host.phone.paste())
+    #expect(host.phone.paste())
+    host.session.send(.input(.text("later")))
+    if interrupted { host.phone.setActive(false) }
+    host.acceptClip(try #require(host.pending))
+    try await eventually { host.phone.connected }
+    if interrupted {
+      host.phone.setActive(true)
+      try await host.sendImage(8)
+      try await eventually { host.board.written == ["public.png"] }
+      #expect(host.offers.isEmpty && host.board.imageReads == 0)
+    } else {
+      try await eventually { host.offers.count == 1 }
+      #expect(!host.offers[0].paste && host.board.imageReads == 1)
+    }
+  }
+}
