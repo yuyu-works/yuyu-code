@@ -1036,8 +1036,6 @@ export function botChatDefault(agentId: string, startMode: string | undefined, c
     const rank = rankedPermissionModeLevel(harness, normalized);
     if (!ranked || rank === undefined) return { key, full: true };
     if (values.length === 0) return { key, full: dangerous(normalized) };
-    if (isExactBotFullAccessMode(normalized, agentId) &&
-      !values.some((value: string): boolean => isExactBotFullAccessMode(value, agentId))) return { key, full: false };
     if (dangerous(normalized) || rank === 4) return { key, full: true };
     const resolved = defaultBotPermissionMode(choices, 'commands', agentId) ?? fallback;
     return resolved ? { key, full: dangerous(resolved) } : undefined;

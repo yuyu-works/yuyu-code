@@ -3308,6 +3308,29 @@ test('Following a Full access agent default requires confirmation and verificati
   assert.equal(picker().selected, '');
 });
 
+test('Following a Codex Full access default verifies with partial, empty or complete choices', async () => {
+  for (const values of [['read-only', 'workspace-write'], [], ['read-only', 'agent-full-access']]) {
+    const { lock, bot, option, follow, sent, dialogs } = followSettings('agent-full-access');
+    bot.agentId = option.agentId = 'codex';
+    option.config = [{ ...wireModeOption('read-only'), choices: values.map(value => ({ value, name: value })) }];
+    follow().press();
+    assert.equal(dialogs.length, 1);
+    dialogs.pop().primaryButton.action();
+    assert.equal(lock.prompts, 0);
+    follow().press();
+    dialogs.pop().secondaryButton.action();
+    await setImmediate();
+    assert.equal(lock.prompts, 1);
+    assert.deepEqual(sent, []);
+    lock.verified = true;
+    follow().press();
+    dialogs.pop().secondaryButton.action();
+    await setImmediate();
+    assert.equal(lock.prompts, 2);
+    assert.deepEqual(sent, [{ chatLevel: null }]);
+  }
+});
+
 test('Following settings use the selected agent mode and its available choices', () => {
   const { page, bot, option, follow, dialogs } = followSettings(undefined);
   option.config = [];
