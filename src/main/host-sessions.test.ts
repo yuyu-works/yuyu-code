@@ -2,7 +2,11 @@ import { EventEmitter } from 'node:events'
 import type { WebContents } from 'electron'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { HOST_REQUEST_LIMITS } from '@shared/host-request-limits'
-import { isOtherHostMethod, REMOTE_HOST_CALL_TIMEOUT_MS } from '@shared/host-sessions'
+import {
+  isDirectRemoteMethod,
+  isOtherHostMethod,
+  REMOTE_HOST_CALL_TIMEOUT_MS,
+} from '@shared/host-sessions'
 import { forbiddenToDevices } from '@shared/remote/allow-list'
 import type { HostStatus } from '@shared/remote/hosts'
 import { HostsClient } from '../preload/hosts-client'
@@ -63,6 +67,29 @@ afterEach(() => {
 
 const HOST_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
 const HOST_OFFLINE = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+
+it('relays workflows.removeBroken with the exact file and returns the remaining flag', () => {
+  const method = 'workflows.removeBroken'
+  const params = { workflowId: 'draft', file: '/flows/draft.yml', hash: 'a'.repeat(64) }
+  expect(isOtherHostMethod(method)).toBe(true)
+  expect(isDirectRemoteMethod(method)).toBe(true)
+  expect(forbiddenToDevices(method, params)).toBe(false)
+  expect(HOST_REQUEST_LIMITS[method]).toBe(HOST_REQUEST_LIMITS['workflows.remove'])
+  const relay = new HostSessions()
+  const [window, windowPort] = portPair()
+  const [host, hostPort] = portPair()
+  relay.attach(windowPort)
+  relay.opened(HOST_A, hostPort)
+  window.postMessage({ hostId: HOST_A, message: { type: 'request', id: 9, method, params } })
+  expect(hostPort.sent).toMatchObject([{ type: 'request', method, params }])
+  const { id } = hostPort.sent[0] as { id: number }
+  host.postMessage({ type: 'response', id, result: { remaining: true } })
+  expect(windowPort.sent.at(-1)).toMatchObject({
+    hostId: HOST_A,
+    message: { id: 9, result: { remaining: true } },
+  })
+  relay.close()
+})
 
 describe.each([true, false])('remote SSH sign-in with direct events %s', (directWindowEvents) => {
   it('offers the sign-in again when its window goes away and isolates the next claim', () => {

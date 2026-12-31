@@ -16,7 +16,6 @@ import type {
   PendingElicitation,
   PendingQuestion,
   PermissionOption,
-  SlashCommand,
   StopReason,
   TokenTotals,
 } from '@shared/thread'
@@ -65,6 +64,8 @@ import { SessionBackground } from './background'
 import { assistantMessageId, partMessageKey, SessionMapper, tokenTotals } from './mapper'
 import {
   CONFIG,
+  COMPACT,
+  commands,
   DEFAULT_EFFORT,
   configOptions,
   findModel,
@@ -134,7 +135,6 @@ const ATTACH_BYTES = 5 * 1024 * 1024
 const NOT_FOUND = -32002
 /** The key of the instruction entry that holds Kettu's guide and memory. */
 const INSTRUCTIONS_KEY = 'kettu'
-const COMPACT = 'compact'
 const SESSION_ID = /^ses_[A-Za-z0-9]+$/
 const MESSAGE_ID = /^msg_[A-Za-z0-9_]+$/
 const CURSOR = /^[A-Za-z0-9_-]{1,1024}$/
@@ -678,6 +678,10 @@ export class OpenCodeConnection implements AgentConnection {
     return this.done
   }
 
+  get accountApi(): ServerApi | undefined {
+    return this.done || this.exiting ? undefined : this.server?.api
+  }
+
   /** Whether this server runs the session, a subagent's included. */
   has(sessionId: string): boolean {
     return this.sessions.has(sessionId)
@@ -1162,32 +1166,9 @@ export class OpenCodeConnection implements AgentConnection {
     for (const session of open()) {
       const changes = session.parentId
         ? { config: this.config(session, offer) }
-        : { config: this.config(session, offer), commands: this.commands(offer) }
+        : { config: this.config(session, offer), commands: commands(offer) }
       this.deliver(session.id, { patches: [{ op: 'session.update', changes }], effects: [] })
     }
-  }
-
-  /** OpenCode's commands, Kettu's `compact`, and OpenCode's skills, each name once. */
-  private commands(offer: Offer): SlashCommand[] {
-    const listed = new Map<string, SlashCommand>()
-    for (const command of offer.commands) {
-      if (command.name === COMPACT || listed.has(command.name)) continue
-      listed.set(command.name, {
-        name: command.name,
-        description: command.description ?? '',
-        ...(command.source === 'skill' ? { kind: 'skill' as const } : {}),
-      })
-    }
-    listed.set(COMPACT, { name: COMPACT, description: t('opencode.command.compact') })
-    for (const skill of offer.skills) {
-      if (listed.has(skill.id)) continue
-      listed.set(skill.id, {
-        name: skill.id,
-        description: skill.description ?? '',
-        kind: 'skill',
-      })
-    }
-    return [...listed.values()]
   }
 
   // Sessions.
@@ -1256,7 +1237,7 @@ export class OpenCodeConnection implements AgentConnection {
       await this.mount(session.cwd, options.mcpServers ?? [])
       await this.instruct(session, options, fresh)
       this.deliver(session.id, {
-        patches: [{ op: 'session.update', changes: { commands: this.commands(offer) } }],
+        patches: [{ op: 'session.update', changes: { commands: commands(offer) } }],
         effects: [],
       })
     }

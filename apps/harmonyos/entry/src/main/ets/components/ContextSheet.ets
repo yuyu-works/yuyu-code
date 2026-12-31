@@ -2,7 +2,7 @@
 // session MCP servers with actions, live prompt cache countdown, output speed sparkline & stats,
 // account plan limits, and session token totals/cost. Parts unsupported by older hosts stay out.
 
-import { firstTokenAverageMs, generationSpeed, isBooleanOption, modelLine, shownEffortName } from '@yuyu/kit';
+import { effectiveContextSize, firstTokenAverageMs, generationSpeed, isBooleanOption, modelLine, shownEffortName } from '@yuyu/kit';
 import type {
   ConfigChoice, McpLibraryServer, ModelWords, OutputSpeed, OutputSpeedReading, OutputSpeedTotals, PromptCacheDrop, SessionConfig,
   SessionTokenTotals, SessionUsage,
@@ -190,6 +190,17 @@ export struct ContextSheet {
     const pct = this.store.activeThread.contextPercent ?? this.store.activeSummary?.contextPercent ?? 0;
     if (pct > 0) return { used: Math.round(pct), size: 100 };
     return undefined;
+  }
+
+  private usageCapacity(): number {
+    return effectiveContextSize(this.usage());
+  }
+
+  private usageShare(): number {
+    const u = this.usage();
+    if (u === undefined || u.pending === true) return 0;
+    const cap = effectiveContextSize(u);
+    return cap > 0 ? Math.min(1, Math.max(0, u.used / cap)) : 0;
   }
 
   private cacheSnapshot(): PromptCacheSnapshot {
@@ -673,8 +684,7 @@ export struct ContextSheet {
               Column({ space: 0 }) {
                 Row({ space: 7 }) {
                   ContextPie({
-                    share: this.usage()?.pending === true ? 0 :
-                      ((this.usage()?.size ?? 0) > 0 ? (this.usage()?.used ?? 0) / (this.usage()?.size ?? 1) : 0),
+                    share: this.usageShare(),
                     pieSize: 15,
                     palette: this.palette,
                   });
@@ -690,12 +700,10 @@ export struct ContextSheet {
                       .maxLines(1);
                   } else {
                     Text() {
-                      Span(`${UsageFormat.count(this.usage()?.used ?? 0, this.strings.language)}${this.strings.language === 'zh-CN' ? ' / ' : ' of '}${UsageFormat.count(this.usage()?.size ?? 0, this.strings.language)} · `)
+                      Span(`${UsageFormat.count(this.usage()?.used ?? 0, this.strings.language)}${this.strings.language === 'zh-CN' ? ' / ' : ' of '}${UsageFormat.count(this.usageCapacity(), this.strings.language)} · `)
                         .fontColor(this.palette.ink3);
-                      Span(`${Math.round(((this.usage()?.size ?? 0) > 0 ? (this.usage()?.used ?? 0) / (this.usage()?.size ?? 1) : 0) * 100)}%`)
-                        .fontColor(contextPieTint(
-                          (this.usage()?.size ?? 0) > 0 ? (this.usage()?.used ?? 0) / (this.usage()?.size ?? 1) : 0,
-                          this.palette));
+                      Span(`${Math.round(this.usageShare() * 100)}%`)
+                        .fontColor(contextPieTint(this.usageShare(), this.palette));
                     }
                     .fontSize(this.font(12.5))
                     .maxLines(1);
@@ -710,7 +718,7 @@ export struct ContextSheet {
                   hasBreakdown: !this.isRunning() && this.breakdown !== null && contextBreakdownSources(this.breakdown).length > 0,
                   buffer: !this.isRunning() && this.breakdown !== null ? contextBreakdownBuffer(this.breakdown) : 0,
                   used: this.usage()?.pending === true ? 0 : (this.usage()?.used ?? 0),
-                  capacity: Math.max(1, this.usage()?.size ?? 1),
+                  capacity: Math.max(1, this.usageCapacity()),
                   palette: this.palette,
                   isDark: this.isDark,
                 })
@@ -745,7 +753,7 @@ export struct ContextSheet {
                           .fontSize(this.font(14))
                           .fontFamily(MONO_FONT_FAMILY)
                           .fontColor(this.palette.ink);
-                        Text(`${Math.round(((this.usage()?.size ?? 0) > 0 ? category.tokens / (this.usage()?.size ?? 1) : 0) * 100)}%`)
+                        Text(`${Math.round((this.usageCapacity() > 0 ? Math.min(1, category.tokens / this.usageCapacity()) : 0) * 100)}%`)
                           .fontSize(this.font(14))
                           .fontFamily(MONO_FONT_FAMILY)
                           .fontColor(this.palette.ink3)
@@ -781,7 +789,7 @@ export struct ContextSheet {
                           .fontSize(this.font(14))
                           .fontFamily(MONO_FONT_FAMILY)
                           .fontColor(this.palette.ink);
-                        Text(`${Math.round(((this.usage()?.size ?? 0) > 0 ? contextBreakdownBuffer(this.breakdown) / (this.usage()?.size ?? 1) : 0) * 100)}%`)
+                        Text(`${Math.round((this.usageCapacity() > 0 ? Math.min(1, contextBreakdownBuffer(this.breakdown) / this.usageCapacity()) : 0) * 100)}%`)
                           .fontSize(this.font(14))
                           .fontFamily(MONO_FONT_FAMILY)
                           .fontColor(this.palette.ink3)
@@ -805,12 +813,12 @@ export struct ContextSheet {
                         .maxLines(1);
                       Blank();
                       Text(UsageFormat.count(
-                        Math.max(0, (this.usage()?.size ?? 0) - (this.usage()?.used ?? 0) - contextBreakdownBuffer(this.breakdown)),
+                        Math.max(0, this.usageCapacity() - (this.usage()?.used ?? 0) - contextBreakdownBuffer(this.breakdown)),
                         this.strings.language))
                         .fontSize(this.font(14))
                         .fontFamily(MONO_FONT_FAMILY)
                         .fontColor(this.palette.ink3);
-                      Text(`${Math.round(((this.usage()?.size ?? 0) > 0 ? Math.max(0, (this.usage()?.size ?? 0) - (this.usage()?.used ?? 0) - contextBreakdownBuffer(this.breakdown)) / (this.usage()?.size ?? 1) : 0) * 100)}%`)
+                      Text(`${Math.round((this.usageCapacity() > 0 ? Math.max(0, this.usageCapacity() - (this.usage()?.used ?? 0) - contextBreakdownBuffer(this.breakdown)) / this.usageCapacity() : 0) * 100)}%`)
                         .fontSize(this.font(14))
                         .fontFamily(MONO_FONT_FAMILY)
                         .fontColor(this.palette.ink3)

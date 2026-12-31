@@ -57,6 +57,7 @@ import {
   resolveHomeMessagePrimary,
   resolveHomeMessageSentFeedback,
   sendAnswer,
+  actionableTaskNeeds,
   taskNeedKey,
   textShownWhole,
 } from '@yuyu/kit';
@@ -297,7 +298,7 @@ export struct YuyuInboxDetailPage {
     }
     if (need?.task !== undefined) {
       const view = this.store.taskViewFor(need.hostId, need.task.id);
-      const stepNeed = view !== undefined && view.needs.length > 0 ? view.needs[0] : undefined;
+      const stepNeed = view !== undefined ? actionableTaskNeeds(view)[0] : undefined;
       if (stepNeed !== undefined) {
         return { key: `${need.id}\n${taskNeedKey(stepNeed)}`, answers: [], loading: false, waitsAfterAnswer: true };
       }
@@ -385,7 +386,7 @@ export struct YuyuInboxDetailPage {
     if (!this.rowId.startsWith('msg:')) return buildUnifiedReviewItems(this.store, this.hostScope);
     const thread = this.senderThread();
     if (!thread) return [];
-    return thread.allItems.map(msg => inboxReviewItem(this.store, thread.hostId, msg));
+    return thread.allItems.map(msg => inboxReviewItem(this.store, thread.hostId, msg, thread.hostNow));
   }
 
   /**

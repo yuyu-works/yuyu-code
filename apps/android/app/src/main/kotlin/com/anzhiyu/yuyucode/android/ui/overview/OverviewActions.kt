@@ -13,7 +13,7 @@ import com.anzhiyu.yuyucode.kit.client.cancelRun
 import com.anzhiyu.yuyucode.kit.client.cancelTask
 import com.anzhiyu.yuyucode.kit.client.resumeInterruptedIfSupported
 import com.anzhiyu.yuyucode.kit.client.reviewRound
-import com.anzhiyu.yuyucode.kit.client.task
+import com.anzhiyu.yuyucode.android.ui.tasks.checkTaskAnswer
 import com.anzhiyu.yuyucode.kit.client.updateTask
 import com.anzhiyu.yuyucode.android.ui.home.hasOpenTurn
 import com.anzhiyu.yuyucode.kit.model.UserContent
@@ -94,6 +94,7 @@ internal fun scheduleOverviewAnswer(
     val account = app.account
     val login = account.sessionGeneration
     val owner = host.state.value.accountId
+    val epoch = host.state.value.onlineEpoch
     fun sameOwner() = app.account === account && login == account.sessionGeneration &&
         app.hostById(host.id) === host && host.state.value.accountId == owner
     app.launchPersistentAction {
@@ -114,8 +115,8 @@ internal fun scheduleOverviewAnswer(
                     answerPhases[key] = OverviewAnswerPhase.SENDING
                     clearUndo()
                     check(sameOwner() && host.isOnline) { staleRequest() }
-                    val fresh = host.client.task(view.id)
-                    check(sameOwner() && isCurrentWorkflowAnswer(view, fresh, need)) { staleRequest() }
+                    checkTaskAnswer(app, host, epoch, view, need)
+                    check(sameOwner()) { staleRequest() }
                     host.answers.givenHere(entryId) {
                         runCatching {
                             if (approve != null) host.client.reviewRound(view.id, roundId, approve, note)

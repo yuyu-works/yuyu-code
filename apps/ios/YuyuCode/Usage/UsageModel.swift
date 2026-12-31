@@ -164,7 +164,8 @@ final class UsagePageModel {
   }
 
   var readingLimits: Bool { limitReads.values.contains(.reading) }
-  var busy: Bool { readingLimits || syncing }
+  private var refreshing = false
+  var busy: Bool { readingLimits || syncing || refreshing }
   /// The figures still answer the filters of a moment ago.
   private(set) var behind = false
   var canExport: Bool { !behind && board?.empty == false && page != nil }
@@ -435,28 +436,44 @@ final class UsagePageModel {
 
   /// Read again: the plan limits, the other sources and the agents' logs.
   func refresh() async {
-    guard active else { return }
+    guard active, !refreshing else { return }
+    refreshing = true
+    defer { refreshing = false }
     let live = hosts.filter { $0.state.isConnected }
-    await withTaskGroup(of: Void.self) { group in
+    let failedProviders = await withTaskGroup(of: [String].self) { group in
       for host in live where !host.providers.isEmpty {
         group.addTask { await self.refreshBalances(host) }
       }
-      group.addTask { await self.readLimits(live, force: true) }
-      group.addTask { await QuotaSources.shared.read(live, again: true) }
+      group.addTask {
+        await self.readLimits(live, force: true)
+        return []
+      }
+      group.addTask {
+        await QuotaSources.shared.read(live, again: true)
+        return []
+      }
       for host in live {
         group.addTask {
           await self.sync(host, refresh: true)
+          return []
         }
       }
+      var failures = Set<String>()
+      for await names in group { failures.formUnion(names) }
+      return failures.sorted()
     }
+    guard !Task.isCancelled, !failedProviders.isEmpty, live.allSatisfy({ shows($0) }) else { return }
+    let names = failedProviders.formatted(.list(type: .and).locale(ShownLanguage.locale))
+    refusal = String(localized: "Couldn’t refresh balances for \(names)", table: "Yuyu")
   }
 
-  private func refreshBalances(_ host: HostModel) async {
+  private func refreshBalances(_ host: HostModel) async -> [String] {
+    var failed: [String] = []
     for provider in host.providers where !provider.isLocal && provider.balanceSpec != nil {
-      guard !Task.isCancelled, shows(host) else { return }
-      _ = try? await host.client.refreshProviderBalance(provider.id)
+      guard !Task.isCancelled, shows(host) else { return [] }
+      if !(await host.refreshUsageBalance(provider)) { failed.append(provider.name) }
     }
-    await host.refreshProviders()
+    return failed
   }
 
   @discardableResult

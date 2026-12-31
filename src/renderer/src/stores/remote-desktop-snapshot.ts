@@ -51,6 +51,8 @@ export interface RemoteDesktopSessionSnapshot {
   clipboardNotice: ClipboardNotice | null
   /** The computer is locked: with pictures of it still coming, or with none since. */
   locked: 'pictured' | 'dark' | null
+  /** Absent for older computers that cannot identify a fresh lock screen. */
+  lockAfterSeq?: number
   closedReason: ViewerCloseReason | null
   viewerError: RemoteDesktopViewerError | null
   fps: number

@@ -135,11 +135,13 @@ export function buildUnifiedReviewItems(
   return out;
 }
 
-export function inboxReviewItem(store: AppStore, hostId: string, msg: AgentInboxItem): UnifiedReviewItem {
+export function inboxReviewItem(store: AppStore, hostId: string, msg: AgentInboxItem,
+  hostNow?: number): UnifiedReviewItem {
   return {
     key: inboxMessageReviewKey(hostId, msg.id), kind: 'message', hostId,
     resolutionScope: store.overviewResolutionScope(hostId), hostName: hostDisplayNameOf(store, hostId),
-    askedAt: msg.createdAt, deferred: isAgentInboxDeferred(msg, Date.now()), unread: msg.unread, inboxItem: msg,
+    askedAt: msg.createdAt, deferred: msg.laterAt !== undefined && isAgentInboxDeferred(msg, hostNow ?? store.hostClockNow(hostId)),
+    unread: msg.unread, inboxItem: msg,
   };
 }
 
@@ -152,7 +154,9 @@ export function reviewItemAnswerId(item: UnifiedReviewItem): string {
   const request = need?.request?.kind === 'genui' || need?.request?.asks?.kind === 'genui'
     ? needCardIdentity(need) : need?.request;
   return JSON.stringify([item.hostId, item.resolutionScope, need?.sessionId, need?.botHomeHostId, need?.botId,
-    request, need?.task?.id, bot?.hostId, bot?.id, bot?.delivery, msg?.id, msg?.sessionId, msg?.status,
+    request, need?.task?.id, need?.task?.createdAt, need?.task?.status,
+    need?.task?.steps.map(step => [step.id, step.state, step.rounds, step.roundStartedAt]),
+    bot?.hostId, bot?.id, bot?.delivery, msg?.id, msg?.sessionId, msg?.status,
     msg?.kind, msg?.renderKind, msg?.title, msg?.context, msg?.options, msg?.facts, msg?.sender, msg?.done,
     msg?.link, msg?.artifacts, msg?.suggestions, msg?.createdAt, msg?.notDone, msg?.finished]);
 }

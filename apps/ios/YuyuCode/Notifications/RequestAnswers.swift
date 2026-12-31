@@ -281,7 +281,7 @@ extension NotificationsModel {
       ) { client, requestId in
         _ = try await client.queue(sessionId, content: [.text(text)], requestId: requestId)
       }
-      await removeDelivered(tag: notice.tag)
+      await removeDelivered(tag: notice.tag, inboxItemId: notice.inboxItemId)
     } catch is AppLock.ExternalActionLocked {
       await couldNotAnswer(
         notice, title: String(localized: "Your reply wasn't sent"),

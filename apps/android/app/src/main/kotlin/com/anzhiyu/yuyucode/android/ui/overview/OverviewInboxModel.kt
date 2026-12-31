@@ -646,6 +646,7 @@ internal data class OverviewLiveJob(
     val canStop: Boolean,
     val canResume: Boolean,
     val taskBranch: String? = null,
+    val activeStepName: String? = null,
 )
 
 /** The jobs at work now, without the ones that wait for an answer, wait on background tasks, are queued, or are paused. */
@@ -742,19 +743,23 @@ internal fun buildOverviewLiveJobs(
             val done = task.steps.count { it.state == StepState.DONE }
             val total = task.steps.size
             val front = task.steps.firstOrNull {
-                it.state == StepState.NEEDS_YOU || it.state == StepState.ERROR
+                it.heldByUser == null && (it.state == StepState.NEEDS_YOU || it.state == StepState.ERROR)
             } ?: task.steps.firstOrNull {
                 it.state == StepState.RUNNING
             } ?: task.steps.firstOrNull { it.state != StepState.DONE }
             for (s in task.steps) {
                 s.sessionId?.let { seenSessions.add("${host.id}/$it") }
             }
+            val unheldError = task.error && !(task.heldStep != null && task.steps.none { it.state == StepState.ERROR && it.heldByUser == null })
+            val unheldNeedsYou = task.needsYou && !(task.heldStep != null && task.steps.none { it.state == StepState.NEEDS_YOU && it.heldByUser == null })
             val jobState = when {
-                task.needsYou -> OverviewLiveJobState.NeedsYou
-                task.error -> OverviewLiveJobState.Paused
+                unheldNeedsYou -> OverviewLiveJobState.NeedsYou
+                unheldError -> OverviewLiveJobState.Paused
+                task.heldStep != null && task.steps.none { it.state == StepState.RUNNING && it.heldByUser == null } -> OverviewLiveJobState.Paused
                 else -> OverviewLiveJobState.Running
             }
             val stepProgress = if (total > 0) "$done/$total" else null
+            val activeStepName = com.anzhiyu.yuyucode.kit.model.resolveActiveWorkflowStepName(task)
             out.add(
                 OverviewLiveJob(
                     id = "task:${host.id}/${task.id}",
@@ -786,6 +791,7 @@ internal fun buildOverviewLiveJobs(
                     canStop = jobState == OverviewLiveJobState.Running,
                     canResume = false,
                     taskBranch = task.branch?.takeIf { it.isNotBlank() },
+                    activeStepName = activeStepName,
                 ),
             )
         }

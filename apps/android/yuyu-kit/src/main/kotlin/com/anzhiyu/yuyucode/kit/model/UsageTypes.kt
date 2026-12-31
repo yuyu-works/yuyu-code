@@ -460,10 +460,13 @@ data class ContextBreakdown(
     val model: String? = null,
     val used: Int,
     val size: Int,
+    val autoCompactWindow: Int? = null,
     val categories: List<Category> = emptyList(),
     val lists: List<ContextList> = emptyList(),
     val observedAt: Double = 0.0,
 ) {
+    val effectiveSize: Int
+        get() = autoCompactWindow?.takeIf { it > 0 && (size == 0 || it < size) } ?: size
     @Serializable
     data class Category(
         val name: String,

@@ -1258,3 +1258,249 @@ private func suggestionFields(answer: JSONValue = ["kind": "waiting"]) -> JSONOb
     #expect(locked.resolvedStepTitle(stepName: "Build", sessionTitle: "   ") == "Build")
   }
 }
+
+@Suite struct HeldByUserDecodingAndNeeds {
+  private func decodeTask(
+    status: String = "running",
+    stepHeld: JSONValue? = nil,
+    roundHeld: JSONValue? = nil,
+    needs: [JSONValue] = []
+  ) throws -> TaskView {
+    var fields = try #require(taskView().objectValue)
+    fields["status"] = .string(status)
+    if case .array(var steps)? = fields["steps"], var buildStep = steps[1].objectValue {
+      if let stepHeld { buildStep["heldByUser"] = stepHeld }
+      steps[1] = .object(buildStep)
+      fields["steps"] = .array(steps)
+    }
+    if case .array(var rounds)? = fields["rounds"], var buildRound = rounds[1].objectValue {
+      if let roundHeld { buildRound["heldByUser"] = roundHeld }
+      rounds[1] = .object(buildRound)
+      fields["rounds"] = .array(rounds)
+    }
+    fields["needs"] = .array(needs)
+    return try JSONValue.object(fields).decode()
+  }
+
+  @Test func decodesHeldByUserOnRoundViewAndStepSummary() throws {
+    let omitted = try decodeTask()
+    #expect(omitted.steps[1].heldByUser == nil)
+    #expect(omitted.rounds[1].heldByUser == nil)
+
+    let explicitNull = try decodeTask(stepHeld: .null, roundHeld: .null)
+    #expect(explicitNull.steps[1].heldByUser == nil)
+    #expect(explicitNull.rounds[1].heldByUser == nil)
+
+    let stopped = try decodeTask(stepHeld: "stopped", roundHeld: "stopped")
+    #expect(stopped.steps[1].heldByUser == .stopped)
+    #expect(stopped.rounds[1].heldByUser == .stopped)
+
+    let talking = try decodeTask(stepHeld: "talking", roundHeld: "talking")
+    #expect(talking.steps[1].heldByUser == .talking)
+    #expect(talking.rounds[1].heldByUser == .talking)
+
+    // Unknown values from a newer host fall back to `.talking` rather than failing decoding.
+    let unknown = try decodeTask(stepHeld: "paused_elsewhere", roundHeld: "future_hold_mode")
+    #expect(unknown.steps[1].heldByUser == .talking)
+    #expect(unknown.rounds[1].heldByUser == .talking)
+  }
+
+  @Test func roundTripsHeldByUserThroughCachedTaskSummary() throws {
+    let stopped = try decodeTask(stepHeld: "stopped", roundHeld: "stopped")
+    let data = try JSONEncoder().encode(stopped.summary)
+    let restored = try JSONDecoder().decode(TaskSummary.self, from: data)
+    #expect(restored.steps[1].heldByUser == .stopped)
+    #expect(restored.steps[0].heldByUser == nil)
+  }
+
+  @Test func hidesNeedsForHeldStepsAndCancelledTasks() throws {
+    let stuckBuild: JSONValue = [
+      "kind": "stuck", "stepId": "build", "roundId": "r2", "reason": "no_report", "detail": nil,
+    ]
+    let reviewPlan: JSONValue = ["kind": "review", "stepId": "plan", "roundId": "r1"]
+
+    // Unheld running task keeps both needs.
+    let unheld = try decodeTask(needs: [stuckBuild, reviewPlan])
+    #expect(unheld.actionableNeeds().count == 2)
+
+    // Held on the round suppresses its stuck panel while keeping sibling step needs.
+    let roundHeld = try decodeTask(roundHeld: "stopped", needs: [stuckBuild, reviewPlan])
+    #expect(roundHeld.actionableNeeds() == [.review(stepId: "plan", roundId: "r1")])
+
+    // Held on the step summary suppresses needs for that step too.
+    let stepHeld = try decodeTask(stepHeld: "talking", needs: [stuckBuild, reviewPlan])
+    #expect(stepHeld.actionableNeeds() == [.review(stepId: "plan", roundId: "r1")])
+
+    // Cancelled task exposes no actionable needs.
+    let cancelled = try decodeTask(status: "cancelled", needs: [stuckBuild, reviewPlan])
+    #expect(cancelled.actionableNeeds().isEmpty)
+  }
+
+  @Test func holdingTheStepWithdrawsTheVisibleReviewEvenWhenRawNeedsDoNotChange() throws {
+    let review: JSONValue = ["kind": "review", "stepId": "build", "roundId": "r2"]
+    let waiting = try decodeTask(needs: [review])
+    let held = try decodeTask(stepHeld: "talking", needs: [review])
+    #expect(waiting.needs == held.needs)
+    #expect(waiting.actionableNeeds() == [.review(stepId: "build", roundId: "r2")])
+    #expect(held.actionableNeeds().isEmpty)
+  }
+
+  @Test func cancelledWorkflowNeverEntersNeedsYouEvenWithStaleStepWait() throws {
+    var taskFields = summaryFields(status: "cancelled")
+    taskFields["needsYou"] = true
+    let task: TaskSummary = try JSONValue.object(taskFields).decode()
+    var stepSessionFields = try #require(
+      session(origin: "task", task: ["taskId": .string(task.id), "stepId": "build", "roundId": "r2"]).objectValue)
+    stepSessionFields["permissionCount"] = 1
+    stepSessionFields["attention"] = "permission"
+    let stepSession: SessionSummary = try JSONValue.object(stepSessionFields).decode()
+
+    let summaries = [stepSession.id: stepSession]
+    let built = HomeTreeBuilder.build(summaries: summaries, tasks: [task.id: task], projects: [])
+    #expect(task.inWorkflowHistory(summaries))
+    #expect(built.nodes.isEmpty)
+
+    // A cached row can still exist while Home moves the stopped task to history.
+    let node = HomeTreeBuilder.taskNode(task, summaries: summaries, index: built.index)
+    #expect(node.children.contains { $0.session?.id == stepSession.id && $0.waits })
+    #expect(!node.ownWaits)
+    #expect(!node.needsYou)
+    #expect(node.requests == 0)
+  }
+
+  @Test func resolvesStepHoldBarVisibilityAcrossIdleAndActiveTurns() {
+    // Held and idle -> shown.
+    #expect(
+      StepHoldBarState.resolve(
+        taskStatus: .running, heldByUser: .stopped, isActivelyRunning: false, stepName: "Build",
+        canReturnToOrigin: true
+      ) == .stopped
+    )
+    #expect(
+      StepHoldBarState.resolve(
+        taskStatus: .running, heldByUser: .talking, isActivelyRunning: false, stepName: "Build",
+        canReturnToOrigin: true
+      ) == .talking(stepName: "Build")
+    )
+
+    // Held while a turn is actively running -> hidden until the turn finishes.
+    #expect(
+      StepHoldBarState.resolve(
+        taskStatus: .running, heldByUser: .stopped, isActivelyRunning: true, stepName: "Build",
+        canReturnToOrigin: true
+      ) == nil
+    )
+    #expect(
+      StepHoldBarState.resolve(
+        taskStatus: .running, heldByUser: .talking, isActivelyRunning: true, stepName: "Build",
+        canReturnToOrigin: true
+      ) == nil
+    )
+
+    // Workflow stopped -> stays visible whether idle or actively chatting in the step session.
+    #expect(
+      StepHoldBarState.resolve(
+        taskStatus: .cancelled, heldByUser: nil, isActivelyRunning: true, stepName: "Build",
+        canReturnToOrigin: true
+      ) == .workflowStopped(canReturnToOrigin: true)
+    )
+    #expect(
+      StepHoldBarState.resolve(
+        taskStatus: .cancelled, heldByUser: nil, isActivelyRunning: false, stepName: "Build",
+        canReturnToOrigin: false
+      ) == .workflowStopped(canReturnToOrigin: false)
+    )
+
+    // Unheld running step -> hidden.
+    #expect(
+      StepHoldBarState.resolve(
+        taskStatus: .running, heldByUser: nil, isActivelyRunning: false, stepName: "Build",
+        canReturnToOrigin: true
+      ) == nil
+    )
+  }
+
+  private func decodeDelivery(
+    taskId: String = "t-0123456789ab",
+    status: String = "cancelled",
+    deliverables: [JSONValue] = [],
+    written: JSONValue? = nil
+  ) throws -> TaskDeliveryEntry {
+    let json: JSONValue = [
+      "id": "d-1",
+      "taskId": .string(taskId),
+      "title": "Export shortcut",
+      "status": .string(status),
+      "steps": 3,
+      "durationMs": 1_080_000,
+      "deliverables": .array(deliverables),
+      "written": written ?? .null,
+      "publishAsked": .null,
+    ]
+    return try json.decode()
+  }
+
+  @Test func hidesDuplicateCancelledDeliveryOnlyWhenBareAndCoveredByStartedSuggestion() throws {
+    let startedCard: WorkflowSuggestion = try JSONValue.object(
+      suggestionFields(answer: ["kind": "started", "taskId": "t-0123456789ab", "items": []])
+    ).decode()
+    let otherTaskCard: WorkflowSuggestion = try JSONValue.object(
+      suggestionFields(answer: ["kind": "started", "taskId": "t-other", "items": []])
+    ).decode()
+    let waitingCard: WorkflowSuggestion = try JSONValue.object(
+      suggestionFields(answer: ["kind": "waiting"])
+    ).decode()
+
+    // Bare cancelled delivery with matching started suggestion and task in host -> hidden.
+    let bareCancelled = try decodeDelivery(status: "cancelled")
+    #expect(bareCancelled.isHiddenByStartedSuggestion(suggestions: [startedCard], hasTaskInHost: true))
+
+    // Missing from host.tasks -> shown (the suggestion card no longer renders the stopped row).
+    #expect(!bareCancelled.isHiddenByStartedSuggestion(suggestions: [startedCard], hasTaskInHost: false))
+
+    // No matching suggestion card in conversation -> shown.
+    #expect(!bareCancelled.isHiddenByStartedSuggestion(suggestions: [], hasTaskInHost: true))
+    #expect(!bareCancelled.isHiddenByStartedSuggestion(suggestions: [otherTaskCard, waitingCard], hasTaskInHost: true))
+
+    // Cancelled delivery with deliverables -> shown as full card.
+    let withDeliverable = try decodeDelivery(
+      status: "cancelled",
+      deliverables: [["kind": "document", "artifactId": "art_1", "version": 1, "title": "Design"]]
+    )
+    #expect(!withDeliverable.isHiddenByStartedSuggestion(suggestions: [startedCard], hasTaskInHost: true))
+
+    // Cancelled delivery with agent-written workflow -> shown as full card.
+    let withWritten = try decodeDelivery(
+      status: "cancelled",
+      written: ["agentId": "claude-code"]
+    )
+    #expect(!withWritten.isHiddenByStartedSuggestion(suggestions: [startedCard], hasTaskInHost: true))
+
+    // Done and dropped deliveries are never hidden.
+    let done = try decodeDelivery(status: "done")
+    let dropped = try decodeDelivery(status: "dropped")
+    #expect(!done.isHiddenByStartedSuggestion(suggestions: [startedCard], hasTaskInHost: true))
+    #expect(!dropped.isHiddenByStartedSuggestion(suggestions: [startedCard], hasTaskInHost: true))
+  }
+}
+
+@Test func retryOnlyMatchesTheDisplayedWaitAndRound() throws {
+  let need = TaskNeed.blocked(stepId: "build", reason: .tools(missing: ["git"]))
+  var shown = try taskView().decode(as: TaskView.self)
+  shown.needs = [need]
+  shown.waiting[0].stepId = "build"
+  shown.waiting[0].blocked = .tools(missing: ["git"])
+  var current = shown
+  #expect(current.matchesRetry(shown, need))
+  current.waiting[0].since += 1
+  #expect(!current.matchesRetry(shown, need))
+  current = shown
+  current.rounds[1].id = "another"
+  #expect(!current.matchesRetry(shown, need))
+  current = shown
+  current.summary.createdAt += 1
+  #expect(!current.matchesRetry(shown, need))
+  current = shown
+  current.summary.steps[1].sessionId = "another"
+  #expect(!current.matchesRetry(shown, need))
+}

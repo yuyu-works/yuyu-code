@@ -1580,7 +1580,7 @@ final class AppModel {
     defer { lastNetwork = now }
     if availabilityChanged || lastNetwork.map({ $0 != now }) == true {
       companyWatch.restart(refreshingTeams: true)
-      if nowOffline { teams.pause() } else { teams.restart() }
+      if nowOffline { teams.pause() } else { teams.reconnected() }
     }
     // 首次拿到网络路径仅同步“仅蜂窝”标志，不额外触发重连；后续路径改变才通知各主机切网验证与并行重拨。
     guard let lastNetwork else {
@@ -2594,6 +2594,42 @@ final class AppModel {
   func isDirectlyBelowCurrent(_ route: AppRoute) -> Bool {
     guard let path = paths[stack], path.count >= 2 else { return false }
     return path[path.count - 2] == route
+  }
+
+  /// Whether `ref` is already present on the active navigation stack or as the split detail root.
+  func hasInNavigationStack(_ ref: SessionRef) -> Bool {
+    if isRootBacking, let active = core.preferredNavigationWindow {
+      return active.hasInNavigationStack(ref)
+    }
+    if usesSplitSelection, selection == ref { return true }
+    return (paths[stack] ?? []).contains(.session(ref))
+  }
+
+  /// Returns to a workflow's originating conversation: pops back when it is already on the
+  /// navigation stack or split detail root, otherwise opens it directly.
+  func returnToOriginSession(_ ref: SessionRef) {
+    if isRootBacking, let active = core.preferredNavigationWindow {
+      active.returnToOriginSession(ref)
+      return
+    }
+    markWindowActiveIfForeground()
+    resignKeyboardInWindow()
+    if usesSplitSelection, selection == ref {
+      paths[stack] = []
+      return
+    }
+    let path = paths[stack] ?? []
+    if let idx = path.lastIndex(of: .session(ref)) {
+      paths[stack] = Array(path.prefix(through: idx))
+      return
+    }
+    prefetch(ref)
+    if usesSplitSelection {
+      paths[stack] = []
+      selection = ref
+    } else {
+      open(.session(ref))
+    }
   }
 
   /// Opens New session as a page of the stack in front, in place of one already on top.

@@ -39,6 +39,7 @@ import { useSettingsStore } from './settings'
 import { mergeStructural } from './settings-store'
 import { reattachTerminals } from './terminals'
 import { registerOnDemandHostWaker } from './host-wake'
+import { registerRemoteDesktopHosts } from './remote-desktop-return'
 import { THIS_COMPUTER, useViewStore } from './view'
 import { useWebHostStore } from './web-host'
 
@@ -122,6 +123,7 @@ export const useHostsStore = create<HostsStore>()(() => ({
   sshUpdates: {},
   wslUpdates: {},
 }))
+registerRemoteDesktopHosts(useHostsStore)
 
 export function useBrowserProfileHostName(): string | undefined {
   return useHostsStore(({ status }) => browserProfileHostName(status?.self.name, status?.hosts))

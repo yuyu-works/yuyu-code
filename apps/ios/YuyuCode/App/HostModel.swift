@@ -170,6 +170,7 @@ final class HostModel: Identifiable {
   private(set) var agentOptions: [AgentOptions] = []
   /// Host model providers (`providers.list`), kept fresh on connect and `providers.changed`.
   private(set) var providers: [HostModelProvider] = []
+  @ObservationIgnored private var balanceFailures = UsageBalanceFailures()
   /// Per-agent model provider bindings and defaults (`agentProviders.listAll`).
   private(set) var agentProviders: [String: AgentProvidersConfig] = [:]
   @ObservationIgnored private var agentProviderWrites = 0
@@ -298,8 +299,8 @@ final class HostModel: Identifiable {
   @ObservationIgnored private var readAhead: ThreadReadAhead?
   /// The channel of `client`, which knows what the user waits for.
   @ObservationIgnored private let asking: AskingChannel
-  /// The sessions the host deleted, which a screen may still show but no longer saves.
-  @ObservationIgnored private var deletedSessions: Set<String> = []
+  /// A missing summary alone cannot tell a pending alert whether its session was deleted.
+  private(set) var deletedSessions: Set<String> = []
   /// Where its sessions' drafts are kept; nil once the host is removed, like the cache.
   @ObservationIgnored private var drafts: DraftStore?
   /// The editor's unsaved files, which outlive the pages that edit them.
@@ -320,7 +321,8 @@ final class HostModel: Identifiable {
   @ObservationIgnored private var hasLiveSessionSync = false
   /// True once `bots.list` has succeeded on the current connection (false when only restored from
   /// disk cache or while disconnected/reloading).
-  @ObservationIgnored private var hasLiveBotsSync = false
+  private var hasLiveBotsSync = false
+  private(set) var botListFailed = false
   /// The host kept the session through the drop: the next connection reads nothing again.
   @ObservationIgnored private var resuming = false
   /// Attachment records of messages dropped while the host was away, removed once it is back.
@@ -427,9 +429,20 @@ final class HostModel: Identifiable {
     guard clockReading == nil, state.isConnected, reportsRunState, !clock.isFresh,
       let running = summaries.values.first(where: { $0.status.isRunning && !clockAsked.contains($0.id) })
     else { return }
-    clockAsked.insert(running.id)
+    sampleClock(running.id)
+  }
+
+  func readLaterClock() {
+    guard state.isConnected, clockReading == nil, let inbox = app?.agentInbox.state,
+      let session = clock.laterSession(in: inbox, hostId: id, connection: welcomeGeneration)
+    else { return }
+    sampleClock(session)
+  }
+
+  private func sampleClock(_ session: String) {
+    clockAsked.insert(session)
     clockReading = Task {
-      try? await client.readClock(running.id)
+      try? await client.readClock(session)
       clockReading = nil
     }
   }
@@ -728,9 +741,8 @@ final class HostModel: Identifiable {
     }
   }
 
-  /// Deletes what this device saved of the threads of sessions the host deleted.
   private func deleteSavedThreads(of sessionIds: Set<String>) {
-    deletedSessions.formUnion(sessionIds)
+    if !sessionIds.isEmpty { deletedSessions.formUnion(sessionIds) }
     deviceCache?.remove(sessionIds, on: id)
   }
 
@@ -775,10 +787,8 @@ final class HostModel: Identifiable {
   }
 
   /// Deletes the pictures that only sessions the computer deleted since it was heard used.
-  private func forgetPictures(
-    ofSessionsDeletedSince before: [String: SessionSummary], explicitlyRemoved: Set<String> = []
-  ) {
-    let missingFromList = cache.deletedSessions(since: before).subtracting(explicitlyRemoved)
+  private func forgetPictures(of deleted: Set<String>, explicitlyRemoved: Set<String>) {
+    let missingFromList = deleted.subtracting(explicitlyRemoved)
     genUiDrafts.removeSessions(missingFromList, hostId: id)
     client.pictures.forget(sessions: missingFromList)
     client.pictures.forget(sessions: explicitlyRemoved)
@@ -1817,8 +1827,17 @@ final class HostModel: Identifiable {
 
   private func reconcileBotShares() {
     guard botsLoadedLive, !wasRemoved, app?.host(id) === self else { return }
+    for model in sessionModels.values where model.session?.origin == .botMain { model.sendHeld() }
     app?.prunePendingSharesForMissingBots(hostId: id, validBotIds: Set(cache.bots.keys))
     app?.receiveShares()
+  }
+
+  private func refreshBotsAfterWelcome() {
+    guard !readingLists, cache.botListReadDue else { return }
+    Task { [weak self] in
+      guard let self, self.state.isConnected, !self.readingLists, self.cache.botListReadDue else { return }
+      await self.refreshBots()
+    }
   }
 
   func refreshBots() async {
@@ -1830,18 +1849,23 @@ final class HostModel: Identifiable {
     async let listTask = try? client.bots()
     async let targetsTask = try? client.botTargets()
     let groupsTask: BotGroupsState? = supportsSidebarPins ? (try? await client.botGroups()) : nil
-    if let list = await listTask {
+    if let list = await listTask, list.hasSnapshot {
       guard !Task.isCancelled, connection == welcomeGeneration, state.isConnected,
         cache.isPendingList(.bots, epoch: botsAskEpoch)
       else { return }
       botsAnswered = true
       cache.load(bots: list, askedAt: askedAt)
       gaps[.bots] = nil
-      hasLiveBotsSync = list.hasSnapshot
+      hasLiveBotsSync = true
+      botListFailed = false
       if let groupsTask { cache.load(botPins: groupsTask.pins) }
       saveLists()
       settleBotOrder()
       reconcileBotShares()
+    } else if connection == welcomeGeneration, state.isConnected, !botsLoadedLive,
+      cache.isPendingList(.bots, epoch: botsAskEpoch)
+    {
+      botListFailed = true
     }
     if let targets = await targetsTask, !targets.isEmpty || botTargets.isEmpty {
       botTargets = targets
@@ -2404,12 +2428,12 @@ final class HostModel: Identifiable {
   func answerBotTargetAccess(
     _ sessionId: String, entryId: String, decision: BotTargetAccessDecision,
     projectMode: BotHostProjectMode? = nil, projectPaths: [String]? = nil, level: BotGrantLevel? = nil,
-    registerProject: Bool? = nil
+    registerProject: Bool? = nil, reviewed: BotTargetAccessEntry, preview: BotTargetGrantPreview?
   ) async throws {
     try await client.answerBotTargetAccess(
       sessionId, entryId: entryId, decision: decision,
       projectMode: projectMode, projectPaths: projectPaths, level: level,
-      registerProject: registerProject)
+      registerProject: registerProject, reviewed: reviewed, preview: preview)
   }
 
   /// Dispatches a Bot work session to the Home Host or an authorized paired remote computer.
@@ -2638,6 +2662,7 @@ final class HostModel: Identifiable {
         dropped()
         if app?.host(id) === self { app?.agentInbox.cancelMarkAllRead(hostId: id) }
         app?.pairingRequests.dropped(id)
+        for view in marketViews.allObjects { view.keys = nil }
         clearMarketAccount()
       }
       let reloadGeneration = connectionRecovery.channelStateChanged(state, resuming: resuming)
@@ -2649,7 +2674,8 @@ final class HostModel: Identifiable {
         cancelSessionsRefresh()
         cache.markSessionsNeedSync()
         readingLists = false
-        gaps = [:]
+        gaps = gaps.filter { $0.key == .sessions }
+        botListFailed = false
         viewers = [:]
         browserTabs.clear()
         clearSshLeases()
@@ -2676,6 +2702,7 @@ final class HostModel: Identifiable {
         nextTry = nil
         clock.reconnected()
         clockAsked = []
+        readLaterClock()
         requestsMayDiffer()
         followers.values.forEach { $0.yield(resuming ? .resumed : .connected) }
         references.connected()
@@ -2754,6 +2781,9 @@ final class HostModel: Identifiable {
     case .features(let features):
       // Quiet resumes and route changes deliver a welcome without a connection state change.
       welcomeGeneration += 1
+      cache.botListWelcome()
+      hasLiveBotsSync = false
+      botListFailed = false
       if app?.host(id) === self { app?.agentInbox.cancelMarkAllRead(hostId: id) }
       connectionRecovery.resetSidebarPins()
       self.features = features
@@ -2761,6 +2791,8 @@ final class HostModel: Identifiable {
         desktopStopping = false
         remoteDesktopFeeds.values.forEach { $0.yield(.features(features)) }
         refreshSidebarPins()
+        refreshBotsAfterWelcome()
+        readLaterClock()
         if !connectionRecovery.needsReload {
           readResumedSettings()
           app?.agentInbox.refreshDeferredReads(on: self)
@@ -3135,10 +3167,26 @@ final class HostModel: Identifiable {
     await read.value
   }
 
+  /// A push or a provider edit can replace the reading while the request is in flight.
+  func refreshUsageBalance(_ provider: HostModelProvider) async -> Bool {
+    let generation = welcomeGeneration
+    guard state.isConnected else { return false }
+    let answer = try? await client.refreshProviderBalance(provider.id)
+    guard !Task.isCancelled, !wasRemoved, generation == welcomeGeneration,
+      let index = providers.firstIndex(where: { $0.id == provider.id })
+    else { return false }
+    let reading = UsagePageRules.refreshedBalance(answer, previous: provider.balance)
+    if providers[index] == provider {
+      balanceFailures.record(reading, for: provider.id)
+      providers[index].balance = reading
+    }
+    return reading.error?.isEmpty != false
+  }
+
   /// Refreshes cached model providers from `providers.list`.
   func refreshProviders() async {
     guard state.isConnected, let loaded = try? await client.listProviders() else { return }
-    providers = loaded
+    providers = balanceFailures.applying(to: loaded, replacing: providers)
   }
 
   /// Refreshes cached agent-provider bindings from `agentProviders.listAll`.
@@ -3432,8 +3480,10 @@ final class HostModel: Identifiable {
       note([.sessions: sync.failure == nil ? .whole : .part], of: [.sessions])
     }
     let removed = sync.explicitlyRemovedSessionIds
+    let deleted = removed.union(cache.deletedSessions(since: before))
+    if !deleted.isEmpty { deletedSessions.formUnion(deleted) }
     discardDrafts(of: removed)
-    forgetPictures(ofSessionsDeletedSince: before, explicitlyRemoved: removed)
+    forgetPictures(of: deleted, explicitlyRemoved: removed)
     if sync.runState {
       reportsRunState = true
     } else if sync.delta?.full != false {
@@ -3473,6 +3523,7 @@ final class HostModel: Identifiable {
     reloadTask?.cancel()
     readingLists = true
     // Now, not in the task: the connection's first events may be right behind it.
+    app?.agentInbox.beginFullReload(on: self)
     cache.sessionsAsked()
     reloadTask = Task { [weak self] in
       guard let self else { return }
@@ -3487,6 +3538,7 @@ final class HostModel: Identifiable {
       guard self.connectionRecovery.reloadGeneration == generation else { return }
       self.reloadTask = nil
       self.readingLists = false
+      self.refreshBotsAfterWelcome()
       if self.sessionsRefreshPending, self.state == .connected {
         self.scheduleSessionsRefresh(forceFull: self.sessionsRefreshForceFull)
       } else {
@@ -3499,6 +3551,9 @@ final class HostModel: Identifiable {
   /// Reads each list for itself. One that cannot be read stays as it was and is named in `gaps`;
   /// the others are taken, and the computer stays connected.
   private func readLists(generation: Int, inPlace: Bool) async {
+    defer {
+      if connectionRecovery.isCurrentReload(generation), !cache.botListReadDue { botListFailed = !botsLoadedLive }
+    }
     let syncToken = beginSessionsSync()
     var accountsAt = cache.accountRevision
     var accountConnection = welcomeGeneration
@@ -3549,7 +3604,7 @@ final class HostModel: Identifiable {
     var botsConnection = welcomeGeneration
     var botsAskedAt = cache.botChatsTaken
     let tasksAskEpoch = cache.listAsked(.tasks, reset: !inPlace)
-    var botsAskEpoch = cache.listAsked(.bots, reset: !inPlace)
+    var botsAskEpoch = cache.listAsked(.bots, reset: false)
     var tasksAnswered = false
     var botsAnswered = false
     defer {
@@ -3605,7 +3660,7 @@ final class HostModel: Identifiable {
       guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else { return }
       if let botGroups, groupsRevision == connectionRecovery.pinRevision { cache.load(botPins: botGroups.pins) }
     }
-    if let loadedProviders { providers = loadedProviders }
+    if let loadedProviders { providers = balanceFailures.applying(to: loadedProviders, replacing: providers) }
     if let loadedAgentProviders { acceptAgentProviders(loadedAgentProviders, since: providerWrites) }
     if let remoteStatus { applyRemoteStatus(remoteStatus) }
     // A welcome can also arrive while waiting for Bot pins. End the old event buffer
@@ -3618,11 +3673,11 @@ final class HostModel: Identifiable {
       work.bots = await client.botListResult()
       guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else { return }
     }
-    if case .success(let bots) = work.bots, cache.isPendingList(.bots, epoch: botsAskEpoch) {
+    if case .success(let bots) = work.bots, bots.hasSnapshot, cache.isPendingList(.bots, epoch: botsAskEpoch) {
       botsAnswered = true
       cache.load(bots: bots, askedAt: botsAskedAt)
       clearUnreadForVisibleBots()
-      hasLiveBotsSync = bots.hasSnapshot
+      hasLiveBotsSync = true
     } else {
       hasLiveBotsSync = false
     }

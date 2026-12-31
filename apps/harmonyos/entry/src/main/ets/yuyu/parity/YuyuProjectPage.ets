@@ -17,6 +17,7 @@ import type { YuyuStrings } from '../../theme/Strings';
 import { scaledFont } from '../../theme/Typography';
 import { workbenchSwarmCopy } from '../../theme/WorkbenchSwarmStrings';
 import { partsWords } from '../YuyuParityText';
+import { searchWords } from './YuyuSearchText';
 import { CatalogHost } from './YuyuCatalogHost';
 import { discoveredRepositories, projectTrees, treeState } from './YuyuProjectModel';
 import type { OpenBotChats } from './YuyuHomeRoute';
@@ -66,6 +67,9 @@ export struct YuyuProjectPage {
 
   @State private treesOpen: boolean = false;
   @State private pulledUp: boolean = false;
+  @State private pickingProject: boolean = false;
+  @State private projectQuery: string = '';
+  private projectScroller: ListScroller = new ListScroller();
   @State private menuOpen: boolean = false;
   @State private anchor: PopAnchor = { x: 0, y: 0, width: 0, height: 0, hostWidth: 0, hostHeight: 0 };
   private options: boolean = false;
@@ -74,10 +78,11 @@ export struct YuyuProjectPage {
   private menuCurrent?: () => boolean;
 
   private checkMenu(): void {
-    if (this.menuOpen && this.menuCurrent && !this.menuCurrent()) this.closeOverlays();
+    if ((this.menuOpen || this.pickingProject) && this.menuCurrent && !this.menuCurrent()) this.closeOverlays();
   }
 
   private closeOverlays(): void {
+    this.pickingProject = false;
     this.menuOpen = false;
     this.treesOpen = false;
     this.entries = [];
@@ -241,8 +246,72 @@ export struct YuyuProjectPage {
       this.entries = options ? this.moreItems() : this.titleItems(total);
       this.menuCurrent = this.currentTarget();
       this.guard(this.entries, this.menuCurrent);
+      if (!options && this.entries.length > 6) {
+        this.projectQuery = '';
+        this.pickingProject = true;
+        return;
+      }
     }
     this.menuOpen = true;
+  }
+
+  private filteredProjects(): number[] {
+    const query = this.projectQuery.trim().toLowerCase();
+    const matches: number[] = [];
+    this.entries.forEach((item: PopEntry, index: number) => {
+      if (item.name.toLowerCase().includes(query)) matches.push(index);
+    });
+    return matches;
+  }
+
+  private selectProject(item: PopEntry): void {
+    if (!this.pickingProject || !this.filteredProjects().includes(this.entries.indexOf(item))) return;
+    this.pickingProject = false;
+    item.action();
+  }
+
+  @Builder
+  private ProjectChoice(item: PopEntry) {
+    Row({ space: BarSize.gap }) {
+      YuyuIcon({ icon: item.icon, iconSize: 18, tint: this.palette.ink2 }).accessibilityLevel('no-hide-descendants');
+      Text(item.name).fontSize(this.font(TypeSize.row)).fontColor(this.palette.ink)
+        .fontWeight(item.on ? FontWeight.Medium : FontWeight.Regular).layoutWeight(1)
+        .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis });
+      Text(item.value).fontSize(this.font(TypeSize.facts)).fontColor(this.palette.ink3);
+      if (item.on) {
+        YuyuIcon({ icon: 'check', iconSize: 15, tint: this.palette.control }).accessibilityLevel('no-hide-descendants');
+      }
+    }.width('100%').constraintSize({ minHeight: BarSize.button }).padding(BarSize.gap)
+    .backgroundColor(item.on ? this.palette.controlTint : this.palette.card)
+    .accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.BUTTON)
+    .accessibilitySelected(item.on).onClick(() => this.selectProject(item));
+  }
+
+  @Builder
+  private ProjectPicker() {
+    DrawerBar({ title: projectStrings(this.strings.language).switchProjectHint,
+      closeLabel: partsWords(this.strings.language).closeDrawer, palette: this.palette, isDark: this.isDark,
+      textSizeIndex: this.store.textSizeIndex, onClose: () => { this.pickingProject = false; } });
+    TextInput({ text: this.projectQuery, placeholder: homeNewSessionStrings(this.strings.language).searchProjectsPlaceholder })
+      .fontSize(this.font(TypeSize.row)).fontColor(this.palette.ink).placeholderColor(this.palette.ink3)
+      .backgroundColor(this.palette.card).constraintSize({ minHeight: BarSize.button })
+      .margin({ bottom: BarSize.gap }).onChange((query: string) => { this.projectQuery = query; });
+    if (this.filteredProjects().length === 0) {
+      Text(searchWords(this.strings.language).noResults.replace('%@', () => this.projectQuery.trim()))
+        .fontSize(this.font(TypeSize.detail)).fontColor(this.palette.ink2).padding(BarSize.edge);
+    } else {
+      List({ scroller: this.projectScroller }) {
+        ForEach(this.filteredProjects(), (index: number) => {
+          ListItem() {
+            this.ProjectChoice(this.entries[index]);
+          }
+        }, (index: number): string => JSON.stringify([index, this.entries[index].name, this.entries[index].value, this.entries[index].on]));
+      }.width('100%').layoutWeight(1).borderRadius(DrawerSize.groupRadius)
+      .onAppear(() => {
+        const selected = this.filteredProjects().findIndex((index: number) => this.entries[index].on);
+        if (selected >= 0) this.projectScroller.scrollToIndex(selected, false, ScrollAlign.CENTER);
+      });
+    }
   }
 
   @Builder
@@ -304,7 +373,11 @@ export struct YuyuProjectPage {
           onOpenTask: this.onOpenTask, onSessionAction: this.onSessionAction, onSessionMenu: this.onSessionMenu,
         });
       }.width('100%').height('100%')
-      .accessibilityLevel(this.menuOpen || this.treesOpen ? 'no-hide-descendants' : 'auto');
+      .accessibilityLevel(this.menuOpen || this.treesOpen || this.pickingProject ? 'no-hide-descendants' : 'auto');
+      Drawer({ open: this.pickingProject, side: 'bottom', palette: this.palette, isDark: this.isDark,
+        half: 460, tall: 720, pulledUp: $pulledUp, reduceMotion: this.store.reduceMotion,
+        closeLabel: partsWords(this.strings.language).closeDrawer, onPutAway: () => { this.pickingProject = false; },
+        content: (): void => { this.ProjectPicker(); } });
       Drawer({ open: this.treesOpen, side: 'bottom', palette: this.palette, isDark: this.isDark,
         half: 440, tall: 760, pulledUp: $pulledUp, reduceMotion: this.store.reduceMotion,
         closeLabel: partsWords(this.strings.language).closeDrawer, onPutAway: () => { this.treesOpen = false; },

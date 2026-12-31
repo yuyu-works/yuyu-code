@@ -110,7 +110,7 @@ export class RoundBreaks {
     if (open && turn?.hadOutput && !live.replaying) {
       patches.push(segmentEnd(live, turn, this.deps.nextId(live), now))
       resetWaitSegment(turn, now, { spontaneous: true })
-    } else if (open && live.replaying && !background) {
+    } else if (open && live.replaying) {
       // History does not say how long the reply took.
       patches.push({
         op: 'entry.add',

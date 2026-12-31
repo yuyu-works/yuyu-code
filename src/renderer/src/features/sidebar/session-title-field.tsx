@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
 import { renameSession } from '@renderer/app/actions'
 import { errorMessage } from '@renderer/lib/host'
-import { useRenameCaret, type CaretPoint } from '@renderer/lib/rename-caret'
+import { useRenameSelection } from '@renderer/lib/rename-selection'
 import { cn } from '@renderer/lib/utils'
 import { sessionTitle } from '@renderer/stores/sessions'
 import { resolveInlineRenameValue } from '@shared/inline-rename'
@@ -16,14 +16,11 @@ import { extractEditableStepSuffix } from '@shared/workflow-step-title'
  */
 export function SessionTitleField({
   summary,
-  caretAt,
   onDone,
   className,
   style,
 }: {
   summary: SessionSummary
-  /** Where the title was pressed to rename it. */
-  caretAt: CaretPoint | null
   onDone: (restoreFocus: boolean) => void
   className?: string
   style?: CSSProperties
@@ -33,7 +30,7 @@ export function SessionTitleField({
   const [openedWith] = useState(current)
   const [error, setError] = useState<string | null>(null)
   const field = useRef<HTMLInputElement>(null)
-  useRenameCaret(field, caretAt)
+  useRenameSelection(field)
   // Enter, Esc and the blur that follows can all land on one edit; only the first counts.
   const settled = useRef(false)
 

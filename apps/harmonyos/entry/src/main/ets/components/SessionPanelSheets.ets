@@ -930,9 +930,16 @@ export struct SessionPanelSheet {
 
   @Builder
   private BoardBody() {
-    if (this.taskOutputTitle.length > 0 && this.store.boardWork(this.sessionId).live) {
+    if (this.taskOutputTitle.length > 0) {
       Scroll() {
         Column() {
+          if (!this.store.boardWork(this.sessionId).live) {
+            Text(boardStatusLabel(this.store.boardWork(this.sessionId).status, this.strings.language))
+              .fontSize(scaledFont(14, this.store.textSizeIndex))
+              .fontColor(this.palette.ink3)
+              .width('100%')
+              .margin({ bottom: 8 });
+          }
           if (this.taskOutputBusy) {
             TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 20 });
           } else {

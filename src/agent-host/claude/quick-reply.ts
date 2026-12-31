@@ -16,7 +16,7 @@ import {
   type ForegroundSteerState,
 } from './foreground-steer'
 import type { CommandLifecycleMessage, Query, SystemMessage } from './sdk'
-import { followSteer, steersRead, steerUnread, turnSettled } from './unread-steers'
+import { bindSteer, followSteer, steersRead, turnSettled } from './unread-steers'
 
 export {
   createForegroundSteerState,
@@ -251,6 +251,8 @@ export async function promoteQuickReply(
   const active: QuickReplySession = session
   const held = active.quickReplies.get(messageRef)
   if (!held || held.promoting) return { interrupted: false }
+  const turnAtStart = active.turn
+  const settleRead = bindSteer(active, messageRef)
   held.promoting = true
   let cancelled: boolean
   try {
@@ -258,26 +260,24 @@ export async function promoteQuickReply(
   } catch {
     cancelled = false
   }
+  held.promoting = false
   if (!cancelled) {
-    held.promoting = false
-    if (held.settledWhilePromoting) steersRead(active, [messageRef])
+    if (held.settledWhilePromoting) settleRead(true)
     return { interrupted: false }
   }
-  if (!canSteer(done(), active as QuickReplySession | undefined)) {
-    active.quickReplies.delete(messageRef)
-    active.turn?.pendingSteers.delete(messageRef)
-    steerUnread(active, messageRef)
+  if (active.quickReplies.get(messageRef) === held) active.quickReplies.delete(messageRef)
+  turnAtStart?.pendingSteers.delete(messageRef)
+  if (active.turn !== turnAtStart || held.settledWhilePromoting || !canSteer(done(), session)) {
+    settleRead(false)
     requeue?.(toRequeuedMessage(held))
     return { interrupted: false }
   }
-  active.turn!.pendingSteers.delete(messageRef)
   const moveForeground = canMoveForegroundCalls(active.foregroundSteer, active.query)
   let nextUuid: string
   try {
     nextUuid = send(held.prompt, moveForeground ? 'next' : 'now')
   } catch (error) {
-    active.quickReplies.delete(messageRef)
-    steerUnread(active, messageRef)
+    settleRead(false)
     requeue?.(toRequeuedMessage(held))
     throw error
   }
@@ -290,7 +290,7 @@ export async function promoteQuickReply(
     )
   }
   active.turn!.pendingSteers.add(nextUuid)
-  markSteersRead(active, [messageRef])
+  settleRead(true)
   return { interrupted: true, ref: nextUuid }
 }
 

@@ -30,7 +30,7 @@ const disk = vi.hoisted(() => ({
   linkError: '',
   cross: false,
   fail: '',
-  renamed: (_path: string) => {},
+  renamed: undefined as ((path: string) => void) | undefined,
 }))
 vi.mock('node:fs/promises', async (original) => {
   const fs = await original<typeof import('node:fs/promises')>()
@@ -45,7 +45,7 @@ vi.mock('node:fs/promises', async (original) => {
         throw Object.assign(Error('volume'), { code: 'EXDEV' })
       if (to === disk.fail) throw Object.assign(Error('full'), { code: 'ENOSPC' })
       await fs.rename(from, to)
-      disk.renamed(to)
+      disk.renamed?.(to)
     },
   }
 })
@@ -54,7 +54,7 @@ async function fixture() {
     disk.linkError = ''
     disk.cross = false
     disk.fail = ''
-    disk.renamed = () => {}
+    disk.renamed = undefined
   })
   const root = await mkdtemp(join(tmpdir(), 'rd-clip-'))
   onTestFinished(() => rm(root, { recursive: true, force: true }))

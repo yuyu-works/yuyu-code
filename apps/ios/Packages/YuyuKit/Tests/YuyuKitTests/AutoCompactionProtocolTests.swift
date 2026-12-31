@@ -290,4 +290,33 @@ import Testing
     #expect(compaction.summary == "Key facts")
     #expect(compaction.trigger == "threshold")
   }
+
+  // MARK: SessionUsage & ContextBreakdown effective auto-compact window
+
+  @Test func sessionUsageDecodesAutoCompactWindowAndComputesEffectiveSize() throws {
+    let capped = try JSONDecoder().decode(
+      SessionUsage.self,
+      from: Data(#"{"used":467000,"size":1000000,"autoCompactWindow":500000}"#.utf8))
+    #expect(capped.autoCompactWindow == 500_000)
+    #expect(capped.effectiveSize == 500_000)
+    #expect(capped.modelSize == 1_000_000)
+
+    let uncapped = try JSONDecoder().decode(
+      SessionUsage.self,
+      from: Data(#"{"used":467000,"size":1000000}"#.utf8))
+    #expect(uncapped.autoCompactWindow == nil)
+    #expect(uncapped.effectiveSize == 1_000_000)
+    #expect(uncapped.modelSize == nil)
+
+    let wider = SessionUsage(used: 100_000, size: 200_000, autoCompactWindow: 500_000)
+    #expect(wider.effectiveSize == 200_000)
+    #expect(wider.modelSize == nil)
+
+    let breakdown = try JSONDecoder().decode(
+      ContextBreakdown.self,
+      from: Data(
+        #"{"used":467000,"size":1000000,"autoCompactWindow":500000,"categories":[],"lists":[],"observedAt":1}"#.utf8))
+    #expect(breakdown.autoCompactWindow == 500_000)
+    #expect(breakdown.effectiveSize == 500_000)
+  }
 }
