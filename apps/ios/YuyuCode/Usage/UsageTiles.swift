@@ -232,7 +232,7 @@ struct UsageTiles: View {
     Group {
       switch quota.summary {
       case .attention(let stopped, let login, let soon):
-        Text("Ended \(stopped) · Sign in \(login) · Soon \(soon)", tableName: "Yuyu")
+        attentionCounts(stopped: stopped, login: login, soon: soon)
       case .none: Text("Sign in with a plan")
       case .reading, .unread: Text(verbatim: " ")
       case .used(_, let early, let next?) where early > 0:
@@ -247,6 +247,26 @@ struct UsageTiles: View {
     }
     .modifier(TileFoot())
     .environment(\.tileWraps, true)
+  }
+
+  private func attentionCounts(stopped: Int, login: Int, soon: Int) -> some View {
+    let items: [String] = [
+      stopped > 0 ? String(localized: "Ended \(stopped)", table: "Yuyu") : nil,
+      login > 0 ? String(localized: "Sign in \(login)", table: "Yuyu") : nil,
+      soon > 0 ? String(localized: "Soon \(soon)", table: "Yuyu") : nil,
+    ].compactMap { $0 }
+    // Break only between complete counts, with a separator only inside a line.
+    return ViewThatFits(in: .horizontal) {
+      Text(verbatim: items.joined(separator: " · "))
+      if items.count == 3 {
+        Text(verbatim: items.prefix(2).joined(separator: " · ") + "\n" + items[2])
+      }
+      VStack(alignment: .leading, spacing: 0) {
+        ForEach(items, id: \.self) { item in
+          Text(verbatim: item).lineLimit(1).minimumScaleFactor(0.75)
+        }
+      }
+    }
   }
 
   private var rings: some View {

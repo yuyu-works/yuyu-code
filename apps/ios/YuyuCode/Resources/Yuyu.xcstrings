@@ -3549,13 +3549,35 @@
         }
       }
     },
-    "Ended %lld · Sign in %lld · Soon %lld": {
+    "Ended %lld": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已停 %lld · 要登录 %lld · 快到期 %lld"
+            "value": "已停 %lld"
+          }
+        }
+      }
+    },
+    "Sign in %lld": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要登录 %lld"
+          }
+        }
+      }
+    },
+    "Soon %lld": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快到期 %lld"
           }
         }
       }
