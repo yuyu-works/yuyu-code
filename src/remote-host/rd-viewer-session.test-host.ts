@@ -4,6 +4,9 @@ import {
   encodeRemoteDesktopVideoFrame,
   REMOTE_DESKTOP_CONTROL_CHANNEL,
   RemoteDesktopControlDecoder,
+  type RemoteDesktopBinaryViewerOpenParams,
+  type RemoteDesktopViewerError,
+  type RemoteDesktopViewerInbound,
   type RemoteDesktopCodec,
   type RemoteDesktopFrameKind,
   type RemoteDesktopHostToViewerControl,
@@ -15,6 +18,9 @@ import type { LaneTarget } from '@shared/remote/data-lane'
 import type { MuxStream } from '@shared/remote/stream-mux'
 import type { RemoteDesktopHostService } from '../main/remote-desktop/host-service'
 import type { DataLaneRouteKind } from './data-lane'
+import type { MediaConnection } from './rd-media/line'
+import type { ViewerWay } from './rd-viewer-race'
+import { ViewerSession } from './rd-viewer-session'
 import type { ViewerLane } from './rd-viewer-lane'
 
 export const RTT = 100
@@ -88,6 +94,35 @@ class Stream {
       if (this.hear) this.hear(bytes)
       else this.early.push(bytes)
     }, delay)
+  }
+
+  /** Drop this end and the host end independently. */
+  separateClose(): () => void {
+    const close = this.gone
+    this.gone = () => {}
+    return close
+  }
+
+  /** Delay a grant and everything behind it on this ordered stream. */
+  holdGrant(): () => void {
+    const send = this.send.bind(this)
+    const held: Uint8Array[] = []
+    const decoder = new RemoteDesktopControlDecoder()
+    this.send = (bytes) => {
+      const result = decoder.push(bytes)
+      const grant =
+        result.ok &&
+        result.messages.some((m) => {
+          const reply = m as RemoteDesktopHostToViewerControl
+          return reply.type === 'mode.changed' && reply.mode === 'control'
+        })
+      if (grant || held.length) held.push(bytes)
+      else send(bytes)
+    }
+    return () => {
+      this.send = send
+      for (const bytes of held.splice(0)) send(bytes)
+    }
   }
 
   onData(listener: (chunk: Uint8Array) => void): void {
@@ -321,4 +356,140 @@ export class Host {
       ? null
       : { viewerId: this.controller, deviceId: 'd', deviceName: 'Laptop', via: 'p2p' as const }
   }
+}
+
+/** When a way is through or fails, in milliseconds after it is tried; `null` never tells. */
+export type Plan = Partial<
+  Record<
+    ViewerWay,
+    | { at: number; but?: 'silent' | 'dark' }
+    | {
+        failsAt: number
+        relayReason?: RemoteDesktopViewerError['relayReason']
+        lineBroke?: boolean
+      }
+    | null
+  >
+>
+
+export const ROUTES: Record<ViewerWay, DataLaneRouteKind> = {
+  direct: 'lan-direct',
+  p2p: 'p2p',
+  relay: 'own-relay',
+  node: 'rd-relay',
+}
+
+export function open(
+  plan: Plan,
+  params: RemoteDesktopBinaryViewerOpenParams = {},
+  agreed: boolean | ((signal: AbortSignal) => Promise<boolean>) = true,
+  known: {
+    media?: MediaConnection
+    relayed?: boolean
+    punchFailed?: boolean
+    readsReplaces?: () => boolean
+    onControl?: (message: RemoteDesktopHostToViewerControl) => void
+  } = {},
+  hostLeft?: () => Promise<boolean>,
+) {
+  const host = new Host()
+  const begunAt = performance.now()
+  const now = (): number => Math.round(performance.now() - begunAt)
+  const sent: { at: number; message: RemoteDesktopViewerInbound }[] = []
+  const tried: { at: number; way: ViewerWay; signal: AbortSignal; line: Line | null }[] = []
+  const contacted: number[] = []
+  const log: string[] = []
+  let ended = 0
+  const session = new ViewerSession({
+    relayed: false,
+    punchFailed: false,
+    readsReplaces: () => false,
+    ...known,
+    params: { mode: 'control', ...params },
+    consent: {
+      given: async () => agreed === true,
+      ask: async (nodeName, signal) => {
+        sent.push({ at: now(), message: { type: 'rd-consent', nodeName } })
+        return typeof agreed === 'function' ? agreed(signal) : agreed
+      },
+    },
+    connect: async (way, { signal, allowed, reached }) => {
+      const attempt = { at: now(), way, signal, line: null as Line | null }
+      tried.push(attempt)
+      if (way === 'node') {
+        const allow = await allowed('Bluebird', signal)
+        if (!allow || signal.aborted) throw new Error('Not allowed')
+        contacted.push(now())
+      }
+      const step = plan[way] === undefined ? { failsAt: 0 } : plan[way]
+      const givenUp = new Promise<never>((_, reject) => {
+        signal.addEventListener('abort', () => reject(new Error('Aborted')), { once: true })
+      })
+      givenUp.catch(() => {})
+      const takes = (ms: number): Promise<unknown> => Promise.race([passing(ms), givenUp])
+      if (step === null) return givenUp
+      if ('failsAt' in step) {
+        if (step.failsAt > 0) await takes(step.failsAt)
+        throw new PortRequestError({
+          code: 'restricted',
+          message: 'to 192.0.2.7 port 4711',
+          data: {
+            officialRelayRestricted: true,
+            p2pReason: way === 'p2p' ? 'timeout' : undefined,
+            relayReason: step.relayReason,
+            lineBroke: step.lineBroke,
+          },
+        })
+      }
+      if (way === 'node') {
+        await takes(step.at / 2)
+        reached('host there')
+        await takes(step.at / 2)
+      } else await takes(step.at)
+      attempt.line = new Line(host, ROUTES[way])
+      if (step.but) attempt.line[step.but] = true
+      const node = { nodeName: 'Bluebird', ...(hostLeft ? { hostLeft } : {}) }
+      return { lane: attempt.line, ...(way === 'node' ? node : {}) }
+    },
+    send: (message) => {
+      sent.push({ at: now(), message })
+      if (message.type === 'control') known.onControl?.(message.message)
+    },
+    ended: () => ended++,
+    log: (line) => log.push(line),
+    warn: (message) => log.push(message),
+  })
+  const of = <T extends RemoteDesktopViewerInbound['type']>(type: T) =>
+    sent.flatMap(({ at, message }) =>
+      message.type === type
+        ? [{ at, message: message as Extract<RemoteDesktopViewerInbound, { type: T }> }]
+        : [],
+    )
+  return {
+    host,
+    session,
+    sent,
+    of,
+    tried,
+    contacted,
+    log,
+    ended: () => ended,
+    ways: () => tried.map(({ way }) => way),
+    line: (way: ViewerWay) => tried.findLast((one) => one.way === way)?.line ?? null,
+    lives: () =>
+      of('phase').flatMap(({ at, message }) =>
+        message.phase === 'live' ? [`${message.routeKind} at ${at}`] : [],
+      ),
+    viewers: () => [...host.viewers.values()],
+    type: (code: string, action: 'down' | 'up' | 'press' = 'press') =>
+      session.control({ type: 'input', event: { kind: 'key', code, action } }),
+  }
+}
+
+export async function takeFromAnotherDevice(service: RemoteDesktopHostService) {
+  await service.handleRequest(
+    { kind: 'remote', deviceId: '9'.repeat(32), deviceName: 'Other', via: 'direct' },
+    'remoteDesktop.open',
+    { mode: 'control', takeOver: true },
+  )
 }

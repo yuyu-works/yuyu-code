@@ -9,6 +9,7 @@ import {
   type RemoteDesktopControllerInfo,
   type RemoteDesktopDisplay,
   type RemoteDesktopHostToViewerControl,
+  type RemoteDesktopInputEvent,
   type RemoteDesktopMode,
   type RemoteDesktopOpenParams,
   type RemoteDesktopRouteKind,
@@ -40,6 +41,7 @@ const READ_UP_MS = 1_000
 /** The host checks again up to 1,500 ms after input. Allow a final read after that check. */
 const COPY_WINDOW_MS = 1_600
 const TAKE_OVER_MS = 3_000
+const RECOVER_CONTROL_MS = 2_000
 /** When to look for a better way again while a relay carries the picture. */
 const BETTER_AFTER_MS = [30_000, 60_000, 120_000, 300_000]
 const MAX_EARLY = 128
@@ -104,8 +106,6 @@ interface Carrier {
   packets: RemoteDesktopVideoPacket[]
   pictured: () => void
   picture: Promise<void>
-  controls: () => void
-  control: Promise<void>
 }
 
 export function viewerRouteKind(route: DataLaneRouteKind): RemoteDesktopRouteKind {
@@ -202,9 +202,15 @@ export class ViewerSession {
   private quietAfter = 0
   private inputTarget = 0
   private display?: ActiveDisplay
+  private displayReport?: Extract<
+    RemoteDesktopHostToViewerControl,
+    { type: 'displays.changed' | 'session.ready' }
+  >
+  private modeRequest?: RemoteDesktopViewerToHostControl
   private mode: RemoteDesktopMode
   private paused = false
-  private readonly pressed = new Set<string>()
+  private readonly pressed = new Map<string, RemoteDesktopInputEvent>()
+  private readonly released = new Set<string>()
   private quietWait?: AbortController
   private readonly resumeWaiters = new Set<() => void>()
   /** The settings the window has by now, for a viewer opened later. */
@@ -310,6 +316,7 @@ export class ViewerSession {
         this.settings.quality = message.quality
         return this.both(message)
       case 'session.selectDisplay':
+        this.displayReport = undefined
         this.inputTarget++
         this.settings.displayIndex = message.displayIndex
         // While moving, the previous route can still receive input or become visible again.
@@ -319,15 +326,15 @@ export class ViewerSession {
         this.settings.localCursor = message.localCursor
         return this.both(message)
       case 'session.takeOver':
-        this.settings.mode = 'control'
-        break
       case 'session.setMode':
-        this.settings.mode = message.mode
-        if (message.mode === 'view') {
+        if (message.type === 'session.setMode' && message.mode === 'view') {
+          this.settings.mode = 'view'
           this.watchOnly()
           this.hands?.viewer.write(message)
           return this.next?.viewer.write(message)
         }
+        this.settings.mode = 'control'
+        this.modeRequest = message
         break
     }
     if (this.waiting) this.waiting.push({ message, target: this.inputTarget })
@@ -335,6 +342,7 @@ export class ViewerSession {
   }
 
   private watchOnly(): void {
+    this.modeRequest = undefined
     this.mode = 'view'
     this.inputTarget++
     this.pressed.clear()
@@ -354,8 +362,7 @@ export class ViewerSession {
       const release =
         ('action' in event && event.action === 'up') ||
         (event.kind === 'zoom' && event.phase === 'end')
-      if (stale && !release) return
-      this.track(event)
+      if ((stale && !release) || !this.track(event)) return
       if (hands?.sharesClipboard && !this.paused && mayCopy(event)) {
         this.quietAfter = performance.now() + COPY_WINDOW_MS
       }
@@ -363,11 +370,12 @@ export class ViewerSession {
       this.pressed.clear()
       this.quietWait?.abort()
     } else if (message.type === 'clipboard') {
-      if (stale) return
+      // Sync belongs to the computer. Only an explicit paste targets a display.
+      if (this.mode === 'view' || (message.paste && stale)) return
       this.quietAfter = performance.now() + COPY_WINDOW_MS
     } else if (message.type === 'session.takeOver' || message.type === 'session.setMode') {
-      // A later switch to view supersedes even a manual request waiting in the queue.
-      if (target !== this.inputTarget) return
+      if (message !== this.modeRequest) return
+      this.modeRequest = undefined
     }
     hands?.viewer.write(message)
   }
@@ -381,19 +389,27 @@ export class ViewerSession {
     if (this.next !== this.shown) this.next?.viewer.write(message)
   }
 
-  private track(
-    event: Extract<RemoteDesktopViewerToHostControl, { type: 'input' }>['event'],
-  ): void {
-    if (event.kind === 'zoom') {
-      if (event.phase === 'end') this.pressed.delete('zoom')
-      else this.pressed.add('zoom')
-    } else if (event.kind === 'key' || event.kind === 'mouseButton') {
-      const name = event.kind === 'key' ? event.code : event.button
-      if (event.action === 'down') this.pressed.add(name)
-      else if (event.action === 'up') this.pressed.delete(name)
-      else return
-    } else return
-    if (this.pressed.size === 0) this.quietWait?.abort()
+  /** Remember how to end each gesture, and consume a physical up already sent at the deadline. */
+  private track(event: RemoteDesktopInputEvent): boolean {
+    if (event.kind !== 'key' && event.kind !== 'mouseButton' && event.kind !== 'zoom') return true
+    const name = event.kind === 'key' ? event.code : event.kind === 'zoom' ? 'zoom' : event.button
+    const action = event.kind === 'zoom' ? event.phase : event.action
+    if (action === 'up' || action === 'end') {
+      if (this.released.delete(name)) return false
+      this.pressed.delete(name)
+      if (!this.pressed.size) this.quietWait?.abort()
+    } else if (action === 'down' || action === 'begin') {
+      this.released.delete(name)
+      this.pressed.set(
+        name,
+        event.kind === 'zoom'
+          ? { kind: 'zoom', phase: 'end', amount: 0 }
+          : event.kind === 'key'
+            ? { kind: 'key', code: event.code, action: 'up' }
+            : { kind: 'mouseButton', button: event.button, action: 'up' },
+      )
+    } else if (action === 'change' && this.released.has(name)) return false
+    return true
   }
 
   private connect(way: ViewerWay, options: Parameters<ConnectWay>[1]): ReturnType<ConnectWay> {
@@ -469,7 +485,6 @@ export class ViewerSession {
 
   private carrierOn(attempt: Attempt): Carrier {
     let pictured!: () => void
-    let controls!: () => void
     const carrier: Carrier = {
       attempt,
       viewer: new HostViewer(
@@ -487,8 +502,6 @@ export class ViewerSession {
       packets: [],
       picture: new Promise((resolve) => (pictured = resolve)),
       pictured,
-      control: new Promise((resolve) => (controls = resolve)),
-      controls,
     }
     this.ids.push(attempt.viewerId)
     return carrier
@@ -553,13 +566,14 @@ export class ViewerSession {
       return this.toWindow(message)
     }
     if (message.type === 'mode.changed') {
-      if (message.mode === 'control') carrier.controls()
       if (carrier !== this.hands && carrier !== this.shown) return
       const holder = message.activeController?.viewerId
       // The control only moved from one of this window's viewers to the other.
       if (message.mode === 'view' && holder && this.ids.includes(holder)) return
-      if (message.mode === 'view') this.watchOnly()
-      else if (this.settings.mode === 'view') return
+      if (message.mode === 'view') {
+        // A local switch to view already took effect. Its echo cannot cancel a later request.
+        if (holder || this.mode !== 'view') this.watchOnly()
+      } else if (this.settings.mode === 'view') return
       else this.mode = 'control'
       return this.toWindow({
         ...message,
@@ -582,6 +596,13 @@ export class ViewerSession {
         if (!sameDisplay(this.display, carrier.display)) this.inputTarget++
         this.display = carrier.display
         this.settings.displayIndex = index
+        this.displayReport = undefined
+        if (!sameDisplay(this.display, this.hands?.display)) {
+          this.displayReport = message
+          return
+        }
+      } else if (carrier === this.hands && sameDisplay(this.display, carrier.display)) {
+        this.reportDisplay()
       }
     }
     // What a person ended there is over for the window, whichever of its viewers hears of it.
@@ -602,6 +623,14 @@ export class ViewerSession {
       default:
         this.toWindow(message)
     }
+  }
+
+  /** The window enables input as soon as it accepts the new display. */
+  private reportDisplay(): void {
+    const message = this.displayReport
+    this.displayReport = undefined
+    if (message?.type === 'session.ready') this.ready(this.shown!, { ...message, mode: this.mode })
+    else if (message) this.toWindow(message)
   }
 
   private ready(
@@ -827,6 +856,7 @@ export class ViewerSession {
       return why
     }
     if (back) {
+      this.displayReport = undefined
       this.show(from)
       if (from.display && !sameDisplay(this.display, from.display)) {
         this.fromHost(from, {
@@ -855,23 +885,38 @@ export class ViewerSession {
     }
     if (to.viewer.closed) return false
 
+    // At the deadline end held gestures on their original stream, before its final ping.
+    if (!from.viewer.closed) {
+      for (const [name, event] of [...this.pressed].reverse()) {
+        from.viewer.write({ type: 'input', event })
+        this.released.add(name)
+      }
+      this.pressed.clear()
+    }
     // Only the actual handoff needs a queue. The old stream stays live until this point.
     this.waiting = []
     await from.viewer.readUp(READ_UP_MS)
-    let moved = !to.viewer.closed
-    if (moved && this.mode === 'control') {
-      to.viewer.write({ type: 'session.takeOver' })
-      moved = await Promise.race([
-        to.control.then(() => !to.viewer.closed),
-        sleep(TAKE_OVER_MS, to.viewer.signal).then(() => false),
-      ])
-      if (!moved && this.mode === 'control') {
-        // The host may have switched before the reply was lost. Never displace another viewer.
+    if (!to.viewer.closed && this.mode === 'control') {
+      const granted = await to.viewer.requestControl(TAKE_OVER_MS)
+      if ((!granted || to.viewer.closed) && this.mode === 'control') {
         to.viewer.close()
-        from.viewer.write({ type: 'session.setMode', mode: 'control' })
+        const back = await from.viewer.requestControl(RECOVER_CONTROL_MS, to.viewer.id)
+        if (!back && this.mode === 'control' && !from.viewer.closed) {
+          this.watchOnly()
+          this.toWindow({
+            type: 'mode.changed',
+            viewerId: this.ids[0]!,
+            mode: 'view',
+            activeController: null,
+          })
+        }
       }
     }
-    if (moved) this.hands = to
+    const moved = !to.viewer.closed
+    if (moved) {
+      this.hands = to
+      this.reportDisplay()
+    }
     const waited = this.waiting
     this.waiting = null
     for (const { message, target } of waited) this.writeControl(message, target)
