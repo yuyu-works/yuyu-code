@@ -78,6 +78,7 @@ function makeService(
   fetcher?: typeof fetch,
   repositories?: readonly SkillRepositorySpec[],
   now?: () => number,
+  agents: () => 'claude-code'[] = () => [],
 ): MarketSkillsService {
   const log = () => {}
   return new MarketSkillsService({
@@ -87,7 +88,7 @@ function makeService(
     platform: process.platform === 'win32' ? 'win32' : 'darwin',
     home: root,
     settings: () => kept,
-    agents: () => [],
+    agents,
     configFolder: () => null,
     codexSkills: () => Promise.resolve(null),
     kettu: () => Promise.reject(new Error('not used')),
@@ -209,6 +210,35 @@ describe('MarketSkillsService local skill import boundaries', () => {
       'SKILL.md',
       'scripts/index.mjs',
     ])
+  })
+
+  it('prunes stale Claude skill copies with both suffixes but keeps current and live plugins', async () => {
+    const kept: MarketSkill[] = []
+    const start = () => makeService(kept, undefined, undefined, undefined, () => ['claude-code'])
+    const service = start()
+    const source = await putFiles(path.join(root, 'alpha'), { 'SKILL.md': SKILL_MD('alpha') })
+    const skill = await service.add({ kind: 'local', path: source })
+    kept.push(skill)
+    const update = async (text: string) => {
+      await writeFile(path.join(source, 'SKILL.md'), SKILL_MD('alpha', text))
+      kept[0] = await service.reloadSkill(skill.id)
+      await service.sync()
+    }
+    await update('Two.')
+    const live = (await service.sessionOptions('claude-code', true)).localPlugins![0]!
+    const folder = path.dirname(live)
+    const old = path.basename(live, '-yuyu')
+    expect(old).toMatch(/-v[0-9a-f]{12}$/)
+    await mkdir(path.join(folder, old + '-kettu'))
+    expect(await readdir(folder)).toContain(old)
+    await update('Three.')
+    const latest = await service.sessionOptions('claude-code', false)
+    const current = path.basename(latest.localPlugins![0]!)
+    expect(current).not.toBe(old)
+    const active = [current, current + '-yuyu']
+    expect((await readdir(folder)).sort()).toEqual([...active, old + '-yuyu'].sort())
+    await start().sync()
+    expect((await readdir(folder)).sort()).toEqual(active.sort())
   })
 
   it('skips symlinked node_modules directories without following them', async () => {

@@ -905,13 +905,13 @@ export async function writeConverted(base: string, files: readonly PackageFile[]
 }
 
 export interface ConvertFolderOptions {
-  /** Custom destination writer (e.g. managed publish staging). Defaults to writing `<source>-kettu`. */
+  /** Custom destination writer (e.g. managed publish staging). Defaults to writing `<source>-yuyu`. */
   write?: (files: readonly PackageFile[]) => Promise<string>
 }
 
 /**
- * Converts the Claude Code or Codex plugin in a folder into a Kettu plugin written next to it, in
- * a new folder named for it with `-kettu` added (or to `options.write` when supplied). The
+ * Converts the Claude Code or Codex plugin in a folder into a Yuyu Code plugin written next to it, in
+ * a new folder named for it with `-yuyu` added (or to `options.write` when supplied). The
  * plugin's own folder is only read.
  */
 export async function convertFolder(
@@ -928,6 +928,6 @@ export async function convertFolder(
   const made = convertHarnessPlugin(files, from, path.basename(root), appVersion)
   const dir = options?.write
     ? await options.write(made.files)
-    : await writeConverted(`${root}-kettu`, made.files)
+    : await writeConverted(`${root}-yuyu`, made.files)
   return { path: dir, name: made.name, conversion: made.conversion }
 }

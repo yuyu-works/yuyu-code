@@ -51,9 +51,9 @@ export class PluginConverter {
   }
 
   /**
-   * Writes a Kettu plugin from a harness plugin's folder. Sources inside managed publish staging
+   * Writes a Yuyu Code plugin from a harness plugin's folder. Sources inside managed publish staging
    * are converted into a fresh tracked staging directory (and the superseded staging root is
-   * discarded); regular user folders write `<dir>-kettu` next to the source as before.
+   * discarded); regular user folders write `<dir>-yuyu` next to the source.
    */
   async folder(source: string): Promise<PluginConverted> {
     const staging = this.deps.staging

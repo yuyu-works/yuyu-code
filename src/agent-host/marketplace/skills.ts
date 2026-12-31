@@ -171,7 +171,7 @@ const COPY_RANDOM_BYTES = 2
 /** An archive, or a folder inside one, that a skill was added from. */
 const ARCHIVE_ORIGIN = /\.zip(?:[\\/]|$)/i
 /** Claude Code's plugins that link synced copies, by the copies they link. */
-const COPIES_PLUGIN = /-v[0-9a-f]{12}(-kettu)?$/
+const COPIES_PLUGIN = /-v[0-9a-f]{12}(?:-kettu|-yuyu)?$/
 /** A plugin of what a Bot's or a project's sessions get, written again when one starts. */
 const SESSION_PLUGIN = /-(?:bot|project)-[0-9a-f]{12}(-v[0-9a-f]{12})?$/
 const MAX_CHILD_SKILL_SCAN = 256

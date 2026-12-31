@@ -343,8 +343,8 @@ describe('staged plugin conversion lifecycle (#7693)', () => {
     const converted = await converter.folder(stagedDir)
     expect(converted.staged).toBe(true)
     expect(converted.path).not.toBe(stagedDir)
-    expect(converted.path).not.toBe(`${stagedDir}-kettu`)
-    expect(await exists(`${stagedDir}-kettu`)).toBe(false)
+    expect(converted.path).not.toBe(`${stagedDir}-yuyu`)
+    expect(await exists(`${stagedDir}-yuyu`)).toBe(false)
     expect(staging.isStagedPath(converted.path)).toBe(true)
     // Original superseded staging root was cleaned up immediately.
     expect(staging.isStagedPath(stagedDir)).toBe(false)
@@ -370,7 +370,7 @@ describe('staged plugin conversion lifecycle (#7693)', () => {
     expect(zipConverted.staged).toBe(true)
     expect(staging.isStagedPath(zipConverted.path)).toBe(true)
     expect(await exists(zipStaged)).toBe(false)
-    expect(await exists(`${zipStaged}-kettu`)).toBe(false)
+    expect(await exists(`${zipStaged}-yuyu`)).toBe(false)
 
     await staging.disposeAll()
     expect(staging.isStagedPath(zipConverted.path)).toBe(false)
@@ -402,7 +402,7 @@ describe('staged plugin conversion lifecycle (#7693)', () => {
     expect(staging.isStagedPath(converted.path)).toBe(true)
     expect(staging.isStagedPath(stagedRoot)).toBe(false)
     expect(await exists(stagedRoot)).toBe(false)
-    expect(await exists(`${subDir}-kettu`)).toBe(false)
+    expect(await exists(`${subDir}-yuyu`)).toBe(false)
 
     expect(await staging.discard(converted.path)).toBe(true)
     expect(await exists(converted.path)).toBe(false)
@@ -480,7 +480,7 @@ describe('staged plugin conversion lifecycle (#7693)', () => {
     expect(await exists(convertedReject.path)).toBe(false)
   })
 
-  it('keeps non-staged local folder conversion unchanged (sibling -kettu preserved, PublishOrigin and rejected drafts recorded)', async () => {
+  it('converts beside a local plugin without touching a legacy sibling or losing its draft', async () => {
     const converter = await createConverter(staging)
     const userData = path.join(base, 'userdata-local')
     const drafts = new PublishDrafts(userData, () => {})
@@ -488,11 +488,15 @@ describe('staged plugin conversion lifecycle (#7693)', () => {
 
     const localDir = path.join(base, 'my-claude-plugin')
     await writeTree(localDir, claudePluginFiles())
+    const legacy = `${localDir}-kettu`
+    await mkdir(legacy)
+    await writeFile(path.join(legacy, 'keep.txt'), 'kept')
     expect(staging.isStagedPath(localDir)).toBe(false)
 
     const converted = await converter.folder(localDir)
     expect(converted.staged).toBeUndefined()
-    expect(converted.path).toBe(`${localDir}-kettu`)
+    expect(converted.path).toBe(`${localDir}-yuyu`)
+    expect(await exists(path.join(legacy, 'keep.txt'))).toBe(true)
     expect(staging.isStagedPath(converted.path)).toBe(false)
     expect(await exists(localDir)).toBe(true)
     expect(await exists(converted.path)).toBe(true)
