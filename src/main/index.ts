@@ -1380,6 +1380,7 @@ async function start(): Promise<void> {
     log: (level, message) => log[level](`browser: ${message}`),
   })
   remoteBrowserRef = remoteBrowser
+  const monitorBattery = process.platform === 'darwin' || process.platform === 'win32'
   const readOnBattery = (): boolean => {
     try {
       return powerMonitor.isOnBatteryPower()
@@ -1803,7 +1804,7 @@ async function start(): Promise<void> {
     onSshAudit: (record) => void sshAudit.append(record),
     onSshProbeResults: (results) => void sshVault.applyProbeResults(results),
     onSyncedDataChanged: () => configSyncRef?.localChanged(),
-    onBattery: () => (process.platform === 'win32' ? powerMonitor.isOnBatteryPower() : null),
+    onBattery: () => (monitorBattery ? readOnBattery() : null),
     ...browserTabsReporter.localHostHandlers(),
     browserBoundSessions: () =>
       externalBrowser
@@ -4182,19 +4183,20 @@ async function start(): Promise<void> {
   powerMonitor.on('on-battery', () => {
     idleSleepBlocker.setOnBattery(true)
     broadcastPowerState()
-    // Elsewhere the host reads the battery itself.
-    if (process.platform === 'win32') agentHost.battery(true)
+    if (monitorBattery) agentHost.battery(true)
   })
   powerMonitor.on('on-ac', () => {
     idleSleepBlocker.setOnBattery(false)
     broadcastPowerState()
-    if (process.platform === 'win32') agentHost.battery(false)
+    if (monitorBattery) agentHost.battery(false)
   })
   powerMonitor.on('thermal-state-change', broadcastPowerState)
   const resumeConnections = (jumpMs?: number): void => {
     remoteDesktop.resumePrivacy()
     betaVerification.resume()
-    idleSleepBlocker.setOnBattery(readOnBattery())
+    const onBattery = readOnBattery()
+    idleSleepBlocker.setOnBattery(onBattery)
+    if (monitorBattery) agentHost.battery(onBattery)
     broadcastPowerState()
     agentHost.power('resume')
     avatars.resetRetryState()

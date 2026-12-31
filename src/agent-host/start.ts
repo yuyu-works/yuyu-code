@@ -85,6 +85,9 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
   const send = (message: HostToMain): void => control.send(message)
   let host: Promise<AgentHost> | null = null
   let createdHost: AgentHost | null = null
+  // Startup can outlast the writer's initial delay. Apply the latest holds on construction.
+  let onBattery: boolean | null = null
+  let compactionPaused = false
 
   function init(message: Extract<MainToHost, { type: 'host:init' }>): void {
     if (host) {
@@ -127,6 +130,8 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       exit: () => setImmediate(() => process.exit(0)),
       onCreated: (created) => {
         createdHost = created
+        if (onBattery !== null) created.battery(onBattery)
+        if (compactionPaused) created.setThreadCompactionPaused(true)
       },
       git: (deps) => createGitService(deps),
       mirrorTraffic: !message.isPackaged && process.env.KETTU_ACP_LOG === '1',
@@ -729,8 +734,14 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
         break
       case 'host:battery':
         if (typeof message.onBattery === 'boolean') {
-          const { onBattery } = message
-          withHost((h) => h.battery(onBattery))
+          onBattery = message.onBattery
+          createdHost?.battery(onBattery)
+        }
+        break
+      case 'host:thread-compaction':
+        if (typeof message.paused === 'boolean') {
+          compactionPaused = message.paused
+          createdHost?.setThreadCompactionPaused(compactionPaused)
         }
         break
       case 'host:computer-control':

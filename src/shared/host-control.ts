@@ -348,8 +348,9 @@ export type MainToHost =
   | { type: 'host:power'; state: 'suspend' | 'resume' }
   // The window's color mode, right after host:init at every start and whenever it changes.
   | { type: 'host:color-mode'; mode: 'light' | 'dark' }
-  // On Windows, whether the computer runs on battery, for its load; sent at start and on change.
+  // Main reports battery power at startup, on change and after waking.
   | { type: 'host:battery'; onBattery: boolean }
+  | { type: 'host:thread-compaction'; paused: boolean }
   /** `verbose`: detailed records, which the debug level alone does not write. */
   | { type: 'host:log-level'; level: 'debug' | 'info'; verbose: boolean }
   // Allow once, from a request's notification: answered as one of the host's own windows would.

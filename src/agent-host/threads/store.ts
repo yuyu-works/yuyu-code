@@ -201,6 +201,18 @@ const TASK_READ_OPS: ReadonlySet<TaskCallName> = new Set(['all'])
 const AUTOFIX_READ_OPS: ReadonlySet<AutoFixCallName> = new Set(['get', 'all', 'active'])
 const SEARCH_READ_OPS: ReadonlySet<Request['op']> = new Set(['search', 'find', 'snippets'])
 
+const FOREGROUND_OPS: ReadonlySet<Request['op']> = new Set([
+  ...SEARCH_READ_OPS,
+  'rebuildSearchIndex',
+  'write',
+  'load',
+  'window',
+  'page',
+  'pageWindow',
+  'tail',
+  'history',
+])
+
 type DomainKind = 'artifact' | 'runtime' | 'routine' | 'task' | 'autofix'
 
 /** A worker that stops more often than this within a minute is not started again. */
@@ -237,6 +249,8 @@ export class ThreadStore {
   /** How the database opened; `unavailable` when the worker never got that far. */
   readonly ready: Promise<ThreadDbStatus>
   private writer: Slot
+  private readonly foreground = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
+  private readonly compactionPauses = new Set<'battery' | 'manual'>()
   /** The reader once it opened the file; until then, and without one, the writer reads. */
   private reader: Slot | null = null
   /** Priority queues for reader requests so page/tail reads jump ahead of search/find/outline. */
@@ -280,6 +294,8 @@ export class ThreadStore {
             contentDir: contentDir ?? null,
             ...(storage ? { storage } : {}),
             coordinateSearchReader: true,
+            foreground: this.foreground,
+            compactionPaused: this.compactionPauses.size > 0,
             ...(this.searchExcluded !== null
               ? { excludedSearchSessions: [...this.searchExcluded] }
               : deferSearchIndex
@@ -541,8 +557,18 @@ export class ThreadStore {
     this.failReaderQueues(error)
   }
 
-  private track<T>(promise: Promise<T>): Promise<T> {
+  private track<T>(request: Request, run: () => Promise<T>): Promise<T> {
+    const foreground = FOREGROUND_OPS.has(request.op)
+    if (foreground) Atomics.add(this.foreground, 0, 1)
+    let promise: Promise<T>
+    try {
+      promise = run()
+    } catch (error) {
+      if (foreground) Atomics.sub(this.foreground, 0, 1)
+      throw error
+    }
     const done = (): void => {
+      if (foreground) Atomics.sub(this.foreground, 0, 1)
       this.inflight.delete(promise)
     }
     this.inflight.add(promise)
@@ -566,7 +592,7 @@ export class ThreadStore {
 
   /** A request of the writer, in the order of the others. */
   private request<T>(request: Request): Promise<T> {
-    return this.track(this.send<T>(this.writer, request))
+    return this.track(request, () => this.send<T>(this.writer, request))
   }
 
   /** A write of these sessions, which their reads wait for. */
@@ -644,7 +670,7 @@ export class ThreadStore {
         return this.send<T>(this.writer, request)
       }
     }
-    return this.track(read())
+    return this.track(request, read)
   }
 
   /**
@@ -988,6 +1014,16 @@ export class ThreadStore {
       this.searchRebuildDepth--
       if (this.searchRebuildDepth === 0) this.drainReaderQueue()
     }
+  }
+
+  /** Independent holds: reconnecting AC must never cancel a manual stop. */
+  setCompactionPaused(paused: boolean, reason: 'battery' | 'manual' = 'manual'): void {
+    if (this.stopped || this.closing) return
+    const wasPaused = this.compactionPauses.size > 0
+    if (paused) this.compactionPauses.add(reason)
+    else this.compactionPauses.delete(reason)
+    if (wasPaused === (this.compactionPauses.size > 0)) return
+    this.writer.worker.postMessage({ id: 0, op: 'setCompactionPaused', paused })
   }
 
   /** Releases unused SQLite page caches on open writer and reader workers while idle. */

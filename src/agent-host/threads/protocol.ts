@@ -39,6 +39,9 @@ export interface ThreadWorkerData {
   file: string
   contentDir: string | null
   reader?: boolean
+  /** Writer only. Shared request count includes reads handled by a separate worker. */
+  foreground?: Int32Array
+  compactionPaused?: boolean
   /** Optional storage format overrides. */
   storage?: ThreadWorkerStorageOptions
   /** Defer initial search index reconcile until `setSearchExcluded` delivers the exclusion set. */
@@ -157,6 +160,7 @@ export type ThreadRequest =
   | { id: number; op: 'excludeSearchSessions'; sessionIds: string[] }
   | { id: number; op: 'includeSearchSessions'; sessionIds: string[] }
   | { id: number; op: 'rebuildSearchIndex'; excludedSessionIds?: string[] }
+  | { id: number; op: 'setCompactionPaused'; paused: boolean }
   | { id: number; op: 'shrinkMemory' }
   | { id: number; op: 'close' }
 

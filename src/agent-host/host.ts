@@ -6985,9 +6985,13 @@ export class AgentHost {
     this.hub.setWindowPace(windowId, paceMs)
   }
 
-  /** `host:battery`: whether the computer runs on battery, which main reads on Windows. */
+  setThreadCompactionPaused(paused: boolean): void {
+    this.threads?.setCompactionPaused(paused)
+  }
+
   battery(onBattery: boolean): void {
     this.onBattery = onBattery
+    this.threads?.setCompactionPaused(onBattery, 'battery')
   }
 
   // yuyu: the notice that memory or disk space runs short

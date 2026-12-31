@@ -169,7 +169,7 @@ export interface AgentHostDeps {
   accountId?(): string | null
   /** The window's color mode, which follows init at each start. */
   colorMode(): 'light' | 'dark'
-  /** On Windows, whether the computer runs on battery, which follows init at each start. */
+  /** Battery power on platforms where the desktop monitors it. */
   onBattery?(): boolean | null
   /** Local sessions' current desktop browser tabs, synced right after init at every start. */
   browserTabs?(): Record<string, SessionBrowserTab[]>
@@ -594,6 +594,7 @@ export class AgentHost {
   /** 各桌面窗口当前的补丁节拍，agent-host 重启后自动重放。 */
   private readonly windowPaces = new Map<number, number>()
   private liveActivityEnabled: boolean
+  private threadCompactionPaused = false
 
   private readonly pluginSystem: PluginSystem | undefined
 
@@ -654,6 +655,9 @@ export class AgentHost {
           { type: 'host:account', accountId: deps.accountId?.() ?? null },
           { type: 'host:color-mode', mode: deps.colorMode() },
           ...(onBattery === null ? [] : [{ type: 'host:battery' as const, onBattery }]),
+          ...(this.threadCompactionPaused
+            ? [{ type: 'host:thread-compaction' as const, paused: true }]
+            : []),
           ...(deps.browserTabs
             ? [{ type: 'host:browser-tabs-sync' as const, sessions: deps.browserTabs() }]
             : []),
@@ -859,7 +863,12 @@ export class AgentHost {
     this.host.post({ type: 'host:power', state })
   }
 
-  /** The computer moved to or from battery, which the host reads itself except on Windows. */
+  setThreadCompactionPaused(paused: boolean): void {
+    this.threadCompactionPaused = paused
+    this.host.post({ type: 'host:thread-compaction', paused })
+  }
+
+  /** The computer moved to or from battery power. */
   battery(onBattery: boolean): void {
     this.host.post({ type: 'host:battery', onBattery })
   }

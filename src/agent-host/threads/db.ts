@@ -1215,7 +1215,7 @@ export class ThreadDb {
   private readonly externalBlobs: boolean
 
   private constructor(
-    private readonly file: string,
+    readonly file: string,
     private readonly log: ThreadDbLog,
     private readonly now: () => number,
     private readonly contentDir: string | null,

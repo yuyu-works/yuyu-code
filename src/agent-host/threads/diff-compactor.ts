@@ -1,8 +1,10 @@
 // Background incremental compactor for legacy large edit diffs in `threads.db`.
 // Runs in the writer worker in bounded slices (mirroring `search/indexer.ts`), verifies every
 // compacted diff via reverse-patch equivalence before writing, persists a resumable cursor in
-// `maintenance_state`, and reclaims freed pages via `PRAGMA incremental_vacuum(500)`.
+// `maintenance_state`, and reclaims freed pages in bounded increments after each pass.
 
+import { statfsSync, statSync } from 'node:fs'
+import path from 'node:path'
 import {
   applyReverseHunks,
   COMPACT_DIFF_THRESHOLD,
@@ -27,8 +29,21 @@ const DEFAULT_SLICE_REST_MS = 50
 const DEFAULT_BATCH_SIZE = 16
 const DEFAULT_VACUUM_PAGES = 500
 const MAX_EMPTY_SESSIONS_PER_SLICE = 32
+const MIN_FREE_BYTES = 5 * 1024 ** 3
+const SLOW_SLICE_MS = 150
+const BUSY_RETRY_MS = 500
+// Cover the five seconds between normal streaming flushes, even if the stream ends abruptly.
+const STREAM_GRACE_MS = 6000
+
+function diskSpace(file: string): { size: number; available: number } {
+  const { bavail, bsize } = statfsSync(path.dirname(file))
+  return { size: statSync(file).size, available: bavail * bsize }
+}
 
 export interface DiffCompactorOptions {
+  diskSpace?: typeof diskSpace
+  /** Shared across the writer and the host, including reads queued for a different worker. */
+  foreground?: Int32Array
   /** Delay after worker startup before scanning so startup stays fast. */
   startDelayMs?: number
   /** Delay after a non-fatal error before retrying. */
@@ -222,17 +237,26 @@ function formatSavedBytes(bytes: number): string {
 
 export class DiffCompactor {
   private timer: ReturnType<typeof setTimeout> | null = null
-  private activeRun: Promise<void> | null = null
+  private work: Generator<void> | null = null
+  private paused = false
+  private idle = false
+  private streamUntil = 0
+  private batchSize: number
+  private vacuumPages: number
   private stopped = false
 
   constructor(
     private readonly db: ThreadDb,
     private readonly log: ThreadDbLog,
     private readonly options: DiffCompactorOptions = {},
-  ) {}
+  ) {
+    this.batchSize = Math.max(1, Math.floor(options.batchSize ?? DEFAULT_BATCH_SIZE))
+    this.vacuumPages = Math.max(1, Math.floor(options.vacuumPages ?? DEFAULT_VACUUM_PAGES))
+    if (db.entryFormat === 'zstd') this.vacuumPages = Math.min(64, this.vacuumPages)
+  }
 
   start(): void {
-    if (this.stopped || !this.db.isWritable()) return
+    if (this.stopped || this.paused || this.idle || !this.db.isWritable()) return
     if (this.db.entryFormat === 'zstd') {
       // Even the progress lookup can wait until after the writer has started serving requests.
       this.schedule(this.options.startDelayMs ?? DEFAULT_START_DELAY_MS)
@@ -245,6 +269,7 @@ export class DiffCompactor {
       this.db.maintenanceGet(KTGZ_BACKFILL_STATE_KEY)?.value ?? null,
     )
     if (diffState.status === 'done' && ktgzState.status === 'done') {
+      this.idle = true
       this.options.onIdle?.()
       return
     }
@@ -253,104 +278,126 @@ export class DiffCompactor {
 
   stop(): void {
     this.stopped = true
-    if (this.timer) {
-      clearTimeout(this.timer)
-      this.timer = null
-    }
+    this.work = null
+    this.cancelTimer()
+  }
+
+  setPaused(paused: boolean): void {
+    if (this.stopped || this.paused === paused) return
+    this.paused = paused
+    if (paused) this.cancelTimer()
+    else if (!this.idle) this.schedule(this.options.sliceRestMs ?? DEFAULT_SLICE_REST_MS)
+  }
+
+  streamingWrite(): void {
+    this.streamUntil = performance.now() + STREAM_GRACE_MS
   }
 
   /** Re-schedules after database recovery replaced a corrupt file with an empty one. */
   recovered(): void {
-    if (this.stopped) return
+    this.work = null
+    this.idle = false
     this.schedule(0)
   }
 
-  private schedule(ms: number): void {
-    if (this.stopped) return
+  private cancelTimer(): void {
     if (this.timer) clearTimeout(this.timer)
+    this.timer = null
+  }
+
+  private schedule(ms: number): void {
+    if (this.stopped || this.paused || this.idle) return
+    this.cancelTimer()
     this.timer = setTimeout(() => {
       this.timer = null
-      void this.run()
+      this.runSlice()
     }, ms)
     this.timer.unref()
   }
 
-  private run(): Promise<void> {
-    if (this.stopped || !this.db.isWritable()) return Promise.resolve()
-    if (this.activeRun) return this.activeRun
-    const task = this.execute()
-      .catch((error: unknown) => {
-        if (this.stopped) return
-        const reason = error instanceof Error ? error.message : String(error)
-        this.log('warn', `Background diff compaction failed, will retry: ${reason}`)
+  // One timer owns the entire sweep. Pausing keeps the iterator (including empty-session
+  // progress) but never holds an SQLite statement or transaction across a yield.
+  private runSlice(): void {
+    if (this.stopped || this.paused || !this.db.isWritable()) return
+    const { foreground } = this.options
+    const start = performance.now()
+    if (start < this.streamUntil || (foreground && Atomics.load(foreground, 0) > 0)) {
+      this.schedule(Math.max(BUSY_RETRY_MS, this.streamUntil - start))
+      return
+    }
+    try {
+      const { available, size } = (this.options.diskSpace ?? diskSpace)(this.db.file)
+      // A long reader may pin the WAL. Wait without advancing either maintenance cursor.
+      if (available < Math.max(MIN_FREE_BYTES, size / 2) || !this.db.foldWal()) {
         this.schedule(this.options.retryMs ?? DEFAULT_RETRY_MS)
-      })
-      .finally(() => {
-        this.activeRun = null
-      })
-    this.activeRun = task
-    return task
+        return
+      }
+      this.work ??= this.execute()
+      if (this.work.next().done) {
+        this.work = null
+        this.idle = true
+        this.options.onIdle?.()
+        return
+      }
+      if (performance.now() - start > SLOW_SLICE_MS) {
+        this.batchSize = Math.max(1, Math.floor(this.batchSize / 2))
+        this.vacuumPages = Math.max(1, Math.floor(this.vacuumPages / 2))
+      }
+      this.schedule(this.options.sliceRestMs ?? DEFAULT_SLICE_REST_MS)
+    } catch (error) {
+      this.work = null
+      const reason = error instanceof Error ? error.message : String(error)
+      this.log('warn', `Background diff compaction failed, will retry: ${reason}`)
+      this.schedule(this.options.retryMs ?? DEFAULT_RETRY_MS)
+    }
   }
 
-  private async execute(): Promise<void> {
-    if (this.stopped || !this.db.isWritable()) return
-    const batchSize = Math.max(1, Math.floor(this.options.batchSize ?? DEFAULT_BATCH_SIZE))
-    const vacuumPages = Math.max(1, Math.floor(this.options.vacuumPages ?? DEFAULT_VACUUM_PAGES))
+  private *execute(): Generator<void> {
     const minBytes = Math.max(
       0,
       Math.floor(this.options.compactOptions?.threshold ?? COMPACT_DIFF_THRESHOLD),
     )
-
-    const diffDone = await this.executeDiffCompaction(batchSize, vacuumPages, minBytes)
-    if (!diffDone || this.stopped || !this.db.isWritable()) return
-
-    const done =
-      this.db.entryFormat === 'zstd'
-        ? await this.executeEntryCompaction(batchSize, Math.min(64, vacuumPages))
-        : await this.executeKtgzBackfill(batchSize, vacuumPages)
-    if (!done || this.stopped || !this.db.isWritable()) return
-
-    this.options.onIdle?.()
+    yield* this.executeDiffCompaction(minBytes)
+    if (this.db.entryFormat === 'zstd') yield* this.executeEntryCompaction()
+    else yield* this.executeKtgzBackfill()
   }
 
-  private async executeEntryCompaction(batchSize: number, vacuumPages: number): Promise<boolean> {
-    while (!this.stopped && this.db.isWritable()) {
-      // A long reader can pin the WAL. Leave the remaining work for a later attempt.
-      if (!this.db.foldWal()) {
-        this.schedule(this.options.retryMs ?? DEFAULT_RETRY_MS)
-        return false
-      }
-      const state = this.db.compactEntryBatch(batchSize)
-      if (state.status === 'done') return true
-      if (state.compressed > 0) {
-        const { autoVacuum, before, after } = this.db.reclaimPages(vacuumPages)
-        if (state.status === 'vacuuming' && (autoVacuum !== 2 || after === 0 || after >= before)) {
-          this.db.checkpointPassive()
-          this.db.maintenanceSet(ENTRY_COMPACTION_KEY, JSON.stringify({ ...state, status: 'done' }))
-          this.log(
-            'info',
-            `Compressed ${state.compressed} entries (saved ${formatSavedBytes(state.storedBytesSaved)})`,
-          )
-          return true
-        }
-      }
-      await this.rest()
+  // Let later updates reuse free pages. Moving the tail of the file after every transaction
+  // can rewrite the same pages repeatedly. The persisted vacuuming state survives a restart.
+  private *reclaimPages(): Generator<void> {
+    for (;;) {
+      const { autoVacuum, before, after } = this.db.reclaimPages(this.vacuumPages)
+      if (autoVacuum !== 2 || after === 0 || after >= before) break
+      yield
     }
-    return false
+    this.db.checkpointPassive()
   }
 
-  private async executeDiffCompaction(
-    batchSize: number,
-    vacuumPages: number,
-    minBytes: number,
-  ): Promise<boolean> {
+  private *executeEntryCompaction(): Generator<void> {
+    for (;;) {
+      const state = this.db.compactEntryBatch(this.batchSize)
+      if (state.status === 'done') return
+      yield
+      if (state.status === 'vacuuming') {
+        yield* this.reclaimPages()
+        this.db.maintenanceSet(ENTRY_COMPACTION_KEY, JSON.stringify({ ...state, status: 'done' }))
+        this.log(
+          'info',
+          `Compressed ${state.compressed} entries (saved ${formatSavedBytes(state.storedBytesSaved)})`,
+        )
+        return
+      }
+    }
+  }
+
+  private *executeDiffCompaction(minBytes: number): Generator<void> {
     let state = parseDiffCompactionState(
       this.db.maintenanceGet(DIFF_COMPACTION_STATE_KEY)?.value ?? null,
     )
-    if (state.status === 'done') return true
+    if (state.status === 'done') return
 
     let emptySessionsInSlice = 0
-    while (!this.stopped && this.db.isWritable() && state.status === 'running') {
+    while (state.status === 'running') {
       if (state.sessionId === null) {
         const next = this.db.nextSessionIds(state.lastSessionId, 1)
         if (next.length === 0) {
@@ -359,7 +406,7 @@ export class DiffCompactor {
             status: state.compacted > 0 ? 'vacuuming' : 'done',
           }
           this.db.maintenanceSet(DIFF_COMPACTION_STATE_KEY, JSON.stringify(state))
-          if (state.status === 'done') return true
+          if (state.status === 'done') return
           break
         }
         state = { ...state, sessionId: next[0]!, pos: -1 }
@@ -370,7 +417,7 @@ export class DiffCompactor {
       const result = this.db.compactToolDiffBatch(
         activeSessionId,
         state.pos,
-        batchSize,
+        this.batchSize,
         minBytes,
         (decoded) => compactStoredToolEntry(decoded, this.options.compactOptions),
         (batch) => {
@@ -392,51 +439,37 @@ export class DiffCompactor {
       )
       state = nextState
 
-      if (result.compacted > 0) {
-        this.db.reclaimPages(vacuumPages)
-      }
-
       if (result.scanned > 0) {
         emptySessionsInSlice = 0
-        await this.rest()
+        yield
       } else {
         emptySessionsInSlice++
         if (emptySessionsInSlice >= MAX_EMPTY_SESSIONS_PER_SLICE) {
           emptySessionsInSlice = 0
           this.db.maintenanceSet(DIFF_COMPACTION_STATE_KEY, JSON.stringify(state))
-          await this.rest()
+          yield
         }
       }
     }
 
-    while (!this.stopped && this.db.isWritable() && state.status === 'vacuuming') {
-      const { autoVacuum, before, after } = this.db.reclaimPages(vacuumPages)
-      if (autoVacuum !== 2 || after === 0 || after >= before) {
-        this.db.checkpointPassive()
-        state = { ...state, status: 'done' }
-        this.db.maintenanceSet(DIFF_COMPACTION_STATE_KEY, JSON.stringify(state))
-        if (state.compacted > 0) {
-          this.log(
-            'info',
-            `Compacted ${state.compacted} legacy edit diff(s) (saved ${formatSavedBytes(state.rawBytesSaved)} raw, ${formatSavedBytes(state.storedBytesSaved)} stored)`,
-          )
-        }
-        return true
-      }
-      await this.rest()
+    yield* this.reclaimPages()
+    this.db.maintenanceSet(DIFF_COMPACTION_STATE_KEY, JSON.stringify({ ...state, status: 'done' }))
+    if (state.compacted > 0) {
+      this.log(
+        'info',
+        `Compacted ${state.compacted} legacy edit diff(s) (saved ${formatSavedBytes(state.rawBytesSaved)} raw, ${formatSavedBytes(state.storedBytesSaved)} stored)`,
+      )
     }
-
-    return state.status === 'done'
   }
 
-  private async executeKtgzBackfill(batchSize: number, vacuumPages: number): Promise<boolean> {
+  private *executeKtgzBackfill(): Generator<void> {
     let state = parseKtgzBackfillState(
       this.db.maintenanceGet(KTGZ_BACKFILL_STATE_KEY)?.value ?? null,
     )
-    if (state.status === 'done') return true
+    if (state.status === 'done') return
 
     let emptyStepsInSlice = 0
-    while (!this.stopped && this.db.isWritable() && state.status === 'running') {
+    while (state.status === 'running') {
       if (state.sessionId === null) {
         const next = this.db.nextSessionIds(state.lastSessionId, 1)
         if (next.length === 0) {
@@ -445,7 +478,7 @@ export class DiffCompactor {
             status: state.compressed > 0 ? 'vacuuming' : 'done',
           }
           this.db.maintenanceSet(KTGZ_BACKFILL_STATE_KEY, JSON.stringify(state))
-          if (state.status === 'done') return true
+          if (state.status === 'done') return
           break
         }
         state = { ...state, sessionId: next[0]!, kindIndex: 0, pos: -1 }
@@ -458,7 +491,7 @@ export class DiffCompactor {
         activeSessionId,
         kind,
         state.pos,
-        batchSize,
+        this.batchSize,
         (batch) => {
           const nextKindIndex = state.kindIndex + 1
           const doneSession = batch.doneKind && nextKindIndex >= BACKFILL_KINDS.length
@@ -480,46 +513,26 @@ export class DiffCompactor {
       )
       state = nextState
 
-      if (result.compressed > 0) {
-        this.db.reclaimPages(vacuumPages)
-      }
-
       if (result.scanned > 0) {
         emptyStepsInSlice = 0
-        await this.rest()
+        yield
       } else {
         emptyStepsInSlice++
         if (emptyStepsInSlice >= MAX_EMPTY_SESSIONS_PER_SLICE) {
           emptyStepsInSlice = 0
           this.db.maintenanceSet(KTGZ_BACKFILL_STATE_KEY, JSON.stringify(state))
-          await this.rest()
+          yield
         }
       }
     }
 
-    while (!this.stopped && this.db.isWritable() && state.status === 'vacuuming') {
-      const { autoVacuum, before, after } = this.db.reclaimPages(vacuumPages)
-      if (autoVacuum !== 2 || after === 0 || after >= before) {
-        this.db.checkpointPassive()
-        state = { ...state, status: 'done' }
-        this.db.maintenanceSet(KTGZ_BACKFILL_STATE_KEY, JSON.stringify(state))
-        if (state.compressed > 0) {
-          this.log(
-            'info',
-            `Backfilled KTGZ compression for ${state.compressed} legacy entry(ies) (saved ${formatSavedBytes(state.storedBytesSaved)} stored)`,
-          )
-        }
-        return true
-      }
-      await this.rest()
+    yield* this.reclaimPages()
+    this.db.maintenanceSet(KTGZ_BACKFILL_STATE_KEY, JSON.stringify({ ...state, status: 'done' }))
+    if (state.compressed > 0) {
+      this.log(
+        'info',
+        `Backfilled KTGZ compression for ${state.compressed} legacy entry(ies) (saved ${formatSavedBytes(state.storedBytesSaved)} stored)`,
+      )
     }
-
-    return state.status === 'done'
-  }
-
-  private rest(): Promise<void> {
-    return new Promise((resolve) => {
-      setTimeout(resolve, this.options.sliceRestMs ?? DEFAULT_SLICE_REST_MS).unref()
-    })
   }
 }

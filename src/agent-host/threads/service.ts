@@ -21,6 +21,8 @@ export function startThreadService(
     file,
     contentDir,
     reader,
+    foreground,
+    compactionPaused,
     storage,
     deferSearchIndex,
     excludedSearchSessions,
@@ -94,8 +96,11 @@ export function startThreadService(
       log('error', `Search is unavailable, its index did not open: ${(error as Error).message}`)
     }
     if (!reader) {
-      diffCompactor = new DiffCompactor(db, log, compaction)
-      diffCompactor.start()
+      if (process.env.YUYU_DISABLE_THREAD_COMPACTION === undefined) {
+        diffCompactor = new DiffCompactor(db, log, { ...compaction, foreground })
+        if (compactionPaused) diffCompactor.setPaused(true)
+        else diffCompactor.start()
+      }
       const writer = db
       stopWalFolding = startWalFolding(
         {
@@ -321,7 +326,18 @@ function runPlain(
       return db.byKind(request.sessionId, request.kind)
     case 'history':
       return db.history(request.sessionId, request.before, request.limit, request.cutAt)
+    case 'setCompactionPaused':
+      diffCompactor?.setPaused(request.paused)
+      return null
     case 'write': {
+      if (
+        diffCompactor &&
+        request.change.entries.some(
+          ({ entry }) => (entry.kind === 'agent' || entry.kind === 'thought') && entry.streaming,
+        )
+      ) {
+        diffCompactor.streamingWrite()
+      }
       const before = indexer?.markBefore(request.sessionId) ?? null
       const normalized = db.writeNormalized(request.sessionId, request.change)
       indexer?.written(
