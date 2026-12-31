@@ -308,7 +308,7 @@ fun UsageTabScreen(
     val todayMs = remember(cal, nowMs) { cal.day(nowMs) }
     val readClock = rememberUsageReadClock(nowMs)
     var selectedHeatDay by remember(coordinator, targetHosts, usageRange, selectedScope, selectedAgentFilter, todayMs) {
-        mutableStateOf<DayTotal?>(null)
+        mutableStateOf(HeatSelection(null))
     }
 
     // Observe each target host's state stream for live plan limits and connectivity changes
@@ -992,8 +992,8 @@ fun UsageTabScreen(
                                 levels = heatLevels,
                                 streaks = streaks,
                                 busiestWeekday = busiestWeekday,
-                                selectedDay = selectedHeatDay,
-                                onSelectDay = { if (!behind) selectedHeatDay = it },
+                                selectedDay = selectedHeatDay.resolve(heatDayTotals),
+                                onSelectDay = { if (!behind) selectedHeatDay = HeatSelection(it) },
                                 agentNameMap = agentNameMap,
                                 metric = metric,
                                 currency = currency,
@@ -1859,4 +1859,9 @@ private fun formatDayRangeLabel(range: DayRange, isZh: Boolean): String {
     val through = if (start.month == end.month && start.year == end.year)
         DateTimeFormatter.ofPattern(if (isZh) "d日" else "d", Locale.ENGLISH) else fmt
     return "${start.format(fmt)}–${end.format(through)}"
+}
+
+internal class HeatSelection(selected: DayTotal?) {
+    private val day = selected?.day
+    fun resolve(days: List<DayTotal>) = day?.let { date -> days.firstOrNull { it.day == date } }
 }
