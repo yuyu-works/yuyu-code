@@ -1,0 +1,442 @@
+/* Two summary tiles under the title acting as the tab switch between Usage and Quota */
+.k-u-tiles {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  padding: 18px var(--k-u-side) 0;
+}
+.k-u-tile {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 16px;
+  min-width: 0;
+  height: calc(120px * var(--ui-scale));
+  padding: 14px 18px 15px;
+  border-radius: 14px;
+  text-align: left;
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    box-shadow 120ms ease;
+}
+.k-u-tile:hover {
+  box-shadow: inset 0 0 0 1px var(--border-default);
+}
+.k-u-tile[aria-selected='true'] {
+  background: var(--bg-subtle);
+  box-shadow: none;
+  cursor: default;
+}
+.k-u-tile:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--focus-ring-color);
+}
+/* The title at the top and the figure at the bottom, so neither moves when a ring's account takes
+   their place */
+.k-u-tile__txt {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.k-u-tile__head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: calc(13px * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--thread-muted);
+}
+.k-u-tile__head svg {
+  flex: none;
+  color: var(--thread-faint);
+}
+.k-u-tile__head b {
+  font-weight: var(--weight-medium);
+  color: var(--text-secondary);
+}
+.k-u-tile[aria-selected='true'] .k-u-tile__head svg,
+.k-u-tile[aria-selected='true'] .k-u-tile__head b {
+  color: var(--fill-ink);
+}
+.k-u-tile__num {
+  display: flex;
+  align-items: baseline;
+  gap: 0;
+  margin-top: auto;
+  min-width: 0;
+  overflow: hidden;
+  font-size: calc(28px * var(--ui-scale));
+  line-height: calc(32px * var(--ui-scale));
+  font-weight: var(--weight-semibold);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.k-u-tile[aria-selected='true'] .k-u-tile__num {
+  color: var(--fill-ink);
+}
+.k-u-tile__num small {
+  font-size: calc(17px * var(--ui-scale));
+  line-height: 1;
+  font-weight: var(--weight-semibold);
+  letter-spacing: 0;
+  margin-left: 1px;
+}
+.k-u-tile__num em {
+  margin-left: 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-style: normal;
+  font-size: calc(13px * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
+  font-weight: var(--weight-normal);
+  letter-spacing: 0;
+  color: var(--thread-muted);
+}
+.k-u-tile__num [data-tone='bad'] {
+  color: var(--plan-bad-text);
+}
+.k-u-tile__num [data-tone='warn'] {
+  color: var(--plan-warn-text);
+}
+.k-u-tile__word {
+  font-size: calc(24px * var(--ui-scale));
+  line-height: calc(32px * var(--ui-scale));
+  font-weight: var(--weight-semibold);
+  letter-spacing: 0;
+  color: var(--fill-ink);
+}
+.k-u-tile__word[data-muted] {
+  font-size: calc(18px * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  color: var(--thread-muted);
+}
+.k-u-tile__foot {
+  margin-top: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(17px * var(--ui-scale));
+  color: var(--thread-muted);
+  white-space: nowrap;
+}
+.k-u-tile__foot b {
+  color: var(--text-primary);
+}
+.k-u-tile__viz {
+  display: flex;
+  align-items: flex-end;
+  padding-bottom: 2px;
+}
+.k-u-tile__go {
+  display: inline-grid;
+  margin-left: -3px;
+  transition: translate var(--duration-fast) ease;
+}
+.k-u-tile:hover .k-u-tile__go svg {
+  color: var(--text-secondary);
+}
+.k-u-tile:hover .k-u-tile__go {
+  translate: 2px 0;
+}
+.k-u-tile__sknum {
+  display: block;
+  width: calc(150px * var(--ui-scale));
+  height: calc(22px * var(--ui-scale));
+  margin: 5px 0;
+  border-radius: 6px;
+  background: var(--bg-selected);
+}
+.k-u-tile__skfoot {
+  display: inline-block;
+  width: calc(210px * var(--ui-scale));
+  max-width: 100%;
+  height: 10px;
+  border-radius: 4px;
+  background: var(--bg-selected);
+}
+/* The room around the bars reads them too, up to the tile's edges */
+.k-u-tile .k-u-spark::after {
+  content: '';
+  position: absolute;
+  inset: -59px -18px -17px -8px;
+}
+.k-u-spark[data-skeleton] i {
+  background: var(--bg-selected);
+}
+
+/* The Quota tile: a ring an account around its agent's icon, and the account under the pointer on
+   the left, whose lines need a width of their own */
+.k-u-tile--quota {
+  --ring: calc(44px * var(--ui-scale));
+  --ring-slot: calc(52px * var(--ui-scale));
+  grid-template-columns: minmax(calc(196px * var(--ui-scale)), 1fr) auto;
+  column-gap: 10px;
+}
+.k-u-tile--quota[data-alone] {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+.k-u-tile--quota .k-u-tile__viz {
+  align-items: center;
+  margin: -4px -8px -4px 0;
+  padding: 0;
+}
+.k-u-rings {
+  display: flex;
+}
+.k-u-ring {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: var(--ring-slot);
+  padding: 7px 0 5px;
+  transition: opacity var(--duration-fast) ease;
+}
+.k-u-rings[data-reading] > .k-u-ring:not([data-on]) {
+  opacity: 0.32;
+}
+.k-u-ring__dial {
+  display: grid;
+  place-items: center;
+  width: var(--ring);
+  height: var(--ring);
+  border-radius: 50%;
+}
+.k-u-ring__dial > * {
+  grid-area: 1 / 1;
+}
+.k-u-ring__dial > svg:first-child:not(:last-child) {
+  width: 100%;
+  height: 100%;
+}
+.k-u-ring__dial[data-skeleton] {
+  box-shadow: inset 0 0 0 4px var(--bg-selected);
+}
+.k-u-ring__dial[data-empty] {
+  border: 1.5px dashed var(--border-default);
+}
+.k-u-ring__dial[data-more] {
+  box-shadow: inset 0 0 0 1px var(--border-default);
+  font-size: calc(13px * var(--ui-scale));
+  color: var(--text-secondary);
+}
+.k-u-ring > b {
+  font-size: calc(11px * var(--ui-scale));
+  line-height: calc(14px * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  color: var(--thread-muted);
+}
+.k-u-ring[data-on] > b {
+  color: var(--fill-ink);
+}
+.k-u-who > :is(svg, img, span) {
+  flex: none;
+}
+.k-u-who > b {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: var(--weight-medium);
+}
+.k-u-tile .k-u-who > b {
+  color: var(--fill-ink);
+}
+.k-u-who > span:last-child {
+  font-size: calc(12px * var(--ui-scale));
+  color: var(--thread-faint);
+}
+.k-u-tile__alone {
+  align-self: center;
+  min-width: 0;
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(16px * var(--ui-scale));
+}
+.k-u-tile__alone > .k-u-who {
+  display: flex;
+  gap: 6px;
+}
+.k-u-wins {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) max-content max-content;
+  gap: 1px 8px;
+  margin-top: 5px;
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(16px * var(--ui-scale));
+  white-space: nowrap;
+  color: var(--thread-muted);
+}
+.k-u-tile__alone > .k-u-wins {
+  margin-top: 3px;
+}
+.k-u-wins > em,
+.k-u-wins__line,
+.k-u-wins__name > i {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* Only the model's name is cut: two of its windows differ in the length after it */
+.k-u-wins__name {
+  display: flex;
+  gap: 4px;
+}
+.k-u-wins__name > i {
+  min-width: 0;
+  font-style: normal;
+}
+.k-u-wins > b {
+  text-align: right;
+  color: var(--fill-ink);
+}
+.k-u-wins > em {
+  max-width: calc(150px * var(--ui-scale));
+  font-style: normal;
+}
+.k-u-wins > .k-u-wins__line {
+  grid-column: 1 / -1;
+}
+.k-u-wins__note {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  max-width: calc(260px * var(--ui-scale));
+  margin-top: 5px;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(16px * var(--ui-scale));
+  color: var(--thread-muted);
+}
+.k-u-wins > em[data-tone='warn'] {
+  color: var(--plan-warn-text);
+}
+:is(.k-u-wins > *, .k-u-wins__note)[data-tone='bad'] {
+  color: var(--plan-bad-text);
+}
+.k-u-ring[data-blocked] .k-u-ring__dial {
+  border: 0;
+  box-shadow: inset 0 0 0 3px var(--k-u-track);
+  filter: grayscale(1);
+  opacity: 0.65;
+}
+.k-u-ring[data-blocked='stopped'] > b {
+  color: var(--plan-bad-text);
+}
+.k-u-ring[data-blocked='login'] > b {
+  color: var(--plan-warn-text);
+}
+/* Keep the original breakpoints at the default 13px and shrink the rings or stack the
+   cards sooner when larger text needs more space. */
+@container k-usage (width < max(1086px, 83.54em)) {
+  .k-u-tile--quota {
+    --ring: calc(40px * var(--ui-scale));
+    --ring-slot: calc(47px * var(--ui-scale));
+  }
+}
+@container k-usage (width < max(1034px, 79.54em)) {
+  .k-u-tile--quota {
+    --ring: calc(35px * var(--ui-scale));
+    --ring-slot: calc(40px * var(--ui-scale));
+  }
+}
+@container k-usage (width < max(1000px, 76.92em)) {
+  .k-u-tile .k-u-spark {
+    width: 172px;
+  }
+}
+@container k-usage (width < max(966px, 74.31em)) {
+  .k-u-tiles {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .k-u-tile .k-u-spark {
+    width: 268px;
+  }
+  .k-u-tile--quota {
+    --ring: calc(44px * var(--ui-scale));
+    --ring-slot: calc(54px * var(--ui-scale));
+  }
+}
+@container k-usage (width < max(570px, 43.85em)) {
+  .k-u-tile .k-u-spark {
+    width: 172px;
+  }
+  .k-u-tile--quota {
+    --ring: calc(35px * var(--ui-scale));
+    --ring-slot: calc(40px * var(--ui-scale));
+  }
+}
+/* A phone, where nothing points: the text first */
+@container k-usage (width < max(490px, 37.69em)) {
+  .k-u-tile__alone {
+    display: none;
+  }
+  /* Still laid out, or a day being read as the page narrows would never see the pointer leave */
+  .k-u-tile:not(.k-u-tile--quota) .k-u-tile__viz {
+    position: absolute;
+    visibility: hidden;
+    pointer-events: none;
+  }
+  .k-u-tile--quota,
+  .k-u-tile--quota[data-alone] {
+    --ring: calc(28px * var(--ui-scale));
+    --ring-slot: calc(31px * var(--ui-scale));
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 4px;
+  }
+  .k-u-wins {
+    column-gap: 5px;
+  }
+}
+/* Its text and the rings no longer fit one line */
+@container k-usage (width < max(428px, 32.92em)) {
+  .k-u-tile--quota,
+  .k-u-tile--quota[data-alone] {
+    --ring-slot: min(calc(46px * var(--ui-scale)), calc((100cqi - 84px) / 5));
+    --ring: min(calc(36px * var(--ui-scale)), var(--ring-slot) - 4px);
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 6px;
+    height: auto;
+  }
+  .k-u-tile--quota .k-u-tile__txt {
+    min-height: calc(88px * var(--ui-scale));
+  }
+  .k-u-tile--quota .k-u-tile__viz {
+    justify-content: flex-start;
+    margin: 0 -5px;
+  }
+}
+
+@container k-usage (width < 860px) {
+  .k-u-tiles {
+    --k-u-side: 24px;
+  }
+}
+.k-u-tile__num > span:not(.k-u-tile__word),
+.k-u-tile__foot b,
+.k-u-ring__dial[data-more],
+.k-u-ring:not([data-blocked]) > b,
+.k-u-wins > b {
+  font-family: var(--k-u-number-font);
+  font-weight: var(--weight-semibold);
+  letter-spacing: -0.015em;
+}
+.k-u-tile__num > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (prefers-reduced-motion: reduce) {
+  .k-u-tile,
+  .k-u-tile__go,
+  .k-u-ring {
+    transition: none;
+  }
+}
+:root[data-reduce-motion='always'] :is(.k-u-tile, .k-u-tile__go, .k-u-ring) {
+  transition: none;
+}

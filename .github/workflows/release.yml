@@ -379,7 +379,8 @@ jobs:
       - run: node tools/yuyu/check-bridge-version.mjs
       - run: pnpm typecheck
         env:
-          NODE_OPTIONS: --max-old-space-size=8192
+          # The uncached host type check needs more than 8 GB, as in ci.yml.
+          NODE_OPTIONS: --max-old-space-size=12288
       - run: pnpm test
 
   # Installs the published release before this version on macOS, Windows and Linux, gives it

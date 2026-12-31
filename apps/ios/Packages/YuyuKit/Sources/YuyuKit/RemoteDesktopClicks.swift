@@ -132,6 +132,22 @@ public struct RemoteDesktopLeftKey: Sendable {
 
   public init() {}
 
+  public var hasPendingClick: Bool {
+    switch phase {
+    case .tapped, .undecided(true, _): true
+    default: false
+    }
+  }
+
+  /// Finish the first tap without deciding whether the finger still down will tap or drag.
+  public mutating func settleClick() -> [Action] {
+    if case .undecided(true, let since) = phase {
+      phase = .undecided(again: false, since: since)
+      return [.click]
+    }
+    return hasPendingClick ? settle() : []
+  }
+
   /// When to call `settle()`, if there is anything to wait for.
   public var deadline: TimeInterval? {
     switch phase {

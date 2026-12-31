@@ -126,6 +126,7 @@ final class RemoteDesktopCanvasUIView: UIView {
   private lazy var surfaceGesture: RemoteDesktopSurfaceGesture = {
     RemoteDesktopSurfaceGesture(
       context: { [weak self] in self?.touchContext() ?? RemoteDesktopCanvasTouch.Context() },
+      delayedClick: { [weak self] in self?.stream.delayedClick() },
       perform: { [weak self] in self?.perform($0) }
     )
   }()
@@ -192,11 +193,13 @@ final class RemoteDesktopCanvasUIView: UIView {
       pointerInput.refresh()
       stream.onStopScrollGlide = { [weak self] in self?.stopScrollGlide() }
       stream.onSettleTap = { [weak self] in self?.settleTap() }
+      stream.onDiscardTouches = { [weak self] in self?.discardTouches() }
       stream.onHandOff = { [weak self] in self?.surfaceGesture.handOff() }
     } else {
       stream.onStopScrollGlide = nil
       stream.onSettleTap = nil
       stream.onHandOff = nil
+      stream.onDiscardTouches = nil
       releasePointer()
       surfaceGesture.tearDown()
     }
@@ -208,6 +211,15 @@ final class RemoteDesktopCanvasUIView: UIView {
 
   private func settleTap() {
     surfaceGesture.settleTap()
+  }
+
+  private func discardTouches() {
+    // The stream releases held buttons and cursor control itself. Never flush a waiting tap here.
+    _ = surfaceGesture.handleEnvironmentChange(
+      modeChanged: false, countsChanged: false, controlChanged: true, displayChanged: true, countsClicks: countsClicks)
+    isTrackpadDragging = false
+    isDirectDragging = false
+    isPanTrackingTrackpad = false
   }
 
   func update(
@@ -318,7 +330,7 @@ final class RemoteDesktopCanvasUIView: UIView {
   private func touchContext() -> RemoteDesktopCanvasTouch.Context {
     RemoteDesktopCanvasTouch.Context(
       isTrackpad: touchMode == .trackpad,
-      canControl: canControl,
+      canControl: canControl && stream.canControl,
       countsClicks: countsClicks,
       holdsMouseKey: stream.holdsMouseKey,
       isMac: hostIsMacOS,
@@ -337,6 +349,7 @@ final class RemoteDesktopCanvasUIView: UIView {
     guard next != Double(lift) else { return }
     lift = next
     stage.frame.origin.y = -lift
+    pointerInput.refresh()
   }
 
   private var container: RemoteDesktopViewport.Size {
@@ -694,6 +707,7 @@ final class RemoteDesktopCanvasUIView: UIView {
 /// have been delivered in each frame.
 private final class RemoteDesktopSurfaceGesture: UIGestureRecognizer {
   private let contextProvider: () -> RemoteDesktopCanvasTouch.Context
+  private let delayedClick: () -> Void
   private let perform: ([RemoteDesktopCanvasTouch.Action]) -> Void
   private var engine = RemoteDesktopCanvasTouch()
   private var activeTouches: [UITouch] = []
@@ -705,9 +719,11 @@ private final class RemoteDesktopSurfaceGesture: UIGestureRecognizer {
 
   init(
     context: @escaping () -> RemoteDesktopCanvasTouch.Context,
+    delayedClick: @escaping () -> Void,
     perform: @escaping ([RemoteDesktopCanvasTouch.Action]) -> Void
   ) {
     self.contextProvider = context
+    self.delayedClick = delayedClick
     self.perform = perform
     super.init(target: nil, action: nil)
     allowedTouchTypes = [UITouch.TouchType.direct, .indirect, .pencil].map { NSNumber(value: $0.rawValue) }
@@ -760,6 +776,9 @@ private final class RemoteDesktopSurfaceGesture: UIGestureRecognizer {
     displayChanged: Bool,
     countsClicks: Bool
   ) -> [RemoteDesktopCanvasTouch.Action] {
+    if engine.hasPendingClick, !displayChanged, contextProvider().canControl, modeChanged || countsChanged {
+      settleTap()
+    }
     let actions = engine.handleEnvironmentChange(
       modeChanged: modeChanged,
       countsChanged: countsChanged,
@@ -830,6 +849,7 @@ private final class RemoteDesktopSurfaceGesture: UIGestureRecognizer {
     removeTouches(ended)
     let remaining = activeTouches.map { makeFinger(for: $0) }
     tell(engine.touchesEnded(endedFingers, remaining: remaining, at: time, in: contextProvider()))
+    if engine.hasPendingClick { delayedClick() }
     if activeTouches.isEmpty {
       state = state == .possible ? .failed : .ended
     }

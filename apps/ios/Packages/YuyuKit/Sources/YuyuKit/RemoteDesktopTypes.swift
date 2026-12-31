@@ -1128,6 +1128,7 @@ public struct RemoteDesktopAcks: Sendable {
 /// button clicks, key events, or Unicode text.
 public struct RemoteDesktopInputQueue: Sendable {
   private var waiting: [RemoteDesktopInputEvent] = []
+  private var sentKeys: Set<String> = []
 
   public init() {}
 
@@ -1165,15 +1166,35 @@ public struct RemoteDesktopInputQueue: Sendable {
     while !waiting.isEmpty {
       let event = waiting.removeFirst()
       switch event {
-      case .key(_, .up, _), .mouseButton(_, .up, _, _, _, _): return event
+      case .key(let code, .down, _) where canControl:
+        sentKeys.insert(code)
+        return event
+      case .key(let code, .up, _):
+        sentKeys.remove(code)
+        return event
+      case .mouseButton(_, .up, _, _, _, _): return event
       default: if canControl { return event }
       }
     }
     return nil
   }
 
+  /// Discard only the unmatched tail. A queued up belongs to an earlier, complete pair.
+  public mutating func releaseKeyboardKeys(_ releases: [RemoteDesktopInputEvent]) -> [RemoteDesktopInputEvent] {
+    releases.filter { event in
+      guard case .key(let code, .up, _) = event else { return false }
+      for index in waiting.indices.reversed() {
+        guard case .key(let key, let edge, _) = waiting[index], key == code else { continue }
+        if edge == .up { return false }
+        if edge == .down { waiting.remove(at: index) }
+      }
+      return sentKeys.contains(code)
+    }
+  }
+
   public mutating func clear() {
     waiting.removeAll()
+    sentKeys.removeAll()
   }
 }
 

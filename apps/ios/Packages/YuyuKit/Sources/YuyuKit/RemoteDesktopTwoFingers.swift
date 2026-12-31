@@ -458,6 +458,9 @@ public struct RemoteDesktopCanvasTouch: Sendable {
 
   public var isGliding: Bool { scroll.isGliding }
   public var hasActiveFingers: Bool { !fingers.isEmpty }
+  public var hasPendingClick: Bool {
+    !countsClicks && (pendingDirectTap != nil || trackpad.deadline != nil)
+  }
   public var isInMultiTouch: Bool { enteredMultiTouch }
   public var isTrackpadFollowing: Bool { trackpad.isFollowing && earlyTrackpadActions.isEmpty }
   public var isActivelyRecognizing: Bool {
@@ -493,6 +496,7 @@ public struct RemoteDesktopCanvasTouch: Sendable {
   }
 
   private mutating func performSettleTap(in context: Context) -> [Action] {
+    tapRow.end()
     var out: [Action] = []
     if !earlyTrackpadActions.isEmpty {
       waitsForSecondFinger = false

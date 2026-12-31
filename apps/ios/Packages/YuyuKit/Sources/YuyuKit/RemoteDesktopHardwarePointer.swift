@@ -169,7 +169,6 @@ public struct RemoteDesktopHardwarePointer: Sendable {
 
   public mutating func release() -> [Event] {
     leave()
-    noteModifiers([])
     mask.removeAll()
     return mouse.releaseAll(at: nil)
   }
@@ -178,7 +177,6 @@ public struct RemoteDesktopHardwarePointer: Sendable {
   /// Ignore each of those keys until a real keyboard or pointer event sees it up.
   public mutating func keyboardOpened() {
     ignoredModifiers = Set(heldModifiers)
-    endClicks()
   }
 
   public mutating func noteModifiers(_ keys: [RemoteDesktopModifier]) {

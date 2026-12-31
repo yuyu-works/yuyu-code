@@ -901,6 +901,45 @@ import Testing
     #expect(late == nil && touch.tick(at: 2, in: context).isEmpty)
   }
 
+  @Test(arguments: [true, false])
+  func keyboardKeepsTheMousePressAndItsOwnDragOrigin(counted: Bool) {
+    for (down, move) in [(303.0, 306.0), (304.0, 299.0)] {
+      var screen = Screen(countsClicks: counted)
+      let first = Point(x: 300, y: 100)
+      _ = screen.send(.buttons([.left], taps: 1), at: first)
+      _ = screen.send(.buttons([]), at: first)
+      screen.pointer.keyboardOpened()
+      let second = Point(x: down, y: 100)
+      let clicks = counted ? 2 : nil
+      #expect(screen.send(.buttons([.left], taps: 2), at: second) == [
+        .mouseButton(button: .left, action: .down, x: down / 400, y: 0.5, clicks: clicks)
+      ])
+      screen.pointer.keyboardOpened()
+      #expect(screen.send(.buttons([.left]), at: .init(x: move, y: 100)) == [.mouseMove(x: move / 400, y: 0.5)])
+      var expected: [Event] = [.mouseButton(button: .left, action: .up, x: down / 400, y: 0.5, clicks: clicks)]
+      if !counted && abs(move - down) <= 4 {
+        expected.append(.mouseButton(button: .left, action: .doubleClick, x: down / 400, y: 0.5))
+      }
+      #expect(screen.send(.buttons([]), at: second) == expected)
+    }
+  }
+
+  @Test func keyboardPreservesPairsAndDropsOnlyUnsentLegacyDowns() {
+    var inputs = RemoteDesktopInputQueue()
+    let enter = Event.key(code: "Enter", action: .down)
+    let enterUp = Event.key(code: "Enter", action: .up)
+    let tab = Event.key(code: "Tab", action: .down)
+    let tabUp = Event.key(code: "Tab", action: .up)
+    inputs.add(enter)
+    #expect(inputs.next() == enter)
+    for event in [enter, tab, tabUp, .text("keep"), tab, tab] { inputs.add(event) }
+    let releases = inputs.releaseKeyboardKeys([tabUp, enterUp])
+    #expect(releases == [enterUp])
+    for release in releases { inputs.add(release) }
+    for event in [tab, tabUp, .text("keep"), enterUp] { #expect(inputs.next() == event) }
+    #expect(inputs.isEmpty)
+  }
+
   @Test func keyboardDropsOldModifiersUntilTheyAreReleased() {
     var screen = Screen(countsClicks: false)
     let held: [RemoteDesktopModifier] = [.ctrl, .shift]

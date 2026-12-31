@@ -82,6 +82,8 @@ final class RemoteDesktopStream {
   /// Flushes any waiting canvas tap or buffered pointer move before an external button or key acts.
   @ObservationIgnored var onSettleTap: (() -> Void)?
   @ObservationIgnored var onHandOff: (() -> Void)?
+  /// The same display may return before the canvas sees any change in SwiftUI.
+  @ObservationIgnored var onDiscardTouches: (() -> Void)?
 
   func stopScrollGlide() {
     onStopScrollGlide?()
@@ -522,8 +524,13 @@ final class RemoteDesktopStream {
   /// Lets go of what is held and drops what has not gone out, as when something covers the app.
   func releaseInput() {
     stopScrollGlide()
+    binarySession?.discardInputs()
+    inputTask?.cancel()
+    inputTask = nil
     inputs.clear()
+    pointer.noteModifiers([])
     sendReleases(pointer.release())
+    onDiscardTouches?()
     releaseHeldButtons()
     sendReleases(hardwareKeys.releaseAll())
     stickyModifiers.clear()
@@ -537,6 +544,7 @@ final class RemoteDesktopStream {
   /// Pauses video and releases P2P / Data Lane sockets when the app goes to the background, then
   /// reconnects automatically with a fresh keyframe upon returning from it.
   func setSceneActive(_ active: Bool, foreground: Bool) {
+    if active && self.foreground && !foreground { clipboard.lostFocus() }
     self.foreground = foreground
     sound?.setWindowActive(foreground)
     guard sceneActive != active else { return }
@@ -818,12 +826,21 @@ final class RemoteDesktopStream {
   }
 
   func cancelImageTransfer() { clipboard.cancel() }
+  func delayedClick() { clipboard.delayedClick() }
 
-  private func pasteFromHere() -> Bool {
+  private func settleClicks() {
     settleTap()
-    settleLeftKey()
-    flushPendingBinaryInputs()
-    return clipboard.paste()
+    if leftKey.hasPendingClick { perform(leftKey.settleClick()) }
+  }
+
+  private func pasteFromHere(_ primary: RemoteDesktopModifier) {
+    clipboard.paste(
+      primary: primary,
+      settle: {
+        settleClicks()
+        flushPendingBinaryInputs()
+      },
+      send: { if canControl { enqueueInput($0) } })
   }
 
   /// Takes away what a picture ends, should the computer never say that it is over.
@@ -1025,11 +1042,11 @@ final class RemoteDesktopStream {
     enqueueInput(.wheel(deltaX: deltaX, deltaY: deltaY, x: x, y: y))
   }
 
-  /// Taps an on-screen sticky modifier, flushing any waiting canvas click first so it does not consume the modifier.
+  /// A completed click must not consume a modifier tapped later.
   func tapModifier(_ modifier: RemoteDesktopModifier) {
     guard canControl else { return }
     stopScrollGlide()
-    settleTap()
+    settleClicks()
     stickyModifiers.tap(modifier, at: ProcessInfo.processInfo.systemUptime)
   }
 
@@ -1042,8 +1059,7 @@ final class RemoteDesktopStream {
   ) {
     stopScrollGlide()
     guard canControl || (action == .up && viewerId != nil && mode == .control) else { return }
-    settleTap()
-    settleLeftKey()
+    settleClicks()
     var merged = extraModifiers
     if applyStickyModifiers, action == .press || action == .down {
       for mod in stickyModifiers.consumeForInput() where !merged.contains(mod) {
@@ -1059,29 +1075,30 @@ final class RemoteDesktopStream {
     modifiers: [RemoteDesktopModifier], composing: Bool
   ) -> Bool {
     pointer.noteModifiers(modifiers)
-    if hardwareKeys.handlesPaste(
-      usage: usage, action: action, letterOrDigit: letterOrDigit, modifiers: modifiers,
-      composing: composing, canControl: canControl, paste: { self.sendMacro(.paste) })
-    {
-      return true
-    }
-    let event = hardwareKeys.event(
-      usage: usage, action: action, special: special, letterOrDigit: letterOrDigit,
-      modifiers: RemoteDesktopModifier.fromKeyboard(modifiers, hostIsMacOS: hostIsMacOS),
-      composing: composing, canControl: canControl)
-    guard case .key(let code, let edge, let held)? = event else { return false }
-    sendKey(code: code, action: edge, extraModifiers: held)
-    return true
+    return hardwareKeys.forwardKeyboardKey(
+      usage: usage, action: action, special: special, letterOrDigit: letterOrDigit, modifiers: modifiers,
+      composing: composing, canControl: canControl, hostIsMacOS: hostIsMacOS,
+      clipboard: clipboard, settle: settleClicks, sticky: { self.stickyModifiers.activeModifiers },
+      paste: {
+        _ = self.stickyModifiers.consumeForInput()
+        self.sendMacro(.paste)
+      },
+      sendKey: { self.sendKey(code: $0, action: $1, extraModifiers: $2) })
   }
 
   func prepareForKeyboard() {
-    let releases = hardwareKeys.releaseAll { finishFingerInput() }
-    for event in releases { enqueueInput(event) }
+    settleClicks()
+    releaseKeyboardKeys()
     pointer.keyboardOpened()
   }
 
   func releaseKeyboardKeys() {
-    for event in hardwareKeys.releaseAll() { enqueueInput(event) }
+    let releases = hardwareKeys.releaseAll(keepingV: true)
+    if let session = binarySession {
+      session.releaseKeyboardKeys(releases)
+    } else {
+      for event in inputs.releaseKeyboardKeys(releases) { enqueueInput(event) }
+    }
   }
 
   /// Sends atomic Unicode text (e.g. multi-character IME sentences or dictation) via `.text`.
@@ -1123,8 +1140,7 @@ final class RemoteDesktopStream {
     case .copy:
       sendKey(code: "KeyC", action: .press, extraModifiers: [primary], applyStickyModifiers: false)
     case .paste:
-      if pasteFromHere() { return }
-      sendKey(code: "KeyV", action: .press, extraModifiers: [primary], applyStickyModifiers: false)
+      pasteFromHere(primary)
     case .undo:
       sendKey(code: "KeyZ", action: .press, extraModifiers: [primary], applyStickyModifiers: false)
     case .switchApp:
@@ -1165,7 +1181,10 @@ final class RemoteDesktopStream {
       return
     }
     let actions = leftKey.up(at: Self.monotonicSeconds())
-    if leftKey.deadline != nil { leftTapPosition = .init(x: cursor.x, y: cursor.y) }
+    if leftKey.hasPendingClick {
+      leftTapPosition = .init(x: cursor.x, y: cursor.y)
+      delayedClick()
+    }
     perform(actions)
   }
 
@@ -2329,8 +2348,8 @@ final class RemoteDesktopStream {
   }
 
   private func resetDisplayInput() {
-    clipboard.cancel()
     releaseInput()
+    clipboard.lostFocus()
     binaryInputFlushTask?.cancel()
     binaryInputFlushTask = nil
     resetCursorForDisplayChange()
@@ -2459,8 +2478,8 @@ final class RemoteDesktopStream {
     guard inputTask == nil else { return }
     let gen = generation
     inputTask = Task { [weak self] in
-      defer { self?.inputTask = nil }
-      while let self, self.generation == gen, let next = self.inputs.next(canControl: self.canControl) {
+      defer { if !Task.isCancelled { self?.inputTask = nil } }
+      while !Task.isCancelled, let self, self.generation == gen, let next = self.inputs.next(canControl: self.canControl) {
         guard let currentViewerId = self.viewerId else {
           self.inputs.clear()
           break

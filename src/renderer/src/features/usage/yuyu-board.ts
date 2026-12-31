@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next'
-import { useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { sortQuotaCards, windowLength } from '@shared/plan-quota'
 import { localDay } from '@shared/remote/relay-report'
 import {
@@ -135,6 +135,13 @@ export function useBoard({ cards, summaryCards, sort, now, scope }: PlanQuotaSta
   const choices = useMemo(() => agents(all, Infinity), [all])
   const counts = useMemo(() => count(matches), [matches])
   const selected = useMemo(() => new Set(rows.map((a) => a.id)), [rows])
+  const showSlot = useCallback(
+    (slot: number) => {
+      setManual('list')
+      setFilter({ scope, slot, query: '', agent: '', segment: 'used' })
+    },
+    [scope],
+  )
   return {
     all,
     multipleHosts,
@@ -151,10 +158,7 @@ export function useBoard({ cards, summaryCards, sort, now, scope }: PlanQuotaSta
     slot,
     segment,
     update: (patch: Partial<typeof filter>) => setFilter({ ...filter, ...patch }),
-    showSlot: (slot: number) => {
-      setManual('list')
-      setFilter({ scope, slot, query: '', agent: '', segment: 'used' })
-    },
+    showSlot,
     setMode: (mode: Mode) => {
       writeJson(layoutKey, mode)
       setManual(mode)

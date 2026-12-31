@@ -83,12 +83,12 @@ import { useHostName } from '@renderer/stores/window-host'
 import { InboxSubItemsList } from './inbox-items-list'
 import { InboxSenderMark } from './inbox-mark'
 import { InboxOptionsList } from './inbox-options-list'
-import { useInboxUiStore, type InboxSubItemPick } from './inbox-store'
+import { replyReceipt, inboxUndoQueue, useInboxUiStore, type InboxSubItemPick } from './inbox-store'
 import { inboxLaterPresets, laterPresetLabelKey } from './later-presets'
 import { buildRoutineFailureRunSpecs } from './routine-runs-model'
 import { localizeAutoFailedInboxItem } from '@renderer/lib/turn-failure'
 import { inboxReplyText, useMessageActions } from './message-actions'
-import { sendInboxNote } from './send-note'
+import { markReplyRead, reportInboxFollowupError, sendInboxNote } from './send-note'
 import {
   isInboxItemSessionArchived,
   useInboxSenders,
@@ -404,17 +404,17 @@ export function InboxSenderTopBar({
           <InboxSenderMark sender={sender} size={17} botSize={22} />
         )}
       </span>
-      <span className="k-ib-top__name" dir="auto">
+      <span className="k-ib-top__name" dir="auto" title={sender.name}>
         {sender.name}
       </span>
       {subtitle && (
-        <span className="k-ib-top__sub" dir="auto">
+        <span className="k-ib-top__sub" dir="auto" title={subtitle}>
           {subtitle}
         </span>
       )}
       {!embedded && timeMeta && <time className="k-ib-top__time">{timeMeta}</time>}
       <span className="flex-1" />
-      <BarGroup>
+      <BarGroup className={embedded ? 'shrink-0' : undefined}>
         {extraEnd}
         {pager && pager.total > 1 && (
           <span className="k-oi-turn" data-kettu-region="inbox-waiting-pager">
@@ -508,7 +508,7 @@ interface AttachmentRowSpec {
 }
 
 type SubmitReplyInput =
-  | { kind: 'text'; text: string }
+  | { kind: 'text' | 'suggestion'; text: string }
   | { kind: 'option'; optionId: string; optionLabel: string; noteText?: string }
 
 export function InboxMessageView({
@@ -626,7 +626,6 @@ export function InboxMessageView({
   const rawPicks = useInboxUiStore((s) => s.itemPicks[messageKey] ?? EMPTY_PICKS)
   const busy = useInboxUiStore((s) => Boolean(s.busyBySender[sender.key]))
   const setDraft = useInboxUiStore((s) => s.setDraft)
-  const restoreDraftIfEmpty = useInboxUiStore((s) => s.restoreDraftIfEmpty)
   const setItemPick = useInboxUiStore((s) => s.setItemPick)
   const clearItemPicks = useInboxUiStore((s) => s.clearItemPicks)
   const setSenderBusy = useInboxUiStore((s) => s.setSenderBusy)
@@ -1055,7 +1054,8 @@ export function InboxMessageView({
       if (!canSend()) return
       const targetSenderKey = sender.key
       const targetMessageKey = messageKey
-      const trimmedText = input.kind === 'text' ? input.text.trim() : (input.noteText ?? '').trim()
+      const trimmedText =
+        input.kind === 'option' ? (input.noteText ?? '').trim() : input.text.trim()
       const optionId = input.kind === 'option' ? input.optionId : undefined
       const optionLabel = input.kind === 'option' ? input.optionLabel.trim() : undefined
 
@@ -1079,7 +1079,10 @@ export function InboxMessageView({
         expectsWork: willWakeSession,
         restored: wasArchived && willWakeSession,
       })
-      setDraft(selectionSource, '')
+      const savedDraft = input.kind === 'suggestion' ? '' : draft
+      const receipt = replyReceipt(selectionSource, savedDraft)
+      const finish = savedDraft.trim() ? inboxUndoQueue.beginImmediateReply() : undefined
+      if (savedDraft) setDraft(selectionSource, '')
       try {
         if (latest && latest.status === 'open') {
           await useAgentInboxStore
@@ -1089,20 +1092,21 @@ export function InboxMessageView({
           const fallbackText = trimmedText || optionLabel || ''
           if (fallbackText) {
             await sendInboxNote(sender.sessionId, fallbackText, {
+              onArrived: receipt.arrived,
               unarchive: wasArchived || !sender.session,
             })
           }
         }
-        if (sender.sessionId) {
-          await markSessionUnread(sender.sessionId, false).catch(() => {})
-        }
       } catch (caught) {
         removeReply(targetSenderKey, targetMessageKey, replyId)
-        restoreDraftIfEmpty(selectionSource, draft || trimmedText)
+        receipt.restore()
         toast(sendErrorMessage(caught), undefined, { tone: 'warning' })
+        return
       } finally {
+        finish?.()
         setSenderBusy(targetSenderKey, false)
       }
+      if (sender.sessionId) markReplyRead(sender.sessionId)
     },
     [
       canSend,
@@ -1115,7 +1119,6 @@ export function InboxMessageView({
       recordReply,
       setDraft,
       removeReply,
-      restoreDraftIfEmpty,
     ],
   )
 
@@ -1125,7 +1128,8 @@ export function InboxMessageView({
       if (!canSend()) return
       const targetSenderKey = sender.key
       const targetMessageKey = messageKey
-      const trimmedText = input.kind === 'text' ? input.text.trim() : (input.noteText ?? '').trim()
+      const trimmedText =
+        input.kind === 'option' ? (input.noteText ?? '').trim() : input.text.trim()
       const optionId = input.kind === 'option' ? input.optionId : undefined
       const optionLabel = input.kind === 'option' ? input.optionLabel.trim() : undefined
       if (!trimmedText && !optionId) return
@@ -1134,8 +1138,8 @@ export function InboxMessageView({
       const shortReply = bubbleText.length > 28 ? `${bubbleText.slice(0, 27)}…` : bubbleText
       const bannerLabel = t('inbox.undo.replied', { name: sender.name, text: shortReply })
       const bannerDetail = t('inbox.undo.actionReplied', { text: shortReply })
-      const savedDraft = draft
-      setDraft(selectionSource, '')
+      const savedDraft = input.kind === 'suggestion' ? '' : draft
+      if (savedDraft) setDraft(selectionSource, '')
 
       if (isReminderOnly && sender.dueReminder) {
         const rem = sender.dueReminder
@@ -1149,10 +1153,10 @@ export function InboxMessageView({
           overlay: { kind: 'reminder_done', reminderId: rem.id, sessionId: rem.sessionId },
           savedDraft,
           replyBubble: { itemId: targetMessageKey, text: bubbleText, expectsWork: true },
-          commit: async () => {
-            if (sender.sessionId) await sendInboxNote(sender.sessionId, bubbleText)
-            await completeReminder({ sessionId: rem.sessionId, id: rem.id }, 'done')
-            if (sender.sessionId) await markSessionUnread(sender.sessionId, false).catch(() => {})
+          commit: async (onArrived) => {
+            if (sender.sessionId) await sendInboxNote(sender.sessionId, bubbleText, onArrived)
+            void completeReminder(rem, 'done').catch(reportInboxFollowupError)
+            if (sender.sessionId) markReplyRead(sender.sessionId)
           },
           onError: (caught) => toast(sendErrorMessage(caught), undefined, { tone: 'warning' }),
         })
@@ -1195,7 +1199,7 @@ export function InboxMessageView({
           await useAgentInboxStore
             .getState()
             .answer(itemId, answer, optionLabel ? clampLabel(optionLabel) : undefined)
-          if (sender.sessionId) await markSessionUnread(sender.sessionId, false).catch(() => {})
+          if (sender.sessionId) markReplyRead(sender.sessionId)
         },
         onError: (caught) => toast(sendErrorMessage(caught), undefined, { tone: 'warning' }),
       })
@@ -1309,7 +1313,7 @@ export function InboxMessageView({
       savedPicks,
       commit: async () => {
         await useAgentInboxStore.getState().answer(itemId, answer)
-        if (sender.sessionId) await markSessionUnread(sender.sessionId, false).catch(() => {})
+        if (sender.sessionId) markReplyRead(sender.sessionId)
       },
       onError: (caught) => toast(sendErrorMessage(caught), undefined, { tone: 'warning' }),
     })
@@ -1571,7 +1575,7 @@ export function InboxMessageView({
                           optionLabel: chip.label,
                           noteText: draft,
                         }
-                      : { kind: 'text', text: chip.label },
+                      : { kind: 'suggestion', text: chip.label },
                   )
                 }
               >
@@ -1868,7 +1872,7 @@ export function InboxMessageView({
                       {row.title}
                     </span>
                     {row.detail && (
-                      <span className="k-ib-att__detail" dir="auto">
+                      <span className="k-ib-att__detail" dir="auto" title={row.detail}>
                         {row.detail}
                       </span>
                     )}

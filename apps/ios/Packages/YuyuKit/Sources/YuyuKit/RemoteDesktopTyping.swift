@@ -48,8 +48,48 @@ public struct RemoteDesktopHardwareKeys: Sendable {
   /// First-down order, with one entry per physical key even during autorepeat.
   private var held: [(usage: Int, code: String)] = []
   private var pasteUsage: Int?
+  private var modifiedVUsage: Int?
 
   public init() {}
+
+  /// A computer without image sharing keeps the original sequence of physical key events.
+  @MainActor public mutating func forwardKeyboardKey(
+    usage: Int, action: RemoteDesktopInputEvent.KeyAction, special: String?, letterOrDigit: String?,
+    modifiers: [RemoteDesktopModifier], composing: Bool, canControl: Bool, hostIsMacOS: Bool,
+    clipboard: RemoteDesktopViewerClipboard, settle: () -> Void, sticky: () -> [RemoteDesktopModifier],
+    paste: () -> Void,
+    sendKey: (String, RemoteDesktopInputEvent.KeyAction, [RemoteDesktopModifier]) -> Void
+  ) -> Bool {
+    let mapped = RemoteDesktopModifier.fromKeyboard(modifiers, hostIsMacOS: hostIsMacOS)
+    // A repeat must not turn a forwarded combination into a plain paste when Shift goes away.
+    if action == .down, modifiedVUsage == usage { return true }
+    var combined = mapped
+    let primaryOnly = special == nil && letterOrDigit == nil && (mapped.contains(.ctrl) || mapped.contains(.meta))
+    let checkShortcut =
+      action == .down && (letterOrDigit == "KeyV" || primaryOnly) && pasteUsage != usage
+      && !held.contains(where: { $0.usage == usage })
+      && canControl && !composing && clipboard.handlesKeyboardPaste
+    if checkShortcut {
+      // Settle only the completed tap. Another finger may already be down for a new click or slide.
+      settle()
+      if !primaryOnly {
+        for modifier in sticky() where !combined.contains(modifier) { combined.append(modifier) }
+      }
+    }
+    if handlesPaste(
+      usage: usage, action: action, letterOrDigit: letterOrDigit, modifiers: combined,
+      composing: composing, canControl: canControl && clipboard.handlesKeyboardPaste, paste: paste)
+    {
+      return true
+    }
+    let event = self.event(
+      usage: usage, action: action, special: special, letterOrDigit: letterOrDigit,
+      modifiers: mapped, composing: composing, canControl: canControl)
+    guard case .key(let code, let edge, let held)? = event else { return false }
+    if checkShortcut, code == "KeyV" { modifiedVUsage = usage }
+    sendKey(code, edge, held)
+    return true
+  }
 
   /// A local paste takes the whole press, including repeats and an up after the modifier went up.
   public mutating func handlesPaste(
@@ -74,6 +114,7 @@ public struct RemoteDesktopHardwareKeys: Sendable {
   ) -> RemoteDesktopInputEvent? {
     // The modifier may already be up, or a new composition may have started.
     if action == .up {
+      if modifiedVUsage == usage { modifiedVUsage = nil }
       guard let index = held.firstIndex(where: { $0.usage == usage }) else { return nil }
       return .key(code: held.remove(at: index).code, action: .up)
     }
@@ -84,9 +125,11 @@ public struct RemoteDesktopHardwareKeys: Sendable {
     return .key(code: code, action: .down, modifiers: modifiers)
   }
 
-  public mutating func releaseAll(after finishInput: () -> Void = {}) -> [RemoteDesktopInputEvent] {
+  public mutating func releaseAll(keepingV: Bool = false, after finishInput: () -> Void = {}) -> [RemoteDesktopInputEvent] {
     finishInput()
-    pasteUsage = nil
+    // The field can get repeats of the same physical V after a local focus change.
+    pasteUsage = keepingV ? (pasteUsage ?? modifiedVUsage) : nil
+    modifiedVUsage = nil
     defer { held.removeAll() }
     return held.reversed().map { .key(code: $0.code, action: .up) }
   }

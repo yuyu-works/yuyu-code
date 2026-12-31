@@ -7,6 +7,7 @@ struct ModelProvidersPage: View {
   let host: HostModel
   @State private var providers: [HostModelProvider] = []
   @State private var discovered: [DiscoveredConfigProvider] = []
+  @State private var matchedPresets: [ProviderPreset] = []
   /// What each agent uses; nil until it was read.
   @State private var bindings: [String: AgentProvidersConfig]?
   @State private var loading = true
@@ -126,11 +127,15 @@ struct ModelProvidersPage: View {
     return line
   }
 
+  private func matchedName(_ item: DiscoveredConfigProvider) -> String? {
+    matchedPresets.first { $0.id == item.matchedPresetId }?.displayName ?? item.matchedPresetName
+  }
+
   private func foundRow(_ item: DiscoveredConfigProvider) -> some View {
     let file = NewSessionView.shortPath(item.sourceFile)
     return SetRow(
       Text(verbatim: item.hostLabel),
-      note: item.matchedPresetName.map { Text("In \(file) · \($0)") } ?? Text("In \(file)"),
+      note: matchedName(item).map { Text("In \(file) · \($0)") } ?? Text("In \(file)"),
       lead: .agent(item.agentId)
     ) {
       if importing == item.id {
@@ -167,6 +172,11 @@ struct ModelProvidersPage: View {
       async let used = host.client.listAllAgentProviders()
       providers = try await list
       discovered = (try? await files) ?? []
+      // Discovery only carries the English name. Fetch labels only for rows that need them.
+      let ids = Set(discovered.filter { $0.matchedProviderId == nil }.compactMap(\.matchedPresetId))
+      if !ids.isEmpty, let catalog = try? await host.client.providerPresets() {
+        matchedPresets = catalog.presets.filter { ids.contains($0.id) }
+      }
       if let used = try? await used { bindings = used }
       unsupported = false
     } catch let error as HostRequestError where error.isUnsupportedMethod {
@@ -193,7 +203,7 @@ struct ModelProvidersPage: View {
     do {
       let result = try await host.client.importConfigProvider(
         ProviderImportInput(
-          agentId: item.agentId, discoveredId: item.id, name: item.matchedPresetName ?? item.hostLabel, bindAgent: true)
+          agentId: item.agentId, discoveredId: item.id, name: matchedName(item) ?? item.hostLabel, bindAgent: true)
       )
       replace(result.provider)
       await load()
@@ -227,29 +237,39 @@ extension HostModelProvider {
   }
 }
 
-/// A provider's mark: the vendor's when Kettu draws it, a computer for one running there, else its
-/// initial.
+/// Prefer a known brand even for local software. Unknown providers keep their initials.
 struct ProviderMark: View {
   let name: String
   let icon: String
-  var local = false
-  var size: CGFloat = 21
+  let presetId: String?
+  let local: Bool
+  let size: CGFloat
 
   init(provider: HostModelProvider, size: CGFloat = 21) {
-    self.init(name: provider.name, icon: provider.icon, local: provider.isLocal, size: size)
+    self.init(name: provider.name, icon: provider.icon, presetId: provider.presetId, local: provider.isLocal, size: size)
   }
 
-  init(name: String, icon: String, local: Bool = false, size: CGFloat = 21) {
+  init(name: String, icon: String, presetId: String? = nil, local: Bool = false, size: CGFloat = 21) {
     self.name = name
     self.icon = icon
+    self.presetId = presetId
     self.local = local
     self.size = size
   }
 
   var body: some View {
-    if let vendor {
-      AgentMark(vendor, size: size)
-    } else if local {
+    if let art = ProviderArtwork.resolve(icon: icon, presetId: presetId) {
+      Image(art.image)
+        .renderingMode(art.mono ? .template : .original)
+        .resizable()
+        .foregroundStyle(Palette.ink)
+        .frame(width: size, height: size)
+        .overlay {
+          if let accent = art.accent { Image(accent).renderingMode(.original).resizable() }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: art.tile ? size * 0.22 : 0))
+        .accessibilityHidden(true)
+    } else if local || isComputer {
       Image(icon: .computer).font(Typography.icon(size * 0.92)).foregroundStyle(Palette.iconInk)
         .frame(width: size, height: size)
     } else {
@@ -257,15 +277,10 @@ struct ProviderMark: View {
     }
   }
 
-  /// The agent mark that is also the vendor's.
-  private var vendor: String? {
-    let known = [
-      "deepseek": "deepseek", "anthropic": "claude-code", "claude": "claude-code", "openai": "codex",
-      "gemini": "gemini", "google": "gemini", "kimi": "kimi", "moonshot": "kimi", "qwen": "qwen", "bailian": "qwen",
-      "xai": "grok", "grok": "grok", "mistral": "vibe", "opencode": "opencode",
-    ]
-    let words = [icon.lowercased(), name.lowercased()]
-    return known.first { key, mark in words.contains { $0.contains(key) } && AgentMark.hasMark(mark) }?.value
+  private var isComputer: Bool {
+    [icon, presetId ?? ""].contains { key in
+      ["cliproxy", "cliproxyapi", "local"].contains(key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+    }
   }
 }
 
@@ -1068,7 +1083,7 @@ private struct AddModelProviderDrawer: View {
   private var title: Text {
     switch step {
     case .pick: Text("Add a provider")
-    case .key: preset.map { Text(verbatim: $0.name) } ?? Text("Another provider")
+    case .key: preset.map { Text(verbatim: $0.displayName) } ?? Text("Another provider")
     case .models: able.isEmpty ? Text("Its models") : Text("Agents and models")
     }
   }
@@ -1113,8 +1128,11 @@ private struct AddModelProviderDrawer: View {
             choose(preset)
           } row: {
             SetRow(
-              Text(verbatim: preset.name),
-              lead: .view(ProviderMark(name: preset.name, icon: preset.icon, local: preset.category == .local)),
+              Text(verbatim: preset.displayName),
+              note: preset.displayDescription.flatMap { $0.isEmpty ? nil : Text(verbatim: $0) },
+              lead: .view(
+                ProviderMark(
+                  name: preset.displayName, icon: preset.icon, presetId: preset.id, local: preset.category == .local)),
               value: known.contains(preset.id) ? Text("Added") : nil)
           }
         }
@@ -1126,7 +1144,7 @@ private struct AddModelProviderDrawer: View {
 
   private func choose(_ next: ProviderPreset?) {
     preset = next
-    name = next?.name ?? ""
+    name = next?.displayName ?? ""
     endpoints = next?.endpoints ?? ProviderEndpoints()
     auth = next?.authKind ?? .bearer
     addresses = next == nil || next?.category == .local
@@ -1141,7 +1159,8 @@ private struct AddModelProviderDrawer: View {
     ScrollView {
       VStack(spacing: 0) {
         SetFieldCard {
-          SetField(Text("Name"), prompt: preset.map { Text(verbatim: $0.name) } ?? Text("My provider"), text: $name)
+          SetField(
+            Text("Name"), prompt: preset.map { Text(verbatim: $0.displayName) } ?? Text("My provider"), text: $name)
           if auth != .none {
             SetField(
               name: Text("API key"), prompt: Text(verbatim: "sk-…"), text: $key, secret: !shown, mono: true,
@@ -1153,8 +1172,11 @@ private struct AddModelProviderDrawer: View {
         if auth != .none {
           SetNote(Text("Kept in \(host.displayName)'s keychain. This \(UIDevice.current.model) keeps no copy."))
         }
-        if let page = preset?.keyUrl.flatMap(URL.init(string:)) {
-          SetFieldCard { OutLink(title: Text("Get an API key"), icon: .key, url: page) }
+        if let preset, let page = preset.keyUrl.flatMap(URL.init(string:)) {
+          let console = preset.consoleInText
+          let title =
+            console.isEmpty ? Text("Get an API key") : Text("Get an API key from \(console)", tableName: "Yuyu")
+          SetFieldCard { OutLink(title: title, icon: .key, url: page) }
             .labelStyle(FormRowLabelStyle())
             .padding(.top, 14)
         }
@@ -1192,7 +1214,13 @@ private struct AddModelProviderDrawer: View {
 
   private func outcome(_ result: ProviderTestResult) -> some View {
     Banner(tone: .bad, icon: .alertCircle) {
-      Text(verbatim: result.message ?? String(localized: "It did not answer with this key and address."))
+      if let message = result.message, !message.isEmpty {
+        Text(verbatim: message)
+      } else if result.outcome == .authError, let preset {
+        Text("Check API key for \(preset.displayName)")
+      } else {
+        Text("It did not answer with this key and address.")
+      }
     }
   }
 
@@ -1276,7 +1304,7 @@ private struct AddModelProviderDrawer: View {
       do {
         let created = try await host.client.createProvider(
           ProviderCreateInput(
-            name: name.trimmedOrNil ?? preset?.name ?? "", icon: preset?.icon, presetId: preset?.id,
+            name: name.trimmedOrNil ?? preset?.displayName ?? "", icon: preset?.icon, presetId: preset?.id,
             followPresetUpdates: preset != nil ? true : nil, endpoints: endpoints, authKind: auth,
             headers: preset?.headers, apiKey: key.trimmedOrNil, currency: preset?.currency,
             balanceSpec: preset?.balance, models: models))

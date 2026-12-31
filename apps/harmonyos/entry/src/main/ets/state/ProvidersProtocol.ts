@@ -251,11 +251,28 @@ export function parseProviderBalance(raw: unknown): ProviderBalance | undefined 
   // The computer gives what is left as `total`.
   const remaining = optNum(o.remaining) ?? amount ?? total;
   const error = optStr(o.error);
-  if (remaining === undefined && used === undefined && error === undefined) return undefined;
+  const unlimited = optBool(o.unlimited);
+  if (remaining === undefined && used === undefined && error === undefined && unlimited !== true &&
+    o.total !== null) return undefined;
+  let toppedUp: number | undefined;
+  let granted: number | undefined;
+  if (Array.isArray(o.parts)) {
+    for (let i = 0; i < o.parts.length; i++) {
+      const part = obj(o.parts[i]);
+      if (!part || part.currency !== o.currency) continue;
+      if (part.kind === 'topped_up') toppedUp = optNum(part.amount);
+      if (part.kind === 'granted') granted = optNum(part.amount);
+    }
+  }
   return {
     amount: remaining,
+    fetchedAt: optNum(o.fetchedAt),
     currency: optStr(o.currency),
-    total: optNum(o.limit) ?? total,
+    total,
+    limit: optNum(o.limit),
+    unlimited,
+    toppedUp,
+    granted,
     used,
     remaining,
     updatedAt: optNum(o.updatedAt) ?? optNum(o.fetchedAt) ?? optNum(o.checkedAt),
@@ -274,10 +291,13 @@ export function parseHostModelProvider(raw: unknown): HostModelProvider | undefi
   return {
     id,
     name: str(o.name) || id,
+    icon: optStr(o.icon),
     presetId: optStr(o.presetId) ?? optStr(o.preset),
     category: parseCategory(o.category ?? (o.isLocal === true ? 'local' : o.kind)),
     enabled: o.disabled !== true && bool(o.enabled, true),
     hasKey: bool(key?.set, bool(o.hasKey, bool(o.apiKeySet, false))) || key?.unconfirmed === true,
+    last4,
+    currency: optStr(o.currency),
     keyHint: keyHint(last4) ?? optStr(o.keyHint) ?? optStr(o.apiKeyHint) ?? optStr(o.maskedKey),
     keyUnconfirmed: key?.unconfirmed === true,
     keyHeld: key?.held === true ? true : undefined,
@@ -285,6 +305,8 @@ export function parseHostModelProvider(raw: unknown): HostModelProvider | undefi
     models: parseProviderModels(o.models),
     modelsPicked: optBool(o.modelsPicked),
     followPresetUpdates: optBool(o.followPresetUpdates),
+    balanceReader: optStr(obj(o.balanceSpec)?.reader),
+    isLocal: optBool(o.isLocal),
     balance: parseProviderBalance(o.balance),
     status: parseProviderStatus(o.status),
     createdAt: optNum(o.createdAt),
@@ -320,6 +342,9 @@ export function parseProviderPreset(raw: unknown): ProviderPreset | undefined {
     id,
     name: str(o.name) || id,
     zhName: optStr(o.zhName),
+    icon: optStr(o.icon),
+    consoleName: optStr(o.consoleName),
+    zhConsoleName: optStr(o.zhConsoleName),
     category: parseCategory(o.category ?? (o.isLocal === true ? 'local' : o.catalogGroup)),
     website: optStr(o.website),
     apiKeyUrl: optStr(o.keyUrl) ?? optStr(o.apiKeyUrl),
@@ -808,8 +833,9 @@ export async function discoverConfigProviders(rpc: ProvidersRpcCaller): Promise<
 export async function importDiscoveredProvider(
   rpc: ProvidersRpcCaller,
   item: DiscoveredConfigProvider,
+  name: string = item.name,
 ): Promise<HostModelProvider | undefined> {
-  const params: WireObject = { agentId: item.agentId, discoveredId: item.id, name: item.name, bindAgent: true };
+  const params: WireObject = { agentId: item.agentId, discoveredId: item.id, name, bindAgent: true };
   return parseHostModelProvider(obj(await rpc('providers.import', params as Object))?.provider);
 }
 

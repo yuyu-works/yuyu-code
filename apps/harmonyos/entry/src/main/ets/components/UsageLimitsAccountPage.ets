@@ -1,3 +1,4 @@
+import { usageAlias } from '../yuyu/parity/UsageNames';
 import { i18n } from '@kit.LocalizationKit';
 import { formattedPlanPercent, shownPlanPercent, usageLimitsGroups, usageLimitsScope, usageLimitsSpendable, usageLimitsWindows } from '../state/UsageLimitsModel';
 import type { PlanLimitDisplayMode, UsageLimitsBalance, UsageLimitsCard, UsageLimitsCardWindow, UsageLimitsGroup, UsageLimitsPlace } from '../state/UsageLimitsModel';
@@ -21,6 +22,7 @@ import { minTouchRegion } from '../theme/TouchRegion';
 @Component
 export struct UsageLimitsAccountPage {
   @Prop @Watch('updateWindows') card: UsageLimitsCard | null = null;
+  @StorageProp('usageHideAccountNames') hidden: boolean = false;
   @Prop title: string = '';
   @Prop @Watch('updateWindows') now: number = Date.now();
   @Prop palette: ThemePalette;
@@ -48,6 +50,7 @@ export struct UsageLimitsAccountPage {
   private updateWindows(): void { this.windows = usageLimitsWindows(this.card?.limits ?? [], this.now); }
 
   private accountLine(): string {
+    if (this.hidden) return '';
     return [this.card?.provider ? '' : this.card?.places[0]?.harnessName ?? '', this.card?.email ?? this.card?.signInLabel ?? '']
       .filter(part => part.length > 0).join(' · ');
   }
@@ -92,7 +95,7 @@ export struct UsageLimitsAccountPage {
     Row({ space: 24 }) {
       UsageLimitsRings({ windows: this.ringWindows(), subscriptionDates: true, palette: this.palette, ringSize: 128,
         showRemaining: this.displayMode === 'left', agentId: this.card!.agentId,
-        agentName: this.card!.name, isDark: this.isDark }).opacity(this.card!.state === 'failed' ? 0.45 : 1);
+        agentName: this.hidden ? usageAlias(this.card!) : this.card!.name, isDark: this.isDark }).opacity(this.card!.state === 'failed' ? 0.45 : 1);
       Column({ space: 10 }) {
         ForEach(this.ringWindows(), (item: UsageLimitsCardWindow) => {
           Column() {
@@ -131,9 +134,9 @@ export struct UsageLimitsAccountPage {
 
   @Builder
   private SectionTitle(label: string) {
-    Text(label).fontSize(scaledFont(this.subscriptionDates ? 13 : 14, this.textSizeIndex))
-      .fontWeight(FontWeight.Medium).fontColor(this.subscriptionDates ? this.palette.ink3 : this.palette.ink)
-      .margin({ left: this.subscriptionDates ? 16 : 0 });
+    Text(label).fontSize(scaledFont(this.drawer ? 17 : this.subscriptionDates ? 13 : 14, this.textSizeIndex))
+      .fontWeight(this.drawer ? FontWeight.Bold : FontWeight.Medium).fontColor(this.subscriptionDates && !this.drawer ? this.palette.ink3 : this.palette.ink)
+      .margin({ left: this.drawer ? 4 : this.subscriptionDates ? 16 : 0 });
   }
 
   @Builder
@@ -165,9 +168,153 @@ export struct UsageLimitsAccountPage {
       .borderRadius(this.subscriptionDates ? 18 : 16).clip(true);
   }
 
+  @Builder
+  private Credits() {
+    if (this.card) {
+      if (this.card.balances.length > 0) {
+        if (this.drawer) {
+          this.SectionTitle(usageLimitsText(this.language, 'Available balance', '可用余额'));
+        } else {
+          this.SectionTitle(usageLimitsText(this.language, 'Balance', '余额'));
+        }
+        Column() {
+          ForEach(this.card.balances, (balance: UsageLimitsBalance, index: number) => {
+            Row({ space: 10 }) {
+              Column({ space: 2 }) {
+                Text(balance.label.length > 0 ? usageLimitsBalanceLabel(balance.label, this.language) : usageLimitsText(this.language, 'Balance', '余额'))
+                  .fontSize(scaledFont(14.5, this.textSizeIndex)).fontColor(this.palette.ink);
+                if (usageLimitsBalanceExpiry(balance, this.now, this.language) !== null) {
+                  Text(usageLimitsBalanceExpiry(balance, this.now, this.language) ?? '')
+                    .fontSize(scaledFont(12.5, this.textSizeIndex)).fontColor(this.palette.ink3);
+                }
+              }.layoutWeight(1).alignItems(HorizontalAlign.Start);
+              Text(usageLimitsMoney(balance, this.language))
+                .fontSize(scaledFont(15, this.textSizeIndex)).fontWeight(FontWeight.Medium).fontColor(this.palette.ink);
+            }
+            .width('100%').padding({ left: 14, right: 14, top: 12, bottom: 12 })
+            .alignItems(VerticalAlign.Center)
+            .border({ width: { top: index > 0 ? 0.5 : 0 }, color: this.palette.line });
+          }, (balance: UsageLimitsBalance, index: number): string => `${index}:${balance.label}:${balance.amount}:${balance.currency}:${balance.qualifiedSymbol ?? ''}:${balance.expiresAt ?? ''}:${this.language}`);
+        }.width('100%').backgroundColor(this.palette.card).borderRadius(16).clip(true);
+      }
+      if (this.card.resets !== null && (this.card.resets.count > 0 || !!this.card.resets.error)) {
+        this.SectionTitle(usageLimitsText(this.language, 'Rate-limit resets', this.drawer ? '速率重置额度' : '额度重置'));
+        Row({ space: 10 }) {
+          Column({ space: 3 }) {
+            Text(usageLimitsText(this.language, `${this.card.resets.count} resets`, `${this.card.resets.count} 次重置`))
+              .fontSize(scaledFont(15.5, this.textSizeIndex)).fontColor(this.palette.ink);
+            Text(this.resetNote()).fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink3);
+          }.layoutWeight(1).alignItems(HorizontalAlign.Start);
+          if (usageLimitsSpendable(this.card.resets, this.now)) {
+            YuyuButton({ text: usageLimitsText(this.language, 'Use one…', '使用一次…'), palette: this.palette,
+              compact: true, buttonStyle: 'subtle', textSizeIndex: this.textSizeIndex,
+              onTap: () => { if (this.card) this.onSpendReset(this.card); } }).width(100);
+          }
+        }.width('100%').padding(14).backgroundColor(this.palette.card).borderRadius(16);
+      }
+    }
+  }
+
+  @Builder
+  private Explanation() {
+    if (this.card) {
+      if (!this.stopped() && !(this.subscriptionDates && this.card.loginRequired)) {
+        Text(this.refreshFailed || this.card.state === 'failed' ? usageLimitsText(this.language,
+          "The plan usage couldn't be read. The figures above are the last ones read.", '无法读取计划用量。上方显示的是上次读取的结果。') :
+          this.displayMode === 'left' ?
+            usageLimitsText(this.language,
+              'At 0% left, sessions on this account wait for the window to reset; you can switch one to another agent and carry on. Routines go on hold before then and resume when it resets.',
+              '剩余 0% 后，该账号的会话会等待窗口重置；你也可以切换到其他智能体继续。定时任务会在那之前先停着，额度恢复后接着跑。') :
+            usageLimitsText(this.language,
+              'At 100%, sessions on this account wait for the window to reset; you can switch one to another agent and carry on. Routines go on hold before then and resume when it resets.',
+              '达到 100% 后，该账号的会话会等待窗口重置；你也可以切换到其他智能体继续。定时任务会在那之前先停着，额度恢复后接着跑。'))
+          .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink3).padding({ left: 4, right: 4 });
+      }
+    }
+  }
+
+  @Builder
+  private Computers() {
+    if (this.card) {
+      this.SectionTitle(usageLimitsText(this.language, 'Used on', '用在'));
+      Column() {
+        ForEach(this.card.places, (place: UsageLimitsPlace, index: number) => {
+          Row({ space: 11 }) {
+            Column({ space: 2 }) {
+              Text(place.hostName).fontSize(scaledFont(15.5, this.textSizeIndex)).fontColor(this.palette.ink)
+                .maxLines(this.subscriptionDates ? undefined : 1).textOverflow({ overflow: TextOverflow.Ellipsis });
+              Text(usageLimitsText(
+                this.language,
+                `as ${this.hidden ? usageAlias(this.card!) : place.harnessName === place.agentName ? place.harnessName : `${place.harnessName} · ${place.agentName}`}`,
+                `作为 ${this.hidden ? usageAlias(this.card!) : place.harnessName === place.agentName ? place.harnessName : `${place.harnessName} · ${place.agentName}`}`,
+              ))
+                .fontSize(scaledFont(12.5, this.textSizeIndex)).fontColor(this.palette.ink3)
+                .maxLines(this.subscriptionDates ? undefined : 1).textOverflow({ overflow: TextOverflow.Ellipsis });
+            }.layoutWeight(1).alignItems(HorizontalAlign.Start);
+            if (this.subscriptionDates) {
+              Text(place.connected ? usageLimitsText(this.language, 'Online', '在线') :
+                usageLimitsText(this.language, 'Offline', '离线'))
+                .fontSize(scaledFont(13.5, this.textSizeIndex)).fontColor(this.palette.ink2);
+              if (!this.card!.provider) {
+                YuyuIcon({ icon: 'chevron-right', iconSize: 16, tint: this.palette.ink3 });
+              }
+            } else {
+              Text(place.connected
+                ? usageLimitsText(this.language, 'Connected', '已连接')
+                : usageLimitsText(this.language, 'Offline', '离线'))
+                .fontSize(scaledFont(11.5, this.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(place.connected ? this.palette.success : this.palette.ink3)
+                .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                .backgroundColor(place.connected ? this.palette.successTint : this.palette.subtle)
+                .borderRadius(999)
+                .maxLines(1);
+              if (!this.card!.provider) {
+                Text('›').fontSize(22).fontColor(this.palette.faint);
+              }
+            }
+          }
+          .width('100%')
+          .padding(14)
+          .border({ width: { top: index > 0 ? 0.5 : 0 }, color: this.palette.line })
+          .accessibilityGroup(true)
+          .accessibilityDescription(place.connected ? usageLimitsText(this.language, 'Connected', '已连接') :
+            usageLimitsText(this.language, 'Offline', '离线'))
+          .onClick((): void => {
+            if (this.card !== null && !this.card.provider) {
+              this.onOpenAgent(place.hostId, place.agentId);
+            }
+          });
+        }, (place: UsageLimitsPlace): string => `${place.hostId}/${place.agentId}/${place.connected}/${place.agentName}/${place.harnessName}/${place.hostName}`);
+      }.width('100%').backgroundColor(this.palette.card)
+        .border({ width: this.subscriptionDates ? 1 : 0, color: this.palette.lineSubtle })
+        .borderRadius(this.subscriptionDates ? 18 : 16).clip(true);
+    }
+  }
+
+  @Prop drawer: boolean = false;
+  @BuilderParam drawerActions: () => void = this.Empty;
+
+  @Builder
+  private Empty() {}
+
   build() {
+    if (this.drawer) {
+      Column({ space: 12 }) {
+        this.Explanation();
+        this.Credits();
+        this.drawerActions();
+        this.Computers();
+      }.width('100%').alignItems(HorizontalAlign.Start);
+    } else {
+      this.FullPage();
+    }
+  }
+
+  @Builder
+  private FullPage() {
     Column() {
-      PageTitleBar({ title: this.title || usageLimitsText(this.language, 'Plan limits', '套餐限额'),
+      PageTitleBar({ title: this.hidden && this.card ? usageAlias(this.card) : this.title || usageLimitsText(this.language, 'Plan limits', '套餐限额'),
         backLabel: usageLimitsText(this.language, 'Back', '返回'), palette: this.palette,
         isDark: this.isDark, textStep: this.textSizeIndex, onBack: () => this.onBack() });
       if (this.card === null) {
@@ -226,7 +373,7 @@ export struct UsageLimitsAccountPage {
                 Row({ space: 18 }) {
                   UsageLimitsRings({ windows: this.windows, palette: this.palette, ringSize: 128,
                     showRemaining: this.displayMode === 'left',
-                    agentId: this.card.agentId, agentName: this.card.name, isDark: this.isDark })
+                    agentId: this.card.agentId, agentName: this.hidden ? usageAlias(this.card) : this.card.name, isDark: this.isDark })
                     .opacity(this.card.state === 'failed' ? 0.45 : 1);
                   Column({ space: 9 }) {
                     ForEach(this.windows, (window: UsageLimitsCardWindow) => {
@@ -297,108 +444,9 @@ export struct UsageLimitsAccountPage {
                 usageLimitsText(this.language, 'Not read yet', '尚未读取'))
                 .fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.ink3).padding(14);
             }
-            if (this.card.balances.length > 0) {
-              this.SectionTitle(usageLimitsText(this.language, 'Balance', '余额'));
-              Column() {
-                ForEach(this.card.balances, (balance: UsageLimitsBalance, index: number) => {
-                  Row({ space: 10 }) {
-                    Column({ space: 2 }) {
-                      Text(balance.label.length > 0 ? usageLimitsBalanceLabel(balance.label, this.language) : usageLimitsText(this.language, 'Balance', '余额'))
-                        .fontSize(scaledFont(14.5, this.textSizeIndex)).fontColor(this.palette.ink);
-                      if (usageLimitsBalanceExpiry(balance, this.now, this.language) !== null) {
-                        Text(usageLimitsBalanceExpiry(balance, this.now, this.language) ?? '')
-                          .fontSize(scaledFont(12.5, this.textSizeIndex)).fontColor(this.palette.ink3);
-                      }
-                    }.layoutWeight(1).alignItems(HorizontalAlign.Start);
-                    Text(usageLimitsMoney(balance, this.language))
-                      .fontSize(scaledFont(15, this.textSizeIndex)).fontWeight(FontWeight.Medium).fontColor(this.palette.ink);
-                  }
-                  .width('100%').padding({ left: 14, right: 14, top: 12, bottom: 12 })
-                  .alignItems(VerticalAlign.Center)
-                  .border({ width: { top: index > 0 ? 0.5 : 0 }, color: this.palette.line });
-                }, (balance: UsageLimitsBalance, index: number): string => `${index}:${balance.label}:${balance.amount}:${balance.currency}:${balance.qualifiedSymbol ?? ''}:${balance.expiresAt ?? ''}:${this.language}`);
-              }.width('100%').backgroundColor(this.palette.card).borderRadius(16).clip(true);
-            }
-            if (this.card.resets !== null && (this.card.resets.count > 0 || !!this.card.resets.error)) {
-              this.SectionTitle(usageLimitsText(this.language, 'Rate-limit resets', '额度重置'));
-              Row({ space: 10 }) {
-                Column({ space: 3 }) {
-                  Text(usageLimitsText(this.language, `${this.card.resets.count} resets`, `${this.card.resets.count} 次重置`))
-                    .fontSize(scaledFont(15.5, this.textSizeIndex)).fontColor(this.palette.ink);
-                  Text(this.resetNote()).fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink3);
-                }.layoutWeight(1).alignItems(HorizontalAlign.Start);
-                if (usageLimitsSpendable(this.card.resets, this.now)) {
-                  YuyuButton({ text: usageLimitsText(this.language, 'Use one…', '使用一次…'), palette: this.palette,
-                    compact: true, buttonStyle: 'subtle', textSizeIndex: this.textSizeIndex,
-                    onTap: () => { if (this.card) this.onSpendReset(this.card); } }).width(100);
-                }
-              }.width('100%').padding(14).backgroundColor(this.palette.card).borderRadius(16);
-            }
-            if (!this.stopped() && !(this.subscriptionDates && this.card.loginRequired)) {
-              Text(this.refreshFailed || this.card.state === 'failed' ? usageLimitsText(this.language,
-                "The plan usage couldn't be read. The figures above are the last ones read.", '无法读取计划用量。上方显示的是上次读取的结果。') :
-                this.displayMode === 'left' ?
-                  usageLimitsText(this.language,
-                    'At 0% left, sessions on this account wait for the window to reset; you can switch one to another agent and carry on. Routines go on hold before then and resume when it resets.',
-                    '剩余 0% 后，该账号的会话会等待窗口重置；你也可以切换到其他智能体继续。定时任务会在那之前先停着，额度恢复后接着跑。') :
-                  usageLimitsText(this.language,
-                    'At 100%, sessions on this account wait for the window to reset; you can switch one to another agent and carry on. Routines go on hold before then and resume when it resets.',
-                    '达到 100% 后，该账号的会话会等待窗口重置；你也可以切换到其他智能体继续。定时任务会在那之前先停着，额度恢复后接着跑。'))
-                .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink3).padding({ left: 4, right: 4 });
-            }
-            this.SectionTitle(usageLimitsText(this.language, 'Used on', '用在'));
-            Column() {
-              ForEach(this.card.places, (place: UsageLimitsPlace, index: number) => {
-                Row({ space: 11 }) {
-                  Column({ space: 2 }) {
-                    Text(place.hostName).fontSize(scaledFont(15.5, this.textSizeIndex)).fontColor(this.palette.ink)
-                      .maxLines(this.subscriptionDates ? undefined : 1).textOverflow({ overflow: TextOverflow.Ellipsis });
-                    Text(usageLimitsText(
-                      this.language,
-                      `as ${place.harnessName === place.agentName ? place.harnessName : `${place.harnessName} · ${place.agentName}`}`,
-                      `作为 ${place.harnessName === place.agentName ? place.harnessName : `${place.harnessName} · ${place.agentName}`}`,
-                    ))
-                      .fontSize(scaledFont(12.5, this.textSizeIndex)).fontColor(this.palette.ink3)
-                      .maxLines(this.subscriptionDates ? undefined : 1).textOverflow({ overflow: TextOverflow.Ellipsis });
-                  }.layoutWeight(1).alignItems(HorizontalAlign.Start);
-                  if (this.subscriptionDates) {
-                    Text(place.connected ? usageLimitsText(this.language, 'Online', '在线') :
-                      usageLimitsText(this.language, 'Offline', '离线'))
-                      .fontSize(scaledFont(13.5, this.textSizeIndex)).fontColor(this.palette.ink2);
-                    if (!this.card!.provider) {
-                      YuyuIcon({ icon: 'chevron-right', iconSize: 16, tint: this.palette.ink3 });
-                    }
-                  } else {
-                    Text(place.connected
-                      ? usageLimitsText(this.language, 'Connected', '已连接')
-                      : usageLimitsText(this.language, 'Offline', '离线'))
-                      .fontSize(scaledFont(11.5, this.textSizeIndex))
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(place.connected ? this.palette.success : this.palette.ink3)
-                      .padding({ left: 7, right: 7, top: 2, bottom: 2 })
-                      .backgroundColor(place.connected ? this.palette.successTint : this.palette.subtle)
-                      .borderRadius(999)
-                      .maxLines(1);
-                    if (!this.card!.provider) {
-                      Text('›').fontSize(22).fontColor(this.palette.faint);
-                    }
-                  }
-                }
-                .width('100%')
-                .padding(14)
-                .border({ width: { top: index > 0 ? 0.5 : 0 }, color: this.palette.line })
-                .accessibilityGroup(true)
-                .accessibilityDescription(place.connected ? usageLimitsText(this.language, 'Connected', '已连接') :
-                  usageLimitsText(this.language, 'Offline', '离线'))
-                .onClick((): void => {
-                  if (this.card !== null && !this.card.provider) {
-                    this.onOpenAgent(place.hostId, place.agentId);
-                  }
-                });
-              }, (place: UsageLimitsPlace): string => `${place.hostId}/${place.agentId}/${place.connected}/${place.agentName}/${place.harnessName}/${place.hostName}`);
-            }.width('100%').backgroundColor(this.palette.card)
-              .border({ width: this.subscriptionDates ? 1 : 0, color: this.palette.lineSubtle })
-              .borderRadius(this.subscriptionDates ? 18 : 16).clip(true);
+            this.Credits();
+            this.Explanation();
+            this.Computers();
             Button({ type: ButtonType.Normal }) {
               Row({ space: 8 }) {
                 Text(usageLimitsText(this.language, 'Usage on this account', '此账号的用量')).layoutWeight(1)

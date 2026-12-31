@@ -134,7 +134,7 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
       unavailable = code
       lostAtUs = max(0, atUs)
       interrupted()
-      return Change(releaseInput: first, lostPicture: true)
+      return Change(clearPicture: first, releaseInput: first, lostPicture: true)
     case .displayReady where unavailable != nil:
       endWait()
       missing = false
