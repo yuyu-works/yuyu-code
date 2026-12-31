@@ -195,3 +195,27 @@ it('tells everyone who heard of the lock, those who came later too', async () =>
   await h.recheck()
   expect(h.ask).toHaveBeenCalledTimes(asksAfterUnlock)
 })
+
+it('requires the first system answer and reports a repeated lock only once for checked capture', async () => {
+  const viewer = { viewerId: 'one', closing: false }
+  let answer: boolean | null = null
+  const notice = vi.fn()
+  const state = new ScreenLockNotices({
+    viewers: () => [viewer],
+    isScreenLocked: async () => answer,
+    requireAnswer: () => true,
+    notice,
+    rejectFrameWaiters: () => {},
+  })
+  await state.connected(viewer)
+  expect(state.locked).toBeNull()
+  answer = true
+  await vi.advanceTimersByTimeAsync(LOCK_RECHECK_MS)
+  expect(state.locked).toBe(true)
+  state.changed(true)
+  expect(notice).toHaveBeenCalledTimes(1)
+  answer = false
+  await state.ask()
+  expect(state.locked).toBe(false)
+  expect(notice).toHaveBeenCalledTimes(2)
+})

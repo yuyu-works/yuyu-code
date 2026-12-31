@@ -417,7 +417,7 @@ describe('renderer i18n regressions', () => {
     [
       'en',
       'permissions_missing',
-      'Not allowed on this computer yet. In its System Settings, allow Yuyu Code under Screen &amp; System Audio Recording and under Accessibility (macOS 27: Device Control and Data Access; 27.3 and later: System &amp; App Protection Override).',
+      'On the remote Mac, open System Settings and allow Yuyu Code under Screen &amp; System Audio Recording and under Accessibility (macOS 27: Device Control and Data Access; 27.3 and later: System &amp; App Protection Override).',
     ],
     [
       'zh-CN',

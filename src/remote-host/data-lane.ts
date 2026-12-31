@@ -358,8 +358,13 @@ export class HostDataLane {
       transport: {
         sendJson: (message: DataLaneControlMessage) =>
           this.channel.send({ kind: 'json', value: message }, this.streamPriority(message.stream)),
-        sendBytes: (stream: number, data: Uint8Array) =>
-          this.channel.send({ kind: 'bytes', stream, data }, this.streamPriority(stream)),
+        sendBytes: (stream, data, start) => {
+          const priority = this.streamPriority(stream)
+          return this.channel.send(
+            { kind: 'bytes', stream, data },
+            start ? { ...priority, start } : priority,
+          )
+        },
         buffered: () => this.transport.buffered(),
         drained: () => this.transport.drained(),
       },
@@ -456,9 +461,9 @@ export class HostDataLane {
   // subsequent writes in the same queue so the first cursor cannot get there before the ack.
   private streamPriority(stream: number): ChannelSendOptions | undefined {
     const target = this.mux.getStream(stream)?.target
-    return target?.kind === 'plugin' &&
-      target.pluginId === REMOTE_DESKTOP_ID &&
-      (target.channel === REMOTE_DESKTOP_CONTROL_CHANNEL || target.channel === MEDIA_CHANNEL)
+    if (target?.kind !== 'plugin' || target.pluginId !== REMOTE_DESKTOP_ID) return
+    if (target.channel === 'rd/audio') return { priority: 'audio' }
+    return target.channel === REMOTE_DESKTOP_CONTROL_CHANNEL || target.channel === MEDIA_CHANNEL
       ? { priority: 'high' }
       : undefined
   }
@@ -617,7 +622,7 @@ export class ClientDataLane {
       role: 'initiator',
       transport: {
         sendJson: (message: DataLaneControlMessage) => this.channel.send(message),
-        sendBytes: (stream: number, data: Uint8Array) => this.channel.sendBytes(stream, data),
+        sendBytes: (stream, data, start) => this.channel.sendBytes(stream, data, start),
         buffered: () => this.channel.buffered(),
         drained: () => this.channel.drained(),
       },

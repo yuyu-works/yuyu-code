@@ -1886,9 +1886,15 @@
       },
       "reason": "Reviewed across all four platforms in #2227."
     },
+    "src/renderer/src/stores/remote-desktop-control.ts": {
+      "reads": {
+        "entry.target": 1
+      },
+      "reason": "Comparison only. Block input while the viewer is switching displays."
+    },
     "src/renderer/src/stores/remote-desktop-sessions.ts": {
       "reads": {
-        "entry.target": 17
+        "entry.target": 16
       },
       "reason": "Reviewed across all four platforms in #2227."
     },

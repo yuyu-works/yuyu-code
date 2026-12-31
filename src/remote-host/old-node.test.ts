@@ -1112,6 +1112,7 @@ describe.skipIf(!RELAY_BIN)('old 0.2.2 relay node compatibility', () => {
         onLane: (lane) => uploadLanes.push(lane),
       })
       expect(uploadResult.sha256).toBe(expectedUploadSha)
+      if (!uploadResult.savedPath) throw new Error('Missing upload destination')
       const uploadedBytes = await readFile(uploadResult.savedPath)
       expect(uploadedBytes.length).toBe(FILE_SIZE_BYTES)
       expect(sha256Hex(uploadedBytes)).toBe(expectedUploadSha)

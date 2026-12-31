@@ -35,6 +35,7 @@ const api: ScreenWindowApi = {
   },
   window: { onFullScreen: subscribe('window:fullscreen') },
   remoteDesktop: {
+    soundPreference: (hostId, value) => invoke('screen-window:sound', hostId, value),
     clipboard: ownClipboard,
     systemKeys,
     openBinaryViewer: (hostId, params) => {
@@ -52,11 +53,16 @@ const api: ScreenWindowApi = {
   },
   screen: {
     target: () => invoke('screen-window:target'),
-    taken: () => send('screen-window:taken'),
+    taken: (watchOnly, choiceAt) => send('screen-window:taken', watchOnly, choiceAt),
     failed: (error) => send('screen-window:failed', error),
     saveLastFrame: (dataUrl) => send('screen-window:last-frame', dataUrl),
     giveBack: (handover) => send('screen-window:give-back', handover),
     onAskedBack: (listener) => subscribe('screen-window:asked-back')(() => listener()),
+    onHandBack: (listener) =>
+      subscribe('screen-window:mark-hand-back')((intent) => {
+        listener(intent)
+        if (!intent.cancel) send('screen-window:hand-back-marked', intent.id)
+      }),
     close: () => send('screen-window:close-own'),
   },
 }

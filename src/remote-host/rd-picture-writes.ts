@@ -27,7 +27,8 @@ export class PictureWrites {
   private sample?: { at: number; age: number }
   private startedSeq?: number
   private pending = 0
-  private readonly writes = new Set<{ picture: Picture }>()
+  private draining = 0
+  private readonly writes = new Set<{ picture: Picture; bytes: number; draining: boolean }>()
   private partial?: Picture
   private timer?: ReturnType<typeof setTimeout>
   private stalled = false
@@ -51,7 +52,9 @@ export class PictureWrites {
         // even when the key on its own is larger than the queue budget.
         const now = performance.now()
         if (kind === 'key') this.keyBytes = Math.min(MAX_PENDING, this.keyBytes + length)
-        const limit = MAX_PENDING + this.keyBytes
+        // The previous display's last write still owns its bytes but must
+        // leave room for the new display's configuration and key.
+        const limit = MAX_PENDING + this.keyBytes + this.draining
         if (
           this.pending >= limit ||
           (kind === 'delta' && this.pending && this.pending + length > limit)
@@ -74,18 +77,22 @@ export class PictureWrites {
       if (picture.dropped) continue
       this.latest = picture
       this.pending += data.length
-      const entry = { picture }
+      const entry = { picture, bytes: data.length, draining: false }
       this.writes.add(entry)
       const done = () => {
+        if (!this.writes.delete(entry)) return
         this.pending -= data.length
-        this.writes.delete(entry)
+        if (entry.draining) {
+          this.draining -= entry.bytes
+          if (!this.draining && this.latest) this.latest.since = performance.now()
+        }
         this.check()
       }
       void write(data, () => {
+        if (picture.dropped) return false
         if (picture.started) return true
         // The socket can include part of an outstanding write. Either watermark
         // is enough; adding them would charge the same bytes twice.
-        if (picture.dropped) return false
         if (this.late(picture) || this.buffered() >= MAX_PENDING) this.stop()
         if (picture.dropped) return false
         picture.started = true
@@ -131,7 +138,7 @@ export class PictureWrites {
     // A static desktop may send just one large key. Once started it cannot
     // be cancelled, so only apply the short idle cut-off to queued pictures.
     const now = performance.now()
-    const idle = this.latest && !this.latest.started ? now - this.latest.since : 0
+    const idle = !this.draining && this.latest && !this.latest.started ? now - this.latest.since : 0
     const left = first ? Math.min(first.since + MAX_WAIT_MS - now, BACKLOG_MS - idle) : 0
     if (first && left <= 0) this.stop()
     if (this.stalled) {
@@ -158,6 +165,30 @@ export class PictureWrites {
       )
       this.timer.unref?.()
     }
+  }
+
+  /** Only a started picture whose tail never arrived needs a new stream. */
+  discard(): boolean {
+    const incomplete = this.partial?.started === true
+    for (const entry of this.writes) {
+      if (!entry.picture.started) entry.picture.dropped = true
+      else if (!entry.draining) {
+        entry.draining = true
+        this.draining += entry.bytes
+      }
+    }
+    clearTimeout(this.timer)
+    this.timer = undefined
+    this.latest = this.partial = undefined
+    this.sample = undefined
+    this.startedSeq = undefined
+    this.keyBytes = 0
+    this.waitingForKey = true
+    if (this.stalled) {
+      this.stalled = false
+      this.report(this.buffered(), false)
+    }
+    return incomplete
   }
 
   close(): void {

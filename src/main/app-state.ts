@@ -61,6 +61,7 @@ export interface AppState {
   betaPromptSnooze: BetaPromptSnooze | null // beta version whose prompt was snoozed until an active-minute target
   dismissedBrowserExtensionUpdate: string | null // offline browser extension version dismissed locally
   hostedTeamAccess?: Record<string, boolean>
+  desktopSound?: Record<string, boolean>
   lastSignedOut: PersistedSignedOut | null // last passive account sign-out reason preserved across restarts
   localStateMoved: boolean // whether the window's local storage is at the app's scheme by now
 }
@@ -159,6 +160,7 @@ function parseAppState(raw: unknown): AppState | null {
     betaPromptSnooze = null,
     dismissedBrowserExtensionUpdate = null,
     hostedTeamAccess,
+    desktopSound,
     lastSignedOut = null,
     localStateMoved = false,
   } = raw as Record<string, unknown>
@@ -196,6 +198,13 @@ function parseAppState(raw: unknown): AppState | null {
       ? {
           hostedTeamAccess: Object.fromEntries(
             Object.entries(hostedTeamAccess).filter(([, v]) => typeof v === 'boolean'),
+          ) as Record<string, boolean>,
+        }
+      : {}),
+    ...(desktopSound && typeof desktopSound === 'object' && !Array.isArray(desktopSound)
+      ? {
+          desktopSound: Object.fromEntries(
+            Object.entries(desktopSound).filter(([, v]) => typeof v === 'boolean'),
           ) as Record<string, boolean>,
         }
       : {}),
@@ -335,6 +344,7 @@ export class AppStateStore {
       sameBetaPromptSnooze(next.betaPromptSnooze, this.state.betaPromptSnooze) &&
       next.dismissedBrowserExtensionUpdate === this.state.dismissedBrowserExtensionUpdate &&
       next.hostedTeamAccess === this.state.hostedTeamAccess &&
+      next.desktopSound === this.state.desktopSound &&
       samePersistedSignedOut(next.lastSignedOut, this.state.lastSignedOut) &&
       next.localStateMoved === this.state.localStateMoved
     ) {
@@ -372,6 +382,9 @@ export class AppStateStore {
     this.state = {
       ...disk,
       ...this.heldUpdates,
+      ...(this.heldUpdates.desktopSound
+        ? { desktopSound: { ...disk.desktopSound, ...this.heldUpdates.desktopSound } }
+        : {}),
       askedClients: mergeAskedClients(disk.askedClients, this.heldUpdates.askedClients),
     }
   }

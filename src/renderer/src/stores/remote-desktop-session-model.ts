@@ -1,10 +1,15 @@
-// Pure types and snapshot constructors for the global Remote Desktop viewer session pool.
+// Session types, decoder cleanup and snapshot constructors for the global Remote Desktop viewer session pool.
 
 import type { HostConnection } from '@shared/remote/hosts'
+import { REMOTE_DESKTOP_PICTURELESS_NOTICES } from '@shared/remote-desktop-notices'
 import type {
   RemoteDesktopAgentOperator,
   RemoteDesktopBinaryViewerHandle,
   RemoteDesktopBinaryViewerOpenParams,
+  RemoteDesktopKeyTracker,
+  RemoteDesktopOpenEventBuffer,
+  RemoteDesktopPictureTarget,
+  RemoteDesktopVideoPacket,
   RemoteDesktopCloseReason,
   RemoteDesktopCodec,
   RemoteDesktopControllerInfo,
@@ -17,7 +22,17 @@ import type {
   RemoteDesktopSessionStats,
   RemoteDesktopViewerError,
 } from '@shared/remote-desktop'
+import type { RemoteDesktopComeback } from '@shared/remote-desktop-comeback'
+import type { PointerMoves } from '@shared/remote-desktop-moves'
+import type { ViewerAccess } from './remote-desktop-control'
+import type { ScreenChoice } from '@shared/screen-window'
+import type { RemoteDesktopSessionSnapshot as LiveSnapshot } from './remote-desktop-sessions'
+import type { DesktopCursor } from '@renderer/features/remote-desktop/desktop-cursor'
+import type { DisplaySleep } from '@renderer/features/remote-desktop/display-sleep'
+import type { FrameMetrics } from '@renderer/features/remote-desktop/frame-metrics'
+import type { attachRemoteWheel } from '@renderer/features/remote-desktop/remote-wheel'
 import type { ClipboardNotice } from '@shared/remote-desktop-viewer-clipboard'
+import type { DesktopClipboard } from './remote-desktop-clipboard'
 import type {
   requestRemoteDesktop,
   subscribeRemoteDesktop,
@@ -84,9 +99,69 @@ export interface RemoteDesktopSessionSnapshot {
 }
 
 export interface RemoteDesktopCanvasSink {
-  drawFrame(source: VideoFrame | ImageBitmap, width: number, height: number): void
-  resizeCanvas(width: number, height: number): void
+  audio?: Pick<import('../features/remote-desktop/viewer-sound').ViewerSound, 'attach' | 'receive'>
+  canvas?: { style: Pick<CSSStyleDeclaration, 'cursor'> } | null
+  interactive?: boolean
+  cover?(): void
+  drawFrame(source: VideoFrame | ImageBitmap, width: number, height: number): boolean | void
   captureThumbnail?(): string | null
+  resizeCanvas(width: number, height: number): void
+}
+
+interface DeferredVideoAck {
+  seq: number
+  recvAtUs: number
+  bytes: number
+}
+
+export interface ManagedSession {
+  key: string
+  hostId: string | null
+  hostName: string
+  connectEpoch: number
+  pendingIntent: boolean
+  access: ViewerAccess
+  target: RemoteDesktopPictureTarget
+  activityId: string | null
+  sink: RemoteDesktopCanvasSink | null
+  binary: RemoteDesktopBinaryViewerHandle | null
+  binaryUnsub: (() => void) | null
+  rpcUnsub: (() => void) | null
+  openBuffer: RemoteDesktopOpenEventBuffer | null
+  decoder: VideoDecoder | null
+  decoderNeedsKey: boolean
+  /** Whether decoding in hardware failed, as it does without a decoder for it. */
+  hardwareDecodingFailed: boolean
+  decodeId: number
+  decodeStartByTs: Map<number, { seq: number; display: number; startedAt: number; fresh: boolean }>
+  deferredAcks: DeferredVideoAck[]
+  metrics: FrameMetrics
+  jpeg: RemoteDesktopVideoPacket | null
+  lastKeyframeReqAt: number
+  retryPicture?: ReturnType<typeof setTimeout>
+  sleep: DisplaySleep
+  lockedAt: number
+  afterSeq?: number
+  drawnSeq?: number
+  configSeq?: number
+  unlocking?: boolean
+  pingSeq: number
+  privacyTimer?: ReturnType<typeof setTimeout>
+  pingTimer: ReturnType<typeof setInterval> | null
+  connectTimer: ReturnType<typeof setTimeout> | null
+  watchdogTimers: ReturnType<typeof setTimeout>[]
+  comeback: RemoteDesktopComeback
+  /** The picture's line broke, and none has come since. */
+  returning: boolean
+  cancelReturn: (() => void) | null
+  idleTimer: ReturnType<typeof setTimeout> | null
+  documentHidden: boolean
+  moves: PointerMoves
+  pointer: DesktopCursor
+  keyTracker: RemoteDesktopKeyTracker
+  wheel?: ReturnType<typeof attachRemoteWheel>
+  clipboard: DesktopClipboard
+  snapshot: LiveSnapshot
 }
 
 export interface RemoteDesktopTransportAdapter {
@@ -108,11 +183,18 @@ export interface RemoteDesktopSessionsState {
   lastActiveKey: string | null
 }
 
-export interface RemoteDesktopAttachOptions {
+export interface RemoteDesktopAttachOptions extends ScreenChoice {
   initialMode?: RemoteDesktopMode
   quality?: RemoteDesktopQuality
-  /** Takes the control from the viewer that has it, as another window of this app. */
-  takeOver?: boolean
+  /** The screen continues in another window of this app. */
+  handover?: boolean
+  /** The main window binds its return to this attachment, never to another live session. */
+  onAttach?: (
+    current: () => boolean,
+    granted: () => RemoteDesktopMode | undefined,
+    watch: (choice: ScreenChoice) => void,
+  ) => void
+  replaces?: string
 }
 
 export function remoteDesktopSessionKey(hostId: string | null): string {
@@ -129,12 +211,14 @@ export function isRemoteDesktopSessionAlive(phase: RemoteDesktopSessionPhase): b
   )
 }
 
-export function isLostRemoteDesktopHost(connection: HostConnection): boolean {
-  if (connection.state === 'stopped') return true
-  return (
+export function remoteDesktopLoss(connection: HostConnection) {
+  if (connection.state === 'stopped') return connection.reason
+  if (
     connection.state === 'offline' &&
     (connection.relay === 'wrong_account' || connection.relay === 'signed_out')
   )
+    return connection.relay
+  return null
 }
 
 export type RemoteDesktopRouteCopyKey =
@@ -207,5 +291,62 @@ export function createEmptyRemoteDesktopSnapshot(
     pauseExpiresAt: null,
     lastFrameDataUrl: null,
     lastConnection: null,
+  }
+}
+
+// The cover stays up after unlock until a fresh picture actually reaches the canvas.
+export function awaitingUnlockPicture(entry: ManagedSession): boolean {
+  return entry.snapshot.locked === 'dark' && entry.unlocking === true
+}
+
+export function waitingForPicture(entry: ManagedSession): boolean {
+  const { phase, attached, hasFirstFrame, locked } = entry.snapshot
+  return (
+    phase === 'live' &&
+    attached &&
+    !entry.documentHidden &&
+    !hasFirstFrame &&
+    (locked !== 'dark' || entry.unlocking === true)
+  )
+}
+
+export function displayUnavailable(entry: ManagedSession): boolean {
+  const code = entry.snapshot.notice?.code
+  return !!code && REMOTE_DESKTOP_PICTURELESS_NOTICES.has(code) && !entry.sleep.waking
+}
+
+export function pictureSuspended(entry: ManagedSession): boolean {
+  return entry.snapshot.notice?.code === 'permission_lost' || displayUnavailable(entry)
+}
+
+/** Video can reach the canvas or its decoder before the corresponding control notice. */
+export function lockedPicture(entry: ManagedSession, afterSeq: number): Partial<LiveSnapshot> {
+  if (entry.jpeg && entry.jpeg.seq <= afterSeq) entry.jpeg = null
+  if (entry.configSeq !== undefined && entry.configSeq <= afterSeq) closeDecoder(entry)
+  const pictured =
+    entry.snapshot.hasFirstFrame && entry.drawnSeq !== undefined && entry.drawnSeq > afterSeq
+  if (!pictured) entry.sink?.cover?.()
+  return {
+    locked: pictured ? 'pictured' : 'dark',
+    hasFirstFrame: pictured,
+    resumingPreview: false,
+    lastFrameDataUrl: null,
+    heldFrame: false,
+  }
+}
+
+export function closeDecoder(entry: ManagedSession): void {
+  const decoder = entry.decoder
+  entry.decoder = null
+  entry.configSeq = undefined
+  entry.decoderNeedsKey = true
+  entry.decodeStartByTs.clear()
+  entry.deferredAcks.length = 0
+  if (decoder && decoder.state !== 'closed') {
+    try {
+      decoder.close()
+    } catch {
+      // Ignore already-closed decoder errors.
+    }
   }
 }
