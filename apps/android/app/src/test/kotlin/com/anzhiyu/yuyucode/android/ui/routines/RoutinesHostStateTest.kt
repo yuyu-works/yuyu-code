@@ -30,6 +30,7 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
+import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.Routine
 import com.anzhiyu.yuyucode.kit.model.RoutineList
 import com.anzhiyu.yuyucode.kit.model.RoutineTrigger
@@ -37,6 +38,18 @@ import com.anzhiyu.yuyucode.kit.model.Schedule
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RoutinesHostStateTest {
+
+    @Test
+    fun onlySyncedSourceCanConfirmBotDeletion() {
+        val host = hostState("h1", "Office", HostLinkVisual.Online)
+        assertFalse(host.routineBotGone("h1", "bot-1"))
+        val synced = host.copy(hasSyncedBots = true)
+        assertTrue(synced.routineBotGone("h1", "bot-1"))
+        assertFalse(synced.routineBotGone("h2", "bot-1"))
+        assertFalse(synced.routineBotGone("h1", null))
+        val paused = BotView("bot-1", "Daily", paused = true)
+        assertFalse(synced.copy(bots = listOf(paused)).routineBotGone("h1", paused.id))
+    }
 
     private class NoOpApplier : AbstractApplier<Unit>(Unit) {
         override fun insertTopDown(index: Int, instance: Unit) = Unit

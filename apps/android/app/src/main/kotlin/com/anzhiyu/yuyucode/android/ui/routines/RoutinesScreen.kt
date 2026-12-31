@@ -201,6 +201,9 @@ internal data class HostRoutinesSnapshot(
 internal fun HostUiState.isRoutineHostOnline(): Boolean =
     linkVisual == HostLinkVisual.Online
 
+internal fun HostUiState.routineBotGone(sourceHostId: String?, botId: String?): Boolean =
+    id == sourceHostId && hasSyncedBots && !botId.isNullOrBlank() && bot(botId) == null
+
 internal data class RoutinesHostSummary(
     val onlineKey: String,
     val totalRoutines: Int,
@@ -2840,7 +2843,10 @@ fun NewRoutineScreen(
     var timeLimit by remember { mutableIntStateOf(stagedDraft?.timeLimitMinutes ?: 60) }
     var scopeChanged by remember { mutableStateOf(false) }
 
-    val followingBot = RoutineDraft.copyFollowsBot(stagedDraft, stagedHostId, selectedHost?.id, selection.agentChanged)
+    val botGone = hState?.routineBotGone(stagedHostId, stagedDraft?.botId) == true
+    val followingBot = RoutineDraft.copyFollowsBot(
+        stagedDraft, stagedHostId, selectedHost?.id, selection.agentChanged, botGone,
+    )
 
     var showHostPicker by remember { mutableStateOf(false) }
     var showProjectPicker by remember { mutableStateOf(false) }
@@ -2857,7 +2863,7 @@ fun NewRoutineScreen(
     }
 
     // 切换主机后若原项目或 Agent 不存在，则平滑校正
-    LaunchedEffect(selectedHost?.id, hState?.agents?.size) {
+    LaunchedEffect(selectedHost?.id, hState?.agents?.size, followingBot) {
         val agents = hState?.agents?.menuAgents().orEmpty()
         if (!followingBot && agents.isNotEmpty() && agents.none { it.id == selection.agentId }) {
             selection = selection.copy(agentId = agents.first().id, options = emptyList())
@@ -2910,6 +2916,7 @@ fun NewRoutineScreen(
             timeLimitMinutes = timeLimit,
             agentChanged = selection.agentChanged,
             scopeChanged = scopeChanged,
+            botGone = botGone,
         )
         scope.launch {
             runCatching { host.client.createRoutine(draft) }
@@ -3065,6 +3072,13 @@ fun NewRoutineScreen(
                         },
                         onClick = { showAgentPicker = true },
                     )
+                    if (botGone) {
+                        Text(
+                            text = YuyuStrings.t("The original Bot was deleted, so the agent you choose here will run the copy."),
+                            style = YuyuType.facts,
+                            color = colors.ink2,
+                        )
+                    }
 
                     // Model and reasoning-effort selectors (hiding effort for models in noLevels)
                     if (!followingBot) {
