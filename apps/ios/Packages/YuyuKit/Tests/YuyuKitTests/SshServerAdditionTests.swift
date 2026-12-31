@@ -28,14 +28,17 @@ struct SshServerAdditionTests {
     var changeTarget = false
     var rejected: Set<String> = []
     var server: JSONValue?
+    var interruptOn: String?
     var interrupt: (() -> Void)?
     nonisolated func messages() -> AsyncStream<ChannelMessage> { AsyncStream { $0.finish() } }
 
     func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
       calls.append((method, params))
-      let action = interrupt
-      interrupt = nil
-      action?()
+      if interruptOn == nil || method == interruptOn {
+        let action = interrupt
+        interrupt = nil
+        action?()
+      }
       if rejected.contains(method) {
         throw HostRequestError(code: lostReply ? "timeout" : "invalid_params", message: "")
       }
@@ -313,6 +316,27 @@ struct SshServerAdditionTests {
       #expect(add.phase == .trustFailed)
       #expect(vault.methods == [probe, login, save, check])
     }
+  }
+
+  @Test func closeDuringSavedKeyLookup() async {
+    let vault = Vault()
+    var notified = false
+    let add = SshServerAddition(client: HostClient(channel: vault)) { phase, dismissed, connection in
+      notified = dismissed && phase == .trustFailed && connection == nil
+    }
+    vault.result = reply(.newFingerprint)
+    await add.connect(server, credential: typed)?.value
+    add.refuse()
+    #expect(add.phase == .form)
+    vault.result = ["status": "git_only", "latencyMs": 31]
+    vault.savedProbe = [offered]
+    vault.interruptOn = check
+    vault.interrupt = { _ = add.cancel() }
+    await add.connect(server, credential: typed)?.value
+    #expect(vault.methods == [probe, probe, login, save, check])
+    #expect(vault.calls.last { $0.method == probe }?.params["trustedKey"] == nil)
+    #expect(add.target == nil)
+    #expect(notified)
   }
 
   @Test(arguments: [SshProbeStatus.verified, .gitOnly])

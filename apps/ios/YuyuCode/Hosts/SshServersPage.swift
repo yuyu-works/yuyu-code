@@ -522,7 +522,9 @@ private struct SshAddDrawer: View {
       }
     }
     .drawerHeight(.full)
-    .onDisappear { if addition.phase.busy { addition.cancel() } }
+    .onDisappear {
+      if addition.phase.busy || addition.target != nil { addition.cancel() }
+    }
     .onChange(of: addition.phase) { if addition.phase == .saved { putAway() } }
     .onChange(of: app.section) { if way == .typed { putAway() } }
     .onChange(of: app.paths[.home]?.last) { if way == .typed { putAway() } }
