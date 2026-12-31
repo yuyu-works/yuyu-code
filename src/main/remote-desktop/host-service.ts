@@ -43,7 +43,6 @@ import {
   type ComputerScreenCall,
 } from '@shared/computer-screen'
 import type {
-  ComputerAct,
   ComputerScreenToolName,
   ComputerUseSettings,
   RemoteComputerCallResult,
@@ -140,8 +139,12 @@ import {
   invalidateCachedConfig,
   updateDisplayConfig,
   viewerStats,
+  type AgentOpenOutcome,
+  type AgentVisionSession,
   type ClientPortEntry,
+  type InFlightAgentOpen,
   type RemoteDesktopCaller,
+  type VideoAckMetrics,
   type ViewerRecord,
 } from './host-viewer'
 
@@ -149,39 +152,6 @@ export type { RemoteDesktopCaller } from './host-viewer'
 export type { RemoteDesktopHostServiceDeps } from './host-system'
 export type { RemoteDesktopLanePortMessage } from './lane-port'
 
-interface VideoAckMetrics {
-  recvAtUs?: number
-  bytes?: number
-  decodeMs?: number
-}
-
-interface AgentVisionSession {
-  readonly key: string
-  readonly deviceId: string
-  readonly sourceSessionId: string
-  readonly viewerId: string
-  readonly agentId: string
-  readonly agentName: string
-  readonly sourceHostName: string
-  readonly sessionTitle: string
-  lastAction: 'read' | 'act' | null
-  lastAct: ComputerAct | null
-  actSeq: number
-  idleTimer: ReturnType<typeof setTimeout> | null
-  readonly picture: AgentPicture
-}
-
-type AgentOpenOutcome =
-  | { ok: true; session: AgentVisionSession; viewer: ViewerRecord }
-  | { ok: false; failure: RemoteComputerCallResult }
-
-interface InFlightAgentOpen {
-  readonly key: string
-  readonly deviceId: string
-  readonly sourceSessionId: string
-  aborted: 'stopped' | 'released' | 'disconnected' | 'disabled' | null
-  promise: Promise<AgentOpenOutcome>
-}
 const DEFAULT_AGENT_IDLE_RELEASE_MS = 2 * 60_000
 const MAX_AGENT_SNAPSHOT_BYTES = 3_145_728
 const DEFAULT_MAC_WAKE_RETRY_DELAYS_MS: readonly number[] = [150, 250, 400, 500, 600, 700]
