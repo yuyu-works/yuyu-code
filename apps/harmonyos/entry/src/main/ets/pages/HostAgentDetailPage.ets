@@ -59,6 +59,7 @@ import { AgentKeySheet, HarnessLogSheet, retryAgentTask } from '../components/Ag
 import { AgentCompactCard, AgentSwitch } from '../components/AgentSettingsControls';
 import { CodexDeviceSignInSheet } from '../components/CodexDeviceSignInSheet';
 import { YuyuIcon } from '../components/YuyuIcon';
+import { ProviderMark } from '../components/ProviderMark';
 import { PageTitleBar } from '../components/PageTitleBar';
 import { showAppToast, toastFailure } from '../components/ToastOverlay';
 import { TurnDots } from '../components/TurnDots';
@@ -1236,6 +1237,7 @@ export struct HostAgentDetailPage {
                     Column() {
                       if (idx > 0) Divider().color(this.palette.lineSubtle).margin({ left: 14 });
                       Row({ space: 8 }) {
+                        ProviderMark({ palette: this.palette, name: prov.name, presetId: prov.id })
                         Column({ space: 2 }) {
                           Text(prov.name).fontSize(scaledFont(14.5, this.store.textSizeIndex)).fontWeight(FontWeight.Medium).fontColor(this.palette.ink);
                           Text(prov.connected
@@ -1262,7 +1264,7 @@ export struct HostAgentDetailPage {
                       }
                       .padding({ left: 14, right: 14, top: 11, bottom: 11 }).width('100%');
                     }
-                  }, (prov: AgentProviderInfo): string => `${prov.id}:${prov.connected}:${this.providerTakesKey(prov)}:${this.providerNeedsSignIn(prov)}`);
+                  }, (prov: AgentProviderInfo): string => `${prov.id}:${prov.name}:${prov.connected}:${this.providerTakesKey(prov)}:${this.providerNeedsSignIn(prov)}`);
                 }
                 .borderRadius(14).backgroundColor(this.palette.card)
                 .border({ width: 0.5, color: this.palette.line }).width('100%');

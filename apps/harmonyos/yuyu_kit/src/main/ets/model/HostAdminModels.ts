@@ -1864,6 +1864,9 @@ export interface ProviderPreset {
   id: string;
   name: string;
   zhName?: string;
+  icon?: string;
+  consoleName?: string;
+  zhConsoleName?: string;
   category: ProviderCategory;
   website?: string;
   apiKeyUrl?: string;
@@ -1879,8 +1882,30 @@ export interface ProviderPreset {
   wire?: Object;
 }
 
+/** Only catalog entries are localized. A saved provider's name belongs to its owner. */
+export function presetDisplayName(preset: ProviderPreset, language: string): string {
+  return language === 'zh-CN' && preset.zhName ? preset.zhName : preset.name;
+}
+
+export function presetDescription(preset: ProviderPreset, language: string): string | undefined {
+  return language === 'zh-CN' && preset.zhDescription ? preset.zhDescription : preset.description;
+}
+
+export function presetConsoleName(preset: ProviderPreset, language: string): string {
+  if (language === 'zh-CN') return preset.zhConsoleName || preset.zhName || preset.name;
+  return preset.consoleName || preset.name;
+}
+
+export function consoleInText(name: string, language: string): string {
+  if (language !== 'zh-CN') return name;
+  const left = /^[A-Za-z0-9]/.test(name) ? ' ' : '';
+  const right = /[A-Za-z0-9]$/.test(name) ? ' ' : '';
+  return left + name + right;
+}
+
 export interface HostModelProvider {
   id: string;
+  icon?: string;
   name: string;
   presetId?: string;
   category: ProviderCategory;

@@ -1974,6 +1974,116 @@
         }
       }
     },
+    "The jump host’s key has changed. Check its fingerprint first.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跳板机的主机密钥已变化，请先核对跳板机的指纹。"
+          }
+        }
+      }
+    },
+    "Check and trust the jump host’s fingerprint first.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先核对并信任跳板机的指纹。"
+          }
+        }
+      }
+    },
+    "Couldn’t connect through the jump host. Check its connection first.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法通过跳板机连接，请先检查跳板机的连接。"
+          }
+        }
+      }
+    },
+    "The computer doesn’t trust this host key. Check the server’s fingerprint.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑不信任这枚主机密钥，请核对服务器指纹。"
+          }
+        }
+      }
+    },
+    "The computer couldn’t read its known hosts file.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑无法读取已知主机文件。"
+          }
+        }
+      }
+    },
+    "The computer couldn’t read the SSH key file.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑无法读取 SSH 密钥文件。"
+          }
+        }
+      }
+    },
+    "The SSH agent isn’t available on the computer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑上的 SSH 代理不可用。"
+          }
+        }
+      }
+    },
+    "Check SSH servers and sign-ins on %@. The save wasn’t confirmed.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没收到保存确认，请检查 %@ 上的 SSH 服务器和登录凭据。"
+          }
+        }
+      }
+    },
+    "The server wasn’t saved. The sign-in may still be on %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器没存成，登录凭据可能还留在 %@ 上。"
+          }
+        }
+      }
+    },
+    "Server saved on %@. Check its fingerprint before connecting.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器已保存到 %@。连接前请核对指纹。"
+          }
+        }
+      }
+    },
     "Couldn’t save on %@.": {
       "extractionState": "manual",
       "localizations": {
@@ -7764,6 +7874,18 @@
           "stringUnit": {
             "state": "translated",
             "value": "请在电脑上获取新的配对码。核对电脑和账号后，再批准新的登录申请。"
+          }
+        }
+      }
+    },
+    "Get an API key from %@": {
+      "comment": "The console name includes any spaces needed in Chinese.",
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "去%@获取 API 密钥"
           }
         }
       }
