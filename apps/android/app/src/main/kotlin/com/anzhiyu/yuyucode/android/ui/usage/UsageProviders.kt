@@ -27,7 +27,6 @@ import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostUiState
-import com.anzhiyu.yuyucode.android.app.balanceRequestKey
 import com.anzhiyu.yuyucode.android.app.CountForms
 import com.anzhiyu.yuyucode.android.theme.*
 import com.anzhiyu.yuyucode.android.ui.common.*
@@ -126,11 +125,17 @@ internal suspend fun refreshUsageBalances(
 
 // A row can leave composition while the page is still waiting for this same request.
 internal fun balanceRetry(
-    pageScope: CoroutineScope, read: suspend (BalanceSource) -> HostProviderBalance?, onFailure: (String) -> Unit,
+    pageScope: CoroutineScope, retrying: MutableSet<String>,
+    read: suspend (BalanceSource) -> HostProviderBalance?, onFailure: (String) -> Unit,
 ): (BalanceSource) -> Unit = { target ->
     pageScope.launch {
-        val reading = read(target)
-        if (reading == null || !reading.error.isNullOrEmpty()) onFailure(target.provider.name)
+        if (!retrying.add(target.key)) return@launch
+        try {
+            val reading = read(target)
+            if (reading == null || !reading.error.isNullOrEmpty()) onFailure(target.provider.name)
+        } finally {
+            retrying.remove(target.key)
+        }
     }
 }
 
@@ -341,7 +346,7 @@ private fun BalanceCard(
 
 internal fun LazyListScope.balances(
     app: AppModel, data: UsageProviders, only: Boolean, snapshot: UsagePageSnapshot?, columns: Int,
-    navigate: (AppRoute) -> Unit, retry: (BalanceSource) -> Unit, showUsage: () -> Unit,
+    navigate: (AppRoute) -> Unit, retrying: Set<String>, retry: (BalanceSource) -> Unit, showUsage: () -> Unit,
 ) {
     if (data.rows.isEmpty()) return
     if (!only) item("balance-title") {
@@ -380,10 +385,7 @@ internal fun LazyListScope.balances(
                 val row = data.rows.getValue(key)
                 val tile = if (columns == 1) Modifier.weight(1f) else Modifier.weight(1f).fillMaxHeight()
                 val target = row.target
-                val host = app.hostById(target.hostId)
-                val requestKey = remember(target.provider) { target.provider.balanceRequestKey }
-                val loading = host?.balanceRequests?.inFlight?.collectSliceAsState(requestKey) { requestKey in it }?.value == true
-                BalanceCard(row, tile, loading, { edit(row) }, { scope.launch { website(row, context) } }) {
+                BalanceCard(row, tile, target.key in retrying, { edit(row) }, { scope.launch { website(row, context) } }) {
                     retry(target)
                 }
             }

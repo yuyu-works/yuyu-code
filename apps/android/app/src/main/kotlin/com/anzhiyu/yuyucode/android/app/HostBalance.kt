@@ -2,84 +2,54 @@ package com.anzhiyu.yuyucode.android.app
 
 import com.anzhiyu.yuyucode.kit.model.HostModelProvider
 import com.anzhiyu.yuyucode.kit.model.HostProviderBalance
-import com.anzhiyu.yuyucode.kit.model.ProviderStatus
 import com.anzhiyu.yuyucode.kit.model.refreshedBalance
-import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.withTimeoutOrNull
 
-// The provider id and configuration identify the request. Readings and health checks can change in flight.
-internal val HostModelProvider.balanceRequestKey get() = copy(status = ProviderStatus(), balance = null)
-
-// Each computer owns its requests. Card retries and page refreshes await the same reply.
-internal class BalanceRequests(
-    private val state: MutableStateFlow<HostUiState>, private val active: () -> Boolean = { true },
-) {
-    private val pending = MutableStateFlow<Map<HostModelProvider, CompletableDeferred<HostProviderBalance?>>>(emptyMap())
-    val inFlight = pending.asStateFlow()
-
-    suspend fun refresh(
-        provider: HostModelProvider, epoch: Long? = state.value.onlineEpoch, read: suspend () -> HostProviderBalance?,
-    ): HostProviderBalance? {
-        if (epoch == null || state.value.onlineEpoch != epoch) return null
-        val key = provider.balanceRequestKey
-        val cached = state.value.providers.firstOrNull { it.id == provider.id && it.balanceRequestKey == key }
-        val own = CompletableDeferred<HostProviderBalance?>()
-        val request = pending.updateAndGet { if (key in it) it else it + (key to own) }.getValue(key)
-        if (request !== own) return request.await()
-        var result: HostProviderBalance? = null
-        try {
-            result = readAndApply(cached ?: provider, cached != null, epoch, read)
-            return result
-        } finally {
-            pending.update { it - key }
-            own.complete(result)
-        }
+internal suspend fun MutableStateFlow<HostUiState>.refreshUsageBalance(
+    provider: HostModelProvider, epoch: Long? = value.onlineEpoch, active: () -> Boolean = { true },
+    read: suspend () -> HostProviderBalance?,
+): HostProviderBalance? {
+    if (epoch == null || value.onlineEpoch != epoch) return null
+    val answer = try {
+        withTimeoutOrNull(30_000L) { read() }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
     }
-
-    private suspend fun readAndApply(
-        current: HostModelProvider, cached: Boolean, epoch: Long, read: suspend () -> HostProviderBalance?,
-    ): HostProviderBalance? {
-        val answer = try {
-            withTimeoutOrNull(30_000L) { read() }
-        } catch (_: Exception) {
-            null
-        }
-        currentCoroutineContext().ensureActive()
-        val result = refreshedBalance(answer, current.balance)
-        val reading = result.copy(phoneRefreshFailed = !result.error.isNullOrEmpty())
-        while (active()) {
-            val snapshot = state.value
-            if (snapshot.onlineEpoch != epoch) return null
-            if (!cached) return reading
-            val index = snapshot.providers.indexOfFirst { it.id == current.id }
-            val latest = snapshot.providers.getOrNull(index) ?: return null
-            // Auto detection can publish both the resolved reader and its result before replying.
-            if (latest.balance == result) return result
-            if (latest.balanceRequestKey != current.balanceRequestKey || latest.balance != current.balance) return null
-            val updated = snapshot.providers.toMutableList()
-            updated[index] = latest.copy(balance = reading)
-            if (state.compareAndSet(snapshot, snapshot.copy(providers = updated))) return reading
-        }
-        return null
+    currentCoroutineContext().ensureActive()
+    if (!active() || value.onlineEpoch != epoch) return null
+    val reading = refreshedBalance(answer, provider.balance)
+    // A push, another read or an edit may already have replaced the original provider.
+    val latest = updateAndGet { state ->
+        val index = state.providers.indexOf(provider)
+        if (index < 0 || state.onlineEpoch != epoch) return@updateAndGet state
+        val providers = state.providers.toMutableList()
+        providers[index] = provider.copy(balance = reading.copy(phoneRefreshFailed = !reading.error.isNullOrEmpty()))
+        state.copy(providers = providers)
     }
+    return reading.takeIf { latest.onlineEpoch == epoch }
 }
 
-// A list read after a timeout can repeat the last successful value. A status check alone
-// does not change the provider, but a new reading or an edit must supersede the failure.
-internal fun HostModelProvider.retainingBalanceFailure(previous: HostModelProvider?): HostModelProvider {
+private fun HostModelProvider.sameConfiguration(other: HostModelProvider) =
+    copy(balance = other.balance, status = other.status) == other
+
+// A list fetched alongside a refresh can arrive after the more recent balance.
+internal fun HostModelProvider.mergingBalance(previous: HostModelProvider?): HostModelProvider {
     val old = previous?.balance ?: return this
     val next = balance ?: return this
-    if (!old.phoneRefreshFailed || next.fetchedAt != old.fetchedAt || previous.balanceRequestKey != balanceRequestKey) return this
+    if (!sameConfiguration(previous)) return this
+    if (old.fetchedAt > next.fetchedAt) return copy(balance = old)
+    if (old.fetchedAt != next.fetchedAt || !old.phoneRefreshFailed) return this
     return copy(balance = next.copy(error = next.error?.takeIf { it.isNotEmpty() } ?: old.error, phoneRefreshFailed = true))
 }
 
-internal fun List<HostModelProvider>.retainingBalanceFailures(previous: List<HostModelProvider>): List<HostModelProvider> {
-    val failed = previous.filter { it.balance?.phoneRefreshFailed == true }.associateBy { it.id }
-    return if (failed.isEmpty()) this else map { it.retainingBalanceFailure(failed[it.id]) }
+internal fun List<HostModelProvider>.mergingBalances(previous: List<HostModelProvider>): List<HostModelProvider> {
+    val byId = previous.associateBy { it.id }
+    return map { it.mergingBalance(byId[it.id]) }
 }
