@@ -200,3 +200,39 @@ describe.each(['v1', 'v2'] as const)('a session over ACP %s', (version) => {
     },
   )
 })
+
+it('keeps the bridge on both attempts to recover a Doubao permission mode', async () => {
+  const asked: number[] = []
+  const app = v1
+    .agent({ name: 'doubao' })
+    .onRequest(v1.methods.agent.initialize, () => ({
+      protocolVersion: 1,
+      agentCapabilities: { loadSession: true },
+    }))
+    .onRequest(v1.methods.agent.session.load, ({ params }) => {
+      asked.push(params.mcpServers.length)
+      if (asked.length === 1)
+        throw new v1.RequestError(-32602, 'This permission mode is unavailable.')
+      return {
+        modes: {
+          currentModeId: 'default',
+          availableModes: [{ id: 'default', name: 'Always ask' }],
+        },
+      }
+    })
+  const connection = AcpConnection.connect(inProcessTransport(app), {
+    agentId: 'doubao',
+    account: () => {},
+    traffic: () => {},
+    ignored: () => {},
+    log: () => {},
+  })
+  try {
+    await connection.initialize('0.0.0-test')
+    await connection.loadSession('kept', '/repo', { mcpServers: [OWN] })
+    expect(asked).toEqual([1, 1])
+    expect(connection.refusesOwnBridge).toBe(false)
+  } finally {
+    connection.close()
+  }
+})

@@ -699,8 +699,9 @@ import type {
   ToolStopResult,
   ToolSwitchAgentParams,
 } from './session-tools/types'
+import { DoubaoModeRefused, keepDoubaoMode, doubaoNotice } from './acp/doubao-mode'
 import { resumeFailure, sessionGone, type ResumeFailure } from './resume-failure'
-import { loadSessionQuietly, resumeOrAgyLoad } from './sessions/quiet-load'
+import { loadSessionQuietly, resumeOrAgyLoad, type FailedResume } from './sessions/quiet-load'
 import { classifySessionFailure } from './session-failure'
 import {
   defaultMode,
@@ -1109,6 +1110,7 @@ import {
   providerKeyNotice,
   startedOver,
   sessionGoneNotice,
+  historyUnavailableNotice,
   RESUMES_AT_PROMPT,
 } from './sessions/notices'
 import { Drawings } from './sessions/drawings'
@@ -21038,6 +21040,7 @@ export class SessionManager {
         : {}),
       ...(resumeFullAccess ? { fullAccess: true } : {}),
       ...(reconnectInitialMode !== undefined ? { initialMode: reconnectInitialMode } : {}),
+      ...(harnessOf(live.record.agentId) === 'doubao' ? { initialMode: resumeMode } : {}),
       ...(afterCleanIdleRelease ? { afterCleanIdleRelease: true } : {}),
       ...(isOmp
         ? {
@@ -21063,6 +21066,7 @@ export class SessionManager {
     let modelLevels: Record<string, ConfigOption | null> | undefined
     let modelSpeeds: Record<string, ConfigOption | null> | undefined
     let modelFallback: SessionSetup['modelFallback']
+    let doubaoModeFallback: string | undefined
     let resumed = false
     let renewed = false
     if (acpSessionId === '') {
@@ -21098,6 +21102,7 @@ export class SessionManager {
         )
       try {
         const setup = await runLoadOrResume(attach)
+        doubaoModeFallback = setup.doubaoModeFallback
         config = setup.config
         modelLevels = setup.modelLevels
         modelSpeeds = setup.modelSpeeds
@@ -21369,22 +21374,29 @@ export class SessionManager {
           const piResumeExited =
             harnessOf(live.record.agentId) === 'pi' && isPiResumeStartExit(error)
           if (
-            canRenewEmpty &&
+            (canRenewEmpty || error instanceof DoubaoModeRefused) &&
             (moved ? moved === 'missing' : this.isGone(live, error) || piResumeExited) &&
             checked === error
           ) {
             let freshAttach: SessionOptions | undefined
             try {
               connection.unregister(acpSessionId, live.target)
-              live.partial = false
-              freshAttach = await this.freshAttachForRenew(live, runtime, attach, {
-                preservePromptPrefix: piResumeExited,
-              })
-              const renewedSetup = await this.renew(live, connection, freshAttach, runtime)
+              if (canRenewEmpty) live.partial = false
+              let renewedSetup: SessionSetup
+              if (error instanceof DoubaoModeRefused) {
+                const failed = { live, connection, attach, runtime, error, moved }
+                renewedSetup = await this.renewGone({ ...failed, resolvedCwd: projectPath })
+                doubaoModeFallback = renewedSetup.doubaoModeFallback
+              } else {
+                freshAttach = await this.freshAttachForRenew(live, runtime, attach, {
+                  preservePromptPrefix: piResumeExited,
+                })
+                renewedSetup = await this.renew(live, connection, freshAttach, runtime)
+                this.adoptBridgeLease(live, freshAttach.providerLaunch)
+              }
               config = renewedSetup.config
               modelLevels = renewedSetup.modelLevels
               modelSpeeds = renewedSetup.modelSpeeds
-              this.adoptBridgeLease(live, freshAttach.providerLaunch)
               this.attach(live, connection)
               renewed = true
             } catch (renewError) {
@@ -21427,6 +21439,7 @@ export class SessionManager {
         takeover,
         carry,
         resumed,
+        doubaoModeFallback,
         gone,
       })
       if (gone()) return
@@ -21460,29 +21473,7 @@ export class SessionManager {
         await this.reconcileInterruptedTurn(live, connection)
       }
       if (live.thread.order.length === 0 && !isExternalAgent(live.record.agentId)) {
-        this.emit(live, [
-          {
-            op: 'entry.add',
-            entry: {
-              kind: 'notice',
-              id: this.nextId(live),
-              severity: 'info',
-              titleTemplate: template('notice.historyUnavailable.title'),
-              title: t('notice.historyUnavailable.title'),
-              descriptionTemplate: template('notice.historyUnavailable.description', {
-                agent: this.deps.agents.name(live.record.agentId),
-              }),
-              description: t('notice.historyUnavailable.description', {
-                agent: this.deps.agents.name(live.record.agentId),
-              }),
-              noticeCopy: {
-                kind: 'history_unavailable',
-                agent: this.deps.agents.name(live.record.agentId),
-              },
-              after: agentEntryBefore(live.thread),
-            },
-          },
-        ])
+        this.emitNotice(live, historyUnavailableNotice(this.deps.agents.name(live.record.agentId)))
       }
       await this.reconcileOrphanedSubagents(live, connection, { attachLive: true })
     } else if (renewed && live.unloadedStored && live.thread.order.length === 0) {
@@ -21492,6 +21483,7 @@ export class SessionManager {
     live.failure = null
     if (!live.record.provider) this.deps.agents.signedIn(live.record.agentId)
     this.update(live, { status: 'ready', error: null })
+    if (doubaoModeFallback) this.emitNotice(live, doubaoNotice(doubaoModeFallback, config, resumed))
     if (modelFallback) {
       this.emitModelFallbackNotice(live, modelFallback, config)
     }
@@ -25486,6 +25478,7 @@ export class SessionManager {
     let modelSpeeds: Record<string, ConfigOption | null> | undefined
     let modelFallback: SessionSetup['modelFallback']
     let version: string | undefined
+    let doubaoModeFallback: string | undefined
     let resumed = false
     const afterCleanIdleRelease = this.cleanIdleReleased.delete(live.id)
     const resolveAttachInitialMode = async (
@@ -25826,9 +25819,11 @@ export class SessionManager {
       }
       if (ompFallbackModel) attach = { ...attach, fallbackModel: ompFallbackModel }
       if (options?.signal) attach = { ...attach, signal: options.signal }
+      if (harnessOf(record.agentId) === 'doubao') attach.initialMode = resumeMode
       try {
         if (live.startOver) throw startedOver(record.acpSessionId)
         const loaded = await this.loadQuietly(live, connection, attach)
+        doubaoModeFallback = loaded.doubaoModeFallback
         if (isOmp && loaded.modelFallback?.detached) {
           attach.providerLaunch?.bridgeLease?.release()
           const recoveredOmp = await this.recoverOmpAttachModelRestore({
@@ -25874,7 +25869,7 @@ export class SessionManager {
         if (options?.signal?.aborted) throw error
         const moved = this.movedResume(live, error)
         const missingOmpModel = isOmp && !moved ? parseOmpModelRestoreError(error) : null
-        if (takeover && (!moved || moved === 'missing')) {
+        if (takeover && !(error instanceof DoubaoModeRefused) && (!moved || moved === 'missing')) {
           config = (await renewCarry(attach, missingOmpModel)).config
         } else if (missingOmpModel) {
           const recoveredOmp = await this.recoverOmpAttachModelRestore({
@@ -25926,6 +25921,7 @@ export class SessionManager {
               { live, connection, attach, runtime, resolvedCwd, error, moved },
               options?.recoverMissingHistory,
             )
+            doubaoModeFallback = renewedSetup.doubaoModeFallback
             config = renewedSetup.config
             modelLevels = renewedSetup.modelLevels
             modelSpeeds = renewedSetup.modelSpeeds
@@ -25951,6 +25947,7 @@ export class SessionManager {
       takeover,
       carry: record.carry,
       resumed,
+      doubaoModeFallback,
       targetMode,
       gone: () => gone() || aborted(),
     })
@@ -25975,6 +25972,7 @@ export class SessionManager {
     this.checkRewind(live, connection)
     this.opened(live, config, modelLevels, modelSpeeds)
     void this.mappedCwd.maybeEmitClaudeUncNotice(live)
+    if (doubaoModeFallback) this.emitNotice(live, doubaoNotice(doubaoModeFallback, config, resumed))
     if (modelFallback && !modelFallback.detached) {
       this.emitModelFallbackNotice(
         live,
@@ -26545,6 +26543,7 @@ export class SessionManager {
       takeover: boolean
       carry: PendingCarry | undefined
       resumed: boolean
+      doubaoModeFallback?: string
       targetMode?: string
       gone: () => boolean
     },
@@ -26700,6 +26699,7 @@ export class SessionManager {
     if (!takeover && !useRecordFallback) {
       resolveRestoredModelValues(baseWanted, config, values)
     }
+    if (options.doubaoModeFallback) keepDoubaoMode(config, values, record.config)
     const refused = new Map<string, string>()
     if (Object.keys(values).length > 0) {
       config = await this.applyStartOptions(live, connection, values, {
@@ -26773,6 +26773,8 @@ export class SessionManager {
       wanted = restoredOptions(values, config, initialConfig, cached)
     }
     if (!gone() && !connection.isClosed) finishFirstStart(live, config, values, wanted)
+    if (options.doubaoModeFallback)
+      wanted = wanted.filter((o) => o.category !== 'mode' && o.id !== '_permissions')
     return { config, wanted }
   }
 
@@ -26825,18 +26827,7 @@ export class SessionManager {
    * conversation Kettu saved along, and the thread says so. The old session stays the record's
    * until the new one is open.
    */
-  private async renewGone(
-    failed: {
-      live: Live
-      connection: AgentConnection
-      attach: SessionOptions
-      runtime: AgentRuntime
-      resolvedCwd: string | undefined
-      error: unknown
-      moved: ResumeFailure | null
-    },
-    recoverHistory = true,
-  ): Promise<Awaited<ReturnType<SessionManager['renew']>>> {
+  private async renewGone(failed: FailedResume, recoverHistory = true): Promise<SessionSetup> {
     const { live, connection, attach, runtime, resolvedCwd, error, moved } = failed
     const { record } = live
     const checked = live.startOver ? error : this.otherConfig(live, error)
@@ -26844,12 +26835,14 @@ export class SessionManager {
     const unanswered = this.hasNeverAnswered(live)
     if (!unanswered && !recoverHistory) throw error
     const said = moved === null && resumeFailure(record.agentId, record.acpSessionId, error)
+    const refused = error instanceof DoubaoModeRefused ? error : undefined
+    if (refused) this.deps.mcp?.detached(live.id)
     const freshAttach = await this.freshAttachForRenew(live, runtime, attach, {
       preservePromptPrefix: moved !== null,
     })
-    let setup: Awaited<ReturnType<SessionManager['renew']>>
+    let setup: SessionSetup
     try {
-      setup = await this.renew(live, connection, freshAttach, runtime, resolvedCwd)
+      setup = await this.renew(live, connection, freshAttach, runtime, resolvedCwd, false, refused)
     } catch (renewErr) {
       freshAttach.providerLaunch?.bridgeLease?.release()
       throw renewErr
@@ -26862,13 +26855,11 @@ export class SessionManager {
       'warn',
       `Session ${live.id} (${record.agentId}): history missing on resume; renewed with carried context`,
     )
-    if (said === 'missing') {
-      const notice = sessionGoneNotice(this.deps.agents.name(record.agentId))
-      const after = agentEntryBefore(live.thread)
-      this.emit(live, [
-        { op: 'entry.add', entry: { kind: 'notice', id: this.nextId(live), ...notice, after } },
-      ])
-    }
+    if (said === 'missing' && !refused)
+      this.emitNotice(live, {
+        kind: 'notice',
+        ...sessionGoneNotice(this.deps.agents.name(record.agentId)),
+      })
     return setup
   }
 
@@ -27359,6 +27350,7 @@ export class SessionManager {
     runtime?: AgentRuntime | null,
     cwd?: string,
     restartCarry = false,
+    refusedMode?: DoubaoModeRefused,
   ): Promise<SessionSetup> {
     const canonicalCwd = cwd ?? (await this.cwdOf(live))
     if (attach.providerLaunch?.codexThreadConfig && !restartCarry) {
@@ -27369,6 +27361,10 @@ export class SessionManager {
     // until all fallible bookkeeping has completed.
     try {
       attach.signal?.throwIfAborted()
+      if (refusedMode)
+        setup.config = await refusedMode.useSafeMode(setup.config, (mode) =>
+          connection.setMode(setup.sessionId, mode),
+        )
       const pinned = await this.codexProviderFromSetup(live.record, setup)
       attach.signal?.throwIfAborted()
       const next = { ...live.record, acpSessionId: setup.sessionId }
@@ -27401,6 +27397,7 @@ export class SessionManager {
     this.syncInitialUpstreamTitle(live, { includeAgent: true })
     return {
       config: setup.config,
+      ...(refusedMode ? { doubaoModeFallback: refusedMode.message } : {}),
       ...(setup.modelProvider ? { modelProvider: setup.modelProvider } : {}),
       ...(setup.modelLevels ? { modelLevels: setup.modelLevels } : {}),
       ...(setup.modelSpeeds ? { modelSpeeds: setup.modelSpeeds } : {}),
@@ -48665,6 +48662,7 @@ export class SessionManager {
           if (!this.deps.agents.has(agentId) || this.deps.agents.isDisabled?.(agentId)) continue
           try {
             const runtime = await this.deps.agents.ensureReady(agentId)
+            runtime.connection.keptOpen?.forget?.(acpSessionId)
             if (runtime.init.capabilities.deleteSession) {
               const list = deletingByItem.get(item.id) ?? []
               list.push({ item, agentId, acpSessionId, runtime })

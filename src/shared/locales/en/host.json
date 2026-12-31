@@ -1457,6 +1457,11 @@
     }
   },
   "doubao": {
+    "openElsewhere": "This Doubao CLI conversation is already open elsewhere. Close it there and try again.",
+    "modeUnavailable": "Doubao CLI can no longer use the “{{mode}}” permission mode.",
+    "savedModeUnavailable": "Doubao CLI can no longer use this conversation’s saved permission mode.",
+    "reopened": "The conversation is now using “{{mode}}”.",
+    "continued": "Doubao CLI couldn’t reopen this conversation. Your messages are still here. We’ve started a new conversation in “{{mode}}” mode with the earlier context.",
     "auth": {
       "login": "Sign in with a Doubao account",
       "loginDescription": "Runs `doubao login` in a terminal to scan the QR code"
