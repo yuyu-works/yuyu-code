@@ -3,7 +3,7 @@ import { dayOf, dayStarts, firstDayOfWeek, rangeOf } from '@renderer/features/us
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, expect, it } from 'vitest'
 import UsagePage from '@renderer/features/usage/usage-page'
-import { applyLanguage, currentLocale } from '@renderer/lib/i18n'
+import { applyLanguage, currentLocale, i18n } from '@renderer/lib/i18n'
 import { useHostsStore } from '@renderer/stores/hosts'
 import {
   followUsageHosts,
@@ -138,3 +138,47 @@ it.each([null, 'studio'])('blocks export until a fresh reply for %s', (hostFilte
     useUsageStore.setState(saved, true)
   }
 })
+
+it.each([null, 0, 71])(
+  'keeps the offline notice and source picker for a reading of %s',
+  (tokens) => {
+    seedStores()
+    applyLanguage('zh-CN')
+    const saved = useUsageStore.getState()
+    const hosts = useHostsStore.getState()
+    const { filters, page } = reading()
+    studio('online')
+    page.key = 'studio'
+    page.starts = dayStarts(rangeOf({ kind: '30' }, page.today, null))
+    page.summary.first = tokens ? page.today : null
+    page.summary.days = tokens ? [{ ...NO_USAGE, day: 29, agentId: 'codex', input: tokens }] : []
+    page.byHost.summaries = new Map([['studio', page.summary]])
+    useUsageStore.setState({
+      view: 'usage',
+      filters,
+      hostFilter: 'studio',
+      page: tokens === null ? null : page,
+      preview: null,
+      tile: null,
+    })
+    const stop = followUsageHosts()
+    try {
+      const { container } = render(<UsagePage />)
+      act(() => studio('offline'))
+      expect(container.querySelector('.k-u-tile__num > span')?.textContent).toBe(
+        String(tokens ?? '—'),
+      )
+      const notices = [...container.querySelectorAll('[role="status"]')]
+      expect(notices.some((notice) => notice.textContent?.includes('Studio'))).toBe(true)
+      const scope = i18n.t('usage:page.scope')
+      expect(
+        container.querySelector(`.k-u__top-end button[aria-label^="${scope}:"]`),
+      ).not.toBeNull()
+    } finally {
+      cleanup()
+      stop()
+      useHostsStore.setState(hosts, true)
+      useUsageStore.setState(saved, true)
+    }
+  },
+)

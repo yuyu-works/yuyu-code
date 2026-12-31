@@ -464,8 +464,8 @@ function Page() {
         </AwayContent>
       </>
     )
-  } else if (away && !page) {
-    panelBody = <HostAwayNotice host={awayHost} read={false} />
+  } else if (away && (!page || empty)) {
+    panelBody = <HostAwayNotice host={awayHost} read={!!page} />
   } else if (unavailable) {
     panelBody = (
       <>
@@ -510,7 +510,7 @@ function Page() {
     <div className="k-u__top-end">
       <ComputerPicker />
       {view === 'usage' && !usageBare && <AgentFilterControl cards={quota.cards} agents={agents} />}
-      {view === 'usage' && (!usageBare || (away && !page)) && <SourcePicker />}
+      {view === 'usage' && (!usageBare || away) && <SourcePicker />}
       {view === 'quota' ? (
         <QuotaRefreshControl
           balance={wallets.only}
