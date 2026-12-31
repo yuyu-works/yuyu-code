@@ -84,5 +84,9 @@ export function cjkSpaced(value: string): string {
 
 /** Lets a catalog write `{{name, cjkSpaced}}` for a name set between Chinese characters. */
 export function addLocaleFormats(instance: i18n): void {
-  instance.services.formatter?.add('cjkSpaced', (value) => cjkSpaced(String(value ?? '')))
+  const formatter = instance.services.formatter
+  formatter?.add('cjkSpaced', (value) => cjkSpaced(String(value ?? '')))
+  // When only one side touches prose, keep the other flush with punctuation or the line edge.
+  formatter?.add('cjkBefore', (value) => cjkSpaced(String(value ?? '')).trimEnd())
+  formatter?.add('cjkAfter', (value) => cjkSpaced(String(value ?? '')).trimStart())
 }

@@ -29,6 +29,9 @@ export type TeamFailure = Extract<TeamActionResult, { ok: false }>
 
 export function mapHttpError(err: TeamHttpError): TeamFailure {
   if (!err.fromServer) return { ok: false, code: 'network', message: err.message }
+  if (err.status === 429 && err.errorCode === 'rate_limited' && err.retryAfterMs) {
+    return { ok: false, code: 'rate_limited', retryAfterMs: err.retryAfterMs }
+  }
   if (err.errorCode === 'rekey_pending')
     return { ok: false, code: 'rekey_pending', message: err.message }
   if (err.errorCode === 'restore_replay_mode') {
@@ -56,7 +59,9 @@ export function mapHttpError(err: TeamHttpError): TeamFailure {
 /** For asking and approving, where the server counts devices and open requests. */
 export function mapDeviceError(err: TeamHttpError): TeamFailure {
   if (err.errorCode === 'quota_exceeded') return { ok: false, code: 'device_limit' }
-  if (err.errorCode === 'rate_limited') return { ok: false, code: 'too_many_requests' }
+  // The enrollment queue being full carries no retry time.
+  if (err.errorCode === 'rate_limited' && !err.retryAfterMs)
+    return { ok: false, code: 'too_many_requests' }
   return mapHttpError(err)
 }
 
@@ -78,7 +83,7 @@ export function mapQuotaError(err: TeamHttpError, full: TeamErrorCode): TeamFail
 /** The enrollment limit has its own device-specific message. */
 export function keyFailure(err: TeamHttpError): TeamFailure {
   if (isSignInOver(err)) return { ok: false, code: 'reauth_required' }
-  return err.status === 429 && err.errorCode === 'rate_limited'
+  return err.status === 429 && err.errorCode === 'rate_limited' && !err.retryAfterMs
     ? { ok: false, code: 'rate_limited', message: err.message }
     : mapHttpError(err)
 }
