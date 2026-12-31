@@ -206,7 +206,7 @@ import { MAX_TOOLS_OFF } from '@shared/mcp-insight'
 import { mcpProjectRevision, type McpSwitchEdit } from '@shared/mcp-server-edit'
 import { withParts } from '@shared/mcp-switch'
 import { PLUGIN_NAME, pluginItem } from '@shared/plugins'
-import { retainSkillFields, withProjects } from '@shared/project-scope'
+import { retainSkillFields, settledCopies, withProjects } from '@shared/project-scope'
 import { addressKey, isPort, MAX_OWN_ADDRESSES, parseDirectAddress } from '@shared/remote/address'
 import { checkListen, readListen } from '@shared/remote/listen'
 import type { DirectAddress } from '@shared/remote/protocol'
@@ -1834,6 +1834,7 @@ function parseMarketSkill(raw: unknown, path: string, strict: boolean): MarketSk
     'on',
     'projects',
     'copy',
+    'originKind',
   ]
   const extra = extraKey(raw, allowed, path, strict)
   if (extra) return extra
@@ -1891,6 +1892,9 @@ function parseMarketSkill(raw: unknown, path: string, strict: boolean): MarketSk
   const projects =
     raw.projects === undefined ? undefined : parseProjects(raw.projects, `${path}.projects`, strict)
   if (typeof projects === 'string') return projects
+  const kind = raw.originKind
+  const known = from === 'local' && (kind === 'folder' || kind === 'archive')
+  if (strict && kind !== undefined && !known) return `"${path}.originKind" is not a local import`
   // It names a folder on the host.
   const copied = from === 'local' && typeof copy === 'string' && SKILL_COPY.test(copy)
   if (copy !== undefined && !copied && strict) return `"${path}.copy" is not a skill's copy`
@@ -1906,6 +1910,7 @@ function parseMarketSkill(raw: unknown, path: string, strict: boolean): MarketSk
     on: on as boolean,
     ...(projects ? { projects } : {}),
     ...(copied ? { copy } : {}),
+    ...(known ? { originKind: kind } : {}),
   }
 }
 
@@ -2800,22 +2805,6 @@ function settledPluginItems<T extends MarketItem>(list: readonly T[], next: read
     const before = list.find((other) => other.id === item.id)
     if (!before) throw new SettingsError(t('settings.pluginItemAdded', { name: item.name }))
     return withProjects({ ...before, on: item.on, agents: item.agents }, item.projects ?? null)
-  })
-}
-
-/**
- * The skills a patch leaves, each kept one with the copy it had: a client may send an entry it read
- * before a sync, or leave out a field it does not know.
- */
-function settledCopies(list: readonly MarketSkill[], next: readonly MarketSkill[]): MarketSkill[] {
-  const before = new Map(list.map((skill) => [skill.id, skill]))
-  return next.map((skill) => {
-    const kept = before.get(skill.id)
-    if (!kept || kept.copy === skill.copy) return skill
-    const settled = { ...skill }
-    if (kept.copy === undefined) delete settled.copy
-    else settled.copy = kept.copy
-    return settled
   })
 }
 

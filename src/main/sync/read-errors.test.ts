@@ -340,9 +340,11 @@ describe('custom skills sync read error isolation (#12438)', () => {
     const local = () => a.settings.get().marketplace.skills.find((entry) => entry.id === own.id)
     expect(await readFile(notes, 'utf8')).toBe('updated elsewhere')
     expect(local()?.origin).toBe(own.origin)
+    expect(local()?.originKind).toBe('folder')
     await a.manager.rollback(backupCreated!.id)
     expect(await readFile(notes, 'utf8')).toBe('keep me')
     expect(local()?.origin).toBe(own.origin)
+    expect(local()?.originKind).toBe('folder')
   })
 
   it.each(['edited', 'unchanged'])(
@@ -461,6 +463,7 @@ describe('custom skills sync read error isolation (#12438)', () => {
       { relativePath: 'SKILL.md', content: await readFile(join(origin, 'SKILL.md'), 'utf8') },
     ]
     expect(portable.skills[`custom:${id}`]).toMatchObject({ files })
+    expect(portable.skills[`custom:${id}`]).not.toHaveProperty('originKind')
     await settle()
     expect((await b.readHostSnapshot()).customSkills[0]!.files).toEqual(files)
     expect(await state()).toEqual({ state: 'same' })

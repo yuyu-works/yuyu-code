@@ -90,6 +90,26 @@ export function retainSkillFields(
   })
 }
 
+/** A client can send an older copy or omit the import kind it never knew. */
+export function settledCopies(
+  list: readonly MarketSkill[],
+  next: readonly MarketSkill[],
+): MarketSkill[] {
+  const before = new Map(list.map((skill) => [skill.id, skill]))
+  return next.map((skill) => {
+    const kept = before.get(skill.id)
+    if (!kept) return skill
+    const settled = { ...skill }
+    if (kept.copy === undefined) delete settled.copy
+    else settled.copy = kept.copy
+    if (skill.origin === kept.origin && skill.source === kept.source) {
+      if (kept.originKind === undefined) delete settled.originKind
+      else settled.originKind = kept.originKind
+    }
+    return settled
+  })
+}
+
 /**
  * The choice of projects once `path` is turned on or off, null for every project:
  * - every project -> off: `except` this one

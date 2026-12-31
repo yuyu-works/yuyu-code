@@ -123,7 +123,7 @@ import {
   type SkillsCatalogFile,
 } from './skill-catalog-file'
 import { recoverSkillFolders, writeSyncedFiles } from './skill-folders'
-import { hasSourceDigest, matchesSyncedSource, saveSourceDigest, sourceState } from './skill-source'
+import { matchesSyncedSource, saveSourceDigest, sourceState } from './skill-source'
 import {
   SkillDownloads,
   copyFolder,
@@ -1220,7 +1220,7 @@ export class MarketSkillsService {
       const info = skillInfo(skillText(files), current.name)
       reloaded = { ...current, name: info.name, description: info.description }
     }
-    if (state === 'missing' || state === 'unknown' || current.copy !== undefined) {
+    if (state === 'missing' || current.copy !== undefined) {
       // Preserve the source record while offline and any copy in use by a session.
       await this.changeSkill(id, async () => save?.(reloaded))
       return reloaded
@@ -1271,7 +1271,6 @@ export class MarketSkillsService {
     try {
       const state = await sourceState(this.store, skill)
       if (state === 'none') return null
-      if (state === 'unknown' && !(await hasSourceDigest(this.managedSkillDir(skill)))) return null
       if (state !== 'there') return { state: 'missing' }
       const source = await this.readSource(skill)
       return { state: (await this.matches(skill, source)) ? 'same' : 'changed' }
@@ -1426,6 +1425,7 @@ export class MarketSkillsService {
         description: incoming.description,
         source: 'local',
         origin,
+        originKind: copy ? 'archive' : 'folder',
         version: null,
         agents: params.agents ?? existing.agents,
         on: true,
@@ -1453,6 +1453,7 @@ export class MarketSkillsService {
       description: incoming.description,
       source: 'local',
       origin,
+      originKind: copy ? 'archive' : 'folder',
       version: null,
       agents: params.agents ?? 'all',
       on: true,
@@ -2533,6 +2534,7 @@ export class MarketSkillsService {
       description: info.description,
       source: 'local',
       origin,
+      originKind: copy ? 'archive' : 'folder',
       version: null,
       agents: 'all',
       on: true,

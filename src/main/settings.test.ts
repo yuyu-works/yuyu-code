@@ -2345,6 +2345,17 @@ describe('the copy of a skill synced with its local folder', () => {
     validateSettingsPatch({ marketplace: { skillsEdit: { put: [item] } } })
   const base = mergeSettings(DEFAULT_SETTINGS, put({ ...skill, copy }), { copies: true })
 
+  it('retains the local origin kind across older clients and changes it on reinstall', () => {
+    const folder = { ...skill, originKind: 'folder' }
+    const installed = mergeSettings(DEFAULT_SETTINGS, put(folder), { copies: true })
+    const legacy = mergeSettings(installed, put(skill))
+    expect(legacy.marketplace.skills).toEqual([folder])
+    const archive = { ...skill, originKind: 'archive' }
+    expect(mergeSettings(legacy, put(archive), { copies: true }).marketplace.skills).toEqual([
+      archive,
+    ])
+  })
+
   it('changes for the skill service alone, whatever a client sends', () => {
     expect(base.marketplace.skills).toEqual([{ ...skill, copy }])
     // One client does not know the field, and one read the entry before the last sync.

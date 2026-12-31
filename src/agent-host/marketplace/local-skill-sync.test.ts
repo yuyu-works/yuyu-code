@@ -204,6 +204,28 @@ describe('a local skill updated by another computer', () => {
     },
   )
 
+  it.each(['alpha.zip', 'kit.ZIP/alpha'])(
+    'keeps a synced skill when a file takes the place of %s',
+    async (relative) => {
+      const service = makeService()
+      const folder = await put(path.join(root, relative), { 'SKILL.md': md('alpha') })
+      kept = [await service.add({ kind: 'local', path: folder })]
+      const drive = path.join(root, relative.split('/')[0]!)
+      await rename(drive, drive + '-away')
+      await writeFile(drive, 'placeholder')
+      await receive(service, 'Peer.', [{ relativePath: 'notes.txt', content: 'Only here' }])
+      expect.soft(await stateOf(service)).toEqual({ state: 'missing' })
+      await service.reloadSkill(kept[0]!.id, save)
+      await rm(drive)
+      await rename(drive + '-away', drive)
+      const next = makeService()
+      expect.soft(await syncOne(next)).toMatchObject({ status: 'same' })
+      expect.soft(await read(next)).toContain('Peer.')
+      expect(await read(next, 'notes.txt')).toBe('Only here')
+      expect(kept[0]).toMatchObject({ originKind: 'folder' })
+    },
+  )
+
   it.each(['missing', 'linked'])(
     'preserves pulled attachments when the managed SKILL.md is %s',
     async (damage) => {
@@ -330,7 +352,13 @@ describe('comparing a skill with its local source', () => {
     const base = { ...kept[0]!, agents: 'all' as const }
     kept = [
       ...kept,
-      { ...base, id: 'local:zip', name: 'zip', origin: path.join(root, 'gone.zip', 'zip') },
+      {
+        ...base,
+        id: 'local:zip',
+        name: 'zip',
+        originKind: 'archive',
+        origin: path.join(root, 'gone.zip', 'zip'),
+      },
       { ...base, id: 'local:own', name: 'own', origin: service.managedSkillDir(base) },
     ]
     await rename(folder, `${folder}-moved`)
