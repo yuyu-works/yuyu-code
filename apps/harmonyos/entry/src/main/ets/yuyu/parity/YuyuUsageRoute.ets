@@ -1,3 +1,6 @@
+import { openGuardedExternalLink } from '../../state/ExternalLinkGuard';
+import { listProviderPresets, refreshModelProviderBalance } from '../../state/ProvidersProtocol';
+import type { ProviderRow } from './ProviderBoard';
 import type { UsageDimension } from './UsageCharts';
 import { common } from '@kit.AbilityKit';
 import { i18n } from '@kit.LocalizationKit';
@@ -36,6 +39,7 @@ export struct YuyuUsageRoute {
   @ObjectLink @Watch('syncHosts') store: AppStore;
   @StorageProp(ACCOUNT_STATE_KEY) @Watch('syncHosts') account: AccountViewState = initialAccountState();
   @Prop @Watch('targetChanged') hostId: string = '';
+  @Prop quotaVisit: number = 0;
   @Prop openQuota: boolean = false;
   @Prop usageAgentId: string = '';
   @Prop providerCardId: string = '';
@@ -48,6 +52,8 @@ export struct YuyuUsageRoute {
   @Prop bottomInset: number = 0;
   onLeave: () => void = () => {};
   onOpenCard: (card: UsageLimitsCard) => void = () => {};
+  onProviders: (host: string) => void = () => {};
+  @State private balanceBusy: boolean = false;
   onOpenAgent: (hostId: string, agentId?: string) => void = () => {};
 
   @State private target: UsageTarget | null = null;
@@ -363,6 +369,60 @@ export struct YuyuUsageRoute {
     this.feed?.open(this.hosts.filter(h => !this.selected || h.id === this.selected), this.hosts);
   }
 
+  private availableProvider(item: ProviderRow): boolean {
+    return this.active() && this.current(item.host, this.epoch) && (!this.selected || this.selected === item.host) &&
+      this.store.providersForHost(item.host).some(p => p.id === item.key && p.enabled &&
+        (p.presetId ?? '') === item.preset && (p.balanceReader ?? '') === item.reader);
+  }
+
+  private async website(item: ProviderRow): Promise<void> {
+    if (!this.availableProvider(item)) return;
+    const epoch = this.epoch;
+    if (item.preset) {
+      try {
+        const presets = await listProviderPresets((method: string, params: Object | null) =>
+          this.read(item.host, method, params, epoch));
+        if (!this.current(item.host, epoch) || !this.availableProvider(item)) return;
+        const address = presets.find(p => p.id === item.preset)?.website;
+        if (address?.startsWith('https://')) {
+          openGuardedExternalLink(this.getUIContext().getHostContext() as common.UIAbilityContext,
+            address, this.language, { appLinkingOnly: false });
+          return;
+        }
+      } catch {
+        // Older computers may only have provider settings.
+      }
+    }
+    if (this.current(item.host, epoch) && this.availableProvider(item)) this.onProviders(item.host);
+  }
+
+  private async readBalances(rows: ProviderRow[]): Promise<void> {
+    if (this.balanceBusy || !rows.length) return;
+    const epoch = this.epoch;
+    this.balanceBusy = true;
+    const hosts = new Set<string>();
+    let failed = false;
+    try {
+      for (const item of rows) {
+        if (!item.reader || !item.online || !this.current(item.host, epoch) || !this.availableProvider(item)) continue;
+        try {
+          const result = await refreshModelProviderBalance((method: string, params: Object | null) =>
+            this.read(item.host, method, params, epoch), item.key);
+          if (!result) failed = true;
+          hosts.add(item.host);
+        } catch {
+          failed = true;
+        }
+      }
+      for (const id of Array.from(hosts)) {
+        if (this.current(id, epoch)) await this.store.refreshHostProviders(id);
+      }
+      if (failed && this.active() && this.epoch === epoch) showAppToast(usageWords(this.language).failed);
+    } finally {
+      this.balanceBusy = false;
+    }
+  }
+
   private active(): boolean {
     return this.stopConnections !== undefined && this.owner === this.ownerKey();
   }
@@ -567,7 +627,12 @@ export struct YuyuUsageRoute {
       YuyuUsagePage({
         store: this.store, palette: this.palette, language: this.language, textSizeIndex: this.textSizeIndex,
         topInset: this.topInset, bottomInset: this.bottomInset, isDark: this.isDark, reduceMotion: this.reduceMotion,
-        readInput: (): UsageInput | null => this.input, revision: this.revision, openQuota: this.openQuota, initialHostId: this.selected, focus: this.focus, onLeave: this.onLeave,
+        readInput: (): UsageInput | null => this.input, revision: this.revision, quotaVisit: this.quotaVisit,
+        openQuota: this.openQuota, initialHostId: this.selected, focus: this.focus, onLeave: this.onLeave,
+        balanceBusy: this.balanceBusy,
+        onBalances: (rows: ProviderRow[]): void => { void this.readBalances(rows); },
+        onProviderSite: (item: ProviderRow): void => { void this.website(item); },
+        onProviderSettings: (item: ProviderRow): void => { if (this.availableProvider(item)) this.onProviders(item.host); },
         onOpenFilters: (): void => this.feed?.readTodayForFilters(),
         onRefresh: (id: string): void => {
           if (id !== this.selected || !this.stopConnections) return;

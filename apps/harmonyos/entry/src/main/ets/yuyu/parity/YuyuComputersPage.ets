@@ -940,18 +940,25 @@ export struct YuyuComputersPage {
           RecordingDuration({ store: this.store, hostId: item.recording.host, startedAt: item.recording.startedAt,
             ink: this.palette.ink2 });
         }
-        if (item.share !== undefined) {
-          Stack({ alignContent: Alignment.Start }) {
-            Row().height(5).width(40).backgroundColor(this.palette.subtle);
-            Row().height(5).width(40 * item.share).backgroundColor(this.palette.ink2);
-          }.borderRadius(3).clip(true).accessibilityRole(AccessibilityRoleType.BUTTON)
-            .accessibilityText(item.status ?? '').onClick((): void => { if (item.quotaHost) this.onQuota(item.quotaHost); });
-        }
-        if (item.status) {
+        if (item.quotaHost && item.status) {
+          Column({ space: 4 }) {
+            if (item.share !== undefined) {
+              Stack({ alignContent: Alignment.Start }) {
+                Row().height(5).width(40).backgroundColor(this.palette.subtle);
+                Row().height(5).width(40 * item.share).backgroundColor(this.palette.ink2);
+              }.borderRadius(3).clip(true).accessibilityLevel('no-hide-descendants');
+            }
+            Text(item.status).fontSize(this.fontPoints(TypeSize.facts)).fontColor(this.palette.ink2)
+              .padding({ left: 8, right: 8, top: 3, bottom: 3 }).backgroundColor(this.palette.subtle)
+              .borderRadius(HomeSize.selectedRadius);
+          }.constraintSize({ minHeight: BarSize.button, minWidth: BarSize.button })
+            .alignItems(HorizontalAlign.Start).justifyContent(FlexAlign.Center)
+            .accessibilityRole(AccessibilityRoleType.BUTTON).accessibilityText(item.title + ' ' + item.status)
+            .onClick(this.capture((): void => { if (item.quotaHost) this.onQuota(item.quotaHost); }));
+        } else if (item.status) {
           Text(item.status).fontSize(this.fontPoints(TypeSize.facts)).fontColor(this.palette.ink2)
             .padding({ left: 8, right: 8, top: 3, bottom: 3 }).backgroundColor(this.palette.subtle)
-            .borderRadius(HomeSize.selectedRadius)
-            .onClick((): void => { if (item.quotaHost) this.onQuota(item.quotaHost); else item.tap?.(); });
+            .borderRadius(HomeSize.selectedRadius);
         }
         if (item.note) {
           Text(item.note).fontSize(this.fontPoints(TypeSize.facts)).fontColor(this.palette.ink2)
@@ -967,7 +974,7 @@ export struct YuyuComputersPage {
       }
     }
     .constraintSize({ minHeight: HomeSize.row }).width('100%').padding({ top: 12, bottom: 12 })
-    .accessibilityGroup(true).accessibilityText([item.title, item.status ?? '', item.note ?? ''].join(' '))
+    .accessibilityGroup(!item.quotaHost).accessibilityText([item.title, item.status ?? '', item.note ?? ''].join(' '))
     .accessibilityRole(item.tap ? AccessibilityRoleType.BUTTON : AccessibilityRoleType.TEXT)
     .enabled(!item.disabled).opacity(item.disabled ? HomeSize.dimmed : 1)
     .onClick(this.capture(item.tap));

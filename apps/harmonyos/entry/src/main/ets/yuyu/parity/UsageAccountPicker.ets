@@ -62,7 +62,7 @@ export struct UsageAccountPicker {
         });
       }.width('100%');
       Search({ value: this.query, placeholder: usageWords(this.language).search(this.count) })
-        .height(38).onChange((value: string): void => { this.query = value; this.update(); });
+        .height(38).fontColor(this.palette.ink).placeholderColor(this.palette.ink3).onChange((value: string): void => { this.query = value; this.update(); });
       List() {
         ListItem() {
           Text(usageWords(this.language).allAccounts()).fontColor(this.palette.ink)

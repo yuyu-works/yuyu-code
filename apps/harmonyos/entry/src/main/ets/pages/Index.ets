@@ -962,7 +962,7 @@ struct Index {
           a.parity?.chatTab === b.parity?.chatTab && a.parity?.workHostId === b.parity?.workHostId &&
           a.parity?.workPath === b.parity?.workPath && a.parity?.targetId === b.parity?.targetId &&
           a.parity?.providerCardId === b.parity?.providerCardId &&
-          a.parity?.usageAgentId === b.parity?.usageAgentId && a.parity?.openQuota === b.parity?.openQuota;
+          a.parity?.usageAgentId === b.parity?.usageAgentId;
       case 'overview': return true;
       case 'project':
       case 'noProject':
@@ -1036,6 +1036,8 @@ struct Index {
       existing.fromParitySearch = next.fromParitySearch;
       existing.revealRequestId = next.revealRequestId;
     }
+    const quota = next.parity?.kind === 'usage' && next.parity.openQuota === true;
+    if (quota) existing.parity = { kind: 'usage', hostId: next.hostId, openQuota: true, visit: next.id };
     const overview = next.parity?.kind === 'overview' || next.parity?.kind === 'need';
     if (overview && next.parity) {
       existing.parity = { kind: next.parity.kind, hostId: next.parity.hostId, targetId: next.parity.targetId,
@@ -1050,7 +1052,7 @@ struct Index {
       existing.taskActions = next.taskActions;
       existing.initialConsumed = false;
     }
-    if (overview || locate || next.draftQuote || next.botAction || next.taskActions || existing.id !== this.topRoute()?.id) {
+    if (quota || overview || locate || next.draftQuote || next.botAction || next.taskActions || existing.id !== this.topRoute()?.id) {
       this.bringForward(existing);
     }
     return true;
@@ -2532,7 +2534,9 @@ struct Index {
 
   private switchToUsageForHost(hostId: string, usageAgentId?: string, openQuota: boolean = true): void {
     if (IOS_PARITY_UI) {
-      this.pushShell(usageAgentId ? { kind: 'usage', hostId, usageAgentId } : { kind: 'usage', hostId, openQuota });
+      if (usageAgentId) this.pushShell({ kind: 'usage', hostId, usageAgentId });
+      else if (openQuota) this.pushShell({ kind: 'usage', hostId, openQuota: true });
+      else this.pushShell({ kind: 'usage', hostId });
       return;
     }
     this.clearRoutes();

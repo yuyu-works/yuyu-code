@@ -131,12 +131,14 @@ export struct YuyuShellPage {
       });
     } else {
       YuyuUsageRoute({
-        openQuota: this.route.openQuota === true, usageAgentId: this.route.usageAgentId ?? '', providerCardId: this.route.providerCardId ?? '',
+        openQuota: this.route.openQuota === true, quotaVisit: this.route.visit ?? 0,
+        usageAgentId: this.route.usageAgentId ?? '', providerCardId: this.route.providerCardId ?? '',
         store: this.store, palette: this.palette, language: this.strings.language, isDark: this.isDark,
         textSizeIndex: this.store.textSizeIndex, reduceMotion: this.store.reduceMotion,
         hostId: this.route.hostId ?? '',
         topInset: this.topInset, bottomInset: this.bottomInset,
         onLeave: this.nav.back, onOpenCard: this.nav.openUsageCard,
+        onProviders: (host: string): void => this.nav.openComputer(host, 'providers'),
         onOpenAgent: (host, agent) => this.nav.openComputer(host, 'agents', agent),
       });
     }

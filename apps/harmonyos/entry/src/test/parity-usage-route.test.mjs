@@ -1,3 +1,4 @@
+import { refreshModelProviderBalance, listProviderPresets } from '../main/ets/state/ProvidersProtocol.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
@@ -54,7 +55,7 @@ function route(t, id = '', plans = new Map(), options = {}) {
   };
   Object.assign(store, options);
   const parts = {
-    ...limitModel, ...limitFormat, ...words, isUnknownMethodError, HostCallError, HostRequestNotStarted, isUnsentHostRequest, parseUsageStatus,
+    refreshModelProviderBalance, listProviderPresets, ...limitModel, ...limitFormat, ...words, isUnknownMethodError, HostCallError, HostRequestNotStarted, isUnsentHostRequest, parseUsageStatus,
     setTimeout(run, ms) { timers.set(run, ms); return run; }, clearTimeout(run) { timers.delete(run); },
     scaledFont: n => n, util: { generateRandomUUID: () => 'TEST-ID' },
     UsageLimitsResetSheet: props => { reset = props; },
@@ -1561,4 +1562,31 @@ test('model and project picks update both usage summaries without re-reading quo
     }
     assert.ok(!requests.some(([, method]) => method === 'agents.list'));
   }
+});
+
+test('explicit balance reads are deduplicated and a stale provider cannot trigger another read', async t => {
+  const calls = [];
+  const item = { host: 'a', key: 'p1', preset: 'test', reader: 'custom', online: true };
+  const f = route(t, 'a', new Map(), {
+    providersForHost: () => [{ id: 'p1', enabled: true, presetId: 'test', balanceReader: 'custom' }],
+    refreshHostProviders: host => calls.push(host),
+  });
+  await settle();
+  assert.ok(!f.calls.some(([, method]) => method.startsWith('providers.')));
+  const original = f.store.requestHost;
+  f.store.requestHost = async (host, method, params) => {
+    if (method !== 'providers.refreshBalance') return original(host, method, params);
+    calls.push([host, params.providerId]);
+    return { total: 15, currency: 'USD' };
+  };
+  f.props().onBalances([item]);
+  f.props().onBalances([item]);
+  await settle();
+  assert.deepEqual(calls, [['a', 'p1'], 'a']);
+  f.props().onBalances([{ ...item, key: 'removed' }]);
+  f.props().onSelectHost('b');
+  await settle();
+  f.props().onBalances([item]);
+  await settle();
+  assert.deepEqual(calls, [['a', 'p1'], 'a']);
 });

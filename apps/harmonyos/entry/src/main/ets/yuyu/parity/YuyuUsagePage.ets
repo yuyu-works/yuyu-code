@@ -1,3 +1,7 @@
+import { ProviderBoard } from './ProviderBoard';
+import type { ProviderRow } from './ProviderBoard';
+import { ProviderCards } from './ProviderCards';
+import { secondTab } from './UsageBalances';
 import { UsageAccountPicker } from './UsageAccountPicker';
 import type { AccountOption } from './UsageAccountPicker';
 import { UsagePicker } from './UsagePicker';
@@ -75,6 +79,7 @@ export struct YuyuUsagePage {
   @Prop topInset: number = 0;
   @Prop bottomInset: number = 0;
   @Prop @Watch('hostChanged') initialHostId: string = '';
+  @Prop @Watch('revisitQuota') quotaVisit: number = 0;
   @Prop openQuota: boolean = false;
   @Prop @Watch('update') revision: number = 0;
   input: UsageInput | null = null;
@@ -119,6 +124,11 @@ export struct YuyuUsagePage {
   onOpenAgent: (link: UsageAgentLink) => void = () => {};
   onSpendReset: (card: UsageLimitsCard) => void = () => {};
   onOpenRecords: (hostId: string, action: 'logs' | 'clear') => void = () => {};
+  @State private providers: ProviderBoard = new ProviderBoard();
+  @Prop balanceBusy: boolean = false;
+  onBalances: (rows: ProviderRow[]) => void = () => {};
+  onProviderSettings: (row: ProviderRow) => void = () => {};
+  onProviderSite: (row: ProviderRow) => void = () => {};
   @Prop exporting: boolean = false;
   onExport: (file: UsageFile) => void = () => {};
   @StorageLink(SORT_KEY) sort: QuotaSort = 'risk';
@@ -153,6 +163,15 @@ export struct YuyuUsagePage {
     this.pendingKeys = [];
   }
 
+  private revisitQuota(): void {
+    if (!this.quotaVisit) return;
+    this.endSearch();
+    this.stats = false;
+    this.scrolled = false;
+    this.menuOpen = false;
+    this.list.scrollEdge(Edge.Top);
+  }
+
   private hostChanged(): void {
     if (this.hostId === this.initialHostId) return;
     this.hostId = this.initialHostId;
@@ -175,9 +194,16 @@ export struct YuyuUsagePage {
       phase: this.store.usageLimitsPhase, busy: this.store.usageLimitsBusy,
       failedHosts: this.store.usageLimitsFailedHosts, actions: this.recordActions,
     }, this.hostId, this.agent, this.now, this.metric, this.language);
-    if (this.board.accounts.length) this.lastBalance = false;
-    else if (this.board.quota === 'empty') this.lastBalance = false;
     this.buildQuota();
+    const hosts = (this.input?.hosts ?? this.store.hosts.map((host): UsageHost =>
+      ({ id: host.id, name: host.name, online: this.store.hostOnline(host.id) }))).filter(h => !this.hostId || h.id === this.hostId);
+    this.providers = new ProviderBoard(hosts, this.store.hostProvidersByHost, this.store.agentProvidersByHost,
+      this.focus || this.dimension ? null : this.board.page, this.language);
+    const count = this.providers.cards.length + this.providers.none.length;
+    const known = this.board.accounts.length > 0 || ((this.board.quota === 'ready' || this.board.quota === 'empty') &&
+      !this.input?.busy && !this.failedHosts().length && (count > 0 || this.providers.loaded));
+    this.lastBalance = secondTab(known ? this.board.accounts.length : null, count, this.lastBalance ? 'balance' : 'quota') === 'balance';
+    if (this.lastBalance) this.attention = this.providers.page.needs;
     const keys = this.board.accounts.map(card => card.key);
     const agents = new Set<string>();
     for (const card of this.board.accounts) for (const place of card.places) agents.add(place.agentId);
@@ -335,11 +361,13 @@ export struct YuyuUsagePage {
   }
 
   private reading(): boolean {
-    return (this.input?.busy ?? this.store.usageLimitsBusy) || this.usage()?.loading === true;
+    return this.balanceBusy || (this.input?.busy ?? this.store.usageLimitsBusy) || this.usage()?.loading === true;
   }
 
   private refresh(): void {
-    if (this.board.online && !this.reading()) this.onRefresh(this.hostId);
+    if (!this.board.online || this.reading()) return;
+    if (!this.stats) this.onBalances(this.providers.cards);
+    this.onRefresh(this.hostId);
   }
 
   private hostTitle(): string {
@@ -564,12 +592,12 @@ export struct YuyuUsagePage {
             .fontSize(scaledFont(TypeSize.facts, this.textSizeIndex)).fontColor(this.palette.ink2);
         }
       }
-      if ((!this.board.accounts.length && this.board.quota !== 'ready') || this.failedHosts().length || !this.board.online) {
+      if ((!this.lastBalance && !this.board.accounts.length && this.board.quota !== 'ready') || this.failedHosts().length || !this.board.online) {
         Text(this.failedHosts().length ?
           this.failedHosts().join(' · ') + ' · ' + this.words().failed : this.quotaLine())
           .fontColor(this.palette.ink2).fontSize(scaledFont(TypeSize.detail, this.textSizeIndex));
       }
-      if (this.board.quota === 'empty') {
+      if (!this.lastBalance && this.board.quota === 'empty') {
         this.AgentLinks('');
       }
       ForEach(this.input?.missingLimits ?? [], (name: string) => {
@@ -741,9 +769,25 @@ export struct YuyuUsagePage {
   @Builder
   private Providers() {
     Column({ space: 8 }) {
-      if (this.board.external.length || this.board.balances.length) {
+      if (!this.lastBalance && (this.providers.cards.length || this.providers.none.length ||
+        this.board.external.length || this.board.balances.length)) {
         Text(this.words().providers).fontColor(this.palette.ink).fontWeight(FontWeight.Medium)
           .fontSize(scaledFont(TypeSize.row, this.textSizeIndex));
+      }
+      if (this.providers.cards.length || this.providers.none.length) {
+        ProviderCards({ board: this.providers, palette: this.palette, language: this.language, dark: this.isDark,
+          step: this.textSizeIndex, widthVp: this.widthVp, now: this.now, mixed: !this.lastBalance, reading: this.balanceBusy,
+          onRead: (item: ProviderRow): void => this.onBalances([item]), onEdit: this.onProviderSettings,
+          onWebsite: this.onProviderSite, onStats: (): void => {
+            this.index = 2;
+            this.metric = 'cost';
+            this.selectAgent('');
+            if (this.dimension) this.onDimension(null);
+            this.selectRange({ kind: 'days', days: 30 });
+            this.changePart(true);
+          } });
+      }
+      if (this.board.external.length || this.board.balances.length) {
         UsageLimitsSection({ external: this.board.external, cards: this.board.balances,
           unreported: this.board.unreported, palette: this.palette, language: this.language,
           textSizeIndex: this.textSizeIndex, isDark: this.isDark, now: this.now,
@@ -916,7 +960,7 @@ export struct YuyuUsagePage {
       if (this.searching) {
         Row({ space: 10 }) {
           TextInput({ text: this.query, placeholder: this.words().search(this.board.accounts.length) })
-            .layoutWeight(1).defaultFocus(true).backgroundColor(usageStyle(this.isDark).smallRail)
+            .layoutWeight(1).placeholderColor(this.palette.ink3).defaultFocus(true).backgroundColor(usageStyle(this.isDark).smallRail)
             .fontColor(this.palette.ink).onChange((value: string): void => { this.query = value; this.applyFilter(); });
           Text(this.words().cancel).fontSize(15).fontColor(usageStyle(this.isDark).blue)
             .onClick((): void => this.endSearch());

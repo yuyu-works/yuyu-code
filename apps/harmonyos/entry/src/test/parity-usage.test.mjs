@@ -1,3 +1,5 @@
+import { ProviderBoard, balanceAmount } from '../main/ets/yuyu/parity/ProviderBoard.ts';
+import { secondTab } from '../main/ets/yuyu/parity/UsageBalances.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { controls, load, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
@@ -131,7 +133,7 @@ test('custom order keeps hidden positions, uses opaque keys and does not change 
 
 function usagePage(overrides = {}) {
   const parts = {
-    ...load('yuyu/parity/UsageRows.ets'), ...quota, ...charts, ...names, ...style, curves: { cubicBezierCurve: () => 0 }, ...load('theme/UsageNumbers.ets'), LengthMetrics: { vp: v => v },
+    ...load('yuyu/parity/UsageRows.ets'), ...quota, ProviderBoard, balanceAmount, secondTab, ...charts, ...names, ...style, curves: { cubicBezierCurve: () => 0 }, ...load('theme/UsageNumbers.ets'), LengthMetrics: { vp: v => v },
     ...kit, ...model, ...words, ...limits, ...format, ...subscription, ...subscriptionText,
     ...types, ...stats, ...numbers, ...filters, effectiveUsageRange, usageExport, partsWords,
     ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }),
@@ -146,7 +148,7 @@ function usagePage(overrides = {}) {
   for (const name of ['UsageSubscriptionRow', 'UsageLimitsSection', 'UsageRangeBar', 'UsageFilters', 'UsageDashboard']) {
     Object.assign(parts, load('components/' + name + '.ets', parts));
   }
-  for (const name of ['UsagePicker', 'UsageRangePicker', 'UsageStatistics', 'QuotaCard']) {
+  for (const name of ['UsagePicker', 'UsageRangePicker', 'UsageStatistics', 'QuotaCard', 'ProviderCards']) {
     Object.assign(parts, load('yuyu/parity/' + name + '.ets', parts));
   }
   const page = load('yuyu/parity/YuyuUsagePage.ets', { ...parts, ...overrides }).YuyuUsagePage;
@@ -616,4 +618,39 @@ test('quota status picks and recovery bars partition accounts without moving dat
   assert.equal(board.resets.reduce((n, x) => n + x, 0), board.counts[2]);
   for (const [i, count] of board.resets.entries()) assert.equal(board.rows('used', '', '', i).length, count);
   for (const [i, count] of board.dates.entries()) assert.equal(board.rows('date', '', '', i).length, count);
+});
+
+test('API-only, mixed and unavailable balances use provider bindings, not agent cost estimates', async () => {
+  const store = storeFor([a], await reading([a]));
+  const plan = store.usageLimits;
+  store.usageLimits = { cards: [], unreported: [] };
+  store.usageLimitsPhase = 'empty';
+  const provider = (id, total, currency = 'CNY', error) => ({ id, enabled: true, name: id,
+    balanceReader: 'deepseek', balance: { total, currency, error } });
+  store.hostProvidersByHost = { a: [
+    provider('Alpha', 20), provider('Beta', 12, 'USD'), { ...provider('Local', 999), isLocal: true },
+    { ...provider('Gamma', 0), balanceReader: undefined },
+  ] };
+  store.agentProvidersByHost = { a: { codex: { bindings: [{ providerId: 'Alpha' }] } } };
+  const page = open(usagePage(), { store, openQuota: true, palette: {} });
+  assert.match(textOn(page), /Balance.*¥20.00 \+ \$12.00.*Alpha.*Beta.*Balance unavailable.*Gamma/);
+  assert.doesNotMatch(textOn(page), /Local|No plan accounts/);
+  assert.deepEqual(page.providers.cards[0].agents, ['codex']);
+  store.hostProvidersByHost.a = [provider('Fail', 7, 'CNY', 'offline'), provider('Out', 0),
+    provider('Key', null, 'USD', 'API (HTTP 401)')];
+  page.update();
+  assert.equal(page.attention, 2);
+  assert.match(textOn(page), /Out.*Top up.*Key.*Replace key.*Fail.*Retry/);
+  store.usageLimits = plan;
+  page.update();
+  assert.equal(page.attention, 0);
+  assert.match(textOn(page), /Plan quota.*Model providers.*Out/);
+  store.usageLimits = { cards: [], unreported: [] };
+  store.hostProvidersByHost.a = [{ ...provider('Meter', 0), balanceReader: undefined }];
+  page.update();
+  assert.match(textOn(page), /Pay as you go.*Meter/);
+  page.providers = new ProviderBoard();
+  store.hostProvidersByHost.a = [];
+  page.update();
+  assert.equal(page.second(), 'Plan quota');
 });

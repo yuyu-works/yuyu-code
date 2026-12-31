@@ -37,9 +37,9 @@ export struct UsageRangePicker {
       Button({ type: ButtonType.Normal }) {
         SymbolGlyph($r('sys.symbol.calendar')).fontSize(18)
           .fontColor([this.index() < 0 ? usageStyle(this.dark).blue : this.palette.ink2]);
-      }.width(38).height(38).borderRadius(11).backgroundColor(usageStyle(this.dark).card)
+      }.width(38).height(38).backgroundColor(usageStyle(this.dark).card)
         .border({ width: 0.5, color: this.index() < 0 ? usageStyle(this.dark).blue : usageStyle(this.dark).line })
-        .accessibilityText(usageFilterStrings(this.language).timeRange)
+        .borderRadius(11).accessibilityText(usageFilterStrings(this.language).timeRange)
         .accessibilitySelected(this.index() < 0).onClick(this.onCalendar);
     }.width('100%').padding({ top: 6, bottom: 12 }).backgroundColor(usageStyle(this.dark).desk);
   }
