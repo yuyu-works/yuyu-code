@@ -185,6 +185,7 @@ final class RemoteDesktopStream {
   @ObservationIgnored private var sharesClipboard = false
   @ObservationIgnored private var started = false
   @ObservationIgnored private var sceneActive = true
+  private var foreground = false
   @ObservationIgnored private var pausedByScene = false
   @ObservationIgnored private var resumingConnection = false
   @ObservationIgnored private var generation = 0
@@ -276,6 +277,28 @@ final class RemoteDesktopStream {
   }
 
   var canControl: Bool { hasControl && !displaySwitch.needsPicture }
+  var waitingWithControl: Bool { hasControl && displaySwitch.needsPicture }
+
+  var canWake: Bool {
+    displaySwitch.canWake(hasControl: hasControl, foreground: foreground)
+  }
+
+  /// The only press allowed over an unavailable picture. Never consume sticky modifiers.
+  func sendWake() {
+    guard let viewerId, let event = displaySwitch.wake(hasControl: hasControl, foreground: foreground) else { return }
+    if let binarySession {
+      binarySession.send(.input(event))
+    } else {
+      let token = displayGeneration
+      Task { [weak self] in
+        guard let self, self.viewerId == viewerId, self.displayGeneration == token,
+          self.displaySwitch.wakeSent, self.hasControl, self.foreground
+        else { return }
+        try? await self.client.input(viewerId: viewerId, event: event)
+      }
+    }
+    scheduleFirstFrameWatchdog(for: viewerId, generation: generation)
+  }
 
   /// Waiting over the previous picture should not by itself dismiss an open keyboard.
   var canKeepKeyboard: Bool { hasControl && !isSwitchingDisplay && hasRenderedFrame }
@@ -496,7 +519,8 @@ final class RemoteDesktopStream {
 
   /// Pauses video and releases P2P / Data Lane sockets when the app goes to the background, then
   /// reconnects automatically with a fresh keyframe upon returning from it.
-  func setSceneActive(_ active: Bool) {
+  func setSceneActive(_ active: Bool, foreground: Bool) {
+    self.foreground = foreground
     guard sceneActive != active else { return }
     sceneActive = active
     guard started else { return }
@@ -1425,6 +1449,8 @@ final class RemoteDesktopStream {
       privacy.changed(state, removable: removable)
 
     case .notice(let code, let rawCode, let message):
+      let update = displaySwitch.receive(control, foreground: sceneActive && !pausedByScene)
+      applyDisplayNotice(update)
       clipboard.notice(code)
       switch code.effect(on: notice?.code, message: message) {
       case .clear:
@@ -1732,6 +1758,8 @@ final class RemoteDesktopStream {
 
     case .notice(let eventViewerId, let code, let rawCode, let message):
       guard eventViewerId == viewerId else { return }
+      let update = displaySwitch.receive(event, foreground: sceneActive && !pausedByScene)
+      applyDisplayNotice(update)
       take(code, rawCode, message)
 
     case .stats(let eventViewerId, let stats):
@@ -1953,7 +1981,9 @@ final class RemoteDesktopStream {
   }
 
   private func scheduleFirstFrameWatchdog(for targetViewerId: String, generation gen: Int) {
-    guard sceneActive, !pausedByScene, displaySwitch.needsPicture, !firstFrameWatchdog.isArmed else { return }
+    guard sceneActive, !pausedByScene, displaySwitch.needsPicture, !firstFrameWatchdog.isArmed,
+      displaySwitch.unavailable == nil || displaySwitch.wakeSent
+    else { return }
     firstFrameWatchdog.arm(
       viewerId: targetViewerId,
       generation: gen,
@@ -2180,10 +2210,24 @@ final class RemoteDesktopStream {
     decoder.reset(clearPicture: true)
   }
 
+  private func applyDisplayNotice(_ update: RemoteDesktopDisplaySwitch.Change) {
+    guard update.lostPicture || update.recovered else { return }
+    applyDisplaysUpdate(update)
+  }
+
   private func applyDisplaysUpdate(_ update: RemoteDesktopDisplaySwitch.Change, readyViewer: String? = nil) {
     if update.releaseInput { resetDisplayInput() }
     if let readyViewer { viewerId = readyViewer }
     if update.clearPicture { clearDisplayPicture() }
+    if update.lostPicture {
+      firstFrameWatchdog.close()
+      gate.lost()
+      pendingJpegDecodes = 0
+    }
+    if update.recovered {
+      if notice?.code == .displayAsleep || notice?.code == .noActiveDisplay { dismissNotice() }
+      lastRecovery = nil
+    }
     if let active = activeDisplay, active.width > 0, active.height > 0 {
       pictureSize = CGSize(width: active.width, height: active.height)
     }

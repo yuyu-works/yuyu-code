@@ -737,13 +737,15 @@ public enum RemoteDesktopNoticeCode: String, Codable, Hashable, Sendable {
     case .uipiCleared: [.uipiBlocked]
     case .screenSaverCleared: [.screenSaverViewOnly, .screenSaverProtected, .screenSaverActive]
     case .screenUnlocked: [.screenLocked]
-    case .displayReady: [.displayWaiting]
+    case .displayReady: [.displayWaiting, .displayAsleep, .noActiveDisplay]
     default: nil
     }
   }
 
   /// Whether a picture shown after it ends it too, as the notice that ends it may never come.
-  public var endsWithPicture: Bool { self == .displayWaiting }
+  public var endsWithPicture: Bool {
+    self == .displayWaiting || self == .displayAsleep || self == .noActiveDisplay
+  }
 
   /// What a viewer does with the notice it shows once this one arrives.
   public enum Effect: Hashable, Sendable {

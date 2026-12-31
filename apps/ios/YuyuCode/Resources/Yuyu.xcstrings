@@ -16785,6 +16785,17 @@
         }
       }
     },
+    "Wake": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "唤醒"
+          }
+        }
+      }
+    },
     "We didn’t open it. Everything else is fine.": {
       "extractionState": "manual",
       "localizations": {

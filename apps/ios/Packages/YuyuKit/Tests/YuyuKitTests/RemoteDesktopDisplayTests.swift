@@ -137,4 +137,116 @@ import Testing
     let change = screen.receive(missing, foreground: true)
     #expect(change.clearPicture && screen.active == nil)
   }
+
+  private func notice(
+    _ code: RemoteDesktopNoticeCode, rpc: Bool, screen: inout RemoteDesktopDisplaySwitch
+  ) throws -> RemoteDesktopDisplaySwitch.Change {
+    let json: JSONValue = [
+      "type": .string(rpc ? "remoteDesktop.notice" : "notice"), "code": .string(code.rawValue),
+      "viewerId": "viewer", "message": "",
+    ]
+    if rpc { return screen.receive(try RemoteDesktopEvent(json: json), foreground: true) }
+    var decoder = RemoteDesktopControlDecoder()
+    let payloads = try decoder.push(RemoteDesktopBinaryCodec.encodeControlMessage(json))
+    let payload = try #require(payloads.first)
+    let control = try #require(RemoteDesktopHostToViewerControl(json: payload))
+    return screen.receive(control, foreground: true)
+  }
+
+  @Test(arguments: [RemoteDesktopNoticeCode.displayAsleep, .noActiveDisplay], [false, true])
+  func onlyOneWakeWhileWaitingForTheDisplay(_ code: RemoteDesktopNoticeCode, rpc legacy: Bool) throws {
+    for path in ["first", "reconnect", "switch"] {
+      for live in [false, true] {
+        var screen = RemoteDesktopDisplaySwitch()
+        var gate = RemoteDesktopFrameGate()
+        let ready = try binary("session.ready", index: 0, id: 1)
+        _ = screen.receive(ready, foreground: true)
+        if path != "first" {
+          let initial = gate.receive(try frame(0), display: screen, showingJPEG: false)
+          let rendered = try #require(initial)
+          #expect(screen.accepts(rendered))
+          screen.rendered()
+          if path == "reconnect" {
+            screen.reset()
+            _ = screen.receive(ready, foreground: true)
+          } else {
+            _ = screen.receive(try binary("displays.changed", index: 1, id: 2), foreground: true)
+          }
+        }
+        let index = screen.activeIndex
+        let video = gate.receive(try frame(index), display: screen, showingJPEG: false)
+        let previous = try #require(video)
+        if live { screen.rendered() }
+        #expect(!screen.canWake(hasControl: true, foreground: true))
+        let loss = try notice(code, rpc: legacy, screen: &screen)
+        #expect(loss.releaseInput && loss.lostPicture && !loss.requestPicture)
+        #expect(!screen.accepts(previous) && screen.needsPicture)
+        // The banner can be dismissed independently of the host's condition.
+        #expect(code.effect(on: nil, message: "") == .show && code.endsWithPicture)
+        #expect(screen.unavailable == code && screen.canWake(hasControl: true, foreground: true))
+        var queue = RemoteDesktopInputQueue()
+        queue.add(.text("test"))
+        queue.add(.mouseMove(x: 0.5, y: 0.5))
+        queue.add(.mouseButton(button: .left, action: .click))
+        queue.add(.key(code: "KeyV", action: .press, modifiers: [.meta]))
+        queue.add(.key(code: "KeyC", action: .up))
+        let release = queue.next(canControl: !screen.needsPicture)
+        #expect(release == .key(code: "KeyC", action: .up) && queue.isEmpty)
+        for (control, active) in [(false, true), (true, false)] {
+          let blocked = screen.wake(hasControl: control, foreground: active)
+          #expect(blocked == nil)
+        }
+        var sent: [JSONValue] = []
+        for _ in 0..<3 {
+          if let event = screen.wake(hasControl: true, foreground: true) {
+            sent.append(RemoteDesktopViewerToHostControl.input(event).json)
+          }
+          let duplicate = try notice(code, rpc: legacy, screen: &screen)
+          #expect(!duplicate.lostPicture && !duplicate.releaseInput)
+        }
+        #expect(sent == [["type": "input", "event": ["kind": "key", "code": "ShiftLeft", "action": "press"]]])
+        #expect(!screen.canWake(hasControl: true, foreground: true) && screen.needsPicture)
+      }
+    }
+  }
+
+  @Test(arguments: ["video", "list", "rpc", "ready", "display_ready"])
+  func recoveryDoesNotRequireTheBanner(_ source: String) throws {
+    for code in [RemoteDesktopNoticeCode.displayAsleep, .noActiveDisplay] {
+      var screen = RemoteDesktopDisplaySwitch()
+      var gate = RemoteDesktopFrameGate()
+      let ready = try binary("session.ready", index: 0, id: 1)
+      _ = screen.receive(ready, foreground: true)
+      if code == .noActiveDisplay {
+        _ = screen.receive(try binary("displays.changed", index: 0, id: nil), foreground: true)
+      }
+      _ = try notice(code, rpc: false, screen: &screen)
+      #expect(RemoteDesktopNoticeCode.displayReady.effect(on: code, message: "") == .clear)
+      if source != "video" {
+        let change: RemoteDesktopDisplaySwitch.Change
+        switch source {
+        case "list": change = screen.receive(try binary("displays.changed", index: 0, id: 1), foreground: true)
+        case "rpc": change = screen.receive(try rpc(0, id: 1), foreground: true)
+        case "ready": change = screen.receive(ready, foreground: true)
+        default: change = try notice(.displayReady, rpc: true, screen: &screen)
+        }
+        #expect(change.recovered && change.requestPicture && change.armWatchdog)
+        #expect(screen.unavailable == nil && !screen.canWake(hasControl: true, foreground: true))
+      }
+      let delta = gate.receive(try frame(0, kind: .delta), display: screen, showingJPEG: false)
+      #expect(delta?.step == .skip && screen.needsPicture)
+      let key = gate.receive(try frame(0, kind: .key), display: screen, showingJPEG: false)
+      #expect(key?.step == .decode && screen.needsPicture)
+      gate.lost()  // The key arrived without configuration and could not be decoded.
+      let jpeg = gate.receive(try frame(0), display: screen, showingJPEG: false)
+      let current = try #require(jpeg)
+      #expect(screen.accepts(current) && current.step == .jpeg)
+      screen.rendered()
+      #expect(!screen.needsPicture && screen.unavailable == nil)
+      let locked = try notice(.screenLocked, rpc: false, screen: &screen)
+      #expect(!locked.releaseInput && !screen.needsPicture && !screen.canWake(hasControl: true, foreground: true))
+      _ = try notice(code, rpc: true, screen: &screen)
+      #expect(screen.canWake(hasControl: true, foreground: true))
+    }
+  }
 }
