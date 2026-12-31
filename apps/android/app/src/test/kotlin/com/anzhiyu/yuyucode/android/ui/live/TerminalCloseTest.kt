@@ -2,8 +2,10 @@ package com.anzhiyu.yuyucode.android.ui.live
 
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.client.TerminalClient
+import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.model.TerminalInfo
-import com.anzhiyu.yuyucode.kit.model.TerminalTabs
+import com.anzhiyu.yuyucode.kit.terminal.TerminalSurfaceTracker
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -13,59 +15,84 @@ import org.junit.jupiter.api.Test
 
 class TerminalCloseTest {
     private val term = TerminalInfo("t", "/work", "sh", createdAt = 1.0, busy = true)
-    private val tabs = TerminalTabs().apply { upsert(term) }
+    private val surface = TerminalSurfaceTracker()
+    private val tabs = surface.tabs.apply { upsert(term) }
     private val channel = FixtureChannel()
     private val errors = mutableListOf<Throwable>()
     private var connected = true
 
-    private suspend fun result(inSession: Boolean = true) = TerminalClient(channel).closeSessionTerminal(
-        tabs, term, inSession, sameConnection = { connected }, onError = { errors += it },
+    private suspend fun close(inSession: Boolean = true) = TerminalClient(channel).closeSessionTerminal(
+        surface, term, inSession, sameConnection = { connected }, onError = { errors += it },
     )
 
-    private suspend fun close(inSession: Boolean = true) = result(inSession) == TerminalCloseResult.Gone
-
     @Test
-    fun staleTabRecoversWithoutKillingTheListedShell() = runTest {
-        for (createdAt in listOf(1.0, 2.0)) {
-            tabs.markStale(term.id)
-            channel.respondJson(
-                "terminals.list",
-                """[{"id":"t","projectPath":"/work","shell":"sh","createdAt":$createdAt}]""",
-            )
-            assertEquals(TerminalCloseResult.Restored, result())
-            assertFalse(term.id in tabs.stale)
-            assertEquals(term.copy(createdAt = createdAt, busy = false), tabs.terminals.single())
-            assertEquals(listOf("terminals.list"), channel.recorded.map { it.method })
-            channel.respondOk("terminals.kill")
-            if (createdAt == term.createdAt) {
-                assertTrue(close())
-                assertEquals("terminals.kill", channel.recorded.last().method)
-            } else {
-                assertFalse(close())
-                assertEquals(1, channel.recorded.size)
-            }
-            channel.clearRecorded()
-        }
+    fun closingAStaleTabOnlyRemovesItFromThePhone() = runTest {
+        surface.onTerminalsRestarted(listOf(term.id))
+        connected = false
+        assertTrue(close())
+        assertTrue(channel.recorded.isEmpty())
+        assertTrue(tabs.terminals.isEmpty())
+        assertTrue(tabs.stale.isEmpty())
+        tabs.listed(listOf(term))
+        assertEquals(listOf(term), tabs.terminals)
     }
 
     @Test
-    fun repeatedRestartsShareOneCheckAndOneCreation() = runTest {
+    fun repeatedStaleRestartsCreateOnlyOneTerminal() = runTest {
         tabs.markStale(term.id)
-        channel.respondJson("terminals.list", "[]")
         val pending = mutableSetOf<String>()
-        val resume = CompletableDeferred<Unit>()
-        var creations = 0
-        repeat(2) {
-            launchTerminalAction(pending, term.id) {
-                resume.await()
-                if (close()) creations++
-            }
+        channel.fail("terminals.create", "offline")
+        launchTerminalAction(pending, term.id) {
+            val result = runCatching { TerminalClient(channel).replaceStaleTerminal(surface, term, "/work", "s", null) }
+            assertTrue(result.isFailure)
         }
+        testScheduler.advanceUntilIdle()
+        assertTrue(pending.isEmpty())
+        assertEquals(listOf(term), tabs.terminals)
+        channel.clearRecorded()
+        val resume = CompletableDeferred<Unit>()
+        channel.handle("terminals.create") {
+            resume.await()
+            YuyuJson.parseToJsonElement(
+                """{"id":"new","projectPath":"/work","shell":"sh"}""",
+            )
+        }
+        fun restart() = launchTerminalAction(pending, term.id) {
+            TerminalClient(channel).replaceStaleTerminal(surface, term, "/work", "s", null)
+        }
+        restart()
+        testScheduler.runCurrent()
+        restart()
         assertTrue(term.id in pending)
         resume.complete(Unit)
         testScheduler.advanceUntilIdle()
-        assertEquals(1, creations)
+        assertEquals(listOf("terminals.create"), channel.recorded.map { it.method })
+        assertEquals("new", tabs.terminals.single().id)
         assertTrue(pending.isEmpty())
+    }
+
+    @Test
+    fun cancellationReleasesTheTerminalId() = runTest {
+        val pending = mutableSetOf<String>()
+        launchTerminalAction(pending, term.id) { throw CancellationException() }
+        testScheduler.advanceUntilIdle()
+        assertTrue(pending.isEmpty())
+    }
+
+    @Test
+    fun failedKillKeepsTheTabAndAllowsAnotherClose() = runTest {
+        val pending = mutableSetOf<String>()
+        channel.fail("terminals.kill", "forbidden")
+        channel.respondJson("terminals.list", """[{"id":"t"}]""")
+        launchTerminalAction(pending, term.id) { assertFalse(close()) }
+        testScheduler.advanceUntilIdle()
+        assertEquals(listOf(term), tabs.terminals)
+        assertTrue(pending.isEmpty())
+        channel.respondOk("terminals.kill")
+        launchTerminalAction(pending, term.id) { assertTrue(close()) }
+        testScheduler.advanceUntilIdle()
+        assertTrue(tabs.terminals.isEmpty())
+        assertEquals(listOf("terminals.kill", "terminals.list", "terminals.kill"), channel.recorded.map { it.method })
     }
 
     @Test
@@ -82,6 +109,7 @@ class TerminalCloseTest {
         channel.respondOk("terminals.kill")
         assertTrue(close())
         assertEquals(listOf("terminals.kill"), channel.recorded.map { it.method })
+        tabs.upsert(term)
         channel.handle("terminals.kill") {
             tabs.upsert(term.copy(createdAt = 2.0))
             null
@@ -107,15 +135,13 @@ class TerminalCloseTest {
     }
 
     @Test
-    fun staleDoesNotProveRemovalAndAChangedConnectionCannotConfirmIt() = runTest {
-        tabs.markStale(term.id)
-        channel.respondJson("terminals.list", """[{"id":"t"}]""")
-        assertFalse(close())
+    fun changedConnectionCannotConfirmRemoval() = runTest {
+        channel.fail("terminals.kill", "offline")
         channel.handle("terminals.list") {
             connected = false
             kotlinx.serialization.json.JsonArray(emptyList())
         }
         assertFalse(close())
-        assertEquals(listOf("terminals.list", "terminals.list"), channel.recorded.map { it.method })
+        assertEquals(listOf(term), tabs.terminals)
     }
 }
