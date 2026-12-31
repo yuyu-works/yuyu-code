@@ -14,7 +14,7 @@ import { RemoteDesktopScroll, RemoteDesktopTwoFingers, desktopScrollScale } from
 export interface DesktopGestureSink {
   // Adds the modifiers that the keys on the screen hold to the event itself.
   input: (event: RemoteDesktopInputEvent) => void;
-  release: () => void;
+  release: (lostFocus: boolean) => void;
   toggleChrome: () => void;
   changed: () => void;
   // A long press took hold.
@@ -412,7 +412,7 @@ export class RemoteDesktopGestures {
   }
 
   // The session owns the wire key ledger and handles legacy per-key releases.
-  cancel(): void {
+  cancel(lostFocus = false): void {
     this.clearHold();
     this.clearClick();
     this.clearButton();
@@ -432,7 +432,7 @@ export class RemoteDesktopGestures {
     this.keys.clear();
     this.keyboard.clear();
     for (const button of Array.from(this.buttons.keys())) this.button(button, 'up');
-    if (this.control) this.sink.release();
+    if (this.control) this.sink.release(lostFocus);
   }
 
   reset(): void {

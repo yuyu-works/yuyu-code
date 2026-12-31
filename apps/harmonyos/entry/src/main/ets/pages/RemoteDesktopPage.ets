@@ -419,7 +419,7 @@ struct DesktopStage {
     else if (this.inactive) {
       // The recording bar distinguishes a microphone permission dialog from an interruption.
       if (this.preview !== null || this.voiceError) this.closeVoice();
-      this.release();
+      this.release(true);
     } else if (this.visible && (this.paused || this.info.previousNode) && this.resumeTimer === -1) {
       // EntryAbility publishes foreground before the relay store and security state are ready.
       this.resumeTimer = setTimeout((): void => {
@@ -477,10 +477,10 @@ struct DesktopStage {
     this.stickyRevision++;
   }
 
-  private release(): void {
+  private release(lostFocus: boolean = false): void {
     this.pasteHeld = false;
     this.clearModifiers();
-    this.viewer?.release();
+    this.viewer?.release(lostFocus);
   }
 
   private canSendInput(): boolean {
@@ -1282,7 +1282,7 @@ struct DesktopStage {
           fullHeight: this.fullHeight, visibleHeight: this.areaHeight, motion: this.motion(),
           onInput: (event: RemoteDesktopInputEvent): void => this.input(event, true),
           onPasteKey: (event: KeyEvent): boolean => this.pasteKey(event),
-          onRelease: (): void => this.release(),
+          onRelease: (lostFocus: boolean): void => this.release(lostFocus),
           onToggleChrome: (): void => this.toggleChrome(),
           onView: (zoom: number, picture: DesktopRect): void => {
             this.zoom = zoom;

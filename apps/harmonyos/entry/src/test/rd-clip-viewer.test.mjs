@@ -9,7 +9,10 @@ import {
 import {
   CANCEL, CONTENT, HEADER, OFFER, PART, WANT, ClipDecoder, clipFrame,
 } from '../../../yuyu_kit/src/main/ets/remote-desktop/RemoteDesktopClip.ts';
-import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { RemoteDesktopGestures } from '../main/ets/state/RemoteDesktopGestures.ts';
+import * as pointer from '../main/ets/state/RemoteDesktopPointer.ts';
+import { toolbarIsMac } from '../main/ets/state/RemoteDesktopToolbarInput.ts';
 import { DesktopChoices, RemoteDesktopViewer } from '../main/ets/state/RemoteDesktopViewer.ts';
 
 const vectors = JSON.parse(readFileSync(
@@ -38,14 +41,20 @@ const clock = t => t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInter
 // timeline so the host's target marker must precede the offer, even on a fast link.
 async function desktop(t, {
   capabilities = ['clipboard.image'], clipboard = true, mode = 'control', early = false,
-  refuse = false, hold, change, choices = new DesktopChoices(), route = 'direct', retry = false,
+  refuse = false, hold, change, pluginVersion, choices = new DesktopChoices(), route = 'direct', retry = false,
 } = {}) {
   const f = { change, opens: [], log: [], pictures: [], images: [], texts: [], notices: [], debt: 0 };
   const control = new RemoteDesktopControlDecoder();
   const clip = new ClipDecoder();
   const held = [];
   const phone = new StreamMux({
-    role: 'initiator', transport: { async send(frame) { host.receive(frame); } },
+    role: 'initiator', transport: {
+      async send(frame) {
+        host.receive(frame);
+        if (f.holdTarget && frame.kind === 'bytes' && frame.stream === f.control.id &&
+            f.log.at(-1)?.type === 'clipboard.target') await f.holdTarget.promise;
+      },
+    },
   });
   const host = new StreamMux({
     role: 'responder',
@@ -105,7 +114,7 @@ async function desktop(t, {
         packet(packet, _arrival, done) { f.heard = packet.seq; done(); },
       }),
     },
-  });
+  }, pluginVersion);
   t.after(() => { f.viewer.close('paused'); phone.close(); host.close(); });
   f.channels = () => f.opens.map(open => open.target.channel);
   f.frames = kind => f.log.filter(m => m.kind === kind);
@@ -1031,4 +1040,125 @@ test('all alternate records share one 300 ms budget and timely text still wins',
     await setImmediate();
     f.viewer.close('paused');
   }
+});
+
+// Bind the real page callbacks to the viewer above and let ArkUI's blur and
+// foreground watchers run through the same release path as on the device.
+function focusActions(f) {
+  let props;
+  const { DesktopStage } = load('pages/RemoteDesktopPage.ets', {
+    toolbarIsMac, overlaps: () => false, RemoteDesktopCanvas: values => { props = values; },
+  });
+  const stage = Object.assign(Object.create(DesktopStage.struct.prototype), {
+    viewer: f.viewer, info: f.state, visible: true, foreground: true, inactive: false,
+    security: { locked: false }, preview: null, plan: {}, sticky: { clearAll() {} },
+    store: { hostById: () => ({ platform: 'darwin' }) }, buttons: () => false,
+    Notices() {}, latencyWords: () => '', videoSize: { width: 320, height: 240 },
+  });
+  textOn(stage);
+  const { RemoteDesktopCanvas } = load('components/RemoteDesktopCanvas.ets', { ...pointer, RemoteDesktopGestures });
+  const canvas = open(RemoteDesktopCanvas, props);
+  const blur = all(canvas, 'Stack')[0].onBlur[0];
+  return {
+    blur,
+    inactive() {
+      stage.inactive = true;
+      stage.checkVisibility();
+      stage.inactive = false;
+      stage.checkVisibility();
+    },
+    release() { stage.release(); },
+    background() {
+      stage.foreground = false;
+      stage.video = { close() {} };
+      stage.checkVisibility();
+    },
+  };
+}
+
+for (const entry of ['blur', 'inactive']) {
+  for (const phase of ['read', 'convert', 'target', 'want', 'credit']) {
+    test('desktop ' + entry + ' disarms an image waiting for ' + phase + ' with and without releaseAll', async t => {
+      clock(t);
+      for (const pluginVersion of ['1.2.0', '1.0.0']) {
+        const f = await desktop(t, { pluginVersion });
+        const actions = focusActions(f);
+        const gate = Promise.withResolvers();
+        const bytes = phase === 'credit' ? new Uint8Array(35000) : png;
+        if (phase === 'credit') { bytes.set(png); f.blockCredit = true; }
+        if (phase === 'target') f.holdTarget = gate;
+        const copy = local(1, bytes);
+        let converting = false;
+        f.viewer.paste('darwin', async () => {
+          if (phase === 'read') await gate.promise;
+          return { ...copy, image: async current => {
+            converting = true;
+            if (phase === 'convert') await gate.promise;
+            return copy.image(current);
+          } };
+        });
+        await setImmediate();
+        assert.equal(converting, phase !== 'read');
+        assert.equal(f.messages('clipboard.target').length, ['target', 'want', 'credit'].includes(phase) ? 1 : 0);
+        const old = f.frames(OFFER)[0];
+        assert.equal(!!old, phase === 'want' || phase === 'credit');
+        if (phase === 'credit') {
+          await f.write(clipFrame(WANT, old.id));
+          for (let i = 0; i < 6; i++) await tick(t, 310);
+          assert.equal(f.frames(CONTENT).length, 4);
+        }
+        actions[entry]();
+        await setImmediate();
+        if (phase !== 'target') assert.equal(f.messages('input.releaseAll').length, pluginVersion === '1.2.0' ? 1 : 0);
+        gate.resolve();
+        if (f.blockCredit) {
+          f.blockCredit = false;
+          f.clip.consume(f.debt);
+        }
+        await setImmediate();
+        const stored = f.frames(OFFER).at(-1);
+        assert.equal(stored.paste, false, pluginVersion);
+        assert.equal(f.frames(OFFER).filter(frame => !frame.paste).length, 1);
+        if (old) {
+          assert.deepEqual(f.frames(CANCEL).map(frame => frame.id), [old.id]);
+          assert.notEqual(stored.id, old.id);
+          await f.write(clipFrame(WANT, old.id));
+        }
+        await f.write(clipFrame(WANT, stored.id));
+        for (let i = 0; i < 6; i++) await tick(t, 310);
+        const parts = f.frames(CONTENT);
+        assert.equal(parts.filter(x => x.id !== stored.id).length, phase === 'credit' ? 4 : 0);
+        assert.deepEqual(Buffer.concat(parts.filter(x => x.id === stored.id).map(x => x.data)), Buffer.from(bytes));
+        await f.receipt(stored.id, 'stored');
+        await f.receipt(stored.id, 'stored');
+        assert.deepEqual(f.notices, ['stored']);
+        f.viewer.close('paused');
+      }
+    });
+  }
+}
+
+test('plain key release, pointer motion and releasing held inputs do not count as focus loss', async t => {
+  const f = await desktop(t, { pluginVersion: '1.2.0' });
+  const actions = focusActions(f);
+  const gate = Promise.withResolvers();
+  f.viewer.input({ kind: 'key', code: 'KeyA', action: 'down' });
+  await f.paste({ ...local(), image: () => gate.promise });
+  f.viewer.input({ kind: 'key', code: 'KeyA', action: 'up' });
+  f.viewer.input(move);
+  actions.release();
+  gate.resolve(await local().image(() => true));
+  await setImmediate();
+  assert.deepEqual(f.frames(OFFER).map(x => x.paste), [true]);
+});
+
+test('going to background retires an image instead of offering it again', async t => {
+  const f = await desktop(t, { pluginVersion: '1.2.0' });
+  const actions = focusActions(f);
+  await f.paste();
+  actions.background();
+  await setImmediate();
+  assert.equal(f.messages('clipboard.target').length, 1);
+  assert.equal(f.frames(OFFER).length, 1);
+  assert.equal(f.clip.closed, true);
 });

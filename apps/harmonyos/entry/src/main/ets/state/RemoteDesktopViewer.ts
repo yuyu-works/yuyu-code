@@ -1370,7 +1370,10 @@ export class RemoteDesktopViewer {
     this.buttons.clear();
   }
 
-  release(): void {
+  release(lostFocus = false): void {
+    // Releasing held keys alone keeps the paste destination. Only a real
+    // blur disarms both pending reads and an already announced image.
+    if (lostFocus) this.images.blur();
     this.pasting?.release();
     if (this.closed || !this.state.control) return;
     this.releaseButtons();

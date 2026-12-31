@@ -43,7 +43,7 @@ export struct RemoteDesktopCanvas {
   @Prop @Watch('paintPointer') cursorShape: DesktopCursorShape = 'arrow';
   @Prop @Watch('resetView') resetId: number = 0;
   onInput: (event: RemoteDesktopInputEvent) => void = (): void => {};
-  onRelease: () => void = (): void => {};
+  onRelease: (lostFocus: boolean) => void = (_lostFocus: boolean): void => {};
   onPasteKey?: (event: KeyEvent) => boolean;
   onToggleChrome: () => void = (): void => {};
   onView: (zoom: number, picture: DesktopRect) => void = (): void => {};
@@ -65,7 +65,7 @@ export struct RemoteDesktopCanvas {
   private context2d: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true));
   private gestures: RemoteDesktopGestures = new RemoteDesktopGestures({
     input: (event: RemoteDesktopInputEvent): void => { if (this.canControl) this.onInput(event); },
-    release: (): void => this.onRelease(),
+    release: (lostFocus: boolean): void => this.onRelease(lostFocus),
     toggleChrome: (): void => this.onToggleChrome(),
     changed: (): void => this.project(),
     held: (): void => desktopHaptic(),
@@ -321,6 +321,6 @@ export struct RemoteDesktopCanvas {
     .onMouse((event: MouseEvent): void => this.mouse(event))
     .onAxisEvent((event: AxisEvent): void => this.axis(event))
     .onKeyEvent((event: KeyEvent): boolean => this.handleHardwareKey(event))
-    .onBlur((): void => this.gestures.cancel())
+    .onBlur((): void => this.gestures.cancel(true))
   }
 }
