@@ -80,6 +80,7 @@ export type AccountStatus =
   | { state: 'signing-in' }
   | {
       state: 'signed-in'
+      canCreateTeam?: boolean
       account: AccountProfile
       /** The subscription's status as the service names it: `none` without one. */
       subscription: string

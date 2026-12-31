@@ -363,6 +363,13 @@ export class Account {
     }
   }
 
+  /** A background eligibility check must never initiate a credential read or refresh. */
+  cachedToken(): string | null {
+    return this.options.cloud() && this.access && this.access.expiresAt > this.now()
+      ? this.access.token
+      : null
+  }
+
   /** Effective cloud relay groups for the signed-in account, or empty when signed out. */
   relayGroups(): RelayGroup[] {
     if (!this.stored || !this.options.cloud()) return []

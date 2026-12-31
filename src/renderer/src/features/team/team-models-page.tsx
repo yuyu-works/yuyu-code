@@ -90,7 +90,7 @@ export default function TeamModelsPage({ teamId }: { teamId: string }) {
 }
 
 function List({ team }: { team: TeamSummary }) {
-  const { t } = useTeamWorkspaceText()
+  const { t } = useTeamWorkspaceText(!team.company)
   const { teamId, myAccountId } = team
   const { dialog, confirm } = useConfirmDialog()
   const manage = team.myRole === 'owner' || team.myRole === 'admin'
@@ -377,6 +377,7 @@ function List({ team }: { team: TeamSummary }) {
           ) : (
             edit && (
               <Editor
+                hosted={!team.company}
                 member={{ teamId, myAccountId }}
                 rows={base?.modelOrigins ?? rows}
                 item={edit}
@@ -402,6 +403,7 @@ function List({ team }: { team: TeamSummary }) {
 }
 
 function Editor({
+  hosted,
   member,
   rows,
   item,
@@ -410,6 +412,7 @@ function Editor({
   cancel,
   save,
 }: {
+  hosted: boolean
   member: ModelMember
   rows: ModelAddress[]
   item: ModelAddress
@@ -418,7 +421,7 @@ function Editor({
   cancel: () => void
   save: (row: ModelAddress) => void
 }) {
-  const { t } = useTeamWorkspaceText()
+  const { t } = useTeamWorkspaceText(hosted)
   const [url, setUrl] = useState(item.origin)
   const [ranges, setRanges] = useState(item.cidrs?.join(', ') ?? '')
   const [here, setHere] = useState<string[]>([])

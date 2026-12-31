@@ -116,6 +116,7 @@ export * from './model/BotWorkApproval';
 export * from './model/MemoryModels';
 export * from './model/SessionSubagents';
 export * from './model/RoutineModels';
+export * from './model/RoutineRunAgent';
 export * from './model/RoutinePromptEdit';
 export * from './model/WorkflowModels';
 export * from './model/WorkflowVersionReview';

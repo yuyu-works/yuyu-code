@@ -610,7 +610,9 @@ class AppModel(val context: Context) {
         hostsProvider = { hostModels.values.map { HostModelPairingHandle(it) } },
         onToast = { message -> showToast(message) },
         onNotifyDiscovery = { host, requestId, deviceName ->
-            if (!foregroundState.isInForeground()) {
+            if (!foregroundState.isInForeground() &&
+                hostModels[host.id]?.cachedNotificationChoices?.device != false
+            ) {
                 notifications.showDiscoveryRequestNotification(
                     hostId = host.id,
                     hostName = host.displayName,

@@ -298,6 +298,12 @@ for (const [table, key, en, zh] of [
     'The official source is disabled and no usable model provider is turned on. Open Agent Settings to re-enable the official source or enable a model provider.',
     '已停用官方来源且尚未开启任何可用模型服务商。前往智能体设置重新启用官方来源，或打开至少一个模型服务商。',
   ],
+  [
+    'BotV2Strings',
+    'privateModeActiveNote',
+    'It only takes your private chats and work from the Bots you list as exceptions. Groups, comments and webhooks are paused.',
+    '只接你的私聊和你列为例外的 Bot 交来的活，群、评论和 Webhook 都停着。',
+  ],
 ]) {
   OWN_BY_KEY.set(`entry/src/main/ets/theme/${table}.ets:en:${key}`, en)
   OWN_BY_KEY.set(`entry/src/main/ets/theme/${table}.ets:zh:${key}`, zh)

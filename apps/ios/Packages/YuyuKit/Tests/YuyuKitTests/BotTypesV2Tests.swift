@@ -2001,6 +2001,69 @@ struct BotTypesV2Tests {
     #expect(patchJson["access"] == nil)
     #expect(patchJson["chatAccess"] == nil)
   }
+
+  @Test func permissionCapInfoOnlyBlocksDispatchWhenPausedNotAtDailyLimit() {
+    let limited = BotView(
+      id: "b-limit", name: "Dev", handle: "dev",
+      limits: BotLimits(maxConcurrent: 2, maxDaily: 20, timeLimitMinutes: 30),
+      paused: false, todayCount: 20)
+    let limitCap = BotPermissionCapInfo(bot: limited)
+    #expect(limitCap.isDailyLimitReached)
+    #expect(limitCap.remainingDailyDispatches == 0)
+    #expect(limitCap.dispatchBlocker == nil)
+    #expect(limitCap.canDispatch)
+
+    let paused = BotView(
+      id: "b-paused", name: "Dev", handle: "dev",
+      limits: BotLimits(maxDaily: 20),
+      paused: true, todayCount: 0)
+    let pausedCap = BotPermissionCapInfo(bot: paused)
+    #expect(pausedCap.dispatchBlocker == .paused)
+    #expect(!pausedCap.canDispatch)
+  }
+
+  @Test func channelViewTakesPrivateChatsMatchesDesktopRule() {
+    let conn = BotChannelConnectionView(id: "c1", botId: "b1", active: true, state: .connected)
+    let otherConn = BotChannelConnectionView(id: "c2", botId: "other", active: true, state: .connected)
+    let spec = BotChannelConnectionSpec(fields: [])
+
+    let directOneToOne = BotChannelView(
+      channelKey: "plugin:tg:bot", pluginId: "tg", channelId: "bot",
+      capabilities: BotChannelCapabilities(direct: true, group: true),
+      mode: .connections, connections: [conn])
+    #expect(directOneToOne.takesPrivateChats(for: "b1"))
+    #expect(!directOneToOne.takesPrivateChats(for: "missing"))
+
+    let inferredConnections = BotChannelView(
+      channelKey: "plugin:tg:bot", pluginId: "tg", channelId: "bot",
+      capabilities: BotChannelCapabilities(direct: true),
+      mode: nil, connection: spec, connections: [conn])
+    #expect(inferredConnections.takesPrivateChats(for: "b1"))
+
+    let directFalse = BotChannelView(
+      channelKey: "plugin:gh:issues", pluginId: "gh", channelId: "issues",
+      capabilities: BotChannelCapabilities(direct: false, group: true),
+      mode: .connections, connections: [conn])
+    #expect(!directFalse.takesPrivateChats(for: "b1"))
+
+    let directNil = BotChannelView(
+      channelKey: "plugin:gh:issues", pluginId: "gh", channelId: "issues",
+      capabilities: BotChannelCapabilities(direct: nil, group: true),
+      mode: .connections, connections: [conn])
+    #expect(!directNil.takesPrivateChats(for: "b1"))
+
+    let noOwnConn = BotChannelView(
+      channelKey: "plugin:tg:bot", pluginId: "tg", channelId: "bot",
+      capabilities: BotChannelCapabilities(direct: true),
+      mode: .connections, connections: [otherConn])
+    #expect(!noOwnConn.takesPrivateChats(for: "b1"))
+
+    let sharedChannel = BotChannelView(
+      channelKey: "plugin:slack:shared", pluginId: "slack", channelId: "shared",
+      capabilities: BotChannelCapabilities(direct: true, group: true),
+      mode: .shared, connections: [conn])
+    #expect(!sharedChannel.takesPrivateChats(for: "b1"))
+  }
 }
 
 private struct V2RecordingChannel: HostChannel {

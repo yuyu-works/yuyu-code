@@ -177,7 +177,7 @@ struct UpdatesPage: View {
           "Update by itself",
           isOn: Binding(
             get: { able.allSatisfy { ["download", "restart"].contains($0.admin.settings?.updates.automatic) } },
-            set: { on in change(able) { HostSettingsPatch().automaticUpdates(on ? "download" : "notify") } }))
+            set: { on in setAutomaticUpdates(able, on: on) }))
         let channels = able.filter { $0.admin.settings?.updates.channel != nil }
         if !channels.isEmpty {
           let beta = channels.allSatisfy { $0.admin.settings?.updates.channel == "beta" }
@@ -219,6 +219,23 @@ struct UpdatesPage: View {
     case .whenIdle: String(localized: "Wait until idle")
     case .now: String(localized: "Restart now")
     case .downloadOnly: String(localized: "Only download")
+    }
+  }
+
+  private func setAutomaticUpdates(_ hosts: [HostModel], on: Bool) {
+    let targets: [(HostModel, String)] = hosts.compactMap { host in
+      guard let current = host.admin.settings?.updates.automatic,
+        let next = HostSettings.Updates.automaticMode(from: current, enabling: on)
+      else { return nil }
+      return (host, next)
+    }
+    guard !targets.isEmpty else { return }
+    Task {
+      for (host, next) in targets {
+        do { try await host.admin.update(HostSettingsPatch().automaticUpdates(next)) } catch {
+          failure = error.localizedDescription
+        }
+      }
     }
   }
 

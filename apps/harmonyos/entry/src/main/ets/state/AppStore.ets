@@ -4,6 +4,7 @@ import { AgentUpdates } from '../yuyu/parity/YuyuAgentUpdates';
 import { forgetHomeModes } from '../yuyu/parity/YuyuHomeModeStore';
 import { parseDeviceActivityList } from './HostAdminProtocol';
 import { buildSessionsSnapshotParams } from './SwarmProtocol';
+import { withRoutineRuns } from './RoutineProtocol';
 import {
   activeWorkflow, canStopWorkflowImmediately, retargetPendingShareAfterSend, sameShareImportSnapshot,
   clearAllGenUiDrafts, clearGenUiDraftsForHost, clearGenUiDraftsForSession, workflowNoteSession,
@@ -5451,36 +5452,6 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return this.routineRunsByKey[`${hostId}/${routineId}`] ?? [];
   }
 
-  private cloneRoutineWithRuns(routine: Routine, activeRun: RoutineRun | undefined, lastRun: RoutineRun | undefined): Routine {
-    const next: Routine = {
-      id: routine.id,
-      hostId: routine.hostId,
-      name: routine.name,
-      prompt: routine.prompt,
-      agentId: routine.agentId,
-      projectPath: routine.projectPath,
-      botId: routine.botId,
-      botFullAccess: routine.botFullAccess,
-      options: routine.options,
-      trigger: routine.trigger,
-      scope: routine.scope,
-      timeLimitMinutes: routine.timeLimitMinutes,
-      enabled: routine.enabled,
-      createdAt: routine.createdAt,
-      updatedAt: routine.updatedAt,
-      checkedThrough: routine.checkedThrough,
-      state: routine.state,
-      nextRunAt: routine.nextRunAt,
-      pause: routine.pause,
-      pausePercent: routine.pausePercent,
-      activeRun,
-      lastRun,
-      unseen: routine.unseen,
-      sessions: routine.sessions,
-    };
-    return next;
-  }
-
   private upsertRoutineLocal(routine: Routine): void {
     this.routineReads.get(routine.hostId)?.add(routine.id);
     const idx = this.routines.findIndex((r: Routine): boolean => r.hostId === routine.hostId && r.id === routine.id);
@@ -5503,10 +5474,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const routine = this.routineFor(hostId, run.routineId);
     if (routine !== undefined) {
       if (isRunActive(run.status)) {
-        this.upsertRoutineLocal(this.cloneRoutineWithRuns(routine, run, routine.lastRun));
+        this.upsertRoutineLocal(withRoutineRuns(routine, run, routine.lastRun));
       } else if (routine.activeRun === undefined || routine.activeRun.id === run.id) {
         const last = replacesLastRun(routine.lastRun, run) ? run : routine.lastRun;
-        this.upsertRoutineLocal(this.cloneRoutineWithRuns(routine, undefined, last));
+        this.upsertRoutineLocal(withRoutineRuns(routine, undefined, last));
       }
     }
     const key = `${hostId}/${run.routineId}`;

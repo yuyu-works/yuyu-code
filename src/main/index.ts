@@ -3,6 +3,7 @@ import {
   canShare,
   CLOUD_SYNC,
   PERSONAL_AGENT_V1,
+  HOSTED_TEAMS,
   TEAM_INSTANCES,
   TEAM_TASKS,
 } from '@shared/yuyu/features'
@@ -105,6 +106,8 @@ import { AGENTS_FOLDER, YUYU_HOME_FOLDER } from '@shared/storage'
 import { Account, NotSignedIn } from './account'
 import { InstanceManager } from './instances'
 import { TeamManager } from './teams'
+import type { HostedTeams } from './teams/hosted'
+import { desktopTeamOptions, startHostedTeams } from './teams/desktop'
 import { teamConnections, TeamTaskDesk } from './team-tasks'
 import { ACCOUNT_URL, AccountApi, accountBaseUrl, clientInfo } from './account/service'
 import { accountFile, loadAccountDeviceId } from './account/store'
@@ -677,6 +680,7 @@ async function start(): Promise<void> {
   let accountFetchRef: ((url: string, init?: RequestInit) => Promise<Response>) | null = null
   let onInstancePolicyChanged: (() => void) | null = null
   let onRelayPolicyChanged: (() => void) | null = null
+  let hosted: HostedTeams | undefined
   let teams: TeamManager | null = null
   let teamTasks: TeamTaskDesk | null = null
   const instances = await InstanceManager.load({
@@ -733,22 +737,15 @@ async function start(): Promise<void> {
     onRelayPolicyChanged: () => onRelayPolicyChanged?.(),
     log: createLogger('instances'),
   })
-  if (TEAM_INSTANCES) {
-    teams = new TeamManager({
-      online: () => net.isOnline(),
+  const teamOptions = () =>
+    desktopTeamOptions(
       userDataPath,
-      cipher: desktopCipher(safeStorage),
-      ...teamConnections(instances),
-      readReceiptKeys: (instanceId) => instances.readReceiptKeys(instanceId),
-      changed: (snapshot) => {
-        broadcast('teams:changed', snapshot)
-        teamTasks?.teamsChanged()
-      },
-      wiped: (teamId, teamDir) => teamTasks?.leftTeam(teamId, teamDir),
-      leftProject: (...left) => teamTasks?.leftProject(...left),
-      holdProject: (...held) => teamTasks?.holdProject(...held),
-      log: createLogger('teams'),
-    })
+      instances,
+      (snapshot) => broadcast('teams:changed', snapshot),
+      () => teamTasks,
+    )
+  if (TEAM_INSTANCES) {
+    teams = new TeamManager(teamOptions())
     if (TEAM_TASKS) {
       teamTasks = new TeamTaskDesk({
         enabled: true,
@@ -2133,7 +2130,10 @@ async function start(): Promise<void> {
     file: accountFile(userDataPath),
     daemonLoginChanged: () => remoteHostRef?.accountChanged(),
     relayAccessRejected: (access) => relayToken.rejectAccess(access),
-    credentialsRestored: () => void teams?.credentialsRestored(OFFICIAL_INSTANCE_ID),
+    credentialsRestored: () => {
+      void hosted?.accountChanged()
+      void (teams ?? hosted?.active)?.credentialsRestored(OFFICIAL_INSTANCE_ID)
+    },
     api: new AccountApi(accountBase, accountFetch),
     cipher: identityCipher,
     clientInfo: async () => {
@@ -2169,7 +2169,8 @@ async function start(): Promise<void> {
       agentHost.pushAccount(activeAccountId())
       agentHost.pushSettings(buildHostSettings())
       artifactsAccountChanged?.()
-      broadcast('account:changed', status)
+      void hosted?.accountChanged()
+      broadcast('account:changed', hosted?.status(status) ?? status)
       sharingRef?.kettuChanged()
       accountChanged()
       sessionPagesAccountChanged()
@@ -2179,6 +2180,11 @@ async function start(): Promise<void> {
     log: accountLog,
   })
   accountRef = account
+  if (HOSTED_TEAMS && !TEAM_INSTANCES) {
+    hosted = startHostedTeams(account, appState, accountBase, accountFetch, teamOptions, (status) =>
+      broadcast('account:changed', status),
+    )
+  }
   const sessionPages = new SessionPages({
     dir: join(userDataPath, SESSION_PAGES_DIR),
     cipher: identityCipher,
@@ -3298,6 +3304,7 @@ async function start(): Promise<void> {
       if (!systemShuttingDown) await configSync?.flushAutomatic()
       configSync?.stop()
       await teamTasks?.quit()
+      hosted?.stop()
       teams?.stop()
       instances.stop()
       account.stop()
@@ -3889,6 +3896,7 @@ async function start(): Promise<void> {
     settings,
     account,
     instances,
+    hosted,
     ...(teams ? { teams } : {}),
     ...(teamTasks ? { teamTasks } : {}),
     accountBase,
@@ -4164,7 +4172,7 @@ async function start(): Promise<void> {
   })
   powerMonitor.on('suspend', () => {
     suspended = true
-    teams?.suspend()
+    ;(teams ?? hosted?.active)?.suspend()
     windowHangs.setSuspended(true)
     remoteDesktop.revokeComputerLive('locked')
     betaVerification.pause()
@@ -4198,7 +4206,7 @@ async function start(): Promise<void> {
     remoteHost.resume()
     configSync?.resumed()
     externalBrowser.probeExtensionsOnResume()
-    teams?.resumed()
+    ;(teams ?? hosted?.active)?.resumed()
     teamTasks?.resumed()
   }
   clockJump = watchClockJump((jumpMs) => {

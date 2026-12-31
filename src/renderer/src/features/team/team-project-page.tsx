@@ -71,9 +71,9 @@ export interface TeamProjectPageProps {
 }
 
 export default function TeamProjectPage({ teamId, projectId }: TeamProjectPageProps) {
-  const { t } = useTeamWorkspaceText()
   const loaded = useTeamsStore((s) => s.loaded)
   const detail = useTeamDetail(teamId)
+  const { t } = useTeamWorkspaceText(detail?.summary.company === false)
   const isWebShrinkOnly = useIsWebShrinkOnly() || isWeb
 
   const [projName, setProjName] = useState('')

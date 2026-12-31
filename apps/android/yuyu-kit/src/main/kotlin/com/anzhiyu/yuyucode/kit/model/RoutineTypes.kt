@@ -942,6 +942,25 @@ private object RoutineHoldSerializer : KSerializer<RoutineHold> {
     }
 }
 
+private object RoutineWaitSerializer : KSerializer<Routine.Wait> {
+    override val descriptor: SerialDescriptor = buildClassSerialDescriptor("RoutineWait")
+
+    override fun serialize(encoder: Encoder, value: Routine.Wait) {
+        val jsonEncoder = encoder as? JsonEncoder ?: throw SerializationException("RoutineWait only supports JSON")
+        jsonEncoder.encodeJsonElement(
+            buildJsonObject {
+                put("for", value.rawValue)
+            },
+        )
+    }
+
+    override fun deserialize(decoder: Decoder): Routine.Wait {
+        val jsonDecoder = decoder as? JsonDecoder ?: return Routine.Wait.OTHER
+        val obj = jsonDecoder.decodeJsonElement() as? JsonObject ?: return Routine.Wait.OTHER
+        return Routine.Wait.fromRaw(obj.str("for"))
+    }
+}
+
 @Serializable
 data class Routine(
     val id: String,
@@ -977,6 +996,7 @@ data class Routine(
     val keepAllRunSessions: Boolean? = null,
     val startedOutside: Boolean? = null,
     val hold: RoutineHold? = null,
+    val waiting: Wait? = null,
 ) {
     val hasBotFullAccess: Boolean
         get() = !botId.isNullOrBlank() && scope.level == PermissionScope.Level.COMMANDS && botFullAccess == true
@@ -1018,6 +1038,21 @@ data class Routine(
         val resetsAt: Double? = null,
     )
 
+    /** Why a one-time routine's run could not start at its time; it runs once when the reason clears. */
+    @Serializable(with = RoutineWaitSerializer::class)
+    enum class Wait(val rawValue: String) {
+        PLAN_LIMIT("plan_limit"),
+        OVERLAP("overlap"),
+        BOT_SLOTS("bot_slots"),
+        BOT_DAILY("bot_daily"),
+        OTHER("");
+
+        companion object {
+            fun fromRaw(raw: String?): Wait =
+                entries.firstOrNull { it != OTHER && it.rawValue == raw } ?: OTHER
+        }
+    }
+
     @Serializable
     data class Unseen(
         val failed: Int = 0,
@@ -1049,6 +1084,10 @@ data class Routine(
 
     val schedule: Schedule get() = trigger.schedule
     val failedUnseen: Boolean get() = unseen.failed > 0
+
+    /** The one-time run this routine still owes, when enabled and the wait reason is known. */
+    val owedWait: Wait?
+        get() = if (enabled) waiting?.takeIf { it != Wait.OTHER } else null
 
     val activity: Activity
         get() {

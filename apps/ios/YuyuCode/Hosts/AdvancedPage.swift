@@ -121,8 +121,9 @@ struct AdvancedPage: View {
 
   private func proxyValue(_ proxy: HostSettings.Proxy) -> String {
     switch proxy {
-    case .environment: String(localized: "None")
-    case .custom(let url, _): url
+    case .environment: String(localized: "Environment & system")
+    case .off: String(localized: "No proxy")
+    case .custom(let url, _, _): url
     }
   }
 }

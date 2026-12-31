@@ -13,6 +13,7 @@ import type {
   BranchList,
   NewWorktree,
   RemoteBranchInfo,
+  TaskStartWorktree,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
@@ -40,6 +41,14 @@ export function resolveNewWorktree(choice: WorktreeDraftChoice): NewWorktree | u
     return { base, branch };
   }
   return { base };
+}
+
+export function resolveTaskWorktree(
+  choice: WorktreeDraftChoice | undefined,
+): TaskStartWorktree | false | undefined {
+  if (choice === undefined) return undefined;
+  if (choice.mode === 'local') return false;
+  return resolveNewWorktree(choice);
 }
 
 @Component

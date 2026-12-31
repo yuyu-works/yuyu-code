@@ -8,7 +8,7 @@ import {
 } from '@shared/deep-link-navigation'
 import type { AppCommand } from '@shared/ipc'
 import { matchesExpiryAgent } from '@shared/subscription-expiry'
-import { TEAM_INSTANCES } from '@shared/yuyu/features'
+import { HOSTED_TEAMS, TEAM_INSTANCES } from '@shared/yuyu/features'
 import { emitAppEvent, onAppEvent } from '@renderer/app/events'
 import { landingPlace } from '@renderer/features/artifacts/change-walk'
 import { readPlaceOutline } from '@renderer/features/artifacts/place-outline'
@@ -513,7 +513,8 @@ export function useAppCommands(): void {
           break
         case 'open-team-invite':
           coordinator.cancel()
-          if (TEAM_INSTANCES) openTeamInvite(command.initialLink)
+          if (TEAM_INSTANCES || (HOSTED_TEAMS && command.initialLink))
+            openTeamInvite(command.initialLink)
           break
         case 'open-plugin-line':
           coordinator.cancel()

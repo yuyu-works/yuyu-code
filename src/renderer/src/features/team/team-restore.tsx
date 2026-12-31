@@ -30,7 +30,7 @@ export function TeamRestoreNotice({
   disabled: boolean
   onCompare: () => void
 }) {
-  const { t } = useTeamWorkspaceText()
+  const { t } = useTeamWorkspaceText(!detail.summary.company)
   const step = restoreStep(detail.summary)
   if (!step) {
     const held = detail.projects.filter((project) => project.restorePending)
@@ -115,7 +115,7 @@ function RestoreResult({
   detail: TeamDetailSnapshot
   report: TeamRestoreReport
 }) {
-  const { t } = useTeamWorkspaceText()
+  const { t } = useTeamWorkspaceText(!detail.summary.company)
   const isWhole = left.length === 0
   return (
     <div className="yy-team-banner mb-4" data-tone={isWhole ? 'ok' : 'warn'} role="status">
@@ -194,7 +194,7 @@ export function RolledBackNotice({
   onGoOn: () => void
   onResync: () => void
 }) {
-  const { t } = useTeamWorkspaceText()
+  const { t } = useTeamWorkspaceText(!detail.summary.company)
   const askToGoOn = () =>
     confirm({
       title: t('teamWorkspace.restore.goOnTitle'),

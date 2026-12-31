@@ -15,11 +15,11 @@ import { personName } from './team-status-format'
 import { restoreStep } from './team-ui-model'
 
 export function TeamPeopleNotices({ detail }: { detail: TeamDetailSnapshot }) {
-  const { t } = useTeamWorkspaceText()
+  const { t } = useTeamWorkspaceText(!detail.summary.company)
   const { companyRecoveryNotice: moved, summary } = detail
   return (
     <>
-      {moved && (
+      {summary.company && moved && (
         <div className="yy-team-banner mb-4" data-tone="warn" role="alert">
           <TeamIcon icon={Shield01Icon} size={16} />
           <div className="yy-team-banner__content">
@@ -55,7 +55,7 @@ export function TeamPeopleNotices({ detail }: { detail: TeamDetailSnapshot }) {
  * Devices & security says why, and what to do.
  */
 export function TeamPausedNotice({ summary }: { summary: TeamSummary }) {
-  const { t } = useTeamWorkspaceText()
+  const { t } = useTeamWorkspaceText(!summary.company)
   const step = restoreStep(summary)
   const isPaused = summary.lockState.level !== 'none' && step !== 'wait'
   if (!isPaused && !step) return null

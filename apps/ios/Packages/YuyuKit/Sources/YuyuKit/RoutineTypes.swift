@@ -583,6 +583,12 @@ public struct Routine: Codable, Hashable, Sendable, Identifiable {
     botId?.isEmpty == false && features.contains(Self.botFullAccessFeature)
   }
 
+  /// The one-time run this routine still owes, with the plan limit holding it when any.
+  public var owedWait: (wait: Wait, pause: Pause?)? {
+    guard enabled, let waiting, waiting != .other else { return nil }
+    return (waiting, pause)
+  }
+
   /// What it is doing, by the priority its row and page show: its run first.
   public var activity: Activity {
     if let run = activeRun {
@@ -595,7 +601,7 @@ public struct Routine: Codable, Hashable, Sendable, Identifiable {
       }
     }
     // Ahead of the state: a wait for plan limits also reads as paused.
-    if enabled, let waiting, waiting != .other { return .owed(waiting, pause) }
+    if let owed = owedWait { return .owed(owed.wait, owed.pause) }
     switch state {
     case .off: return .off
     case .done: return .done

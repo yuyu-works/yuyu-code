@@ -239,8 +239,10 @@ import com.anzhiyu.yuyucode.kit.model.HostAdminEvent
 import com.anzhiyu.yuyucode.kit.model.HostDetails
 import com.anzhiyu.yuyucode.kit.model.HostDiagnosticsStatus
 import com.anzhiyu.yuyucode.kit.model.HostInboxStatus
+import com.anzhiyu.yuyucode.kit.model.DefaultAgentSetting
 import com.anzhiyu.yuyucode.kit.model.HostSettings
 import com.anzhiyu.yuyucode.kit.model.HostSettingsPatch
+import com.anzhiyu.yuyucode.kit.model.resolveDefaultAgentSetting
 import com.anzhiyu.yuyucode.kit.model.HostUpdateStatus
 import com.anzhiyu.yuyucode.kit.model.HostUpdateTracker
 import com.anzhiyu.yuyucode.kit.model.LightAgent
@@ -295,6 +297,11 @@ import com.anzhiyu.yuyucode.kit.model.subscriptionPlansEnabled
 import com.anzhiyu.yuyucode.kit.push.NotificationChoices
 import com.anzhiyu.yuyucode.kit.push.NotificationsState
 import com.anzhiyu.yuyucode.kit.push.NotificationsUpdate
+import com.anzhiyu.yuyucode.kit.push.applying
+import com.anzhiyu.yuyucode.kit.push.isMasterAlertOn
+import com.anzhiyu.yuyucode.kit.push.masterOffUpdate
+import com.anzhiyu.yuyucode.kit.push.masterOnUpdate
+import com.anzhiyu.yuyucode.kit.push.rememberedAlertKindsBeforeMasterOff
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import com.anzhiyu.yuyucode.kit.remote.OwnRelay
 import com.anzhiyu.yuyucode.kit.remote.Relay
@@ -9647,9 +9654,17 @@ private fun HostSettingsHostContent(
                     YuyuSectionHeader(title = YuyuStrings.t("General"))
                     Spacer(Modifier.height(4.dp))
                     YuyuCard(modifier = Modifier.fillMaxWidth()) {
-                        val setUpAgents = hostUi.agents.filter { it.eligibleForDefault(hostUi.disabledAgentIds) }
                         if (hostUi.reportsDefaultAgent && hostUi.reportsDisabledAgents) {
-                            val selectedAgent = setUpAgents.firstOrNull { it.id == hostUi.defaultAgentId }
+                            val currentDefault = resolveDefaultAgentSetting(
+                                defaultAgentId = hostUi.defaultAgentId,
+                                defaultAgentUnset = hostUi.defaultAgentUnset,
+                            )
+                            val defaultAgentLabel = formatDefaultAgentSettingLabel(
+                                setting = currentDefault,
+                                agents = hostUi.agents,
+                                lastUsedLabel = YuyuStrings.t("Last used"),
+                                askLabel = YuyuStrings.t("Ask each time"),
+                            )
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -9671,7 +9686,7 @@ private fun HostSettingsHostContent(
                                     )
                                 }
                                 Text(
-                                    text = selectedAgent?.name ?: YuyuStrings.t("Ask each time"),
+                                    text = defaultAgentLabel,
                                     style = YuyuType.facts,
                                     color = colors.ink2,
                                     maxLines = 1,
@@ -10161,24 +10176,57 @@ private fun HostSettingsHostContent(
                     YuyuSectionHeader(title = YuyuStrings.t("Cloud, network & remote"))
                     Spacer(Modifier.height(4.dp))
                     YuyuCard(modifier = Modifier.fillMaxWidth()) {
+                        val proxyMode = when (cfg.proxy) {
+                            HostSettings.Proxy.Environment -> "environment"
+                            HostSettings.Proxy.Off -> "off"
+                            is HostSettings.Proxy.Custom -> "custom"
+                        }
                         val isCustomProxy = cfg.proxy is HostSettings.Proxy.Custom
                         Text(text = YuyuStrings.t("HTTP proxy"), style = YuyuType.facts, color = colors.ink2)
                         Spacer(Modifier.height(6.dp))
                         YuyuSegmentedControl(
-                            options = listOf(false to YuyuStrings.t("Environment"), true to YuyuStrings.t("Custom")),
-                            selected = isCustomProxy,
-                            onSelect = { custom ->
+                            options = listOf(
+                                "environment" to YuyuStrings.t("Environment"),
+                                "off" to YuyuStrings.t("No proxy"),
+                                "custom" to YuyuStrings.t("Custom"),
+                            ),
+                            selected = proxyMode,
+                            onSelect = { selectedMode ->
                                 if (!isOnline) return@YuyuSegmentedControl
-                                if (!custom) {
-                                    savePatch(
-                                        key = "proxy",
-                                        patch = HostSettingsPatch().proxy(HostSettings.Proxy.Environment),
-                                        optimistic = { cur -> cur.copy(proxy = HostSettings.Proxy.Environment) },
-                                    )
-                                } else {
-                                    settingsState = settingsState.begin("proxy") { cur ->
-                                        cur?.copy(proxy = HostSettings.Proxy.Custom(proxyUrlDraft, noProxyDraft))
-                                    }.first
+                                when (selectedMode) {
+                                    "environment" -> {
+                                        if (cfg.proxy !is HostSettings.Proxy.Environment) {
+                                            savePatch(
+                                                key = "proxy",
+                                                patch = HostSettingsPatch().proxy(HostSettings.Proxy.Environment),
+                                                optimistic = { cur -> cur.copy(proxy = HostSettings.Proxy.Environment) },
+                                            )
+                                        }
+                                    }
+                                    "off" -> {
+                                        if (cfg.proxy !is HostSettings.Proxy.Off) {
+                                            savePatch(
+                                                key = "proxy",
+                                                patch = HostSettingsPatch().proxy(HostSettings.Proxy.Off),
+                                                optimistic = { cur -> cur.copy(proxy = HostSettings.Proxy.Off) },
+                                            )
+                                        }
+                                    }
+                                    "custom" -> {
+                                        if (cfg.proxy !is HostSettings.Proxy.Custom) {
+                                            settingsState = settingsState.begin("proxy") { cur ->
+                                                val keepBrowser =
+                                                    (cur?.proxy as? HostSettings.Proxy.Custom)?.applyToBrowser == true
+                                                cur?.copy(
+                                                    proxy = HostSettings.Proxy.Custom(
+                                                        url = proxyUrlDraft,
+                                                        noProxy = noProxyDraft,
+                                                        applyToBrowser = keepBrowser,
+                                                    ),
+                                                )
+                                            }.first
+                                        }
+                                    }
                                 }
                             },
                             modifier = Modifier.fillMaxWidth().alpha(if (isOnline) 1f else 0.5f),
@@ -10206,7 +10254,12 @@ private fun HostSettingsHostContent(
                                 compact = true,
                                 enabled = isOnline && !savingProxy && proxyUrlDraft.trim().isNotEmpty(),
                                 onClick = {
-                                    val customProxy = HostSettings.Proxy.Custom(proxyUrlDraft.trim(), noProxyDraft.trim())
+                                    val keepBrowser = (cfg.proxy as? HostSettings.Proxy.Custom)?.applyToBrowser == true
+                                    val customProxy = HostSettings.Proxy.Custom(
+                                        url = proxyUrlDraft.trim(),
+                                        noProxy = noProxyDraft.trim(),
+                                        applyToBrowser = keepBrowser,
+                                    )
                                     savePatch(
                                         key = "proxy",
                                         patch = HostSettingsPatch().proxy(customProxy),
@@ -10650,7 +10703,10 @@ private fun HostSettingsHostContent(
 
     if (showDefaultAgentDialog && settings != null) {
         val choices = hostUi.agents.filter { it.eligibleForDefault(hostUi.disabledAgentIds) }
-        val currentDefault = choices.firstOrNull { it.id == hostUi.defaultAgentId }?.id
+        val currentDefault = resolveDefaultAgentSetting(
+            defaultAgentId = hostUi.defaultAgentId,
+            defaultAgentUnset = hostUi.defaultAgentUnset,
+        )
         AlertDialog(
             onDismissRequest = { showDefaultAgentDialog = false },
             containerColor = colors.card,
@@ -10660,10 +10716,14 @@ private fun HostSettingsHostContent(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    val entries: List<Pair<String?, String>> = listOf(null to YuyuStrings.t("Ask each time")) +
-                        choices.map { it.id to ("${it.name} (${it.id})") }
-                    entries.forEach { (id, label) ->
-                        val picked = currentDefault == id
+                    val entries: List<Pair<DefaultAgentSetting, String>> = listOfNotNull(
+                        (DefaultAgentSetting.LastUsed to YuyuStrings.t("Last used"))
+                            .takeIf { hostUi.defaultAgentUnset != null },
+                        DefaultAgentSetting.Ask to YuyuStrings.t("Ask each time"),
+                    ) + choices.map { DefaultAgentSetting.Agent(it.id) to ("${it.name} (${it.id})") }
+                    entries.forEach { (option, label) ->
+                        val picked = currentDefault == option
+                        val agentId = (option as? DefaultAgentSetting.Agent)?.id
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -10671,11 +10731,15 @@ private fun HostSettingsHostContent(
                                 .background(if (picked) colors.primaryBg else Color.Transparent)
                                 .clickable {
                                     showDefaultAgentDialog = false
-                                    val target = choices.firstOrNull { it.id == id }
-                                    if (id != null && target == null) return@clickable
+                                    val action = when (option) {
+                                        DefaultAgentSetting.LastUsed -> AccountAction.LastUsed
+                                        DefaultAgentSetting.Ask, is DefaultAgentSetting.Agent -> AccountAction.Default
+                                    }
+                                    val target = agentId?.let { id -> choices.firstOrNull { it.id == id } }
+                                    if (agentId != null && target == null) return@clickable
                                     scope.launch {
                                         runCatching {
-                                            host.changeAccount(AccountAction.Default, target) {
+                                            host.changeAccount(action, target) {
                                                 isActive && app.viewing(host, AppRoute.HostSettings(host.id))
                                             }
                                         }.onFailure {
@@ -10690,8 +10754,8 @@ private fun HostSettingsHostContent(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            if (id != null) {
-                                AgentMark(agentId = id, size = 18.dp)
+                            if (agentId != null) {
+                                AgentMark(agentId = agentId, size = 18.dp)
                             }
                             Text(
                                 text = label,
@@ -10827,6 +10891,18 @@ private fun HostSettingsHostContent(
 // 4. HostNotificationsScreen：主机端发往本机的推送通知偏好设置
 // ============================================================================
 
+internal fun formatDefaultAgentSettingLabel(
+    setting: DefaultAgentSetting,
+    agents: List<AgentStatus>,
+    lastUsedLabel: String,
+    askLabel: String,
+): String = when (setting) {
+    is DefaultAgentSetting.Agent ->
+        agents.firstOrNull { it.id == setting.id }?.name?.takeIf { it.isNotBlank() } ?: setting.id
+    DefaultAgentSetting.LastUsed -> lastUsedLabel
+    DefaultAgentSetting.Ask -> askLabel
+}
+
 // 0.2.17 stored the preference with reminder scheduling disabled.
 private val dormantExpiryVersion = Regex("""v?0\.2\.1[4-7](?:[-+][0-9A-Za-z.+-]+)?""")
 
@@ -10916,7 +10992,9 @@ fun HostNotificationsScreen(
         }
     }
 
-    val masterOn = choices.permission || choices.turnEnded || choices.errors || choices.routines
+    val subscriptionExpiryVisible = subscriptionPlansEnabled &&
+        choices.subscriptionExpirySwitch(hostUi.effectiveVersion) != null
+    val masterOn = choices.isMasterAlertOn(subscriptionExpiryVisible)
 
     Column(
         modifier = Modifier
@@ -10998,22 +11076,25 @@ fun HostNotificationsScreen(
                             },
                             checked = masterOn,
                             onCheckedChange = { on ->
+                                val prefsKey = "notifications.from.${host.id}"
+                                val update = if (on) {
+                                    val remembered = app.overviewPreferences
+                                        .getStringSet(prefsKey, null)
+                                        ?.toSet()
+                                        .orEmpty()
+                                    choices.masterOnUpdate(remembered)
+                                } else {
+                                    val remembered = choices.rememberedAlertKindsBeforeMasterOff()
+                                    app.overviewPreferences
+                                        .edit()
+                                        .putStringSet(prefsKey, HashSet(remembered))
+                                        .apply()
+                                    choices.masterOffUpdate()
+                                }
                                 applyUpdate(
                                     key = "master",
-                                    update = NotificationsUpdate(
-                                        permission = on,
-                                        turnEnded = on,
-                                        errors = on,
-                                        routines = if (on) choices.routines else false,
-                                    ),
-                                    applyOptimistic = { cur ->
-                                        cur.copy(
-                                            permission = on,
-                                            turnEnded = on,
-                                            errors = on,
-                                            routines = if (on) cur.routines else false,
-                                        )
-                                    },
+                                    update = update,
+                                    applyOptimistic = { cur -> cur.applying(update) },
                                 )
                             },
                         )
@@ -11150,6 +11231,24 @@ fun HostNotificationsScreen(
                                         key = "updates",
                                         update = NotificationsUpdate(updates = on),
                                         applyOptimistic = { it.copy(updates = on) },
+                                    )
+                                },
+                            )
+                        }
+
+                        choices.device?.let { deviceOn ->
+                            Spacer(Modifier.height(10.dp))
+                            HostCardDivider(startIndent = 0.dp)
+                            Spacer(Modifier.height(10.dp))
+                            HostSwitchRow(
+                                title = YuyuStrings.t("Devices"),
+                                subtitle = YuyuStrings.t("A new device wants to connect"),
+                                checked = deviceOn,
+                                onCheckedChange = { on ->
+                                    applyUpdate(
+                                        key = "device",
+                                        update = NotificationsUpdate(device = on),
+                                        applyOptimistic = { it.copy(device = on) },
                                     )
                                 },
                             )

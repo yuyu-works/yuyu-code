@@ -168,8 +168,10 @@ data class HostSettings(
         val lightModel: LightModel? = null,
         /** Whether the host predicts the next user message after a turn finishes (null on older hosts). */
         val promptSuggestions: Boolean? = null,
-        /** Preferred agent id for new sessions (null follows desktop automatic order). */
+        /** Preferred agent id for new sessions (null follows [defaultAgentUnset] or automatic order). */
         val defaultAgent: String? = null,
+        /** Behavior when [defaultAgent] is null (`"last"` or `"ask"`); null on hosts older than 0.2.14. */
+        val defaultAgentUnset: String? = null,
         /**
          * The use of a plan limit, in percent, that pauses an agent's routines, changed on the
          * computer (null on older hosts, where it is 90).
@@ -290,7 +292,12 @@ data class HostSettings(
     @Serializable(with = ProxySerializer::class)
     sealed class Proxy {
         data object Environment : Proxy()
-        data class Custom(val url: String, val noProxy: String = "") : Proxy()
+        data object Off : Proxy()
+        data class Custom(
+            val url: String,
+            val noProxy: String = "",
+            val applyToBrowser: Boolean = false,
+        ) : Proxy()
     }
 
     @Serializable
@@ -642,10 +649,12 @@ private object ProxySerializer : KSerializer<HostSettings.Proxy> {
         val jsonEncoder = encoder as? JsonEncoder ?: throw SerializationException("Proxy 仅支持 JSON 编码")
         val obj = when (value) {
             HostSettings.Proxy.Environment -> buildJsonObject { put("mode", "environment") }
+            HostSettings.Proxy.Off -> buildJsonObject { put("mode", "off") }
             is HostSettings.Proxy.Custom -> buildJsonObject {
                 put("mode", "custom")
                 put("url", value.url)
                 put("noProxy", value.noProxy)
+                if (value.applyToBrowser) put("applyToBrowser", true)
             }
         }
         jsonEncoder.encodeJsonElement(obj)
@@ -654,13 +663,16 @@ private object ProxySerializer : KSerializer<HostSettings.Proxy> {
     override fun deserialize(decoder: Decoder): HostSettings.Proxy {
         val jsonDecoder = decoder as? JsonDecoder ?: throw SerializationException("Proxy 仅支持 JSON 解码")
         val obj = jsonDecoder.decodeJsonElement() as? JsonObject ?: throw SerializationException("Proxy 必须是 JSON 对象")
-        return if (obj.str("mode") == "custom") {
-            HostSettings.Proxy.Custom(
+        return when (obj.str("mode")) {
+            "off" -> HostSettings.Proxy.Off
+            "custom" -> HostSettings.Proxy.Custom(
                 url = obj.str("url") ?: throw SerializationException("custom proxy 缺少 url"),
                 noProxy = obj.str("noProxy") ?: "",
+                applyToBrowser = (obj["applyToBrowser"] as? JsonPrimitive)
+                    ?.takeIf { !it.isString }
+                    ?.booleanOrNull == true,
             )
-        } else {
-            HostSettings.Proxy.Environment
+            else -> HostSettings.Proxy.Environment
         }
     }
 }
@@ -691,8 +703,14 @@ data class HostSettingsPatch(
     fun lightModel(model: HostSettings.LightModel): HostSettingsPatch =
         setting("general", buildJsonObject { put("lightModel", ModelJson.encodeToJsonElement(model)) })
 
-    fun defaultAgent(agentId: String?): HostSettingsPatch =
-        setting("general", buildJsonObject { put("defaultAgent", agentId?.let { JsonPrimitive(it) } ?: JsonNull) })
+    fun defaultAgent(agentId: String?, unset: String? = null): HostSettingsPatch =
+        setting(
+            "general",
+            buildJsonObject {
+                put("defaultAgent", agentId?.let { JsonPrimitive(it) } ?: JsonNull)
+                if (unset != null) put("defaultAgentUnset", unset)
+            },
+        )
 
     fun autoUpdate(harnessId: String, on: Boolean): HostSettingsPatch =
         agent(harnessId, buildJsonObject { put("autoUpdate", on) })
@@ -777,12 +795,14 @@ data class HostSettingsPatch(
 
     fun proxy(proxy: HostSettings.Proxy): HostSettingsPatch = when (proxy) {
         HostSettings.Proxy.Environment -> replacing("proxy", buildJsonObject { put("mode", "environment") })
+        HostSettings.Proxy.Off -> replacing("proxy", buildJsonObject { put("mode", "off") })
         is HostSettings.Proxy.Custom -> replacing(
             "proxy",
             buildJsonObject {
                 put("mode", "custom")
                 put("url", proxy.url)
                 put("noProxy", proxy.noProxy)
+                if (proxy.applyToBrowser) put("applyToBrowser", true)
             },
         )
     }
@@ -3064,6 +3084,26 @@ enum class MemoryRefusal(val rawValue: String) {
             val rpc = error as? HostRpcException ?: return null
             return fromRaw(rpc.reason)
         }
+    }
+}
+
+/** What the computer's Default agent setting currently holds, even if that agent is disabled or unlisted. */
+sealed class DefaultAgentSetting {
+    data class Agent(val id: String) : DefaultAgentSetting()
+    data object LastUsed : DefaultAgentSetting()
+    data object Ask : DefaultAgentSetting()
+}
+
+/** Resolves which default-agent setting the computer currently holds. */
+fun resolveDefaultAgentSetting(
+    defaultAgentId: String?,
+    defaultAgentUnset: String?,
+): DefaultAgentSetting {
+    val id = defaultAgentId?.trim()?.takeIf { it.isNotEmpty() }
+    return when {
+        id != null -> DefaultAgentSetting.Agent(id)
+        defaultAgentUnset?.trim() == "last" -> DefaultAgentSetting.LastUsed
+        else -> DefaultAgentSetting.Ask
     }
 }
 
