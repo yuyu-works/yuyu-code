@@ -250,7 +250,7 @@ struct SessionListNode: View {
         HomeCard(
           mark: showsBotAvatar ? node.cardMark(in: app) : .agent(node.cardAgent(in: app)),
           title: Text(verbatim: node.title),
-          detail: HomeCardStatus.joined([status.detail, project.map { Text(verbatim: $0) }]),
+          detail: status.line(context: [project.map { Text(verbatim: $0) }]),
           end: status.end, unread: status.unread, selected: selected, dim: true)
       }
       .buttonStyle(HomeCardPressStyle())

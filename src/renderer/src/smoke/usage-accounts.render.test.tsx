@@ -11,6 +11,7 @@ import { Side } from '@renderer/features/usage/yuyu-summary'
 import { Preview } from '@renderer/features/usage/yuyu-dials'
 import {
   dayTotals,
+  usageTileStats,
   hourBars,
   trend,
   usageCurrencies,
@@ -21,6 +22,9 @@ import { analyzeCardModel, type PlanQuotaState } from '@renderer/features/usage/
 import { cardRings, type UsageCard } from '@renderer/features/usage/plan-cards'
 import { AccountList } from '@renderer/features/usage/yuyu-list'
 import { accountOf, useBoard } from '@renderer/features/usage/yuyu-board'
+import { UsageTopCards } from '@renderer/features/usage/yuyu-top-cards'
+import { useUsageStore } from '@renderer/stores/usage'
+import { i18n } from '@renderer/lib/i18n'
 import { useWallets } from '@renderer/features/usage/yuyu-money'
 import { useSettingsStore } from '@renderer/stores/settings-store'
 import { seedStores } from './fixtures'
@@ -68,6 +72,121 @@ function quotaFor(accounts: UsageCard[]): PlanQuotaState {
     toggleExternalCollapsed: vi.fn(),
   }
 }
+
+function TopCards({ quota }: { quota: PlanQuotaState }) {
+  const board = useBoard(quota)
+  const wallets = useWallets(quota)
+  return (
+    <UsageTopCards
+      today={quota.now}
+      loading={false}
+      board={board}
+      quota={quota}
+      wallets={wallets}
+      view="usage"
+      panelId="panel"
+      usageTabId="stats"
+      quotaTabId="quota"
+      usageTabRef={useRef(null)}
+      quotaTabRef={useRef(null)}
+      onSwitch={vi.fn()}
+    />
+  )
+}
+
+it('shows the daily and monthly figures from the usage snapshot and the balance without a plan', () => {
+  seedStores()
+  const quota = quotaFor([])
+  const { container, rerender } = render(<TopCards quota={quota} />)
+  const heading = () => container.querySelector('#quota .k-u-tile__head')!.textContent
+  expect(heading()).toBe(i18n.t('usage:quota.title'))
+  const saved = useUsageStore.getState().tile
+  const today = quota.now
+  try {
+    act(() =>
+      useUsageStore.setState({
+        tile: {
+          ...usageTileStats([], today),
+          today,
+          key: '',
+          scope: 'kettu',
+          todayTokens: 27,
+          last30Tokens: 39,
+        },
+      }),
+    )
+    expect(container.querySelector('#stats .k-u-tile__num')!.textContent).toContain('27')
+    expect(container.querySelector('#stats .k-u-tile__foot b')!.textContent).toBe('39')
+    expect(container.querySelectorAll('#stats .k-u-spark i')).toHaveLength(30)
+    rerender(
+      <TopCards
+        quota={{
+          ...quota,
+          walletCards: [
+            {
+              ...account(1),
+              walletName: 'API',
+              balances: [{ amount: 8, currency: 'USD', label: 'Credit' }],
+            },
+          ],
+        }}
+      />,
+    )
+    expect(heading()).toBe(i18n.t('usage:limits.balance'))
+    expect(container.querySelector('#quota .k-u-tile__num')!.textContent).toContain('8.00')
+  } finally {
+    act(() => useUsageStore.setState({ tile: saved }))
+  }
+})
+
+it('keeps four rings and the same element count as the account list grows', () => {
+  seedStores()
+  const accounts = Array.from({ length: 1000 }, (_, i): UsageCard => ({
+    ...account(i),
+    accountPlan: {
+      target: { hostId: null, agent: useAgentsStore.getState().byId.codex! },
+      attention: (['login', 'stopped', 'soon'] as const)[i % 3]!,
+      subscription: { renews: true },
+    },
+  }))
+  const { container, rerender } = render(<TopCards quota={quotaFor(accounts.slice(0, 5))} />)
+  const size = () => container.querySelectorAll('#quota *').length
+  const initial = size()
+  expect(container.querySelector('[data-more]')?.textContent).toBe('+1')
+  const quota = quotaFor(accounts)
+  rerender(<TopCards quota={quota} />)
+  const { result } = renderHook(() => useBoard(quota))
+  expect(container.querySelector('#quota .k-u-tile__num span')?.textContent).toBe(
+    String(result.current.counts.need),
+  )
+  expect(
+    Array.from(container.querySelectorAll('#quota .k-u-tile__foot b'), (el) => el.textContent),
+  ).toEqual(['333', '334', '333'])
+  expect(container.querySelectorAll('#quota .k-u-ring__dial:not([data-more])')).toHaveLength(4)
+  expect(container.querySelector('[data-more]')?.textContent).toBe('+996')
+  expect(size()).toBe(initial)
+})
+
+it('counts an exhausted account once even when two windows have reached their limit', () => {
+  seedStores()
+  const now = Date.now()
+  const card = account(0)
+  card.rings = cardRings(
+    ['seven_day', 'five_hour'].map((window) => ({
+      window,
+      label: window,
+      usedPercent: 100,
+      state: 'reached' as const,
+      observedAt: now,
+      resetsAt: now + 3600000,
+    })),
+    now,
+  )
+  const quota = quotaFor([card])
+  expect(quota.summary).toMatchObject({ reachedCount: 2 })
+  const { container } = render(<TopCards quota={quota} />)
+  expect(container.querySelector('#quota .k-u-tile__num span')?.textContent).toBe('1')
+})
 
 function View({ quota, mode }: { quota: PlanQuotaState; mode: 'cards' | 'list' }) {
   const root = useRef<HTMLDivElement>(null)

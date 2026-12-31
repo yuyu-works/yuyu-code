@@ -438,7 +438,7 @@ struct BotTasksView: View {
           )
           .lineLimit(1)
         } else if let doing = summary?.activity?.shownText {
-          Text(verbatim: doing).lineLimit(1)
+          HomeCardDetail.activity(doing)
         }
         HStack(spacing: 6) {
           DotMatrix(phase: .chase, size: 11, tint: Palette.fox)
