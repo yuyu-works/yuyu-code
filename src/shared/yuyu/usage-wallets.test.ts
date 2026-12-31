@@ -129,3 +129,39 @@ it('keeps the best reading while routing settings and retries to an online copy'
     balance: { total: 8 },
   })
 })
+
+it.each([
+  { scope: 'key', limit: 50, error: 'offline' },
+  { scope: 'key', error: null },
+  { scope: 'key', error: 'offline' },
+  { limit: 50, error: 'offline' },
+  { error: null },
+] as const)('keeps key credit separate from account balances with %o', (reading) => {
+  const account = wallet('account', null, 10, 10)
+  const key = {
+    ...wallet('key', 'studio', 10, 30),
+    reader: 'new-api',
+    provider: { ...remote.provider, presetId: 'gateway' },
+    balance: { ...remote.balance, total: 30, ...reading },
+  }
+  expect(usageWallets([account, key], online).totals).toEqual({
+    kind: 'sum',
+    sums: [{ currency: 'USD', amount: 10 }],
+  })
+  expect(usageWallets([key], online).totals).toEqual({
+    kind: 'keys',
+    sums: [{ currency: 'USD', amount: 30 }],
+  })
+})
+
+it('honors the account scope even when a gateway reports a limit', () => {
+  const account = {
+    ...local,
+    reader: 'sub2api',
+    balance: { ...local.balance, scope: 'account' as const, limit: 50 },
+  }
+  expect(usageWallets([account], online).totals).toEqual({
+    kind: 'sum',
+    sums: [{ currency: 'USD', amount: 9 }],
+  })
+})
