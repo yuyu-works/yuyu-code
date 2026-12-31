@@ -698,6 +698,7 @@ test('computer receipts copy separately before and after the phone succeeds', as
   const send = env.accountSession.submitReport;
   env.accountSession.submitReport = async () => { throw new kit.AccountError('network'); };
   await page.submitBundle();
+  assert.ok(all(page, 'Row').some(row => row.accessibilityText?.[0] === 'Copy ID KR-7F3K2Q'));
   const copy = () => controls(page).find(c => c.label.includes('KR-7F3K2Q')).press();
   copy();
   assert.equal(env.copied, 'KR-7F3K2Q');

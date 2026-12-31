@@ -882,7 +882,7 @@ export struct HostReportPage {
     }
     .constraintSize({ minHeight: 44 }).accessibilityGroup(true)
     .accessibilityRole(AccessibilityRoleType.BUTTON)
-    .accessibilityText((this.strings.language === 'zh-CN' ? '复制编号 ' : 'Copy id ') + this.computerReceipt())
+    .accessibilityText((this.strings.language === 'zh-CN' ? '复制编号 ' : 'Copy ID ') + this.computerReceipt())
     .onClick((): void => this.copyText(this.computerReceipt()))
   }
 

@@ -140,6 +140,7 @@ test('different keys may share a wallet regardless of amounts and labels', () =>
     assert.equal(data.cards.length, 2);
     assert.equal(data.total, '');
     assert.match(data.summary, /not added/i);
+    assert.ok(board(copies, 'zh-CN').summary.includes('可能共用钱包的余额已分开列出'));
     assert.equal(data.page.title.kind, 'separate');
     const mixed = board({ ...copies, c: { preset: 'elsewhere' } });
     assert.equal(mixed.total, '$10.00');

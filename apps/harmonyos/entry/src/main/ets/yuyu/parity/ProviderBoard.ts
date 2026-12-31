@@ -213,7 +213,7 @@ export class ProviderBoard {
     this.total = values.map(row => balanceAmount(row.amount, row.currency, language)).join(' + ');
     const count = this.cards.length + this.none.length;
     this.summary = t(count === 1 ? '1 model provider' : count + ' model providers', count + ' 家模型服务商');
-    const caution = t('Balances that may share a wallet are not added together', '可能共用一个钱包的余额没有合计');
+    const caution = t('Balances that may share a wallet are not added together', '可能共用钱包的余额已分开列出');
     if (separate) this.summary += ' · ' + caution;
     const failures = this.cards.filter(row => row.read.kind === 'failed');
     if (failures.length) {
