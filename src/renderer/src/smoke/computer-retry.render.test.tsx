@@ -1842,8 +1842,12 @@ describe.each(['window', 'web', 'pane'] as const)('reconnecting in the %s', (sur
       t.clearRect.mockClear()
       let clearedAtDrop: boolean | undefined
       const stop = useRemoteDesktopSessionsStore.subscribe(({ byKey }) => {
-        if (byKey[key]?.phase === 'reconnecting' && clearedAtDrop === undefined)
-          clearedAtDrop = t.clearRect.mock.calls.length > 0
+        if (byKey[key]?.phase !== 'reconnecting' || clearedAtDrop !== undefined) return
+        clearedAtDrop = t.clearRect.mock.calls.length > 0
+        if (cover) {
+          expect(byKey[key]).toMatchObject({ heldFrame: false, lastFrameDataUrl: null })
+          if (thumbnail) expect(mainFrame()).toBe(blank)
+        }
       })
       try {
         act(() => t.emit({ type: 'closed', transportDropped: true }))
