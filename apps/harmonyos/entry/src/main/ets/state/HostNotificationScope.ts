@@ -10,6 +10,7 @@ export function allowsNotificationKind(
   needsConfirmation: boolean,
 ): boolean {
   if (kind === 'subscriptionExpiry') return includeExpiry && choices?.subscriptionExpiry === true;
+  if (kind === 'planLimits') return choices?.planLimits === true;
   if (choices === undefined) return !needsConfirmation;
   const offered = offeredNotificationKinds(choices, includeExpiry);
   if (offered.length === 0) return !needsConfirmation;

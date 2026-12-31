@@ -45,6 +45,7 @@ export interface RoutineWhereSelection {
   projectPath: string | null;
   agentId: string;
   options: RoutineOption[];
+  runnerPicked?: boolean;
 }
 
 const TIME_LIMIT_PRESETS: number[] = [15, 30, 60, 120, 240];
@@ -140,6 +141,7 @@ export struct RoutineWhereRows {
   @Prop projectPath: string | null = null;
   @Prop agentId: string = '';
   @Prop options: RoutineOption[] = [];
+  @Prop botName: string = '';
   @Prop @Watch('onDisabledChanged') disabled: boolean = false;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
@@ -239,15 +241,19 @@ export struct RoutineWhereRows {
     }
   }
 
-  private emit(nextHost: string, nextProj: string | null, nextAgent: string, nextOpts: RoutineOption[]): void {
+  private emit(
+    nextHost: string, nextProj: string | null, nextAgent: string, nextOpts: RoutineOption[], runnerPicked?: boolean,
+  ): void {
     if (this.disabled) return;
     if (this.onChange !== undefined) {
-      this.onChange({
+      const selection: RoutineWhereSelection = {
         hostId: nextHost,
         projectPath: nextProj,
         agentId: nextAgent,
         options: nextOpts,
-      });
+      };
+      if (runnerPicked) selection.runnerPicked = true;
+      this.onChange(selection);
     }
   }
 
@@ -298,9 +304,10 @@ export struct RoutineWhereRows {
                 .width('100%')
                 .padding({ left: 40, right: 14, top: 9, bottom: 9 })
                 .onClick((): void => {
+                  this.expandedPicker = '';
+                  if (host.id === this.hostId) return;
                   const nextAgents = this.store.hostAgentsByHost[host.id] ?? [];
                   const nextAgent = nextAgents.length > 0 ? nextAgents[0].id : this.agentId;
-                  this.expandedPicker = '';
                   this.emit(host.id, null, nextAgent, []);
                 });
               },
@@ -411,11 +418,13 @@ export struct RoutineWhereRows {
         Text(routineCopy(this.lang).fieldAgent)
           .fontSize(14)
           .fontColor(this.palette.ink);
-        Column().layoutWeight(1);
-        Text(this.store.agentDisplayName(this.hostId, this.agentId))
+        Text(this.botName || this.store.agentDisplayName(this.hostId, this.agentId))
           .fontSize(14)
           .fontColor(this.palette.ink2)
-          .maxLines(1);
+          .layoutWeight(1)
+          .textAlign(TextAlign.End)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
         YuyuIcon({
           icon: this.expandedPicker === 'agent' ? 'chevron-up' : 'chevron-down',
           iconSize: 14,
@@ -434,10 +443,10 @@ export struct RoutineWhereRows {
               Row({ space: 10 }) {
                 Text(ag.name)
                   .fontSize(13.5)
-                  .fontWeight(ag.id === this.agentId ? 600 : 400)
-                  .fontColor(ag.id === this.agentId ? this.palette.control : this.palette.ink)
+                  .fontWeight(this.botName.length === 0 && ag.id === this.agentId ? 600 : 400)
+                  .fontColor(this.botName.length === 0 && ag.id === this.agentId ? this.palette.control : this.palette.ink)
                   .layoutWeight(1);
-                if (ag.id === this.agentId) {
+                if (this.botName.length === 0 && ag.id === this.agentId) {
                   YuyuIcon({ icon: 'check', iconSize: 14, tint: this.palette.control });
                 }
               }
@@ -445,7 +454,7 @@ export struct RoutineWhereRows {
               .padding({ left: 40, right: 14, top: 9, bottom: 9 })
               .onClick((): void => {
                 this.expandedPicker = '';
-                this.emit(this.hostId, this.projectPath, ag.id, []);
+                this.emit(this.hostId, this.projectPath, ag.id, [], true);
               });
             },
             (ag: LiveAgent): string => ag.id,
@@ -456,7 +465,7 @@ export struct RoutineWhereRows {
       }
 
       // Model row (when agent exposes model choices)
-      if (this.modelConfig() !== undefined) {
+      if (this.botName.length === 0 && this.modelConfig() !== undefined) {
         Divider().color(this.palette.lineSubtle).margin({ left: 40 });
         Row({ space: 10 }) {
           YuyuIcon({ icon: 'sliders', iconSize: 16, tint: this.palette.ink3 });
@@ -486,7 +495,7 @@ export struct RoutineWhereRows {
       }
 
       // Effort row (automatically hidden when active model is in noLevels!)
-      if (this.effortConfig() !== undefined) {
+      if (this.botName.length === 0 && this.effortConfig() !== undefined) {
         Divider().color(this.palette.lineSubtle).margin({ left: 40 });
         Row({ space: 10 }) {
           YuyuIcon({ icon: 'brain', iconSize: 16, tint: this.palette.ink3 });
@@ -562,7 +571,7 @@ export struct RoutineWhereRows {
           nextOpts = nextOpts.filter((opt: RoutineOption): boolean => !thoughtIds.has(opt.id));
         }
         this.expandedPicker = '';
-        this.emit(this.hostId, this.projectPath, this.agentId, nextOpts);
+        this.emit(this.hostId, this.projectPath, this.agentId, nextOpts, true);
       });
 
       ForEach(
@@ -612,7 +621,7 @@ export struct RoutineWhereRows {
               nextOpts.push({ id: cfg.id, value: ch.value });
             }
             this.expandedPicker = '';
-            this.emit(this.hostId, this.projectPath, this.agentId, nextOpts);
+            this.emit(this.hostId, this.projectPath, this.agentId, nextOpts, true);
           });
         },
         (ch: NamedModelChoice): string => `${ch.value}:${modelLine(ch.words)}`,

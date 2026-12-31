@@ -573,7 +573,9 @@ export function workbookOf(
         ICellData | null | undefined,
       ][]) {
         const colIndex = Number(colKey)
-        if (!cell || colIndex >= SHEET_LIMITS.columns || total >= SHEET_LIMITS.cells) continue
+        // Keep the first excess cell so workbook validation refuses the save. Stopping at
+        // the limit would turn a new cell near the top into a deletion at the bottom.
+        if (!cell || colIndex >= SHEET_LIMITS.columns || total > SHEET_LIMITS.cells) continue
         const style = styleOf(typeof cell.s === 'string' ? named[cell.s] : cell.s, face)
         const { text, error, unlocked, hideFormula } = (cell.custom ?? {}) as KeptOfCell
         if (unlocked) style.unlocked = true
