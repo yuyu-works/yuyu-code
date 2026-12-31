@@ -284,6 +284,33 @@ test('cached readings cannot follow a signed-out owner or a replaced connection'
   assert.equal(f.board().page, null);
 });
 
+test('today keeps the last reading until a zero is confirmed, including unselected computers', async t => {
+  const f = route(t, 'a');
+  f.failed.clear();
+  await settle();
+  const today = () => [f.board().hosts[0].value, f.board().allHostsValue];
+  assert.deepEqual(today(), ['32', '32']);
+  const zero = { total: 0, byAgent: {}, requests: 0, turns: 0, unpricedTokens: 0, cacheSaved: 0 };
+  let unavailable = true;
+  intercept(f, 'usage.total', () => zero);
+  intercept(f, 'usage.status', () => ({ fromComputer: false, logs: [], unavailable }));
+  f.props().onRefresh('a');
+  f.props().onOpenFilters();
+  await settle();
+  assert.deepEqual(today(), ['32', '32']);
+  assert.equal(f.board().hosts[1].value, '—');
+  unavailable = undefined;
+  f.props().onRefresh('a');
+  await settle();
+  assert.deepEqual(today(), ['32', '32']);
+  unavailable = false;
+  f.props().onRefresh('a');
+  f.props().onOpenFilters();
+  await settle();
+  assert.deepEqual(today(), ['0', '0']);
+  assert.equal(f.board().hosts[1].value, '0');
+});
+
 test('opening filters reads today for the other online computers without loading their full reports', async t => {
   const f = route(t, 'a');
   f.failed.clear();

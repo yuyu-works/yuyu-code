@@ -107,9 +107,9 @@ export function inboxSenderThreads(
     let waiting: AgentInboxItem | undefined = undefined;
     if (!isMuted) {
       for (const item of allItems) {
-        if (item.kind !== 'hand_off' || item.status !== 'open') continue;
-        if (!waiting || deferredUntil(group.hostId, item) < deferredUntil(group.hostId, waiting)) waiting = item;
-        if (!deferredUntil(group.hostId, item)) break;
+        if (item.kind !== 'hand_off' || item.status !== 'open' || deferredUntil(group.hostId, item)) continue;
+        waiting = item;
+        break;
       }
     }
     threads.push({

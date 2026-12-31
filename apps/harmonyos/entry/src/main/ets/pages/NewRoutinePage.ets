@@ -47,7 +47,7 @@ export struct NewRoutinePage {
   @State prompt: string = '';
   @State hostId: string = '';
   @State projectPath: string | null = null;
-  @State agentId: string = 'claude-code';
+  @State agentId: string = '';
   @State options: RoutineOption[] = [];
   @State schedule: RoutineSchedule = { kind: 'weekly', days: [1, 2, 3, 4, 5], time: '09:00' };
   @State scope: PermissionScope = {
@@ -71,8 +71,7 @@ export struct NewRoutinePage {
         : (online.length > 0 ? online[0].id : (this.store.hosts.length > 0 ? this.store.hosts[0].id : '')));
     this.hostId = preferredHost;
 
-    const hostAgents = this.store.hostAgentsByHost[this.hostId] ?? [];
-    const defaultAgent = hostAgents.length > 0 ? hostAgents[0].id : 'claude-code';
+    const defaultAgent = this.store.hostAgentsByHost[this.hostId]?.[0]?.id ?? '';
 
     if (this.duplicateFrom !== undefined) {
       const src = this.duplicateFrom;
@@ -98,9 +97,16 @@ export struct NewRoutinePage {
     }
   }
 
+  private botGone(): boolean {
+    const id = this.copiedDraft?.botId;
+    return !!id && this.copiedHostId === this.hostId &&
+      this.store.hasCurrentBotList(this.hostId) && !this.store.botById(this.hostId, id);
+  }
+
   private followingBotName(): string {
     const draft = this.copiedDraft;
-    if (!draft?.botId || draft.inheritBotAgent !== true || this.agentChanged || this.hostId !== this.copiedHostId) {
+    if (!draft?.botId || draft.inheritBotAgent !== true || this.agentChanged ||
+      this.hostId !== this.copiedHostId || this.botGone()) {
       return '';
     }
     return this.store.botById(this.hostId, draft.botId)?.name.trim() || 'Bot';
@@ -112,10 +118,14 @@ export struct NewRoutinePage {
     return routineZone(withScheduleTimeZone(this.schedule, own), this.store.routineZoneByHost[this.hostId]);
   }
 
+  private selectedAgentId(): string {
+    return this.agentId || this.store.hostAgentsByHost[this.hostId]?.[0]?.id || '';
+  }
+
   private canSubmit(): boolean {
     if (this.saving) return false;
     if (this.hostId.length === 0 || !this.store.isHostConnected(this.hostId)) return false;
-    if (this.prompt.trim().length === 0) return false;
+    if (!this.selectedAgentId() || this.prompt.trim().length === 0) return false;
     if (previewSchedule(this.schedule, Date.now(), zoneOffset(this.zone())).problem !== undefined) return false;
     return true;
   }
@@ -131,7 +141,7 @@ export struct NewRoutinePage {
         this.hostId,
         this.name,
         this.prompt,
-        this.agentId,
+        this.selectedAgentId(),
         this.projectPath,
         this.options,
         this.schedule,
@@ -139,6 +149,7 @@ export struct NewRoutinePage {
         this.timeLimitMinutes,
         this.agentChanged,
         this.scopeChanged,
+        this.botGone(),
       );
       const created = await this.store.createRoutine(this.hostId, draft);
       this.onCreated(created);
@@ -185,6 +196,7 @@ export struct NewRoutinePage {
         .alignItems(VerticalAlign.Center)
         .accessibilityGroup(true)
         .accessibilityRole(AccessibilityRoleType.BUTTON)
+        .enabled(this.canSubmit())
         .onClick((): void => { void this.submit(); });
       }
       .width('100%')
@@ -280,10 +292,11 @@ export struct NewRoutinePage {
               hostId: this.hostId,
               allowHostChange: true,
               projectPath: this.projectPath,
-              agentId: this.agentId,
+              agentId: this.selectedAgentId(),
               options: this.options,
               botName: this.followingBotName(),
               botId: this.hostId === this.copiedHostId ? this.copiedDraft?.botId ?? '' : '',
+              botGone: this.botGone(),
               palette: this.palette,
               lang: this.lang,
               onChange: (sel: RoutineWhereSelection): void => {

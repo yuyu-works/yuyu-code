@@ -145,6 +145,7 @@ export struct RoutineWhereRows {
   @Prop options: RoutineOption[] = [];
   @Prop botName: string = '';
   @Prop botId: string = '';
+  @Prop botGone: boolean = false;
   @Prop @Watch('onDisabledChanged') disabled: boolean = false;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
@@ -167,7 +168,7 @@ export struct RoutineWhereRows {
     const bot = this.botName && this.botId ? this.store.botById(this.hostId, this.botId) : undefined;
     const preferred = bot?.agentId ?? this.agentId;
     const agent = agents.some((a: LiveAgent): boolean => a.id === preferred) ? preferred :
-      (agents[0]?.id ?? preferred);
+      (agents[0]?.id ?? '');
     const projects = this.store.hostProjectsByHost[host.id] ?? [];
     const project = projects.some((p: Project): boolean => p.path === this.projectPath) ? this.projectPath : null;
     const options = agent === preferred && !this.botName ? this.compatibleOptions(host.id, agent) : [];
@@ -475,6 +476,13 @@ export struct RoutineWhereRows {
       .width('100%')
       .padding({ left: 14, right: 14, top: 12, bottom: 12 })
       .onClick((): void => this.togglePicker('agent'));
+
+      if (this.botGone) {
+        Text(yuyuRoutineText(this.lang).deletedBotCopy)
+          .fontSize(13)
+          .fontColor(this.palette.ink2)
+          .padding({ left: 14, right: 14, bottom: 10 });
+      }
 
       if (this.expandedPicker === 'agent') {
         Column({ space: 2 }) {
