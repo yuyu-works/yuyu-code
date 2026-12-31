@@ -1,7 +1,7 @@
 // "On your computers": a row for each computer on an item's page, saying whether it has the item,
 // how it is doing there and what can be done about it from here.
 
-import { useState, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Delete02Icon, RefreshIcon, SlidersHorizontalIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
@@ -253,6 +253,11 @@ export function ComputerRail({
   const whyText = useWhyText()
   const [updating, setUpdating] = useState<string | null>(null)
   const [removing, setRemoving] = useState<RemovalTarget | null>(null)
+  const removalRequest = useRef(0)
+  const invalidateRemoval = () => {
+    removalRequest.current++
+  }
+  useLayoutEffect(() => invalidateRemoval, [itemKey])
 
   if (computers.length <= 1) return null
 
@@ -286,6 +291,27 @@ export function ComputerRail({
     }
   }
 
+  const requestRemoval = async (computer: ComputerFacts, read: ThingRead) => {
+    const request = ++removalRequest.current
+    const target = removalTarget(computer, read)
+    if (target) return setRemoving(target)
+    if (read.source.kind !== 'workflow') return
+
+    await useWorkflowsStore.getState().load(computer.id)
+    if (request !== removalRequest.current) return
+    const refreshed = removalTarget(computer, read)
+    if (refreshed) return setRemoving(refreshed)
+    const error = useWorkflowsStore.getState().byHost[workflowsKey(computer.id)]?.error
+    if (error) {
+      toast(t('marketplace:workflow.readFailed', { error }), undefined, { tone: 'warning' })
+    }
+  }
+
+  const closeRemoval = () => {
+    invalidateRemoval()
+    setRemoving(null)
+  }
+
   const computerMenu = (computer: ComputerFacts, read: ThingRead | null): ReactNode => (
     <MoreMenu
       name={computer.name}
@@ -302,7 +328,7 @@ export function ComputerRail({
           icon: Delete02Icon,
           danger: true,
           divider: true,
-          onSelect: () => setRemoving(removalTarget(computer, read)),
+          onSelect: () => void requestRemoval(computer, read),
         },
       ]}
     />
@@ -465,7 +491,7 @@ export function ComputerRail({
           })}
         </Tray>
       </Shelf>
-      {removing && <RailRemoveDialog target={removing} onClose={() => setRemoving(null)} />}
+      {removing && <RailRemoveDialog target={removing} onClose={closeRemoval} />}
     </>
   )
 }

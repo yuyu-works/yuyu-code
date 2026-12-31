@@ -2761,6 +2761,7 @@ export class AgentHost {
       account: () => this.marketAccount,
       catalogEnabled: () => this.settings.marketplaceCatalog !== false,
       call: (call) => this.marketCall(call),
+      plugins: () => this.plugins.list(),
       kept: () => [
         ...[...this.settings.marketplace.skills, ...this.settings.marketplace.mcp].flatMap(
           (item) => listingIdOf(item.id) ?? [],

@@ -836,6 +836,38 @@ it.each([
   }
 })
 
+it.each(['toolbar', 'More menu'])(
+  'focuses the screen only when a pointer enables shortcut capture from the %s',
+  async (location) => {
+    mount()
+    const toggle = document.querySelector<HTMLButtonElement>('.k-rd-bar-shortcuts')!
+    const stage = document.querySelector('.k-rd-stage')!
+    const control =
+      location === 'toolbar'
+        ? toggle
+        : within(await narrow()).getByRole('menuitemcheckbox', { name: 'Capture shortcuts' })
+    act(() => control.focus())
+    fireEvent.click(control, { detail: 0 })
+    await settle()
+    expect(toggle.getAttribute('aria-pressed')).toBe('true')
+    expect(document.activeElement).toBe(control)
+
+    fireEvent.click(control, { detail: 1 })
+    await settle()
+    expect(toggle.getAttribute('aria-pressed')).toBe('false')
+    expect(document.activeElement).toBe(control)
+
+    fireEvent.click(control, { detail: 1 })
+    await settle()
+    expect(toggle.getAttribute('aria-pressed')).toBe('true')
+    const focused = document.activeElement
+    const target = focused?.getAttribute('role') ?? focused?.tagName
+    expect(stage.contains(focused), `Focus is on ${target}`).toBe(true)
+    expect(focused).toBe(stage.querySelector('.k-rd-ime-sink'))
+    expect(screen.queryByRole('menu')).toBeNull()
+  },
+)
+
 it('lets the full-screen toolbar choose shortcut capture for after exit', () => {
   const send = vi.spyOn(sessions, 'sendRemoteDesktopKeyEvent').mockReturnValue(true)
   const { header, restore } = fullscreenViewer()

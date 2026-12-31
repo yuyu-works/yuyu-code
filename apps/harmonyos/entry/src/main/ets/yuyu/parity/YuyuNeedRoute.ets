@@ -23,7 +23,7 @@ import type { ThemePalette } from '../../theme/Palette';
 import type { AppLanguage } from '../../theme/Strings';
 import { teamOverviewRows } from '../YuyuTeamViewText';
 import { needWords } from './YuyuNeedText';
-import { inboxReadTarget, inboxRowDetail, needCardIdentity, resolveInboxTarget } from './YuyuNeedModel';
+import { inboxReadTarget, inboxRowDetail, inboxThreadRevision, needCardIdentity, resolveInboxTarget } from './YuyuNeedModel';
 import type { NeedRead, InboxCandidate, InboxTarget, NeedReview } from './YuyuNeedModel';
 import { YuyuNeedPage } from './YuyuNeedPage';
 
@@ -227,7 +227,7 @@ export struct YuyuNeedRoute {
         source.phase = 'ready';
         // Publish only a validated read. No inbox action or optimistic answer is issued here.
         store.agentInboxState = applyAgentInboxList(store.agentInboxState, id, list.items, list.muted);
-        store.agentInboxRevision++;
+        store.agentInboxChanged();
       }
     }
     this.publish();
@@ -421,7 +421,7 @@ export struct YuyuNeedRoute {
     if (!this.stop || !this.pageVisible || !this.foreground || securityLock.snapshot().locked || this.writing.has(thread.id)) return;
     const source = this.sources.get(thread.hostId);
     const live = this.store.inboxThreads().find(row => row.id === thread.id);
-    if (!source || !this.connected(source) || !live || JSON.stringify(live) !== JSON.stringify(thread)) return;
+    if (!source || !this.connected(source) || !live || inboxThreadRevision(live) !== inboxThreadRevision(thread)) return;
     const active = this.activeOwner();
     const words = needWords(this.language);
     const strings = overviewStrings(this.language);

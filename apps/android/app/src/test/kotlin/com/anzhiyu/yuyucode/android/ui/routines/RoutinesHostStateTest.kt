@@ -30,13 +30,80 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
+import com.anzhiyu.yuyucode.kit.model.AgentStatus
+import com.anzhiyu.yuyucode.kit.model.BotView
+import com.anzhiyu.yuyucode.kit.model.ConfigValue
 import com.anzhiyu.yuyucode.kit.model.Routine
+import com.anzhiyu.yuyucode.kit.model.RoutineAgentSelection
 import com.anzhiyu.yuyucode.kit.model.RoutineList
+import com.anzhiyu.yuyucode.kit.model.RoutineOption
 import com.anzhiyu.yuyucode.kit.model.RoutineTrigger
 import com.anzhiyu.yuyucode.kit.model.Schedule
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RoutinesHostStateTest {
+
+    @Test
+    fun routineCopyTracksAgentIdsWhenMenuSizeStaysTheSame() = runTest {
+        val codex = AgentStatus("codex", "Codex", "ready")
+        val claude = AgentStatus("claude-code", "Claude Code", "ready")
+        val options = listOf(RoutineOption("model", ConfigValue.Text("gpt-5")))
+        var selection by mutableStateOf(RoutineAgentSelection(codex.id, options))
+        var host by mutableStateOf(hostState("a", "A", HostLinkVisual.Online).copy(agents = listOf(codex)))
+        var following by mutableStateOf(false)
+        var ready = false
+
+        withComposition(content = {
+            ready = reconcileRoutineAgent(host, selection, following) { selection = it }
+        }) { driver ->
+            assertTrue(ready)
+            assertEquals(options, selection.options)
+            host = hostState("b", "B", HostLinkVisual.Online)
+            driver.settleFrames()
+            assertFalse(ready)
+            assertEquals(codex.id, selection.agentId)
+            assertTrue(selection.options.isEmpty())
+
+            host = host.copy(agents = listOf(claude, codex))
+            driver.settleFrames()
+            assertTrue(ready)
+            assertEquals(codex.id, selection.agentId)
+            selection = selection.copy(options = options)
+            host = host.copy(agents = listOf(claude, codex.copy(id = "codex~2")))
+            driver.settleFrames()
+            assertTrue(ready)
+            assertEquals(claude.id, selection.agentId)
+            assertTrue(selection.options.isEmpty())
+
+            host = host.copy(agents = listOf(claude.copy(hidden = true), codex.copy(hidden = true)))
+            driver.settleFrames()
+            assertFalse(ready)
+
+            following = true
+            host = host.copy(agents = emptyList())
+            driver.settleFrames()
+            assertTrue(ready)
+            host = host.copy(agents = listOf(codex))
+            driver.settleFrames()
+            assertEquals(claude.id, selection.agentId)
+            following = false
+            driver.settleFrames()
+            assertTrue(ready)
+            assertEquals(codex.id, selection.agentId)
+        }
+    }
+
+    @Test
+    fun onlySyncedSourceCanConfirmBotDeletion() {
+        val host = hostState("h1", "Office", HostLinkVisual.Online)
+        assertFalse(host.routineBotGone("h1", "bot-1"))
+        val synced = host.copy(hasSyncedBots = true)
+        assertTrue(synced.routineBotGone("h1", "bot-1"))
+        assertFalse(synced.routineBotGone("h2", "bot-1"))
+        assertFalse(synced.routineBotGone("h1", null))
+        val paused = BotView("bot-1", "Daily", paused = true)
+        assertFalse(synced.copy(bots = listOf(paused)).routineBotGone("h1", paused.id))
+    }
 
     private class NoOpApplier : AbstractApplier<Unit>(Unit) {
         override fun insertTopDown(index: Int, instance: Unit) = Unit

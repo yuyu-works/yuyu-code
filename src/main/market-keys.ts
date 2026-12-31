@@ -11,35 +11,35 @@ import { dirname, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { isLocalBundleId } from '@shared/market-server-id'
 import { stamped } from '@shared/file-stamp'
+import { MCP_INPUT_SAVE_FAILED, UNINSTALL_HOLD_MS } from '@shared/mcp-server-edit'
 import { BOT_CHANNEL_CONNECTION_ID } from '@shared/plugin-bot-channels'
 import { PLUGIN_ID } from '@shared/plugins'
 import { PROVIDER_ID_RE, PROVIDER_MAX_COUNT } from '@shared/providers'
 import { isHeldProviderQueries, type HeldProviderQueries } from '@shared/yuyu/key-origins'
 import {
   confirmedTargets,
-  fixedKeysOf,
   givenKeys,
   heldKeys,
-  isListOfKey,
   keyTargetList,
-  listOfInput,
   mcpTargetOf,
-  plainInput,
   shownTarget,
   syncedTargets,
   targetsForKeyAlone,
   withKeyTarget,
-  withoutTargets,
   type KeyTargets,
 } from '@shared/yuyu/mcp-key-targets'
-import {
-  specInputs,
-  type MarketKeyState,
-  type MarketServer,
-  type McpSpec,
-} from '@shared/marketplace'
+import type { MarketKeyState, MarketServer, McpSpec } from '@shared/marketplace'
 import { t, tEnglish } from './i18n'
 import { earlyNames, fitEarly, withoutEarly } from './early-keys'
+import {
+  firstTargets,
+  inputsOf,
+  inputTargets,
+  listsFrom,
+  movedInputs,
+  nextTargets,
+  targetsForUndo,
+} from './market-key-targets'
 import { MarketKeyVersions } from './market-key-version'
 import { MarketReplacementKeys, type DeviceEdit } from './market-replacement-keys'
 import { quarantineFile, readJsonFile, writeFileAtomic } from './json-file'
@@ -267,11 +267,6 @@ function readOnlyText(reason: ReadOnly, say: typeof t = t): string {
   }
 }
 
-/** The inputs of a spec by name, with whether each is a header. */
-function inputsOf(spec: McpSpec): Map<string, boolean> {
-  return new Map(specInputs(spec).map((input) => [input.name, spec.type === 'http']))
-}
-
 function parseValues(raw: unknown, limit?: number): Keys | null {
   if (!isRecord(raw)) return null
   const entries = Object.entries(raw)
@@ -303,105 +298,6 @@ function parseTargets(raw: unknown, keys: Keys): Targets {
       return [id, new Map([...names].map((name) => [name, keyTargetList(lists[name])]))]
     }),
   )
-}
-
-/** The lists of `inputs` for their server as it is now, each with what `given` says of it. */
-function inputTargets(
-  server: MarketServer | undefined,
-  inputs: ReadonlyMap<string, string>,
-  given: (name: string, value: string) => string[],
-): Map<string, string[]> {
-  return new Map(
-    [...inputs].map(([name, value]) => [
-      name,
-      listOfInput(server, name, { value, targets: given(name, value) }),
-    ]),
-  )
-}
-
-/**
- * For a store from before these: each value is for its server as the settings have known it. One
- * that its server has no input for is for nothing, so it goes without a question.
- */
-function firstTargets(keys: Keys, servers: readonly MarketServer[]): Targets {
-  return new Map(
-    [...keys].map(([id, inputs]) => {
-      const server = servers.find((each) => each.id === id)
-      const declared = server && inputsOf(server.spec)
-      const here = server ? [mcpTargetOf(server)] : []
-      const given = (name: string): string[] =>
-        server?.keyTargets?.[name] ?? (declared?.has(name) ? here : [])
-      return [id, inputTargets(server, inputs, given)]
-    }),
-  )
-}
-
-/**
- * The inputs that are no keys, or name an address, where a server gets something else than before:
- * it was `previous`, or nobody here knows what it was, and `inputs` replace the values in `before`.
- */
-function movedInputs(
-  { spec }: MarketServer,
-  previous: McpSpec | undefined,
-  before: Pick<HeldServer, 'keys' | 'targets'>,
-  inputs: ReadonlyMap<string, string>,
-): string[] {
-  const { keys, targets } = before
-  const declared = new Map(specInputs(spec).map((input) => [input.name, input]))
-  const had = previous && inputsOf(previous)
-  return [...new Set([...(keys?.keys() ?? []), ...inputs.keys()])].filter((name) => {
-    const input = declared.get(name)
-    const told = (value: string | undefined, secret: boolean): string | null =>
-      value === undefined ? null : plainInput(spec.type, { ...input, name, secret }, value)
-    const list = targets?.get(name) ?? []
-    // A value gets its list from the first server here that takes it.
-    const isNew = had ? !had.has(name) : list.length === 0
-    // One that was no key counts as such until now, also when its server just began to call it one.
-    const wasKey = input?.secret !== false && isListOfKey(list)
-    const was = isNew ? null : told(keys?.get(name), wasKey)
-    return was !== (input ? told(inputs.get(name), input.secret) : null)
-  })
-}
-
-/**
- * What the keys of a server were given for after such a change. One that stays keeps its list. A
- * server can take its address from another input, so the keys beside one that moved are asked for
- * again.
- */
-function nextTargets(
-  server: MarketServer | undefined,
-  previous: McpSpec | undefined,
-  before: Pick<HeldServer, 'keys' | 'targets'>,
-  inputs: ReadonlyMap<string, string>,
-  given: (name: string, kept: string[] | undefined) => string[],
-): Map<string, string[]> {
-  const { keys, targets } = before
-  const moved = server ? movedInputs(server, previous, before, inputs) : []
-  const next = inputTargets(server, inputs, (name, value) => {
-    const list = targets?.get(name) ?? []
-    const changed = moved.some((each) => each !== name)
-    const kept = changed && server && inputsOf(server.spec).has(name) ? withoutTargets(list) : list
-    return given(name, keys?.get(name) === value ? kept : undefined)
-  })
-  for (const { value } of server ? fixedKeysOf(server.spec) : []) {
-    const list = moved.length > 0 ? [] : targets?.get(value)
-    if (list && !next.has(value)) next.set(value, list)
-  }
-  return next
-}
-
-/**
- * The list a value came with. While the server here has no input for one that came along, they are
- * for a server that is still to come, so none of them is let go to the one that is here.
- */
-function listsFrom(
-  server: MarketServer | undefined,
-  names: Iterable<string>,
-  lists: (name: string) => string[] | undefined,
-): (name: string) => string[] | undefined {
-  const declared = server && inputsOf(server.spec)
-  if (!declared || [...names].every((name) => declared.has(name))) return lists
-  return (name) => (declared.has(name) ? withoutTargets(lists(name) ?? []) : lists(name))
 }
 
 /** The entry of `id`, which is left out with nothing in it. */
@@ -701,11 +597,7 @@ function parsePatch(raw: unknown): {
   }
 }
 
-/**
- * How long the keys and sign-in of an uninstalled server are held, in memory only, so Undo of the
- * uninstall brings the server back as it was.
- */
-export const UNINSTALL_HOLD_MS = 10 * 60_000
+export { UNINSTALL_HOLD_MS }
 
 /** The keys and sign-in of an uninstalled server, held for Undo. */
 interface HeldServer {
@@ -721,8 +613,12 @@ function specOf(server: MarketServer): string {
   return JSON.stringify(server.spec)
 }
 
-function knownSpec(known: ReadonlyMap<string, string> | null, id: string): McpSpec | undefined {
-  const spec = known?.get(id)
+function knownSpec(
+  known: ReadonlyMap<string, string> | null,
+  id: string,
+  held?: HeldServer,
+): McpSpec | undefined {
+  const spec = known?.get(id) ?? held?.spec
   return spec === undefined ? undefined : (JSON.parse(spec) as McpSpec)
 }
 
@@ -798,6 +694,7 @@ export class MarketKeys {
   private readonly replacements = new MarketReplacementKeys(this.versions)
   /** The keys and sign-in of servers uninstalled lately, by id. */
   private readonly held = new Map<string, HeldServer>()
+  private pendingRemoval = false
 
   private constructor(
     private readonly options: MarketKeysOptions,
@@ -930,7 +827,7 @@ export class MarketKeys {
         })
     }
     if (read.kind === 'failed') noteUnread(file, () => store.retry())
-    store.prune()
+    void store.prune()
     return store
   }
 
@@ -950,7 +847,7 @@ export class MarketKeys {
       this.known = null
       this.options.changed(this.contentsForHost())
     })
-    this.prune()
+    void this.prune()
     return true
   }
 
@@ -1745,57 +1642,63 @@ export class MarketKeys {
    * Drops the keys of servers and inputs the settings no longer have, as after an uninstall. Those
    * of a server that is gone are held for a while, and come back if the same server does.
    */
-  prune(uninstalled: readonly MarketServer[] = []): void {
-    // Capture each edit in order, even if a reinstall arrives before the queued removal runs.
-    const recovering = this.awaitsServers ? this.options.servers() : undefined
-    if (recovering === null) return
-    const edit = this.editor
+  prune(uninstalled: readonly MarketServer[] = []): Promise<void> {
     const published = this.options.servers()
-    void this.run(async () => {
-      if (recovering) {
-        const next = this.pruneDuringRecovery(recovering, uninstalled)
-        if (next !== this.contents && !sameContents(next, this.contents)) {
-          await this.commit(next, false)
-        }
-        return
-      }
-      const servers = this.options.servers()
+    if (!published) return Promise.resolve()
+    const recovering = this.awaitsServers
+    const edit = this.editor
+    const write = this.run(async () => {
+      // Capture each removal even if a reinstall arrives before the queued edit runs.
+      const servers = recovering || uninstalled.length ? published : this.options.servers()
       if (!servers) return
       const stored = this.contents
-      // From before the lists, and read while the settings could not tell what each value was for.
-      if (stored.keys.size > 0 && stored.targets.size === 0) {
-        this.contents = { ...stored, targets: firstTargets(stored.keys, servers) }
+      if (!recovering && stored.keys.size && !stored.targets.size) {
+        const targets = firstTargets(stored.keys, [...servers, ...uninstalled])
+        this.contents = { ...stored, targets }
       }
       this.noteMoves(servers, edit?.device)
-      const next = pruned(this.withHeld(servers), servers, this.known)
-      if (published) this.replacements.prune(edit, published, servers, this.contents, next)
-      this.hold(servers)
-      if (!sameContents(next, stored)) await this.commit(next, false)
-    }).catch((error: unknown) => {
-      this.options.log.error(`Could not write ${this.options.file}`, error)
+      const previous = this.known
+      this.hold(servers, recovering, uninstalled)
+      // A single edit can remove one server and bring back another. Stop serving the
+      // removed inputs even when the subsequent restore cannot be written.
+      if (uninstalled.length) {
+        const removed = this.withoutServers(uninstalled)
+        if (!sameContents(removed, this.contents)) {
+          this.pendingRemoval = true
+          await this.commit(removed, false)
+        }
+      }
+      const restored = this.withHeld(servers)
+      const restoring = restored !== this.contents
+      const next = recovering
+        ? { ...restored, early: earlyNames(restored, servers, restored.early ?? {}) }
+        : pruned(restored, servers, previous)
+      if (!recovering) this.replacements.prune(edit, published, servers, this.contents, next)
+      const before = uninstalled.length ? this.contents : stored
+      if (!sameContents(next, before) || this.pendingRemoval) {
+        await this.commit(next, restoring)
+      }
+      // Failed saves must leave both the original inputs and their expiry intact.
+      for (const server of servers) this.held.delete(server.id)
+    }).catch(() => {
+      throw new MarketKeysError('unavailable', MCP_INPUT_SAVE_FAILED)
     })
+    // Background changes have no settings caller. Keep their errors handled too.
+    void write.catch(() => this.options.log.error(MCP_INPUT_SAVE_FAILED))
+    return write
   }
 
-  /** Other absent servers may still come back from sync, so leave their entries untouched. */
-  private pruneDuringRecovery(
-    servers: readonly MarketServer[],
-    uninstalled: readonly MarketServer[],
-  ): Contents {
-    const restored = this.withHeld(servers)
-    const keys = new Map(restored.keys)
-    const targets = new Map(restored.targets)
-    const oauth = new Map(restored.oauth)
-    const now = (this.options.now ?? Date.now)()
-    for (const server of uninstalled) {
-      const { id } = server
-      this.holdServer(id, specOf(server), now)
+  /** A partial list does not prove anything about the other servers. */
+  private withoutServers(removed: readonly MarketServer[]): Contents {
+    const keys = new Map(this.contents.keys)
+    const targets = new Map(this.contents.targets)
+    const oauth = new Map(this.contents.oauth)
+    for (const { id } of removed) {
       keys.delete(id)
       targets.delete(id)
       oauth.delete(id)
     }
-    const next = { ...restored, keys, targets, oauth }
-    next.early = earlyNames(next, servers, restored.early ?? {})
-    return next
+    return { ...this.contents, keys, targets, oauth }
   }
 
   /** Notes which servers the change of the settings before this prune sent elsewhere. */
@@ -1803,7 +1706,7 @@ export class MarketKeys {
     for (const server of servers) {
       const { id, spec } = server
       const before = { keys: this.contents.keys.get(id), targets: this.contents.targets.get(id) }
-      const previous = knownSpec(this.known, id)
+      const previous = knownSpec(this.known, id, this.held.get(id))
       if (previous) {
         const kept = [...(before.keys ?? [])].filter(([name]) => inputsOf(spec).has(name))
         const isInput = movedInputs(server, previous, before, new Map(kept)).length > 0
@@ -1814,7 +1717,7 @@ export class MarketKeys {
         heldKeys(server, givenKeys(before.keys, before.targets)).length > 0
       ) {
         // It can have moved just before this start.
-        this.move(id, false)
+        this.move(id, false, by)
       }
     }
     for (const id of this.moves.keys()) {
@@ -1826,7 +1729,7 @@ export class MarketKeys {
   serversReturned(): void {
     if (!this.awaitsServers) return
     this.awaitsServers = false
-    this.prune()
+    void this.prune()
   }
 
   /** The contents with the held keys of the servers that came back as they were. */
@@ -1838,8 +1741,10 @@ export class MarketKeys {
     for (const server of servers) {
       const held = this.held.get(server.id)
       if (!held) continue
-      this.held.delete(server.id)
-      if (now - held.at >= UNINSTALL_HOLD_MS || held.spec !== specOf(server)) continue
+      if (now - held.at >= UNINSTALL_HOLD_MS || held.spec !== specOf(server)) {
+        this.held.delete(server.id)
+        continue
+      }
       if (held.targets) {
         // Values that sync brought meanwhile are newer, and so is what they were given for.
         const synced = this.contents.keys.get(server.id)
@@ -1866,11 +1771,13 @@ export class MarketKeys {
     }
   }
 
-  private holdServer(id: string, spec: string, now: number): void {
+  private holdServer(id: string, spec: string, now: number, original?: MarketServer): void {
     this.versions.moved(id)
     this.replacements.forget(id)
     const keys = this.contents.keys.get(id)
-    const targets = this.contents.targets.get(id)
+    // Only the explicitly removed server can supply a destination for a legacy value.
+    const stored = this.contents.targets.get(id)
+    const targets = keys && original ? targetsForUndo(original, keys, stored) : stored
     const oauth = this.contents.oauth.get(id)
     if (targets === undefined && oauth === undefined) return
     const entry: HeldServer = { spec, keys, targets, oauth, at: now }
@@ -1882,11 +1789,21 @@ export class MarketKeys {
   }
 
   /** Holds the keys and sign-in of the servers that left the settings since the last prune. */
-  private hold(servers: readonly MarketServer[]): void {
+  private hold(
+    servers: readonly MarketServer[],
+    recovering: boolean,
+    removed: readonly MarketServer[],
+  ): void {
     const now = (this.options.now ?? Date.now)()
     const ids = new Set(servers.map((server) => server.id))
-    for (const [id, spec] of this.known ?? []) {
-      if (!ids.has(id)) this.holdServer(id, spec, now)
+    for (const original of removed) {
+      this.holdServer(original.id, specOf(original), now, original)
+      ids.add(original.id)
+    }
+    if (!recovering) {
+      for (const [id, spec] of this.known ?? []) {
+        if (!ids.has(id)) this.holdServer(id, spec, now)
+      }
     }
     for (const [id, held] of this.held) {
       if (now - held.at >= UNINSTALL_HOLD_MS) this.held.delete(id)
@@ -1959,6 +1876,7 @@ export class MarketKeys {
       this.clearedPlugins = cleared
       this.clearRevision = revision
       this.pendingProviderRemovals.clear()
+      this.pendingRemoval = false
       return
     }
     const plain = (value: Contents) => ({
@@ -1986,6 +1904,7 @@ export class MarketKeys {
     this.clearRevision = revision
     // Every successful write includes all pending removals in the serialized queue.
     this.pendingProviderRemovals.clear()
+    this.pendingRemoval = false
     this.storedPlainText = !encrypted
     if (saved === contents) return
     Object.assign(contents, saved)

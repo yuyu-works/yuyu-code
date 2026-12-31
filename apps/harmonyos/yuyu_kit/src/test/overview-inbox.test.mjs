@@ -42,7 +42,19 @@ test('putting off one hand-off does not postpone a second question from that sen
   assert.equal(threads[0].waitingHandOff.id, handed.item.id);
   assert.equal(threads[0].latest.id, 'new');
   const early = scoped('h1', { kind: 'hand_off', laterAt: now + 30000 });
-  assert.equal(kit.inboxSenderThreads([early, newer])[0].waitingHandOff.id, early.item.id);
+  assert.equal(kit.inboxSenderThreads([early, newer])[0].waitingHandOff, undefined);
+});
+
+test('Later clears the waiting dot until the deadline and leaves new reports unread', t => {
+  const now = Date.UTC(2027, 0, 1);
+  t.mock.timers.enable({ apis: ['Date'], now });
+  const deferred = scoped('h1', kit.cloneAgentInboxItemLater(handed.item, now + 60000, now));
+  const threads = kit.inboxSenderThreads([deferred]);
+  assert.equal(threads[0].hasWaitingHandOff, false);
+  assert.equal(kit.inboxTabDot(threads), 'none');
+  assert.equal(kit.inboxTabDot(kit.inboxSenderThreads([deferred, report])), 'unread');
+  t.mock.timers.tick(60000);
+  assert.equal(kit.inboxTabDot(kit.inboxSenderThreads([deferred])), 'waiting');
 });
 
 test('tabDotPrioritizesWaitingHandOffOverUnreadAndIgnoresMutedSenders', () => {

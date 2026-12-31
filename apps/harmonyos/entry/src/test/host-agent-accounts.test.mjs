@@ -736,6 +736,44 @@ async function openComposer(mac, share) {
   return page;
 }
 
+test('project and share badges follow the new session choice even with the same home snapshot', async () => {
+  const mac = await paired();
+  const { store } = mac;
+  const first = 'claude-code';
+  mac.agents = [first, A].map(account);
+  mac.settings = {
+    general: { defaultAgent: null, defaultAgentUnset: 'last', lastUsedAgent: A },
+    disabledAgents: [], agentOrder: [first, A],
+  };
+  await store.refreshHostSettings('h1');
+  await store.refreshHostAgents('h1');
+  const source = load('yuyu/parity/YuyuHomeSource.ets', kit);
+  const home = source.emptyHome();
+  const { YuyuProjectListRoute } = load('yuyu/parity/YuyuProjectListRoute.ets', {
+    ...source, HomeSource: class { read() { return home; } },
+  });
+  const { ProjectPage } = load('pages/ProjectPage.ets', { ...kit, WorkflowRecords: class {}, ListScroller: class {} });
+  const { SystemShareSheet } = load('components/SystemShareSheet.ets', kit);
+  const route = Object.assign(new YuyuProjectListRoute.struct(), { store, hostId: 'h1', path: '/project' });
+  const project = Object.assign(new ProjectPage.struct(), { store, hostId: 'h1' });
+  const share = Object.assign(new SystemShareSheet.struct(), {
+    store, selectedHostId: 'h1', newSession: true, projectPath: '/project',
+  });
+  const page = await openComposer(mac);
+  const badges = () => {
+    route.sync();
+    return [project.defaultAgent()?.id, route.input.defaultAgent, share.pickedAgentId()];
+  };
+  assert.equal(page.agentId, A);
+  assert.deepEqual(badges(), Array(3).fill(page.agentId));
+  mac.settings.general.lastUsedAgent = first;
+  mac.push();
+  page.syncAgentsFromStore();
+  assert.equal(page.agentId, first);
+  assert.deepEqual(badges(), Array(3).fill(page.agentId));
+  assert.equal(share.selectedAgentId, '');
+});
+
 test('a shared draft follows the host default but never rebinds a picked login', async () => {
   const mac = await paired();
   mac.settings.general.defaultAgent = B;

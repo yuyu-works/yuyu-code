@@ -133,6 +133,18 @@ import UniformTypeIdentifiers
 }
 
 @Suite struct ArtifactFileHandoff {
+  @Test(arguments: [
+    (["graphic", "body"], "PDF preview · 2 pages"),
+    (["blank", "graphic", "body", "graphic", "body"], "Preview of page 2 · 5 pages"),
+    (["body"], "PDF preview · 1 page"),
+  ])
+  func previewCaptionNamesOnlyLaterPages(pages: [String], expected: String) async throws {
+    let writer = try ArtifactPDFWriter()
+    for name in pages { try await writer.append(artifactSample(name)) }
+    let pdf = try await writer.finish()
+    #expect(String(localized: pdf.previewCaption(), table: "Yuyu", locale: Locale(identifier: "en")) == expected)
+  }
+
   @Test func reopensMergedPagesAndChecksActualDrawingOrder() async throws {
     let writer = try ArtifactPDFWriter()
     for name in ["blank", "graphic", "body"] {

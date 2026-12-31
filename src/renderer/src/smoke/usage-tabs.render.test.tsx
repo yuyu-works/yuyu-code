@@ -1,5 +1,11 @@
 import { NO_USAGE, type UsageSummary } from '@shared/usage'
-import { dayOf, dayStarts, firstDayOfWeek, rangeOf } from '@renderer/features/usage/model'
+import {
+  dayOf,
+  dayStarts,
+  firstDayOfWeek,
+  rangeOf,
+  usageTileStats,
+} from '@renderer/features/usage/model'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { HostParams } from '@shared/agent-host'
@@ -46,6 +52,25 @@ it.each(['en', 'zh-CN'] as const)('switches the usage summary cards in %s', asyn
   } finally {
     stop()
     guard.restore()
+  }
+})
+
+it('shows a dash for unavailable usage and zero for an empty day', () => {
+  seedStores()
+  const saved = useUsageStore.getState()
+  const today = dayOf(Date.now())
+  const tile = { key: '*', scope: saved.filters.scope, today, ...usageTileStats([], today) }
+  try {
+    const { container } = render(<UsagePage />)
+    const number = () => container.querySelector('.k-u-tiles .k-u-tile__num span')?.textContent
+    act(() => useUsageStore.setState({ tile: { ...tile, unavailable: true } }))
+    expect(number()).toBe('—')
+    expect(container.querySelector('.k-u-tiles .k-u-tile__foot')?.textContent).toBe('')
+    act(() => useUsageStore.setState({ tile }))
+    expect(number()).toBe('0')
+  } finally {
+    cleanup()
+    useUsageStore.setState(saved, true)
   }
 })
 

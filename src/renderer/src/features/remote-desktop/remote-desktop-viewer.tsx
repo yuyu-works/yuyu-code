@@ -281,6 +281,7 @@ export function RemoteDesktopViewer({
   const canvasCtxRef = useRef<CanvasRenderingContext2D | null>(null)
   const stageRef = useRef<HTMLDivElement | null>(null)
   const imeRef = useRef<HTMLTextAreaElement | null>(null)
+  const shortcutFocus = useRef(false)
   const hudWrapRef = useRef<HTMLDivElement | null>(null)
   const composingRef = useRef(false)
   const hasDrawnLiveFrameRef = useRef(false)
@@ -667,6 +668,12 @@ export function RemoteDesktopViewer({
     blur()
     setCaptureShortcuts((v) => !v)
   }, [blur])
+
+  const shortcutFinalFocus = () => {
+    if (!shortcutFocus.current) return true
+    shortcutFocus.current = false
+    return imeRef.current
+  }
 
   const syncCompositionBox = useCallback((hasText: boolean) => {
     imeRef.current?.toggleAttribute(
@@ -1167,7 +1174,10 @@ export function RemoteDesktopViewer({
                     aria-pressed={captureShortcuts}
                     aria-label={captureTooltip}
                     disabled={phase !== 'live' || mode !== 'control'}
-                    onClick={handleToggleCaptureShortcuts}
+                    onClick={(event) => {
+                      handleToggleCaptureShortcuts()
+                      if (!captureShortcuts && event.detail !== 0) focusInputSink()
+                    }}
                   />
                 }
               >
@@ -1225,7 +1235,7 @@ export function RemoteDesktopViewer({
               >
                 <Icon icon={MoreHorizontalIcon} size={17} stroke={1.7} />
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
+              <DropdownMenuContent align="end" finalFocus={shortcutFinalFocus}>
                 {folded.includes('display') && displays.length > 1 && (
                   <>
                     <DropdownMenuGroup>
@@ -1274,7 +1284,13 @@ export function RemoteDesktopViewer({
                         checked={captureShortcuts}
                         disabled={phase !== 'live' || mode !== 'control'}
                         title={captureTooltip}
-                        onCheckedChange={handleToggleCaptureShortcuts}
+                        onCheckedChange={(checked, { event }) => {
+                          handleToggleCaptureShortcuts()
+                          if (checked && event instanceof MouseEvent && event.detail !== 0) {
+                            shortcutFocus.current = true
+                            setMoreOpen(false)
+                          }
+                        }}
                       >
                         <Icon icon={CommandIcon} size={15} />
                         {captureLabel}

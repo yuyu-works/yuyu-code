@@ -37,6 +37,16 @@ class WorkflowVersionGuardTest {
         assertTrue(prompt.contains("This workflow will be deleted from this computer."))
     }
 
+    @Test
+    fun unreadableWorkflowUsesOneFallbackAfterLoading() {
+        val detail = File("src/main/kotlin/com/anzhiyu/yuyucode/android/ui/marketplace/WorkflowDetailScreen.kt").readText()
+        val issues = detail.substringAfter("// 3. 校验错误列表", "").substringBefore("// 4.", "")
+        assertTrue(issues.contains("if (entry.problems.isNotEmpty())"))
+        assertTrue(issues.contains("else if (workflow == null && !loading && error.isNullOrBlank() && !snapshot.awaitingMatchingRead)"))
+        assertTrue(issues.contains("YuyuStrings.t(\"Couldn't read the file\")"))
+        assertTrue(detail.contains("enabled = entry.usable && entry.enabled"))
+    }
+
     private fun sampleWorkflow(name: String): Workflow = Workflow(
         format = 2,
         name = name,

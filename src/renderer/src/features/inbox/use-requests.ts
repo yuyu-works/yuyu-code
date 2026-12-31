@@ -94,7 +94,7 @@ function clearSessionRetry(sessionId: string): void {
   retryAttempts.delete(sessionId)
 }
 
-function scheduleSessionRetry(sessionId: string, signature: string): void {
+function scheduleSessionRetry(sessionId: string, signature: string, version: number): void {
   const attempt = retryAttempts.get(sessionId) ?? 0
   const delay = RETRY_DELAYS_MS[attempt]
   if (delay === undefined || retryTimers.has(sessionId)) return
@@ -108,6 +108,7 @@ function scheduleSessionRetry(sessionId: string, signature: string): void {
       summary.archivedAt !== null ||
       userWaitingCount(summary) <= 0 ||
       hostKeyFor(summary, useHostsStore.getState().status) === 'away' ||
+      !inboxRequestCurrent(sessionId, version) ||
       bucket?.signature !== signature ||
       !bucket.error ||
       inFlight.has(sessionId)
@@ -285,20 +286,50 @@ export const useInboxRequestsStore = create<InboxRequestsStore>()((set) => ({
   },
 }))
 
-function inboxReadCurrent(sessionId: string, version: number): boolean {
-  return (useInboxRequestsStore.getState().versions[sessionId] ?? 0) === version
+// Summary events arrive before React sees the next frame. Do not use the old waiting
+// summary to start another read with the version that just cleared it.
+const clearedBeforeFrame = new WeakSet<SessionSummary>()
+
+function inboxRequestCurrent(sessionId: string, version: number): boolean {
+  const summary = useSessionsStore.getState().byId[sessionId]
+  return (
+    (useInboxRequestsStore.getState().versions[sessionId] ?? 0) === version &&
+    (!summary || !clearedBeforeFrame.has(summary))
+  )
 }
 
-export function fetchSessionRequests(
+function requestRevision(summary: SessionSummary, hostKey: string, version: number): string {
+  return `${userWaitingCount(summary)}:${hostKey}:${version}`
+}
+
+/** Swarm shares the overview queue, including the identity of each in-flight read and its retry. */
+export function fetchMemberRequests(summary: SessionSummary, version: number): void {
+  const hostKey = hostKeyFor(summary, useHostsStore.getState().status)
+  if (hostKey === 'away') return
+  const revision = requestRevision(summary, hostKey, version)
+  const signature = `${revision}:swarm`
+  const bucket = useInboxRequestsStore.getState().bySession[summary.id]
+  // The overview may have finished before a member's request changed in place.
+  if (bucket?.loaded && bucket.signature === signature) return
+  fetchSessionRequests(summary.id, signature, revision, version)
+}
+
+function fetchSessionRequests(
   sessionId: string,
   signature: string,
   revision: string,
   version: number,
 ): void {
   // Different mounts can share a read, but a late reply to an invalidated read never wins.
+  if (!inboxRequestCurrent(sessionId, version)) return
   if (inFlight.get(sessionId)?.revision === revision) return
+  if (retryTimers.has(sessionId)) {
+    const bucket = useInboxRequestsStore.getState().bySession[sessionId]
+    if (bucket?.signature.startsWith(`${revision}:`)) return
+    clearSessionRetry(sessionId)
+  }
   const read = { revision, departed: new Set<string>() }
-  const current = () => inFlight.get(sessionId) === read && inboxReadCurrent(sessionId, version)
+  const current = () => inFlight.get(sessionId) === read && inboxRequestCurrent(sessionId, version)
   inFlight.set(sessionId, read)
   void requestQueue.enqueue(
     async () => {
@@ -336,7 +367,7 @@ export function fetchSessionRequests(
           loaded: false,
           error: errorMessage(caught) || i18n.t('overview:inbox.requests.loadFailed'),
         })
-        if (current()) scheduleSessionRetry(sessionId, signature)
+        if (current()) scheduleSessionRetry(sessionId, signature, version)
       } finally {
         if (inFlight.get(sessionId) === read) inFlight.delete(sessionId)
       }
@@ -350,20 +381,21 @@ export function observeInboxSessionSummary(summary: SessionSummary): void {
   const archived = summary.archivedAt !== null
   const turnStartedAt = summary.turnStartedAt ?? null
   const permissionCount = userWaitingCount(summary)
-  // The initial session list may precede the first live summary, including a swarm-only read.
-  const initial = useSessionsStore.getState().byId[summary.id]
+  // The first event can follow a list snapshot that only the Swarm page has read.
+  const listed = useSessionsStore.getState().byId[summary.id]
   const prev =
     lastObserved.get(summary.id) ??
-    (initial && {
-      permissionCount: userWaitingCount(initial),
-      turnStartedAt: initial.turnStartedAt ?? null,
-      archived: initial.archivedAt !== null,
+    (listed && {
+      permissionCount: userWaitingCount(listed),
+      turnStartedAt: listed.turnStartedAt ?? null,
+      archived: listed.archivedAt !== null,
     })
   lastObserved.set(summary.id, { permissionCount, turnStartedAt, archived })
 
   const store = useInboxRequestsStore.getState()
   if (archived || permissionCount <= 0) {
     clearOptimisticRequestsForSession(summary.id)
+    if (listed) clearedBeforeFrame.add(listed)
     const wasWaiting = prev && !prev.archived && prev.permissionCount > 0
     if (wasWaiting || summary.id in store.bySession || inFlight.has(summary.id)) {
       store.invalidateSession(summary.id, { clearBucket: true })
@@ -371,6 +403,7 @@ export function observeInboxSessionSummary(summary: SessionSummary): void {
     return
   }
 
+  if (listed) clearedBeforeFrame.delete(listed)
   if (!prev) return
   const newTurn = turnStartedAt !== null && prev.turnStartedAt !== turnStartedAt
   const becameWaiting = prev.permissionCount <= 0 || prev.archived
@@ -384,7 +417,7 @@ export function observeInboxSessionSummary(summary: SessionSummary): void {
   if (newTurn || becameWaiting) {
     store.invalidateSession(summary.id, { clearBucket: true, bumpVersion: true })
   } else if (prev.permissionCount !== permissionCount) {
-    inFlight.delete(summary.id)
+    store.invalidateSession(summary.id, { bumpVersion: false })
   }
 }
 
@@ -827,7 +860,7 @@ export function useInboxRequests(
       waitingSessions.map((summary) => {
         const hostKey = hostKeyFor(summary, hostsStatus)
         const version = versions[summary.id] ?? 0
-        const revision = `${userWaitingCount(summary)}:${hostKey}:${version}`
+        const revision = requestRevision(summary, hostKey, version)
         return {
           sessionId: summary.id,
           away: hostKey === 'away',
@@ -855,10 +888,6 @@ export function useInboxRequests(
         continue
       }
       if (current[sessionId]?.signature === signature) continue
-      if (retryTimers.has(sessionId)) {
-        if (current[sessionId]?.signature.startsWith(`${revision}:`)) continue
-        clearSessionRetry(sessionId)
-      }
       fetchSessionRequests(sessionId, signature, revision, version)
     }
   }, [planKey, scoped]) // eslint-disable-line react-hooks/exhaustive-deps

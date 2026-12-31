@@ -77,6 +77,11 @@ export function needKey(line: NeedLine): string {
   return scopedKey(line.hostId, line.key);
 }
 
+// Clock samples advance between displaying a menu and acting on it. Keep the derived waiting state.
+export function inboxThreadRevision(thread: InboxSenderThread): string {
+  return JSON.stringify(withSessionChanges(thread, { hostNow: undefined }));
+}
+
 // Only a Bot with no outstanding action can go straight to chat.
 export function inboxRowDetail(thread: InboxSenderThread): AgentInboxItem | undefined {
   const action = thread.waitingHandOff ?? thread.allItems.find(msg =>

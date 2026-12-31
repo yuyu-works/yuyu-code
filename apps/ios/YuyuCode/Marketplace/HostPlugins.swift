@@ -162,6 +162,7 @@ final class HostPlugins {
 
   /// Takes the host's answer to a change at once, before its event comes.
   func keep(_ plugin: InstalledYuyuPlugin) {
+    if let current = self.plugin(plugin.id), current.updatedAt > plugin.updatedAt { return }
     if lastRead > appliedRead { editedDuringRead[plugin.id] = lastRead }
     if let index = installed.firstIndex(where: { $0.id == plugin.id }) {
       installed[index] = plugin

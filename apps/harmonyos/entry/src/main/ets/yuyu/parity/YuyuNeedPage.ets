@@ -22,7 +22,7 @@ import { scaledFont } from '../../theme/Typography';
 import { teamOverviewRows } from '../YuyuTeamViewText';
 import type { TeamOverviewRow } from '../YuyuTeamViewText';
 import { homeWaitingCount } from '../YuyuWaitingText';
-import { inboxRowDetail, needKey, needView } from './YuyuNeedModel';
+import { inboxRowDetail, inboxThreadRevision, needKey, needView } from './YuyuNeedModel';
 import type { NeedHost, NeedNotice, NeedRead, NeedReview, NeedView } from './YuyuNeedModel';
 import { needWords } from './YuyuNeedText';
 
@@ -87,7 +87,7 @@ export struct YuyuNeedPage {
     return {
       hostId: thread.hostId, key: inboxMessageReviewKey(thread.hostId, latest.id), kind: 'message',
       title: latest.title, detail: [sender, name, time].filter(s => !!s).join(' · '),
-      at: latest.createdAt, revision: JSON.stringify(thread), unread, thread,
+      at: latest.createdAt, revision: inboxThreadRevision(thread), unread, thread,
       messageId: latest.id, status, danger: !thread.isMuted && latest.kind === 'failed' && latest.unread,
     };
   }

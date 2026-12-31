@@ -1444,6 +1444,10 @@ function brandTable(source) {
     ['Run started', '已触发运行'],
     ['Could not start run', '启动运行失败'],
     ['%@ (copy)', '%@（副本）'],
+    [
+      'The original Bot was deleted, so the agent you choose here will run the copy.',
+      '原来的 Bot 已删除，副本由这里选的智能体来跑。',
+    ],
     ['The change wasn’t saved.', '修改未保存。'],
     ['Current value on the computer', '电脑上的当前内容'],
     ['Ask %@ to fix it', '让 %@ 修复'],

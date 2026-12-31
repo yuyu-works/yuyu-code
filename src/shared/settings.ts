@@ -1539,6 +1539,7 @@ export interface SettingsPatch {
     mcp?: MarketServer[]
     skills?: MarketSkill[]
     mcpEdit?: ListEdit<MarketServer>
+    mcpUndo?: true
     /** Require the server in a single put to still match the one the device saw. */
     mcpExpectedRevision?: string
     mcpProjects?: McpProjectsEdit | McpSwitchEdit[]

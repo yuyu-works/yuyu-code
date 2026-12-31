@@ -337,6 +337,7 @@ import {
   AgyNotFoundRetryState,
   isAgyTransientNotFound,
 } from './agy-not-found-retry'
+import { DoubaoLoads } from './doubao-load'
 import { isAgySessionLoadFallbackError, runAgyResumeOrMutedLoad } from './agy-session-load-fallback'
 import {
   AgyStreamRetryWatcher,
@@ -633,12 +634,6 @@ export interface AcpOptions {
 export type AcpHooks = ConnectionHooks & AcpOptions
 
 const AUTH_REQUIRED = -32000
-
-/** Whether Doubao CLI refused to load a session because its process still has it open. */
-function isAlreadyOpen(error: unknown): boolean {
-  const data = error instanceof AgentRequestError ? error.data : null
-  return (data as { reason?: unknown } | null | undefined)?.reason === 'session_already_open'
-}
 
 const CLIENT_CAPABILITIES = {
   fs: { readTextFile: false, writeTextFile: false },
@@ -1056,8 +1051,7 @@ export class AcpConnection implements AgentConnection {
   private readonly sessionModelConfigs = new Map<string, ConfigOption[]>()
   private readonly openclaw: boolean
   private readonly openclawModels?: OpenClawModels
-  /** Doubao keeps sessions open and refuses a second load. Retain their options for reattachment. */
-  private readonly doubaoOpen = new Map<string, ConfigOption[]>()
+  private readonly doubaoLoads = new DoubaoLoads((id, update) => this.deliver(id, update))
   /** Latest Hermes `config.yaml` model option read for this connection. */
   private hermesConfigOption: ConfigOption | null = null
   private hermesProviderKeys: ReadonlyMap<string, string> | undefined
@@ -1225,9 +1219,11 @@ export class AcpConnection implements AgentConnection {
     })
     const app = client({ name: CLIENT_NAME }) // yuyu: ours
       .onNotification(methods.client.session.update, (ctx) => {
-        if (this.profer?.stopped.has(ctx.params.sessionId)) return
-        this.openAsks.ended(ctx.params.sessionId, ctx.params.update)
-        this.deliver(ctx.params.sessionId, ctx.params.update)
+        const { sessionId, update } = ctx.params
+        if (this.profer?.stopped.has(sessionId)) return
+        this.openAsks.ended(sessionId, update)
+        if (this.doubao && this.doubaoLoads.buffer(sessionId, update)) return
+        this.deliver(sessionId, update)
       })
       .onRequest(methods.client.session.requestPermission, async (ctx) => {
         if (this.profer?.stopped.has(ctx.params.sessionId)) {
@@ -1782,6 +1778,7 @@ export class AcpConnection implements AgentConnection {
       })
     this.connection = app.connect(this.tap(transport.stream))
     void this.connection.closed.then(() => {
+      this.doubaoLoads.clear()
       this.openclawModels?.close()
       this.rejectAllPendingPrompts()
     })
@@ -2706,7 +2703,7 @@ export class AcpConnection implements AgentConnection {
     if (this.doubao) {
       for (const patch of mapped.patches) {
         if (patch.op !== 'session.update' || !patch.changes.config) continue
-        this.doubaoOpen.set(sessionId, patch.changes.config)
+        this.doubaoLoads.remember(sessionId, patch.changes.config)
       }
     }
     target.apply(mapped)
@@ -3089,7 +3086,7 @@ export class AcpConnection implements AgentConnection {
     this.legacyModelSessions.clear()
     this.sessionModelConfigs.clear()
     this.openclawModels?.close()
-    this.doubaoOpen.clear()
+    this.doubaoLoads.clear()
     this.codebuddyUnsyncedModels.clear()
     this.codebuddySyncedModels.clear()
     this.hermesConfigOption = null
@@ -3143,10 +3140,13 @@ export class AcpConnection implements AgentConnection {
   private withServers<T>(
     options: SessionOptions,
     send: (servers: AcpMcpServer[]) => Promise<T>,
+    doubaoLoad = false,
   ): Promise<T> {
     if (this.profer) return this.call(() => send(mcpServers(options.mcpServers)))
-    return this.ownBridge.open(options, (servers) =>
-      this.withCrowMcpDiagnostic(() => this.call(() => send(mcpServers(servers)))),
+    return this.ownBridge.open(
+      options,
+      (servers) => this.withCrowMcpDiagnostic(() => this.call(() => send(mcpServers(servers)))),
+      doubaoLoad,
     )
   }
 
@@ -3860,18 +3860,23 @@ export class AcpConnection implements AgentConnection {
       options,
     )
     this.noteCodebuddyUnsyncedModel(response.sessionId, config, options)
-    if (this.doubao) this.doubaoOpen.set(response.sessionId, config)
+    if (this.doubao) this.doubaoLoads.remember(response.sessionId, config)
     return {
       sessionId: response.sessionId,
       config,
     }
   }
 
-  async loadSession(
-    sessionId: string,
-    cwd: string,
-    options: SessionOptions = {},
-  ): Promise<SessionSetup> {
+  loadSession(sessionId: string, cwd: string, options: SessionOptions = {}): Promise<SessionSetup> {
+    const load = () => this.loadExisting(sessionId, cwd, options)
+    if (!this.doubao) return load()
+    const saved = this.targets.get(sessionId)?.context().thread.session.config ?? []
+    return this.doubaoLoads.load(sessionId, options, saved, load, (mode) =>
+      this.setMode(sessionId, mode),
+    )
+  }
+
+  private async loadExisting(sessionId: string, cwd: string, options: SessionOptions) {
     this.refuseDriverProvider(options)
     const grokMeta =
       this.grok && options.fullAccess === true && !options.hidden
@@ -3892,16 +3897,16 @@ export class AcpConnection implements AgentConnection {
     }
     const sendLoad = (flagged: boolean) => {
       const sent = flagged ? { ...meta, [SESSION_FLAG_META]: true } : meta
+      const send = (mcpServers: AcpMcpServer[]) =>
+        this.connection.agent.request(methods.agent.session.load, {
+          sessionId,
+          cwd,
+          ...this.extraDirectories(options),
+          mcpServers,
+          ...(sent ? { _meta: sent } : {}),
+        })
       return this.withCursorWorkspaceTrust(cwd, options, () =>
-        this.withServers(options, (servers) =>
-          this.connection.agent.request(methods.agent.session.load, {
-            sessionId,
-            cwd,
-            ...this.extraDirectories(options),
-            mcpServers: servers,
-            ...(sent ? { _meta: sent } : {}),
-          }),
-        ),
+        this.withServers(options, send, this.doubao),
       )
     }
     let full = this.fullAccess && options.fullAccess === true && !options.hidden
@@ -3926,8 +3931,6 @@ export class AcpConnection implements AgentConnection {
       })
     } catch (error) {
       this.clearAgyCleanResume(sessionId)
-      const open = options.quiet && isAlreadyOpen(error) ? this.doubaoOpen.get(sessionId) : null
-      if (open) return { config: open }
       const missingModel = this.omp ? parseOmpModelRestoreError(error) : null
       if (!missingModel) {
         if (!hadSkillCwd) this.agySkillCwds.delete(sessionId)
@@ -3984,11 +3987,7 @@ export class AcpConnection implements AgentConnection {
       options,
     )
     this.noteCodebuddyUnsyncedModel(sessionId, config, options)
-    if (this.doubao) this.doubaoOpen.set(sessionId, config)
-    return {
-      config,
-      ...(modelFallback ? { modelFallback } : {}),
-    }
+    return modelFallback ? { config, modelFallback } : { config }
   }
 
   /**
@@ -4561,6 +4560,7 @@ export class AcpConnection implements AgentConnection {
   }
 
   private forgetSession(sessionId: string): void {
+    this.doubaoLoads.forget(sessionId)
     this.clearTrackedSession(sessionId)
     this.hiddenCwds.delete(sessionId)
     this.unprompted.delete(sessionId)
@@ -8194,7 +8194,7 @@ export class AcpConnection implements AgentConnection {
   }
 
   get keptOpen(): AgentConnection['keptOpen'] {
-    return this.doubao ? this.doubaoOpen : undefined
+    return this.doubao ? this.doubaoLoads : undefined
   }
 
   async removeHidden(sessionId: string, log: (message: string) => void): Promise<void> {

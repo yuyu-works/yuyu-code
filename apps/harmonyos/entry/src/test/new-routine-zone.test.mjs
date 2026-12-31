@@ -101,7 +101,8 @@ function form(t, props = {}) {
   const page = open(NewRoutinePage, {
     store: {
       hosts: [{ id: 'tokyo', signal: 'connected' }, { id: 'york', signal: 'connected' }, { id: 'new', signal: 'connected' }],
-      hostAgentsByHost: {}, selectedHostId: 'tokyo', isHostConnected: () => true,
+      hostAgentsByHost: { tokyo: [{ id: 'codex' }], york: [{ id: 'codex' }], new: [{ id: 'codex' }] },
+      selectedHostId: 'tokyo', isHostConnected: () => true,
       routineZoneByHost: { tokyo: 'Asia/Tokyo', york: 'America/New_York' },
       createRoutine: async (hostId, draft) => { drafts.push([hostId, draft]); return { id: 'made' }; },
     },
@@ -207,6 +208,7 @@ function copyForm({ bot = ops, duplicateFrom = baseBotRoutine() } = {}) {
     agentOptionsByHost: { tokyo: agentOptions, york: agentOptions },
     selectedHostId: 'tokyo',
     isHostConnected: () => true,
+    hasCurrentBotList: () => false,
     botById: (hostId, botId) => store.bots.find(b => b.hostId === hostId && b.id === botId),
     agentDisplayName: (_hostId, agentId) => ({ 'claude-code': 'Claude Code', codex: 'Codex' }[agentId] ?? agentId),
     selectableModelChoices: (hostId, agentId) => {
@@ -292,6 +294,25 @@ test('a missing Bot still follows and its name updates on the same page', async 
   assertFollowing(page, 'Bot');
 });
 
+test('a confirmed deletion switches the copy to the selected agent, a paused Bot stays linked', async () => {
+  const { page, store, drafts } = copyForm({ bot: null });
+  assertFollowing(page, 'Bot');
+  store.hasCurrentBotList = () => true;
+  store.bots = [{ ...ops, paused: true, status: 'paused' }];
+  assertFollowing(page, 'Ops');
+  await page.submit();
+  assert.equal(drafts[0][1].botId, 'bot-1');
+  assert.equal(drafts[0][1].inheritBotAgent, true);
+  page.saving = false;
+  store.bots = [];
+  assert.match(textOn(page), /Agent Codex.*Bot was deleted/);
+  button(page, /Agent /).press();
+  button(page, /^Claude Code$/).press();
+  await page.submit();
+  assert.equal(drafts[1][1].agentId, 'claude-code');
+  assert.equal(drafts[1][1].botId, undefined);
+});
+
 test('picking Claude Code and a model fixes the runner while retaining the Bot', async () => {
   const { page, drafts, store } = copyForm();
   button(page, /Agent /).press();
@@ -367,10 +388,46 @@ test('creating on another computer drops the original Bot', async () => {
   assert.equal(draft.agentId, 'codex');
 });
 
+test('switching computers keeps the followed agent even when it comes second and clears options', async () => {
+  const { page, store, drafts } = copyForm({
+    bot: { ...ops, agentId: 'codex' }, duplicateFrom: baseBotRoutine({ agentId: 'claude-code' }),
+  });
+  assertFollowing(page, 'Ops');
+  store.hostAgentsByHost.york = store.hostAgentsByHost.tokyo;
+  button(page, /Computer /).press();
+  button(page, /^York$/).press();
+  assert.match(textOn(page), /Agent Codex/);
+  await page.submit();
+  assert.equal(drafts[0][1].agentId, 'codex');
+  assert.deepEqual(drafts[0][1].options, []);
+});
+
+test('a copy waits for the target computer’s first agent and submits the one shown', async () => {
+  const { page, store, drafts } = copyForm();
+  delete store.hostAgentsByHost.york;
+  button(page, /Computer /).press();
+  button(page, /^York$/).press();
+  assert.equal(page.canSubmit(), false);
+  assert.ok(!controls(page).some(entry => entry.label === 'Create'));
+  await page.submit();
+  assert.deepEqual(drafts, []);
+  store.hostAgentsByHost = { ...store.hostAgentsByHost, york: store.hostAgentsByHost.tokyo };
+  assert.match(textOn(page), /Agent Claude Code/);
+  assert.equal(page.canSubmit(), true);
+  button(page, /^Create$/).press();
+  assert.equal(drafts[0][1].agentId, 'claude-code');
+});
+
+test('a hidden agent on the original computer can still run its own copy', async () => {
+  const { page, drafts } = copyForm({ duplicateFrom: baseBotRoutine({ agentId: 'hidden', botId: undefined }) });
+  await page.submit();
+  assert.equal(drafts[0][1].agentId, 'hidden');
+});
+
 test('returning to the original computer resumes following unless a runner was picked', async () => {
   for (const pick of [null, /Model /, /Effort /]) {
     const { page, drafts, store } = copyForm();
-    store.hostAgentsByHost.york = store.hostAgentsByHost.tokyo;
+    store.hostAgentsByHost.york = [store.hostAgentsByHost.tokyo[0]];
     button(page, /Computer /).press();
     button(page, /^York$/).press();
     assert.match(textOn(page), /Agent Claude Code/);

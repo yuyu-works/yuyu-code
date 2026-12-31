@@ -21,6 +21,52 @@ function inbox(legacy = false, system = {}) {
   return app;
 }
 
+test('Later refreshes the inbox at each deadline without a new event and catches up on return', async t => {
+  const now = Date.UTC(2027, 0, 1);
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now });
+  const { store, answers } = inbox();
+  const a = item('a', { kind: 'hand_off' });
+  const b = item('b', { kind: 'hand_off', sessionId: 's2' });
+  answers['agentInbox.list'] = { agentInboxItems: [a, kit.cloneAgentInboxItemLater(b, now + 60000, now)] };
+  await store.refreshAgentInbox('h1');
+  answers['agentInbox.later'] = { agentInboxItem: kit.cloneAgentInboxItemLater(a, now + 30000, now) };
+  await store.laterAgentInbox('h1', 'a', now + 30000);
+  assert.equal(kit.inboxTabDot(store.inboxThreads()), 'none');
+  const deferred = store.agentInboxState;
+  t.mock.timers.tick(29999);
+  assert.equal(store.agentInboxState, deferred);
+  t.mock.timers.tick(1);
+  assert.notEqual(store.agentInboxState, deferred);
+  assert.equal(kit.inboxTabDot(store.inboxThreads()), 'waiting');
+  assert.deepEqual(store.inboxThreads().filter(row => row.hasWaitingHandOff).map(row => row.latest.id), ['a']);
+  store.connections.get('h1').setForeground = () => {};
+  Object.assign(store, { refreshDevices() {}, readChangingLists() {}, connectDeferredPairs() {} });
+  store.setForeground(false);
+  const sleeping = store.agentInboxState;
+  t.mock.timers.setTime(now + 60001);
+  store.setForeground(true);
+  assert.notEqual(store.agentInboxState, sleeping);
+  assert.equal(store.inboxThreads().filter(row => row.hasWaitingHandOff).length, 2);
+});
+
+test('switching accounts cancels a pending inbox deadline', async t => {
+  const now = Date.UTC(2027, 0, 1);
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now });
+  const accountSession = { state: { status: 'signedIn', reading: { account: { id: 'next' } } } };
+  const { store, answers } = openApp(new Map(), { accountSession, relayRegions: { accountChanged() {} } });
+  store.signedInAccount = 'first';
+  store.botShareQueue = () => ({ accountChanged() {} });
+  store.closePairingSheet = store.refreshDevices = () => {};
+  store.connections.get('h1').accountChanged = () => {};
+  answers['agentInbox.list'] = { agentInboxItems: [item('a', { kind: 'hand_off', laterAt: now + 1000 })] };
+  await store.refreshAgentInbox('h1');
+  assert.equal(store.inboxThreads().length, 1);
+  store.accountChanged();
+  const afterSwitch = store.agentInboxState;
+  t.mock.timers.tick(1000);
+  assert.equal(store.agentInboxState, afterSwitch);
+});
+
 test('the current host event wins over an older startup list and a late mark-read rollback', async () => {
   for (const method of ['list', 'read']) {
     const { store } = inbox();
@@ -217,9 +263,26 @@ test('Later orders two computers by the actual time remaining', t => {
 });
 
 for (const skew of [-7200000, 7200000]) {
+  test('a late clock sample reschedules the inbox timer for phone skew ' + skew, t => {
+    const now = 1_800_000_000_000;
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: now + skew });
+    const { store } = inbox();
+    const later = item('later', { kind: 'hand_off', laterAt: now + 60000 });
+    store.agentInboxState = kit.applyAgentInboxList(store.agentInboxState, 'h1', [later], []);
+    store.agentInboxChanged();
+    store.takeHostClock('h1', now);
+    const deferred = store.agentInboxState;
+    t.mock.timers.tick(59999);
+    assert.equal(store.agentInboxState, deferred);
+    assert.equal(store.inboxThreads()[0].hasWaitingHandOff, false);
+    t.mock.timers.tick(1);
+    assert.notEqual(store.agentInboxState, deferred);
+    assert.equal(store.inboxThreads()[0].waitingHandOff.id, 'later');
+  });
+
   test('Later follows elapsed time when correcting phone skew ' + skew, t => {
     const now = 1_800_000_000_000;
-    t.mock.timers.enable({ apis: ['Date'], now: now + skew });
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: now + skew });
     const { inboxReviewItem } = load('components/OverviewReviewTypes.ets', kit);
     let uptime = 9000;
     const { store } = inbox(false, { systemDateTime: { TimeType: { STARTUP: 0 }, getUptime: () => uptime } });

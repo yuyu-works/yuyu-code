@@ -114,8 +114,6 @@ import com.anzhiyu.yuyucode.kit.model.hasRiskToolTags
 import com.anzhiyu.yuyucode.kit.model.preselectSafeChangedTools
 import com.anzhiyu.yuyucode.kit.model.McpToolsChange
 import com.anzhiyu.yuyucode.kit.model.commandLine
-import com.anzhiyu.yuyucode.kit.model.running
-import com.anzhiyu.yuyucode.kit.model.withUrl
 import kotlin.math.roundToInt
 
 // ============================================================================
@@ -2000,7 +1998,12 @@ private fun McpAdvancedSettingsSheet(
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var endpointDraft by remember(server.id, server.spec) { mutableStateOf(server.spec.commandLine) }
+    var edit by remember(host, host.state.value.marketRoutes, server.id) {
+        mutableStateOf<McpEndpointDraft?>(null)
+    }
+    val endpointDraft = edit?.text ?: server.spec.commandLine
+    val needsReview = edit?.needsReview(server.spec) == true
+    LaunchedEffect(server.spec) { edit = edit?.receiving(server.spec) }
     var endpointError by remember { mutableStateOf<String?>(null) }
     val canEditEndpoint = server.source == "manual" || server.source == "imported"
 
@@ -2030,7 +2033,7 @@ private fun McpAdvancedSettingsSheet(
                             MarketTextField(
                                 value = endpointDraft,
                                 onValueChange = {
-                                    endpointDraft = it
+                                    edit = if (it == server.spec.commandLine) null else McpEndpointDraft(edit?.base ?: server.spec, it)
                                     endpointError = null
                                 },
                                 placeholder = if (server.spec.isRemote) "https://mcp.example.com/mcp" else "npx -y @org/server",
@@ -2039,16 +2042,20 @@ private fun McpAdvancedSettingsSheet(
                             if (!endpointError.isNullOrBlank()) {
                                 MarketBanner(text = endpointError!!, tone = "danger")
                             }
+                            if (needsReview) {
+                                MarketBanner(text = YuyuStrings.t("MCP servers changed"), tone = "warning")
+                                Text(text = server.spec.commandLine, style = YuyuType.code, color = colors.ink2)
+                            }
                             YuyuButton(
-                                text = YuyuStrings.t("Save & re-check"),
+                                text = if (needsReview) YuyuStrings.t("I've checked") else YuyuStrings.t("Save & re-check"),
                                 compact = true,
                                 enabled = !busy && endpointDraft.trim() != server.spec.commandLine,
                                 onClick = {
-                                    val nextSpec = if (server.spec.isRemote) {
-                                        server.spec.withUrl(endpointDraft)
-                                    } else {
-                                        server.spec.running(endpointDraft)
+                                    if (needsReview) {
+                                        edit = edit?.checked(server.spec)
+                                        return@YuyuButton
                                     }
+                                    val nextSpec = edit?.specToSave(server.spec)
                                     if (nextSpec == null) {
                                         endpointError = YuyuStrings.t("Invalid URL or command syntax.")
                                     } else {

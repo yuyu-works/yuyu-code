@@ -11,6 +11,39 @@ import Testing
     return try String(contentsOf: root.appending(path: "YuyuCode/" + path), encoding: .utf8)
   }
 
+  @Test func brokenWorkflowOpensForDiagnosisWithoutApprovalOrRun() throws {
+    let raw: JSONValue = [
+      "id": "draft", "name": "Draft", "source": "user", "approval": "approved", "hash": "copy", "problems": [],
+    ]
+    let row = WorkflowListRow(index: 0, raw: raw, duplicates: [])
+    let entry = try #require(row.entry)
+    #expect(entry.workflow == nil)
+    #expect(!entry.usable)
+    #expect(WorkflowListRow(index: 1, raw: raw, duplicates: ["draft"]).entry == nil)
+
+    let library = try appSource("Workflows/WorkflowsPage.swift")
+    let start = try #require(library.range(of: "if let entry = row.entry {"))
+    let link = library[start.upperBound...].components(separatedBy: "} else {")[0]
+    #expect(link.contains("NavigationLink {"))
+    #expect(link.contains("WorkflowPage(host: host, workflowId: entry.id)"))
+    #expect(!link.contains(".disabled(entry.workflow == nil)"))
+
+    let page = try appSource("Marketplace/WorkflowPage.swift")
+    #expect(page.contains("if !entry.problems.isEmpty { problems(entry) }"))
+    #expect(page.contains("if entry.awaitsApproval && entry.workflow != nil { approval(entry) }"))
+    #expect(page.contains("if let entry, entry.awaitsApproval, entry.workflow != nil {"))
+    #expect(page.contains("else if let entry, entry.usable {"))
+    #expect(page.contains("if !entry.awaitsApproval, entry.workflow != nil {"))
+  }
+
+  @Test func unreadableWorkflowExplainsMissingContentWhenThereIsNoDiagnostic() throws {
+    let page = try appSource("Marketplace/WorkflowPage.swift")
+    let retry = try #require(page.range(of: "if entry.workflow == nil, let error = library.error"))
+    let body = page[retry.upperBound...].components(separatedBy: "if let workflow = entry.workflow")[0]
+    let fallback = try #require(body.range(of: "else if entry.workflow == nil && entry.problems.isEmpty {"))
+    #expect(body[fallback.upperBound...].contains("Text(\"This workflow couldn’t be read.\", tableName: \"Yuyu\")"))
+  }
+
   @Test func workflowApprovalAndMenuShareRemovalConfirmation() throws {
     let page = try appSource("Marketplace/WorkflowPage.swift")
     for name in ["approvalBar", "menu"] {

@@ -6,7 +6,8 @@ import { join } from 'node:path'
 import { decodeSyncItemId } from '@shared/config-sync'
 import { syncErrorKind } from './cloud-backend'
 import { writeForSync } from './synced-files'
-import type { SyncApplyItemOutcome } from './manager'
+import type { SyncApplyBatch, SyncApplyItemOutcome } from './manager'
+import { moveCommand, recordCommand } from './command-rollback'
 import type { PortableCommandRoleItem, PortableWorkflowItem } from './provider'
 
 const FILE_MODE = 0o600
@@ -118,7 +119,7 @@ interface ApplyDirParams<T> {
   upsertOutcomes: SyncApplyItemOutcome[]
   deleteOutcomes: SyncApplyItemOutcome[]
   onDeleted?: (sanitized: string) => void
-  onWritten?: (sanitized: string) => void
+  onWritten?: (stem: string, item: T, createdDir: boolean) => void | Promise<void>
   log?: { warn(message: string): void }
 }
 
@@ -264,11 +265,12 @@ async function applyDirFileOps<T>(params: ApplyDirParams<T>): Promise<void> {
   }
 
   // 4. Write approved upserts with per-item I/O error isolation.
+  let createdDir = false
   for (const upsert of approvedUpserts) {
     try {
-      await mkdir(params.dir, { recursive: true })
+      if (await mkdir(params.dir, { recursive: true })) createdDir = true
       await params.writeFiles(upsert.sanitized, upsert.payload)
-      params.onWritten?.(upsert.sanitized)
+      await params.onWritten?.(upsert.sanitized, upsert.payload, createdDir)
     } catch (error: unknown) {
       const reason = errorMessage(error)
       params.log?.warn(`Failed to write synced ${params.label} "${upsert.rawNfc}": ${reason}`)
@@ -283,6 +285,8 @@ async function applyDirFileOps<T>(params: ApplyDirParams<T>): Promise<void> {
 }
 
 export interface PendingSyncFileOps {
+  commandWrites?: SyncApplyBatch['commandWrites']
+  undoCommands?: SyncApplyBatch['undoCommands']
   commandsDir: string
   rolesDir: string
   workflowsDir: string
@@ -345,7 +349,13 @@ export async function applySyncFileOps(ops: PendingSyncFileOps): Promise<boolean
     stripExtension: stripMarkdownExt,
     deletes: commandDeletes,
     upserts: commandUpserts,
-    removeFiles: (stem) => rm(join(ops.commandsDir, `${stem}.md`), { force: true }),
+    onWritten: (stem, item, createdDir) =>
+      ops.commandWrites &&
+      recordCommand(ops.commandWrites, ops.commandsDir, stem, item.content, createdDir),
+    removeFiles: async (stem) => {
+      if (ops.undoCommands) return moveCommand(ops.commandsDir, stem, ops.undoCommands)
+      await rm(join(ops.commandsDir, `${stem}.md`), { force: true })
+    },
     writeFiles: (stem, item) =>
       writeForSync(join(ops.commandsDir, `${stem}.md`), item.content, FILE_MODE),
     upsertOutcomes: ops.upsertOutcomes,

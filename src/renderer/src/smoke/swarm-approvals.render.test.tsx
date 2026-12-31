@@ -47,8 +47,8 @@ import {
   rewatchAll,
   useThreadsStore,
 } from '@renderer/stores/threads'
-import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { useViewStore } from '@renderer/stores/view'
+import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { seedStores, settle } from './fixtures'
 
 const COORD_ID = 'coord-1'
@@ -1072,6 +1072,277 @@ describe('Swarm multiline pretty-printed JSON read approvals', () => {
   })
 })
 
+describe('Overview and Swarm share the current requests for a member', () => {
+  const id = WORKER_ID
+  const suggestionId = 'member-workflow'
+  const state = useInboxRequestsStore.getState
+  const bucket = () => state().bySession[id]
+  const suggestion = () => useSuggestionsStore.getState().byId[suggestionId]
+  const read = () => Promise.withResolvers<unknown>()
+
+  function setup() {
+    const reads: ReturnType<typeof read>[] = []
+    const request = (method: string, params: RespondParams) => {
+      if (method === 'permissions.respond') {
+        answers.push(params)
+        return Promise.reject(Object.assign(new Error('Request expired'), { code: 'not_found' }))
+      }
+      if (method !== 'sessions.requests' || params.sessionId !== id) return new Promise(() => {})
+      const next = read()
+      reads.push(next)
+      return next.promise
+    }
+    Object.defineProperty(window, 'kettu', {
+      configurable: true,
+      value: new Proxy(kettu, {
+        get: (known, key) => (key === 'agents' ? { request } : Reflect.get(known, key)),
+      }),
+    })
+    seedSwarm({ [id]: [makeTool({})] })
+    const sessions = useSessionsStore.getState()
+    const initial = { ...sessions.byId[id]!, turnStartedAt: 100 }
+    sessions.setAll([sessions.byId[COORD_ID]!, initial])
+    delete useThreadsStore.getState().replicas[id]
+    return { initial, reads }
+  }
+
+  function change(
+    summary: SessionSummary,
+    permissionCount: number,
+    archivedAt: number | null = null,
+  ) {
+    const next = { ...summary, permissionCount, archivedAt }
+    act(() => {
+      observeInboxSessionSummary(next)
+      useSessionsStore.getState().upsert(next)
+    })
+  }
+
+  function reply(entries: string[], title?: string) {
+    return {
+      entries: entries.map((id) => makeTool({ id })),
+      suggestions: title
+        ? [
+            {
+              id: suggestionId,
+              sessionId: id,
+              purpose: 'start',
+              workflow: { name: title, locales: {} },
+              title,
+              answer: { kind: 'waiting' },
+            },
+          ]
+        : [],
+    }
+  }
+
+  function overview() {
+    return renderHook(() =>
+      useInboxRequests('en')
+        .filter((item) => item.source === 'entry' && item.sessionId === id)
+        .map((item) => item.key),
+    )
+  }
+
+  afterEach(() => {
+    useSuggestionsStore.setState({ byId: {} })
+    vi.useRealTimers()
+  })
+
+  const member = () => renderHook(() => useSwarmApprovals(COORD_ID, makeSnapshot()))
+
+  it.each(['overview', 'expired request'])('shares a fresh member read after %s', async (from) => {
+    const { reads } = setup()
+    const first = from === 'overview' ? null : member()
+    const cards = renderHook(() => useInboxRequests('en'))
+    const tool = makeTool({})
+    const replace = async (index: number, requestId: string, rawInput: string) => {
+      const permission = { ...tool.permission!, requestId }
+      reads[index]!.resolve({ entries: [{ ...tool, permission, rawInput }] })
+      await settle()
+    }
+    await settle()
+    expect(reads).toHaveLength(1)
+    await replace(0, 'A', 'git status')
+    const left = first ?? member()
+    const stale = left.result.current.approvals[0]!
+    expect(stale.requestId).toBe('A')
+    if (first) {
+      await act(() => answerSwarmApproval(stale, false, COORD_ID, vi.fn()))
+      await settle()
+      expect(reads).toHaveLength(2)
+    }
+    const right = member()
+    await settle()
+    expect(reads).toHaveLength(2)
+    await replace(1, 'B', 'git diff')
+    for (const page of [left, right, member()]) {
+      expect(page.result.current.approvals[0]?.requestId).toBe('B')
+    }
+    expect(cards.result.current).toMatchObject([
+      { entry: { permission: { requestId: 'B' }, rawInput: 'git diff' } },
+    ])
+    await settle()
+    expect(reads).toHaveLength(2)
+    expect(answers.map((a) => a.requestId)).toEqual(first ? ['A'] : [])
+  })
+
+  it('shares a pending read across both pages at the same version', async () => {
+    const { reads } = setup()
+    const swarm = member()
+    await settle()
+    swarm.unmount()
+    const { result } = overview()
+    await settle()
+    expect(reads).toHaveLength(1)
+    reads[0]!.resolve(reply(['b'], 'New'))
+    await settle()
+    expect(result.current).toEqual([id + ':b'])
+    expect(suggestion()?.title).toBe('New')
+  })
+
+  it.each(['success', 'error'])('keeps a replacement after a same-version %s', async (result) => {
+    const { reads } = setup()
+    const swarm = member()
+    await settle()
+    swarm.unmount()
+    state().invalidateSession(id, { bumpVersion: false })
+    const { result: cards } = overview()
+    await settle()
+    expect(reads).toHaveLength(2)
+    reads[1]!.resolve(reply(['b'], 'New'))
+    await settle()
+    const latest = bucket()
+    if (result === 'success') reads[0]!.resolve(reply(['a'], 'Old'))
+    else reads[0]!.reject(new Error('Old error'))
+    await settle()
+    expect(cards.current).toEqual([id + ':b'])
+    expect(suggestion()?.title).toBe('New')
+    expect(bucket()).toBe(latest)
+    expect(bucket()?.error).toBeNull()
+  })
+
+  it('retries after an older failure at the same version', async () => {
+    const { reads } = setup()
+    const swarm = member()
+    await settle()
+    swarm.unmount()
+    state().invalidateSession(id, { bumpVersion: false })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { result } = overview()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    await act(async () => reads[1]!.reject(new Error('Offline')))
+    await act(async () => reads[0]!.reject(new Error('Old error')))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000)
+    })
+    expect(reads).toHaveLength(3)
+    await act(async () => reads[2]!.resolve(reply(['retry'])))
+    expect(result.current).toEqual([id + ':retry'])
+    expect(bucket()?.error).toBeNull()
+  })
+
+  it.each(['success', 'error'])('ignores a late Swarm %s after leaving', async (result) => {
+    const { initial, reads } = setup()
+    const swarm = member()
+    await settle()
+    expect(reads).toHaveLength(1)
+    swarm.unmount()
+    change(initial, 2)
+    const { result: cards } = overview()
+    await settle()
+    expect(reads).toHaveLength(2)
+    reads[1]!.resolve(reply(['a', 'b'], 'New'))
+    await settle()
+    const latest = bucket()
+    if (result === 'success') reads[0]!.resolve(reply(['a'], 'Old'))
+    else reads[0]!.reject(new Error('Old error'))
+    await settle()
+    expect([...cards.current].sort()).toEqual([id + ':a', id + ':b'])
+    expect(suggestion()?.title).toBe('New')
+    expect(bucket()).toBe(latest)
+    expect(bucket()?.error).toBeNull()
+  })
+
+  it('keeps the latest of three reversed reads and hides the answer until confirmed', async () => {
+    const { initial, reads } = setup()
+    observeInboxSessionSummary(initial)
+    const swarm = member()
+    await settle()
+    swarm.unmount()
+    markRequestAnsweredOptimistic(id, id + ':a', 'a')
+    change(initial, 2)
+    const { result } = overview()
+    await settle()
+    change(initial, 1)
+    await settle()
+    expect(reads).toHaveLength(3)
+    expect(state().answeredOptimistic[id + ':a']).toBeDefined()
+    reads[2]!.resolve(reply(['b']))
+    await settle()
+    expect(state().answeredOptimistic[id + ':a']).toBeUndefined()
+    expect(result.current).toEqual([id + ':b'])
+    reads[1]!.resolve(reply(['a', 'b'], 'Older'))
+    await settle()
+    reads[0]!.resolve(reply(['a'], 'Oldest'))
+    await settle()
+    expect(result.current).toEqual([id + ':b'])
+    expect(suggestion()).toBeUndefined()
+  })
+
+  it.each(['archive', 'zero'])('invalidates a Swarm-only read on %s', async (reason) => {
+    const { initial, reads } = setup()
+    const swarm = member()
+    await settle()
+    swarm.unmount()
+    if (reason === 'archive') change(initial, 1, 300)
+    else change(initial, 0)
+    reads[0]!.resolve(reply(['a'], 'Old'))
+    await settle()
+    expect(bucket()).toBeUndefined()
+    expect(suggestion()).toBeUndefined()
+  })
+
+  it('does not start another read while a cleared summary awaits its frame', async () => {
+    const { initial, reads } = setup()
+    member()
+    await settle()
+    const cleared = { ...initial, permissionCount: 0 }
+    act(() => observeInboxSessionSummary(cleared))
+    const version = state().versions[id]
+    expect(version).toBe(1)
+    act(() => observeInboxSessionSummary(cleared))
+    await settle()
+    expect(state().versions[id]).toBe(version)
+    expect(reads).toHaveLength(1)
+    act(() => useSessionsStore.getState().upsert(cleared))
+    reads[0]!.reject(new Error('Old error'))
+    await settle()
+    expect(bucket()).toBeUndefined()
+  })
+
+  it('retries a current failure and rejects a stale write at the shared store', async () => {
+    const { reads } = setup()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { result } = overview()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    await act(async () => reads[0]!.reject(new Error('Offline')))
+    const error = bucket()!
+    expect(error.error).toContain('Offline')
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000)
+    })
+    await act(async () => reads[1]!.resolve(reply(['retry'])))
+    act(() => state().setBucket(id, error))
+    expect(result.current).toEqual([id + ':retry'])
+    expect(bucket()?.error).toBeNull()
+  })
+})
+
 describe('Swarm approvals reconcile host requests with local replicas in both arrival orders', () => {
   function makeSshExec(id: string, command: string, phase: SshExecPhase): SshExecEntry {
     return {
@@ -1120,6 +1391,8 @@ describe('Swarm approvals reconcile host requests with local replicas in both ar
       const page = render(<SwarmThreadApprovals sessionId={COORD_ID} />)
       await settle()
       page.unmount()
+      // A replacement at the same version must supersede the shared read.
+      store().invalidateSession(WORKER_ID, { bumpVersion: false })
       function Overview() {
         useInboxRequests('en', [summary])
         return null

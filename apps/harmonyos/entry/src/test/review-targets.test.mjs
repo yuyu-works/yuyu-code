@@ -321,7 +321,8 @@ const inboxActions = {
 for (const success of [true, false]) {
   for (const change of ['removed', 'account', 'connection', 'pairing', 'newer item', 'same']) {
     for (const [action, send] of Object.entries(inboxActions)) {
-      test(`inbox ${action} stays with its original temporary item: ${change}, success=${success}`, async () => {
+      test(`inbox ${action} stays with its original temporary item: ${change}, success=${success}`, async t => {
+        if (action === 'later') t.mock.timers.enable({ apis: ['setTimeout'] });
         const accountSession = { state: { status: 'signedOut' }, sessionGeneration: 1 };
         let pairing = 1;
         const { store } = openApp(new Map(), { accountSession, LiveHost: { pairingKey: () => String(pairing) } });

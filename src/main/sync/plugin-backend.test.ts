@@ -34,7 +34,7 @@ import { PluginSyncBackendDispatcher } from '../../agent-host/plugin-runtime/syn
 import { loadEngine, type Engine } from '../../plugin-host/engine'
 import { HOST_FUNCTIONS } from '../../plugin-host/host-functions'
 import { PluginManager } from '../../plugin-host/plugins'
-import { InMemorySyncKeyStore } from './crypto'
+import { encodeRecoveryCode, generateMasterKey, InMemorySyncKeyStore } from './crypto'
 import { ConfigSyncManager, type LocalSyncAdapter, type SyncApplyBatch } from './manager'
 import { createInstalledPluginSyncBackend, PluginSyncStorageBackend } from './plugin-backend'
 import {
@@ -331,8 +331,52 @@ function commandPlugin() {
       requireExecutableGate: false,
     })
   const delay = (revision: number) => manager.call(pluginId, 'delayRevision', [revision], 'call')
-  return { manager, open, delay }
+  const puts = () => manager.call(pluginId, 'dumpObserved', [], 'call')
+  return { manager, open, delay, puts }
 }
+
+it.each([false, true])(
+  'keeps local edits until the plugin vault can confirm the key (wrong code: %s)',
+  async (wrong) => {
+    const { manager, open, delay, puts } = commandPlugin()
+    const a = await device()
+    const b = await device()
+    const writer = open(a, 'writer')
+    let reader = open(b, 'reader')
+    try {
+      const { recoveryCode } = await writer.initializeNewKey()
+      await a.write('old', 'cloud')
+      expect((await writer.sync()).pushed).toBe(1)
+      await delay(1)
+      await reader.importRecoveryCode(wrong ? encodeRecoveryCode(generateMasterKey()) : recoveryCode)
+      await b.write('mine', 'local')
+
+      expect(await reader.sync()).toMatchObject({ status: 'ok', pushed: 0, deleted: 0 })
+      expect(await puts()).toHaveLength(1)
+      const state = JSON.parse(await readFile(join(b.dir, 'sync', 'state.json'), 'utf8'))
+      expect(state.keyConfirmed).not.toBe(true)
+      expect(state.cursor).toBe(0)
+      expect(state.items['commands-roles\0command:mine'].pendingUpload).toBe(true)
+      await reader.dispose()
+
+      reader = open(b, 'reader')
+      await delay(0)
+      if (wrong) {
+        expect(await reader.sync()).toMatchObject({ status: 'locked', needsUser: true })
+        expect(await reader.getStatus()).toMatchObject({ state: 'locked', errorCode: 'key_mismatch' })
+        expect(await puts()).toHaveLength(1)
+        await reader.importRecoveryCode(recoveryCode)
+      }
+      expect(await reader.sync()).toMatchObject({ status: 'ok', pulled: 1, pushed: 1 })
+      expect(await b.read('old')).toBe('cloud')
+      expect(await puts()).toHaveLength(2)
+    } finally {
+      await writer.dispose()
+      await reader.dispose()
+      manager.clear()
+    }
+  },
+)
 
 it('keeps a deletion across a restart while the first plugin upload is pending', async () => {
   const { manager, open, delay } = commandPlugin()
@@ -399,8 +443,9 @@ it.each([false, true])(
       await a.write('second', 'ready')
       expect((await writer.sync()).pushed).toBe(1)
       await delay(cursor + 1)
+      await b.write('mine', 'local')
 
-      expect(await reader.sync()).toMatchObject({ status: 'ok', pulled: 1, pushed: 0, deleted: 0 })
+      expect(await reader.sync()).toMatchObject({ status: 'ok', pulled: 1, pushed: 1, deleted: 0 })
       expect(await b.read('first')).toBe(known ? 'old' : null)
       expect(await b.read('second')).toBe('ready')
       expect(await reader.getStatus()).toMatchObject({ cursor, issues: [] })
@@ -414,7 +459,7 @@ it.each([false, true])(
         pushed: 0,
       })
       expect(await b.read('first')).toBe('new')
-      expect(await reader.getStatus()).toMatchObject({ cursor: cursor + 2, issues: [] })
+      expect(await reader.getStatus()).toMatchObject({ cursor: cursor + 3, issues: [] })
     } finally {
       await writer.dispose()
       await reader.dispose()

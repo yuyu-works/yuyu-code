@@ -93,7 +93,7 @@ export function panelThread(store: AppStore, sessionId: string): SessionThread |
 
 @Component
 export struct SessionPanelSheet {
-  @ObjectLink store: AppStore;
+  @ObjectLink @Watch('followTaskOutput') store: AppStore;
   @Prop @Watch('panelChanged') panel: SessionSheetPanelKind = 'files';
   @Prop @Watch('panelChanged') sessionId: string = '';
   @Prop palette: ThemePalette;
@@ -128,6 +128,8 @@ export struct SessionPanelSheet {
   @State private fullDevices: MobileDeviceInfo[] = [];
 
   // Board task output state
+  private taskOutputId: string = '';
+  private reloadTaskOutput: boolean = false;
   @State private taskOutputTitle: string = '';
   @State private taskOutputText: string = '';
   @State private taskOutputBusy: boolean = false;
@@ -171,6 +173,7 @@ export struct SessionPanelSheet {
 
   aboutToDisappear(): void {
     this.onScreen = false;
+    if (this.taskOutputId.length > 0) this.closeSubView();
     this.panelRead++;
     this.contentRead++;
   }
@@ -321,12 +324,30 @@ export struct SessionPanelSheet {
     }
   }
 
+  private followTaskOutput(): void {
+    if (!this.onScreen || this.panel !== 'board' || this.taskOutputId.length === 0) return;
+    const work = this.store.boardWork(this.sessionId);
+    if (!work.live) {
+      if (!this.reloadTaskOutput) {
+        this.contentRead++;
+        this.reloadTaskOutput = true;
+        this.taskOutputBusy = false;
+      }
+      return;
+    }
+    const task = work.tasks.find((item: BackgroundTask): boolean => item.id === this.taskOutputId);
+    if (task === undefined) this.closeSubView();
+    else if (this.reloadTaskOutput) void this.openTaskOutput(task);
+  }
+
   private async openTaskOutput(task: BackgroundTask): Promise<void> {
     if (!this.store.boardWork(this.sessionId).live) return;
     const read = ++this.contentRead;
+    if (this.taskOutputId !== task.id) this.taskOutputText = '';
+    this.reloadTaskOutput = false;
+    this.taskOutputId = task.id;
     this.taskOutputTitle = task.title || task.command || task.id;
     this.taskOutputBusy = true;
-    this.taskOutputText = '';
     try {
       const res = await this.store.readTaskOutput(this.sessionId, task.id);
       if (read === this.contentRead) this.taskOutputText = res.output;
@@ -405,6 +426,8 @@ export struct SessionPanelSheet {
     this.taskOutputBusy = false;
     this.selectedFile = undefined;
     this.setSelectedDiff(undefined);
+    this.taskOutputId = '';
+    this.reloadTaskOutput = false;
     this.detailArtifact = undefined;
     this.taskOutputTitle = '';
     this.taskOutputText = '';
@@ -968,7 +991,7 @@ export struct SessionPanelSheet {
         onClose: this.onClose,
         onOpenSession: this.onOpenSession,
         artifacts: this.sessionArtifacts(),
-        onArtifact: (art: ArtifactSummary): void => { this.detailArtifact = art; },
+        onArtifact: (art: ArtifactSummary): void => { this.taskOutputId = ''; this.detailArtifact = art; },
         onOutput: (task: BackgroundTask): void => { void this.openTaskOutput(task); },
       }).layoutWeight(1).width('100%');
     }

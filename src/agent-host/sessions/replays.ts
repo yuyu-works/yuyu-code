@@ -1,4 +1,5 @@
 import {
+  harnessOf,
   threadEntries,
   type Patch,
   type SessionStatus,
@@ -121,7 +122,7 @@ export interface ReplaysHost {
   blocking(live: Live): number
   /** Withdraws the requests whose calls the thread shows as over. */
   reconcileRequests(live: Live): void
-  dropLive(live: Live): void
+  dropLive(live: Live, unload?: boolean): void
   forget(sessionId: string): void
 }
 
@@ -429,7 +430,7 @@ export class Replays {
     host.syncRunningSnapshot()
   }
 
-  private abandonSubagent(id: string, before: BeforeReplay): void {
+  private abandonSubagent(id: string, before: BeforeReplay, unload = false): void {
     const { host } = this
     const child = host.live.get(id)
     const known = before.subagents.get(id)
@@ -454,7 +455,7 @@ export class Replays {
       this.owed.delete(child)
       child.replaying = false
       if (known) restoreRecord(child.record, known.record)
-      host.dropLive(child)
+      host.dropLive(child, unload)
     }
     if (!known) host.forget(id)
     else if (child) host.touch(id)
@@ -539,6 +540,7 @@ export class Replays {
     const { host } = this
     if (this.owed.delete(live)) host.persist(live)
     const isAgy = host.harnessIsAgy(live)
+    const unload = whole && before !== undefined && harnessOf(live.record.agentId) === 'codex'
     const children = host.subagents(live.id)
     for (const record of children) {
       const child = host.live.get(record.id)
@@ -548,7 +550,7 @@ export class Replays {
       if (before && whole && !isAgy && child.mentioned && child.thread.order.length === 0) {
         const known = before.subagents.get(child.id)
         if (known && (!known.live || known.live.entries.length > 0)) {
-          this.abandonSubagent(child.id, before)
+          this.abandonSubagent(child.id, before, unload)
           continue
         }
       }
@@ -575,7 +577,7 @@ export class Replays {
         continue
       }
       if (whole && !isAgy) host.missing.add(child.id)
-      host.dropLive(child)
+      host.dropLive(child, unload && host.records.has(child.id))
       if (host.records.has(child.id)) host.touch(child.id)
       else host.forget(child.id)
     }

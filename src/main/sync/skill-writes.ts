@@ -3,14 +3,27 @@
 
 import type { SyncConflictCopy } from '@shared/config-sync'
 import type { SyncGaps } from './availability'
-import type { SyncApplyBatch, SyncApplyResult } from './manager'
+import type { PersistedSyncState, SyncApplyBatch, SyncApplyResult } from './manager'
 import { computeSyncChecksum, type CollectionItemRecord } from './merge'
 import { clearPendingApply, type PendingApply } from './pending-apply'
 import type { ExportedSyncItems } from './provider'
+import { itemKey } from './rollback-keys'
 
 interface SkillRead {
   exported: Pick<ExportedSyncItems, 'skills'>
   gaps: Pick<SyncGaps, 'has'>
+}
+
+/** Wait for the pull in case the other computer has since reinstalled the skill. */
+export function clearRemovedSkills(state: PersistedSyncState, local: SkillRead): void {
+  for (const conflict of state.conflicts) {
+    const { domain, itemId } = conflict
+    if (domain !== 'skills' || conflict.resolved || conflict.pendingChoice) continue
+    if (!itemId.startsWith('custom:') || conflict.remoteChecksum !== 'deleted') continue
+    if (local.exported.skills[itemId] || local.gaps.has(domain, itemId)) continue
+    conflict.resolved = true
+    delete state.items[itemKey(domain, itemId)]
+  }
 }
 
 /** A save while the choice waited in the queue may not have reached the conflict yet. */

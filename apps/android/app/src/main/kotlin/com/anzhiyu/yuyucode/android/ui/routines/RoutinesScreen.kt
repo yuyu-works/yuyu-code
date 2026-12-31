@@ -201,6 +201,9 @@ internal data class HostRoutinesSnapshot(
 internal fun HostUiState.isRoutineHostOnline(): Boolean =
     linkVisual == HostLinkVisual.Online
 
+internal fun HostUiState.routineBotGone(sourceHostId: String?, botId: String?): Boolean =
+    id == sourceHostId && hasSyncedBots && !botId.isNullOrBlank() && bot(botId) == null
+
 internal data class RoutinesHostSummary(
     val onlineKey: String,
     val totalRoutines: Int,
@@ -2832,7 +2835,8 @@ fun NewRoutineScreen(
         val initialAgent = stagedDraft?.agentId
             ?: selectedHost?.state?.value?.agents?.menuAgents()?.firstOrNull()?.id
             ?: "claude-code"
-        mutableStateOf(RoutineAgentSelection(initialAgent, stagedDraft?.options.orEmpty()))
+        val options = stagedDraft?.options.takeIf { stagedHostId == selectedHost?.id }.orEmpty()
+        mutableStateOf(RoutineAgentSelection(initialAgent, options))
     }
     val agentId = selection.agentId
     var schedule by remember { mutableStateOf(stagedDraft?.schedule ?: Schedule.STANDARD) }
@@ -2840,7 +2844,10 @@ fun NewRoutineScreen(
     var timeLimit by remember { mutableIntStateOf(stagedDraft?.timeLimitMinutes ?: 60) }
     var scopeChanged by remember { mutableStateOf(false) }
 
-    val followingBot = RoutineDraft.copyFollowsBot(stagedDraft, stagedHostId, selectedHost?.id, selection.agentChanged)
+    val botGone = hState?.routineBotGone(stagedHostId, stagedDraft?.botId) == true
+    val followingBot = RoutineDraft.copyFollowsBot(
+        stagedDraft, stagedHostId, selectedHost?.id, selection.agentChanged, botGone,
+    )
 
     var showHostPicker by remember { mutableStateOf(false) }
     var showProjectPicker by remember { mutableStateOf(false) }
@@ -2856,12 +2863,8 @@ fun NewRoutineScreen(
         }
     }
 
-    // 切换主机后若原项目或 Agent 不存在，则平滑校正
+    val agentReady = reconcileRoutineAgent(hState, selection, followingBot) { selection = it }
     LaunchedEffect(selectedHost?.id, hState?.agents?.size) {
-        val agents = hState?.agents?.menuAgents().orEmpty()
-        if (!followingBot && agents.isNotEmpty() && agents.none { it.id == selection.agentId }) {
-            selection = selection.copy(agentId = agents.first().id, options = emptyList())
-        }
         val projects = hState?.projects.orEmpty()
         if (projectPath != null && projects.none { it.path == projectPath }) {
             projectPath = null
@@ -2886,6 +2889,7 @@ fun NewRoutineScreen(
     }
     val canSubmit = selectedHost != null &&
         selectedHostOnline &&
+        agentReady &&
         name.trim().isNotEmpty() &&
         prompt.trim().isNotEmpty() &&
         scheduleProblem == null &&
@@ -2910,6 +2914,7 @@ fun NewRoutineScreen(
             timeLimitMinutes = timeLimit,
             agentChanged = selection.agentChanged,
             scopeChanged = scopeChanged,
+            botGone = botGone,
         )
         scope.launch {
             runCatching { host.client.createRoutine(draft) }
@@ -3065,6 +3070,13 @@ fun NewRoutineScreen(
                         },
                         onClick = { showAgentPicker = true },
                     )
+                    if (botGone) {
+                        Text(
+                            text = YuyuStrings.t("The original Bot was deleted, so the agent you choose here will run the copy."),
+                            style = YuyuType.facts,
+                            color = colors.ink2,
+                        )
+                    }
 
                     // Model and reasoning-effort selectors (hiding effort for models in noLevels)
                     if (!followingBot) {

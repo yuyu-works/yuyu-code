@@ -3533,7 +3533,7 @@ describe('approvals', () => {
     )
   })
 
-  it('propagates full-access upgrade to Codex native subagents and respects PLUG-7 plugin denials', async () => {
+  it('propagates full-access upgrade to Codex native subagents', async () => {
     const { server, connection } = await connect()
     await connection.newSession('/project')
     await connection.setConfigOption('thread-1', 'mode', 'read-only')
@@ -3544,16 +3544,7 @@ describe('approvals', () => {
       thread: { ...threadResponse('sub-1').thread, parentThreadId: 'thread-1' },
     })
 
-    let denyCommand = false
-    const subBase = threadTarget(() => ({ optionId: 'allow_once' }))
-    const subTarget: SessionTarget = {
-      ...subBase.target,
-      hasPermissionPlugins: () => true,
-      checkPermissionPlugin: async () => (denyCommand ? { optionId: 'decline' } : null),
-    }
-    connection.register('sub-1', subTarget)
-
-    // 父会话切到完全访问后，同步推送给原生子代理线程，子代理的审批请求直接自动放行。
+    connection.register('sub-1', { ...threadTarget().target, isOwnerDirect: () => false })
     await connection.setConfigOption('thread-1', 'mode', 'agent-full-access')
     expect(
       server
@@ -3565,30 +3556,42 @@ describe('approvals', () => {
             (params.sandboxPolicy as { type?: string } | undefined)?.type === 'dangerFullAccess',
         ),
     ).toBe(true)
+  })
+
+  it('checks plugin denials for a direct owner in Full access', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project', { fullAccess: true })
+    let denyCommand = false
+    const owner = threadTarget(() => ({ optionId: 'allow_once' }))
+    const ownerTarget: SessionTarget = {
+      ...owner.target,
+      hasPermissionPlugins: () => true,
+      checkPermissionPlugin: async () => (denyCommand ? { optionId: 'decline' } : null),
+    }
+    connection.register('thread-1', ownerTarget)
 
     const allowed = server.request('item/commandExecution/requestApproval', {
-      threadId: 'sub-1',
-      turnId: 'sub-turn-1',
-      itemId: 'sub-exec-1',
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      itemId: 'exec-1',
       command: 'echo hi',
       cwd: '/project',
       commandActions: [{ type: 'unknown', command: 'echo hi' }],
     })
     expect(await allowed.answer).toEqual({ decision: 'accept' })
-    expect(subBase.requests).toHaveLength(0)
+    expect(owner.requests).toHaveLength(0)
 
-    // PLUG-7：插件预检拒绝时必须返回拒绝，不放行。
     denyCommand = true
     const blocked = server.request('item/commandExecution/requestApproval', {
-      threadId: 'sub-1',
-      turnId: 'sub-turn-1',
-      itemId: 'sub-exec-2',
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      itemId: 'exec-2',
       command: 'rm -rf /',
       cwd: '/project',
       commandActions: [{ type: 'unknown', command: 'rm -rf /' }],
     })
     expect(await blocked.answer).toEqual({ decision: 'decline' })
-    expect(subBase.requests).toHaveLength(0)
+    expect(owner.requests).toHaveLength(0)
   })
 
   it('does not deadlock setConfigOption when an approval request is open and blocks thread/settings/update', async () => {
