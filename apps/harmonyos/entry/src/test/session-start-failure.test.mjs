@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import * as kit from '@yuyu/kit';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { openApp } from './app-store.mjs';
-import { load, open, controls, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, load, open, controls, textOn, textNodes } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as recoveryText from '../main/ets/yuyu/YuyuSessionRecoveryText.ts';
 import { localizeTurnFailedTitle } from '../main/ets/yuyu/YuyuServerCopy.ts';
 
@@ -285,4 +285,45 @@ test('SessionDetailPage.handleStartOverNotice blocks double taps while in flight
   assert.deepEqual(sent, [['h1/s1', undefined, undefined, true]]);
   assert.equal(page.noticeActionBusy, false);
   assert.equal(page.startOverBusy, false);
+});
+
+test('copy and MCP actions keep separate targets at both ends of a wrapped notice row', () => {
+  const Card = noticeCard({ scaledFont: (size, step) => step === 6 ? size * 1.32 : size });
+  for (const lang of ['zh-CN', 'en']) {
+    for (const textSizeIndex of [2, 6]) {
+      const calls = [];
+      const view = open(Card, {
+        entry: { id: 'n', kind: 'notice', text: 'Service', severity: 'error', mcpServer: { id: 'search' } },
+        actions: { primaryAction: 'none', showCopyDetails: true },
+        lang, textSizeIndex, palette: {},
+        copyDetails: () => calls.push('copy'),
+        onOpenMcpServer: id => calls.push(id),
+      });
+      const buttons = all(view, 'Button');
+      assert.equal(buttons.length, 2);
+      const labels = textNodes(view).slice(-2);
+      let right = 0;
+      let bottom = 0;
+      let top = 0;
+      for (const [index, button] of buttons.entries()) {
+        const padding = button.padding[0];
+        const margin = button.margin[0];
+        const height = button.constraintSize[0].minHeight;
+        assert.ok(height >= 48);
+        assert.ok(margin.right > 0 && margin.top > 0);
+        const label = labels[index];
+        assert.equal(label.set.maxLines, undefined);
+        const width = padding.left + padding.right + 18 + label.text.length * label.set.fontSize[0];
+        if (right + width + margin.right > 320) {
+          top = bottom + margin.top;
+          right = 0;
+        }
+        assert.ok(right > 0 || bottom === 0 || top > bottom);
+        right += width + margin.right;
+        bottom = top + height;
+        button.onClick[0]();
+      }
+      assert.deepEqual(calls, ['copy', 'search']);
+    }
+  }
 });
