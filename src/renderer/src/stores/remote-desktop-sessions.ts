@@ -52,6 +52,7 @@ import {
   type RemoteDesktopVideoPacket,
   type RemoteDesktopViewerError,
 } from '@shared/remote-desktop'
+import { shortcutEvents, type ShortcutKey } from '@shared/remote-desktop-shortcuts'
 import { RemoteDesktopComeback, remoteDesktopReturnsAfter } from '@shared/remote-desktop-comeback'
 import { writesElsewhere, type RemoteDesktopOwnClipboard } from '@shared/remote-desktop-clipboard'
 import { ViewerClipboard } from '@shared/remote-desktop-viewer-clipboard'
@@ -1779,6 +1780,18 @@ export function attachRemoteDesktopWheel(
     if (entry.wheel !== wheel) return
     wheel.detach()
     entry.wheel = undefined
+  }
+}
+
+export function sendRemoteDesktopShortcut(hostId: string | null, key: ShortcutKey): void {
+  const entry = controlled(hostId)
+  if (!entry) return
+  entry.wheel?.finish()
+  for (const event of shortcutEvents(key)) {
+    sendRemoteDesktopInput(
+      hostId,
+      key.modifiers.includes('ctrl') ? { ...event, literal: true } : event,
+    )
   }
 }
 

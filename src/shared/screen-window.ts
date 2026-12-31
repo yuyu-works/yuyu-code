@@ -13,6 +13,7 @@ import {
   type SystemKeyEvent,
 } from './remote-desktop'
 import type { ClipboardText } from './remote-desktop-clipboard'
+import type { RemoteDesktopShortcut, RemoteDesktopShortcuts } from './remote-desktop-shortcuts'
 import type { SettingsFile } from './settings'
 import type { ThemesState } from './themes'
 
@@ -95,6 +96,10 @@ export interface ScreenWindowInvokes {
   }
   /** What the calling window, one that shows a computer's screen, is to show. */
   'screen-window:target': { args: []; result: ScreenHandover | null }
+  'screen-window:shortcuts': {
+    args: [items: RemoteDesktopShortcut[] | undefined]
+    result: RemoteDesktopShortcuts | undefined
+  }
   /** This computer's clipboard, for a page that shows another one's screen. */
   'remote-desktop:read-clipboard': { args: []; result: ClipboardText }
   'remote-desktop:write-clipboard': { args: [text: string]; result: void }
@@ -149,6 +154,8 @@ export interface ScreenWindowApi {
   remoteDesktop: Pick<RemoteDesktopApi, 'openBinaryViewer' | 'clipboard' | 'systemKeys'>
   screen: {
     target(): Promise<ScreenHandover | null>
+    /** Reads or replaces only the list for the computer bound to this window. */
+    shortcuts(items?: RemoteDesktopShortcut[]): Promise<RemoteDesktopShortcuts | undefined>
     /** Says that the window is connected and keeps the main window's read-only state current. */
     taken(watchOnly?: ScreenHandover['watchOnly']): void
     /** Reports that connecting failed before the window took over. */

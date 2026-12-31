@@ -52,6 +52,7 @@ const api: ScreenWindowApi = {
   },
   screen: {
     target: () => invoke('screen-window:target'),
+    shortcuts: (items) => invoke('screen-window:shortcuts', items),
     taken: (watchOnly) => send('screen-window:taken', watchOnly),
     failed: (error) => send('screen-window:failed', error),
     saveLastFrame: (dataUrl) => send('screen-window:last-frame', dataUrl),

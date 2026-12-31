@@ -40,6 +40,7 @@ import {
   resetRemoteDesktopSessionsForTest,
   selectRemoteDesktopDisplay,
   sendRemoteDesktopInput,
+  sendRemoteDesktopShortcut,
   sendRemoteDesktopKeyEvent,
   setRemoteDesktopCanvasInteractive,
   setRemoteDesktopDocumentHidden,
@@ -2161,6 +2162,31 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     return t
   }
 
+  it('sends a menu shortcut as a complete chord only on a live, controlled picture', async () => {
+    const t = cursorSession()
+    const send = () =>
+      sendRemoteDesktopShortcut('pointer', { code: 'Tab', modifiers: ['alt', 'shift'] })
+    send()
+    expect(t.inputs()).toEqual([])
+    t.frame(1)
+    await flushMicrotasks()
+    send()
+    expect(t.inputs()).toEqual([
+      { kind: 'key', code: 'AltLeft', action: 'down', modifiers: ['alt'] },
+      { kind: 'key', code: 'ShiftLeft', action: 'down', modifiers: ['alt', 'shift'] },
+      { kind: 'key', code: 'Tab', action: 'down', modifiers: ['alt', 'shift'] },
+      { kind: 'key', code: 'Tab', action: 'up', modifiers: ['alt', 'shift'] },
+      { kind: 'key', code: 'ShiftLeft', action: 'up', modifiers: ['alt'] },
+      { kind: 'key', code: 'AltLeft', action: 'up', modifiers: [] },
+    ])
+    t.control({ type: 'mode.changed', viewerId: 'v', mode: 'view', activeController: null })
+    send()
+    expect(t.inputs()).toHaveLength(6)
+    disconnectRemoteDesktopSession('pointer')
+    send()
+    expect(t.inputs()).toHaveLength(6)
+  })
+
   it('sends privacy changes immediately while waiting for the new display', async () => {
     vi.stubGlobal('window', { kettu: { client: 'desktop' } })
     const t = await paintedSession()
@@ -2569,6 +2595,28 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     t.frame(3, false, 2)
     await flushMicrotasks()
     expect(t.snapshot()).toMatchObject({ activeDisplayIndex: 2, hasFirstFrame: true })
+  })
+
+  it('also sends browser-reserved shortcuts on the legacy RPC transport', async () => {
+    const t = await rpcDisplaySession()
+    sendRemoteDesktopShortcut('rpc', { code: 'KeyW', modifiers: ['meta'] })
+    await flushMicrotasks()
+    expect(t.inputs()).toEqual(
+      ['MetaLeft', 'KeyW', 'KeyW', 'MetaLeft'].map((code, i) => [
+        'rpc',
+        'remoteDesktop.input',
+        {
+          viewerId: 'rpc',
+          event: {
+            kind: 'key',
+            code,
+            action: i < 2 ? 'down' : 'up',
+            modifiers: i === 3 ? [] : ['meta'],
+          },
+        },
+      ]),
+    )
+    disconnectRemoteDesktopSession('rpc')
   })
 
   async function rpcDisplaySession() {

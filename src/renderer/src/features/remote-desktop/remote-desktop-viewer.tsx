@@ -34,6 +34,8 @@ import {
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import type { ScreenWindowApi } from '@shared/screen-window'
+import type { ShortcutKey } from '@shared/remote-desktop-shortcuts'
 import type { Platform } from '@shared/platform'
 import {
   fitRemoteDesktopViewport,
@@ -66,6 +68,9 @@ import {
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { ProtectedPortalContext } from '@renderer/components/ui/protected-surface-context'
@@ -86,6 +91,7 @@ import {
   selectRemoteDesktopDisplay,
   sendRemoteDesktopInput,
   sendRemoteDesktopKeyEvent,
+  sendRemoteDesktopShortcut,
   setRemoteDesktopDocumentHidden,
   takeOverRemoteDesktopSession,
   toggleRemoteDesktopPrivacy,
@@ -98,6 +104,9 @@ import { ViewerCursor } from './watched-cursor'
 import { ReadOnlyTag } from './read-only-tag'
 import { useRemotePointer } from './remote-pointer'
 import { formatRemoteDesktopViewerError, p2pReasonCopyKey } from './viewer-error'
+import { ShortcutEditor } from './shortcut-editor'
+import { ShortcutMenuItems } from './shortcut-menu'
+import { useShortcutSettings } from './shortcut-settings'
 import { ShortcutAccess } from './shortcut-access'
 import { useSystemKeys } from './use-system-keys'
 import { useViewerBarFold } from './viewer-bar-fold'
@@ -107,6 +116,7 @@ import './remote-desktop-viewer.css'
 export interface RemoteDesktopViewerProps {
   hostId: string | null
   hostPlatform?: Platform
+  screenShortcuts?: ScreenWindowApi['screen']['shortcuts']
   /** The computer's name, in the bar and the messages. */
   name: string
   /** How the computer is reached, until the connection says. */
@@ -240,6 +250,7 @@ function RelayFailure({ error }: { error: RemoteDesktopViewerError }) {
 export function RemoteDesktopViewer({
   hostId,
   hostPlatform,
+  screenShortcuts,
   name: displayName,
   routeKind: fallbackRouteKind,
   sessionRoute,
@@ -263,6 +274,16 @@ export function RemoteDesktopViewer({
   const [displayMenuOpen, setDisplayMenuOpen] = useState(false)
   const [qualityMenuOpen, setQualityMenuOpen] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
+  const [shortcutOpen, setShortcutOpen] = useState(false)
+  const [editing, setEditing] = useState(false)
+  const shortcutFocus = useRef<'screen' | 'editor' | null>(null)
+  const localKeys = shortcutOpen || editing || moreOpen || displayMenuOpen || qualityMenuOpen
+  const shortcuts = useShortcutSettings(
+    shortcutOpen || editing || moreOpen,
+    hostId,
+    hostPlatform,
+    screenShortcuts,
+  )
   const [switching, setSwitching] = useState(false)
   const [paintedSessionKey, setPaintedSessionKey] = useState<string | null>(null)
   const [pageNode, setPageNode] = useState<HTMLDivElement | null>(null)
@@ -576,7 +597,7 @@ export function RemoteDesktopViewer({
   }, [wakesOnInput, focusInputSink])
 
   // Full screen, there is nothing of this app's to use a shortcut on but the bar.
-  const capturing = captureShortcuts || (fullscreen.active && mode === 'control')
+  const capturing = !localKeys && (captureShortcuts || (fullscreen.active && mode === 'control'))
   const showShortcutAccess = useSystemKeys(
     hostId,
     capturing && (hasFirstFrame || wakesOnInput),
@@ -587,7 +608,8 @@ export function RemoteDesktopViewer({
 
   const handleKeyDown = useCallback(
     (event: KeyboardEvent<HTMLDivElement>) => {
-      if (event.target !== imeRef.current && event.target !== stageRef.current) return
+      if (localKeys || (event.target !== imeRef.current && event.target !== stageRef.current))
+        return
       if (
         composingRef.current &&
         event.key === 'Escape' &&
@@ -617,12 +639,13 @@ export function RemoteDesktopViewer({
         event.stopPropagation()
       }
     },
-    [capturing, hostId, resetImeSink, wakesOnInput, notice],
+    [capturing, localKeys, hostId, resetImeSink, wakesOnInput, notice],
   )
 
   const handleKeyUp = useCallback(
     (event: KeyboardEvent<HTMLDivElement>) => {
-      if (event.target !== imeRef.current && event.target !== stageRef.current) return
+      if (localKeys || (event.target !== imeRef.current && event.target !== stageRef.current))
+        return
       sendRemoteDesktopKeyEvent(
         hostId,
         'up',
@@ -638,7 +661,7 @@ export function RemoteDesktopViewer({
         { captureShortcuts: capturing },
       )
     },
-    [capturing, hostId],
+    [capturing, localKeys, hostId],
   )
 
   const handleStageBlur = useCallback(
@@ -877,13 +900,28 @@ export function RemoteDesktopViewer({
     ].join('|'),
     privacyControl?.visible ?? false,
   )
+  const shortcutsFolded = folded.includes('shortcuts')
   const hasMoreItems =
     folded.includes('quality') ||
-    folded.includes('shortcuts') ||
+    shortcutsFolded ||
     (folded.includes('display') && displays.length > 1) ||
     folded.includes('readOnly') ||
     folded.includes('privacy')
-  const anyMenuOpen = hudOpen || displayMenuOpen || qualityMenuOpen || (moreOpen && hasMoreItems)
+  useEffect(() => {
+    setShortcutOpen(false)
+    setEditing(false)
+  }, [sessionKey, phase])
+  useEffect(() => {
+    if (!hasMoreItems) setMoreOpen(false)
+    if (shortcutsFolded) setShortcutOpen(false)
+  }, [shortcutsFolded, hasMoreItems])
+  const anyMenuOpen =
+    shortcutOpen ||
+    editing ||
+    hudOpen ||
+    displayMenuOpen ||
+    qualityMenuOpen ||
+    (moreOpen && hasMoreItems)
   const barHidden = fullscreen.active && !fullscreen.barShown && !anyMenuOpen
   const moving = useRef(false)
   const latestMove = useRef({ sessionKey, move })
@@ -923,6 +961,7 @@ export function RemoteDesktopViewer({
     blur()
     setHudOpen(false)
     setMoreOpen(false)
+    setShortcutOpen(false)
     setDisplayMenuOpen(false)
     setQualityMenuOpen(false)
     void fullscreen.toggle()
@@ -971,6 +1010,34 @@ export function RemoteDesktopViewer({
   const captureTooltip = fullscreen.active
     ? `${captureLabel} · ${t('viewer.captureShortcutsFullscreen')}`
     : t(isMac ? 'viewer.captureShortcutsMac' : 'viewer.captureShortcutsOther')
+  const shortcutFinalFocus = () => {
+    const target = shortcutFocus.current
+    shortcutFocus.current = null
+    return target === 'screen' ? imeRef.current : target !== 'editor'
+  }
+  const sendShortcut = canCompose
+    ? (key: ShortcutKey) => sendRemoteDesktopShortcut(hostId, key)
+    : undefined
+  const shortcutItems = (
+    <ShortcutMenuItems
+      settings={shortcuts}
+      host={displayName}
+      canCapture={phase === 'live' && mode === 'control'}
+      capture={captureShortcuts}
+      toggle={handleToggleCaptureShortcuts}
+      send={
+        sendShortcut &&
+        ((key) => {
+          sendShortcut(key)
+          shortcutFocus.current = 'screen'
+        })
+      }
+      edit={() => {
+        shortcutFocus.current = 'editor'
+        setEditing(true)
+      }}
+    />
+  )
   const readOnlyTooltip = t('viewer.readOnlyHint')
   const posterUrl =
     !hasBlankOverlay && !heldFrame && paintedSessionKey !== sessionKey
@@ -985,6 +1052,14 @@ export function RemoteDesktopViewer({
       className="k-rd-page"
     >
       <ProtectedPortalContext value={fullscreen.active ? pageNode : null}>
+        {editing && (
+          <ShortcutEditor
+            settings={shortcuts}
+            send={sendShortcut}
+            close={() => setEditing(false)}
+            finalFocus={imeRef}
+          />
+        )}
         {fullscreen.active && (
           <button
             type="button"
@@ -1163,23 +1238,30 @@ export function RemoteDesktopViewer({
               </DropdownMenuContent>
             </DropdownMenu>
 
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <button
-                    type="button"
-                    className="k-rd-t k-rd-i k-rd-bar-shortcuts"
-                    aria-pressed={captureShortcuts}
-                    aria-label={captureTooltip}
-                    disabled={phase !== 'live' || mode !== 'control'}
-                    onClick={handleToggleCaptureShortcuts}
-                  />
-                }
+            <DropdownMenu open={shortcutOpen} onOpenChange={setShortcutOpen}>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <DropdownMenuTrigger
+                      className="k-rd-t k-rd-i k-rd-bar-shortcuts"
+                      aria-pressed={captureShortcuts}
+                      aria-label={captureTooltip}
+                      disabled={phase !== 'live'}
+                    />
+                  }
+                >
+                  <Icon icon={CommandIcon} size={17} stroke={1.7} />
+                </TooltipTrigger>
+                <TooltipContent side="bottom">{captureTooltip}</TooltipContent>
+              </Tooltip>
+              <DropdownMenuContent
+                align="end"
+                className="w-[222px] max-w-(--available-width)"
+                finalFocus={shortcutFinalFocus}
               >
-                <Icon icon={CommandIcon} size={17} stroke={1.7} />
-              </TooltipTrigger>
-              <TooltipContent side="bottom">{captureTooltip}</TooltipContent>
-            </Tooltip>
+                {shortcutItems}
+              </DropdownMenuContent>
+            </DropdownMenu>
 
             {showShortcutAccess && <ShortcutAccess />}
             <Tooltip>
@@ -1230,7 +1312,7 @@ export function RemoteDesktopViewer({
               >
                 <Icon icon={MoreHorizontalIcon} size={17} stroke={1.7} />
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
+              <DropdownMenuContent align="end" finalFocus={shortcutFinalFocus}>
                 {folded.includes('display') && displays.length > 1 && (
                   <>
                     <DropdownMenuGroup>
@@ -1271,21 +1353,21 @@ export function RemoteDesktopViewer({
                     </DropdownMenuRadioGroup>
                   </DropdownMenuGroup>
                 )}
-                {(folded.includes('shortcuts') || folded.includes('readOnly')) && (
+                {(shortcutsFolded || folded.includes('readOnly')) && (
                   <>
                     <DropdownMenuSeparator />
-                    {folded.includes('shortcuts') && (
-                      <DropdownMenuCheckboxItem
-                        checked={captureShortcuts}
-                        disabled={phase !== 'live' || mode !== 'control'}
-                        title={captureTooltip}
-                        onCheckedChange={handleToggleCaptureShortcuts}
-                      >
-                        <Icon icon={CommandIcon} size={15} />
-                        {captureLabel}
-                      </DropdownMenuCheckboxItem>
+                    {shortcutsFolded && (
+                      <DropdownMenuSub>
+                        <DropdownMenuSubTrigger disabled={phase !== 'live'} title={captureTooltip}>
+                          <Icon icon={CommandIcon} size={15} />
+                          {captureLabel}
+                        </DropdownMenuSubTrigger>
+                        <DropdownMenuSubContent className="w-[222px] max-w-(--available-width)">
+                          {shortcutItems}
+                        </DropdownMenuSubContent>
+                      </DropdownMenuSub>
                     )}
-                    {folded.includes('shortcuts') && showShortcutAccess && <ShortcutAccess menu />}
+                    {shortcutsFolded && showShortcutAccess && <ShortcutAccess menu />}
                     {folded.includes('readOnly') && (
                       <DropdownMenuCheckboxItem
                         checked={mode === 'view'}

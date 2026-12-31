@@ -381,6 +381,8 @@ export type RemoteDesktopInputEvent =
       code: string
       action: RemoteDesktopKeyAction
       modifiers?: RemoteDesktopModifier[]
+      /** A shortcut already expressed in the host's keys needs no keyboard remapping. */
+      literal?: true
     }
   | { kind: 'text'; text: string }
 
@@ -868,6 +870,8 @@ export interface RemoteDesktopApi {
     hostId: string | null,
     params?: RemoteDesktopBinaryViewerOpenParams,
   ): RemoteDesktopBinaryViewerHandle
+  /** The web page's primary host, without the browser's temporary settings defaults. */
+  getShortcuts?(): Promise<RemoteDesktopShortcuts | undefined>
   /** This device's clipboard, which a page in a browser may not read by itself. */
   clipboard?: RemoteDesktopOwnClipboard
   systemKeys?: SystemKeys
@@ -1084,6 +1088,7 @@ export function sanitizeRemoteDesktopInputEvent(value: unknown): RemoteDesktopIn
         kind: 'key',
         code: value.code,
         action: value.action as RemoteDesktopKeyAction,
+        ...(value.literal === true ? { literal: true } : {}),
         ...(modifiers !== undefined ? { modifiers } : {}),
       }
     }

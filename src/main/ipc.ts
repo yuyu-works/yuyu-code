@@ -510,6 +510,7 @@ const SCREEN_CHANNELS = new Set<string>([
   'remote-desktop:system-keys',
   'remote-desktop:open-accessibility',
   'screen-window:target',
+  'screen-window:shortcuts',
   'screen-window:needs-consent',
   'screen-window:taken',
   'screen-window:failed',
@@ -3253,7 +3254,7 @@ export function registerIpcHandlers({
   handle('remote-desktop:open-accessibility', 0, () =>
     requestMacPermission({ permission: 'accessibility', both: false }),
   )
-  registerScreenWindowIpc(handle, on, screenWindows)
+  registerScreenWindowIpc(handle, on, screenWindows, hostSessions)
   on('host-sessions:connect', (event) => {
     hostSessions.connect(event.sender)
     remoteHost.connectWindowEvents(event.sender)

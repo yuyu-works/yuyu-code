@@ -2,6 +2,9 @@ import { readFileSync } from 'node:fs'
 import { PictureInPictureExitIcon } from '@hugeicons/core-free-icons'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { hostSettingsPart } from '@shared/remote/host-admin'
+import { DEFAULT_SETTINGS } from '@shared/settings'
+import { WebSettings } from '@renderer/web/settings'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { DesktopCursor } from '@renderer/features/remote-desktop/desktop-cursor'
 import {
@@ -18,6 +21,7 @@ import * as view from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
 
 const standalone = vi.hoisted(() => ({
+  shortcuts: vi.fn(),
   taken: vi.fn(),
   failed: vi.fn(),
   giveBack: vi.fn(),
@@ -35,6 +39,17 @@ vi.mock('@shared/yuyu/features', async (original) => ({
   },
 }))
 
+const api = window.kettu
+function mockShortcutHost(shortcuts?: object) {
+  const request = vi.fn().mockResolvedValue({ remoteDesktop: { shortcuts } })
+  const onSession = vi.fn(() => () => {})
+  Object.defineProperty(window, 'kettu', {
+    value: Object.assign(Object.create(api), { hosts: { request, onSession } }),
+    configurable: true,
+  })
+  return request
+}
+
 const store = sessions.useRemoteDesktopSessionsStore
 const initial = store.getState()
 const key = sessions.remoteDesktopSessionKey('studio')
@@ -42,6 +57,7 @@ type Snapshot = sessions.RemoteDesktopSessionSnapshot
 const button = (name: string | RegExp) => screen.getByRole('button', { name })
 
 beforeEach(() => {
+  standalone.taken.mockClear()
   flags.privacy = false
   applyLanguage('en')
   seedStores()
@@ -52,6 +68,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
+  Object.defineProperty(window, 'kettu', { value: api, configurable: true })
   store.setState(initial, true)
   applyLanguage('en')
 })
@@ -284,6 +301,249 @@ it('commits composed text once and discards an unfinished word on a display chan
   expect(input.hasAttribute('data-composing')).toBe(false)
   compose('compositionend', '你')
   expect(send).toHaveBeenCalledTimes(1)
+})
+
+async function shortcutMenu() {
+  fireEvent.keyDown(document.querySelector('.k-rd-bar-shortcuts')!, { key: 'ArrowDown' })
+  await settle()
+  return within(screen.getByRole('menu'))
+}
+
+it('opens the controlled computer’s list, keeps menu keys local and returns focus after sending', async () => {
+  const request = mockShortcutHost({})
+  const send = vi.spyOn(sessions, 'sendRemoteDesktopShortcut').mockReturnValue(undefined)
+  const keyboard = vi.spyOn(sessions, 'sendRemoteDesktopKeyEvent').mockReturnValue(true)
+  mount({}, { hostPlatform: 'darwin' })
+  const menu = await shortcutMenu()
+  expect(request).toHaveBeenCalledWith('studio', 'settings.get', undefined)
+  expect(menu.getByText('Send to Studio')).toBeTruthy()
+  expect(menu.getByText('⌘⇥')).toBeTruthy()
+  expect(menu.getAllByRole('menuitem')).toHaveLength(6)
+  const stage = document.querySelector('.k-rd-stage')!
+  fireEvent.keyDown(stage, { key: 'a', code: 'KeyA' })
+  fireEvent.keyUp(stage, { key: 'a', code: 'KeyA' })
+  expect(keyboard).not.toHaveBeenCalled()
+  fireEvent.click(menu.getByText('Switch app'))
+  await settle()
+  expect(send).toHaveBeenCalledWith('studio', { code: 'Tab', modifiers: ['meta'] })
+  expect(screen.queryByRole('menu')).toBeNull()
+  expect(stage.contains(document.activeElement)).toBe(true)
+})
+
+it('disables sending on a watched screen and after losing the connection', async () => {
+  mockShortcutHost({ windows: [{ id: 'closeWindow' }] })
+  const send = vi.spyOn(sessions, 'sendRemoteDesktopShortcut').mockReturnValue(undefined)
+  mount({ mode: 'view' }, { hostPlatform: 'linux' })
+  const menu = await shortcutMenu()
+  const close = menu.getByRole('menuitem', { name: /Close window/ })
+  expect(close.textContent).toContain('Alt+F4')
+  expect(close.getAttribute('aria-disabled')).toBe('true')
+  fireEvent.click(close)
+  patch({ mode: 'control', phase: 'closed' })
+  fireEvent.click(close)
+  expect(send).not.toHaveBeenCalled()
+})
+
+it('edits a standalone screen’s own list and tries a chord without recording it as input', async () => {
+  standalone.shortcuts.mockResolvedValue({ mac: [{ id: 'save' }] })
+  const send = vi.spyOn(sessions, 'sendRemoteDesktopShortcut').mockReturnValue(undefined)
+  const keyboard = vi.spyOn(sessions, 'sendRemoteDesktopKeyEvent').mockReturnValue(true)
+  render(
+    <TooltipProvider>
+      <ScreenRoot
+        target={{
+          hostId: 'studio',
+          hostName: 'Studio',
+          platform: 'darwin',
+          mode: 'control',
+          quality: 'auto',
+          routeKind: 'direct',
+        }}
+      />
+    </TooltipProvider>,
+  )
+  patch({
+    ...createEmptySnapshot(key, 'studio', 'Studio', 'jpeg'),
+    phase: 'live',
+    mode: 'control',
+    hasFirstFrame: true,
+    viewerId: 'v',
+  })
+  const menu = await shortcutMenu()
+  expect(menu.getByText('⌘S')).toBeTruthy()
+  fireEvent.click(menu.getByText('Edit shortcuts…'))
+  await settle()
+  const dialog = within(screen.getByRole('dialog'))
+  fireEvent.click(button('Remove Save'))
+  await settle()
+  expect(standalone.shortcuts).toHaveBeenLastCalledWith([])
+  fireEvent.click(button('Copy'))
+  await settle()
+  expect(standalone.shortcuts).toHaveBeenLastCalledWith([{ id: 'copy' }])
+  fireEvent.click(button('Create shortcut'))
+  fireEvent.click(button('⌘'))
+  fireEvent.click(button('⇥'))
+  fireEvent.click(button('Try it'))
+  expect(send).toHaveBeenCalledWith('studio', { code: 'Tab', modifiers: ['meta'] })
+  const record = button('Record shortcut')
+  fireEvent.click(record)
+  fireEvent.keyDown(record, { code: 'KeyK', key: 'K', shiftKey: true, metaKey: true })
+  expect(keyboard).not.toHaveBeenCalled()
+  expect(dialog.getByText('⇧⌘K')).toBeTruthy()
+  fireEvent.change(dialog.getByRole('textbox'), { target: { value: 'Commit' } })
+  fireEvent.click(button('Add'))
+  await settle()
+  expect(standalone.shortcuts).toHaveBeenLastCalledWith([
+    { id: 'copy' },
+    {
+      id: expect.stringMatching(/^u-[a-z0-9]{8}$/),
+      name: 'Commit',
+      key: { code: 'KeyK', modifiers: ['shift', 'meta'] },
+    },
+  ])
+  expect(dialog.getByText('Commit')).toBeTruthy()
+})
+
+it('sends intercepted keys and reorders the primary web host list through WebSettings', async () => {
+  const web = new WebSettings(null)
+  const part = hostSettingsPart(DEFAULT_SETTINGS)
+  part.remoteDesktop!.shortcuts = { windows: [{ id: 'switchApp' }, { id: 'copy' }] }
+  const request = vi.fn().mockResolvedValue(part)
+  web.attach({ request, onState: () => () => {}, onAdminEvent: () => () => {} })
+  web.takeHost(part)
+  Object.defineProperty(window, 'kettu', {
+    value: Object.assign(Object.create(api), {
+      client: 'web',
+      settings: web,
+      remoteDesktop: { getShortcuts: async () => (await web.get()).remoteDesktop.shortcuts },
+    }),
+    configurable: true,
+  })
+  const send = vi.spyOn(sessions, 'sendRemoteDesktopShortcut').mockReturnValue(undefined)
+  const self = sessions.remoteDesktopSessionKey(null)
+  store.setState({
+    byKey: {
+      [self]: {
+        ...createEmptySnapshot(self, null, 'Studio', 'jpeg'),
+        phase: 'live',
+        attached: true,
+        hasFirstFrame: true,
+        viewerId: 'web',
+        mode: 'control',
+      },
+    },
+  })
+  render(
+    <TooltipProvider>
+      <RemoteDesktopViewer hostId={null} name="Studio" hostPlatform="win32" routeKind="direct" />
+    </TooltipProvider>,
+  )
+  const menu = await shortcutMenu()
+  expect(menu.getByText('Alt+Tab')).toBeTruthy()
+  fireEvent.click(menu.getByText('Switch app'))
+  await settle()
+  expect(send).toHaveBeenCalledWith(null, { code: 'Tab', modifiers: ['alt'] })
+  fireEvent.click((await shortcutMenu()).getByText('Edit shortcuts…'))
+  await settle()
+  fireEvent.keyDown(button('Reorder Copy'), { key: 'ArrowUp', altKey: true })
+  await settle()
+  expect(request).toHaveBeenCalledWith('settings.update', {
+    patch: { remoteDesktop: { shortcuts: { windows: [{ id: 'copy' }, { id: 'switchApp' }] } } },
+  })
+  const newer = structuredClone(part)
+  newer.remoteDesktop!.shortcuts = { windows: [{ id: 'search' }] }
+  act(() => web.takeHost(newer))
+  expect(button('Remove Search')).toBeTruthy()
+})
+
+it('keeps edits for an older computer on this device and lets a new host list replace them', async () => {
+  const request = mockShortcutHost()
+  const send = vi.spyOn(sessions, 'sendRemoteDesktopShortcut').mockReturnValue(undefined)
+  const legacy = mount({}, { hostPlatform: 'darwin' })
+  try {
+    const menu = await shortcutMenu()
+    fireEvent.click(menu.getByText('Edit shortcuts…'))
+    await settle()
+    fireEvent.click(button('Remove Copy'))
+    fireEvent.click(button('Save'))
+    await settle()
+    expect(request.mock.calls.every(([, method]) => method === 'settings.get')).toBe(true)
+    legacy.unmount()
+    mount({}, { hostPlatform: 'darwin' })
+    const next = await shortcutMenu()
+    expect(next.queryByText('Copy')).toBeNull()
+    fireEvent.click(next.getByText('Save'))
+    await settle()
+    expect(send).toHaveBeenCalledWith('studio', { code: 'KeyS', modifiers: ['meta'] })
+    request.mockResolvedValueOnce({ remoteDesktop: { shortcuts: { mac: [{ id: 'paste' }] } } })
+    const upgraded = await shortcutMenu()
+    expect(upgraded.queryByText('Save')).toBeNull()
+    expect(upgraded.getByText('Paste')).toBeTruthy()
+  } finally {
+    localStorage.removeItem('rd.shortcuts.' + JSON.stringify(['studio', 'mac']))
+  }
+})
+
+it('keeps a newer edit while the previous write and its settings event are in flight', async () => {
+  const request = mockShortcutHost({ mac: [] })
+  const delayed = Promise.withResolvers<void>()
+  mount({}, { hostPlatform: 'darwin' })
+  fireEvent.click((await shortcutMenu()).getByText('Edit shortcuts…'))
+  await settle()
+  const changed = vi.mocked(window.kettu.hosts.onSession).mock.lastCall![0]
+  const publish = (items: object[]) =>
+    act(() =>
+      changed('studio', {
+        kind: 'event',
+        event: {
+          type: 'settings.changed',
+          settings: { remoteDesktop: { shortcuts: { mac: items } } },
+        },
+      } as never),
+    )
+  const first = [{ id: 'copy' }]
+  const second = [...first, { id: 'save' }]
+  request
+    .mockReturnValueOnce(delayed.promise)
+    .mockResolvedValue({ remoteDesktop: { shortcuts: { mac: second } } })
+  fireEvent.click(button('Copy'))
+  fireEvent.click(button('Save'))
+  await settle()
+  expect(request).toHaveBeenCalledTimes(2)
+  publish(first)
+  expect(button('Remove Save')).toBeTruthy()
+  delayed.resolve()
+  await settle()
+  expect(
+    request.mock.calls
+      .filter(([, method]) => method === 'settings.update')
+      .map(([, , input]) => input.patch.remoteDesktop.shortcuts.mac),
+  ).toEqual([first, second])
+  expect(button('Remove Save')).toBeTruthy()
+  publish([{ id: 'paste' }])
+  expect(button('Remove Paste')).toBeTruthy()
+})
+
+it('does not open a local copy on a failed read and retries failed writes on the host', async () => {
+  const request = mockShortcutHost({ mac: [] })
+  request.mockRejectedValueOnce(new Error('Disconnected'))
+  mount({}, { hostPlatform: 'darwin' })
+  const menu = await shortcutMenu()
+  expect(menu.queryByText('Copy')).toBeNull()
+  fireEvent.click(menu.getByText(/Retry/))
+  await settle()
+  fireEvent.click(menu.getByText('Edit shortcuts…'))
+  await settle()
+  request.mockRejectedValueOnce(new Error('Unavailable'))
+  fireEvent.click(button('Copy'))
+  await settle()
+  expect(screen.getByRole('alert').textContent).toContain('Couldn’t save shortcuts.')
+  fireEvent.click(button('Retry'))
+  await settle()
+  expect(request).toHaveBeenLastCalledWith('studio', 'settings.update', {
+    patch: { remoteDesktop: { shortcuts: { mac: [{ id: 'copy' }] } } },
+  })
+  expect(screen.queryByRole('alert')).toBeNull()
 })
 
 it('uses the toolbar icon size for the shortcut permission button', () => {
@@ -952,7 +1212,7 @@ it.each([
   }
 })
 
-it('lets the full-screen toolbar choose shortcut capture for after exit', () => {
+it('lets the full-screen toolbar choose shortcut capture for after exit', async () => {
   const send = vi.spyOn(sessions, 'sendRemoteDesktopKeyEvent').mockReturnValue(true)
   const { header, restore } = fullscreenViewer()
   try {
@@ -965,12 +1225,20 @@ it('lets the full-screen toolbar choose shortcut capture for after exit', () => 
     }
     expect(control.getAttribute('aria-pressed')).toBe('false')
     expect(tab()).toBe(true)
-    fireEvent.click(control)
+    vi.useRealTimers()
+    const menu = await shortcutMenu()
+    expect(header.closest('.k-rd-page')!.contains(screen.getByRole('menu'))).toBe(true)
+    send.mockClear()
+    tab()
+    expect(send).not.toHaveBeenCalled()
+    fireEvent.click(menu.getByRole('menuitemcheckbox'))
+    await settle()
     expect(control.getAttribute('aria-pressed')).toBe('true')
     Object.defineProperty(document, 'fullscreenElement', { value: null, configurable: true })
     fireEvent(document, new Event('fullscreenchange'))
     expect(tab()).toBe(true)
-    fireEvent.click(control)
+    fireEvent.click((await shortcutMenu()).getByRole('menuitemcheckbox'))
+    await settle()
     expect(tab()).toBe(false)
   } finally {
     restore()
@@ -994,13 +1262,18 @@ it('does not move a busy screen again in full screen', () => {
 
 it('can opt out of shortcut capture on exit through the folded full-screen toolbar', async () => {
   const send = vi.spyOn(sessions, 'sendRemoteDesktopKeyEvent').mockReturnValue(true)
-  const { header, restore } = fullscreenViewer()
+  const { restore } = fullscreenViewer()
   vi.useRealTimers()
   try {
-    fireEvent.click(header.querySelector('.k-rd-bar-shortcuts')!)
+    fireEvent.click((await shortcutMenu()).getByRole('menuitemcheckbox'))
+    await settle()
     fireEvent(document, new Event('fullscreenchange'))
     const menu = within(await narrow())
-    fireEvent.click(menu.getByText(/Capture shortcuts/))
+    fireEvent.keyDown(menu.getByText(/Capture shortcuts/).closest('[role=menuitem]')!, {
+      key: 'ArrowRight',
+    })
+    await settle()
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Capture shortcuts' }))
     await settle()
     const stage = document.querySelector('.k-rd-stage')!
     fireEvent.keyDown(stage, { key: 'Tab', code: 'Tab' })

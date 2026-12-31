@@ -10,6 +10,7 @@ const fake = vi.hoisted(() => ({
   event: vi.fn(),
   create: vi.fn(),
   send: vi.fn(),
+  invoke: vi.fn(),
   open: vi.fn(),
 }))
 
@@ -25,7 +26,11 @@ vi.mock('../events', () => ({
 vi.mock('../window', () => ({ createScreenWindow: fake.create, currentWindow: () => null }))
 vi.mock('../log', () => ({ createLogger: () => ({ error: vi.fn() }) }))
 vi.mock('../renderer', () => ({ loadRenderer: async () => {} }))
-vi.mock('../../preload/ipc', () => ({ send: fake.send, subscribe: () => vi.fn() }))
+vi.mock('../../preload/ipc', () => ({
+  invoke: fake.invoke,
+  send: fake.send,
+  subscribe: () => vi.fn(),
+}))
 vi.mock('../../preload/rd-viewer', () => ({
   openRemoteDesktopBinaryViewer: fake.open,
   ownClipboard: {},
@@ -47,7 +52,9 @@ it.each([true, false])('shows a relay question before takeover (ready first: %s)
   })
   fake.create.mockReturnValue(window)
   const handlers = new Map<string, (event: IpcMainEvent, ...args: unknown[]) => void>()
-  registerScreenWindowIpc(vi.fn(), (name, handler) => handlers.set(name, handler), windows)
+  registerScreenWindowIpc(vi.fn(), (name, handler) => handlers.set(name, handler), windows, {
+    call: vi.fn(),
+  })
   fake.send.mockImplementation((name: string, ...args: unknown[]) =>
     handlers.get(name)?.({ sender: contents } as unknown as IpcMainEvent, ...args),
   )
@@ -98,7 +105,9 @@ it.each([true, false])('shows a relay question before takeover (ready first: %s)
 it.each(['cancel', 'failure'])('retires only the matching window on %s', (reason) => {
   const windows = new ScreenWindows({ systemLocale: 'en' })
   const handlers = new Map<string, (event: IpcMainEvent, ...args: unknown[]) => void>()
-  registerScreenWindowIpc(vi.fn(), (name, handler) => handlers.set(name, handler), windows)
+  registerScreenWindowIpc(vi.fn(), (name, handler) => handlers.set(name, handler), windows, {
+    call: vi.fn(),
+  })
   const send = (name: string, ...args: unknown[]) =>
     handlers.get(name)!({} as IpcMainEvent, ...args)
   const create = () =>
@@ -145,7 +154,9 @@ it('delivers a hand-back only to the matching window and waits for that sender',
   windows.setTaken(sender)
   const handle = vi.fn()
   const handlers = new Map<string, (event: IpcMainEvent, ...args: unknown[]) => void>()
-  registerScreenWindowIpc(handle, (name, handler) => handlers.set(name, handler), windows)
+  registerScreenWindowIpc(handle, (name, handler) => handlers.set(name, handler), windows, {
+    call: vi.fn(),
+  })
   const forward = handle.mock.calls.find(([channel]) => channel === 'screen-window:hand-back')?.[2]
   expect(forward).toBeDefined()
   fake.event.mockClear()
@@ -170,4 +181,42 @@ it('delivers a hand-back only to the matching window and waits for that sender',
     id: 'intent',
     cancel: true,
   })
+})
+
+it('only reads and edits shortcuts for the computer bound to the calling screen', async () => {
+  const windows = new ScreenWindows({ systemLocale: 'en' })
+  const sender = Object.assign(new EventEmitter(), { setWindowOpenHandler: vi.fn() })
+  fake.create.mockReturnValueOnce(
+    Object.assign(new EventEmitter(), { webContents: sender, isDestroyed: () => false }),
+  )
+  windows.open({
+    hostId: 'studio',
+    hostName: 'Studio',
+    platform: 'darwin',
+    mode: 'control',
+    quality: 'auto',
+    routeKind: 'direct',
+  })
+  const handle = vi.fn()
+  const call = vi
+    .fn()
+    .mockResolvedValue({ remoteDesktop: { shortcuts: { mac: [{ id: 'save' }] }, enabled: true } })
+  registerScreenWindowIpc(handle, vi.fn(), windows, { call })
+  const ipc = handle.mock.calls.find(([name]) => name === 'screen-window:shortcuts')?.[2]
+  expect(ipc).toBeDefined()
+  fake.invoke.mockImplementation((name, items) => {
+    expect(name).toBe('screen-window:shortcuts')
+    return ipc({ event: { sender } }, items)
+  })
+  await expect(api.screen.shortcuts()).resolves.toEqual({ mac: [{ id: 'save' }] })
+  expect(call).toHaveBeenCalledWith('studio', 'settings.get', undefined)
+  await api.screen.shortcuts([{ id: 'save' }])
+  expect(call).toHaveBeenLastCalledWith('studio', 'settings.update', {
+    patch: { remoteDesktop: { shortcuts: { mac: [{ id: 'save' }] } } },
+  })
+  await expect(ipc({ event: { sender: {} } }, [])).rejects.toThrow()
+  await expect(ipc({ event: { sender } }, { enabled: true, hostId: 'elsewhere' })).rejects.toThrow()
+  expect(call).toHaveBeenCalledTimes(2)
+  call.mockResolvedValueOnce({ remoteDesktop: { enabled: true } })
+  await expect(api.screen.shortcuts()).resolves.toBeUndefined()
 })

@@ -115,6 +115,25 @@ describe('webApi avatars and resync recovery', () => {
     vi.resetModules()
   })
 
+  it('reads the primary computer’s actual shortcut support even before web settings arrive', async () => {
+    stubBrowserGlobals()
+    const { webApi } = await import('./api')
+    const { link, request } = createFakeLink(async () => ({ remoteDesktop: {} }))
+    const api = webApi(link, fakeSettings, {
+      id: 'host-1',
+      address: null,
+      known: { name: 'Mac', deviceName: 'Browser' },
+      forget: async () => {},
+      storage: null,
+    })
+    await expect(api.remoteDesktop.getShortcuts!()).resolves.toBeUndefined()
+    expect(request).toHaveBeenCalledWith('settings.get', undefined)
+    request.mockResolvedValueOnce({ remoteDesktop: { shortcuts: { mac: [] } } })
+    await expect(api.remoteDesktop.getShortcuts!()).resolves.toEqual({ mac: [] })
+    request.mockRejectedValueOnce(new Error('Offline'))
+    await expect(api.remoteDesktop.getShortcuts!()).rejects.toThrow('Offline')
+  })
+
   it('opens a cold-start side chat click once after the app mounts', async () => {
     stubBrowserGlobals()
     const { webApi } = await import('./api')
