@@ -44,6 +44,7 @@ export struct RemoteDesktopCanvas {
   @Prop @Watch('syncMode') trackpad: boolean = true;
   @Prop @Watch('syncMode') canControl: boolean = false;
   @Prop @Watch('syncMouse') mouseReady: boolean = false;
+  @Prop mouseWake: boolean = false;
   @Prop @Watch('dropMouse') mouseEpoch: number = 0;
   onMouseDetected: (device: number) => void = () => {};
   @Prop @Watch('syncMode') imeOpen: boolean = false;
@@ -331,8 +332,15 @@ export struct RemoteDesktopCanvas {
       this.gestures.mouseCancelled(device);
       return;
     }
-    if (!this.mouseReady || !this.canControl || !this.hasVideo()) return;
+    if (!this.canControl) return;
     const point: TrackpadPoint = { x: event.x, y: event.y };
+    if (!this.mouseReady) {
+      if (this.mouseWake && event.action === MouseAction.Move && this.areaWidth > 0 && this.areaHeight > 0) {
+        this.gestures.wakeMouse(point);
+      }
+      return;
+    }
+    if (!this.hasVideo()) return;
     const flags = mouseModifiers(event);
     if (event.action === MouseAction.Move || event.action === MouseAction.ENTER_WINDOW ||
       event.action === MouseAction.Hover) {

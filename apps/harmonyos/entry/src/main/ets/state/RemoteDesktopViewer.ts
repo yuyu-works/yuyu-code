@@ -65,6 +65,7 @@ export type DesktopPhase = 'checking' | 'opening' | 'live' | 'stopped';
 
 export class DesktopViewState {
   hasPicture = false;
+  awaitingWake = false;
   phase: DesktopPhase = 'checking';
   issue: DesktopIssue = 'offline';
   /** The connection failed, and neither side chose to end the desktop. */
@@ -354,6 +355,7 @@ export class RemoteDesktopViewer {
   private readonly displays = new Map<number, DesktopEvent>();
   private presentation?: () => void;
   private initialPicture = true;
+  private missingDisplay = false;
   private sleep?: DisplaySleep;
   private captureOffsetUs?: number;
   private lastCaptureUs = 0;
@@ -393,7 +395,8 @@ export class RemoteDesktopViewer {
 
   private publish(): void {
     this.state.hasPicture = this.streaming() && !this.initialPicture && !this.presentation && !this.sleep &&
-      this.state.notice !== 'no_active_display';
+      !this.missingDisplay;
+    this.state.awaitingWake = this.streaming() && !this.missingDisplay && this.sleep?.awaitingDraw === false;
     this.state.canListen = this.audio !== undefined;
     this.state.listening = this.audio?.listening ?? false;
     this.state.canPasteImage = this.images.enabled;
@@ -722,8 +725,7 @@ export class RemoteDesktopViewer {
       if (!display(e.activeDisplayIndex)) { this.close('disconnected'); return; }
       if (type === 'displays.changed') this.reportsDisplays = true;
       const screens = Array.isArray(e.displays) ? this.listDisplays(e.displays) : [];
-      const restored = this.state.notice === 'no_active_display' && screens.includes(e.activeDisplayIndex);
-      if (restored) this.state.notice = '';
+      const restored = this.restoreMissingDisplay(screens, e.activeDisplayIndex);
       this.reportedScreen = e.activeDisplayIndex;
       this.reportedId = displayId(this.displays.get(this.reportedScreen));
       const requested = this.rollingBack ? undefined : this.locateDisplay(screens, this.selecting, this.selectedId);
@@ -827,7 +829,8 @@ export class RemoteDesktopViewer {
         this.recoverPicture(this.pendingRecovery);
       }
       if (e.code === 'no_active_display') {
-        this.pendingRecovery = undefined;
+        this.missingDisplay = true;
+        this.clearDecodeRetry();
         this.cancelPaste();
         this.release();
       }
@@ -860,6 +863,7 @@ export class RemoteDesktopViewer {
         if (shown === 'uipi_blocked') this.state.notice = '';
         break;
       case 'display_asleep': {
+        if (this.missingDisplay) break;
         const receivedUs = this.output.nowMs() * 1000;
         this.clearDecodeRetry();
         this.cancelPaste();
@@ -1000,10 +1004,11 @@ export class RemoteDesktopViewer {
     if (sleep.captureUs !== undefined && captureUs <= sleep.captureUs && !restarted && !untimed) return;
     if (this.streaming()) this.deadline(15000);
     this.awaitPicture(sleep);
+    this.publish();
   }
 
   private video(packet: RemoteDesktopVideoPacket, canWake: boolean = true): void {
-    if (this.closed) return;
+    if (this.closed || this.missingDisplay) return;
     // Control and video travel on independent streams. Wait for the selected display.
     if (!this.ready) {
       this.earlyBytes += packet.payload.length;
@@ -1051,7 +1056,7 @@ export class RemoteDesktopViewer {
   private canRecover(): boolean {
     const notice = this.state.notice;
     return !this.closed && this.selecting === undefined &&
-      (!this.sleep || this.sleep.awaitingDraw) && notice !== 'no_active_display' &&
+      (!this.sleep || this.sleep.awaitingDraw) && !this.missingDisplay &&
       notice !== 'permission_lost';
   }
 
@@ -1183,8 +1188,7 @@ export class RemoteDesktopViewer {
   }
 
   private canInput(event?: RemoteDesktopInputEvent): boolean {
-    if (this.closed || this.locked || !this.state.control || !this.streaming() ||
-        this.state.notice === 'no_active_display') return false;
+    if (this.closed || this.locked || !this.state.control || !this.streaming() || this.missingDisplay) return false;
     if (!this.sleep) return !this.presentation;
     if ((event?.kind === 'key' || event?.kind === 'mouseButton') && event.action === 'up') return true;
     if (this.sleep.awaitingDraw) return false;
@@ -1419,6 +1423,15 @@ export class RemoteDesktopViewer {
     return index;
   }
 
+  // Lock and screen saver notices can replace the message without bringing
+  // the display back. Only a fresh list can start a new presentation.
+  private restoreMissingDisplay(screens: number[], index: number): boolean {
+    if (!this.missingDisplay || !screens.includes(index)) return false;
+    this.missingDisplay = false;
+    if (this.state.notice === 'no_active_display') this.state.notice = '';
+    return true;
+  }
+
   private displayStatus(rows: DesktopEvent[]): void {
     const screens = this.listDisplays(rows);
     if (!screens.length) return;
@@ -1443,7 +1456,8 @@ export class RemoteDesktopViewer {
     }
     if (this.selecting !== undefined) return;
     this.binary?.displayStatus(rows);
-    if (this.display.replaced(rows)) {
+    const restored = this.restoreMissingDisplay(screens, this.state.screen);
+    if (this.display.replaced(rows) || restored) {
       this.displayRevision++;
       this.release();
       this.changeDisplay(this.state.screen);
@@ -1516,7 +1530,7 @@ export class RemoteDesktopViewer {
     this.clearDecodeRetry();
     if (this.sleep) this.sleep.awaitingDraw = wake !== undefined;
     const presented = (): void => {
-      if (this.closed || this.selecting !== undefined || this.presentation !== presented) return;
+      if (this.closed || this.missingDisplay || this.selecting !== undefined || this.presentation !== presented) return;
       if (this.sleep !== wake) return;
       if (wake) {
         this.sleep = undefined;

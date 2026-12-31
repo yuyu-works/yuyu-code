@@ -209,6 +209,40 @@ test('mouse readiness requires a presented picture from the current display, eve
   assert.equal(f.state.hasPicture, true);
   f.control('notice', { code: 'no_active_display' });
   assert.equal(f.state.hasPicture, false);
+  for (const code of ['screen_locked', 'screen_unlocked']) {
+    f.control('notice', { code });
+    f.viewer.input({ kind: 'wheel', x: 0.5, y: 0.5, deltaX: 0, deltaY: 40 });
+    assert.equal(f.state.hasPicture, false);
+  }
+  const stale = f.presented;
+  f.control('displays.changed', { activeDisplayIndex: 1, displays });
+  f.video(3, 1);
+  stale();
+  assert.equal(f.state.hasPicture, false);
+  f.viewer.input(buttonEvent('click'));
+  assert.equal(f.messages.filter(m => m.type === 'input').length, 0);
+  f.presented();
+  assert.equal(f.state.hasPicture, true);
+});
+
+test('a status list can restore the same missing screen without clearing its lock', async t => {
+  const f = fixture(t);
+  await f.start();
+  f.frame(1);
+  f.presented();
+  const old = f.presented;
+  f.emit('notice', { code: 'no_active_display' });
+  f.emit('notice', { code: 'screen_locked' });
+  f.emit('status', { status: { ...ready, displays: [{ index: 0 }] } });
+  assert.notEqual(old, f.presented);
+  assert.equal(f.state.notice, 'screen_locked');
+  assert.equal(f.state.hasPicture, false);
+  f.frame(2);
+  f.presented();
+  assert.equal(f.state.hasPicture, true);
+  assert.equal(f.state.screenLocked, true);
+  f.viewer.input(move);
+  assert.equal(f.sent('input').length, 1);
 });
 
 test('legacy desktop mouse holds are released before retirement and never replayed on reconnect', async t => {

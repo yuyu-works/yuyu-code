@@ -9,7 +9,7 @@ import * as gestures from '../main/ets/state/RemoteDesktopGestures.ts';
 import * as layout from '../main/ets/state/RemoteDesktopLayout.ts';
 import * as pointer from '../main/ets/state/RemoteDesktopPointer.ts';
 import * as toolbar from '../main/ets/state/RemoteDesktopToolbarInput.ts';
-import { DesktopChoices, DesktopViewState } from '../main/ets/state/RemoteDesktopViewer.ts';
+import { DesktopChoices, DesktopViewState, RemoteDesktopViewer } from '../main/ets/state/RemoteDesktopViewer.ts';
 
 const parts = { ...kit, ...gestures, ...layout, ...pointer, ...toolbar, desktopHaptic() {}, supportsVoiceInput: () => true };
 const { RemoteDesktopCanvas } = load('components/RemoteDesktopCanvas.ets', {
@@ -85,6 +85,13 @@ function desktop(t, { devices = [], kept = {}, unavailable, noList, noWatch, lis
   };
   f.mouse = (deviceId, action, x = 195, y = 420) =>
     f.stack().onMouse[0]({ deviceId, action: `MouseAction.${action}`, button: 'MouseButton.Right', x, y });
+  f.wheel = (x = 195, y = 420) => f.stack().onAxisEvent[0]({ action: 'AxisAction.BEGIN', x, y, deviceId: 1,
+    getHorizontalAxisValue: () => 0, getVerticalAxisValue: () => 15, getPinchAxisScaleValue: () => 0 });
+  f.click = (x = 195, y = 420) => {
+    for (const action of ['Press', 'Release']) {
+      f.stack().onMouse[0]({ deviceId: 1, action: 'MouseAction.' + action, button: 'MouseButton.Left', x, y });
+    }
+  };
   f.buttons = () => f.sent.filter(event => event.kind === 'mouseButton').map(e => `${e.button} ${e.action}`);
   f.live();
   f.resize(390, 840, 1600, 900);
@@ -94,6 +101,93 @@ function desktop(t, { devices = [], kept = {}, unavailable, noList, noWatch, lis
 
 const mouse = { sources: ['mouse'] };
 const pad = { sources: ['keyboard', 'touchpad'] };
+
+// Keep the mounted stage and canvas, but let a real viewer publish readiness
+// and send input over the legacy connection. The test controls presentation.
+async function connected(t) {
+  const f = desktop(t);
+  const viewerId = 'mouse';
+  const viewer = new RemoteDesktopViewer({
+    ...f.output, nowMs: () => 1000, log() {}, depth: () => 0, video() {},
+    resetDisplay(draw) { f.present = draw; },
+  }, '1.1.1');
+  f.stage.viewer = viewer;
+  f.emit = (type, data) => viewer.event({ type: 'remoteDesktop.' + type, viewerId, ...data });
+  f.notice = code => f.emit('notice', { code });
+  f.frame = seq => f.emit('frame', { seq, displayIndex: 0, kind: 'jpeg', data: Uint8Array.of(seq),
+    timestampUs: seq * 1000, width: 1600, height: 900, cursorIncluded: false, hardwareEncoded: false });
+  await viewer.start({
+    allowed: () => true, dispose() {}, options: { host: { id: 'mac' } },
+    link: { hostId: 'mac', route: 'direct', features: [], async request(method, params) {
+      if (method === 'remoteDesktop.status') return { supported: true, installed: true, enabled: true, permissionsReady: true };
+      if (method === 'remoteDesktop.open') return { viewerId, mode: 'control', activeDisplayIndex: 0, displays: [{ index: 0 }] };
+      if (method === 'remoteDesktop.input') f.sent.push(params.event);
+      return { ok: true };
+    } },
+  }, new DesktopChoices(), false);
+  return f;
+}
+
+test('a lock and unlock cannot restore a missing monitor before a new draw at the same index', async t => {
+  const f = await connected(t);
+  f.frame(1);
+  f.present();
+  const old = f.present;
+  assert.equal(f.canvas().mouseReady, true);
+  const attempt = () => { f.click(); f.wheel(); };
+  f.notice('no_active_display');
+  attempt();
+  f.notice('screen_locked');
+  attempt();
+  f.notice('screen_unlocked');
+  attempt();
+  f.emit('displays', { activeDisplayIndex: 0, displays: [] });
+  attempt();
+  f.emit('displays', { activeDisplayIndex: 0, displays: [{ index: 0 }] });
+  old();
+  attempt();
+  f.frame(2);
+  attempt();
+  assert.deepEqual(f.sent, []);
+  assert.notEqual(f.present, old);
+  f.present();
+  attempt();
+  assert.deepEqual(f.buttons(), ['left down', 'left up']);
+  assert.equal(f.sent.filter(e => e.kind === 'wheel').length, 1);
+});
+
+for (const initial of [true, false]) {
+  test('only real mouse movement wakes ' + (initial ? 'an initially sleeping display' : 'a sleeping live display'), async t => {
+    const f = await connected(t);
+    if (initial) f.resize(390, 840, 0, 0);
+    else { f.frame(1); f.present(); }
+    f.notice('display_asleep');
+    assert.equal(f.canvas().mouseReady, false);
+    f.mouse(1, 'ENTER_WINDOW');
+    f.mouse(1, 'Hover');
+    f.mouse(1, 'Move', 100, 20);
+    f.click();
+    f.wheel();
+    f.emit('modeChanged', { mode: 'view' });
+    f.mouse(1, 'Move');
+    f.emit('modeChanged', { mode: 'control' });
+    assert.deepEqual(f.sent, []);
+    f.mouse(1, 'Move');
+    assert.deepEqual(f.sent, [{ kind: 'mouseMove', x: 0.5, y: 0.5 }]);
+    assert.equal(f.canvas().mouseOver, false);
+    f.frame(2);
+    f.mouse(1, 'Move', 220, 420);
+    f.click();
+    f.wheel();
+    assert.equal(f.sent.length, 1);
+    f.resize(390, 840, 1600, 900);
+    f.present();
+    f.click();
+    f.wheel();
+    assert.deepEqual(f.buttons(), ['left down', 'left up']);
+    assert.equal(f.sent.filter(e => e.kind === 'wheel').length, 1);
+  });
+}
 
 test('the initial scan hides only the floating mouse keys and preserves the phone layout in both orientations', async t => {
   const f = desktop(t, { devices: [[1, { sources: ['keyboard', 'touchscreen'] }], [2, { denied: true }],

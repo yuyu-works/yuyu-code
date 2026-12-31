@@ -495,6 +495,12 @@ struct DesktopStage {
     this.viewer?.release();
   }
 
+  private mouseAvailable(): boolean {
+    return this.visible && this.info.phase === 'live' && !this.reconnecting && !this.info.askingHost &&
+      !this.info.approval && !this.panel && !this.switchPrompt && !this.voiceStep &&
+      !this.security.locked && this.foreground && !this.inactive;
+  }
+
   private canSendInput(): boolean {
     return this.visible && this.foreground && !this.inactive && !this.security.locked && !this.switchPrompt &&
       this.info.phase === 'live' && this.info.control;
@@ -1288,9 +1294,8 @@ struct DesktopStage {
           controller: this.video, videoSize: this.videoSize, free: this.plan.free,
           trackpad: this.trackpad, pointerSpeed: this.pointerSpeed, countsClicks: this.info.countsClicks,
           canControl: !this.voiceStep && this.canSendInput(), imeOpen: this.ime, buttons: this.screenButtons(),
-          mouseReady: this.info.hasPicture && this.info.phase === 'live' && !this.reconnecting && !this.info.askingHost &&
-            !this.info.approval && !this.panel && !this.switchPrompt && !this.voiceStep &&
-            !this.security.locked && this.foreground && !this.inactive,
+          mouseReady: this.info.hasPicture && this.mouseAvailable(),
+          mouseWake: this.info.awaitingWake && this.mouseAvailable(),
           mouseEpoch: this.mouseEpoch,
           onMouseDetected: (deviceId: number): void => this.mouseDevices.detected(deviceId),
           mac: toolbarIsMac(this.platform()), screenWidth: this.info.screenWidth,
