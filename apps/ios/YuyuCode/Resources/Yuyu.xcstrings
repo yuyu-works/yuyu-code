@@ -1991,6 +1991,23 @@
         }
       }
     },
+    "These items changed on %@. Review them in SSH servers before removing them.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "These items changed on %@. Review them in SSH servers before removing them."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以下项目在 %@ 上有改动。移除前，请先到「SSH 服务器」里核对。"
+          }
+        }
+      }
+    },
     "The save wasn’t confirmed. Check SSH servers and sign-ins on %@ before adding again.": {
       "extractionState": "manual",
       "localizations": {

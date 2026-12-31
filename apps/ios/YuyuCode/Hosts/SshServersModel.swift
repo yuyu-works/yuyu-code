@@ -134,7 +134,11 @@ final class SshServersModel {
       guard UUID(uuidString: id) != nil else { return kind }
       return "\(kind) \(id)"
     }
-    var lines = [yuyuText("Couldn’t finish removing these items from \(host.displayName). Retry in SSH servers.")]
+    let message =
+      item.changed
+      ? yuyuText("These items changed on \(host.displayName). Review them in SSH servers before removing them.")
+      : yuyuText("Couldn’t finish removing these items from \(host.displayName). Retry in SSH servers.")
+    var lines = [message]
     if let id = item.serverID { lines.append(label(String(localized: "Server"), id)) }
     for id in item.credentialIDs { lines.append(label(String(localized: "Sign-in"), id)) }
     return lines.joined(separator: "\n")

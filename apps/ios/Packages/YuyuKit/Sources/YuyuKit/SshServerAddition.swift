@@ -46,12 +46,14 @@ public final class SshServerAddition {
         case .new(var login):
           // Changing the kind of login can return another ID even when replacing the last one.
           login.id = made.credentialIDs.last
-          let id = try await client.upsertSshCredential(login).id
+          let saved = try await client.upsertSshCredential(login)
+          let id = saved.id
           guard !id.isEmpty, !previousCredentials.contains(id) else {
             unconfirmed = true
             return
           }
           if !made.credentialIDs.contains(id) { made.credentialIDs.append(id) }
+          made.credentialUpdates[id] = saved.updatedAt
           input.credentialId = id
         }
         guard !closed else { return }
@@ -149,6 +151,8 @@ public struct SshAdditionCleanup: Identifiable, Sendable {
   public let id = UUID()
   public fileprivate(set) var serverID: String?
   public fileprivate(set) var credentialIDs: [String] = []
+  public private(set) var changed = false
+  fileprivate var credentialUpdates: [String: Double] = [:]
   fileprivate var linkedID: String?
   fileprivate var updatedAt: Double = 0
 
@@ -163,10 +167,18 @@ public struct SshAdditionCleanup: Identifiable, Sendable {
     var left = self
     do {
       var vault: Receipt = try await client.call("sshVault.get")
+      // Check the login first: removing its last server can remove the login in the same call.
+      left.changed = vault.credentials.contains { login in
+        login.deletedAt == nil && credentialIDs.contains(login.id) && credentialUpdates[login.id] != login.updatedAt
+      }
+      if left.changed { return left }
       if let serverID {
         if let server = vault.servers.first(where: { $0.id == serverID && $0.deletedAt == nil }) {
           // A user may have changed the entry on another device before a retry.
-          guard server.credentialId == linkedID, server.updatedAt == updatedAt else { return left }
+          guard server.credentialId == linkedID, server.updatedAt == updatedAt else {
+            left.changed = true
+            return left
+          }
           let ids: JSONValue = [.string(serverID)]
           if let linkedID, !credentialIDs.contains(linkedID) {
             // Deleting the last server using a saved login would also delete that login.

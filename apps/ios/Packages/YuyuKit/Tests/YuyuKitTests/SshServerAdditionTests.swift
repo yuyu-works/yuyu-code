@@ -255,6 +255,23 @@ struct SshServerAdditionTests {
     #expect(vault.removed == ["c"])
   }
 
+  @Test func retryProtectsALoginEditedWhileOffline() async throws {
+    let vault = Vault()
+    vault.cascade = true
+    let add = vault.start()
+    await add.connect(server, signIn: login)?.value
+    vault.failing = "sshVault.get"
+    vault.failureCode = "offline"
+    let result = await add.close()?.value
+    let pending = try #require(result)
+    vault.failing = nil
+    vault.credentials = [["id": "c", "updatedAt": 4]]
+    let left = await pending.remove(using: vault.client)
+    #expect(left?.changed == true)
+    #expect(vault.removed.isEmpty)
+    #expect(vault.credentials.count == 1)
+  }
+
   @Test func retryOnlyWhatIsLeft() async throws {
     let vault = Vault()
     let add = vault.start()
