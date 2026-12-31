@@ -64,6 +64,7 @@ import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostManagePage
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.ui.projects.HostImportSessionsSheet
+import com.anzhiyu.yuyucode.android.ui.live.HostTerminalScreen
 import com.anzhiyu.yuyucode.kit.client.hostDetails
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.shouldApplyDeferredNavigation
@@ -198,6 +199,19 @@ fun HostDashboardScreen(
     // Local overlay sub-navigation for Model Providers & SSH Servers until Integration wires routes.
     var localSubScreen by remember(host.id) { mutableStateOf<String?>(null) }
 
+    if (localSubScreen == "terminal") {
+        BackHandler { localSubScreen = null }
+        HostTerminalScreen(
+            app = app,
+            host = host,
+            onBack = { localSubScreen = null },
+            onRemoteAccess = {
+                localSubScreen = null
+                onNavigate(AppRoute.HostManage(host.id, HostManagePage.RemoteAccess))
+            },
+        )
+        return
+    }
     if (localSubScreen == "providers") {
         BackHandler { localSubScreen = null }
         ModelProvidersScreen(
@@ -1031,6 +1045,13 @@ fun HostDashboardScreen(
                         icon = YuyuIcon.FolderOpen,
                         enabled = online,
                         onClick = { onNavigate(AppRoute.HostManage(host.id, HostManagePage.HostFiles)) },
+                    )
+                    HostCardDivider()
+                    HostNavRow(
+                        title = YuyuStrings.t("Terminal"),
+                        icon = YuyuIcon.Terminal,
+                        enabled = online,
+                        onClick = { localSubScreen = "terminal" },
                     )
                     HostCardDivider()
                     HostNavRow(

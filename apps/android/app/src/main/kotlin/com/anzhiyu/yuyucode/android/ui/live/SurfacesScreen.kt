@@ -233,7 +233,21 @@ fun SurfacesPanelScreen(
     initialFocus: SurfaceInitialFocus = SurfaceInitialFocus.Terminal,
     initialTerminalId: String? = null,
     embedded: Boolean = false,
+) = SurfacesPanelContent(app, host, sessionRef, onBack, initialFocus, initialTerminalId, embedded)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun SurfacesPanelContent(
+    app: AppModel,
+    host: HostModel,
+    sessionRef: SessionRef?,
+    onBack: () -> Unit,
+    initialFocus: SurfaceInitialFocus = SurfaceInitialFocus.Terminal,
+    initialTerminalId: String? = null,
+    embedded: Boolean = false,
+    computer: ComputerTerminals? = null,
 ) {
+    require((sessionRef == null) == (computer != null))
     val colors = Palette.colors
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -246,22 +260,23 @@ fun SurfacesPanelScreen(
     val scope = rememberCoroutineScope()
 
     val hostUi by host.state.collectAsState()
-    val session = remember(host.id, sessionRef.sessionId) { host.sessionModel(sessionRef.sessionId) }
-    val sessionSummary = remember(hostUi.sessions, sessionRef.sessionId) {
-        hostUi.sessions.firstOrNull { it.id == sessionRef.sessionId }
+    val sessionId = sessionRef?.sessionId
+    val session = remember(host.id, sessionId) { sessionId?.let { host.sessionModel(it) } }
+    val sessionSummary = remember(hostUi.sessions, sessionId) {
+        hostUi.sessions.firstOrNull { it.id == sessionId }
     }
-    val projectPath = sessionSummary?.folder
-        ?: remember(session, sessionSummary) { session.state.value.sessionView?.projectPath }
-        ?: hostUi.projects.firstOrNull()?.path.orEmpty()
-    val agentName = remember(sessionSummary?.agentId, hostUi.agents) {
-        hostUi.agentName(sessionSummary?.agentId)
+    // Empty lists the entire computer; its start folder is used only for creation.
+    val projectPath = if (session == null) "" else {
+        sessionSummary?.folder
+            ?: remember(session, sessionSummary) { session.state.value.sessionView?.projectPath }
+            ?: hostUi.projects.firstOrNull()?.path.orEmpty()
     }
     val subtitle = remember(projectPath, hostUi.name) {
         if (projectPath.isNotEmpty()) hostUi.projectName(projectPath) else hostUi.name
     }
 
     // ---- Shared selection & menus ----
-    var activeTab by remember(host.id, sessionRef.sessionId, initialTerminalId) { mutableStateOf<ActiveSurfaceTab?>(null) }
+    var activeTab by remember(host.id, sessionId, initialTerminalId) { mutableStateOf<ActiveSurfaceTab?>(null) }
     var addMenuOpen by remember { mutableStateOf(false) }
     var moreMenuOpen by remember { mutableStateOf(false) }
     var pendingLegacyScreenshot by remember { mutableStateOf<Pair<String, ByteArray>?>(null) }
@@ -330,8 +345,8 @@ fun SurfacesPanelScreen(
 
     // ---- Device state ----
     var allDevices by remember(host.id) { mutableStateOf<List<MobileDevice>>(emptyList()) }
-    val sessionDevices = remember(allDevices, sessionRef.sessionId) {
-        allDevices.filter { it.sessionId == sessionRef.sessionId }
+    val sessionDevices = remember(allDevices, sessionId) {
+        if (sessionId == null) emptyList() else allDevices.filter { it.sessionId == sessionId }
     }
     var deviceScreen by remember(host.id) { mutableStateOf<MobileDeviceScreen?>(null) }
     var deviceStreamState by remember(host.id) { mutableStateOf(MobileDeviceStreamState.STOPPED) }
@@ -363,7 +378,7 @@ fun SurfacesPanelScreen(
         )
     }
 
-    var loading by remember(host.id, sessionRef.sessionId) { mutableStateOf(true) }
+    var loading by remember(host.id, sessionId) { mutableStateOf(true) }
 
     LaunchedEffect(showTapGuard) {
         if (showTapGuard) {
@@ -504,8 +519,12 @@ fun SurfacesPanelScreen(
             val listedTerms = host.terminals.list(projectPath.takeIf { it.isNotEmpty() })
             termTabsState.listed(listedTerms)
             publishTerminals()
+            if (computer != null) {
+                computer.triedFirst = terminals.isNotEmpty()
+                computer.listed = true
+            }
         }.onFailure { handleTerminalRpcFailure(it) }
-        runCatching {
+        if (sessionRef != null) runCatching {
             allDevices = host.devices.list()
         }
         // Choose initial active surface according to initialFocus
@@ -535,13 +554,13 @@ fun SurfacesPanelScreen(
 
     val deviceListWatchToken = remember(host.id) { UUID.randomUUID() }
     DisposableEffect(host.id, deviceListWatchToken) {
-        host.deviceListWatcher.retain(deviceListWatchToken)
+        if (sessionRef != null) host.deviceListWatcher.retain(deviceListWatchToken)
         onDispose {
-            host.deviceListWatcher.release(deviceListWatchToken)
+            if (sessionRef != null) host.deviceListWatcher.release(deviceListWatchToken)
         }
     }
 
-    LaunchedEffect(host.id, sessionRef.sessionId, initialTerminalId, projectPath, hostUi.connectionEpoch) {
+    LaunchedEffect(host.id, sessionId, initialTerminalId, projectPath, hostUi.connectionEpoch) {
         cancelAllTerminalFlushes()
         terminalSurface.onReconnected()
         refreshAll()
@@ -562,7 +581,7 @@ fun SurfacesPanelScreen(
     }
 
     // Listen to live terminal & device events from host channel
-    LaunchedEffect(host.id, sessionRef.sessionId, projectPath) {
+    LaunchedEffect(host.id, sessionId, projectPath) {
         host.channel.events.collect { raw ->
             val obj = raw.payload as? JsonObject ?: return@collect
             val type = obj.str("type") ?: raw.name
@@ -591,7 +610,7 @@ fun SurfacesPanelScreen(
                         else -> Unit
                     }
                 }
-                MobileDeviceEvent.isDeviceEvent(type) -> {
+                sessionRef != null && MobileDeviceEvent.isDeviceEvent(type) -> {
                     when (val ev = runCatching { MobileDeviceEvent.fromJson(obj) }.getOrNull()) {
                         is MobileDeviceEvent.Changed -> {
                             allDevices = ev.devices
@@ -652,6 +671,7 @@ fun SurfacesPanelScreen(
     val activeTerminal = remember(terminals, activeTerminalId) {
         terminals.firstOrNull { it.id == activeTerminalId }
     }
+    val agentName = hostUi.agentName(if (computer != null) activeTerminal?.owner?.agentId else sessionSummary?.agentId)
     val activeTerminalStale = activeTerminalId != null && activeTerminalId in staleTerminalIds
     LaunchedEffect(activeTerminalId, activeTerminalStale) {
         if (activeTerminalId != null && !activeTerminalStale) {
@@ -675,7 +695,8 @@ fun SurfacesPanelScreen(
         }
     }
 
-    LaunchedEffect(activeDeviceId, host.id, sessionRef.sessionId) {
+    LaunchedEffect(activeDeviceId, host.id, sessionId) {
+        if (sessionRef == null) return@LaunchedEffect
         val devId = activeDeviceId ?: return@LaunchedEffect
         hardwareReady = false
         hardwareUnavailable = false
@@ -757,6 +778,7 @@ fun SurfacesPanelScreen(
         val term = activeTerminal ?: return
         fun canSend(): Boolean {
             if (app.lock.isTerminalLocked()) terminalLocked = true
+            if (computer != null && !computer.available()) return false
             return termTabsState.canSendTerminalInput(
                 term = term,
                 activeId = (activeTab as? ActiveSurfaceTab.Terminal)?.id,
@@ -797,6 +819,7 @@ fun SurfacesPanelScreen(
     fun sendTerminalRawImmediate(raw: String) = sendTerminalInput(TerminalInputKind.Raw, raw)
 
     fun enqueueDeviceInput(devId: String, input: MobileDeviceInput) {
+        if (sessionRef == null) return
         inputQueue.add(input)
         if (inputFlushJob?.isActive == true) return
         inputFlushJob = scope.launch {
@@ -871,8 +894,47 @@ fun SurfacesPanelScreen(
         }
     }
 
+    fun newComputerTerminal() {
+        val page = computer ?: return
+        val path = page.folder ?: return
+        if (!page.listed || page.creating || terminalLocked || !page.available()) return
+        page.creating = true
+        scope.launch {
+            try {
+                runCatchingActive {
+                    reopenTerminalsIfNeeded()
+                    page.refreshFolder()
+                    if (!page.available() || page.folder != path) return@runCatchingActive
+                    val created = host.terminals.create(
+                        projectPath = path,
+                        cols = viewportGridSize?.cols ?: TerminalEmulator.DEFAULT_COLS,
+                        rows = viewportGridSize?.rows ?: TerminalEmulator.DEFAULT_ROWS,
+                    )
+                    page.created(created)
+                    termTabsState.upsert(created)
+                    publishTerminals()
+                    activeTab = ActiveSurfaceTab.Terminal(created.id)
+                }.onFailure { error ->
+                    handleTerminalRpcFailure(error)
+                    app.showToast(error.message ?: YuyuStrings.t("Couldn't open terminal"))
+                }
+            } finally {
+                page.creating = false
+            }
+        }
+    }
+
+    if (computer != null) {
+        LaunchedEffect(computer.listed, computer.folder, terminalLocked) {
+            if (computer.listed && computer.folder != null && !computer.triedFirst && !terminalLocked) {
+                computer.triedFirst = true
+                if (terminals.isEmpty()) newComputerTerminal()
+            }
+        }
+    }
+
     val addSurfaceDropdownMenu: @Composable () -> Unit = {
-        SurfacesAddDropdownMenu(
+        if (sessionRef != null) SurfacesAddDropdownMenu(
             expanded = addMenuOpen,
             hostName = hostUi.name,
             allDevices = allDevices,
@@ -921,6 +983,7 @@ fun SurfacesPanelScreen(
     val moreSurfaceDropdownMenu: @Composable () -> Unit = {
         SurfacesMoreDropdownMenu(
             expanded = moreMenuOpen,
+            inSession = sessionRef != null,
             activeTerminal = activeTerminal,
             activeDevice = activeDevice,
             agentName = agentName,
@@ -934,6 +997,7 @@ fun SurfacesPanelScreen(
             onRevokeTerminalAgent = { term ->
                 moreMenuOpen = false
                 scope.launch {
+                    if (sessionRef == null) return@launch
                     runCatching { host.client.revokeTerminalAccess(sessionRef.sessionId, term.id) }
                         .onFailure { error ->
                             if (!isActive) throw error
@@ -949,6 +1013,7 @@ fun SurfacesPanelScreen(
             onScreenshotDevice = { dev ->
                 moreMenuOpen = false
                 scope.launch {
+                    if (sessionRef == null) return@launch
                     runCatching {
                         val png = host.devices.screenshot(dev.id, sessionRef.sessionId)
                         withContext(Dispatchers.IO) {
@@ -983,6 +1048,7 @@ fun SurfacesPanelScreen(
             onToggleDeviceAppearance = { dev, nextDark ->
                 moreMenuOpen = false
                 scope.launch {
+                    if (sessionRef == null) return@launch
                     runCatching {
                         host.devices.setAppearance(dev.id, sessionRef.sessionId, dark = nextDark)
                         deviceAppearance = if (nextDark) "dark" else "light"
@@ -992,6 +1058,7 @@ fun SurfacesPanelScreen(
             onCloseDevice = { dev, shutdown ->
                 moreMenuOpen = false
                 scope.launch {
+                    if (sessionRef == null) return@launch
                     runCatching {
                         host.devices.close(dev.id, sessionRef.sessionId, shutdown = shutdown)
                         allDevices = host.devices.list()
@@ -1049,23 +1116,28 @@ fun SurfacesPanelScreen(
     ) {
         if (!embedded) {
             SecondaryTopBar(
-                title = YuyuStrings.t("Terminals and devices"),
-                subtitle = subtitle,
+                title = if (computer != null) YuyuStrings.t("Terminal") else YuyuStrings.t("Terminals and devices"),
+                subtitle = computer?.subtitle(hostUi.name, activeTerminal) ?: subtitle,
                 onBack = onBack,
                 trailing = {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         // `+` Add surface menu: New terminal + Devices on <Host>
-                        Box {
+                        if (computer == null || (computer.listed && computer.folder != null && !terminalLocked)) Box {
                             Box(
                                 modifier = Modifier
                                     .size(34.dp)
                                     .clip(CircleShape)
                                     .background(colors.card)
                                     .border(0.5.dp, colors.line, CircleShape)
-                                    .clickable { addMenuOpen = true },
+                                    .clickable(enabled = computer?.creating != true) {
+                                        if (computer == null) addMenuOpen = true else newComputerTerminal()
+                                    },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                YuyuIconView(icon = YuyuIcon.Plus, size = 16.dp, tint = colors.ink)
+                                YuyuIconView(
+                                    icon = YuyuIcon.Plus, size = 16.dp, tint = colors.ink,
+                                    contentDescription = if (computer != null) YuyuStrings.t("New terminal") else addLabel,
+                                )
                             }
                             addSurfaceDropdownMenu()
                         }
@@ -1138,6 +1210,7 @@ fun SurfacesPanelScreen(
             }
             activeTerminal != null -> {
                 val term = activeTerminal
+                if (!terminalLocked) computer?.FolderNotice(term)
                 val control = terminalControlState(term)
                 val isStale = term.id in staleTerminalIds || term.exitCode != null
                 SurfacesTerminalPane(
@@ -1198,13 +1271,22 @@ fun SurfacesPanelScreen(
                         scope.launch {
                             runCatching {
                                 reopenTerminalsIfNeeded()
+                                if (computer != null && !computer.available()) return@launch
                                 if (term.id in termTabsState.stale) {
+                                    if (computer != null) {
+                                        val projects = host.client.projects()
+                                        if (!computer.available()) return@launch
+                                        if (projects.none { !it.missing && it.path == term.projectPath && it.path.isNotBlank() }) {
+                                            app.showToast(YuyuStrings.t("Restart failed"))
+                                            return@launch
+                                        }
+                                    }
                                     val g = viewportGridSize
                                     val created = host.terminals.create(
                                         projectPath = term.projectPath.ifEmpty { projectPath },
                                         cols = g?.cols ?: TerminalEmulator.DEFAULT_COLS,
                                         rows = g?.rows ?: TerminalEmulator.DEFAULT_ROWS,
-                                        sessionId = term.sessionId ?: sessionRef.sessionId,
+                                        sessionId = if (sessionRef == null) null else term.sessionId ?: sessionRef.sessionId,
                                     )
                                     flushJobs.remove(term.id)?.cancel()
                                     terminalSurface.remove(term.id)
@@ -1240,7 +1322,7 @@ fun SurfacesPanelScreen(
                     onOpenSecuritySettings = { openDeviceSecuritySettings(context) },
                     onStop = {
                         sendTerminalInput(TerminalInputKind.Stop)
-                        session.stopTurn()
+                        session?.stopTurn()
                     },
                     onTakeOver = {
                         scope.launch {
@@ -1256,7 +1338,7 @@ fun SurfacesPanelScreen(
                     },
                 )
             }
-            activeDevice != null -> {
+            activeDevice != null && sessionRef != null && session != null -> {
                 val dev = activeDevice
                 SurfacesDevicePane(
                     dev = dev,
@@ -1309,7 +1391,8 @@ fun SurfacesPanelScreen(
                 )
             }
             else -> {
-                SurfacesEmptyPane(
+                if (computer != null) computer.Empty(hostUi.name, ::newComputerTerminal)
+                else if (sessionRef != null) SurfacesEmptyPane(
                     initialFocus = initialFocus,
                     hasDevices = allDevices.isNotEmpty(),
                     onNewTerminal = {
@@ -1456,6 +1539,7 @@ private fun SurfacesAddDropdownMenu(
 @Composable
 private fun SurfacesMoreDropdownMenu(
     expanded: Boolean,
+    inSession: Boolean,
     activeTerminal: TerminalInfo?,
     activeDevice: MobileDevice?,
     agentName: String,
@@ -1482,7 +1566,7 @@ private fun SurfacesMoreDropdownMenu(
                 leadingIcon = { YuyuIconView(icon = YuyuIcon.Rename, size = 16.dp, tint = colors.iconInk) },
                 onClick = { onRenameTerminal(activeTerminal) },
             )
-            if (activeTerminal.agentAllowed == true) {
+            if (inSession && activeTerminal.agentAllowed == true) {
                 DropdownMenuItem(
                     text = { Text(YuyuStrings.tf("Stop %@ using it", agentName), style = YuyuType.body, color = colors.dangerStrong) },
                     leadingIcon = { YuyuIconView(icon = YuyuIcon.Stop, size = 16.dp, tint = colors.dangerStrong) },
@@ -2451,7 +2535,7 @@ private fun deviceProblemDescription(problem: MobileDeviceProblem): String = whe
     MobileDeviceProblem.OFFLINE -> YuyuStrings.t("Reconnect the device to the computer")
 }
 
-private fun Context.findHostActivity(): FragmentActivity? {
+internal fun Context.findHostActivity(): FragmentActivity? {
     var cur: Context? = this
     while (cur is ContextWrapper) {
         if (cur is FragmentActivity) return cur
