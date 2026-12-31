@@ -193,6 +193,10 @@ final class HostModel: Identifiable {
   var star: GitHubStarState?
   /// Latest remote desktop capability and runtime status reported by this host; nil until probed.
   private(set) var remoteDesktopStatus: RemoteDesktopHostStatus?
+  private var desktopStatusGeneration: Int?
+  var currentDesktopDisplays: [RemoteDesktopDisplay] {
+    desktopStatusGeneration == welcomeGeneration ? remoteDesktopStatus?.displays ?? [] : []
+  }
   /// True when the host responded that remote desktop is unsupported (older host or headless daemon).
   private(set) var remoteDesktopUnsupported = false
   /// The other clients that have a session this device watches in front, by session, as the host
@@ -383,8 +387,11 @@ final class HostModel: Identifiable {
   /// Refreshes remote desktop capability and permission status from the host when connected.
   func refreshRemoteDesktopStatus() async {
     guard state.isConnected else { return }
+    let generation = welcomeGeneration
     do {
       let status = try await RemoteDesktopClient(channel: client.channel).status()
+      guard generation == welcomeGeneration else { return }
+      desktopStatusGeneration = generation
       remoteDesktopStatus = status
       remoteDesktopUnsupported = !status.supported
     } catch let error as HostRequestError where error.isUnsupportedMethod || error.code == "forbidden" {
@@ -2802,6 +2809,7 @@ final class HostModel: Identifiable {
         if type == "remoteDesktop.status",
           case .status(let status)? = try? RemoteDesktopEvent(json: json)
         {
+          desktopStatusGeneration = welcomeGeneration
           remoteDesktopStatus = status
           remoteDesktopUnsupported = !status.supported
         }

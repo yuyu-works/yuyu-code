@@ -123,6 +123,7 @@ final class RemoteDesktopStream {
   private(set) var codec: RemoteDesktopCodec = .h264
   var displays: [RemoteDesktopDisplay] { displaySwitch.displays }
   var activeDisplayIndex: Int { displaySwitch.activeIndex }
+  var fitGeneration: Int { displaySwitch.fitGeneration }
   private(set) var activeController: RemoteDesktopControllerInfo?
   private(set) var agentOperator: RemoteDesktopAgentOperator?
   private(set) var cursor = RemoteDesktopCursorState(x: 0.5, y: 0.5, visible: true, shape: .arrow)
@@ -1404,7 +1405,7 @@ final class RemoteDesktopStream {
 
     let desiredMode = claim.mode
     let desiredQuality = quality
-    let desiredDisplay: Int? = displays.isEmpty ? nil : activeDisplayIndex
+    let desiredDisplay = displaySwitch.preferred(in: host.currentDesktopDisplays)
 
     // Prefer the binary Data Lane (`rd/control` + `rd/video`) with strict `.noCommunity` QoS policy.
     if let remote = host.remote {
@@ -1728,7 +1729,7 @@ final class RemoteDesktopStream {
 
     let desiredMode = claim.mode
     let desiredQuality = quality
-    let desiredDisplay: Int? = displays.isEmpty ? nil : activeDisplayIndex
+    let desiredDisplay = displaySwitch.preferred(in: host.currentDesktopDisplays)
     let replaces = host.features.contains(desktopReplacesFeature) ? claim.replaces : nil
 
     openTask = Task { [weak self] in
@@ -2121,7 +2122,7 @@ final class RemoteDesktopStream {
   }
 
   private func scheduleFirstFrameWatchdog(for targetViewerId: String, generation gen: Int) {
-    guard sceneActive, !pausedByScene, displaySwitch.needsPicture, !firstFrameWatchdog.isArmed,
+    guard sceneActive, !pausedByScene, displaySwitch.needsPicture, !displaySwitch.missing, !firstFrameWatchdog.isArmed,
       displaySwitch.unavailable == nil || displaySwitch.wakeSent
     else { return }
     firstFrameWatchdog.arm(
@@ -2376,6 +2377,7 @@ final class RemoteDesktopStream {
     if let active = activeDisplay, active.width > 0, active.height > 0 {
       pictureSize = CGSize(width: active.width, height: active.height)
     }
+    if let target = update.select, viewerId != nil { return selectDisplay(target) }
     // A display list can arrive before ready supplies the viewer needed to start the clock.
     if update.armWatchdog || readyViewer != nil, let viewerId {
       scheduleFirstFrameWatchdog(for: viewerId, generation: generation)

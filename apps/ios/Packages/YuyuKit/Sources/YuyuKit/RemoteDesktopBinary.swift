@@ -469,7 +469,7 @@ public enum RemoteDesktopHostToViewerControl: Hashable, Sendable {
   case sessionReady(
     viewerId: String,
     mode: RemoteDesktopMode?,
-    displays: [RemoteDesktopDisplay],
+    displays: [RemoteDesktopDisplay]?,
     activeDisplayIndex: Int,
     codec: RemoteDesktopCodec,
     hardware: Bool,
@@ -502,11 +502,11 @@ public enum RemoteDesktopHostToViewerControl: Hashable, Sendable {
     case "session.ready":
       guard let viewerId = obj["viewerId"]?.stringValue else { return nil }
       let mode = obj["mode"]?.stringValue.flatMap(RemoteDesktopMode.init(rawValue:))
-      let displays: [RemoteDesktopDisplay] =
+      let displays: [RemoteDesktopDisplay]? =
         if case .array(let items)? = obj["displays"] {
           items.compactMap { try? $0.decode(as: RemoteDesktopDisplay.self) }
         } else {
-          []
+          nil
         }
       let activeDisplayIndex = obj["activeDisplayIndex"]?.intValue ?? 0
       let codec = obj["codec"]?.stringValue.flatMap(RemoteDesktopCodec.init(rawValue:)) ?? .h264

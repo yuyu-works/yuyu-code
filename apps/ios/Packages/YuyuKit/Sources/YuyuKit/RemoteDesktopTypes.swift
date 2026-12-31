@@ -197,7 +197,7 @@ public struct RemoteDesktopSessionStats: Codable, Hashable, Sendable {
 
 /// A physical or virtual monitor attached to the host computer.
 public struct RemoteDesktopDisplay: Codable, Hashable, Sendable, Identifiable {
-  public var id: Int
+  public var id: Int?
   public var index: Int
   public var name: String
   public var width: Int
@@ -223,7 +223,7 @@ public struct RemoteDesktopDisplay: Codable, Hashable, Sendable, Identifiable {
 
   public init(from decoder: any Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
-    id = try container.decode(Int.self, forKey: .id)
+    id = try container.decodeIfPresent(Int.self, forKey: .id)
     index = try container.decodeIfPresent(Int.self, forKey: .index) ?? 0
     name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
     width = try container.decodeIfPresent(Int.self, forKey: .width) ?? 0
@@ -407,6 +407,7 @@ public struct RemoteDesktopCapabilities: Codable, Hashable, Sendable {
 public struct RemoteDesktopOpenResult: Codable, Hashable, Sendable {
   public var viewerId: String
   public var mode: RemoteDesktopMode
+  var hasDisplayList = true
   public var displays: [RemoteDesktopDisplay]
   public var activeDisplayIndex: Int
   public var codec: RemoteDesktopCodec
@@ -449,6 +450,7 @@ public struct RemoteDesktopOpenResult: Codable, Hashable, Sendable {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     viewerId = try container.decode(String.self, forKey: .viewerId)
     mode = try container.decodeIfPresent(RemoteDesktopMode.self, forKey: .mode) ?? .view
+    hasDisplayList = container.contains(.displays)
     displays = try container.decodeIfPresent([RemoteDesktopDisplay].self, forKey: .displays) ?? []
     activeDisplayIndex = try container.decodeIfPresent(Int.self, forKey: .activeDisplayIndex) ?? 0
     codec = try container.decodeIfPresent(RemoteDesktopCodec.self, forKey: .codec) ?? .h264

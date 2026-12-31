@@ -310,7 +310,7 @@ struct RemoteDesktopPanel: View {
 
   private func displayMenu(_ tile: Tile, width: CGFloat) -> some View {
     Menu {
-      ForEach(stream.displays) { display in
+      ForEach(stream.displays, id: \.index) { display in
         Button {
           stream.selectDisplay(display.index)
         } label: {

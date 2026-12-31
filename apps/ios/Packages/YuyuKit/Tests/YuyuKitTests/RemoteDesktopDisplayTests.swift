@@ -4,6 +4,111 @@ import Testing
 @testable import YuyuKit
 
 @Suite struct RemoteDesktopDisplayTests {
+  private let zero = RemoteDesktopDisplay(id: 10, index: 0, name: "", width: 640, height: 480)
+  private let main = RemoteDesktopDisplay(id: 11, index: 1, name: "", width: 640, height: 480, primary: true)
+  private let side = RemoteDesktopDisplay(id: 12, index: 2, name: "", width: 640, height: 480)
+
+  private func shownSide() throws -> RemoteDesktopDisplaySwitch {
+    var screen = RemoteDesktopDisplaySwitch()
+    _ = screen.receive(try binary("session.ready", index: 2, id: 12), foreground: true)
+    screen.rendered()
+    return screen
+  }
+
+  @Test(arguments: [false, true])
+  func returningRechecksTheHostListBeforeUsingThePicture(legacy: Bool) throws {
+    var screen = try shownSide()
+    var gate = RemoteDesktopFrameGate()
+    let pending = gate.receive(try frame(2), display: screen, showingJPEG: false)
+    let old = try #require(pending)
+    let other = try frame(0)
+    screen.begin(index: 0)
+    screen.reset()  // Lost before the manual switch rendered.
+    #expect(!screen.accepts(old))
+    #expect(screen.preferred(in: [zero, main, side]) == 2)
+    #expect(screen.preferred(in: []) == nil)
+    #expect(!screen.accepts(other))
+    var moved = side
+    moved.index = 3
+    let monitors = [zero, main, moved]
+    #expect(screen.preferred(in: monitors) == 3)
+    let change: RemoteDesktopDisplaySwitch.Change
+    if legacy {
+      change = screen.open(
+        .init(viewerId: "v", mode: .control, displays: monitors, activeDisplayIndex: 0, codec: .h264,
+          hardwareEncoder: false, width: 640, height: 480), foreground: true)
+    } else {
+      let ready = try #require(RemoteDesktopHostToViewerControl(json: [
+        "type": "session.ready", "viewerId": "v", "activeDisplayIndex": 0,
+        "displays": [["index": 0, "id": 10], ["index": 1, "id": 11, "primary": true], ["index": 3, "id": 12]],
+      ]))
+      change = screen.receive(ready, foreground: true)
+    }
+    #expect(change.select == 3 && screen.needsPicture)
+    #expect(!screen.accepts(other))
+    screen.begin(index: 3)
+    #expect(!screen.accepts(other))
+    let confirmed = screen.receive(.displaysChanged(displays: monitors, activeDisplayIndex: 3), foreground: true)
+    #expect(confirmed.select == nil && screen.needsPicture)
+    let next = try frame(3)
+    #expect(screen.accepts(next))
+    screen.rendered()
+    #expect(screen.shown?.index == 3 && screen.fitGeneration == 0)
+  }
+
+  @Test func absentReusedAndAmbiguousScreensGoToPrimaryAndFit() throws {
+    var reused = side
+    reused.id = 90
+    var duplicate = side
+    duplicate.index = 3
+    let unknown = try JSONValue.object(["index": 2]).decode(as: RemoteDesktopDisplay.self)
+    for extra: [RemoteDesktopDisplay] in [[], [reused], [side, duplicate], [unknown]] {
+      var screen = try shownSide()
+      let list = [zero, main] + extra
+      #expect(screen.preferred(in: list) == 1)
+      #expect(screen.preferred(in: [zero]) == 0)
+      let report = screen.receive(.displaysChanged(displays: list, activeDisplayIndex: 2), foreground: true)
+      #expect(report.select == 1)
+      screen.begin(index: 1)
+      let old = try frame(2)
+      #expect(!screen.accepts(old))
+      _ = screen.receive(.displaysChanged(displays: list, activeDisplayIndex: 1), foreground: true)
+      screen.rendered()
+      #expect(screen.shown == main && screen.fitGeneration == 1)
+    }
+  }
+
+  @Test(arguments: [false, true])
+  func absentListUsesTheDefaultButEmptyListWaits(legacy: Bool) throws {
+    for empty in [false, true] {
+      var screen = try shownSide()
+      screen.reset()
+      var fields: [String: JSONValue] = ["type": "session.ready", "viewerId": "v", "activeDisplayIndex": 0]
+      if empty { fields["displays"] = [] }
+      if legacy {
+        _ = screen.open(try JSONValue.object(fields).decode(as: RemoteDesktopOpenResult.self), foreground: true)
+      } else {
+        let ready = try #require(RemoteDesktopHostToViewerControl(json: .object(fields)))
+        _ = screen.receive(ready, foreground: true)
+      }
+      let first = try frame(0)
+      #expect(screen.accepts(first) == !empty)
+      if empty {
+        let list = [zero, main]
+        let back = screen.receive(.displaysChanged(displays: list, activeDisplayIndex: 0), foreground: true)
+        #expect(back.select == 1)
+        screen.begin(index: 1)
+        screen.begin(index: 0)
+        let late = screen.receive(.displaysChanged(displays: list, activeDisplayIndex: 1), foreground: true)
+        #expect(late.select == nil && screen.activeIndex == 0)
+        let other = try frame(1)
+        #expect(!screen.accepts(other))
+      }
+      screen.rendered()
+      #expect(screen.fitGeneration == 1)
+    }
+  }
+
   private func metadata(_ index: Int, id: Int?) -> [JSONValue] {
     guard let id else { return [] }
     return [["id": .int(id), "index": .int(index), "width": 640, "height": 480]]

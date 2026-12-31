@@ -83,7 +83,7 @@ struct RemoteDesktopView: View {
     .onChange(of: host.app?.account.account?.profile.id) { _, _ in
       if stream.nodePrompt != nil { disconnectAndClose() }
     }
-    .onChange(of: stream.activeDisplayIndex) { _, _ in
+    .onChange(of: stream.fitGeneration) { _, _ in
       stream.stopScrollGlide()
       viewport.reset()
     }
