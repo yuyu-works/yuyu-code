@@ -147,7 +147,10 @@ import com.anzhiyu.yuyucode.kit.model.ScheduleProblem
 import com.anzhiyu.yuyucode.kit.model.ScheduleZoneSource
 import com.anzhiyu.yuyucode.kit.model.ScheduledRun
 import com.anzhiyu.yuyucode.kit.model.menuAgents
+import com.anzhiyu.yuyucode.kit.model.newRoutineInterval
 import com.anzhiyu.yuyucode.kit.model.resolveScheduleEvaluationZone
+import com.anzhiyu.yuyucode.kit.model.startIn
+import com.anzhiyu.yuyucode.kit.model.withStartClock
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -3344,41 +3347,25 @@ private fun ScheduleEditorCard(
                 ?: setOf(1, 2, 3, 4, 5),
         )
     }
-    var intervalMinutes by remember {
-        mutableIntStateOf((schedule as? Schedule.Every)?.minutes ?: 60)
-    }
-    val initialEveryFrom = remember(schedule, zoneId) {
-        val fromMs = (schedule as? Schedule.Every)?.from ?: nowMs
-        Instant.ofEpochMilli(fromMs.toLong()).atZone(zoneId)
-    }
-    var everyFromHour by remember { mutableIntStateOf(initialEveryFrom.hour) }
-    var everyFromMinute by remember { mutableIntStateOf(initialEveryFrom.minute) }
+    // Preserve a previous interval when switching modes, but always read the active draft first.
+    var previousInterval by remember { mutableStateOf<Schedule.Every?>(null) }
+    fun interval() = schedule as? Schedule.Every ?: previousInterval
+        ?: newRoutineInterval(nowMs, resolveScheduleEvaluationZone(hostTimeZone = hostTimeZone).zoneId)
     var cronText by remember {
         mutableStateOf((schedule as? Schedule.CronExpr)?.expression ?: "0 9 * * 1-5")
     }
 
     fun formatHHmm(h: Int, m: Int): String = "%02d:%02d".format(Locale.US, h.coerceIn(0, 23), m.coerceIn(0, 59))
 
-    fun everyFromEpochMs(h: Int, m: Int): Double {
-        val today = LocalDate.now(zoneId)
-        return today.atTime(h.coerceIn(0, 23), m.coerceIn(0, 59))
-            .atZone(zoneId)
-            .toInstant()
-            .toEpochMilli()
-            .toDouble()
-    }
-
     fun emitForMode(targetMode: ScheduleMode) {
+        if (schedule is Schedule.Every) previousInterval = schedule
         val hhmm = formatHHmm(clockHour, clockMinute)
         val explicitTz = schedule.timeZone
         val next: Schedule = when (targetMode) {
             ScheduleMode.ONCE -> Schedule.Once("${onceDateText.trim()}T$hhmm", timeZone = explicitTz)
             ScheduleMode.DAILY -> Schedule.Weekly(days = listOf(0, 1, 2, 3, 4, 5, 6), time = hhmm, timeZone = explicitTz)
             ScheduleMode.WEEKLY -> Schedule.Weekly(days = weeklyDays.sorted(), time = hhmm, timeZone = explicitTz)
-            ScheduleMode.INTERVAL -> Schedule.Every(
-                minutes = intervalMinutes.coerceIn(Schedule.EVERY_RANGE.first, Schedule.EVERY_RANGE.last),
-                from = everyFromEpochMs(everyFromHour, everyFromMinute),
-            )
+            ScheduleMode.INTERVAL -> interval()
             ScheduleMode.CRON -> Schedule.CronExpr(cronText, timeZone = explicitTz)
         }
         onChange(next)
@@ -3525,6 +3512,9 @@ private fun ScheduleEditorCard(
 
                     ScheduleMode.INTERVAL -> {
                         // Matches iOS ScheduleEditor.everyChoices + "Counted from" clock row
+                        val every = interval()
+                        val start = remember(every.from, zoneId) { every.startIn(zoneId) }
+                        val intervalMinutes = every.minutes
                         val everyChoices = remember(intervalMinutes) {
                             val standard = listOf(5, 10, 15, 30, 60, 120, 180, 240, 360, 480, 720)
                             if (intervalMinutes in standard) standard else (standard + intervalMinutes).sorted()
@@ -3551,25 +3541,18 @@ private fun ScheduleEditorCard(
                                     FilterChipPill(
                                         label = label,
                                         selected = intervalMinutes == mins,
-                                        onClick = {
-                                            intervalMinutes = mins
-                                            emitForMode(ScheduleMode.INTERVAL)
-                                        },
+                                        onClick = { onChange(every.copy(minutes = mins)) },
                                     )
                                 }
                             }
                             HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
                             TimeOfDayPicker(
-                                hour = everyFromHour,
-                                minute = everyFromMinute,
+                                hour = start.hour,
+                                minute = start.minute,
                                 isZh = isZh,
                                 label = YuyuStrings.t("Counted from"),
                                 showPresets = false,
-                                onChange = { h, m ->
-                                    everyFromHour = h
-                                    everyFromMinute = m
-                                    emitForMode(ScheduleMode.INTERVAL)
-                                },
+                                onChange = { h, m -> onChange(every.withStartClock(zoneId, h, m)) },
                             )
                         }
                     }
