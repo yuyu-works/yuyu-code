@@ -15,7 +15,7 @@ const NOW = Date.UTC(2026, 11, 30, 3, 10);
 
 let picker;
 const scope = {
-  ...kit, ...model, ...cards, ...routineText, ...load('theme/RoutineStrings.ets', kit),
+  ...kit, ...model, ...cards, ...routineText, ...load('theme/RoutineStrings.ets', kit), ...load('theme/Strings.ets'),
   i18n: { getTimeZone: name => ({ getOffset: () => OFFSETS[name] }) },
   scaledFont: n => n, routineLargeText: () => false, MONO_FONT_FAMILY: 'mono',
   TimePickerDialog: { show: options => { picker = options; } },
@@ -418,10 +418,78 @@ test('a copy waits for the target computer’s first agent and submits the one s
   assert.equal(drafts[0][1].agentId, 'claude-code');
 });
 
-test('a hidden agent on the original computer can still run its own copy', async () => {
+test('a fixed copy replaces an unlisted agent on the original computer', async () => {
   const { page, drafts } = copyForm({ duplicateFrom: baseBotRoutine({ agentId: 'hidden', botId: undefined }) });
   await page.submit();
-  assert.equal(drafts[0][1].agentId, 'hidden');
+  assert.equal(drafts[0][1].agentId, 'claude-code');
+  assert.deepEqual(drafts[0][1].options, []);
+});
+
+test('after Bot deletion a missing agent falls back to the first choice without its old model', async () => {
+  const { page, store, drafts } = copyForm({ bot: null });
+  store.hostAgentsByHost.tokyo = [store.hostAgentsByHost.tokyo[0], { id: 'pi', name: 'Pi' }];
+  assertFollowing(page, 'Bot');
+  store.hasCurrentBotList = () => true;
+  assert.match(textOn(page), /Agent Claude Code.*Bot was deleted.*Model Default/);
+  button(page, /^Create$/).press();
+  const [, draft] = drafts[0];
+  assert.equal(draft.agentId, 'claude-code');
+  assert.deepEqual(draft.options, []);
+  assert.equal(draft.botId, undefined);
+  assert.equal(draft.inheritBotAgent, undefined);
+});
+
+test('an empty agent list blocks Create and explains why only when the copy needs an agent', async () => {
+  const { page, store, drafts } = copyForm();
+  store.hasCurrentBotList = () => true;
+  store.hostAgentsByHost.tokyo = [];
+  assertFollowing(page, 'Ops');
+  assert.equal(page.canSubmit(), true);
+  assert.doesNotMatch(textOn(page), /No agents/);
+  store.bots = [];
+  assert.equal(page.canSubmit(), false);
+  assert.ok(!controls(page).some(c => c.label === 'Create'));
+  await page.submit();
+  assert.deepEqual(drafts, []);
+  assert.match(textOn(page), /No agents are available on this computer\./);
+  page.lang = 'zh-CN';
+  assert.match(textOn(page), /这台电脑上没有可用的智能体。/);
+});
+
+test('a copy waits for the agent list without discarding the saved agent and model', async () => {
+  const { page, store, drafts } = copyForm({ bot: null });
+  store.hasCurrentBotList = () => true;
+  const agents = store.hostAgentsByHost.tokyo;
+  delete store.hostAgentsByHost.tokyo;
+  assert.match(textOn(page), /Agent Codex.*Model GPT-5/);
+  assert.doesNotMatch(textOn(page), /No agents/);
+  await page.submit();
+  assert.deepEqual(drafts, []);
+  store.hostAgentsByHost.tokyo = agents;
+  button(page, /^Create$/).press();
+  assert.equal(drafts[0][1].agentId, 'codex');
+  assert.deepEqual(drafts[0][1].options, [{ id: 'model', value: 'gpt-5' }]);
+});
+
+test('an offline computer cannot replace a manual pick until it reconnects', async () => {
+  const { page, store, drafts } = copyForm();
+  button(page, /Agent /).press();
+  button(page, /^Codex$/).press();
+  store.hosts[0].signal = 'offline';
+  store.isHostConnected = id => id === 'york';
+  store.hostAgentsByHost.tokyo = [store.hostAgentsByHost.tokyo[0]];
+  assert.match(textOn(page), /Agent Codex/);
+  await page.submit();
+  assert.deepEqual(drafts, []);
+  store.hostAgentsByHost.tokyo = [];
+  assert.doesNotMatch(textOn(page), /No agents/);
+  store.hosts[0].signal = 'connected';
+  store.isHostConnected = () => true;
+  store.hostAgentsByHost.tokyo = [{ id: 'claude-code', name: 'Claude Code' }];
+  assert.match(textOn(page), /Agent Claude Code/);
+  await page.submit();
+  assert.equal(drafts[0][1].agentId, 'claude-code');
+  assert.equal(drafts[0][1].inheritBotAgent, undefined);
 });
 
 test('returning to the original computer resumes following unless a runner was picked', async () => {
