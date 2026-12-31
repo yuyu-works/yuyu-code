@@ -253,6 +253,10 @@ export class ClientDataLane {
   private heartbeat?: ReturnType<typeof setTimeout>;
   private ended = false;
   private online = false;
+  private mediaAdvertised = false;
+  get supportsMedia(): boolean {
+    return this.mediaAdvertised && (this.route === 'direct' || this.route === 'p2p');
+  }
   private greet?: () => void;
   private rejectGreeting?: (error: Error) => void;
 
@@ -561,6 +565,7 @@ export class ClientDataLane {
       return;
     }
     parseHostWelcome(value, host);
+    this.mediaAdvertised = value.features.includes('remote-desktop-media');
     this.online = true;
     this.updateIdle(0);
     this.keepAlive();

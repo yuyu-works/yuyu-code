@@ -1,0 +1,175 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { setImmediate } from 'node:timers/promises';
+import * as kit from '@yuyu/kit';
+import { load, open } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { DesktopChoices, DesktopReconnect, DesktopViewState, RemoteDesktopViewer } from '../main/ets/state/RemoteDesktopViewer.ts';
+import * as layout from '../main/ets/state/RemoteDesktopLayout.ts';
+
+const hostId = 'desktop';
+const networkCostKey = 'test-network-cost';
+const avcConfig = Uint8Array.of(1, 0x42, 0xe0, 30, 0xff, 0xe1, 0, 2, 0x67, 1, 1, 0, 2, 0x68, 1);
+
+// Keep both the page and the binary viewer real. Only the transport and the phone services are fakes.
+function desktop(t, cost = 'free') {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const clientOpen = t.mock.method(kit.RemoteDesktopClient.prototype, 'open');
+  const lines = [];
+  const network = { cost };
+  const choices = new DesktopChoices();
+  const reconnect = new DesktopReconnect(() => true, () => choices.reopen(), () => {}, () => 1234);
+  t.mock.method(kit.ClientDataLane, 'dial', async (options, request) => {
+    options.onStage('direct');
+    const line = {};
+    line.phone = new kit.StreamMux({
+      role: 'initiator', transport: { async send(frame) { line.host.receive(frame); } },
+    });
+    line.phone.route = 'direct';
+    line.phone.supportsMedia = true;
+    line.host = new kit.StreamMux({
+      role: 'responder', transport: { async send(frame) { line.phone.receive(frame); } },
+      onIncoming({ open, accept }) {
+        if (open.target.channel === 'rd/control') {
+          line.control = accept();
+          line.control.onData(bytes => line.control.consume(bytes.length));
+        } else {
+          assert.equal(open.target.channel, 'rd/video');
+          line.meta = open.meta;
+          line.video = accept();
+        }
+      },
+    });
+    lines.push(line);
+    await request.attach(line.phone);
+    return line.phone;
+  });
+
+  const { DesktopStage } = load('pages/RemoteDesktopPage.ets', {
+    ...kit, ...layout, ...load('yuyu/RemoteDesktopStrings.ets'), DesktopChoices, DesktopViewState, RemoteDesktopViewer,
+    HOST_NETWORK_COST_KEY: networkCostKey, AppStorage: { get: key => key === networkCostKey ? network.cost : undefined },
+    relayRegions: { stunServers: () => [] }, createMediaPeer: assert.fail,
+    DesktopSound: class { supported() { return false; } },
+    RemoteDesktopVideoController: class {
+      resetDisplay(presented) { this.presented = presented; }
+      submit(frame) { if (frame.kind === 'key') this.presented?.(); }
+      decoderQueueDepth() { return 0; }
+      close() {}
+    },
+    emptyRelaySnapshot: () => ({ relayOn: false }), emptySecuritySnapshot: () => ({ locked: false }),
+    loadStoredBooleanPref: (_, fallback) => fallback, loadStoredNumberPref: (_, fallback) => fallback,
+    resolveProtectedPalette: () => ({}), supportsVoiceInput: () => true, hilog: { info() {} },
+    systemDateTime: { getUptime: () => 1234, TimeType: {} }, $r: name => name,
+  });
+  const store = {
+    hostById: () => ({ name: 'Desktop' }), hostPlugins: () => [],
+    desktopConnection: () => ({
+      link: {
+        hostId, route: 'direct', features: [kit.DATA_LANE_FEATURE, kit.REMOTE_DESKTOP_REPLACES],
+        async request(method) {
+          assert.equal(method, 'remoteDesktop.status');
+          return { supported: true, installed: true, enabled: true, permissionsReady: true };
+        },
+      },
+      options: { host: { id: hostId } }, allowed: () => true, observe: () => () => {}, dispose() {},
+    }),
+  };
+  const stage = open(DesktopStage, { choices, reconnect, store, hostId, language: 'en', palette: {}, phone: true });
+  t.after(() => {
+    stage.aboutToDisappear();
+    reconnect.stop();
+    for (const line of lines) { line.phone.close(); line.host.close(); }
+  });
+
+  async function picture() {
+    await setImmediate();
+    const line = lines.at(-1);
+    assert.equal(line.meta.media, true);
+    await line.control.write(kit.encodeRemoteDesktopControlMessage({
+      type: 'session.ready', viewerId: line.meta.viewerId, mode: 'control', codec: 'h264',
+      activeDisplayIndex: 0, displays: [{ index: 0 }], capabilities: ['video.rate'],
+    }));
+    for (const [kind, seq, payload] of [['config', 1, avcConfig], ['key', 2, Uint8Array.of(1)]]) {
+      await line.video.write(kit.encodeRemoteDesktopVideoFrame({
+        kind, seq, payload, displayIndex: 0, width: 640, height: 480, timestampUs: seq * 1000,
+        cursorIncluded: false, hardwareEncoded: true,
+      }));
+    }
+    await setImmediate();
+    assert.equal(stage.info.phase, 'live');
+    return line;
+  }
+
+  function visibility(foreground, locked = false) {
+    stage.foreground = foreground;
+    stage.security.locked = locked;
+    stage.checkVisibility();
+    t.mock.timers.tick(1);
+    t.mock.timers.tick(1);
+  }
+  return { stage, lines, network, picture, visibility, sink: () => clientOpen.mock.calls.at(-1).arguments[2] };
+}
+
+test('the route reports RTP only while media supplies pictures, then returns to the existing route', async t => {
+  const f = desktop(t);
+  await f.picture();
+  const direct = f.stage.route();
+  assert.ok(direct && direct !== 'RTP');
+  const sink = f.sink();
+  assert.equal(typeof sink.media.create, 'function');
+  assert.equal(sink.media.metered(), false);
+  f.network.cost = 'metered';
+  assert.equal(sink.media.metered(), true);
+  sink.onMedia(true);
+  assert.equal(f.stage.info.media, true);
+  assert.equal(f.stage.route(), 'RTP');
+  sink.onMedia(false);
+  assert.equal(f.stage.info.media, false);
+  assert.equal(f.stage.route(), direct);
+});
+
+test('background closes the viewer, foreground opens video first and rechecks the cost for auto quality', async t => {
+  const f = desktop(t);
+  const first = await f.picture();
+  assert.ok(!('maxBitrateBps' in first.meta));
+  const old = f.sink();
+  old.onMedia(true);
+  f.visibility(false);
+  assert.equal(f.stage.info.phase, 'stopped');
+  assert.equal(first.phone.activeCount, 0);
+  assert.equal(f.stage.info.media, false);
+  f.network.cost = 'metered';
+  f.visibility(true);
+  const next = await f.picture();
+  assert.equal(f.lines.length, 2);
+  assert.notEqual(first.meta.viewerId, next.meta.viewerId);
+  assert.equal(next.meta.maxBitrateBps, 4000000);
+  old.onMedia(true);
+  assert.equal(f.stage.info.media, false);
+  assert.notEqual(f.stage.route(), 'RTP');
+  f.sink().onMedia(true);
+  assert.equal(f.stage.route(), 'RTP');
+});
+
+test('app lock closes both streams and requires explicit reopening, manual qualities remain uncapped', async t => {
+  const f = desktop(t, 'metered');
+  let line = await f.picture();
+  assert.equal(line.meta.maxBitrateBps, 4000000);
+  for (const quality of ['crisp', 'native']) {
+    f.stage.viewer.setQuality(quality);
+    f.sink().onMedia(true);
+    const count = f.lines.length;
+    f.visibility(true, true);
+    assert.equal(f.stage.info.phase, 'stopped');
+    assert.equal(f.stage.info.media, false);
+    assert.equal(line.phone.activeCount, 0);
+    f.visibility(true);
+    await setImmediate();
+    assert.equal(f.lines.length, count, 'unlock must not reopen a private screen');
+    f.stage.choices.reopen();
+    line = await f.picture();
+    assert.equal(f.lines.length, count + 1);
+    assert.equal(f.stage.info.quality, quality);
+    assert.ok(!('maxBitrateBps' in line.meta));
+    assert.equal(f.stage.info.media, false);
+  }
+});

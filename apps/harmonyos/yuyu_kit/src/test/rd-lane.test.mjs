@@ -89,6 +89,27 @@ async function until(predicate) {
   assert.fail('Timed out waiting for a data lane message');
 }
 
+test('only this authenticated data welcome enables desktop media on direct and punched paths', async t => {
+  for (const route of ['direct', 'p2p']) {
+    const { options, socket } = await fixture();
+    let response = welcome;
+    if (route === 'direct') {
+      options.host.addresses = [address('one.invalid')];
+      options.dialer.dialDirect = () => socket('rd', response);
+    } else options.openPeer = () => socket('rd', response);
+    for (const advertised of [true, false]) {
+      options.controlFeatures = ['data-lane', 'p2p-data'];
+      if (!advertised) options.controlFeatures.push('remote-desktop-media');
+      response = advertised ? { ...welcome, features: ['data-lane', 'remote-desktop-media'] } : welcome;
+      const lane = await ClientDataLane.dial(options);
+      t.after(() => lane.close());
+      assert.equal(lane.route, route);
+      assert.equal(lane.supportsMedia, advertised);
+      lane.close();
+    }
+  }
+});
+
 async function desktopLane(t, route = 'direct') {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100000 });
   const { options, socket, opened } = await fixture();

@@ -8,6 +8,8 @@ import type { DataLaneOptions } from './ClientDataLane';
 import { DATA_LANE_FEATURE, LaneRequestError } from './DataLane';
 import { ViewerPathLost } from './ViewerDial';
 import type { MuxStream } from './StreamMux';
+import { RemoteDesktopMedia } from './RemoteDesktopMedia';
+import type { DesktopMediaOptions } from './DesktopMediaLine';
 import { RemoteDesktopAudioLane } from './RemoteDesktopAudioLane';
 import type { DesktopAudioSink } from './RemoteDesktopAudioLane';
 import {
@@ -104,6 +106,8 @@ export class RemoteDesktopDisplayTarget {
 }
 
 export interface RemoteDesktopSink {
+  media?: DesktopMediaOptions;
+  onMedia?: (active: boolean) => void;
   trace?: ViewerTrace;
   language?: string;
   consent?: (node: string) => Promise<boolean>;
@@ -258,6 +262,7 @@ export class RemoteDesktopBinarySession {
   private readonly controlDecoder = new RemoteDesktopControlDecoder();
   private readonly videoDecoder = new RemoteDesktopVideoStreamDecoder();
   private readonly audio: RemoteDesktopAudioLane;
+  private readonly media?: RemoteDesktopMedia;
   private offersAudio = false;
   private gate = new RemoteDesktopFrameGate();
   private readonly acks = new RemoteDesktopReceiveAckScheduler();
@@ -274,6 +279,18 @@ export class RemoteDesktopBinarySession {
     this.lane = lane;
     this.sink = sink;
     this.audio = new RemoteDesktopAudioLane(lane, viewerId);
+    if (sink.media && lane.supportsMedia && (lane.route === 'direct' || lane.route === 'p2p')) {
+      this.media = new RemoteDesktopMedia(lane, viewerId, sink.media, {
+        now: () => sink.nowUs() / 1000,
+        ping: id => this.enqueue({ type: 'session.ping', id, sentAtMs: 0 }),
+        cursor: message => sink.onControl(message),
+        show: packet => this.present(packet),
+        changed: active => {
+          this.acks.reset();
+          if (!this.ended) sink.onMedia?.(active);
+        },
+      });
+    }
   }
 
   get closed(): boolean { return this.ended; }
@@ -356,13 +373,20 @@ export class RemoteDesktopBinarySession {
       if (signal?.aborted) throw new DataLaneCancelled();
       const viewerId = this.viewerId;
       const pluginId = REMOTE_DESKTOP_PLUGIN_ID;
+      const controlMeta: DesktopEvent = { ...params, viewerId, clipboard: true };
+      if (this.media) controlMeta.media = true;
       const control = await this.lane.openStream({ kind: 'plugin', pluginId, channel: 'rd/control' },
-        { initWindow: 256 * 1024, meta: { ...params, viewerId, clipboard: true } });
+        { initWindow: 256 * 1024, meta: controlMeta });
       this.sink.trace?.mark('control');
       this.control = control;
       this.watch(control, bytes => this.receiveControl(bytes));
+      const videoMeta: DesktopEvent = { viewerId };
+      if (this.media) {
+        videoMeta.media = true;
+        if ((params.quality ?? 'auto') === 'auto' && this.sink.media?.metered?.()) videoMeta.maxBitrateBps = 4000000;
+      }
       const video = await this.lane.openStream({ kind: 'plugin', pluginId, channel: 'rd/video' },
-        { initWindow: 1024 * 1024, meta: { viewerId } });
+        { initWindow: 1024 * 1024, meta: videoMeta });
       this.sink.trace?.mark('video');
       if (this.closed) throw new Error('Desktop closed during setup');
       return video;
@@ -400,8 +424,12 @@ export class RemoteDesktopBinarySession {
       if (type === 'session.ready' || type === 'displays.changed') {
         const index = message.activeDisplayIndex;
         if (!displayIndex(index)) throw new Error('Invalid desktop display');
-        if (this.display.report(index, message.displays)) this.gate.lost(false);
+        if (this.display.report(index, message.displays)) {
+          this.media?.reset();
+          this.gate.lost(false);
+        }
       }
+      if (this.media && !this.media.control(message)) continue;
       if (type === 'session.ready' || type === 'mode.changed') {
         if (type === 'session.ready') {
           this.offersAudio = Array.isArray(message.capabilities) && message.capabilities.includes('audio.listen');
@@ -438,7 +466,7 @@ export class RemoteDesktopBinarySession {
 
   private send(message: Record<string, unknown>): Promise<void> {
     if (!this.control || this.ended) return Promise.reject(new Error('Desktop session closed'));
-    return this.control.write(encodeRemoteDesktopControlMessage(message));
+    return this.control.write(encodeRemoteDesktopControlMessage(this.media?.take(message) ?? message));
   }
 
   private enqueue(message: Record<string, unknown>): void {
@@ -457,17 +485,25 @@ export class RemoteDesktopBinarySession {
       const now = this.sink.nowUs();
       if (!Number.isSafeInteger(now) || now < 0) throw new Error('Invalid receiver clock');
       this.previousUs = Math.max(now, this.previousUs);
-      this.sendAcks(this.acks.onPacketReceived(packet.seq, this.previousUs,
-        REMOTE_DESKTOP_VIDEO_HEADER_BYTES + packet.payload.length, this.sink.decoderQueueDepth()));
-      if (!this.display.accepts(packet.displayIndex)) continue;
-      if (packet.kind === 'config' && !parseAvcConfiguration(packet.payload)) {
-        this.gate.lost(false);
-        this.requestRecovery();
-      } else if (this.gate.admit(packet.kind) === 'skip') {
-        this.requestRecovery();
-      } else {
-        this.sink.onVideo(packet);
+      if (!this.media?.active) {
+        this.sendAcks(this.acks.onPacketReceived(packet.seq, this.previousUs,
+          REMOTE_DESKTOP_VIDEO_HEADER_BYTES + packet.payload.length, this.sink.decoderQueueDepth()));
       }
+      if (this.media) this.media.video(packet);
+      else this.present(packet);
+    }
+  }
+
+  private present(packet: RemoteDesktopVideoPacket): void {
+    if (this.ended || !this.display.accepts(packet.displayIndex)) return;
+    if (packet.kind === 'config' && !parseAvcConfiguration(packet.payload)) {
+      this.gate.lost(false);
+      this.requestRecovery();
+    } else if (this.gate.admit(packet.kind) === 'skip') {
+      this.requestRecovery();
+    } else {
+      this.sink.onVideo(packet);
+      if (packet.kind === 'key') this.media?.presented();
     }
   }
 
@@ -491,12 +527,16 @@ export class RemoteDesktopBinarySession {
   }
 
   displayStatus(displays: unknown): void {
-    if (this.display.replaced(displays)) this.gate.lost(false);
+    if (this.display.replaced(displays)) {
+      this.media?.reset();
+      this.gate.lost(false);
+    }
   }
 
   decoded(seq: number, decodeMs: number): void {
     this.decoderDrained();
-    if (!this.acks.deferredCount && Number.isFinite(decodeMs) && decodeMs >= 0) {
+    if (!this.acks.deferredCount && Number.isFinite(decodeMs) && decodeMs >= 0 &&
+      (!this.media || this.media.reportDecode())) {
       this.enqueue({ type: 'video.ack', seq, decodeMs });
     }
   }
@@ -533,6 +573,7 @@ export class RemoteDesktopBinarySession {
   async selectDisplay(index: number): Promise<void> {
     if (!displayIndex(index)) throw new RangeError('Invalid display');
     await this.releaseAll();
+    this.media?.reset();
     this.gate.lost(false);
     await this.send({ type: 'session.selectDisplay', displayIndex: index });
   }
@@ -542,19 +583,30 @@ export class RemoteDesktopBinarySession {
       await this.releaseAll();
       this.mode = 'view';
     }
+    this.media?.reset();
     await this.send({ type: 'session.setMode', mode });
   }
 
   setPrivacy(on: boolean): Promise<void> { return this.send({ type: 'session.setPrivacy', on }); }
-  takeOver(): Promise<void> { return this.send({ type: 'session.takeOver' }); }
-  setQuality(quality: RemoteDesktopQuality): Promise<void> { return this.send({ type: 'session.setQuality', quality }); }
+  takeOver(): Promise<void> {
+    this.media?.reset();
+    return this.send({ type: 'session.takeOver' });
+  }
+  setQuality(quality: RemoteDesktopQuality): Promise<void> {
+    this.media?.reset();
+    return this.send({ type: 'session.setQuality', quality });
+  }
   setLocalCursor(localCursor: boolean): Promise<void> { return this.send({ type: 'session.setLocalCursor', localCursor }); }
   ping(id: number): Promise<void> { return this.send({ type: 'session.ping', id, sentAtMs: this.sink.nowUs() / 1000 }); }
-  pause(paused: boolean): Promise<void> { return this.send({ type: 'video.pause', paused }); }
+  pause(paused: boolean): Promise<void> {
+    this.media?.pause(paused);
+    return this.send({ type: 'video.pause', paused });
+  }
 
   close(error?: Error, hasLine = false): void {
     if (this.ended) return;
     this.ended = true;
+    this.media?.close();
     this.audio.listen();
     this.unsubscribe?.();
     this.unsubscribe = undefined;

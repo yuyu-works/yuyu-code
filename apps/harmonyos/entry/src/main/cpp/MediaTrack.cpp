@@ -71,7 +71,12 @@ void MediaTrack::Run()
 {
     auto send = [this](std::vector<uint8_t> data) {
         auto packet = rtp_.Wrap(data, Now());
-        if (!packet.empty()) send_(packet);
+        // The C API returns an error for a broken track. A single congested
+        // datagram is already handled inside libdatachannel.
+        if (!packet.empty() && !send_(packet)) {
+            Stop();
+            deliver_("failed", {});
+        }
     };
     MediaReceiver receiver(send, [this](std::vector<uint8_t> picture) {
         deliver_("picture", std::move(picture));

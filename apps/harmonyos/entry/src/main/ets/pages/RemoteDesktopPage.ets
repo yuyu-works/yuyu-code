@@ -5,7 +5,7 @@ import { window } from '@kit.ArkUI';
 import { pasteboard, systemDateTime } from '@kit.BasicServicesKit';
 import { localizedRegionName, sameRdNode, hostMessage, hostMessageText, REMOTE_DESKTOP_PLUGIN_ID, RemoteDesktopStickyModifiers, yuyuShownName } from '@yuyu/kit';
 import type {
-  DesktopAudioError, DesktopEnd, DesktopEvent, InstalledYuyuPlugin, RemoteDesktopInputEvent, RemoteDesktopMouseButton, RemoteDesktopQuality,
+  DesktopMediaEvent, DesktopMediaPeer, DesktopAudioError, DesktopEnd, DesktopEvent, InstalledYuyuPlugin, RemoteDesktopInputEvent, RemoteDesktopMouseButton, RemoteDesktopQuality,
   RdNode, RelayPreference, RemoteDesktopVideoPacket, ViewerNetwork,
 } from '@yuyu/kit';
 import { RemoteDesktopCanvas } from '../components/RemoteDesktopCanvas';
@@ -18,7 +18,7 @@ import { TurnDots } from '../components/TurnDots';
 import { VoiceRecordingBar } from '../components/VoiceRecordingBar';
 import { YuyuIcon } from '../components/YuyuIcon';
 import {
-  APP_INACTIVE_PRIVACY_KEY, BOTTOM_INSET_KEY, HOST_FOREGROUND_KEY, MAIN_WINDOW_KEY, SIDE_INSET_KEY,
+  APP_INACTIVE_PRIVACY_KEY, BOTTOM_INSET_KEY, HOST_FOREGROUND_KEY, HOST_NETWORK_COST_KEY, MAIN_WINDOW_KEY, SIDE_INSET_KEY,
   STATUS_BAR_HIDDEN_KEY, TOP_INSET_KEY, WINDOW_HEIGHT_KEY, WINDOW_WIDTH_KEY,
 } from '../entryability/EntryAbility';
 import {
@@ -27,6 +27,7 @@ import {
 } from '../state/AppearancePrefs';
 import type { AppStore } from '../state/AppStore';
 import { backSteps } from '../state/BackSteps';
+import { createMediaPeer } from '../state/LibDataChannelPeerSystem';
 import { DesktopSound } from '../state/DesktopSound';
 import { hasPhoneScreen, readOrientation, writeOrientation } from '../state/MainWindow';
 import { emptyRelaySnapshot, relayRegions, RelayRegionSnapshot, RELAY_REGION_STATE_KEY } from '../state/RelayRegionStore';
@@ -277,6 +278,11 @@ struct DesktopStage {
     this.cursorShape = 'arrow';
     const output: DesktopOutput = {
       network: desktopNetwork(),
+      media: {
+        create: (receive: (event: DesktopMediaEvent) => void): DesktopMediaPeer =>
+          createMediaPeer(relayRegions.stunServers(), receive),
+        metered: (): boolean => AppStorage.get<string>(HOST_NETWORK_COST_KEY) === 'metered',
+      },
       audio: new DesktopSound((code: DesktopAudioError): void => {
         if (!this.visible || this.desktopOutput !== output) return;
         const copy = desktopControlsStrings(this.language);
@@ -759,6 +765,7 @@ struct DesktopStage {
   }
 
   private route(): string {
+    if (this.info.media) return 'RTP';
     if (this.info.route === 'p2p') return 'P2P';
     if (this.info.route === 'direct') return this.copy().direct;
     if (this.info.route === 'rdRelay') return this.copy().rdVia.replace('%s', () => this.info.nodeName);

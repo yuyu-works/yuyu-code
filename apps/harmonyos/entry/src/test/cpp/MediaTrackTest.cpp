@@ -70,5 +70,21 @@ int main()
     track.Stop();
     track.Join();
     assert(cursors == 1 && copies == 1);
+    // The C API reports a send error only when the track cannot send.
+    int failures = 0;
+    MediaTrack broken(8, 1, [](const std::vector<uint8_t>&) { return false; },
+        [&](const char* kind, std::vector<uint8_t>) {
+            assert(std::string(kind) == "failed");
+            std::lock_guard guard(lock);
+            ++failures;
+            received.notify_one();
+        });
+    broken.Open();
+    {
+        std::unique_lock guard(lock);
+        assert(received.wait_for(guard, std::chrono::seconds(2), [&] { return failures > 0; }));
+    }
+    broken.Join();
+    assert(failures == 1 && !broken.SendSide(&key, 1));
     assert(!track.SendSide(&key, 1));
 }

@@ -5,7 +5,7 @@ import {
   decodeBase64, pluginSupportsRemoteDesktopInputReleaseAll, RemoteDesktopDisplayTarget,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import type {
-  ViewerNetwork, DataLaneRoute, RdNode, RdSwitch, DesktopEnd, DesktopConnection, DesktopEvent, RemoteDesktopBinarySession, RemoteDesktopInputEvent,
+  DesktopMediaOptions, ViewerNetwork, DataLaneRoute, RdNode, RdSwitch, DesktopEnd, DesktopConnection, DesktopEvent, RemoteDesktopBinarySession, RemoteDesktopInputEvent,
   RemoteDesktopMode, RemoteDesktopMouseButton, RemoteDesktopOpenParams, RemoteDesktopQuality, RemoteDesktopVideoPacket,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import { RemoteDesktopPasteQueue } from './RemoteDesktopPasteQueue';
@@ -72,6 +72,7 @@ export class DesktopViewState {
   /** The computer has said whether it can share its desktop. */
   answered = false;
   route?: DataLaneRoute;
+  media = false;
   failure?: DataLaneFailure;
   control = false;
   screenLocked = false;
@@ -154,6 +155,7 @@ interface DisplaySleep {
 }
 
 export interface DesktopOutput {
+  media?: DesktopMediaOptions;
   audio?: DesktopAudioOutput;
   writeClipboard(text: string): Promise<void>;
   clipboardNotice(notice: DesktopClipboardNotice): void;
@@ -495,6 +497,12 @@ export class RemoteDesktopViewer {
         if (this.change && !this.change.sameSession()) { this.close('disconnected'); return; }
         const session = await client.open(options, params, {
           onControl: e => this.control(e), onVideo: packet => this.video(packet),
+          media: this.output.media,
+          onMedia: active => {
+            if (this.closed || this.state.media === active) return;
+            this.state.media = active;
+            this.publish();
+          },
           onRecoveryDelay: ms => this.retryPicture(ms),
           language: this.output.language, trace: this.trace,
           consent: name => this.approve(name),
@@ -1542,6 +1550,7 @@ export class RemoteDesktopViewer {
     this.earlyVideo = [];
     this.acks.reset();
     this.state.phase = 'stopped';
+    this.state.media = false;
     this.updateNotice('display_ready');
     this.state.previousNode = this.change?.previous;
     this.change = undefined;

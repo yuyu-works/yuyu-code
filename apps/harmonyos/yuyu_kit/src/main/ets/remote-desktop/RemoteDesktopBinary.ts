@@ -182,12 +182,13 @@ function videoPacket(header: DataView, payload: Uint8Array): RemoteDesktopVideoP
   };
 }
 
-export function decodeRemoteDesktopVideoFrame(bytes: Uint8Array): RemoteDesktopVideoPacket | null {
+export function decodeRemoteDesktopVideoFrame(bytes: Uint8Array, copyPayload: boolean = true): RemoteDesktopVideoPacket | null {
   if (bytes.length < REMOTE_DESKTOP_VIDEO_HEADER_BYTES) return null;
   const header = new DataView(bytes.buffer, bytes.byteOffset, REMOTE_DESKTOP_VIDEO_HEADER_BYTES);
   const length = header.getUint32(20);
   if (length !== bytes.length - REMOTE_DESKTOP_VIDEO_HEADER_BYTES || validateVideoHeader(header, length)) return null;
-  return videoPacket(header, new Uint8Array(bytes.subarray(REMOTE_DESKTOP_VIDEO_HEADER_BYTES)));
+  const payload = bytes.subarray(REMOTE_DESKTOP_VIDEO_HEADER_BYTES);
+  return videoPacket(header, copyPayload ? new Uint8Array(payload) : payload);
 }
 
 export class RemoteDesktopVideoStreamDecoder {
