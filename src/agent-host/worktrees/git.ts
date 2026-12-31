@@ -116,7 +116,9 @@ import {
 } from './task-folder'
 import {
   checkoutMarker,
+  finishMovedCheckout,
   interruptedRemoval,
+  isRetryableWorktreeRemoveError,
   planTaskRemoval,
   requireOriginalCheckout,
   requireTaskFolders,
@@ -148,9 +150,6 @@ const MERGE_CHECK_CACHE_SIZE = 4096
 const DEFAULT_REMOVE_RETRY_DELAYS_MS = [100, 200, 400, 800] as const
 /** Begins the name of the folder in the project's `.git` that a worktree's new entry is made with. */
 const STAND_IN = 'yuyu-relink-'
-const RETRYABLE_WORKTREE_REMOVE_RE =
-  /permission denied|resource busy|ebusy|directory not empty|failed to delete|unable to unlink|being used by another process/i
-
 interface TakenNames {
   local: Set<string>
   remote: string[]
@@ -204,13 +203,6 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
 
   const sleep = (ms: number): Promise<void> =>
     ms <= 0 ? Promise.resolve() : new Promise((resolve) => setTimeout(resolve, ms))
-
-  function isRetryableWorktreeRemoveError(result: ExecResult): boolean {
-    const text = `${result.stderr}\n${result.stdout}`
-    // 显式被 git worktree lock 锁定的工作树绝不重试或绕过。
-    if (/is locked/i.test(text)) return false
-    return RETRYABLE_WORKTREE_REMOVE_RE.test(text)
-  }
 
   async function resolveRepoRoot(targetPath: string): Promise<{
     canonicalPath: string
@@ -324,6 +316,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     options: RemoveWorktreeOptions,
     containerRoot?: string,
   ): Promise<void> {
+    const finishMoved = await finishMovedCheckout(worktreePath, options)
     for (let attempt = 0; ; attempt++) {
       const result = await runWorktreeRemove(repoPath, worktreePath, force, state, options)
       if (ok(result)) return
@@ -334,6 +327,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       // 若已不在 listWorktrees 中且目录仍在，改走安全残留目录清理（自带 EBUSY 重试）。
       if (!(await entryOf(repoPath, worktreePath))) {
         await dropEntry(repoPath, worktreePath, undefined, state)
+        if (finishMoved) return finishMoved()
         if (await isSafeLeftoverDir(repoPath, worktreePath, containerRoot)) {
           await local.recheck(state, true)
           requireWanted(options)
@@ -2214,6 +2208,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     purpose: 'display' | 'remove' = 'display',
     into?: readonly string[],
     id?: string,
+    confirmed = false,
   ): Promise<WorktreeInspection> {
     const folderThere = await isDirectory(worktreePath)
     const outOfReach = !folderThere && !(await isGoneForSure(worktreePath, container))
@@ -2236,7 +2231,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     const own = await entryOf(repoPath, worktreePath, purpose)
     const there = folderThere && own !== undefined
     if (purpose === 'remove' && there) {
-      await requireOriginalCheckout(worktreePath, branch, own.branch, platform, id)
+      await requireOriginalCheckout(worktreePath, branch, own.branch, platform, id, confirmed)
     }
     // 若 Git 登记已移除但 Kettu 托管目录仍残留在磁盘（例如先前 Windows EBUSY 半完成态），
     // 保持 exists: true 以便用户看见并重试清理残留目录。
@@ -2353,8 +2348,9 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     projectPath: string,
     record: WorktreeRecord & { [parallelTargets]?: readonly string[] },
     deliveredInto?: string,
-    purpose: 'display' | 'remove' = 'display',
+    options?: RemoveWorktreeOptions,
   ): Promise<WorktreeInspection> {
+    const purpose = options ? 'remove' : 'display'
     const container = await containerOf(projectPath, record)
     if (!record.repositories || record.repositories.length === 0) {
       return inspectOne(
@@ -2370,6 +2366,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         purpose,
         record[parallelTargets],
         record.localFilesId,
+        options?.confirmed,
       )
     }
     const containerThere = await isDirectory(record.path)
@@ -2572,7 +2569,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     options: RemoveWorktreeOptions,
   ): Promise<RemoveWorktreeResult> {
     const { expected } = options
-    const state = await inspect(projectPath, record, options.deliveredInto, 'remove')
+    const state = await inspect(projectPath, record, options.deliveredInto, options)
     if (state.outOfReach) throw worktreeOutOfReach(p.dirname(record.path))
     const held = options.onlySettled
       ? worktreeUnsettled(state, options.finishLeftover)

@@ -491,6 +491,43 @@ describe('work a worktree holds', { timeout: 60_000 }, () => {
     await expect(lstat(record.path)).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
+  it('checks the back pointer before removing a moved legacy checkout', async () => {
+    const record = await create('legacy')
+    delete record.localFilesId
+    const moved = path.join(dir, 'elsewhere')
+    await rename(record.path, moved)
+    await symlink(moved, record.path, 'junction')
+    const expected = await worktrees.inspect(project, record)
+    await worktrees.remove(project, record, { branch: 'keep', expected, confirmed: true })
+    expect(await isThere(moved)).toBe(false)
+    await expect(lstat(record.path)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('requires confirmation even when a link still leads to the original checkout', async () => {
+    const record = await create('moved')
+    const moved = path.join(dir, 'elsewhere')
+    await rename(record.path, moved)
+    await symlink(moved, record.path, 'junction')
+    const expected = await worktrees.inspect(project, record)
+    await expect(
+      worktrees.remove(project, record, { branch: 'keep', expected }),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    expect(await isThere(path.join(moved, 'a.txt'))).toBe(true)
+  })
+
+  it('never follows a link to another checkout even with confirmation', async () => {
+    const record = await create('moved')
+    const other = await create('personal')
+    git(project, 'worktree', 'remove', record.path)
+    await symlink(other.path, record.path, 'junction')
+    const expected = await worktrees.inspect(project, record)
+    await expect(
+      worktrees.remove(project, record, { branch: 'keep', expected, confirmed: true }),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    expect(await isThere(path.join(other.path, 'a.txt'))).toBe(true)
+    expect((await lstat(record.path)).isSymbolicLink()).toBe(true)
+  })
+
   it('never removes the project through a link to it (#10650)', async () => {
     const own = await create('project itself')
     const link = path.join(dir, 'link')

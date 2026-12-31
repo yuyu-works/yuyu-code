@@ -1,4 +1,4 @@
-import { lstat, realpath, writeFile } from 'node:fs/promises'
+import { lstat, readFile, realpath, rmdir, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type {
   WorktreeKeptRepository,
@@ -7,12 +7,34 @@ import type {
   WorktreeSavedCommits,
 } from '@shared/git'
 import type { Platform } from '@shared/platform'
+import type { ExecResult } from '../git/exec'
 import { HostError } from '../errors'
 import { t } from '../i18n'
 import { folderName, isInside, pathKey, samePath } from '../paths'
 import type { RemoveWorktreeOptions, RemoveWorktreeResult } from './api'
 import { verifyWorktreeDotGit } from './checkout-env'
 import { readRefLog } from './ref-log'
+
+const RETRYABLE_WORKTREE_REMOVE_RE =
+  /permission denied|resource busy|ebusy|directory not empty|failed to delete|unable to unlink|being used by another process/i
+
+export function isRetryableWorktreeRemoveError(result: ExecResult): boolean {
+  const text = result.stderr + '\n' + result.stdout
+  return !/is locked/i.test(text) && RETRYABLE_WORKTREE_REMOVE_RE.test(text)
+}
+
+/** Git can empty the original checkout but fail to remove the link left in its place. */
+export async function finishMovedCheckout(folder: string, options: RemoveWorktreeOptions) {
+  if (!options.confirmed || !(await lstat(folder)).isSymbolicLink()) return
+  const target = await realpath(folder)
+  return async () => {
+    if ((await realpath(folder)) !== target || !(await lstat(folder)).isSymbolicLink()) {
+      throw new HostError('conflict', t('worktree.changedSinceInspected'))
+    }
+    await rmdir(target)
+    await unlink(folder)
+  }
+}
 
 export function requireWanted(options?: RemoveWorktreeOptions): void {
   if (options?.stillWanted?.() === false) {
@@ -54,10 +76,12 @@ export async function requireOriginalCheckout(
   current: string | null,
   platform: Platform,
   id?: string,
+  confirmed = false,
 ): Promise<void> {
-  if ((await lstat(folder)).isDirectory()) {
+  const info = await lstat(folder)
+  if (info.isDirectory() || (confirmed && info.isSymbolicLink())) {
     const name = marker(id)
-    if (!name && current === branch) return
+    if (!name && current === branch && info.isDirectory()) return
     const linked = await verifyWorktreeDotGit(folder, platform)
     if (linked.ok) {
       const p = platform === 'win32' ? path.win32 : path.posix
@@ -65,6 +89,13 @@ export async function requireOriginalCheckout(
         const file = await lstat(p.join(linked.gitDir, name)).catch(() => null)
         if (file?.isFile()) return
         throw new HostError('conflict', t('worktree.notOfProject'))
+      }
+      if (info.isSymbolicLink()) {
+        const back = await readFile(p.join(linked.gitDir, 'gitdir'), 'utf8').catch(() => '')
+        if (!samePath(p.resolve(linked.gitDir, back.trim()), p.join(folder, '.git'), platform)) {
+          throw new HostError('conflict', t('worktree.notOfProject'))
+        }
+        if (current === branch) return
       }
       const moves = await readRefLog(p.join(linked.gitDir, 'logs', 'HEAD'))
       if (moves?.some((move) => move.why.startsWith(`checkout: moving from ${branch} to `))) return
