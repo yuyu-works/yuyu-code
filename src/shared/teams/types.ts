@@ -526,6 +526,14 @@ export interface CreateProjectInput {
   confirmedGroups?: Array<{ index: number; value: string }>
 }
 
+export interface CreateProjectResult {
+  projectId: string
+  /** A retry found a project created with earlier text or a different recovery choice. */
+  previous?: true
+  /** This recovery code was not used for the project that was found. */
+  unusedCode?: true
+}
+
 export interface UpdateProjectMetadataInput {
   teamId: string
   projectId: string
@@ -636,6 +644,8 @@ export interface TeamFormScope {
 export interface TeamFormRequest extends TeamFormScope {
   /** Omitted to read. A discard compares against the submitted values before removing them. */
   values?: TeamFormFields
+  /** Merge only these fields when another window has saved a draft. Omit for a full write. */
+  changed?: Array<keyof TeamFormFields>
   discard?: boolean
 }
 
@@ -753,7 +763,7 @@ export interface TeamsApi {
   replayRestoreHistory(teamId: string): Promise<TeamActionResult<TeamRestoreReport>>
   /** Available in the desktop app only. */
   leave?(input: LeaveMembershipInput): Promise<LeaveMembershipResult>
-  createProject(input: CreateProjectInput): Promise<TeamActionResult<{ projectId: string }>>
+  createProject(input: CreateProjectInput): Promise<TeamActionResult<CreateProjectResult>>
   /** Only the desktop app can publish project details. */
   updateProjectMetadata?(input: UpdateProjectMetadataInput): Promise<TeamActionResult<void>>
   setProjectMemberRole(params: {

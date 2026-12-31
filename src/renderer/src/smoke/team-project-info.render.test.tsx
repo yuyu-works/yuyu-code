@@ -1,7 +1,14 @@
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { TeamsApi, TeamsSnapshot } from '@shared/teams'
+import type {
+  TeamFormFields,
+  TeamFormRequest,
+  TeamRole,
+  TeamsApi,
+  TeamsSnapshot,
+} from '@shared/teams'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
+import { inboxUndoQueue } from '@renderer/features/inbox/inbox-store'
 import TeamProjectPage from '@renderer/features/team/team-project-page'
 import TeamResourcesPage from '@renderer/features/team/team-resources-page'
 import { applyLanguage } from '@renderer/lib/i18n'
@@ -20,6 +27,7 @@ const info = { teamId: 'team', projectId: 'project', name: 'Atlas', description:
 
 afterEach(() => {
   cleanup()
+  inboxUndoQueue.clearForTest()
   useTeamsStore.setState(initial)
   Object.defineProperty(window, 'kettu', { configurable: true, value: kettu })
 })
@@ -29,10 +37,11 @@ async function openPage(
   scope?: string | null,
   role = 'lead',
   missingPreJoinKeys = false,
+  app = kettu?.app,
 ) {
   await applyLanguage('en')
   seedStores()
-  Object.defineProperty(window, 'kettu', { configurable: true, value: { ...kettu, teams } })
+  Object.defineProperty(window, 'kettu', { configurable: true, value: { ...kettu, teams, app } })
   const lockState = { level: 'none' }
   const team = {
     summary: {
@@ -79,6 +88,176 @@ async function openPage(
     </TooltipProvider>,
   )
 }
+
+function showSharedResource(myRole: TeamRole, deviceNotAllowed = false) {
+  const snapshot = useTeamsStore.getState().snapshot!
+  const team = snapshot.byTeamId.team!
+  const resource = { ...team.resources[0]!, withdrawn: null, body: 'Original' }
+  const summary = {
+    ...team.summary,
+    myRole,
+    deviceNotAllowed,
+    connection: deviceNotAllowed ? ('partial' as const) : team.summary.connection,
+  }
+  act(() => {
+    useTeamsStore.setState({
+      snapshot: { ...snapshot, byTeamId: { team: { ...team, summary, resources: [resource] } } },
+    })
+  })
+}
+
+it.each(['member', 'lead'])('hides team edits from an ordinary project %s', async (role) => {
+  const view = await openPage({}, 'project', role)
+  showSharedResource('member')
+  expect(view.getByRole('button', { name: 'Preview' })).toBeTruthy()
+  expect(view.queryByRole('button', { name: 'Edit' })).toBeNull()
+  expect(view.queryByRole('button', { name: 'Withdraw…' })).toBeNull()
+})
+
+it('hides resource editing when the server refuses the device', async () => {
+  const view = await openPage({}, 'project', 'lead')
+  showSharedResource('owner', true)
+  expect(view.queryByRole('button', { name: 'Edit' })).toBeNull()
+  expect(view.queryByRole('button', { name: 'Publish…' })).toBeNull()
+})
+
+it('closes a team withdrawal when an admin becomes a regular team member', async () => {
+  const view = await openPage({}, 'project', 'lead')
+  showSharedResource('admin')
+  fireEvent.click(view.getByRole('button', { name: 'Withdraw…' }))
+  expect(view.getByRole('button', { name: 'Withdraw version' })).toBeTruthy()
+  showSharedResource('member')
+  expect(view.queryByRole('button', { name: 'Withdraw version' })).toBeNull()
+})
+
+it.each([
+  ['admin', 'member'],
+  ['admin', 'lead'],
+  ['owner', 'member'],
+  ['owner', 'lead'],
+] as const)(
+  'keeps a shared resource in team scope for a team %s and project %s',
+  async (teamRole, role) => {
+    const formDraft = vi.fn<NonNullable<TeamsApi['formDraft']>>().mockResolvedValue(null)
+    const publishResourceVersion = vi.fn().mockResolvedValue({ ok: false, code: 'network' })
+    const view = await openPage({ formDraft, publishResourceVersion }, 'project', role)
+    showSharedResource(teamRole)
+    fireEvent.click(view.getByRole('button', { name: 'Edit' }))
+    await settle()
+    expect(formDraft.mock.calls[0]?.[0].resourceId).toBe('guide')
+    expect(formDraft.mock.calls[0]?.[0].projectId).toBeUndefined()
+    fireEvent.change(view.getByRole('textbox', { name: 'Content' }), {
+      target: { value: 'Updated' },
+    })
+    fireEvent.click(view.getByRole('button', { name: 'Publish' }))
+    await settle()
+    expect(publishResourceVersion).toHaveBeenCalledWith(
+      expect.objectContaining({ scope: 'team', resourceId: 'guide', body: 'Updated' }),
+    )
+  },
+)
+
+it('keeps saved fields when typing before the draft arrives and leaving', async () => {
+  const read = Promise.withResolvers<TeamFormFields>()
+  const formDraft = vi.fn((input: TeamFormRequest) =>
+    input.values ? Promise.resolve(null) : read.promise,
+  )
+  const view = await openPage({ formDraft }, null)
+  fireEvent.click(view.getByText('Publish…'))
+  fireEvent.change(view.getByLabelText('Resource name'), { target: { value: 'New name' } })
+  view.unmount()
+  const saved = { name: 'Old', kind: 'prompt' as const, body: 'Saved work', summary: 'Outline' }
+  read.resolve(saved)
+  await settle()
+  expect(formDraft).toHaveBeenLastCalledWith(
+    expect.objectContaining({ values: { ...saved, name: 'New name' }, changed: ['name'] }),
+  )
+})
+
+it('only sends the fields edited since the previous draft save as changes', async () => {
+  const formDraft = vi.fn<NonNullable<TeamsApi['formDraft']>>().mockResolvedValue(null)
+  const view = await openPage({ formDraft }, null)
+  fireEvent.click(view.getByText('Publish…'))
+  await settle()
+  fireEvent.change(view.getByRole('textbox', { name: 'Content' }), {
+    target: { value: 'My draft' },
+  })
+  window.dispatchEvent(new Event('pagehide'))
+  await settle()
+  expect(formDraft).toHaveBeenLastCalledWith(expect.objectContaining({ changed: ['body'] }))
+  fireEvent.change(view.getByLabelText('Resource name'), { target: { value: 'Revised' } })
+  view.unmount()
+  await settle()
+  expect(formDraft).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      values: expect.objectContaining({ body: 'My draft', name: 'Revised' }),
+      changed: ['name'],
+    }),
+  )
+})
+
+it('reads a reopened form only after its previous save has settled', async () => {
+  const write = Promise.withResolvers<null>()
+  let saved: TeamFormFields | null = null
+  const formDraft = vi.fn(async ({ values }: TeamFormRequest) => {
+    if (!values) return saved
+    await write.promise
+    saved = values
+    return null
+  })
+  const first = await openPage({ formDraft }, null)
+  fireEvent.click(first.getByText('Publish…'))
+  await settle()
+  fireEvent.change(first.getByLabelText('Resource name'), { target: { value: 'My draft' } })
+  first.unmount()
+  const second = await openPage({ formDraft }, null)
+  fireEvent.click(second.getByText('Publish…'))
+  await settle()
+  expect(formDraft).toHaveBeenCalledTimes(2)
+  write.resolve(null)
+  await settle()
+  expect(second.getByDisplayValue('My draft')).toBeTruthy()
+})
+
+it('flushes team edits before shutdown and waits until the write settles', async () => {
+  const write = Promise.withResolvers<null>()
+  const formDraft = vi.fn((input: TeamFormRequest) =>
+    input.values ? write.promise : Promise.resolve(null),
+  )
+  const setPendingFlush = vi.fn()
+  const onBeforeQuitFlush = vi.fn<NonNullable<typeof kettu.app.onBeforeQuitFlush>>(() => () => {})
+  const view = await openPage({ formDraft }, null, 'lead', false, {
+    ...kettu.app,
+    setPendingFlush,
+    onBeforeQuitFlush,
+  })
+  fireEvent.click(view.getByText('Publish…'))
+  await settle()
+  fireEvent.change(view.getByRole('textbox', { name: 'Content' }), {
+    target: { value: 'Last edit' },
+  })
+  expect(setPendingFlush).toHaveBeenLastCalledWith(true)
+  inboxUndoQueue.schedule({
+    id: 'reply',
+    meta: { commitId: 'reply', senderKey: 'sender', kind: 'done', label: 'Reply' },
+    onUndo: vi.fn(),
+    onError: vi.fn(),
+    commit: async () => {},
+  })
+  expect(onBeforeQuitFlush).toHaveBeenCalledTimes(2)
+  const finished = vi.fn()
+  const closing = Promise.all(onBeforeQuitFlush.mock.calls.map(([flush]) => flush())).then(finished)
+  await settle()
+  expect(inboxUndoQueue.hasPendingWork).toBe(false)
+  expect(setPendingFlush).toHaveBeenCalledTimes(1)
+  expect(formDraft).toHaveBeenLastCalledWith(
+    expect.objectContaining({ values: expect.objectContaining({ body: 'Last edit' }) }),
+  )
+  expect(finished).not.toHaveBeenCalled()
+  write.resolve(null)
+  await closing
+  expect(setPendingFlush).toHaveBeenLastCalledWith(false)
+})
 
 it.each([true, false])(
   'explains which earlier project content the new code can open (joined later: %s)',

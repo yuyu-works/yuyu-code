@@ -47,6 +47,31 @@ it('keeps creation and publishing drafts private to the account and clears only 
   expect(requests).toHaveLength(before)
 })
 
+it('keeps independent edits from windows that opened the same draft', async () => {
+  const { owner, teams, teamId } = await approvedDesktop()
+  const draft = (input: unknown) => teams.formDraft(parseTeamFormRequest(input))
+  const scope = {
+    form: 'resource',
+    instanceId: owner.instanceId,
+    myAccountId: owner.accountId,
+    teamId,
+  }
+  const initial = { name: 'Guide', kind: 'prompt', body: 'Before', summary: 'First' }
+  const first = { ...initial, body: 'New text' }
+  const second = { ...initial, name: 'Handbook' }
+  // Both editors started with the published version, before there was a draft.
+  await Promise.all([
+    draft({ ...scope, values: first, changed: ['body'] }),
+    draft({ ...scope, values: second, changed: ['name'] }),
+  ])
+  expect(await draft(scope)).toEqual({ ...first, name: second.name })
+  await draft({ ...scope, values: { ...first, summary: '' }, changed: ['summary'] })
+  await draft({ ...scope, values: second, discard: true })
+  expect(await draft(scope)).toEqual({ ...first, name: second.name, summary: '' })
+  await draft({ ...scope, values: { ...first, body: 'YPRK-TEST' }, changed: ['body'] })
+  expect(await draft(scope)).toEqual({ ...first, name: second.name, summary: '' })
+})
+
 it('rejects malformed scope IDs and never stores credentials pasted into a normal field', async () => {
   const { teams, owner, teamId } = await approvedDesktop()
   const draft = (input: unknown) => teams.formDraft(parseTeamFormRequest(input))
@@ -57,6 +82,10 @@ it('rejects malformed scope IDs and never stores credentials pasted into a norma
     teamId,
   }
   expect(() => parseTeamFormRequest({ ...scope, resourceId: '../x' })).toThrow()
+  const values = { kind: 'skill', name: 'Text', body: 'Example' }
+  for (const changed of ['body', [], ['description'], ['recoveryDraftToken'], ['__proto__']]) {
+    expect(() => parseTeamFormRequest({ ...scope, values, changed })).toThrow()
+  }
   for (const body of [
     'YTRK-TEST',
     'YPRK-TEST',
@@ -65,7 +94,7 @@ it('rejects malformed scope IDs and never stores credentials pasted into a norma
     'https://example.com/join#abcdefghijklmnop',
     'a'.repeat(43),
   ]) {
-    await draft({ ...scope, values: { kind: 'skill', name: 'Text', body } })
+    await draft({ ...scope, values: { ...values, body } })
     expect(await draft(scope)).toBeNull()
   }
 })

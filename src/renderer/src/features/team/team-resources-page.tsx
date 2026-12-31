@@ -84,8 +84,20 @@ function Resources({
   const [source, setSource] = useState<DecryptedResourceVersion | null>()
   const composing = source !== undefined
   const editingResourceId = source?.resourceId
+  const writable =
+    detail?.summary.myDeviceStatus === 'approved' &&
+    !detail.summary.deviceNotAllowed &&
+    !detail.summary.removedInfo &&
+    detail.summary.connection !== 'signed-out'
+  const isTeamManager =
+    writable && (detail.summary.myRole === 'owner' || detail.summary.myRole === 'admin')
+  const selectedProject = selectedProjectId
+    ? (detail?.projects.find((p) => p.projectId === selectedProjectId) ?? null)
+    : null
+  const isProjectLead = writable && selectedProject?.myRole === 'lead'
+  const canPublishInScope = selectedProjectId ? isProjectLead : isTeamManager
   const draft = useTeamDraft(
-    composing && !isWebShrinkOnly && detail?.summary.myDeviceStatus === 'approved'
+    composing && !isWebShrinkOnly && detail && canPublishInScope
       ? {
           form: 'resource',
           instanceId: detail.summary.instanceId,
@@ -177,13 +189,6 @@ function Resources({
     )
   }
 
-  const isTeamManager = detail.summary.myRole === 'owner' || detail.summary.myRole === 'admin'
-  const selectedProject = selectedProjectId
-    ? (detail.projects.find((p) => p.projectId === selectedProjectId) ?? null)
-    : null
-  const isProjectLead = selectedProject?.myRole === 'lead'
-  // A project's resources are its leads' to publish and use; those of the team are its managers'.
-  const canPublishInScope = selectedProjectId ? isProjectLead : isTeamManager
   const canManageProjectActivation = isProjectLead
   const hasSecurityStopped = detail.resources.some((r) => r.withdrawn?.mode === 'security-stop')
   const hasChainMarked =
@@ -220,6 +225,7 @@ function Resources({
   const hasNul = body.includes('\0')
   const canSubmitPublish =
     canPublishInScope &&
+    !draft.loading &&
     !blocked &&
     name.trim().length > 0 &&
     body.trim().length > 0 &&
@@ -329,7 +335,7 @@ function Resources({
 
   const handleWithdraw = async () => {
     const api = window.kettu?.teams
-    if (!api || !withdrawing) return
+    if (!api || !withdrawing || !canManageResourceItem(withdrawing)) return
     setBusy(`withdraw:${withdrawing.resourceId}`)
     setError(null)
     try {
@@ -362,6 +368,12 @@ function Resources({
 
   /** Opens the form, for a new version of `resource` or for a new resource. */
   const compose = (resource: DecryptedResourceVersion | null) => {
+    // A team resource shown inside a project still belongs to the team.
+    if (resource?.scope === 'team' && selectedProjectId) {
+      setSelectedProjectId(null)
+      setInspecting(null)
+      setWithdrawing(null)
+    }
     setEditorTab('edit')
     setSource(resource)
   }
@@ -840,7 +852,8 @@ function Resources({
                       </div>
                     </div>
                   )}
-                {withdrawing?.scope === res.scope &&
+                {canEditOrWithdraw &&
+                  withdrawing?.scope === res.scope &&
                   withdrawing.resourceId === res.resourceId &&
                   withdrawing.version === res.version &&
                   withdrawForm}

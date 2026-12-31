@@ -151,6 +151,20 @@ export function parseTeamFormRequest(raw: unknown): TeamFormRequest {
   if (form !== 'team' && form !== 'project' && form !== 'resource') {
     throw new TypeError('Invalid team form')
   }
+  const values = input.values === undefined ? undefined : parseTeamFormFields(form, input.values)
+  const discard = parseOptionalBooleanField(input.discard, 'discard')
+  const { changed } = input
+  if (
+    changed !== undefined &&
+    (!values ||
+      discard ||
+      !Array.isArray(changed) ||
+      !changed.length ||
+      changed.length > Object.keys(values).length ||
+      changed.some((key) => typeof key !== 'string' || !Object.hasOwn(values, key)))
+  ) {
+    throw new TypeError('Invalid team draft fields')
+  }
   return {
     form,
     instanceId: parseStringField(input.instanceId, 'instanceId', 128),
@@ -160,8 +174,9 @@ export function parseTeamFormRequest(raw: unknown): TeamFormRequest {
       form === 'resource' ? parseOptionalUuidField(input.projectId, 'projectId') : undefined,
     resourceId:
       form === 'resource' ? parseOptionalUuidField(input.resourceId, 'resourceId') : undefined,
-    values: input.values === undefined ? undefined : parseTeamFormFields(form, input.values),
-    discard: parseOptionalBooleanField(input.discard, 'discard'),
+    values,
+    changed,
+    discard,
   }
 }
 
