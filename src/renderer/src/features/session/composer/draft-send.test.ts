@@ -1738,6 +1738,40 @@ describe('sendOnce retry receipt checking', () => {
     expect(draft).toBe('')
   })
 
+  it('keeps a receipt that arrives before a same-id retry times out', async () => {
+    const { sendOnce, pendingSendRoute } = await import('@renderer/lib/send-once')
+    const retry = Promise.withResolvers<void>()
+    const onArrived = vi.fn()
+    const send = vi.fn((_id: string, again: boolean) =>
+      again ? retry.promise : Promise.reject(TIMEOUT),
+    )
+    const options = {
+      place: 'diff-ask',
+      hostId: 'other',
+      scope: 's1',
+      sent: 'Explain',
+      send,
+      onArrived,
+    }
+    await expect(sendOnce(options)).rejects.toBe(TIMEOUT)
+    const id = send.mock.calls[0]![0]
+    const second = sendOnce(options)
+    arrived.add(id)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(onArrived).toHaveBeenCalledTimes(1)
+    const checks = asked.length
+    retry.reject(TIMEOUT)
+    await expect(second).rejects.toBe(TIMEOUT)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(send.mock.calls).toEqual([
+      [id, false],
+      [id, true],
+    ])
+    expect(asked).toHaveLength(checks)
+    expect(onArrived).toHaveBeenCalledTimes(1)
+    expect(pendingSendRoute('diff-ask', 'other', 's1', 'Explain')).toBeUndefined()
+  })
+
   it('merges callbacks without concurrent polling when retried mid-check, and preserves edited drafts', async () => {
     const { sendOnce } = await import('@renderer/lib/send-once')
     const ids: string[] = []
