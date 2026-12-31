@@ -1,6 +1,6 @@
 import {
   detectHostFolderPlatform, hostFolderCrumbs, hostFolderJoin, hostFolderParent,
-  isValidNewFolderName, MAX_UPLOAD_BYTES, utf8Encode,
+  isValidHostEntryName, isValidNewFolderName, MAX_UPLOAD_BYTES, utf8Encode,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import type {
   FileWritten, HostFolderCrumb, HostFolderPlatform, HostFsEntry, HostFsRoot, HostSummary, Project,
@@ -203,7 +203,7 @@ export class HostFileDownload {
 }
 
 function validName(name: string, windows: boolean): boolean {
-  return isValidNewFolderName(name) && (!windows || (!/[<>:"|?*]/.test(name) && !/[. ]$/.test(name)));
+  return isValidHostEntryName(name) && (!windows || (!/[<>:"|?*]/.test(name) && !/[. ]$/.test(name)));
 }
 
 // Compare whole path segments. Keep the host's original project key and the folder's spelling.
@@ -256,6 +256,7 @@ export class HostFilesState {
   }
   entries: HostFsEntry[] = [];
   truncated: boolean = false;
+  total?: number;
   loading: boolean = false;
   listed: boolean = false;
   busy: boolean = false;
@@ -332,6 +333,7 @@ export class HostFilesState {
     this.view.hidden = hidden;
     this.entries = [];
     this.truncated = false;
+    this.total = undefined;
     this.listed = false;
     this.loading = true;
     this.busy = false;
@@ -360,6 +362,7 @@ export class HostFilesState {
       this.view.path = listing.path;
       this.entries = listing.entries;
       this.truncated = listing.truncated;
+      this.total = listing.total;
       this.listed = true;
     } catch (error) {
       if (this.current(visit)) this.error = problem(error as Error);
@@ -447,7 +450,8 @@ export class HostFilesState {
 
   async name(entry: HostFsEntry | null, name: string, confirm?: Confirm): Promise<void> {
     await this.change(entry, async (visit: number): Promise<boolean> => {
-      if (!validName(name, this.platform === 'windows')) throw new Error('invalidName');
+      if (!validName(name, this.platform === 'windows') ||
+          (entry === null && !isValidNewFolderName(name))) throw new Error('invalidName');
       if (entry?.name === name) return false;
       if (this.entries.some((item: HostFsEntry): boolean => item.name === name)) throw new Error('conflict');
       const path = hostFolderJoin(this.path, name);
@@ -456,7 +460,7 @@ export class HostFilesState {
           (!confirm || !await confirm('draft', entry.path, '', change.items) ||
            !change.current() || !this.current(visit))) return false;
       const client = this.store.requireHostClient(this.host);
-      // mkdir is recursive on the host and succeeds for an existing, unlisted directory.
+      // Older hosts can succeed for an existing, unlisted directory.
       if (entry === null) {
         try {
           await client.call(client.wire.request('fs.stat', { path }));
@@ -466,7 +470,8 @@ export class HostFilesState {
         }
         if (!this.current(visit) || this.store.requireHostClient(this.host) !== client) return false;
       }
-      await this.mutate(visit, client, entry === null ? client.wire.fsMkdir(path) : client.wire.fsRename(entry.path, path));
+      await this.mutate(visit, client, entry === null ? client.wire.fsMkdir(path, this.path) :
+        client.wire.fsRename(entry.path, path));
       change?.finish();
       return true;
     });

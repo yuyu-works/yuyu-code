@@ -1,6 +1,6 @@
-import YuyuKit
 import SwiftUI
 import UniformTypeIdentifiers
+import YuyuKit
 
 /// A computer's files, from its home folder or the one it was opened on: the way down as crumbs,
 /// the folder's own search, opening, renaming and deleting, and at its end sending a file to this
@@ -16,6 +16,7 @@ struct HostFileBrowserPage: View {
   @State private var currentPath = ""
   @State private var entries: [HostFsEntry] = []
   @State private var truncated = false
+  @State private var total: Int?
   @AppStorage("hostFiles.hidden") private var includeHidden = false
   @State private var query = ""
   @State private var load = LatestLoad()
@@ -68,14 +69,20 @@ struct HostFileBrowserPage: View {
             .padding(.vertical, 16)
         } else {
           ForEach(filteredEntries) { row($0) }
-          if truncated {
-            Text("Only the first \(entries.count) items are shown.")
-              .font(Typography.facts)
-              .foregroundStyle(Palette.ink3)
-              .frame(maxWidth: .infinity, alignment: .leading)
-              .padding(.horizontal, 20)
-              .padding(.vertical, 12)
+        }
+        if truncated {
+          Group {
+            if let total, total > entries.count {
+              Text("Only the first \(entries.count) of \(total) items are shown.")
+            } else {
+              Text("Only the first \(entries.count) items are shown.")
+            }
           }
+          .font(Typography.facts)
+          .foregroundStyle(Palette.ink3)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.horizontal, 20)
+          .padding(.vertical, 12)
         }
       }
     }
@@ -150,9 +157,10 @@ struct HostFileBrowserPage: View {
       Button("Cancel", role: .cancel) {}
       Button("Create") {
         let trimmed = newFolderName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard HostFolderPath.isValidNewFolderName(trimmed) else { return }
         Task { await createFolder(named: trimmed) }
       }
+      .disabled(!HostFolderPath.isValidNewFolderName(newFolderName))
     }
     .alert("Rename", isPresented: Binding(get: { renameTarget != nil }, set: { if !$0 { renameTarget = nil } })) {
       TextField("New name", text: $renameDraft)
@@ -479,6 +487,7 @@ struct HostFileBrowserPage: View {
       currentPath = listing.path
       entries = listing.entries
       truncated = listing.truncated
+      total = listing.total
       error = nil
     } catch {
       guard load.finish(ticket) else { return }
@@ -528,7 +537,7 @@ struct HostFileBrowserPage: View {
   private func createFolder(named name: String) async {
     let target = currentPath.hasSuffix(sep) ? currentPath + name : currentPath + sep + name
     do {
-      try await host.client.fsMkdir(path: target)
+      try await host.client.fsMkdir(path: target, parent: currentPath)
       await reload()
     } catch {
       self.error = error.localizedDescription

@@ -36,6 +36,7 @@ export interface HostFilesCopy {
   hostNoMatch: string;
   hostEmpty: string;
   hostTruncated: string;
+  hostTruncatedTotal: string;
   hostUpload: string;
   hostUploadLimit: string;
   hostUploadEmpty: string;
@@ -93,6 +94,7 @@ const EN: HostFilesCopy = {
   hostNoMatch: 'Nothing here has that name.',
   hostEmpty: 'This folder is empty.',
   hostTruncated: 'Only the first {count} items are shown.',
+  hostTruncatedTotal: 'Only the first {count} of {total} items are shown.',
   hostUpload: 'Upload',
   hostUploadLimit: 'Choose a file up to 20 MiB.',
   hostUploadEmpty: 'Empty files cannot be uploaded.',
@@ -150,6 +152,7 @@ const ZH: HostFilesCopy = {
   hostNoMatch: '没有名称相符的文件或文件夹。',
   hostEmpty: '这个文件夹是空的。',
   hostTruncated: '只列了前 {count} 项。',
+  hostTruncatedTotal: '只显示前 {count} 项，共 {total} 项。',
   hostUpload: '上传',
   hostUploadLimit: '请选择不超过 20 MiB 的文件。',
   hostUploadEmpty: '空文件不能上传。',

@@ -80,6 +80,10 @@ data class HostFolderShortcut(
  * remote Kettu host.
  */
 object HostFolderPath {
+    fun isValidNewFolderName(name: String): Boolean =
+        name.any { it != '.' && !it.isWhitespace() } && ".." !in name &&
+            '/' !in name && '\\' !in name && '\u0000' !in name
+
     /** Virtual location above a Windows host's drive roots, matching desktop's `DRIVES`. */
     const val DRIVES_SENTINEL: String = "drives:"
 

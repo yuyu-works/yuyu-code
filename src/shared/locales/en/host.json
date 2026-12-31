@@ -3259,6 +3259,7 @@
     "noGroup": "Project group not found"
   },
   "paths": {
+    "singleFolderName": "Enter a single folder name without slashes or two consecutive dots. Use at least one character other than spaces and dots.",
     "alreadyExists": "A folder or file named \"{{name}}\" already exists here",
     "permissionDenied": "Cannot create a folder in {{path}}: permission denied",
     "parentNotFound": "Parent folder does not exist: {{path}}",

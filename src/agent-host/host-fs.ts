@@ -32,6 +32,7 @@ import {
   type HostFsRootsResult,
   type HostFsStatResult,
 } from '@shared/files'
+import { folderNameErrorMessage, validateFolderName } from '@shared/folder-name'
 import type { MediaFile, MediaGrant } from '@shared/media'
 import type { Platform } from '@shared/platform'
 import { HostError, invalidParams, notFound } from './errors'
@@ -43,6 +44,7 @@ import {
   writeInPlace,
   writeNew,
 } from './files/write'
+import { t } from './i18n'
 import { isAbsolutePath, pathKey } from './paths'
 import { decodeText, NO_CHOICE } from './text-encoding/decode'
 
@@ -334,6 +336,7 @@ export class HostFsService {
       parent,
       entries: sliced,
       truncated,
+      ...(truncated && { total: entries.length }),
     }
   }
 
@@ -544,11 +547,30 @@ export class HostFsService {
     }
   }
 
-  async mkdir(rawPath: string): Promise<void> {
+  async mkdir(rawPath: string, parent?: string): Promise<void> {
+    // Older clients send only the joined path. Check it before normalization can hide a dot segment.
+    const invalidName = () => invalidParams(t('paths.singleFolderName'))
+    if (rawPath.split(/[\\/]/).some((part) => part === '.' || part === '..')) throw invalidName()
+    let name: string
+    if (parent !== undefined) {
+      const prefix = parent.endsWith(this.sep) ? parent : parent + this.sep
+      if (!rawPath.startsWith(prefix)) throw invalidName()
+      name = rawPath.slice(prefix.length)
+    } else {
+      const parts = rawPath.slice(this.paths.parse(rawPath).root.length).split(this.sep)
+      name = parts.pop() ?? ''
+      if (parts.some((part) => !/[^\s.]/.test(part))) throw invalidName()
+    }
+    if (!/[^\s.]/.test(name) || name.includes('..') || /[\\/]/.test(name)) throw invalidName()
+    const problem = validateFolderName(name, this.deps.platform)
+    if (problem) throw invalidParams(folderNameErrorMessage(problem, this.deps.platform))
     const target = this.resolveTarget(rawPath)
     try {
-      await mkdir(target, { recursive: true })
+      await mkdir(target)
     } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'ENOENT' && parent === undefined) throw invalidName()
+      if (code === 'EEXIST' && (await stat(target).catch(() => null))?.isDirectory()) return
       throw toHostError(error, target)
     }
   }

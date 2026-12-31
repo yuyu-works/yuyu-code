@@ -166,6 +166,7 @@
     "Only selected": "仅选中的",
     "Only some agents": "仅部分智能体",
     "Only the first %lld items are shown.": "只显示前 %lld 项。",
+    "Only the first %lld of %lld items are shown.": "只显示前 %lld 项，共 %lld 项。",
     "Open %@ and paste the code below.": "打开 %@，粘贴下面的验证码。",
     "Open SKILL.md and ^[%lld other file](inflect: true)": "打开 SKILL.md 和另外 %lld 个文件",
     "Open SKILL.md": "打开 SKILL.md",

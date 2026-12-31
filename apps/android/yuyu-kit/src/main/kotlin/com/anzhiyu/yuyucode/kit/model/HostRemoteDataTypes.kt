@@ -298,6 +298,7 @@ data class HostFsListDirResult(
     val parent: String? = null,
     val entries: List<HostFsEntry> = emptyList(),
     val truncated: Boolean = false,
+    val total: Int? = null,
 )
 
 /** Result of `fs.write` (`FileWritten`): the saved file's new SHA-256 [version] and byte [size]. */

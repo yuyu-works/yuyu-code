@@ -843,6 +843,8 @@ export interface HostFsListDirResult {
   parent: string | null
   entries: HostFsEntry[]
   truncated: boolean
+  /** Visible entries before truncation, when reported by the host. */
+  total?: number
 }
 
 export interface HostFsStatResult extends HostFsEntry {

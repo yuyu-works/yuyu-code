@@ -139,6 +139,7 @@ export function parseHostFsListDir(raw: unknown): HostFsListDirResult {
     parent: optStr(o.parent) ?? null,
     entries,
     truncated: bool(o.truncated, false),
+    total: optNum(o.total),
   };
 }
 

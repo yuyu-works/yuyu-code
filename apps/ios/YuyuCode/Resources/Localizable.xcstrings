@@ -120703,6 +120703,16 @@
           }
         }
       }
+    },
+    "Only the first %lld of %lld items are shown.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只显示前 %lld 项，共 %lld 项。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
