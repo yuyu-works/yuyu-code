@@ -168,6 +168,39 @@ test('background closes the viewer, foreground opens video first and rechecks th
   assert.equal(f.stage.route(), 'RTP');
 });
 
+for (const early of [0, 1]) {
+  test('only early frames for the confirmed display start media probes, early index ' + early, async t => {
+    const f = desktop(t);
+    await setImmediate();
+    const [line] = f.lines;
+    const probes = () => line.controls.filter(m => m.type === 'session.ping' && m.id < 0);
+    async function picture(displayIndex, seq) {
+      for (const [kind, payload] of [['config', avcConfig], ['key', Uint8Array.of(1)]]) {
+        await line.video.write(kit.encodeRemoteDesktopVideoFrame({
+          kind, seq, displayIndex, width: 640, height: 480, timestampUs: seq * 1000,
+          cursorIncluded: false, hardwareEncoded: true, payload,
+        }));
+        seq++;
+      }
+    }
+    await picture(early, 1);
+    assert.deepEqual(line.controls.filter(m => m.type === 'video.ack').map(m => m.seq), [1, 2]);
+    assert.equal(probes().length, 0);
+    await line.control.write(kit.encodeRemoteDesktopControlMessage({
+      type: 'session.ready', viewerId: line.meta.viewerId, mode: 'control', codec: 'h264',
+      activeDisplayIndex: 0, displays: [{ index: 0 }, { index: 1 }], capabilities: ['video.rate'],
+    }));
+    if (early === 1) {
+      assert.equal(f.stage.info.hasPicture, false);
+      assert.equal(probes().length, 0);
+      await picture(0, 3);
+    }
+    assert.equal(f.stage.info.hasPicture, true);
+    assert.equal(probes().length, 1);
+    assert.equal(line.phone.activeCount, 2);
+  });
+}
+
 test('a loss queued before activation retires video until a valid active screen returns', async t => {
   const f = desktop(t, 'free', { beforeActivate: async line => {
     await line.control.write(kit.encodeRemoteDesktopControlMessage({

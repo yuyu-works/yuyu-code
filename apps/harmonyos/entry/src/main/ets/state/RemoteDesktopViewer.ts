@@ -561,6 +561,8 @@ export class RemoteDesktopViewer {
             if (this.missingDisplay) session.changeDisplay(false);
           },
           onControl: e => this.control(e), onVideo: packet => this.video(packet),
+          waitingForDisplay: () => !this.ready || this.missingDisplay || this.selecting !== undefined ||
+            (this.interruption !== undefined && !this.interruption.awaitingDraw),
           media: this.output.media,
           discardPictures: () => this.output.discardPictures?.(),
           quality: () => choices.quality,
@@ -822,6 +824,7 @@ export class RemoteDesktopViewer {
         const before = this.interruption?.queuedBefore ?? 0;
         pending.forEach((packet, index) => this.video(packet, index >= before));
         if (this.closed) return;
+        if (pending.length && this.pictureQueued) this.binary?.pictureAccepted();
         this.allowWake();
       } else this.correctScreen(screens);
     }

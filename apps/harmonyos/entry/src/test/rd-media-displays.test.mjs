@@ -120,7 +120,7 @@ async function desktop(t, initialDisplays = [original, beside]) {
       f.frames.push(packet.seq);
       if (packet.kind === 'key') f.draws.push(f.presented);
     },
-    nowMs: clock.now, depth: () => 0, cursor() {}, async writeClipboard() {}, clipboardNotice() {},
+    nowMs: clock.now, depth: () => f.depth ?? 0, cursor() {}, async writeClipboard() {}, clipboardNotice() {},
   });
   t.after(() => f.viewer.close('paused'));
   await f.viewer.start({
@@ -213,6 +213,45 @@ for (const source of ['remoteDesktop.status', 'session.ready', 'displays.changed
     await recover(f, replacement);
   });
 }
+
+test('blocked reliable frames release the host window exactly once without starting new probes', async t => {
+  const f = await desktop(t);
+  const probes = () => f.messages.filter(m => m.type === 'session.ping' && m.id < 0).length;
+  const acks = () => f.messages.filter(m => m.type === 'video.ack' && m.bytes > 0).map(m => m.seq);
+  const before = probes();
+  f.viewer.input(down);
+  f.viewer.selectDisplay(1);
+  await setImmediate();
+  f.depth = 4; // Nothing from the old decoder can drain to release these receipts.
+  f.old.picture(3);
+  f.old.frame('delta', 5);
+  f.old.frame('delta', 6);
+  await setImmediate();
+  assert.deepEqual(acks(), [1, 2, 3, 4, 5, 6]);
+  assert.equal(probes(), before);
+  assert.deepEqual(f.frames, [1, 2]);
+  f.report('displays.changed', beside, [original, beside]);
+  const current = f.videos.at(-1);
+  current.ack.resolve();
+  await setImmediate();
+  current.picture(7, 0);
+  current.frame('key', 9, 1);
+  current.frame('delta', 10, 1);
+  assert.deepEqual(acks(), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  assert.equal(probes(), before);
+  assert.deepEqual(f.frames, [1, 2]);
+  f.depth = 0;
+  f.viewer.drained();
+  current.picture(11, 1);
+  f.draws.at(-1)();
+  assert.deepEqual(acks(), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+  assert.deepEqual(f.frames, [1, 2, 11, 12]);
+  assert.equal(probes(), before + 1);
+  assert.deepEqual(f.inputs, [down, up]);
+  assert.equal(f.controls, 1);
+  assert.equal(f.control.closed, false);
+  assert.equal(f.state.hasPicture, true);
+});
 
 test('a report listing only other displays cannot restore a missing target', async t => {
   const f = await desktop(t);
@@ -327,12 +366,15 @@ for (const [loss, emptyFirst, screen, screens] of [
 
     // A key without configuration is acknowledged but not decoded. At the cutoff the decoder may
     // retain H.264 reference pictures, but the old presentation still cannot enable input.
+    const probes = () => f.messages.filter(m => m.type === 'session.ping' && m.id < 0).length;
+    const before = probes();
     next.frame('key', 95, screen.index, cutoff);
     assert.deepEqual(f.frames, [1, 2, 3, 4]);
     next.picture(96, screen.index, cutoff);
     const oldCapture = f.draws.at(-1);
     oldCapture();
     await f.blocked();
+    assert.equal(probes(), before, 'reference pictures at the cutoff cannot start probes');
     next.picture(100, screen.index, cutoff + 1000);
     oldCapture();
     await f.blocked();

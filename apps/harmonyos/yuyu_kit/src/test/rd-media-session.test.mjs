@@ -368,6 +368,7 @@ test('only a media key switches the decoder, throttles decode ACKs and changes d
   assert.deepEqual(p.frames, [1, 2, 3, 4, 6]);
   assert.deepEqual(p.changes, [true]);
   assert.deepEqual(p.sent.filter(e => e.type === 'video.ack' && e.seq > 3), [
+    { type: 'video.ack', seq: 5, recvAtUs: 475000, bytes: video('delta', 5).length },
     { type: 'video.ack', seq: 4, decodeMs: 7 }, { type: 'video.ack', seq: 6, decodeMs: 9 },
   ]);
   peer.receive({ type: 'failed', text: 'silent' });

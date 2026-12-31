@@ -119,6 +119,7 @@ export interface RemoteDesktopSink {
   consent?: (node: string) => Promise<boolean>;
   withdraw?: () => void;
   onPaired?: (session: RemoteDesktopBinarySession) => void;
+  waitingForDisplay?: () => boolean;
   onControl: (message: DesktopEvent) => void;
   onVideo: (packet: RemoteDesktopVideoPacket) => void;
   onRecoveryDelay?: (ms: number) => void;
@@ -609,10 +610,13 @@ export class RemoteDesktopBinarySession {
       const now = this.sink.nowUs();
       if (!Number.isSafeInteger(now) || now < 0) throw new Error('Invalid receiver clock');
       this.previousUs = Math.max(now, this.previousUs);
-      if (!this.media?.active) {
-        this.sendAcks(this.acks.onPacketReceived(packet.seq, this.previousUs,
-          REMOTE_DESKTOP_VIDEO_HEADER_BYTES + packet.payload.length, this.sink.decoderQueueDepth()));
-      }
+      // Only rd/video passes here. A blocked frame cannot drain the decoder to
+      // return credit, even when a media picture has already overtaken it.
+      const target = this.display.accepts(packet.displayIndex);
+      const immediate = !target || this.sink.waitingForDisplay?.() || this.gate.waitingForKey || this.media?.active;
+      this.sendAcks(this.acks.onPacketReceived(packet.seq, this.previousUs,
+        REMOTE_DESKTOP_VIDEO_HEADER_BYTES + packet.payload.length, immediate ? 0 : this.sink.decoderQueueDepth()));
+      if (!target) continue;
       if (this.media) this.media.video(packet);
       else this.present(packet);
     }
@@ -627,9 +631,13 @@ export class RemoteDesktopBinarySession {
       this.requestRecovery();
     } else {
       this.sink.onVideo(packet);
-      // A change of controller can interrupt the probes without forcing a new keyframe.
-      if (packet.kind === 'key' || packet.kind === 'delta') this.media?.presented();
+      if (packet.kind === 'key' || packet.kind === 'delta') this.pictureAccepted();
     }
+  }
+
+  // An early picture can only qualify once the viewer replays it for the confirmed screen.
+  pictureAccepted(): void {
+    if (!this.sink.waitingForDisplay?.()) this.media?.presented();
   }
 
   requestRecovery(): void {
