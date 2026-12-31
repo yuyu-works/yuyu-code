@@ -304,10 +304,6 @@ export class ViewerSession {
     return !this.paused && this.mode === 'control' && sameDisplay(this.display, this.hands?.display)
   }
 
-  private get clipRoute(): Carrier | null {
-    return this.waiting ? null : this.hands
-  }
-
   private reportClip(carrier: Carrier, open = carrier.viewer.clip.connected): void {
     if (this.clipOpen === open) return
     this.clipOpen = open
@@ -315,7 +311,7 @@ export class ViewerSession {
   }
 
   async writeClip(id: string, bytes: Uint8Array): Promise<void> {
-    const route = this.clipRoute
+    const route = this.hands
     if (this.over || !route || route.viewer.id !== id) throw new Error('Clipboard route changed')
     await route.viewer.clip.write(id, bytes)
   }
@@ -329,8 +325,8 @@ export class ViewerSession {
     }
     switch (message.type) {
       case 'clipboard.target':
-        if (!this.inputReady || this.selectingDisplay) return
-        return this.clipRoute?.viewer.write(message)
+        if (!this.inputReady || this.selectingDisplay || this.waiting) return
+        return this.hands?.viewer.write(message)
       case 'video.ack': {
         if (message.seq <= this.seqFloor || this.seqBase === null) return
         return this.shown.viewer.write({ ...message, seq: message.seq - this.seqBase })
@@ -527,7 +523,7 @@ export class ViewerSession {
         attempt.path!.lane,
         {
           clip: (event) => {
-            if (carrier !== this.clipRoute) return
+            if (carrier !== this.hands) return
             if (event.open !== undefined) this.reportClip(carrier, event.open)
             else this.options.send(event)
           },
@@ -602,7 +598,7 @@ export class ViewerSession {
     if (this.over) return
     // Clipboard changes follow control, which can lag behind the picture.
     if (message.type === 'clipboard.image') {
-      if (carrier === this.clipRoute) this.toWindow(message)
+      if (carrier === this.hands) this.toWindow(message)
       return
     }
     if (message.type === 'clipboard' || message.type === 'clipboard.long') {
@@ -912,7 +908,6 @@ export class ViewerSession {
       this.selectingDisplay = false
       this.displayReport = undefined
       this.show(from)
-      this.reportClip(from)
       if (from.display && !sameDisplay(this.display, from.display)) {
         this.fromHost(from, {
           type: 'displays.changed',
@@ -946,11 +941,11 @@ export class ViewerSession {
       this.released.add(name)
     }
     this.pressed.clear()
-    // Only the actual handoff needs a queue. The old stream stays live until this point.
+    // Keep the decoder on the old stream until the handoff succeeds. A rollback can
+    // resume in the middle of a frame split by stream credit.
     if (from.viewer.clip.connected) {
       from.viewer.write({ type: 'clipboard.cancel' })
       from.viewer.clip.withdraw()
-      this.reportClip(from, false)
     }
     this.waiting = []
     // A view request goes out immediately. A ping sent before it cannot confirm its release.
@@ -969,6 +964,7 @@ export class ViewerSession {
     }
     const moved = !to.viewer.closed
     if (moved) {
+      this.reportClip(from, false)
       this.hands = to
       this.reportDisplay()
     }

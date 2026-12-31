@@ -2,9 +2,12 @@
 // fail and break on the test's clock.
 
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import type { RemoteDesktopBinaryViewerOpenParams } from '@shared/remote-desktop'
+import { REMOTE_DESKTOP_ID, type RemoteDesktopBinaryViewerOpenParams } from '@shared/remote-desktop'
+import { StreamMux, type StreamMuxTransport } from '@shared/remote/stream-mux'
+import { streamFrameBytes } from '@shared/remote/channel'
 import { clipboardParts } from '@shared/remote-desktop-clipboard'
-import { ClipTransfer, clipFrame } from '@shared/remote-desktop-clip'
+import { CLIP_WINDOW, ClipTransfer, clipFrame } from '@shared/remote-desktop-clip'
+import { writeClipFrame } from '@shared/remote-desktop-clip-lane'
 import { ViewerClipboard } from '@shared/remote-desktop-viewer-clipboard'
 import { HostViewer } from './rd-viewer-lane'
 import type { MediaConnection, BackReason } from './rd-media/line'
@@ -1131,7 +1134,41 @@ describe('moving a picture from a relay to a better way', () => {
     expect(t.of('clip').every(({ message }) => !message.open)).toBe(true)
   })
 
-  async function movingImages(clicks = 1) {
+  async function limitedClip() {
+    const arrivals: [number, number][] = []
+    const transport = (peer: () => StreamMux): StreamMuxTransport => {
+      let free = 0
+      return {
+        sendJson: async (message) => {
+          if (message.type === 'lane.credit') setTimeout(() => peer().handleJson(message), RTT / 2)
+          else peer().handleJson(message)
+        },
+        sendBytes: async (id, bytes, start) => {
+          if (start && !start()) return
+          const now = performance.now()
+          free = Math.max(free, now) + streamFrameBytes(bytes.length) / 250
+          setTimeout(() => peer().handleBytes(id, bytes), RTT / 2 + Math.ceil(free - now))
+        },
+      }
+    }
+    const client: StreamMux = new StreamMux({ role: 'initiator', transport: transport(() => host) })
+    const host: StreamMux = new StreamMux({
+      role: 'responder',
+      transport: transport(() => client),
+      onIncoming: (request) => void request.accept({ initWindow: CLIP_WINDOW }),
+    })
+    onTestFinished(() => {
+      client.close()
+      host.close()
+    })
+    const viewer = await client.openStream(
+      { kind: 'plugin', pluginId: REMOTE_DESKTOP_ID, channel: 'rd/clip' },
+      { initWindow: CLIP_WINDOW },
+    )
+    return { viewer, sender: host.getStream(viewer.id)!, arrivals }
+  }
+
+  async function movingImages(clicks = 1, relayLink?: Awaited<ReturnType<typeof limitedClip>>) {
     const received: Uint8Array[] = []
     const pasted: string[] = []
     const panel = { active: true, say: vi.fn() }
@@ -1182,25 +1219,53 @@ describe('moving a picture from a relay to a better way', () => {
     await passed(500 + RTT / 2)
     expect(frames(t)).toHaveLength(4)
     expect(t.host.controller).toBe(old.id)
-    const connect = (v: typeof old) => {
+    const connect = (v: typeof old, link?: typeof relayLink) => {
       const stream = v.clip!
+      let target: number | undefined
       const peer = new ClipTransfer({
-        write: async (data) => stream.send(data),
+        write: async (data) => (link ? writeClipFrame(link.sender, data) : stream.send(data)),
         image: async (bytes, offer) => {
           expect(bytes).toEqual(png)
-          if (offer.paste) pasted.push(v.id)
-          t.host.say(v, { type: 'clipboard.image', status: 'pasted', id: offer.id })
+          const paste = offer.paste && target === offer.id
+          if (paste) pasted.push(v.id)
+          t.host.say(v, {
+            type: 'clipboard.image',
+            status: paste ? 'pasted' : 'stored',
+            id: offer.id,
+          })
         },
       })
-      stream.write = async (bytes) => {
-        setTimeout(() => {
-          if (!stream.closed) peer.read(bytes)
-        }, stream.line.delay)
+      const read = v.control.read
+      v.control.read = (message) => {
+        read(message)
+        if (message.type === 'clipboard.target') target = Number(message.id)
+        if (message.type === 'clipboard.cancel') {
+          target = undefined
+          peer.cancel()
+        }
+      }
+      if (link) {
+        stream.write = link.viewer.write.bind(link.viewer)
+        link.viewer.onData((data) => {
+          link.viewer.consume(data.length)
+          link.arrivals.push([performance.now(), data.length])
+          stream.send(data, 0)
+        })
+        link.sender.onData((data) => {
+          link.sender.consume(data.length)
+          peer.read(data)
+        })
+      } else {
+        stream.write = async (bytes) => {
+          setTimeout(() => {
+            if (!stream.closed) peer.read(bytes)
+          }, stream.line.delay)
+        }
       }
       onTestFinished(() => peer.close())
       return peer
     }
-    const relay = connect(old)
+    const relay = connect(old, relayLink)
     const direct = connect(next)
     const paste = () => viewer.pasteImage(new Blob([png]))
     const notices = () =>
@@ -1243,14 +1308,13 @@ describe('moving a picture from a relay to a better way', () => {
       // Start a paste whose WANT will arrive only after the old route has been withdrawn.
       if (way === 'click') await passed(550)
       await t.paste()
-      await until(() => t.notices().length === 2)
-      expect(t.notices()).toEqual([
-        [old.id, true],
-        [old.id, false],
-      ])
+      await until(() => old.read.some((m) => m.type === 'clipboard.cancel'))
+      expect(t.notices()).toEqual([[old.id, true]])
       t.session.control({ type: 'clipboard.target', id: 99 })
-      await expect(t.session.writeClip(old.id, clipFrame(2, 99))).rejects.toThrow()
+      await t.session.writeClip(old.id, clipFrame(2, 99))
       await passed(400)
+      await expect(t.session.writeClip(old.id, clipFrame(2, 99))).rejects.toThrow()
+      expect(old.read).not.toContainEqual({ type: 'clipboard.target', id: 99 })
       expect(old.read.filter((m) => m.type === 'clipboard.cancel')).toHaveLength(1)
       expect(next.read.some((m) => m.type === 'clipboard.target')).toBe(false)
       expect(t.notices()).toEqual([
@@ -1283,7 +1347,7 @@ describe('moving a picture from a relay to a better way', () => {
     }
     await t.paste()
     await until(() => blocked)
-    await until(() => t.notices().length === 2)
+    await until(() => t.old.read.some((m) => m.type === 'clipboard.cancel'))
     release.resolve()
     await passed(400)
     expect(sent).toEqual([1, 4])
@@ -1366,7 +1430,7 @@ describe('moving a picture from a relay to a better way', () => {
     }
   }
 
-  async function checkBothWays(t: Images, peer: ClipTransfer, id: string) {
+  async function checkBothWays(t: Images, peer: ClipTransfer, id: string, target = 1) {
     expect(t.viewer.connected).toBe(true)
     expect(t.received).toEqual([])
     peer.offer(t.png)
@@ -1375,7 +1439,7 @@ describe('moving a picture from a relay to a better way', () => {
     await t.paste()
     await passed(3 * RTT)
     expect(t.pasted).toEqual([id])
-    expect(t.host.viewers.get(id)!.read).toContainEqual({ type: 'clipboard.target', id: 1 })
+    expect(t.host.viewers.get(id)!.read).toContainEqual({ type: 'clipboard.target', id: target })
   }
 
   it.each(['pause', 'view', 'select'])(
@@ -1436,15 +1500,104 @@ describe('moving a picture from a relay to a better way', () => {
     expect(t.pasted).toEqual([t.old.id])
   })
 
-  it('discards the half frame on the old line only when control starts queuing', async () => {
+  it.each(['drop', 'pause', 'move'])(
+    'keeps both image directions usable across a credit split during handover (%s)',
+    async (outcome) => {
+      const link = await limitedClip()
+      const t = await movingImages(1, link)
+      const began = performance.now()
+      const large = new Uint8Array(1024 * 1024)
+      large.set(t.png)
+      t.relay.offer(large)
+      await passed(1049)
+      expect(t.panel.say).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'progress' }))
+      await passed(11)
+      if (outcome === 'drop') t.line('p2p')!.drop()
+      if (outcome === 'pause') t.session.control({ type: 'video.pause', paused: true })
+      await passed(39)
+      expect(t.old.read).not.toContainEqual({ type: 'clipboard.cancel' })
+      await passed(1)
+      expect(t.old.read).toContainEqual({ type: 'clipboard.cancel' })
+      await passed(300)
+      if (outcome === 'pause') t.session.control({ type: 'video.pause', paused: false })
+      const moved = outcome === 'move'
+      // Credit splits the last content frame across the old route's ping reply at 1150 ms.
+      const [head, tail, cancel] = link.arrivals.slice(-3)
+      expect([head![1], tail![1], cancel![1]]).toEqual([448, 7632, 16])
+      expect(head![0] - began).toBeGreaterThan(1100)
+      expect(head![0] - began).toBeLessThan(1150)
+      expect(tail![0] - began).toBeGreaterThan(1150)
+      expect(t.viewer.connected).toBe(true)
+      expect(t.panel.say).toHaveBeenLastCalledWith(null)
+      await checkBothWays(t, moved ? t.direct : t.relay, moved ? t.next.id : t.old.id)
+      expect(t.notices()).toEqual(
+        moved
+          ? [
+              [t.old.id, true],
+              [t.old.id, false],
+              [t.next.id, true],
+            ]
+          : [[t.old.id, true]],
+      )
+    },
+  )
+
+  it.each(['receipt', 'no receipt'])(
+    'stores a paste during the input queue without leaving progress on the new route (%s)',
+    async (reply) => {
+      const t = await movingImages()
+      t.host.samples.push(800)
+      await passed(1100)
+      expect(t.old.read).toContainEqual({ type: 'clipboard.cancel' })
+      const say = t.host.say.bind(t.host)
+      const stored = vi.spyOn(t.host, 'say').mockImplementation((v, message) => {
+        if (reply === 'no receipt' && v === t.old && message.type === 'clipboard.image') return
+        say(v, message)
+      })
+      await t.paste()
+      await passed(550)
+      expect(stored).toHaveBeenCalledWith(t.old, {
+        type: 'clipboard.image',
+        status: 'stored',
+        id: 1,
+      })
+      expect(t.old.read.some((m) => m.type === 'clipboard.target')).toBe(false)
+      expect(t.notices()).toEqual([[t.old.id, true]])
+      expect(t.panel.say).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          kind: reply === 'receipt' ? 'stored' : 'progress',
+        }),
+      )
+      await passed(400)
+      expect(t.panel.say).toHaveBeenLastCalledWith(null)
+      expect(t.next.read.some((m) => m.type === 'clipboard.target')).toBe(false)
+      await checkBothWays(t, t.direct, t.next.id, 2)
+    },
+  )
+
+  it('reports an actual close on the old image stream only once while input queues', async () => {
+    const t = await movingImages()
+    await passed(1060)
+    expect(t.notices()).toEqual([[t.old.id, true]])
+    t.old.clip!.end()
+    expect(t.viewer.connected).toBe(false)
+    await passed(300)
+    expect(t.notices()).toEqual([
+      [t.old.id, true],
+      [t.old.id, false],
+      [t.next.id, true],
+    ])
+    await checkBothWays(t, t.direct, t.next.id)
+  })
+
+  it('keeps the old half frame out of the new decoder after switching control', async () => {
     const t = await movingImages()
     const finish = await splitContent(t)
-    await until(() => t.notices().length === 2)
+    await until(() => t.notices().length === 3)
     const before = t.of('clip').length
     finish()
     await passed(1)
     expect(t.of('clip')).toHaveLength(before)
-    await until(() => t.notices().length === 3)
     await checkBothWays(t, t.direct, t.next.id)
     expect(t.notices()).toEqual([
       [t.old.id, true],
@@ -1787,7 +1940,7 @@ describe('moving a picture from a relay to a better way', () => {
         .of('clip')
         .filter(({ message }) => message.viewerId === node.id)
         .map(({ message }) => message.open),
-    ).toEqual([true, false, true])
+    ).toEqual([true])
     expect(node.read).toContainEqual({ type: 'clipboard.cancel' })
     await expect(t.session.writeClip(node.id, new Uint8Array(16))).resolves.toBeUndefined()
   })
