@@ -625,6 +625,42 @@ class RemoteDesktopClipEntryTest {
     }
 
     @Test
+    fun cancellingVEndsOnlyItsOwnRepeatGuardEvenAcrossTemporaryFocusLoss() = desktop { request ->
+        requireNotNull(request).accept()
+        fun cancel(code: Int) {
+            val up = KeyEvent(1L, 2L, KeyEvent.ACTION_UP, code, 0, 0, 7, 0, KeyEvent.FLAG_CANCELED,
+                InputDevice.SOURCE_KEYBOARD)
+            assertTrue(controller.externalKeyEvent(up, false, { sticky }) { sticky = it })
+        }
+        for (mac in listOf(false, true)) for (pause in listOf(false, true)) {
+            val primary = if (mac) RemoteDesktopModifier.META else RemoteDesktopModifier.CTRL
+            val before = reads
+            sticky = StickyModifierState().onTap(primary)
+            text = "held ${++phone.stamp}"
+            hardware(KeyEvent.KEYCODE_V, KeyEvent.ACTION_DOWN, mac = mac)
+            assertEquals(text, nextControl().str("text"))
+            if (pause) {
+                controller.clipboardAccess.updateLock(true, { true }, temporary = true)
+                controller.clipboardAccess.updateLock(false, { false })
+            } else loseAndRegainFocus()
+            cancel(KeyEvent.KEYCODE_A)
+            hardware(KeyEvent.KEYCODE_V, KeyEvent.ACTION_DOWN, repeat = 1, mac = mac)
+            sendKey(RemoteKey("KeyC"))
+            expectInput(Key("KeyC"))
+            assertEquals(before + 1, reads)
+            cancel(KeyEvent.KEYCODE_V)
+            hardware(KeyEvent.KEYCODE_V, KeyEvent.ACTION_DOWN, mac = mac)
+            hardware(KeyEvent.KEYCODE_V, KeyEvent.ACTION_UP, mac = mac)
+            expectInput(Key("KeyV"))
+            text = "next ${++phone.stamp}"
+            physical(mac)
+            physical(mac, action = KeyEvent.ACTION_UP)
+            assertEquals(text, nextControl().str("text"))
+            assertEquals(before + 2, reads)
+        }
+    }
+
+    @Test
     fun onePhysicalPasteSurvivesEitherKeyboardFocusOrderWithoutReadingAgain() = desktop { request ->
         requireNotNull(request).accept()
         for (mac in listOf(false, true)) for (modeFirst in listOf(false, true)) {

@@ -66,7 +66,7 @@ internal class DesktopSoundLifecycle(
 
     private fun update(locked: Boolean, hidden: Boolean) {
         setLocked(locked)
-        clipboard?.updateLock(locked, ::lockedNow)
+        clipboard?.updateLock(locked, ::lockedNow, temporary = !hidden)
         viewer?.visibilityChanged(locked, hidden, ::lockedNow)
     }
 

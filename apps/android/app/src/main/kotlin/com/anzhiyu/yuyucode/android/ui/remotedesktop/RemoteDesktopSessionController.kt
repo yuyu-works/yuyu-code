@@ -1719,11 +1719,11 @@ internal class RemoteDesktopSessionController(
         return state.mode == RemoteDesktopMode.CONTROL || held.contains(event)
     }
 
-    private fun releaseHeldInputs() {
+    private fun releaseHeldInputs(keepPasteRepeat: Boolean = false) {
         inputFlushJob?.cancel()
         inputFlushJob = null
         inputCoalescer.reset()
-        screenInput.reset()
+        screenInput.reset(keepPasteRepeat)
         held.releaseButtons(::dispatchSingleInput)
         releasePhysicalKeys()
     }

@@ -227,8 +227,8 @@ internal class RemoteDesktopInput(
     }
 
     /** The controller releases the wire state separately. Do not settle a click during a reset. */
-    fun reset() {
-        physicalKeys.reset()
+    fun reset(keepPasteRepeat: Boolean = false) {
+        physicalKeys.reset(keepPasteRepeat)
         onReset()
         wait?.cancel()
         pictureTaps?.forget()
