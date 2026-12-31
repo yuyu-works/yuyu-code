@@ -58,6 +58,7 @@ object RemoteDesktopBinaryConstants {
     const val PLUGIN_ID: String = "sh.kettu.remote-desktop"
     const val CONTROL_CHANNEL: String = "rd/control"
     const val VIDEO_CHANNEL: String = "rd/video"
+    const val AUDIO_CHANNEL: String = "rd/audio"
 
     const val CONTROL_INIT_WINDOW: Int = 262_144
     const val VIDEO_INIT_WINDOW: Int = 1_048_576
@@ -977,6 +978,18 @@ class RemoteDesktopBinarySession internal constructor(
     private var ownsLane: Boolean = false
     private var controlStream: MuxStream? = null
     private var videoStream: MuxStream? = null
+    private var audioAllowed = false
+    private var audio: RemoteDesktopAudioPath? = null
+
+    // Either session.ready or the video acknowledgement may arrive first.
+    val audioPath: RemoteDesktopAudioPath?
+        get() = synchronized(lock) {
+            if (_closed || deciding || !audioAllowed || controlStream?.isClosed != false ||
+                videoStream?.isClosed != false
+            ) return@synchronized null
+            audio
+        }
+
     private val jobs = ArrayList<Job>()
 
     private val eventChannel = Channel<RemoteDesktopBinaryInbound>(Channel.UNLIMITED)
@@ -1068,10 +1081,11 @@ class RemoteDesktopBinarySession internal constructor(
     }
 
     private fun captureTeardownLocked(): Teardown {
-        val info = Teardown(jobs.toList(), controlStream, videoStream, lane, ownsLane)
+        val info = Teardown(jobs.toList(), controlStream, videoStream, audio, lane, ownsLane)
         jobs.clear()
         controlStream = null
         videoStream = null
+        audio = null
         lane = null
         ownsLane = false
         return info
@@ -1080,6 +1094,7 @@ class RemoteDesktopBinarySession internal constructor(
     private fun teardownResources(teardown: Teardown) {
         outbound?.close()
         for (job in teardown.jobs) job.cancel()
+        teardown.audio?.retire()
         teardown.video?.cancel()
         teardown.control?.cancel()
         if (teardown.ownsLane) {
@@ -1197,6 +1212,7 @@ class RemoteDesktopBinarySession internal constructor(
             replacing = previous != null
             if (viewerToReplace == null) viewerToReplace = viewerId
             lane = path
+            audioAllowed = false
             ownsLane = owns
             _routeKind = route
             val mode = pendingMode ?: params.mode
@@ -1256,6 +1272,7 @@ class RemoteDesktopBinarySession internal constructor(
             val live = synchronized(lock) {
                 if (_closed || first.isClosed) return@synchronized false
                 videoStream = video
+                audio = RemoteDesktopAudioPath(path, viewerId)
                 pendingVideo = null
                 node = path.rdNode
                 viewerToReplace = viewerId
@@ -1342,6 +1359,9 @@ class RemoteDesktopBinarySession internal constructor(
                         if (msg is RemoteDesktopHostToViewerControl.SessionClosed) return closeWithEvent(event)
                         synchronized(lock) {
                             if (_closed || controlStream !== stream) return
+                            if (msg is RemoteDesktopHostToViewerControl.SessionReady && msg.viewerId == viewerId) {
+                                audioAllowed = "audio.listen" in msg.capabilities
+                            }
                             if (msg is RemoteDesktopHostToViewerControl.ModeChanged) pendingMode = msg.mode
                             // An older host may still list our previous viewer as the controller.
                             if (msg is RemoteDesktopHostToViewerControl.SessionReady && msg.mode == RemoteDesktopMode.VIEW &&
@@ -1434,6 +1454,7 @@ class RemoteDesktopBinarySession internal constructor(
         val jobs: List<Job>,
         val control: MuxStream?,
         val video: MuxStream?,
+        val audio: RemoteDesktopAudioPath?,
         val lane: ClientDataLane?,
         val ownsLane: Boolean,
     )

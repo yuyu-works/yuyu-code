@@ -1,0 +1,334 @@
+package com.anzhiyu.yuyucode.kit.remote
+
+import com.anzhiyu.yuyucode.kit.core.HostRpcException
+import com.anzhiyu.yuyucode.kit.core.jsonObj
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopAudioFailure
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopAudioFocus
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopAudioOutput
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryCodec
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryConstants
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinarySession
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopFrameKind
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopSound
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopVideoPacket
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopViewerToHostControl
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.nio.ByteBuffer
+import java.util.concurrent.atomic.AtomicInteger
+
+class RemoteDesktopSoundTest {
+    private val incoming = Channel<MuxIncomingRequest>(Channel.UNLIMITED)
+    private lateinit var connection: InMemoryDataLaneHarness
+    private lateinit var session: RemoteDesktopBinarySession
+    private lateinit var control: MuxStream
+    private lateinit var video: MuxStream
+    private lateinit var sound: RemoteDesktopSound
+    private var saved = false
+    private val failures = mutableListOf<RemoteDesktopAudioFailure>()
+    private val outputCount = AtomicInteger()
+    private val played = Channel<ShortArray>(Channel.UNLIMITED)
+    private var focusChange: ((RemoteDesktopAudioFocus.State) -> Unit)? = null
+    private val focus = object : RemoteDesktopAudioFocus {
+        override fun request(change: (RemoteDesktopAudioFocus.State) -> Unit): RemoteDesktopAudioFocus.State {
+            focusChange = change
+            return RemoteDesktopAudioFocus.State.GRANTED
+        }
+
+        override fun release() { focusChange = null }
+    }
+
+    private fun output(): RemoteDesktopAudioOutput = object : RemoteDesktopAudioOutput {
+        init { check(outputCount.incrementAndGet() == 1) }
+        override fun decode(payload: ByteArray) = ShortArray(1920) { 800 }
+        override fun play(samples: ShortArray) { played.trySend(samples) }
+        override fun reset() = Unit
+        override fun close() { outputCount.decrementAndGet() }
+    }
+
+    private fun exercise(
+        enabled: Boolean = false,
+        supported: Boolean = true,
+        block: suspend () -> Unit,
+    ): Unit = runBlocking {
+        val host = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        saved = enabled
+        sound = RemoteDesktopSound(
+            scope = this, initiallyEnabled = enabled, save = { saved = it },
+            createOutput = if (supported) ::output else null, focus = focus,
+            onFailure = { failures.add(it) },
+        )
+        try {
+            withTimeout(10_000) {
+                connection = createInMemoryDataLaneHarness(host) { incoming.trySend(it) }
+                block()
+            }
+        } finally {
+            sound.attach(null)
+            if (::session.isInitialized) session.close()
+            if (::connection.isInitialized) connection.close()
+            host.cancel()
+        }
+    }
+
+    private suspend fun open(audio: Boolean = true, readyFirst: Boolean = false) {
+        session = RemoteDesktopBinarySession.attach(connection.lane)
+        suspend fun ready() {
+            val capabilities = if (audio) listOf(JsonPrimitive("audio.listen")) else emptyList()
+            control.write(RemoteDesktopBinaryCodec.encodeControlMessage(jsonObj(
+                "type" to "session.ready", "viewerId" to session.viewerId, "mode" to "view",
+                "capabilities" to JsonArray(capabilities),
+            )))
+            assertTrue(session.events.receive() is RemoteDesktopBinaryInbound.Control)
+            sound.attach(session.audioPath)
+        }
+        val first = incoming.receive()
+        assertEquals("rd/control", (first.target as LaneTarget.Plugin).channel)
+        control = first.accept()
+        val second = incoming.receive()
+        assertEquals("rd/video", (second.target as LaneTarget.Plugin).channel)
+        if (readyFirst) {
+            ready()
+            assertFalse(sound.visible)
+        }
+        video = second.accept()
+        assertEquals(RemoteDesktopBinaryInbound.Phase.LIVE, (session.events.receive() as RemoteDesktopBinaryInbound.PhaseChanged).phase)
+        sound.attach(session.audioPath)
+        if (!readyFirst) ready()
+    }
+
+    private suspend fun audioRequest(): MuxIncomingRequest {
+        val request = incoming.receive()
+        assertEquals(LaneTarget.Plugin(RemoteDesktopBinaryConstants.PLUGIN_ID, "rd/audio"), request.target)
+        assertEquals(jsonObj("viewerId" to session.viewerId, "v" to 1), request.meta)
+        return request
+    }
+
+    private suspend fun awaitCondition(condition: () -> Boolean) {
+        while (!condition()) delay(5)
+    }
+
+    private suspend fun assertPair() {
+        awaitCondition { connection.hostMux.activeCount == 2 && connection.lane.activeStreams == 2 && outputCount.get() == 0 }
+        assertFalse(session.isClosed)
+        session.send(RemoteDesktopViewerToHostControl.VideoPause(false))
+        assertTrue(control.events.receive() is MuxStreamEvent.Data)
+        val packet = RemoteDesktopVideoPacket(RemoteDesktopFrameKind.KEY, 0, false, true, 1u, 1uL, 16, 16, byteArrayOf(1))
+        video.write(RemoteDesktopBinaryCodec.encodeVideoPacket(packet))
+        assertEquals(packet, (session.events.receive() as RemoteDesktopBinaryInbound.Video).packet)
+    }
+
+    @Test
+    fun oldComputerKeepsOnlyTheOriginalPair() = exercise(enabled = true) {
+        open(audio = false)
+        sound.toggle()
+        assertFalse(sound.visible)
+        assertTrue(incoming.tryReceive().isFailure)
+        assertPair()
+    }
+
+    @Test
+    fun noDecoderHidesSoundEvenWithSavedChoice() = exercise(enabled = true, supported = false) {
+        open()
+        assertFalse(sound.visible)
+        assertPair()
+    }
+
+    @Test
+    fun viewOnlyTapsCancelPendingAndLiveStreams() = exercise {
+        open(readyFirst = true)
+        assertTrue(sound.visible)
+        assertFalse(sound.selected)
+        assertPair()
+        sound.toggle()
+        val pending = audioRequest()
+        sound.toggle()
+        assertPair()
+        assertTrue(pending.accept().isClosed)
+        repeat(5) { sound.toggle() }
+        val stream = audioRequest().accept()
+        awaitCondition { outputCount.get() == 1 }
+        assertTrue(saved)
+        assertEquals(3, connection.lane.activeStreams)
+        repeat(3) { sound.toggle() }
+        assertPair()
+        assertTrue(stream.isClosed)
+        assertFalse(saved)
+        assertTrue(failures.isEmpty())
+    }
+
+    @Test
+    fun rejectionCloseAndMalformedBytesNeverEndVideoOrControl() = exercise {
+        open()
+        sound.toggle()
+        audioRequest().reject(HostRpcException("audio_unsupported", "unsupported"))
+        awaitCondition { !sound.selected }
+        assertEquals(listOf(RemoteDesktopAudioFailure.UNSUPPORTED), failures)
+        assertPair()
+        sound.toggle()
+        audioRequest().accept().cancel(HostRpcException("audio_denied", "denied"))
+        awaitCondition { !sound.selected }
+        assertEquals(RemoteDesktopAudioFailure.DENIED, failures.last())
+        assertPair()
+        sound.toggle()
+        val start = System.nanoTime()
+        audioRequest().accept().write(ByteArray(16))
+        audioRequest().reject(HostRpcException("audio_failed", "failed"))
+        assertTrue(System.nanoTime() - start >= 950_000_000L)
+        awaitCondition { !sound.selected }
+        assertEquals(3, failures.size)
+        assertEquals(RemoteDesktopAudioFailure.FAILED, failures.last())
+        assertFalse(saved)
+        delay(1100)
+        assertTrue(incoming.tryReceive().isFailure)
+        assertPair()
+        sound.toggle()
+        audioRequest().accept().end()
+        awaitCondition { !sound.selected }
+        assertTrue(saved)
+        assertEquals(3, failures.size)
+        assertPair()
+    }
+
+    @Test
+    fun closingDuringRetryCannotReopenTheOldViewer() = exercise(enabled = true) {
+        open()
+        val old = session.viewerId
+        audioRequest().accept().cancel(HostRpcException("audio_failed", "capture stopped"))
+        assertPair()
+        session.close()
+        sound.attach(null)
+        open()
+        assertNotEquals(old, session.viewerId)
+        val current = audioRequest().accept()
+        delay(1100)
+        assertTrue(incoming.tryReceive().isFailure)
+        assertFalse(current.isClosed)
+        assertTrue(failures.isEmpty())
+        assertTrue(sound.selected)
+    }
+
+    @Test
+    fun closingSessionWhileOpeningCancelsOnlyPendingAudio() = exercise(enabled = true) {
+        open()
+        val pending = audioRequest()
+        session.close()
+        awaitCondition { connection.hostMux.activeCount == 0 && connection.lane.activeStreams == 0 }
+        assertTrue(pending.accept().isClosed)
+        assertFalse(connection.lane.isClosed)
+        assertTrue(failures.isEmpty())
+    }
+
+    @Test
+    fun silenceAndDisplayChangesKeepTheSameSoundStream() = exercise(enabled = true) {
+        open()
+        val stream = audioRequest().accept()
+        session.send(RemoteDesktopViewerToHostControl.SessionSelectDisplay(1))
+        assertTrue(control.events.receive() is MuxStreamEvent.Data)
+        control.write(RemoteDesktopBinaryCodec.encodeControlMessage(jsonObj(
+            "type" to "displays.changed", "displays" to JsonArray(emptyList()), "activeDisplayIndex" to 1,
+        )))
+        assertTrue(session.events.receive() is RemoteDesktopBinaryInbound.Control)
+        sound.attach(session.audioPath)
+        delay(1200)
+        assertFalse(stream.isClosed)
+        assertTrue(incoming.tryReceive().isFailure)
+        assertTrue(failures.isEmpty())
+        val frames = ByteBuffer.allocate(51)
+        repeat(3) { frames.put(1).put(0).putShort(1).putInt(it).putLong(0L).put(1) }
+        stream.write(frames.array())
+        assertEquals(800, played.receive()[960].toInt())
+        session.close()
+        awaitCondition { stream.isClosed && outputCount.get() == 0 }
+        assertFalse(connection.lane.isClosed)
+    }
+
+    @Test
+    fun newLineUsesItsOwnViewerAndRespectsOff() = exercise(enabled = true) {
+        open()
+        val first = session.viewerId
+        val old = audioRequest().accept()
+        session.close()
+        sound.attach(null)
+        awaitCondition { old.isClosed }
+        connection.close()
+        val host = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            connection = createInMemoryDataLaneHarness(host, DataLaneRouteKind.DIRECT) { incoming.trySend(it) }
+            open(readyFirst = true)
+            assertNotEquals(first, session.viewerId)
+            audioRequest().accept()
+            sound.toggle()
+            assertPair()
+            session.close()
+            sound.attach(null)
+            open()
+            assertFalse(sound.selected)
+            assertPair()
+        } finally {
+            host.cancel()
+        }
+    }
+
+    @Test
+    fun foregroundLockAndVoiceEachReleaseAndResume() = exercise(enabled = true) {
+        open()
+        audioRequest().accept()
+        awaitCondition { outputCount.get() == 1 }
+        sound.setActive(false)
+        assertPair()
+        sound.setLocked(true)
+        sound.setActive(true)
+        assertPair()
+        sound.setLocked(false)
+        audioRequest().accept()
+        awaitCondition { outputCount.get() == 1 }
+        sound.setLocked(true)
+        assertPair()
+        sound.setLocked(false)
+        audioRequest().accept()
+        awaitCondition { outputCount.get() == 1 }
+        sound.setSpeaking(true)
+        sound.awaitQuiet()
+        assertEquals(0, outputCount.get())
+        assertPair()
+        sound.setSpeaking(false)
+        audioRequest().accept()
+        assertTrue(saved)
+    }
+
+    @Test
+    fun callAndExclusivePlaybackResumeButUnplugStaysOff() = exercise(enabled = true) {
+        open()
+        repeat(2) {
+            audioRequest().accept()
+            awaitCondition { outputCount.get() == 1 }
+            checkNotNull(focusChange)(RemoteDesktopAudioFocus.State.WAITING)
+            assertPair()
+            assertTrue(sound.selected)
+            checkNotNull(focusChange)(RemoteDesktopAudioFocus.State.GRANTED)
+        }
+        audioRequest().accept()
+        awaitCondition { outputCount.get() == 1 }
+        val stale = checkNotNull(focusChange)
+        sound.headphonesRemoved()
+        stale(RemoteDesktopAudioFocus.State.GRANTED)
+        assertFalse(saved)
+        assertFalse(sound.selected)
+        assertPair()
+    }
+}
