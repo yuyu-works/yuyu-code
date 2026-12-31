@@ -596,7 +596,7 @@ class RemoteDesktopPictureWaitTest {
             assertEquals(before + 1, session.requests())
             assertTrue(state.value.hasCurrentPicture)
             assertFalse(state.value.showPictureCard)
-            assertEquals(localizedNoticeMessage("permission_lost", "Studio"), state.value.bannerMessage)
+            assertEquals(YuyuStrings.t("Screen recording or control permission was revoked"), state.value.bannerMessage)
             if (dismissed) {
                 c.dismissNotice()
                 assertNull(state.value.bannerMessage)
@@ -951,7 +951,7 @@ class RemoteDesktopPictureWaitTest {
         }
         for (pictureFirst in listOf(true, false)) live { h, session ->
             val state = h.controller.uiState
-            val message = localizedNoticeMessage("permission_lost", "Studio")
+            val message = YuyuStrings.t("Screen recording or control permission was revoked")
             if (pictureFirst) renderVideo(session)
             notify(h, "permission_lost")
             if (pictureFirst) {

@@ -9,8 +9,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.ui.requests.LargeTextAndNarrowLayoutTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -55,6 +57,47 @@ class RemoteDesktopPictureActionsTest {
             show(DisplayWake.REQUESTED_AGAIN)
             assertEquals(wake, button("Wake", enabled = false))
             assertEquals(retry, button("Retry", enabled = true))
+        }
+    }
+
+    @Test
+    fun aLongPermissionReasonGrowsTheCardOrScrollsWithItsButtonsInView() {
+        val denied = RemoteDesktopFailure.PermissionsMissing
+        val waiting = RemoteDesktopSessionUiState(
+            phase = RemoteDesktopSessionUiState.Phase.Live,
+            viewerId = "viewer",
+            permissionLost = true,
+        )
+        for (locale in listOf("en", "zh-CN")) for (height in listOf(540, 240)) for (ended in listOf(false, true)) {
+            LargeTextAndNarrowLayoutTest().withScene(360, height, 1.3f, locale = locale, content = {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    if (ended) {
+                        SessionEndedCard(
+                            isClosed = false,
+                            headline = YuyuStrings.t("Couldn't connect to remote desktop"),
+                            detail = denied.localizedMessage(),
+                            onClose = {},
+                            onReconnect = {},
+                            switchFailure = {},
+                        )
+                    } else {
+                        ConnectingOverlayCard(text = denied.localizedMessage(), showProgress = false) {
+                            DesktopPictureActions(waiting, onWake = null, onReconnect = {})
+                        }
+                    }
+                }
+            }) {
+                val buttons = if (ended) listOf("Close", "Reconnect") else listOf("Retry")
+                fun assertButtons() = buttons.forEach { assertButtonOnScreen(YuyuStrings.t(it)) }
+                assertButtons()
+                if (height == 540) {
+                    assertTextUnclipped(denied.localizedMessage())
+                } else if (locale == "en") {
+                    assertNotNull(scroller())
+                    scrollToEnd()
+                    assertButtons()
+                }
+            }
         }
     }
 }

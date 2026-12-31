@@ -1396,7 +1396,7 @@ private fun RelayConsentDialog(name: String, onAnswer: (Boolean) -> Unit) {
 }
 
 @Composable
-private fun ConnectingOverlayCard(
+internal fun ConnectingOverlayCard(
     text: String,
     modifier: Modifier = Modifier,
     showProgress: Boolean = true,
@@ -1409,7 +1409,6 @@ private fun ConnectingOverlayCard(
             .clip(RoundedCornerShape(18.dp))
             .background(CardBackground)
             .border(0.75.dp, HudGlassBorder, RoundedCornerShape(18.dp))
-            .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1420,6 +1419,8 @@ private fun ConnectingOverlayCard(
             style = YuyuType.rowTitle,
             color = HudInk,
             textAlign = TextAlign.Center,
+            // A long reason scrolls by itself, so the buttons under it stay in view.
+            modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
         )
         actions()
     }
@@ -1541,7 +1542,7 @@ private fun GuidanceBullet(text: String) {
 }
 
 @Composable
-private fun SessionEndedCard(
+internal fun SessionEndedCard(
     isClosed: Boolean,
     headline: String,
     detail: String,
@@ -1558,32 +1559,38 @@ private fun SessionEndedCard(
             .clip(RoundedCornerShape(20.dp))
             .background(CardBackground)
             .border(0.75.dp, HudGlassBorder, RoundedCornerShape(20.dp))
-            .verticalScroll(rememberScrollState())
             .padding(20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        YuyuIconView(
-            icon = if (isClosed) YuyuIcon.Power else YuyuIcon.AlertCircle,
-            size = 28.dp,
-            tint = if (isClosed) AmberBannerAccent else colors.dangerStrong,
-        )
-        Text(
-            text = headline,
-            style = YuyuType.navTitle,
-            color = HudInk,
-            textAlign = TextAlign.Center,
-        )
-        if (detail.isNotBlank()) {
+        // A long reason scrolls by itself, so the buttons under it stay in view.
+        Column(
+            modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            YuyuIconView(
+                icon = if (isClosed) YuyuIcon.Power else YuyuIcon.AlertCircle,
+                size = 28.dp,
+                tint = if (isClosed) AmberBannerAccent else colors.dangerStrong,
+            )
             Text(
-                text = detail,
-                style = YuyuType.facts,
-                color = HudInkMuted,
+                text = headline,
+                style = YuyuType.navTitle,
+                color = HudInk,
                 textAlign = TextAlign.Center,
             )
+            if (detail.isNotBlank()) {
+                Text(
+                    text = detail,
+                    style = YuyuType.facts,
+                    color = HudInkMuted,
+                    textAlign = TextAlign.Center,
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            switchFailure()
         }
-        Spacer(Modifier.height(4.dp))
-        switchFailure()
         CardButtons(onClose = onClose, action = YuyuStrings.t("Reconnect"), onAction = onReconnect)
     }
 }
@@ -1751,7 +1758,7 @@ internal sealed interface RemoteDesktopFailure {
     fun localizedMessage(): String = when (this) {
         StartFailed -> YuyuStrings.t("Couldn't start remote desktop")
         PermissionsMissing -> YuyuStrings.t(
-            "That computer hasn’t allowed Screen Recording or Accessibility. Turn it on in its System Settings, then retry.",
+            "That computer hasn’t allowed Screen Recording or Accessibility. In its System Settings, allow Yuyu Code under Screen & System Audio Recording and Accessibility (macOS 27: Device Control and Data Access; 27.3 and later: System & App Protection Override), then retry.",
         )
         FirstFrameTimeout -> YuyuStrings.t("No new picture arrived. Try again.")
         is HostDisabled -> YuyuStrings.tf(
