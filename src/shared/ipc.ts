@@ -1726,7 +1726,7 @@ export interface YuyuApi
     onConfirmQuitResolved(listener: (id: number) => void): () => void
     /** Flush before closing a window or stopping hosts. False keeps a single window open. */
     onBeforeQuitFlush?(listener: () => Promise<boolean | void> | void): () => void
-    /** Tells main whether this window has pending work to flush before stopping hosts on exit. */
+    /** Report true for each new edit, false once all pending work in this window has finished. */
     setPendingFlush?(pending: boolean): void
     setUnsaved(files: UnsavedFile[]): void
     setUnsavedGuards(names: string[]): void
