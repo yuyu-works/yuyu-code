@@ -2614,11 +2614,13 @@ async function start(): Promise<void> {
     }
     return id
   }
+  const screenWindows = new ScreenWindows({ systemLocale, appState })
   let lastRemoteHostNames: Map<string, string> | null = null
   const hostsChanged = (): void => {
     const status = hostsStatus(lastRemoteHostNames)
     const currentHosts = status.hosts
     hostSessions.connections(currentHosts)
+    screenWindows.hostsChanged(status.hostsReadFailed ? null : currentHosts)
     island.remoteHosts(
       (currentHosts ?? [])
         .filter((host) => !host.removed)
@@ -3921,7 +3923,7 @@ async function start(): Promise<void> {
       sender.postMessage('remote-desktop:port', null, [port2])
       closePortWithPage(sender, port1)
     },
-    screenWindows: new ScreenWindows({ systemLocale, appState }),
+    screenWindows,
     artifacts,
     resultFiles,
     genUiFrames,

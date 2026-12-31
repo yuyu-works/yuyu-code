@@ -118,6 +118,7 @@ export interface ScreenWindowEvents {
   'screen-windows:changed': ScreenWindowState[]
   'screen-window:open-failed': ScreenWindowFailure
   'screen-window:last-frame': ScreenWindowLastFrame
+  'screen-window:host-online': null
   /** To such a window: the main window wants its screen. */
   'screen-window:asked-back': null
   'screen-window:mark-hand-back': { id: string; cancel: boolean }
@@ -165,6 +166,7 @@ export interface ScreenWindowApi {
   >
   screen: {
     target(): Promise<ScreenHandover | null>
+    onHostOnline(listener: () => void): () => void
     /** Says that the window is connected and keeps the main window's read-only state current. */
     taken(watchOnly?: ScreenHandover['watchOnly'], choiceAt?: number): void
     /** Reports that connecting failed before the window took over. */

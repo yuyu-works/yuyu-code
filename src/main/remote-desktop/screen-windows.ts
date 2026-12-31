@@ -11,6 +11,7 @@ import {
 } from 'electron'
 import type { IpcInvokeChannel, IpcInvokeResult, IpcSendContract } from '@shared/ipc'
 import type { Locale } from '@shared/locale'
+import type { HostStatus } from '@shared/remote/hosts'
 import {
   parseScreenHandover,
   parseScreenLastFrameDataUrl,
@@ -39,6 +40,7 @@ interface Entry {
   taken: boolean
   deferred: boolean
   readyToShow: boolean
+  wasOffline?: boolean
   pendingMark?: { id: string; done: () => void }
   waiting: Set<WebContents>
   released: PromiseWithResolvers<void>
@@ -103,6 +105,16 @@ export class ScreenWindows {
       watchOnly: target.watchOnly,
       choiceAt: target.choiceAt,
     }))
+  }
+
+  /** A screen can hear its own computer return, but never receives the host list. */
+  hostsChanged(hosts: readonly Pick<HostStatus, 'id' | 'connection' | 'removed'>[] | null): void {
+    for (const [id, entry] of this.byHost) {
+      const state = hosts?.find((host) => host.id === id && !host.removed)?.connection.state
+      const returned = entry.wasOffline && state === 'online'
+      entry.wasOffline = state === 'offline' || state === 'connecting'
+      if (returned) sendEvent(liveContents(entry.window), 'screen-window:host-online', null)
+    }
   }
 
   /** Shows the computer's window, which there is only one of. */

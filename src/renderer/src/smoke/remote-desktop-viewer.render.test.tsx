@@ -37,6 +37,11 @@ import * as view from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
 
 const standalone = vi.hoisted(() => ({
+  online: new Set<() => void>(),
+  onHostOnline(listener: () => void): () => void {
+    standalone.online.add(listener)
+    return () => standalone.online.delete(listener)
+  },
   taken: vi.fn(),
   failed: vi.fn(),
   giveBack: vi.fn(),
@@ -679,7 +684,7 @@ function link(connection: HostConnection) {
   act(() => useHostsStore.setState({ status: { ...status, hosts } }))
 }
 
-function watchStudio(hostId: string) {
+function watchStudio(hostId: string, ownWindow = false) {
   function Availability() {
     useRemoteDesktopAvailability()
     return null
@@ -704,13 +709,29 @@ function watchStudio(hostId: string) {
   })
   const mounted = render(
     <TooltipProvider>
-      <Availability />
-      <RemoteDesktopPage hostId={hostId} hostName="Studio" />
+      {ownWindow ? (
+        <ScreenRoot
+          target={{
+            hostId,
+            hostName: 'Studio',
+            mode: 'control',
+            quality: 'auto',
+            routeKind: 'p2p',
+          }}
+        />
+      ) : (
+        <>
+          <Availability />
+          <RemoteDesktopPage hostId={hostId} hostName="Studio" />
+        </>
+      )}
     </TooltipProvider>,
   )
   act(() => emit({ type: 'phase', phase: 'live', routeKind: 'p2p', viewerId: 'rd_1' }))
   return {
     open,
+    closeWindow: mounted.unmount,
+    receive: (event: RemoteDesktopViewerInbound) => act(() => emit(event)),
     drop: () => act(() => emit({ type: 'closed', transportDropped: true, routeKind: 'p2p' })),
     unmount() {
       mounted.unmount()
@@ -718,6 +739,44 @@ function watchStudio(hostId: string) {
     },
   }
 }
+
+it.each(['waiting', 'disconnect', 'kicked', 'refused', 'unmount'])(
+  'wakes a standalone viewer only during its retry delay (%s)',
+  async (state) => {
+    vi.useFakeTimers()
+    const viewer = watchStudio('studio', true)
+    const online = () => act(() => standalone.online.forEach((notify) => notify()))
+    const pass = async (ms: number) => {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ms)
+      })
+    }
+    try {
+      viewer.drop()
+      await pass(0)
+      expect(viewer.open).toHaveBeenCalledTimes(2)
+      if (state === 'kicked') viewer.receive({ type: 'closed', reason: 'kicked_by_owner' })
+      else if (state === 'refused') {
+        viewer.receive({ type: 'error', error: { code: 'forbidden', message: '' } })
+      } else {
+        viewer.receive({ type: 'error', error: { code: 'host_offline', message: '' } })
+        if (state === 'disconnect') act(() => sessions.disconnectRemoteDesktopSession('studio'))
+        if (state === 'unmount') viewer.closeWindow()
+      }
+      await pass(900)
+      online()
+      const count = state === 'waiting' ? 3 : 2
+      expect(viewer.open).toHaveBeenCalledTimes(count)
+      expect(standalone.online.size).toBe(0)
+      online()
+      await pass(100)
+      expect(viewer.open).toHaveBeenCalledTimes(count)
+    } finally {
+      viewer.unmount()
+      vi.useRealTimers()
+    }
+  },
+)
 
 it.each([
   ['removed', 'Studio 移除了这台电脑'],
