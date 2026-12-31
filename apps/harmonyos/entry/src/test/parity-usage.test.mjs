@@ -795,3 +795,11 @@ test('the original dashboard uses masked labels only when names are hidden', asy
   assert.equal(shown.agentNames?.codex, page.board.names.get('codex'));
   assert.ok(shown.agentNames?.codex);
 });
+
+test('one turn using two models counts once per agent and once per model', () => {
+  const row = { agentId: 'codex', day: 0, parts: { ...types.emptyParts(), input: 8, turns: 1 } };
+  const page = { starts: [10], range: { from: 10, to: 20 }, scope: 'kettu',
+    summary: { days: [row], models: ['first', 'second'].map(model => ({ ...row, model })) } };
+  assert.equal(stats.usageBreakdown(page, 'agent', 'requests')[0].value, 1);
+  assert.deepEqual(stats.usageBreakdown(page, 'model', 'requests').map(r => r.value), [1, 1]);
+});
