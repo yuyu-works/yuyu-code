@@ -2647,7 +2647,7 @@ final class HostModel: Identifiable {
         cancelSessionsRefresh()
         cache.markSessionsNeedSync()
         readingLists = false
-        gaps = [:]
+        gaps = gaps.filter { $0.key == .sessions }
         botListFailed = false
         viewers = [:]
         browserTabs.clear()

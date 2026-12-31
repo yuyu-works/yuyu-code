@@ -47,6 +47,26 @@ private func reply(_ delta: SessionListDelta) -> HostListsReply {
 }
 
 @Suite struct HostCacheChanges {
+  @Test func partialListSurvivesResumeAndFailedRepair() throws {
+    var cache = HostCache()
+    var partial = SessionListSync(delta: nil, sessions: [try summary("a")], runState: true)
+    partial.failure = ReplyFailure(stage: .decode, code: "missing")
+    let token = cache.beginSessionsSync(supportsDelta: false)
+    cache.finishSessionsSync(token, sync: partial)
+    cache.markSessionsNeedSync()
+    let repair = cache.beginSessionsSync(supportsDelta: true)
+    cache.cancelSessionsSync(repair)
+    #expect(cache.loaded && !cache.boardListReady)
+    #expect(cache.summaries["a"] != nil)
+    for full in [false, true] {
+      let next = cache.beginSessionsSync(supportsDelta: true)
+      #expect(next.since == 0)
+      let delta = SessionListDelta(revision: 9, full: full, changed: [try summary("b")], removed: [])
+      cache.finishSessionsSync(next, sync: SessionListSync(delta: delta, sessions: delta.changed, runState: true))
+      #expect(cache.boardListReady == full)
+    }
+  }
+
   @Test func namesTheSessionsEachChangeTouched() throws {
     var cache = listed([try summary("a"), try summary("b"), try summary("c")])
     let start = cache.summaryRevision

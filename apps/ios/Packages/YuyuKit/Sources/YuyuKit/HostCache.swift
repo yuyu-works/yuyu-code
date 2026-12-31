@@ -309,7 +309,12 @@ public struct HostCache: Sendable {
     clearPrepared: Bool = true
   ) -> Bool {
     guard activeSessionsSyncEpoch == token.epoch else { return false }
-    if sync.failure == nil && sync.delta?.full != false { requiresFullSessionList = false }
+    // A resume can replay events, but cannot recover rows missing from the previous baseline.
+    if sync.failure != nil {
+      requiresFullSessionList = true
+    } else if sync.delta?.full != false {
+      requiresFullSessionList = false
+    }
     let buffered = bufferedSessionEvents
     activeSessionsSyncEpoch = nil
     bufferedSessionEvents.removeAll()
