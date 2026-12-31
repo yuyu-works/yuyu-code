@@ -10,6 +10,7 @@ import {
   type SessionCommandRun,
 } from '@renderer/features/board/command-runs-model'
 import { NARROW_WINDOW } from '@renderer/features/shell/narrow'
+import { TaskRow } from '@renderer/features/sidebar/task-row'
 import TaskPage from '@renderer/features/tasks/task-page'
 import { TaskInspector } from '@renderer/features/tasks/task-inspector'
 import * as rpc from '@renderer/lib/host'
@@ -274,6 +275,83 @@ describe('completing one of two parallel steps (#9813)', () => {
       })
     },
   )
+
+  const overlayButton = (selector: string, text: string) =>
+    [...document.querySelectorAll(selector), ...queryProtectedOverlayLayers(selector)].find(
+      (button) => button.textContent?.trim() === text,
+    )
+  const stopConfirmation = () =>
+    overlayButton('[data-slot="alert-dialog-content"]:not([data-closed]) button', 'Stop workflow')
+
+  it.each(['page', 'sidebar'])('dismisses a stale Stop confirmation on the %s', async (source) => {
+    const view = openTask('running')
+    if (source === 'sidebar') {
+      function Row() {
+        const task = useTasksStore((state) => state.summaries[view.id])
+        return task && <TaskRow task={task} />
+      }
+      render(
+        <TooltipProvider>
+          <Row />
+        </TooltipProvider>,
+        guard.rootOptions,
+      )
+      fireEvent.contextMenu(document.querySelector('[data-task-id="rerun-running"]')!, {
+        button: 2,
+      })
+      await settle()
+      fireEvent.click(overlayButton('[role="menuitem"]', 'Stop workflow…')!)
+    } else {
+      fireEvent.click(screen.getByTitle('Stop workflow'))
+    }
+    await settle()
+    expect(stopConfirmation()).toBeDefined()
+    const next = structuredClone(view)
+    next.steps[1]!.rounds++
+    act(() => useTasksStore.getState().receive(next, null))
+    await settle()
+    expect(stopConfirmation()).toBeUndefined()
+    const cancel = vi.spyOn(rpc, 'host').mockResolvedValue(next)
+    fireEvent.click(screen.getByTitle('Stop workflow'))
+    await settle()
+    fireEvent.click(stopConfirmation()!)
+    await settle()
+    expect(cancel).toHaveBeenCalledWith('tasks.cancel', { taskId: view.id })
+  })
+
+  it('rechecks the Stop target before React renders a new round', async () => {
+    const view = openTask('running')
+    fireEvent.click(screen.getByTitle('Stop workflow'))
+    await settle()
+    const confirm = stopConfirmation()!
+    const next = structuredClone(view)
+    next.steps[1]!.rounds++
+    const cancel = vi.spyOn(rpc, 'host').mockResolvedValue(next)
+    act(() => {
+      useTasksStore.getState().receive(next, null)
+      fireEvent.click(confirm)
+    })
+    await settle()
+    expect(cancel).not.toHaveBeenCalledWith('tasks.cancel', expect.anything())
+  })
+
+  it.each(['host', 'offline', 'done'])('closes Stop when the task changes (%s)', async (change) => {
+    const view = openTask('running', pairedHost)
+    fireEvent.click(screen.getByTitle('Stop workflow'))
+    await settle()
+    expect(stopConfirmation()).toBeDefined()
+    act(() => {
+      if (change === 'host') useTasksStore.getState().receive(view, null)
+      else if (change === 'done')
+        useTasksStore.getState().receive({ ...view, status: 'done' }, pairedHost)
+      else
+        useHostsStore.setState((s) => ({
+          kept: s.kept.map((host) => ({ ...host, connection: { state: 'offline' } })),
+        }))
+    })
+    await settle()
+    expect(stopConfirmation()).toBeUndefined()
+  })
 
   const pairedHost = 'a'.repeat(32)
   it.each([

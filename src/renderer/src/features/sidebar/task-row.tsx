@@ -69,6 +69,7 @@ import { statusFields } from './themed-rows'
 import { archiveTask } from '@renderer/features/tasks/actions'
 import { TaskMenuItems, TaskTitleField } from '@renderer/features/tasks/task-menu'
 import { TaskRing } from '@renderer/features/tasks/task-ring'
+import { useTaskStop } from '@renderer/features/tasks/use-task-stop'
 import { useTaskSessions, useTaskView } from '@renderer/features/tasks/use-task'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isMac } from '@renderer/lib/platform'
@@ -238,7 +239,7 @@ export const TaskRow = memo(function TaskRow({
   if (menuOpen && !menuMounted) setMenuMounted(true)
   const [pinPopOpen, setPinPopOpen] = useState(false)
   const [badgeOpen, setBadgeOpen] = useState(false)
-  const [cancelling, setCancelling] = useState(false)
+  const stop = useTaskStop(task)
   const [deleting, setDeleting] = useState(false)
   const variants = useMemo(() => rowVariants(task.id), [task.id])
   const row = useRef<HTMLDivElement>(null)
@@ -489,7 +490,7 @@ export const TaskRow = memo(function TaskRow({
         <TaskMenuItems
           task={task}
           onRename={rename.menu.onRename}
-          onCancel={() => setCancelling(true)}
+          onCancel={stop.request}
           onDelete={() => setDeleting(true)}
         />
       </>
@@ -777,9 +778,9 @@ export const TaskRow = memo(function TaskRow({
           </ul>
         </SidebarFold>
       )}
-      {cancelling && (
+      {stop.dialog.open && (
         <PartBoundary>
-          <CancelTaskDialog task={task} open={cancelling} onOpenChange={setCancelling} />
+          <CancelTaskDialog {...stop.dialog} />
         </PartBoundary>
       )}
       {deleting && (
