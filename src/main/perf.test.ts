@@ -29,6 +29,7 @@ vi.mock('./window', () => ({
 import {
   createMainDiagnostics,
   perfRecordingState,
+  resumePerfRecording,
   setPerfRecording,
   setPerfRecordingCallbacks,
   startPerfRecordingSession,
@@ -66,6 +67,18 @@ describe('main independent perf recording', () => {
     expect(perfRecordingState()).toBeNull()
     expect(perfSampling()).toBe(false)
     expect(recordedSpans).toEqual([{ from: t0, to: t0 + 12_000 }])
+  })
+
+  it('expires a recording on resume even when its relative timer has not run', () => {
+    vi.useFakeTimers()
+    const { endsAt } = startPerfRecordingSession()!
+    vi.setSystemTime(endsAt - 1)
+    resumePerfRecording()
+    expect(perfSampling()).toBe(true)
+    vi.setSystemTime(endsAt)
+    resumePerfRecording()
+    expect(perfRecordingState()).toBeNull()
+    expect(perfSampling()).toBe(false)
   })
 
   it('auto-stops at 30 minutes and keeps local/remote report ownership separate', () => {

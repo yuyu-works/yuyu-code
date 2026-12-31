@@ -174,7 +174,7 @@ import {
 } from './deep-link'
 import { findYuyuDeepLinkInArgv } from '@shared/provider-links'
 import { broadcast, sendCommand, sendEvent } from './events'
-import { createMainDiagnostics } from './perf'
+import { createMainDiagnostics, resumePerfRecording } from './perf'
 import { fullDiskAccessStatus } from './file-access'
 import { AreaCapture } from './area-capture'
 import { GlobalShortcut, toggleMainWindow } from './global-shortcut'
@@ -4182,6 +4182,7 @@ async function start(): Promise<void> {
   })
   powerMonitor.on('thermal-state-change', broadcastPowerState)
   const resumeConnections = (jumpMs?: number): void => {
+    resumePerfRecording()
     remoteDesktop.resumePrivacy()
     betaVerification.resume()
     idleSleepBlocker.setOnBattery(readOnBattery())

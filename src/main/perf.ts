@@ -204,6 +204,10 @@ export function initMainPerf(options: { debug: boolean; perfLog: boolean }): voi
   })
 }
 
+export function resumePerfRecording(): void {
+  if (perfSession && Date.now() >= perfSession.endsAt) stopPerfRecordingSession('timeout')
+}
+
 /** Current independent performance recording window, or null when idle. */
 export function perfRecordingState(): PerfRecording | null {
   if (!perfSession) return null
