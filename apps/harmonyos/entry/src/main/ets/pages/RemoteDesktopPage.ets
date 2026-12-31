@@ -1338,8 +1338,10 @@ struct DesktopStage {
       DesktopShortcutSheet({
         os: this.shortcutOS, language: this.language, items: this.shortcutItems, palette: this.dark,
         bottom: this.bottom, height: this.areaHeight - this.top,
-        onEdit: (items: RemoteDesktopShortcut[]): void => {
-          if (this.shortcutStep === step && this.shortcutAccess() && !this.inactive) this.shortcutSettings?.update(items);
+        onEdit: (items: RemoteDesktopShortcut[], before: RemoteDesktopShortcut[], moved?: string): void => {
+          if (this.shortcutStep === step && this.shortcutAccess() && !this.inactive) {
+            this.shortcutSettings?.update(items, before, moved);
+          }
         },
         onTry: (item: RemoteDesktopShortcut): void => this.pressShortcut(item, step),
         onClose: (): void => { if (this.shortcutStep === step) this.closeShortcuts(); },

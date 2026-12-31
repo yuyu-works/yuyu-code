@@ -1,4 +1,4 @@
-import { readRemoteDesktopShortcuts, shareAccountOf, shortcutOS, shortcutsFor } from '@yuyu/kit';
+import { MAX_SHORTCUTS, readRemoteDesktopShortcuts, shareAccountOf, shortcutOS, shortcutsFor } from '@yuyu/kit';
 import type { RemoteDesktopShortcut, RemoteDesktopShortcuts, ShortcutOS } from '@yuyu/kit';
 import { accountSession } from './AccountState';
 import type { AppStore } from './AppStore';
@@ -37,6 +37,31 @@ function phoneOwner(): string | undefined {
   return account.known ? account.id : undefined;
 }
 
+interface ListEdit {
+  kind: 'add' | 'remove' | 'move';
+  item: RemoteDesktopShortcut;
+  target?: string;
+  after?: boolean;
+}
+
+function replay(base: RemoteDesktopShortcut[], edits: ListEdit[]): RemoteDesktopShortcut[] {
+  const rows = base.slice();
+  for (const edit of edits) {
+    const index = rows.findIndex((row: RemoteDesktopShortcut): boolean => row.id === edit.item.id);
+    if (edit.kind === 'add') {
+      if (index < 0) rows.push(edit.item);
+    } else if (index >= 0 && edit.kind === 'remove') {
+      rows.splice(index, 1);
+    } else if (index >= 0 && edit.kind === 'move') {
+      const target = rows.findIndex((row: RemoteDesktopShortcut): boolean => row.id === edit.target);
+      if (target < 0 || target === index) continue;
+      const item = rows.splice(index, 1)[0];
+      rows.splice(target - (index < target ? 1 : 0) + (edit.after ? 1 : 0), 0, item);
+    }
+  }
+  return rows;
+}
+
 function section(value: Object | undefined | null): boolean {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
@@ -67,7 +92,8 @@ export class DesktopShortcutSettings {
   private revision = 0;
   private local?: boolean;
   private confirmed: RemoteDesktopShortcut[] = [];
-  private pending?: RemoteDesktopShortcut[];
+  private shown: RemoteDesktopShortcut[] = [];
+  private pending: ListEdit[] = [];
   private writing = false;
   private refresh = false;
 
@@ -94,8 +120,6 @@ export class DesktopShortcutSettings {
     if (!this.unsubscribe) {
       this.unsubscribe = this.store.onHostEvent((id: string, event: HostWireEvent): void => {
         if (id !== this.hostId || event.type !== 'settings.changed' || !this.current()) return;
-        // An echo of an earlier edit must not replace a newer edit on screen.
-        if (this.writing) { this.refresh = true; return; }
         try {
           const settings = readSettings((event.raw as SettingsChange).settings);
           if (settings) { this.receive(settings); return; }
@@ -138,7 +162,12 @@ export class DesktopShortcutSettings {
       settings = readRemoteDesktopShortcuts(saved?.shortcuts);
     }
     this.confirmed = shortcutsFor(settings, this.os);
-    this.changed(this.confirmed, this.local);
+    this.show(replay(this.confirmed, this.pending));
+  }
+
+  private show(items: RemoteDesktopShortcut[]): void {
+    this.shown = items;
+    if (this.current()) this.changed(items, this.local === true);
   }
 
   private target(items: RemoteDesktopShortcut[]): RemoteDesktopShortcuts {
@@ -148,24 +177,38 @@ export class DesktopShortcutSettings {
     return settings;
   }
 
-  update(items: RemoteDesktopShortcut[]): void {
+  update(items: RemoteDesktopShortcut[], before: RemoteDesktopShortcut[] = this.shown, moved?: string): void {
     if (this.local === undefined || !this.current()) return;
-    this.revision++;
     const next = shortcutsFor(readRemoteDesktopShortcuts(this.target(items)), this.os);
-    this.pending = next;
-    this.changed(next, this.local);
+    const edits: ListEdit[] = [];
+    if (moved) {
+      const from = before.findIndex((row: RemoteDesktopShortcut): boolean => row.id === moved);
+      const to = next.findIndex((row: RemoteDesktopShortcut): boolean => row.id === moved);
+      if (from < 0 || to < 0 || from === to || !before[to]) return;
+      edits.push({ kind: 'move', item: before[from], target: before[to].id, after: from < to });
+    } else {
+      for (const row of before) {
+        if (!next.some((item: RemoteDesktopShortcut): boolean => item.id === row.id)) edits.push({ kind: 'remove', item: row });
+      }
+      for (const row of next) {
+        if (!before.some((item: RemoteDesktopShortcut): boolean => item.id === row.id)) edits.push({ kind: 'add', item: row });
+      }
+    }
+    if (!edits.length) return;
+    this.pending = this.pending.concat(edits);
+    this.show(replay(this.shown, edits));
     if (!this.writing) void this.save(this.local);
   }
 
   private async save(local: boolean): Promise<void> {
     this.writing = true;
-    // Each edit is a complete list. While a write is in flight only the newest
-    // pending list needs to be sent, and the other OS is never in the patch.
-    while (this.pending && this.current()) {
-      const items = this.pending;
-      this.pending = undefined;
+    while (this.pending.length && this.current()) {
+      const items = replay(this.confirmed, this.pending);
+      this.pending = [];
+      const revision = this.revision;
       const shortcuts = this.target(items);
       try {
+        if (items.length > MAX_SHORTCUTS) throw new Error('Shortcut list full');
         if (local) {
           const saved = this.phoneLists();
           saved.lists = saved.lists.filter((list: PhoneList): boolean => list?.owner !== this.owner);
@@ -175,10 +218,11 @@ export class DesktopShortcutSettings {
           const edit: ShortcutEdit = { patch: { remoteDesktop: { shortcuts: shortcuts } } };
           await this.store.requestHost(this.hostId, 'settings.update', edit, undefined, () => this.current(), 'noReplay');
         }
-        this.confirmed = items;
+        if (revision === this.revision) this.confirmed = items;
       } catch {
-        if (this.current() && !this.pending) {
-          this.changed(this.confirmed, local);
+        this.pending = [];
+        if (this.current()) {
+          this.show(this.confirmed);
           this.failed();
         }
       }
@@ -192,7 +236,7 @@ export class DesktopShortcutSettings {
 
   close(): void {
     this.closed = true;
-    this.pending = undefined;
+    this.pending = [];
     this.unsubscribe?.();
     this.unsubscribe = undefined;
   }

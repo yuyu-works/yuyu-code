@@ -299,3 +299,47 @@ test('paired phone lists stay with their signed-in account or guest across resta
   assert.equal(disk.size, 0);
   assert.deepEqual((await phone(t, host, { account: 'alice', disk }).open()).items, defaults);
 });
+
+test('a slow acknowledgement rebases queued additions, removals and moves on the latest host list', async t => {
+  const host = computer({ mac: list('copy', 'paste', 'newTab'), windows: list('undo') });
+  const a = phone(t, host);
+  const b = phone(t, host);
+  const first = await a.open();
+  const second = await b.open();
+  const delayed = gate(t);
+  a.ack = delayed.promise;
+  first.settings.update([...first.items, { id: 'save' }]);
+  await setImmediate();
+  assert.deepEqual(second.items, list('copy', 'paste', 'newTab', 'save'));
+  first.settings.update([...first.items, { id: 'undo' }]);
+  first.settings.update(list('copy', 'paste', 'save', 'newTab', 'undo'), first.items, 'save');
+  first.settings.update(first.items.filter(item => item.id !== 'paste'));
+  second.settings.update(list('paste', 'newTab', 'save', 'search'));
+  await setImmediate();
+  assert.equal(a.writes.length, 1);
+  delayed.resolve();
+  await setImmediate();
+  const expected = list('save', 'newTab', 'search', 'undo');
+  assert.equal(a.writes.length, 2);
+  assert.deepEqual(first.items, expected);
+  assert.deepEqual(second.items, expected);
+  assert.deepEqual((await phone(t, host).open()).items, expected);
+  assert.deepEqual(host.settings.remoteDesktop.shortcuts.windows, list('undo'));
+});
+
+test('a phone can add to a newer broadcast during its first write', async t => {
+  const host = computer({ mac: list('copy') });
+  const a = phone(t, host);
+  const first = await a.open();
+  const second = await phone(t, host).open();
+  const delayed = gate(t);
+  a.ack = delayed.promise;
+  first.settings.update(list('copy', 'save'));
+  await setImmediate();
+  second.settings.update([...second.items, { id: 'search' }]);
+  await setImmediate();
+  first.settings.update([...first.items, { id: 'undo' }]);
+  delayed.resolve();
+  await setImmediate();
+  assert.deepEqual((await phone(t, host).open()).items, list('copy', 'save', 'search', 'undo'));
+});
