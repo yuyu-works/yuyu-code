@@ -685,11 +685,26 @@ export class RemoteDesktopGestures {
     this.keyboard.clear();
   }
 
+  // Establish the destination before a paste or its shortcut modifiers reach the host.
+  beforePaste(): void {
+    this.stopGlide();
+    this.mouseClick = undefined;
+    this.flushClick();
+    if (this.buttonTimer !== -1 && this.buttonAgain) {
+      this.buttonAgain = false;
+      this.click('click');
+    }
+    if (this.trackpad.deadline !== undefined || (this.second && this.fingers === 1) ||
+        this.early.some(action => action.kind === 'click')) this.finishPreviousTap();
+  }
+
   key(code: number, down: boolean, ctrl: boolean, alt: boolean, shift: boolean, meta: boolean): boolean {
     const mapped = harmonyKeyCodeToW3C(code);
     if (!this.control || this.ime || !mapped) return false;
     // With Ctrl or Command held, what is left of it would zoom the page.
-    if (down) this.stopGlide();
+    if (down && (mapped.startsWith('Control') || mapped.startsWith('Meta') ||
+        (mapped === 'KeyV' && (ctrl || meta)))) this.beforePaste();
+    else if (down) this.stopGlide();
     const plan = this.keys.plan(down ? 'down' : 'up', {
       code: mapped, ctrlKey: ctrl, altKey: alt, shiftKey: shift, metaKey: meta,
     }, { mode: 'control', captureShortcuts: true });

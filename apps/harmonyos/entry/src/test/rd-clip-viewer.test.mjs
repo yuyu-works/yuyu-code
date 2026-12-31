@@ -1082,7 +1082,7 @@ test('all alternate records share one 300 ms budget and timely text still wins',
 
 // Bind the real page callbacks to the viewer above and let ArkUI's blur and
 // foreground watchers run through the same release path as on the device.
-function focusActions(f, getData) {
+function focusActions(f, getData, trackpad = false) {
   let props, toolbar;
   const board = { getChangeCount: () => f.change, getData };
   const pasteboard = { getSystemPasteboard: () => board, ShareOption: { CROSSDEVICE: 2 },
@@ -1102,11 +1102,11 @@ function focusActions(f, getData) {
   });
   const panel = Object.assign(Object.create(RemoteDesktopPanel.struct.prototype), {
     open: true, live: true, control: true, language: 'en', canPasteImage: f.state.canPasteImage,
-    onPaste: read => f.viewer.paste('darwin', read),
   });
   const { DesktopStage } = load('pages/RemoteDesktopPage.ets', {
     toolbarIsMac, harmonyKeyCodeToW3C, KeyType, desktopPaste, overlaps: () => false, RemoteDesktopCanvas: values => { props = values; },
     RemoteDesktopControls: values => { toolbar = values; },
+    RemoteDesktopPanel: values => { panel.onPaste = values.onPaste; },
   });
   const stage = Object.assign(Object.create(DesktopStage.struct.prototype), {
     viewer: f.viewer, info: f.state, visible: true, foreground: true, inactive: false,
@@ -1114,10 +1114,12 @@ function focusActions(f, getData) {
     chrome: true, areaWidth: 320, areaHeight: 240, fullHeight: 240, bottom: 0, side: 0,
     plan: { free: { x: 0, y: 0, width: 320, height: 240 }, panel: {} },
     mouseDevices: { start() {}, stop() {}, detected() {} },
-    store: { hostById: () => ({ platform: 'darwin' }) }, buttons: () => false,
+    trackpad, store: { hostById: () => ({ platform: 'darwin', name: 'desktop' }) }, buttons: () => false,
+    connection() {}, facts() {}, holder() {}, canSpeak() {}, nodeRows() {}, regions: {},
     Notices() {}, latencyWords: () => '', videoSize: { width: 320, height: 240 },
   });
   textOn(stage);
+  stage.Panel();
   const { RemoteDesktopCanvas } = load('components/RemoteDesktopCanvas.ets', {
     ...pointer, RemoteDesktopGestures, KeyType,
     DesktopMouseCursor: class { update() { return true; } restore() {} },
@@ -1125,9 +1127,27 @@ function focusActions(f, getData) {
   const canvas = open(RemoteDesktopCanvas, { ...props, getUIContext: () => ({ animateTo: (_, change) => change() }) });
   const controls = all(canvas, 'Stack')[0];
   controls.onAreaChange[0]({}, { width: 320, height: 240 });
-  const hardware = (keyCode, type, metaKey = 0) => controls.onKeyEvent[0]({ keyCode, type, metaKey });
+  const hardware = (keyCode, type, metaKey = 0, ctrl = false) => controls.onKeyEvent[0]({
+    keyCode, type, metaKey, getModifierKeyState: ([name]) => ctrl && name === 'Ctrl',
+  });
   return {
     decoded, blur: controls.onBlur[0],
+    click(kind) {
+      if (kind === 'button') {
+        toolbar.onPress('left', true);
+        toolbar.onPress('left', false);
+      } else {
+        const point = { x: 80, y: 100 };
+        stage.gestures.touch([point], true);
+        stage.gestures.touch([], false, point);
+      }
+    },
+    ctrlV() {
+      hardware(2072, KeyType.Down, 0, true);
+      hardware(2038, KeyType.Down, 0, true);
+      hardware(2038, KeyType.Up, 0, true);
+      hardware(2072, KeyType.Up);
+    },
     tap: () => panel.pasteResult(1),
     shortcut() {
       assert.equal(hardware(2038, KeyType.Down, 1), true);
@@ -1161,6 +1181,61 @@ function focusActions(f, getData) {
       stage.checkVisibility();
     },
   };
+}
+
+for (const kind of ['button', 'direct', 'pointer']) {
+  test(`a ${kind} tap precedes a clipboard read, its target and the next click row`, async t => {
+    clock(t);
+    for (const counts of [false, true]) {
+      for (const entry of ['shortcut', 'ctrlV', 'tap']) {
+        const capabilities = counts ? ['clipboard.image', 'input.clicks'] : ['clipboard.image'];
+        const f = await desktop(t, { capabilities, change: 7 });
+        const image = entry !== 'ctrlV';
+        const ui = focusActions(f, async () => copyData(image ? '' : 'words'), kind === 'pointer');
+        ui.click(kind);
+        await tick(t, 50);
+        ui[entry]();
+        await setImmediate();
+        const buttons = () => f.messages('input').filter(m => m.event.kind === 'mouseButton');
+        const first = buttons()[0];
+        assert.ok(first, entry);
+        assert.equal(first.event.modifiers?.length ?? 0, 0);
+        const target = f.messages(image ? 'clipboard.target' : 'clipboard')[0];
+        assert.ok(f.log.indexOf(first) < f.log.indexOf(target), entry);
+        if (image) {
+          const [offer] = f.frames(OFFER);
+          assert.equal(offer.paste, true);
+          await f.write(clipFrame(WANT, offer.id));
+          await f.draw(19000);
+          await tick(t, 10);
+          assert.equal(f.frames(CONTENT).length, 1);
+        } else {
+          assert.equal(target.text, 'words');
+          assert.ok(f.log.indexOf(first) < f.log.indexOf(f.messages('input').find(m => m.event.code === 'MetaLeft')));
+        }
+        await tick(t, 50);
+        ui.click(kind);
+        await tick(t, 350);
+        const pair = counts && kind === 'button' ? [['down', 1], ['up', 1]] : [['click', counts ? 1 : undefined]];
+        assert.deepEqual(buttons().map(m => [m.event.action, m.event.clicks]), [...pair, ...pair], entry);
+        f.viewer.close('paused');
+      }
+    }
+  });
+
+  test(`without images a ${kind} tap still precedes physical Ctrl+V`, async t => {
+    clock(t);
+    const f = await desktop(t, { capabilities: [] });
+    let reads = 0;
+    const ui = focusActions(f, async () => { reads++; return copyData('unused'); }, kind === 'pointer');
+    ui.click(kind);
+    await tick(t, 50);
+    ui.ctrlV();
+    await tick(t, 350);
+    assert.equal(reads, 0);
+    const actions = f.messages('input').map(m => m.event).filter(e => e.action);
+    assert.deepEqual(actions.map(e => e.code ?? e.action), ['click', 'MetaLeft', 'KeyV', 'KeyV', 'MetaLeft']);
+  });
 }
 
 test('keys, mouse and text each change the paste target once while sound plays', async t => {

@@ -558,6 +558,12 @@ struct DesktopStage {
     this.imageToast = id;
   }
 
+  private paste(read: DesktopPasteReader): void {
+    if (!this.canSendInput()) return;
+    this.gestures?.beforePaste();
+    this.viewer?.paste(this.platform(), read);
+  }
+
   private pasteKey(event: KeyEvent): boolean {
     if (harmonyKeyCodeToW3C(event.keyCode) !== 'KeyV') return false;
     if (event.type !== KeyType.Down) {
@@ -572,7 +578,7 @@ struct DesktopStage {
     } catch { return false; }
     if (!this.pasteHeld) {
       this.pasteHeld = true;
-      this.viewer?.paste(this.platform(), active => desktopPaste(active, true));
+      this.paste(active => desktopPaste(active, true));
     }
     return true;
   }
@@ -1232,11 +1238,7 @@ struct DesktopStage {
       canPasteImage: this.info.canPasteImage,
       onSound: (): void => this.viewer?.toggleAudio(),
       onInput: (event: RemoteDesktopInputEvent): void => this.input(event, false),
-      onPaste: (read: DesktopPasteReader): void => {
-        if (!this.canSendInput()) return;
-        this.gestures?.stopGlide();
-        this.viewer?.paste(this.platform(), read);
-      },
+      onPaste: (read: DesktopPasteReader): void => this.paste(read),
       onLeave: (): void => this.leave(),
       onRotate: (): void => {
         this.panel = false;
