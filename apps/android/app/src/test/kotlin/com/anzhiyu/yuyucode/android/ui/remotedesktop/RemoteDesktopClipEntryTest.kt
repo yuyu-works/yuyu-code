@@ -259,7 +259,7 @@ class RemoteDesktopClipEntryTest {
         assertEquals("clipboard.target", nextControl().str("type"))
         sendKey(RemoteKey("KeyA"))
         assertEquals(RemoteDesktopViewerToHostControl.Input(RemoteDesktopInputEvent.Key("KeyA")).toJson(), nextControl())
-        assertEquals(1, reads)
+        assertEquals(2, reads)
         assertEquals(1, opens)
     }
 
@@ -287,11 +287,41 @@ class RemoteDesktopClipEntryTest {
         phone.stamp++
         physical()
         panel()
-        assertEquals(4, reads)
+        assertEquals(6, reads)
         loading!!.complete(Unit)
         expect(clip, 1, 2)
         assertEquals(2, opens)
         assertEquals("clipboard.target", nextControl().str("type"))
+    }
+
+    @Test
+    fun everyGestureReadsBeforeOnlyTheNewestImageFollowsBlockedText() = desktop { request ->
+        val clip = requireNotNull(request).accept()
+        val blocked = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        drain = { blocked.complete(Unit); release.await() }
+        text = "same stamp"
+        physical()
+        until { blocked.isCompleted }
+        panel()
+        text = "new text"
+        physical(mac = true)
+        text = ""
+        phone.stamp++
+        panel()
+        phone.stamp++
+        physical()
+        panel()
+        assertEquals(6, reads)
+        assertEquals(0, opens)
+        release.complete(Unit)
+        assertEquals("same stamp", nextControl().str("text"))
+        assertEquals("same stamp", nextControl().str("text"))
+        assertEquals("new text", nextControl().str("text"))
+        assertEquals("clipboard.target", nextControl().str("type"))
+        expect(clip, 1, 2)
+        assertEquals(1, opens)
+        assertTrue(clip.events.tryReceive().isFailure)
     }
 
     @Test

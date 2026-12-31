@@ -222,6 +222,17 @@ class RemoteDesktopClipTransferTest {
     }
 
     @Test
+    fun anUnchangedImageRevisionCannotSwallowText() = exercise {
+        startSingleFrame()
+        text = "words"
+        assertTrue(share.paste())
+        assertTrue(share.paste())
+        next(ClipFrame.CANCEL, 1)
+        repeat(2) { assertEquals(JsonPrimitive("words"), controlMessage()["text"]) }
+        assertEquals(1, reads)
+    }
+
+    @Test
     fun textWinsOverAnImageAndSensitiveImagesAreNeverOpened() = exercise {
         text = "words"
         assertTrue(share.paste())

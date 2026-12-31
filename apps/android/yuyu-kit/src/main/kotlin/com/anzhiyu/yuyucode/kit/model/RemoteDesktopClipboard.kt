@@ -206,24 +206,27 @@ class RemoteDesktopClipboardShare(
     fun paste(physical: Boolean = false, onUnavailable: () -> Unit = {}): Boolean {
         if (!active()) return false
         val stamp = phone.pasteStamp(imagesNegotiated && !screenLocked, physical)
-        if (stamp == null || stamp == both) return false
-        if (images?.pending(stamp) == true) return true
+        if (stamp == null) return false
+        // A gesture grants access to this snapshot now. Only an image can join a pending transfer.
         val held = phone.read() ?: return false
         if (physical && held.sensitive) return false
         if (held.text.isEmpty()) {
             if (held.sensitive || screenLocked) return false
             val load = held.image ?: return false
-            if (!imagesNegotiated) return false
+            if (!imagesNegotiated || stamp == both) return false
+            if (images?.pending(stamp) == true) return true
             if (images?.paste(stamp, load, onUnavailable) != true) say(Notice.IMAGE_FAILED)
             return true
         }
+        if (!imagesNegotiated && stamp == both && !held.sensitive) return false
         cancelImage()
         if (held.text.length > REMOTE_DESKTOP_CLIPBOARD_CHARS) {
             say(Notice.TOO_LONG)
         } else if (screenLocked || held.sensitive) {
             for (piece in piecesOf(held.text, TYPED_CHARS)) input(RemoteDesktopInputEvent.Text(piece))
         } else {
-            both = stamp
+            // Legacy text-only viewers retain the original host-shortcut optimization.
+            both = stamp.takeUnless { imagesNegotiated }
             val started = interval
             for (part in RemoteDesktopClipboardPart.of(nextId++, held.text, paste = true)) {
                 if (owner != null) {
@@ -268,6 +271,10 @@ class RemoteDesktopClipboardShare(
         if (coming.size < comingParts) return
         val text = coming.joinToString("")
         clearComing()
-        if (phone.write(text)) both = phone.stamp else say(Notice.NOT_TAKEN)
+        if (phone.write(text)) {
+            both = if (imagesNegotiated) null else phone.stamp
+        } else {
+            say(Notice.NOT_TAKEN)
+        }
     }
 }
