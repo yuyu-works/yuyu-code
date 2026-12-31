@@ -1,4 +1,12 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { create } from 'zustand'
 import type { AgentStatus } from '@shared/agent-host'
@@ -6,6 +14,7 @@ import type { MarketServer } from '@shared/marketplace'
 import type { McpServerInsight } from '@shared/mcp-insight'
 import { DEFAULT_SETTINGS, type SettingsFile } from '@shared/settings'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
+import { useMcpInsight } from '@renderer/features/marketplace/hooks'
 import { ServerView, type ServerThing } from '@renderer/features/marketplace/server-view'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { HostScopeContext, LOCAL_SCOPE, type HostScope } from '@renderer/stores/host-scope'
@@ -99,6 +108,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
   vi.restoreAllMocks()
 })
 
@@ -293,4 +303,46 @@ it('recovers a successful check after the window closed without hiding newer fai
   })
   expect(await screen.findByRole('button', { name: 'Retry' })).toBeTruthy()
   expect(screen.queryAllByText('Connection check passed')).toHaveLength(0)
+})
+
+it('shares an offline insight read only for the same computer and server', async () => {
+  vi.useFakeTimers()
+  const pending = Promise.withResolvers<McpServerInsight[]>()
+  const request = vi.fn(() => pending.promise)
+  const { scope } = makeScope(() => {
+    throw new Error('unexpected request')
+  })
+  const watch = (hostId: string | null, id = SERVER.id) => {
+    const value: HostScope = { ...scope, hostId, request: request as never }
+    return renderHook(() => useMcpInsight({ ...SERVER, id }), {
+      wrapper: ({ children }) => (
+        <HostScopeContext.Provider value={value}>{children}</HostScopeContext.Provider>
+      ),
+    })
+  }
+  const first = watch(null)
+  const second = watch(null)
+  const other = watch('studio')
+  const another = watch(null, 'another')
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(180_000)
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  expect(request).toHaveBeenCalledTimes(3)
+  other.unmount()
+  another.unmount()
+  const insight: McpServerInsight = {
+    serverId: SERVER.id,
+    agents: [],
+    tools: [],
+    changes: null,
+    state: { state: 'idle' },
+  }
+  await act(async () => pending.resolve([insight]))
+  expect(first.result.current).toEqual(insight)
+  expect(second.result.current).toEqual(insight)
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(5_000)
+  })
+  expect(request).toHaveBeenCalledTimes(4)
 })

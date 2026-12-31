@@ -200,6 +200,12 @@ export class Replays {
     }
   }
 
+  /** Keep serving the saved child until its first replacement entry arrives. */
+  pageLive(sessionId: string): Live | undefined {
+    const live = this.host.live.get(sessionId)
+    return live && this.own.get(live)?.pendingReset ? undefined : live
+  }
+
   /** Track local changes and reset a stored thread only with its first replacement entry. */
   note(live: Live, patches: readonly Patch[]): readonly Patch[] {
     const own = this.own.get(live)
@@ -434,6 +440,17 @@ export class Replays {
       return
     }
     if (child) {
+      if (known && !known.live && child.saved && harnessOf(child.record.agentId) === 'codex') {
+        // Drop the queued fragments. A sequence gap asks viewers of the prefix for a snapshot.
+        const delivered =
+          !this.own.get(child)?.pendingReset &&
+          !child.queue.some((patch) => patch.op === 'thread.reset')
+        child.queue = []
+        if (delivered) {
+          child.seq++
+          child.queue.push({ op: 'session.update', changes: {} })
+        }
+      }
       this.own.delete(child)
       this.owed.delete(child)
       child.replaying = false

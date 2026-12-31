@@ -20,7 +20,7 @@ import { clockTime, mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { startVisiblePoll } from './hooks'
+import { startVisiblePoll, useMcpRead } from './hooks'
 import {
   MarketButton,
   MarketChoice,
@@ -37,6 +37,7 @@ import { ReadProblem, READ_AGAIN_MS } from './read-problem'
 export function ServerProcesses({ server }: { server: MarketServer }) {
   const { t } = useTranslation('marketplace')
   const { request } = useHostScope()
+  const poll = useMcpRead()
   const [instances, setInstances] = useState<McpInstanceInfo[] | null>(null)
   const lastJsonRef = useRef<string | undefined>(undefined)
   const mountedRef = useRef(true)
@@ -54,10 +55,10 @@ export function ServerProcesses({ server }: { server: MarketServer }) {
     setInstances(next)
   }, [])
   const read = useCallback(() => {
-    void request('market.mcpInstances', { serverId: server.id })
+    return poll('market.mcpInstances', { serverId: server.id })
       .then(applyInstances)
       .catch(() => applyInstances([]))
-  }, [request, server.id, applyInstances])
+  }, [poll, server.id, applyInstances])
   useEffect(() => startVisiblePoll(read, READ_AGAIN_MS), [read])
   const running = (instances ?? []).filter((instance) => instance.running)
   const stop = (instance: McpInstanceInfo) => {
@@ -118,7 +119,8 @@ const ERROR = /\b(error|fatal|exception|panic|traceback)\b/i
 /** A command server's stderr, per instance, the last 1 MB each, its keys masked. */
 export function ServerLogs({ server }: { server: MarketServer }) {
   const { t } = useTranslation('marketplace')
-  const { hostId, request } = useHostScope()
+  const { hostId } = useHostScope()
+  const request = useMcpRead()
   const scopeKey = `${hostId ?? 'local'}\0${server.id}`
   const [rawPollState, setPollState] = useState<McpPollState<McpServerLog>>(() =>
     createMcpPollState(scopeKey),
@@ -137,9 +139,7 @@ export function ServerLogs({ server }: { server: MarketServer }) {
     })
     const poll = () => runner.poll()
     retryRef.current = poll
-    const stopPoll = startVisiblePoll(() => {
-      void poll()
-    }, READ_AGAIN_MS)
+    const stopPoll = startVisiblePoll(poll, READ_AGAIN_MS)
     return () => {
       retryRef.current = null
       runner.dispose()

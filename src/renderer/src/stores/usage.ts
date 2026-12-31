@@ -160,6 +160,7 @@ export type AwaitedWindow = Pick<WindowChoice, 'card' | 'window' | 'resetsAt'>
  * so that both give one day the same total.
  */
 export interface UsageTileSnapshot extends UsageTileStats {
+  unavailable?: true
   key: string
   scope: UsageScope
   /** The day they were read on, no longer today once midnight has passed. */
@@ -608,6 +609,7 @@ interface TileReading {
   // Only a failure or reconnect requires confirmation. A normal change just queues a read.
   confirmFrom?: number
   days?: UsageSummary['days']
+  unavailable?: true
   pending: number
   // Undefined before dispatch, null once the first attempt has settled, even on failure.
   firstReadAt?: number | null
@@ -647,6 +649,7 @@ function confirmTile(entry: TileReading, version: number, starts: number[], answ
   if (version < entry.read || offset < 0) return
   entry.read = version
   if (entry.confirmFrom !== undefined && version >= entry.confirmFrom) entry.confirmFrom = undefined
+  entry.unavailable = answer.unavailable
   entry.days = answer.days
     .filter((row) => row.day >= offset && row.day < offset + TILE_SPARK_DAYS)
     .map((row) => ({ ...row, day: row.day - offset }))
@@ -716,6 +719,7 @@ function tileOf(
   const tileMissing: (string | null)[] = []
   const days: UsageSummary['days'] = []
   let read = 0
+  let unavailable = true
   clearTimeout(tileWait)
   let waitUntil = 0
   for (const host of hosts) {
@@ -736,6 +740,7 @@ function tileOf(
     }
     if (!online || kept.confirmFrom !== undefined || !kept.days) tileMissing.push(host)
     if (!kept.days) continue
+    if (!kept.unavailable) unavailable = false
     days.push(...kept.days)
     read++
   }
@@ -750,10 +755,11 @@ function tileOf(
   }
   // Empty answers cannot establish zero for a computer we have never read.
   if (!read || (read < hosts.length && !days.length)) return { tile: null, tileMissing }
-  const tile = {
+  const tile: UsageTileSnapshot = {
     key,
     scope,
     today,
+    ...(unavailable ? { unavailable: true } : {}),
     ...usageTileStats(dayTotals({ days }, dayStarts(range), 'all'), today),
   }
   return { tile, tileMissing }

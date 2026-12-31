@@ -2311,6 +2311,7 @@ export class SessionManager {
       historyEntries: (sessionId) => this.historyEntries(sessionId),
     })
     this.threadPages = new ThreadPages({
+      pageLive: (id) => this.replays.pageLive(id),
       folderQuestions: this.folderQuestions,
       dropSettledDecisions: (sessionId) => this.decisions.dropSettled(sessionId),
       deps: this.deps,

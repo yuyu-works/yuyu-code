@@ -86,16 +86,16 @@ function memoryStore() {
   const stored = new Map<string, StoredThread>()
   const store = {
     load: async (id: string) => stored.get(id) ?? null,
-    page: async (id: string) => {
+    page: async (id: string, before: number | null, from: number | null) => {
       const thread = stored.get(id)
       if (!thread) return null
       const entries = thread.entries.map((item) => item.entry)
       return {
         head: thread.head,
         session: thread.session,
-        entries,
-        from: 0,
-        older: null,
+        entries: entries.slice(from ?? 0, before ?? entries.length),
+        from: from ?? 0,
+        older: from || null,
         plan: null,
       }
     },
@@ -637,6 +637,64 @@ describe('a replay that brings a subagent back in part', () => {
 })
 
 describe('a parent replay that cannot read a known Codex subagent', () => {
+  async function pausedChild() {
+    const h = await setup('codex')
+    const child = h.startChild()
+    h.apply(ROOT, [], [subagent(CHILD, { state: idle })])
+    h.sessions.unwatch(child, PORT)
+    await h.sessions.close(h.root)
+    await h.sessions.flush()
+    h.sessions.watch(child, PORT)
+    h.sessions.watch(h.root, 'window-2')
+    const original = await h.sessions.open(child)
+    expect(original.entries).toHaveLength(3)
+    expect(h.sessions['live'].has(child)).toBe(false)
+    h.outsideTail.uuid = 'tail-2'
+    const ready = Promise.withResolvers<void>()
+    const gate = Promise.withResolvers<void>()
+    h.script.load = async () => {
+      h.apply(ROOT, adds(user('parent', 'Reloaded')), [subagent(CHILD, { state: idle })])
+      ready.resolve()
+      await gate.promise
+      return { config: [] }
+    }
+    const opening = h.sessions.open(h.root)
+    await ready.promise
+    return { h, child, original, opening, finish: gate.resolve }
+  }
+
+  it('keeps the stored snapshot and older page during a pending child read', async () => {
+    const { h, child, original, finish, opening } = await pausedChild()
+    const reconnected = await h.sessions.snapshot(child)
+    const older = await h.sessions.page(child, 3, 1)
+    finish()
+    await opening
+    expect(reconnected.entries).toEqual(original.entries)
+    expect(older).toMatchObject({ entries: original.entries.slice(1), older: 1 })
+    expect((await h.sessions.snapshot(child)).entries).toEqual(original.entries)
+  })
+
+  it('refreshes a watched prefix from storage when the parent stops', async () => {
+    const { h, child, original, finish, opening } = await pausedChild()
+    h.apply(CHILD, adds(reply('prefix', 'New prefix')))
+    const partial = await h.sessions.snapshot(child)
+    expect(partial.entries.map((e) => e.id)).toEqual(['prefix'])
+    h.watched.length = 0
+    h.apply(CHILD, adds(reply('queued', 'Queued fragment')))
+    const stopping = h.sessions.cancel(h.root)
+    finish()
+    await stopping
+    await opening
+    const batches = h.watched.filter((b) => b.sessionId === child && b.ports.includes(PORT))
+    expect(batches.flatMap((b) => b.patches).some((p) => p.op === 'entry.add')).toBe(false)
+    // A gap makes the desktop and web replicas request a fresh snapshot.
+    expect(batches[0]!.seq).toBeGreaterThan(partial.seq + 1)
+    const restored = await h.sessions.snapshot(child)
+    expect(restored.seq).toBe(batches.at(-1)!.seq)
+    expect(restored.entries).toEqual(original.entries)
+    expect(h.stored.get(child)?.entries.map((item) => item.entry)).toEqual(original.entries)
+  })
+
   it.each([
     { resident: false, failure: new RpcReplyTooLarge(300_000_000, 'thread/turns/list') },
     { resident: false, failure: new Error('no rollout') },
