@@ -611,7 +611,10 @@ import Testing
     #expect(!change.clearPicture && screen.gotPicture && !screen.awaitingFrame)
     #expect(change.releaseInput && change.requestPicture && change.armWatchdog && screen.needsPicture)
     let live = screen.pictureNotice(.permissionLost)
-    #expect(live.card == nil && live.banner == HostMessage("rd_permissions_missing").text)
+    // Where to turn it on is for the card. The banner only has room to say what happened.
+    let banner = try #require(live.banner)
+    #expect(live.card == nil && banner == t("Screen Recording or control permission was revoked"))
+    #expect(banner.count <= 50 && RemoteDesktopNoticeCode.permissionLost.pictureMessage(hasControl: false) != banner)
     let dismissed = screen.pictureNotice(nil)
     #expect(dismissed.card == nil && dismissed.banner == nil)
 

@@ -233,7 +233,8 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
   public func pictureNotice(_ code: RemoteDesktopNoticeCode?) -> (card: RemoteDesktopNoticeCode?, banner: String?) {
     if permissionLost || code == .permissionLost {
       let covered = !gotPicture || missing || coveredUntilPicture || unavailable != nil
-      if !covered, code == .permissionLost { return (nil, code?.pictureMessage(hasControl: false)) }
+      // The banner has no room for where to turn it on, which the card says.
+      if !covered, code == .permissionLost { return (nil, t("Screen Recording or control permission was revoked")) }
       // Without the banner, a display switch would leave nothing to read or tap.
       return (covered || awaitingFrame ? .permissionLost : nil, nil)
     }
