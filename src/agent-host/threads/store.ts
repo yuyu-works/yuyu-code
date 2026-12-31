@@ -1022,8 +1022,9 @@ export class ThreadStore {
     const wasPaused = this.compactionPauses.size > 0
     if (paused) this.compactionPauses.add(reason)
     else this.compactionPauses.delete(reason)
-    if (wasPaused === (this.compactionPauses.size > 0)) return
-    this.writer.worker.postMessage({ id: 0, op: 'setCompactionPaused', paused })
+    const nowPaused = this.compactionPauses.size > 0
+    if (wasPaused === nowPaused) return
+    this.writer.worker.postMessage({ id: 0, op: 'setCompactionPaused', paused: nowPaused })
   }
 
   /** Releases unused SQLite page caches on open writer and reader workers while idle. */

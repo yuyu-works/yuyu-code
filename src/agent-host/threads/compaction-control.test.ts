@@ -10,11 +10,12 @@ import {
   type DiffCompactorOptions,
 } from './diff-compactor'
 import { ENTRY_COMPACTION_KEY } from './entry-compaction'
+import type { ThreadHead } from './model'
 import type { ThreadWorkerData } from './protocol'
 import { startThreadService } from './service'
 import { ThreadStore } from './store'
 
-const head = { agentId: 'fake-agent', acpSessionId: 'test' }
+const head: ThreadHead = { agentId: 'fake-agent', acpSessionId: 'test' }
 const gib = 1024 ** 3
 const cleanup: (() => void)[] = []
 
@@ -29,7 +30,10 @@ function fixture() {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'thread-maintenance-'))
   const file = path.join(dir, 'threads.db')
   const db = ThreadDb.open(file, () => {})
-  cleanup.push(() => rmSync(dir, { recursive: true, force: true }), () => db.close())
+  cleanup.push(
+    () => rmSync(dir, { recursive: true, force: true }),
+    () => db.close(),
+  )
   const entries = Array.from({ length: 24 }, (_, pos) => ({
     pos,
     entry: {
