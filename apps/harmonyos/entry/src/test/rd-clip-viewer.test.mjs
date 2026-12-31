@@ -619,7 +619,11 @@ test('input waits for the second read and precedes the last image fragment', asy
     const second = Promise.withResolvers();
     f.viewer.paste('darwin', () => { reads++; return second.promise; });
     f.viewer.input(event);
-    await f.write(clipFrame(WANT, frame.id));
+    await setImmediate();
+    const replacement = f.frames(OFFER)[1];
+    assert.deepEqual(f.frames(CANCEL).map(m => m.id), [frame.id]);
+    assert.equal(replacement.paste, false);
+    await f.write(clipFrame(WANT, replacement.id));
     assert.deepEqual(f.messages('input'), []);
     second.resolve(local());
     await setImmediate();
@@ -631,7 +635,8 @@ test('input waits for the second read and precedes the last image fragment', asy
     assert.ok(input && last && f.log.indexOf(input) < f.log.indexOf(last));
     assert.equal(reads, 1);
     assert.deepEqual(input.event, event);
-    assert.equal(f.frames(OFFER).length, 1);
+    assert.equal(last.id, replacement.id);
+    assert.equal(f.frames(OFFER).length, 2);
     f.viewer.close('paused');
   }
 });
@@ -1531,5 +1536,79 @@ for (const wait of ['board', 'alternate']) {
     assert.deepEqual(f.frames(CANCEL), []);
     assert.equal(f.frames(OFFER).length, 2);
     last.resolve('');
+  });
+}
+
+for (const [input, read = 'image'] of [
+  ['key'], ['key', 'denied'], ['key', 'timeout'], ['key', 'text'],
+  ['left click'], ['text'], ['move'], ['wheel'], ['release'],
+]) {
+  test(`input after the first image fragment during a pending keyboard paste (${input}, ${read})`, async t => {
+    clock(t);
+    const f = await desktop(t, { change: 4 });
+    f.change = 7;
+    const bytes = largerPng(), second = Promise.withResolvers();
+    let reads = 0;
+    const ui = focusActions(f, async () => ++reads === 1 ? { ...copyData(''), bytes } : second.promise);
+    const store = !['move', 'wheel', 'release'].includes(input);
+    const keys = ['KeyA-down', 'KeyA-up'];
+    const events = () => f.messages('input').map(m => m.event).filter(e => e.kind !== 'mouseMove')
+      .map(e => e.text ?? (e.action ? (e.code ?? e.button) + '-' + e.action : e.kind));
+    if (input === 'release') ui.key(true);
+    ui.tap();
+    await setImmediate();
+    const [old] = f.frames(OFFER);
+    assert.equal(old.paste, true);
+    await tick(t, 100);
+    ui.shortcut();
+    assert.equal(reads, 2);
+    const deadline = Date.now() + 10000;
+    await f.write(clipFrame(WANT, old.id));
+    await tick(t, 210);
+    const parts = id => f.frames(CONTENT).filter(frame => frame.id === id);
+    assert.deepEqual(parts(old.id).map(m => m.data.length), [PART]);
+
+    if (input === 'move') ui.mouse('Move');
+    else if (input === 'wheel') f.viewer.input({ kind: 'wheel', deltaX: 0, deltaY: 30 });
+    else if (input === 'release') ui.key(false);
+    else if (input === 'left click') { ui.mouse('Press'); ui.mouse('Release'); }
+    else if (input === 'text') f.viewer.input(typing);
+    else { ui.key(true); ui.key(false); }
+    await tick(t, 10);
+    assert.deepEqual(parts(old.id).map(m => m.value), store ? [0] : [0, PART]);
+    assert.deepEqual(f.frames(CANCEL).map(m => m.id), store ? [old.id] : []);
+    const final = f.frames(OFFER).at(-1);
+    if (store) {
+      assert.notEqual(final.id, old.id);
+      assert.equal(final.paste, false);
+      await f.write(clipFrame(WANT, final.id));
+      await tick(t, 10);
+      await tick(t, 10);
+    }
+    assert.deepEqual(parts(final.id).map(m => m.value), [0, PART]);
+    assert.deepEqual(Buffer.concat(parts(final.id).map(m => m.data)), bytes);
+    await f.receipt(final.id, store ? 'stored' : 'pasted');
+    assert.deepEqual(f.notices, store ? ['stored'] : []);
+    assert.deepEqual(events(), input === 'release' ? keys : []);
+    if (read === 'timeout') {
+      await tick(t, deadline - Date.now() - 1);
+      assert.deepEqual(events(), []);
+      await tick(t, 1);
+      assert.deepEqual(events(), keys);
+    }
+    if (read === 'denied') second.reject(Error('denied'));
+    else second.resolve({ ...copyData(read === 'text' ? 'paste' : ''), bytes });
+    await setImmediate();
+    const expected = input === 'left click' ? ['left-down', 'left-up'] : input === 'text' ? ['here'] :
+      input === 'move' ? [] : input === 'wheel' ? ['wheel'] : keys;
+    assert.deepEqual(events(), expected);
+    if (input === 'move') assert.ok(f.messages('input').some(m => m.event.kind === 'mouseMove'));
+    if (read === 'text') {
+      const order = f.log.filter(m => m.type === 'clipboard' || m.type === 'input').map(m => m.text ?? m.event.action);
+      assert.deepEqual(order, ['paste', 'down', 'up']);
+    }
+    assert.deepEqual(f.notices, read === 'timeout' ? ['stored', 'readFailed'] : store ? ['stored'] : []);
+    assert.equal(f.frames(OFFER).length, store ? 2 : 1);
+    assert.deepEqual(ui.decoded, [bytes.length]);
   });
 }

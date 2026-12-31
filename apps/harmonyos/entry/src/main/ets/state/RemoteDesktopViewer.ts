@@ -1332,7 +1332,7 @@ export class RemoteDesktopViewer {
 
   input(event: RemoteDesktopInputEvent, releaseOnly = false): void {
     if (!this.canInput(event)) return;
-    this.images.note(event);
+    this.images.note(event, !!this.pasting);
     // Release a hold already sent even while the pasteboard is still being read.
     if ((event.kind === 'key' || event.kind === 'mouseButton') && event.action === 'up') {
       const held = event.kind === 'key' ? (this.binary?.keys ?? this.keys).has(event.code) : this.buttons.has(event.button);
@@ -1370,8 +1370,7 @@ export class RemoteDesktopViewer {
   }
 
   release(lostFocus = false): void {
-    // Releasing held keys alone keeps the paste destination. Only a real
-    // blur disarms both pending reads and an already announced image.
+    // Releasing held keys alone keeps the paste destination.
     if (lostFocus) this.images.blur();
     this.pasting?.release();
     if (this.closed || !this.state.control) return;

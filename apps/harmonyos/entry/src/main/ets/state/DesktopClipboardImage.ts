@@ -128,9 +128,13 @@ export class DesktopClipboardImage implements DesktopClipSink {
     this.link?.disarm();
   }
 
-  note(event: RemoteDesktopInputEvent): void {
+  note(event: RemoteDesktopInputEvent, queued = false): void {
     if (event.kind === 'text' ||
-      ((event.kind === 'key' || event.kind === 'mouseButton') && event.action !== 'up')) this.focus++;
+      ((event.kind === 'key' || event.kind === 'mouseButton') && event.action !== 'up')) {
+      this.focus++;
+      // Queued input may reach the host after the final image fragment.
+      if (queued) this.link?.disarm();
+    }
   }
 
   offered(): void {
