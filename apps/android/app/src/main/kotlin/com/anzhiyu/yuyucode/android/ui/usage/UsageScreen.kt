@@ -1756,11 +1756,7 @@ private fun UsageFilterSheet(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(text = trU(isZh, "Chart metric", "图表指标"), style = YuyuType.section, color = colors.ink3)
                 YuyuSegmentedControl(
-                    options = listOf(
-                        UsageMetric.COST to trU(isZh, "Cost", "费用"),
-                        UsageMetric.TOKENS to "Tokens",
-                        UsageMetric.REQUESTS to if (scope == UsageScope.KETTU) trU(isZh, "Turns", "轮次") else trU(isZh, "Requests", "请求"),
-                    ),
+                    options = trendMetrics(scope, isZh),
                     selected = metric,
                     onSelect = onSelectMetric,
                 )

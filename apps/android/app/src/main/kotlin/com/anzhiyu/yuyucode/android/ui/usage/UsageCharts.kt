@@ -363,26 +363,17 @@ internal fun InteractiveTrendChartCard(
 
     YuyuCard(modifier = modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            UsageRow(
+            Text(
+                text = trU(isZh, "Daily trend", "用量趋势"),
+                style = YuyuType.rowTitle,
+                color = colors.ink,
+            )
+            YuyuSegmentedControl(
+                options = trendMetrics(scope, isZh),
+                selected = metric,
+                onSelect = onSelectMetric,
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = trU(isZh, "Daily trend", "用量趋势"),
-                    style = YuyuType.rowTitle,
-                    color = colors.ink,
-                )
-                YuyuSegmentedControl(
-                    options = listOf(
-                        UsageMetric.COST to trU(isZh, "Cost", "费用"),
-                        UsageMetric.TOKENS to "Tokens",
-                    ),
-                    selected = metric,
-                    onSelect = onSelectMetric,
-                    modifier = if (largeUsageText) Modifier.fillMaxWidth() else Modifier.width(136.dp),
-                )
-            }
+            )
 
             if (metric == UsageMetric.COST && currencies.size > 1) {
                 var choosingCurrency by remember { mutableStateOf(false) }
@@ -1597,3 +1588,9 @@ internal fun weekdayLabel(dow: Int, isZh: Boolean): String {
 
 internal fun showTrendLegend(agents: List<String>, hidden: Set<String>) =
     agents.size > 1 || agents.any { it in hidden }
+
+internal fun trendMetrics(scope: UsageScope, isZh: Boolean) = listOf(
+    UsageMetric.COST to trU(isZh, "Cost", "费用"),
+    UsageMetric.TOKENS to "Tokens",
+    UsageMetric.REQUESTS to if (scope == UsageScope.KETTU) trU(isZh, "Turns", "轮次") else trU(isZh, "Requests", "请求"),
+)
