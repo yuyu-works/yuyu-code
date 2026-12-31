@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { isTeamUpdateBody } from '@shared/hosted-team-gate'
 import type { TeamsSnapshot } from '@shared/teams'
 import type { TeamHttpResult } from './http'
 import type { TeamAccount, TeamAccountContext, TeamManagerOptions } from './manager'
@@ -121,7 +122,7 @@ export class TeamUpdates {
               .clone()
               .json()
               .catch(() => null)
-            if (body?.error === updateFailure.code && scope.current() && currentSync()) {
+            if (isTeamUpdateBody(body) && scope.current() && currentSync()) {
               this.require(instanceId, id)
             }
           }

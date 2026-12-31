@@ -1,7 +1,7 @@
 import type { AccountStatus } from '@shared/account'
 import { HOSTED_TEAMS, TEAM_INSTANCES } from '@shared/yuyu/features'
 import { toast } from '@renderer/components/ui/toast'
-import { i18n } from '@renderer/lib/i18n'
+import { teamText, teamWorkspaceText } from '@renderer/features/team/team-i18n'
 import { useAccountStore } from './account'
 import { initTeams, resetTeams } from './teams'
 import { openSettings, type MainView } from './view'
@@ -22,8 +22,8 @@ export function followHostedTeams() {
     const update =
       status?.state === 'signed-in' && status.teamUpdateRequired ? status.account.id : undefined
     if (update && update !== notified) {
-      toast(i18n.t('yuyu:teamWorkspace.errors.client_upgrade_required'), {
-        label: i18n.t('yuyu:teamInstances.common.checkForUpdates'),
+      toast(teamWorkspaceText('teamWorkspace.errors.client_upgrade_required'), {
+        label: teamText('teamInstances.common.checkForUpdates'),
         onClick: () => openSettings('about'),
       })
     }

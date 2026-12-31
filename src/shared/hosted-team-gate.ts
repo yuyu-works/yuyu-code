@@ -9,6 +9,16 @@ function isTeamList(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && 'teams' in value && Array.isArray(value.teams)
 }
 
+/** A gateway may return a 426 of its own. Trust only the team service's explicit code. */
+export function isTeamUpdateBody(body: unknown): boolean {
+  return (
+    typeof body === 'object' &&
+    body !== null &&
+    'error' in body &&
+    body.error === 'client_upgrade_required'
+  )
+}
+
 interface GateOptions {
   request: (id: string) => Promise<Response>
   changed: (access: HostedAccess | null, list?: Record<string, unknown>) => void
@@ -90,10 +100,7 @@ export class HostedTeamGate {
         if (!isTeamList(body)) throw new Error('Invalid team list')
         list = body
         value = body.canCreate === true
-      } else if (
-        response.status === 426 &&
-        (await response.json())?.error === 'client_upgrade_required'
-      ) {
+      } else if (response.status === 426 && isTeamUpdateBody(await response.json())) {
         if (generation !== this.generation) return
         // Keep the previous grant, including no grant. The response grants no new rights.
         this.updateRequired = true

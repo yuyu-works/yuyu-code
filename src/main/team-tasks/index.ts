@@ -53,9 +53,10 @@ export class TeamTaskDesk {
   private readonly removals: TeamRemovals
 
   constructor({ connectHost, tell, ...given }: TeamTaskDeskOptions) {
+    const updates = given.enabled ? given.teams.updates : undefined
     const options = {
       ...given,
-      resolveTransport: given.teams.updates?.wrap(given.resolveTransport) ?? given.resolveTransport,
+      resolveTransport: updates?.wrap(given.resolveTransport) ?? given.resolveTransport,
       log: taskLog(given.log),
     }
     this.tasks = new TeamTasks({

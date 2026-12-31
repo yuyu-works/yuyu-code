@@ -112,3 +112,12 @@ it('keeps an explicit invite alive when discovery returns an update notice', asy
   expect(hosted.active).toBe(invite)
   expect(manager.updates.require).toHaveBeenCalledOnce()
 })
+
+it('does not mistake a gateway response for a hosted team update', async () => {
+  const { hosted, send, login, changed, manager } = setup({ A: false })
+  send.mockResolvedValueOnce(Response.json(null, { status: 426 }))
+  await login('A')
+  expect(hosted.active).toBe(manager)
+  expect(manager.updates.require).not.toHaveBeenCalled()
+  expect(changed.mock.calls[0]?.[0]).not.toHaveProperty('teamUpdateRequired')
+})

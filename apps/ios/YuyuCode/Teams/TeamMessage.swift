@@ -21,7 +21,7 @@ struct TeamAppUpdate: View {
         SteadyButton(title: String(localized: "Not now"), action: close)
       }
     } else {
-      TeamCard(icon: .refresh, tone: .warn, title: Self.title, text: note) { update }
+      TeamCard(icon: .refresh, title: Self.title, text: note) { update }
     }
   }
 
