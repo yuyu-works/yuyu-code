@@ -1019,6 +1019,11 @@ interface PendingHostSwitch {
   readable: (update: LiveSessionUpdate) => boolean;
 }
 
+interface WaitingPlanNotice {
+  event: HostWireEvent;
+  current: () => boolean;
+}
+
 interface AttentionSound {
   kind?: string;
   items?: Object[];
@@ -1635,7 +1640,24 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     };
   }
 
+  private readonly planChoiceReads: WeakMap<HostSessions, number> = new WeakMap();
+  private readonly waitingPlans: Map<string, WaitingPlanNotice[]> = new Map();
+
   private publishHostEvent(hostId: string, event: HostWireEvent): void {
+    if (event.type === 'host:attention' && (event.raw as AttentionSound)?.kind === 'plan-limit') {
+      const client = this.clients.get(hostId);
+      if (client && this.hostOnline(hostId) && (this.planChoiceReads.has(client) ||
+        !this.hostNotificationsByHost[hostId])) {
+        const queue = this.waitingPlans.get(hostId) ?? [];
+        queue.push({ event, current: this.hostWriteOwner(hostId) });
+        this.waitingPlans.set(hostId, queue.slice(-64));
+        return;
+      }
+    }
+    this.dispatchHostEvent(hostId, event);
+  }
+
+  private dispatchHostEvent(hostId: string, event: HostWireEvent): void {
     if (this.subscriptionInbox?.hold(hostId, event, this.connections.get(hostId)?.connectionGeneration ?? 0,
       this.hostNotificationsByHost[hostId]?.choices)) return;
     this.hostEventListeners.forEach((listener: HostEventListener): void => {
@@ -14278,6 +14300,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     });
     this.mutedSessionsByHost = {};
     this.hostNotificationsByHost = {};
+    this.waitingPlans.clear();
     this.hostAdminRevision++;
     this.resetHostUpdates();
     const hadPending = Object.keys(this.pendingAsksBySession).length > 0;
@@ -14304,6 +14327,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   closeConnections(): void {
     this.subscriptionInbox?.disconnect();
+    this.waitingPlans.clear();
     this.hostGeneration++;
     this.forgetRequestScope();
     this.deferredPairConnections.clear();
@@ -15067,6 +15091,17 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         update.notificationsState.choices.subscriptionExpiry = undefined;
       }
       this.hostNotificationsByHost = recordSet(this.hostNotificationsByHost, hostId, update.notificationsState);
+      // The next event can arrive before the promise for this response settles.
+      const client = this.clients.get(hostId);
+      const requested = client ? this.planChoiceReads.get(client) : undefined;
+      if (requested === undefined || (update.ack?.requestId ?? -1) >= requested) {
+        if (client) this.planChoiceReads.delete(client);
+        const plans = this.waitingPlans.get(hostId);
+        this.waitingPlans.delete(hostId);
+        if (plans && update.notificationsState.choices.planLimits === true) {
+          for (const plan of plans) if (plan.current()) this.dispatchHostEvent(hostId, plan.event);
+        }
+      }
       const replay = this.subscriptionInbox?.confirmed(hostId, update.ack?.requestId);
       if (replay) this.publishHostEvent(hostId, replay);
       this.scheduleNotificationSync();
@@ -15462,6 +15497,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   private closeClient(hostId: string): void {
     this.subscriptionInbox?.disconnect(hostId);
+    this.waitingPlans.delete(hostId);
     this.forgetComposerLists(hostId);
     this.agentOptionsByHost = recordDropKey(this.agentOptionsByHost, hostId);
     this.disconnectGitWatches(hostId, true);
@@ -15760,6 +15796,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     let read: Promise<LiveSessionUpdate> | undefined;
     try {
       const request = client.wire.getNotifications();
+      this.planChoiceReads.set(client, request.id);
       if (connected) this.subscriptionInbox?.connected(hostId, request.id);
       read = this.readHostSwitch(hostId, 'notifications', client, request, current);
       this.notificationReads.set(client, read);

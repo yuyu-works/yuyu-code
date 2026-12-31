@@ -1781,3 +1781,46 @@ test('reset clears all device overrides together only after a current confirmati
   for (const key of kit.NOTIFICATION_SOUND_SCENARIOS) assert.equal(restored.soundChoice(key), 'auto');
   assert.deepEqual(device.played, []);
 });
+
+test('plan notices await the same computer and account before alerting once', async () => {
+  for (const response of ['on', 'off', 'reconnected', 'account', 'retry', 'immediate']) {
+    const { store, published, runTimers } = agentPhone();
+    Object.assign(store.hosts[0], { signal: 'connected', connection: 'direct', pushSupported: true });
+    const connection = { pushSupported: true, connectionGeneration: 1 };
+    store.connections.set('one', connection);
+    const requests = [];
+    const client = new HostSessions('one', 'Mac', async raw => requests.push(JSON.parse(raw)),
+      update => store.receiveUpdate('one', update));
+    store.clients.set('one', client);
+    let read = store.refreshHostNotifications('one', true);
+    client.receive({ type: 'event', event: { type: 'attention', attention: {
+      kind: 'plan-limit', agentId: 'codex', key: 'week', level: 'near', usedPercent: 91,
+      title: 'Weekly limit 91% used', body: 'Studio',
+    } } });
+    store.receiveUpdate('other', { notificationsState: { choices: { planLimits: true } } });
+    await tick();
+    runTimers();
+    assert.deepEqual(published, []);
+    if (response === 'reconnected') connection.connectionGeneration++;
+    if (response === 'account') store.accountConnectionEpoch++;
+    if (response === 'retry') {
+      client.receive({ type: 'error', id: requests[0].id, error: { code: 'offline', message: 'Offline' } });
+      await read;
+      read = store.refreshHostNotifications('one');
+    }
+    const choices = { planLimits: response !== 'off' };
+    client.receive({ type: 'response', id: requests.at(-1).id, result: { choices } });
+    if (response === 'immediate') {
+      client.receive({ type: 'event', event: { type: 'attention', attention: {
+        kind: 'plan-limit', agentId: 'codex', key: 'day', level: 'near', usedPercent: 91,
+        title: 'Day limit 91% used', body: 'Studio',
+      } } });
+    }
+    await read;
+    if (response !== 'immediate') store.receiveUpdate('one', { notificationsState: { choices: { planLimits: true } } });
+    await tick();
+    runTimers();
+    assert.equal(published.length, response === 'immediate' ? 2 : ['on', 'retry'].includes(response) ? 1 : 0, response);
+    client.close();
+  }
+});
