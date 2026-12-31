@@ -31,11 +31,13 @@ extension QuotaCard {
 
   func fleetStatus(_ now: Double, left: Bool, symbols: UsageCurrencySymbols) -> Text {
     var parts = [card.tier].compactMap { $0 }
+    var percent: String?
     if !blocked, let window = account.lineWindow {
       let value = window.fleetValue(left: left)
       if window.exhausted {
         parts.append(window.name + " " + value)
       } else {
+        percent = value
         parts.append(
           left
             ? String(localized: "\(window.name) left \(value)", table: "Yuyu")
@@ -43,6 +45,7 @@ extension QuotaCard {
       }
     }
     var text = AttributedString(parts.joined(separator: " · "))
+    if let percent { UsageNumber.apply(percent, in: &text, 14, relativeTo: .body) }
     let message = fleetMessage(now, symbols: symbols)
     if !message.isEmpty {
       if !parts.isEmpty { text.append(AttributedString(String(localized: "Usage separator", table: "Yuyu"))) }
@@ -171,7 +174,7 @@ struct FleetList: View {
             if let key = group.agent { AgentMark(key, size: 22) }
             VStack(alignment: .leading, spacing: 3) {
               Text(verbatim: QuotaFleet.name(group, names)).font(Typography.scaled(16, .semibold, relativeTo: .body))
-              Text(verbatim: readyNote(group)).font(Typography.scaled(13, relativeTo: .footnote))
+              readyNote(group).font(Typography.scaled(13, relativeTo: .footnote))
                 .foregroundStyle(Palette.ink3)
             }
             Spacer(minLength: 0)
@@ -183,16 +186,17 @@ struct FleetList: View {
     }
   }
 
-  private func readyNote(_ group: UsagePageRules.Agent) -> String {
-    guard let avg = group.average else { return String(localized: "\(group.count) accounts", table: "Yuyu") }
-    return String(localized: "\(group.count) · Average used \(avg)%", table: "Yuyu")
+  private func readyNote(_ group: UsagePageRules.Agent) -> Text {
+    guard let avg = group.average else { return Text("\(group.count) accounts", tableName: "Yuyu") }
+    let label = String(localized: "\(group.count) · Average used \(avg)%", table: "Yuyu")
+    return UsageNumber.inline("\(avg)%", in: label, 13)
   }
 
   private func heading(_ text: String, _ count: Int, order: Bool) -> some View {
     HStack(spacing: 4) {
       HStack(alignment: .firstTextBaseline, spacing: 6) {
         Text(verbatim: text).font(Typography.scaled(16, .semibold, relativeTo: .body))
-        Text.quotaFigure(String(count), 16, regular: true).foregroundStyle(Palette.ink3)
+        UsageNumber.text(String(count), 16).foregroundStyle(Palette.ink3)
       }.accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
       Spacer(minLength: 0)
       if order { QuotaOrder(sort: $sort, fleet: true) }
@@ -307,13 +311,17 @@ private struct FleetAccount: View, Equatable {
       if statusFirst {
         Text(verbatim: message).font(Typography.scaled(15.5, .semibold, relativeTo: .body))
       } else if let window {
-        Text.quotaFigure(window.fleetValue(left: mode.showsRemaining), 15.5)
+        let value = window.fleetValue(left: mode.showsRemaining)
+        (window.exhausted
+          ? Text(verbatim: value).font(Typography.scaled(15.5, .semibold, relativeTo: .body))
+          : UsageNumber.text(value, 15.5))
       }
       if let window {
         let value = window.fleetValue(left: mode.showsRemaining)
         let line = statusFirst
           ? window.name + " " + value : [window.name, message].filter { !$0.isEmpty }.joined(separator: " · ")
-        Text(verbatim: line).font(Typography.scaled(12.5, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
+        (statusFirst && !window.exhausted ? UsageNumber.inline(value, in: line, 12.5) : Text(verbatim: line))
+          .font(Typography.scaled(12.5, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
       }
     }
     .foregroundStyle(card.fleetInk)
@@ -361,7 +369,7 @@ private struct FleetHistogram: View {
         ForEach(values.indices, id: \.self) { index in
           let height: CGFloat = values[index] == 0 ? 0 : max(3, 42 * CGFloat(values[index]) / top)
           VStack(spacing: 4) {
-            Text.quotaFigure(String(values[index]), 15).foregroundStyle(due && index == 0 ? Palette.limitBad : Palette.ink)
+            UsageNumber.text(String(values[index]), 15).foregroundStyle(due && index == 0 ? Palette.limitBad : Palette.ink)
             UnevenRoundedRectangle(topLeadingRadius: 4, topTrailingRadius: 4)
               .fill(color(index)).frame(width: 24, height: height).frame(height: 42, alignment: .bottom)
             Text(verbatim: names[index]).font(Typography.scaled(12, relativeTo: .caption))

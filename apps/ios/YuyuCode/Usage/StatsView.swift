@@ -529,8 +529,8 @@ struct UsageFigureGrid: View {
   }
 
   private func value(_ text: String) -> some View {
-    Text(verbatim: text).font(Typography.scaled(26, .semibold, relativeTo: .title2)).tracking(-0.78)
-      .monospacedDigit().foregroundStyle(Palette.ink).lineLimit(1).minimumScaleFactor(0.6)
+    UsageNumber.text(text, 26, relativeTo: .title2)
+      .foregroundStyle(Palette.ink).lineLimit(1).minimumScaleFactor(0.6)
   }
 
   private func line(_ metric: UsageMetric) -> Text {
@@ -579,7 +579,7 @@ struct UsageFigureGrid: View {
           parts.pricedCurrencies, fallback: parts.cacheSaved, symbols: board.currencySymbols)
         {
           // It stands on the number's line without pushing it down.
-          Text("\(saved)\nsaved")
+          Text("\(UsageNumber.text(saved, 12.5, relativeTo: .caption))\nsaved")
             .font(Typography.scaled(12.5, .medium, relativeTo: .caption)).tracking(-0.25)
             .foregroundStyle(Palette.success).multilineTextAlignment(.trailing)
             .lineLimit(2).fixedSize().frame(height: savedHeight, alignment: .bottom)
@@ -640,7 +640,7 @@ private struct UsageFigureBox<Content: View>: View {
           .foregroundStyle(on ? Palette.ink : Palette.ink3)
         Spacer(minLength: 0)
         if let change {
-          Text(verbatim: Self.change(change)).font(Typography.scaled(12.5, relativeTo: .caption)).monospacedDigit()
+          UsageNumber.text(Self.change(change), 12.5, relativeTo: .caption)
             .foregroundStyle(Palette.ink2)
         }
       }

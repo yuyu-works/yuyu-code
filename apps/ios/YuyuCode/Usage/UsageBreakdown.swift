@@ -111,9 +111,9 @@ struct UsageBreakdownCard: View {
       )
       .frame(width: 104, height: 104)
       VStack(alignment: .leading, spacing: 0) {
-        Text(verbatim: UsageWords.value(value, kind, currency: board.currency, symbols: board.currencySymbols))
-          .font(Typography.scaled(26, .semibold, relativeTo: .title2))
-          .tracking(-0.78).foregroundStyle(Palette.ink)
+        UsageNumber.text(
+          UsageWords.value(value, kind, currency: board.currency, symbols: board.currencySymbols), 26, relativeTo: .title2
+        ).foregroundStyle(Palette.ink)
         Group {
           if chosen {
             Text("of \(UsageWords.value(total, kind, currency: board.currency, symbols: board.currencySymbols))")
@@ -247,18 +247,19 @@ struct UsageBreakdownCard: View {
     return HStack(spacing: 9) {
       RoundedRectangle(cornerRadius: 3).fill(color).frame(width: 9, height: 9)
       name().foregroundStyle(Palette.ink).frame(maxWidth: .infinity, alignment: .leading)
-      Text(
-        verbatim: kind == .requests || kind == .turns
-          ? UsageFormat.figure(Double(amount)) : UsageFormat.tokenFigure(Double(amount))
+      UsageNumber.text(
+        kind == .requests || kind == .turns
+          ? UsageFormat.figure(Double(amount)) : UsageFormat.tokenFigure(Double(amount)),
+        14, relativeTo: .subheadline
       )
-      .fontWeight(kind == .cost ? .regular : .medium).foregroundStyle(kind == .cost ? Palette.ink3 : Palette.ink)
+      .foregroundStyle(kind == .cost ? Palette.ink3 : Palette.ink)
       .frame(minWidth: amountWidth, alignment: .trailing).fixedSize()
       if showsCost {
-        Text(verbatim: costText)
-          .fontWeight(kind == .cost ? .medium : .regular).foregroundStyle(kind == .cost ? Palette.ink : Palette.ink3)
+        UsageNumber.text(costText, 14, relativeTo: .subheadline)
+          .foregroundStyle(kind == .cost ? Palette.ink : Palette.ink3)
           .frame(width: amountWidth + 2, alignment: .trailing)
       }
-      Text(verbatim: UsageFormat.share(share)).foregroundStyle(Palette.ink3)
+      UsageNumber.text(UsageFormat.share(share), 14, relativeTo: .subheadline).foregroundStyle(Palette.ink3)
         .frame(width: shareWidth, alignment: .trailing)
     }
     .lineLimit(1).minimumScaleFactor(0.75)

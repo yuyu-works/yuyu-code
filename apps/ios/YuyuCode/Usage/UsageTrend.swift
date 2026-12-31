@@ -86,7 +86,7 @@ struct UsageTrendCard: View {
               .padding(.trailing, 7)
             Text(verbatim: names.agentName(series.id)).contentTransition(.opacity).lineLimit(1)
             Spacer(minLength: 6)
-            Text(verbatim: valueText(value)).fontWeight(.medium).strikethrough(off)
+            UsageNumber.text(valueText(value), 13.5, relativeTo: .footnote).strikethrough(off)
               .foregroundStyle(Palette.ink).lineLimit(1).layoutPriority(1)
           }
           .frame(minHeight: 32)
@@ -105,7 +105,7 @@ struct UsageTrendCard: View {
           Text(verbatim: averageName).lineLimit(1).minimumScaleFactor(0.8)
           Spacer(minLength: 4)
           if case .line(let value) = average {
-            Text(verbatim: valueText(value)).fontWeight(.medium).foregroundStyle(Palette.ink)
+            UsageNumber.text(valueText(value), 13.5, relativeTo: .footnote).foregroundStyle(Palette.ink)
           }
         }
         .frame(minHeight: 32)
@@ -174,7 +174,8 @@ struct UsageTrendCard: View {
           case .month: UsageFormat.date(bar.from).formatted(.dateTime.month(.abbreviated).year())
           default: UsageFormat.day(bar.from)
           }
-        Text("Busiest \(Text.figure(when)) · \(valueText(plot.totals[best]))")
+        let peak = UsageNumber.text(valueText(plot.totals[best]), 13, relativeTo: .footnote)
+        Text("Busiest \(Text.figure(when)) · \(peak)")
       }
       let begun = trend.bars.count { !$0.later }
       let days = Text.figure(String(localized: "\("\(plot.used)") of \("\(begun)")"))
@@ -382,7 +383,8 @@ struct UsagePlotView: View {
           ? UsageFormat.compactCost(value, currency, symbols: currencySymbols)
           : trend.kind == .tokens
             ? unit.text(value, followingLanguage: UsageFormat.figure) : UsageFormat.figure(value)
-      context.draw(label(name), at: CGPoint(x: gutter - 7, y: y(value)), anchor: .trailing)
+      let tick = UsageNumber.text(name, text, relativeTo: nil).foregroundStyle(Palette.ink3)
+      context.draw(context.resolve(tick), at: CGPoint(x: gutter - 7, y: y(value)), anchor: .trailing)
     }
 
     for (index, bar) in bars.enumerated() where plot.totals[index] > 0 {

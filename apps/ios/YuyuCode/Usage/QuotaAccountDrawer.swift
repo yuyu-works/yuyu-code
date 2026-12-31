@@ -121,7 +121,7 @@ struct QuotaAccountDrawer: View {
         Text(verbatim: moment(at)).font(Typography.scaled(13, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
       }
     } else if let first = card.windows.first {
-      Text(verbatim: QuotaWindowRow.status(first, now: now, symbols: symbols))
+      QuotaWindowRow.statusText(first, now: now, symbols: symbols, size: 15)
     } else {
       Text("Couldn’t read plan usage").foregroundStyle(Palette.usageBad)
     }
@@ -133,8 +133,8 @@ struct QuotaAccountDrawer: View {
     } else {
       let value = displayMode.showsRemaining ? 100 - window.percent : window.percent
       HStack(alignment: .firstTextBaseline, spacing: 0) {
-        Text.quotaFigure(String(value), 46)
-        Text.quotaFigure("%", 24)
+        UsageNumber.text(String(value), 46)
+        UsageNumber.text("%", 24)
       }.foregroundStyle(ink)
     }
     Text(verbatim: window.name).font(Typography.scaled(15, relativeTo: .body)).foregroundStyle(Palette.ink3)
@@ -181,10 +181,15 @@ struct QuotaAccountDrawer: View {
     return layout {
       Text(verbatim: name).font(Typography.scaled(15.5, relativeTo: .body))
       if !type.isAccessibilitySize { Spacer(minLength: 0) }
-      Text(verbatim: note).font(Typography.scaled(14, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
+      let info: Text = if case .amount = window.status {
+        UsageNumber.inline(status, in: note, 14)
+      } else {
+        Text(verbatim: note)
+      }
+      info.font(Typography.scaled(14, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
       Group {
         if used { Text("Used up").font(Typography.scaled(16, .semibold, relativeTo: .body)) }
-        else { Text.quotaFigure("\(share)%", 16) }
+        else { UsageNumber.text("\(share)%", 16) }
       }.foregroundStyle(used ? Palette.usageBad : window.quotaInk)
         .frame(minWidth: 54, alignment: .trailing).layoutPriority(1)
     }

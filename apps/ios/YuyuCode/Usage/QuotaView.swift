@@ -539,7 +539,8 @@ struct QuotaCardView: View {
     let showLabel = !label.isEmpty && (card.card.balances.count > 1 || credits.label != "Balance")
     let noteParts = [showLabel ? label : nil, credits.expiryNote(now: now)].compactMap { $0 }
     return QuotaLine(
-      title: Text(verbatim: UsageFormat.balance(credits.amount, credits.currency, symbols: currencySymbols)),
+      title: UsageNumber.text(
+        UsageFormat.balance(credits.amount, credits.currency, symbols: currencySymbols), 15, relativeTo: .subheadline),
       note: noteParts.isEmpty
         ? Text("Used-up windows draw from credits first")
         : Text(verbatim: noteParts.joined(separator: " · "))
@@ -625,7 +626,7 @@ private struct QuotaLine<Trail: View>: View {
       ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 12))
     layout {
       VStack(alignment: .leading, spacing: 0) {
-        title.font(Typography.scaled(15, .medium, relativeTo: .subheadline)).tracking(-0.22)
+        Group { title }.font(Typography.scaled(15, .medium, relativeTo: .subheadline)).tracking(-0.22)
           .foregroundStyle(Palette.ink)
         if let note {
           note.font(Typography.facts).tracking(-0.13).foregroundStyle(Palette.ink3)
@@ -725,10 +726,10 @@ struct QuotaWindowRow: View {
   }
 
   @ViewBuilder private var head: some View {
-    let status = Text(verbatim: Self.status(window, now: now, symbols: currencySymbols))
-      .font(Typography.scaled(13.5, relativeTo: .footnote)).foregroundStyle(statusInk)
+    let status = Self.statusText(window, now: now, symbols: currencySymbols, size: 13.5)
+      .foregroundStyle(statusInk)
     let name = Text(verbatim: Self.name(window.limit))
-    let percent = Text(verbatim: "\(share)%").fontWeight(idle ? .regular : .semibold)
+    let percent = UsageNumber.text("\(share)%", 15, relativeTo: .subheadline)
       .foregroundStyle(idle ? Palette.faint : Palette.ink)
     let line = HStack(alignment: .firstTextBaseline, spacing: 0) {
       name.lineLimit(1).layoutPriority(1)
@@ -798,7 +799,9 @@ struct QuotaWindowRow: View {
   private func detail(_ name: Text, _ value: String, ink: Color = Palette.ink) -> some View {
     VStack(alignment: .leading, spacing: 1) {
       name.font(Typography.scaled(12, relativeTo: .caption)).foregroundStyle(Palette.ink3)
-      Text(verbatim: value).font(Typography.scaled(13, .medium, relativeTo: .footnote)).tracking(-0.2)
+      (value.hasSuffix("%")
+        ? UsageNumber.text(value, 13, relativeTo: .footnote)
+        : Text(verbatim: value).font(Typography.scaled(13, .medium, relativeTo: .footnote)).tracking(-0.2))
         .foregroundStyle(ink).monospacedDigit()
     }
   }
@@ -831,6 +834,12 @@ struct QuotaWindowRow: View {
     case let n where n % 60 == 0: return String(localized: "\(n / 60) hours")
     default: return String(localized: "\(minutes) min")
     }
+  }
+
+  static func statusText(_ window: QuotaWindow, now: Double, symbols: UsageCurrencySymbols, size: CGFloat) -> Text {
+    let value = status(window, now: now, symbols: symbols)
+    if case .amount = window.status { return UsageNumber.text(value, size, relativeTo: .footnote) }
+    return Text(verbatim: value).font(Typography.scaled(size, relativeTo: .footnote))
   }
 
   static func status(_ window: QuotaWindow, now: Double, symbols: UsageCurrencySymbols) -> String {
@@ -1015,8 +1024,9 @@ private struct QuotaSourceView: View {
       let label = balance.localizedLabel()
       let base = label.isEmpty ? ProviderBalance.localizedLabel("Prepaid balance") : label
       let note = balance.expiryNote(now: now).map { "\(base) · \($0)" } ?? base
+      let amount = UsageFormat.balance(balance.amount, balance.currency, symbols: currencySymbols)
       QuotaLine(
-        title: Text("\(UsageFormat.balance(balance.amount, balance.currency, symbols: currencySymbols)) left"),
+        title: Text("\(UsageNumber.text(amount, 15, relativeTo: .subheadline)) left"),
         note: Text(verbatim: note),
         bare: noWindows && index == 0
       ) { EmptyView() }
@@ -1085,8 +1095,9 @@ private struct QuotaMoneyView: View {
         let label = balance.localizedLabel()
         let base = label.isEmpty ? ProviderBalance.localizedLabel("Prepaid balance") : label
         let note = balance.expiryNote(now: now).map { "\(base) · \($0)" } ?? base
+        let amount = UsageFormat.balance(balance.amount, balance.currency, symbols: currencySymbols)
         QuotaLine(
-          title: Text("\(UsageFormat.balance(balance.amount, balance.currency, symbols: currencySymbols)) left"),
+          title: Text("\(UsageNumber.text(amount, 15, relativeTo: .subheadline)) left"),
           note: Text(verbatim: note), bare: index == 0
         ) { EmptyView() }
       }

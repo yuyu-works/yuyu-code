@@ -277,10 +277,11 @@ struct FleetSummary: View {
     HStack(spacing: 5) {
       if let key = row.agent { AgentMark(key, size: 16) }
       Text(verbatim: QuotaFleet.name(row, names))
-      Text.quotaFigure(String(row.count), 14).foregroundStyle(Palette.ink3)
+      UsageNumber.text(String(row.count), 14).foregroundStyle(Palette.ink3)
       Spacer(minLength: 0)
       if let avg = row.average {
-        Text("Average used \(avg)%", tableName: "Yuyu")
+        let label = String(localized: "Average used \(avg)%", table: "Yuyu")
+        UsageNumber.inline("\(avg)%", in: label, 12, relativeTo: .caption)
           .font(Typography.scaled(12, relativeTo: .caption)).foregroundStyle(Palette.ink3)
       }
     }.font(Typography.scaled(14, .semibold, relativeTo: .body)).lineLimit(1)

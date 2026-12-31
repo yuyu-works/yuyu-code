@@ -124,7 +124,7 @@ struct QuotaRings: View {
       Text("Quota appears after first use", tableName: "Yuyu").foregroundStyle(Palette.ink3)
     } else if items.isEmpty {
       if let window = card.windows.first {
-        Text(verbatim: QuotaWindowRow.status(window, now: now, symbols: symbols))
+        QuotaWindowRow.statusText(window, now: now, symbols: symbols, size: pointSize)
       } else if card.card.failure == nil {
         Text("Couldn’t read plan usage").foregroundStyle(Palette.usageBad)
       }
@@ -152,8 +152,8 @@ struct QuotaRings: View {
         }
       }.frame(minHeight: narrow ? 18 : 20)
       if large {
-        Text(verbatim: QuotaWindowRow.status(window, now: now, symbols: symbols))
-          .font(Typography.scaled(12.5, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
+        QuotaWindowRow.statusText(window, now: now, symbols: symbols, size: 12.5)
+          .foregroundStyle(Palette.ink3)
           .frame(minHeight: 16)
       }
     }.accessibilityElement(children: .combine)
@@ -170,16 +170,9 @@ private struct QuotaAmount: View {
       Text("Used up").font(Typography.scaled(pointSize, .semibold, relativeTo: .footnote))
         .foregroundStyle(window.quotaInk)
     } else {
-      Text.quotaFigure(mode.formattedPercent(usedPercent: window.percent), pointSize)
+      UsageNumber.text(mode.formattedPercent(usedPercent: window.percent), pointSize)
         .foregroundStyle(window.quotaInk)
     }
-  }
-}
-
-extension Text {
-  static func quotaFigure(_ value: String, _ size: CGFloat, regular: Bool = false) -> Text {
-    let font = Typography.scaled(size, regular ? .regular : .semibold, relativeTo: .body)
-    return Text(verbatim: value).font(font.monospacedDigit())
   }
 }
 

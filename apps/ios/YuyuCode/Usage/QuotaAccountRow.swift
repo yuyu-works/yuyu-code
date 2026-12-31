@@ -94,7 +94,8 @@ struct QuotaAccountRow: View {
         }
       }
       if let balance = card.credits {
-        Text(verbatim: balance.localizedLabel() + " " + UsageFormat.balance(balance.amount, balance.currency, symbols: symbols))
+        let amount = UsageFormat.balance(balance.amount, balance.currency, symbols: symbols)
+        UsageNumber.inline(amount, in: balance.localizedLabel() + " " + amount, narrow ? 12 : 12.5)
       } else if let resets = card.card.resets, resets.count > 0 {
         Text("\(resets.count) resets")
       }

@@ -103,7 +103,9 @@ struct UsageTiles: View {
       .frame(minHeight: 34)
       .padding(.top, 8)
       (bar.value > 0
-        ? Text(verbatim: UsageWords.costSummary(bar.currencyCosts, fallback: bar.cost, symbols: currencySymbols) ?? " ")
+        ? UsageNumber.text(
+          UsageWords.costSummary(bar.currencyCosts, fallback: bar.cost, symbols: currencySymbols) ?? " ",
+          12.5, relativeTo: .caption)
         : Text("No usage")).modifier(TileFoot())
       Spacer(minLength: 8)
       UsageSpark(values: tile.spark.map(\.value), read: day)
@@ -118,9 +120,9 @@ struct UsageTiles: View {
       .padding(.top, 8)
       Group {
         if let cost = UsageWords.costSummary(tile.currencyCosts, fallback: tile.cost, symbols: currencySymbols) {
-          Text("30d \(Text.figure(UsageFormat.tokenFigure(Double(tile.month)))) · \(Text.figure(cost))")
+          Text("30d \(tileFigure(UsageFormat.tokenFigure(Double(tile.month)))) · \(tileFigure(cost))")
         } else {
-          Text("30d \(Text.figure(UsageFormat.tokenFigure(Double(tile.month))))")
+          Text("30d \(tileFigure(UsageFormat.tokenFigure(Double(tile.month))))")
         }
       }
       .modifier(TileFoot())
@@ -142,14 +144,21 @@ struct UsageTiles: View {
     Text(verbatim: words).modifier(TileWords())
   }
 
+  private func tileFigure(_ value: String) -> Text {
+    UsageNumber.text(value, 12.5, relativeTo: .caption).foregroundStyle(Palette.ink)
+  }
+
   /// A number whose unit is small: "105M". A script that puts more than a letter there keeps one
   /// size.
   private func number(_ text: String, color: Color = Palette.ink) -> some View {
-    let unit = text.last.map { $0.isLetter ? String($0) : "" } ?? ""
+    let numeric = text.contains(where: \.isNumber)
+    let unit = numeric && text.last?.isLetter == true ? String(text.suffix(1)) : ""
     let digits = unit.isEmpty ? text : String(text.dropLast())
-    let big = Text(verbatim: digits).font(Typography.scaled(29, .semibold, relativeTo: .title)).tracking(-1)
-    let small = Text(verbatim: unit).font(Typography.scaled(15, .semibold, relativeTo: .subheadline))
-    return Text("\(big)\(small)").foregroundStyle(color).monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
+    let big = numeric
+      ? UsageNumber.text(digits, 29, relativeTo: .title)
+      : Text(verbatim: text).font(Typography.scaled(29, .semibold, relativeTo: .title)).tracking(-1)
+    let small = UsageNumber.text(unit, 15, relativeTo: .subheadline)
+    return Text("\(big)\(small)").foregroundStyle(color).lineLimit(1).minimumScaleFactor(0.6)
       .layoutPriority(1)
   }
 
@@ -227,12 +236,12 @@ struct UsageTiles: View {
       case .none: Text("Sign in with a plan")
       case .reading, .unread: Text(verbatim: " ")
       case .used(_, let early, let next?) where early > 0:
-        Text("\(Text.figure("\(early)")) early · resets in \(Text.figure(UsageFormat.left(next - quota.now)))")
+        Text("\(tileFigure("\(early)")) early · resets in \(Text.figure(UsageFormat.left(next - quota.now)))")
       case .used(_, _, let next?), .early(_, let next?):
         Text("Resets in \(Text.figure(UsageFormat.left(next - quota.now)))")
       case .used, .early: Text(verbatim: " ")
       case .fine(let tightest?):
-        Text("Tightest window \(Text.figure(UsageFormat.wholePercent(Double(tightest))))")
+        Text("Tightest window \(tileFigure(UsageFormat.wholePercent(Double(tightest))))")
       case .fine: Text("No window has started")
       }
     }
@@ -261,7 +270,10 @@ struct UsageTiles: View {
         VStack(spacing: 2) {
           UsageRings(rings: ring.rings, mark: ring.agentId, showsRemaining: displayMode.showsRemaining)
             .grayscale(ring.risk == .stopped || ring.risk == .login ? 1 : 0)
-          Text(verbatim: percent(ring)).font(Typography.scaled(11, relativeTo: .caption2)).monospacedDigit()
+          let label = percent(ring)
+          (label.hasSuffix("%")
+            ? UsageNumber.text(label, 11, relativeTo: .caption2)
+            : Text(verbatim: label).font(Typography.scaled(11, relativeTo: .caption2)))
             .foregroundStyle(
               ring.risk == .stopped ? Palette.usageBad : ring.risk == .login ? Palette.usageWarn : Palette.ink3
             )
@@ -322,7 +334,7 @@ private struct RingsMore: View {
   @Environment(\.tileWraps) private var wraps
 
   var body: some View {
-    Text(verbatim: "+\(count)").font(Typography.scaled(12, .medium, relativeTo: .caption))
+    UsageNumber.text("+\(count)", 12, relativeTo: .caption)
       .foregroundStyle(Palette.ink3).fixedSize().frame(minWidth: wraps ? 0 : 34, minHeight: 34)
   }
 }

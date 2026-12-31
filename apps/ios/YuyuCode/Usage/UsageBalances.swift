@@ -67,13 +67,13 @@ struct UsageBalanceTile: View {
       .foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true).padding(.top, 4)
   }
 
-  private var amount: Text {
+  private var amount: some View {
     let title = balances.page.title
     let values = (title.sums ?? []).map { UsageFormat.money($0.amount, $0.currency, symbols: symbols) }
     if let first = values.first {
-      let primary = Text.quotaFigure(first, 22)
+      let primary = UsageNumber.text(first, 22)
       guard values.count > 1 else { return primary }
-      return primary + Text.quotaFigure(" + " + values.dropFirst().joined(separator: " + "), 15)
+      return primary + UsageNumber.text(" + " + values.dropFirst().joined(separator: " + "), 15)
     }
     switch title.kind {
     case "reading": return Text("Reading…")
@@ -140,7 +140,7 @@ struct UsageBalanceSection: View {
             VStack(alignment: .leading, spacing: 0) {
               Text("Est. cost in the last 30 days", tableName: "Yuyu")
                 .font(Typography.scaled(14, relativeTo: .subheadline)).foregroundStyle(Palette.ink3)
-              Text.quotaFigure(amount, 30)
+              UsageNumber.text(amount, 30)
             }.layoutPriority(1)
             if !spending.dailyCosts.isEmpty {
               dailyBars(spending.dailyCosts)
@@ -330,7 +330,7 @@ private struct UsageBalanceCard: View {
 
   private func balance(_ amount: Double) -> some View {
     VStack(alignment: .leading, spacing: 0) {
-      Text.quotaFigure(money(amount), compact ? 24 : 27).foregroundStyle(reading.out ? Palette.usageBad : Palette.ink)
+      UsageNumber.text(money(amount), compact ? 24 : 27).foregroundStyle(reading.out ? Palette.usageBad : Palette.ink)
       if reading.out {
         Text("Used up. Messages will fail.", tableName: "Yuyu").foregroundStyle(Palette.ink3)
       } else if let parts = item.provider.balance?.parts, !parts.isEmpty {
@@ -346,7 +346,7 @@ private struct UsageBalanceCard: View {
   private func amountLine(_ label: String, _ amount: String, detail: Bool = false) -> some View {
     let size: CGFloat = detail ? 13 : 14
     let title = Text(verbatim: label).foregroundStyle(Palette.ink3)
-    let value = Text.quotaFigure(amount, size).foregroundStyle(detail ? Palette.ink2 : Palette.ink)
+    let value = UsageNumber.text(amount, size).foregroundStyle(detail ? Palette.ink2 : Palette.ink)
     return ViewThatFits(in: .horizontal) {
       HStack(spacing: 3) {
         title
@@ -388,7 +388,7 @@ private struct UsageBalanceCard: View {
     } else {
       HStack(spacing: 3) {
         if let left = reading.left {
-          Text("\(money(left)) left", tableName: "Yuyu")
+          Text("\(UsageNumber.text(money(left), compact ? 12 : 12.5, relativeTo: .footnote)) left", tableName: "Yuyu")
             .foregroundStyle(reading.tone == "warn" ? Palette.usageWarn : Palette.ink2)
         } else if item.agents.isEmpty {
           Text("No agents use it yet", tableName: "Yuyu").foregroundStyle(Palette.ink3)

@@ -185,7 +185,7 @@ struct UsageActivityCard: View {
         fact(
           Text("Busiest weekday"),
           ShownLanguage.calendar(board.calendar.calendar).shortStandaloneWeekdaySymbols[weekday.index],
-          Text(verbatim: UsageFormat.share(weekday.share)))
+          UsageNumber.text(UsageFormat.share(weekday.share), 13, relativeTo: .footnote), numeric: false)
       }
       fact(Text("Current streak"), String(localized: "\(streaks.current) days"), nil)
       if let longest = streaks.longest {
@@ -198,11 +198,13 @@ struct UsageActivityCard: View {
     }
   }
 
-  private func fact(_ name: Text, _ value: String, _ more: Text?) -> some View {
+  private func fact(_ name: Text, _ value: String, _ more: Text?, numeric: Bool = true) -> some View {
     VStack(alignment: .leading, spacing: 2) {
       name.font(Typography.scaled(12.5, relativeTo: .caption)).foregroundStyle(Palette.ink3)
       HStack(alignment: .firstTextBaseline, spacing: 5) {
-        Text(verbatim: value).font(Typography.scaled(16, .semibold, relativeTo: .callout)).tracking(-0.32)
+        (numeric
+          ? UsageNumber.text(value, 16, relativeTo: .callout)
+          : Text(verbatim: value).font(Typography.scaled(16, .semibold, relativeTo: .callout)).tracking(-0.32))
           .foregroundStyle(Palette.ink)
         if let more { more.font(Typography.facts).tracking(-0.13).foregroundStyle(Palette.ink3) }
       }
