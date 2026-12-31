@@ -124,6 +124,7 @@ export function createFigure() {
       show()
     },
     post(next: HTMLElement | null) {
+      if (letter && letter !== next) letter.style.transform = ''
       letter = next
       moveLetter()
     },

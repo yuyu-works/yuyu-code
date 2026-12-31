@@ -2,7 +2,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Pet } from '@shared/settings'
 import { ACTS, type PetAct } from './acts'
-import { createPet, LOOK_MS, NAP_MS, type PetView } from './actor'
+import { createPet, LOOK_MS, NAP_MS } from './actor'
+import type { BoatFrame } from './boat'
 
 const lasts = (...acts: PetAct[]) =>
   acts.reduce((sum, act) => sum + ACTS[act].frames * ACTS[act].ms * (ACTS[act].times ?? 1), 0)
@@ -318,7 +319,7 @@ describe('Reduced motion', () => {
 })
 
 function launch(first: Pet = 'yu', still = false) {
-  const frames: Parameters<PetView['sail']>[0][] = []
+  const frames: BoatFrame[] = []
   const visits: Pet[] = []
   const visit = (id: Pet) => {
     if (visits.at(-1) !== id) visits.push(id)
@@ -338,6 +339,17 @@ function launch(first: Pet = 'yu', still = false) {
   actor.setStill(still)
   actor.setPaused(false)
   return { actor, frames, last: () => frames.at(-1)!, visits, gone }
+}
+
+function expectAfloat(frames: BoatFrame[]) {
+  expect(frames.length).toBeGreaterThan(1)
+  for (const { y, roll, turn } of frames) {
+    const bottom = y + 3 * Math.cos(roll)
+    const tilt = 14.6 * turn * Math.sin(roll)
+    expect(bottom - tilt).toBeGreaterThanOrEqual(0)
+    expect(bottom + tilt).toBeGreaterThanOrEqual(0)
+    expect(Math.abs(roll)).toBeLessThanOrEqual((14 * Math.PI) / 180)
+  }
 }
 
 describe('The paper boat', () => {
@@ -417,12 +429,65 @@ describe('The paper boat', () => {
     expect(Math.min(...angles)).toBeGreaterThanOrEqual(-14.1)
     expect(angles.filter((a, i) => a > 2 && (angles[i - 1] ?? 0) <= 2)).toHaveLength(2)
     expect(Math.max(...frames.map((f) => f.wind))).toBeGreaterThan(1)
-    // The bottom corners are 14.6 px from the center and 3 px below the waterline.
-    for (const { y, roll } of frames) {
-      expect(y + 3 * Math.cos(roll) - 14.6 * Math.abs(Math.sin(roll))).toBeGreaterThanOrEqual(0)
-    }
+    expectAfloat(frames)
     tick(50)
     expect(last()).toMatchObject({ roll: 0, wind: 0.24, ripples: [] })
+  })
+
+  it.each([false, true])('stays afloat through repeated edits, starting mid-rock: %s', (tap) => {
+    const { actor, frames, last } = launch()
+    tick(6100)
+    frames.length = 0
+    if (tap) {
+      actor.pressed()
+      tick(640)
+      expect(last().roll).toBeLessThan(-0.1)
+    }
+    // Each repeated backspace still leaves a nonempty draft.
+    for (let i = 0; i < 90; i++) {
+      actor.typed(false)
+      tick(32)
+    }
+    expect(last().x).toBeLessThan(-25)
+    actor.typed(true)
+    tick(6100)
+    expectAfloat(frames)
+    expect(last().roll).toBe(0)
+  })
+
+  it('bounds the push from a burst of edits before the next frame', () => {
+    const { actor, last } = launch()
+    for (let i = 0; i < 100; i++) actor.typed(false)
+    tick(16)
+    expect(last().roll).toBeLessThan(0)
+    expect(last().roll).toBeGreaterThan(-0.03)
+  })
+
+  it.each([80, 225, 420])('stays afloat for two turns with taps %i ms apart', (gap) => {
+    // Give each animation callback a 120 Hz step, including the two peaks at 225 ms.
+    let now = 0
+    vi.spyOn(performance, 'now').mockImplementation(() => now)
+    const { actor, frames, last } = launch()
+    const advance = (ms: number) => {
+      const end = now + ms
+      for (let start = now, n = 1; now < end; n++) {
+        now = Math.min(end, start + (n * 1000) / 120)
+        vi.advanceTimersToNextFrame()
+      }
+    }
+    advance(5500)
+    actor.typed(false)
+    advance(500)
+    frames.length = 0
+    actor.pressed()
+    advance(gap)
+    actor.pressed()
+    advance(gap)
+    actor.pressed()
+    advance(2300)
+    expectAfloat(frames)
+    expect(frames.filter((f, i) => f.turn < 0 && frames[i - 1]?.turn >= 0)).toHaveLength(2)
+    expect(last().turn).toBe(1)
   })
 
   it('keeps repeat taps gentle and turns twice after three clicks within 900 ms', () => {
@@ -508,6 +573,51 @@ describe('The paper boat', () => {
     actor.setStill(false)
     tick(6300)
     expect(vi.getTimerCount()).toBe(1)
+  })
+
+  it('remembers pause and motion changes while hidden, even without changing companions', () => {
+    const { actor, advance, did, pass } = setup()
+    actor.leave()
+    advance(700)
+    did()
+    actor.sent()
+    actor.notSent()
+    actor.setPaused(true)
+    actor.setStill(true)
+    actor.setPaused(false)
+    expect(did()).toEqual(['horse send'])
+    actor.comeBack()
+    expect(did()).toEqual(['horse send', 'horse sit'])
+    pass(BLINK_AT)
+    actor.leave()
+    actor.setStill(false)
+    actor.setPaused(true)
+    actor.comeBack()
+    pass(BLINK_AT)
+    actor.setPaused(false)
+    advance(BLINK_AT)
+    expect(did()).toContain('horse blink')
+  })
+
+  it('waits for the display switch after a new choice arrives while hidden', () => {
+    const { actor, visits, frames } = launch('pearl')
+    actor.leave()
+    tick(700)
+    actor.setPaused(true)
+    actor.dress('yu')
+    actor.setPaused(false)
+    expect(vi.getTimerCount()).toBe(0)
+    actor.setStill(true)
+    tick(BLINK_AT)
+    expect(visits).toEqual(['pearl'])
+    actor.comeBack()
+    tick(BLINK_AT)
+    expect(visits).toEqual(['pearl', 'yu'])
+    expect(frames).toHaveLength(1)
+    expect(vi.getTimerCount()).toBe(0)
+    actor.setStill(false)
+    tick(200)
+    expect(frames.length).toBeGreaterThan(1)
   })
 
   it('keeps a key from interrupting a crossing and finishes one on blur', () => {

@@ -5,6 +5,8 @@ import { CLICKS_MS, LOOK_MS, NAP_MS } from './acts'
 
 type Motion = 'sway' | 'breeze' | 'look' | 'rock' | 'spin' | 'sleep' | 'send' | 'back'
 const ROCK_ANGLE = (14 * Math.PI) / 180
+export const HULL_CORNER = { x: 14.6, y: 3 }
+export const WATER_OVERLAP = 0.6
 const duration: Record<Motion, number> = {
   sway: 6000,
   breeze: 3000,
@@ -49,7 +51,7 @@ function smooth(n: number) {
   return t * t * (3 - 2 * t)
 }
 
-type Boat = Omit<PetActor, 'dress' | 'swap'> & { breeze(): void }
+type Boat = Omit<PetActor, 'dress' | 'swap'> & { breeze(): void; stop(): void }
 
 export function createBoat(draw: (frame: BoatFrame) => void, gone?: () => void): Boat {
   let pose = rest()
@@ -206,8 +208,17 @@ export function createBoat(draw: (frame: BoatFrame) => void, gone?: () => void):
     pose.lower += ((sleeping ? 1 : 0) - pose.lower) * ease
     vy += ((Math.sin(t * 1.7) * 0.9 * pose.chop * force - pose.y) * 90 - vy * 9) * dt
     pose.y += vy * dt
-    // Sink a little at each peak to keep both corners below the waterline.
-    if (act === 'rock') pose.y = Math.max(pose.y, 2.4 * (pose.roll / ROCK_ANGLE) ** 2 - 1)
+    // After turning and rolling, even the higher bottom corner must reach the clip edge.
+    if (Math.abs(pose.roll) > ROCK_ANGLE) {
+      pose.roll = Math.sign(pose.roll) * ROCK_ANGLE
+      if (spin * pose.roll > 0) spin = 0
+    }
+    const tilt = HULL_CORNER.x * Math.abs(pose.turn * Math.sin(pose.roll))
+    const minY = WATER_OVERLAP + tilt - HULL_CORNER.y * Math.cos(pose.roll)
+    if (pose.y < minY) {
+      pose.y = minY
+      vy = Math.max(0, vy)
+    }
     if (Math.abs(vx) > 34 && t >= wakeAt) {
       wakeAt = t + 0.06
       pose.ripples.push({
@@ -237,6 +248,7 @@ export function createBoat(draw: (frame: BoatFrame) => void, gone?: () => void):
 
   draw(pose)
   return {
+    stop,
     breeze() {
       if (!motion && !paused && !still) play('breeze')
     },
@@ -251,7 +263,7 @@ export function createBoat(draw: (frame: BoatFrame) => void, gone?: () => void):
     typed(empty) {
       if (paused || still || away) return
       stir()
-      if (!empty) spin -= 0.5
+      if (!empty) spin = Math.max(-1, spin - 0.5)
       play(empty ? 'sway' : 'look')
     },
     pressed() {
@@ -263,7 +275,7 @@ export function createBoat(draw: (frame: BoatFrame) => void, gone?: () => void):
         clicks = []
         return play('spin')
       }
-      rockFrom = Math.max(-ROCK_ANGLE, Math.min(ROCK_ANGLE, pose.roll))
+      rockFrom = pose.roll
       spin = 0
       pose.ripples.push(
         { x: pose.x - 12, at: pose.time, radius: 7, splash: -1 },

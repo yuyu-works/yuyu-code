@@ -54,6 +54,11 @@ export function createPet(view: PetView, first: Pet): PetActor {
     id === 'yu' ? createBoat(view.sail, left) : createPixel({ draw: view.draw, gone: left }, id)
   let active = make(first)
 
+  function followMotion() {
+    active.setStill(still)
+    active.setPaused(paused)
+  }
+
   function left() {
     if (away) {
       away = 'gone'
@@ -62,11 +67,12 @@ export function createPet(view: PetView, first: Pet): PetActor {
     if (!next) return
     const id = next
     next = null
+    // Both actors draw into the same figure. Retire the old clock without painting a last frame.
+    active.stop()
     boat = id === 'yu'
     active = make(id)
     view.changed?.(boat)
-    active.setStill(still)
-    active.setPaused(paused)
+    followMotion()
     if (!still && !paused) active.comeBack()
   }
 
@@ -95,8 +101,12 @@ export function createPet(view: PetView, first: Pet): PetActor {
     comeBack() {
       const gone = away === 'gone'
       away = null
-      if (!next) active.comeBack()
-      else if (gone) left()
+      if (next) {
+        if (gone) left()
+        return
+      }
+      if (gone) followMotion()
+      active.comeBack()
     },
     typed(empty) {
       if (!away) active.typed(empty)
@@ -104,20 +114,27 @@ export function createPet(view: PetView, first: Pet): PetActor {
     pressed() {
       if (!away) active.pressed()
     },
-    sent: () => active.sent(),
-    notSent: () => active.notSent(),
+    sent() {
+      if (!away) active.sent()
+    },
+    notSent() {
+      if (!away) active.notSent()
+    },
     setStill(on) {
       still = on
-      active.setStill(on)
+      if (away !== 'gone') active.setStill(on)
     },
     setPaused(on) {
       paused = on
-      active.setPaused(on)
+      if (away !== 'gone') active.setPaused(on)
     },
   }
 }
 
-function createPixel(view: Pick<PetView, 'draw' | 'gone'>, first: Pet): PetActor {
+function createPixel(
+  view: Pick<PetView, 'draw' | 'gone'>,
+  first: Pet,
+): PetActor & { stop(): void } {
   let pet = first
   /** Who climbs out once the pet has dived in. */
   let next: Pet | null = null
@@ -213,6 +230,7 @@ function createPixel(view: Pick<PetView, 'draw' | 'gone'>, first: Pet): PetActor
 
   show(0)
   return {
+    stop: () => stop(),
     dress,
     swap(to) {
       stir()

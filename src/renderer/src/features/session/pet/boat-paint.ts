@@ -1,9 +1,10 @@
-import type { BoatFrame } from './boat'
+import { HULL_CORNER, WATER_OVERLAP, type BoatFrame } from './boat'
 import type { PetWear } from './days'
 
 type Pen = CanvasRenderingContext2D
 const WIDTH = 150
 const HEIGHT = 92
+const MAX_SCALE = 4 // At most 600 x 368 physical pixels, independent of page zoom.
 const LINE = 72
 const FOOT = -11.4
 const TAU = 2 * Math.PI
@@ -93,6 +94,7 @@ function sail(g: Pen, c: Paints, p: BoatFrame, wear?: PetWear) {
 
 function lantern(g: Pen, c: Paints) {
   g.save()
+  g.scale(-1, 1)
   g.translate(-29, -31)
   const glow = g.createRadialGradient(0, 0, 3, 0, 0, 15)
   glow.addColorStop(0, c.glow + '45')
@@ -100,7 +102,7 @@ function lantern(g: Pen, c: Paints) {
   g.fillStyle = glow
   g.fillRect(-15, -15, 30, 30)
 
-  // The spar starts behind the bow. A short cord runs down to the top cap.
+  // The spar starts behind the stern. A short cord runs down to the top cap.
   g.strokeStyle = c.red
   g.lineWidth = 1
   g.beginPath()
@@ -131,38 +133,40 @@ function lantern(g: Pen, c: Paints) {
 }
 
 function hull(g: Pen, c: Paints) {
+  const { x, y } = HULL_CORNER
   for (const side of [-1, 1]) {
     g.fillStyle = side < 0 ? c.fold : c.paper
     g.beginPath()
     g.moveTo(side * 26, -13.4)
     g.lineTo(0, -10.4)
-    g.lineTo(0, 3)
-    g.lineTo(side * 14.6, 3)
+    g.lineTo(0, y)
+    g.lineTo(side * x, y)
     g.fill()
     g.fillStyle = side < 0 ? c.shade : c.fold
     g.beginPath()
     g.moveTo(0, -7.4)
-    g.lineTo(side * 14.6, 3)
-    g.lineTo(0, 3)
+    g.lineTo(side * x, y)
+    g.lineTo(0, y)
     g.fill()
   }
   g.strokeStyle = c.edge
   g.lineWidth = 0.7
   g.beginPath()
-  g.moveTo(-14.6, 3)
+  g.moveTo(-x, y)
   g.lineTo(-26, -13.4)
   g.lineTo(0, -10.4)
   g.lineTo(26, -13.4)
-  g.lineTo(14.6, 3)
+  g.lineTo(x, y)
   g.moveTo(0, -10.4)
-  g.lineTo(0, 3)
+  g.lineTo(0, y)
   g.stroke()
 }
 
 /** Keep the waterline fixed inside a small moving canvas, even while the hull rolls. */
 export function boatPainter(canvas: HTMLCanvasElement, scale: number, wear?: PetWear) {
-  canvas.width = Math.round(WIDTH * scale)
-  canvas.height = Math.round(HEIGHT * scale)
+  const ratio = Math.min(scale, MAX_SCALE)
+  canvas.width = Math.round(WIDTH * ratio)
+  canvas.height = Math.round(HEIGHT * ratio)
   const g = canvas.getContext('2d')
   if (!g) return () => {}
   g.scale(canvas.width / WIDTH, canvas.height / HEIGHT)
@@ -180,7 +184,7 @@ export function boatPainter(canvas: HTMLCanvasElement, scale: number, wear?: Pet
     water(g, p, fade)
     g.save()
     g.beginPath()
-    g.rect(-WIDTH / 2, -LINE, WIDTH, LINE + 0.6)
+    g.rect(-WIDTH / 2, -LINE, WIDTH, LINE + WATER_OVERLAP)
     g.clip()
     g.translate(0, p.y)
     g.rotate(p.roll)
