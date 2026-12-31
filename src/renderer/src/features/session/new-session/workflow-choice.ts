@@ -55,6 +55,7 @@ export {
 // AI 规划偏好，以及启动前针对单个步骤的临时模型/跨主机覆写。
 
 const KEY = 'workflow-choice'
+const MODE_KEY = 'workflow-mode'
 const RECENT_KEY = 'workflow-recent'
 
 export type NewSessionMode = 'chat' | 'workflow'
@@ -127,19 +128,28 @@ interface WorkflowChoiceStore {
   aiPlans: Record<string, ProjectAiPlanState>
 }
 
-/**
- * Builds the initial New Session workflow-choice state from storage.
- * New Session always opens in normal chat mode (`modes: {}`), even when legacy storage recorded
- * `'workflow'` or a remembered workflow ID; the remembered workflow stays available once the user
- * switches to Workflow mode.
- */
+function loadModes(
+  chosen: Record<string, string>,
+  read: typeof readJson,
+): Record<string, NewSessionMode> {
+  const saved = loadRecord(MODE_KEY, read)
+  const modes: Record<string, NewSessionMode> = {}
+  for (const [projectPath, workflowId] of Object.entries(chosen)) {
+    if (workflowId) modes[projectPath] = 'workflow'
+  }
+  for (const [projectPath, value] of Object.entries(saved)) {
+    if (value === 'chat' || value === 'workflow') modes[projectPath] = value
+  }
+  return modes
+}
+
 export function createInitialWorkflowChoiceState(
   read: <T>(key: string, fallback: T) => T = readJson,
 ): WorkflowChoiceStore {
   const initialChosen = loadRecord(KEY, read)
   return {
     chosen: initialChosen,
-    modes: {},
+    modes: loadModes(initialChosen, read),
     selections: Object.fromEntries(
       Object.entries(initialChosen).map(([projectPath, workflowId]) => [
         projectPath,
@@ -165,11 +175,12 @@ function recordRecent(current: readonly string[], workflowId: string): string[] 
   return next
 }
 
-/** Switches a project's New Session mode in memory (never persisted across restarts). */
+/** Switches a project's New Session mode. */
 export function chooseNewSessionMode(projectPath: string, mode: NewSessionMode): void {
   useWorkflowChoice.setState((s) => ({
     modes: { ...s.modes, [projectPath]: mode },
   }))
+  writeJson(MODE_KEY, useWorkflowChoice.getState().modes)
 }
 
 /** 为指定项目选中某条本地工作流，传入 null 则切回 Chat 模式。 */
@@ -207,6 +218,7 @@ export function chooseWorkflow(projectPath: string, workflowId: string | null): 
   })
   cancelPendingPlanOnHost(cancelledPending)
   writeJson(KEY, useWorkflowChoice.getState().chosen)
+  writeJson(MODE_KEY, useWorkflowChoice.getState().modes)
 }
 
 /** 在 Workflow 模式下选中任意目标（库里已批准的工作流或 AI 自动规划）。 */
@@ -240,6 +252,7 @@ export function chooseWorkflowSelection(projectPath: string, selection: Workflow
   })
   cancelPendingPlanOnHost(cancelledPending)
   writeJson(KEY, useWorkflowChoice.getState().chosen)
+  writeJson(MODE_KEY, useWorkflowChoice.getState().modes)
 }
 
 /** 清空当前选中的工作流，停留在 Workflow 模式并回到「态① 场景起手画廊」。 */
@@ -563,7 +576,7 @@ export async function runWorkflowAiPlan(
   }
 }
 
-/** Resets one-shot launch overrides and returns the project's New Session mode to chat while keeping the chosen workflow remembered. */
+/** Resets one-shot launch overrides without changing the project's mode or chosen workflow. */
 export function taskStarted(projectPath?: string): void {
   const cancelled: AiPlanPendingRequest[] = []
   useWorkflowChoice.setState((s) => {
@@ -584,11 +597,7 @@ export function taskStarted(projectPath?: string): void {
       }
       aiPlans = nextPlans
     }
-    const modes: Record<string, NewSessionMode> = projectPath
-      ? { ...s.modes, [projectPath]: 'chat' }
-      : {}
     return {
-      modes,
       draftOverrides: projectPath
         ? clearProjectWorkflowDraftOverrides(s.draftOverrides, projectPath)
         : {},
