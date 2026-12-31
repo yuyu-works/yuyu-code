@@ -89,7 +89,11 @@ function mountPane(control: 'agent' | 'you' | 'asks', request = vi.fn().mockReso
     .mockReturnValue({ drawImage } as never)
   vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/jpeg;base64,AA==')
   const view = render(pane)
-  const ready = (mode: 'view' | 'control') =>
+  const ready = (
+    mode: 'view' | 'control',
+    activeController: RemoteDesktopControllerInfo | null = null,
+    agentOperator?: typeof scout,
+  ) =>
     act(() =>
       emit({
         type: 'control',
@@ -97,7 +101,8 @@ function mountPane(control: 'agent' | 'you' | 'asks', request = vi.fn().mockReso
           type: 'session.ready',
           mode,
           viewerId: 'v',
-          activeController: null,
+          activeController,
+          agentOperator,
           codec: 'jpeg',
           hardware: false,
           width: 300,
@@ -117,9 +122,10 @@ function mountPane(control: 'agent' | 'you' | 'asks', request = vi.fn().mockReso
         message: { type: 'mode.changed', viewerId: 'v', mode, activeController },
       }),
     )
-  const dock = (hostId = 'host') =>
+  const dock = (hostId = 'host', withPane = false) =>
     view.rerender(
       <TooltipProvider>
+        {withPane && <ComputerPane panel="running" />}
         <SessionLiveDock
           sessionId="running"
           agentId="codex"
@@ -155,8 +161,23 @@ function mountPane(control: 'agent' | 'you' | 'asks', request = vi.fn().mockReso
     })
   return {
     view,
-    setControl: (control: 'agent' | 'you') =>
-      act(() => update({ ...computer, control, ask: null })),
+    setControl: (control: 'agent' | 'you' | 'asks') =>
+      act(() =>
+        update({
+          ...computer,
+          control: control === 'asks' ? 'agent' : control,
+          ask: control === 'asks' ? { id: 2, step: 'other', target: null, reason: 'Help' } : null,
+        }),
+      ),
+    input: () => {
+      fireEvent.keyDown(canvas(), { code: 'ArrowLeft', key: 'ArrowLeft' })
+      expect(send.mock.calls.map(([msg]) => msg)).toContainEqual(
+        expect.objectContaining({
+          type: 'input',
+          event: expect.objectContaining({ kind: 'key', code: 'ArrowLeft' }),
+        }),
+      )
+    },
     ready,
     change,
     opens,
@@ -403,3 +424,108 @@ it('asks only once when an idle agent pane switches to you', async () => {
   t.view.rerender(pane)
   expect(t.modes()).toEqual([{ type: 'session.setMode', mode: 'control' }])
 })
+
+const ownAgent = { ...scout, sourceSessionId: 'running' }
+const agentHolder = { ...other, viewerId: 'agent', callerKind: 'agent' as const }
+const myself = { ...other, viewerId: 'v' }
+
+it.each(['you first', 'release first', 'asks', 'different agent', 'different device'] as const)(
+  'aligns the live pane after the dock handoff: %s',
+  async (order) => {
+    const t = mountPane('agent')
+    t.dock('host', true)
+    const operator =
+      order === 'different agent' ? { ...ownAgent, sourceSessionId: 'another' } : ownAgent
+    t.ready('view', agentHolder, operator)
+    await t.live()
+    if (order !== 'asks') {
+      const button = t.view
+        .getAllByRole('button', { name: 'Take over' })
+        .find((b) => b.closest('.ks-tray__section'))!
+      expect(button.textContent).toContain('Take over')
+      fireEvent.click(button)
+      expect(t.command).toHaveBeenCalledWith('computer.takeOver', { sessionId: 'running' })
+    }
+    const holder = order === 'different device' ? other : null
+    t.request.mockResolvedValue({ activeController: holder, agentOperator: operator })
+    if (order === 'release first') t.change('view')
+    else expect(t.modes()).toEqual([])
+    t.setControl(order === 'asks' ? 'asks' : 'you')
+    if (order !== 'release first') {
+      expect(t.modes()).toEqual([])
+      t.change('view', holder)
+    }
+    await act(async () => {})
+    if (order.startsWith('different')) {
+      expect(t.modes()).toEqual([])
+      return
+    }
+    expect(t.modes()).toEqual([{ type: 'session.setMode', mode: 'control' }])
+    t.change('control', myself)
+    t.input()
+    expect(t.modes()).toHaveLength(1)
+  },
+)
+
+it.each(['error', 'expiry'])('reopens a self-controlled pane after %s', async (reason) => {
+  vi.useFakeTimers()
+  try {
+    const t = mountPane('you')
+    t.ready('control', myself)
+    await t.live()
+    if (reason === 'error') {
+      act(() => t.emit({ type: 'error', error: { code: 'unavailable', message: 'Lost' } }))
+      fireEvent.click(t.view.getByText('Try again'))
+    } else {
+      t.view.rerender(<></>)
+      act(() => vi.advanceTimersByTime(60001))
+      t.view.rerender(pane)
+    }
+    expect(t.opens).toEqual(['control', 'control'])
+    t.ready('control', myself)
+    await t.live()
+    t.input()
+    expect(t.modes()).toEqual([])
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it.each(['failure', 'leave', 'disconnect'] as const)(
+  'checks again on a fresh canvas after %s',
+  async (reason) => {
+    const t = mountPane('agent')
+    t.ready('view')
+    await t.live()
+    let finish!: () => void
+    if (reason === 'failure') t.request.mockRejectedValueOnce(new Error('offline'))
+    else
+      t.request.mockReturnValueOnce(
+        new Promise((done) => {
+          finish = () => done(idle)
+        }),
+      )
+    await act(async () => t.view.rerender(page))
+    const first = t.canvas()
+    if (reason === 'disconnect') {
+      vi.useFakeTimers()
+      try {
+        act(() => t.emit({ type: 'closed', transportDropped: true }))
+        act(() => vi.advanceTimersByTime(1000))
+        expect(t.opens).toEqual(['view', 'view'])
+      } finally {
+        vi.useRealTimers()
+      }
+      t.ready('view')
+      await t.live()
+    }
+    t.view.rerender(<></>)
+    if (reason !== 'failure') await act(async () => finish())
+    expect(t.modes()).toEqual([])
+    t.request.mockClear()
+    await act(async () => t.view.rerender(page))
+    expect(t.canvas()).not.toBe(first)
+    expect(t.request).toHaveBeenCalledWith('host', 'remoteDesktop.status', {})
+    expect(t.modes()).toEqual([{ type: 'session.setMode', mode: 'control' }])
+  },
+)

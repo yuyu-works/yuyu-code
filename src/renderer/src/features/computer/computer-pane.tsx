@@ -414,11 +414,11 @@ function RemoteScreenWatch({
     prevControlKindRef.current = control.kind
     if (!session || session.phase !== 'live') return
     if (!readOnly && (control.kind === 'you' || control.kind === 'asks')) {
-      alignComputerPane(hostId, canvasRef.current)
+      alignComputerPane(hostId, canvasRef.current, pointer.id, prev !== control.kind)
     } else if (control.kind === 'agent' && prev !== 'agent') {
       void setRemoteDesktopMode(hostId, 'view')
     }
-  }, [control.kind, hostId, readOnly, session])
+  }, [control.kind, hostId, pointer.id, readOnly, session])
 
   const resolutionWidth = session?.resolution?.width ?? intrinsicSize?.width ?? 1600
   const resolutionHeight = session?.resolution?.height ?? intrinsicSize?.height ?? 1000

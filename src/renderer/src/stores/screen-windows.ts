@@ -240,34 +240,9 @@ export function initScreenWindows(): void {
 
 /** Moves the screen the main window shows to a window of its own. */
 export function moveScreenOut(hostId: string): void {
-  const api = window.kettu.screenWindows
-  if (!api) return
-  const existingWin = useScreenWindowsStore.getState().windows.find((w) => w.hostId === hostId)
-  if (existingWin?.taken) {
-    showScreenWindow(hostId)
-    return
-  }
-  if (pendingOpens.has(hostId)) return
   const session = sessionOf(hostId)
   if (!session) return
-  const requestId = windowRequestId()
-  pendingOpens.set(hostId, {
-    requestId,
-    hostName: session.hostName,
-    ownedConnect: false,
-    stopSub: null,
-  })
-  setOpening(hostId, true)
-  api.open({
-    requestId,
-    hostId,
-    hostName: session.hostName,
-    platform: hostPlatformById(useHostPlatformsStore.getState(), hostId),
-    ...remoteDesktopHandover(session),
-    quality: session.quality,
-    routeKind: session.routeKind,
-    deferShow: true,
-  })
+  openScreenInOwnWindow(hostId, session.hostName, session.routeKind, true)
 }
 
 /**
@@ -280,6 +255,7 @@ export function openScreenInOwnWindow(
   hostId: string,
   hostName: string,
   fallbackRouteKind: RemoteDesktopRouteKind | null = null,
+  fromPage = false,
 ): void {
   const api = window.kettu.screenWindows
   if (!api) return
@@ -300,7 +276,7 @@ export function openScreenInOwnWindow(
   pendingOpens.set(hostId, pending)
   setOpening(hostId, true)
   const open = (source: RemoteDesktopSessionSnapshot) => {
-    prepareCardWindow(source, (session, upgrade) => {
+    prepareCardWindow(source, fromPage, (session, upgrade) => {
       if (pendingOpens.get(hostId) !== pending) return
       if (!session) {
         clearPendingOpen(hostId)

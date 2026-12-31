@@ -5430,6 +5430,57 @@ describe('last-frame memory lifecycle, hub connect, and card-to-window handover'
     }
   }
 
+  it.each(['page first', 'window first', 'failed page'] as const)(
+    'follows the selected window during a pane probe: %s',
+    async (order) => {
+      const w = await windowHandover()
+      const id = 'host-moving'
+      try {
+        attachRemoteDesktopViewer(id, 'Studio', { ...noopCanvasSink }, { initialMode: 'view' })
+        const lane = w.lanes[0]!
+        lane.emit({
+          type: 'control',
+          message: {
+            type: 'session.ready',
+            viewerId: 'pane',
+            mode: 'view',
+            activeController: null,
+            codec: 'jpeg',
+            hardware: false,
+            width: 800,
+            height: 600,
+            displays: [],
+            activeDisplayIndex: 0,
+          },
+        })
+        w.live()
+        await flushMicrotasks()
+        detachRemoteDesktopViewer(id)
+        const page = createDeferred<RemoteDesktopHostStatus>()
+        w.request.mockReturnValueOnce(page.promise)
+        attachRemoteDesktopViewer(id, 'Studio', { ...noopCanvasSink })
+        if (order === 'failed page') {
+          page.reject(new Error('offline'))
+          await flushMicrotasks()
+          detachRemoteDesktopViewer(id)
+          w.screens.openScreenInOwnWindow(id, 'Studio')
+        } else w.screens.moveScreenOut(id)
+        if (order === 'page first') page.resolve(makeStatus())
+        await flushMicrotasks()
+        const target = w.open.mock.calls[0]?.[0]
+        expect(target?.mode).toBe('control')
+        expect(target).not.toHaveProperty('takeOver')
+        w.hooks.changed?.([{ ...target!, taken: true }])
+        if (order === 'window first') page.resolve(makeStatus())
+        await flushMicrotasks()
+        expect(w.close).not.toHaveBeenCalled()
+        expect(lane.sent).not.toContainEqual({ type: 'session.setMode', mode: 'control' })
+      } finally {
+        w.restore()
+      }
+    },
+  )
+
   it.each(['start', 'finish', 'failed', 'cancelled'] as const)(
     'checks occupancy before opening the card window: %s',
     async (scenario) => {

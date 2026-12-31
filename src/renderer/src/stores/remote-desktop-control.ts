@@ -3,7 +3,6 @@ import { host } from '@renderer/lib/host'
 import {
   mayControl,
   remoteDesktopSessionKey,
-  takeHandoff,
   type ManagedSession,
   type RemoteDesktopTransportAdapter,
 } from './remote-desktop-session-model'
@@ -42,10 +41,20 @@ export function createViewerControl(
   }
 
   function applyHandoff(entry: ManagedSession) {
-    const mode = takeHandoff(entry)
-    if (mode === 'view') void changeMode(entry, mode).catch(() => {})
-    if (mode !== 'control' || entry.snapshot.watchOnly || entry.paneBlocked) return
-    const { connectEpoch, sink } = entry
+    const { connectEpoch, sink, snapshot } = entry
+    if (!snapshot.attached || !snapshot.viewerId || snapshot.phase !== 'live') return
+    if (entry.intent === 'pane-watch' && snapshot.mode === 'control') {
+      void changeMode(entry, 'view').catch(() => {})
+      return
+    }
+    if (entry.intent !== 'open') return
+    // A failed, interrupted or superseded check leaves a new canvas free to try again.
+    if (snapshot.mode === 'control') {
+      entry.intent = 'desktop'
+      return
+    }
+    entry.intent = 'watch'
+    if (snapshot.watchOnly) return
     void probe(entry)
       .then((free) => {
         const { snapshot } = entry
@@ -56,36 +65,63 @@ export function createViewerControl(
           snapshot.attached &&
           snapshot.phase === 'live' &&
           snapshot.mode === 'view' &&
-          !entry.paneBlocked &&
+          entry.intent === 'watch' &&
+          !useScreenWindowsStore.getState().opening[entry.key] &&
           mayControl(snapshot)
-        )
+        ) {
+          entry.intent = 'desktop'
           return changeMode(entry, 'control')
+        }
       })
       .catch(() => {})
   }
 
   function prepareCardWindow(
     session: RemoteDesktopSessionSnapshot,
+    fromPage: boolean,
     open: (current?: RemoteDesktopSessionSnapshot, upgrade?: boolean) => void,
   ) {
     const entry = managed.get(session.key)
-    if (!entry?.paneView || session.watchOnly || entry.paneBlocked) return open(session)
+    if (
+      !entry ||
+      !(entry.intent === 'watch' || (!fromPage && entry.intent === 'pane-watch')) ||
+      session.watchOnly
+    )
+      return open(session)
     void probe(entry).then((free) => {
       if (free === undefined || !entry.binary || !['live', 'paused'].includes(entry.snapshot.phase))
         return open()
-      open(entry.snapshot, free && !entry.paneBlocked)
+      open(entry.snapshot, free)
     })
   }
 
-  function alignComputerPane(hostId: string, canvas: HTMLCanvasElement | null) {
+  function alignComputerPane(
+    hostId: string,
+    canvas: HTMLCanvasElement | null,
+    sessionId: string,
+    changed: boolean,
+  ) {
     const entry = managed.get(hostId)
-    if (!entry || !canvas || entry.sink?.canvas !== canvas || entry.paneAsked) return
+    if (
+      !entry ||
+      !canvas ||
+      entry.sink?.canvas !== canvas ||
+      (entry.intent !== 'pane-watch' && entry.intent !== 'watch')
+    )
+      return
     const { snapshot } = entry
     if (snapshot.phase !== 'live' || !snapshot.viewerId) return
-    entry.paneAsked = true
-    if (snapshot.mode === 'control' || entry.paneBlocked || !mayControl(snapshot)) return
-    entry.handoff = undefined
-    entry.paneView = false
+    if (snapshot.mode === 'control' || snapshot.watchOnly) return
+    // Both the dock and the pane publish you/asks. A matching agent can still
+    // appear in status while waiting for its human step, but must release first.
+    const operator = snapshot.agentOperator
+    if (operator && (operator.sourceSessionId ?? operator.sessionId) !== sessionId) return
+    if (snapshot.activeController) {
+      if (snapshot.activeController.callerKind !== 'agent') entry.intent = 'demoted'
+      else if (changed) void probe(entry)
+      return
+    }
+    entry.intent = 'pane-control'
     void changeMode(entry, 'control').catch(() => {})
   }
 
@@ -118,10 +154,9 @@ export function createViewerControl(
     const entry = managed.get(remoteDesktopSessionKey(hostId))
     if (!entry || entry.snapshot.phase !== 'live') return
     entry.probe = undefined
-    entry.handoff = targetMode === 'view' ? 'view' : undefined
-    entry.paneAsked = targetMode === 'control'
+    if (targetMode === 'control' || entry.intent !== 'demoted')
+      entry.intent = targetMode === 'view' ? 'pane-watch' : 'pane-control'
     if (entry.snapshot.mode !== targetMode) {
-      entry.paneView = targetMode === 'view'
       await changeMode(entry, targetMode, true)
     }
   }
@@ -153,8 +188,7 @@ export function createViewerControl(
     const entry = managed.get(remoteDesktopSessionKey(hostId))
     if (!entry) return
     entry.probe = undefined
-    entry.handoff = undefined
-    entry.paneView = false
+    entry.intent = 'desktop'
     commitSnapshot(entry, { watchOnly: undefined })
     return takeOver(entry)
   }
@@ -178,8 +212,7 @@ export function createViewerControl(
     const { mode, activeController, viewerId } = entry.snapshot
     if (mode === 'view' && activeController && activeController.viewerId !== viewerId) return
     entry.probe = undefined
-    entry.handoff = undefined
-    entry.paneView = false
+    entry.intent = 'desktop'
     commitSnapshot(entry, { watchOnly: mode === 'control' ? 'user' : undefined })
     await changeMode(entry, mode === 'control' ? 'view' : 'control')
   }

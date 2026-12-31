@@ -923,6 +923,9 @@ function finishSession(
     ...(moved ? {} : lastConnectionPatch(entry, reason)),
     lastFrameDataUrl: thumbnail(entry, provided),
     attached: entry.sink !== null,
+    ...(entry.snapshot.activeController?.viewerId === entry.snapshot.viewerId
+      ? { activeController: null, agentOperator: null }
+      : {}),
     viewerId: null,
     relayConsent: undefined,
     pausedAt: null,
@@ -1181,9 +1184,9 @@ function startConnection(
       case 'session.ready': {
         entry.grantedMode = msg.mode
         if (msg.agentOperator !== undefined) entry.probe = undefined
-        if (msg.mode === 'control') entry.paneBlocked = false
+        if (msg.mode === 'control' && entry.intent === 'demoted') entry.intent = 'desktop'
         else if (msg.mode === 'view' && requestedMode === 'control' && options?.automatic)
-          entry.paneBlocked = true
+          entry.intent = 'demoted'
         fitCanvas(entry, msg.width, msg.height)
         applyDisplays(entry, msg, {
           viewerId: msg.viewerId,
@@ -1386,7 +1389,7 @@ function getOrCreateEntry(hostId: string | null, hostName: string): ManagedSessi
     hostName,
     connectEpoch: 0,
     pendingIntent: false,
-    paneView: false,
+    intent: 'desktop',
     target: new RemoteDesktopPictureTarget(),
     activityId: null,
     sink: null,

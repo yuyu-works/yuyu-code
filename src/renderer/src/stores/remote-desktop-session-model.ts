@@ -116,16 +116,12 @@ export interface ManagedSession {
   hostName: string
   connectEpoch: number
   pendingIntent: boolean
-  /** Only a pane's own request to watch may be upgraded by opening the desktop. */
-  paneView: boolean
-  /** The initial control open counts as the pane’s one automatic request. */
-  paneAsked?: boolean
-  /** A demotion outlives the pane, including a retry after idle expiry. */
-  paneBlocked?: boolean
+  /** Watch for the pane, request once for its user, check a page open,
+   * follow the desktop, or respect a demotion until an explicit grant. */
+  intent: 'watch' | 'pane-watch' | 'pane-control' | 'open' | 'desktop' | 'demoted'
   probe?: { modeChanged: boolean }
   handBack?: { viewerId: string; cancel: () => void }
   grantedMode?: RemoteDesktopMode
-  handoff?: RemoteDesktopMode
   target: RemoteDesktopPictureTarget
   activityId: string | null
   sink: RemoteDesktopCanvasSink | null
@@ -298,17 +294,17 @@ export function modeForOpen(
   // the user's preference. A handover continues the other window's actual session.
   const watchOnly = options?.handover ? options.watchOnly : entry.snapshot.watchOnly
   const pane = options?.initialMode !== undefined && !options.handover
-  const blocked = pane && (entry.paneBlocked || !mayControl(entry.snapshot))
+  const blocked = pane && (entry.intent === 'demoted' || !mayControl(entry.snapshot))
   const mode = options?.automatic
     ? entry.snapshot.mode
     : watchOnly || blocked
       ? 'view'
       : (options?.initialMode ?? 'control')
-  entry.handoff = undefined
-  if (!options?.automatic) {
-    entry.paneView = pane && mode === 'view'
-    entry.paneAsked = pane && options.initialMode === 'control'
-  }
+  if (options?.automatic) {
+    if (entry.intent === 'open') entry.intent = 'watch'
+  } else if (!pane) entry.intent = 'desktop'
+  else if (entry.intent !== 'demoted')
+    entry.intent = mode === 'view' ? 'pane-watch' : 'pane-control'
   return { mode, watchOnly }
 }
 
@@ -325,15 +321,14 @@ export function hostMode(
   entry.grantedMode = mode
   let watchOnly = snapshot.watchOnly
   if (mode === 'control') {
-    entry.paneBlocked = false
-    entry.paneView = false
+    if (entry.intent !== 'pane-watch') entry.intent = 'desktop'
     if (watchOnly === 'owner') watchOnly = undefined
-  } else if (snapshot.mode === 'control' && !entry.paneView) {
+  } else if (snapshot.mode === 'control' && entry.intent !== 'pane-watch') {
     // A local hand-back first reports no controller, then the agent on newer hosts.
     if (handBack && handBack.viewerId === viewerId && !activeController) {
-      entry.paneView = true
+      entry.intent = 'watch'
     } else {
-      entry.paneBlocked = true
+      entry.intent = 'demoted'
       if (!activeController && !watchOnly) watchOnly = 'owner'
     }
   }
@@ -350,33 +345,24 @@ export function mayControl(session: LiveSnapshot): boolean {
 }
 
 export function planHandoff(entry: ManagedSession, options?: RemoteDesktopAttachOptions): void {
-  entry.handoff = undefined
   if (options?.handover) {
-    entry.paneView = false
+    entry.intent = 'desktop'
     return
   }
-  if (options?.initialMode === 'view') entry.paneAsked = false
+  if (entry.intent === 'demoted') return
   if (
     options?.initialMode === 'view' ||
     (!options?.initialMode && entry.snapshot.watchOnly === 'user')
   ) {
-    entry.handoff = 'view'
-  } else if (!options?.initialMode && entry.paneView) {
-    entry.handoff = 'control'
+    entry.intent = 'pane-watch'
+  } else if (
+    !options?.initialMode &&
+    (entry.intent === 'pane-watch' || entry.intent === 'watch' || entry.intent === 'pane-control')
+  ) {
+    entry.intent = 'open'
+  } else if (options?.initialMode === 'control' && entry.intent !== 'pane-control') {
+    entry.intent = entry.snapshot.mode === 'control' ? 'pane-control' : 'pane-watch'
   }
-}
-
-export function takeHandoff(entry: ManagedSession): RemoteDesktopMode | undefined {
-  const { handoff, snapshot } = entry
-  if (!handoff || snapshot.phase !== 'live' || !snapshot.attached || !snapshot.viewerId) return
-  // A control grant for the departing page can arrive after the pane mounts.
-  if (handoff === 'view' && snapshot.mode === 'view') {
-    entry.paneView = true
-    return
-  }
-  entry.handoff = undefined
-  entry.paneView = handoff === 'view'
-  if (snapshot.mode !== handoff) return handoff
 }
 
 export function handoverMode(
@@ -387,7 +373,9 @@ export function handoverMode(
   const { watchOnly } = session
   const mode = watchOnly
     ? 'view'
-    : fromCard && entry?.paneView && mayControl(session)
+    : fromCard &&
+        (entry?.intent === 'watch' || entry?.intent === 'pane-watch') &&
+        mayControl(session)
       ? 'control'
       : session.mode
   const replaces =
