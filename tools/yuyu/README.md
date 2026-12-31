@@ -146,6 +146,9 @@ node tools/yuyu/sync-upstream.mjs merge main relay
   instructions and feedback channels in this fork. Review upstream edits to the images and
   documents marked `merge=ours` in `.gitattributes`. Carry over relevant changes, rebuild
   artwork as needed and keep the bug form fields `version`, `os` and `logs` compatible.
+- The desktop onboarding images come entirely from this fork. The sync restores that directory
+  from HEAD after each upstream desktop change, including additions and modify/delete conflicts.
+  Check any new references in the onboarding components against the scenes below.
 - The sync restores upstream mobile catalogs and regenerates them with `ios-strings.mjs`,
   `android-strings.mjs` and `harmonyos-strings.mjs`. Update the generators for new patterns, and
   put iOS Chinese of our own in `ios-strings.json`: text edited only in a catalog is lost. Run all
@@ -767,8 +770,8 @@ with it byte for byte.
 
 ## Icons and pictures
 
-`tools/yuyu/brand/build.mjs` makes Yuyu Code's icons and pictures from the fish in
-`tools/yuyu/brand` (the logo and the 3D mascot) and writes them over the files upstream builds
+`tools/yuyu/brand/build.mjs` makes Yuyu Code's icons and pictures from the artwork in
+`tools/yuyu/brand` and writes them over the files upstream builds
 with `tools/brand`: the macOS, Windows and Linux icons, the selectable app icons (each the fish,
 and Settings shows no picker), the tray's images and the fish Settings draws for it
 (`src/shared/yuyu/tray-fish.ts`), the renderer's icon and mark, the web app's and the browser
@@ -777,6 +780,11 @@ icon, its alternates (each the fish, with no picker either), their previews and 
 pictures, and on Android the launcher icon's layers, the older launcher icon and the notification
 icon at each density, the alternates and their previews (the fish again, with no picker), the
 store icon and the onboarding's pictures.
+
+For desktop onboarding, keep the 2400 x 1600 day and night originals in `tools/yuyu/brand/sea/`.
+The `--only=onboarding` build makes 1800 x 1200 WebP images for the welcome (`arrive`), empty
+agent list (`fleet`) and illustrated steps (`calm`). It crops `harbor` and `light` into 1490 x 408
+strips for the account and self-hosted choices.
 
 ```sh
 pnpm exec electron tools/yuyu/brand/build.mjs                # all of them

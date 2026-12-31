@@ -1,6 +1,4 @@
-// The onboarding's stage: a soft sky over a paper snow drift, with a picture of what each step
-// means. Each picture is laid out on a 720 x 776 board, scaled to fit and resting on the stage's
-// foot, so it keeps its proportions in any window.
+// The sea fills the stage. Only the foreground artwork scales with the 720 x 776 board.
 
 import { useEffect, useRef, type CSSProperties, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -22,22 +20,35 @@ import type { AgentStatus } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
 import { ACCOUNT_URL, WEB_APP_URL } from '@shared/yuyu/brand'
 import { canShare, HOSTED_WEB_APP } from '@shared/yuyu/features'
-import driftDay from '@renderer/assets/onboarding/snow-drift-day.webp'
-import driftNight from '@renderer/assets/onboarding/snow-drift-night.webp'
-import foxLookingUp from '@renderer/assets/onboarding/fox-looking-up.webp'
-import foxWaving from '@renderer/assets/onboarding/fox-waving.webp'
+import arriveDay from '@renderer/assets/onboarding/arrive-day.webp'
+import arriveNight from '@renderer/assets/onboarding/arrive-night.webp'
+import calmDay from '@renderer/assets/onboarding/calm-day.webp'
+import calmNight from '@renderer/assets/onboarding/calm-night.webp'
+import fleetDay from '@renderer/assets/onboarding/fleet-day.webp'
+import fleetNight from '@renderer/assets/onboarding/fleet-night.webp'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentTile } from '@renderer/components/agents/agent-mark'
-import { BrandFox, BrandIcon } from '@renderer/components/brand'
+import { BrandFox as BrandMark } from '@renderer/components/brand'
 import { useThisComputerName } from '@renderer/features/account/use-account'
 import { useSharingStore } from '@renderer/stores/sharing'
 
 const BOARD = { width: 720, height: 776 }
-// Where a fox picture's own contact shadow meets the drift's crest, on the board.
-const FOOT = 702
+const scenes = {
+  arrive: [arriveDay, arriveNight],
+  fleet: [fleetDay, fleetNight],
+  calm: [calmDay, calmNight],
+}
 
-/** Scales its board to fit the stage, resting on the stage's foot. */
-function Board({ children }: { children: ReactNode }) {
+function Board({
+  scene = 'calm',
+  greeting,
+  children,
+}: {
+  scene?: keyof typeof scenes
+  greeting?: string
+  children: ReactNode
+}) {
+  const [day, night] = scenes[scene]
   const ref = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const board = ref.current
@@ -54,11 +65,16 @@ function Board({ children }: { children: ReactNode }) {
     return () => observer.disconnect()
   }, [])
   return (
-    <div ref={ref} className="kob-board">
-      <img className="kob-drift dark:hidden" src={driftDay} alt="" draggable={false} />
-      <img className="kob-drift hidden dark:block" src={driftNight} alt="" draggable={false} />
-      {children}
-    </div>
+    <>
+      <div className="kob-sea" data-scene={scene}>
+        <img className="dark:hidden" src={day} alt="" draggable={false} />
+        <img className="hidden dark:block" src={night} alt="" draggable={false} />
+        {greeting && <span className="kob-bubble">{greeting}</span>}
+      </div>
+      <div ref={ref} className="kob-board">
+        {children}
+      </div>
+    </>
   )
 }
 
@@ -67,31 +83,6 @@ const at = (left: number, top: number, extra?: CSSProperties): CSSProperties => 
   top,
   ...extra,
 })
-
-function Fox({
-  src,
-  width,
-  height,
-  center = 360,
-}: {
-  src: string
-  width: number
-  height: number
-  center?: number
-}) {
-  return (
-    <>
-      <span className="kob-glow" style={at(center - 280, FOOT - height / 2 - 280)} />
-      <img
-        className="kob-fox"
-        src={src}
-        alt=""
-        draggable={false}
-        style={at(center - width / 2, FOOT - height, { width })}
-      />
-    </>
-  )
-}
 
 function Chip({
   agent,
@@ -111,39 +102,31 @@ function Chip({
   )
 }
 
-/** Welcome: the fox waves, among the marks of some of the agents Kettu works with. */
-export function FoxStage() {
+export function WelcomeStage() {
   const { t } = useTranslation('onboarding')
   return (
-    <Board>
-      <Fox src={foxWaving} width={406} height={460} />
-      <span className="kob-bubble" style={at(424, 176)}>
-        {t('welcome.hello')}
-      </span>
-      <Chip agent="claude-code" left={92} top={150} turn={-8} />
-      <Chip agent="gemini" left={226} top={62} turn={6} />
-      <Chip agent="copilot" left={632} top={88} turn={-5} />
-      <Chip agent="codex" left={584} top={268} turn={7} />
-      <Chip agent="opencode" left={66} top={392} turn={5} />
-      <Chip agent="pi" left={600} top={452} turn={-6} />
+    <Board scene="arrive" greeting={t('welcome.hello')}>
+      <Chip agent="claude-code" left={92} top={128} turn={-8} />
+      <Chip agent="gemini" left={226} top={58} turn={6} />
+      <Chip agent="copilot" left={620} top={86} turn={-5} />
+      <Chip agent="codex" left={536} top={170} turn={6} />
+      <Chip agent="opencode" left={46} top={296} turn={5} />
     </Board>
   )
 }
 
-/** No agent yet: the fox looks up at the agents it could drive. */
 export function NoAgentsStage() {
   const { t } = useTranslation('onboarding')
   return (
-    <Board>
-      <div className="kob-stage-cap" style={at(0, 120)}>
+    <Board scene="fleet">
+      <div className="kob-stage-cap" style={at(0, 66)}>
         <b>{t('stage.noModels')}</b>
         <span>{t('stage.noModelsHint')}</span>
       </div>
-      <Chip agent="claude-code" left={430} top={300} turn={-6} />
-      <Chip agent="codex" left={540} top={250} turn={6} />
-      <Chip agent="opencode" left={596} top={352} turn={-4} />
-      <Chip agent="pi" left={486} top={398} turn={8} />
-      <Fox src={foxLookingUp} width={330} height={330} center={300} />
+      <Chip agent="claude-code" left={166} top={226} turn={-6} />
+      <Chip agent="codex" left={294} top={186} turn={6} />
+      <Chip agent="opencode" left={422} top={214} turn={-4} />
+      <Chip agent="gemini" left={542} top={176} turn={8} />
     </Board>
   )
 }
@@ -165,7 +148,7 @@ export function AgentsStage({ agents }: { agents: AgentStatus[] }) {
         style={at(120, 262, { width: 480, rotate: '-2deg' })}
       >
         <div className="kob-pic__greet">
-          <BrandFox className="size-7" />
+          <BrandMark className="size-7" />
           <Line width={180} strong />
         </div>
         <div className="kob-pic__box">
@@ -232,7 +215,7 @@ export function BrowserStage({ page }: { page: 'sign-in' | 'confirm' | 'devices'
           </span>
         </div>
         <div className="kob-pic__page">
-          <BrandFox className="kob-pic__logo" />
+          <BrandMark className="kob-pic__logo" />
           <Line width={164} strong />
           <Line width={214} />
           {page === 'sign-in' && (
@@ -367,7 +350,7 @@ export function CloudDiagram({ signedIn }: { signedIn: string }) {
         />
       )}
       <div className="kob-relay" style={at(242, 340, { width: 236 })}>
-        <BrandIcon size={30} />
+        <BrandMark className="size-[30px]" />
         <span>
           <b>{t('stage.cloud')}</b>
           <small>{t('stage.connected')}</small>
@@ -387,7 +370,7 @@ export function CloudDiagram({ signedIn }: { signedIn: string }) {
         hint={t('stage.thisComputerHint')}
         trail={<span className="kob-who">{signedIn.slice(0, 1).toUpperCase()}</span>}
       />
-      <div className="kob-cap" style={at(0, 712, { width: BOARD.width })}>
+      <div className="kob-cap" style={at(BOARD.width / 2, 688)}>
         <Icon icon={SecurityCheckIcon} size={13} />
         {t('stage.caption')}
       </div>

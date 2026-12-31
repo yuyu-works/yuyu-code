@@ -4,7 +4,7 @@
 // icon and mark, the web app's and the browser extension's icons, the onboarding's pictures, the
 // macOS disk image's backgrounds, the iOS app's icons and welcome pictures, the Android app's
 // icons and welcome pictures, and the HarmonyOS app's icons and welcome picture. fish.svg and
-// fish-mono.svg are the logo on its 64-unit grid, mascot.png the 3D mascot. Run with
+// fish-mono.svg are the logo on its 64-unit grid, sea/ holds the day and night artwork. Run with
 // `pnpm exec electron tools/yuyu/brand/build.mjs`, adding `--only=harmonyos` (or icons, tray,
 // onboarding, dmg, ios, android) for one part.
 
@@ -137,18 +137,21 @@ async function render(markup, width, height) {
   return image.toPNG()
 }
 
-/** A PNG made again as WebP by the page's canvas, which Electron's images cannot write. */
-async function webp(png, width, height, quality = 0.9) {
-  await load('', width, height)
+// The same 3:2 originals serve every platform. A crop is measured in output pixels.
+async function sea(name, time, width, { top = 0, height = (width * 2) / 3 } = {}) {
+  const source = readFileSync(join(here, 'sea', `${name}-${time}-2400.webp`)).toString('base64')
+  await load('', 64, 64)
   const url = await window.webContents.executeJavaScript(`(async () => {
     const img = new Image()
-    img.src = 'data:image/png;base64,${png.toString('base64')}'
+    img.src = 'data:image/webp;base64,${source}'
     await img.decode()
     const canvas = document.createElement('canvas')
     canvas.width = ${width}
     canvas.height = ${height}
-    canvas.getContext('2d').drawImage(img, 0, 0)
-    return canvas.toDataURL('image/webp', ${quality})
+    const ctx = canvas.getContext('2d')
+    ctx.imageSmoothingQuality = 'high'
+    ctx.drawImage(img, 0, -${top}, canvas.width, canvas.width * 2 / 3)
+    return canvas.toDataURL('image/webp', 0.78)
   })()`)
   return Buffer.from(url.slice(url.indexOf(',') + 1), 'base64')
 }
@@ -436,25 +439,18 @@ function scene(drift, time, width, height) {
 }
 
 async function onboarding() {
-  // The welcome's pictures stood a fox on the drift; the mascot stands there now, resting on the
-  // picture's foot as the fox's shadow did. The sign-in scenes showed the fox in the snow; they
-  // keep the sky and the drift without it. The drifts themselves stay upstream's.
   const dir = join(root, 'src/renderer/src/assets/onboarding')
-  const mascot = await cleanMascot()
-  for (const [name, w, h] of [
-    ['fox-waving', 1200, 1358],
-    ['fox-looking-up', 1024, 1026],
-  ]) {
-    writeFileSync(join(dir, `${name}.webp`), await webp(await standingMascot(mascot, w, h), w, h))
-  }
-  for (const [name, w, h] of [
-    ['scene-account', 1680, 946],
-    ['scene-self-hosted', 1680, 560],
-  ]) {
-    for (const time of ['day', 'night']) {
-      const drift = readFileSync(join(dir, `snow-drift-${time}.webp`)).toString('base64')
-      const png = await scene(`data:image/webp;base64,${drift}`, time, w, h)
-      writeFileSync(join(dir, `${name}-${time}.webp`), await webp(png, w, h, 0.86))
+  for (const time of ['day', 'night']) {
+    for (const name of ['arrive', 'fleet', 'calm']) {
+      writeFileSync(join(dir, `${name}-${time}.webp`), await sea(name, time, 1800))
+    }
+    // The top of the 745 x 204 choice card, at twice its displayed size.
+    for (const [choice, name, top] of [
+      ['account', 'harbor', 180],
+      ['self-hosted', 'light', 190],
+    ]) {
+      const strip = await sea(name, time, 1490, { top: top * 2, height: 408 })
+      writeFileSync(join(dir, `scene-${choice}-${time}.webp`), strip)
     }
   }
 }

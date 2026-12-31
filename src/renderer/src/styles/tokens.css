@@ -864,12 +864,7 @@
   --settings-term-branch: oklch(from var(--ansi-magenta) 0.74 c h);
   --settings-term-ok: oklch(from var(--ansi-green) 0.72 c h);
 
-  /* onboarding: the first run's sky over the paper snow, the tints of its two choices (Kettu's
-     fox, self-hosted's snow), its connection lines and the shadows under its pictures. */
-  --onboarding-sky-top: #e3ecf8;
-  --onboarding-sky-mid: color-mix(in srgb, var(--onboarding-sky-top) 50%, var(--bg-app));
-  --onboarding-sky-low: #e6ebf2;
-  --onboarding-star: transparent;
+  /* Onboarding: the two choices, connections and picture shadows. */
   --onboarding-fox-ink: color-mix(in srgb, var(--attention) 55%, var(--send));
   --onboarding-fox-tint: rgb(from var(--send) r g b / 9%);
   --onboarding-fox-line: rgb(from var(--send) r g b / 14%);
@@ -877,10 +872,7 @@
   --onboarding-snow-tint: rgb(from var(--onboarding-snow-ink) r g b / 9%);
   --onboarding-snow-line: rgb(from var(--onboarding-snow-ink) r g b / 15%);
   --onboarding-picture-shadow: rgb(from var(--scrim) r g b / 14%);
-  --onboarding-fox-shadow: rgb(from var(--attention) r g b / 16%);
-  --onboarding-glow-warm: rgb(from var(--send) r g b / 13%);
-  --onboarding-glow-cool: rgb(from var(--control-on) r g b / 4%);
-  --onboarding-wire: rgb(from var(--control-on) r g b / 55%);
+  --onboarding-wire: var(--control-on);
   --onboarding-relay-ring: rgb(from var(--send) r g b / 30%);
   --onboarding-relay-glow: rgb(from var(--send) r g b / 35%);
   --onboarding-mask: var(--canvas-ink);
@@ -1700,14 +1692,6 @@
     --settings-term-ok: oklch(from var(--ansi-green) 0.72 c h);
 
     /* onboarding */
-    --onboarding-sky-top: #0b1122;
-    --onboarding-sky-mid: color-mix(
-      in srgb,
-      var(--onboarding-sky-top) 50%,
-      var(--onboarding-sky-low)
-    );
-    --onboarding-sky-low: #13151b;
-    --onboarding-star: rgb(from var(--canvas) r g b / 45%);
     --onboarding-fox-ink: var(--attention);
     --onboarding-fox-tint: rgb(from var(--edit-ring) r g b / 13%);
     --onboarding-fox-line: rgb(from var(--edit-ring) r g b / 18%);
@@ -1715,10 +1699,7 @@
     --onboarding-snow-tint: rgb(from var(--onboarding-snow-ink) r g b / 12%);
     --onboarding-snow-line: rgb(from var(--onboarding-snow-ink) r g b / 18%);
     --onboarding-picture-shadow: rgb(from var(--scrim) r g b / 40%);
-    --onboarding-fox-shadow: rgb(from var(--scrim) r g b / 50%);
-    --onboarding-glow-warm: rgb(from var(--send) r g b / 16%);
-    --onboarding-glow-cool: rgb(from var(--control-on) r g b / 5%);
-    --onboarding-wire: rgb(from var(--control-on) r g b / 60%);
+    --onboarding-wire: color-mix(in srgb, var(--control-on) 65%, var(--shell-ink));
     --onboarding-relay-ring: rgb(from var(--edit-ring) r g b / 32%);
     --onboarding-relay-glow: rgb(from var(--edit-ring) r g b / 30%);
     --onboarding-mask: var(--canvas-ink);
@@ -2449,14 +2430,6 @@
   --settings-term-ok: oklch(from var(--ansi-green) 0.72 c h);
 
   /* onboarding */
-  --onboarding-sky-top: #0b1122;
-  --onboarding-sky-mid: color-mix(
-    in srgb,
-    var(--onboarding-sky-top) 50%,
-    var(--onboarding-sky-low)
-  );
-  --onboarding-sky-low: #13151b;
-  --onboarding-star: rgb(from var(--canvas) r g b / 45%);
   --onboarding-fox-ink: var(--attention);
   --onboarding-fox-tint: rgb(from var(--edit-ring) r g b / 13%);
   --onboarding-fox-line: rgb(from var(--edit-ring) r g b / 18%);
@@ -2464,10 +2437,7 @@
   --onboarding-snow-tint: rgb(from var(--onboarding-snow-ink) r g b / 12%);
   --onboarding-snow-line: rgb(from var(--onboarding-snow-ink) r g b / 18%);
   --onboarding-picture-shadow: rgb(from var(--scrim) r g b / 40%);
-  --onboarding-fox-shadow: rgb(from var(--scrim) r g b / 50%);
-  --onboarding-glow-warm: rgb(from var(--send) r g b / 16%);
-  --onboarding-glow-cool: rgb(from var(--control-on) r g b / 5%);
-  --onboarding-wire: rgb(from var(--control-on) r g b / 60%);
+  --onboarding-wire: color-mix(in srgb, var(--control-on) 65%, var(--shell-ink));
   --onboarding-relay-ring: rgb(from var(--edit-ring) r g b / 32%);
   --onboarding-relay-glow: rgb(from var(--edit-ring) r g b / 30%);
   --onboarding-mask: var(--canvas-ink);
@@ -2948,14 +2918,6 @@
     var(--bg-surface)
   );
   --project-folder-body: color-mix(in srgb, var(--project-folder-tab) 74%, var(--canvas));
-  --onboarding-sky-top: light-dark(
-    color-mix(in srgb, var(--info) 16%, var(--bg-app)),
-    color-mix(in srgb, var(--info) 12%, var(--bg-sidebar))
-  );
-  --onboarding-sky-low: light-dark(
-    color-mix(in srgb, var(--bg-subtle) 65%, var(--bg-app)),
-    color-mix(in srgb, var(--bg-sidebar) 60%, var(--bg-app))
-  );
 
   /* Additional area aliases aligned to the installed theme palette. */
   --bg-tray: var(--bg-subtle);

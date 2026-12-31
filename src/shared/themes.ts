@@ -312,12 +312,10 @@ export const THEME_TOKENS = [
   'project-icon-slate',
   'project-folder-tab',
   'project-folder-body',
-  // Panes, onboarding, composer effort and semantic fills.
+  // Panes, composer effort and semantic fills.
   'pane-agent',
   'pane-asks',
   'pane-you',
-  'onboarding-sky-top',
-  'onboarding-sky-low',
   'composer-ultra-text',
   'destructive-foreground',
   'on-fill',
