@@ -85,7 +85,6 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
   public var needsPicture: Bool { awaitingFrame || !gotPicture }
   public private(set) var coveredUntilPicture = false
   private var hostLocked = false
-  public var canTimeout: Bool { !missing && (!hostLocked || (unavailable == .displayAsleep && wakeSent)) }
   private(set) var afterSeq: Int?
   private var pendingReply: Int?
   private(set) var hasTarget = false
@@ -97,9 +96,13 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
   public private(set) var fitGeneration = 0
   /// The host's condition survives dismissing or replacing the banner.
   public private(set) var unavailable: RemoteDesktopNoticeCode?
+  public var canTimeout: Bool { !missing && (hostLocked ? tappedWake : unavailable == nil) }
   /// Duplicate sleep notices invalidate decodes, but not a wake queued for the same wait.
   public private(set) var wakeGeneration: Int?
   public var wakeSent: Bool { wakeGeneration != nil }
+  private var tappedWake = false
+  public private(set) var nextWakeAt: Duration?
+  public var offersWakeRetry: Bool { tappedWake && nextWakeAt == nil && unavailable == .displayAsleep }
   // A list or ready can hide the wake prompt before any fresh picture has arrived.
   private(set) var lostAtUs: Int64?
   public private(set) var displays: [RemoteDesktopDisplay] = []
@@ -193,12 +196,23 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
     }
   }
 
+  /// Losing input permission can leave the video running. Keep that warning dismissible.
+  public func pictureNotice(_ code: RemoteDesktopNoticeCode?) -> (card: RemoteDesktopNoticeCode?, banner: String?) {
+    guard code == .permissionLost else { return (unavailable, nil) }
+    return needsPicture ? (code, nil) : (nil, code?.pictureMessage(hasControl: false))
+  }
+
   public func canWake(hasControl: Bool, foreground: Bool) -> Bool {
-    foreground && hasControl && unavailable != nil && needsPicture && !wakeSent
+    foreground && hasControl && unavailable == .displayAsleep && needsPicture && nextWakeAt == nil
+  }
+
+  public mutating func allowWakeRetry(at deadline: Duration) {
+    if nextWakeAt == deadline { nextWakeAt = nil }
   }
 
   public mutating func wake(
-    hasControl: Bool, foreground: Bool, motion: RemoteDesktopViewport.Point? = nil
+    hasControl: Bool, foreground: Bool, motion: RemoteDesktopViewport.Point? = nil,
+    now: Duration = RemoteDesktopWatchdogClock.continuous.now()
   ) -> RemoteDesktopInputEvent? {
     guard canWake(hasControl: hasControl, foreground: foreground) else { return nil }
     let event: RemoteDesktopInputEvent
@@ -206,9 +220,11 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
       guard motion.x.isFinite, motion.y.isFinite, motion.x != 0 || motion.y != 0 else { return nil }
       event = .mouseMoveRel(dx: motion.x, dy: motion.y)
     } else {
+      tappedWake = true
       event = .key(code: "ShiftLeft", action: .press)
     }
     wakeGeneration = generation
+    nextWakeAt = now + .seconds(5)
     return event
   }
 
@@ -225,11 +241,21 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
     _ code: RemoteDesktopNoticeCode, afterSeq: Int?, foreground: Bool, atUs: Int64
   ) -> Change {
     switch code {
+    case .captureFailed where unavailable == nil:
+      unavailable = code
+      interrupted()
+      return Change(releaseInput: true)
+    case .permissionLost:
+      endWait()
+      return Change()
     case .screenLocked:
+      // A wake can land on the lock screen. Keep its capture cutoff and any pending wake.
+      unavailable = nil
       screenLocked(afterSeq: afterSeq)
       return Change(coverPicture: true, releaseInput: true, armWatchdog: foreground, requestPicture: foreground)
     case .displayAsleep, .noActiveDisplay:
-      let first = unavailable == nil
+      let first = (unavailable == nil && !wakeSent) || unavailable == .captureFailed
+      if code != .displayAsleep { endWait() }
       unavailable = code
       lostAtUs = max(0, atUs)
       interrupted()
@@ -249,6 +275,7 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
   private mutating func endWait() {
     unavailable = nil
     wakeGeneration = nil
+    tappedWake = false
   }
 
   /// A general status has no active index. It can offer an initial list, never restore a removed target.
@@ -301,7 +328,8 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
         || (!needsPicture && shown?.id != nil && unique(shown?.id, in: list) == nil))
     let resized =
       previous?.width != next?.width || previous?.height != next?.height || previous?.scaleFactor != next?.scaleFactor
-    let recovered = unavailable != nil && !list.isEmpty
+    // A sleeping display or one that cannot be captured can still appear in every list.
+    let recovered = unavailable != nil && !list.isEmpty && (unavailable == .noActiveDisplay || replaced)
     if recovered { endWait() }
     if replaced { begin() }
     if awaitingFrame { hostConfirmed() }
@@ -369,6 +397,7 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
     endWait()
     interrupted()
     afterSeq = nil
+    nextWakeAt = nil
     hostLocked = false
     awaitingFrame = coveredUntilPicture
     hasTarget = false
@@ -549,6 +578,14 @@ public final class RemoteDesktopFirstFrameWatchdog {
   public func isArmed(viewerId: String, generation: Int) -> Bool {
     if case .armed(viewerId, generation, _, _) = state.phase { return true }
     return false
+  }
+
+  @discardableResult
+  public func retryWake(at due: Duration, _ retry: @escaping @MainActor () -> Void) -> Task<Void, Never> {
+    return Task { [clock] in
+      do { try await clock.sleep(max(.zero, due - clock.now())) } catch { return }
+      retry()
+    }
   }
 
   /// A resumed display gets its own full deadline, even if Wake already started a timer.

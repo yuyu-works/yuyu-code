@@ -423,6 +423,34 @@ private final class RemoteDesktopStubChannel: HostChannel {
     }
   }
 
+  @Test func blankUnknownNoticeDoesNotReplaceCaptureFailure() throws {
+    let known = try #require(RemoteDesktopNoticeCode(rawValue: "capture_failed"))
+    let wire = try #require(RemoteDesktopHostToViewerControl(json: [
+      "type": "notice", "code": "future_display_code", "message": "",
+    ]))
+    let rpc = try RemoteDesktopEvent(json: [
+      "type": "remoteDesktop.notice", "viewerId": "v", "code": "future_display_code", "message": "",
+    ])
+    guard case .notice(let code, _, let message, _) = wire, case .notice(_, let other, _, let text, _) = rpc else {
+      Issue.record("Expected both notice transports")
+      return
+    }
+    #expect(code == .unknown && other == .unknown && known.effect(on: nil, message: "") == .show)
+    #expect(code.effect(on: known, message: message) == .keep && other.effect(on: nil, message: text) == .keep)
+    #expect(code.pictureMessage(hasControl: true) == nil && !code.offersRetry)
+  }
+
+  @Test func openingAndLosingPermissionExplainTheSameRetry() throws {
+    let error = HostRequestError.from(hostError: [
+      "code": "forbidden", "message": "Permissions missing",
+      "data": ["reason": "rd_permissions_missing", "errorReason": "permissions_missing"],
+    ], fallbackMessage: "")
+    let lost = RemoteDesktopNoticeCode.permissionLost
+    let text = try #require(lost.pictureMessage(hasControl: false))
+    #expect(text.contains("System Settings") || text.contains("系统设置"))
+    #expect(error.errorDescription == text && lost.offersRetry && lost.staysAfterEnd)
+  }
+
   @Test func decodesCursorDisplaysModeNoticeClosedAndStatusEvents() throws {
     let cursor = try RemoteDesktopEvent(json: [
       "type": "remoteDesktop.cursor", "viewerId": "v-1", "x": 0.25, "y": 0.75, "visible": true, "shape": "ibeam",

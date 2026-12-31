@@ -474,8 +474,213 @@ import Testing
     return screen.receive(control, foreground: true, atUs: atUs)
   }
 
+  @Test(arguments: [false, true], [false, true])
+  func captureFailureOverOldPictureEndsOnReadyOrRender(legacy: Bool, ready: Bool) throws {
+    var screen = try shownSide()
+    var gate = RemoteDesktopFrameGate()
+    let pending = gate.receive(try frame(2, rpc: legacy), display: screen, showingJPEG: false)
+    let old = try #require(pending)
+    let code = try #require(RemoteDesktopNoticeCode(rawValue: "capture_failed"))
+    let change = try notice(code, rpc: legacy, screen: &screen)
+    #expect(change.releaseInput && !change.clearPicture && !screen.accepts(old))
+    #expect(screen.needsPicture && !screen.canWake(hasControl: true, foreground: true))
+    var queue = RemoteDesktopInputQueue()
+    queue.add(.text("typing"))
+    let sent = queue.next(canControl: !screen.needsPicture)
+    #expect(sent == nil)
+    _ = try notice(.displayWaiting, rpc: legacy, screen: &screen)
+    _ = screen.receive(try binary("displays.changed", index: 2, id: 12), foreground: true)
+    let card = try #require(screen.unavailable)
+    #expect(card == code && card.offersRetry && card.endsWithPicture)
+    #expect(card.pictureMessage(hasControl: false)?.isEmpty == false)
+    #expect(RemoteDesktopNoticeCode.displayWaiting.effect(on: card, message: "") == .keep)
+    if ready {
+      let resumed = try notice(.displayReady, rpc: legacy, screen: &screen)
+      #expect(resumed.recovered && resumed.armWatchdog && screen.unavailable == nil)
+      #expect(RemoteDesktopNoticeCode.displayReady.effect(on: card, message: "") == .clear)
+    }
+    let next = gate.receive(try frame(2, capture: 30_000, rpc: legacy), display: screen, showingJPEG: false)
+    let job = try #require(next)
+    #expect(screen.accepts(job) && screen.needsPicture)
+    #expect(screen.unavailable == (ready ? nil : code))
+    screen.rendered()
+    #expect(screen.unavailable == nil && !screen.needsPicture)
+  }
+
+  @Test(arguments: [false, true])
+  func captureFailurePreventsFirstFrameTimeout(legacy: Bool) throws {
+    var screen = RemoteDesktopDisplaySwitch()
+    _ = screen.receive(try binary("session.ready", index: 0, id: 1), foreground: true)
+    var watch = RemoteDesktopFirstFrameWatchdogState()
+    watch.arm(viewerId: "viewer", generation: 1, at: .zero)
+    _ = watch.poll(at: .milliseconds(1500))
+    _ = watch.poll(at: .seconds(4))
+    let code = try #require(RemoteDesktopNoticeCode(rawValue: "capture_failed"))
+    _ = try notice(code, rpc: legacy, screen: &screen, atUs: 10_000_000)
+    let events = watch.poll(at: .seconds(15), canTimeout: screen.canTimeout)
+    #expect(events.isEmpty && watch.phase == .idle && screen.unavailable == code)
+    _ = try notice(.displayReady, rpc: legacy, screen: &screen)
+    #expect(screen.canTimeout && screen.needsPicture)
+  }
+
+  @Test(arguments: [false, true])
+  func permissionLossUsesABannerOnlyOverCurrentVideo(legacy: Bool) throws {
+    var screen = RemoteDesktopDisplaySwitch()
+    _ = screen.receive(try binary("session.ready", index: 2, id: 12), foreground: true)
+    _ = try notice(.permissionLost, rpc: legacy, screen: &screen)
+    let waiting = screen.pictureNotice(.permissionLost)
+    #expect(waiting.card == .permissionLost && waiting.card?.offersRetry == true && waiting.banner == nil)
+
+    screen.rendered()
+    let change = try notice(.permissionLost, rpc: legacy, screen: &screen)
+    #expect(!change.clearPicture && !screen.needsPicture)
+    let live = screen.pictureNotice(.permissionLost)
+    #expect(live.card == nil && live.banner == HostMessage("rd_permissions_missing").text)
+    let dismissed = screen.pictureNotice(nil)
+    #expect(dismissed.card == nil && dismissed.banner == nil)
+
+    screen.begin(index: 1)
+    _ = try notice(.permissionLost, rpc: legacy, screen: &screen)
+    #expect(screen.pictureNotice(.permissionLost).card == .permissionLost)
+  }
+
+  @Test(arguments: [false, true])
+  func onlyANewViewerRetiresThePermissionNotice(legacy: Bool) throws {
+    var screen = try shownSide()
+    let lost = RemoteDesktopNoticeCode.permissionLost
+    _ = try notice(lost, rpc: legacy, screen: &screen)
+    var repeated: Set<String> = [lost.rawValue]
+    screen.reset()
+    #expect(screen.pictureNotice(lost).card == lost)
+    let id: String
+    if legacy {
+      let result = try JSONValue.object(["viewerId": "new"]).decode(as: RemoteDesktopOpenResult.self)
+      _ = screen.open(result, foreground: true)
+      id = result.viewerId
+    } else {
+      let ready = try binary("session.ready", index: 2, id: 12)
+      _ = screen.receive(ready, foreground: true)
+      guard case .sessionReady(let viewer, _, _, _, _, _, _, _, _, _, _, _) = ready else {
+        Issue.record("Expected a new viewer")
+        return
+      }
+      id = viewer
+    }
+    let effect = RemoteDesktopNoticeCode.viewerReady(id, previous: nil, showing: lost, repeated: &repeated)
+    #expect(effect == .clear && !repeated.contains(lost.rawValue))
+    screen.rendered()
+    _ = try notice(lost, rpc: legacy, screen: &screen)
+    let same = RemoteDesktopNoticeCode.viewerReady(id, previous: id, showing: lost, repeated: &repeated)
+    #expect(same == .keep && screen.pictureNotice(lost).banner != nil)
+    let lock = RemoteDesktopNoticeCode.viewerReady("next", previous: id, showing: .screenLocked, repeated: &repeated)
+    #expect(lock == .clear)
+  }
+
+  @MainActor @Test(arguments: [false, true])
+  func onlyControllerCanRetryWakeAfterFiveSeconds(legacy: Bool) async throws {
+    let time = DesktopClock()
+    let watch = RemoteDesktopFirstFrameWatchdog(clock: time.clock)
+    var screen = try shownSide()
+    _ = try notice(.noActiveDisplay, rpc: legacy, screen: &screen)
+    #expect(!screen.canWake(hasControl: true, foreground: true) && screen.unavailable?.offersRetry == true)
+    _ = try notice(.displayAsleep, rpc: legacy, screen: &screen)
+    let card = try #require(screen.unavailable)
+    #expect(card.pictureMessage(hasControl: true) != card.pictureMessage(hasControl: false))
+    #expect(!card.offersRetry && !screen.canWake(hasControl: false, foreground: true))
+    #expect(!screen.offersWakeRetry)
+    let first = screen.wake(hasControl: true, foreground: true, now: time.now)
+    #expect(first == .key(code: "ShiftLeft", action: .press))
+    let due = try #require(screen.nextWakeAt)
+    let timer = watch.retryWake(at: due) { screen.allowWakeRetry(at: due) }
+    defer { timer.cancel() }
+    try await waitFor { time.isSlept }
+    time.skip(.seconds(2))
+    _ = try notice(.screenLocked, rpc: legacy, screen: &screen)
+    _ = try notice(.displayAsleep, rpc: legacy, screen: &screen)
+    _ = screen.receive(try binary("displays.changed", index: 2, id: 12), foreground: true)
+    time.skip(.milliseconds(2999))
+    let motion = screen.wake(hasControl: true, foreground: true, motion: .init(x: 1, y: 0), now: time.now)
+    #expect(motion == nil && screen.nextWakeAt == .seconds(5))
+    #expect(time.isSlept && !screen.canWake(hasControl: true, foreground: true))
+    #expect(!screen.offersWakeRetry)
+    time.skip(.milliseconds(1))
+    try #require(!time.isSlept)
+    await timer.value
+    #expect(screen.canWake(hasControl: true, foreground: true) && screen.offersWakeRetry)
+    #expect(!screen.canWake(hasControl: false, foreground: true))
+    let second = screen.wake(hasControl: true, foreground: true, now: time.now)
+    #expect(second == first)
+    _ = try notice(.displayReady, rpc: legacy, screen: &screen)
+    _ = try notice(.displayAsleep, rpc: legacy, screen: &screen)
+    #expect(!screen.offersWakeRetry)
+    screen.allowWakeRetry(at: due)
+    #expect(screen.nextWakeAt == .seconds(10))
+    #expect(!screen.canWake(hasControl: true, foreground: true))
+    screen.reset()
+    _ = try notice(.displayAsleep, rpc: legacy, screen: &screen)
+    #expect(screen.canWake(hasControl: true, foreground: true))
+  }
+
+  @Test(arguments: [false, true])
+  func movementAndExpiredWakeTimersDoNotOfferRetry(legacy: Bool) throws {
+    var screen = try shownSide()
+    _ = try notice(.displayAsleep, rpc: legacy, screen: &screen)
+    let motion = screen.wake(hasControl: true, foreground: true, motion: .init(x: 1, y: 0))
+    #expect(motion == .mouseMoveRel(dx: 1, dy: 0))
+    let motionDue = try #require(screen.nextWakeAt)
+    screen.allowWakeRetry(at: motionDue)
+    #expect(!screen.offersWakeRetry)
+    _ = screen.wake(hasControl: true, foreground: true)
+    let due = try #require(screen.nextWakeAt)
+    screen.rendered()
+    _ = try notice(.displayAsleep, rpc: legacy, screen: &screen)
+    #expect(!screen.canWake(hasControl: true, foreground: true))
+    screen.allowWakeRetry(at: due)
+    #expect(!screen.offersWakeRetry && screen.canWake(hasControl: true, foreground: true))
+  }
+
+  @Test(arguments: [false, true])
+  func lockSleepWakeAndUnlockKeepTheOldDesktopHidden(legacy: Bool) throws {
+    var screen = try shownSide()
+    var gate = RemoteDesktopFrameGate()
+    func receive(_ capture: Int, _ arrival: Int64) throws -> RemoteDesktopFrameGate.Job? {
+      gate.receive(try frame(2, capture: capture, rpc: legacy), display: screen, showingJPEG: false, atUs: arrival)
+    }
+    let pending = try receive(20_000, 120_000)
+    let old = try #require(pending)
+    var banner: RemoteDesktopNoticeCode?
+    func take(_ code: RemoteDesktopNoticeCode, _ time: Int64) throws -> RemoteDesktopDisplaySwitch.Change {
+      let change = try notice(code, rpc: legacy, screen: &screen, atUs: time)
+      if change.coverPicture || change.lostPicture { gate.lost() }
+      switch code.effect(on: banner, message: "") {
+      case .show, .showBriefly: banner = code
+      case .clear: banner = nil
+      case .keep: break
+      }
+      return change
+    }
+    let locked = try take(.screenLocked, 140_000)
+    #expect(locked.coverPicture && locked.releaseInput && screen.coveredUntilPicture && !screen.accepts(old))
+    _ = try take(.displayAsleep, 150_000)
+    #expect(banner == .displayAsleep && screen.coveredUntilPicture && screen.canWake(hasControl: true, foreground: true))
+    _ = screen.wake(hasControl: true, foreground: true)
+    _ = try take(.screenLocked, 160_000)
+    #expect(banner == .screenLocked && screen.unavailable == nil && screen.wakeSent && !screen.accepts(old))
+    let stale = try receive(30_000, 180_000)
+    #expect(stale == nil && screen.needsPicture)
+    let fresh = try receive(90_000, 200_000)
+    let lockPicture = try #require(fresh)
+    #expect(screen.accepts(lockPicture) && screen.awaitingFrame && screen.coveredUntilPicture)
+    if banner?.endsWithPicture == true { banner = nil }
+    screen.rendered()
+    #expect(!screen.awaitingFrame && !screen.coveredUntilPicture && !screen.wakeSent && banner == nil)
+    _ = try take(.screenUnlocked, 210_000)
+    let desktop = try receive(130_000, 240_000)
+    #expect(desktop?.step == .jpeg && banner == nil && screen.unavailable == nil && !screen.needsPicture)
+  }
+
   @Test(arguments: [RemoteDesktopNoticeCode.displayAsleep, .noActiveDisplay], [false, true])
-  func onlyOneWakeWhileWaitingForTheDisplay(_ code: RemoteDesktopNoticeCode, rpc legacy: Bool) throws {
+  func onlySleepAllowsAnInitialWake(_ code: RemoteDesktopNoticeCode, rpc legacy: Bool) throws {
     for path in ["first", "reconnect", "switch"] {
       for live in [false, true] {
         var screen = RemoteDesktopDisplaySwitch()
@@ -504,7 +709,8 @@ import Testing
         #expect(!screen.accepts(previous) && screen.needsPicture)
         // The banner can be dismissed independently of the host's condition.
         #expect(code.effect(on: nil, message: "") == .show && code.endsWithPicture)
-        #expect(screen.unavailable == code && screen.canWake(hasControl: true, foreground: true))
+        #expect(screen.unavailable == code)
+        #expect(screen.canWake(hasControl: true, foreground: true) == (code == .displayAsleep))
         var queue = RemoteDesktopInputQueue()
         queue.add(.text("test"))
         queue.add(.mouseMove(x: 0.5, y: 0.5))
@@ -525,7 +731,8 @@ import Testing
           let duplicate = try notice(code, rpc: legacy, screen: &screen)
           #expect(duplicate.lostPicture && !duplicate.releaseInput && !duplicate.armWatchdog)
         }
-        #expect(sent == [["type": "input", "event": ["kind": "key", "code": "ShiftLeft", "action": "press"]]])
+        let shift: JSONValue = ["type": "input", "event": ["kind": "key", "code": "ShiftLeft", "action": "press"]]
+        #expect(sent == (code == .displayAsleep ? [shift] : []))
         #expect(!screen.canWake(hasControl: true, foreground: true) && screen.needsPicture)
       }
     }
@@ -551,8 +758,13 @@ import Testing
         case "ready": change = screen.receive(ready, foreground: true)
         default: change = try notice(.displayReady, rpc: true, screen: &screen)
         }
-        #expect(change.recovered && change.requestPicture && change.armWatchdog)
-        #expect(screen.unavailable == nil && !screen.canWake(hasControl: true, foreground: true))
+        if code == .displayAsleep && source != "display_ready" {
+          // A sleeping monitor may still be in the same list.
+          #expect(!change.recovered && screen.canWake(hasControl: true, foreground: true))
+        } else {
+          #expect(change.recovered && change.requestPicture && change.armWatchdog)
+          #expect(screen.unavailable == nil && !screen.canWake(hasControl: true, foreground: true))
+        }
       }
       let delta = gate.receive(try frame(0, kind: .delta), display: screen, showingJPEG: false)
       #expect(delta?.step == .skip && screen.needsPicture)
@@ -567,7 +779,7 @@ import Testing
       let locked = try notice(.screenLocked, rpc: false, screen: &screen)
       #expect(locked.releaseInput && screen.needsPicture && !screen.canWake(hasControl: true, foreground: true))
       _ = try notice(code, rpc: true, screen: &screen)
-      #expect(screen.canWake(hasControl: true, foreground: true))
+      #expect(screen.canWake(hasControl: true, foreground: true) == (code == .displayAsleep))
     }
   }
 
@@ -617,7 +829,7 @@ import Testing
     let old = try #require(jpeg)
     let loss = try notice(code, rpc: true, screen: &screen, atUs: 160_000)
     #expect(!loss.armWatchdog && !loss.releaseInput && loss.lostPicture)
-    #expect(!screen.accepts(old) && screen.wakeSent && screen.needsPicture)
+    #expect(!screen.accepts(old) && screen.wakeSent == (code == .displayAsleep) && screen.needsPicture)
     _ = try notice(.displayReady, rpc: true, screen: &screen, atUs: 170_000)
     let stale = gate.receive(try frame(0, capture: 55_000), display: screen, showingJPEG: false, atUs: 190_000)
     #expect(stale == nil)
@@ -722,8 +934,12 @@ import Testing
     _ = try notice(.displayReady, rpc: true, screen: &screen, atUs: 120_000)
     #expect(screen.wakeGeneration == nil)
     _ = try notice(.displayAsleep, rpc: true, screen: &screen, atUs: 130_000)
-    _ = screen.wake(hasControl: true, foreground: true, motion: motion)
-    #expect(screen.wakeGeneration != token)
+    let early = screen.wake(hasControl: true, foreground: true, motion: motion)
+    #expect(early == nil && screen.wakeGeneration == nil)
+    let due = try #require(screen.nextWakeAt)
+    screen.allowWakeRetry(at: due)
+    let next = screen.wake(hasControl: true, foreground: true, motion: motion)
+    #expect(next == event && screen.wakeGeneration != token)
     screen.begin(index: 1)
     #expect(screen.wakeGeneration == nil)
   }

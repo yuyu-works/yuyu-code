@@ -312,23 +312,37 @@ final class RemoteDesktopStream {
   private var hasControl: Bool { inputAccess.hasControl }
   var hasCurrentPicture: Bool { !displaySwitch.needsPicture }
   var canControl: Bool { hasControl && hasCurrentPicture }
-  var waitingWithControl: Bool { hasControl && displaySwitch.needsPicture }
+  var waitingWithControl: Bool {
+    hasControl && displaySwitch.needsPicture && (activeController == nil || activeController?.viewerId == viewerId)
+  }
+
+  var pictureNotice: (card: RemoteDesktopNoticeCode?, banner: String?) {
+    displaySwitch.pictureNotice(notice?.code)
+  }
+
+  var offersWakeRetry: Bool { displaySwitch.offersWakeRetry }
 
   var canWake: Bool {
-    displaySwitch.canWake(hasControl: hasControl, foreground: foreground)
+    displaySwitch.canWake(hasControl: waitingWithControl, foreground: foreground)
   }
 
   /// A real pointer movement or the explicit Wake button can wake a confirmed display before its first frame.
   func sendWake(motion: RemoteDesktopViewport.Point? = nil) {
-    guard let viewerId, let event = displaySwitch.wake(hasControl: hasControl, foreground: foreground, motion: motion)
+    guard let viewerId,
+      let event = displaySwitch.wake(hasControl: waitingWithControl, foreground: foreground, motion: motion)
     else { return }
+    let token = displayGeneration
+    if let due = displaySwitch.nextWakeAt {
+      firstFrameWatchdog.retryWake(at: due) { [weak self] in
+        if self?.viewerId == viewerId { self?.displaySwitch.allowWakeRetry(at: due) }
+      }
+    }
     if let binarySession {
       binarySession.send(.input(event))
     } else {
-      let token = displayGeneration
       Task { [weak self] in
         guard let self, self.viewerId == viewerId, self.displaySwitch.wakeGeneration == token,
-          self.hasControl, self.foreground
+          self.waitingWithControl, self.foreground
         else { return }
         try? await self.client.input(viewerId: viewerId, event: event)
       }
@@ -1838,13 +1852,12 @@ final class RemoteDesktopStream {
           Task.detached(priority: .utility) { try? await client.close(viewerId: orphan) }
           return
         }
-        self.viewerId = result.viewerId
-        if let next = self.quality, next != desiredQuality { self.sendLegacyQuality(next) }
         self.ownViewerIds.insert(result.viewerId)
         self.mode = result.mode
         let update = self.displaySwitch.open(
           result, foreground: self.sceneActive && !self.pausedByScene, atUs: Self.monotonicMicros())
-        self.applyDisplaysUpdate(update)
+        self.applyDisplaysUpdate(update, readyViewer: result.viewerId)
+        if let next = self.quality, next != desiredQuality { self.sendLegacyQuality(next) }
         self.codec = result.codec
         self.hardwareEncoded = result.hardwareEncoder
         self.activeController = result.activeController
@@ -2500,6 +2513,12 @@ final class RemoteDesktopStream {
   }
 
   private func applyDisplayNotice(_ update: RemoteDesktopDisplaySwitch.Change) {
+    if update.releaseInput && displaySwitch.unavailable == .captureFailed {
+      releaseInput()
+      firstFrameWatchdog.close()
+      pendingJpegDecodes = 0
+      return
+    }
     if update.coverPicture {
       onCoverPicture?()
       clearDisplayPicture(keepingFormat: true)
@@ -2510,7 +2529,11 @@ final class RemoteDesktopStream {
   }
 
   private func applyDisplaysUpdate(_ update: RemoteDesktopDisplaySwitch.Change, readyViewer: String? = nil) {
-    if let readyViewer { viewerId = readyViewer }
+    if let readyViewer {
+      if RemoteDesktopNoticeCode.viewerReady(readyViewer, previous: viewerId, showing: notice?.code,
+        repeated: &repeatedNotices) == .clear { dismissNotice() }
+      viewerId = readyViewer
+    }
     // Correcting a restored display already clears input and the old picture in selectDisplay.
     let selecting = viewerId != nil && update.select != nil
     if update.releaseInput && !selecting { resetDisplayInput() }
@@ -2523,7 +2546,7 @@ final class RemoteDesktopStream {
       flushBinaryReceiveAcks()
     }
     if update.recovered {
-      if notice?.code == .displayAsleep || notice?.code == .noActiveDisplay { dismissNotice() }
+      if RemoteDesktopNoticeCode.displayReady.effect(on: notice?.code, message: "") == .clear { dismissNotice() }
       recovery.reset()
     }
     if let active = activeDisplay, active.width > 0, active.height > 0 {
