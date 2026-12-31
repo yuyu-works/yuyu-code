@@ -93,6 +93,7 @@ class RemoteDesktopMouseSurfaceTest {
         mode: RemoteDesktopTouchMode = RemoteDesktopTouchMode.DIRECT,
         keyboard: Boolean = false,
         touchArea: TrackpadViewportArea = TrackpadViewportArea(),
+        canvas: Size = Size(400f, 400f),
         check: () -> Unit,
     ) {
         val owner = Robolectric.buildActivity(FragmentActivity::class.java).setup()
@@ -108,16 +109,15 @@ class RemoteDesktopMouseSurfaceTest {
                 }
                 screenInput = input
                 val scroll = remember { RemoteDesktopScroll(FloatExponentialDecaySpec()) }
-                val bounds = if (keyboard) {
-                    val placement = rememberDesktopKeyboardShift(
-                        input.mousePointing, view, Rect(0f, 0f, 400f, 400f), Size(400f, 400f), 0f, 300f, 28f,
-                    )
-                    SideEffect {
-                        lift = placement.shift
-                        view = placement.applyBounds(view, touchArea, mode == RemoteDesktopTouchMode.TRACKPAD)
-                    }
-                    area.value.copy(top = -placement.shift, clearBottom = 300f)
-                } else area.value
+                val bottom = if (keyboard) 300f else canvas.height
+                val placement = rememberDesktopKeyboardShift(
+                    input.mousePointing, view, Rect(Offset.Zero, canvas), canvas, 0f, bottom, 28f,
+                )
+                SideEffect {
+                    lift = placement.shift
+                    view = placement.applyBounds(view, touchArea, mode == RemoteDesktopTouchMode.TRACKPAD)
+                }
+                val bounds = if (keyboard) area.value.copy(top = -placement.shift, clearBottom = bottom) else area.value
                 surface = rememberDesktopMouse(
                     input, scroll, bounds, allowed.value, "viewer", display.value,
                     { allowed.value }, { view }, { view = it }, { sticky }, { sticky = sticky.consumeOneShot() },
@@ -128,7 +128,7 @@ class RemoteDesktopMouseSurfaceTest {
                     .pointerInput(input) {
                         detectRemoteDesktopGestures(
                             scope, input, scroll, { mode }, { allowed.value }, { 2f },
-                            { view }, { view = it }, { VideoCanvasRect(0f, -lift, 400f, 400f) },
+                            { view }, { view = it }, { VideoCanvasRect(0f, -lift, canvas.width, canvas.height) },
                             { null }, { false }, { emptyList() }, {}, {}, {}, {},
                         )
                     })
@@ -146,7 +146,7 @@ class RemoteDesktopMouseSurfaceTest {
         tool: Int = MotionEvent.TOOL_TYPE_MOUSE, generic: Boolean = false,
         touchpad: Boolean = false, pinch: Float = 0f, device: Int = 2,
         y: Float = 200f, classification: Int = MotionEvent.CLASSIFICATION_NONE,
-        distance: Offset = Offset.Zero, second: Offset? = null,
+        distance: Offset = Offset.Zero, second: Offset? = null, frame: Boolean = true,
     ) {
         val now = SystemClock.uptimeMillis()
         val points = listOfNotNull(Offset(x, y), second)
@@ -188,7 +188,7 @@ class RemoteDesktopMouseSurfaceTest {
         } finally {
             event.recycle()
         }
-        idle()
+        if (frame) idle()
     }
 
     @Test
@@ -557,25 +557,85 @@ class RemoteDesktopMouseSurfaceTest {
     }
 
     @Test
-    fun fingerDragStartsWhereItLandedAfterMousePanningToTheTaskbar() = scene(keyboard = true) {
+    fun landscapeTapAfterMousePanKeepsItsRowAcrossRecomposition() = landscapeTap(frame = true)
+
+    @Test
+    fun landscapeTapAfterMousePanCanLiftBeforeRecomposition() = landscapeTap(frame = false)
+
+    @Test
+    fun twoFingerTapsAfterMousePanClickTheSameDesktopPoint() = landscapeTap(frame = true, twice = true)
+
+    private fun landscapeTap(frame: Boolean, twice: Boolean = false) = scene(
+        canvas = Size(800f, 450f), touchArea = TrackpadViewportArea(right = 0.91f),
+    ) {
+        area.value = DesktopMouseArea(0f, 0f, 800f, 450f, 0f, 0f, 728f, 436f)
+        view = view.copy(zoom = 2f)
+        idle()
+        dispatch(MotionEvent.ACTION_HOVER_MOVE, 400f, y = 431f)
+        idle(1500)
+        val row = 1f - (436f / 450f - 0.5f) / 2f
+        assertEquals(row, view.panY, 0.0001f)
+        repeat(if (twice) 2 else 1) {
+            dispatch(MotionEvent.ACTION_DOWN, 400f, tool = MotionEvent.TOOL_TYPE_FINGER, device = 3, y = 225f, frame = frame)
+            assertEquals(row, view.panY, 0.0001f)
+            dispatch(MotionEvent.ACTION_UP, 400f, tool = MotionEvent.TOOL_TYPE_FINGER, device = 3, y = 225f)
+            assertEquals(row, view.panY, 0.0001f)
+        }
+        val clicks = sent.filterIsInstance<MouseButton>()
+        assertEquals(if (twice) listOf(1, 2) else listOf(1), clicks.map { it.clicks })
+        for (tap in clicks) {
+            assertEquals(RemoteDesktopMouseAction.CLICK, tap.action)
+            assertEquals(0.5, requireNotNull(tap.x), 0.0001)
+            assertEquals(row.toDouble(), requireNotNull(tap.y), 0.0001)
+        }
+        view = view.applyDirectPan(0f, 0.1f)
+        idle()
+        assertFalse(view.area.exactVerticalBounds)
+        assertEquals(row - 0.05f, view.panY, 0.0001f)
+    }
+
+    @Test
+    fun fingerDragStartsWhereItLandedAfterMousePanningToTheTaskbar() = taskbarDrag(frame = true)
+
+    @Test
+    fun taskbarDragCanLiftBeforeRecomposition() = taskbarDrag(frame = false)
+
+    private fun taskbarDrag(frame: Boolean) = scene(keyboard = true) {
         view = view.copy(zoom = 2f, cursorY = 0.675f)
         idle()
         dispatch(MotionEvent.ACTION_HOVER_MOVE, 200f, y = 295f)
         idle(1500)
         assertEquals(68f, lift, 0.001f)
         assertEquals(0.79f, view.panY, 0.0001f)
-        fun finger(action: Int, x: Float) =
-            dispatch(action, x, tool = MotionEvent.TOOL_TYPE_FINGER, device = 3, y = 100f)
+        sent.clear()
+        fun finger(action: Int, x: Float) = dispatch(
+            action, x, tool = MotionEvent.TOOL_TYPE_FINGER, device = 3, y = 100f,
+            frame = frame || action == MotionEvent.ACTION_UP,
+        )
         finger(MotionEvent.ACTION_DOWN, 100f)
         assertEquals(68f, lift, 0.001f)
         assertEquals(0.79f, view.panY, 0.0001f)
         finger(MotionEvent.ACTION_MOVE, 160f)
-        idle(120)
-        finger(MotionEvent.ACTION_UP, 160f)
+        if (frame) idle(120)
+        finger(MotionEvent.ACTION_MOVE, 180f)
+        finger(MotionEvent.ACTION_UP, 180f)
         val edges = sent.filterIsInstance<MouseButton>()
         assertEquals(listOf(DOWN, UP), edges.map { it.action })
         assertEquals(0.375, requireNotNull(edges.first().x), 0.0001)
-        assertEquals(0.75, requireNotNull(edges.first().y), 0.0001)
+        assertEquals(0.475, requireNotNull(edges.last().x), 0.0001)
+        for (edge in edges) assertEquals(0.75, requireNotNull(edge.y), 0.0001)
+        val moves = sent.filterIsInstance<MouseMove>()
+        assertEquals(3, moves.size)
+        for ((move, x) in moves.zip(listOf(0.375, 0.45, 0.475))) {
+            assertEquals(x, move.x, 0.0001)
+            assertEquals(0.75, move.y, 0.0001)
+        }
+        finger(MotionEvent.ACTION_DOWN, 240f)
+        finger(MotionEvent.ACTION_UP, 240f)
+        val tap = sent.filterIsInstance<MouseButton>().last()
+        assertEquals(RemoteDesktopMouseAction.CLICK, tap.action)
+        assertEquals(0.55, requireNotNull(tap.x), 0.0001)
+        assertEquals(0.75, requireNotNull(tap.y), 0.0001)
     }
 
     @Test

@@ -426,16 +426,21 @@ internal fun panelTileWidth(panelWidth: Float, count: Int, fontScale: Float): Fl
     change = -4..30,
 )
 
-internal class DesktopKeyboardPlacement(val shift: Float, private val keepMouseBounds: Boolean) {
+internal class DesktopKeyboardPlacement(val shift: Float, private val mouse: Boolean, private val usedMouse: Boolean) {
     fun applyBounds(
         view: TrackpadViewportState, touchArea: TrackpadViewportArea, edgeFollow: Boolean,
     ): TrackpadViewportState {
-        if ((keepMouseBounds && view.zoom > 1f) || view.area == touchArea) return view
-        return view.copy(area = touchArea).withRemoteCursor(view.cursorX, view.cursorY, edgeFollow)
+        if ((mouse && view.zoom > 1f) || view.area == touchArea) return view
+        val touch = view.copy(area = touchArea).withRemoteCursor(view.cursorX, view.cursorY, edgeFollow)
+        // Changing input devices must not pan the picture, even between two fingers' taps.
+        // Retry as the user pans. A different geometry starts with the ordinary touch bounds.
+        if (usedMouse && (touch.panX != view.panX || touch.panY != view.panY)) return view
+        return touch
     }
 }
 
 private class MouseHandoff {
+    var used = false
     var cursor = Offset.Unspecified
 }
 
@@ -452,13 +457,12 @@ internal fun rememberDesktopKeyboardShift(
     val last = remember { floatArrayOf(0f) }
     val handoff = remember(view.zoom, container, fitted, visibleTop, visibleBottom, margin) { MouseHandoff() }
     val cursor = Offset(view.cursorX, view.cursorY)
-    // A finger lands before its tap or drag is resolved. Preserve both the lift and the pan
-    // limits of the picture it landed on until the cursor moves or the geometry changes.
-    val keepMouseBounds = mouse || (visibleBottom < container.height && handoff.cursor == cursor)
+    // The keyboard margin resumes on cursor movement, independently of the pan limits.
+    val keepLift = mouse || (visibleBottom < container.height && handoff.cursor == cursor)
     val shift = when {
         visibleBottom >= container.height -> 0f
         // Panning changes the unshifted bottom every frame. Only sample it on takeover or resize.
-        keepMouseBounds -> remember(handoff) {
+        keepLift -> remember(handoff) {
             last[0].coerceIn(0f, max(0f, view.drawn(fitted).bottom - visibleBottom))
         }
         else -> keyboardShift(
@@ -472,9 +476,10 @@ internal fun rememberDesktopKeyboardShift(
     }
     SideEffect {
         last[0] = shift
-        handoff.cursor = if (keepMouseBounds) cursor else Offset.Unspecified
+        if (mouse) handoff.used = true
+        handoff.cursor = if (keepLift) cursor else Offset.Unspecified
     }
-    return DesktopKeyboardPlacement(shift, keepMouseBounds)
+    return DesktopKeyboardPlacement(shift, mouse, handoff.used)
 }
 
 /**
