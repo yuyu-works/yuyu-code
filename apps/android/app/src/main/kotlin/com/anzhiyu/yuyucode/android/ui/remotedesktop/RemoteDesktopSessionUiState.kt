@@ -2,6 +2,7 @@ package com.anzhiyu.yuyucode.android.ui.remotedesktop
 
 import android.graphics.Bitmap
 import androidx.compose.runtime.Immutable
+import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.kit.remote.RdNodeRef
 import com.anzhiyu.yuyucode.kit.model.REMOTE_DESKTOP_CLICKS_CAPABILITY
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopAgentOperator
@@ -235,11 +236,13 @@ internal data class RemoteDesktopSessionUiState(
     val bannerMessage: String?
         get() = noticeMessage?.takeIf { it.isNotBlank() && isActiveSession && noticeCode != pictureNotice }
 
-    val showLockPictureHint: Boolean
-        get() = coverPicture && waitingForLockPicture && hostWait.showsLockScreen
+    val lockPictureHint: String?
+        get() = if (coverPicture && waitingForLockPicture && hostWait.showsLockScreen) {
+            YuyuStrings.t("Waiting for the lock screen…")
+        } else null
 
     val showPictureCard: Boolean
-        get() = waitingForPicture && !showLockPictureHint && (noticeCode != "screen_locked" || pictureNotice != null)
+        get() = waitingForPicture && (noticeCode != "screen_locked" || pictureNotice != null)
 
     val showPictureRetry: Boolean
         get() = showPictureCard && (pictureNotice != "display_asleep" || wake.showRetry)

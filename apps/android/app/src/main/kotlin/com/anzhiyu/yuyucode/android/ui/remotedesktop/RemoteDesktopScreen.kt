@@ -514,8 +514,8 @@ fun RemoteDesktopScreen(
         // Keep the surface mounted for the first fresh picture, including the lock screen.
         if (session.coverPicture) {
             Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
-                if (session.showLockPictureHint) {
-                    Text(YuyuStrings.t("Waiting for the lock screen…"), style = YuyuType.rowTitle, color = HudInk)
+                if (!session.showPictureCard) session.lockPictureHint?.let {
+                    Text(it, style = YuyuType.rowTitle, color = HudInk)
                 }
             }
         }
@@ -1241,6 +1241,7 @@ private fun PhaseOverlay(
                     val reason = session.pictureNotice
                     ConnectingOverlayCard(
                         text = reason?.let { localizedNoticeMessage(it, hostName, canWake = onWake != null) }
+                            ?: session.lockPictureHint
                             ?: YuyuStrings.t("Waiting for video stream…"),
                         showProgress = reason == null,
                     ) {
