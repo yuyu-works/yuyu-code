@@ -98,6 +98,7 @@ export class DesktopViewState {
   canListen = false;
   listening = false;
   canPasteImage = false;
+  imageWritable = false;
   imagePercent?: number;
   cursorIncluded = false;
   /** The computer takes which click in a row one is, so that none has to wait for the next. */
@@ -147,11 +148,11 @@ export interface DesktopPaste {
   shareable: boolean;
   change?: number;
   image?: DesktopImageRead;
-  shortcut?: boolean;
+  keyboardDenied?: boolean;
 }
 
 export type DesktopPasteReader = (active: () => boolean) => Promise<DesktopPaste | undefined>;
-export type DesktopClipboardNotice = 'tooLong' | 'writeFailed' | 'readFailed' | 'large' | 'stored' | 'imageFailed';
+export type DesktopClipboardNotice = 'tooLong' | 'writeFailed' | 'readFailed' | 'pasteButton' | 'large' | 'stored' | 'imageFailed';
 
 interface DisplaySleep {
   receivedUs: number;
@@ -326,6 +327,8 @@ export class RemoteDesktopViewer {
   private audio?: DesktopListening;
   private speaking = false;
   private readonly clipboard = new RemoteDesktopClipboardShare();
+  private supportsImages = false;
+  private readonly initialCopy?: number;
   private readonly images: DesktopClipboardImage;
   private sharesClipboard = false;
   private clipboardRevision = 0;
@@ -382,6 +385,7 @@ export class RemoteDesktopViewer {
   constructor(output: DesktopOutput, pluginVersion?: string) {
     this.output = output;
     this.version = pluginVersion;
+    this.initialCopy = output.clipboardChange?.();
     this.images = new DesktopClipboardImage({
       active: () => this.canShareClipboard(),
       invalidateText: () => this.resetText(),
@@ -394,7 +398,8 @@ export class RemoteDesktopViewer {
   private publish(): void {
     this.state.canListen = this.audio !== undefined;
     this.state.listening = this.audio?.listening ?? false;
-    this.state.canPasteImage = this.images.enabled;
+    this.state.canPasteImage = this.supportsImages && this.canShareClipboard();
+    this.state.imageWritable = this.images.enabled;
     this.state.imagePercent = this.images.percent;
     this.state.screenWidth = pointsWide(this.displays.get(this.state.screen));
     this.output.update({ ...this.state });
@@ -749,6 +754,8 @@ export class RemoteDesktopViewer {
         this.cancelPaste();
         this.resetClipboard();
         this.sharesClipboard = !this.legacy && e.clipboard === true;
+        this.supportsImages = this.sharesClipboard && !!this.output.writeImage &&
+          Array.isArray(e.capabilities) && e.capabilities.includes('clipboard.image');
         clearTimeout(this.privacyTimer);
         this.state.privacy = this.state.privacy.ready(!this.legacy && Array.isArray(e.capabilities) &&
           e.capabilities.includes('privacy.screen'));
@@ -1199,12 +1206,12 @@ export class RemoteDesktopViewer {
   paste(platform: string, read: DesktopPasteReader): void {
     // A second system read must not hold later input behind the last fragment.
     if (!this.canInput()) return;
-    if (this.images.enabled && (this.pasting?.reading || this.images.repeat(this.output.clipboardChange?.()))) return;
+    if (this.state.canPasteImage && (this.pasting?.reading || this.images.repeat(this.output.clipboardChange?.()))) return;
     const queue = this.pasting ?? new RemoteDesktopPasteQueue();
     // An unlock during the system read must not put a login paste on the computer's clipboard.
     const share = this.canShareClipboard();
     queue.paste(platform, share, read, () => this.output.clipboardNotice('readFailed'),
-      this.images.target, this.images.revision);
+      this.images.target, this.state.imageWritable ? this.images.revision : -1);
     if (this.pasting) return;
     this.pasting = queue;
     this.send(this.drainPaste(queue));
@@ -1222,9 +1229,16 @@ export class RemoteDesktopViewer {
         }
         const data = await next.held;
         if (!data || !current()) continue;
-        if (data.shortcut) {
-          await this.writeInput(toolbarMacro(next.platform, 'KeyV'));
+        if (data.keyboardDenied) {
+          const change = this.output.clipboardChange?.();
+          if (change !== undefined && (change === this.initialCopy || this.images.shared(change))) {
+            await this.writeInput(toolbarMacro(next.platform, 'KeyV'));
+          } else this.output.clipboardNotice('pasteButton');
         } else if (!data.text && data.image && data.shareable) {
+          if (this.supportsImages && (next.revision < 0 || !this.images.enabled)) {
+            this.output.clipboardNotice('imageFailed');
+            continue;
+          }
           this.images.paste(data.change, data.image, next.target, next.revision,
             () => this.send(this.writeInput(toolbarMacro(next.platform, 'KeyV'))));
         } else await this.sendPaste(next.platform, data, current);

@@ -48,6 +48,8 @@ export class DesktopClipboardImage implements DesktopClipSink {
   get target(): number { return this.focus; }
   get revision(): number { return this.generation; }
 
+  shared(change: number): boolean { return !!change && change === this.both; }
+
   repeat(change?: number): boolean {
     if (!this.reading && !this.link?.sending) return false;
     if (!change || !this.offeredChange || change === this.offeredChange) return true;
@@ -140,7 +142,7 @@ export class DesktopClipboardImage implements DesktopClipSink {
       if (!current()) return;
       this.reading = false;
       if (image === 'large') { this.cancel(); this.large(); return; }
-      if (!image) { this.cancel(); return; }
+      if (!image) { failed(); return; }
       if (link.offer(image.bytes, true, () => target === this.focus) === undefined) this.cancel();
     }).catch(failed);
   }

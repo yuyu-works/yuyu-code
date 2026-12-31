@@ -297,7 +297,8 @@ struct DesktopStage {
         desktopWriteImage(bytes, current),
       clipboardNotice: (notice: DesktopClipboardNotice): void => {
         const copy = desktopControlsStrings(this.language);
-        if (notice === 'readFailed') showAppToast(copy.pasteFailed);
+        if (notice === 'pasteButton') showAppToast(copy.pasteButtonHint);
+        else if (notice === 'readFailed') showAppToast(this.info.canPasteImage ? copy.pasteUnavailable : copy.pasteFailed);
         else if (notice === 'large') showAppToast(copy.imageLarge);
         else if (notice === 'stored') showAppToast(copy.imageStored);
         else if (notice === 'imageFailed') showAppToast(copy.imageFailed);
@@ -311,6 +312,8 @@ struct DesktopStage {
           this.info.screen !== state.screen || this.info.route !== state.route || this.info.nodeName !== state.nodeName) {
           this.closeVoice();
         }
+        if (!state.control || state.phase !== 'live' || state.screenLocked || this.info.screen !== state.screen ||
+          this.info.canPasteImage !== state.canPasteImage) this.pasteHeld = false;
         if (this.info.screen !== state.screen || (this.info.control && !state.control) ||
           (this.info.phase === 'live' && state.phase === 'opening')) {
           this.ime = false;
@@ -472,6 +475,7 @@ struct DesktopStage {
   }
 
   private release(): void {
+    this.pasteHeld = false;
     this.clearModifiers();
     this.viewer?.release();
   }
@@ -504,13 +508,13 @@ struct DesktopStage {
   }
 
   private pasteKey(event: KeyEvent): boolean {
-    if (!this.info.canPasteImage || this.voiceStep || !this.canSendInput() ||
-      harmonyKeyCodeToW3C(event.keyCode) !== 'KeyV') return false;
+    if (harmonyKeyCodeToW3C(event.keyCode) !== 'KeyV') return false;
     if (event.type !== KeyType.Down) {
       const held = this.pasteHeld;
       this.pasteHeld = false;
       return held;
     }
+    if (!this.info.canPasteImage || this.voiceStep || !this.canSendInput()) return false;
     try {
       if (event.getModifierKeyState?.(['Shift']) || event.getModifierKeyState?.(['Alt']) ||
         (!event.getModifierKeyState?.(['Ctrl']) && event.metaKey !== 1)) return false;
@@ -754,6 +758,7 @@ struct DesktopStage {
   private nextDisplay(): void {
     const screens = this.info.screens;
     this.clearModifiers();
+    this.pasteHeld = false;
     this.viewer?.selectDisplay(screens[(screens.indexOf(this.info.screen) + 1) % screens.length]);
   }
 

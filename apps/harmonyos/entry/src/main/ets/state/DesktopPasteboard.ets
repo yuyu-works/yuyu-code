@@ -3,11 +3,25 @@ import { readDesktopImage, writeDesktopImage } from './DesktopImage';
 import type { DesktopPaste } from './RemoteDesktopViewer';
 
 function changeCount(board: pasteboard.SystemPasteboard): number | undefined {
-  try { return board.getChangeCount() || undefined; } catch { return undefined; }
+  try { return board.getChangeCount(); } catch { return undefined; }
 }
 
 export function desktopChange(): number | undefined {
-  return changeCount(pasteboard.getSystemPasteboard());
+  try { return changeCount(pasteboard.getSystemPasteboard()); } catch { return undefined; }
+}
+
+async function plainText(data: pasteboard.PasteData, active: () => boolean): Promise<string> {
+  const type = pasteboard.MIMETYPE_TEXT_PLAIN;
+  const primary = data.hasType(type) ? data.getPrimaryText() : '';
+  if (primary) return primary;
+  const count = data.getRecordCount();
+  for (let i = 0; i < count && active(); i++) {
+    const record = data.getRecord(i);
+    if (!record.getValidTypes([type]).length) continue;
+    const text = await record.getData(type);
+    if (typeof text === 'string' && text.length > 0) return text;
+  }
+  return '';
 }
 
 // Start the system read inside the user gesture. Leave photo decoding to the
@@ -20,16 +34,17 @@ export async function desktopPaste(active: () => boolean, fallback: boolean): Pr
     data = await board.getData();
   } catch {
     // A keyboard event may not carry a temporary paste grant on this system.
-    if (fallback && active()) return { text: '', shareable: false, shortcut: true };
+    if (fallback && active()) return { text: '', shareable: false, keyboardDenied: true };
     throw new Error('Paste unavailable');
   }
   if (!active()) return undefined;
   const shareable = data.getProperty().shareOption === pasteboard.ShareOption.CROSSDEVICE;
-  const text = data.hasType(pasteboard.MIMETYPE_TEXT_PLAIN) ? data.getPrimaryText() : '';
   if (!shareable) return undefined;
-  if (text) return { text, shareable };
+  const text = await plainText(data, active);
+  if (!active()) return undefined;
   const change = changeCount(board);
-  if (before && change && change !== before) return undefined;
+  if (change !== before) return undefined;
+  if (text) return { text, shareable };
   return { text: '', shareable, change, image: current => readDesktopImage(data, current) };
 }
 

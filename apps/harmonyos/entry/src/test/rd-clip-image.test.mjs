@@ -255,3 +255,25 @@ test('incoming images are checked before decode and published as a system PixelM
   await assert.rejects(failed.writeImage());
   assert.deepEqual(failed.releases.sort(), ['pixels', 'source']);
 });
+
+test('alternate plain text on this or a later record wins before any picture is read', async () => {
+  for (const later of [false, true]) {
+    const data = clipboard({ data: new Map([[png, new ArrayBuffer(8)]]) });
+    const records = later ? ['', 'notes'] : ['notes'];
+    const reads = [];
+    data.getRecordCount = () => records.length;
+    data.getRecord = index => ({
+      getValidTypes: types => types.filter(type => type === 'text/plain' || type === png),
+      getData: async type => { reads.push(type); return records[index]; },
+    });
+    const board = { getData: async () => data, getChangeCount: () => 3 };
+    const { desktopPaste } = load('state/DesktopPasteboard.ets', {
+      pasteboard: { MIMETYPE_TEXT_PLAIN: 'text/plain', ShareOption: { CROSSDEVICE: 2 }, getSystemPasteboard: () => board },
+    });
+    assert.deepEqual(await desktopPaste(active, false), { text: 'notes', shareable: true });
+    assert.deepEqual(reads, records.map(() => 'text/plain'));
+    data.getProperty = () => ({ shareOption: 1 });
+    assert.equal(await desktopPaste(active, false), undefined);
+    assert.equal(reads.length, records.length);
+  }
+});

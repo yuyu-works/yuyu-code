@@ -9,6 +9,7 @@ import {
 import {
   CANCEL, CONTENT, OFFER, WANT, ClipDecoder, clipFrame,
 } from '../../../yuyu_kit/src/main/ets/remote-desktop/RemoteDesktopClip.ts';
+import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { DesktopChoices, RemoteDesktopViewer } from '../main/ets/state/RemoteDesktopViewer.ts';
 
 const vectors = JSON.parse(readFileSync(
@@ -37,9 +38,9 @@ const clock = t => t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInter
 // timeline so the host's target marker must precede the offer, even on a fast link.
 async function desktop(t, {
   capabilities = ['clipboard.image'], clipboard = true, mode = 'control', early = false,
-  refuse = false, hold, choices = new DesktopChoices(), route = 'direct', retry = false,
+  refuse = false, hold, change, choices = new DesktopChoices(), route = 'direct', retry = false,
 } = {}) {
-  const f = { opens: [], log: [], pictures: [], images: [], texts: [], notices: [], debt: 0 };
+  const f = { change, opens: [], log: [], pictures: [], images: [], texts: [], notices: [], debt: 0 };
   const control = new RemoteDesktopControlDecoder();
   const clip = new ClipDecoder();
   const held = [];
@@ -214,16 +215,26 @@ test('video and ready can arrive in either order and neither optional stream wai
 
 test('refusing, corrupting or ending images leaves video, input, audio and text running', async t => {
   const invalid = vectors.find(vector => vector.invalid);
-  for (const how of ['refuse', 'corrupt', 'end']) {
-    const f = await desktop(t, { refuse: how === 'refuse', capabilities: ['clipboard.image', 'audio.listen'] });
+  for (const how of ['refuse', 'corrupt', 'end', 'waiting']) {
+    const f = await desktop(t, { refuse: how === 'refuse', hold: how === 'waiting' ? 'rd/clip' : undefined, capabilities: ['clipboard.image', 'audio.listen'] });
     assert.equal(f.channels().filter(c => c === 'rd/clip').length, 1);
-    if (how !== 'refuse') {
+    if (how === 'end' || how === 'corrupt') {
       const done = how === 'end' ? f.clip.end() : f.clip.write(Buffer.from(invalid.chunks[0], 'hex'));
       await done.catch(error => assert.match(error.message, /Peer cancelled stream/));
       await setImmediate();
       assert.equal(f.clip.closed, true);
     }
-    assert.equal(f.state.canPasteImage, false);
+    assert.equal(f.state.canPasteImage, true, how);
+    assert.equal(f.state.imageWritable, false);
+    await f.paste(local(5));
+    assert.deepEqual(f.notices, ['imageFailed']);
+    assert.deepEqual(f.messages('input'), []);
+    assert.deepEqual(f.frames(OFFER), []);
+    if (how === 'waiting') {
+      await f.release();
+      assert.equal(f.state.imageWritable, true);
+      assert.deepEqual(f.frames(OFFER), []);
+    }
     await f.draw();
     f.viewer.input(move);
     await f.paste({ text: 'still works', shareable: true });
@@ -626,4 +637,37 @@ test('one outstanding board read for a repeated image, a newer copy can replace 
   assert.equal(reads, 2);
   assert.equal(f.frames(OFFER).length, 2);
   assert.equal(f.frames(CANCEL)[0].id, f.frames(OFFER)[0].id);
+});
+
+test('denied keyboard reads send the remote shortcut only without a new phone copy', async t => {
+  for (const platform of ['darwin', 'win32']) {
+    const f = await desktop(t, { change: 9 });
+    const board = {
+      getChangeCount: () => f.change,
+      async getData() { throw Error('grant denied'); },
+    };
+    const { desktopPaste } = load('state/DesktopPasteboard.ets', { pasteboard: { getSystemPasteboard: () => board } });
+    const press = async () => {
+      f.viewer.paste(platform, active => desktopPaste(active, true));
+      await setImmediate();
+    };
+    await press();
+    assert.equal(f.messages('input')[0].event.code, 'KeyV');
+    assert.deepEqual(f.notices, []);
+    f.change++;
+    await press();
+    assert.equal(f.messages('input').length, 1);
+    assert.deepEqual(f.notices, ['pasteButton']);
+    assert.deepEqual(f.messages('clipboard'), []);
+    assert.deepEqual(f.frames(OFFER), []);
+    f.viewer.close('paused');
+  }
+});
+
+test('a missing image representation is reported without sending a paste key', async t => {
+  const f = await desktop(t);
+  await f.paste({ ...local(), image: async () => undefined });
+  assert.deepEqual(f.notices, ['imageFailed']);
+  assert.deepEqual(f.messages('input'), []);
+  assert.deepEqual(f.frames(OFFER), []);
 });
