@@ -139,8 +139,8 @@ class RemoteDesktopClipboardShare(
     }
 
     // A failed stream does not undo this viewer's negotiation.
-    var imagesNegotiated = false
-        private set
+    private var imagesNegotiated = false
+    val canPasteImages get() = imagesNegotiated && !screenLocked
 
     fun attach(path: RemoteDesktopClipPath?) {
         imagesNegotiated = path != null
@@ -150,7 +150,7 @@ class RemoteDesktopClipboardShare(
     fun noteInput(event: RemoteDesktopInputEvent) {
         images?.noteInput(event)
         // Includes a synchronous fallback (no clipboard access) and a late unreadable URI.
-        if (imagesNegotiated && event is RemoteDesktopInputEvent.Key && event.action == RemoteDesktopKeyAction.PRESS &&
+        if (canPasteImages && event is RemoteDesktopInputEvent.Key && event.action == RemoteDesktopKeyAction.PRESS &&
             event.code == "KeyV" && (RemoteDesktopModifier.CTRL in event.modifiers || RemoteDesktopModifier.META in event.modifiers)
         ) event.pasteDelivery = delivery()
     }
@@ -237,14 +237,14 @@ class RemoteDesktopClipboardShare(
         if (!active()) return false
         val started = interval
         val target = focus
-        val stamp = phone.pasteStamp(imagesNegotiated && !screenLocked, physical)
+        val stamp = phone.pasteStamp(canPasteImages, physical)
         // A gesture grants access to this snapshot now. Only an image can join a pending transfer.
         val held = if (stamp != null) phone.read() else null
         if (started != interval || !active()) return true
         val here = target == focus
         if (stamp == null || held == null || physical && held.sensitive) return !here
         if (held.text.isEmpty()) {
-            if (held.sensitive || screenLocked || !imagesNegotiated || stamp == both) return !here
+            if (held.sensitive || !canPasteImages || stamp == both) return !here
             val load = held.image ?: return !here
             if (images?.pending(stamp) == true) return true
             if (images?.paste(stamp, load, onUnavailable, allowPaste = here) != true) say(Notice.IMAGE_FAILED)

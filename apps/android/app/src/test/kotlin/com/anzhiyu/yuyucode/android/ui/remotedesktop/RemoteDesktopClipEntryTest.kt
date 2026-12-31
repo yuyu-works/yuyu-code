@@ -261,6 +261,40 @@ class RemoteDesktopClipEntryTest {
     }
 
     @Test
+    fun lockedHostKeepsPhysicalPasteEvenAfterAnotherBanner() = desktop { request ->
+        val clip = requireNotNull(request).accept()
+        suspend fun notice(code: String) {
+            control.write(RemoteDesktopBinaryCodec.encodeControlMessage(jsonObj("type" to "notice", "code" to code)))
+        }
+        notice("screen_locked")
+        until { controller.uiState.value.hostWait.locked }
+        notice("uipi_blocked")
+        until { controller.uiState.value.noticeCode == "uipi_blocked" }
+        for (mac in listOf(false, true)) {
+            for ((words, picture) in listOf("words" to false, "mixed" to true, "" to true)) {
+                text = words
+                image = picture
+                phone.stamp++
+                physical(mac)
+                physical(mac, repeat = 1)
+                physical(mac, action = KeyEvent.ACTION_UP)
+                repeat(2) { expectInput(shortcutKey(RemoteDesktopShortcut.PASTE, mac).press()) }
+            }
+        }
+        assertEquals(0, inspections)
+        assertEquals(0, reads)
+        assertEquals(0, opens)
+        assertTrue(clip.events.tryReceive().isFailure)
+        notice("screen_unlocked")
+        until { !controller.uiState.value.hostWait.locked }
+        text = "after unlock"
+        phone.stamp++
+        physical()
+        assertEquals(text, nextControl().str("text"))
+        assertEquals(1, reads)
+    }
+
+    @Test
     fun newHostSharesOneImageAcrossRepeatedPresses() = desktop { request ->
         val clip = requireNotNull(request).accept()
         physical()

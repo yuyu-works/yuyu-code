@@ -30,7 +30,7 @@ internal fun RemoteDesktopSessionController.externalKeyEvent(
     if (event.action == KeyEvent.ACTION_UP) {
         screenInput.physicalKeys.up(event.deviceId, event.keyCode)
     } else if (event.action == KeyEvent.ACTION_DOWN && clipboardAccess.acceptsInput) {
-        if (imagesNegotiated && key == shortcutKey(RemoteDesktopShortcut.PASTE, mac)) {
+        if (canPasteImages && key == shortcutKey(RemoteDesktopShortcut.PASTE, mac)) {
             if (event.repeatCount > 0 || pasteShortcut(key, mac, physical = true)) return true
         }
         val stroke = screenInput.physicalKeys.down(event.deviceId, event.keyCode, event.repeatCount > 0) ?: return true
