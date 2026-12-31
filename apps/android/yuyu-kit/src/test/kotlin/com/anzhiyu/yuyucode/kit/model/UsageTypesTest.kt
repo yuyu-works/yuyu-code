@@ -11,6 +11,19 @@ import java.time.ZoneId
 
 class UsageTypesTest {
     @Test
+    fun oneTurnAcrossTwoModelsCountsOnceForItsAgent() {
+        val parts = TokenParts(input = 1, turns = 1, requests = 1)
+        val summary = UsageSummary(
+            days = listOf(DayUsage(0, "a", parts.copy(input = 2, requests = 2)), DayUsage(0, "b", parts)),
+            models = listOf(ModelUsage("a", "x", parts), ModelUsage("a", "y", parts)),
+        )
+        val metric = UsageMetric.REQUESTS
+        assertEquals(1.0, UsageCalendar.agentRows(summary, "a", metric, UsageScope.KETTU).single().value)
+        assertEquals(listOf(1.0, 1.0), UsageCalendar.modelRows(summary, "a", metric, UsageScope.KETTU).map { it.value })
+        assertEquals(2.0, UsageCalendar.agentRows(summary, "a", metric, UsageScope.COMPUTER).single().value)
+    }
+
+    @Test
     fun subscriptionSourcesUseDifferentClocksForWindowsAndDates() {
         val user = AgentStatus.Subscription.Day("2026-12-31", "user", 300.0)
         val exact = user.copy(day = "2027-01-01", source = "exact", checkedAt = 20.0)
