@@ -114,6 +114,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.anzhiyu.yuyucode.android.ui.usage.usageNamesHidden
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.botWorkReplyRoute
@@ -425,6 +426,7 @@ fun SessionScreen(
     val displayEntries = remember(sessionState.entries, workRetry != null, view?.status, view?.error, YuyuStrings.currentLocale) {
         if (workRetry == null) sessionState.entries else botWorkFailureEntries(sessionState.entries, view)
     }
+    val hideAccountNames by usageNamesHidden(remember(app) { app.context.getSharedPreferences("usage", 0) })
     val startFailure = com.anzhiyu.yuyucode.kit.model.resolveSessionStartFailure(
         status = sessionStatus,
         origin = sessionOrigin,
@@ -433,6 +435,7 @@ fun SessionScreen(
         isOnline = isOnline,
         isArchived = isArchived,
         worktreeUnreadable = summary?.worktree?.isUnreadable == true,
+        hideAccountNames = hideAccountNames,
         agentRemoved = currentAgent?.let { it.registered == false } ?: (hostState.agentsEpoch != null),
     )
     // Active plan-limit reached check for bottom RateLimitThreadCard.
