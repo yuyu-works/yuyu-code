@@ -16,7 +16,7 @@ class TerminalInputTest {
         locked: Boolean = false,
         activeId: String? = term.id,
         sameHost: Boolean = true,
-    ) = tabs.canSendTerminalInput(term, activeId, locked, sameHost, input)
+    ) = tabs.canSendTerminalInput(term, activeId, locked, sameHost, input, inSession = true)
 
     @Test
     fun onlyStopCanInterruptAnAgent() {

@@ -200,8 +200,9 @@ internal fun TerminalTabs.canSendTerminalInput(
     locked: Boolean,
     sameHost: Boolean,
     input: TerminalInputKind,
+    inSession: Boolean,
 ): Boolean {
-    if (locked || !sameHost || activeId != term.id || term.id in stale) return false
+    if (!inSession || locked || !sameHost || activeId != term.id || term.id in stale) return false
     val current = terminals.firstOrNull { it.id == term.id } ?: return false
     if (current.createdAt != term.createdAt || current.exitCode != null) return false
     return input == TerminalInputKind.Stop || current.control !is SurfaceControl.Agent
@@ -306,12 +307,12 @@ internal fun SurfacesPanelContent(
     }
 
     // ---- Terminal state ----
-    var terminalLocked by remember { mutableStateOf(app.lock.isTerminalLocked()) }
+    // The computer page observes its lock above the reconnect/retry key.
+    val terminalLocked = sessionRef != null && activeTab is ActiveSurfaceTab.Terminal && terminalPageLocked(app.lock)
     var terminalLockFailure by remember { mutableStateOf<AppLockFailure?>(null) }
     val terminalLifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(terminalLifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) terminalLocked = app.lock.isTerminalLocked()
             if (event == Lifecycle.Event.ON_RESUME &&
                 terminalLockFailure?.needsDeviceSetup == true &&
                 BiometricHelper.isAvailable(context)
@@ -470,7 +471,7 @@ internal fun SurfacesPanelContent(
             }
             viewportGridSize?.let { g ->
                 coord.resizeLocal(g.cols, g.rows)
-                if (coord.needsRemoteResize(g.cols, g.rows)) {
+                if (sessionRef != null && coord.needsRemoteResize(g.cols, g.rows)) {
                     coord.markRemoteResizeSent(g.cols, g.rows)
                     runCatching { host.terminals.resize(id, g.cols, g.rows) }
                         .onFailure { err ->
@@ -494,21 +495,39 @@ internal fun SurfacesPanelContent(
         }
     }
 
-    fun closeTerminal(term: TerminalInfo, selectFallback: Boolean) {
+    val closing = remember(terminalSurface) { mutableSetOf<String>() }
+    fun closeTerminal(term: TerminalInfo) {
+        val inSession = sessionRef != null
+        if (!inSession || !closing.add(term.id)) return
+        val epoch = hostUi.onlineEpoch
         scope.launch {
-            if (term.id !in termTabsState.stale) {
+            try {
                 reopenTerminalsIfNeeded()
-                runCatching { host.terminals.kill(term.id) }
-                    .onFailure { handleTerminalRpcFailure(it) }
-            }
-            flushJobs.remove(term.id)?.cancel()
-            terminalSurface.remove(term.id)
-            screenRevisions.remove(term.id)
-            scrollOffsets.remove(term.id)
-            publishTerminals()
-            if (selectFallback) {
-                activeTab = terminals.firstOrNull()?.let { ActiveSurfaceTab.Terminal(it.id) }
-                    ?: sessionDevices.firstOrNull()?.let { ActiveSurfaceTab.Device(it.id) }
+                val closed = host.terminals.closeSessionTerminal(
+                    tabs = termTabsState,
+                    term = term,
+                    inSession = inSession,
+                    sameConnection = {
+                        epoch != null && host.state.value.onlineEpoch == epoch && app.hostById(host.id) === host &&
+                            !app.lock.locked.value && !app.lock.isTerminalLocked()
+                    },
+                    onError = ::handleTerminalRpcFailure,
+                )
+                if (!closed) {
+                    app.showToast(YuyuStrings.t("Couldn’t close terminal"))
+                    return@launch
+                }
+                flushJobs.remove(term.id)?.cancel()
+                terminalSurface.remove(term.id)
+                screenRevisions.remove(term.id)
+                scrollOffsets.remove(term.id)
+                publishTerminals()
+                if (activeTab == ActiveSurfaceTab.Terminal(term.id)) {
+                    activeTab = terminals.firstOrNull()?.let { ActiveSurfaceTab.Terminal(it.id) }
+                        ?: sessionDevices.firstOrNull()?.let { ActiveSurfaceTab.Device(it.id) }
+                }
+            } finally {
+                closing.remove(term.id)
             }
         }
     }
@@ -777,14 +796,13 @@ internal fun SurfacesPanelContent(
     fun sendTerminalInput(input: TerminalInputKind, raw: String = "") {
         val term = activeTerminal ?: return
         fun canSend(): Boolean {
-            if (app.lock.isTerminalLocked()) terminalLocked = true
-            if (computer != null && !computer.available()) return false
             return termTabsState.canSendTerminalInput(
                 term = term,
                 activeId = (activeTab as? ActiveSurfaceTab.Terminal)?.id,
-                locked = terminalLocked || app.lock.locked.value,
+                locked = app.lock.isTerminalLocked() || app.lock.locked.value,
                 sameHost = app.hostById(host.id) === host,
                 input = input,
+                inSession = sessionRef != null,
             )
         }
         if (!canSend()) return
@@ -845,7 +863,7 @@ internal fun SurfacesPanelContent(
 
     AllowLandscapeEffect(enabled = activeDevice != null)
 
-    val activeTerminalCanType = activeTerminal != null &&
+    val activeTerminalCanType = sessionRef != null && activeTerminal != null &&
         !terminalLocked &&
         terminalControlState(activeTerminal) != SurfaceControlState.AGENT &&
         activeTerminal.id !in staleTerminalIds &&
@@ -1008,7 +1026,7 @@ internal fun SurfacesPanelContent(
             },
             onCloseTerminal = { term ->
                 moreMenuOpen = false
-                closeTerminal(term, selectFallback = true)
+                closeTerminal(term)
             },
             onScreenshotDevice = { dev ->
                 moreMenuOpen = false
@@ -1073,7 +1091,7 @@ internal fun SurfacesPanelContent(
     val moreMenuState = rememberUpdatedState(moreSurfaceDropdownMenu)
     val stableAddMenu: @Composable () -> Unit = remember { { if (addMenuOpen) addMenuState.value() } }
     val stableMoreMenu: @Composable () -> Unit = remember { { if (moreMenuOpen) moreMenuState.value() } }
-    val hasActiveSurface = activeTerminal != null || activeDevice != null
+    val hasActiveSurface = sessionRef != null && (activeTerminal != null || activeDevice != null)
     val addLabel = YuyuStrings.t("Add")
     val moreLabel = YuyuStrings.t("More")
     val embeddedHeaderActions = remember(hasActiveSurface, addLabel, moreLabel) {
@@ -1183,9 +1201,7 @@ internal fun SurfacesPanelContent(
                         control = terminalControlState(term),
                         kindIcon = YuyuIcon.Terminal,
                         onClick = { activeTab = ActiveSurfaceTab.Terminal(term.id) },
-                        onClose = {
-                            closeTerminal(term, selectFallback = selected)
-                        },
+                        onClose = if (sessionRef == null) null else ({ closeTerminal(term) }),
                     )
                 }
                 sessionDevices.forEach { dev ->
@@ -1215,6 +1231,7 @@ internal fun SurfacesPanelContent(
                 val isStale = term.id in staleTerminalIds || term.exitCode != null
                 SurfacesTerminalPane(
                     term = term,
+                    inSession = sessionRef != null,
                     control = control,
                     isStale = isStale,
                     terminalLocked = terminalLocked,
@@ -1250,7 +1267,7 @@ internal fun SurfacesPanelContent(
                             val coord = coordinatorOf(term.id)
                             coord.resizeLocal(cols, rows)
                             resizeJob?.cancel()
-                            resizeJob = scope.launch {
+                            if (sessionRef != null) resizeJob = scope.launch {
                                 delay(TerminalStreamCoordinator.RESIZE_DEBOUNCE_MS)
                                 if (term.id !in termTabsState.stale && !terminalSurface.portEnded && coord.needsRemoteResize(cols, rows)) {
                                     coord.markRemoteResizeSent(cols, rows)
@@ -1269,24 +1286,16 @@ internal fun SurfacesPanelContent(
                     },
                     onRestart = {
                         scope.launch {
+                            if (sessionRef == null) return@launch
                             runCatching {
                                 reopenTerminalsIfNeeded()
-                                if (computer != null && !computer.available()) return@launch
                                 if (term.id in termTabsState.stale) {
-                                    if (computer != null) {
-                                        val projects = host.client.projects()
-                                        if (!computer.available()) return@launch
-                                        if (projects.none { !it.missing && it.path == term.projectPath && it.path.isNotBlank() }) {
-                                            app.showToast(YuyuStrings.t("Restart failed"))
-                                            return@launch
-                                        }
-                                    }
                                     val g = viewportGridSize
                                     val created = host.terminals.create(
                                         projectPath = term.projectPath.ifEmpty { projectPath },
                                         cols = g?.cols ?: TerminalEmulator.DEFAULT_COLS,
                                         rows = g?.rows ?: TerminalEmulator.DEFAULT_ROWS,
-                                        sessionId = if (sessionRef == null) null else term.sessionId ?: sessionRef.sessionId,
+                                        sessionId = term.sessionId ?: sessionRef.sessionId,
                                     )
                                     flushJobs.remove(term.id)?.cancel()
                                     terminalSurface.remove(term.id)
@@ -1315,7 +1324,6 @@ internal fun SurfacesPanelContent(
                                 onFailure = { terminalLockFailure = it },
                             ) {
                                 terminalLockFailure = null
-                                terminalLocked = false
                             }
                         }
                     },
@@ -1326,12 +1334,14 @@ internal fun SurfacesPanelContent(
                     },
                     onTakeOver = {
                         scope.launch {
+                            if (sessionRef == null) return@launch
                             runCatching { host.terminals.takeOver(term.id) }
                                 .onFailure { err -> app.showToast(err.message ?: YuyuStrings.t("Take over failed")) }
                         }
                     },
                     onHandBack = {
                         scope.launch {
+                            if (sessionRef == null) return@launch
                             runCatching { host.terminals.handBack(term.id) }
                                 .onFailure { err -> app.showToast(err.message ?: YuyuStrings.t("Hand back failed")) }
                         }
@@ -1440,7 +1450,7 @@ internal fun SurfacesPanelContent(
 
     // Rename terminal alert
     val renTerm = renamingTerminal
-    if (renTerm != null) {
+    if (sessionRef != null && renTerm != null) {
         AlertDialog(
             onDismissRequest = { renamingTerminal = null },
             containerColor = colors.card,
@@ -1635,6 +1645,7 @@ private fun SurfacesMoreDropdownMenu(
 @Composable
 private fun ColumnScope.SurfacesTerminalPane(
     term: TerminalInfo,
+    inSession: Boolean,
     control: SurfaceControlState,
     isStale: Boolean,
     terminalLocked: Boolean,
@@ -1675,7 +1686,7 @@ private fun ColumnScope.SurfacesTerminalPane(
     val colors = Palette.colors
     val haptic = LocalHapticFeedback.current
     val heldByAgent = control == SurfaceControlState.AGENT
-    val canType = !terminalLocked && !heldByAgent && !isStale
+    val canType = inSession && !terminalLocked && !heldByAgent && !isStale
     val terminalImeController = remember(term.id) { TerminalImeInputController() }
     var imeClearEpoch by remember(term.id) { mutableIntStateOf(0) }
 
@@ -1749,7 +1760,7 @@ private fun ColumnScope.SurfacesTerminalPane(
             .weight(1f)
             .fillMaxWidth()
             .background(effectiveTermBg)
-            .clickable(enabled = !terminalLocked) {
+            .clickable(enabled = inSession && !terminalLocked) {
                 if (heldByAgent) {
                     onShowTapGuard()
                 } else if (!isStale) {
@@ -1771,7 +1782,7 @@ private fun ColumnScope.SurfacesTerminalPane(
             scrollOffset = scrollOffset,
             onScrollOffsetChange = onScrollOffsetChange,
             onTap = {
-                if (!terminalLocked) {
+                if (inSession && !terminalLocked) {
                     if (heldByAgent) {
                         onShowTapGuard()
                     } else if (!isStale) {
@@ -1847,7 +1858,7 @@ private fun ColumnScope.SurfacesTerminalPane(
                     color = LiveTermMuted,
                     modifier = Modifier.weight(1f),
                 )
-                YuyuButton(
+                if (inSession) YuyuButton(
                     text = YuyuStrings.t("Restart"),
                     icon = YuyuIcon.Refresh,
                     compact = true,
@@ -1992,7 +2003,7 @@ private fun ColumnScope.SurfacesTerminalPane(
     }
 
     // Bottom operator card when agent controls or user took over
-    if (!terminalLocked) {
+    if (inSession && !terminalLocked) {
         SurfaceOperatorCard(
             control = control,
             title = when (control) {

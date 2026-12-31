@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -20,9 +19,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings.t
@@ -50,25 +46,13 @@ internal fun HostTerminalScreen(
     val state by host.state.collectAsState()
     val appLocked by app.lock.locked.collectAsState()
     val context = LocalContext.current
-    val owner = LocalLifecycleOwner.current
-    var locked by remember(app) { mutableStateOf(app.lock.isTerminalLocked()) }
+    val locked = terminalPageLocked(app.lock)
     var failure by remember(app) { mutableStateOf<AppLockFailure?>(null) }
-    DisposableEffect(owner, app) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) locked = app.lock.isTerminalLocked()
-        }
-        owner.lifecycle.addObserver(observer)
-        onDispose {
-            owner.lifecycle.removeObserver(observer)
-        }
-    }
-
     val epoch = state.onlineEpoch
     var retry by remember(host, epoch) { mutableStateOf(0) }
     if (epoch != null && state.terminalAllowed && !locked && !appLocked) {
         key(host, epoch, retry) {
             val page = remember { ComputerTerminals(app, host, epoch) { retry++ } }
-            DisposableEffect(page) { onDispose { app.lock.onLeaveTerminal() } }
             LaunchedEffect(page) { page.load() }
             LaunchedEffect(state.projects) { page.refreshFolder() }
             SurfacesPanelContent(app, host, sessionRef = null, onBack = onBack, computer = page)
@@ -88,12 +72,11 @@ internal fun HostTerminalScreen(
             )
             else -> TerminalMessage(
                 t("Terminal is locked"),
-                failure?.message ?: t("Verify your identity to view and type in your computer's terminal."),
+                failure?.message,
                 t("Unlock terminal"),
                 {
                     context.findHostActivity()?.let { activity ->
                         app.lock.unlockTerminal(activity, t("Unlock terminal"), onFailure = { failure = it }) {
-                            locked = false
                             failure = null
                         }
                     }

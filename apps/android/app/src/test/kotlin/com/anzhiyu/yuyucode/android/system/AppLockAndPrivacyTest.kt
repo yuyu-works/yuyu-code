@@ -196,6 +196,42 @@ class AppLockAndPrivacyTest {
         assertEquals(1, unlockedCalls)
     }
 
+    @Test
+    fun returningBeforeTimeoutClearsTheDepartureUntilTheLastTerminalLeaves() {
+        var now = 0L
+        val controller = AppLockController(prefs = FakeAppLockPrefs(), nowMs = { now })
+        controller.onEnterTerminal()
+        controller.onLeaveTerminal()
+        now += 4 * 60_000L
+        controller.onEnterTerminal()
+        now += 10 * 60_000L
+        assertFalse(controller.isTerminalLocked())
+        controller.onEnterTerminal()
+        controller.onLeaveTerminal()
+        now += 10 * 60_000L
+        assertFalse(controller.isTerminalLocked())
+        controller.onLeaveTerminal()
+        now += 5 * 60_000L
+        assertFalse(controller.isTerminalLocked())
+        now += 1L
+        controller.onEnterTerminal()
+        assertTrue(controller.isTerminalLocked())
+        assertTrue(controller.terminalLocked.value)
+    }
+
+    @Test
+    fun aLockDetectedByAnActionImmediatelyPublishesTheLockedState() {
+        var now = 0L
+        val controller = AppLockController(prefs = FakeAppLockPrefs(), nowMs = { now })
+        controller.onEnterTerminal()
+        controller.onLeaveTerminal()
+        now += 6 * 60_000L
+        assertTrue(controller.isTerminalLocked())
+        assertTrue(controller.terminalLocked.value)
+        controller.onEnterTerminal()
+        assertTrue(controller.terminalLocked.value)
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun `terminal unlock, approval verification, and full-access verification fail closed when unavailable`() = runTest {
