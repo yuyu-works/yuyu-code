@@ -243,6 +243,7 @@ export class ClientDataLane {
   private readonly computerLiveViewerId?: string;
   private computerLiveOpened = false;
   private rdStreams = 0;
+  private readonly rdPair: MuxStream[] = [];
   private stopRd?: () => void;
   private readonly channel: EncryptedChannel;
   private readonly mux: StreamMux;
@@ -589,7 +590,8 @@ export class ClientDataLane {
 
   private updateIdle(count: number): void {
     clearTimeout(this.idle);
-    if ((this.rd && this.rdStreams > count) || (this.computerLiveOpened && count === 0)) {
+    if ((this.rd && (this.rdStreams > count || this.rdPair.some(stream => stream.closed))) ||
+        (this.computerLiveOpened && count === 0)) {
       // Let the stream deliver the computer's closing reason before retiring the node.
       if (this.computerLiveOpened) this.close();
       else void Promise.resolve().then(() => this.close());
@@ -617,13 +619,25 @@ export class ClientDataLane {
       return Promise.reject(new DataLaneForbidden('A window needs its own connection'));
     }
     if (!this.rd) return this.mux.openStream(target, options);
+    // Only the required pair counts towards the lifetime of the node. Rejecting or
+    // cancelling its optional third stream must leave both of them intact.
+    if (target.kind === 'plugin' && target.channel === 'rd/audio') {
+      if (this.rdPair.length !== 2 || this.rdPair.some(stream => stream.closed) || this.mux.activeCount !== 2 ||
+        target.pluginId !== RD_PLUGIN_ID || options.meta?.v !== 1 || options.meta.viewerId !== this.rd.binding?.viewerId) {
+        return Promise.reject(new DataLaneForbidden('Stream outside this desktop viewer'));
+      }
+      return this.mux.openStream(target, options);
+    }
     const channel = this.rdStreams === 0 ? 'rd/control' : 'rd/video';
     if (this.rdStreams >= 2 || target.kind !== 'plugin' || target.pluginId !== RD_PLUGIN_ID ||
       target.channel !== channel || options.meta?.viewerId !== this.rd.binding?.viewerId) {
       return Promise.reject(new DataLaneForbidden('Stream outside this desktop viewer'));
     }
     this.rdStreams++;
-    return this.mux.openStream(target, options).catch((error: Error) => {
+    return this.mux.openStream(target, options).then(stream => {
+      this.rdPair.push(stream);
+      return stream;
+    }).catch((error: Error) => {
       this.close(error);
       throw error;
     });
