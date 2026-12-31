@@ -63,6 +63,7 @@ function watchPhysicalLock(): void {
     if (!physicalLock) return;
     physicalLock = false;
     screenObservers.forEach(sync => sync());
+    players.forEach(player => player.focusChanged());
     stopScreenWatch();
   });
   screenSubscription = subscription;
@@ -246,7 +247,8 @@ class DesktopPlayer implements DesktopAudioPlayer {
   private playing: boolean = false;
   private closed: boolean = false;
   private calling: boolean = false;
-  private interruption: 'none' | 'pause' | 'stop' | 'resume' = 'none';
+  private occupied: boolean = false;
+  private changes: number = 0;
   private external: boolean = false;
   private watchesCalls: boolean = false;
 
@@ -255,6 +257,7 @@ class DesktopPlayer implements DesktopAudioPlayer {
     this.privateRoute = privateRoute;
     try {
       this.routing.on('deviceChange', audio.DeviceFlag.OUTPUT_DEVICES_FLAG, this.devices);
+      this.focus.on('audioSessionStateChanged', this.sessionChanged);
       this.streams.on('audioRendererChange', this.streamsChanged);
       if (canIUse('SystemCapability.Multimedia.Audio.Capturer')) {
         this.streams.on('audioCapturerChange', this.streamsChanged);
@@ -296,66 +299,60 @@ class DesktopPlayer implements DesktopAudioPlayer {
     this.focusChanged();
   };
 
-  private interrupt = (event: audio.InterruptEvent): void => {
+  private occupy(): void {
     if (this.closed) return;
-    switch (event.hintType) {
-      case audio.InterruptHint.INTERRUPT_HINT_STOP:
-        this.interruption = 'stop';
-        this.events.interrupt(true);
-        return;
-      case audio.InterruptHint.INTERRUPT_HINT_PAUSE:
-      case audio.InterruptHint.INTERRUPT_HINT_MUTE:
-        this.interruption = 'pause';
-        break;
-      case audio.InterruptHint.INTERRUPT_HINT_RESUME:
-      case audio.InterruptHint.INTERRUPT_HINT_UNMUTE:
-        if (this.interruption === 'none') return;
-        this.interruption = 'resume';
-        break;
-      default:
-        return;
-    }
-    this.focusChanged();
+    this.occupied = true;
+    this.events.interrupt(true);
+    // The viewer may already have paused for the lock screen or voice input.
+    transition = transition.then((): Promise<void> => this.releaseRenderer());
+  }
+
+  private denied(id: number, changes: number): void {
+    if (id !== this.epoch) return;
+    this.occupy();
+    // Focus can return before the previous request reports its denial.
+    if (changes !== this.changes) this.streamsChanged();
+  }
+
+  // Session focus survives the renderer that received the interruption.
+  private sessionChanged = (event: audio.AudioSessionStateChangedEvent): void => {
+    const hint = event.stateChangeHint;
+    if (hint === audio.AudioSessionStateChangeHint.AUDIO_SESSION_STATE_CHANGE_HINT_PAUSE ||
+      hint === audio.AudioSessionStateChangeHint.AUDIO_SESSION_STATE_CHANGE_HINT_STOP ||
+      hint === audio.AudioSessionStateChangeHint.AUDIO_SESSION_STATE_CHANGE_HINT_MUTE_SUGGESTION) this.occupy();
+    else this.streamsChanged();
   };
 
-  private priorityStream(): boolean {
+  private blocked(): boolean {
+    if (physicalLock || recordings > 0 || this.calling ||
+      (this.watchesCalls && canIUse('SystemCapability.Telephony.CallManager') && call.hasCallSync())) return true;
+    // A stopped recorder may retain its descriptor. Query microphone focus without recording.
+    if (canIUse('SystemCapability.Multimedia.Audio.Capturer') &&
+      !this.streams.isRecordingAvailable({ source: audio.SourceType.SOURCE_TYPE_MIC, capturerFlags: 0 })) return true;
     return [audio.StreamUsage.STREAM_USAGE_VOICE_COMMUNICATION, audio.StreamUsage.STREAM_USAGE_VIDEO_COMMUNICATION,
       audio.StreamUsage.STREAM_USAGE_RINGTONE, audio.StreamUsage.STREAM_USAGE_ALARM]
       .some((usage: audio.StreamUsage): boolean => this.streams.isStreamActive(usage));
   }
 
-  // STOP does not promise a RESUME. Only this fallback waits for capturers
-  // to disappear: a stopped recorder can keep its descriptor after RESUME.
   private streamsChanged = (): void => {
-    if (this.closed || this.calling || recordings > 0 ||
-      (this.interruption !== 'stop' && this.interruption !== 'resume')) return;
+    this.changes++;
+    if (this.closed || !this.occupied || this.segment) return;
     try {
-      if (this.priorityStream()) return;
-      if (this.interruption === 'stop' && canIUse('SystemCapability.Multimedia.Audio.Capturer') &&
-        this.streams.getCurrentAudioCapturerInfoArraySync().some((item: audio.AudioCapturerChangeInfo): boolean =>
-          item.capturerInfo.source !== audio.SourceType.SOURCE_TYPE_PLAYBACK_CAPTURE &&
-          item.capturerInfo.source !== audio.SourceType.SOURCE_TYPE_INVALID)) return;
-      this.interruption = 'none';
-      this.events.interrupt(false);
+      if (!this.blocked()) this.events.interrupt(false);
     } catch { /* Wait for a focus notification. */ }
   };
 
   focusChanged(): void {
     if (this.closed) return;
-    if (recordings > 0 || this.calling || this.interruption === 'pause') this.events.interrupt(true);
-    else if (this.interruption === 'none') this.events.interrupt(false);
+    if (recordings > 0 || this.calling) this.occupy();
     else this.streamsChanged();
   }
 
   private canPlay(): boolean {
     if (this.closed) return false;
     if (this.external && !usingHeadphones()) { this.events.unplug(); return false; }
-    if (this.watchesCalls && canIUse('SystemCapability.Telephony.CallManager') && call.hasCallSync()) {
-      this.calling = true;
-    }
-    if (this.priorityStream() && this.interruption === 'none') this.interruption = 'resume';
-    if (recordings === 0 && !this.calling && this.interruption === 'none') return true;
-    this.events.interrupt(true);
+    if (!this.blocked()) return true;
+    this.occupy();
     return false;
   }
 
@@ -369,7 +366,17 @@ class DesktopPlayer implements DesktopAudioPlayer {
   }
 
   private async play(id: number): Promise<void> {
-    if (id !== this.epoch) return;
+    if (id !== this.epoch || !this.canPlay()) return;
+    // Request focus before creating an output so a refusal cannot trigger its own renderer change.
+    let changes = this.changes;
+    try {
+      await this.focus.activateAudioSession({ concurrencyMode: audio.AudioConcurrencyMode.CONCURRENCY_MIX_WITH_OTHERS });
+    } catch {
+      this.denied(id, changes);
+      return;
+    }
+    mixOwner = this;
+    if (id !== this.epoch || !this.canPlay()) return;
     if (!this.renderer) {
       this.renderer = await audio.createAudioRenderer({
         streamInfo: {
@@ -384,7 +391,12 @@ class DesktopPlayer implements DesktopAudioPlayer {
         if (renderer === this.renderer) this.route(change);
       });
       renderer.on('audioInterrupt', event => {
-        if (renderer === this.renderer) this.interrupt(event);
+        if (renderer !== this.renderer) return;
+        const hint = event.hintType;
+        if (hint === audio.InterruptHint.INTERRUPT_HINT_STOP || hint === audio.InterruptHint.INTERRUPT_HINT_PAUSE ||
+          hint === audio.InterruptHint.INTERRUPT_HINT_MUTE) this.occupy();
+        else if (hint === audio.InterruptHint.INTERRUPT_HINT_RESUME ||
+          hint === audio.InterruptHint.INTERRUPT_HINT_UNMUTE) this.streamsChanged();
       });
       this.renderer.on('writeData', (buffer: ArrayBuffer): void => {
         const out = new Int16Array(buffer);
@@ -393,11 +405,18 @@ class DesktopPlayer implements DesktopAudioPlayer {
       });
     }
     if (id !== this.epoch || !this.canPlay()) return;
-    await this.focus.activateAudioSession({ concurrencyMode: audio.AudioConcurrencyMode.CONCURRENCY_MIX_WITH_OTHERS });
-    mixOwner = this;
-    if (id !== this.epoch || !this.canPlay()) return;
-    await this.renderer.start();
-    if (id === this.epoch) this.playing = true;
+    changes = this.changes;
+    try {
+      await this.renderer.start();
+    } catch (error) {
+      if (!this.occupied) throw error as Error;
+      this.denied(id, changes);
+      return;
+    }
+    if (id === this.epoch) {
+      this.occupied = false;
+      this.playing = true;
+    }
   }
 
   private openSegment(): AudioSegment {
@@ -461,8 +480,6 @@ class DesktopPlayer implements DesktopAudioPlayer {
         }
         if (renderer.state === audio.AudioState.STATE_PREPARED) return;
       } catch { /* Await release below before admitting a microphone. */ }
-      // A released renderer cannot deliver the RESUME paired with PAUSE.
-      if (this.interruption === 'pause') this.interruption = 'stop';
       await this.releaseRenderer();
     });
     return transition;
@@ -481,6 +498,7 @@ class DesktopPlayer implements DesktopAudioPlayer {
     players.delete(this);
     this.silence();
     try { this.routing.off('deviceChange', this.devices); } catch { /* Already removed. */ }
+    try { this.focus.off('audioSessionStateChanged', this.sessionChanged); } catch { /* Already removed. */ }
     try { this.streams.off('audioRendererChange', this.streamsChanged); } catch { /* Already removed. */ }
     try { this.streams.off('audioCapturerChange', this.streamsChanged); } catch { /* Already removed. */ }
     if (this.watchesCalls) {

@@ -64,28 +64,30 @@ test('calls, temporary focus loss and a stopped media stream wait for release', 
   f.emit('callStateChangeEx', 1);
   renderer.audioInterrupt({ hintType: 1 });
   await setImmediate();
-  assert.equal(renderer.state, 3);
+  assert.equal(renderer.state, 5);
   f.emit('callStateChangeEx', 0);
   await setImmediate();
-  assert.equal(renderer.state, 2);
-  renderer.audioInterrupt({ hintType: 3 });
+  const second = f.renderers.at(-1);
+  assert.equal(second.state, 2);
+  second.audioInterrupt({ hintType: 3 });
   f.busy = 4;
   f.emit('audioRendererChange', []);
   await setImmediate();
-  assert.equal(renderer.state, 3);
+  assert.equal(second.state, 5);
   f.busy = 0;
   f.emit('audioRendererChange', []);
   await setImmediate();
-  assert.equal(renderer.state, 2);
+  const third = f.renderers.at(-1);
+  assert.equal(third.state, 2);
   assert.deepEqual(f.errors, []);
   f.emit('callStateChangeEx', 1);
-  renderer.audioInterrupt({ hintType: 3 });
+  third.audioInterrupt({ hintType: 3 });
   f.emit('audioRendererChange', []);
   await setImmediate();
-  assert.equal(renderer.state, 3);
+  assert.equal(third.state, 5);
   f.emit('callStateChangeEx', 0);
   await setImmediate();
-  assert.equal(renderer.state, 2);
+  assert.equal(f.renderers.at(-1).state, 2);
 });
 
 test('STOP supersedes PAUSE, waits for calls, alarms and recording, then mixes once with ongoing music', async t => {
@@ -100,7 +102,7 @@ test('STOP supersedes PAUSE, waits for calls, alarms and recording, then mixes o
     if (next !== 'idle' && next !== 'recording') f.busy = 4;
     f.emit('audioRendererChange', []);
     await setImmediate();
-    if (next !== 'idle') assert.equal(renderer.state, 3);
+    assert.equal(renderer.state, 5);
     if (next === 'unplug') f.emit('deviceChange', { type: 1, deviceDescriptors: [{ deviceType: 4 }] });
     if (next === 'off') f.player.close();
     f.busy = 0;
@@ -117,7 +119,7 @@ test('STOP supersedes PAUSE, waits for calls, alarms and recording, then mixes o
 });
 
 for (const block of ['none', 'call', 'alarm', 'local recording', 'exclusive']) {
-  test(`RESUME bypasses retained capturers but respects ${block} and the system mix result`, async t => {
+  test(`session focus resumes with an idle microphone but respects ${block} and the mix result`, async t => {
     const f = system(t);
     const renderer = await f.start();
     f.music = true;
@@ -125,19 +127,15 @@ for (const block of ['none', 'call', 'alarm', 'local recording', 'exclusive']) {
     renderer.audioInterrupt({ hintType: 3 });
     f.emit('audioCapturerChange', []);
     await setImmediate();
-    assert.equal(renderer.state, 3);
+    assert.equal(renderer.state, 5);
     f.recording = false;
     f.retained = true;
-    f.emit('audioRendererChange', []);
-    await setImmediate();
-    assert.equal(renderer.state, 3);
-    const queries = f.queries;
     if (block === 'call') f.emit('callStateChangeEx', 1);
     if (block === 'alarm') f.busy = 4;
     if (block === 'exclusive') f.exclusive = true;
     const hold = block === 'local recording' ? f.holdDesktopPlayback() : undefined;
     if (hold) await hold.ready;
-    renderer.audioInterrupt({ hintType: 1 });
+    f.focus();
     if (['call', 'alarm', 'local recording'].includes(block)) {
       await setImmediate();
       assert.equal(f.calls.filter(c => c[0] === 'mix').length, 1);
@@ -149,9 +147,15 @@ for (const block of ['none', 'call', 'alarm', 'local recording', 'exclusive']) {
     f.emit('audioCapturerChange', []);
     renderer.audioInterrupt({ hintType: 1 });
     await setImmediate();
-    assert.equal(f.queries, queries);
     assert.equal(f.calls.filter(c => c[0] === 'mix').length, 2);
     assert.equal(f.calls.filter(c => c === 'start').length, f.exclusive ? 1 : 2);
+    assert.deepEqual(f.errors, []);
+    if (f.exclusive) {
+      f.exclusive = false;
+      f.focus();
+      await setImmediate();
+      assert.equal(f.calls.filter(c => c === 'start').length, 2);
+    }
   });
 }
 
@@ -249,7 +253,7 @@ test('wired and Bluetooth loss stop playback even while waiting for renderer cre
     assert.equal(f.unplugged, 1);
     assert.equal(f.sound.load('a'), false);
     assert.equal(renderer.state, 5);
-    if (device === 8) assert.deepEqual(f.calls, ['release']);
+    if (device === 8) assert.deepEqual(f.calls, [['mix', 1], 'release', 'deactivate']);
     else assert.deepEqual(f.calls.slice(-2), ['release', 'deactivate']);
     assert.deepEqual(f.errors, []);
   }

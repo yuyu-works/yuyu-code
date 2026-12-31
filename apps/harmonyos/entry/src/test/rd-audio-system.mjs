@@ -37,13 +37,16 @@ export function soundSystem() {
     getPreferredOutputDeviceForRendererInfoSync: () => [{ deviceType: f.device }],
     async activateAudioSession(policy) {
       f.calls.push(['mix', policy.concurrencyMode]);
-      if (f.exclusive) throw new Error('Busy');
+      if (f.exclusive) { await f.refusal; throw new Error('Busy'); }
     },
     async deactivateAudioSession() { f.calls.push('deactivate'); },
     isStreamActive: usage => usage === f.busy || (usage === 1 && f.music),
     getCurrentAudioCapturerInfoArraySync() {
-      f.queries = (f.queries ?? 0) + 1;
-      return f.recording || f.retained ? [{ capturerInfo: { source: 0 } }] : [];
+      return f.recording || f.retained ? [{ capturerInfo: { source: 0, capturerFlags: 0 } }] : [];
+    },
+    isRecordingAvailable(info) {
+      if (info.source !== 0 || info.capturerFlags !== 0) throw new Error('Expected microphone focus check');
+      return !f.recording;
     },
     on(type, ...args) {
       if (type === 'deviceChange' && f.routeFailed) throw new Error('route');
@@ -58,11 +61,16 @@ export function soundSystem() {
     AudioPrivacyType: { PRIVACY_TYPE_PRIVATE: 1 }, DeviceFlag: { OUTPUT_DEVICES_FLAG: 1 },
     StreamUsage: { STREAM_USAGE_MOVIE: 10, STREAM_USAGE_MUSIC: 1, STREAM_USAGE_ALARM: 4,
       STREAM_USAGE_VOICE_COMMUNICATION: 2, STREAM_USAGE_VIDEO_COMMUNICATION: 17, STREAM_USAGE_RINGTONE: 6 },
-    SourceType: { SOURCE_TYPE_PLAYBACK_CAPTURE: 2, SOURCE_TYPE_INVALID: -1 },
+    SourceType: { SOURCE_TYPE_MIC: 0, SOURCE_TYPE_PLAYBACK_CAPTURE: 2, SOURCE_TYPE_INVALID: -1 },
     DeviceType: { SPEAKER: 2, WIRED_HEADPHONES: 4, BLUETOOTH_A2DP: 8 },
     DeviceChangeType: { DISCONNECT: 1 }, AudioStreamDeviceChangeReason: { REASON_OLD_DEVICE_UNAVAILABLE: 2 },
     AudioState: { STATE_RUNNING: 2, STATE_PAUSED: 3, STATE_STOPPED: 4, STATE_RELEASED: 5, STATE_PREPARED: 1 },
     AudioConcurrencyMode: { CONCURRENCY_MIX_WITH_OTHERS: 1 },
+    AudioSessionStateChangeHint: {
+      AUDIO_SESSION_STATE_CHANGE_HINT_RESUME: 0, AUDIO_SESSION_STATE_CHANGE_HINT_PAUSE: 1,
+      AUDIO_SESSION_STATE_CHANGE_HINT_STOP: 2, AUDIO_SESSION_STATE_CHANGE_HINT_UNDUCK: 5,
+      AUDIO_SESSION_STATE_CHANGE_HINT_MUTE_SUGGESTION: 6, AUDIO_SESSION_STATE_CHANGE_HINT_UNMUTE_SUGGESTION: 7,
+    },
     InterruptHint: { INTERRUPT_HINT_RESUME: 1, INTERRUPT_HINT_PAUSE: 2, INTERRUPT_HINT_STOP: 3 },
     async createAudioRenderer(options) {
       const renderer = {
@@ -120,6 +128,7 @@ export function soundSystem() {
   f.holdDesktopPlayback = holdDesktopPlayback;
   f.lockDesktopPlayback = lockDesktopPlayback;
   f.emit = (key, event) => listeners.get(key)?.(event);
+  f.focus = (stateChangeHint = 0) => f.emit('audioSessionStateChanged', { stateChangeHint });
   f.listeners = listeners;
   return f;
 }
