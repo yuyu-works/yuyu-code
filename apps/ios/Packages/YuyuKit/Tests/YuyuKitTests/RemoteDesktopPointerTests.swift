@@ -427,8 +427,8 @@ import Testing
     #expect(queue.isEmpty)
   }
 
-  @Test(arguments: ["leave", "finger", "outside", "unplug"])
-  func keyboardLiftFollowsTheInputOwner(exit: String) throws {
+  @Test(arguments: [false, true])
+  func mouseTakeoverKeepsTheFirstHotspotAndPressPairAligned(press: Bool) throws {
     var screen = Screen()
     screen.zoomTablet()
     screen.context.viewport.pan(dx: 0, dy: -246, videoSize: screen.context.video, containerSize: screen.context.container)
@@ -440,11 +440,38 @@ import Testing
     #expect(screen.context.lift == 292)
     let start = Point(x: 900, y: 388)
     let target = try #require(screen.context.target(at: start))
-    #expect(screen.send(.hover, at: start) == [.mouseMove(x: target.x, y: target.y)])
+    #expect(abs(target.y * 1080 - 1076.25) < 0.0001)
+    if press {
+      #expect(screen.send(.buttons([.left], taps: 1), at: start) == [
+        .mouseButton(button: .left, action: .down, x: target.x, y: target.y, clicks: 1)
+      ])
+    } else {
+      #expect(screen.send(.hover, at: start) == [.mouseMove(x: target.x, y: target.y)])
+    }
     sync.applyDirectPosition(x: target.x, y: target.y, at: 2)
     screen.redraw(sync.cursor)
+    #expect(screen.context.lift == 292)
+    #expect(screen.context.target(at: start) == target)
+    #expect(screen.context.target(at: .init(x: 900, y: 392))?.y == 1)
+    #expect(screen.pointer.overlay(for: sync.cursor, included: false, in: screen.context) == sync.cursor)
+    #expect(screen.pointer.pan(in: screen.context, seconds: 1.0 / 60) == nil)
+    if press {
+      #expect(screen.send(.buttons([]), at: start) == [
+        .mouseButton(button: .left, action: .up, x: target.x, y: target.y, clicks: 1)
+      ])
+    }
+  }
+
+  @Test(arguments: ["leave", "finger", "outside", "unplug"], ["tap", "drag", "pending"])
+  func touchAfterMouseUsesTheDesktopRowSeenAtTouchDown(exit: String, gesture: String) throws {
+    var screen = Screen(countsClicks: gesture != "pending")
+    screen.zoomTablet()
+    screen.context.viewport.pan(dx: 0, dy: -246, videoSize: screen.context.video, containerSize: screen.context.container)
+    var sync = RemoteDesktopTrackpadCursorSync()
+    _ = screen.send(.hover, at: .init(x: 500, y: 680))
+    screen.context.keyboardTop = 400
+    screen.redraw(sync.cursor)
     #expect(screen.context.lift == 284)
-    #expect(screen.context.target(at: .init(x: 900, y: 396)) != nil)
     let high = Point(x: 500, y: 100)
     let moved = try #require(screen.context.target(at: high))
     _ = screen.send(.buttons([.left], taps: 1), at: high)
@@ -453,6 +480,10 @@ import Testing
     screen.redraw(sync.cursor)
     #expect(screen.context.lift == 284)
     _ = screen.send(.buttons([]), at: high)
+    _ = screen.send(.hover, at: high)
+    let finger = RemoteDesktopCanvasTouch.Finger(id: 1, point: .init(x: 500, y: 200))
+    let seen = try #require(screen.context.target(at: finger.point))
+    #expect(abs(seen.y * 1080 - 892.5) < 0.0001)
     switch exit {
     case "leave": screen.pointer.endHover()
     case "finger": screen.pointer.fingerMoved()
@@ -460,9 +491,37 @@ import Testing
     default: _ = screen.pointer.release()
     }
     screen.redraw(sync.cursor)
-    #expect(screen.pointer.location == nil && abs(screen.context.lift - 40) < 0.0001)
-    screen.redraw(.init(x: 0.9, y: 0.99))
-    #expect(abs(screen.context.lift - 40) < 0.0001)
+    #expect(screen.pointer.location == nil && screen.context.lift == 284)
+    var touch = RemoteDesktopCanvasTouch()
+    let context = RemoteDesktopCanvasTouch.Context(
+      isTrackpad: false, canControl: true, countsClicks: screen.pointer.countsClicks, viewport: screen.context.viewport,
+      videoSize: screen.context.video, containerSize: screen.context.container, lift: screen.context.lift)
+    #expect(touch.touchesBegan([finger], at: 4, in: context).isEmpty)
+    #expect(screen.context.target(at: finger.point) == seen)
+    if gesture == "drag" {
+      let moved = RemoteDesktopCanvasTouch.Finger(id: 1, point: .init(x: 560, y: 200))
+      let drag = touch.touchesMoved([moved], at: 4.2, in: context)
+      #expect(drag.first == .directDragDown(point: seen, order: .first))
+      #expect(touch.touchesCancelled([moved], at: 4.25, in: context) == [.directDragUp(point: nil)])
+      return
+    }
+    let actions = touch.touchesEnded([finger], at: 4.05, in: context)
+    if gesture == "pending" {
+      #expect(actions.isEmpty)
+      let sample = screen.pointer.prepare(.buttons([.left], taps: 1), at: high, in: screen.context)
+      #expect(touch.handOff(in: context) == [.desktopClick(point: seen)])
+      let down = screen.pointer.handle(sample, modifiers: [], sticky: &screen.sticky)
+      #expect(down == [.mouseButton(button: .left, action: .down, x: moved.x, y: moved.y)])
+      #expect(touch.tick(at: 5, in: context).isEmpty)
+    } else {
+      #expect(actions == [.directClick(point: finger.point, order: .first)])
+      for case .directClick(let point, let order) in actions {
+        let target = screen.context.target(at: point)
+        let sent = screen.pointer.fingerButton(
+          .left, .click, at: target, order: order, onKey: false, modifiers: &screen.sticky, canControl: true)
+        #expect(sent == .mouseButton(button: .left, action: .click, x: seen.x, y: seen.y, clicks: 1))
+      }
+    }
   }
 
   @Test func mouseLiftClampsAfterPinchAndSplitViewAndTracksKeyboardHeight() throws {
@@ -556,6 +615,8 @@ import Testing
     let mouseLift = screen.context.lift
     screen.pointer.fingerMoved()
     screen.redraw(sync.cursor)
+    #expect(screen.context.lift == mouseLift)
+    screen.redraw(sync.cursor, layout: true)
     #expect(screen.context.lift > mouseLift)
   }
 

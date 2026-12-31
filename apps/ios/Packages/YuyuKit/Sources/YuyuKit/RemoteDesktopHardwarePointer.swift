@@ -342,8 +342,7 @@ public struct RemoteDesktopHardwarePointer: Sendable {
     return events
   }
 
-  /// Keep the lift across mouse movement and edge pans. Only a handoff, a keyboard
-  /// change or a new layout can invalidate it, never the cursor echoed after a pan.
+  /// Changing input devices must leave the desktop under the first press in place.
   public struct KeyboardAvoidance: Sendable {
     private var keyboardTop: Double?
     private var mouseLayout: Context?
@@ -356,23 +355,17 @@ public struct RemoteDesktopHardwarePointer: Sendable {
     ) -> Double {
       let changed = keyboardTop != context.keyboardTop
       keyboardTop = context.keyboardTop
-      guard let top = keyboardTop else {
-        mouseLayout = nil
-        return 0
+      let last = mouseLayout
+      mouseLayout = pointer.location == nil ? nil : context
+      guard let top = keyboardTop else { return 0 }
+      if !changed, pointer.location != nil {
+        guard let last, last.container != context.container || last.video != context.video
+          || last.viewport.scale != context.viewport.scale || last.viewport.covers != context.viewport.covers
+        else { return context.lift }
+        let picture = context.picture
+        return max(0, min(context.lift, picture.y + picture.height - top))
       }
-      if pointer.location != nil {
-        if !changed, let last = mouseLayout, last.container == context.container, last.video == context.video,
-          last.viewport.scale == context.viewport.scale, last.viewport.covers == context.viewport.covers
-        { return context.lift }
-        mouseLayout = context
-        if !changed {
-          let picture = context.picture
-          return max(0, min(context.lift, picture.y + picture.height - top))
-        }
-      } else {
-        guard changed || layout || mouseLayout != nil else { return context.lift }
-        mouseLayout = nil
-      }
+      guard changed || layout else { return context.lift }
       let picture = context.picture
       let safeTop = context.viewport.covers.top
       let y = pointer.location?.y ?? (picture.y + cursor.y * picture.height)

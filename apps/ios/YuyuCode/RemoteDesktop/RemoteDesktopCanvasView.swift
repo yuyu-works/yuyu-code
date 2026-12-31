@@ -337,7 +337,6 @@ final class RemoteDesktopCanvasUIView: UIView {
     guard next != Double(lift) else { return }
     lift = next
     stage.frame.origin.y = -lift
-    pointerInput.refresh()
   }
 
   private var container: RemoteDesktopViewport.Size {
