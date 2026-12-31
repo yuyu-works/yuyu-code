@@ -50,6 +50,13 @@ export class VideoDelivery {
     this.healthySince = undefined
   }
 
+  /** Restart picture accounting on the same transport. */
+  discard(): void {
+    this.close()
+    this.blocked = this.draining = false
+    this.negotiateUntil = this.media ? 0 : undefined
+  }
+
   close(): void {
     this.clear()
     if (this.slow) this.rate?.({ type: 'video.rate' })

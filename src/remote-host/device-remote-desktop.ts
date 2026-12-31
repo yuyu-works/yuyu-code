@@ -462,7 +462,7 @@ export function bridgeRemoteDesktopDataLane(
       const pendingFromMain: Uint8Array[] = []
       let lastReportedBucket = 0
       const reportBackpressure = (): void => {
-        if (!request.bufferedBytes || (media && ended)) return
+        if (!request.bufferedBytes || ended) return
         const bufferedBytes = media?.onMedia ? 0 : request.bufferedBytes()
         const bucket = bufferedBytes === 0 ? 0 : Math.floor(bufferedBytes / 65_536) + 1
         if (bucket !== lastReportedBucket) {
@@ -562,7 +562,15 @@ export function bridgeRemoteDesktopDataLane(
           return
         }
 
-        if (msg.type === 'lane.side') {
+        if (msg.type === 'lane.discardPictures') {
+          if (!pictures || ended) return
+          pendingFromMain.length = 0
+          media?.discardPictures()
+          if (pictures.discard()) {
+            closeMedia()
+            void stream?.cancel().catch(() => {})
+          }
+        } else if (msg.type === 'lane.side') {
           if (!ended && msg.data instanceof Uint8Array) media?.sendSide(msg.data)
         } else if (msg.type === 'lane.limits') {
           limits(msg.bitrateBps, msg.fps)

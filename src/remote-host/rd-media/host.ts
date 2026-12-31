@@ -27,7 +27,7 @@ interface HostOptions {
 export class MediaHost {
   private readonly clock: MediaClock
   private readonly ticks: MediaTicks
-  private readonly packets = new VideoPackets()
+  private packets = new VideoPackets()
   private line?: MediaLine
   private sender?: MediaSender
   private closed = false
@@ -96,6 +96,13 @@ export class MediaHost {
     this.limits = limits
     this.sender?.setLimits(limits)
     this.update()
+  }
+
+  discardPictures(): void {
+    this.clearKey()
+    this.config = this.pendingConfig = undefined
+    this.packets = new VideoPackets()
+    this.sender?.discardPictures()
   }
 
   /** Feed the bytes from main before writing to rd/video. False ends a malformed stream. */

@@ -8,6 +8,7 @@ import type {
   RemoteDesktopVideoStreamDecoder,
 } from '@shared/remote-desktop'
 import type { CursorCopies, InputGate } from '@shared/remote-desktop-copies'
+import type { CaptureGate } from './capture-gate'
 import type { ControlWrites } from './control-writes'
 import type { RemoteDesktopCaller } from './host-service'
 import type { DataLaneOutputSink } from './lane-port'
@@ -28,6 +29,7 @@ export interface ViewerRecord {
   readonly tookControl: boolean
   readonly portEntry: ClientPortEntry | null
   readonly pluginStreams: RemoteDesktopPluginViewerStreams
+  capture?: CaptureGate
   readonly videoDecoder: RemoteDesktopVideoStreamDecoder
   mode: RemoteDesktopMode
   quality: RemoteDesktopQuality
