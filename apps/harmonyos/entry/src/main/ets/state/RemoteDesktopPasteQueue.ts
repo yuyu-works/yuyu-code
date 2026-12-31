@@ -7,15 +7,11 @@ const READ_TIMEOUT_MS = 10_000;
 // Per axis, as accepted by sanitizeRemoteDesktopInputEvent.
 const MAX_DELTA = 10_000;
 
-interface PendingRead {
-  change: number;
-  held: Promise<DesktopPaste | undefined>;
-}
-
 interface WaitingPaste {
   kind: 'paste';
   platform: string;
   held: Promise<DesktopPaste | undefined>;
+  image: () => boolean;
   target: number;
   revision: number;
 }
@@ -29,7 +25,6 @@ function delta(total: number): number {
 // A paste and the input that follows it share one order, even across a second tap.
 export class RemoteDesktopPasteQueue {
   private waiting: WaitingInput[] = [];
-  private pending?: PendingRead;
   private readonly reads = new Set<() => void>();
   // Each unsent down reserves a slot for its up, even if other input fills the queue.
   private readonly downs = new Map<string, RemoteDesktopInputEvent>();
@@ -39,20 +34,16 @@ export class RemoteDesktopPasteQueue {
   }
 
   paste(platform: string, share: boolean, read: DesktopPasteReader, failed: () => void,
-    target = 0, revision = 0, change?: number): void {
+    target = 0, revision = 0): void {
     if (this.room() < 1) return;
-    // Do not spend another grant on the same pending copy. A second text
-    // paste still has a position in the input order, an image is sent once.
-    if (change !== undefined && this.pending?.change === change) {
-      const held = this.pending.held.then(data => data?.text ? data : undefined);
-      this.waiting.push({ kind: 'paste', platform, held, target, revision });
-      return;
-    }
+    // Every gesture has its own short-lived system grant, even for the same copy.
+    let image = false;
     const held = new Promise<DesktopPaste | undefined>(resolve => {
       const cancel = (): void => finish(undefined);
       const finish = (data?: DesktopPaste, failure = false): void => {
         if (!this.reads.delete(cancel)) return;
         clearTimeout(timer);
+        image = share && !!data?.shareable && !data.text && !!data.image;
         resolve(data && !share ? { text: data.text, shareable: false } : data);
         if (failure) failed();
       };
@@ -65,16 +56,16 @@ export class RemoteDesktopPasteQueue {
         fail();
       }
     });
-    if (change !== undefined) {
-      this.pending = { change, held };
-      void held.then(() => { if (this.pending?.held === held) this.pending = undefined; });
-    }
-    this.waiting.push({ kind: 'paste', platform, held, target, revision });
+    this.waiting.push({ kind: 'paste', platform, held, target, revision, image: () => image });
   }
 
-  // Sending the earlier text clears image state locally. Keep later taps in
-  // this queue valid without reviving reads retired by a remote change.
-  afterText(previous: number, revision: number): void {
+  get hasImage(): boolean {
+    return this.waiting.some(item => item.kind === 'paste' && item.image());
+  }
+
+  // A local paste advances the transfer ID without retiring later taps.
+  // A remote clipboard change or a cancellation still invalidates them.
+  advance(previous: number, revision: number): void {
     for (const item of this.waiting) {
       if (item.kind === 'paste' && item.revision === previous) item.revision = revision;
     }

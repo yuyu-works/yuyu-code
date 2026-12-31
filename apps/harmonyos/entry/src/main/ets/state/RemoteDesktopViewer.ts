@@ -1236,17 +1236,14 @@ export class RemoteDesktopViewer {
 
   // Start the read in the button tap, even if another paste still has parts to send.
   paste(platform: string, read: DesktopPasteReader): void {
-    // A second system read must not hold later input behind the last fragment.
     if (!this.canInput()) return;
-    const change = this.state.canPasteImage ? this.output.clipboardChange?.() : undefined;
-    if (this.state.canPasteImage && this.images.repeat(change)) return;
     this.previousDisplayRead?.clear();
     this.previousDisplayRead = undefined;
     const queue = this.pasting ?? new RemoteDesktopPasteQueue();
     // An unlock during the system read must not put a login paste on the computer's clipboard.
     const share = this.canShareClipboard();
     queue.paste(platform, share, read, () => this.output.clipboardNotice('readFailed'),
-      this.images.target, this.state.imageWritable ? this.images.revision : -1, change);
+      this.images.target, this.state.imageWritable ? this.images.revision : -1);
     if (this.pasting) return;
     this.pasting = queue;
     this.send(this.drainPaste(queue));
@@ -1254,31 +1251,36 @@ export class RemoteDesktopViewer {
 
   private async drainPaste(queue: RemoteDesktopPasteQueue): Promise<void> {
     const current = (): boolean => this.pasting === queue && this.canInput();
+    const live = (): boolean => current() || this.previousDisplayRead === queue;
     try {
-      while (current()) {
+      while (live()) {
         const next = queue.next();
         if (!next) break;
         if (next.kind !== 'paste') {
-          await this.writeInput(next);
+          if (current()) await this.writeInput(next);
           continue;
         }
         const data = await next.held;
-        if (!data) continue;
-        if (!current() && (this.previousDisplayRead !== queue || !this.images.enabled ||
-            data.text || !data.image || !data.shareable || data.keyboardDenied)) continue;
-        if (data.keyboardDenied) {
-          const change = this.output.clipboardChange?.();
-          if (change !== undefined && (change === this.remoteCopy || this.images.shared(change))) {
-            await this.writeInput(toolbarMacro(next.platform, 'KeyV'));
-          } else this.output.clipboardNotice('pasteButton');
-        } else if (!data.text && data.image && data.shareable) {
+        if (!data || !live()) continue;
+        if (!data.text && data.image && data.shareable) {
+          if (queue.hasImage) continue;
           if (this.supportsImages && (next.revision < 0 || !this.images.enabled)) {
             this.output.clipboardNotice('imageFailed');
             continue;
           }
+          const previous = this.images.revision;
           this.images.paste(data.change, data.image, next.target, next.revision,
             () => this.send(this.writeInput(toolbarMacro(next.platform, 'KeyV'))));
-        } else await this.sendPaste(next.platform, data, current);
+          queue.advance(previous, this.images.revision);
+        } else if (current() && data.keyboardDenied) {
+          if (next.target !== this.images.target) continue;
+          const change = this.output.clipboardChange?.();
+          if (change !== undefined && (change === this.remoteCopy || this.images.shared(change))) {
+            await this.writeInput(toolbarMacro(next.platform, 'KeyV'));
+          } else this.output.clipboardNotice('pasteButton');
+        } else if (current() && (!this.supportsImages || this.images.focused(next.target))) {
+          await this.sendPaste(next.platform, data, current);
+        }
       }
     } finally {
       if (this.pasting === queue) this.cancelPaste();
@@ -1304,7 +1306,7 @@ export class RemoteDesktopViewer {
     } else if (session) {
       const previous = this.images.revision;
       this.resetClipboard();
-      this.pasting?.afterText(previous, this.images.revision);
+      this.pasting?.advance(previous, this.images.revision);
       const revision = this.clipboardRevision;
       for (const part of paste) {
         if (!current()) return;
@@ -1342,7 +1344,10 @@ export class RemoteDesktopViewer {
       if (held) this.send(this.writeInput(event));
       // A key repeat can also have a down waiting behind the paste.
       this.pasting?.input(event);
-    } else if (this.pasting) this.pasting.input(event);
+      return;
+    }
+    // A repeat read of an in-flight image must not hold a click behind its last fragment.
+    if (this.pasting && !this.images.sendingCurrentCopy) this.pasting.input(event);
     else this.send(this.writeInput(event));
   }
 

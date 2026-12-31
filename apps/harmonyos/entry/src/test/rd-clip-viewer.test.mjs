@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { crc32 } from 'node:zlib';
 import { setImmediate } from 'node:timers/promises';
 import {
   ClientDataLane, DATA_LANE_FEATURE, REMOTE_DESKTOP_REPLACES, RemoteDesktopControlDecoder,
-  StreamMux, encodeRemoteDesktopControlMessage, encodeRemoteDesktopVideoFrame,
+  StreamMux, encodeRemoteDesktopControlMessage, encodeRemoteDesktopVideoFrame, harmonyKeyCodeToW3C,
 } from '@yuyu/kit';
 import {
   CANCEL, CONTENT, HEADER, OFFER, PART, WANT, ClipDecoder, clipFrame,
@@ -622,14 +623,14 @@ test('a repeated paste never holds a click, key or text behind the last image fr
     const [input] = f.messages('input');
     const [last] = f.frames(CONTENT);
     assert.ok(input && last && f.log.indexOf(input) < f.log.indexOf(last));
-    assert.equal(reads, 0);
+    assert.equal(reads, 1);
     assert.deepEqual(input.event, event);
     assert.equal(f.frames(OFFER).length, 1);
     f.viewer.close('paused');
   }
 });
 
-test('one outstanding board read for a repeated image, a newer copy can replace it', async t => {
+test('each tap reads the board, repeated images share one offer until a new copy replaces it', async t => {
   const f = await desktop(t);
   let reads = 0, version = 12;
   f.change = version;
@@ -637,15 +638,17 @@ test('one outstanding board read for a repeated image, a newer copy can replace 
   const repeat = () => f.viewer.paste('darwin', async () => { reads++; await gate.promise; return local(version); });
   repeat();
   repeat();
-  assert.equal(reads, 1);
+  assert.equal(reads, 2);
   gate.resolve();
   await setImmediate();
   repeat();
-  assert.equal(reads, 1);
+  assert.equal(reads, 3);
+  await setImmediate();
+  assert.equal(f.frames(OFFER).length, 1);
   f.change = ++version;
   repeat();
   await setImmediate();
-  assert.equal(reads, 2);
+  assert.equal(reads, 4);
   assert.equal(f.frames(OFFER).length, 2);
   assert.equal(f.frames(CANCEL)[0].id, f.frames(OFFER)[0].id);
 });
@@ -919,7 +922,7 @@ test('a new copy starts its own read at 150 ms and the peer receives A, B, here 
   }
 });
 
-test('two presses of a pending text copy preserve both pastes with one board read', async t => {
+test('two presses of a pending text copy preserve both pastes with independent board reads', async t => {
   const f = await desktop(t, { change: 7 });
   const gate = Promise.withResolvers();
   let reads = 0;
@@ -928,7 +931,7 @@ test('two presses of a pending text copy preserve both pastes with one board rea
   paste();
   gate.resolve();
   await setImmediate();
-  assert.equal(reads, 1);
+  assert.equal(reads, 2);
   assert.deepEqual(f.messages('clipboard').map(m => m.text), ['same']);
   assert.deepEqual(f.messages('input').map(m => m.event.code), ['KeyV']);
 });
@@ -948,7 +951,7 @@ test('an image copied during an earlier read supersedes the old picture but foll
     paste();
     gate.resolve();
     await setImmediate();
-    assert.equal(reads, 2);
+    assert.equal(reads, 3);
     assert.deepEqual(f.messages('clipboard').map(m => m.text), first ? [first] : []);
     assert.equal(f.frames(OFFER).length, 1, first);
     assert.equal(f.frames(OFFER)[0].paste, true);
@@ -1044,23 +1047,52 @@ test('all alternate records share one 300 ms budget and timely text still wins',
 
 // Bind the real page callbacks to the viewer above and let ArkUI's blur and
 // foreground watchers run through the same release path as on the device.
-function focusActions(f) {
+function focusActions(f, getData) {
   let props;
+  const board = { getChangeCount: () => f.change, getData };
+  const pasteboard = { getSystemPasteboard: () => board, ShareOption: { CROSSDEVICE: 2 },
+    MIMETYPE_TEXT_PLAIN: 'text/plain' };
+  const decoded = [];
+  const { desktopPaste } = load('state/DesktopPasteboard.ets', {
+    pasteboard, readDesktopImage(data, current) {
+      const bytes = data.bytes ?? png;
+      decoded.push(bytes.length);
+      return local(f.change, bytes).image(current);
+    },
+  });
+  const KeyType = { Down: 0, Up: 1 };
+  const { RemoteDesktopPanel } = load('components/RemoteDesktopPanel.ets', {
+    pasteboard, desktopPaste, PasteButtonOnClickResult: { SUCCESS: 1 },
+    ...load('yuyu/RemoteDesktopStrings.ets'), showAppToast: text => f.notices.push(text),
+  });
+  const panel = Object.assign(Object.create(RemoteDesktopPanel.struct.prototype), {
+    open: true, live: true, control: true, language: 'en', canPasteImage: f.state.canPasteImage,
+    onPaste: read => f.viewer.paste('darwin', read),
+  });
   const { DesktopStage } = load('pages/RemoteDesktopPage.ets', {
-    toolbarIsMac, overlaps: () => false, RemoteDesktopCanvas: values => { props = values; },
+    toolbarIsMac, harmonyKeyCodeToW3C, KeyType, desktopPaste, overlaps: () => false, RemoteDesktopCanvas: values => { props = values; },
   });
   const stage = Object.assign(Object.create(DesktopStage.struct.prototype), {
     viewer: f.viewer, info: f.state, visible: true, foreground: true, inactive: false,
-    security: { locked: false }, preview: null, plan: {}, sticky: { clearAll() {} },
+    security: { locked: false }, preview: null, plan: {}, sticky: { clearAll() {}, attach: () => false },
     store: { hostById: () => ({ platform: 'darwin' }) }, buttons: () => false,
     Notices() {}, latencyWords: () => '', videoSize: { width: 320, height: 240 },
   });
   textOn(stage);
-  const { RemoteDesktopCanvas } = load('components/RemoteDesktopCanvas.ets', { ...pointer, RemoteDesktopGestures });
+  const { RemoteDesktopCanvas } = load('components/RemoteDesktopCanvas.ets', { ...pointer, RemoteDesktopGestures, KeyType });
   const canvas = open(RemoteDesktopCanvas, props);
-  const blur = all(canvas, 'Stack')[0].onBlur[0];
+  const controls = all(canvas, 'Stack')[0];
+  canvas.gestures.layout(320, 240, 320, 240);
+  const hardware = (keyCode, type, metaKey = 0) => controls.onKeyEvent[0]({ keyCode, type, metaKey });
   return {
-    blur,
+    decoded, blur: controls.onBlur[0],
+    tap: () => panel.pasteResult(1),
+    shortcut() {
+      assert.equal(hardware(2038, KeyType.Down, 1), true);
+      hardware(2038, KeyType.Up, 1);
+    },
+    key: down => hardware(2017, down ? KeyType.Down : KeyType.Up),
+    mouse: action => controls.onMouse[0]({ action: 'MouseAction.' + action, x: 160, y: 120, button: 'MouseButton.Left' }),
     inactive() {
       stage.inactive = true;
       stage.checkVisibility();
@@ -1161,4 +1193,138 @@ test('going to background retires an image instead of offering it again', async 
   assert.equal(f.messages('clipboard.target').length, 1);
   assert.equal(f.frames(OFFER).length, 1);
   assert.equal(f.clip.closed, true);
+});
+
+for (const outcome of ['denied', 'image']) {
+  test('reusing a shared image checks the target after a delayed ' + outcome + ' read', async t => {
+    clock(t);
+    for (const action of ['none', 'move', 'blur', 'inactive']) {
+      const f = await desktop(t, { pluginVersion: '1.2.0', change: 4 });
+      f.change = 7;
+      await f.paste(local(7));
+      const [frame] = f.frames(OFFER);
+      await f.write(clipFrame(WANT, frame.id));
+      await tick(t, 350);
+      await f.receipt(frame.id);
+      const gate = Promise.withResolvers();
+      const ui = focusActions(f, () => gate.promise);
+      ui.shortcut();
+      await tick(t, 20);
+      if (action === 'move') ui.mouse('Move');
+      const lost = action === 'blur' || action === 'inactive';
+      if (lost) ui[action]();
+      await tick(t, 25);
+      if (outcome === 'denied') gate.reject(Error('denied'));
+      else gate.resolve(copyData(''));
+      await setImmediate();
+      assert.equal(f.messages('input.releaseAll').length, lost ? 1 : 0);
+      const keys = f.messages('input').map(m => m.event).filter(e => e.kind === 'key');
+      assert.deepEqual(keys.map(e => e.code), lost ? [] : ['KeyV'], action);
+      assert.equal(f.frames(OFFER).length, 1);
+      assert.deepEqual(ui.decoded, []);
+      f.viewer.close('paused');
+    }
+  });
+}
+
+for (const first of ['denied', 'timeout', 'keyboard', 'text']) {
+  test('each gesture reads the same version even with a pending first ' + first, async t => {
+    clock(t);
+    for (const capabilities of first === 'keyboard' ? [['clipboard.image']] : [[], ['clipboard.image']]) {
+      const f = await desktop(t, { capabilities, change: 4 });
+      f.change = 7;
+      const gate = Promise.withResolvers();
+      let reads = 0;
+      const ui = focusActions(f, async () => ++reads === 1 ? gate.promise : copyData('same'));
+      if (first === 'keyboard') ui.shortcut();
+      else ui.tap();
+      await tick(t, 200);
+      f.viewer.input(key);
+      ui.tap();
+      f.viewer.input(typing);
+      const granted = reads;
+      await tick(t, 80);
+      if (first === 'timeout') await tick(t, 9720);
+      if (first === 'text' || first === 'timeout') gate.resolve(copyData('same'));
+      else gate.reject(Error('unavailable'));
+      await setImmediate();
+      const order = f.log.filter(m => m.type === 'clipboard' || m.type === 'input')
+        .map(m => m.text ?? m.event.code ?? m.event.text);
+      assert.deepEqual(order, first === 'text' ? ['same', 'Enter', 'KeyV', 'here'] : ['Enter', 'same', 'here']);
+      assert.equal(granted, 2);
+      assert.deepEqual(f.frames(OFFER), []);
+      f.viewer.close('paused');
+    }
+  });
+}
+
+// Insert a valid tEXt chunk before IEND, so the two offered PNGs differ on the wire.
+function largerPng() {
+  const chunk = Buffer.alloc(11723 - png.length, 65);
+  chunk.writeUInt32BE(chunk.length - 12);
+  chunk.write('tEXtnote\0', 4);
+  chunk.writeUInt32BE(crc32(chunk.subarray(4, -4)), chunk.length - 4);
+  return Buffer.concat([png.subarray(0, -12), chunk, png.subarray(-12)]);
+}
+
+for (const end of ['new', 'same', 'blur', 'switch', 'text']) {
+  test('only the newest queued image after a slow text reaches the peer with ' + end, async t => {
+    clock(t);
+    const f = await desktop(t, { change: 7 });
+    const gate = Promise.withResolvers(), reads = [], large = largerPng();
+    const lost = end === 'blur' || end === 'switch';
+    if (end === 'switch') await f.send({ type: 'displays.changed', activeDisplayIndex: 0,
+      displays: [{ index: 0, id: 11 }, { index: 1, id: 12 }] });
+    const ui = focusActions(f, async () => {
+      reads.push(f.change);
+      if (f.change === 7) return gate.promise;
+      if (end === 'text' && f.change === 9) return copyData('last');
+      return { ...copyData(''), bytes: f.change === 8 ? png : large };
+    });
+    ui.tap();
+    await tick(t, 800);
+    f.change = 8;
+    ui.tap();
+    await tick(t, 600);
+    if (end !== 'same') f.change = 9;
+    ui.tap();
+    await tick(t, 180);
+    if (end === 'blur') ui.blur();
+    if (end === 'switch') f.viewer.selectDisplay(1);
+    assert.deepEqual(reads, [7, 8, f.change]);
+    assert.deepEqual(ui.decoded, []);
+    gate.resolve(copyData('first'));
+    await setImmediate();
+    const words = f.messages('clipboard').map(m => m.text);
+    assert.deepEqual(words, end === 'text' ? ['first', 'last'] : lost ? [] : ['first']);
+    if (end === 'text') {
+      assert.deepEqual(f.frames(OFFER), []);
+      return;
+    }
+    const expected = end === 'same' ? png : large;
+    assert.deepEqual(ui.decoded, [expected.length]);
+    const [frame] = f.frames(OFFER);
+    assert.equal(frame.paste, !lost);
+    await f.write(clipFrame(WANT, frame.id));
+    for (let n = 0; n < 3; n++) await tick(t, 10);
+    assert.deepEqual(Buffer.concat(f.frames(CONTENT).map(x => x.data)), Buffer.from(expected));
+    await f.receipt(frame.id, frame.paste ? 'pasted' : 'stored');
+    assert.equal(f.frames(OFFER).length, 1);
+  });
+}
+
+test('a later image read can replace an earlier offer but cannot revive a cancelled queue', async t => {
+  for (const cancel of [false, true]) {
+    const f = await desktop(t);
+    const a = Promise.withResolvers(), b = Promise.withResolvers();
+    f.viewer.paste('darwin', () => a.promise);
+    f.viewer.paste('darwin', () => b.promise);
+    if (cancel) f.viewer.cancelImage();
+    a.resolve(local(1));
+    await setImmediate();
+    b.resolve(local(2, largerPng()));
+    await setImmediate();
+    assert.deepEqual(f.frames(OFFER).map(frame => frame.value), cancel ? [] : [png.length, 11723]);
+    assert.equal(f.frames(CANCEL).length, cancel ? 0 : 1);
+  }
 });

@@ -79,7 +79,7 @@ export class DesktopClipboardImage implements DesktopClipSink {
   private both?: number;
   private offeredChange?: number;
   private generation = 0;
-  private reading = false;
+  private blurredAt = 0;
   private focus = 0;
   private unwatch?: () => void;
   private unchanged?: () => boolean;
@@ -108,15 +108,16 @@ export class DesktopClipboardImage implements DesktopClipSink {
 
   shared(change: number): boolean { return !!change && change === this.both; }
 
-  repeat(change?: number): boolean {
-    if (!this.reading && !this.link?.sending) return false;
-    if (change !== undefined && change === this.offeredChange) return true;
-    this.cancel();
-    return false;
+  get sendingCurrentCopy(): boolean {
+    return this.offeredChange !== undefined && this.destination.change?.() === this.offeredChange;
   }
+
+  // Input queued behind a text paste must not invalidate that text. A blur does.
+  focused(target: number): boolean { return target >= this.blurredAt; }
 
   blur(): void {
     this.focus++;
+    this.blurredAt = this.focus;
     this.link?.disarm();
   }
 
@@ -133,7 +134,7 @@ export class DesktopClipboardImage implements DesktopClipSink {
       (before !== undefined && this.destination.change() === before));
     imageQueue.cancel(this);
     this.generation++;
-    this.reading = false;
+    this.offeredChange = undefined;
     this.both = undefined;
     this.destination.invalidateText();
   }
@@ -198,7 +199,8 @@ export class DesktopClipboardImage implements DesktopClipSink {
   paste(change: number | undefined, read: DesktopImageRead, target: number, revision: number,
     shortcut: () => void): void {
     const link = this.link;
-    if (!link || !this.active() || this.reading || link.sending || revision !== this.generation) return;
+    if (!link || !this.active() || revision !== this.generation) return;
+    if (change !== undefined && change === this.offeredChange) return;
     if (change && change === this.both) {
       if (target === this.focus) shortcut();
       return;
@@ -209,7 +211,6 @@ export class DesktopClipboardImage implements DesktopClipSink {
     const id = this.generation;
     const current = (): boolean => id === this.generation && this.active();
     this.offeredChange = change;
-    this.reading = true;
     this.progress(0);
     const failed = (): void => {
       if (!current()) return;
@@ -220,7 +221,6 @@ export class DesktopClipboardImage implements DesktopClipSink {
       if (!current()) return;
       const image = await read(current);
       if (!current()) return;
-      this.reading = false;
       if (image === 'large') { this.cancel(); this.large(); return; }
       if (!image) { failed(); return; }
       if (link.offer(image.bytes, true, () => target === this.focus) === undefined) this.cancel();
@@ -231,7 +231,6 @@ export class DesktopClipboardImage implements DesktopClipSink {
 
   cancel(): void {
     this.generation++;
-    this.reading = false;
     this.link?.cancel();
     this.progress(null);
   }
