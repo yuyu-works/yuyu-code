@@ -690,3 +690,15 @@ private func makeSkill(id: String, name: String) -> MarketSkill {
   }
   #expect(channel.recorded.map(\.method) == ["settings.update", "settings.get"])
 }
+
+@Test func expiredSkillEditStopsBeforeReadingLegacySettings() async {
+  let channel = MarketplaceEditChannel { _, _ in
+    throw HostRequestError(code: "invalid_params", message: #"Unknown setting "marketplace.skillsEdit""#)
+  }
+  await #expect(throws: CancellationError.self) {
+    try await HostClient(channel: channel).editMarketSkills(remove: ["old"]) {
+      channel.recorded.isEmpty
+    }
+  }
+  #expect(channel.recorded.map(\.method) == ["settings.update"])
+}

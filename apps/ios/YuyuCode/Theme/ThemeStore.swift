@@ -248,14 +248,15 @@ final class ThemeStore {
   }
 
   /// Fetches installed themes from `host`, updates the offline disk cache, and syncs active assets.
-  func refresh(from host: HostModel?) async {
+  func refresh(from host: HostModel?, isCurrent: () -> Bool = { true }) async {
     guard let host, host.state.isConnected else { return }
     loadingThemes = true
     defer { loadingThemes = false }
     do {
       let result = try await host.client.hostThemes()
+      guard isCurrent() else { return }
       applyHostThemes(result, hostId: host.id, hostName: host.displayName)
-      await fetchMissingAssetsForActiveTheme(from: host)
+      await fetchMissingAssetsForActiveTheme(from: host, isCurrent: isCurrent)
     } catch {
       // Older hosts without `themes.get` keep the local offline cache intact.
     }
@@ -302,14 +303,18 @@ final class ThemeStore {
     listingId: String,
     on host: HostModel,
     update: Bool = false,
-    use: Bool = true
+    use: Bool = true,
+    isCurrent: () -> Bool = { true }
   ) async throws -> ThemeInstallResponse {
+    guard isCurrent() else { throw CancellationError() }
     installingListingId = listingId
     defer { installingListingId = nil }
     let response = try await host.client.installMarketplaceTheme(
       listingId: listingId, update: update, use: use)
+    guard isCurrent() else { throw CancellationError() }
     if response.status == "installed", let installedId = response.id {
-      await refresh(from: host)
+      await refresh(from: host, isCurrent: isCurrent)
+      guard isCurrent() else { throw CancellationError() }
       if use || response.show == true || selectedId == installedId {
         select(id: installedId, host: host, crossFade: true)
       }
@@ -508,19 +513,19 @@ final class ThemeStore {
     }
   }
 
-  private func fetchMissingAssetsForActiveTheme(from host: HostModel) async {
+  private func fetchMissingAssetsForActiveTheme(from host: HostModel, isCurrent: () -> Bool = { true }) async {
     guard host.state.isConnected, let active = activeInstalledTheme else { return }
     let needed = active.theme.applicableAssetPaths
     guard !needed.isEmpty else { return }
 
     var downloadedAny = false
     for assetPath in needed {
-      guard !Task.isCancelled else { return }
+      guard !Task.isCancelled, isCurrent() else { return }
       if cache.assetURL(themeId: active.id, relativePath: assetPath) != nil { continue }
       guard let classified = YuyuThemePath.classifyAsset(assetPath) else { continue }
       do {
         guard let response = try await host.client.themeAsset(id: active.id, asset: assetPath),
-          let data = response.decodedData,
+          isCurrent(), let data = response.decodedData,
           data.count <= YuyuThemePath.maxBytes(for: classified.kind),
           YuyuThemePath.validAssetMagic(kind: classified.kind, ext: classified.ext, data: data)
         else { continue }
@@ -532,7 +537,7 @@ final class ThemeStore {
       }
     }
 
-    if downloadedAny, selectedId == active.id {
+    if isCurrent(), downloadedAny, selectedId == active.id {
       applyCurrentSelection(crossFade: false)
     }
   }

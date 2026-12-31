@@ -116,9 +116,12 @@ extension MarketplaceModel {
     await loadCommunityInstalled(refresh: true)
   }
 
-  func loadCommunityInstalled(refresh: Bool = false) async {
+  func loadCommunityInstalled(refresh: Bool = false, batch: MarketFleet.Batch? = nil) async {
+    guard batch?.current != false else { return }
     let revision = accountRevision
-    if let read = try? await host.client.communityInstalled(refresh: refresh), revision == accountRevision {
+    if let read = try? await host.client.communityInstalled(refresh: refresh), revision == accountRevision,
+      batch?.current != false
+    {
       communityInstalled = read
     }
   }
@@ -422,7 +425,10 @@ extension MarketplaceModel {
 
   /// A skill from a listing at the listing's version, keeping its agents and switch.
   @discardableResult
-  func updateCommunitySkill(_ kept: MarketSkill, announce: Bool = true) async -> MarketUpdateOutcome {
+  func updateCommunitySkill(
+    _ kept: MarketSkill, announce: Bool = true, batch: MarketFleet.Batch? = nil
+  ) async -> MarketUpdateOutcome {
+    guard batch?.current != false else { return .failed }
     guard let listing = CommunityIds.listing(of: kept.id), !busy.contains("community:\(listing)") else {
       return .noUpdate
     }
@@ -430,17 +436,23 @@ extension MarketplaceModel {
     defer { busy.remove("community:\(listing)") }
     do {
       let skill = try await host.client.addSkill(.kettu(id: listing))
+      guard batch?.current != false else { return .failed }
       let result = MarketUpdateOutcome.forSkillUpdate(beforeVersion: kept.version, afterVersion: skill.version)
       try await editSkillsByID(
+        batch: batch,
         put: { skills in
           guard let current = skills.first(where: { $0.id == kept.id }) else { return [] }
           var updated = skill
           updated.agents = current.agents
           updated.on = current.on
+          if batch != nil {
+            updated.displayName = current.displayName
+            updated.projects = current.projects
+          }
           return [updated]
         }, remove: skill.id == kept.id ? [] : [kept.id])
-      await loadCommunityInstalled(refresh: true)
-      if announce {
+      await loadCommunityInstalled(refresh: true, batch: batch)
+      if announce, batch?.current != false {
         if result == .updated {
           show(String(localized: "\(MarketText.title(skill.name)) updated to \(skill.version ?? "")."))
         } else {
@@ -449,7 +461,7 @@ extension MarketplaceModel {
       }
       return result
     } catch {
-      if announce {
+      if announce, batch?.current != false {
         show(
           String(localized: "Couldn't update \(MarketText.title(kept.name)): \(error.localizedDescription)"),
           ok: false)
@@ -461,18 +473,20 @@ extension MarketplaceModel {
   /// 将社区 Workflow 安装到宿主库，支持一步安装并批准（兼容旧宿主回退）。
   @discardableResult
   func addCommunityWorkflow(
-    _ listingId: String, name: String, update: Bool = false, approve: Bool = false, announce: Bool = true
+    _ listingId: String, name: String, update: Bool = false, approve: Bool = false, announce: Bool = true,
+    batch: MarketFleet.Batch? = nil
   ) async -> WorkflowEntry? {
     let key = "community:\(listingId)"
-    guard !busy.contains(key) else { return nil }
+    guard batch?.current != false, !busy.contains(key) else { return nil }
     busy.insert(key)
     defer { busy.remove(key) }
     do {
       let shouldApprove = approve && !update
       let entry = try await host.client.addCommunityWorkflow(listingId, approve: shouldApprove ? true : nil)
+      guard batch?.current != false else { return nil }
       WorkflowLibrary.of(host).keep(entry)
-      await loadCommunityInstalled(refresh: true)
-      if announce {
+      await loadCommunityInstalled(refresh: true, batch: batch)
+      if announce, batch?.current != false {
         if update, let staged = entry.pending {
           let version = staged.version ?? ""
           if !version.isEmpty {
@@ -493,7 +507,7 @@ extension MarketplaceModel {
       }
       return entry
     } catch {
-      if announce {
+      if announce, batch?.current != false {
         show(
           update
             ? String(localized: "Couldn't update \(name): \(error.localizedDescription)")

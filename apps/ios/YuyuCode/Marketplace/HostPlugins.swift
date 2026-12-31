@@ -24,6 +24,11 @@ final class HostPlugins {
   @ObservationIgnored private var followers = 0
   @ObservationIgnored private var following: Task<Void, Never>?
 
+  // Order full lists by request, and remember only edits that can race a pending list.
+  @ObservationIgnored private var lastRead = 0
+  @ObservationIgnored private var appliedRead = 0
+  @ObservationIgnored private var editedDuringRead: [String: Int] = [:]
+
   private static var all: [String: HostPlugins] = [:]
 
   /// The host's plugins, the same for every screen.
@@ -99,23 +104,26 @@ final class HostPlugins {
     }
   }
 
-  func load() async {
+  func load(batch: MarketFleet.Batch? = nil) async {
     guard host.state.isConnected else { return }
+    lastRead += 1
+    let readID = lastRead
     let client = host.client
     async let list = Self.attempt { try await client.plugins() }
     async let sources = Self.attempt { try await client.pluginRefs() }
     async let slash = Self.attempt { try await client.kettuCommands() }
     async let named = Self.attempt { try await client.kettuRoles() }
     let (read, foundSources, foundSlash, foundNamed) = await (list, sources, slash, named)
+    guard batch?.current != false, readID > appliedRead else { return }
     switch read {
     case .success(let plugins):
-      installed = plugins
+      applyList(plugins, readID: readID)
       supported = true
       error = nil
     case .failure(let failure):
       if (failure as? HostRequestError)?.unknownMethod == true {
         supported = false
-        installed = []
+        applyList([], readID: readID)
         error = nil
       } else {
         error = failure.localizedDescription
@@ -126,6 +134,18 @@ final class HostPlugins {
     commands = (try? foundSlash.get()) ?? []
     roles = (try? foundNamed.get()) ?? []
     loaded = true
+  }
+
+  private func applyList(_ plugins: [InstalledYuyuPlugin], readID: Int) {
+    appliedRead = readID
+    editedDuringRead = editedDuringRead.filter { $0.value >= readID }
+    guard !editedDuringRead.isEmpty else {
+      installed = plugins
+      return
+    }
+    let ids = Set(plugins.map(\.id))
+    installed = plugins.compactMap { editedDuringRead[$0.id] == nil ? $0 : plugin($0.id) }
+      + installed.filter { editedDuringRead[$0.id] != nil && !ids.contains($0.id) }
   }
 
   private nonisolated static func attempt<T: Sendable>(_ body: @Sendable () async throws -> T) async -> Result<
@@ -142,6 +162,7 @@ final class HostPlugins {
 
   /// Takes the host's answer to a change at once, before its event comes.
   func keep(_ plugin: InstalledYuyuPlugin) {
+    if lastRead > appliedRead { editedDuringRead[plugin.id] = lastRead }
     if let index = installed.firstIndex(where: { $0.id == plugin.id }) {
       installed[index] = plugin
     } else {
@@ -149,5 +170,8 @@ final class HostPlugins {
     }
   }
 
-  func drop(_ id: String) { installed.removeAll { $0.id == id } }
+  func drop(_ id: String) {
+    if lastRead > appliedRead { editedDuringRead[id] = lastRead }
+    installed.removeAll { $0.id == id }
+  }
 }
