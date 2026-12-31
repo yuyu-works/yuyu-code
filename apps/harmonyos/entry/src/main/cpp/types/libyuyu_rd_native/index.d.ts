@@ -1,3 +1,11 @@
+import type { NodeContent } from '@kit.ArkUI';
+
+/** Coasting begin (1), update (2) and end (3). Deltas are in physical pixels. */
+export function watchDesktopCoast(
+  slot: NodeContent,
+  callback: (phase: number, dx: number, dy: number) => void,
+): () => void;
+
 export interface DecoderStatus {
   depth: number;
   width: number;

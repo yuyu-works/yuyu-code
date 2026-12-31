@@ -1,3 +1,4 @@
+#include "DesktopCoast.h"
 #include "OpusDecoder.h"
 #include "Peer.h"
 #include "VideoDecoder.h"
@@ -162,6 +163,7 @@ napi_value Init(napi_env env, napi_value exports)
         {"createPeer", nullptr, CreatePeer, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"supportsOpus", nullptr, SupportsOpus, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"createOpusDecoder", nullptr, CreateOpusDecoder, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"watchDesktopCoast", nullptr, WatchDesktopCoast, nullptr, nullptr, nullptr, napi_default, nullptr},
     };
     napi_define_properties(env, exports, std::size(methods), methods);
     return exports;

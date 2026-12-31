@@ -2,18 +2,20 @@ import { connection } from '@kit.NetworkKit';
 import { call, observer } from '@kit.TelephonyKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
+import { DEFAULT_RESTART_TIMEOUT_MS, harmonyKeyCodeToW3C, trackerIsRestartTimedOut } from '@yuyu/kit';
 import { pasteboard, systemDateTime } from '@kit.BasicServicesKit';
 import { localizedRegionName, sameRdNode, hostMessage, hostMessageText, REMOTE_DESKTOP_PLUGIN_ID, RemoteDesktopStickyModifiers, yuyuShownName } from '@yuyu/kit';
 import type {
   DesktopMediaEvent, DesktopMediaPeer, DesktopAudioError, DesktopEnd, DesktopEvent, InstalledYuyuPlugin, RemoteDesktopInputEvent, RemoteDesktopMouseButton, RemoteDesktopQuality,
-  RdNode, RelayPreference, RemoteDesktopVideoPacket, ViewerNetwork,
+  RdNode, RelayPreference, RemoteDesktopModifier, RemoteDesktopVideoPacket, ViewerNetwork,
 } from '@yuyu/kit';
 import { RemoteDesktopCanvas } from '../components/RemoteDesktopCanvas';
 import { desktopHaptic, RemoteDesktopControls } from '../components/RemoteDesktopControls';
 import { RemoteDesktopKeyRow } from '../components/RemoteDesktopKeyRow';
 import { DesktopFact, DesktopNodeRow, RemoteDesktopPanel } from '../components/RemoteDesktopPanel';
 import { RemoteDesktopVideoController } from '../components/RemoteDesktopVideoSurface';
-import { showAppToast } from '../components/ToastOverlay';
+import { dismissAppToast, showAppToast } from '../components/ToastOverlay';
+import { desktopChange, desktopPaste, desktopWriteImage, watchDesktopClipboard } from '../state/DesktopPasteboard';
 import { TurnDots } from '../components/TurnDots';
 import { VoiceRecordingBar } from '../components/VoiceRecordingBar';
 import { YuyuIcon } from '../components/YuyuIcon';
@@ -28,12 +30,15 @@ import {
 import type { AppStore } from '../state/AppStore';
 import { backSteps } from '../state/BackSteps';
 import { createMediaPeer } from '../state/LibDataChannelPeerSystem';
+import { DesktopMouseDevices } from '../state/DesktopMouseDevices';
 import { DesktopSound } from '../state/DesktopSound';
+import { sessionStrings } from '../theme/SessionStrings';
 import { hasPhoneScreen, readOrientation, writeOrientation } from '../state/MainWindow';
 import { emptyRelaySnapshot, relayRegions, RelayRegionSnapshot, RELAY_REGION_STATE_KEY } from '../state/RelayRegionStore';
-import type { RemoteDesktopGestures } from '../state/RemoteDesktopGestures';
+import type { DesktopView, RemoteDesktopGestures } from '../state/RemoteDesktopGestures';
+import { desktopKeyModifiers } from '../state/RemoteDesktopKeyboard';
 import type { DesktopCursorShape } from '../state/RemoteDesktopPointer';
-import { desktopHeight, desktopLayout, desktopNoticeBounds, overlaps } from '../state/RemoteDesktopLayout';
+import { DESKTOP_KEY_ROW, desktopHeight, desktopLayout, desktopNoticeBounds, overlaps } from '../state/RemoteDesktopLayout';
 import type { DesktopLayout, DesktopRect, DesktopSize } from '../state/RemoteDesktopLayout';
 import { RemoteDesktopOrientation, RemoteDesktopStatusBar } from '../state/RemoteDesktopOrientation';
 import { toolbarIsMac, toolbarView } from '../state/RemoteDesktopToolbarInput';
@@ -81,6 +86,19 @@ function showStatusBar(shown: boolean): void {
   }
 }
 
+// Keep just the last picture placement. Viewer IDs, permissions and input never cross a page exit.
+interface DesktopReturn {
+  scope: string;
+  until: number;
+  screen: number;
+  listed: boolean;
+  displayId?: number;
+  quality: RemoteDesktopQuality;
+  view?: DesktopView;
+}
+let lastDesktop: DesktopReturn | undefined;
+let latestVisit = 0;
+
 @Component
 export struct RemoteDesktopPage {
   @ObjectLink store: AppStore;
@@ -96,15 +114,24 @@ export struct RemoteDesktopPage {
   @State private attempt: number = 0;
   @State private phone: boolean = false;
   @State private reconnecting: boolean = false;
+  @State private waitReason: string = '';
+  private updateTimer = -1;
   // Only an explicit restart replaces the canvas.
   private choices: DesktopChoices = new DesktopChoices();
+  private visit = 0;
+  private unwatchHost?: () => void;
   private reconnect: DesktopReconnect = new DesktopReconnect(
     (): boolean => {
-      if (this.security.locked || !this.store.hostById(this.hostId) || this.choices.allowed?.() === false) {
+      const host = this.store.hostById(this.hostId);
+      if (!host && !this.store.sessionCardHostsReady) return false;
+      const scope = this.store.overviewResolutionScope(this.hostId);
+      if (this.choices.refused(host?.connectionReason) || this.security.locked || !scope ||
+        (this.choices.scope && this.choices.scope !== scope) || this.choices.allowed?.() === false) {
         this.reconnect.stop();
         return false;
       }
-      return !this.inactive && this.store.desktopReachable(this.hostId);
+      this.choices.scope = scope;
+      return !this.inactive && !this.security.authenticating && this.store.desktopReachable(this.hostId);
     },
     (): void => { this.choices.reopen?.(); },
     (active: boolean): void => { this.reconnecting = active; },
@@ -120,9 +147,54 @@ export struct RemoteDesktopPage {
 
   aboutToAppear(): void {
     this.syncOrientation();
+    this.visit = ++latestVisit;
+    this.choices.scope = this.store.overviewResolutionScope(this.hostId);
+    const saved = lastDesktop;
+    if (saved && saved.scope === this.choices.scope && systemDateTime.getUptime(systemDateTime.TimeType.STARTUP) < saved.until) {
+      this.choices.screen = saved.screen;
+      this.choices.listed = saved.listed;
+      this.choices.displayId = saved.displayId;
+      this.choices.quality = saved.quality;
+      this.choices.view = saved.view;
+    } else lastDesktop = undefined;
+    this.unwatchHost = this.store.onHostConnectionChange((id: string): void => {
+      if (id && id !== this.hostId) return;
+      this.syncReason();
+      if (!this.choices.allowed) this.reconnect.sessionConnected();
+    });
+    this.syncReason();
+  }
+
+  private syncReason(): void {
+    clearTimeout(this.updateTimer);
+    if (this.choices.refused(this.store.hostById(this.hostId)?.connectionReason)) this.reconnect.stop();
+    if (this.store.hostOnline(this.hostId)) {
+      this.waitReason = '';
+    } else if (this.waitReason === 'stopping' || this.store.hostById(this.hostId)?.connectionReason === 'stopping') {
+      // The next dial has no reason. Keep the shutdown notice until this host comes back.
+      this.waitReason = 'stopping';
+    } else {
+      const tracker = this.store.hostUpdateTrackersByHost[this.hostId];
+      const now = Date.now();
+      if (tracker?.restartSession && !trackerIsRestartTimedOut(tracker, now)) {
+        this.waitReason = 'updating';
+        this.updateTimer = setTimeout((): void => this.syncReason(),
+          tracker.restartSession.startedAt + DEFAULT_RESTART_TIMEOUT_MS - now);
+      } else this.waitReason = 'offline';
+    }
   }
 
   aboutToDisappear(): void {
+    this.unwatchHost?.();
+    clearTimeout(this.updateTimer);
+    const shown = this.choices;
+    if (this.visit === latestVisit && shown.lastRoute && shown.scope && shown.screen !== undefined &&
+      shown.scope === this.store.overviewResolutionScope(this.hostId)) {
+      lastDesktop = {
+        scope: shown.scope, until: systemDateTime.getUptime(systemDateTime.TimeType.STARTUP) + 300000,
+        screen: shown.screen, listed: shown.listed, displayId: shown.displayId, quality: shown.quality, view: shown.view,
+      };
+    }
     this.reconnect.stop();
     this.orientation.leave();
     this.statusBar.hide(false);
@@ -141,7 +213,7 @@ export struct RemoteDesktopPage {
       ForEach([this.attempt], (attempt: number) => {
         DesktopStage({
           store: this.store, hostId: this.hostId, language: this.language, palette: this.palette,
-          reconnecting: this.reconnecting, reconnect: this.reconnect, choices: this.choices,
+          reconnecting: this.reconnecting, waitReason: this.waitReason, reconnect: this.reconnect, choices: this.choices,
           phone: this.phone, retry: attempt > 0, onBack: this.onBack,
           setupOnly: this.setupOnly && attempt === 0,
           onRotate: (): void => this.orientation.turn(this.windowWidth < this.windowHeight),
@@ -164,6 +236,7 @@ struct DesktopStage {
   @Prop palette: ThemePalette;
   @Prop phone: boolean;
   @Prop reconnecting: boolean;
+  @Prop waitReason: string = '';
   reconnect?: DesktopReconnect;
   choices: DesktopChoices = new DesktopChoices();
   retry: boolean = false;
@@ -191,11 +264,19 @@ struct DesktopStage {
   // Whether the mouse buttons are on the screen. Pointer mode and direct touch each remember that.
   @State private pointerButtons: boolean = true;
   @State private touchButtons: boolean = false;
+  @State private mouseConnected: boolean = false;
+  @State private mouseEpoch: number = 0;
+  private mouseDevices: DesktopMouseDevices = new DesktopMouseDevices((connected: boolean, removed: boolean): void => {
+    if (removed) this.mouseEpoch++;
+    if (this.mouseConnected === connected) return;
+    this.mouseConnected = connected;
+    if (this.visible) this.arrange();
+  });
   @State private chrome: boolean = true;
   @State private ime: boolean = false;
   @State private panel: boolean = false;
   @State private voiceStep: number = 0;
-  @State private waitingForSilence: boolean = false;
+  private voiceSilence?: Promise<void>;
   @State private preview: string | null = null;
   @State private voiceError: string = '';
   @State private sendingVoice: boolean = false;
@@ -215,6 +296,8 @@ struct DesktopStage {
     desktopLayout({ width: 390, height: 840, top: 0, bottom: 0, side: 0, aspect: 0 });
   @State private stickyRevision: number = 0;
   @State private resetId: number = 0;
+  @State private viewId: number = 0;
+  private appliedView = 0;
   @State private zoom: number = 1;
   @State private zoomed: boolean = false;
   @State private shaded: boolean = false;
@@ -226,6 +309,9 @@ struct DesktopStage {
   private sticky: RemoteDesktopStickyModifiers = new RemoteDesktopStickyModifiers();
   private video: RemoteDesktopVideoController = new RemoteDesktopVideoController();
   private desktopOutput?: DesktopOutput;
+  private imageToast?: number;
+  // V repeats keep the first down's route even after it consumes a one-shot modifier.
+  private handledV?: boolean;
   private viewer?: RemoteDesktopViewer;
   private gestures?: RemoteDesktopGestures;
   private visible: boolean = false;
@@ -261,6 +347,7 @@ struct DesktopStage {
       return;
     }
     this.choices.reopen = (): void => this.reopen();
+    this.watchMouse();
     this.openViewer(this.retry);
   }
 
@@ -274,8 +361,10 @@ struct DesktopStage {
   }
 
   private openViewer(retry: boolean): void {
+    this.imageProgress();
     this.streamed = false;
     this.cursorShape = 'arrow';
+    const hostId = this.hostId;
     const output: DesktopOutput = {
       network: desktopNetwork(),
       discardPictures: (): void => this.video.discardPictures(),
@@ -289,14 +378,27 @@ struct DesktopStage {
         const copy = desktopControlsStrings(this.language);
         showAppToast(code === 'audio_denied' ? copy.audioDenied :
           code === 'audio_unsupported' ? copy.audioUnsupported : copy.audioFailed);
-      }),
+      }, (): boolean => this.visible && this.desktopOutput === output && this.hostId === hostId &&
+        this.foreground && !this.inactive && !this.security.locked && this.choices.allowed?.() !== false &&
+        // The bar may observe a visibility change before the stage gets its own update.
+        AppStorage.get<boolean>(HOST_FOREGROUND_KEY) === true &&
+        AppStorage.get<boolean>(APP_INACTIVE_PRIVACY_KEY) === false &&
+        AppStorage.get<SecurityLockSnapshot>(SECURITY_LOCK_STATE_KEY)?.locked === false),
       writeClipboard: (text: string): Promise<void> => {
         const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
         return pasteboard.getSystemPasteboard().setData(data);
       },
+      clipboardChange: (): number | undefined => desktopChange(),
+      watchClipboard: (changed: () => void): (() => void) => watchDesktopClipboard(changed),
+      writeImage: (bytes: Uint8Array, current: () => boolean, written: (change: number) => void):
+        Promise<number | undefined> => desktopWriteImage(bytes, current, written),
       clipboardNotice: (notice: DesktopClipboardNotice): void => {
         const copy = desktopControlsStrings(this.language);
-        if (notice === 'readFailed') showAppToast(copy.pasteFailed);
+        if (notice === 'pasteButton') showAppToast(copy.pasteButtonHint);
+        else if (notice === 'readFailed') showAppToast(this.info.canPasteImage ? copy.pasteUnavailable : copy.pasteFailed);
+        else if (notice === 'large') showAppToast(copy.imageLarge);
+        else if (notice === 'stored') showAppToast(copy.imageStored);
+        else if (notice === 'imageFailed') showAppToast(copy.imageFailed);
         else showAppToast(notice === 'tooLong' ? copy.clipboardTooLong : copy.clipboardWriteFailed);
       },
       log: (line: string): void => { hilog.info(0x0000, 'YuyuCode', '%{public}s', line); },
@@ -307,6 +409,8 @@ struct DesktopStage {
           this.info.screen !== state.screen || this.info.route !== state.route || this.info.nodeName !== state.nodeName) {
           this.closeVoice();
         }
+        if (!state.control || state.phase !== 'live' || state.screenLocked || this.info.screen !== state.screen ||
+          this.info.canPasteImage !== state.canPasteImage) this.handledV = undefined;
         if (this.info.screen !== state.screen || (this.info.control && !state.control) ||
           (this.info.phase === 'live' && state.phase === 'opening')) {
           this.ime = false;
@@ -321,6 +425,12 @@ struct DesktopStage {
           this.video.onDecoded = state.media ?
             (seq: number, ms: number): void => this.viewer?.decoded(seq, ms) : undefined;
         }
+        if (this.info.imagePercent !== state.imagePercent || this.info.imageRevision !== state.imageRevision) {
+          this.imageProgress(state.imagePercent, state.imageRevision);
+        }
+        // Edge pan and tap timers can fire before the canvas receives its new props.
+        if (this.info.hasPicture && !state.hasPicture) this.gestures?.displayLost();
+        if (!this.info.hasPicture && state.hasPicture) this.viewId++;
         this.info = state;
         if (state.phase === 'live' && !this.streamed) {
           this.streamed = true;
@@ -328,7 +438,8 @@ struct DesktopStage {
         }
         if (state.phase === 'stopped') {
           if (state.previousNode) this.cancelResume();
-          if (this.reconnect?.stopped(state, this.streamed)) this.video.holdPicture();
+          if (!this.choices.refused(this.store.hostById(hostId)?.connectionReason) &&
+            this.reconnect?.stopped(state, this.streamed)) this.video.holdPicture();
           else this.video.close();
         }
       },
@@ -387,6 +498,8 @@ struct DesktopStage {
 
   aboutToDisappear(): void {
     this.visible = false;
+    this.mouseDevices.stop();
+    this.imageProgress();
     this.closeVoice();
     this.answerSwitch?.(false);
     this.cancelResume();
@@ -397,27 +510,44 @@ struct DesktopStage {
   }
 
   private pause(): void {
+    this.mouseDevices.stop();
+    this.handledV = undefined;
     this.closeVoice();
-    if (this.security.locked) this.cancelResume();
-    else if (this.info.phase !== 'stopped' || this.reconnect?.isActive) this.paused = true;
+    if (this.info.phase !== 'stopped' || this.reconnect?.isActive) this.paused = true;
+    if (this.security.locked) {
+      // The old binding is permanently invalid after a lock.
+      this.choices.allowed = undefined;
+      if (!this.choices.scope) this.cancelResume();
+    }
     this.reconnect?.stop();
     this.viewer?.close('paused');
     this.video.close();
   }
 
+  private watchMouse(): void {
+    if (this.visible && !this.setupOnly && this.foreground && !this.inactive && !this.security.locked) {
+      this.mouseDevices.start();
+    } else this.mouseDevices.stop();
+  }
+
   private checkVisibility(): void {
+    this.watchMouse();
+    this.desktopOutput?.audio?.visibilityChanged?.();
     if (this.security.locked || !this.foreground || this.inactive) this.answerSwitch?.(false);
     if (this.security.locked || !this.foreground) this.pause();
     else if (this.inactive) {
       // The recording bar distinguishes a microphone permission dialog from an interruption.
       if (this.preview !== null || this.voiceError) this.closeVoice();
-      this.release();
+      this.release(true);
     } else if (this.visible && (this.paused || this.info.previousNode) && this.resumeTimer === -1) {
       // EntryAbility publishes foreground before the relay store and security state are ready.
       this.resumeTimer = setTimeout((): void => {
         this.resumeTimer = -1;
         if (!this.visible || !this.foreground || this.inactive || this.security.locked ||
-          this.choices.allowed?.() === false) return;
+          this.security.authenticating || this.choices.allowed?.() === false) return;
+        if (this.choices.refused(this.store.hostById(this.hostId)?.connectionReason)) return;
+        if (this.choices.scope && !this.security.loaded) return;
+        if (this.choices.scope && this.store.overviewResolutionScope(this.hostId) !== this.choices.scope) return;
         if (this.info.previousNode) {
           // The interrupted switch waits for a new decision, even after grants return.
           void relayRegions.refreshDesktopNodes(this.info.previousNode).catch((): void => {});
@@ -442,6 +572,7 @@ struct DesktopStage {
   }
 
   private leave(): void {
+    this.mouseDevices.stop();
     this.closeVoice();
     this.cancelResume();
     this.reconnect?.stop();
@@ -455,7 +586,7 @@ struct DesktopStage {
       desktopHeight(this.areaHeight, this.windowHeight) : this.areaHeight;
     this.plan = desktopLayout({
       width: this.areaWidth, height: this.fullHeight, top: this.top, bottom: this.bottom, side: this.side,
-      showsLatency: this.showsLatency,
+      showsLatency: this.showsLatency, buttons: this.screenButtons(),
       aspect: this.videoSize.height > 0 ? this.videoSize.width / this.videoSize.height : 0,
     });
   }
@@ -469,9 +600,26 @@ struct DesktopStage {
     this.stickyRevision++;
   }
 
-  private release(): void {
+  private release(lostFocus: boolean = false): void {
+    this.handledV = undefined;
     this.clearModifiers();
-    this.viewer?.release();
+    this.viewer?.release(lostFocus);
+  }
+
+  // Keep the video and touch geometry stable as the toolbar comes and goes.
+  private mouseArea(): DesktopRect {
+    const free = this.plan.free;
+    if (this.chrome && !this.ime && this.plan.sideways) return free;
+    const bottom = this.ime ? this.areaHeight - DESKTOP_KEY_ROW -
+      (this.fullHeight > this.areaHeight ? 0 : this.bottom) : this.fullHeight - this.bottom;
+    return { x: free.x, y: free.y, width: this.areaWidth - 2 * this.side, height: Math.max(0, bottom - free.y) };
+  }
+
+  private mouseAvailable(wake: boolean = false): boolean {
+    const ready = wake ? this.info.control && this.info.awaitingWake : this.info.phase === 'live' && this.info.hasPicture;
+    return ready && this.visible && !this.reconnecting && !this.info.askingHost &&
+      !this.info.approval && !this.panel && !this.switchPrompt && !this.voiceStep &&
+      !this.security.locked && this.foreground && !this.inactive;
   }
 
   private canSendInput(): boolean {
@@ -479,15 +627,70 @@ struct DesktopStage {
       this.info.phase === 'live' && this.info.control;
   }
 
-  private input(event: RemoteDesktopInputEvent, canvas: boolean): void {
+  private input(event: RemoteDesktopInputEvent, canvas: boolean, releaseOnly = false): void {
     if (this.voiceStep || !this.canSendInput()) return;
     // Typing ends a glide. The system keyboard does not tell of its touches.
     if (!canvas) this.gestures?.stopGlide();
     if (canvas && this.sticky.attach(event)) this.stickyRevision++;
-    this.viewer?.input(event);
+    this.viewer?.input(event, releaseOnly);
   }
 
   private ready(): boolean { return this.info.phase === 'live' && this.info.control; }
+
+  private imageProgress(percent?: number, revision?: number): void {
+    if (percent === undefined) {
+      if (this.imageToast !== undefined) dismissAppToast(this.imageToast);
+      this.imageToast = undefined;
+      return;
+    }
+    const copy = desktopControlsStrings(this.language);
+    const viewer = this.viewer;
+    const id: number = showAppToast(copy.imageProgress.replace('%s', String(percent)),
+      voiceText(this.language).cancel, (): void => {
+        if (this.viewer === viewer && this.imageToast === id) viewer?.cancelImage(revision);
+      }, '', 0, true);
+    this.imageToast = id;
+  }
+
+  private pasteKey(event: KeyEvent): boolean {
+    if (harmonyKeyCodeToW3C(event.keyCode) !== 'KeyV') return false;
+    if (event.type !== KeyType.Down) {
+      const handled = this.handledV;
+      this.handledV = undefined;
+      return handled === true;
+    }
+    if (this.handledV !== undefined) return this.handledV;
+    if (this.voiceStep || !this.canSendInput()) return false;
+    // The previous tap may own the one-shot shortcut key. Settle it before taking a snapshot.
+    this.gestures?.finishClicks();
+    if (!this.info.canPasteImage) return false;
+    this.handledV = false;
+    const physical: RemoteDesktopModifier[] = [];
+    try {
+      if (event.metaKey === 1) physical.push('meta');
+      if (event.getModifierKeyState?.(['Ctrl'])) physical.push('ctrl');
+      if (event.getModifierKeyState?.(['Shift'])) physical.push('shift');
+      if (event.getModifierKeyState?.(['Alt'])) physical.push('alt');
+    } catch { return false; }
+    const platform = this.platform();
+    const mac = toolbarIsMac(platform);
+    const modifiers = desktopKeyModifiers(physical, mac);
+    const sticky = this.sticky.activeModifiers();
+    for (const key of sticky) if (!modifiers.includes(key)) modifiers.push(key);
+    const plain = modifiers.length === 1 && modifiers[0] === (mac ? 'meta' : 'ctrl');
+    // The canvas forwards other shortcuts itself. A text field would paste locally
+    // without the extra on-screen modifiers, so forward that combination as a key.
+    const fieldShortcut = this.ime && sticky.length > 0 && (physical.includes('ctrl') || physical.includes('meta'));
+    if (!plain && !fieldShortcut) return false;
+    this.handledV = true;
+    if (sticky.length) {
+      this.sticky.consumeOneShot();
+      this.stickyRevision++;
+    }
+    if (plain) this.viewer?.paste(platform, active => desktopPaste(active, true));
+    else this.input({ kind: 'key', code: 'KeyV', action: 'press', modifiers }, false);
+    return true;
+  }
 
   private canSpeak(): boolean {
     return this.canSendInput() && !this.info.screenLocked && !this.info.askingHost && !this.info.approval &&
@@ -508,7 +711,7 @@ struct DesktopStage {
     const viewer = this.voiceViewer;
     backSteps.close(this.voiceStep);
     this.voiceStep = 0;
-    this.waitingForSilence = false;
+    this.voiceSilence = undefined;
     this.voiceViewer = undefined;
     this.preview = null;
     this.voiceError = '';
@@ -546,13 +749,7 @@ struct DesktopStage {
     this.voiceHost = this.hostId;
     this.voiceGeneration = this.store.hostConnectionGeneration(this.hostId);
     this.voiceStep = step;
-    const quiet = this.viewer.voiceActive(true);
-    if (quiet) {
-      this.waitingForSilence = true;
-      void quiet.then((): void => {
-        if (this.voiceStep === step) this.waitingForSilence = false;
-      });
-    }
+    this.voiceSilence = this.viewer.voiceActive(true);
     this.unwatchVoice = backSteps.watchCover((): void => this.closeVoice());
     this.unwatchGrant = voiceVault.watch((): void => this.closeVoice());
     this.unwatchVoiceAccount = voiceVault.watchAccount((): void => {
@@ -607,6 +804,7 @@ struct DesktopStage {
   private choosePointer(pointer: boolean): void {
     this.release();
     this.trackpad = pointer;
+    this.arrange();
     writeAppearancePref(APPEARANCE_KEY_DESKTOP_POINTER, pointer);
     desktopHaptic();
   }
@@ -619,9 +817,12 @@ struct DesktopStage {
 
   private buttons(): boolean { return this.trackpad ? this.pointerButtons : this.touchButtons; }
 
+  private screenButtons(): boolean { return !this.mouseConnected && this.buttons(); }
+
   private showButtons(shown: boolean): void {
     if (this.trackpad) this.pointerButtons = shown;
     else this.touchButtons = shown;
+    this.arrange();
     writeAppearancePref(
       this.trackpad ? APPEARANCE_KEY_DESKTOP_MOUSE_BUTTONS : APPEARANCE_KEY_DESKTOP_TOUCH_BUTTONS, shown);
   }
@@ -721,6 +922,7 @@ struct DesktopStage {
   private nextDisplay(): void {
     const screens = this.info.screens;
     this.clearModifiers();
+    this.handledV = undefined;
     this.viewer?.selectDisplay(screens[(screens.indexOf(this.info.screen) + 1) % screens.length]);
   }
 
@@ -770,6 +972,13 @@ struct DesktopStage {
     return this.info.phase === 'checking' ? this.copy().checking : this.copy().opening;
   }
 
+  private waitDetail(): string {
+    const copy = this.copy();
+    const text = this.waitReason === 'stopping' ? copy.waitRestart :
+      this.waitReason === 'updating' ? copy.waitUpdate : copy.waitOnline;
+    return text.replace('%s', () => this.computerName());
+  }
+
   private route(): string {
     if (this.info.media) return 'RTP';
     if (this.info.route === 'p2p') return 'P2P';
@@ -788,6 +997,14 @@ struct DesktopStage {
     const issue = this.info.issue;
     const brand = yuyuShownName(this.language.toLowerCase().startsWith('zh'));
     if (issue === 'owner') return hostMessageText(hostMessage('rd_owner_disconnected'), this.language) ?? copy.disconnected;
+    const refusal = this.choices.refusal;
+    if (refusal) {
+      const words = sessionStrings(this.language.toLowerCase().startsWith('zh') ? 'zh-CN' : 'en');
+      if (refusal === 'update_host') return words.updateHost;
+      if (refusal === 'update_client') return words.updateClient;
+      if (refusal === 'other_account') return words.otherAccount;
+      return refusal === 'invalid' ? words.unreachable + ' ' + this.computerName() : words.removed;
+    }
     if (issue === 'offline') return copy.offline;
     if (issue === 'install') return copy.install;
     if (issue === 'enable') return copy.enable;
@@ -1019,9 +1236,17 @@ struct DesktopStage {
             .fontColor(this.dark.ink).fontSize(13).maxFontScale(1.3).layoutWeight(1);
         }.padding(11).borderRadius(15).backgroundColor(this.dark.warningTint).hitTestBehavior(HitTestMode.None);
       }
-      if (!this.showsLatency && (this.reconnecting || this.info.askingHost)) {
-        Text(this.copy().reconnecting).fontColor(Color.White).fontSize(13).maxFontScale(1.3)
-          .backgroundColor('#B3000000').padding(11).borderRadius(15);
+      if (this.reconnecting || this.info.askingHost) {
+        if (!this.showsLatency || this.waitReason) {
+          Column({ space: 4 }) {
+            if (!this.showsLatency) {
+              Text(this.copy().reconnecting).fontColor(Color.White).fontSize(13).maxFontScale(1.3);
+            }
+            if (this.waitReason) {
+              Text(this.waitDetail()).fontColor(Color.White).fontSize(12).maxFontScale(1.3).textAlign(TextAlign.Center);
+            }
+          }.backgroundColor('#B3000000').padding(11).borderRadius(15).hitTestBehavior(HitTestMode.None);
+        }
       } else if (this.notice()) {
         Text(this.notice()).fontColor(Color.White).fontSize(13).maxFontScale(1.3)
           .backgroundColor('#B3000000').padding(11).borderRadius(15).hitTestBehavior(HitTestMode.None);
@@ -1059,6 +1284,7 @@ struct DesktopStage {
       Column({ space: 8 }) {
         if (this.preview === null && !this.voiceError) {
           VoiceRecordingBar({
+            desktopSilence: this.voiceSilence,
             palette: this.dark, language: this.language, target: step.toString(),
             original: { target: step.toString(), text: '', caret: 0 },
             draft: (): VoiceDraft => ({ target: this.voiceCurrent(step) ? step.toString() : '', text: '', caret: 0 }),
@@ -1118,6 +1344,8 @@ struct DesktopStage {
         palette: this.dark, language: this.language, platform: this.platform(), canControl: this.canSendInput(),
         wide: this.areaWidth, side: this.side, bottom: this.fullHeight > this.areaHeight ? 0 : this.bottom,
         sticky: this.sticky, stickyRevision: $stickyRevision,
+        onBeforeModifier: (): void => this.gestures?.finishClicks(),
+        onPasteKey: (event: KeyEvent): boolean => this.pasteKey(event),
         onInput: (event: RemoteDesktopInputEvent): void => this.input(event, false),
         onClose: (): void => { this.ime = false; },
       });
@@ -1141,11 +1369,12 @@ struct DesktopStage {
       zoomed: this.zoomed, canRotate: this.phone, canSwitch: this.info.screens.length > 1,
       canSpeak: this.canSpeak(), onVoice: (): void => this.speak(),
       canListen: this.info.canListen, listening: this.info.listening,
+      canPasteImage: this.info.canPasteImage,
       onSound: (): void => this.viewer?.toggleAudio(),
       onInput: (event: RemoteDesktopInputEvent): void => this.input(event, false),
       onPaste: (read: DesktopPasteReader): void => {
         if (!this.canSendInput()) return;
-        this.gestures?.stopGlide();
+        this.gestures?.finishClicks();
         this.viewer?.paste(this.platform(), read);
       },
       onLeave: (): void => this.leave(),
@@ -1163,7 +1392,7 @@ struct DesktopStage {
       onSwitch: (): void => this.nextDisplay(),
       nodes: this.nodeRows(), automatic: this.regions.preference === 'auto',
       onNode: (node?: RdNode): void => { void this.selectNode(node); },
-      onFit: (): void => { this.resetId++; },
+      onFit: (): void => { this.choices.view = undefined; this.resetId++; },
       onPointer: (pointer: boolean): void => this.choosePointer(pointer),
       onPointerSpeed: (speed: number): void => this.chooseSpeed(speed),
       onButtons: (shown: boolean): void => this.showButtons(shown),
@@ -1185,7 +1414,7 @@ struct DesktopStage {
     } else {
       RemoteDesktopControls({
         palette: this.dark, language: this.language, plan: this.plan, ready: this.ready(),
-        buttons: !this.voiceStep && this.buttons() && this.info.control, zoomed: this.zoomed, shaded: this.shaded,
+        buttons: !this.voiceStep && this.screenButtons() && this.info.control, zoomed: this.zoomed, shaded: this.shaded,
         panelOpen: this.panel, motion: this.motion(),
         onView: (view: ToolbarView): void => {
           this.closeVoice();
@@ -1195,6 +1424,7 @@ struct DesktopStage {
           if (this.blocked()) return;
           this.closeVoice();
           this.panel = false;
+          this.gestures?.openKeyboard();
           this.ime = true;
         },
         onPanel: (): void => {
@@ -1229,16 +1459,42 @@ struct DesktopStage {
       } else {
         RemoteDesktopCanvas({
           controller: this.video, videoSize: this.videoSize, free: this.plan.free,
+          mouseArea: this.mouseArea(),
+          mouseBar: this.chrome && !this.ime && !this.plan.sideways ? this.plan.bar : undefined,
           trackpad: this.trackpad, pointerSpeed: this.pointerSpeed, countsClicks: this.info.countsClicks,
-          canControl: !this.voiceStep && this.canSendInput(), imeOpen: this.ime, buttons: this.buttons(),
+          canControl: !this.voiceStep && this.canSendInput(), imeOpen: this.ime, buttons: this.screenButtons(),
+          mouseReady: this.mouseAvailable(),
+          acceptsMouse: (wake: boolean): boolean => this.mouseAvailable(wake),
+          onWakeMove: (x: number, y: number): void => this.viewer?.input({ kind: 'mouseMove', x, y }),
+          mouseEpoch: this.mouseEpoch,
+          onMouseDetected: (deviceId: number): void => this.mouseDevices.detected(deviceId),
           mac: toolbarIsMac(this.platform()), screenWidth: this.info.screenWidth,
           cursorX: this.cursorX, cursorY: this.cursorY, rtt: this.info.rtt, controlling: this.info.control,
           cursorIncluded: this.info.cursorIncluded, cursorVisible: this.cursorVisible, cursorShape: this.cursorShape, resetId: this.resetId,
           fullHeight: this.fullHeight, visibleHeight: this.areaHeight, motion: this.motion(),
-          onInput: (event: RemoteDesktopInputEvent): void => this.input(event, true),
-          onRelease: (): void => this.release(),
+          onInput: (event: RemoteDesktopInputEvent, releaseOnly: boolean): void => this.input(event, true, releaseOnly),
+          onPendingTap: (): void => {
+            if (this.info.canPasteImage) this.viewer?.pendingTap();
+          },
+          onPasteKey: (event: KeyEvent): boolean => this.pasteKey(event),
+          onRelease: (lostFocus: boolean): void => this.release(lostFocus),
+          onKeyboardFocus: (): void => {
+            if (this.handledV !== undefined) this.handledV = true;
+            this.clearModifiers();
+            this.viewer?.blurClipboard();
+          },
           onToggleChrome: (): void => this.toggleChrome(),
+          viewId: this.viewId,
+          onLayout: (id: number): void => {
+            if (this.info.hasPicture && this.gestures && id === this.viewId && id !== this.appliedView) {
+              this.appliedView = id;
+              this.gestures.restore(this.choices.view);
+            }
+          },
           onView: (zoom: number, picture: DesktopRect): void => {
+            if (this.visible && this.info.hasPicture && this.appliedView > 0 && this.appliedView === this.viewId && this.gestures) {
+              this.choices.view = this.gestures.view(picture);
+            }
             this.zoom = zoom;
             this.zoomed = zoom > 1;
             this.shaded = overlaps(picture, this.plan.bar);
@@ -1255,7 +1511,7 @@ struct DesktopStage {
           if (this.latencyWords()) {
             this.Latency();
           }
-          if (this.voiceStep && !this.waitingForSilence && !this.security.locked && this.foreground) {
+          if (this.voiceStep && !this.security.locked && this.foreground) {
             ForEach([this.voiceStep], (step: number) => {
               this.VoiceCard(step);
             }, (step: number): string => step.toString());

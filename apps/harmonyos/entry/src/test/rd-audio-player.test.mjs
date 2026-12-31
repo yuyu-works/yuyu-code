@@ -26,6 +26,7 @@ function system(t) {
     f.player.close();
     await setImmediate();
     assert.equal(f.listeners.size, 0);
+    assert.equal(f.intervals.size, 0);
   });
   return f;
 }
@@ -58,34 +59,172 @@ test('media renderer mixes stereo PCM, buffers three packets and invalidates pen
 });
 
 test('calls, temporary focus loss and a stopped media stream wait for release', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
   const f = system(t);
   const renderer = await f.start();
   renderer.audioInterrupt({ hintType: 2 });
   f.emit('callStateChangeEx', 1);
   renderer.audioInterrupt({ hintType: 1 });
   await setImmediate();
-  assert.equal(renderer.state, 3);
+  assert.equal(renderer.state, 5);
   f.emit('callStateChangeEx', 0);
   await setImmediate();
-  assert.equal(renderer.state, 2);
-  renderer.audioInterrupt({ hintType: 3 });
-  f.busy = 1;
-  f.emit('audioRendererChange', []);
+  const second = f.renderers.at(-1);
+  assert.equal(second.state, 2);
+  second.audioInterrupt({ hintType: 3 });
+  f.busy = 4;
   await setImmediate();
-  assert.equal(renderer.state, 3);
+  assert.equal(second.state, 5);
   f.busy = 0;
-  f.emit('audioRendererChange', []);
+  t.mock.timers.tick(3000);
   await setImmediate();
-  assert.equal(renderer.state, 2);
+  const third = f.renderers.at(-1);
+  assert.equal(third.state, 2);
   assert.deepEqual(f.errors, []);
   f.emit('callStateChangeEx', 1);
-  renderer.audioInterrupt({ hintType: 3 });
-  f.emit('audioRendererChange', []);
+  third.audioInterrupt({ hintType: 3 });
   await setImmediate();
-  assert.equal(renderer.state, 3);
+  assert.equal(third.state, 5);
   f.emit('callStateChangeEx', 0);
   await setImmediate();
+  assert.equal(f.renderers.at(-1).state, 2);
+});
+
+test('STOP supersedes PAUSE, waits for calls, alarms and recording, then mixes once with ongoing music', async t => {
+  for (const next of ['call', 'alarm', 'recording', 'idle', 'unplug', 'off']) {
+    const f = system(t);
+    f.music = next !== 'idle';
+    const renderer = await f.start();
+    renderer.audioInterrupt({ hintType: 2 });
+    renderer.audioInterrupt({ hintType: 3 });
+    if (next === 'call') f.emit('callStateChangeEx', 1);
+    if (next === 'recording') f.recording = true;
+    if (next !== 'idle' && next !== 'recording') f.busy = 4;
+    await setImmediate();
+    assert.equal(renderer.state, 5);
+    if (next === 'unplug') f.emit('deviceChange', { type: 1, deviceDescriptors: [{ deviceType: 4 }] });
+    if (next === 'off') f.player.close();
+    f.busy = 0;
+    f.recording = false;
+    f.focus(5);
+    if (next === 'call') f.emit('callStateChangeEx', 0);
+    await setImmediate();
+    const starts = ['unplug', 'off'].includes(next) ? 1 : 2;
+    assert.equal(f.calls.filter(c => c === 'start').length, starts, next);
+    assert.equal(f.calls.filter(c => c[0] === 'mix').length, starts, next);
+    assert.deepEqual(f.errors, []);
+  }
+});
+
+for (const block of ['none', 'call', 'alarm', 'local recording', 'exclusive']) {
+  test(`session focus resumes with an idle microphone but respects ${block} and the mix result`, async t => {
+    const f = system(t);
+    const renderer = await f.start();
+    f.music = true;
+    f.recording = true;
+    renderer.audioInterrupt({ hintType: 3 });
+    await setImmediate();
+    assert.equal(renderer.state, 5);
+    f.recording = false;
+    f.retained = true;
+    if (block === 'call') f.emit('callStateChangeEx', 1);
+    if (block === 'alarm') f.busy = 4;
+    if (block === 'exclusive') f.exclusive = true;
+    const hold = block === 'local recording' ? f.holdDesktopPlayback() : undefined;
+    if (hold) await hold.ready;
+    f.focus();
+    if (['call', 'alarm', 'local recording'].includes(block)) {
+      await setImmediate();
+      assert.equal(f.calls.filter(c => c[0] === 'mix').length, 1);
+      if (block === 'call') f.emit('callStateChangeEx', 0);
+      if (block === 'alarm') { f.busy = 0; f.focus(7); }
+      hold?.release();
+    }
+    renderer.audioInterrupt({ hintType: 1 });
+    await setImmediate();
+    assert.equal(f.calls.filter(c => c[0] === 'mix').length, 2);
+    assert.equal(f.calls.filter(c => c === 'start').length, f.exclusive ? 1 : 2);
+    assert.deepEqual(f.errors, []);
+    if (f.exclusive) {
+      f.exclusive = false;
+      f.focus();
+      await setImmediate();
+      assert.equal(f.calls.filter(c => c === 'start').length, 2);
+    }
+  });
+}
+
+test('a microphone hold also waits for a closed player and rejects an unconfirmed release', async t => {
+  for (const failure of ['pause', 'flush', 'close', 'release']) {
+    const f = system(t);
+    const renderer = await f.start();
+    const release = Promise.withResolvers();
+    f.release = release.promise;
+    f.rejectPause = failure === 'pause';
+    f.rejectFlush = failure === 'flush';
+    f.rejectRelease = failure === 'release';
+    if (!f.rejectPause && !f.rejectFlush) f.player.close();
+    const hold = f.holdDesktopPlayback();
+    let started = false;
+    const ready = hold.ready.then(() => { started = true; });
+    await setImmediate();
+    assert.equal(f.calls.at(-1), 'release');
+    assert.equal(started, false);
+    release.resolve();
+    if (f.rejectRelease) {
+      await assert.rejects(ready);
+      assert.equal(started, false);
+    } else {
+      await ready;
+      assert.equal(renderer.state, 5);
+      assert.equal(started, true);
+    }
+    hold.release();
+    assert.deepEqual(f.errors, []);
+  }
+});
+
+test('one transient release failure is retried on the same queue before the next microphone', async t => {
+  const f = system(t);
+  const renderer = await f.start();
+  f.rejectRelease = true;
+  f.player.close();
+  await setImmediate();
   assert.equal(renderer.state, 2);
+  f.rejectRelease = false;
+  const hold = f.holdDesktopPlayback();
+  await hold.ready;
+  assert.equal(renderer.state, 5);
+  assert.deepEqual(f.calls.slice(-3), ['release', 'deactivate', 'release']);
+  hold.release();
+});
+
+test('a delayed initial release and a stalled retry share a single three second budget', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = system(t);
+  const renderer = await f.start();
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
+  f.release = first.promise;
+  f.rejectRelease = true;
+  f.player.close();
+  const hold = f.holdDesktopPlayback();
+  const result = assert.rejects(hold.ready);
+  await setImmediate();
+  t.mock.timers.tick(2500);
+  f.release = second.promise;
+  first.resolve();
+  await setImmediate();
+  assert.equal(f.calls.filter(c => c === 'release').length, 2);
+  t.mock.timers.tick(500);
+  await result;
+  hold.release();
+  assert.equal(renderer.state, 2);
+  f.rejectRelease = false;
+  second.resolve();
+  await setImmediate();
+  assert.equal(renderer.state, 5);
+  assert.equal(f.calls.filter(c => c === 'release').length, 2);
 });
 
 test('wired and Bluetooth loss stop playback even while waiting for renderer creation', async t => {
@@ -109,7 +248,7 @@ test('wired and Bluetooth loss stop playback even while waiting for renderer cre
     assert.equal(f.unplugged, 1);
     assert.equal(f.sound.load('a'), false);
     assert.equal(renderer.state, 5);
-    if (device === 8) assert.deepEqual(f.calls, ['release']);
+    if (device === 8) assert.deepEqual(f.calls, [['mix', 1], 'release', 'deactivate']);
     else assert.deepEqual(f.calls.slice(-2), ['release', 'deactivate']);
     assert.deepEqual(f.errors, []);
   }

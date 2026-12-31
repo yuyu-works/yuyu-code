@@ -37,9 +37,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "OHOS")
 endif()
 
 add_library(yuyu_rd_native SHARED
-    Avc.cpp VideoDecoder.cpp OpusDecoder.cpp MediaReceiver.cpp MediaTrack.cpp Peer.cpp Module.cpp)
+    Avc.cpp VideoDecoder.cpp OpusDecoder.cpp MediaReceiver.cpp MediaTrack.cpp Peer.cpp DesktopCoast.cpp Module.cpp)
 target_compile_features(yuyu_rd_native PRIVATE cxx_std_17)
 target_link_libraries(yuyu_rd_native PRIVATE
     LibDataChannel::LibDataChannelStatic
-    libace_napi.z.so libnative_window.so
+    libace_napi.z.so libace_ndk.z.so libnative_window.so
     libnative_media_core.so libnative_media_codecbase.so libnative_media_vdec.so libnative_media_acodec.so)

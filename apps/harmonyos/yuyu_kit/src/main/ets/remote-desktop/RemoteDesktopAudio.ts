@@ -62,25 +62,26 @@ const MIN_FRAMES = 60 / FRAME_MS;
 const MAX_FRAMES = 200 / FRAME_MS;
 const FADE_PAIRS = 48 * 3;
 
+function quietPacket(pcm: Int16Array | undefined): boolean {
+  if (!pcm) return true;
+  for (let i = 0; i < pcm.length; i++) {
+    if (Math.abs(pcm[i]) >= 164) return false;
+  }
+  return true;
+}
+
 class AudioFrame {
   readonly pcm = new Int16Array(SAMPLES);
   quiet = false;
   missing = false;
   cut = false;
 
-  load(pcm: Int16Array | undefined, cut: boolean): void {
+  load(pcm: Int16Array | undefined, quiet: boolean, cut: boolean): void {
     this.cut = cut;
     this.missing = !pcm;
-    this.quiet = false;
-    if (!pcm) {
-      this.pcm.fill(0);
-      return;
-    }
-    this.pcm.set(pcm);
-    for (let i = 0; i < pcm.length; i++) {
-      if (Math.abs(pcm[i]) > 256) return;
-    }
-    this.quiet = true;
+    this.quiet = quiet;
+    if (pcm) this.pcm.set(pcm);
+    else this.pcm.fill(0);
   }
 }
 
@@ -100,6 +101,7 @@ export class RemoteDesktopAudioBuffer {
   private grow = false;
   private stable = 0;
   private cooldown = 0;
+  private cutNext = false;
 
   constructor() {
     for (let i = 0; i < MAX_FRAMES; i++) this.frames.push(new AudioFrame());
@@ -119,6 +121,7 @@ export class RemoteDesktopAudioBuffer {
     this.grow = false;
     this.stable = 0;
     this.cooldown = 0;
+    this.cutNext = false;
   }
 
   push(seq: number, flags: number, pcm: Int16Array, receivedMs: number): void {
@@ -165,24 +168,35 @@ export class RemoteDesktopAudioBuffer {
     this.frames[this.size] = slot;
   }
 
-  // Trim only quiet packets, at most once per 200 ms of playback. At the
-  // hard limit even continuous speech must make room for recent audio.
+  // The arrival at index size is a candidate too. Protect a partially
+  // rendered packet and only sacrifice speech if all whole packets are loud.
+  private dropIndex(quiet: boolean): number {
+    const first = this.offset > 0 ? 1 : 0;
+    for (let i = first; i < this.size; i++) {
+      if (this.frames[i].quiet) return i;
+    }
+    if (quiet) return this.size;
+    return this.size === MAX_FRAMES ? first : -1;
+  }
+
+  // Trim at most once per 200 ms of playback unless at the hard limit.
   private append(pcm: Int16Array | undefined): void {
-    let cut = false;
-    const full = this.size === MAX_FRAMES;
-    if (full || (this.size > this.target && !this.cooldown)) {
-      const first = this.offset > 0 ? 1 : 0;
-      let drop = first;
-      while (drop < this.size && !this.frames[drop].quiet) drop++;
-      if (full && drop === this.size) drop = first;
-      if (drop < this.size) {
-        this.remove(drop);
-        if (drop === this.size) cut = true;
-        else this.frames[drop].cut = true;
+    const quiet = quietPacket(pcm);
+    if (this.size === MAX_FRAMES || (this.size > this.target && !this.cooldown)) {
+      const drop = this.dropIndex(quiet);
+      if (drop >= 0) {
         this.cooldown = 200 / FRAME_MS;
+        if (drop === this.size) {
+          this.cutNext = true;
+          return;
+        }
+        this.remove(drop);
+        if (drop === this.size) this.cutNext = true;
+        else this.frames[drop].cut = true;
       }
     }
-    this.frames[this.size++].load(pcm, cut);
+    this.frames[this.size++].load(pcm, quiet, this.cutNext);
+    this.cutNext = false;
   }
 
   pull(out: Int16Array): void {

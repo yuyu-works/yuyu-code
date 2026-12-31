@@ -9,14 +9,18 @@ export interface DesktopAudioEvents {
 }
 
 export interface DesktopAudioPlayer {
+  suspend?(held: boolean): void;
   start(): void;
-  packet(packet: RemoteDesktopAudioPacket, receivedMs: number): void;
+  packet(packet: RemoteDesktopAudioPacket, receivedMs: number, done: () => void): void;
   pause(): Promise<void>;
   close(): void;
 }
 
 export interface DesktopAudioOutput {
   supported(): boolean;
+  watchScreen?(sync: () => void): () => void;
+  screenBlocked?(): boolean;
+  visibilityChanged?(): void;
   load(hostId: string): boolean;
   save(hostId: string, enabled: boolean): void;
   notice(code: DesktopAudioError): void;
@@ -35,9 +39,10 @@ export class DesktopListening {
   private retry?: ReturnType<typeof setTimeout>;
   private retried = false;
   private wanted = false;
-  private voice = false;
+  private suspended = false;
   private silencing?: Promise<void>;
   private interrupted = false;
+  private unwatchScreen?: () => void;
   private receiving = false;
   private generation = 0;
 
@@ -68,15 +73,22 @@ export class DesktopListening {
     this.publish();
   }
 
-  voiceActive(active: boolean): Promise<void> | undefined {
-    this.voice = active;
+  suspend(active: boolean): Promise<void> | undefined {
+    this.suspended = active;
     this.sync();
     return this.silencing;
   }
 
   private sync(): void {
     if (!this.wanted || this.retry !== undefined || !this.session.canListen) return;
-    if (this.voice || this.interrupted) {
+    if (!this.unwatchScreen && this.output.watchScreen) {
+      try { this.unwatchScreen = this.output.watchScreen(() => this.sync()); }
+      catch { this.ended('audio_failed'); return; }
+    }
+    // A silent local probe can be running even when the audio lane is closed.
+    const held = this.suspended || !!this.output.screenBlocked?.();
+    this.player?.suspend?.(held);
+    if (held || this.interrupted) {
       if (this.receiving) {
         this.receiving = false;
         this.session.listen();
@@ -86,6 +98,8 @@ export class DesktopListening {
     }
     if (this.receiving) return;
     this.silencing = undefined;
+    // Constructing a player can fail before the stream even opens.
+    this.receiving = true;
     try {
       if (!this.player) {
         const id = ++this.generation;
@@ -100,13 +114,13 @@ export class DesktopListening {
         });
       }
       const player = this.player;
-      this.receiving = true;
       this.session.listen({
         opened: () => {
           try { player.start(); } catch { this.playbackFailed(); }
         },
-        packet: packet => {
-          try { player.packet(packet, this.now()); } catch { this.playbackFailed(); }
+        nowMs: this.now,
+        packet: (packet, done, receivedMs) => {
+          try { player.packet(packet, receivedMs, done); } catch { this.playbackFailed(); }
         },
         ended: code => this.ended(code),
       });
@@ -116,13 +130,15 @@ export class DesktopListening {
   }
 
   private playbackFailed(): void {
-    this.ended('audio_failed', false);
+    if ((this.receiving || this.interrupted) && !this.suspended && !this.output.screenBlocked?.()) {
+      this.ended('audio_failed');
+    }
   }
 
-  private ended(code?: DesktopAudioError, remote = true): void {
+  private ended(code?: DesktopAudioError): void {
     if (!this.wanted || !this.session.canListen) return;
     this.release();
-    if (remote && code === 'audio_failed' && !this.retried) {
+    if (code === 'audio_failed' && !this.retried) {
       this.retried = true;
       this.retry = setTimeout(() => {
         this.retry = undefined;
@@ -130,7 +146,7 @@ export class DesktopListening {
       }, 1000);
       return;
     }
-    this.wanted = false;
+    this.stopWatching();
     this.publish();
     // A clean end changes this viewer only. The next viewer restores the user's choice.
     if (!code) return;
@@ -147,8 +163,14 @@ export class DesktopListening {
     this.player = undefined;
   }
 
-  close(): void {
+  private stopWatching(): void {
     this.wanted = false;
+    this.unwatchScreen?.();
+    this.unwatchScreen = undefined;
+  }
+
+  close(): void {
+    this.stopWatching();
     clearTimeout(this.retry);
     this.retry = undefined;
     this.release();

@@ -244,6 +244,7 @@ export class ClientDataLane {
   private computerLiveOpened = false;
   private rdStreams = 0;
   private readonly rdPair: MuxStream[] = [];
+  private readonly rdOptional = new Set<string>();
   private stopRd?: () => void;
   private readonly channel: EncryptedChannel;
   private readonly mux: StreamMux;
@@ -482,7 +483,13 @@ export class ClientDataLane {
     }, { compression: options.compression });
     this.mux = new StreamMux({
       role: 'initiator',
-      transport: { send: (frame: ChannelMessage): Promise<void> => this.channel.send(frame) },
+      transport: {
+        // Check again at dequeue. A sealed message has already advanced the
+        // channel and must be written, even if its owner has since cancelled.
+        send: (frame: ChannelMessage, current?: () => boolean): Promise<void> => current ?
+          this.channel.send(frame, { canSend: (sealed: boolean): boolean => sealed || current() }) :
+          this.channel.send(frame),
+      },
       onActiveCountChange: (count: number): void => this.updateIdle(count),
       onError: (error: Error): void => this.close(error),
     });
@@ -624,14 +631,22 @@ export class ClientDataLane {
       return Promise.reject(new DataLaneForbidden('A window needs its own connection'));
     }
     if (!this.rd) return this.mux.openStream(target, options);
-    // Only the required pair counts towards the lifetime of the node. Rejecting or
-    // cancelling its optional third stream must leave both of them intact.
-    if (target.kind === 'plugin' && target.channel === 'rd/audio') {
-      if (this.rdPair.length !== 2 || this.rdPair.some(stream => stream.closed) || this.mux.activeCount !== 2 ||
+    // Reserve each optional channel through its ACK. Neither stream owns the node.
+    if (target.kind === 'plugin' && (target.channel === 'rd/audio' || target.channel === 'rd/clip')) {
+      const channel = target.channel;
+      if (this.rdPair.length !== 2 || this.rdPair.some(stream => stream.closed) || this.rdOptional.has(channel) ||
         target.pluginId !== RD_PLUGIN_ID || options.meta?.v !== 1 || options.meta.viewerId !== this.rd.binding?.viewerId) {
         return Promise.reject(new DataLaneForbidden('Stream outside this desktop viewer'));
       }
-      return this.mux.openStream(target, options);
+      this.rdOptional.add(channel);
+      const retire = (): void => { this.rdOptional.delete(channel); };
+      return this.mux.openStream(target, options).then(stream => {
+        stream.onClose(retire);
+        return stream;
+      }, (error: Error) => {
+        retire();
+        throw error;
+      });
     }
     const channel = this.rdStreams === 0 ? 'rd/control' : 'rd/video';
     if (this.rdStreams >= 2 || target.kind !== 'plugin' || target.pluginId !== RD_PLUGIN_ID ||

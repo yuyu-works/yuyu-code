@@ -17,6 +17,7 @@ function desktop(t, cost = 'free') {
   const lines = [];
   const network = { cost };
   const choices = new DesktopChoices();
+  choices.scope = 'paired-desktop';
   const reconnect = new DesktopReconnect(() => true, () => choices.reopen(), () => {}, () => 1234);
   t.mock.method(kit.ClientDataLane, 'dial', async (options, request) => {
     options.onStage('direct');
@@ -46,8 +47,10 @@ function desktop(t, cost = 'free') {
   });
 
   const { DesktopStage } = load('pages/RemoteDesktopPage.ets', {
+    ...load('state/DesktopMouseDevices.ets', { canIUse: () => false }),
     ...kit, ...layout, ...load('yuyu/RemoteDesktopStrings.ets'), DesktopChoices, DesktopViewState, RemoteDesktopViewer,
     HOST_NETWORK_COST_KEY: networkCostKey, AppStorage: { get: key => key === networkCostKey ? network.cost : undefined },
+    desktopChange: () => 0,
     relayRegions: { stunServers: () => [] }, createMediaPeer: assert.fail,
     DesktopSound: class { supported() { return false; } },
     RemoteDesktopVideoController: class {
@@ -56,12 +59,13 @@ function desktop(t, cost = 'free') {
       decoderQueueDepth() { return 0; }
       close() {}
     },
-    emptyRelaySnapshot: () => ({ relayOn: false }), emptySecuritySnapshot: () => ({ locked: false }),
+    emptyRelaySnapshot: () => ({ relayOn: false }), emptySecuritySnapshot: () => ({ locked: false, loaded: true }),
     loadStoredBooleanPref: (_, fallback) => fallback, loadStoredNumberPref: (_, fallback) => fallback,
     resolveProtectedPalette: () => ({}), supportsVoiceInput: () => true, hilog: { info() {} },
     systemDateTime: { getUptime: () => 1234, TimeType: {} }, $r: name => name,
   });
   const store = {
+    overviewResolutionScope: () => 'paired-desktop',
     hostById: () => ({ name: 'Desktop' }), hostPlugins: () => [],
     desktopConnection: () => ({
       link: {
@@ -180,7 +184,7 @@ test('a metered quality switch replaces video only when its bitrate ceiling chan
   assert.equal(f.stage.ime, true);
 });
 
-test('app lock closes both streams and requires explicit reopening, manual qualities remain uncapped', async t => {
+test('app lock closes both streams and unlock reopens once, manual qualities remain uncapped', async t => {
   const f = desktop(t, 'metered');
   let line = await f.picture();
   assert.equal(line.meta.maxBitrateBps, 4000000);
@@ -194,9 +198,7 @@ test('app lock closes both streams and requires explicit reopening, manual quali
     assert.equal(f.stage.info.media, false);
     assert.equal(line.phone.activeCount, 0);
     f.visibility(true);
-    await setImmediate();
-    assert.equal(f.lines.length, count, 'unlock must not reopen a private screen');
-    f.stage.choices.reopen();
+    f.visibility(true); // Repeated visibility notifications still resume just once.
     line = await f.picture();
     assert.equal(f.lines.length, count + 1);
     assert.equal(f.stage.info.quality, quality);

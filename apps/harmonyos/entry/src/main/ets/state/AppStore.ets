@@ -16655,7 +16655,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   desktopConnection(hostId: string, onEvent: (event: DesktopEvent) => void,
     onDisconnect: (why: DesktopEnd) => void): DesktopConnection | undefined {
     if (!this.desktopReachable(hostId)) return undefined;
-    return this.connections.get(hostId)?.desktopConnection(hostId, onEvent, onDisconnect);
+    // The store can observe an app lock before the desktop page does.
+    return this.connections.get(hostId)?.desktopConnection(hostId, onEvent,
+      (why: DesktopEnd): void => onDisconnect(this.desktopLocked ? 'background' : why));
   }
 
   computerLiveConnection(

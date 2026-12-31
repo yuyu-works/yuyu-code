@@ -1,19 +1,23 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { computerLiveDiagnosticsLines, computerLiveUiStrings } from '../main/ets/yuyu/YuyuComputerLiveText.ts';
 import * as gestures from '../main/ets/state/RemoteDesktopGestures.ts';
 import * as pointer from '../main/ets/state/RemoteDesktopPointer.ts';
 import * as layout from '../main/ets/state/RemoteDesktopLayout.ts';
 import * as toolbar from '../main/ets/state/RemoteDesktopToolbarInput.ts';
 import { BackSteps } from '../main/ets/state/BackSteps.ts';
+import { DesktopMouseAxis } from '../main/ets/state/DesktopMouseAxis.ts';
+import { desktopKeyModifiers } from '../main/ets/state/RemoteDesktopKeyboard.ts';
 import { VoiceInputController } from '../main/ets/state/VoiceInputController.ts';
 import { voiceFailure, voiceText } from '../main/ets/yuyu/YuyuVoiceText.ts';
 import { DesktopChoices, DesktopReconnect, DesktopViewState } from '../main/ets/state/RemoteDesktopViewer.ts';
 
 const parts = { ...kit, ...gestures, ...pointer, ...layout, ...toolbar, desktopHaptic() {}, supportsVoiceInput: () => true, $r: s => s };
-const { RemoteDesktopCanvas } = load('components/RemoteDesktopCanvas.ets', parts);
+const { RemoteDesktopCanvas } = load('components/RemoteDesktopCanvas.ets', {
+  ...parts, DesktopMouseAxis, DesktopMouseCursor: class { update() { return true; } restore() {} },
+});
 
 // Opens the desktop of a computer on a phone, which finds in `kept` what it stored before.
 function desktop(kept = {}, firstFrame = true, system = {}) {
@@ -30,9 +34,11 @@ function desktop(kept = {}, firstFrame = true, system = {}) {
   prefs.initializeAppearancePrefs({});
   const draws = name => props => { drawn[name] = props; };
   const { DesktopStage } = load('pages/RemoteDesktopPage.ets', {
+    ...load('state/DesktopMouseDevices.ets', { canIUse: () => false }),
     emptyRelaySnapshot: () => ({ relayOn: true, rdNodes: [], preference: 'auto' }),
     relayRegions: { async refreshDesktopNodes() {} },
-    ...parts, ...prefs, ...system, ...load('yuyu/RemoteDesktopStrings.ets'), DesktopChoices, DesktopViewState,
+    ...parts, ...prefs, ...system, ...load('yuyu/RemoteDesktopStrings.ets'), ...load('theme/SessionStrings.ets'),
+    DesktopChoices, DesktopViewState, desktopKeyModifiers,
     emptySecuritySnapshot: () => ({ locked: false }), resolveProtectedPalette: () => ({}),
     TransitionEffect: { translate: () => ({ animation() {} }) },
     RemoteDesktopVideoController: class { close() { this.closed = true; } holdPicture() { this.held = true; } },
@@ -46,6 +52,7 @@ function desktop(kept = {}, firstFrame = true, system = {}) {
         this.closed = true;
       }
       release() {}
+      blurClipboard() {}
       input(event) { sent.push(event); }
     },
     RemoteDesktopCanvas: draws('canvas'), RemoteDesktopControls: draws('controls'), RemoteDesktopPanel: draws('panel'),
@@ -210,7 +217,7 @@ test('latency opens controls, can stay hidden and uses the same words in both la
   next.stage.language = 'zh';
   assert.match(textOn(next.stage), /网络较差，320 毫秒/);
   next.live({ rtt: 45, askingHost: true });
-  assert.match(textOn(next.stage), /正在重连…/);
+  assert.match(textOn(next.stage), /正在重新连接/);
   assert.doesNotMatch(textOn(next.stage), /45 毫秒/);
   next.stage.windowWidth = 844;
   next.stage.areaWidth = 844;
@@ -252,6 +259,369 @@ function returning(t, firstFrame = true) {
   };
   return f;
 }
+
+function desktopPage() {
+  const { RemoteDesktopPage } = load('pages/RemoteDesktopPage.ets', {
+    ...kit, DesktopChoices, DesktopReconnect, DesktopViewState, hasPhoneScreen: () => false,
+    window: { Orientation: {} }, readOrientation() {}, writeOrientation() {}, RemoteDesktopOrientation: class { leave() {} },
+    RemoteDesktopStatusBar: class { hide() {} }, emptySecuritySnapshot: () => ({ locked: false }),
+    systemDateTime: { getUptime: Date.now, TimeType: {} },
+  });
+  const listeners = new Set();
+  const store = {
+    host: { name: 'Studio', signal: 'offline' }, account: 'a', pairing: 'pair', hostUpdateTrackersByHost: {},
+    desktopReachable() { return this.hostOnline(); },
+    hostOnline() { return this.host?.signal === 'connected'; },
+    hostById() { return this.host; },
+    overviewResolutionScope(id) { return this.host && this.pairing ? JSON.stringify([this.account, this.pairing, id]) : ''; },
+    onHostConnectionChange(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+  };
+  return { store, listeners, enter: (hostId = 'h1') => open(RemoteDesktopPage, { store, hostId }),
+    notify: (id = 'h1') => listeners.forEach(fn => fn(id)) };
+}
+
+for (const language of ['zh', 'en']) for (const desktopLatency of [true, false]) {
+  test('desktop reconnect explains the wait in ' + language + ', latency ' + desktopLatency, t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+    const f = desktopPage();
+    const name = f.store.host.name = 'Home $& ' + '工作室'.repeat(12);
+    const [title, offline, updating, stopping] = language === 'zh' ? [
+      '正在重新连接', name + ' 离线了，上线后会自动接上', name + ' 正在更新鱼鱼 Code，装好后会自动接上',
+      name + ' 上的鱼鱼 Code 正在退出或重启，回来后会自动接上',
+    ] : [
+      'Reconnecting…', name + ' is offline. Remote Desktop will reconnect automatically when it’s back online.',
+      name + ' is updating Yuyu Code. Remote Desktop will reconnect automatically when the update finishes.',
+      'Yuyu Code is quitting or restarting on ' + name + '. Remote Desktop will reconnect automatically when it’s back.',
+    ];
+    const page = f.enter();
+    const { stage, live, ended } = desktop({ desktopLatency }, false);
+    Object.assign(stage, { language, areaWidth: 280, windowWidth: 280, areaHeight: 550 });
+    stage.arrange();
+    stage.store.hostById = () => f.store.host;
+    const check = (detail, active = true) => {
+      stage.reconnecting = page.reconnecting;
+      stage.waitReason = page.waitReason;
+      const words = textNodes(stage);
+      const titles = words.filter(node => node.text === title);
+      assert.equal(titles.length, Number(active));
+      if (active) assert.equal(!!titles[0].set.onClick, desktopLatency);
+      const reasons = words.filter(node => node.text.includes(name) && node.text !== name);
+      assert.deepEqual(reasons.map(node => node.text), detail ? [detail] : []);
+      if (detail) {
+        assert.equal(reasons[0].set.onClick, undefined);
+        assert.equal(reasons[0].set.maxLines, undefined);
+        assert.ok(reasons[0].set.fontSize[0] < titles[0].set.fontSize[0]);
+      }
+    };
+    page.reconnect.stopped({ cut: true }, true);
+    check(offline);
+    f.store.hostUpdateTrackersByHost.h1 = { restartSession: { startedAt: Date.now() } };
+    f.notify();
+    check(updating);
+    t.mock.timers.tick(kit.DEFAULT_RESTART_TIMEOUT_MS - 1);
+    check(updating);
+    t.mock.timers.tick(1);
+    check(offline);
+    f.store.hostUpdateTrackersByHost.h1 = { restartSession: { startedAt: Date.now() } };
+    Object.assign(f.store.host, { signal: 'reconnecting', connectionReason: 'stopping' });
+    f.notify('h2');
+    check(offline);
+    f.notify();
+    check(stopping);
+    Object.assign(f.store.host, { signal: 'connecting', connectionReason: undefined });
+    f.notify();
+    check(stopping);
+    f.store.host.signal = 'connected';
+    f.notify();
+    check('');
+    page.reconnect.pictureCame();
+    live({ hasPicture: true });
+    check('', false);
+    f.store.host.signal = 'offline';
+    f.notify();
+    live({ askingHost: true });
+    check(updating);
+    ended('owner');
+    check('', false);
+    page.aboutToDisappear();
+    t.mock.timers.tick(kit.DEFAULT_RESTART_TIMEOUT_MS);
+    assert.equal(f.listeners.size, 0);
+    assert.equal(page.waitReason, 'updating', 'no late update after leaving');
+  });
+}
+
+const corner = { zoom: 3, x: 0.72, y: 0.61 };
+
+for (const last of ['picture', 'size', 'layout']) {
+  test('desktop return waits for the first draw and geometry, last is ' + last, () => {
+    const { stage, live, see, output } = desktop({}, false);
+    stage.choices.view = corner;
+    const canvas = open(RemoteDesktopCanvas, {
+      ...see().canvas, getUIContext: () => ({ animateTo: (_, change) => change() }),
+    });
+    const area = all(canvas, 'Stack')[0].onAreaChange[0];
+    const draw = () => {
+      const props = see().canvas;
+      for (const [name, watch] of RemoteDesktopCanvas.struct.watches) {
+        if (!(name in props) || canvas[name] === props[name]) continue;
+        canvas[name] = props[name];
+        canvas[watch]();
+      }
+    };
+    const actions = {
+      picture() { live({ screen: 3, hasPicture: true }); draw(); },
+      size() { stage.video.onVideoSizeChanged(1440, 1440); draw(); },
+      layout() { area({}, { width: 390, height: 840 }); },
+    };
+    for (const action of Object.keys(actions)) if (action !== last) actions[action]();
+    assert.equal(canvas.viewport.zoom, 1);
+    assert.deepEqual(stage.choices.view, corner);
+    actions[last]();
+    assert.equal(canvas.viewport.zoom, 3);
+    const before = canvas.gestures.zoomed();
+    output.cursor(0, 0, true, 'arrow');
+    draw();
+    assert.deepEqual(canvas.gestures.zoomed(), before);
+    canvas.gestures.pinch({ x: 195, y: 420 }, 0.7);
+    actions.picture();
+    assert.ok(Math.abs(stage.choices.view.zoom - 2.1) < 1e-6);
+    assert.equal(canvas.viewport.zoom, stage.choices.view.zoom);
+    see().controls.onPanel();
+    see().panel.onFit();
+    draw();
+    assert.equal(canvas.viewport.zoom, 1);
+    assert.equal(stage.choices.view.zoom, 1);
+    canvas.aboutToDisappear();
+  });
+}
+
+test('fit while waiting discards the saved view before the next draw', () => {
+  const { stage, see, live } = desktop({}, false);
+  live({ hasPicture: false });
+  stage.choices.view = corner;
+  stage.video.onVideoSizeChanged(1440, 900);
+  const canvas = open(RemoteDesktopCanvas, {
+    ...see().canvas, getUIContext: () => ({ animateTo: (_, change) => change() }),
+  });
+  all(canvas, 'Stack')[0].onAreaChange[0]({}, { width: 390, height: 840 });
+  see().controls.onPanel();
+  const before = stage.resetId;
+  see().panel.onFit();
+  assert.equal(stage.resetId, before + 1);
+  assert.equal(stage.choices.view, undefined);
+  live({ hasPicture: true });
+  Object.assign(canvas, see().canvas);
+  canvas.layoutVideo();
+  assert.equal(canvas.viewport.zoom, 1);
+  canvas.aboutToDisappear();
+});
+
+function visitSide(f) {
+  const page = f.enter();
+  Object.assign(page.choices, {
+    screen: 2, listed: true, displayId: 12, view: corner, quality: 'smooth', lastRoute: 'direct',
+    lostId: 'previous', replaces: 'previous', viewOnly: true,
+  });
+  return page;
+}
+
+for (const seconds of [299, 300, 301]) {
+  test('desktop return expires from exit at ' + seconds + ' seconds and cannot retain authority', t => {
+    t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+    const f = desktopPage();
+    const first = visitSide(f);
+    t.mock.timers.tick(600000);
+    first.aboutToDisappear();
+    t.mock.timers.tick(100000);
+    const failed = f.enter();
+    assert.deepEqual(failed.choices.view, corner);
+    failed.aboutToDisappear(); // no draw, so do not extend the deadline
+    t.mock.timers.tick((seconds - 100) * 1000);
+    const next = f.enter().choices;
+    assert.equal(next.listed, seconds < 300);
+    assert.deepEqual([next.screen, next.displayId, next.view, next.quality], seconds < 300 ?
+      [2, 12, corner, 'smooth'] : [undefined, undefined, undefined, 'auto']);
+    assert.deepEqual([next.viewOnly, next.lostId, next.replaces, next.lastRoute], [false, '', undefined, undefined]);
+    assert.equal(desktopPage().enter().choices.view, undefined, 'a new process starts fresh');
+  });
+}
+
+test('desktop return ignores an older page that disappears after the next desktop opens', () => {
+  const f = desktopPage();
+  const earlier = visitSide(f);
+  const next = f.enter('h2');
+  Object.assign(next.choices, { screen: 1, displayId: 11, lastRoute: 'direct' });
+  next.aboutToDisappear();
+  earlier.aboutToDisappear();
+  assert.equal(f.enter('h2').choices.screen, 1);
+});
+
+test('desktop return cannot cross an account, pairing or computer, even on the way back', () => {
+  for (const change of ['account', 'pairing', 'host', 'unpair']) {
+    const f = desktopPage();
+    visitSide(f).aboutToDisappear();
+    if (change === 'account') f.store.account = 'b';
+    if (change === 'pairing') f.store.pairing = 'new';
+    if (change === 'unpair') f.store.pairing = '';
+    const other = f.enter(change === 'host' ? 'h2' : 'h1');
+    assert.deepEqual([other.choices.screen, other.choices.view], [undefined, undefined]);
+    other.aboutToDisappear();
+    Object.assign(f.store, { account: 'a', pairing: 'pair' });
+    assert.equal(f.enter().choices.view, undefined, change);
+  }
+});
+
+test('a desktop without a binding wakes once on its own welcome and never after exit or a host ending', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const f = desktopPage();
+  const page = f.enter();
+  let opens = 0;
+  page.choices.reopen = () => opens++;
+  const lost = () => page.reconnect.stopped({ issue: 'offline' }, true);
+  lost();
+  t.mock.timers.tick(301000);
+  f.store.host.signal = 'connected';
+  f.notify('another');
+  t.mock.timers.tick(1);
+  assert.equal(opens, 0);
+  f.notify();
+  f.notify();
+  t.mock.timers.tick(50);
+  assert.equal(opens, 1);
+  page.reconnect.pictureCame();
+  f.notify();
+  t.mock.timers.tick(2000);
+  assert.equal(opens, 1);
+  for (const issue of ['owner', 'permission', 'enable', 'install', 'unsupported']) {
+    lost();
+    page.reconnect.stopped({ issue }, true);
+    f.notify();
+    t.mock.timers.tick(2000);
+    assert.equal(opens, 1, issue);
+  }
+  lost();
+  f.notify();
+  page.aboutToDisappear();
+  t.mock.timers.tick(2000);
+  assert.equal(opens, 1);
+  assert.equal(f.listeners.size, 0);
+});
+
+test('an early welcome while the path is not ready keeps the original retry deadline', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const f = desktopPage();
+  const page = f.enter();
+  let opens = 0;
+  page.choices.reopen = () => opens++;
+  page.reconnect.stopped({ cut: true }, true);
+  t.mock.timers.tick(1200);
+  page.reconnect.sessionConnected();
+  t.mock.timers.tick(299);
+  f.store.host.signal = 'connected';
+  t.mock.timers.tick(1);
+  assert.equal(opens, 1);
+  page.aboutToDisappear();
+});
+
+function lockedReturn(t) {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const host = desktopPage();
+  const page = host.enter();
+  const { stage, starts } = desktop();
+  page.choices.reopen = () => stage.reopen();
+  stage.choices = page.choices;
+  stage.reconnect = page.reconnect;
+  stage.store = Object.assign(stage.store, host.store);
+  stage.store.desktopConnection = () => host.store.hostOnline() ? { allowed: () => true, observe() {} } : undefined;
+  const lock = locked => {
+    page.security = stage.security = { locked, loaded: true };
+    stage.checkVisibility();
+    t.mock.timers.tick(0);
+  };
+  const notify = reason => {
+    Object.assign(host.store.host, { signal: reason ? 'unreachable' : 'connected', connectionReason: reason });
+    host.notify();
+    t.mock.timers.tick(0);
+  };
+  t.after(() => { stage.aboutToDisappear(); page.aboutToDisappear(); });
+  return { page, stage, starts, lock, notify };
+}
+
+for (const when of ['before lock', 'while locked', 'after unlock']) {
+  for (const reason of ['update_host', 'update_client', 'invalid']) {
+    test('unbound return stops on ' + reason + ' ' + when, t => {
+      const { page, stage, lock, starts, notify } = lockedReturn(t);
+      if (when === 'before lock') notify(reason);
+      lock(true);
+      if (when === 'while locked') notify(reason);
+      lock(false);
+      if (when === 'after unlock') notify(reason);
+      t.mock.timers.tick(301000);
+      notify();
+      t.mock.timers.tick(5000);
+      assert.deepEqual(starts, [false]);
+      assert.equal(page.reconnecting, false);
+      const copy = load('theme/SessionStrings.ets').sessionStrings('en');
+      assert.equal(stage.statusText(), reason === 'update_host' ? copy.updateHost :
+        reason === 'update_client' ? copy.updateClient : copy.unreachable + ' Studio');
+    });
+  }
+}
+
+test('unbound return survives stopping and a brief welcome during lock', t => {
+  const { lock, starts, notify } = lockedReturn(t);
+  notify('stopping');
+  lock(true);
+  notify();
+  notify('offline');
+  lock(false);
+  t.mock.timers.tick(301000);
+  assert.deepEqual(starts, [false]);
+  notify();
+  notify();
+  t.mock.timers.tick(5000);
+  assert.deepEqual(starts, [false, true]);
+});
+
+test('unlock obtains a new binding only in the foreground of the original account and pairing', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const change of ['none', 'account', 'pairing', 'removed', 'leave', 'owner']) {
+    const f = returning();
+    const { stage } = f;
+    const { store } = desktopPage();
+    stage.choices.scope = store.overviewResolutionScope('h1');
+    stage.store.overviewResolutionScope = id => store.overviewResolutionScope(id);
+    const allowed = () => true;
+    stage.store.desktopConnection = () => ({ allowed, observe: () => () => {} });
+    stage.reconnect.resume = () => stage.reopen();
+    if (change === 'owner') f.ended('owner');
+    f.show(false);
+    stage.security.locked = true;
+    f.show(true);
+    t.mock.timers.tick(0);
+    if (change === 'account' || change === 'pairing') store[change] = 'other';
+    if (change === 'removed') store.pairing = '';
+    if (change === 'leave') stage.leave();
+    stage.inactive = true;
+    stage.security.locked = false;
+    f.show(true);
+    t.mock.timers.tick(0);
+    assert.deepEqual(f.starts, [false]);
+    stage.inactive = false;
+    stage.security.loaded = true;
+    stage.security.authenticating = true;
+    f.show(true);
+    t.mock.timers.tick(0);
+    assert.deepEqual(f.starts, [false]);
+    stage.security.authenticating = false;
+    f.show(true);
+    f.connected();
+    t.mock.timers.tick(0);
+    assert.deepEqual(f.starts, change === 'none' ? [false, true] : [false], change);
+    if (change === 'none') assert.equal(stage.choices.allowed, allowed);
+    stage.aboutToDisappear();
+  }
+});
 
 test('a declined node on reconnect shows the reason and Retry', t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -463,6 +833,7 @@ async function dictating(t, { cloud = false, offline = true, pause } = {}) {
   let callChanged;
   const system = {
     backSteps, VoiceInputController, voiceText, voiceFailure, supportsVoiceInput: () => offline,
+    holdDesktopPlayback: () => ({ ready: Promise.resolve(), release() {} }),
     VOLCENGINE_SELECTED: 'cloud', voiceVault, VolcengineVoiceInput: Volcengine,
     emptySecuritySnapshot: () => ({ locked: false }), requestMicrophone: async () => true,
     HOST_FOREGROUND_KEY: 'foreground', APP_INACTIVE_PRIVACY_KEY: 'inactive', SECURITY_LOCK_STATE_KEY: 'security',
@@ -971,21 +1342,23 @@ test('a late answer or frame never changes a newer choice', async t => {
   assert.deepEqual(saved, []);
 });
 
-function pastePanel() {
+function pastePanel(images = false) {
   const pastes = [], notices = [];
   const phone = { reads: 0, shareOption: 2, text: 'one\ntwo' };
   const system = {
     PasteButtonOnClickResult: { SUCCESS: 1 },
+    KeyType: { Down: 0, Up: 1 },
     pasteboard: {
       MIMETYPE_TEXT_PLAIN: 'text/plain',
       ShareOption: { INAPP: 0, LOCALDEVICE: 1, CROSSDEVICE: 2 },
       getSystemPasteboard: () => ({
+        getChangeCount: () => 12,
         async getData() {
           phone.reads++;
           if (phone.blocked) throw new Error('unavailable');
           return {
             hasType: type => type === 'text/plain' && !!phone.text,
-            getPrimaryText: () => phone.text,
+            getPrimaryText: () => phone.text, getRecordCount: () => 0,
             getProperty: () => ({ shareOption: phone.shareOption }),
           };
         },
@@ -993,7 +1366,11 @@ function pastePanel() {
     },
     showAppToast: message => notices.push(message),
   };
+  Object.assign(system, load('state/DesktopPasteboard.ets', {
+    ...system, readDesktopImage: async (_, active) => active() ? 'sample' : undefined,
+  }));
   const f = desktop({}, true, system);
+  if (images) f.live({ canPasteImage: true });
   f.stage.viewer.paste = (platform, read) => pastes.push({ platform, held: read(() => true) });
   const { RemoteDesktopPanel } = load('components/RemoteDesktopPanel.ets', {
     ...parts, ...system, ...load('yuyu/RemoteDesktopStrings.ets'),
@@ -1003,6 +1380,69 @@ function pastePanel() {
   const tap = result => all(panel, 'PasteButton')[0].onClick[0]({}, result);
   return { f, panel, phone, pastes, notices, tap };
 }
+
+test('both system paste buttons prefer text, respect the private scope and defer reading the photo', async () => {
+  const { panel, phone, pastes } = pastePanel(true);
+  const buttons = all(panel, 'PasteButton');
+  assert.equal(buttons.length, 2);
+  for (const button of buttons) {
+    button.onClick[0]({}, 0);
+    assert.equal(phone.reads, pastes.length);
+    button.onClick[0]({}, 1);
+    assert.deepEqual(await pastes.at(-1).held, { text: phone.text, shareable: true });
+    phone.text = '';
+    button.onClick[0]({}, 1);
+    const image = await pastes.at(-1).held;
+    assert.equal(image.change, 12);
+    assert.equal(await image.image(() => true), 'sample');
+    phone.shareOption = 1;
+    button.onClick[0]({}, 1);
+    assert.equal(await pastes.at(-1).held, undefined);
+    phone.shareOption = 2;
+    phone.text = 'next';
+  }
+});
+
+test('external Ctrl or Command V starts one paste per press and reports a missing grant to the viewer', async () => {
+  const { f, phone, pastes } = pastePanel(true);
+  const pasteKey = f.see().canvas.onPasteKey;
+  phone.text = '';
+  for (const meta of [0, 1]) {
+    const down = { keyCode: 2038, type: 0, metaKey: meta, getModifierKeyState: ([key]) => !meta && key === 'Ctrl' };
+    const count = phone.reads;
+    assert.equal(pasteKey(down), true);
+    assert.equal(pasteKey(down), true);
+    assert.equal(pasteKey({ ...down, type: 1 }), true);
+    assert.equal(phone.reads, count + 1);
+    const data = await pastes.at(-1).held;
+    if (!meta) assert.equal(data.change, 12);
+    else assert.equal(data.keyboardDenied, true);
+    phone.blocked = true;
+  }
+  f.live({ canPasteImage: false });
+  assert.equal(pasteKey({ keyCode: 2038, type: 0, metaKey: 1 }), false);
+});
+
+test('the desktop transfer toast cancels only the current image and clears on completion', () => {
+  const shown = [], cleared = [];
+  const f = desktop({}, true, {
+    voiceText, showAppToast(...args) { return shown.push(args); },
+    dismissAppToast(id) { cleared.push(id); },
+  });
+  let cancelled = 0;
+  f.stage.viewer.cancelImage = () => cancelled++;
+  f.live({ imagePercent: 37 });
+  assert.equal(shown[0][0], 'Transferring image · 37%');
+  shown[0][2]();
+  assert.equal(cancelled, 1);
+  f.live();
+  assert.deepEqual(cleared, [1]);
+  f.stage.language = 'zh-CN';
+  f.live({ imagePercent: 72 });
+  assert.equal(shown[1][0], '正在送图片 · 72%');
+  f.stage.aboutToDisappear();
+  assert.deepEqual(cleared, [1, 2]);
+});
 
 test('only an authorized PasteButton tap reads text and passes the device sharing policy to the viewer', async () => {
   const { f, panel, phone, pastes, tap } = pastePanel();
@@ -1217,4 +1657,94 @@ test('connection details show an em dash instead of 0 ms when latency has not be
   const measured = f.see().panel;
   assert.equal(measured.connection, 'Direct  ·  38 ms  ·  60 FPS');
   assert.deepEqual(measured.facts.find(item => item.label === 'Latency'), { label: 'Latency', value: '38 ms' });
+});
+
+test('losing control, focus or image support releases a held paste key', async () => {
+  const down = { keyCode: 2038, type: 0, metaKey: 1 };
+  for (const change of [{ control: false }, { canPasteImage: false }, { screen: 1 }, { phase: 'opening' }, 'blur']) {
+    const { f, phone } = pastePanel(true);
+    const pasteKey = f.see().canvas.onPasteKey;
+    assert.equal(pasteKey(down), true);
+    if (change === 'blur') f.stage.release();
+    else f.live({ canPasteImage: true, ...change });
+    // The canvas does not forward key-up without control.
+    f.live({ canPasteImage: true });
+    assert.equal(pasteKey(down), true);
+    assert.equal(phone.reads, 2);
+  }
+});
+
+test('both image buttons report a denied grant without reading or typing', () => {
+  const { panel, phone, pastes, notices } = pastePanel(true);
+  for (const button of all(panel, 'PasteButton')) button.onClick[0]({}, 0);
+  assert.equal(phone.reads, 0);
+  assert.equal(pastes.length, 0);
+  assert.equal(notices.length, 2);
+});
+
+test('image progress and its cancel action return after normal toasts unless finished or gone', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const percent of [0, 37, 99]) {
+    const data = new Map();
+    const toast = load('components/ToastOverlay.ets', {
+      AppStorage: { get: k => data.get(k), setOrCreate: (k, v) => data.set(k, v) },
+      friendlyToastErrorWords: text => text,
+    });
+    const visible = () => data.get('kettu.appToast');
+    const f = desktop({}, true, { voiceText, ...toast });
+    let cancelled = 0;
+    f.stage.viewer.cancelImage = () => { cancelled++; f.live(); };
+    f.live({ imagePercent: percent, imageRevision: 1 });
+    assert.equal(visible().actionLabel, 'Cancel');
+    f.stage.chrome = true;
+    f.stage.toggleChrome();
+    assert.equal(visible().actionLabel, '');
+    t.mock.timers.tick(4000);
+    assert.equal(visible().message, 'Transferring image · ' + percent + '%');
+    assert.equal(visible().actionLabel, 'Cancel');
+    t.mock.timers.tick(3600001);
+    toast.runAppToastAction();
+    assert.equal(cancelled, 1);
+    f.live({ imagePercent: 0, imageRevision: 2 });
+    toast.showAppToast('ordinary');
+    f.live({ imagePercent: 36, imageRevision: 2 });
+    assert.equal(visible().message, 'ordinary');
+    t.mock.timers.tick(4000);
+    assert.equal(visible().message, 'Transferring image · 36%');
+    toast.showAppToast('finished');
+    f.live();
+    assert.equal(visible().message, 'finished');
+    t.mock.timers.tick(4000);
+    assert.equal(visible().id, 0);
+    f.live({ imagePercent: 0, imageRevision: 3 });
+    toast.showAppToast('leaving');
+    f.stage.aboutToDisappear();
+    t.mock.timers.tick(4000);
+    assert.equal(visible().id, 0);
+    toast.runAppToastAction();
+    assert.equal(cancelled, 1);
+  }
+});
+
+test('a stale cancel callback cannot cancel the next transfer at the same percentage', () => {
+  const actions = [], calls = [];
+  const f = desktop({}, true, {
+    voiceText, showAppToast(_message, _title, action) { return actions.push(action); }, dismissAppToast() {},
+  });
+  f.stage.viewer.cancelImage = revision => calls.push(revision);
+  f.live({ imagePercent: 0, imageRevision: 1 });
+  f.live({ imagePercent: 0, imageRevision: 2 });
+  actions[0]();
+  assert.deepEqual(calls, []);
+  actions[1]();
+  assert.deepEqual(calls, [2]);
+});
+
+test('a panel image read can finish during a screen switch while its viewer still allows sharing', async () => {
+  const { panel, phone, pastes, tap } = pastePanel(true);
+  phone.text = '';
+  textOn(panel);
+  tap(1);
+  panel.live = false;
+  assert.equal((await pastes[0].held)?.change, 12);
 });

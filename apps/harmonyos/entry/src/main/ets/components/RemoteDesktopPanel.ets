@@ -1,4 +1,5 @@
 import { pasteboard } from '@kit.BasicServicesKit';
+import { desktopPaste } from '../state/DesktopPasteboard';
 import type { RdNode, RemoteDesktopInputEvent, RemoteDesktopQuality } from '@yuyu/kit';
 import { SYSTEM_FONT_SCALE_KEY } from '../entryability/EntryAbility';
 import {
@@ -144,6 +145,7 @@ export struct RemoteDesktopPanel {
   @Prop automatic: boolean = false;
   onNode: (node?: RdNode) => void = () => {};
   onPaste: (read: DesktopPasteReader) => void = () => {};
+  @Prop canPasteImage: boolean = false;
   onInput: (event: RemoteDesktopInputEvent) => void = () => {};
   onLeave: () => void = () => {};
   onRotate: () => void = () => {};
@@ -195,6 +197,9 @@ export struct RemoteDesktopPanel {
   // Only called by the system PasteButton, after a tap on it.
   private async readPaste(active: () => boolean): Promise<DesktopPaste | undefined> {
     try {
+      if (this.canPasteImage) {
+        return await desktopPaste((): boolean => active() && this.open && this.control, false);
+      }
       const data = await pasteboard.getSystemPasteboard().getData();
       if (!active() || !this.open || !this.control || !this.live) return undefined;
       const text = data.hasType(pasteboard.MIMETYPE_TEXT_PLAIN) ? data.getPrimaryText() : '';
@@ -204,9 +209,16 @@ export struct RemoteDesktopPanel {
       }
       return { text, shareable: data.getProperty().shareOption === pasteboard.ShareOption.CROSSDEVICE };
     } catch {
-      if (active() && this.open) showAppToast(this.copy().pasteFailed);
+      if (active() && this.open) showAppToast(this.canPasteImage ? this.copy().pasteUnavailable : this.copy().pasteFailed);
       return undefined;
     }
+  }
+
+  private pasteResult(result: PasteButtonOnClickResult): void {
+    if (!this.open || !this.live || !this.control) return;
+    if (result === PasteButtonOnClickResult.SUCCESS) {
+      this.onPaste((active: () => boolean): Promise<DesktopPaste | undefined> => this.readPaste(active));
+    } else if (this.canPasteImage) showAppToast(this.copy().pasteDenied);
   }
 
   // Pulls the panel back to where it came from, once what is in it cannot scroll that way.
@@ -373,20 +385,28 @@ export struct RemoteDesktopPanel {
   private Shortcuts() {
     Row({ space: SHORTCUT_GAP }) {
       this.Shortcut('KeyC', this.copy().copy);
-      this.Shortcut('KeyV', this.copy().paste);
+      if (this.canPasteImage) {
+        PasteButton({ text: PasteDescription.PASTE, buttonType: ButtonType.Normal })
+          .layoutWeight(1).height(48).fontSize(13).maxFontScale(this.shortcutScale()).fontColor(this.palette.ink)
+          .borderRadius(13).backgroundColor(this.palette.raised)
+          .onClick((_event: ClickEvent, result: PasteButtonOnClickResult): void => {
+            this.pasteResult(result);
+          });
+      } else {
+        this.Shortcut('KeyV', this.copy().paste);
+      }
       this.Shortcut('KeyZ', this.copy().undo);
       this.Shortcut('Tab', this.copy().switchApp);
     }.width('100%');
     Column() {
       Row({ space: 10 }) {
-        Text(this.copy().pastePhone).layoutWeight(1).fontSize(14).maxFontScale(1.3).fontColor(this.palette.ink);
+        Text(this.canPasteImage ? this.copy().pastePhoneContent : this.copy().pastePhone)
+          .layoutWeight(1).fontSize(14).maxFontScale(1.3).fontColor(this.palette.ink);
         PasteButton({ text: PasteDescription.PASTE, buttonType: ButtonType.Normal })
           .fontSize(14).maxFontScale(1.3).fontColor(this.palette.primaryInk).backgroundColor(this.palette.primaryBg)
           .constraintSize({ minHeight: 48 }).padding({ left: 16, right: 16 }).borderRadius(13)
           .onClick((_event: ClickEvent, result: PasteButtonOnClickResult): void => {
-            if (result === PasteButtonOnClickResult.SUCCESS && this.open && this.live && this.control) {
-              this.onPaste((active: () => boolean): Promise<DesktopPaste | undefined> => this.readPaste(active));
-            }
+            this.pasteResult(result);
           });
       }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: 14, right: 2 });
       Divider().color(this.palette.line);

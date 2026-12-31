@@ -12,6 +12,9 @@ import { RemoteDesktopMedia } from './RemoteDesktopMedia';
 import type { DesktopMediaOptions } from './DesktopMediaLine';
 import { RemoteDesktopAudioLane } from './RemoteDesktopAudioLane';
 import type { DesktopAudioSink } from './RemoteDesktopAudioLane';
+import { RemoteDesktopClipLane } from './RemoteDesktopClipLane';
+import type { DesktopClipSink } from './RemoteDesktopClipLane';
+import { IMAGE_CAPABILITY } from './RemoteDesktopClip';
 import {
   encodeRemoteDesktopControlMessage, parseAvcConfiguration, REMOTE_DESKTOP_VIDEO_HEADER_BYTES,
   RemoteDesktopControlDecoder, RemoteDesktopFrameGate, RemoteDesktopReceiveAckScheduler,
@@ -124,6 +127,7 @@ export interface RemoteDesktopSink {
   quality?: () => RemoteDesktopQuality;
   onMedia?: (active: boolean) => void;
   discardPictures?: () => void;
+  images?: DesktopClipSink;
   trace?: ViewerTrace;
   language?: string;
   consent?: (node: string) => Promise<boolean>;
@@ -290,6 +294,10 @@ export class RemoteDesktopBinarySession {
   private replacing = false;
   private retryVideo?: ReturnType<typeof setTimeout>;
   private offersAudio = false;
+  private paired = false;
+  private offersImages = false;
+  private imageId = -1;
+  private images?: RemoteDesktopClipLane;
   private gate = new RemoteDesktopFrameGate();
   private readonly acks = new RemoteDesktopReceiveAckScheduler();
   private control?: MuxStream;
@@ -331,6 +339,18 @@ export class RemoteDesktopBinarySession {
 
   listen(sink?: DesktopAudioSink): void {
     this.audio.listen(this.canListen ? sink : undefined);
+  }
+
+  private syncImages(): void {
+    if (!this.offersImages) {
+      this.images?.close();
+      this.images = undefined;
+    } else if (this.paired && !this.ended && !this.images && this.sink.images) {
+      this.images = new RemoteDesktopClipLane(this.lane, this.viewerId, this.sink.images,
+        () => this.sink.nowUs() / 1000, id => this.send({ type: 'clipboard.target', id }),
+        () => { this.imageId = (this.imageId + 2) >>> 0; return this.imageId; });
+      void this.images.connect();
+    }
   }
 
   static async dial(link: DesktopControlLink, options: DataLaneOptions, params: RemoteDesktopOpenParams,
@@ -389,6 +409,8 @@ export class RemoteDesktopBinarySession {
       this.sink.onControl(message);
     }
     this.attachVideo(pending.video);
+    this.paired = true;
+    this.syncImages();
   }
 
   static async attach(lane: ClientDataLane, params: Record<string, unknown>, sink: RemoteDesktopSink,
@@ -396,6 +418,8 @@ export class RemoteDesktopBinarySession {
     const session = new RemoteDesktopBinarySession(lane, sink, viewerId);
     const video = await session.openStreams(params, signal);
     session.attachVideo(video);
+    session.paired = true;
+    session.syncImages();
     return session;
   }
 
@@ -550,6 +574,9 @@ export class RemoteDesktopBinarySession {
       if (type === 'session.ready' || type === 'mode.changed') {
         if (type === 'session.ready') {
           this.offersAudio = Array.isArray(message.capabilities) && message.capabilities.includes('audio.listen');
+          this.offersImages = message.clipboard === true && Array.isArray(message.capabilities) &&
+            message.capabilities.includes(IMAGE_CAPABILITY);
+          this.syncImages();
           if (!this.offersAudio) this.audio.listen();
         }
         this.mode = message.mode === 'control' ? 'control' : 'view';
@@ -596,6 +623,7 @@ export class RemoteDesktopBinarySession {
 
   private receiveVideo(bytes: Uint8Array): void {
     const revision = this.videoRevision;
+    this.images?.pace.picture(bytes.byteLength);
     const result = this.videoDecoder.push(bytes);
     if (result.ok === false) throw new Error(result.message);
     for (const packet of result.packets) {
@@ -684,7 +712,10 @@ export class RemoteDesktopBinarySession {
     const event = sanitizeRemoteDesktopInputEvent(value);
     if (!event) return Promise.reject(new RangeError('Invalid desktop input'));
     this.keys.recordEvent(event);
-    return this.send({ type: 'input', event });
+    const sent = this.send({ type: 'input', event });
+    if (event.kind === 'text' ||
+      ((event.kind === 'key' || event.kind === 'mouseButton') && event.action !== 'up')) this.images?.input(sent);
+    return sent;
   }
 
   async releaseAll(): Promise<void> {
@@ -697,12 +728,16 @@ export class RemoteDesktopBinarySession {
     }
   }
 
-  async selectDisplay(index: number): Promise<void> {
-    if (!displayIndex(index)) throw new RangeError('Invalid display');
-    await this.releaseAll();
-    this.media?.reset();
-    this.gate.lost(false);
-    await this.send({ type: 'session.selectDisplay', displayIndex: index });
+  selectDisplay(index: number): Promise<void> {
+    if (!displayIndex(index)) return Promise.reject(new RangeError('Invalid display'));
+    const sent = this.releaseAll().then(() => {
+      this.media?.reset();
+      this.gate.lost(false);
+      return this.send({ type: 'session.selectDisplay', displayIndex: index });
+    });
+    // The host retires older offers on selection, including store-only ones.
+    this.images?.input(sent);
+    return sent;
   }
 
   async setMode(mode: RemoteDesktopMode): Promise<void> {
@@ -740,6 +775,7 @@ export class RemoteDesktopBinarySession {
     clearTimeout(this.retryVideo);
     this.media?.close();
     this.audio.listen();
+    this.images?.close();
     this.unsubscribe?.();
     this.unsubscribe = undefined;
     this.keys.clear();
