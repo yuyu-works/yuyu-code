@@ -111,7 +111,10 @@ for (const vector of vectors) {
     const events = [];
     for (const id of vector.offers ?? []) await state.clip.write(offer(id));
     if (vector.invalid) {
-      state.session.listen({ opened() {}, ended() {}, packet(packet) { state.sound.push(packet.seq); } });
+      state.session.listen({
+        opened() {}, ended() {}, nowMs: () => 1,
+        packet(packet, done) { state.sound.push(packet.seq); done(); },
+      });
       await settle();
     }
     const decode = () => {

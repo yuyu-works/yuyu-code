@@ -96,7 +96,10 @@ async function desktop(t, {
     },
     audio: {
       supported: () => true, load: () => true, save() {}, notice(code) { f.notices.push(code); },
-      create: () => ({ start() {}, async pause() {}, close() {}, packet(packet) { f.heard = packet.seq; } }),
+      create: () => ({
+        start() {}, async pause() {}, close() {},
+        packet(packet, _arrival, done) { f.heard = packet.seq; done(); },
+      }),
     },
   });
   t.after(() => { f.viewer.close('paused'); phone.close(); host.close(); });
