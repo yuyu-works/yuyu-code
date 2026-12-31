@@ -425,8 +425,8 @@ export function bridgeRemoteDesktopDataLane(
     }
     const key =
       !extra && request.meta?.media === true && mediaConnection?.() ? keyOf(request) : undefined
-    // An opt-in cannot override the paired device kind or the route policy.
-    const files = request.device.kind === 'desktop' && (!!dedicated || request.via !== 'relay')
+    // Media negotiates its own route. File grants require a paired desktop.
+    const files = request.device.kind === 'desktop'
     let meta =
       !key && request.meta?.media === true ? { ...request.meta, media: false } : request.meta
     if (meta?.clipboardFiles === true && !files) meta = { ...meta, clipboardFiles: false }

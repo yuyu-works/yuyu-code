@@ -8883,9 +8883,14 @@ describe('input and cursor copies across the desktop bridge', () => {
     await vi.waitFor(() => expect(lookup()).toBeNull())
     finish.resolve('done')
   })
-  it.each(['file', 'image'])(
-    'keeps sound after a file cancellation and loss of control during a %s transfer',
-    async (kind) => {
+  it.each([
+    ['file', 'p2p'],
+    ['image', 'p2p'],
+    ['file', 'own-relay'],
+    ['image', 'own-relay'],
+  ] as const)(
+    'keeps sound after a file cancellation and loss of control during a %s transfer on %s',
+    async (kind, route) => {
       const dir = await makeTempDir()
       const shelf = new FileShelf({
         data: () => dir,
@@ -8912,7 +8917,7 @@ describe('input and cursor copies across the desktop bridge', () => {
         }
         return null
       }
-      const s = await setup('control', false, 'win32', true, true, { shelf, call, mux: true })
+      const s = await setup('control', false, 'win32', true, true, { shelf, call, mux: route })
       await vi.waitFor(() => expect(s.client.filesConnected).toBe(true))
       expect(s.shown).toContainEqual(
         expect.objectContaining({
@@ -9611,7 +9616,11 @@ describe('input and cursor copies across the desktop bridge', () => {
     await vi.waitFor(() => expect(capture.sentControls).toContainEqual(key))
   })
 
-  function multiplex(router: DataLaneRouter, device: PairedDevice): ViewerLane['openStream'] {
+  function multiplex(
+    router: DataLaneRouter,
+    device: PairedDevice,
+    acceptVia: 'p2p' | 'own-relay',
+  ): ViewerLane['openStream'] {
     const laneId = Symbol()
     const transport = (peer: () => StreamMux): StreamMuxTransport => ({
       sendJson: async (message) => {
@@ -9626,7 +9635,13 @@ describe('input and cursor copies across the desktop bridge', () => {
       role: 'responder',
       transport: transport(() => client),
       onIncoming: (request) =>
-        router.dispatch({ ...request, device, laneId, via: 'direct', acceptVia: 'p2p' }),
+        router.dispatch({
+          ...request,
+          device,
+          laneId,
+          via: acceptVia === 'p2p' ? 'direct' : 'relay',
+          acceptVia,
+        }),
     })
     onTestFinished(() => {
       client.close()
@@ -9642,7 +9657,7 @@ describe('input and cursor copies across the desktop bridge', () => {
     platform: NodeJS.Platform = 'win32',
     allowViewer = true,
     allowHost = true,
-    files?: { shelf: FileShelf; call: PageFileCall; mux?: boolean },
+    files?: { shelf: FileShelf; call: PageFileCall; mux?: 'p2p' | 'own-relay' },
   ) {
     const bridge = new MockPluginBridge()
     bridge.state.version = '1.2.0' // Supports input.releaseAll.
@@ -9713,7 +9728,12 @@ describe('input and cursor copies across the desktop bridge', () => {
         },
       },
     })
-    const caller = { deviceId: 'paired', deviceName: 'Viewer', via: 'p2p', role: 'owner' } as const
+    const caller = {
+      deviceId: 'paired',
+      deviceName: 'Viewer',
+      via: files?.mux === 'own-relay' ? 'relay' : 'p2p',
+      role: 'owner',
+    } as const
     const params = { mode, clipboard: allowViewer, cursorImages: true }
     let id = 'rd_copies'
     if (rpc) {
@@ -9752,7 +9772,7 @@ describe('input and cursor copies across the desktop bridge', () => {
     let media = signals()
     const device = { id: caller.deviceId, name: caller.deviceName, kind: 'desktop' } as PairedDevice
     const lane: ViewerLane = {
-      routeKind: 'p2p',
+      routeKind: files?.mux ?? 'p2p',
       closed: false,
       welcome: { features: ['remote-desktop-media'] },
       answers: async () => true,
@@ -9782,7 +9802,7 @@ describe('input and cursor copies across the desktop bridge', () => {
         return pair.viewer as unknown as MuxStream
       },
     }
-    if (files?.mux) lane.openStream = multiplex(router, device)
+    if (files?.mux) lane.openStream = multiplex(router, device, files.mux)
     const shown: RemoteDesktopHostToViewerControl[] = []
     const local = { text: '', stamp: 1 }
     const client = new ViewerClipboard({

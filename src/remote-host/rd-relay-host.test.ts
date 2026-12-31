@@ -136,7 +136,7 @@ describe('Paired Remote Desktop relay admission', () => {
     ['desktop', 'direct', false, false, true],
     ['android', 'direct', true, true, false],
     ['ios', 'direct', false, false, false],
-    ['desktop', 'own-relay', true, false, false],
+    ['desktop', 'own-relay', true, false, true],
     ['harmonyos', 'official-relay', true, false, false],
   ] as const)(
     'filters simultaneous media and files requests for %s on %s with media available %s',
