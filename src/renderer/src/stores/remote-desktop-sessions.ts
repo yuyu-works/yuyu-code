@@ -1310,7 +1310,7 @@ function startConnection(
               connectedAt: entry.snapshot.connectedAt ?? transport.now(),
             })
             upsertActivity(entry, keepLive ? 'live' : 'paused')
-            if (!moved && entry.connectEpoch === epoch) watchLive(entry)
+            if (entry.connectEpoch === epoch && (!moved || entry.documentHidden)) watchLive(entry)
           } else {
             if (inbound.routeKind === 'rd-relay') scheduleConnectTimeout(entry, epoch)
             if (!entry.returning) commitSnapshot(entry, { phase: inbound.phase })
@@ -1458,10 +1458,10 @@ export function attachRemoteDesktopViewer(
     )
     if (resume) {
       upsertActivity(entry, 'live')
-      sendPause(entry, false)
+      if (!entry.documentHidden) sendPause(entry, false)
     }
     if (resume || phase === 'live') {
-      requestFreshKeyframe(entry, true)
+      if (!entry.documentHidden) requestFreshKeyframe(entry, true)
       watchLive(entry)
     }
     return
@@ -1475,8 +1475,7 @@ export function attachRemoteDesktopViewer(
   startConnection(entry, { initialMode: options?.initialMode, takeOver: options?.takeOver })
 }
 
-// A hub card can connect before the page or window has mounted. If it never mounts,
-// use the same suspend and idle expiry as a viewer that was detached.
+// An unclaimed hub connection follows the same suspend and expiry as a detached viewer.
 function watchLive(entry: ManagedSession): void {
   if (!entry.snapshot.attached) {
     if (!entry.pendingIntent) return sendPause(entry, true)
@@ -1721,7 +1720,7 @@ async function changeMode(entry: ManagedSession, mode: RemoteDesktopMode): Promi
 /** Pauses or resumes video delivery when the browser tab or Electron window hides/shows. */
 export function setRemoteDesktopDocumentHidden(hostId: string | null, hidden: boolean): void {
   const entry = managed.get(remoteDesktopSessionKey(hostId))
-  if (!entry) return
+  if (!entry || (entry.documentHidden === hidden && entry.returnTimer === null)) return
   entry.documentHidden = hidden
   // Somebody looks again: the next try need not wait for its turn.
   if (!hidden && entry.returnTimer !== null) startConnection(entry, { automatic: true })

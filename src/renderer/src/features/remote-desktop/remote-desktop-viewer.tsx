@@ -514,12 +514,13 @@ export function RemoteDesktopViewer({
     }
   }, [hostId, displayName, drawFrameToCanvas, resizeCanvas, sound])
 
-  // Pause capture when browser tab/window is hidden, resume with fresh keyframe when visible.
+  // Visibility pauses the picture only. Listening follows the attached viewer, even when hidden.
   useEffect(() => {
     const onVisibility = (): void => {
       if (document.hidden) resetImeSink()
       setRemoteDesktopDocumentHidden(hostId, document.hidden)
     }
+    onVisibility()
     document.addEventListener('visibilitychange', onVisibility)
     return () => document.removeEventListener('visibilitychange', onVisibility)
   }, [hostId, resetImeSink])

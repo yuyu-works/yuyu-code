@@ -965,6 +965,42 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     vi.useRealTimers()
   })
 
+  it('pauses just the picture on a hidden connection, move and listening retry', () => {
+    const fake = createFakeBinaryHandle()
+    const listen = vi.fn()
+    fake.handle.listen = listen
+    resetRemoteDesktopSessionsForTest({
+      openBinaryViewer: () => fake.handle,
+      request: vi.fn().mockResolvedValue(makeStatus()),
+      subscribe: () => () => {},
+      supportsWebCodecs: () => true,
+      now: () => fakeNow,
+      monotonicMs: () => fakeNow,
+    })
+    vi.stubGlobal('localStorage', { getItem: () => '1' })
+    const player = { close: vi.fn(), push: vi.fn() }
+    const audio = new ViewerSound('hidden', () => player)
+    attachRemoteDesktopViewer('hidden', 'Studio', { ...noopCanvasSink, audio })
+    setRemoteDesktopDocumentHidden('hidden', true)
+    fake.emit({ type: 'phase', phase: 'live', routeKind: 'p2p' })
+    audio.available(true)
+    expect(fake.sent).toContainEqual({ type: 'video.pause', paused: true })
+    expect(listen).toHaveBeenCalledExactlyOnceWith(true, expect.any(Number))
+    fake.sent.length = 0
+    fake.emit({ type: 'phase', phase: 'live', routeKind: 'direct' })
+    expect(fake.sent).toContainEqual({ type: 'video.pause', paused: true })
+    setRemoteDesktopDocumentHidden('hidden', false)
+    setRemoteDesktopDocumentHidden('hidden', true)
+    expect(player.close).not.toHaveBeenCalled()
+    fake.emit({ type: 'audio-error', code: 'audio_failed' })
+    vi.advanceTimersByTime(1000)
+    expect(listen.mock.calls.map(([on]) => on)).toEqual([true, false, true])
+    expect(audio.snapshot().on).toBe(true)
+    detachRemoteDesktopViewer('hidden')
+    expect(player.close).toHaveBeenCalledTimes(2)
+    expect(listen).toHaveBeenLastCalledWith(false)
+  })
+
   it('keeps sound out of preconnected and thumbnail viewers, including a replaced sink', () => {
     const fake = createFakeBinaryHandle()
     resetRemoteDesktopSessionsForTest({
@@ -5988,6 +6024,42 @@ function pull(q: PlaybackQueue, frames = 960) {
 }
 
 describe('remote audio playout', () => {
+  it('plays and trims on the worklet clock while page timers stay frozen', async () => {
+    vi.useFakeTimers()
+    class Processor {
+      port = { onmessage: (_message: { data: { channels: ReturnType<typeof block> } }) => {} }
+    }
+    type Output = Processor & { process(inputs: never[], outputs: Float32Array[][]): boolean }
+    let output!: Output
+    vi.stubGlobal('AudioWorkletProcessor', Processor)
+    vi.stubGlobal('registerProcessor', (_name: string, Make: new () => Output) => {
+      output = new Make()
+    })
+    try {
+      await import('./audio-worklet')
+      const start = performance.now()
+      const push = (n: number) => output.port.onmessage({ data: { channels: block(n) } })
+      const pullBlock = () => {
+        const left = new Float32Array(960)
+        expect(output.process([], [[left, new Float32Array(960)]])).toBe(true)
+        return left[0]
+      }
+      push(1)
+      push(2)
+      expect(pullBlock()).toBe(0)
+      for (let n = 3; n <= 503; n++) {
+        push(n)
+        expect(pullBlock()).toBe(n - 2)
+      }
+      for (let n = 504; n <= 533; n++) push(n)
+      expect(pullBlock()).toBe(524)
+      expect(performance.now()).toBe(start)
+    } finally {
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    }
+  })
+
   it('starts at 60 ms, re-buffers after underrun and restarts after silence', () => {
     const q = new PlaybackQueue()
     q.push(block(1))
