@@ -1593,7 +1593,11 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       },
     },
     remoteDesktop: {
-      getShortcuts: async () => (await admin('settings.get')).remoteDesktop?.shortcuts,
+      getShortcuts: async () => {
+        const part = await admin('settings.get')
+        settings.takeHost(part)
+        return part.remoteDesktop?.shortcuts
+      },
       request: (async (method: string, params: unknown) => {
         if (isRemoteDesktopLocalMethod(method)) {
           throw new Error(

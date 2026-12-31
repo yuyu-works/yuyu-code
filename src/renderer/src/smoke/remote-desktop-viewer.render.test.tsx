@@ -3,14 +3,14 @@ import { PictureInPictureExitIcon } from '@hugeicons/core-free-icons'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { hostSettingsPart } from '@shared/remote/host-admin'
-import type { RemoteDesktopShortcuts } from '@shared/remote-desktop-shortcuts'
+import type { RemoteDesktopShortcuts, ShortcutPreset } from '@shared/remote-desktop-shortcuts'
 import type { ScreenHandover } from '@shared/screen-window'
 import { SIGNED_OUT, type AccountStatus } from '@shared/account'
 import { useWebHostStore, type WebHost } from '@renderer/stores/web-host'
 import { useAccountStore } from '@renderer/stores/account'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { DEFAULT_SETTINGS } from '@shared/settings'
-import { WebSettings } from '@renderer/web/settings'
+import { WebSettings, type SettingsLink } from '@renderer/web/settings'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { DesktopCursor } from '@renderer/features/remote-desktop/desktop-cursor'
 import {
@@ -87,7 +87,8 @@ afterEach(() => {
   Object.defineProperty(window, 'kettu', { value: api, configurable: true })
   store.setState(initial, true)
   view.useViewStore.setState({ main: initialMain })
-  useWebHostStore.setState({ host: null })
+  useWebHostStore.setState({ host: null, actions: null })
+  vi.unstubAllGlobals()
   applyLanguage('en')
 })
 
@@ -453,6 +454,55 @@ it('sends intercepted keys and reorders the primary web host list through WebSet
   expect(button('Remove Search')).toBeTruthy()
 })
 
+it.each([true, false])(
+  'R4 primary settings changed after a direct read (original cache matches=%s)',
+  async (matches) => {
+    vi.stubGlobal('__KETTU_HOSTED__', false)
+    for (const key of ['__KETTU_ACCOUNT_URL__', '__KETTU_RELAY_URL__', '__KETTU_REGION_KEYS__'])
+      vi.stubGlobal(key, '')
+    const { webApi } = await import('@renderer/web/api')
+    const web = new WebSettings(null)
+    const table = (...ids: ShortcutPreset[]) => {
+      const part = structuredClone(hostSettingsPart(DEFAULT_SETTINGS))
+      part.remoteDesktop!.shortcuts = macFile(...ids).remoteDesktop.shortcuts
+      return part
+    }
+    const request = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Offline'))
+      .mockResolvedValue(table('copy', 'save'))
+    const onState = vi.fn<SettingsLink['onState']>(() => () => {})
+    const onAdminEvent = vi.fn<SettingsLink['onAdminEvent']>(() => () => {})
+    const link = { request, onState, onAdminEvent, onMessage: () => () => {} }
+    web.attach(link)
+    const admin = onAdminEvent.mock.lastCall![0]
+    admin({ type: 'settings.changed', settings: matches ? table('copy') : table('copy', 'search') })
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    onState.mock.lastCall![0]({ kind: 'connected', welcome: {} as never })
+    await settle()
+    log.mockRestore()
+    const { settings, remoteDesktop } = webApi(link as never, web, {
+      id: 'primary',
+      address: null,
+      known: { name: 'Computer', deviceName: 'Browser' },
+      storage: null,
+      forget: async () => {},
+    })
+    webHost('primary')
+    mockApi({ client: 'web', hosted: false, settings, remoteDesktop })
+    mount({ viewerId: 'web' }, { hostId: null, hostPlatform: 'darwin', routeKind: 'direct' })
+    await editList()
+    expect(button('Remove Save')).toBeTruthy()
+    request.mockClear().mockResolvedValue(table('copy'))
+    act(() => admin({ type: 'settings.changed', settings: table('copy') }))
+    await settle()
+    const reads = request.mock.calls.map(([method]) => method)
+    await click('Undo')
+    expect(writes(request)).toEqual([['copy', 'undo']])
+    expect(reads).toEqual(['settings.get'])
+  },
+)
+
 it('keeps edits for an older computer on this device and lets a new host list replace them', async () => {
   const request = mockShortcutHost()
   const send = vi.spyOn(sessions, 'sendRemoteDesktopShortcut').mockReturnValue(undefined)
@@ -527,14 +577,50 @@ it.each([true, false])(
     request.mockRejectedValueOnce(new Error('Unavailable'))
     if (!canRefresh) request.mockRejectedValueOnce(new Error('Read unavailable'))
     await click('Copy')
-    expect(screen.getByRole('alert').textContent).toContain('Couldn’t save. Try again.')
-    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+    if (canRefresh) {
+      expect(screen.getByRole('alert').textContent).toContain('Couldn’t save. Try again.')
+      expect(screen.queryByRole('button', { name: /Retry/ })).toBeNull()
+    } else await retryShortcutRead()
+    expect(writes(request)).toEqual([['copy']])
     expect(screen.queryByRole('button', { name: 'Remove Copy' })).toBeNull()
     await click('Copy')
     expect(request).toHaveBeenLastCalledWith('studio', 'settings.update', {
       patch: macFile('copy'),
     })
     expect(screen.queryByRole('alert')).toBeNull()
+  },
+)
+
+async function retryShortcutRead() {
+  const dialog = within(screen.getByRole('dialog'))
+  expect(dialog.queryByRole('alert')).toBeNull()
+  expect(dialog.queryByRole('button', { name: /Remove |Create shortcut|^Undo$/ })).toBeNull()
+  await click(dialog.getByRole('button', { name: /Couldn’t load shortcuts.*Retry/ }))
+}
+
+it.each([true, false])(
+  'R4 push with write and read both failing (push=%s) waits for a fresh list',
+  async (push) => {
+    const { request } = await editMac('copy')
+    const finish = delayWrite(request, 'failure')
+    request.mockRejectedValueOnce(new Error('Read failed'))
+    await click('Save')
+    const ids = push ? ['copy', 'search'] : ['copy']
+    if (push) publishShortcuts(ids)
+    await finish()
+    expect(request.mock.calls.map(([, method]) => method)).toEqual([
+      'settings.update',
+      'settings.get',
+    ])
+    request.mockResolvedValue(macFile(...ids))
+    await retryShortcutRead()
+    expect(writes(request)).toEqual([['copy', 'save']])
+    if (push) expect(button('Remove Search')).toBeTruthy()
+    await click('Undo')
+    expect(writes(request)).toEqual([
+      ['copy', 'save'],
+      [...ids, 'undo'],
+    ])
   },
 )
 
@@ -796,7 +882,7 @@ it.each(['desktop', 'web', 'web with browser preference changes'])(
   },
 )
 
-function macFile(...ids: string[]) {
+function macFile<T extends string>(...ids: T[]) {
   return { remoteDesktop: { shortcuts: { mac: ids.map((id) => ({ id })) } } }
 }
 
@@ -914,7 +1000,27 @@ it.each(['success', 'failure'])(
   },
 )
 
-it('keeps the standalone pre-write read when both the write and the next read fail', async () => {
+it.each(['account', 'computer', 'disconnect'])(
+  'cancels the standalone edit on %s change while a foreground refresh waits',
+  async (change) => {
+    standalone.shortcuts.mockResolvedValue(macFile('copy').remoteDesktop.shortcuts)
+    mountScreen()
+    await editList()
+    const read = Promise.withResolvers<object>()
+    standalone.shortcuts.mockReturnValueOnce(read.promise)
+    await click('Undo')
+    await focusScreen()
+    if (change === 'disconnect') patch({ phase: 'reconnecting', viewerId: null })
+    else if (change === 'account') standalone.shortcutAccount.mockResolvedValue('other')
+    else standalone.target.mockResolvedValueOnce({ hostId: 'other', platform: 'darwin' })
+    await act(async () => read.resolve(macFile('copy').remoteDesktop.shortcuts))
+    await settle()
+    expect(standalone.shortcuts.mock.calls.every(([items]) => items === undefined)).toBe(true)
+    expect(screen.queryByRole('dialog')).toBeNull()
+  },
+)
+
+it('requires a fresh standalone read when both the write and the next read fail', async () => {
   standalone.shortcuts.mockResolvedValue({ mac: [{ id: 'copy' }] })
   mountScreen()
   await editList()
@@ -926,11 +1032,49 @@ it('keeps the standalone pre-write read when both the write and the next read fa
   expect(standalone.shortcuts).toHaveBeenCalledWith(
     macFile('copy', 'save', 'undo').remoteDesktop.shortcuts.mac,
   )
-  expect(screen.getByRole('alert').textContent).toContain('Couldn’t save')
+  standalone.shortcuts.mockResolvedValueOnce(
+    macFile('copy', 'save', 'search').remoteDesktop.shortcuts,
+  )
+  await retryShortcutRead()
+  expect(standalone.shortcuts.mock.calls.filter(([items]) => items)).toHaveLength(1)
+  expect(button('Remove Search')).toBeTruthy()
   expect(button('Remove Save')).toBeTruthy()
   expect(button('Remove Copy')).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Remove Undo' })).toBeNull()
 })
+
+it.each(['read', 'write success', 'write failure'])(
+  'R4 foreground while standalone %s is pending waits for the edit before refreshing',
+  async (mode) => {
+    const base = macFile('copy').remoteDesktop.shortcuts
+    const saved = macFile('copy', 'undo').remoteDesktop.shortcuts
+    const pending = Promise.withResolvers<RemoteDesktopShortcuts>()
+    standalone.shortcuts.mockResolvedValue(base)
+    mountScreen()
+    await editList()
+    standalone.shortcuts.mockClear()
+    if (mode !== 'read') standalone.shortcuts.mockResolvedValueOnce(base)
+    standalone.shortcuts.mockReturnValueOnce(pending.promise)
+    if (mode === 'read') standalone.shortcuts.mockResolvedValueOnce(saved)
+    await click('Undo')
+    expect(button('Remove Copy').hasAttribute('disabled')).toBe(true)
+    await focusScreen()
+    const failed = mode === 'write failure'
+    const current = failed ? macFile('copy', 'search') : macFile('copy', 'undo', 'search')
+    standalone.shortcuts.mockResolvedValue(current.remoteDesktop.shortcuts)
+    await act(async () => {
+      if (failed) pending.reject(new Error('Rejected'))
+      else pending.resolve(mode === 'read' ? base : saved)
+    })
+    await settle()
+    expect(standalone.shortcuts.mock.calls).toEqual([[], [saved.mac], []])
+    expect(screen.getByRole('dialog')).toBeTruthy()
+    expect(button('Remove Search')).toBeTruthy()
+    expect(!!screen.queryByRole('button', { name: 'Remove Undo' })).toBe(!failed)
+    if (failed) expect(screen.getByRole('alert').textContent).toContain('Couldn’t save')
+    else expect(screen.queryByRole('alert')).toBeNull()
+  },
+)
 
 it('refreshes a standalone editor and applies the change to a fresh list before saving', async () => {
   let saved = [{ id: 'copy' }]

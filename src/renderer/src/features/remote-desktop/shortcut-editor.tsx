@@ -289,7 +289,7 @@ export function ShortcutEditor({
           </DialogTitle>
         </DialogHeader>
         {local && <p className="text-small text-muted-foreground">{t('shortcuts.local')}</p>}
-        {settings.error === 'save' && (
+        {settings.items && settings.error === 'save' && (
           <p role="alert" className="text-small text-destructive">
             {t('shortcuts.saveError')}
           </p>

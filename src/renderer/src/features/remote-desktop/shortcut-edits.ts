@@ -56,9 +56,9 @@ export function createShortcutList(
     return shortcutsFor(readRemoteDesktopShortcuts(raw), os)
   }
 
-  async function load(fallback?: ShortcutListState) {
+  async function load(error?: 'save') {
     const id = ++revision
-    store.setState({ error: fallback?.error }, true)
+    store.setState({ error }, true)
     try {
       const key = typeof scope === 'function' ? await scope() : scope
       if (id !== revision) return
@@ -69,9 +69,7 @@ export function createShortcutList(
       const value = await source.get()
       if (id === revision) store.setState({ items: read(value, key), local: value === undefined })
     } catch {
-      if (id !== revision) return
-      if (fallback && store.getState().scope === fallback.scope) store.setState(fallback)
-      else store.setState({ error: 'read' })
+      if (id === revision) store.setState({ error: 'read' })
     }
   }
 
@@ -99,7 +97,7 @@ export function createShortcutList(
       if (id === revision)
         store.setState({ items: saved ? read(saved, key) : next, local, saving: false })
     } catch {
-      if (id === revision) void load({ items: base, scope: key, local, error: 'save' })
+      if (id === revision) void load('save')
     }
   }
 
@@ -111,15 +109,15 @@ export function createShortcutList(
       })
   }
 
-  const reload = () => load()
+  async function reload() {
+    const id = revision
+    await writing
+    if (id === revision) void load(store.getState().error === 'save' ? 'save' : undefined)
+  }
   function watch() {
-    void reload()
-    if (!source.subscribe) window.addEventListener('focus', reload)
-    const stop = source.subscribe?.(async () => {
-      const id = revision
-      await writing
-      if (id === revision) void reload()
-    })
+    void load()
+    window.addEventListener('focus', reload)
+    const stop = source.subscribe?.(reload)
     return () => {
       revision++
       window.removeEventListener('focus', reload)
