@@ -10,6 +10,13 @@ import YuyuKit
     return try String(contentsOf: root.appending(path: "YuyuCode/Routines/Cards/" + file), encoding: .utf8)
   }
 
+  private func requestSource(_ file: String) throws -> String {
+    let root = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    return try String(contentsOf: root.appending(path: "YuyuCode/Requests/" + file), encoding: .utf8)
+  }
+
   @Test func quickAnswersFollowTheRequestsInDisplayOrder() throws {
     let list = try source("RoutineCardList.swift")
     let results = try source("RoutineCardResults.swift")
@@ -59,5 +66,17 @@ import YuyuKit
       contentsOf: root.appending(path: "YuyuCode/Routines/RoutinesView.swift"), encoding: .utf8)
     #expect(routinesView.contains("var standalonePermissionMode: String?"))
     #expect(routinesView.contains("RoutineFormat.permissionModeName(mode)"))
+  }
+
+  @Test func routineCardsAndRequestsResolveBotRunAgentId() throws {
+    for file in ["RoutineCardList.swift", "RoutineCardResults.swift"] {
+      let page = try source(file)
+      #expect(!page.contains("agentName(routine.agentId)"), "\(file) should use host.runAgentId(routine)")
+      #expect(!page.contains("agentId: routine.agentId"), "\(file) should use host.runAgentId(routine)")
+    }
+    for file in ["NeedItem.swift", "NeedParts.swift"] {
+      let page = try requestSource(file)
+      #expect(!page.contains("need.routine.agentId"), "\(file) should use host.runAgentId(need.routine)")
+    }
   }
 }

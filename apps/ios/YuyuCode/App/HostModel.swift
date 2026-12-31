@@ -1719,6 +1719,9 @@ final class HostModel: Identifiable {
     botById[id]
   }
 
+  /// The agent a routine's next run uses, its Bot's while it follows the Bot.
+  func runAgentId(_ routine: Routine) -> String { routine.runAgentId(bot: routine.botId.flatMap(bot)) }
+
   func botRequest(_ id: String) -> BotRequest? { botRequestById[id] }
 
   /// The request the session works on.

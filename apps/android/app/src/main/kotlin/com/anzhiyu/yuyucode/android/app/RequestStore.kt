@@ -114,7 +114,7 @@ internal data class NeedItem(
             is Kind.Session -> listOf(kind.summary.agentId)
             is Kind.BotMain -> listOf(kind.bot.agentId)
             is Kind.Task -> kind.task.steps.filter { it.state == StepState.NEEDS_YOU }.mapNotNull { it.agentId }
-            is Kind.Run -> listOf(kind.routine.agentId)
+            is Kind.Run -> listOf(hostState.runAgentId(kind.routine))
         }
 
     /** Resolves the owning Bot when this request comes from a `bot_main` or `bot_work` session. */

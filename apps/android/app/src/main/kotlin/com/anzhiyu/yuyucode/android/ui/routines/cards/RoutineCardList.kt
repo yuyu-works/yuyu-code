@@ -1044,11 +1044,12 @@ private fun AttentionRow(
         val sid = entry.session
         when {
             failed && last != null -> {
-                val agent = entry.computer.state.agentName(entry.routine.agentId)
+                val agent = entry.computer.state.agentName(entry.computer.state.runAgentId(entry.routine))
                 RoutineCardActions(
                     tr(zh, "Run again", "再跑一次"), onRun,
                     tr(zh, "Ask $agent to fix it", "让 $agent 修复"),
-                    { if (entry.host.isOnline) onNavigate(fixRoute(entry, last, zh)) }, enabled = !busy,
+                    { if (entry.host.isOnline) onNavigate(fixRoute(entry.host.id, entry.computer.state, entry.routine, last, zh)) },
+                    enabled = !busy,
                 )
             }
             row.card == Card.ANSWER && quick != null && sid != null -> key(sid, quick) {
@@ -1103,8 +1104,13 @@ private fun AskLine(waiting: Waiting?, zh: Boolean) {
     )
 }
 
-private fun fixRoute(entry: ListEntry, last: RoutineRun, zh: Boolean): AppRoute {
-    val routine = entry.routine
+internal fun fixRoute(
+    hostId: String,
+    hostState: HostUiState,
+    routine: Routine,
+    last: RoutineRun,
+    zh: Boolean,
+): AppRoute {
     val why = listOfNotNull(failureReason(last, zh), last.error?.detail).joinToString("\n")
     val draft = tr(
         zh,
@@ -1113,8 +1119,8 @@ private fun fixRoute(entry: ListEntry, last: RoutineRun, zh: Boolean): AppRoute 
     )
     return AppRoute.NewSession(
         NewSessionTarget(
-            hostId = entry.host.id, projectPath = routine.projectPath, noProject = routine.projectPath == null,
-            agentId = routine.agentId, draft = draft,
+            hostId = hostId, projectPath = routine.projectPath, noProject = routine.projectPath == null,
+            agentId = hostState.runAgentId(routine), draft = draft,
         ),
     )
 }

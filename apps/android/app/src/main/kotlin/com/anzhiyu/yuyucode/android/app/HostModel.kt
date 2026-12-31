@@ -293,6 +293,7 @@ import com.anzhiyu.yuyucode.kit.model.ProjectIcon
 import com.anzhiyu.yuyucode.kit.model.QuestionAnswer
 import com.anzhiyu.yuyucode.kit.model.Routine
 import com.anzhiyu.yuyucode.kit.model.RoutineChange
+import com.anzhiyu.yuyucode.kit.model.runAgentId
 import com.anzhiyu.yuyucode.kit.model.SessionAttention
 import com.anzhiyu.yuyucode.kit.model.SessionDraft
 import com.anzhiyu.yuyucode.kit.model.SessionOutputs
@@ -597,6 +598,9 @@ data class HostUiState(
 
     /** Looks up a Bot by id. */
     fun bot(botId: String): BotView? = bots.firstOrNull { it.id == botId }
+
+    /** The agent a routine's next run uses, its Bot's while it follows the Bot. */
+    fun runAgentId(routine: Routine): String = routine.runAgentId(routine.botId?.let(::bot))
 
     /** The computer's Bots in the order it keeps, as Home shows them; oldest first from one that keeps none. */
     val botsInOrder: List<BotView> by lazy(LazyThreadSafetyMode.PUBLICATION) {

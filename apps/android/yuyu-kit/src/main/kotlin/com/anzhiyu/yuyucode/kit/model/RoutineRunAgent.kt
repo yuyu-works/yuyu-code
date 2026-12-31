@@ -104,3 +104,6 @@ fun routineRunAgent(
         followsBot = followsBot,
     )
 }
+
+/** The agent its next run uses: its Bot's while it follows the Bot, else its own. */
+fun Routine.runAgentId(bot: BotView?): String = if (inheritBotAgent == true) bot?.agentId ?: agentId else agentId

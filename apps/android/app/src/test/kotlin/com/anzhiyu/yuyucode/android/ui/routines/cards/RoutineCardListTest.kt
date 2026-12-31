@@ -1,6 +1,9 @@
 package com.anzhiyu.yuyucode.android.ui.routines
 
+import com.anzhiyu.yuyucode.android.app.AppRoute
+import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.Routine
 import com.anzhiyu.yuyucode.kit.model.RoutineDraft
 import com.anzhiyu.yuyucode.kit.model.RoutineList
@@ -213,5 +216,20 @@ class RoutineCardListTest {
         } finally {
             YuyuStrings.currentLocale = savedLocale
         }
+    }
+
+    @Test
+    fun fixRouteUsesBotAgentOnlyWhenFollowingBot() {
+        val bot = BotView(id = "bot-ops", name = "Ops", handle = "ops", agentId = "claude-code")
+        val state = HostUiState(id = "host-1", name = "Mac", bots = listOf(bot))
+        val failed = RoutineRun("run-1", "r", RunTrigger.ScheduleTrigger, status = RunStatus.Failed)
+        val following = routine.copy(botId = "bot-ops", inheritBotAgent = true)
+        val fixed = routine.copy(botId = "bot-ops", inheritBotAgent = false)
+
+        val followingRoute = fixRoute("host-1", state, following, failed, zh = false) as AppRoute.NewSession
+        val fixedRoute = fixRoute("host-1", state, fixed, failed, zh = false) as AppRoute.NewSession
+
+        assertEquals("claude-code", followingRoute.target.agentId)
+        assertEquals("codex", fixedRoute.target.agentId)
     }
 }

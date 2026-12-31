@@ -31,3 +31,12 @@ test('shared routine-agent samples match host rules', () => {
     assert.deepEqual(actualOptions, sample.run.options, `options: ${sample.name}`);
   }
 });
+
+test('routineRunAgentId follows Bot only when inherited and loaded', () => {
+  const bot = { id: 'b1', agentId: 'claude-code' };
+  const following = { id: 'r1', agentId: 'codex', botId: 'b1', inheritBotAgent: true };
+  assert.equal(kit.routineRunAgentId(following, bot), 'claude-code');
+  assert.equal(kit.routineRunAgentId(following, undefined), 'codex');
+  assert.equal(kit.routineRunAgentId({ ...following, inheritBotAgent: false }, bot), 'codex');
+  assert.equal(kit.routineRunAgentId({ ...following, inheritBotAgent: undefined }, bot), 'codex');
+});

@@ -67,4 +67,34 @@ import Testing
       #expect(actualOptions == expectedOptions, "options mismatch for \(name)")
     }
   }
+
+  private func makeRoutine(
+    agentId: String = "codex",
+    botId: String? = "b1",
+    inheritBotAgent: Bool? = nil
+  ) throws -> Routine {
+    var fields: JSONObject = [
+      "id": "r1", "name": "Daily", "prompt": "Check", "agentId": .string(agentId), "options": [],
+      "trigger": ["kind": "schedule", "schedule": ["kind": "every", "minutes": 30, "from": 0]],
+      "scope": ["level": "commands", "web": false],
+      "timeLimitMinutes": 30, "enabled": true, "createdAt": 0, "updatedAt": 0, "checkedThrough": 0,
+      "state": "on", "unseen": ["failed": 0, "ended": 0], "sessions": 0,
+    ]
+    if let botId { fields["botId"] = .string(botId) }
+    if let inheritBotAgent { fields["inheritBotAgent"] = .bool(inheritBotAgent) }
+    return try JSONValue.object(fields).decode(as: Routine.self)
+  }
+
+  @Test func runAgentIdFollowsBotOnlyWhenInheritedAndLoaded() throws {
+    let bot = BotView(id: "b1", name: "Bot", handle: "bot", agentId: "claude-code")
+    let following = try makeRoutine(agentId: "codex", botId: "b1", inheritBotAgent: true)
+    #expect(following.runAgentId(bot: bot) == "claude-code")
+    #expect(following.runAgentId(bot: nil) == "codex")
+
+    let fixedFalse = try makeRoutine(agentId: "codex", botId: "b1", inheritBotAgent: false)
+    #expect(fixedFalse.runAgentId(bot: bot) == "codex")
+
+    let fixedMissing = try makeRoutine(agentId: "codex", botId: "b1", inheritBotAgent: nil)
+    #expect(fixedMissing.runAgentId(bot: bot) == "codex")
+  }
 }
