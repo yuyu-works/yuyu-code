@@ -130,6 +130,7 @@ import { parseCleanableCategories } from '@shared/storage-cleanup'
 import type { Account } from './account'
 import type { InstanceManager } from './instances'
 import type { TeamManager } from './teams'
+import { registerAccountHandlers, type HostedTeams } from './teams/hosted'
 import type { TeamTaskDesk } from './team-tasks'
 import { TEAM_TASK_INPUTS } from './team-tasks/ipc'
 import {
@@ -315,6 +316,7 @@ export interface IpcDeps {
   settings: SettingsStore
   account: Account
   instances?: InstanceManager
+  hosted?: HostedTeams
   teams?: TeamManager
   teamTasks?: Pick<TeamTaskDesk, 'call'>
   accountBase: string
@@ -1137,6 +1139,7 @@ export function registerIpcHandlers({
   settings,
   account,
   instances,
+  hosted,
   teams,
   teamTasks,
   accountBase,
@@ -1856,14 +1859,7 @@ export function registerIpcHandlers({
   handle('result:ready-drag', 1, ({ event }, file) => resultFiles.readyDrag(event.sender, file))
   handle('result:drag', 0, ({ event }) => resultFiles.drag(event.sender))
 
-  handle('account:status', 0, () => account.status())
-  handle('account:check', 0, () => account.check())
-  handle('account:sign-in', 0, () => account.signIn())
-  handle('account:cancel-sign-in', 0, () => {
-    account.cancelSignIn()
-    return account.status()
-  })
-  handle('account:sign-out', 0, () => account.signOut())
+  registerAccountHandlers(handle, account, hosted)
 
   const requireInstances = (): InstanceManager => {
     if (!TEAM_INSTANCES || !instances) throw new Error('Instance manager is not available')
@@ -1932,10 +1928,13 @@ export function registerIpcHandlers({
     requireInstances().claimInvite(parseBoundedStringArg(rawLink, 'Invite link', 2048)),
   )
   handle('instances:invite-decline', 1, (_, rawLink) =>
-    requireInstances().declineInvite(parseBoundedStringArg(rawLink, 'Invite link', 2048)),
+    (hosted && instances ? instances : requireInstances()).declineInvite(
+      parseBoundedStringArg(rawLink, 'Invite link', 2048),
+    ),
   )
 
-  const requireTeams = (): TeamManager => {
+  const requireTeams = (action?: 'invite' | 'create'): TeamManager => {
+    if (hosted) return hosted.require(action)
     if (!TEAM_INSTANCES || !teams) {
       throw new Error('Teams are disabled in this build')
     }
@@ -1969,7 +1968,9 @@ export function registerIpcHandlers({
   handle('teams:cancel-recovery-draft', 1, (_, draftToken) =>
     requireTeams().cancelRecoveryDraft(parseBoundedStringArg(draftToken, 'draftToken', 256)),
   )
-  handle('teams:create', 1, (_, input) => requireTeams().createTeam(parseCreateTeamInput(input)))
+  handle('teams:create', 1, (_, input) =>
+    requireTeams('create').createTeam(parseCreateTeamInput(input)),
+  )
   handle('teams:invite-create', 1, (_, rawInput) => {
     const input = parseCreateInviteInput(rawInput)
     return onTeam(input.teamId, (teams) => teams.createInvite(input))
@@ -1979,18 +1980,21 @@ export function registerIpcHandlers({
     return onTeam(rawTeamId, (teams, teamId) => teams.revokeInvite(teamId, inviteId))
   })
   handle('teams:invite-preview-chain', 2, (_, rawInput, explicitInstanceId) =>
-    requireTeams().previewInviteWithChain(
+    requireTeams('invite').previewInviteWithChain(
       parseBoundedStringArg(rawInput, 'Invite input', 4096),
       parseOptionalIdArg(explicitInstanceId, 'explicitInstanceId'),
     ),
   )
-  handle('teams:invite-join-enroll', 3, (_, rawInput, explicitInstanceId, alarmId) =>
-    requireTeams().joinAndEnrollFromInvite(
+  handle('teams:invite-join-enroll', 3, async (_, rawInput, explicitInstanceId, alarmId) => {
+    const manager = requireTeams('invite')
+    const result = await manager.joinAndEnrollFromInvite(
       parseBoundedStringArg(rawInput, 'Invite input', 4096),
       parseOptionalIdArg(explicitInstanceId, 'explicitInstanceId'),
       parseAcknowledgedAlarmId(alarmId),
-    ),
-  )
+    )
+    if (result.ok) hosted?.joined(manager)
+    return result
+  })
   handle('teams:device-enroll-own', 3, (_, rawTeamId, rawInstanceId, rawAlarmId) => {
     const instanceId = parseOptionalIdArg(rawInstanceId, 'explicitInstanceId')
     const alarmId = parseAcknowledgedAlarmId(rawAlarmId)

@@ -2,6 +2,8 @@
 // account: then it pairs with a host over the relay, or opens the host it showed last. The account's
 // hosts are kept apart from any other account's that signed in on the same browser.
 
+import { HOSTED_TEAMS, TEAM_INSTANCES } from '@shared/yuyu/features'
+import { hostedWebTeams } from './team-access'
 import type { AccountStatus, SignedOutReason } from '@shared/account'
 import type { YuyuApi } from '@shared/ipc'
 import { generateKeyPair, type KeyPair } from '@shared/remote/noise'
@@ -660,7 +662,9 @@ async function showApp(
         })
         return {
           hosted: true,
-          account: accountApi,
+          ...(HOSTED_TEAMS && !TEAM_INSTANCES
+            ? hostedWebTeams(account, accountApi, accountUrl)
+            : { account: accountApi }),
         }
       },
       ready: () => {

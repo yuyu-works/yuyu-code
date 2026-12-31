@@ -16,7 +16,7 @@ import {
   parseProviderImportLink,
   redactYuyuDeepLink,
 } from '@shared/provider-links'
-import { TEAM_INSTANCES } from '@shared/yuyu/features'
+import { HOSTED_TEAMS, TEAM_INSTANCES } from '@shared/yuyu/features'
 
 export interface ProtocolClientApp {
   isPackaged: boolean
@@ -35,6 +35,7 @@ export interface DeepLinkDispatcherOptions {
   log: DeepLinkLogger
   /** Enables company server & team invite deep links; defaults to `TEAM_INSTANCES`. */
   teamInstancesEnabled?: boolean
+  hostedTeamsEnabled?: boolean
 }
 
 export interface DeepLinkDispatcher {
@@ -175,7 +176,8 @@ export function createDeepLinkDispatcher(options: DeepLinkDispatcherOptions): De
           dispatch({ kind: 'open-team-server-add', initialUrl: serverImport.origin })
           return true
         }
-
+      }
+      if (teamEnabled || (options.hostedTeamsEnabled ?? HOSTED_TEAMS)) {
         // Handle team invite deep links (native 4-part/1-part or wrapped HTTPS); secrets redacted.
         if (inviteLink) {
           options.log.info('Received team invite deep link', {

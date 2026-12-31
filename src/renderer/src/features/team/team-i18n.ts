@@ -4,6 +4,7 @@
 // against `src/shared/locales/en/yuyu.json` at compile time, keeping the global
 // cross-namespace `i18next` resource union below TypeScript's instantiation limit.
 
+import { teamCopyKey } from './hosted-copy'
 import { useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
 import type enYuyu from '@shared/locales/en/yuyu.json'
@@ -58,7 +59,7 @@ export function teamWorkspaceText(
   return values ? fn(key, values) : fn(key)
 }
 
-export function useTeamText(): {
+export function useTeamText(hosted = false): {
   t: TeamTranslate
   i18n: ReturnType<typeof useTranslation<'yuyu'>>['i18n']
 } {
@@ -66,9 +67,9 @@ export function useTeamText(): {
   const translate = useCallback<TeamTranslate>(
     (key, values) => {
       const fn = t as unknown as (k: string, opts?: Record<string, string | number>) => string
-      return values ? fn(key, values) : fn(key)
+      return fn(teamCopyKey(key, hosted), values)
     },
-    [t],
+    [t, hosted],
   )
   return { t: translate, i18n }
 }
@@ -165,7 +166,7 @@ export function formatTeamError(
   }
 }
 
-export function useTeamWorkspaceText(): {
+export function useTeamWorkspaceText(hosted = false): {
   t: TeamWorkspaceTranslate
   i18n: ReturnType<typeof useTranslation<'yuyu'>>['i18n']
 } {
@@ -173,9 +174,9 @@ export function useTeamWorkspaceText(): {
   const translate = useCallback<TeamWorkspaceTranslate>(
     (key, values) => {
       const fn = t as unknown as (k: string, opts?: Record<string, string | number>) => string
-      return values ? fn(key, values) : fn(key)
+      return fn(teamCopyKey(key, hosted), values)
     },
-    [t],
+    [t, hosted],
   )
   return { t: translate, i18n }
 }

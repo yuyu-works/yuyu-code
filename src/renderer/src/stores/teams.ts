@@ -26,9 +26,24 @@ export const useTeamsStore = create<TeamsStore>()(() => ({
   switchEpoch: 0,
 }))
 
-let initialized = false
+let unsubscribe: (() => void) | undefined
+let generation = 0
+let hostedAccount: string | undefined
+
+export function resetTeams(id?: string): void {
+  generation++
+  hostedAccount = id
+  unsubscribe?.()
+  unsubscribe = undefined
+  useTeamsStore.setState(useTeamsStore.getInitialState())
+}
 
 export function applyTeamsSnapshot(snapshot: TeamsSnapshot): void {
+  if (
+    generation &&
+    (!hostedAccount || snapshot.teams.some((team) => team.myAccountId !== hostedAccount))
+  )
+    return
   useTeamsStore.setState((prev) => ({
     snapshot,
     loaded: true,
@@ -47,9 +62,10 @@ export async function initTeams(): Promise<void> {
     useTeamsStore.setState({ loaded: true })
     return
   }
-  if (!initialized) {
-    initialized = true
-    api.onChanged((snapshot) => {
+  const started = generation
+  if (!unsubscribe) {
+    const off = api.onChanged((snapshot) => {
+      if (started !== generation) return
       applyTeamsSnapshot(snapshot)
     })
     const refresh = () => {
@@ -59,34 +75,42 @@ export async function initTeams(): Promise<void> {
     }
     window.addEventListener('online', refresh)
     window.addEventListener('offline', refresh)
+    unsubscribe = () => {
+      off()
+      window.removeEventListener('online', refresh)
+      window.removeEventListener('offline', refresh)
+    }
   }
   try {
     const snap = await api.snapshot()
-    applyTeamsSnapshot(snap)
+    if (started === generation) applyTeamsSnapshot(snap)
   } catch (error) {
+    if (started !== generation) return
     console.warn('Could not read teams snapshot', error)
     useTeamsStore.setState({ loaded: true })
   }
 }
 
 export async function syncAllTeams(): Promise<TeamsSnapshot | null> {
+  const started = generation
   const api = window.kettu?.teams
   if (!api) return null
   useTeamsStore.setState({ syncing: true, error: null })
   try {
     const snap = await api.syncAll()
-    applyTeamsSnapshot(snap)
+    if (started === generation) applyTeamsSnapshot(snap)
     return snap
   } catch (error) {
     const msg = errorMessage(error)
-    useTeamsStore.setState({ error: msg })
+    if (started === generation) useTeamsStore.setState({ error: msg })
     return null
   } finally {
-    useTeamsStore.setState({ syncing: false })
+    if (started === generation) useTeamsStore.setState({ syncing: false })
   }
 }
 
 export async function syncSingleTeam(instanceId: string, teamId: string): Promise<boolean> {
+  const started = generation
   const api = window.kettu?.teams
   if (!api) return false
   useTeamsStore.setState({ syncing: true, error: null })
@@ -94,17 +118,17 @@ export async function syncSingleTeam(instanceId: string, teamId: string): Promis
     await retryInstanceAccess(instanceId)
     const res = await api.syncTeam(instanceId, teamId)
     if (!res.ok) {
-      useTeamsStore.setState({ error: res.message ?? res.code })
+      if (started === generation) useTeamsStore.setState({ error: res.message ?? res.code })
       return false
     }
     const snap = await api.snapshot()
-    applyTeamsSnapshot(snap)
+    if (started === generation) applyTeamsSnapshot(snap)
     return true
   } catch (error) {
-    useTeamsStore.setState({ error: errorMessage(error) })
+    if (started === generation) useTeamsStore.setState({ error: errorMessage(error) })
     return false
   } finally {
-    useTeamsStore.setState({ syncing: false })
+    if (started === generation) useTeamsStore.setState({ syncing: false })
   }
 }
 
@@ -134,11 +158,12 @@ export function useTeamPolling(summary: TeamSummary | undefined, ms: number | nu
 }
 
 export async function selectActiveTeam(teamId: string | null): Promise<TeamsSnapshot | null> {
+  const started = generation
   const api = window.kettu?.teams
   if (!api) return null
   try {
     const snap = await api.setActiveTeam(teamId)
-    applyTeamsSnapshot(snap)
+    if (started === generation) applyTeamsSnapshot(snap)
     return snap
   } catch (error) {
     console.warn('Could not switch active team', error)

@@ -1,3 +1,4 @@
+import { useHostedTeams } from '@renderer/stores/hosted-teams'
 import {
   cloneElement,
   useMemo,
@@ -196,6 +197,7 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
   const { t } = useTranslation('sidebar')
   const { t: tw } = useTeamWorkspaceText()
   const activeTeam = useActiveTeamDetail()
+  const hostedTeams = useHostedTeams()
   const tasksNav = useTasksNav(activeTeam)
   const mainKind = useViewStore((s) =>
     s.settings.open ? null : shownMain(s.main, activeTeam).kind,
@@ -384,7 +386,7 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
         ]
       : []),
   ]
-  if (TEAM_INSTANCES && activeTeam) {
+  if ((TEAM_INSTANCES || hostedTeams !== undefined) && activeTeam) {
     const teamId = activeTeam.summary.teamId
     const membersLabel = tw('teamWorkspace.nav.members')
     const resourcesLabel = tw('teamWorkspace.nav.resources')
