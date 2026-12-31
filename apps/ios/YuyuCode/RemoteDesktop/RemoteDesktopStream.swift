@@ -438,7 +438,7 @@ final class RemoteDesktopStream {
   }
 
   private static func makeShortcutStore(_ host: HostModel) -> RemoteDesktopShortcutStore {
-    RemoteDesktopShortcutStore(client: host.client) {
+    RemoteDesktopShortcutStore(client: host.client, edits: host.desktopShortcutEdits) {
       let account = host.app?.account
       return .init(
         instanceKey: account?.instance.storageScope.instanceKey ?? "",

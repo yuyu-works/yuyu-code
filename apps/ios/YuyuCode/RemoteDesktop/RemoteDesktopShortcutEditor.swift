@@ -29,6 +29,8 @@ struct RemoteDesktopShortcutEditor: View {
           Text("Retry").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
         }
         Spacer()
+      } else if let order = store.unsaved {
+        recovery(order)
       } else if making {
         composer
       } else {
@@ -46,6 +48,23 @@ struct RemoteDesktopShortcutEditor: View {
     .onChange(of: stream.shortcutInput.enabled) { if !stream.shortcutInput.enabled { dismiss() } }
     .onChange(of: stream.connectionState) { if !stream.connectionState.isConnected { dismiss() } }
     .onChange(of: mac) { dismiss() }
+    .onChange(of: store.unsaved) { if store.unsaved != nil { making = false } }
+  }
+
+  private func recovery(_ order: [Shortcut]) -> some View {
+    ScrollView {
+      VStack(spacing: 12) {
+        Text("Couldn’t update shortcuts. Try again.", tableName: "Yuyu")
+          .font(.desktop(16, .medium))
+        ForEach(order) { item in
+          VStack(spacing: 2) { description(item, title: item.title(mac: mac)) }
+        }
+        Button { store.retryUnsaved() } label: { largeButton(Text("Retry")) }
+        Button { store.discardUnsaved() } label: { largeButton(Text("Discard")) }
+      }
+      .buttonStyle(RemoteDesktopPressStyle())
+      .padding(16)
+    }
   }
 
   private var header: some View {

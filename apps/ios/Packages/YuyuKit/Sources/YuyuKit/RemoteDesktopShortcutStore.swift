@@ -13,10 +13,24 @@ private extension HostClient {
   }
 }
 
+/// Shared by this computer's viewers. A delayed failure can outlive the sheet that made the edit.
+/// Keep only the latest unconfirmed order per owner in memory. Never replay it automatically.
+@MainActor @Observable public final class RemoteDesktopShortcutEdits {
+  fileprivate struct Order {
+    let id = UUID()
+    let items: [RemoteDesktopShortcut]
+    var failed = false
+  }
+
+  fileprivate var orders: [RemoteDesktopShortcutStore.Scope: Order] = [:]
+
+  public init() {}
+}
+
 /// A missing shortcuts section identifies an older computer. A missing platform in a present
 /// section uses the five defaults, and an empty list is a deliberate choice.
 @MainActor @Observable public final class RemoteDesktopShortcutStore {
-  public struct Scope: Equatable, Sendable {
+  public struct Scope: Hashable, Sendable {
     private let instanceKey: String
     private let accountID: String?
     private let hostID: String
@@ -54,12 +68,18 @@ private extension HostClient {
   private var local = false
   private var confirmed = RemoteDesktopShortcut.defaults
   private var revision = 0
-  private var pending: [RemoteDesktopShortcut]?
+  private let edits: RemoteDesktopShortcutEdits
+  private var pending: RemoteDesktopShortcutEdits.Order?
+  private var latest: UUID?
   private var writer: Task<Void, Never>?
   @ObservationIgnored private var reader: Task<Void, Never>?
   @ObservationIgnored private var observer: Task<Void, Never>?
 
-  public init(client: HostClient, defaults: UserDefaults = .standard, scope: @escaping () -> Scope) {
+  public init(
+    client: HostClient, defaults: UserDefaults = .standard, edits: RemoteDesktopShortcutEdits = .init(),
+    scope: @escaping () -> Scope
+  ) {
+    self.edits = edits
     self.client = client
     self.defaults = defaults
     self.scope = scope()
@@ -105,6 +125,7 @@ private extension HostClient {
       reload()
     } else {
       // The next connection may see edits from another viewer. Never replay a queued order.
+      if let latest { failed(latest) }
       writer?.cancel()
       writer = nil
       pending = nil
@@ -138,6 +159,27 @@ private extension HostClient {
     }
   #endif
 
+  public var unsaved: [RemoteDesktopShortcut]? {
+    guard isReady, !local, let order = edits.orders[scope], order.failed else { return nil }
+    return order.items
+  }
+
+  public func retryUnsaved() {
+    guard let unsaved else { return }
+    if unsaved == items { return discardUnsaved() }
+    replace(unsaved)
+  }
+
+  public func discardUnsaved() {
+    guard unsaved != nil else { return }
+    edits.orders[scope] = nil
+  }
+
+  private func failed(_ id: UUID) {
+    guard edits.orders[scope]?.id == id else { return }
+    edits.orders[scope]?.failed = true
+  }
+
   public func replace(_ items: [RemoteDesktopShortcut]) {
     guard isReady, let next = RemoteDesktopShortcut.read(.array(items.map(\.json))), next != self.items else { return }
     reader?.cancel()
@@ -155,7 +197,10 @@ private extension HostClient {
       return
     }
     self.items = next
-    pending = next
+    let order = RemoteDesktopShortcutEdits.Order(items: next)
+    edits.orders[scope] = order
+    latest = order.id
+    pending = order
     guard !isSaving else { return }
     writer = Task { await save() }
   }
@@ -163,24 +208,29 @@ private extension HostClient {
   // Keep one write in flight and only the latest order behind it.
   private func save() async {
     var reconcile = false
-    while !Task.isCancelled, isCurrent, let next = pending {
+    while !Task.isCancelled, isCurrent, let order = pending {
       pending = nil
       let before = revision
       do {
-        let answer = try await client.saveDesktopShortcuts(next, for: scope.platform)
+        let answer = try await client.saveDesktopShortcuts(order.items, for: scope.platform)
         guard !Task.isCancelled else { return }
         guard isCurrent else { break }
         guard let shared = try sharedList(answer) else { throw invalidReply }
         // A broadcast can overtake a reply. If they disagree, ask for the current order.
         reconcile = revision != before && shared != confirmed
         if !reconcile { confirmed = shared }
+        if edits.orders[scope]?.id == order.id { edits.orders[scope] = nil }
       } catch {
         guard !Task.isCancelled else { return }
         reconcile = true
-        if pending == nil && connected && isCurrent { onFailure?(error) }
+        if edits.orders[scope]?.id == order.id {
+          failed(order.id)
+          if connected && isCurrent { onFailure?(error) }
+        }
       }
     }
     guard !Task.isCancelled else { return }
+    if !isCurrent, let latest { failed(latest) }
     items = confirmed
     pending = nil
     writer = nil
@@ -191,6 +241,9 @@ private extension HostClient {
     revision &+= 1
     self.local = local
     confirmed = list
+    if !local, let order = edits.orders[scope], order.failed, order.items == list {
+      edits.orders[scope] = nil
+    }
     if !isSaving { items = list }
     loaded = true
   }
