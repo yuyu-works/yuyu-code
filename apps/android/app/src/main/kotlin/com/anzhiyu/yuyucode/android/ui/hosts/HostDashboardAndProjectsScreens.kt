@@ -63,9 +63,7 @@ import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostManagePage
 import com.anzhiyu.yuyucode.android.app.HostModel
-import com.anzhiyu.yuyucode.android.ui.projects.HostImportSessionsSheet
 import com.anzhiyu.yuyucode.android.ui.live.HostTerminalScreen
-import com.anzhiyu.yuyucode.kit.client.hostDetails
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.shouldApplyDeferredNavigation
 import java.util.concurrent.atomic.AtomicBoolean
@@ -173,17 +171,6 @@ fun HostDashboardScreen(
     val scope = rememberCoroutineScope()
     val online = hostUi.linkVisual == HostLinkVisual.Online
     val details = hostUi.hostDetails
-    val importEpoch = hostUi.onlineEpoch
-    var canImport by remember(host, importEpoch) { mutableStateOf(false) }
-    var showImport by remember(host) { mutableStateOf(false) }
-    LaunchedEffect(host, importEpoch, details?.sessionImportV2) {
-        canImport = false
-        if (importEpoch != null && details?.sessionImportV2 == true) {
-            val supported = runCatchingActive { host.client.hostDetails().sessionImportV2 }.getOrNull()
-            canImport = supported == true && host.state.value.onlineEpoch == importEpoch
-        }
-    }
-    if (showImport) HostImportSessionsSheet(host) { showImport = false }
     val updates = hostUi.updateStatus
     val updateBadge = hostUi.updateBadge()
 
@@ -894,14 +881,6 @@ fun HostDashboardScreen(
                         value = archivedCount.toString(),
                         onClick = { onNavigate(AppRoute.ArchivedSessions(host.id)) },
                     )
-                    if (canImport && !hostUi.changingAccount) {
-                        HostCardDivider()
-                        HostNavRow(
-                            title = YuyuStrings.t("Sessions from outside Kettu"),
-                            icon = YuyuIcon.Download,
-                            onClick = { showImport = true },
-                        )
-                    }
                 }
             }
 

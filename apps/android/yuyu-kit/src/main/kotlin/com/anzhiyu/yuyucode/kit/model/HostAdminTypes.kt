@@ -1569,7 +1569,6 @@ data class HostDetails(
     val remoteDataControl: Boolean? = null,
     /** Whether the host supports remote E2EE Cloud Sync management (`sync.*`). */
     val configSync: Boolean? = null,
-    val sessionImportV2: Boolean? = null,
 )
 
 /** 远程更新时机确认可选动作，与主机端 `UpdateConfirmationAction` 协议严格一致。 */
