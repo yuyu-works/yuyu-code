@@ -1747,3 +1747,15 @@ test('manual refresh retries a missing provider list but respects a completed em
   await settle();
   assert.equal(reads, 2);
 });
+
+test('another quota notice from the original host replaces an in-page selection', async t => {
+  const f = route(t, 'a');
+  f.page.quotaVisit = 1;
+  f.props().onSelectHost('b');
+  await settle();
+  assert.equal(f.props().initialHostId, 'b');
+  f.page.quotaVisit++;
+  assert.equal(f.props().initialHostId, 'a');
+  await settle();
+  assert.equal(f.board().today, 32);
+});

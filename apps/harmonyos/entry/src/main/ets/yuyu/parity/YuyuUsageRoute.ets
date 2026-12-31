@@ -39,7 +39,7 @@ export struct YuyuUsageRoute {
   @ObjectLink @Watch('syncHosts') store: AppStore;
   @StorageProp(ACCOUNT_STATE_KEY) @Watch('syncHosts') account: AccountViewState = initialAccountState();
   @Prop @Watch('targetChanged') hostId: string = '';
-  @Prop quotaVisit: number = 0;
+  @Prop @Watch('targetChanged') quotaVisit: number = 0;
   @Prop openQuota: boolean = false;
   @Prop usageAgentId: string = '';
   @Prop providerCardId: string = '';
