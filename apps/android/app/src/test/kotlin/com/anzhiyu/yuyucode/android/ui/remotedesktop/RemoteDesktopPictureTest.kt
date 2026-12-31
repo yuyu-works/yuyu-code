@@ -507,6 +507,47 @@ class RemoteDesktopPictureTest {
     }
 
     @Test
+    fun missingDisplaySurvivesLockAndSameDisplayWaitsForANewPicture() = runTest {
+        val h = createHarness()
+        try {
+            val controller = h.controller
+            controller.start()
+            runCurrent()
+            val session = requireNotNull(h.transport).openedSessions.single()
+            bringToLive(session, RemoteDesktopRouteKind.DIRECT)
+            renderVideo(session)
+            val display = requireNotNull(controller.uiState.value.activeDisplay)
+            val click = RemoteDesktopInputEvent.MouseButton(RemoteDesktopMouseButton.LEFT, RemoteDesktopMouseAction.CLICK)
+            val wheel = RemoteDesktopInputEvent.Wheel(0.0, 40.0, 0.4, 0.6)
+            fun tryPointer() {
+                controller.sendScreenInput(wheel)
+                controller.sendScreenInput(click)
+                runCurrent()
+            }
+            for (code in listOf("no_active_display", "screen_locked", "screen_unlocked")) {
+                notify(h, code)
+                assertEquals("no_active_display", controller.uiState.value.hostWait.display)
+                assertFalse(controller.uiState.value.canWake(false))
+                tryPointer()
+                assertTrue(session.inputs().isEmpty())
+            }
+            session.emit(RemoteDesktopBinaryInbound.Control(
+                RemoteDesktopHostToViewerControl.DisplaysChanged(listOf(display), display.index),
+            ))
+            runCurrent()
+            assertNull(controller.uiState.value.hostWait.display)
+            sendVideoPacket(session, RemoteDesktopFrameKind.CONFIG, 3u)
+            tryPointer()
+            assertTrue(session.inputs().isEmpty())
+            sendVideoPacket(session, RemoteDesktopFrameKind.KEY, 4u)
+            tryPointer()
+            assertEquals(listOf(wheel, click), session.inputs())
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    @Test
     fun `dismissed waits still allow waking and restart keyframes and timeout on recovery`() = runTest {
         for ((code, recovery) in listOf(
             "display_asleep" to "display_ready",
