@@ -243,7 +243,7 @@ describe('what replaces its folders this way', () => {
     },
   )
 
-  it('accepts names starting with punctuation but rejects malformed local ids and wrong sources', async () => {
+  it('accepts leading punctuation in names but rejects bad ids and sources', async () => {
     const { install, service } = localBundle()
     const { id, title, version, spec } = await install('one', '._echo')
     const put = (id: string, source: string) =>

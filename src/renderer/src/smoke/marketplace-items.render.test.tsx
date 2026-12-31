@@ -204,8 +204,9 @@ it('registers a local bundle as manual and never looks it up in the registry', a
     spec: { type: 'stdio', command: 'node', args: ['notes.js'], env: [] },
   }
   const settings = useSettingsStore.getState()
-  const update = vi.spyOn(settings, 'update').mockResolvedValue(settings.settings)
-  const catalog = vi.spyOn(useMarketplaceStore.getState(), 'loadCatalog').mockResolvedValue(undefined)
+  const update = vi.spyOn(settings, 'update').mockResolvedValue(undefined)
+  const market = useMarketplaceStore.getState()
+  const catalog = vi.spyOn(market, 'loadCatalog').mockResolvedValue(undefined)
   const scope = { ...LOCAL_SCOPE, request: vi.fn().mockResolvedValue(undefined) }
   try {
     expect(await installServer(scope, server, 'all', {}, { silentToast: true })).toBe(true)
@@ -214,10 +215,11 @@ it('registers a local bundle as manual and never looks it up in the registry', a
     const outcome = await checkInstalledMcpUpdate({ scope, server: entry, cloudOff: false })
     expect(outcome).toBe('not-marketplace')
     expect(catalog).not.toHaveBeenCalled()
-    update.mockRejectedValueOnce(new Error('"marketplace.mcpEdit.put[0].id" must be manual: and a UUID'))
-    const onError = vi.fn()
-    expect(await installServer(scope, server, 'all', {}, { silentError: true, onError })).toBe(false)
-    expect(onError).toHaveBeenCalledWith(expect.stringMatching(/update/i))
+    const refusal = '"marketplace.mcpEdit.put[0].id" must be manual: and a UUID'
+    update.mockRejectedValueOnce(new Error(refusal))
+    const options = { silentError: true, onError: vi.fn() }
+    expect(await installServer(scope, server, 'all', {}, options)).toBe(false)
+    expect(options.onError).toHaveBeenCalledWith(expect.stringMatching(/update/i))
   } finally {
     update.mockRestore()
     catalog.mockRestore()
