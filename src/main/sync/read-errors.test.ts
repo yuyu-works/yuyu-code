@@ -581,6 +581,66 @@ describe('custom skills sync read error isolation (#12438)', () => {
     },
   )
 
+  it.each(['equal', 'different'])(
+    'checks a skill again after a missed read of the chosen version (%s)',
+    async (mode) => {
+      const { a, restartA, settle, folder, peerFolder, own, vault } = await incomingNotes()
+      const main = join(folder, 'SKILL.md')
+      const notes = join(folder, 'notes.md')
+      const initial = await readFile(main, 'utf8')
+      const latest = mode === 'equal' ? initial : initial.replace('Initial body.', 'Second draft.')
+      await writeFile(main, initial.replace('Initial body.', 'First draft.'))
+      await a.manager.sync()
+      const [first] = await a.manager.listConflicts()
+      const service = a.skills as unknown as {
+        readSource(skill: typeof own): Promise<unknown>
+        readCustomSkillFiles(dir: string): Promise<unknown>
+      }
+      const source = service.readSource.bind(service)
+      const read = service.readCustomSkillFiles.bind(service)
+      let missed = false
+      service.readSource = async (skill) => {
+        service.readSource = source
+        await writeFile(main, latest)
+        await writeFile(notes, await readFile(join(peerFolder, 'notes.md')))
+        // Verification sees the concurrent save. Only the read after undo is unavailable.
+        service.readCustomSkillFiles = async (dir) => {
+          if (dir !== folder) return read(dir)
+          service.readCustomSkillFiles = read
+          missed = true
+          return 'read_failed'
+        }
+        return source(skill)
+      }
+      const held = await a.manager.resolveConflict(first!.id, 'remote')
+      expect(missed).toBe(true)
+      expect(held.resolved).toBe(false)
+      const revision = () => vaultEntry(vault, 'skills', first!.itemId)?.revision
+      const before = revision()
+      expect(before).toBeDefined()
+      const next = await restartA()
+      const apply = next.adapter.applyRemoteChanges.bind(next.adapter)
+      let writes = 0
+      next.adapter.applyRemoteChanges = (batch, restored) => {
+        writes += batch.upserts.filter((item) => item.domain === 'skills').length
+        return apply(batch, restored)
+      }
+      await next.manager.sync()
+      expect.soft(await next.manager.listConflicts()).toHaveLength(mode === 'equal' ? 0 : 1)
+      await settle(next)
+      expect(await next.manager.listConflicts()).toHaveLength(mode === 'equal' ? 0 : 1)
+      expect(writes).toBe(0)
+      expect(revision()).toBe(before)
+      expect(await readFile(main, 'utf8')).toBe(latest)
+      expect(await readFile(notes, 'utf8')).toBe('updated elsewhere')
+      if (mode === 'equal') {
+        await writeFile(notes, 'another change')
+        await settle(next)
+        expect(await readFile(join(peerFolder, 'notes.md'), 'utf8')).toBe('another change')
+      }
+    },
+  )
+
   it.each(['unavailable', 'reverted', 'identical'])(
     'avoids a spurious skill conflict on the final read (%s)',
     async (change) => {

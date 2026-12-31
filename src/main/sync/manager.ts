@@ -5706,10 +5706,7 @@ export class ConfigSyncManager {
     return computeSyncChecksum(providerChoiceOf(chosenFieldsOf(value), models))
   }
 
-  /**
-   * Ends a conflict over a provider that its user never changed, as 0.2.1 kept them, with the
-   * cloud's copy. Returns whether the item is still in conflict.
-   */
+  /** A confirmed match or a provider filled in only by the app needs no further choice. */
   private isStillInConflict(
     round: SyncRound,
     local: LocalRead,
@@ -5721,12 +5718,16 @@ export class ConfigSyncManager {
     const entry = state.items[itemKey(domain, itemId)]
     const conflict = this.latestUnresolvedConflict(domain, itemId, state)
     if (!conflict) return entry?.conflictHold === true
-    if (!entry || !this.isFilledInOnly(local, itemId, value, conflict.remoteValue)) return true
+    if (!entry) return true
+    // A choice can miss its last read. Compare the freshly exported skill, not the old preview.
+    const sameSkill =
+      domain === 'skills' &&
+      local.exported.skills[itemId]?.kind === 'custom' &&
+      computeSyncChecksum(value) === conflict.remoteChecksum
+    if (!sameSkill && !this.isFilledInOnly(local, itemId, value, conflict.remoteValue)) return true
     for (const open of state.conflicts) {
       if (open.domain === domain && open.itemId === itemId) open.resolved = true
     }
-    // Its details may be an edit of the other computer's user, so they are written here like a
-    // change that just arrived.
     delete entry.conflictHold
     entry.record = createActiveRecord({
       domain,
@@ -5738,6 +5739,12 @@ export class ConfigSyncManager {
       baseChecksum: conflict.remoteChecksum,
     })
     Object.assign(entry, conflict.beside)
+    if (sameSkill) {
+      clearPendingApply(entry)
+      delete entry.pendingUpload
+      return false
+    }
+    // The other computer's provider details may still need to be written here.
     entry.pendingApply = 'failed'
     if (domain === 'optional' && local.providers.has(itemId)) entry.pendingProvider = value
     entry.pendingLocalChecksum = this.choiceChecksum(local, itemId, value)
