@@ -10,7 +10,7 @@ import { Notice } from '@renderer/features/routines/kit'
 import { loadUsagePage, useUsageStore, type UsagePage as PageData } from '@renderer/stores/usage'
 import { useHostName } from '@renderer/stores/window-host'
 
-export function MissingHosts({ page }: { page: PageData }) {
+export function MissingHosts({ page }: { page: Pick<PageData, 'missing' | 'unread'> }) {
   const { t, i18n } = useTranslation('usage')
   const hostName = useHostName()
   const loading = useUsageStore((s) => s.loading)

@@ -101,11 +101,90 @@ it('enables export only when every selected computer has answered for the range'
 
 function studio(state: 'online' | 'offline' | 'connecting') {
   const status = useHostsStore.getState().status!
-  const host = status.hosts.find((h) => h.id === 'studio')!
+  const host = status.hosts!.find((h) => h.id === 'studio')!
   const connection: typeof host.connection =
     state === 'online' ? { state, peer: true as const } : { state }
   useHostsStore.setState({ status: { ...status, hosts: [{ ...host, connection }] } })
 }
+
+it.each(['missing', 'failed', 'complete'])(
+  'shows first use only after a complete empty read of all computers (%s)',
+  (result) => {
+    seedStores()
+    applyLanguage('zh-CN')
+    const saved = useUsageStore.getState()
+    const hosts = useHostsStore.getState()
+    const { filters, page } = reading()
+    studio(result === 'missing' ? 'offline' : 'online')
+    page.summary.first = null
+    page.summary.days = []
+    page.summary.agents = []
+    if (result === 'missing') page.missing = ['studio']
+    else
+      page.byHost.summaries = new Map([
+        [null, page.summary],
+        ['studio', page.summary],
+      ])
+    try {
+      useUsageStore.setState({
+        view: 'usage',
+        filters,
+        hostFilter: null,
+        page,
+        preview: null,
+        tile: null,
+        tileMissing: [],
+        error: result === 'failed' ? 'read failed' : null,
+      })
+      const { container } = render(<UsagePage />)
+      expect(container.textContent?.includes(i18n.t('usage:empty.title'))).toBe(
+        result === 'complete',
+      )
+      if (result === 'complete') return
+      expect(container.textContent).toContain(i18n.t('usage:error.retry'))
+      if (result === 'failed') expect(container.textContent).toContain(i18n.t('usage:error.title'))
+      else expect(container.querySelector('.k-u-missing')?.textContent).toContain('Studio')
+      expect(container.querySelector('.k-u-tile__num > span')?.textContent).toBe('—')
+    } finally {
+      cleanup()
+      useHostsStore.setState(hosts, true)
+      useUsageStore.setState(saved, true)
+    }
+  },
+)
+
+it('shows a missing tile computer above a complete local account without blocking export', () => {
+  seedStores()
+  applyLanguage('zh-CN')
+  const saved = useUsageStore.getState()
+  const { filters, page } = reading()
+  page.missing = ['studio']
+  try {
+    useUsageStore.setState({
+      view: 'usage',
+      filters,
+      page,
+      preview: null,
+      tileMissing: ['studio'],
+      accountChip: {
+        card: 'A',
+        name: 'A',
+        tier: null,
+        hostId: null,
+        agentId: 'codex',
+        places: [{ hostId: null, agentId: 'codex' }],
+      },
+    })
+    const { container } = render(<UsagePage />)
+    expect(container.querySelector<HTMLButtonElement>('.k-u-export')!.disabled).toBe(false)
+    expect(container.querySelector('.k-u-missing')?.textContent).toContain('Studio')
+    act(() => useUsageStore.setState({ tileMissing: [] }))
+    expect(container.querySelector('.k-u-missing')).toBeNull()
+  } finally {
+    cleanup()
+    useUsageStore.setState(saved, true)
+  }
+})
 
 it.each([null, 'studio'])('blocks export until a fresh reply for %s', (hostFilter) => {
   seedStores()
@@ -174,6 +253,29 @@ it.each([null, 0, 71])(
       expect(
         container.querySelector(`.k-u__top-end button[aria-label^="${scope}:"]`),
       ).not.toBeNull()
+      if (tokens === 71) {
+        act(() => useUsageStore.setState({ page: null, preview: null }))
+        expect(container.textContent).toContain(i18n.t('shell:windowHost.lastRead'))
+        expect(container.textContent).not.toContain(i18n.t('shell:windowHost.nothingRead'))
+        expect(container.textContent).toContain(i18n.t('usage:missing.unknown'))
+      }
+      if (tokens === 0) {
+        act(() => studio('connecting'))
+        act(() => studio('online'))
+        const empty = i18n.t('usage:empty.title')
+        expect(container.textContent).not.toContain(empty)
+        expect(container.querySelector('.k-u-missing')?.textContent).toContain('Studio')
+        act(() => useUsageStore.setState({ loading: false, error: 'busy' }))
+        expect(container.textContent).not.toContain(empty)
+        expect(container.textContent).toContain(i18n.t('usage:error.title'))
+        expect(container.textContent).toContain(i18n.t('usage:error.retry'))
+        expect(container.querySelector('.k-u-missing')?.textContent).toContain('Studio')
+        expect(
+          container.querySelector(`.k-u__top-end button[aria-label^="${scope}:"]`),
+        ).not.toBeNull()
+        act(() => useUsageStore.setState({ page, tileMissing: [], error: null }))
+        expect(container.textContent).toContain(empty)
+      }
     } finally {
       cleanup()
       stop()

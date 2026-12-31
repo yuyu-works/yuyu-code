@@ -261,6 +261,8 @@ function Page() {
   const page = useUsageStore((s) => s.page ?? s.preview)
   const preview = useUsageStore((s) => s.preview !== null)
   const error = useUsageStore((s) => s.error)
+  const hasTile = useUsageStore((s) => !!s.tile)
+  const tileMissing = useUsageStore((s) => s.tileMissing)
   const rangeKind = useUsageStore((s) => s.filters.range.kind)
   const narrowed = useUsageStore(
     (s) =>
@@ -307,6 +309,8 @@ function Page() {
     () => (page && places ? pageOfPlaces(page, places) : page),
     [page, places],
   )
+  // Account filters narrow the body and its export, never the computers in the tile.
+  const tileOnly = tileMissing.filter((host) => !shownPage?.missing.includes(host))
   const waiting = useWaiting(page) && !away
 
   const daily = page?.summary.days
@@ -426,7 +430,8 @@ function Page() {
   }, [])
 
   const empty = !!page && page.summary.first === null && !narrowed
-  const usageBare = (away && !page) || unavailable || empty
+  const firstRun = empty && !error && !preview && !page.missing.length && !tileMissing.length
+  const usageBare = (away && (!page || empty)) || unavailable || firstRun
   const showToolbar = view === 'usage' ? !usageBare : !wallets.only && quota.summary.kind !== 'none'
   const cornerStyle =
     phone && cornerControlsWidth != null
@@ -465,7 +470,12 @@ function Page() {
       </>
     )
   } else if (away && (!page || empty)) {
-    panelBody = <HostAwayNotice host={awayHost} read={!!page} />
+    panelBody = (
+      <>
+        <HostAwayNotice host={awayHost} read={!!page || hasTile} />
+        {!page && hasTile && <p className="k-u-note">{t('missing.unknown')}</p>}
+      </>
+    )
   } else if (unavailable) {
     panelBody = (
       <>
@@ -473,7 +483,7 @@ function Page() {
         <Unavailable />
       </>
     )
-  } else if (empty) {
+  } else if (firstRun) {
     panelBody = (
       <>
         {overview}
@@ -490,7 +500,7 @@ function Page() {
         <AwayContent away={away}>
           {!away && shownPage && <MissingHosts page={shownPage} />}
           {overview}
-          {shownPage?.unread ? null : shownPage ? (
+          {empty || shownPage?.unread ? null : shownPage ? (
             <Body
               page={shownPage}
               allDays={allDays}
@@ -549,9 +559,12 @@ function Page() {
             </header>
           )}
 
+          {!away && tileOnly.length > 0 && (
+            <MissingHosts page={{ missing: tileOnly, unread: false }} />
+          )}
           <UsageTopCards
             today={day}
-            loading={!unavailable && !empty && !error && !away}
+            loading={!unavailable && !empty && !error && !away && !tileMissing.length}
             board={board}
             quota={quota}
             wallets={wallets}
