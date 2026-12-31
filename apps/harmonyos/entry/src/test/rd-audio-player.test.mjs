@@ -26,6 +26,7 @@ function system(t) {
     f.player.close();
     await setImmediate();
     assert.equal(f.listeners.size, 0);
+    assert.equal(f.intervals.size, 0);
   });
   return f;
 }
@@ -58,6 +59,7 @@ test('media renderer mixes stereo PCM, buffers three packets and invalidates pen
 });
 
 test('calls, temporary focus loss and a stopped media stream wait for release', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
   const f = system(t);
   const renderer = await f.start();
   renderer.audioInterrupt({ hintType: 2 });
@@ -71,18 +73,16 @@ test('calls, temporary focus loss and a stopped media stream wait for release', 
   assert.equal(second.state, 2);
   second.audioInterrupt({ hintType: 3 });
   f.busy = 4;
-  f.emit('audioRendererChange', []);
   await setImmediate();
   assert.equal(second.state, 5);
   f.busy = 0;
-  f.emit('audioRendererChange', []);
+  t.mock.timers.tick(3000);
   await setImmediate();
   const third = f.renderers.at(-1);
   assert.equal(third.state, 2);
   assert.deepEqual(f.errors, []);
   f.emit('callStateChangeEx', 1);
   third.audioInterrupt({ hintType: 3 });
-  f.emit('audioRendererChange', []);
   await setImmediate();
   assert.equal(third.state, 5);
   f.emit('callStateChangeEx', 0);
@@ -95,23 +95,19 @@ test('STOP supersedes PAUSE, waits for calls, alarms and recording, then mixes o
     const f = system(t);
     f.music = next !== 'idle';
     const renderer = await f.start();
-    if (next === 'idle') f.other = [7];
     renderer.audioInterrupt({ hintType: 2 });
     renderer.audioInterrupt({ hintType: 3 });
     if (next === 'call') f.emit('callStateChangeEx', 1);
     if (next === 'recording') f.recording = true;
     if (next !== 'idle' && next !== 'recording') f.busy = 4;
-    f.emit('audioRendererChange', []);
     await setImmediate();
     assert.equal(renderer.state, 5);
     if (next === 'unplug') f.emit('deviceChange', { type: 1, deviceDescriptors: [{ deviceType: 4 }] });
     if (next === 'off') f.player.close();
     f.busy = 0;
     f.recording = false;
-    if (next === 'idle') f.playback();
+    f.focus(5);
     if (next === 'call') f.emit('callStateChangeEx', 0);
-    f.emit('audioCapturerChange', []);
-    f.emit('audioRendererChange', []);
     await setImmediate();
     const starts = ['unplug', 'off'].includes(next) ? 1 : 2;
     assert.equal(f.calls.filter(c => c === 'start').length, starts, next);
@@ -127,7 +123,6 @@ for (const block of ['none', 'call', 'alarm', 'local recording', 'exclusive']) {
     f.music = true;
     f.recording = true;
     renderer.audioInterrupt({ hintType: 3 });
-    f.emit('audioCapturerChange', []);
     await setImmediate();
     assert.equal(renderer.state, 5);
     f.recording = false;
@@ -142,11 +137,9 @@ for (const block of ['none', 'call', 'alarm', 'local recording', 'exclusive']) {
       await setImmediate();
       assert.equal(f.calls.filter(c => c[0] === 'mix').length, 1);
       if (block === 'call') f.emit('callStateChangeEx', 0);
-      if (block === 'alarm') f.busy = 0;
+      if (block === 'alarm') { f.busy = 0; f.focus(7); }
       hold?.release();
     }
-    f.emit('audioRendererChange', []);
-    f.emit('audioCapturerChange', []);
     renderer.audioInterrupt({ hintType: 1 });
     await setImmediate();
     assert.equal(f.calls.filter(c => c[0] === 'mix').length, 2);

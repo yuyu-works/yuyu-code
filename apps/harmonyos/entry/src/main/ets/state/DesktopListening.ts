@@ -9,6 +9,7 @@ export interface DesktopAudioEvents {
 }
 
 export interface DesktopAudioPlayer {
+  suspend?(held: boolean): void;
   start(): void;
   packet(packet: RemoteDesktopAudioPacket, receivedMs: number, done: () => void): void;
   pause(): Promise<void>;
@@ -84,7 +85,10 @@ export class DesktopListening {
       try { this.unwatchScreen = this.output.watchScreen(() => this.sync()); }
       catch { this.ended('audio_failed'); return; }
     }
-    if (this.voice || this.interrupted || this.output.screenBlocked?.()) {
+    // A silent local probe can be running even when the audio lane is closed.
+    const held = this.voice || !!this.output.screenBlocked?.();
+    this.player?.suspend?.(held);
+    if (held || this.interrupted) {
       if (this.receiving) {
         this.receiving = false;
         this.session.listen();
@@ -126,7 +130,9 @@ export class DesktopListening {
   }
 
   private playbackFailed(): void {
-    if (this.receiving) this.ended('audio_failed');
+    if ((this.receiving || this.interrupted) && !this.voice && !this.output.screenBlocked?.()) {
+      this.ended('audio_failed');
+    }
   }
 
   private ended(code?: DesktopAudioError): void {

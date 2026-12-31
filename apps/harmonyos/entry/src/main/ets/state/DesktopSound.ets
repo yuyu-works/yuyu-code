@@ -153,8 +153,6 @@ export class DesktopSound implements DesktopAudioOutput {
 let transition: Promise<void> = Promise.resolve();
 let mixOwner: DesktopPlayer | undefined;
 const players = new Set<DesktopPlayer>();
-// Stream notifications can outlive the renderer and even its viewer.
-const desktopStreams = new Set<number>();
 const unconfirmed = new Set<audio.AudioRenderer>();
 let recordings: number = 0;
 
@@ -234,6 +232,12 @@ class AudioSegment {
   }
 }
 
+// A system STOP cancels output, but the pending start can still report a real
+// error. Only the listener leaving or suspending discards the result entirely.
+class PlaybackStart {
+  stopped: boolean = false;
+}
+
 class DesktopPlayer implements DesktopAudioPlayer {
   private readonly events: DesktopAudioEvents;
   private readonly privateRoute: () => void;
@@ -245,12 +249,12 @@ class DesktopPlayer implements DesktopAudioPlayer {
   private renderer?: audio.AudioRenderer;
   private segment?: AudioSegment;
   private retiring?: AudioSegment;
-  private epoch: number = 0;
+  private starting?: PlaybackStart;
   private playing: boolean = false;
   private closed: boolean = false;
   private calling: boolean = false;
-  private waiting: boolean = false;
-  private attempted?: string;
+  private held: boolean = false;
+  private probeTimer: number = -1;
   private external: boolean = false;
   private watchesCalls: boolean = false;
 
@@ -260,10 +264,6 @@ class DesktopPlayer implements DesktopAudioPlayer {
     try {
       this.routing.on('deviceChange', audio.DeviceFlag.OUTPUT_DEVICES_FLAG, this.devices);
       this.focus.on('audioSessionStateChanged', this.sessionChanged);
-      this.streams.on('audioRendererChange', this.focusChanged);
-      if (canIUse('SystemCapability.Multimedia.Audio.Capturer')) {
-        this.streams.on('audioCapturerChange', this.focusChanged);
-      }
       this.external = headphonesOnly || usingHeadphones();
       if (this.external) this.privateRoute();
       if (canIUse('SystemCapability.Telephony.StateRegistry')) {
@@ -300,15 +300,23 @@ class DesktopPlayer implements DesktopAudioPlayer {
     this.focusChanged();
   };
 
-  private occupy(deniedEpoch?: number): void {
-    if (this.closed || (deniedEpoch !== undefined && deniedEpoch !== this.epoch)) return;
-    // A new interruption starts a wait. A refusal keeps the snapshot from before the request.
-    if (deniedEpoch === undefined) this.attempted = this.availableStreams();
-    this.waiting = true;
-    this.events.interrupt(true);
-    // The viewer may already have paused for the lock screen or voice input.
+  private occupy(): void {
+    if (this.closed) return;
+    if (this.starting) this.starting.stopped = true;
+    if (this.probeTimer === -1) {
+      this.probeTimer = setInterval((): void => this.probe(), 3000);
+      this.events.interrupt(true);
+    }
     transition = transition.then((): Promise<void> => this.releaseRenderer());
-    if (deniedEpoch !== undefined) this.focusChanged();
+  }
+
+  private stopProbing(): void {
+    if (this.probeTimer !== -1) clearInterval(this.probeTimer);
+    this.probeTimer = -1;
+  }
+
+  private probe(): void {
+    if (this.probeTimer !== -1 && !this.starting) this.startOutput();
   }
 
   // Session focus survives the renderer that received the interruption.
@@ -319,15 +327,14 @@ class DesktopPlayer implements DesktopAudioPlayer {
       hint === audio.AudioSessionStateChangeHint.AUDIO_SESSION_STATE_CHANGE_HINT_MUTE_SUGGESTION) this.occupy();
     else if (hint === audio.AudioSessionStateChangeHint.AUDIO_SESSION_STATE_CHANGE_HINT_RESUME ||
       hint === audio.AudioSessionStateChangeHint.AUDIO_SESSION_STATE_CHANGE_HINT_UNDUCK ||
-      hint === audio.AudioSessionStateChangeHint.AUDIO_SESSION_STATE_CHANGE_HINT_UNMUTE_SUGGESTION) {
-      this.attempted = undefined; // Focus can return while the request is still pending.
-      this.focusChanged();
-    }
+      hint === audio.AudioSessionStateChangeHint.AUDIO_SESSION_STATE_CHANGE_HINT_UNMUTE_SUGGESTION) this.probe();
   };
 
   private blocked(): boolean {
-    if (physicalLock || recordings > 0 || this.calling ||
-      (this.watchesCalls && canIUse('SystemCapability.Telephony.CallManager') && call.hasCallSync())) return true;
+    if (this.held || physicalLock || recordings > 0) return true;
+    // Recheck a missed hangup. Devices without a call manager only have the observer.
+    if (canIUse('SystemCapability.Telephony.CallManager')) this.calling = call.hasCallSync();
+    if (this.calling) return true;
     // A stopped recorder may retain its descriptor. Query microphone focus without recording.
     if (canIUse('SystemCapability.Multimedia.Audio.Capturer') &&
       !this.streams.isRecordingAvailable({ source: audio.SourceType.SOURCE_TYPE_MIC, capturerFlags: 0 })) return true;
@@ -336,55 +343,55 @@ class DesktopPlayer implements DesktopAudioPlayer {
       .some((usage: audio.StreamUsage): boolean => this.streams.isStreamActive(usage));
   }
 
-  private playbackIds(): string {
-    return this.streams.getCurrentAudioRendererInfoArraySync().map(info => info.streamId)
-      .filter(id => !desktopStreams.has(id)).sort((a, b) => a - b).join(',');
+  suspend(held: boolean): void {
+    if (held === this.held) return;
+    this.held = held;
+    this.focusChanged();
   }
 
-  // undefined means blocked, an empty list means available with no other playback.
-  private availableStreams(): string | undefined {
-    try { return this.blocked() ? undefined : this.playbackIds(); } catch { return undefined; }
-  }
-
-  focusChanged = (): void => {
+  focusChanged(): void {
     if (this.closed) return;
-    if (!this.waiting) {
-      if (recordings > 0 || this.calling) this.occupy();
-      return;
-    }
-    const current = this.availableStreams();
-    if (current === undefined) this.attempted = undefined;
-    else if (current !== this.attempted) {
-      this.waiting = false;
-      this.events.interrupt(false);
-    }
-  };
+    if (this.held || recordings > 0) this.starting = undefined;
+    if (this.held || recordings > 0 || this.calling) this.occupy();
+    else this.probe();
+  }
 
-  private canPlay(id: number = this.epoch): boolean {
-    if (this.closed || id !== this.epoch) return false;
+  private canPlay(start?: PlaybackStart): boolean {
+    if (this.closed || (start && (start !== this.starting || start.stopped))) return false;
+    if (this.blocked()) {
+      if (this.probeTimer === -1 || this.renderer) this.occupy();
+      return false;
+    }
     if (this.external && !usingHeadphones()) { this.events.unplug(); return false; }
-    if (!this.blocked()) return true;
-    this.occupy();
-    return false;
+    return true;
   }
 
   start(): void {
     if (!this.canPlay()) return;
-    const id = ++this.epoch;
     this.segment = this.openSegment();
-    transition = transition.then((): Promise<void> => this.play(id)).catch((): void => {
-      if (id === this.epoch) this.events.failed();
+    if (!this.playing) this.startOutput();
+  }
+
+  private startOutput(): void {
+    const start = new PlaybackStart();
+    this.starting = start;
+    transition = transition.then(async (): Promise<void> => {
+      try { await this.play(start); }
+      catch { if (this.starting === start) this.events.failed(); }
+      finally { if (this.starting === start) this.starting = undefined; }
     });
   }
 
-  private async play(id: number): Promise<void> {
-    if (!this.canPlay(id)) return;
-    this.attempted = this.playbackIds();
+  private async play(start: PlaybackStart): Promise<void> {
+    if (!this.canPlay(start)) return;
     try {
       await this.focus.activateAudioSession({ concurrencyMode: audio.AudioConcurrencyMode.CONCURRENCY_MIX_WITH_OTHERS });
-    } catch { return this.occupy(id); }
+    } catch {
+      if (this.starting === start) this.occupy();
+      return;
+    }
     mixOwner = this;
-    if (!this.canPlay(id)) return;
+    if (!this.canPlay(start)) return;
     if (!this.renderer) {
       this.renderer = await audio.createAudioRenderer({
         streamInfo: {
@@ -393,7 +400,6 @@ class DesktopPlayer implements DesktopAudioPlayer {
         },
         rendererInfo: media(), privacyType: audio.AudioPrivacyType.PRIVACY_TYPE_PRIVATE,
       });
-      desktopStreams.add(this.renderer.getAudioStreamIdSync());
       if (this.closed) return;
       const renderer = this.renderer;
       renderer.on('outputDeviceChangeWithInfo', change => {
@@ -404,21 +410,30 @@ class DesktopPlayer implements DesktopAudioPlayer {
         const hint = event.hintType;
         if (hint === audio.InterruptHint.INTERRUPT_HINT_STOP || hint === audio.InterruptHint.INTERRUPT_HINT_PAUSE ||
           hint === audio.InterruptHint.INTERRUPT_HINT_MUTE) this.occupy();
+        else if (hint === audio.InterruptHint.INTERRUPT_HINT_RESUME || hint === audio.InterruptHint.INTERRUPT_HINT_UNDUCK ||
+          hint === audio.InterruptHint.INTERRUPT_HINT_UNMUTE) this.probe();
       });
       this.renderer.on('writeData', (buffer: ArrayBuffer): void => {
         const out = new Int16Array(buffer);
-        if (this.playing && renderer === this.renderer) this.pcm.pull(out);
+        if (this.playing && this.segment && renderer === this.renderer) this.pcm.pull(out);
         else out.fill(0);
       });
     }
-    if (!this.canPlay(id)) return;
+    if (!this.canPlay(start)) return;
     try {
       await this.renderer.start();
     } catch (error) {
       if ((error as BusinessError)?.code !== 6800301) throw error as Error;
-      return this.occupy(id);
+      if (this.starting === start) this.occupy();
+      return;
     }
-    if (id === this.epoch) this.playing = true;
+    if (!this.canPlay(start)) return;
+    this.playing = true;
+    if (this.probeTimer !== -1) {
+      // The renderer supplies silence until the new lane opens its decoder.
+      this.stopProbing();
+      this.events.interrupt(false);
+    }
   }
 
   private openSegment(): AudioSegment {
@@ -458,7 +473,7 @@ class DesktopPlayer implements DesktopAudioPlayer {
   }
 
   private silence(): void {
-    this.epoch++;
+    if (this.probeTimer === -1) this.starting = undefined;
     this.playing = false;
     this.pcm.reset();
     const current = this.segment;
@@ -497,12 +512,11 @@ class DesktopPlayer implements DesktopAudioPlayer {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.stopProbing();
     players.delete(this);
     this.silence();
     try { this.routing.off('deviceChange', this.devices); } catch { /* Already removed. */ }
     try { this.focus.off('audioSessionStateChanged', this.sessionChanged); } catch { /* Already removed. */ }
-    try { this.streams.off('audioRendererChange', this.focusChanged); } catch { /* Already removed. */ }
-    try { this.streams.off('audioCapturerChange', this.focusChanged); } catch { /* Already removed. */ }
     if (this.watchesCalls) {
       try { observer.off('callStateChangeEx', this.callChanged); } catch { /* Service already gone. */ }
     }

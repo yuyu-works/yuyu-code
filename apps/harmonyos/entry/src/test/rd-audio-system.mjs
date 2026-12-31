@@ -11,7 +11,7 @@ export function soundSystem() {
   prefs.initializeAppearancePrefs({});
   const f = {
     scope: 'official', pairing: 1, device: 2, decoders: [], renderers: [], calls: [], errors: [],
-    busy: 0, unplugged: 0, interrupted: [], disk, prefs, other: [], echo: 0,
+    busy: 0, unplugged: 0, interrupted: [], disk, prefs, intervals: new Set(),
   };
   const listeners = new Map();
   const screens = new Map();
@@ -32,12 +32,6 @@ export function soundSystem() {
   f.screens = screens;
   function on(type, ...args) { listeners.set(type, args.at(-1)); }
   function off(type, fn) { if (listeners.get(type) === fn) listeners.delete(type); }
-  function echoRendererChange() {
-    if (f.echo <= 0) return;
-    f.echo--; // Bound feedback even if each release triggers another rejected start.
-    const streams = manager.getCurrentAudioRendererInfoArraySync();
-    setImmediate(() => f.emit('audioRendererChange', streams));
-  }
   const manager = {
     getRoutingManager: () => manager, getSessionManager: () => manager, getStreamManager: () => manager,
     getPreferredOutputDeviceForRendererInfoSync: () => [{ deviceType: f.device }],
@@ -47,12 +41,6 @@ export function soundSystem() {
     },
     async deactivateAudioSession() { f.calls.push('deactivate'); },
     isStreamActive: usage => usage === f.busy || (usage === 1 && f.music),
-    getCurrentAudioRendererInfoArraySync() {
-      const own = f.renderers.filter(r => r.state !== 5).map(r => r.getAudioStreamIdSync());
-      const streams = [...f.other, ...own].map(streamId => ({ streamId, rendererInfo: { usage: 10 } }));
-      if (f.music) streams.push({ streamId: 1, rendererInfo: { usage: 1 } });
-      return streams;
-    },
     getCurrentAudioCapturerInfoArraySync() {
       return f.recording || f.retained ? [{ capturerInfo: { source: 0, capturerFlags: 0 } }] : [];
     },
@@ -83,19 +71,20 @@ export function soundSystem() {
       AUDIO_SESSION_STATE_CHANGE_HINT_STOP: 2, AUDIO_SESSION_STATE_CHANGE_HINT_UNDUCK: 5,
       AUDIO_SESSION_STATE_CHANGE_HINT_MUTE_SUGGESTION: 6, AUDIO_SESSION_STATE_CHANGE_HINT_UNMUTE_SUGGESTION: 7,
     },
-    InterruptHint: { INTERRUPT_HINT_RESUME: 1, INTERRUPT_HINT_PAUSE: 2, INTERRUPT_HINT_STOP: 3 },
+    InterruptHint: { INTERRUPT_HINT_RESUME: 1, INTERRUPT_HINT_PAUSE: 2, INTERRUPT_HINT_STOP: 3,
+      INTERRUPT_HINT_DUCK: 4, INTERRUPT_HINT_UNDUCK: 5, INTERRUPT_HINT_MUTE: 6, INTERRUPT_HINT_UNMUTE: 7 },
     async createAudioRenderer(options) {
-      const id = 100 + f.renderers.length;
       const renderer = {
         options, state: 1,
-        getAudioStreamIdSync: () => id,
         on(name, fn) { this[name] = fn; },
         async start() {
-          if (f.startCode) {
+          const code = f.startCode;
+          if (f.startWait) await f.startWait;
+          if (code) {
             const stop = () => this.audioInterrupt({ hintType: 3 });
             if (f.stop === 'before') stop();
             if (f.stop === 'after') setImmediate(stop);
-            throw Object.assign(new Error('start'), { code: f.startCode });
+            throw Object.assign(new Error('start'), { code });
           }
           if (f.startFailed) throw new Error('start');
           this.state = 2;
@@ -104,7 +93,6 @@ export function soundSystem() {
         async pause() {
           if (f.rejectPause) throw new Error('pause');
           this.state = 3;
-          echoRendererChange();
           f.calls.push('pause');
         },
         async flush() { if (f.rejectFlush) throw new Error('flush'); f.calls.push('flush'); },
@@ -113,7 +101,7 @@ export function soundSystem() {
           await f.release;
           if (f.rejectRelease) throw new Error('release');
           this.state = 5;
-          echoRendererChange();
+          if (f.echoRelease) setImmediate(() => f.emit('audioRendererChange', []));
         },
         pull() {
           const out = new Int16Array(1920).fill(-1);
@@ -122,13 +110,18 @@ export function soundSystem() {
         },
       };
       f.renderers.push(renderer);
-      echoRendererChange();
       await f.delay;
       return renderer;
     },
   };
   const { DesktopSound, holdDesktopPlayback, lockDesktopPlayback } = load('state/DesktopSound.ets', {
     commonEventManager,
+    setInterval(fn, ms) {
+      const id = setInterval(fn, ms);
+      f.intervals.add(id);
+      return id;
+    },
+    clearInterval(id) { f.intervals.delete(id); clearInterval(id); },
     ...prefs, audio, RemoteDesktopAudioBuffer, currentHostStorageScope: () => f.scope,
     LiveHost: { pairingKey: id => JSON.stringify([f.scope, id, f.pairing]) },
     canIUse: () => true, supportsOpus: () => !f.unsupported,
@@ -150,11 +143,12 @@ export function soundSystem() {
   f.DesktopSound = DesktopSound;
   f.holdDesktopPlayback = holdDesktopPlayback;
   f.lockDesktopPlayback = lockDesktopPlayback;
-  f.emit = (key, event) => listeners.get(key)?.(event);
-  f.playback = (...ids) => {
-    f.other = ids;
-    f.emit('audioRendererChange', manager.getCurrentAudioRendererInfoArraySync());
+  f.emit = (key, event) => {
+    if (key === 'callStateChangeEx') f.call = event > 0;
+    listeners.get(key)?.(event);
   };
+  f.mixes = () => f.calls.filter(c => c[0] === 'mix').length;
+  f.starts = () => f.calls.filter(c => c === 'start').length;
   f.focus = (stateChangeHint = 0) => f.emit('audioSessionStateChanged', { stateChangeHint });
   f.listeners = listeners;
   return f;
