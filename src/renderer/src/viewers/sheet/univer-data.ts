@@ -557,6 +557,7 @@ export function workbookOf(
   face: string,
   kept: ReadonlyMap<string, KeptOfSheet>,
   fallbackSheetName: (number: number) => string = defaultSheetName,
+  overflow?: () => void,
 ): Workbook {
   const styles = new Map<string, { name: string; style: CellStyle }>()
   const filters = savedFilters(data)
@@ -659,6 +660,7 @@ export function workbookOf(
     if (hiddenColumns.length > 0) out.hiddenColumns = hiddenColumns
     sheets.push(out)
   }
+  if (total > SHEET_LIMITS.cells) overflow?.()
   return {
     ...(title !== undefined && { title }),
     ...(styles.size > 0 && { styles: stylesOf(styles) }),
