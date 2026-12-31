@@ -561,6 +561,7 @@ describe('custom skills sync read error isolation (#12438)', () => {
 
       await expect(a.manager.resolveConflict(conflict!.id, 'remote')).rejects.toMatchObject({
         code: 'write_failed',
+        message: expect.stringMatching(/\[sync_skill_save_failed\]$/),
       })
       expect(failedRead).toBe(failure === 'read after a failed write')
       expect(await a.manager.listConflicts()).toEqual([conflict])
