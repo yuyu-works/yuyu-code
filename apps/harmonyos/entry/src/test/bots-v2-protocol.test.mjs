@@ -235,6 +235,12 @@ test('LiveSessions decodes all 8 new bot_* thread entries and bot-layer memory e
   assert.equal(byId.e9.memoryWrite.status, 'written');
 });
 
+test('Bot changes distinguish following the agent from an untouched chat level', () => {
+  assert.deepEqual(encodeBotChanges({ chatLevel: null }), { chatLevel: null });
+  assert.deepEqual(encodeBotChanges({ name: 'Renamed' }), { name: 'Renamed' });
+  assert.equal(parseBotView({ ...sampleBotWire(), chatLevel: null }, 'h1').chatLevel, undefined);
+});
+
 test('BotProtocol encodes and decodes v2 BotView, BotCollab private key, 1:1 Channels, and Webhooks', () => {
   const bot = parseBotView(sampleBotWire(), 'h1');
   assert.equal(bot.collab.isPrivate, true);
