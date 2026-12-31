@@ -282,6 +282,7 @@ export class Slot {
   balance: ProviderUsage | null = null
   /** The DeepSeek Harness sign-in route the balance was read for. */
   balanceRoute: DshRoute | null = null
+  balanceEpoch = 0
   balanceRun: Promise<void> | null = null
   balanceReadAt = 0
   limits = new Map<string, PlanLimit>()
@@ -585,6 +586,15 @@ export class Slot {
     /** An added agent's name and folder; null for the harness's default agent. */
     public added: AddedAgent | null,
   ) {}
+
+  invalidateBalance(): void {
+    this.balanceEpoch++
+    this.balanceRun = null
+    this.balanceReadAt = 0
+    this.balance = null
+    this.balanceRoute = null
+    this.dshCredentialHash = null
+  }
 
   get def(): AgentDefinition {
     return this.h.def

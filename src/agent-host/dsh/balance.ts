@@ -5,9 +5,9 @@
 import type { ProviderBalance } from '@shared/agent-host'
 import { hostFetch } from '../network'
 import { t } from '../i18n'
-import { failedUsage, type ProviderUsage } from '../opencode/provider-usage'
+import { failedUsage, readProviderUsage, type ProviderUsage } from '../opencode/provider-usage'
 import { object, readBody } from '../vendor-usage/common'
-import { ACCOUNT_ORIGIN } from './credentials'
+import { ACCOUNT_ORIGIN, type readBalanceCredentials } from './credentials'
 
 export const SUMMARY_URL = `${ACCOUNT_ORIGIN}/api/v0/users/get_user_summary`
 /** What the platform answers a token it no longer accepts with, besides HTTP 401. */
@@ -20,6 +20,17 @@ export interface AccountBalance {
   usage: ProviderUsage
   /** The platform no longer accepts the sign-in, which only signing in again in dsh renews. */
   expired: boolean
+}
+
+export async function readDshBalance(
+  { route, secret }: Awaited<ReturnType<typeof readBalanceCredentials>>,
+  now: number,
+  fetch: typeof globalThis.fetch,
+): Promise<AccountBalance | null> {
+  if (!secret || !route) return null
+  if (route === 'deepseek-account') return readAccountBalance({ token: secret, now, fetch })
+  const usage = await readProviderUsage({ providerId: 'deepseek', key: secret, now, fetch })
+  return { usage, expired: false }
 }
 
 export interface AccountBalanceQuery {

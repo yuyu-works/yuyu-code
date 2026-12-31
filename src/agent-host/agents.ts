@@ -150,9 +150,7 @@ import { checkApiKey, clearCodebuddyKey, writeCodebuddyKey, type ApiKeyInput } f
 import {
   clearApiKey as clearDshKey,
   hashDshCredentials,
-  readAccountToken as readDshAccountToken,
-  readApiKey as readDshKey,
-  readProvider as readDshProvider,
+  readBalanceCredentials,
   routeAccount,
   writeApiKey as writeDshKey,
 } from './dsh/credentials'
@@ -168,7 +166,7 @@ import {
 import { zcodeAuthMethods } from './zcode/auth'
 import { supportsZCodeMcp } from './zcode/mcp-config'
 import { PI_SIGN_IN_METHOD } from './pi/connection'
-import { readAccountBalance, type AccountBalance } from './dsh/balance'
+import { readDshBalance } from './dsh/balance'
 import { fingerprintClaudeUserConfig } from './claude/config-fingerprint'
 import { fileState } from './chosen-program'
 import { claudeAuthMethods } from './claude/connection'
@@ -298,7 +296,6 @@ import type { OpenCodeClient } from './opencode/client'
 import { fingerprintOpenCodeUserConfig } from './opencode/config-fingerprint'
 import { OpenCodeFolders } from './opencode/folders'
 import type { OpenCodeSessions } from './model-requests/opencode'
-import { readProviderUsage } from './opencode/provider-usage'
 import { pathKey } from './paths'
 import { claudeJsonPath, readClaudeProfile } from './plan-tier'
 import { programEnv, withPluginEnv } from './plugin-runtime/program-env'
@@ -6501,11 +6498,7 @@ export class AgentManager {
     this.usageLimits.clearLimitsError(slot)
     this.usageLimits.clearAntigravityLimitsDeferred(slot)
     slot.balances = []
-    if (slot.def.id === 'deepseek') {
-      slot.balance = null
-      slot.balanceReadAt = 0
-      slot.balanceRoute = null
-    }
+    if (slot.def.id === 'deepseek') slot.invalidateBalance()
     if (slot.def.id === 'opencode') {
       slot.providersReadAt = 0
       slot.providersNextReadAt = 0
@@ -7569,6 +7562,7 @@ export class AgentManager {
     if (
       !afterSignIn &&
       !force &&
+      slot.def.id !== 'deepseek' &&
       pending &&
       pending.epoch === slot.accountEpoch &&
       pending.generation === slot.runGeneration
@@ -8143,36 +8137,53 @@ export class AgentManager {
   }
 
   private async refreshBalance(slot: Slot, force: boolean): Promise<void> {
-    if (slot.balanceRun) return slot.balanceRun
-    if (!force && Date.now() - slot.balanceReadAt < this.timings.limitsMs) return
-    slot.balanceRun = this.usageLimits.limitedRead(slot, this.readBalance(slot)).finally(() => {
-      slot.balanceRun = null
+    if (this.isOfficialDisabled(slot.id)) return
+    const epoch = slot.balanceEpoch
+    await this.detectAll()
+    const prevHash = slot.dshCredentialHash
+    const source = await readBalanceCredentials(this.balanceEnv(slot))
+    if (epoch !== slot.balanceEpoch || this.isOfficialDisabled(slot.id)) return
+    if (slot.dshCredentialHash === source.fingerprint) {
+      if (slot.balanceRun) return slot.balanceRun
+      if (!force && Date.now() - slot.balanceReadAt < this.timings.limitsMs) return
+    } else if (prevHash !== slot.dshCredentialHash) {
+      // Another file notification finished reading its snapshot first.
+      return this.refreshBalance(slot, force)
+    }
+    slot.dshCredentialHash = source.fingerprint
+    const current = (): boolean =>
+      slot.balanceRun === run && epoch === slot.balanceEpoch && !this.isOfficialDisabled(slot.id)
+    const read = Promise.resolve().then(() => this.readBalance(slot, source, prevHash, current))
+    const run = this.usageLimits.limitedRead(slot, read).finally(() => {
+      if (slot.balanceRun === run) slot.balanceRun = null
     })
-    return slot.balanceRun
+    slot.balanceRun = run
+    return run
   }
 
-  /**
-   * Asks DeepSeek for the balance of the sign-in the agent's dsh home holds: an API key's at its
-   * API, an account's at its platform. The credential is read for this one request and never kept.
-   * The route is read again here too, since dsh tells Kettu nothing when the user signs in in its
-   * own page or a terminal.
-   */
-  private async readBalance(slot: Slot): Promise<void> {
-    if (this.isOfficialDisabled(slot.id)) return
-    await this.detectAll()
-    if (this.isOfficialDisabled(slot.id)) return
-    const env = { ...this.deps.env.agentEnv(slot.id), DSH_HOME: this.dshFolder(slot) }
-    const [route, credHash] = await Promise.all([readDshProvider(env), hashDshCredentials(env)])
-    const prevHash = slot.dshCredentialHash
-    slot.dshCredentialHash = credHash
-    const credsChanged = prevHash !== null && prevHash !== credHash
+  private balanceEnv(slot: Slot) {
+    return { ...this.deps.env.agentEnv(slot.id), DSH_HOME: this.dshFolder(slot) }
+  }
+
+  private async readBalance(
+    slot: Slot,
+    source: Awaited<ReturnType<typeof readBalanceCredentials>>,
+    prevHash: string | null,
+    current: () => boolean,
+  ): Promise<void> {
+    if (!current()) return
+    const { route, fingerprint } = source
+    const credsChanged = prevHash !== null && prevHash !== fingerprint
     if (credsChanged) {
       slot.balance = null
       slot.balanceRoute = null
       if (route) slot.credentialExpired = false
+      this.emit(slot)
       await this.hooks.accountChanged(slot.id)
+      if (!current()) return
       if (slot.runtime && liveSessionCount(slot, this.hooks) === 0) {
         await this.stopProcess(slot)
+        if (!current()) return
       }
     }
     if (route) {
@@ -8191,21 +8202,10 @@ export class AgentManager {
       if (slot.signIn === 'signed-in') slot.signIn = 'unknown'
     }
     const now = Date.now()
-    const agentNet = this.network.fetchFor(slot.id)
-    let read: AccountBalance | null = null
-    if (route === 'deepseek-official') {
-      const key = await readDshKey(env)
-      if (key) {
-        read = {
-          usage: await readProviderUsage({ providerId: 'deepseek', key, now, fetch: agentNet }),
-          expired: false,
-        }
-      }
-    } else if (route === 'deepseek-account') {
-      const token = await readDshAccountToken(env)
-      if (token) read = await readAccountBalance({ token, now, fetch: agentNet })
-    }
-    if (this.isOfficialDisabled(slot.id)) return
+    const read = await readDshBalance(source, now, this.network.fetchFor(slot.id))
+    if (!current()) return
+    const latest = await hashDshCredentials(this.balanceEnv(slot))
+    if (!current() || latest !== fingerprint) return
     if (read?.usage.state === 'ready' && route) {
       slot.credentialExpired = false
       if (slot.account?.kind !== routeAccount(route).kind || slot.signIn !== 'signed-in') {
@@ -9563,6 +9563,7 @@ export class AgentManager {
   /** The account and limits belong to the old credentials; idle sessions and process go with them. */
   private async credentialsChanged(slot: Slot): Promise<void> {
     slot.account = null
+    if (slot.def.id === 'deepseek') slot.invalidateBalance()
     this.subscriptions.credentialsChanged(slot)
     slot.claudeTokenIdentityAuthoritative = false
     slot.claudeAuthStatusOAuthToken = false

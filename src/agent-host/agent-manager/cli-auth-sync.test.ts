@@ -271,6 +271,103 @@ describe('Batch 3 CLI harness auth and config sync', () => {
     vi.restoreAllMocks()
   })
 
+  it.each(['offline', 'ready', 'cleared', 'external'])(
+    'discards a late DeepSeek balance after key rotation (%s)',
+    async (state) => {
+      const response = (amount: number) =>
+        Response.json({
+          is_available: true,
+          balance_infos: [{ currency: 'CNY', total_balance: String(amount) }],
+        })
+      let release!: (reply: Response) => void
+      const pending = new Promise<Response>((resolve) => {
+        release = resolve
+      })
+      const fetch = vi.fn(async () => response(11))
+      const h = await createCliHarness({ def: DEEPSEEK, version: '0.3.0', fetch })
+      track(h.agents)
+      const refresh = () => h.agents.refreshAccount('deepseek', { force: true })
+      const balance = () => h.agents.status('deepseek').balance
+      await h.agents.setApiKey('deepseek', { key: 'sk-first' })
+      await refresh()
+      expect(balance()?.balances[0]?.amount).toBe(11)
+      fetch.mockImplementationOnce(() => pending)
+      const first = refresh()
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+      try {
+        if (state === 'cleared') await h.agents.clearApiKey('deepseek')
+        else if (state === 'external') await writeDshKey(path.join(h.root, '.dsh'), 'sk-next')
+        else await h.agents.setApiKey('deepseek', { key: 'sk-next' })
+        if (state !== 'external') expect.soft(balance()).toBeNull()
+        if (state !== 'cleared') {
+          if (state === 'offline') fetch.mockRejectedValueOnce(new Error('offline'))
+          else fetch.mockResolvedValueOnce(response(27))
+          const second = refresh()
+          await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(3), { timeout: 3000 })
+          await second
+        }
+      } finally {
+        release(response(42))
+        await first
+      }
+      if (state === 'cleared') {
+        expect(balance()).toBeNull()
+        expect(h.agents.status('deepseek').account).toBeNull()
+      } else if (state === 'offline')
+        expect(balance()).toMatchObject({ state: 'error', balances: [] })
+      else expect(balance()?.balances[0]?.amount).toBe(27)
+    },
+  )
+
+  it('keeps the next DeepSeek read shared after the previous key finishes', async () => {
+    let releaseA!: (response: Response) => void
+    let releaseB!: (response: Response) => void
+    const a = new Promise<Response>((resolve) => {
+      releaseA = resolve
+    })
+    const b = new Promise<Response>((resolve) => {
+      releaseB = resolve
+    })
+    const fetch = vi.fn(() => b).mockImplementationOnce(() => a)
+    const h = await createCliHarness({ def: DEEPSEEK, version: '0.3.0', fetch })
+    track(h.agents)
+    const refresh = () => h.agents.refreshAccount('deepseek', { force: true })
+    await h.agents.setApiKey('deepseek', { key: 'sk-first' })
+    const first = refresh()
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1))
+    await h.agents.setApiKey('deepseek', { key: 'sk-next' })
+    const second = refresh()
+    try {
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2), { timeout: 2000 })
+      releaseA(
+        Response.json({
+          is_available: true,
+          balance_infos: [{ currency: 'CNY', total_balance: '42' }],
+        }),
+      )
+      await first
+      expect(h.agents.status('deepseek').balance).toBeNull()
+      const credentials = await import('../dsh/credentials')
+      const snapshot = vi.spyOn(credentials, 'readBalanceCredentials')
+      const shared = refresh()
+      await vi.waitFor(() => expect(snapshot).toHaveBeenCalled())
+      await snapshot.mock.results[0]!.value
+      releaseB(
+        Response.json({
+          is_available: true,
+          balance_infos: [{ currency: 'CNY', total_balance: '27' }],
+        }),
+      )
+      await Promise.all([second, shared])
+      expect(fetch).toHaveBeenCalledTimes(2)
+      expect(h.agents.status('deepseek').balance?.balances[0]?.amount).toBe(27)
+    } finally {
+      releaseA(new Response(null, { status: 503 }))
+      releaseB(new Response(null, { status: 503 }))
+      await Promise.all([first, second])
+    }
+  })
+
   it('tracks .env in DeepSeek credentialsStamp, recycles idle dsh on key rotation, and clears stale account when route disappears', async () => {
     const fetchMock = vi.fn(async () => {
       return new Response(

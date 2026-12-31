@@ -64,8 +64,7 @@ export async function readProvider(env: Env, cwd?: string): Promise<Provider | n
   const home = dshHome(env)
   const { refs, records } = sections(await readText(path.join(home, FILE)))
   if (ACCOUNT_RECORD in records) return 'deepseek-account'
-  if (typeof refs[API_KEY] === 'string' && refs[API_KEY] !== '') return 'deepseek-official'
-  if (env[API_KEY]?.trim()) return 'deepseek-official'
+  if (apiKey(refs, env)) return 'deepseek-official'
   if (namesKey(await readText(path.join(home, '.env')))) return 'deepseek-official'
   if (cwd && namesKey(await readText(path.join(cwd, '.env')))) return 'deepseek-official'
   return null
@@ -87,20 +86,33 @@ export async function credentialsStamp(env: Env): Promise<number> {
   return Math.max(yamlStamp, envStamp)
 }
 
-/** Non-sensitive SHA-256 digest of DeepSeek Harness local credentials (`.credentials.yaml`, `.env`, env key). */
-export async function hashDshCredentials(env: Env): Promise<string> {
+/** Derive the route, request secret and its fingerprint from the same file snapshot. */
+export async function readBalanceCredentials(env: Env) {
   const home = dshHome(env)
   const [yamlText, envText] = await Promise.all([
     readText(path.join(home, FILE)),
     readText(path.join(home, '.env')),
   ])
-  return createHash('sha256')
+  const { refs, records } = sections(yamlText)
+  const account = ACCOUNT_RECORD in records
+  const secret = account ? accountToken(records) : apiKey(refs, env)
+  const route: Provider | null = account
+    ? 'deepseek-account'
+    : secret || namesKey(envText)
+      ? 'deepseek-official'
+      : null
+  const fingerprint = createHash('sha256')
     .update(yamlText ?? '')
     .update('\0')
     .update(envText ?? '')
     .update('\0')
     .update(env[API_KEY]?.trim() ?? '')
     .digest('hex')
+  return { route, secret, fingerprint }
+}
+
+export async function hashDshCredentials(env: Env): Promise<string> {
+  return (await readBalanceCredentials(env)).fingerprint
 }
 
 /** Watch targets for DeepSeek Harness credential and dotenv files. */
@@ -115,6 +127,10 @@ export function dshAuthWatchTargets(homeDir: string): { dir: string; names: stri
  */
 export async function readAccountToken(env: Env): Promise<string | null> {
   const { records } = sections(await readText(path.join(dshHome(env), FILE)))
+  return accountToken(records)
+}
+
+function accountToken(records: Record<string, unknown>): string | null {
   const record = records[ACCOUNT_RECORD]
   const payload =
     typeof record === 'object' && record !== null
@@ -136,6 +152,10 @@ export function routeAccount(provider: Provider): AgentAccount {
 /** The key the file holds, read for the one request that shows its balance and never kept. */
 export async function readApiKey(env: Env): Promise<string | null> {
   const { refs } = sections(await readText(path.join(dshHome(env), FILE)))
+  return apiKey(refs, env)
+}
+
+function apiKey(refs: Record<string, unknown>, env: Env): string | null {
   const stored = refs[API_KEY]
   if (typeof stored === 'string' && stored !== '') return stored
   return env[API_KEY]?.trim() || null
