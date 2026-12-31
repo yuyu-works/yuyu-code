@@ -112,6 +112,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.ReadingStore
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.app.runCatchingActive
@@ -1677,7 +1678,7 @@ private fun ColumnScope.SurfacesTerminalPane(
         }
         TerminalCanvasView(
             snapshot = snapshot,
-            fontSizeSp = 12,
+            fontSizeSp = ReadingStore.current.terminal,
             defaultBg = effectiveTermBg,
             defaultFg = effectiveTermFg,
             caretBg = effectiveTermCursor,
