@@ -870,6 +870,20 @@ test('pairing again retires a pending removal before another publication', async
   assert.equal(phone.stored.get('notifExpiryRemoved'), '');
 });
 
+test('malformed or non-text expiry data allows a fresh delivery and deduplicates after restart', async () => {
+  for (const [key, value] of [['notifExpiry', 'broken'], ['notifExpiry', 42],
+    ['notifExpiryShown', true], ['notifExpiryRemoved', 42]]) {
+    const phone = controller({ dates: true });
+    phone.stored.set(key, value);
+    const send = () => livePhone(phone).app.handleHostSoundEvent('host:attention', reminder(), expiryHost);
+    assert.equal(send(), true, key + '/' + value);
+    await tick();
+    assert.equal(send(), false);
+    await tick();
+    assert.equal(phone.notices.length, 1);
+  }
+});
+
 test('an interrupted receipt read preserves unrelated receipts and the pending removal', async () => {
   let recovering = false;
   const phone = controller({ dates: true, failRead: failOnce(key => recovering && key === 'notifExpiry') });

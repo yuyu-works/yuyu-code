@@ -570,10 +570,11 @@ class AppModel(val context: Context) {
     private val botCatchUpJobs = HashMap<String, Job>()
     internal val subscriptionAlerts = if (subscriptionPlansEnabled) SubscriptionAlerts(
         load = {
+            val saved = prefs.all
             SavedSubscriptionAlerts(
-                prefs.getStringSet("subscriptionAlertTags", null).orEmpty(),
-                prefs.getString("subscriptionAlertShown", null),
-                prefs.getString("subscriptionAlertReceipts", null),
+                (saved["subscriptionAlertTags"] as? Set<*>)?.filterIsInstance<String>()?.toSet().orEmpty(),
+                saved["subscriptionAlertShown"] as? String,
+                saved["subscriptionAlertReceipts"] as? String,
             )
         },
         pairedHostIds = { previous ->

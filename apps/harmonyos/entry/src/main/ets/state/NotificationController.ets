@@ -1602,8 +1602,9 @@ class NotificationController implements SubscriptionDelivery {
 
   private readStoredText(key: string): string | undefined {
     try {
-      const val = this.prefsStore?.getSync(key, '');
-      return typeof val === 'string' ? val : undefined;
+      if (!this.prefsStore) return undefined;
+      const val = this.prefsStore.getSync(key, '');
+      return typeof val === 'string' ? val : '';
     } catch {
       return undefined;
     }

@@ -53,23 +53,19 @@ internal class SubscriptionAlerts(
     fun syncLogin(current: SubscriptionLogin) {
         if (login == current) return
         if (login != null) clear()
-        // Do not accept snapshots or taps until the previous delivery state is known.
-        val restored = if (needsRestore) {
-            retryStorage {
-                val saved = load()
-                saved to saved.receipts?.let { YuyuJson.parseToJsonElement(it) as JsonObject }
-            } ?: return
+        // Only a failed read should postpone delivery. Retrying cannot repair malformed data.
+        val saved = if (needsRestore) {
+            retryStorage(load) ?: return
         } else null
         needsRestore = false
         login = current
         // Scope receipts by login fingerprint. The local generation changes across processes.
         val owner = jsonObj("server" to current.server, "account" to current.account)
         receiptScope = HexCodec.encode(CryptoPrimitives.sha256(owner.toString().encodeToByteArray()).copyOf(16))
-        if (restored == null) return
-        val (saved, receipts) = restored
+        if (saved == null) return
         issued = saved.tags.associate { it.substringBefore(':') to it.substringAfter(':') }
         saved.shown?.let(::restoreShown)
-        receipts?.let(::restoreReceipts)
+        saved.receipts?.let(::restoreReceipts)
         if (removedBeforeRestore.isNotEmpty()) {
             for (id in removedBeforeRestore) shown.remove(id)
             seen.values.removeAll { it.host in removedBeforeRestore }
@@ -78,8 +74,9 @@ internal class SubscriptionAlerts(
         }
     }
 
-    private fun restoreReceipts(saved: JsonObject) {
-        val entries = saved.obj(receiptScope)
+    private fun restoreReceipts(saved: String) {
+        val root = runCatching { YuyuJson.parseToJsonElement(saved) as? JsonObject }.getOrNull() ?: return
+        val entries = root.obj(receiptScope)
         if (entries == null) {
             remember(issued)
             return

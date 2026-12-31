@@ -344,16 +344,18 @@ class SubscriptionAlertsTest {
     }
 
     @Test
-    fun `a damaged receipt book cannot be overwritten by the first snapshot`() = runBlocking {
-        var writes = 0
-        val receiver = SubscriptionAlerts(
-            load = { SavedSubscriptionAlerts(receipts = "{") },
-            save = { writes++ },
-        ) { id, alert -> actions.add(id to alert) }
-        receiver.syncLogin(login)
-        receiver.receive(first.id, stopped, { choices }) { paired }
-        assertTrue(actions.isEmpty())
-        assertEquals(0, writes)
+    fun `damaged or non-object receipts allow one new delivery and deduplicate after restart`() = runBlocking {
+        for (bad in listOf("{", "[]", "null", "false", "42", "\"old\"")) {
+            actions.clear()
+            receipts = bad
+            val receiver = restart()
+            assertTrue(receiver.isCurrent(login), bad)
+            receiver.receive(first.id, stopped, { choices }) { paired }
+            assertEquals(first.id, actions.single().first)
+            assertTrue(YuyuJson.parseToJsonElement(requireNotNull(receipts)) is JsonObject)
+            restart().receive(second.id, stopped, { choices }) { paired }
+            assertEquals(1, actions.size, bad)
+        }
     }
 
     @Test
