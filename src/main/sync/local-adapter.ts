@@ -18,6 +18,7 @@ import {
 } from '@shared/config-sync'
 import {
   isPortableAgent,
+  memorySyncFingerprint,
   normalizeLocalCustomSkillId,
   withLocalAgentIds,
   withLocalAgents,
@@ -26,7 +27,6 @@ import {
   type HostSyncBotPersonaItem,
   type HostSyncBotPersonaSnapshot,
   type HostSyncCustomSkillItem,
-  type HostSyncMemoryEntry,
   type HostSyncModelProviderItem,
   type HostSyncPluginItem,
   type HostSyncProjectMetaItem,
@@ -111,6 +111,7 @@ import {
   exportPortableWorkspace,
   isAddedAgentEnv,
   isClearedSetting,
+  memoryItemId,
   sanitizeSshBookmark,
   THEME_TWEAK_SYNC_PREFIX,
   type ExportedSyncItems,
@@ -1119,14 +1120,9 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     const modelProviderUpsertIds: string[] = []
     const modelProviderDeletes: string[] = []
     const modelProviderDeleteIds: string[] = []
-    const memoryUpserts: HostSyncMemoryEntry[] = []
+    const memoryUpserts: NonNullable<HostSyncApplyRequest['memoryUpserts']> = []
     const memoryUpsertIds: string[] = []
-    const memoryDeletes: Array<{
-      layer: 'global' | 'project' | 'bot'
-      id: string
-      projectKey?: string | null
-      botId?: string | null
-    }> = []
+    const memoryDeletes: NonNullable<HostSyncApplyRequest['memoryDeletes']> = []
     const memoryDeleteIds: string[] = []
     const projectMetaUpserts: HostSyncProjectMetaItem[] = []
     const projectMetaUpsertIds: string[] = []
@@ -2611,6 +2607,13 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     const syncedMemoryProviders = isRecord(batch.settings['memory.providers'])
       ? normalizeMemoryProvidersConfig(batch.settings['memory.providers'])
       : undefined
+    // Project aliases may have been remapped to a different local key.
+    if (batch.expectedMemories) {
+      for (const item of [...memoryUpserts, ...memoryDeletes]) {
+        const expected = batch.expectedMemories[memoryItemId(item)]
+        item.expectedFingerprint = expected ? memorySyncFingerprint(expected) : null
+      }
+    }
     const stage2Request: HostSyncApplyRequest = {
       ...(batch.providerKeyHolds ? { providerKeyHolds: batch.providerKeyHolds } : {}),
       ...(customSkillDeletes.length > 0 ? { customSkillDeletes } : {}),

@@ -311,6 +311,17 @@ export interface HostSyncMemoryEntry {
   updatedAt: number
 }
 
+/** The last local read for a pull, never included in a portable memory. Null means absent. */
+export interface HostSyncMemoryWrite extends HostSyncMemoryEntry {
+  expectedFingerprint?: string | null
+}
+
+export function memorySyncFingerprint(
+  entry: Pick<HostSyncMemoryEntry, 'title' | 'description' | 'body'>,
+): string {
+  return sha256HexPrefix(JSON.stringify([entry.title, entry.description, entry.body]), 64)
+}
+
 /** 跨机可移植项目元数据与看板排序摘要（不含本机绝对路径）。 */
 export interface HostSyncProjectMetaItem {
   kind: 'project_meta'
@@ -433,8 +444,9 @@ export interface HostSyncApplyRequest {
   providerKeysGiven?: string[]
   /** Show a waiting key without sending its value to the host or the key store. */
   providerKeyHolds?: Array<{ id: string; waiting: boolean }>
-  memoryUpserts?: HostSyncMemoryEntry[]
+  memoryUpserts?: HostSyncMemoryWrite[]
   memoryDeletes?: Array<{
+    expectedFingerprint?: string | null
     layer: 'global' | 'project' | 'bot'
     id: string
     projectKey?: string | null
