@@ -200,6 +200,12 @@ export class Replays {
     }
   }
 
+  /** Keep serving the saved child until its first replacement entry arrives. */
+  pageLive(sessionId: string): Live | undefined {
+    const live = this.host.live.get(sessionId)
+    return live && this.own.get(live)?.pendingReset ? undefined : live
+  }
+
   /** Track local changes and reset a stored thread only with its first replacement entry. */
   note(live: Live, patches: readonly Patch[]): readonly Patch[] {
     const own = this.own.get(live)
