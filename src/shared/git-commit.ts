@@ -162,8 +162,9 @@ function amendAvailability(status: GitStatus): CommitActionAvailability {
 export function keptCommitBox(
   committed: string,
   current: string | undefined,
+  retyped = false,
 ): { amendHead: null; drafted: false; edited: true } | null {
-  if (current === undefined || current === committed) return null
+  if (current === undefined || (!retyped && current === committed)) return null
   return { amendHead: null, drafted: false, edited: true }
 }
 

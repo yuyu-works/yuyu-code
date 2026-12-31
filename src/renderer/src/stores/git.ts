@@ -1908,6 +1908,7 @@ export {
   generateCommitMessage,
   getCommitAction,
   loadAmendMessage,
+  pendingCommitDraft,
   setCommitAction,
   updateCommitBox,
   useCommitAction,

@@ -12,7 +12,7 @@ import {
 import { SparklesIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ChangedFile, GitStatus } from '@shared/git'
-import { keptCommitBox, planCommitActions, type CommitAction } from '@shared/git-commit'
+import { planCommitActions, type CommitAction } from '@shared/git-commit'
 import { matchesShortcutEvent, resolveShortcut } from '@shared/shortcuts'
 import {
   AlertDialog,
@@ -41,6 +41,7 @@ import {
   gitFailureText,
   glabStateOf,
   loadAmendMessage,
+  pendingCommitDraft,
   refreshGitProject,
   setCommitAction,
   setGitPaneTab,
@@ -271,7 +272,8 @@ export function CommitBox({
   const execute = useCallback(
     async (action: CommitAction, confirmed = false): Promise<void> => {
       if (!commitPlan.canCommit || busy || writing || !files || changesError !== null) return
-      if (!actionPlan.items[action].enabled) return
+      const currentBox = useGitStore.getState().box[projectPath]
+      if (currentBox?.busy || currentBox?.writing || !actionPlan.items[action].enabled) return
       if (action === 'amend') {
         if (!hostSupportsGit(projectPath)) {
           updateCommitBox(projectPath, { problem: olderHostReason })
@@ -288,9 +290,8 @@ export function CommitBox({
         if (!sameTarget) return
         setAmend(null)
       }
+      const kept = pendingCommitDraft(projectPath, box.message)
       updateCommitBox(projectPath, { busy: action, problem: null })
-      const kept = () =>
-        keptCommitBox(box.message, useGitStore.getState().box[projectPath]?.message)
       let committed = false
       try {
         const refuse = (why: string): void => {
