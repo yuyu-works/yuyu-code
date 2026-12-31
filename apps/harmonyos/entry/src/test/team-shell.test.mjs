@@ -616,3 +616,50 @@ test('a list update leaves a partly entered invitation available until the user 
   page.teamFlows.goBack();
   assert.equal(page.teamInviteDraft, '');
 });
+
+test('a quick tap after Paste again keeps the invite until the page accepts it', async () => {
+  const { app, page, pages, says, world } = await mainPage();
+  const { code, row } = world.invitations.make();
+  row.isRevoked = true;
+  page.openTeamInvite(readTeamInvitation(code));
+  app.now += 500;
+  page.teamFlows.press('select-invite-server', OFFICIAL.id);
+  await calm();
+  has(says(), '找不到这条邀请');
+  app.now += 500;
+  press(page, '重新粘贴');
+  has(says(), '粘贴团队邀请');
+
+  const text = pages.official.activeInstance.origin + '/team/invite#' + 'A'.repeat(43);
+  all(page, 'TextInput').at(-1).onChange[0](text);
+  const sent = [];
+  app.desk.preview = async invite => {
+    sent.push(invite.link().token);
+    return { teamId: world.teamId, name: '新邀请', inviterName: '林晓', projectCode: '', isChecked: true,
+      recovery: { isByCompany: false, fingerprint: '' }, expiresAt: app.now + 60_000 };
+  };
+  // Press the same mounted button twice without restoring its input from the parent's draft.
+  const submit = controls(page).find(button => button.label.includes('查看邀请'));
+  app.now += 250;
+  submit.press();
+  assert.equal(page.teamStep.id, 'invite-entry');
+  assert.deepEqual(sent, []);
+  assert.equal(page.teamInviteDraft, text);
+  app.now += 251;
+  submit.press();
+  await calm();
+  assert.deepEqual(sent, ['A'.repeat(43)]);
+  has(says(), '新邀请');
+  assert.equal(page.teamInviteDraft, '');
+
+  page.teamFlows.goBack();
+  says();
+  page.openTeamInvite(null);
+  has(says(), '粘贴团队邀请');
+  assert.equal(page.teamInviteDraft, '');
+  app.now += 500;
+  press(page, '查看邀请');
+  await calm();
+  assert.equal(page.teamStep.id, 'invite-entry');
+  assert.equal(sent.length, 1);
+});

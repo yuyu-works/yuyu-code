@@ -732,6 +732,16 @@ internal class TerminalImeInputController(
         return TerminalImeKeyResult(consumed = false)
     }
 
+    /** Keep Escape local while the input method still owns the text. */
+    fun onToolbarEscape(): String? {
+        if (hasActiveComposition) {
+            reset()
+            return null
+        }
+        onExternalKeySent()
+        return "\u001B"
+    }
+
     /** Notifies the controller that an auxiliary toolbar button sent terminal input directly. */
     fun onExternalKeySent() {
         clearEnterDedup()

@@ -154,6 +154,7 @@ import com.anzhiyu.yuyucode.kit.client.extendCircuitBreaker
 import com.anzhiyu.yuyucode.kit.client.isMethodUnavailable
 import com.anzhiyu.yuyucode.kit.client.pinStep
 import com.anzhiyu.yuyucode.kit.client.readArtifact
+import com.anzhiyu.yuyucode.kit.client.allowSendBack
 import com.anzhiyu.yuyucode.kit.client.retryStep
 import com.anzhiyu.yuyucode.kit.client.reviewRound
 import com.anzhiyu.yuyucode.kit.client.task
@@ -169,6 +170,7 @@ import com.anzhiyu.yuyucode.kit.model.LocalFileLink
 import com.anzhiyu.yuyucode.kit.model.PinMenuSpec
 import com.anzhiyu.yuyucode.kit.model.PinPlace
 import com.anzhiyu.yuyucode.kit.model.PinTargetKind
+import com.anzhiyu.yuyucode.kit.model.SendBackCheck
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.StepLook
 import com.anzhiyu.yuyucode.kit.model.StepPick
@@ -182,6 +184,7 @@ import com.anzhiyu.yuyucode.kit.model.WorkflowTaskInterruption
 import com.anzhiyu.yuyucode.kit.model.YuyuLink
 import com.anzhiyu.yuyucode.kit.model.YuyuThemeBackgroundRegion
 import com.anzhiyu.yuyucode.kit.model.buildPinMenuSpec
+import com.anzhiyu.yuyucode.kit.model.checkSendBack
 import com.anzhiyu.yuyucode.kit.model.latestRound
 import com.anzhiyu.yuyucode.kit.model.menuAgents
 import com.anzhiyu.yuyucode.kit.model.phoneStepPick
@@ -490,6 +493,34 @@ fun TaskScreen(
         PinActionRunner.pinTask(app, host, task.id, place, showComputerPlace, alwaysShowToast = true)
     }
 
+    val canExtendSendBack = WorkflowHostCapabilities.supportsSendBackExtension(
+        state.effectiveVersion, state.unsupportedTaskMethods,
+    )
+    fun extendSendBack(expected: TaskNeed.Stuck, note: String, sent: () -> Unit) {
+        if (shown == null || !canExtendSendBack) return
+        allow(YuyuStrings.t("Continuing workflow")) {
+            fun current() = host.isOnline && app.hostById(taskRef.hostId) === host && !app.lock.locked.value
+            val changed = YuyuStrings.t("This step changed. Review it before allowing another round.")
+            check(current() && shown.id == taskRef.taskId) { changed }
+            val fresh = host.client.task(taskRef.taskId)
+            check(current() && fresh.id == taskRef.taskId) { changed }
+            val result = shown.checkSendBack(expected, fresh)
+            if (result != SendBackCheck.READY) {
+                show(fresh)
+                error(if (result == SendBackCheck.MOVED) YuyuStrings.t("This round is no longer waiting for a send-back.") else changed)
+            }
+            try {
+                host.client.allowSendBack(shown.id, expected.stepId, note).also { sent() }
+            } catch (e: HostRpcException) {
+                if (note.isBlank() && e.isMethodUnavailable) {
+                    host.markTaskMethodUnsupported(WorkflowHostCapabilities.METHOD_EXTEND_SEND_BACK)
+                    throw IllegalStateException(YuyuStrings.t("Kettu on that computer is too old for this."))
+                }
+                throw e
+            }
+        }
+    }
+
     val canExtendCircuitBreaker = remember(state.effectiveVersion, state.unsupportedTaskMethods) {
         WorkflowHostCapabilities.supportsExtendCircuitBreaker(
             hostVersion = state.effectiveVersion,
@@ -770,6 +801,7 @@ fun TaskScreen(
                                     canExtendCircuitBreaker = canExtendCircuitBreaker,
                                     onExtendCircuitBreaker = onExtendCircuitBreakerAction,
                                     onReviewRound = ::review, onAnswerStep = ::answer,
+                                    onAllowSendBack = if (canExtendSendBack) ::extendSendBack else null,
                                     onRetryStep = { id, note, sent ->
                                         perform(YuyuStrings.t("Retrying step")) {
                                             val need = needs.singleOrNull { it.stepIdOrNull == id }

@@ -261,6 +261,19 @@ struct MediaSecurityAndAudioSessionTests {
 
   // MARK: - AVAudioSession Coordination State Machine (#1184, #1022)
 
+  @Test func desktopSoundMixesAndYieldsToTheMicrophone() {
+    var state = MediaAudioSessionState()
+    let desktop = MediaAudioPlaybackOwner.remoteDesktop(UUID())
+    #expect(state.beginPlayback(for: desktop) == .activatePlayback(mode: .mixWithOthers))
+    #expect(state.actionForAmbientCue() == .none)
+    #expect(state.yieldToVoiceInput() == [desktop])
+    #expect(state.endPlayback(for: desktop) == .none)
+    #expect(state.beginPlayback(for: desktop) == .activatePlayback(mode: .mixWithOthers))
+    #expect(state.beginPlayback(for: .voiceClip) == .activatePlayback(mode: .default))
+    #expect(state.endPlayback(for: desktop) == .none)
+    #expect(state.endPlayback(for: .voiceClip) == .deactivate)
+  }
+
   @Test func recordingPreemptsPlaybackWithoutDeactivatingTheMicrophone() {
     for owner in [MediaAudioPlaybackOwner.voiceClip, .video(UUID())] {
       var state = MediaAudioSessionState()

@@ -46,6 +46,16 @@ private final class RemoteDesktopStubChannel: HostChannel {
     }
   }
 
+  @Test func decodeTimeNeverStandsInForRoundTripTime() {
+    let stats = RemoteDesktopSessionStats(fps: 18, decodeMs: 7)
+    #expect(RemoteDesktopMetricsLine.text(ended: false, rttMs: nil, decodeMs: stats.decodeMs, fps: nil) == nil)
+    #expect(
+      RemoteDesktopMetricsLine.text(ended: false, rttMs: nil, decodeMs: stats.decodeMs, fps: stats.fps) == "18 fps")
+    #expect(
+      RemoteDesktopMetricsLine.text(ended: false, rttMs: 0.2, decodeMs: stats.decodeMs, fps: stats.fps)
+        == "1 ms · 18 fps")
+  }
+
   @Test func saysNothingOfTheSpeedOnceTheScreenEnded() {
     func line(ended: Bool) -> String? {
       RemoteDesktopMetricsLine.text(ended: ended, rttMs: 12, decodeMs: 3, fps: 18)
@@ -55,7 +65,7 @@ private final class RemoteDesktopStubChannel: HostChannel {
     #expect(
       RemoteDesktopMetricsLine.text(
         ended: false, rttMs: nil, decodeMs: 0.2, fps: nil, connecting: "Connecting…", jpeg: true)
-        == "1 ms · Connecting… · JPEG")
+        == "Connecting… · JPEG")
     #expect(RemoteDesktopMetricsLine.text(ended: false, rttMs: nil, decodeMs: nil, fps: 0) == nil)
     // Nor that the computer is locked; only what can be why it ended stays.
     #expect(!RemoteDesktopNoticeCode.screenLocked.staysAfterEnd)
@@ -223,7 +233,7 @@ private final class RemoteDesktopStubChannel: HostChannel {
     #expect(viewMode.mode == .view && viewMode.activeController == nil)
 
     let switched = try await client.selectDisplay(viewerId: "v-1", displayIndex: 1)
-    #expect(switched.activeDisplayIndex == 1 && switched.display.name == "Studio Display")
+    #expect(switched.activeDisplayIndex == 1 && switched.display?.name == "Studio Display")
 
     let quality = try await client.setQuality(viewerId: "v-1", quality: .crisp)
     #expect(quality == .crisp)
@@ -260,6 +270,73 @@ private final class RemoteDesktopStubChannel: HostChannel {
     #expect(channel.requests[8].params == ["viewerId": "v-1", "event": ["kind": "text", "text": "你好世界"]])
     #expect(channel.requests[9].params == ["viewerId": "v-1"])
     #expect(channel.requests[10].params == ["viewerId": "v-1"])
+  }
+
+  @Test(arguments: ["first", "reconnect", "route", "resume", "display", "lock"])
+  func inputWaitsForTheCurrentPicture(_ path: String) async throws {
+    let channel = RemoteDesktopStubChannel()
+    let client = RemoteDesktopClient(channel: channel)
+    var picture = RemoteDesktopDisplaySwitch()
+    var queue = RemoteDesktopInputQueue()
+    if path != "first" {
+      picture.rendered()
+      #expect(!picture.needsPicture)
+      let previous = picture.generation
+      switch path {
+      case "display":
+        picture.begin()
+        picture.hostConfirmed()
+      case "lock": picture.screenLocked()
+      case "resume": picture.interrupted()
+      default: picture.reset()
+      }
+      #expect(picture.generation != previous)
+    }
+    var timer = RemoteDesktopFirstFrameWatchdogState()
+    let token = timer.arm(viewerId: "current", generation: picture.generation, at: .zero)
+    let actions: [RemoteDesktopInputEvent] = [
+      .key(code: "ArrowUp", action: .press, modifiers: [.ctrl]), .key(code: "F11", action: .press),
+      .text("hello"), .mouseMove(x: 0.5, y: 0.5), .mouseButton(button: .left, action: .down),
+    ]
+    for time in [Duration.zero, .seconds(2)] {
+      _ = timer.poll(at: time, token: token)
+      for action in actions { queue.add(action) }
+      while let next = queue.next(canControl: !picture.needsPicture) {
+        try await client.input(viewerId: "current", event: next)
+      }
+      #expect(channel.requests.isEmpty)
+    }
+    picture.rendered()
+    #expect(!picture.needsPicture)
+    for action in actions { queue.add(action) }
+    while let next = queue.next(canControl: !picture.needsPicture) {
+      try await client.input(viewerId: "current", event: next)
+    }
+    #expect(channel.requests.compactMap { $0.params["event"] } == actions.map(\.json))
+  }
+
+  @Test func aLostPictureStillAllowsReleases() async throws {
+    let channel = RemoteDesktopStubChannel()
+    let client = RemoteDesktopClient(channel: channel)
+    var queue = RemoteDesktopInputQueue()
+    var buttons = RemoteDesktopMouseButtons()
+    var sticky = RemoteDesktopStickyModifiers()
+    let pressed = buttons.event(.left, .down, at: nil, modifiers: &sticky, canControl: true)
+    let down = try #require(pressed)
+    try await client.input(viewerId: "old", event: down)
+    try await client.input(viewerId: "old", event: .key(code: "KeyC", action: .down, modifiers: [.meta]))
+    queue.add(.text("discard"))
+    queue.add(.key(code: "KeyC", action: .up))
+    queue.add(.mouseMove(x: 0.2, y: 0.4))
+    let released = buttons.event(.left, .up, at: nil, modifiers: &sticky, canControl: false)
+    let up = try #require(released)
+    queue.add(up)
+    while let next = queue.next(canControl: false) {
+      try await client.input(viewerId: "old", event: next)
+    }
+    #expect(channel.requests.count == 4)
+    #expect(channel.requests.suffix(2).allSatisfy { $0.params["event"]?["action"] == "up" })
+    #expect(buttons.releaseAll(at: .init(x: 0, y: 0)).isEmpty)
   }
 
   @Test func anExternalKeyboardsShortcutKeyIsTheComputersOwn() {
@@ -505,6 +582,96 @@ private final class RemoteDesktopStubChannel: HostChannel {
 }
 
 @Suite struct RemoteDesktopVideoAndFlowTests {
+  @MainActor @Test(arguments: ["first", "reconnect", "route", "resume", "switch", "jpeg", "live", "lock"])
+  func queuedKeyframeReachesTheRendererBeforeInput(_ path: String) async throws {
+    var picture = RemoteDesktopDisplaySwitch()
+    var watchdog = RemoteDesktopFirstFrameWatchdogState()
+    var gate = RemoteDesktopFrameGate()
+    var wire = RemoteDesktopVideoStreamDecoder()
+    var inputs = RemoteDesktopInputQueue()
+    let channel = RemoteDesktopStubChannel()
+    let client = RemoteDesktopClient(channel: channel)
+    let queue = MobileDeviceDecodeQueue()
+    let format = Mutex<MobileDeviceVideoFormat?>(nil)
+    let rendered = Mutex<[Int]>([])
+    let release = DispatchSemaphore(value: 0)
+    let showingJPEG = path == "jpeg" || path == "route"
+    if path != "first" {
+      picture.rendered()
+      switch path {
+      case "lock": picture.screenLocked()
+      case "resume": picture.interrupted()
+      case "switch": picture.begin()
+      case "route", "reconnect": picture.reset()
+      default: break
+      }
+    }
+    let waiting = path != "jpeg" && path != "live"
+    if waiting { watchdog.arm(viewerId: "current", generation: picture.generation, at: .zero) }
+    // Hold the same serial queue as DeviceDecoder until another access unit is waiting behind the key.
+    if path == "lock" {
+      queue.flush { resume in
+        DispatchQueue.global().async {
+          _ = release.wait(timeout: .now() + 10)
+          resume()
+        }
+      }
+    } else {
+      queue.async { _ = release.wait(timeout: .now() + 10) }
+    }
+    var completed: [Bool] = []
+    for (index, kind) in [RemoteDesktopFrame.Kind.config, .key, .delta].enumerated() {
+      let bytes = index == 0 ? rdAvcC : index == 1 ? rdH264Key : Data(rdH264Key.dropLast())
+      let packet = RemoteDesktopVideoPacket(
+        kind: kind, displayIndex: 0, cursorIncluded: true, hardwareEncoded: false,
+        seq: UInt32(index), timestampUs: 0, width: 64, height: 48, payload: bytes)
+      let packets = try wire.push(RemoteDesktopBinaryCodec.encodeVideoPacket(packet))
+      let frame = try #require(packets.first).asFrame(viewerId: "current")
+      let admission = gate.receive(frame, display: picture, showingJPEG: showingJPEG)
+      let job = try #require(admission)
+      switch job.step {
+      case .configure:
+        queue.async { format.withLock { $0 = try? MobileDeviceVideoFormat(record: frame.data, codec: .h264) } }
+      case .decode:
+        queue.decode(dropStaleDisplay: job.dropStaleDisplay) { skip in
+          guard let video = format.withLock({ $0 }),
+            let sample = try? video.sampleBuffer(frame.data, format: video.formatDescription())
+          else { return false }
+          if !skip { rendered.withLock { $0.append(CMSampleBufferGetNumSamples(sample)) } }
+          return true
+        } done: { success in
+          completed.append(success)
+          guard success, picture.accepts(job), picture.needsPicture else { return }
+          #expect(rendered.withLock { $0 } == [1])
+          picture.rendered()
+          watchdog.markFirstFrameReceived()
+        }
+      case .jpeg, .skip: Issue.record("Unexpected packet admission")
+      }
+    }
+    #expect(queue.pendingDecodeCount == 2)
+    #expect(watchdog.isArmed == waiting)
+    if waiting {
+      inputs.add(.text("before"))
+      while let event = inputs.next(canControl: !picture.needsPicture) {
+        try await client.input(viewerId: "current", event: event)
+      }
+      #expect(channel.requests.isEmpty)
+    }
+    release.signal()
+    let deadline = ContinuousClock.now + patience
+    while completed.count < 2, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
+    #expect(completed == [true, false])
+    let samples = rendered.withLock { $0 }
+    #expect(samples == (path == "live" ? [] : [1]))
+    #expect(!watchdog.isArmed)
+    inputs.add(.text("after"))
+    while let event = inputs.next(canControl: !picture.needsPicture) {
+      try await client.input(viewerId: "current", event: event)
+    }
+    #expect(channel.requests.compactMap { $0.params["event"] } == [RemoteDesktopInputEvent.text("after").json])
+  }
+
   @Test func validatesAvcCAndAvccSampleBuffersWithFrameGateAndAcks() throws {
     var gate = RemoteDesktopFrameGate()
     var acks = RemoteDesktopAcks()
