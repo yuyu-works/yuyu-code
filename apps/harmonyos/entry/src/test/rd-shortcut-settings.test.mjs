@@ -1,0 +1,268 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { setImmediate } from 'node:timers/promises';
+import * as kit from '@yuyu/kit';
+import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { HostSessions } from '../main/ets/state/HostSessions.ts';
+import { openApp } from './app-store.mjs';
+
+const list = (...ids) => ids.map(id => ({ id }));
+const defaults = list('copy', 'paste', 'undo', 'switchApp', 'screenshot');
+const protections = { enabled: false, shareClipboard: false, privacyScreen: true, autoLockOnDisconnect: true };
+const combo = { id: 'u-42abcxyz', name: 'Launch', key: { code: 'F3', modifiers: ['shift', 'meta'] } };
+
+function gate(t) {
+  const pending = Promise.withResolvers();
+  t.after(() => pending.resolve());
+  return pending;
+}
+
+function computer(shortcuts = {}) {
+  const clients = new Set();
+  return {
+    clients, settings: { general: { promptSuggestions: true }, remoteDesktop: { ...protections, shortcuts } },
+    publish() {
+      for (const client of clients) client.receive({ type: 'settings.changed', settings: structuredClone(this.settings) });
+    },
+  };
+}
+
+// Use the real store and settings protocol on every phone. Only the preferences
+// device and the computer at the far end of each HostSessions link are simulated.
+function phone(t, host, { id = 'h1', disk = new Map(), scope = 'official', pairing = 1 } = {}) {
+  const device = { disk, scope, pairing, requests: [], writes: [] };
+  const prefs = load('state/AppearancePrefs.ets', {
+    preferences: { getPreferencesSync: () => ({
+      getAllSync: () => Object.fromEntries(disk),
+      getSync: (key, fallback) => disk.get(key) ?? fallback,
+      hasSync: key => disk.has(key),
+      putSync: (key, value) => disk.set(key, value),
+      deleteSync: key => disk.delete(key),
+      async flush() { if (device.readOnly) throw new Error('Read only'); },
+    }) },
+  });
+  prefs.initializeAppearancePrefs({});
+  const currentHostStorageScope = () => device.scope;
+  const LiveHost = { pairingKey: hostId => JSON.stringify([device.scope, hostId, device.pairing]) };
+  const { store } = openApp(new Map(), { currentHostStorageScope, LiveHost });
+  store.hosts[0].id = id;
+  store.connections.set(id, { carriesBytes: true, connectionGeneration: 1 });
+  const client = new HostSessions(id, 'Desktop', async (raw, upload, response, canSend, mode) => {
+    const request = JSON.parse(raw);
+    const { method, params } = request;
+    device.requests.push(method);
+    const reply = result => client.receive({ type: 'response', id: request.id, result });
+    const reject = () => client.receive({
+      type: 'error', id: request.id, error: { code: 'forbidden', message: 'Unavailable' },
+    });
+    if (method === 'settings.get') {
+      const snapshot = structuredClone(host.settings);
+      await device.read;
+      if (device.denyRead) return reject();
+      return reply(snapshot);
+    }
+    if (method !== 'settings.update') throw new Error(method);
+    await device.beforeSend;
+    if (!canSend(false, true)) throw new Error('Disconnected');
+    device.writes.push({ params, mode });
+    if (device.denyWrite) return reject();
+    Object.assign(host.settings.remoteDesktop.shortcuts, params.patch.remoteDesktop.shortcuts);
+    const snapshot = structuredClone(host.settings);
+    host.publish();
+    await device.ack;
+    reply(snapshot);
+  }, update => store.receiveUpdate(id, update));
+  host.clients.add(client);
+  store.clients.set(id, client);
+  t.after(() => host.clients.delete(client));
+  const { DesktopShortcutSettings } = load('state/DesktopShortcutSettings.ets', {
+    ...kit, ...prefs, currentHostStorageScope,
+  });
+  device.open = async (platform = 'darwin') => {
+    const view = { failures: 0, seen: [] };
+    const settings = new DesktopShortcutSettings(store, id, platform, (items, local) => {
+      view.items = items;
+      view.local = local;
+      view.seen.push(items);
+    }, () => { view.failures++; });
+    t.after(() => settings.close());
+    view.settings = settings;
+    settings.start();
+    await setImmediate();
+    return view;
+  };
+  return Object.assign(device, { prefs, store });
+}
+
+test('a second phone reads the edited list and only the target OS is ever written', async t => {
+  const host = computer({ windows: list('closeWindow') });
+  const a = phone(t, host);
+  const first = await a.open();
+  assert.deepEqual(first.items, defaults);
+  assert.equal(first.local, false);
+  first.settings.update([combo, { id: 'save', enabled: true }, { id: 'save' }, { id: 'unknown' }]);
+  const expected = [combo, { id: 'save' }];
+  assert.deepEqual(first.items, expected);
+  await setImmediate();
+  assert.deepEqual(a.writes, [{
+    params: { patch: { remoteDesktop: { shortcuts: { mac: expected } } } }, mode: 'noReplay',
+  }]);
+  const b = phone(t, host);
+  assert.deepEqual((await b.open()).items, expected);
+  const linux = await b.open('linux');
+  assert.equal(linux.settings.os, 'windows');
+  assert.deepEqual(linux.items, list('closeWindow'));
+  linux.settings.update([]);
+  await setImmediate();
+  assert.deepEqual(b.writes, [{
+    params: { patch: { remoteDesktop: { shortcuts: { windows: [] } } } }, mode: 'noReplay',
+  }]);
+  assert.deepEqual(host.settings.remoteDesktop, { ...protections, shortcuts: { mac: expected, windows: [] } });
+  assert.deepEqual(first.items, expected);
+  assert.deepEqual((await a.open('win32')).items, []);
+  assert.equal(a.disk.size + b.disk.size, 0);
+});
+
+test('the last arrival wins even when the first phone is still waiting for its reply', async t => {
+  const host = computer({ windows: list('paste') });
+  const a = phone(t, host);
+  const b = phone(t, host);
+  const first = await a.open();
+  const second = await b.open();
+  const delayed = gate(t);
+  a.ack = delayed.promise;
+  first.settings.update(list('save'));
+  await setImmediate();
+  assert.deepEqual(second.items, list('save'));
+  second.settings.update(list('undo', 'search'));
+  await setImmediate();
+  delayed.resolve();
+  await setImmediate();
+  assert.deepEqual(first.items, list('undo', 'search'));
+  assert.deepEqual(second.items, first.items);
+  assert.deepEqual(host.settings.remoteDesktop.shortcuts, { windows: list('paste'), mac: first.items });
+  assert.equal(first.failures + second.failures, 0);
+});
+
+test('local edits stay in order and an old echo cannot undo the visible edit', async t => {
+  const host = computer();
+  const device = phone(t, host);
+  const view = await device.open();
+  const delayed = gate(t);
+  device.ack = delayed.promise;
+  view.settings.update(list('save'));
+  view.settings.update(list('search', 'newTab'));
+  await setImmediate();
+  assert.equal(device.writes.length, 1);
+  assert.deepEqual(view.items, list('search', 'newTab'));
+  delayed.resolve();
+  await setImmediate();
+  assert.equal(device.writes.length, 2);
+  assert.ok(view.seen.slice(2).every(items => items[0].id === 'search'));
+  assert.deepEqual(host.settings.remoteDesktop.shortcuts, { mac: list('search', 'newTab') });
+});
+
+test('a newer settings event beats an old read and closing unsubscribes from the host', async t => {
+  const host = computer();
+  const device = phone(t, host);
+  const delayed = gate(t);
+  device.read = delayed.promise;
+  const view = await device.open();
+  view.settings.update(list('undo'));
+  assert.deepEqual(device.writes, []);
+  host.settings.remoteDesktop.shortcuts.mac = list('copy', 'copy', 'broken', 'save');
+  host.publish();
+  await setImmediate();
+  assert.deepEqual(view.items, list('copy', 'save'));
+  delayed.resolve();
+  await setImmediate();
+  assert.equal(view.seen.length, 1);
+  assert.equal(view.failures, 0);
+  const size = device.store.hostEventListeners.size;
+  view.settings.close();
+  assert.equal(device.store.hostEventListeners.size, size - 1);
+  host.settings.remoteDesktop.shortcuts.mac = [];
+  host.publish();
+  await setImmediate();
+  assert.equal(view.seen.length, 1);
+});
+
+test('only a successful snapshot missing shortcuts enables the pairing-specific phone list', async t => {
+  const host = computer();
+  delete host.settings.remoteDesktop.shortcuts;
+  const disk = new Map();
+  const a = phone(t, host, { disk });
+  a.denyRead = true;
+  const view = await a.open();
+  assert.equal(view.failures, 1);
+  assert.equal(view.local, undefined);
+  view.settings.update(list('search'));
+  assert.equal(disk.size, 0);
+  a.denyRead = false;
+  view.settings.start();
+  await setImmediate();
+  assert.equal(view.local, true);
+  assert.deepEqual(view.items, defaults);
+  view.settings.update([combo]);
+  await setImmediate();
+  assert.equal(a.writes.length, 0);
+  assert.deepEqual((await phone(t, host, { disk }).open()).items, [combo]);
+  assert.deepEqual((await a.open('win32')).items, defaults);
+  for (const other of [{ disk, scope: 'company' }, { disk, pairing: 2 }, { disk, id: 'h2' }, {}]) {
+    assert.deepEqual((await phone(t, host, other).open()).items, defaults);
+  }
+  a.readOnly = true;
+  view.settings.update([]);
+  await setImmediate();
+  assert.equal(view.failures, 2);
+  assert.deepEqual(view.items, [combo]);
+  a.prefs.forgetDesktopSound('official', 'h1');
+  assert.equal(disk.size, 0);
+  host.settings.remoteDesktop.shortcuts = {};
+  host.publish();
+  await setImmediate();
+  assert.equal(view.local, false);
+  assert.deepEqual(view.items, defaults);
+});
+
+test('a malformed snapshot or failed edit does not turn into an old-computer preference', async t => {
+  const host = computer(null);
+  const device = phone(t, host);
+  const view = await device.open();
+  assert.equal(view.failures, 1);
+  assert.equal(view.local, undefined);
+  host.settings.remoteDesktop.shortcuts = { mac: list('save') };
+  host.publish();
+  await setImmediate();
+  device.denyWrite = true;
+  view.settings.update(list('copy'));
+  await setImmediate();
+  assert.deepEqual(view.items, list('save'));
+  assert.equal(view.failures, 2);
+  assert.equal(view.local, false);
+  assert.equal(device.disk.size, 0);
+});
+
+for (const reason of ['close', 'pairing', 'reconnect']) {
+  test(`${reason} blocks both a delayed send and a queued edit from the old desktop`, async t => {
+    const host = computer();
+    const device = phone(t, host);
+    const view = await device.open();
+    const delayed = gate(t);
+    device.beforeSend = delayed.promise;
+    view.settings.update(list('search'));
+    view.settings.update(list('undo'));
+    await setImmediate();
+    assert.equal(device.requests.filter(m => m === 'settings.update').length, 1);
+    if (reason === 'close') view.settings.close();
+    if (reason === 'pairing') device.pairing++;
+    if (reason === 'reconnect') device.store.connections.get('h1').connectionGeneration++;
+    delayed.resolve();
+    await setImmediate();
+    view.settings.update(list('save'));
+    assert.deepEqual(device.writes, []);
+    assert.deepEqual(host.settings.remoteDesktop.shortcuts, {});
+    assert.equal(view.failures, 0);
+    assert.deepEqual(view.items, list('undo'));
+  });
+}

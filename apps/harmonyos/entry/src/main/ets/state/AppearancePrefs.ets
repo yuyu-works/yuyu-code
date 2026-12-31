@@ -38,6 +38,8 @@ export const APPEARANCE_KEY_TERMINAL_LEFT: string = 'terminal.leftAt';
 export const APPEARANCE_KEY_FILES_HIDDEN: string = 'files.showHidden';
 export const APPEARANCE_KEY_FILES_IGNORED: string = 'files.showIgnored';
 export const APPEARANCE_KEY_DESKTOP_LATENCY: string = 'desktopLatency';
+export const APPEARANCE_KEY_DESKTOP_SHORTCUTS: string = 'desktopShortcuts';
+export const APPEARANCE_KEY_DESKTOP_SHORTCUTS_WIDE: string = 'desktopShortcutsWide';
 export const APPEARANCE_KEY_DESKTOP_POINTER: string = 'desktopPointer';
 // Only for pointer mode, since direct touch has a key of its own.
 export const APPEARANCE_KEY_DESKTOP_MOUSE_BUTTONS: string = 'desktopMouseButtons';
@@ -49,16 +51,22 @@ export function desktopSoundKey(scope: string, hostId: string): string {
   return 'rd.a.' + scope + '.' + hostId;
 }
 
+export function desktopShortcutKey(scope: string, hostId: string, os: string): string {
+  return (os === 'mac' ? 'rd.m.' : 'rd.w.') + scope + '.' + hostId;
+}
+
+// The unpairing hook also forgets any local lists for older computers.
 export function forgetDesktopSound(scope: string, hostId?: string): void {
+  const prefixes = [desktopSoundKey(scope, ''), desktopShortcutKey(scope, '', 'mac'),
+    desktopShortcutKey(scope, '', 'windows')];
   if (hostId !== undefined) {
-    deleteAppearancePref(desktopSoundKey(scope, hostId));
+    for (const prefix of prefixes) deleteAppearancePref(prefix + hostId);
     return;
   }
   if (!storage) return;
-  const prefix = desktopSoundKey(scope, '');
   try {
     for (const key of Object.keys(storage.getAllSync())) {
-      if (key.startsWith(prefix)) storage.deleteSync(key);
+      if (prefixes.some((prefix: string): boolean => key.startsWith(prefix))) storage.deleteSync(key);
     }
     void storage.flush().catch((): void => {});
   } catch { /* Failure to remove a preference cannot prevent unpairing. */ }
