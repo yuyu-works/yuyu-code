@@ -64,7 +64,13 @@ internal class RemoteDesktopMediaPath(
     private var screen: Int? = null
     private var screenId: Int? = null
     private var present = false
-    private var unplugged = false
+    var displayWait: CompletableDeferred<Unit>? = null
+        private set
+    var videoRevision = 0
+        private set
+    private var installedRevision = 0
+    val retiredVideo get() = installedRevision != videoRevision
+    private var recovery: CompletableDeferred<Unit>? = null
     private val frames = RemoteDesktopMediaFrames(lock, emit)
     private var repeats: Job? = null
     private val display = MediaDisplay { emit(RemoteDesktopBinaryInbound.Video(it)) }
@@ -72,14 +78,32 @@ internal class RemoteDesktopMediaPath(
     private val copies = MediaInputs { line?.side(it) }
     private val live get() = scope.isActive && !control.isClosed && !lane.isClosed
 
+    fun installedVideo() {
+        installedRevision = videoRevision
+        display.replaceVideo()
+    }
+
     fun video(packet: RemoteDesktopVideoPacket) {
-        if (!live || unplugged || present && packet.displayIndex != screen) return
-        if (display.video(packet) && !paused) seen = true
+        if (!live) return
+        if (!retiredVideo && (!present || packet.displayIndex == screen)) {
+            if (display.video(packet)) {
+                if (!paused) seen = true
+                return
+            }
+            if (packet.kind == RemoteDesktopFrameKind.CONFIG) return // Held for its key.
+        }
+        // Mux credit covers bytes. The encoder also needs frame receipts,
+        // even when this viewer cannot present the old display.
+        if (switched == null) {
+            write(Control.VideoAck(packet.seq.toInt(), clock() * 1000L, packet.wireByteCount).toJson())
+        }
     }
 
     fun pictureShown() {
         if (!seen || paused) return
         shown = true
+        recovery?.complete(Unit)
+        recovery = null
         start()
     }
 
@@ -94,7 +118,13 @@ internal class RemoteDesktopMediaPath(
         }
         // Legacy ready messages may omit the list. Only a previously known
         // display going missing proves that there is no picture to accept.
-        unplugged = selected == null && (present || unplugged)
+        if (selected == null && present) {
+            videoRevision++
+            displayWait = CompletableDeferred()
+        } else if (selected != null) {
+            displayWait?.complete(Unit)
+            displayWait = null
+        }
         present = selected != null
         screen = index
         screenId = id ?: screenId.takeUnless { changed }
@@ -185,6 +215,7 @@ internal class RemoteDesktopMediaPath(
         cycle?.cancel()
         cycle = null
         pong = null
+        recovery = null
         seen = false
         shown = false
         val old = line
@@ -223,7 +254,9 @@ internal class RemoteDesktopMediaPath(
                     short = 0
                     failures = 0
                 } else short++
-                delay(if (ran >= 10000 && short < 3) 3000L else retryDelays[minOf(failures++, 3)])
+                val wait = if (ran >= 10000 && short < 3) 3000L else retryDelays[minOf(failures++, 3)]
+                params.mediaRetryDelay(wait)
+                synchronized(lock) { recovery }?.await()
             }
         }
     }
@@ -240,14 +273,25 @@ internal class RemoteDesktopMediaPath(
             currentCoroutineContext().ensureActive()
             lateinit var current: MediaLine
             fun valid() = live && generation == epoch && line === current && !opened.isClosed
+            fun finish() {
+                if (line !== current) return
+                duration = switched?.let { clock() - it } ?: 0
+                detach()
+            }
             current = MediaLine(opened, clock,
                 opened = { synchronized(lock) { if (valid()) copies.open(true) } },
                 show = { picture ->
                     synchronized(lock) {
-                        if (valid() && !unplugged && (!present || picture.frame.displayIndex == screen)) {
+                        if (valid() && !retiredVideo && (!present || picture.frame.displayIndex == screen)) {
                             display.media(picture) { accepted ->
                                 if (!frames.offer(accepted)) {
-                                    reset()
+                                    // Retire only this attempt. The outer loop owns the retry budget.
+                                    finish()
+                                    current.retire()
+                                    frames.discard()
+                                    seen = false
+                                    shown = false
+                                    recovery = CompletableDeferred()
                                     display.restart()
                                     emit(RemoteDesktopBinaryInbound.ResetDecoder)
                                     write(Control.VideoRequestKeyframe.toJson())
@@ -266,14 +310,7 @@ internal class RemoteDesktopMediaPath(
                         }
                     }
                 },
-                detached = {
-                    synchronized(lock) {
-                        if (line === current) {
-                            duration = switched?.let { clock() - it } ?: 0
-                            detach()
-                        }
-                    }
-                },
+                detached = { synchronized(lock) { finish() } },
             )
             synchronized(lock) {
                 if (!live || generation != epoch) return 0

@@ -63,7 +63,6 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopNoticeEffect
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopOpenEventBuffer
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopPhoneClipboard
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopQuality
-import com.anzhiyu.yuyucode.kit.model.RemoteDesktopReceiveAckScheduler
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopRouteKind
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopViewerToHostControl
 import com.anzhiyu.yuyucode.kit.model.UNKNOWN_REMOTE_DESKTOP_NOTICE_MS
@@ -221,7 +220,8 @@ internal class RemoteDesktopSessionController(
     private var latency = RemoteDesktopLatency()
     private var nextPingId: Int = 1
 
-    private val ackScheduler = RemoteDesktopReceiveAckScheduler()
+    private val receipts = RemoteDesktopVideoReceipts(_uiState)
+    private var missingDisplay = false
     private val legacyAckCoalescer = RemoteDesktopAckCoalescer()
     private val inputCoalescer = RemoteDesktopInputCoalescer()
     private val clipboard = phoneClipboard?.let { phone ->
@@ -593,13 +593,16 @@ internal class RemoteDesktopSessionController(
 
     private fun updateDisplays(displays: List<RemoteDesktopDisplay>, activeIndex: Int) {
         val before = _uiState.value
-        if (before.viewerId != null && before.changesDisplay(displays, activeIndex)) {
+        val restored = missingDisplay && displays.any { it.index == activeIndex }
+        missingDisplay = before.viewerId != null && (missingDisplay || before.activeDisplay != null) &&
+            displays.none { it.index == activeIndex }
+        if (restored || before.viewerId != null && before.changesDisplay(displays, activeIndex)) {
             beginDisplaySwitch(activeIndex, displays, immediate = true)
         } else {
             _uiState.update { it.copy(displays = displays, activeDisplayIndex = activeIndex) }
         }
         // Some hosts only send the restored list, with no display_ready notice.
-        if (displays.isNotEmpty() && before.hostWait.display == "no_active_display") {
+        if (displays.any { it.index == activeIndex } && before.hostWait.display == "no_active_display") {
             takeNotice("display_ready", "")
         }
     }
@@ -822,6 +825,7 @@ internal class RemoteDesktopSessionController(
         val returning = automatic && lastRoute != null
         if (!tearDownSession(closeRemoteViewer = true, resetPhase = false)) return
         if (!automatic) claim.openedByUser()
+        missingDisplay = false
         trace = newTrace(automatic)
         displayGeneration++
         wasActiveOrConnectingBeforePause = pausedByLifecycle
@@ -877,6 +881,7 @@ internal class RemoteDesktopSessionController(
         val current = _uiState.value
         val openParams = RemoteDesktopBinaryOpenParams(
             media = media,
+            mediaNow = elapsedRealtimeMs,
             metered = metered,
             mediaChanged = { active ->
                 postToMain {
@@ -892,7 +897,7 @@ internal class RemoteDesktopSessionController(
             takeOver = false,
             quality = current.quality,
             codec = preferredCodec,
-            displayIndex = current.activeDisplayIndex.takeIf { current.displays.isNotEmpty() },
+            displayIndex = current.activeDisplay?.index,
             mapPrimaryModifier = MAP_PRIMARY_MODIFIER,
             localCursor = current.localCursorPreferred,
             clipboard = clipboard != null,
@@ -1010,8 +1015,7 @@ internal class RemoteDesktopSessionController(
 
                     is RemoteDesktopBinaryInbound.Video -> handleBinaryVideo(event, session, gen)
                     RemoteDesktopBinaryInbound.ResetDecoder -> {
-                        ackScheduler.reset()
-                        lastVideoSeq = null
+                        receipts.reset()
                         decoder.reset()
                     }
 
@@ -1191,23 +1195,7 @@ internal class RemoteDesktopSessionController(
         val nowMs = recvAtUs / 1_000L
         val wireBytes = packet.wireByteCount
 
-        // Immediate monotonic receive-ack; defer ONLY when decoder queue backlog > 2 frames.
-        val queueDepth = decoder.pendingDecodeCount
-        val immediateAcks = ackScheduler.onPacketReceived(
-            seq = packet.seq.toInt(),
-            recvAtUs = recvAtUs,
-            bytes = wireBytes,
-            decoderQueueDepth = queueDepth,
-        )
-        for (ack in immediateAcks) {
-            session.send(
-                RemoteDesktopViewerToHostControl.VideoAck(
-                    seq = ack.seq,
-                    recvAtUs = ack.recvAtUs,
-                    bytes = ack.bytes,
-                ),
-            )
-        }
+        if (current == null) receipts.received(session, packet, recvAtUs, decoder.pendingDecodeCount)
 
         if (!_uiState.value.acceptsFrame(packet.displayIndex) || current?.invoke() == false) {
             video.processed()
@@ -1227,25 +1215,7 @@ internal class RemoteDesktopSessionController(
             postToMain {
                 if (stopped || generation != gen || current?.invoke() == false) return@postToMain
                 val activeBin = binarySession ?: return@postToMain
-                // Flush any deferred receive-acks once decoder backlog drops to <= 2.
-                val drained = ackScheduler.onDecoderQueueDrained(decoder.pendingDecodeCount)
-                for (ack in drained) {
-                    activeBin.send(
-                        RemoteDesktopViewerToHostControl.VideoAck(
-                            seq = ack.seq,
-                            recvAtUs = ack.recvAtUs,
-                            bytes = ack.bytes,
-                        ),
-                    )
-                }
-                if (decodeMs != null && decodeMs.isFinite() && decodeMs >= 0.0) {
-                    _uiState.update { cur ->
-                        val prev = cur.decodeMs
-                        val smoothed = if (prev == null) decodeMs else prev * 0.75 + decodeMs * 0.25
-                        cur.copy(decodeMs = smoothed)
-                    }
-                    activeBin.send(RemoteDesktopViewerToHostControl.VideoAck(seq = seq, decodeMs = decodeMs))
-                }
+                receipts.processed(activeBin, seq, decodeMs, decoder.pendingDecodeCount)
             }
         }
     }
@@ -1553,7 +1523,7 @@ internal class RemoteDesktopSessionController(
     }
 
     private fun awaitingFirstFrame(gen: Int): Boolean =
-        !stopped && generation == gen && !pausedByLifecycle && _uiState.value.needsFirstFrame
+        !stopped && generation == gen && !pausedByLifecycle && !missingDisplay && _uiState.value.needsFirstFrame
 
     private fun requestFreshKeyframe(force: Boolean = false, fromDecoder: Boolean = false) {
         val state = _uiState.value
@@ -1881,7 +1851,7 @@ internal class RemoteDesktopSessionController(
         val closingViewerId = _uiState.value.viewerId
         if (wasLegacy) claim.left(closingViewerId)
 
-        ackScheduler.reset()
+        receipts.reset()
         legacyAckCoalescer.reset()
         inputCoalescer.reset()
         lastKeyframeReqAtMs = null

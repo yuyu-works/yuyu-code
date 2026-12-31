@@ -21,7 +21,8 @@ internal class RemoteDesktopMediaFrames(
         val config = picture.config
         val count = if (config == null) 1 else 2
         val size = picture.frame.wireByteCount + (config?.wireByteCount ?: 0)
-        if (pending.size + count > 12 || bytes + size > 8 * 1024 * 1024) return false
+        // Match the reorder window so repairing one gap can release a full burst.
+        if (pending.size + count > 64 || bytes + size > 8 * 1024 * 1024) return false
         bytes += size
         config?.let(::enqueue)
         enqueue(picture.frame)

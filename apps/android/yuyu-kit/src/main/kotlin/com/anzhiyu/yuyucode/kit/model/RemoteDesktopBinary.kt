@@ -928,6 +928,7 @@ data class RemoteDesktopBinaryOpenParams(
     val metered: () -> Boolean = { false },
     val mediaChanged: (Boolean) -> Unit = {},
     val mediaNow: () -> Long = { System.nanoTime() / 1_000_000 },
+    val mediaRetryDelay: suspend (Long) -> Unit = { delay(it) },
 )
 
 /** Inbound lifecycle, control, and binary video events emitted by [RemoteDesktopBinarySession]. */
@@ -1017,7 +1018,8 @@ class RemoteDesktopBinarySession internal constructor(
         val control = controlStream ?: return
         val previous = videoStream ?: return
         val path = lane ?: return
-        if (changingVideo || _closed || deciding || current.budget() == current.capped) return
+        if (changingVideo || _closed || deciding || current.displayWait != null) return
+        if (!current.retiredVideo && current.budget() == current.capped) return
         changingVideo = true
         audio?.bindVideo(null)
         val route = RemoteDesktopRouteKind.fromDataLaneRoute(path.routeKind)
@@ -1052,9 +1054,17 @@ class RemoteDesktopBinarySession internal constructor(
         }
         while (true) {
             currentCoroutineContext().ensureActive()
-            val capped = synchronized(lock) {
+            val revision: Int?
+            val capped: Boolean
+            val waiting = synchronized(lock) {
                 checkOwner()
-                optional?.budget() == true
+                revision = optional?.videoRevision
+                capped = optional?.budget() == true
+                optional?.displayWait
+            }
+            if (waiting != null) {
+                waiting.await()
+                continue
             }
             val stream = path.openStream(
                 target = LaneTarget.Plugin(RemoteDesktopBinaryConstants.PLUGIN_ID, RemoteDesktopBinaryConstants.VIDEO_CHANNEL),
@@ -1070,7 +1080,10 @@ class RemoteDesktopBinarySession internal constructor(
                 currentCoroutineContext().ensureActive()
                 synchronized(lock) {
                     checkOwner()
-                    if (optional != null && capped != optional.budget()) return@synchronized
+                    if (optional?.videoRevision != revision || optional != null && capped != optional.budget()) {
+                        return@synchronized
+                    }
+                    optional?.installedVideo()
                     optional?.capped = capped
                     if (previous == null) {
                         audio = RemoteDesktopAudioPath(path, viewerId, control, stream)
@@ -1174,7 +1187,8 @@ class RemoteDesktopBinarySession internal constructor(
         // Drain any final session.closed before a simultaneous video close wins.
         if (video != null && controlStream?.isClosed == true) controlReader?.join()
         val (path, sound) = synchronized(lock) {
-            if (_closed || deciding || video != null && (changingVideo || video !== videoStream)) return
+            if (_closed || deciding) return
+            if (video != null && (changingVideo || video !== videoStream || media?.retiredVideo == true)) return
             deciding = true
             media?.close()
             media = null
@@ -1469,7 +1483,8 @@ class RemoteDesktopBinarySession internal constructor(
                         if (msg is RemoteDesktopHostToViewerControl.SessionClosed) return closeWithEvent(event)
                         synchronized(lock) {
                             if (_closed || controlStream !== stream) return
-                            if (media?.receive(json,msg) == false) return@synchronized
+                            if (media?.receive(json, msg) == false) return@synchronized
+                            if (media?.retiredVideo == true) refreshVideoLocked()
                             if (msg is RemoteDesktopHostToViewerControl.SessionReady && msg.viewerId == viewerId) {
                                 audioAllowed = "audio.listen" in msg.capabilities
                             }
@@ -1524,7 +1539,7 @@ class RemoteDesktopBinarySession internal constructor(
                         throw e
                     } catch (e: Throwable) {
                         synchronized(lock) {
-                            if (_closed || deciding || changingVideo || videoStream !== stream) return
+                            if (_closed || deciding || changingVideo || videoStream !== stream || media?.retiredVideo == true) return
                             deciding = true
                         }
                         closeWithEvent(

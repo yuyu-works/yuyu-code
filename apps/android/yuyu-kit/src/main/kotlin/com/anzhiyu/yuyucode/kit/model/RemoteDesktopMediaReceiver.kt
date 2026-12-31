@@ -276,6 +276,13 @@ internal class MediaDisplay(private val show: (RemoteDesktopVideoPacket) -> Unit
         needsConfig = true
     }
 
+    // Only a different rd/video stream can start the sequence over.
+    fun replaceVideo() {
+        last = null
+        config = null
+        media = null
+    }
+
     private fun present(p: MediaPicture) {
         p.config?.let(show)
         show(p.frame)
