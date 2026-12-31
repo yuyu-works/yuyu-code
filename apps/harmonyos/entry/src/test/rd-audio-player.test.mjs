@@ -78,6 +78,14 @@ test('calls, temporary focus loss and a stopped media stream wait for release', 
   await setImmediate();
   assert.equal(renderer.state, 2);
   assert.deepEqual(f.errors, []);
+  f.emit('callStateChangeEx', 1);
+  renderer.audioInterrupt({ hintType: 3 });
+  f.emit('audioRendererChange', []);
+  await setImmediate();
+  assert.equal(renderer.state, 3);
+  f.emit('callStateChangeEx', 0);
+  await setImmediate();
+  assert.equal(renderer.state, 2);
 });
 
 test('wired and Bluetooth loss stop playback even while waiting for renderer creation', async t => {

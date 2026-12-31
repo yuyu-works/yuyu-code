@@ -534,6 +534,42 @@ test('the actual panel hides Sound without the capability, then plays the select
   assert.equal(system.listeners.size, 0);
 });
 
+test('unplugging during a retry cannot send desktop audio to the speaker', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const system = soundSystem();
+  system.device = 8;
+  const f = await desktop(t, { system });
+  await f.tap();
+  await f.sound.cancel(reason('audio_failed'));
+  await setImmediate();
+  system.device = 2;
+  t.mock.timers.tick(1000);
+  await setImmediate();
+  assert.equal(system.renderers.length, 1);
+  assert.equal(system.renderers[0].state, 5);
+  assert.ok(f.sound.closed);
+  assert.equal(f.state.listening, false);
+  assert.equal(system.output().load('one'), false);
+  assert.deepEqual(f.notices, []);
+  await f.checkInput();
+  await f.tap();
+  assert.equal(system.renderers[1].state, 2);
+});
+
+test('a failing decoder close cannot break control when audio is withdrawn', async t => {
+  const system = soundSystem();
+  const f = await desktop(t, { system });
+  await f.tap();
+  system.decoders[0].close = () => { throw new Error('Decoder unavailable'); };
+  await f.ready([]);
+  await f.draw();
+  await f.checkInput();
+  assert.equal(f.state.canListen, false);
+  assert.equal(system.renderers[0].state, 5);
+  assert.ok(f.sound.closed);
+  assert.deepEqual(f.notices, []);
+});
+
 test('Sound follows Voice input and all three errors use one localized desktop toast', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = await desktop(t, { system: soundSystem() });

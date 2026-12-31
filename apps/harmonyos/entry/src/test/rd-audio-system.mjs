@@ -11,7 +11,7 @@ export function soundSystem() {
   prefs.initializeAppearancePrefs({});
   const f = {
     scope: 'official', pairing: 1, device: 2, decoders: [], renderers: [], calls: [], errors: [],
-    playing: false, unplugged: 0, interrupted: [], disk, prefs,
+    busy: 0, unplugged: 0, interrupted: [], disk, prefs,
   };
   const listeners = new Map();
   function on(type, ...args) { listeners.set(type, args.at(-1)); }

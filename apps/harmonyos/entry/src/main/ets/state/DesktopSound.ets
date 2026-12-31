@@ -16,7 +16,8 @@ function headphones(devices: audio.AudioDeviceDescriptors): boolean {
     const type = device.deviceType;
     return type === audio.DeviceType.WIRED_HEADSET || type === audio.DeviceType.WIRED_HEADPHONES ||
       type === audio.DeviceType.USB_HEADSET || type === audio.DeviceType.BLUETOOTH_A2DP ||
-      type === audio.DeviceType.BLUETOOTH_SCO || type === audio.DeviceType.NEARLINK;
+      type === audio.DeviceType.BLUETOOTH_SCO || type === audio.DeviceType.NEARLINK ||
+      type === audio.DeviceType.HEARING_AID;
   });
 }
 
@@ -30,6 +31,7 @@ export class DesktopSound implements DesktopAudioOutput {
   private readonly show: (code: DesktopAudioError) => void;
   private host = '';
   private pairing = '';
+  private headphonesOnly = false;
 
   constructor(show: (code: DesktopAudioError) => void) {
     this.show = show;
@@ -45,29 +47,39 @@ export class DesktopSound implements DesktopAudioOutput {
     this.pairing = LiveHost.pairingKey(hostId);
     const key = desktopSoundKey(this.scope, hostId);
     const saved = loadStoredStringPref(key);
-    if (saved !== 'headphones:' + this.pairing) return saved === 'on:' + this.pairing;
+    this.headphonesOnly = saved === 'headphones:' + this.pairing;
+    if (!this.headphonesOnly) return saved === 'on:' + this.pairing;
     // The device may have disconnected while the page was in the background.
-    if (usingHeadphones()) return true;
-    deleteAppearancePref(key);
+    try {
+      if (usingHeadphones()) return true;
+    } catch { /* Do not resume on an unknown route. */ }
+    this.save(hostId, false);
     return false;
   }
 
   save(hostId: string, on: boolean): void {
     if (this.pairing !== LiveHost.pairingKey(hostId)) return;
     const key = desktopSoundKey(this.scope, hostId);
-    if (!on) { deleteAppearancePref(key); return; }
+    if (!on) {
+      this.headphonesOnly = false;
+      deleteAppearancePref(key);
+      return;
+    }
     try {
-      writeAppearancePref(key, (usingHeadphones() ? 'headphones:' : 'on:') + this.pairing);
+      this.headphonesOnly = this.headphonesOnly || usingHeadphones();
     } catch {
       // Avoid restoring to a speaker if the original route is unknown.
-      writeAppearancePref(key, 'headphones:' + this.pairing);
+      this.headphonesOnly = true;
     }
+    writeAppearancePref(key, (this.headphonesOnly ? 'headphones:' : 'on:') + this.pairing);
   }
 
   notice(code: DesktopAudioError): void { this.show(code); }
 
   create(events: DesktopAudioEvents): DesktopAudioPlayer {
-    return new DesktopPlayer(events, (): void => {
+    // Keep the last route across the retry interval when no player is watching.
+    return new DesktopPlayer(events, this.headphonesOnly, (): void => {
+      this.headphonesOnly = true;
       if (this.pairing === LiveHost.pairingKey(this.host)) {
         writeAppearancePref(desktopSoundKey(this.scope, this.host), 'headphones:' + this.pairing);
       }
@@ -99,12 +111,12 @@ class DesktopPlayer implements DesktopAudioPlayer {
   private external: boolean = false;
   private watchesCalls: boolean = false;
 
-  constructor(events: DesktopAudioEvents, privateRoute: () => void) {
+  constructor(events: DesktopAudioEvents, headphonesOnly: boolean, privateRoute: () => void) {
     this.events = events;
     this.privateRoute = privateRoute;
     try {
       this.routing.on('deviceChange', audio.DeviceFlag.OUTPUT_DEVICES_FLAG, this.devices);
-      this.external = usingHeadphones();
+      this.external = headphonesOnly || usingHeadphones();
       if (this.external) this.privateRoute();
       if (canIUse('SystemCapability.Telephony.StateRegistry')) {
         observer.on('callStateChangeEx', this.callChanged);
@@ -124,9 +136,11 @@ class DesktopPlayer implements DesktopAudioPlayer {
 
   private route = (change: audio.AudioStreamDeviceChangeInfo): void => {
     if (this.closed) return;
-    if (change.changeReason === audio.AudioStreamDeviceChangeReason.REASON_OLD_DEVICE_UNAVAILABLE) {
+    const privateOutput = headphones(change.devices);
+    if ((this.external && !privateOutput) ||
+      change.changeReason === audio.AudioStreamDeviceChangeReason.REASON_OLD_DEVICE_UNAVAILABLE) {
       this.events.unplug();
-    } else if (headphones(change.devices)) {
+    } else if (privateOutput) {
       this.external = true;
       this.privateRoute();
     }
@@ -135,6 +149,7 @@ class DesktopPlayer implements DesktopAudioPlayer {
   private callChanged = (state: call.TelCallState): void => {
     if (this.closed) return;
     this.calling = state > call.TelCallState.TEL_CALL_STATE_IDLE;
+    if (!this.calling && this.stopped) { this.streamsChanged(); return; }
     this.focusChanged();
   };
 
@@ -233,7 +248,7 @@ class DesktopPlayer implements DesktopAudioPlayer {
     this.epoch++;
     this.playing = false;
     this.pcm.reset();
-    this.decoder?.close();
+    try { this.decoder?.close(); } catch { /* Still release the renderer and route listeners. */ }
     this.decoder = undefined;
   }
 
