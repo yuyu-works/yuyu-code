@@ -17,6 +17,30 @@ import YuyuKit
     return Source(hostId: host, provider: provider, online: online, agents: agents)
   }
 
+  @Test func unknownWalletsWithDifferentKeysHaveNoCombinedTotal() {
+    for amount in [30.0, 25.0] {
+      let result = UsageBalanceAccounts([
+        source("a", 30, preset: "deepseek", suffix: "1234", currency: "CNY"),
+        source("b", amount, preset: "deepseek", suffix: "5678", currency: "CNY"),
+      ])
+      #expect(result.cards.count == 2)
+      #expect(result.page.title.sums?.isEmpty != false)
+      #expect(result.accountCount == 0)
+    }
+  }
+
+  @Test func explicitWalletIDsUniteKeysAndKeepDistinctAccounts() {
+    func wallet(_ id: String, _ host: String, _ amount: Double) -> Source {
+      var provider = source(host, amount, at: amount, suffix: host).provider
+      provider.balance?.accountId = id
+      return Source(hostId: host, provider: provider, online: true, agents: [])
+    }
+    let result = UsageBalanceAccounts([wallet("x", "a", 2), wallet("x", "b", 3), wallet("y", "c", 3)])
+    #expect(result.cards.count == 2)
+    #expect(result.page.title.sums?.first?.amount == 6)
+    #expect(!result.hasSeparateBalances)
+  }
+
   @Test func syncedCopiesPreferNewestSuccessAndMergeAgents() throws {
     let result = UsageBalanceAccounts([
       source("a", 10, agents: ["codex", "claude-code"]),
@@ -71,8 +95,8 @@ import YuyuKit
     ])
     #expect(result.cards.count == 7)
     #expect(result.cards.allSatisfy { $0.showHost })
-    #expect(result.page.title.sums?.map(\.amount) == [4, 24])
-    #expect(result.accountCount == 7)
+    #expect(result.page.title.sums?.map(\.amount) == [4, 3])
+    #expect(result.accountCount == 2)
   }
 
   @Test func copiedProviderIDsStayDistinctWithoutKeySuffixes() {
@@ -80,7 +104,7 @@ import YuyuKit
     let b = Source(hostId: "b", provider: a.provider, online: true, agents: [])
     let result = UsageBalanceAccounts([a, b])
     #expect(Set(result.page.order.cards).count == 2)
-    #expect(result.page.title.sums?.first?.amount == 16)
+    #expect(result.page.title.sums == nil)
     #expect(result.cards.allSatisfy { $0.showHost })
   }
 
@@ -125,6 +149,6 @@ import YuyuKit
       source("f", 6, preset: "api.example.com"),
     ])
     #expect(result.cards.count == 5)
-    #expect(result.page.title.sums?.first?.amount == 20)
+    #expect(result.page.title.sums?.first?.amount == 11)
   }
 }

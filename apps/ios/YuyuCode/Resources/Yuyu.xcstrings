@@ -460,6 +460,40 @@
         }
       }
     },
+    "Shown separately": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shown separately"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分开显示"
+          }
+        }
+      }
+    },
+    "Balances that may share a wallet are shown separately and left out of the total.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Balances that may share a wallet are shown separately and left out of the total."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可能共用一个钱包的余额会分开显示，不计入合计。"
+          }
+        }
+      }
+    },
     "Read failed": {
       "extractionState": "manual",
       "localizations": {

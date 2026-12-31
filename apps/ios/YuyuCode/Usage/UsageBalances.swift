@@ -15,6 +15,7 @@ struct UsageBalances {
 
   let entries: [String: Entry]
   let page: UsagePageRules.BalancePage
+  let hasSeparateBalances: Bool
   let codes: [String]
 
   init(_ hosts: [HostModel]) {
@@ -39,6 +40,7 @@ struct UsageBalances {
       entries[card.id] = Entry(card: card, host: host, hostLabel: label)
     }
     self.entries = entries
+    hasSeparateBalances = result.hasSeparateBalances
     page = result.page
     codes =
       result.cards.compactMap(\.reading.currency)
@@ -75,6 +77,7 @@ struct UsageBalanceTile: View {
       guard values.count > 1 else { return primary }
       return primary + UsageNumber.text(" + " + values.dropFirst().joined(separator: " + "), 15)
     }
+    if balances.hasSeparateBalances { return Text("Shown separately", tableName: "Yuyu") }
     switch title.kind {
     case "reading": return Text("Reading…")
     case "failed": return Text("Couldn’t read balance", tableName: "Yuyu")
@@ -104,6 +107,10 @@ struct UsageBalanceSection: View {
         sectionTitle(Text("Model providers"), Text("Pay as you go", tableName: "Yuyu"))
       } else {
         recentCost
+      }
+      if balances.hasSeparateBalances {
+        Text("Balances that may share a wallet are shown separately and left out of the total.", tableName: "Yuyu")
+          .font(Typography.facts).foregroundStyle(Palette.ink3)
       }
       providerCards
       unavailable
