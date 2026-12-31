@@ -20687,6 +20687,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (scenario === null) return false;
     if (event.type === 'host:attention') {
       const kind = (event.raw as AttentionSound).kind;
+      if (kind === 'routine-paused' && this.hostNotificationsByHost[hostId]?.choices.routines !== true) return false;
       if (kind === 'routine-ended' || kind === 'routine-paused') return this.allowsLocalNotification(hostId, 'routines');
       if (kind === 'task-ended' || kind === 'task-needs-you') return this.allowsLocalNotification(hostId, 'tasks');
       if (kind === 'plan-limit') return this.allowsLocalNotification(hostId, 'planLimits');

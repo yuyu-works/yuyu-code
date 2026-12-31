@@ -9,6 +9,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../main/ets/index.ts';
 import { HostSessions } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
+import { usageLimitsDurationName, usageLimitsResetTime } from '../../../entry/src/main/ets/state/UsageLimitsFormat.ts';
 import { SessionCardFeed } from '../../../entry/src/main/ets/form/SessionCardFeed.ts';
 import { launch } from '../../../entry/src/test/external-arrival.mjs';
 import { openApp } from '../../../entry/src/test/app-store.mjs';
@@ -50,6 +51,8 @@ function controller({ themed = [], refuse = () => false, dates = false, failWrit
     flush: async () => {},
   }) };
   const parts = {
+    ...load('theme/SystemTabletStrings.ets'), ...load('theme/RoutineStrings.ets', kit),
+    usageLimitsDurationName, usageLimitsResetTime,
     ...kit, ...subscriptionAlerts, PublishedNotices, SUBSCRIPTION_DATES: dates, preferences, canIUse: () => true, hilog: { warn() {} },
     AppStorage: { setOrCreate() {} }, ...noticeAnswers, notificationPermissionOption, waitingNotification,
     cryptoFramework: { createMd(algorithm) {
@@ -133,12 +136,15 @@ test('the buttons work on a notification shown without its tone, and end when no
   assert.deepEqual(await press(() => true), [false, null]);
 });
 
-test('a reached plan limit sounds like an error, and news with a notification sounds once', async () => {
+test('a plan alert without its computer stays silent, and news with a notification sounds once', async () => {
   const phone = controller();
   const app = phone.start();
   app.setSoundChoice('error', 'basso');
   app.setSoundChoice('approval', 'glass');
-  assert.equal(app.handleHostSoundEvent('host:attention', { kind: 'plan-limit', level: 'reached' }), true);
+  assert.equal(app.handleHostSoundEvent('host:attention', { kind: 'plan-limit', level: 'reached' }), false);
+  phone.runTimers();
+  assert.deepEqual(phone.played, []);
+  app.handleHostSoundEvent('host:attention', { kind: 'error' });
   phone.runTimers();
   assert.deepEqual(phone.played, ['yuyu_sound_basso.wav']);
   app.handleHostSoundEvent('host:attention', { kind: 'permission' });
@@ -322,6 +328,103 @@ function subscriptionPhone(notificationController = {}, system = {}) {
   page.account.status = 'signedOut';
   return { sessionCardFeed, agent, page, ability, messages, store };
 }
+
+function agentPhone() {
+  const phone = controller();
+  const app = phone.start();
+  app.setSoundChoice('error', 'basso');
+  app.setSoundChoice('turnEnded', 'glass');
+  const { page, ability, store } = subscriptionPhone(app, { SUBSCRIPTION_DATES: false });
+  page.strings = () => ({ language: 'zh-CN' });
+  store.hosts[0].version = '0.2.14';
+  page.aboutToAppear();
+  const send = async (attention, flat = false, host = 'one') => {
+    const client = new HostSessions(host, 'Studio', async () => {}, update => store.receiveUpdate(host, update));
+    const event = flat ? { type: 'host:attention', ...attention } : { type: 'attention', attention };
+    client.receive(JSON.stringify({ type: 'event', event }));
+    await tick();
+    phone.runTimers();
+  };
+  const tap = notice => {
+    ability.onNewWant(notice.wantAgent.wants[0]);
+    page.consumeDeepLink();
+  };
+  return { ...phone, app, page, store, send, tap };
+}
+
+test('plan limits require an explicit opt-in for both the alert and sound, including legacy events', async () => {
+  const { store, page, send, tap, notices, published, played, app } = agentPhone();
+  const limit = { kind: 'plan-limit', agentId: 'codex', key: 'week', level: 'near', usedPercent: 91,
+    title: 'Weekly limit 91% used', body: 'Studio',
+    titleTemplate: { key: 'planLimitNotice.near', params: { limit: { key: 'planWindow.seven_day' }, percent: 91 } } };
+  for (const choices of [undefined, {}, { permission: true }, { turnEnded: true, planLimits: false }]) {
+    store.hostNotificationsByHost = choices ? { one: { choices } } : {};
+    assert.equal(store.allowsLocalNotification('one', 'planLimits'), false);
+    await send(limit);
+    await send(limit, true);
+  }
+  assert.deepEqual([published, played], [[], []]);
+  store.hostNotificationsByHost = { one: { choices: { planLimits: true, details: true } } };
+  await send(limit);
+  assert.deepEqual(published, ['yuyu_sound_glass.wav']);
+  assert.deepEqual(played, []);
+  assert.equal(notices[0].content.normal.title, '每周限额已用 91%');
+  assert.equal(notices[0].content.normal.text, 'Studio');
+  tap(notices[0]);
+  assert.deepEqual(store.usageHosts().map(host => host.id), ['one']);
+  assert.equal(page.currentTab, 3);
+
+  const at = Date.UTC(2034, 3, 4, 12);
+  await send({ ...limit, sessionId: 's1', level: 'reached', title: 'Build', titleTemplate: undefined,
+    bodyTemplate: { key: 'planLimitNotice.sessionReached', params: {
+      limit: { key: 'planWindow.five_hour' }, time: { key: 'planLimitNotice.resetTime', params: { time: at } },
+    } } }, true);
+  assert.deepEqual(published, ['yuyu_sound_glass.wav', 'yuyu_sound_basso.wav']);
+  assert.equal(notices[1].id, notices[0].id);
+  assert.match(notices[1].content.normal.text, /^5 小时限额已用完 · .*月.*日 重置$/);
+  const opens = [];
+  page.openSessionWithExternalPlan = id => opens.push(id);
+  tap(notices[1]);
+  assert.deepEqual(opens, ['one/s1']);
+  app.prefs.showDetails = false;
+  await send({ ...limit, key: undefined });
+  await send({ ...limit, key: '' });
+  assert.equal(notices[2].id, notices[3].id);
+  assert.notEqual(notices[2].id, notices[0].id);
+  assert.doesNotMatch(JSON.stringify(notices[2].content), /Studio|91|codex/);
+  store.hostNotificationsByHost.other = { choices: { planLimits: true } };
+  await send(limit, false, 'other');
+  assert.notEqual(notices[4].id, notices[0].id);
+  assert.deepEqual(played, []);
+});
+
+test('routine pauses follow routines alone, replace by agent and open this computer’s routines', async () => {
+  const { store, page, send, tap, notices, published, played } = agentPhone();
+  const pause = { kind: 'routine-paused', agentId: 'codex', title: 'On hold', body: 'Weekly limit reached',
+    titleTemplate: { key: 'routines.pausedTitle', params: { agent: 'Studio' } },
+    bodyTemplate: { key: 'routines.pausedReachedNoReset', params: { limit: 'seven_day', label: 'Weekly' } } };
+  for (const choices of [{ permission: true }, { routines: false, planLimits: true }]) {
+    store.hostNotificationsByHost = { one: { choices } };
+    await send(pause);
+    await send(pause, true);
+  }
+  assert.deepEqual([published, played], [[], []]);
+  store.hostNotificationsByHost.one.choices = { routines: true, details: true, planLimits: false };
+  await send(pause);
+  assert.deepEqual(published, ['yuyu_sound_basso.wav']);
+  assert.equal(notices[0].content.normal.title, 'Studio 的定时任务先停着');
+  assert.equal(notices[0].content.normal.text, '每周额度用完了');
+  tap(notices[0]);
+  assert.equal(page.currentTab, 2);
+  assert.equal(store.selectedHostId, 'one');
+  store.hostNotificationsByHost.one.choices.details = false;
+  await send(pause, true);
+  await send({ ...pause, agentId: 'other' });
+  assert.doesNotMatch(JSON.stringify(notices[1].content), /Studio|Weekly|每周/);
+  assert.equal(notices[0].id, notices[1].id);
+  assert.notEqual(notices[0].id, notices[2].id);
+  assert.deepEqual(played, []);
+});
 
 test('host subscription snapshots reach the paired usage card once and withdrawals stay silent', async () => {
   const { HostAdmin } = await hostModule('main/host-admin.ts');
@@ -1327,7 +1430,7 @@ test('mixed subscription snapshots deduplicate each item at its own level across
   assert.equal(phone.notices.length, 2);
 });
 
-test('nested attention accepts only subscription alerts and never borrows outer fields', () => {
+test('nested attention rejects malformed alerts and never borrows outer fields', () => {
   const wire = new LiveSessions('one', 'Studio');
   const event = { type: 'attention', kind: 'subscription-expiry', level: 'soon', key: 'outer' };
   const alert = { kind: 'subscription-expiry', level: 'stopped', key: 'inner', agentId: 'codex',

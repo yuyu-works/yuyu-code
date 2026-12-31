@@ -138,6 +138,13 @@ test('a cold classic demo keeps shortcuts pending without a real computer read',
   assert.equal(JSON.parse(page.pendingDeepLink).link.kind, 'overview');
 });
 
+test('routine pauses open the sending computer’s list in the current shell', () => {
+  const { page, store, link } = phone(true);
+  link(kit.parseExternalDeepLink(kit.buildNotificationDeepLinkUri({ kind: 'routine', hostId: 'b' })));
+  assert.deepEqual(page.topRoute().parity, { kind: 'routines', hostId: 'b' });
+  assert.equal(store.selectedHostId, 'a');
+});
+
 test('an ended workflow notifies unless its page is in front', t => {
   const told = [];
   const { page, store } = coldPhone(t, {

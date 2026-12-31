@@ -989,6 +989,20 @@ function notifications(disk, computers, account = 'a', subscriptionDates = false
   return { store, sent, read: () => Promise.all(store.hosts.map(h => store.refreshHostNotificationState(h.id))) };
 }
 
+test('plan limits remain absent or retain their opt-in when switching a computer off and on', async () => {
+  for (const optIn of [{}, { planLimits: true }]) {
+    const phone = notifications(new Map(), { h1: { permission: true, ...optIn }, peer: { planLimits: true } });
+    phone.store.hosts[0].version = '0.2.14';
+    await phone.read();
+    await phone.store.setHostNotificationsEnabled('h1', false);
+    await phone.store.setHostNotificationsEnabled('h1', true);
+    assert.deepEqual(phone.sent.map(request => request.params.choices), [
+      optIn.planLimits ? { permission: false, planLimits: false } : { permission: false },
+      { permission: true, ...optIn },
+    ]);
+  }
+});
+
 test('notification choices survive off and restart without touching another computer or delivery preferences', async () => {
   const disk = new Map();
   const off = { permission: false, turnEnded: false, errors: false, routines: false };

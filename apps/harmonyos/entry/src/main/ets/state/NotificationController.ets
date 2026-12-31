@@ -21,6 +21,8 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   buildNotificationDeepLinkUri,
   buildPersonalAgentNotificationSpec,
+  hostMessageText,
+  parseHostMessage,
   isQuietTurnNotice,
   parseHostSoundScenario,
   botWorkEditMissing,
@@ -46,6 +48,7 @@ import type {
   NotificationSoundPlan,
   NotificationSoundScenario,
   PairingQueueNotificationSummary,
+  PlanNoticeFormat,
   PrimaryDeliverable,
   TurnNoticeKind,
 } from '@yuyu/kit';
@@ -58,6 +61,8 @@ import type { PublishedNotice } from './PublishedNotices';
 import type { NeedItem } from './RequestStore';
 import type { AppLanguage } from '../theme/Strings';
 import { systemTabletStrings, SystemTabletStrings } from '../theme/SystemTabletStrings';
+import { routineCopy } from '../theme/RoutineStrings';
+import { usageLimitsDurationName, usageLimitsResetTime } from './UsageLimitsFormat';
 import { SUBSCRIPTION_DATES } from './UsageSubscriptions';
 import {
   activeSubscriptionKeys, DisplayedSubscriptions, SubscriptionInbox, subscriptionNotice, SubscriptionReceipts, SubscriptionRemovals,
@@ -101,6 +106,24 @@ const PARAM_ACTION: string = 'kettuNotifAction';
 const PARAM_OPTION: string = 'kettuOptionIndex';
 const LOG_DOMAIN: number = 0x0000;
 const LOG_TAG: string = 'YuyuNotifs';
+
+interface AgentAlert {
+  kind: 'routine-paused' | 'plan-limit';
+  agentId: string;
+  key?: string;
+  sessionId?: string;
+  title?: string;
+  body?: string;
+  titleTemplate?: Object;
+  bodyTemplate?: Object;
+}
+
+const PLAN_FORMAT: PlanNoticeFormat = {
+  window: (id: string, label: string, language: string): string | undefined =>
+    hostMessageText({ key: 'planWindow.' + id, params: {} }, language) ??
+      usageLimitsDurationName(id, label, language) ?? (label || undefined),
+  time: (at: number, language: string): string => usageLimitsResetTime(at, Date.now(), language),
+};
 
 export interface LocalNotificationPrefs extends NotificationApprovalPolicy {
   requests: boolean;
@@ -202,6 +225,7 @@ class NotificationController implements SubscriptionDelivery {
   private pendingExpiry: Set<SubscriptionNotice> = new Set();
   private shownExpiry: DisplayedSubscriptions = new DisplayedSubscriptions('');
   private expirySync: Promise<void> = Promise.resolve();
+  private agentAlertSync: Promise<void> = Promise.resolve();
   private soundedAt: Map<NotificationSoundScenario, number> = new Map();
   private loaded: boolean = false;
   private approvalReadFailed: boolean = false;
@@ -940,8 +964,44 @@ class NotificationController implements SubscriptionDelivery {
     if ((scenario === 'turnEnded' || scenario === 'subtask' || scenario === 'bot') && !this.prefs.turnEnded) {
       return false;
     }
+    const alert = raw as AgentAlert | undefined;
+    if (eventType === 'host:attention' && (alert?.kind === 'plan-limit' || alert?.kind === 'routine-paused')) {
+      if (!source?.hostId || !this.enabled || !canIUse('SystemCapability.Notification.Notification') ||
+        typeof alert.agentId !== 'string' || !alert.agentId.trim()) return false;
+      if (alert.kind === 'plan-limit' ? source.choices?.planLimits !== true : source.choices?.routines !== true) return false;
+      // Publish in arrival order so a slow WantAgent cannot replace a newer notice. The notification plays its own tone.
+      this.agentAlertSync = this.agentAlertSync.then(() => this.publishAgentAlert(alert, source, scenario));
+      return true;
+    }
     this.playSound(scenario);
     return true;
+  }
+
+  private async publishAgentAlert(alert: AgentAlert, source: SubscriptionNoticeSource,
+    scenario: NotificationSoundScenario): Promise<void> {
+    const hostId = source.hostId;
+    const plan = alert.kind === 'plan-limit';
+    const key = plan && typeof alert.key === 'string' && alert.key.trim() ? alert.key.trim() : alert.agentId;
+    const id = stableNotificationId(`${alert.kind}:${hostId}:${key}`);
+    const sessionId = typeof alert.sessionId === 'string' ? alert.sessionId.trim() : '';
+    const link: NotificationDeepLinkParams = !plan ? { kind: 'routine', hostId } :
+      sessionId && !sessionId.includes('/') ? { kind: 'session', hostId, sessionId } : { kind: 'usage', hostId };
+    const language: AppLanguage = source.language === 'zh-CN' ? 'zh-CN' : 'en';
+    const details = this.prefs.showDetails && source.choices?.details !== false;
+    const heading = plan ? systemTabletStrings(language).notifPlanLimit : routineCopy(language).pausedUsageNote;
+    const title = details ? hostMessageText(parseHostMessage(alert.titleTemplate), language, PLAN_FORMAT) ??
+      (typeof alert.title === 'string' ? alert.title : '') : '';
+    const body = details ? hostMessageText(parseHostMessage(alert.bodyTemplate), language, PLAN_FORMAT) ??
+      (typeof alert.body === 'string' ? alert.body : '') : '';
+    const request: notificationManager.NotificationRequest = {
+      id, notificationSlotType: notificationManager.SlotType.SERVICE_INFORMATION,
+      groupName: GROUP_EVENTS, tapDismissed: true, wantAgent: await this.createWantAgent(link, id),
+      content: {
+        notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
+        normal: { title: title || source.hostName || heading, text: body || heading, additionalText: title ? source.hostName : '' },
+      },
+    };
+    await this.publishWithSound(request, scenario, false);
   }
 
   // Only live alerts from a connected computer. Let the notification deliver the tone once.

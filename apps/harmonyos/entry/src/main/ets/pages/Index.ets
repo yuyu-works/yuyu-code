@@ -2662,8 +2662,8 @@ struct Index {
     this.themeEventUnsub = this.store.onHostEvent((hostId: string, ev: HostWireEvent): void => {
       themeStore.handleHostWireEvent(this.store, hostId, ev.type, ev.raw);
       if (this.store.allowsHostSound(hostId, ev)) {
-        notificationController.handleHostSoundEvent(ev.type, ev.raw, SUBSCRIPTION_DATES && ev.type === 'host:attention' ? {
-          hostId, hostName: this.store.hostById(hostId)?.name ?? '', agents: this.store.hostRichAgents(hostId),
+        notificationController.handleHostSoundEvent(ev.type, ev.raw, ev.type === 'host:attention' ? {
+          hostId, hostName: this.store.hostById(hostId)?.name ?? '', agents: SUBSCRIPTION_DATES ? this.store.hostRichAgents(hostId) : [],
           choices: this.store.hostNotificationsByHost[hostId]?.choices,
           language: this.strings().language,
         } : undefined);
@@ -3784,6 +3784,16 @@ struct Index {
     }
     if (link.kind === 'routine') {
       const fullId = this.qualifyDeepLinkSessionId(link.hostId, link.sessionId);
+      if (link.hostId && !link.routineId && !fullId) {
+        if (IOS_PARITY_UI) {
+          this.pushShell({ kind: 'routines', hostId: link.hostId });
+        } else {
+          this.clearRoutes();
+          this.store.pickComputer(link.hostId);
+          this.switchToTab(2);
+        }
+        return;
+      }
       if (link.hostId && link.routineId) {
         if (IOS_PARITY_UI && !this.topRoute()) {
           this.selectShellTab(2);

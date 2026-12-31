@@ -2623,7 +2623,10 @@ function planIsOfLatestTurn(entries: WireObject[]): boolean {
 function attentionUpdate(event: WireObject): LiveSessionUpdate | null {
   const nested = event.type === 'attention';
   const notice = nested ? optionalObject(event.attention) : event;
-  if (!notice || (nested && notice.kind !== 'subscription-expiry')) return null;
+  if (!notice) return null;
+  if (notice.kind === 'plan-limit' || notice.kind === 'routine-paused') {
+    if (typeof notice.agentId !== 'string' || !notice.agentId.trim()) return null;
+  } else if (nested && notice.kind !== 'subscription-expiry') return null;
   // An empty snapshot withdraws pending alerts. Older flat events can omit the snapshot.
   if (notice.kind === 'subscription-expiry' && notice.items !== undefined &&
     (!Array.isArray(notice.items) || (notice.items.length === 0 && !subscriptionWithdrawal(notice)))) return null;
@@ -5390,11 +5393,10 @@ export class LiveSessions {
           : { taskRemovedId: taskId };
       }
       if (event.type === 'attention') {
-        if (optionalObject(event.attention)?.kind === 'subscription-expiry') return attentionUpdate(event);
         const hostAttention = parseHostAttentionEvent(event);
         if (hostAttention !== null) return { hostAttention, hostEvent: wireEvent(event) };
         const taskEnded = parseTaskEndedEvent(event);
-        return taskEnded !== null ? { taskEnded } : null;
+        return taskEnded !== null ? { taskEnded } : attentionUpdate(event);
       }
       if (event.type === 'session.summary' || event.type === 'session.removed') {
         const evRev = optionalNumber(event.rev);
