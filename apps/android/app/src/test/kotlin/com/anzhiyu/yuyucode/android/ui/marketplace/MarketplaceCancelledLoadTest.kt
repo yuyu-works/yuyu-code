@@ -26,6 +26,7 @@ import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.client.MarketSkillInstall
 import com.anzhiyu.yuyucode.kit.client.SkillSaveFailed
+import com.anzhiyu.yuyucode.kit.client.checkPluginUpdates
 import com.anzhiyu.yuyucode.kit.model.SkillSource
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 
@@ -104,6 +105,104 @@ class MarketplaceCancelledLoadTest {
     ) {
         if (full) loadAll(host, refreshRemote = true, routes = routes, refreshThemes = afterRead)
         else loadInstalled(host, routes, afterRead)
+    }
+
+    private val plugin = """{"id":"p","source":{"kind":"kettu","id":"plglinear1"},"contents":{"name":"demo"}}"""
+    private val held = plugin.dropLast(1) + ""","held":{"revision":"new"}}"""
+    private val approved = plugin.dropLast(1) + ""","revision":"new"}"""
+    private val other = plugin.replace("\"p\"", "\"other\"")
+
+    private fun pluginList(vararg rows: String) = """{"plugins":[${rows.joinToString(",")}]}"""
+
+    @Test
+    fun `a late full or installed refresh keeps a newer plugins changed list`() = runTest {
+        val routes = host.state.value.marketRoutes
+        for (full in listOf(true, false)) {
+            val holder = MarketplaceStateHolder()
+            holder.keepFor(routes)
+            channel.respondJson("plugins.list", pluginList(plugin, other))
+            val readingThemes = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val refresh = launch {
+                holder.refresh(routes, full) {
+                    readingThemes.complete(Unit)
+                    release.await()
+                }
+            }
+            readingThemes.await()
+            channel.respondJson("plugins.list", pluginList(held))
+            holder.loadChangedPlugins(host, routes)
+            assertEquals("new", holder.state.value.installedPlugins.single().held?.revision)
+            release.complete(Unit)
+            refresh.join()
+            val installed = holder.state.value.installedPlugins
+            assertEquals("new", installed.single().held?.revision)
+            val attention = buildInstalledAttentionRows(
+                locale = "en", plugins = installed, servers = emptyList(), connections = emptyMap(),
+                checks = emptyMap(), toolChanges = emptyMap(), terminalRows = emptyList(),
+                workflows = emptyList(), agentNames = emptyMap(), hostName = "Studio",
+            ).single()
+            assertEquals("plugin-held:p", attention.key)
+            assertTrue(attention.waits)
+
+            channel.respondJson("plugins.list", pluginList(plugin))
+            holder.refresh(routes, full) {}
+            assertNull(holder.state.value.installedPlugins.single().held)
+            channel.respondJson("plugins.list", pluginList(held))
+            holder.refresh(routes, full) {}
+            assertEquals("new", holder.state.value.installedPlugins.single().held?.revision)
+            channel.respondJson("plugins.list", pluginList(approved))
+            holder.refresh(routes, full) {}
+            val updated = holder.state.value.installedPlugins.single()
+            assertEquals("new", updated.revision)
+            assertNull(updated.held)
+            channel.respondJson("plugins.list", pluginList())
+            holder.refresh(routes, full) {}
+            assertTrue(holder.state.value.installedPlugins.isEmpty())
+        }
+    }
+
+    @Test
+    fun `plugin read failures retain the current list during either refresh`() = runTest {
+        val routes = host.state.value.marketRoutes
+        val holder = MarketplaceStateHolder()
+        holder.keepFor(routes)
+        channel.respondJson("plugins.list", pluginList(held))
+        holder.loadInstalled(host, routes) {}
+        val before = holder.state.value.installedPlugins
+        assertEquals("new", before.single().held?.revision)
+        channel.fail("plugins.list", "offline")
+        for (full in listOf(true, false)) {
+            holder.refresh(routes, full) {}
+            assertEquals(before, holder.state.value.installedPlugins)
+        }
+    }
+
+    @Test
+    fun `a late event list keeps a batch edit and still refreshes untouched plugins`() = runTest {
+        val routes = host.state.value.marketRoutes
+        val holder = MarketplaceStateHolder()
+        holder.keepFor(routes)
+        channel.respondJson("plugins.checkUpdates", pluginList(held))
+        val reading = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        channel.handle("plugins.list") {
+            reading.complete(Unit)
+            release.await()
+            Json.parseToJsonElement(pluginList(plugin, other))
+        }
+        val event = launch { holder.loadChangedPlugins(host, routes) }
+        reading.await()
+        val changed = host.client.checkPluginUpdates("p")
+        holder.updatePlugins(routes) { mergeUpdatedPlugins(it, changed) }
+        release.complete(Unit)
+        event.join()
+        val after = holder.state.value.installedPlugins.associateBy { it.id }
+        assertEquals("new", after["p"]?.held?.revision)
+        assertNotNull(after["other"])
+        channel.respondJson("plugins.list", pluginList(other))
+        holder.loadChangedPlugins(host, routes)
+        assertEquals("other", holder.state.value.installedPlugins.single().id)
     }
 
     @Test

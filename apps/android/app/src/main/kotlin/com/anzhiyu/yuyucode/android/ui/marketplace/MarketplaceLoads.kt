@@ -23,6 +23,7 @@ import com.anzhiyu.yuyucode.kit.client.ownPlugins
 import com.anzhiyu.yuyucode.kit.client.plugins
 import com.anzhiyu.yuyucode.kit.client.workflows
 import com.anzhiyu.yuyucode.kit.model.BuiltInSkill
+import com.anzhiyu.yuyucode.kit.model.InstalledYuyuPlugin
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.job
@@ -82,6 +83,28 @@ private suspend fun MarketplaceStateHolder.withSettingsRefreshLock(
     }
 }
 
+/** A later successful list supersedes this one. Local edits win only over reads already started. */
+private fun MarketplaceUiSnapshot.withPluginList(
+    read: Long,
+    plugins: List<InstalledYuyuPlugin>?,
+): MarketplaceUiSnapshot {
+    if (plugins == null || read <= appliedPluginRead) return this
+    val edits = pluginEdits.filterValues { it >= read }
+    val next = if (edits.isEmpty()) plugins else {
+        val current = installedPlugins.associateBy { it.id }
+        val ids = plugins.mapTo(mutableSetOf()) { it.id }
+        plugins.mapNotNull { if (it.id in edits) current[it.id] else it } +
+            installedPlugins.filter { it.id in edits && it.id !in ids }
+    }
+    return copy(installedPlugins = next, appliedPluginRead = read, pluginEdits = edits)
+}
+
+internal suspend fun MarketplaceStateHolder.loadChangedPlugins(host: HostModel, routes: MarketRouteCache) {
+    val read = beginPluginRead()
+    val plugins = runCatchingActive { host.client.plugins() }.getOrNull() ?: return
+    updateFor(routes) { it.withPluginList(read, plugins) }
+}
+
 /** Reloads what is installed on [host] and keeps the catalog. */
 internal suspend fun MarketplaceStateHolder.loadInstalled(
     host: HostModel,
@@ -92,7 +115,8 @@ internal suspend fun MarketplaceStateHolder.loadInstalled(
     val nextSettings = runCatchingActive { host.client.marketplace() }.getOrDefault(prev.settings)
     val nextConnections = runCatchingActive { host.client.marketConnections() }.getOrDefault(prev.connections)
     val nextKeyNames = runCatchingActive { host.client.marketKeys() }.getOrDefault(prev.keyNames)
-    val nextPlugins = runCatchingActive { host.client.plugins() }.getOrDefault(prev.installedPlugins)
+    val pluginRead = beginPluginRead()
+    val nextPlugins = runCatchingActive { host.client.plugins() }.getOrNull()
     val nextOwnPlugins = runCatchingActive { host.client.ownPlugins(refresh = false) }.getOrDefault(prev.ownPlugins)
     val nextWorkflows = runCatchingActive { host.client.workflows() }.getOrDefault(prev.workflowList)
     runCatchingActive { refreshThemes() }
@@ -114,11 +138,10 @@ internal suspend fun MarketplaceStateHolder.loadInstalled(
         .getOrDefault(prev.communityInstalledState)
     updateScoped(routes) { cur ->
         val settingsChanged = cur.settings !== prev.settings
-        cur.copy(
+        cur.withPluginList(pluginRead, nextPlugins).copy(
             settings = if (settingsChanged) cur.settings else nextSettings,
             connections = nextConnections,
             keyNames = nextKeyNames,
-            installedPlugins = nextPlugins,
             ownPlugins = nextOwnPlugins,
             workflowList = nextWorkflows,
             builtInSkills = nextBuiltInSkills,
@@ -159,7 +182,8 @@ internal suspend fun MarketplaceStateHolder.loadAll(
             val nextSettings = readWhileCurrent(isCurrent) { host.client.marketplace() }.getOrDefault(prev.settings)
             val nextConnections = readWhileCurrent(isCurrent) { host.client.marketConnections() }.getOrDefault(prev.connections)
             val nextKeyNames = readWhileCurrent(isCurrent) { host.client.marketKeys() }.getOrDefault(prev.keyNames)
-            val nextPlugins = readWhileCurrent(isCurrent) { host.client.plugins() }.getOrDefault(emptyList())
+            val pluginRead = beginPluginRead()
+            val nextPlugins = readWhileCurrent(isCurrent) { host.client.plugins() }.getOrNull()
             val nextOwnPlugins = readWhileCurrent(isCurrent) { host.client.ownPlugins(refresh = refreshRemote) }.getOrNull()
             val nextWorkflows = readWhileCurrent(isCurrent) { host.client.workflows() }.getOrDefault(emptyList())
             readWhileCurrent(isCurrent) { refreshThemes() }
@@ -204,11 +228,10 @@ internal suspend fun MarketplaceStateHolder.loadAll(
                 // Another search or kind was picked meanwhile: its own fetch brings its listings.
                 val asked = cur.asksFor(trimmedQuery, activeDiscoverFilter)
                 val settingsChanged = cur.settings !== prev.settings
-                cur.copy(
+                cur.withPluginList(pluginRead, nextPlugins).copy(
                     settings = if (settingsChanged) cur.settings else nextSettings,
                     connections = nextConnections,
                     keyNames = nextKeyNames,
-                    installedPlugins = nextPlugins,
                     ownPlugins = nextOwnPlugins,
                     workflowList = nextWorkflows,
                     catalog = nextCatalog,

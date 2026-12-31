@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.marketplace
 
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -164,6 +165,8 @@ internal data class MarketplaceUiSnapshot(
     val mcpTerminalRows: List<McpTerminalRow> = emptyList(),
 
     val installedPlugins: List<InstalledYuyuPlugin> = emptyList(),
+    val appliedPluginRead: Long = 0L,
+    val pluginEdits: Map<String, Long> = emptyMap(),
     val ownPlugins: AgentOwnPlugins? = null,
     val builtInSkills: List<BuiltInSkill> = emptyList(),
     val skillUpdates: List<SkillUpdateInfo> = emptyList(),
@@ -256,6 +259,28 @@ internal data class MarketplaceUiSnapshot(
 internal class MarketplaceStateHolder {
     private val _state = MutableStateFlow(MarketplaceUiSnapshot())
     val state: StateFlow<MarketplaceUiSnapshot> = _state.asStateFlow()
+
+    private val pluginReads = AtomicLong()
+
+    fun beginPluginRead(): Long = pluginReads.incrementAndGet()
+
+    /** Keep only the edits that can race an outstanding plugins.list, including removed rows. */
+    fun updatePlugins(
+        routes: MarketRouteCache,
+        change: (List<InstalledYuyuPlugin>) -> List<InstalledYuyuPlugin>,
+    ) = updateFor(routes) { cur ->
+        val plugins = change(cur.installedPlugins)
+        if (plugins == cur.installedPlugins) return@updateFor cur
+        val read = pluginReads.get()
+        if (read <= cur.appliedPluginRead) return@updateFor cur.copy(installedPlugins = plugins)
+        val before = cur.installedPlugins.associateBy { it.id }.toMutableMap()
+        val edits = cur.pluginEdits.toMutableMap()
+        for (plugin in plugins) {
+            if (before.remove(plugin.id) != plugin) edits[plugin.id] = read
+        }
+        for (id in before.keys) edits[id] = read
+        cur.copy(installedPlugins = plugins, pluginEdits = edits)
+    }
 
     private val navLock = Any()
     private var returningFromChild: Boolean = false

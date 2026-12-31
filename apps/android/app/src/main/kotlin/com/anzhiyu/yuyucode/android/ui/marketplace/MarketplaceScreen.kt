@@ -443,7 +443,7 @@ fun MarketplaceScreen(
     }
 
     // Live host events
-    LaunchedEffect(activeHost.id) {
+    LaunchedEffect(activeHost.id, routes) {
         activeHost.channel.events.collect { raw ->
             val obj = raw.payload as? JsonObject ?: return@collect
             MarketConnectionChange.fromEvent(obj)?.let { change ->
@@ -459,9 +459,7 @@ fun MarketplaceScreen(
                 return@collect
             }
             if (obj.str("type") == "plugins.changed") {
-                val refreshedPlugins = runCatching { activeHost.client.plugins() }
-                    .getOrDefault(marketStore.state.value.installedPlugins)
-                marketStore.update { it.copy(installedPlugins = refreshedPlugins) }
+                marketStore.loadChangedPlugins(activeHost, routes)
             }
         }
     }
@@ -1048,25 +1046,13 @@ fun MarketplaceScreen(
                                                 },
                                                 reloadPlugins = { activeHost.client.plugins() },
                                                 onPluginsUpdated = { incoming ->
-                                                    marketStore.updateFor(routes) { cur ->
-                                                        if (!current()) return@updateFor cur
-                                                        cur.copy(
-                                                            installedPlugins = mergeUpdatedPlugins(
-                                                                cur.installedPlugins,
-                                                                incoming,
-                                                            ),
-                                                        )
+                                                    marketStore.updatePlugins(routes) { plugins ->
+                                                        if (current()) mergeUpdatedPlugins(plugins, incoming) else plugins
                                                     }
                                                 },
                                                 onPluginUpdated = { updated ->
-                                                    marketStore.updateFor(routes) { cur ->
-                                                        if (!current()) return@updateFor cur
-                                                        cur.copy(
-                                                            installedPlugins = mergeUpdatedPlugins(
-                                                                cur.installedPlugins,
-                                                                listOf(updated),
-                                                            ),
-                                                        )
+                                                    marketStore.updatePlugins(routes) { plugins ->
+                                                        if (current()) mergeUpdatedPlugins(plugins, listOf(updated)) else plugins
                                                     }
                                                 },
                                                 addSkill = { src -> activeHost.client.addSkill(src) },
@@ -1100,12 +1086,8 @@ fun MarketplaceScreen(
                                     scope.launch {
                                         runCatching {
                                             val updated = activeHost.client.setPluginEnabled(plugin.id, on)
-                                            marketStore.update { cur ->
-                                                cur.copy(
-                                                    installedPlugins = cur.installedPlugins.map {
-                                                        if (it.id == updated.id) updated else it
-                                                    },
-                                                )
+                                            marketStore.updatePlugins(routes) { plugins ->
+                                                plugins.map { if (it.id == updated.id) updated else it }
                                             }
                                         }.onFailure { err -> marketStore.showFailure(err) }
                                     }
@@ -1246,8 +1228,8 @@ fun MarketplaceScreen(
         },
         onSettingsUpdated = { nextSettings -> marketStore.updateFor(routes) { it.copy(settings = nextSettings) } },
         onPluginInstalled = { installed ->
-            marketStore.update { cur ->
-                cur.copy(installedPlugins = cur.installedPlugins.filterNot { it.id == installed.id } + installed)
+            marketStore.updatePlugins(routes) { plugins ->
+                plugins.filterNot { it.id == installed.id } + installed
             }
         },
         onReloadCore = { scope.launch { reloadCore() } },
