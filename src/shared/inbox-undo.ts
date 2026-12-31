@@ -77,7 +77,7 @@ export class InboxUndoQueue<TMeta = unknown> {
       this.commitEntry(entry)
     }, this.delayMs)
     this.notify()
-    this.notifyWork()
+    this.notifyWork(true)
   }
 
   /** Cancels the currently armed action before it commits. Returns true if an action was undone. */
@@ -120,6 +120,7 @@ export class InboxUndoQueue<TMeta = unknown> {
     }
     this.active = null
     this.inFlight = 0
+    this.failed = false
     this.tail = Promise.resolve()
     this.notify()
     this.notifyWork()
@@ -166,9 +167,11 @@ export class InboxUndoQueue<TMeta = unknown> {
     for (const listener of this.listeners) listener(meta)
   }
 
-  private notifyWork(): void {
-    const next = this.hasPendingWork
-    if (next === this.lastHasPendingWork) return
+  private notifyWork(added = false): void {
+    // Restoring an unsent reply leaves it in the page, even if a quit is still
+    // querying the hosts and has not requested a flush yet.
+    const next = this.hasPendingWork || this.failed
+    if (!added && next === this.lastHasPendingWork) return
     this.lastHasPendingWork = next
     for (const listener of this.workListeners) listener(next)
   }

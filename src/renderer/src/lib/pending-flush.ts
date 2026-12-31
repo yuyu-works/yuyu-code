@@ -1,16 +1,16 @@
 type Flush = () => Promise<boolean>
 
-// The main process tracks one flag per window. Completing a draft must not clear
-// an Inbox reply, or a write from an editor that has already unmounted.
+// Signal every new edit, but keep one listener per writer. Completing one
+// writer must not clear another editor's work or advance its version.
 const pending = new Map<Flush, (() => void) | undefined>()
 
 export function setPendingFlush(flush: Flush, active: boolean): void {
-  if (active === pending.has(flush) || typeof window === 'undefined') return
+  if (typeof window === 'undefined') return
   const app = window.kettu?.app
   if (active) {
-    pending.set(flush, app?.onBeforeQuitFlush?.(flush))
-    if (pending.size === 1) app?.setPendingFlush?.(true)
-  } else {
+    if (!pending.has(flush)) pending.set(flush, app?.onBeforeQuitFlush?.(flush))
+    app?.setPendingFlush?.(true)
+  } else if (pending.has(flush)) {
     pending.get(flush)?.()
     pending.delete(flush)
     if (pending.size === 0) app?.setPendingFlush?.(false)

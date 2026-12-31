@@ -96,6 +96,11 @@ export interface QuitDeps {
 
 type Phase = 'idle' | 'asking' | 'stopping' | 'done'
 type FlushStatus = 'pending' | 'saved' | 'failed'
+interface PendingFlush {
+  version: number
+  warned: boolean
+  leave: () => void
+}
 export type QuitReason = Exclude<QuitRequest['reason'], 'close'> | 'move'
 
 /**
@@ -179,11 +184,9 @@ export class QuitFlow {
   /** Each page's dirty unsaved-guard editor names (e.g. Role editor, Bot memory), as it last said. */
   private readonly unsavedGuards = new Map<number, string[]>()
   /** Pages that currently hold pending work to flush before main stops background hosts. */
-  private readonly pendingFlush = new Map<number, () => void>()
-  /** A second quit may abandon the same failed batch, never a new one on the same page. */
-  private readonly warnedFlush = new WeakSet<() => void>()
-  private flushWarning: AbortController | null = null
-  private repeatedQuit = false
+  private readonly pendingFlush = new Map<number, PendingFlush>()
+  private nextFlushVersion = 1
+  private readonly flushWarnings = new Map<number, AbortController>()
   /** Active `app:flush-before-quit` waiters keyed by `<flushId>:<webContentsId>`. */
   private readonly flushResolvers = new Map<string, (status: FlushStatus) => void>()
   /** A window the user agreed to close with its unsaved edits. */
@@ -328,19 +331,12 @@ export class QuitFlow {
           return true
         }
       }
-      if (
-        reason === 'quit' &&
-        !pending &&
-        !this.committed &&
-        (this.pendingFlush.size || this.flushResolvers.size)
-      ) {
-        this.repeatedQuit = true
-        return true
-      }
       return false
     }
-    this.flushWarning?.abort()
-    this.repeatedQuit = false
+    if (this.flushWarnings.size) {
+      if (!this.systemShuttingDown && (reason === 'quit' || reason === 'restart')) return false
+      for (const warning of this.flushWarnings.values()) warning.abort()
+    }
     void this.run(reason, confirmed, resumeAfterUpdate, options).catch(async (error: unknown) => {
       log.error('Quit failed; quitting anyway', error)
       if (!this.committed) {
@@ -424,15 +420,16 @@ export class QuitFlow {
     this.pending.acknowledge()
   }
 
-  /** Marks whether `webContents` has pending work that should flush before hosts stop on exit. */
+  /** Each true signal reports new work, even if older work is still in flight. */
   setPendingFlush(webContents: WebContents, pending: boolean): void {
     const id = webContents.id
+    const previous = this.pendingFlush.get(id)
     if (!pending) {
-      this.pendingFlush.get(id)?.()
+      previous?.leave()
       this.pendingFlush.delete(id)
-    } else if (!this.pendingFlush.has(id) && !webContents.isDestroyed()) {
-      const leave = onPageGone(webContents, () => this.pendingFlush.delete(id))
-      this.pendingFlush.set(id, leave)
+    } else if (!webContents.isDestroyed()) {
+      const leave = previous?.leave ?? onPageGone(webContents, () => this.pendingFlush.delete(id))
+      this.pendingFlush.set(id, { version: this.nextFlushVersion++, warned: false, leave })
     }
   }
 
@@ -486,6 +483,10 @@ export class QuitFlow {
       if (this.systemShuttingDown) {
         event.preventDefault()
         this.request('quit')
+        return
+      }
+      if (this.flushWarnings.has(contentsId)) {
+        event.preventDefault()
         return
       }
       if (process.platform === 'darwin') {
@@ -573,7 +574,7 @@ export class QuitFlow {
   /** The system is going down: no question would get an answer in time. */
   systemShutdown(): void {
     this.systemShuttingDown = true
-    this.flushWarning?.abort()
+    for (const warning of this.flushWarnings.values()) warning.abort()
     this.settlePendingForShutdown()
   }
 
@@ -672,11 +673,15 @@ export class QuitFlow {
       answer =
         this.phase === 'idle' &&
         !edited &&
-        (complete || (current === pending && this.warnedFlush.has(pending)))
+        (complete || (pending.warned && (!current || current.version === pending.version)))
       if (!answer && this.phase === 'idle' && !this.systemShuttingDown && !queued) {
         this.warnBeforeClose(
           contentsId,
-          edited ? 'changed' : status === 'failed' ? 'failed' : 'pending',
+          edited
+            ? 'changed'
+            : status === 'failed' && (!current || current.version === pending.version)
+              ? 'failed'
+              : 'pending',
         )
       }
     }
@@ -873,11 +878,12 @@ export class QuitFlow {
         [...this.unsavedGuards].find(([id, list]) =>
           hasAdditions(guards.get(id), list, guardKey),
         )?.[0]
-      const added = [...this.pendingFlush].find(([id, batch]) => pending.get(id) !== batch)?.[0]
+      const added = [...this.pendingFlush].find(
+        ([id, batch]) => pending.get(id)?.version !== batch.version,
+      )?.[0]
       const unfinished = [...results].find(
         ([id, status]) =>
-          !this.repeatedQuit &&
-          !this.warnedFlush.has(pending.get(id)!) &&
+          !pending.get(id)?.warned &&
           (status === 'failed' || this.pendingFlush.has(id)) &&
           this.windowFor(id),
       )?.[0]
@@ -885,11 +891,13 @@ export class QuitFlow {
       if (blocked !== undefined && !this.systemShuttingDown) {
         this.relaunch = null
         this.phase = 'idle'
-        for (const batch of this.pendingFlush.values()) this.warnedFlush.add(batch)
-        const status = results.get(blocked)
         this.warnBeforeClose(
           blocked,
-          status === 'failed' || status === 'pending' ? status : 'changed',
+          edited !== undefined
+            ? 'changed'
+            : added !== undefined || results.get(blocked) !== 'failed'
+              ? 'pending'
+              : 'failed',
         )
         return
       }
@@ -1042,16 +1050,19 @@ export class QuitFlow {
 
   private warnBeforeClose(id: number, reason: 'changed' | 'failed' | 'pending'): void {
     const window = this.windowFor(id)
-    if (!window) return
+    if (!window || this.flushWarnings.has(id)) return
     const batch = this.pendingFlush.get(id)
-    if (batch) this.warnedFlush.add(batch)
     if (window.isMinimized()) window.restore()
     window.show()
     window.focus()
     // Even a hidden or unresponsive page must explain why it stayed open.
-    this.flushWarning?.abort()
     const warning = new AbortController()
-    this.flushWarning = warning
+    this.flushWarnings.set(id, warning)
+    const closed = () => {
+      warning.abort()
+      this.flushWarnings.delete(id)
+    }
+    window.once('closed', closed)
     void dialog
       .showMessageBox(window, {
         type: 'warning',
@@ -1059,7 +1070,22 @@ export class QuitFlow {
         detail: t('quit.flush.review'),
         signal: warning.signal,
       })
+      .then(() => {
+        // A second click while the warning was opening is not consent. A different
+        // window or a later edit must receive its own warning.
+        if (
+          !warning.signal.aborted &&
+          reason !== 'changed' &&
+          batch &&
+          this.pendingFlush.get(id)?.version === batch.version
+        )
+          batch.warned = true
+      })
       .catch((error: unknown) => log.error('Could not show the pending work warning', error))
+      .finally(() => {
+        window.removeListener('closed', closed)
+        if (this.flushWarnings.get(id) === warning) this.flushWarnings.delete(id)
+      })
   }
 
   /**
