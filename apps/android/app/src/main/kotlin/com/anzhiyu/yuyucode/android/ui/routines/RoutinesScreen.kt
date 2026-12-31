@@ -2835,7 +2835,8 @@ fun NewRoutineScreen(
         val initialAgent = stagedDraft?.agentId
             ?: selectedHost?.state?.value?.agents?.menuAgents()?.firstOrNull()?.id
             ?: "claude-code"
-        mutableStateOf(RoutineAgentSelection(initialAgent, stagedDraft?.options.orEmpty()))
+        val options = stagedDraft?.options.takeIf { stagedHostId == selectedHost?.id }.orEmpty()
+        mutableStateOf(RoutineAgentSelection(initialAgent, options))
     }
     val agentId = selection.agentId
     var schedule by remember { mutableStateOf(stagedDraft?.schedule ?: Schedule.STANDARD) }
@@ -2862,12 +2863,8 @@ fun NewRoutineScreen(
         }
     }
 
-    // 切换主机后若原项目或 Agent 不存在，则平滑校正
-    LaunchedEffect(selectedHost?.id, hState?.agents?.size, followingBot) {
-        val agents = hState?.agents?.menuAgents().orEmpty()
-        if (!followingBot && agents.isNotEmpty() && agents.none { it.id == selection.agentId }) {
-            selection = selection.copy(agentId = agents.first().id, options = emptyList())
-        }
+    val agentReady = reconcileRoutineAgent(hState, selection, followingBot) { selection = it }
+    LaunchedEffect(selectedHost?.id, hState?.agents?.size) {
         val projects = hState?.projects.orEmpty()
         if (projectPath != null && projects.none { it.path == projectPath }) {
             projectPath = null
@@ -2892,6 +2889,7 @@ fun NewRoutineScreen(
     }
     val canSubmit = selectedHost != null &&
         selectedHostOnline &&
+        agentReady &&
         name.trim().isNotEmpty() &&
         prompt.trim().isNotEmpty() &&
         scheduleProblem == null &&
