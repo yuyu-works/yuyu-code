@@ -10327,6 +10327,9 @@ private fun HostSettingsHostContent(
                             enabled = isOnline,
                             onClick = { onNavigate(AppRoute.HostManage(host.id, HostManagePage.ComputerUse)) },
                         )
+                        AgentToolsRow(app, host, cfg) { saved ->
+                            settingsState = settingsState.onServerSnapshot(saved)
+                        }
                     }
                 }
 
