@@ -647,7 +647,7 @@ describe('a parent replay that cannot read a known Codex subagent', () => {
     h.sessions.watch(child, PORT)
     h.sessions.watch(h.root, 'window-2')
     const original = await h.sessions.open(child)
-    expect(original.entries).toHaveLength(3)
+    expect(original.entries.map((e) => e.kind)).toEqual(['user', 'tool', 'agent', 'turn_end'])
     expect(h.sessions['live'].has(child)).toBe(false)
     h.outsideTail.uuid = 'tail-2'
     const ready = Promise.withResolvers<void>()
@@ -666,7 +666,7 @@ describe('a parent replay that cannot read a known Codex subagent', () => {
   it('keeps the stored snapshot and older page during a pending child read', async () => {
     const { h, child, original, finish, opening } = await pausedChild()
     const reconnected = await h.sessions.snapshot(child)
-    const older = await h.sessions.page(child, 3, 1)
+    const older = await h.sessions.page(child, original.entries.length, 1)
     finish()
     await opening
     expect(reconnected.entries).toEqual(original.entries)

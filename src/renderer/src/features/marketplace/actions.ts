@@ -374,9 +374,10 @@ export async function uninstallServer(
   const name = () => serverTitle(scope, server)
   if (isLocalBundleId(id)) {
     // Cleanup may already have removed the files, so restoring the settings alone is unsafe.
+    const reinstall = t('get.uninstall.reinstallFromFile')
     toast(t('market.get.gone', { name: name() }), undefined, {
-      tone: 'success',
-      description: t('get.uninstall.reinstallFromFile'),
+      tone: saveError ? 'warning' : 'success',
+      description: saveError ? `${saveError.message} ${reinstall}` : reinstall,
     })
     return
   }

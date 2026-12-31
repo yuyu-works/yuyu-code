@@ -12296,7 +12296,7 @@ describe('Codex subagent requests on reopen', () => {
   async function unloaded() {
     const read = Promise.withResolvers<StoredThread | null>()
     const load = vi.fn(() => read.promise)
-    const write = vi.fn(async (_id: string, _change: ThreadWrite) => {})
+    const write = vi.fn<(id: string, change: ThreadWrite) => Promise<void>>(async () => {})
     const f = await fixture({ threads: { load, write, putOrigin: async () => {} } })
     const { connection, sessions, server } = f
     const unregister = vi.spyOn(connection, 'unregister')
