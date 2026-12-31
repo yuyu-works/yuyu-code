@@ -1,13 +1,17 @@
+#include "OpusDecoder.h"
 #include "Peer.h"
 #include "VideoDecoder.h"
 
 #include <charconv>
 #include <cmath>
+#include <iterator>
 #include <memory>
 #include <napi/native_api.h>
 
 namespace yuyu::rd {
 namespace {
+
+constexpr napi_type_tag VideoTag{0xca6ebf51455945d2ULL, 0xa05106b27841dff4ULL};
 
 napi_value Error(napi_env env, const char* message)
 {
@@ -20,7 +24,9 @@ VideoDecoder* Receiver(napi_env env, napi_callback_info info, size_t count = 0, 
     napi_value self;
     size_t argc = count;
     void* ptr = nullptr;
+    bool tagged = false;
     if (napi_get_cb_info(env, info, &argc, args, &self, nullptr) != napi_ok || argc != count ||
+        napi_check_object_type_tag(env, self, &VideoTag, &tagged) != napi_ok || !tagged ||
         napi_unwrap(env, self, &ptr) != napi_ok) {
         return nullptr;
     }
@@ -121,6 +127,7 @@ napi_value CreateVideo(napi_env env, napi_callback_info info, bool device)
     auto decoder = std::make_unique<VideoDecoder>(surfaceId, input);
     auto finalize = [](napi_env, void* ptr, void*) { delete static_cast<VideoDecoder*>(ptr); };
     if (napi_create_object(env, &result) != napi_ok ||
+        napi_type_tag_object(env, result, &VideoTag) != napi_ok ||
         napi_define_properties(env, result, 3, methods) != napi_ok ||
         napi_wrap(env, result, decoder.get(), finalize, nullptr, nullptr) != napi_ok) {
         return Error(env, "Could not create decoder");
@@ -145,8 +152,10 @@ napi_value Init(napi_env env, napi_value exports)
         {"createDecoder", nullptr, Create, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"createDeviceDecoder", nullptr, CreateDeviceDecoder, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"createPeer", nullptr, CreatePeer, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"supportsOpus", nullptr, SupportsOpus, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"createOpusDecoder", nullptr, CreateOpusDecoder, nullptr, nullptr, nullptr, napi_default, nullptr},
     };
-    napi_define_properties(env, exports, 3, methods);
+    napi_define_properties(env, exports, std::size(methods), methods);
     return exports;
 }
 

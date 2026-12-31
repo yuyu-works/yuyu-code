@@ -18,6 +18,18 @@ export function createDecoder(surfaceId: string): VideoDecoder;
 
 export function createDeviceDecoder(surfaceId: string, hevc: boolean): VideoDecoder;
 
+export interface OpusDecoder {
+  submit(seq: number, flags: number, arrivalMs: number, payload: Uint8Array): boolean;
+  close(): void;
+}
+
+export function supportsOpus(): boolean;
+
+/** Output is one 20 ms stereo frame at 48 kHz, or an empty array on decoder failure. */
+export function createOpusDecoder(
+  output: (seq: number, flags: number, arrivalMs: number, pcm: Int16Array) => void,
+): OpusDecoder;
+
 export interface PeerEvent {
   type: string;
   id: number;
