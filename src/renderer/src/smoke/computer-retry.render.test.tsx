@@ -57,7 +57,7 @@ const pane = (
     <ComputerPane panel="running" />
   </TooltipProvider>
 )
-const desktop = (hostId: string) => (
+const desktop = (hostId: string | null) => (
   <TooltipProvider>
     <RemoteDesktopViewer key={hostId} hostId={hostId} name="Remote" routeKind="lan-direct" />
   </TooltipProvider>
@@ -1639,6 +1639,100 @@ it.each([
       expect(t.view.container.querySelector('.k-rd-overlay[data-locked]')).toBeTruthy()
       act(() => vi.advanceTimersByTime(15_000))
       fireEvent.click(t.view.getByRole('button', { name: retry }))
+      expect(t.opens).toHaveLength(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  },
+)
+
+it.each([
+  ['desktop', page],
+  ['web', desktop(null)],
+  ['pane', pane],
+] as const)(
+  'offers reconnect for a missing display across lock and unlock in the %s',
+  async (_, surface) => {
+    const t = mountPane('you', undefined, surface)
+    t.ready('control', myself)
+    await t.live()
+    const notify = (code: 'no_active_display' | 'screen_locked' | 'screen_unlocked') =>
+      act(() =>
+        t.emit({
+          type: 'control',
+          message: {
+            type: 'notice',
+            code,
+            message: '',
+            afterSeq: code === 'screen_locked' ? t.lastSeq() : undefined,
+          },
+        }),
+      )
+    for (const code of ['no_active_display', 'screen_locked', 'screen_unlocked'] as const) {
+      notify(code)
+      expect(t.view.getByText(/Connect one or open the lid/)).toBeTruthy()
+      expect(t.view.queryByText(/Move the mouse/)).toBeNull()
+      expect(t.view.getByRole('button', { name: 'Reconnect' })).toBeTruthy()
+    }
+    fireEvent.click(t.view.getByRole('button', { name: 'Reconnect' }))
+    expect(t.opens).toHaveLength(2)
+  },
+)
+
+it.each([
+  ['desktop', page],
+  ['web', desktop(null)],
+] as const)(
+  'shows a working wake hint on an empty display list in the %s viewer',
+  async (_, surface) => {
+    const t = mountPane('you', undefined, surface)
+    t.ready('control', myself)
+    await t.live()
+    act(() => {
+      t.emit({
+        type: 'control',
+        message: { type: 'displays.changed', activeDisplayIndex: 0, displays: [] },
+      })
+      t.emit({ type: 'control', message: { type: 'notice', code: 'display_asleep', message: '' } })
+      t.emit({ type: 'control', message: { type: 'notice', code: 'screen_locked', message: '' } })
+    })
+    expect(t.view.getByText(/Move the mouse/)).toBeTruthy()
+    t.send.mockClear()
+    fireEvent.keyDown(t.view.container.querySelector('.k-rd-stage')!, {
+      code: 'ShiftLeft',
+      key: 'Shift',
+    })
+    expect(t.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'input',
+        event: expect.objectContaining({ kind: 'key', code: 'ShiftLeft' }),
+      }),
+    )
+  },
+)
+
+it.each([
+  ['desktop', page],
+  ['web', desktop(null)],
+] as const)(
+  'offers retry 15 seconds after the replacement viewer goes live on %s',
+  async (_, surface) => {
+    vi.useFakeTimers()
+    try {
+      const t = mountPane('you', undefined, surface)
+      t.ready('control', myself)
+      await t.live()
+      act(() => {
+        t.emit({
+          type: 'control',
+          message: { type: 'notice', code: 'screen_locked', message: '', afterSeq: t.lastSeq() },
+        })
+        t.emit({ type: 'phase', phase: 'live', viewerId: 'replacement', routeKind: 'p2p' })
+      })
+      act(() => vi.advanceTimersByTime(14_999))
+      expect(t.view.queryByRole('button', { name: 'Reconnect' })).toBeNull()
+      act(() => vi.advanceTimersByTime(1))
+      fireEvent.click(t.view.getByRole('button', { name: 'Reconnect' }))
       expect(t.opens).toHaveLength(2)
     } finally {
       vi.useRealTimers()

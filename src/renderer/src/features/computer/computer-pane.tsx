@@ -566,7 +566,9 @@ function RemoteScreenWatch({
     session?.notice?.code === 'capture_failed'
       ? 'captureFailed'
       : null
-  const cover = asleep ? 'displayAsleep' : (failure ?? (lockedDark ? 'locked' : null))
+  const missing = phase === 'live' && session?.notice?.code === 'no_active_display'
+  const reason = missing ? 'noActiveDisplay' : failure
+  const cover = asleep ? 'displayAsleep' : (reason ?? (lockedDark ? 'locked' : null))
   const awaitsFrame = !showErrorState && !cover && !session?.hasFirstFrame
   const waitingMessage =
     phase === 'live' && !session?.locked && session?.notice?.code === 'display_waiting'
@@ -662,7 +664,7 @@ function RemoteScreenWatch({
                 ) : (
                   <p>{trd(`viewer.${cover}.summary`)}</p>
                 )}
-                {failure && (
+                {reason && (
                   <button type="button" className="kp-btn" onClick={retryConnect}>
                     {trd('viewer.reconnect')}
                   </button>

@@ -744,14 +744,18 @@ export class ViewerSession {
       mode = 'control'
     }
     this.mode = mode
-    this.toWindow({
-      ...message,
-      viewerId: this.ids[0]!,
-      mode,
-      activeController:
-        mode === 'control' && message.activeController
-          ? { ...message.activeController, viewerId: this.ids[0]! }
-          : this.named(message.activeController ?? null),
+    this.options.send({
+      type: 'control',
+      sourceViewerId: carrier.viewer.id,
+      message: {
+        ...message,
+        viewerId: this.ids[0]!,
+        mode,
+        activeController:
+          mode === 'control' && message.activeController
+            ? { ...message.activeController, viewerId: this.ids[0]! }
+            : this.named(message.activeController ?? null),
+      },
     })
   }
 

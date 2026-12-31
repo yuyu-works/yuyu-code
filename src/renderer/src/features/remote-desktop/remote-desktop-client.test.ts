@@ -3930,6 +3930,23 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     }
   }
 
+  it.each(['list first', 'sleep first'])(
+    'allows wake on a legacy status with no displays (%s)',
+    async (order) => {
+      const t = await rpcDisplaySession()
+      if (order === 'sleep first') t.sleep()
+      t.status([])
+      if (order === 'list first') t.sleep()
+      t.emit({ type: 'remoteDesktop.notice', viewerId: 'rpc', code: 'screen_locked', message: '' })
+      await vi.advanceTimersByTimeAsync(20_000)
+      expect(t.snapshot().notice?.code).toBe('display_asleep')
+      sendRemoteDesktopInput('rpc', enter)
+      expect(t.inputs()).toEqual([
+        ['rpc', 'remoteDesktop.input', { viewerId: 'rpc', event: enter }],
+      ])
+    },
+  )
+
   it('uses the viewer boundary for RPC notices and acknowledges discarded frames', async () => {
     const t = await rpcDisplaySession()
     t.emit({
@@ -5352,6 +5369,193 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
         useRemoteDesktopSessionsStore.getState().byKey[remoteDesktopSessionKey(hostId)]!
       return { opens, sink, last, pass, picture, live, ready, drop, session }
     }
+
+    describe.each([
+      ['desktop', 'host-1'],
+      ['web', null],
+    ] as const)('%s viewer notices', (_, hostId) => {
+      function replay(mode: 'control' | 'view' = 'control') {
+        const t = watch(hostId)
+        const control = (
+          message: Extract<RemoteDesktopViewerInbound, { type: 'control' }>['message'],
+          sourceViewerId?: string,
+        ) => t.last().emit({ type: 'control', message, sourceViewerId })
+        const notice = (code: RemoteDesktopNoticeCode, afterSeq?: number) =>
+          control({ type: 'notice', code, afterSeq, message: '' })
+        const displays = (list: typeof screens) =>
+          control({ type: 'displays.changed', activeDisplayIndex: 0, displays: list })
+        const ready = (viewerId: string, sourceViewerId?: string) =>
+          control(
+            {
+              type: 'session.ready',
+              viewerId,
+              mode,
+              displays: screens,
+              activeDisplayIndex: 0,
+              codec: 'jpeg',
+              hardware: false,
+              width: 800,
+              height: 600,
+            },
+            sourceViewerId,
+          )
+        const move = () =>
+          t.last().emit({ type: 'phase', phase: 'live', routeKind: 'p2p', viewerId: 'rd_2' })
+        const wake = () => sendRemoteDesktopInput(hostId, enter)
+        const inputs = () => t.last().sent.flatMap((m) => (m.type === 'input' ? [m.event] : []))
+        ready('rd_1')
+        return { ...t, notice, displays, ready, move, wake, inputs }
+      }
+
+      describe.each(['control', 'view'] as const)('in %s mode', (mode) => {
+        it.each(['list first', 'sleep first', 'numbered lock'] as const)(
+          'keeps a sleeping display wakeable with an empty list (%s)',
+          async (order) => {
+            const t = replay(mode)
+            t.live('direct')
+            await t.picture()
+            if (order === 'sleep first') t.notice('display_asleep')
+            t.displays([])
+            if (order === 'numbered lock') t.notice('screen_locked', 1)
+            if (order !== 'sleep first') t.notice('display_asleep')
+            if (order !== 'numbered lock') t.notice('screen_locked')
+            await t.pass(20_000)
+            expect(t.session()).toMatchObject({
+              phase: 'live',
+              mode,
+              notice: { code: 'display_asleep' },
+            })
+            sendRemoteDesktopInput(hostId, click)
+            t.wake()
+            expect(t.inputs()).toEqual(mode === 'control' ? [enter] : [])
+            t.notice('no_active_display')
+            await t.pass(5_000)
+            t.wake()
+            expect(t.inputs()).toEqual(mode === 'control' ? [enter] : [])
+            expect(t.session().notice?.code).toBe('no_active_display')
+          },
+        )
+
+        it.each([
+          ['before a legacy', undefined, false],
+          ['after a legacy', undefined, true],
+          ['before a numbered', 1, false],
+          ['after a numbered', 1, true],
+        ] as const)(
+          'keeps a missing display reported %s lock until the list recovers',
+          async (_, seq, lockFirst) => {
+            const t = replay(mode)
+            t.live('direct')
+            await t.picture()
+            t.displays([])
+            if (lockFirst) t.notice('screen_locked', seq)
+            t.notice('no_active_display')
+            if (!lockFirst) t.notice('screen_locked', seq)
+            expect(t.session().notice?.code).toBe('no_active_display')
+            t.notice('screen_unlocked')
+            t.displays([])
+            await t.pass(30_000)
+            expect(t.session()).toMatchObject({
+              phase: 'live',
+              notice: { code: 'no_active_display' },
+            })
+            t.wake()
+            t.displays(screens)
+            expect(t.session()).toMatchObject({ notice: null, hasFirstFrame: false })
+            sendRemoteDesktopInput(hostId, click)
+            expect(t.inputs()).toEqual([])
+            t.last().emit({ type: 'video', packet: { ...jpeg(0), seq: 2 } })
+            await flushMicrotasks()
+            expect(t.session()).toMatchObject({ locked: null, hasFirstFrame: true })
+          },
+        )
+      })
+
+      it.each(['before live', 'after live'] as const)(
+        'starts a fresh deadline on the replacement viewer %s',
+        async (when) => {
+          const t = replay()
+          if (when === 'after live') t.live('rd-relay')
+          t.notice('screen_locked', 8)
+          await t.pass(7_000)
+          t.ready('rd_2')
+          await t.pass(2_000)
+          t.move()
+          expect(t.opens).toHaveLength(1)
+          await t.pass(7_000)
+          t.ready('rd_2')
+          t.move()
+          await t.pass(7_999)
+          expect(t.session().phase).toBe('live')
+          await t.pass(1)
+          expect(t.session().viewerError?.code).toBe('frame_timeout')
+          reconnectRemoteDesktopSession(hostId, 'Mac')
+          expect(t.opens).toHaveLength(2)
+        },
+      )
+
+      it('draws the first replacement frame with its own sequence after a lock', async () => {
+        const t = replay()
+        t.live('rd-relay')
+        t.notice('screen_locked', 8)
+        t.move()
+        t.ready('rd_2')
+        await t.picture()
+        await t.pass(16_000)
+        expect(t.session()).toMatchObject({ phase: 'live', locked: null, hasFirstFrame: true })
+      })
+
+      it('honors a new lock when the desktop keeps the original control id', async () => {
+        const t = replay()
+        t.live('rd-relay')
+        t.notice('screen_locked', 8)
+        t.ready('rd_1', 'rd_2')
+        t.notice('screen_locked', 0)
+        t.move()
+        await t.pass(16_000)
+        expect(t.session()).toMatchObject({ phase: 'live', locked: 'dark', viewerId: 'rd_1' })
+      })
+
+      it('uses the live route id when the window keeps its original viewer id', async () => {
+        const t = replay()
+        t.live('rd-relay')
+        t.notice('screen_locked', 8)
+        t.ready('rd_1')
+        t.move()
+        await t.pass(15_000)
+        expect(t.session().viewerError?.code).toBe('frame_timeout')
+      })
+
+      it('keeps the wake cooldown for the same viewer only', async () => {
+        const t = replay()
+        t.live('rd-relay')
+        t.notice('display_asleep')
+        t.wake()
+        t.ready('rd_1')
+        await t.pass(1_000)
+        t.wake()
+        expect(t.inputs()).toEqual([enter])
+        t.ready('rd_2')
+        t.notice('display_asleep')
+        t.move()
+        t.wake()
+        expect(t.session().notice?.code).toBe('display_asleep')
+        expect(t.inputs()).toEqual([enter, enter])
+      })
+
+      it('preserves a lock from the new viewer received ahead of live', async () => {
+        const t = replay()
+        t.live('rd-relay')
+        t.notice('screen_locked', 8)
+        t.ready('rd_2')
+        t.notice('screen_locked', 0)
+        t.move()
+        await t.pass(16_000)
+        expect(t.session()).toMatchObject({ phase: 'live', locked: 'dark' })
+        await t.picture()
+        expect(t.session().locked).toBe('pictured')
+      })
+    })
 
     describe('when the computer returns', () => {
       const online = { state: 'online', peer: true } as const

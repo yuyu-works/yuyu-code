@@ -1776,7 +1776,7 @@ export function RemoteDesktopViewer({
                 </span>
                 <h2>{t(`viewer.${pictureReason}.title`)}</h2>
                 <p>{t(`viewer.${pictureReason}.summary`)}</p>
-                {captureFailed && reconnectButton}
+                {reconnectButton}
               </div>
             </div>
           )}

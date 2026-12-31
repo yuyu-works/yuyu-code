@@ -816,7 +816,12 @@ export type RemoteDesktopViewerInbound =
       viewerId?: string
       nodeDeclined?: boolean
     }
-  | { type: 'control'; message: RemoteDesktopHostToViewerControl }
+  | {
+      type: 'control'
+      message: RemoteDesktopHostToViewerControl
+      /** On desktop, session.ready names the window for control, not necessarily its current picture. */
+      sourceViewerId?: string
+    }
   | { type: 'video'; packet: RemoteDesktopVideoPacket }
   | { type: 'fallback-rpc'; routeKind: RemoteDesktopRouteKind }
   | { type: 'error'; error: RemoteDesktopViewerError }

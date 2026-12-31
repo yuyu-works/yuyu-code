@@ -78,6 +78,7 @@ import {
 } from '@renderer/features/remote-desktop/remote-desktop-client'
 import {
   startPingLoop,
+  trackPictureViewer,
   watchFirstFrame,
   clearPing,
   clearConnectTimer,
@@ -956,8 +957,7 @@ function startConnection(
   entry.metrics = new FrameMetrics()
   entry.target = new RemoteDesktopPictureTarget()
   entry.lastKeyframeReqAt = 0
-  entry.sleep = new DisplaySleep()
-  entry.afterSeq = entry.drawnSeq = undefined
+  const pictureViewer = trackPictureViewer(entry, commitSnapshot)
 
   const requestedCodec: RemoteDesktopCodec = transport.supportsWebCodecs() ? 'h264' : 'jpeg'
   commitSnapshot(
@@ -1107,6 +1107,7 @@ function startConnection(
         }
         entry.endOpening?.()
         clearConnectTimer(entry)
+        pictureViewer(res.viewerId)
         fitCanvas(entry, res.width, res.height)
         commitSnapshot(entry, {
           viewerId: res.viewerId,
@@ -1145,10 +1146,11 @@ function startConnection(
       })
   }
 
-  const applyBinaryControl = (msg: RemoteDesktopHostToViewerControl): void => {
+  const applyBinaryControl = (msg: RemoteDesktopHostToViewerControl, source?: string): void => {
     if (entry.connectEpoch !== epoch) return
     switch (msg.type) {
       case 'session.ready': {
+        pictureViewer(source ?? msg.viewerId)
         if (msg.agentOperator !== undefined) entry.access.probe = undefined
         entry.clipboard.supportsImages =
           msg.clipboard === true && !!msg.capabilities?.includes('clipboard.image')
@@ -1271,19 +1273,19 @@ function startConnection(
             commitSnapshot(entry, { routeKind: inbound.routeKind })
           }
           if (inbound.phase === 'live') {
+            const { viewerId } = inbound
+            pictureViewer(viewerId)
             entry.endOpening?.()
             clearConnectTimer(entry)
             const keepLive = entry.snapshot.attached || entry.pendingIntent
             const moved = entry.snapshot.phase === 'live' || entry.snapshot.phase === 'paused'
-            if (
-              moved &&
-              inbound.viewerId &&
-              inbound.viewerId !== entry.comeback.params().replaces
-            ) {
+            if (moved && viewerId && viewerId !== entry.comeback.params().replaces) {
               entry.access.handBack?.cancel()
               entry.access.cancelRequest()
+              if (waitingForPicture(entry) && !entry.snapshot.locked && !pictureSuspended(entry))
+                scheduleFirstFrameWatchdog(entry)
             }
-            entry.comeback.live(inbound.routeKind, inbound.viewerId, transport.monotonicMs())
+            entry.comeback.live(inbound.routeKind, viewerId, transport.monotonicMs())
             commitSnapshot(entry, {
               phase: keepLive ? 'live' : 'paused',
               nodeName: inbound.routeKind === 'rd-relay' ? inbound.nodeName : undefined,
@@ -1298,7 +1300,7 @@ function startConnection(
           }
           break
         case 'control':
-          applyBinaryControl(inbound.message)
+          applyBinaryControl(inbound.message, inbound.sourceViewerId)
           break
         case 'audio':
         case 'audio-ended':
@@ -1316,7 +1318,6 @@ function startConnection(
           clearPictureRetry(entry)
           releaseEntryInputs(entry)
           entry.target = new RemoteDesktopPictureTarget()
-          entry.afterSeq = entry.drawnSeq = undefined
           commitSnapshot(entry, { hasFirstFrame: false, phase: 'connecting', viewerId: null })
           entry.jpeg = null
           closeDecoder(entry)
