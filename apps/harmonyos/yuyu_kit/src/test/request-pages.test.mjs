@@ -3,6 +3,7 @@ import { pendingBotAskDisplayHeadline } from '../../../entry/src/main/ets/state/
 import { formatCount } from '../../../entry/src/main/ets/state/CountWords.ts';
 import * as botFeedback from '../../../entry/src/main/ets/state/BotActionFeedback.ts';
 import { ownAnswers } from '../../../entry/src/main/ets/state/HostSessions.ts';
+import { withSessionChanges } from '../../../entry/src/main/ets/state/SessionUpdates.ts';
 import * as requestFeedback from '../../../entry/src/main/ets/state/RequestAnswerFeedback.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -19,7 +20,7 @@ import * as teamText from '../../../entry/src/main/ets/yuyu/YuyuTeamViewText.ts'
 import { formatFileCount, yuyuUiCopy } from '../../../entry/src/main/ets/yuyu/YuyuUiCopy.ts';
 import { botAsksText } from '../../../entry/src/main/ets/yuyu/YuyuPersonalAgentText.ts';
 import { CLEAN, PUSH, QUESTION, run, SHIP, answerPageClock, waiting } from './asking-store.mjs';
-import { all, controls, load, open as mount, textNodes, textOn } from './ets-page.mjs';
+import { all, controls, load, mountedComponent, open as mount, textNodes, textOn } from './ets-page.mjs';
 
 // The card that takes an answer inside a page, as it was last drawn.
 let card;
@@ -58,6 +59,11 @@ const { SwarmPanelPage } = load('pages/SwarmPanelPage.ets', {
   clearInterval: () => {},
 });
 const { YuyuNeedPage } = load('yuyu/parity/YuyuNeedPage.ets', parts);
+const { YuyuNeedRoute } = load('yuyu/parity/YuyuNeedRoute.ets', {
+  ...parts, YuyuNeedPage, YuyuInboxDetailPage, withSessionChanges,
+  accountSession: { sessionGeneration: 1 }, accountScopeKey: () => 'one',
+  securityLock: { lockCount: 0, snapshot: () => ({ locked: false }) }, emptySecuritySnapshot: () => ({ locked: false }),
+});
 const { RequestSheet } = load('components/RequestSheet.ets', parts);
 Object.assign(parts, load('yuyu/YuyuTaskPauseDock.ets', parts));
 const { TaskDock, taskNeedKey } = load('components/TaskDock.ets', parts);
@@ -361,6 +367,66 @@ test('the main button of a message says what it sends', async () => {
 });
 
 const inbox = (store, more) => open(YuyuNeedPage, { store, palette: {}, language: 'en', ...more });
+
+const at = Date.UTC(2026, 11, 31);
+const report = {
+  id: 'report', botId: 'bot', sessionId: 's', title: 'Progress', taskTitle: '', unread: true,
+  kind: 'report', renderKind: 'report', status: 'open', createdAt: at + 2, updatedAt: at + 2,
+};
+const choice = {
+  ...report, id: 'choice', title: 'Choose a plan', kind: 'default_chosen', renderKind: 'pick', createdAt: at + 1,
+  options: [{ id: 'a', title: 'Plan A', recommended: true }, { id: 'b', title: 'Plan B' }],
+};
+const ask = { ...report, id: 'ask', title: 'Need help', kind: 'hand_off', renderKind: 'question', createdAt: at };
+
+for (const [name, messages, detail, muted, keepDefault] of [
+  ['plain report', [report]],
+  ['empty options', [{ ...report, options: [] }]],
+  ['newer report', [report, choice], 'choice'],
+  ['latest choice', [choice, { ...report, createdAt: at }], 'choice'],
+  ['return to recommended option', [choice], 'choice', false, true],
+  ['open hand-off', [choice, ask], 'ask'],
+  ['answered choice', [report, { ...choice, status: 'done' }]],
+  ['muted sender', [report, choice], 'choice', true],
+  ['failure with options', [report, { ...choice, kind: 'failed', renderKind: 'decision' }], 'choice'],
+  ['report with options', [report, { ...choice, kind: 'report', renderKind: 'decision' }], 'choice'],
+]) {
+  test('Bot inbox row: ' + name, async t => {
+    const reads = [], opened = [];
+    const store = Object.assign(waiting(), {
+      messages, bots: [{ id: 'bot', hostId: 'mac' }], globalNeedItems: () => [],
+      onHostConnectionChange: () => () => {}, hostPairingKey: () => 'paired', hostConnectionGeneration: () => 1,
+      inboxThreads: () => kit.inboxSenderThreads(store.openAgentInboxItems(),
+        muted ? new Map([['mac', [{ kind: 'bot', id: 'bot' }]]]) : undefined),
+      markInboxThread: (thread, unread) => reads.push(...thread.allItems.map(item => [item.id, unread])),
+    });
+    const page = open(YuyuNeedRoute, {
+      store, palette: {}, onOpenBot: (host, id) => opened.push([host, 'bot', id]),
+      onSelectTarget(host, key) {
+        opened.push([host, 'detail', key]);
+        page.targetHostId = host;
+        page.targetId = key;
+      },
+    });
+    t.after(() => page.aboutToDisappear());
+    const [row] = mountedComponent(page, YuyuNeedPage).view.messages;
+    controls(page).find(button => button.label.includes(row.title)).press();
+    assert.deepEqual(opened, [detail ? ['mac', 'detail', 'msg:mac/' + detail] : ['mac', 'bot', 'bot']]);
+    if (detail) {
+      const card = mountedComponent(page, YuyuInboxDetailPage);
+      assert.equal(card.view.item.inboxItem.id, detail);
+      if (detail === 'choice') {
+        const answer = t.mock.method(store, 'answerAgentInbox');
+        await press(card, 'Plan B');
+        if (keepDefault) await press(card, 'Plan A Recommended');
+        await press(card, keepDefault ? 'Keep default' : 'Send');
+        assert.deepEqual(answer.mock.calls.map(call => call.arguments.slice(0, 3)),
+          [['mac', detail, { option: keepDefault ? 'a' : 'b' }]]);
+      }
+    }
+    assert.deepEqual(reads, [[detail ?? 'report', false]]);
+  });
+}
 
 test('Inbox counts current requests separately from messages and drops answered items', () => {
   const store = waiting();
