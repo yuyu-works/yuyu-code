@@ -40,6 +40,7 @@ import {
   type BorderStyle,
   type CellStyle,
   type CellValue,
+  type CompactFormat,
   type FilterColumn,
   type FilterOperator,
   type FilterRule,
@@ -236,7 +237,8 @@ type KeptOfCell = Pick<ResolvedCell, 'text'> &
   }
 
 /** What of a sheet the grid has no place for, by the sheet's id. */
-export type KeptOfSheet = Pick<WorkbookSheet, 'charts' | 'hidden' | 'protection' | 'formats'> & {
+export type KeptOfSheet = Pick<WorkbookSheet, 'charts' | 'hidden' | 'protection'> & {
+  formats?: CompactFormat[]
   /** Where rows or columns hidden to Excel's last one, past the grid, start. */
   endless?: { rows?: number; columns?: number }
 }
@@ -602,9 +604,10 @@ export function workbookOf(
       }
     }
     cells.sort((a, b) => a.row - b.row || a.col - b.col)
+    const its = kept.get(id)
     const out: WorkbookSheet = {
       name: sheet.name ?? fallbackSheetName(sheets.length + 1),
-      cells: writeCells(cells, styles),
+      cells: writeCells(cells, styles, its?.formats),
     }
     const columns: Record<string, number> = {}
     for (const [colKey, column] of Object.entries(sheet.columnData ?? {})) {
@@ -644,7 +647,6 @@ export function workbookOf(
     }
     const filter = filterOf(filters[id])
     if (filter) out.filter = filter
-    const its = kept.get(id)
     if (its?.charts && its.charts.length > 0) out.charts = its.charts
     if (its?.protection) out.protection = its.protection
     if (its?.formats) out.formats = its.formats

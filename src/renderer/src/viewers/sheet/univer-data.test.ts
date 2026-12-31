@@ -88,6 +88,64 @@ it('keeps a large named format and the last value when saving an older workbook'
   expect(saved.sheets[0]?.formats).toEqual([{ range: 'A1:IV10000', style: { bold: true } }])
 })
 
+describe('single-cell changes under compact range formats', () => {
+  function reopen(book: Workbook, edit?: (a1: ICellData) => void): Workbook {
+    const data = univerData(book, FACE) as IWorkbookData
+    const id = sheetId(0)
+    edit?.(data.sheets[id]!.cellData![0]![0]!)
+    const kept = new Map([[id, keptOfSheet(book.sheets[0]!, book)]])
+    const parsed = parseWorkbook(workbookText(workbookOf(data, book, FACE, kept)))
+    if ('problems' in parsed) throw new Error(parsed.problems.join(' '))
+    return parsed.book
+  }
+
+  it('keeps bold off in A1 through a second save without expanding the range', () => {
+    const sheet = {
+      name: 'Data',
+      cells: { A1: 'first', B1: 'next', IV10000: 7 },
+      formats: [{ range: 'A1:IV10000', style: 'b' }],
+    }
+    const book: Workbook = { sheets: [sheet], styles: { b: { bold: true } } }
+    const edited = reopen(book, (a1) => {
+      a1.s = { bl: 0 }
+    })
+    for (const saved of [edited, reopen(edited)]) {
+      expect(styles(saved).map((s) => Boolean(s.bold))).toEqual([false, true, true])
+      expect(values(saved)).toEqual(['first', 'next', 7])
+      expect(saved.sheets[0]!.formats).toEqual([{ range: 'A1:IV10000', style: { bold: true } }])
+      expect(compareWorkbooks(book, saved)).toEqual([
+        { sheet: 'Data', index: 0, range: 'A1', cells: 1 },
+      ])
+    }
+    const restored = reopen(edited, (a1) => {
+      a1.s = { bl: 1 }
+    })
+    expect(compareWorkbooks(book, restored)).toEqual([])
+  })
+
+  it('remembers cleared flags across overlapping formats when the grid omits its style', () => {
+    const book: Workbook = {
+      sheets: [
+        {
+          name: 'Data',
+          cells: { A1: 1, B1: 2, A2: 3 },
+          formats: [
+            { range: 'A1:IV10000', style: { bold: true, wrap: true } },
+            { range: 'A1:B1', style: { italic: true, underline: true, strike: true } },
+          ],
+        },
+      ],
+    }
+    const edited = reopen(book, (a1) => {
+      delete a1.s
+    })
+    const [first, next, below] = styles(reopen(edited))
+    expect(Object.values(first!).some(Boolean)).toBe(false)
+    expect(next).toEqual({ bold: true, wrap: true, italic: true, underline: true, strike: true })
+    expect(below).toEqual({ bold: true, wrap: true })
+  })
+})
+
 describe('a cell the grid keeps as rich text', () => {
   it('is saved with all of its lines', () => {
     expect(values(saved(rich('ONE\rTWO\r\n')))).toEqual(['ONE\nTWO'])
