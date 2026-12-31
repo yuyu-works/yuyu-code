@@ -303,11 +303,9 @@ it.each(['skip', 'error'])(
     fireEvent.change(view.getByLabelText('Resource name'), { target: { value: 'Handbook' } })
     const body = view.getByRole('textbox', { name: 'Content' })
     fireEvent.change(body, { target: { value: 'x'.repeat(43) } })
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 360))
-    })
+    const warning = await view.findByRole('alert')
     expect(setPendingFlush).toHaveBeenLastCalledWith(true)
-    expect(view.getByRole('alert').textContent).toMatch(/save|draft/i)
+    expect(warning.textContent).toMatch(/save|draft/i)
     const flush = onBeforeQuitFlush.mock.calls[0]![0]
     await act(async () => {
       expect(await flush()).toBe(false)
