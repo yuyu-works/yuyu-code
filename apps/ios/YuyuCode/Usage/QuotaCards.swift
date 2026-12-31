@@ -299,6 +299,14 @@ struct QuotaSource: Identifiable {
         if let hash = card.accountIdentityHash, known.contains(hash) || !seen.insert(hash).inserted { continue }
         let key = QuotaSources.key(host.id, card.sourceKey)
         let source = quotas.sources.first { $0.sourceKey == card.sourceKey }
+        if card.sourceKind == "provider", card.limits.isEmpty,
+          let id = source?.providerId,
+          host.providers.contains(where: {
+            $0.id == id && !$0.isLocal && $0.balanceSpec != nil && $0.balance != nil
+          })
+        {
+          continue
+        }
         let route: AppRoute? =
           if let plugin = source?.pluginId {
             .plugin(hostId: host.id, pluginId: plugin)
@@ -409,6 +417,7 @@ struct QuotaBoard {
   var money: [QuotaCard]
   var sources: [QuotaSource]
   var summary: Summary
+  let balances: UsageBalances
   var fleet: QuotaFleet?
   var accounts: [UsagePageRules.Account]
   /// The agents with usage that report no quota.
@@ -418,12 +427,12 @@ struct QuotaBoard {
     let plans = cards + money
     let limits = plans.flatMap(\.card.limits) + sources.flatMap(\.card.limits)
     let balances = plans.flatMap(\.card.balances) + sources.flatMap(\.card.balances)
-    let units = limits.compactMap { $0.amount?.unit } + balances.map(\.currency)
+    let units = limits.compactMap { $0.amount?.unit } + balances.map(\.currency) + self.balances.codes
     return (part == .quota ? units : []).map { $0.trimmingCharacters(in: .whitespaces).uppercased() }
       .filter { Locale.commonISOCurrencyCodes.contains($0) }
   }
 
-  var empty: Bool { cards.isEmpty && money.isEmpty && sources.isEmpty }
+  var empty: Bool { cards.isEmpty && money.isEmpty && sources.isEmpty && balances.entries.isEmpty }
 
   init(
     hosts: [HostModel], readings: PlanReadings, aliases: [String: String]?, used: [String: [String]],
@@ -478,6 +487,7 @@ struct QuotaBoard {
     self.now = now
     cards = order.compactMap { byKey[$0] }
     money = all.filter(\.card.balanceOnly)
+    balances = UsageBalances(hosts)
     sources = QuotaSource.list(hosts, shared)
     if aliases != nil {
       for index in sources.indices where sources[index].card.sourceKind != "provider" {

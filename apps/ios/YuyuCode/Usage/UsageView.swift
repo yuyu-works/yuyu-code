@@ -24,6 +24,8 @@ struct UsageView: View {
   @State private var now = Date.now
   /// The window whose details show.
   @State private var opened: String?
+  @State private var selected: UsageBalances.Entry?
+  @State private var lastTab = "quota"
   @State private var snapshots = UsageSnapshots()
   @State private var filter = FleetFilter()
   @AppStorage(PlanLimitDisplayMode.storageKey) private var mode = PlanLimitDisplayMode.used
@@ -85,6 +87,11 @@ struct UsageView: View {
       return UsageSnapshots.Value(numbers: numbers, names: names, quota: quota)
     }
     let (numbers, names, quota) = (snapshot.numbers, snapshot.names, snapshot.quota)
+    let second = UsagePageRules.second(
+      plans: quota.summary == .reading && quota.cards.isEmpty ? nil : quota.cards.count,
+      providers: quota.balances.entries.count, last: lastTab)
+    let balance = second == "balance"
+    let quotaTitle = balance ? String(localized: "Balance") : String(localized: "Plan quota")
     let detail = quota.cards.first { $0.id == opened }
     ScrollView {
       LazyVStack(alignment: .leading, spacing: 0, pinnedViews: .sectionHeaders) {
@@ -97,14 +104,20 @@ struct UsageView: View {
           if !filter.searching {
             UsageTabs(
               part: Binding(get: { part }, set: show), title: quotaTitle,
-              count: quota.cards.filter { $0.risk != .other }.count)
+              count: balance ? quota.balances.page.needs : quota.cards.filter { $0.risk != .other }.count)
           }
           switch part {
           case .stats: stats(hosts, quota, names)
           case .quota:
             if let fleet = quota.fleet { large(fleet, quota, names) }
             QuotaView(
-              board: quota, hosts: hosts, oneHost: hosts.count == 1,
+              board: quota, spending: model.spending, selected: $selected,
+              statistics: {
+                model.resetFiltersForHostChange()
+                model.choose(range: .days(30))
+                model.measure = .cost
+                show(.stats)
+              }, hosts: hosts, oneHost: hosts.count == 1,
               sort: Binding(get: { sort }, set: { storedSort = $0 }), opened: $opened,
               visible: model.markVisible, retry: { card in Task { await model.retry(card.card) } },
               reorder: { savedOrder = $0.joined(separator: "\t") })
@@ -117,6 +130,8 @@ struct UsageView: View {
     }
     .contentMargins(.bottom, 32, for: .scrollContent)
     .scrollPosition($position)
+    .modifier(BalanceDestination(selected: $selected))
+    .onChange(of: second, initial: true) { _, name in lastTab = name }
     .environment(\.quotaCurrencySymbols, currencySymbols(quota))
     .background(UsageStyle.ground.ignoresSafeArea())
     .onScrollGeometryChange(for: Bool.self) {
@@ -127,7 +142,7 @@ struct UsageView: View {
     .modifier(
       UsageBar(
         model: model, hosts: hosts, hostId: $hostId, hidden: $hidden, now: now,
-        part: part, filter: $filter,
+        part: part, balance: balance, filter: $filter,
         title: scrolled
           ? (part == .stats ? String(localized: "Usage statistics") : quotaTitle) : String(localized: "Usage"),
         tools: tools(hosts, quota, names), top: { position.scrollTo(edge: .top) })
@@ -259,8 +274,6 @@ struct UsageView: View {
   }
 
   // MARK: Statistics
-
-  private var quotaTitle: String { String(localized: "Plan quota") }
 
   private func tools(_ hosts: [HostModel], _ quota: QuotaBoard, _ names: UsageNames) -> UsageTools {
     UsageTools(
@@ -445,6 +458,7 @@ private struct UsageBar: ViewModifier {
   @Binding var hidden: Bool
   let now: Date
   let part: UsagePart
+  let balance: Bool
   @Binding var filter: FleetFilter
   @FocusState private var focused: Bool
   let title: String
@@ -480,7 +494,7 @@ private struct UsageBar: ViewModifier {
             GlassGroup {
               if part == .stats {
                 tools
-              } else {
+              } else if !balance {
                 Button {
                   withAnimation(still ? nil : .easeInOut(duration: 0.2)) { hidden.toggle() }
                 } label: {

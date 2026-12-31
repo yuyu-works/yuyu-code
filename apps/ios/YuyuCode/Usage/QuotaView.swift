@@ -5,6 +5,9 @@ import YuyuKit
 /// the sources the computers read beside their agents.
 struct QuotaView: View {
   let board: QuotaBoard
+  let spending: UsageSpending?
+  @Binding var selected: UsageBalances.Entry?
+  let statistics: () -> Void
   let hosts: [HostModel]
   /// One computer is chosen, so a card need not say where it is.
   let oneHost: Bool
@@ -24,15 +27,20 @@ struct QuotaView: View {
         nothing
       } else {
         if board.fleet == nil { tools }
-        if board.cards.isEmpty {
+        if board.cards.isEmpty && board.balances.entries.isEmpty {
           (oneHost ? Text("No plan account is signed in on this computer.") : Text("No plan account is signed in."))
             .font(Typography.scaled(14, relativeTo: .subheadline)).foregroundStyle(Palette.ink3)
             .padding(.bottom, 4)
-        } else if board.fleet == nil {
+        } else if !board.cards.isEmpty && board.fleet == nil {
           accountList
         }
+        if !board.balances.entries.isEmpty {
+          UsageBalanceSection(
+            balances: board.balances, selected: $selected, mixed: !board.cards.isEmpty,
+            spending: spending, statistics: statistics)
+        }
         if !board.sources.isEmpty || !board.money.isEmpty { others }
-        note
+        if !board.cards.isEmpty || !board.sources.isEmpty || !board.money.isEmpty { note }
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
@@ -87,10 +95,12 @@ struct QuotaView: View {
 
   private var others: some View {
     VStack(alignment: .leading, spacing: 0) {
-      Text("Model providers").font(Typography.scaled(16, .semibold, relativeTo: .callout)).tracking(-0.32)
-        .foregroundStyle(Palette.ink)
-        .accessibilityAddTraits(.isHeader)
-        .padding(.horizontal, 2).padding(.top, 22).padding(.bottom, 10)
+      if board.balances.entries.isEmpty {
+        Text("Model providers").font(Typography.scaled(16, .semibold, relativeTo: .callout)).tracking(-0.32)
+          .foregroundStyle(Palette.ink)
+          .accessibilityAddTraits(.isHeader)
+          .padding(.horizontal, 2).padding(.top, 22).padding(.bottom, 10)
+      }
       QuotaColumns {
         ForEach(board.sources) { source in
           QuotaSourceView(source: source, now: board.now, displayMode: displayMode, opened: $opened)
@@ -108,25 +118,15 @@ struct QuotaView: View {
     let lead = sort == .custom ? String(localized: "Hold a card and drag it to set the order.") + " " : ""
     let rest =
       board.silent.isEmpty
-      ? String(
-        localized:
-          "API-key and custom-provider agents have no plan and show only under Usage statistics.")
-      : board.silent.count == 1
-        ? String(
-          localized:
-            "\(board.silent[0]) doesn’t report plan quota; API-key and custom-provider agents have no plan and show only under Usage statistics."
-        )
-        : String(
-          localized:
-            "\(board.silent.formatted(.list(type: .and))) don’t report plan quota; API-key and custom-provider agents have no plan and show only under Usage statistics."
-        )
+      ? "" : String(localized: "\(board.silent.formatted(.list(type: .and))) do not report plan quota.", table: "Yuyu")
     let estimate =
       YuyuBrand.SUBSCRIPTION_DATES
       ? " "
         + String(
           localized: "A date with ~ is estimated from the start date. Tap an account to change it.", table: "Yuyu")
       : ""
-    return UsageEndNote(text: Text(verbatim: lead + rest + estimate))
+    let note = (lead + rest + estimate).trimmingCharacters(in: .whitespaces)
+    return Group { if !note.isEmpty { UsageEndNote(text: Text(verbatim: note)) } }
   }
 
   @ViewBuilder private var nothing: some View {

@@ -429,6 +429,9 @@ final class UsagePageModel {
     guard active else { return }
     let live = hosts.filter { $0.state.isConnected }
     await withTaskGroup(of: Void.self) { group in
+      for host in live where !host.providers.isEmpty {
+        group.addTask { await self.refreshBalances(host) }
+      }
       group.addTask { await self.readLimits(live, force: true) }
       group.addTask { await QuotaSources.shared.read(live, again: true) }
       for host in live {
@@ -437,6 +440,14 @@ final class UsagePageModel {
         }
       }
     }
+  }
+
+  private func refreshBalances(_ host: HostModel) async {
+    for provider in host.providers where !provider.isLocal && provider.balanceSpec != nil {
+      guard !Task.isCancelled, shows(host) else { return }
+      _ = try? await host.client.refreshProviderBalance(provider.id)
+    }
+    await host.refreshProviders()
   }
 
   @discardableResult
