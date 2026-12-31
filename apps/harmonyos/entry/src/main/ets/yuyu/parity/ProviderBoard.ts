@@ -55,22 +55,24 @@ interface Copy {
   provider: HostModelProvider;
   agents: string[];
   service: string;
-  vendor: string;
+  origins: string[];
   currency: string;
   refreshFailed: boolean;
 }
 
-function vendorKey(provider: HostModelProvider): string | undefined {
+function serviceOrigins(provider: HostModelProvider): string[] {
+  const origins: string[] = [];
   const preset = provider.presetId?.trim();
-  if (preset) return JSON.stringify(['preset', preset]);
+  if (preset) origins.push(JSON.stringify(['preset', preset]));
   const urls = provider.endpoints;
   if (urls) {
     for (const url of [urls.anthropic, urls.openaiChat, urls.openaiResponses, urls.gemini]) {
       const match = /^https?:\/\/(\[[\da-f:.]+\]|[^\s:/?#@\\]+)(?::\d+)?(?:[/?#]|$)/i.exec(url?.trim() ?? '');
-      if (match) return JSON.stringify(['host', match[1].toLowerCase()]);
+      const host = match?.[1].toLowerCase().replace(/\.$/, '');
+      if (host) origins.push(JSON.stringify(['host', host]));
     }
   }
-  return undefined;
+  return origins;
 }
 
 function newer(a: Copy, b: Copy): Copy {
@@ -129,10 +131,10 @@ export class ProviderBoard {
       for (const item of providers[host.id] ?? []) {
         if (item.isLocal || item.category === 'local' || !item.enabled) continue;
         const id = JSON.stringify([host.id, item.id]);
-        const known = vendorKey(item);
-        const vendor = known ?? JSON.stringify(['reader', item.balanceReader]);
+        const origins = serviceOrigins(item);
         const suffix = item.last4?.trim();
-        const service = suffix && known ? JSON.stringify([vendor, suffix]) : id;
+        const service = suffix && origins.length ? JSON.stringify([origins[0], suffix]) : id;
+        if (!origins.length) origins.push(JSON.stringify(['reader', item.balanceReader]));
         const currency = (item.balance?.currency ?? item.currency ?? '').trim().toUpperCase();
         if (currency) {
           const known = currencies.get(service);
@@ -140,17 +142,21 @@ export class ProviderBoard {
           currencies.set(service, known === undefined || known === currency ? currency : '');
         }
         const refreshFailed = failedReads.includes(JSON.stringify([host.id, item.id, item.balance?.fetchedAt]));
-        copies.push({ id, host, provider: item, agents: bindings.get(item.id) ?? [], service, vendor, currency, refreshFailed });
+        copies.push({ id, host, provider: item, agents: bindings.get(item.id) ?? [], service, origins, currency, refreshFailed });
       }
     }
 
     // Billing identity and card labels are independent. Only opaque source IDs reach the UI.
     const accounts = new Map<string, Copy>();
+    const originsByAccount = new Map<string, Set<string>>();
     const groups = new Map<string, Copy[]>();
     const names = new Map<string, number>();
     for (const copy of copies) {
       if (!copy.currency) copy.currency = currencies.get(copy.service) ?? '';
       const account = JSON.stringify([copy.service, copy.currency, keyBalance(copy.provider.balance)]);
+      const origins = originsByAccount.get(account) ?? new Set<string>();
+      for (const origin of copy.origins) origins.add(origin);
+      originsByAccount.set(account, origins);
       const previous = accounts.get(account);
       accounts.set(account, previous ? newer(previous, copy) : copy);
       const name = copy.provider.name;
@@ -182,14 +188,17 @@ export class ProviderBoard {
     // Different keys can draw from one wallet. Neither a key nor its amount identifies that wallet.
     const wallets = new Map<string, Reading[]>();
     const totals: Reading[] = [];
-    for (const copy of Array.from(accounts.values())) {
+    for (const account of Array.from(accounts.keys())) {
+      const copy = accounts.get(account)!;
       const value = money(reading(copy, copy.id));
       totals.push(value);
       if (value.keyQuota || (value.amount == null && value.old == null)) continue;
-      const group = JSON.stringify([copy.vendor, copy.currency]);
-      const members: Reading[] = wallets.get(group) ?? [];
-      members.push(value);
-      wallets.set(group, members);
+      for (const origin of Array.from(originsByAccount.get(account)!)) {
+        const group = JSON.stringify([origin, copy.currency]);
+        const members: Reading[] = wallets.get(group) ?? [];
+        members.push(value);
+        wallets.set(group, members);
+      }
     }
     let separate = false;
     for (const members of Array.from(wallets.values())) {

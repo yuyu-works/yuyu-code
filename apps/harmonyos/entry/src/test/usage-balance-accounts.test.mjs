@@ -13,7 +13,7 @@ function board(copies, language = 'en', failed = []) {
     hosts.push({ id: host, name: 'Computer ' + host, online });
     const id = options.id ?? 'provider-' + host;
     providers[host] = [parseHostModelProvider({
-      id, name, presetId: preset, endpoints: { chat: endpoint }, key: { set: true, last4: suffix },
+      id, name, presetId: preset, endpoints: { chat: endpoint, responses: options.responses }, key: { set: true, last4: suffix },
       balanceSpec: { reader: 'demo' }, currency: configured,
       balance: unread ? undefined : { total, currency, scope: options.scope, limit, error, fetchedAt: at, updatedAt: 100 - at },
     })];
@@ -181,4 +181,28 @@ test('the newest valid copy can be offline when its online refresh target times 
   assert.equal(data.cards[0].read.old, 30);
   assert.equal(data.cards[0].read.at, 2);
   assert.equal(board(copies).cards[0].read.amount, 30);
+});
+
+test('preset and custom keys sharing a service domain stay out of the wallet sum', () => {
+  const a = { preset: 'deepseek', endpoint: 'https://API.DeepSeek.com:443/v1', total: 30, currency: 'CNY', scope: 'account' };
+  for (const total of [30, 25]) {
+    const b = { ...a, preset: null, endpoint: 'https://api.deepseek.com/v2', suffix: '5678', total };
+    const data = board({ a, b });
+    assert.equal(data.cards.length, 2);
+    assert.equal(data.total, '');
+    assert.equal(data.page.title.kind, 'separate');
+    const c = { ...b, endpoint: 'https://other.example/v1', total: 30 };
+    assert.equal(board({ a, b, c }).total, '¥30.00');
+    assert.equal(board({ a, c }).total, '¥60.00');
+    assert.equal(board({ a, b: { ...b, currency: 'USD' } }).page.title.sums.length, 2);
+  }
+});
+
+test('wallet matching checks every endpoint of synced copies without counting one copy twice', () => {
+  const a = { preset: 'first', endpoint: 'https://first.example', responses: 'https://Shared.example./v1' };
+  const b = { preset: 'first', at: 2, total: 18, endpoint: 'https://second.example' };
+  const c = { preset: 'third', endpoint: 'http://shared.example:8080/v2', suffix: '0000' };
+  assert.equal(board({ a, b }).total, '$18.00');
+  assert.equal(board({ a: { ...a, responses: a.endpoint } }).total, '$10.00');
+  assert.equal(board({ a, b, c }).total, '');
 });
