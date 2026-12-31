@@ -18,7 +18,7 @@ public enum RemoteDesktopAudioFailure: String, Sendable {
 /// Sound belongs to the full-screen viewer. A failed or cancelled listen never ends the picture.
 @MainActor @Observable public final class RemoteDesktopAudioListener {
   public private(set) var visible = false
-  public var selected: Bool { visible && wanted }
+  public var selected: Bool { visible && wanted && !channelEnded }
   @ObservationIgnored public var onFailure: ((RemoteDesktopAudioFailure) -> Void)?
   @ObservationIgnored public var beginPlayback: (() -> Bool)?
   @ObservationIgnored public var endPlayback: (() -> Void)?
@@ -28,6 +28,7 @@ public enum RemoteDesktopAudioFailure: String, Sendable {
   private let buffer: RemoteDesktopAudioBuffer?
   private let retryDelay: Duration
   private var wanted: Bool
+  private var channelEnded = false
   private var active = true
   private var speaking = false
   private var interrupted = false
@@ -57,23 +58,25 @@ public enum RemoteDesktopAudioFailure: String, Sendable {
     stop()
     session = next
     viewerID = id
+    channelEnded = false
     visible = buffer != nil && id != nil
     reconcile()
   }
 
   public func toggle() {
     guard visible else { return }
-    choose(!wanted)
+    choose(!selected)
   }
 
   private func choose(_ enabled: Bool) {
     wanted = enabled
+    channelEnded = false
     defaults.set(enabled, forKey: key)
     reconcile()
   }
 
   public func headphonesRemoved() {
-    if wanted { choose(false) }
+    choose(false)
   }
 
   public func setActive(_ active: Bool) {
@@ -191,8 +194,13 @@ public enum RemoteDesktopAudioFailure: String, Sendable {
     stop()
     // Loss of the entire lane is handled by the picture's reconnect. Keep the listener's choice.
     guard let viewerID, session?.audioPath?.viewerId == viewerID else { return }
+    // The computer may close sound before closing video and control. This ends just this listen.
+    guard let failure else {
+      channelEnded = true
+      return
+    }
     if failure == .failed && !retry { return listen(retry: true) }
     choose(false)
-    if let failure { onFailure?(failure) }
+    onFailure?(failure)
   }
 }

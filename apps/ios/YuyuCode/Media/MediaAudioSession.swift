@@ -13,6 +13,7 @@ final class MediaAudioSessionCoordinator {
   private var interruptionEndedHandlers: [MediaAudioPlaybackOwner: (Bool) -> Void] = [:]
   private var routeUnavailableHandlers: [MediaAudioPlaybackOwner: () -> Void] = [:]
   private var voiceHandlers: [MediaAudioPlaybackOwner: (Bool) -> Void] = [:]
+  private var restoreDisconnectPolicy = false
   private var observers: [NSObjectProtocol] = []
 
   var hasActivePlayback: Bool {
@@ -29,8 +30,9 @@ final class MediaAudioSessionCoordinator {
       ) { [weak self] notification in
         let rawType = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
         let rawOptions = notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt
+        let reason = notification.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt
         MainActor.assumeIsolated {
-          self?.handleInterruption(rawType: rawType, rawOptions: rawOptions)
+          self?.handleInterruption(rawType: rawType, rawOptions: rawOptions, reason: reason)
         }
       })
     observers.append(
@@ -59,11 +61,16 @@ final class MediaAudioSessionCoordinator {
   }
 
   func registerDesktop(_ sound: RemoteDesktopAudioListener, owner: MediaAudioPlaybackOwner) {
+    // While suspended the app might not hear a disconnect notification at all.
+    var avoidSpeakerOnResume = false
     registerLifecycleHandlers(
       for: owner,
       onInterruptionBegan: { [weak sound] in sound?.interruptionBegan() },
       onInterruptionEnded: { [weak sound] in sound?.interruptionEnded(shouldResume: $0) },
-      onRouteOldDeviceUnavailable: { [weak sound] in sound?.headphonesRemoved() })
+      onRouteOldDeviceUnavailable: { [weak sound] in
+        sound?.headphonesRemoved()
+        avoidSpeakerOnResume = false
+      })
     voiceHandlers[owner] = { [weak sound] in sound?.setSpeaking($0) }
     sound.setSpeaking(VoiceInputController.holdsAudioSession)
     sound.beginPlayback = { [weak self, weak sound] in
@@ -71,11 +78,23 @@ final class MediaAudioSessionCoordinator {
         sound?.setSpeaking(true)
         return false
       }
-      return self?.beginPlayback(for: owner) { [weak sound] in
-        sound?.preempted()
-      } ?? false
+      guard let self, beginPlayback(for: owner, onPreempt: { [weak sound] in sound?.preempted() })
+      else { return false }
+      let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+      if avoidSpeakerOnResume && outputs.contains(where: { $0.portType == .builtInSpeaker }) {
+        avoidSpeakerOnResume = false
+        sound?.headphonesRemoved()
+        endPlayback(for: owner)
+        return false
+      }
+      return true
     }
-    sound.endPlayback = { [weak self] in self?.endPlayback(for: owner) }
+    sound.endPlayback = { [weak self, weak sound] in
+      avoidSpeakerOnResume = sound?.selected == true && AVAudioSession.sharedInstance().currentRoute.outputs.contains {
+        [.headphones, .bluetoothA2DP, .bluetoothHFP, .bluetoothLE].contains($0.portType)
+      }
+      self?.endPlayback(for: owner)
+    }
   }
 
   func unregisterDesktop(_ owner: MediaAudioPlaybackOwner) {
@@ -133,10 +152,15 @@ final class MediaAudioSessionCoordinator {
     apply(state.actionForAmbientCue())
   }
 
-  private func handleInterruption(rawType: UInt?, rawOptions: UInt?) {
+  private func handleInterruption(rawType: UInt?, rawOptions: UInt?, reason: UInt?) {
     guard let rawType, let type = AVAudioSession.InterruptionType(rawValue: rawType) else { return }
     switch type {
     case .began:
+      if !voiceHandlers.isEmpty, reason == AVAudioSession.InterruptionReason.routeDisconnected.rawValue {
+        // A disconnect may have no matching interruption end. Require a new tap.
+        handleRouteChange(rawReason: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue)
+        return
+      }
       preemptHandlers.removeAll()
       let action = state.handleInterruptionBegan()
       apply(action)
@@ -174,12 +198,21 @@ final class MediaAudioSessionCoordinator {
     // Playback notifications can arrive after voice input has taken over the shared session.
     guard !VoiceInputController.holdsAudioSession else { return false }
     let session = AVAudioSession.sharedInstance()
+    if restoreDisconnectPolicy, state.activeMode != .mixWithOthers {
+      try? session.setPrefersInterruptionOnRouteDisconnect(false)
+      restoreDisconnectPolicy = false
+    }
     switch action {
     case .none:
       break
     case .activatePlayback(mode: .mixWithOthers):
       do {
         try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+        // Stop output in the system before a route notification can reach the main thread.
+        if !session.prefersInterruptionOnRouteDisconnect {
+          try session.setPrefersInterruptionOnRouteDisconnect(true)
+          restoreDisconnectPolicy = true
+        }
         try session.setActive(true)
       } catch {
         return false

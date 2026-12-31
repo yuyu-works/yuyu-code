@@ -333,6 +333,51 @@ import Testing
     try await until { next.lane.activeStreams == 2 }
   }
 
+  @Test func endingSoundBeforeThePicturePreservesTheChoiceForTheNextViewer() async throws {
+    let phone = listener()
+    let first = try AudioDesktop()
+    defer { first.close() }
+    try await first.open(phone)
+    phone.toggle()
+    let sound = try await first.listening(1)
+    // A desktop closing its viewer can send this before closing video and control.
+    sound.cancel()
+    try await until { !phone.selected && first.lane.activeStreams == 2 }
+    try await first.exchange()
+    #expect(first.attempts == 1 && first.failures.isEmpty)
+    phone.update(session: nil)
+    let next = try AudioDesktop()
+    defer { next.close() }
+    try await next.open(phone)
+    let replacement = try await next.listening(1)
+    #expect(phone.selected && replacement.meta?["viewerId"] == next.viewer)
+    phone.update(session: nil)
+    let reopened = try AudioDesktop()
+    defer { reopened.close() }
+    let sameComputer = listener()
+    try await reopened.open(sameComputer)
+    _ = try await reopened.listening(1)
+    sameComputer.update(session: nil)
+  }
+
+  @Test func losingHeadphonesWhileInterruptedCancelsAutoResume() async throws {
+    let phone = listener()
+    let host = try AudioDesktop()
+    defer { host.close() }
+    try await host.open(phone)
+    phone.toggle()
+    let audio = try await host.listening(1)
+    phone.interruptionBegan()
+    try await until { audio.isClosed }
+    phone.headphonesRemoved()
+    phone.interruptionEnded(shouldResume: true)
+    try await host.exchange()
+    #expect(!phone.selected && host.attempts == 1)
+    phone.toggle()
+    _ = try await host.listening(2)
+    phone.update(session: nil)
+  }
+
   @Test func dictationAndCallsPauseButHeadphonesDisconnectForGood() async throws {
     let phone = listener()
     let host = try AudioDesktop()
@@ -373,6 +418,25 @@ import Testing
     try await reopened.open(same)
     try await reopened.exchange()
     #expect(!same.selected && reopened.attempts == 0)
+  }
+
+  @Test func removingHeadphonesAfterPreemptionAlsoClearsTheSavedChoice() async throws {
+    let phone = listener()
+    let first = try AudioDesktop()
+    defer { first.close() }
+    try await first.open(phone)
+    phone.toggle()
+    let stream = try await first.listening(1)
+    phone.preempted()
+    try await until { stream.isClosed }
+    phone.headphonesRemoved()
+    phone.update(session: nil)
+    let next = try AudioDesktop()
+    defer { next.close() }
+    let same = listener()
+    try await next.open(same)
+    try await next.exchange()
+    #expect(!same.selected && next.attempts == 0)
   }
 
   @Test func listeningIsRememberedOnlyForTheSameComputer() async throws {
