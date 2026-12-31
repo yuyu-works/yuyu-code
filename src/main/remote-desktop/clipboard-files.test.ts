@@ -10,9 +10,15 @@ import { ClipTransfer } from '@shared/remote-desktop-clip'
 import { parseFileOffer, type FileStatus, type FileGrant } from '@shared/remote-desktop-files'
 import { grantFiles, resolveFiles, fileStillSelected } from '../../remote-host/clipboard-files'
 import type { RemoteHost } from '../remote-host'
-import { reportClipboardTransfer } from './clipboard-transfers'
+import type { RemoteTransferItem } from '@shared/remote/transfers'
+import { clipboardTransferEvent, reportClipboardTransfer } from './clipboard-transfers'
 
-const disk = vi.hoisted(() => ({ linkError: '', cross: false, fail: '' }))
+const disk = vi.hoisted(() => ({
+  linkError: '',
+  cross: false,
+  fail: '',
+  renamed: (_path: string) => {},
+}))
 vi.mock('node:fs/promises', async (original) => {
   const fs = await original<typeof import('node:fs/promises')>()
   return {
@@ -25,7 +31,8 @@ vi.mock('node:fs/promises', async (original) => {
       if (disk.cross && dirname(from) !== dirname(to))
         throw Object.assign(Error('volume'), { code: 'EXDEV' })
       if (to === disk.fail) throw Object.assign(Error('full'), { code: 'ENOSPC' })
-      return fs.rename(from, to)
+      await fs.rename(from, to)
+      disk.renamed(to)
     },
   }
 })
@@ -34,6 +41,7 @@ async function fixture() {
     disk.linkError = ''
     disk.cross = false
     disk.fail = ''
+    disk.renamed = () => {}
   })
   const root = await mkdtemp(join(tmpdir(), 'rd-clip-'))
   onTestFinished(() => rm(root, { recursive: true, force: true }))
@@ -430,7 +438,7 @@ describe('desktop clipboard files', () => {
     expect(notices.at(-1)).toBeNull()
     client.reset()
   })
-  it.each(['none', 'busy', 'changed', 'write', 'ok'])(
+  it.each(['none', 'busy', 'changed', 'write', 'late cancel', 'ok'])(
     'keeps a completed download when clipboard is %s',
     async (mode) => {
       const f = await fixture()
@@ -449,13 +457,18 @@ describe('desktop clipboard files', () => {
         if (mode === 'busy') throw Error('busy')
         return mode === 'none' ? null : 7
       }
+      const token = '2'.repeat(32)
       const write = vi.fn(async () => {
-        if (mode === 'changed' || mode === 'write') throw Error('Clipboard unavailable')
+        if (mode === 'late cancel') {
+          expect.soft(saved).toHaveBeenCalledWith(join(f.download, 'a'), undefined)
+          await page.request(1, { op: 'cancel', token })
+        }
+        if (mode !== 'ok') throw Error('Clipboard unavailable')
       })
       f.system.write = write
       const result = await page.request(1, {
         op: 'transfer',
-        token: '2'.repeat(32),
+        token,
         hostId: 'h',
         offer: { kind: 'files', count: 1, names: ['a'], total: 1 },
       })
@@ -466,22 +479,23 @@ describe('desktop clipboard files', () => {
     },
   )
 
-  it.each(['ENOTSUP', 'EPERM', 'EXDEV', 'rollback'])(
+  it.each(['ENOTSUP', 'EPERM', 'EXDEV', 'disk'])(
     'publishes without links on %s and never overwrites old files',
     async (mode) => {
       const f = await fixture()
-      disk.linkError = mode === 'rollback' ? 'EPERM' : mode
+      disk.linkError = mode === 'disk' ? 'EPERM' : mode
       disk.cross = mode === 'EXDEV'
       const offer = { kind: 'files' as const, count: 2, names: ['a', 'b'], total: 2 }
       const paths = await f.shelf.stage(offer)
       await Promise.all(paths.map((path) => writeFile(path, 'x')))
       await mkdir(join(f.download, 'a'))
       const first = join(f.download, 'a (1)')
-      if (mode === 'rollback') disk.fail = join(f.download, 'b')
+      if (mode === 'disk') disk.fail = join(f.download, 'b')
       const result = f.shelf.finish(paths, offer, true, () => true)
-      if (mode === 'rollback') {
+      if (mode === 'disk') {
         await expect(result).rejects.toMatchObject({ code: 'ENOSPC' })
-        expect(await readdir(f.download)).toEqual(['a'])
+        expect((await readdir(f.download)).sort()).toEqual(['a', 'a (1)'])
+        expect(await readFile(first, 'utf8')).toBe('x')
       } else {
         expect(await result).toEqual([first, join(f.download, 'b')])
         expect(await readFile(first, 'utf8')).toBe('x')
@@ -492,29 +506,86 @@ describe('desktop clipboard files', () => {
     },
   )
 
-  it('only rolls back published names that still belong to this batch', async () => {
+  it.each(
+    ['unchanged', 'equal', 'longer', 'replaced']
+      .flatMap((edit) => ['cancel', 'disk', 'finish'].map((stop) => ({ edit, stop })))
+      .concat({ edit: 'unchanged', stop: 'rename' }),
+  )('keeps the first $edit download and its list entry on $stop', async ({ edit, stop }) => {
     const f = await fixture()
-    const offer = { kind: 'files' as const, count: 2, names: ['a', 'b'], total: 2 }
-    const paths = await f.shelf.stage(offer)
-    await Promise.all(paths.map((path) => writeFile(path, 'x')))
-    await expect(
-      f.shelf.finish(
-        paths,
-        offer,
-        true,
-        () => true,
-        async (result) => {
-          await rename(result[0]!, join(f.root, 'original'))
-          await writeFile(result[0]!, 'other')
-          throw Error('cancelled')
-        },
-      ),
-    ).rejects.toThrow('cancelled')
-    expect(await readdir(f.download)).toEqual(['a'])
-    expect(await readFile(join(f.download, 'a'), 'utf8')).toBe('other')
+    disk.cross = true
+    const token = '9'.repeat(32)
+    const original = join(f.download, 'a')
+    const first = join(f.download, 'a (1)')
+    await writeFile(original, 'keep')
+    const rows: RemoteTransferItem[] = []
+    const page = new PageFiles(f.shelf, {
+      startFileTransfer({ transferId, op, hostId }) {
+        if (op.kind !== 'pull-file') throw Error('Expected a download')
+        void writeFile(op.destPath, 'x').then(() =>
+          clipboardTransferEvent(
+            {
+              id: transferId,
+              hostId,
+              name: op.name,
+              savedPath: op.destPath,
+              direction: 'download',
+              kind: 'file',
+              bytesDone: 1,
+              bytesTotal: 1,
+              startedAt: 1,
+              updatedAt: 1,
+              state: 'done',
+            },
+            (row) => rows.push(row),
+          ),
+        )
+        return true
+      },
+      cancelFileTransfer() {},
+    })
+    disk.renamed = (path) => {
+      if (stop === 'rename' && path === first) void page.request(1, { op: 'cancel', token })
+    }
+    let marked = 0
+    const content = edit === 'unchanged' ? 'x' : edit === 'longer' ? 'new content' : 'y'
+    f.system.mark = async (path) => {
+      if (dirname(path) !== f.download || ++marked !== 2) return
+      if (edit === 'replaced') await rename(first, first + '.original')
+      if (edit !== 'unchanged') await writeFile(first, content)
+      if (stop === 'cancel') await page.request(1, { op: 'cancel', token })
+      if (stop === 'disk') throw Object.assign(Error('full'), { code: 'ENOSPC' })
+    }
+    const result = await page.request(1, {
+      op: 'transfer',
+      token,
+      hostId: 'h',
+      offer: { kind: 'files', count: 2, names: ['a', 'b'], total: 2 },
+    })
+    expect(result).toEqual(
+      stop === 'disk' ? { failure: 'disk_full' } : stop === 'finish' ? 'done' : 'cancelled',
+    )
+    expect(await readFile(original, 'utf8')).toBe('keep')
+    expect.soft(await readFile(first, 'utf8').catch(() => null)).toBe(content)
+    expect
+      .soft(rows.filter((row) => row.state !== 'running'))
+      .toMatchObject([
+        { name: 'a', state: 'done', savedPath: first },
+        stop === 'finish'
+          ? { name: 'b', state: 'done', savedPath: join(f.download, 'b') }
+          : stop === 'disk'
+            ? { name: 'b', state: 'error', failure: 'disk_full' }
+            : { name: 'b', state: 'cancelled' },
+      ])
+    expect((await readdir(f.download)).sort()).toEqual([
+      'a',
+      'a (1)',
+      ...(edit === 'replaced' ? ['a (1).original'] : []),
+      ...(stop === 'finish' ? ['b'] : []),
+    ])
+    expect(f.written).toHaveLength(stop === 'finish' ? 1 : 0)
   })
 
-  it.each(['owned', 'replacement'])(
+  it.each(['owned', 'replacement', 'offline owned', 'offline replacement'])(
     'cleans only a recorded cross-volume temporary file on restart (%s)',
     async (mode) => {
       const f = await fixture()
@@ -522,7 +593,9 @@ describe('desktop clipboard files', () => {
       const paths = await f.shelf.stage(offer)
       const batch = dirname(paths[0]!)
       await writeFile(paths[0]!, 'x')
-      const user = join(f.download, '.rd-clip-user')
+      const userDir = join(f.download, '.batch-' + 'a'.repeat(32) + '.tmp')
+      await mkdir(userDir)
+      const user = join(userDir, 'keep')
       await writeFile(user, 'keep')
       disk.linkError = 'EXDEV'
       disk.cross = true
@@ -542,15 +615,35 @@ describe('desktop clipboard files', () => {
             ),
           )
           .toBe(true)
-        if (mode === 'replacement') {
+        if (mode.endsWith('replacement')) {
           await rename(path, path + '.original')
           await writeFile(path, 'other')
           await rm(path + '.original')
         }
         const old = new Date(0)
         await utimes(batch, old, old)
+        if (mode.startsWith('offline')) {
+          const other = await f.shelf.batch()
+          const online = join(f.root, '.' + basename(other) + '.tmp')
+          await writeFile(online, 'x')
+          const { dev, ino } = await lstat(online, { bigint: true })
+          await writeFile(
+            join(other, basename(online)),
+            JSON.stringify({ path: online, id: String(dev) + '/' + String(ino) }),
+          )
+          await utimes(other, old, old)
+          const offline = f.download + '-offline'
+          await rename(f.download, offline)
+          await new FileShelf(f.system).clean()
+          await expect(lstat(online)).rejects.toMatchObject({ code: 'ENOENT' })
+          await expect(lstat(other)).rejects.toMatchObject({ code: 'ENOENT' })
+          await rename(offline, f.download)
+          expect.soft(await readdir(batch).catch(() => [])).toEqual([basename(path)])
+        }
         await new FileShelf(f.system).clean()
-        if (mode === 'owned') await expect(lstat(path)).rejects.toMatchObject({ code: 'ENOENT' })
+        await expect(lstat(batch)).rejects.toMatchObject({ code: 'ENOENT' })
+        if (mode.endsWith('owned'))
+          await expect(lstat(path)).rejects.toMatchObject({ code: 'ENOENT' })
         else expect(await readFile(path, 'utf8')).toBe('other')
         inspected = true
         throw Error('stopped')
@@ -558,9 +651,19 @@ describe('desktop clipboard files', () => {
       await expect(f.shelf.finish(paths, offer, true, () => true)).rejects.toThrow('stopped')
       expect(inspected).toBe(true)
       expect(await readFile(user, 'utf8')).toBe('keep')
-      expect(await readdir(f.download)).toHaveLength(mode === 'owned' ? 1 : 2)
+      expect(await readdir(f.download)).toHaveLength(mode.endsWith('owned') ? 1 : 2)
     },
   )
+
+  it('continues startup cleanup past a broken journal', async () => {
+    const f = await fixture()
+    const [broken, other] = (await Promise.all([f.shelf.batch(), f.shelf.batch()])).sort()
+    await writeFile(join(broken, '.' + basename(broken) + '.tmp'), '{')
+    await utimes(broken, 0, 0)
+    await utimes(other, 0, 0)
+    await new FileShelf(f.system).clean()
+    await expect(lstat(other)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
 
   it.each(['count', 'names', 'folder', 'remote', 'transient'])(
     'retires stale grants only for a definite unsupported copy (%s)',
@@ -788,15 +891,52 @@ describe('desktop clipboard files', () => {
     drop()
     expect(resolveFiles('a', { op: 'pull-file', path })).toBeNull()
   })
-  it.each(['paste', 'moved', 'drop', 'take', 'revoked', 'full', 'changed'] as const)(
+  const transferScenarios = [
+    'paste',
+    'moved',
+    'drop',
+    'dropText',
+    'dropFailed',
+    'dropPartial',
+    'dropLate',
+    'dropLateFailure',
+    'dropCancel',
+    'dropRevoke',
+    'take',
+    'revoked',
+    'full',
+    'changed',
+  ] as const
+  it.each(transferScenarios)(
     'runs %s through the transfer list with no path in the offer',
     async (mode) => {
       const f = await fixture()
+      const drop = mode.startsWith('drop')
+      const duringMark = mode === 'dropText' || mode === 'dropFailed' || mode === 'dropRevoke'
+      const release = Promise.withResolvers<void>()
+      if (duringMark) {
+        disk.cross = true
+        const mark = f.system.mark
+        f.system.mark = async (path) => {
+          await mark(path)
+          if (dirname(path) !== f.download) return
+          await release.promise
+          if (mode === 'dropFailed') throw Object.assign(Error('full'), { code: 'ENOSPC' })
+        }
+      }
       const file = join(f.root, 'photo #1.png')
+      const dropped = [file]
+      if (mode === 'dropPartial') {
+        const next = join(f.root, 'second')
+        await writeFile(next, 'next')
+        dropped.push(next)
+        disk.cross = true
+        disk.fail = join(f.download, 'second')
+      }
       await writeFile(file, 'data')
       await writeFile(join(f.download, basename(file)), 'old')
       f.system.read = async () => [file]
-      if (mode === 'full')
+      if (mode === 'full' || mode === 'dropLateFailure')
         f.system.mark = async () => {
           throw Object.assign(Error(file), { code: 'ENOSPC' })
         }
@@ -835,7 +975,16 @@ describe('desktop clipboard files', () => {
         cancelFileTransfer: vi.fn(),
       }
       const page = new PageFiles(f.shelf, remote)
-      const sendText = vi.fn()
+      const text = vi.fn(async () => {})
+      const share = new ClipboardShare(
+        { read: async () => ({ kind: 'none' }), write: text },
+        vi.fn(),
+      )
+      const sendText = vi.fn((part: Parameters<ClipboardShare['receive']>[0]) => {
+        if (!part.paste) return
+        const received = share.receive(part)
+        if (received) void share.keep(received)
+      })
       const client = new ViewerClipboard({
         own: {
           read: async () => ({ kind: 'text', text: 'A' }),
@@ -856,7 +1005,7 @@ describe('desktop clipboard files', () => {
         },
         status: (s) => {
           statuses.push(s)
-          client.fileStatus(s)
+          if (!mode.startsWith('dropLate') || s.status === 'ready') client.fileStatus(s)
         },
         sequence: async () => 1,
         deliver: async (offer, write, done) => {
@@ -883,6 +1032,22 @@ describe('desktop clipboard files', () => {
         record(data)
         wire.read(data)
       }
+      const clip = {
+        link: wire,
+        files: host,
+        aim() {},
+        start() {},
+        close() {},
+        picture() {},
+        blur() {},
+      }
+      share.follow({ viewerId: 'v', clip: () => clip, send: vi.fn() })
+      onTestFinished(() => {
+        release.resolve()
+        share.follow(null)
+        wire.close()
+        client.reset()
+      })
       client.lane({ type: 'clip', viewerId: 'v', open: true, files: true }, send)
       await client.offer()
       await client.offer()
@@ -893,11 +1058,23 @@ describe('desktop clipboard files', () => {
         const take = notices.at(-1)
         expect(take?.kind).toBe('files')
         if (take?.kind === 'files') take.accept()
-      } else await client.pasteFiles(mode === 'drop' ? [file] : undefined)
+      } else await client.pasteFiles(drop ? dropped : undefined)
       await vi.waitFor(() => expect(jobs).toHaveLength(1))
       expect(packets.map((s) => JSON.parse(s))).toEqual([
-        { kind: 'files', names: [basename(file)], count: 1, total: 4 },
+        {
+          kind: 'files',
+          names: dropped.map((path) => basename(path)),
+          count: dropped.length,
+          total: dropped.length * 4,
+        },
       ])
+      if (mode === 'dropCancel') {
+        await client.paste('after drop', true)
+        expect(text).toHaveBeenCalledWith('after drop', undefined)
+        expect(remote.cancelFileTransfer).toHaveBeenCalledOnce()
+        expect(await readdir(f.download)).toEqual([basename(file)])
+        return
+      }
       if (mode === 'revoked') {
         active = false
         wire.cancel()
@@ -907,6 +1084,60 @@ describe('desktop clipboard files', () => {
       if (mode === 'moved') focus = false
       if (mode === 'changed') await writeFile(file, 'longer')
       barrier.resolve()
+      if (mode === 'dropPartial') {
+        await vi.waitFor(() =>
+          expect(notices.at(-1)).toMatchObject({ kind: 'fileFailed', failure: 'disk_full' }),
+        )
+        expect(await readFile(join(f.download, 'photo #1 (1).png'), 'utf8')).toBe('data')
+        expect(await readdir(f.download)).toHaveLength(2)
+        expect(JSON.stringify(statuses)).not.toContain(f.root)
+        expect(reveal.mock.calls).toEqual([
+          [undefined, 'handoff'],
+          [undefined, 'handoff'],
+          [undefined, undefined],
+          [undefined, 'disk_full'],
+        ])
+        return
+      }
+      if (duringMark || mode.startsWith('dropLate')) {
+        const failed = mode === 'dropFailed' || mode === 'dropLateFailure'
+        if (duringMark) await vi.waitFor(() => expect(f.marks).toHaveLength(2))
+        else
+          await vi.waitFor(() =>
+            expect(statuses.at(-1)?.status).toBe(failed ? 'failed' : 'dropped'),
+          )
+        expect(notices.at(-1)).toEqual({ kind: 'fileProgress' })
+        expect(reveal.mock.calls).toEqual([[undefined, 'handoff']])
+        if (mode === 'dropRevoke') {
+          active = false
+          client.cancelInput(true)
+          release.resolve()
+          await vi.waitFor(async () => expect(await readdir(f.download)).toEqual([basename(file)]))
+          expect(statuses.map((s) => s.status)).toEqual(['ready'])
+          return
+        }
+        await client.paste('after drop', true)
+        expect(text).toHaveBeenCalledWith('after drop', undefined)
+        expect.soft(reveal).toHaveBeenCalledTimes(1)
+        release.resolve()
+        if (mode.startsWith('dropLate')) client.fileStatus(statuses.at(-1)!)
+        await vi.waitFor(() => expect(reveal).toHaveBeenCalledTimes(2))
+        expect(reveal).toHaveBeenLastCalledWith(undefined, failed ? 'disk_full' : undefined)
+        expect(statuses.map((s) => s.status)).toEqual(['ready', failed ? 'failed' : 'dropped'])
+        expect(notices.at(-1)).toMatchObject(
+          failed ? { kind: 'fileFailed', failure: 'disk_full' } : { kind: 'dropped' },
+        )
+        expect(await readFile(join(f.download, basename(file)), 'utf8')).toBe('old')
+        expect(await readdir(f.download)).toHaveLength(failed ? 1 : 2)
+        if (!failed) {
+          const saved = join(f.download, 'photo #1 (1).png')
+          expect(await readFile(saved, 'utf8')).toBe('data')
+          const notice = notices.at(-1)
+          if (notice?.kind === 'dropped') notice.show()
+          expect(f.opened).toEqual([saved])
+        }
+        return
+      }
       if (mode === 'changed') {
         await vi.waitFor(() => expect(notices.at(-1)).toMatchObject({ kind: 'files', total: 6 }))
         expect(f.written).toEqual([])

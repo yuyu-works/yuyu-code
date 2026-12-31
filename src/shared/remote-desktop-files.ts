@@ -1,6 +1,8 @@
 import type { RemoteTransferFailure } from './remote/transfers'
 import { sanitizeInboxFilename } from './remote/inbox'
 
+// A late transport event for a retired clipboard job must never enter the ordinary tray.
+export const CLIP_JOB_PREFIX = 'rd-clip-'
 export const FILE_CAPABILITY = 'clipboard.files'
 export const ASK_FILE_BYTES = 500 * 1024 * 1024
 export interface FileOffer {
@@ -61,18 +63,18 @@ export function parseFileAction(raw: Record<string, unknown>): FileAction | null
     ? { type: 'clipboard.files', id, action }
     : null
 }
-export type FileStatus = {
+type FileOutcome = { failure?: RemoteTransferFailure; savedCount?: number }
+export type FileStatus = FileOutcome & {
   type: 'clipboard.files'
   id: number
   status: 'ready' | 'done' | 'stored' | 'dropped' | 'folder' | 'failed'
   token?: string
-  failure?: RemoteTransferFailure
 }
 export type PageFileRequest =
   | { op: 'inspect'; hostId: string; paste?: boolean }
   | { op: 'cancel'; token: string }
   | { op: 'retry'; token: string }
-  | { op: 'settle'; token: string; success: boolean; failure?: RemoteTransferFailure }
+  | ({ op: 'settle'; token: string; success: boolean } & FileOutcome)
   | {
       op: 'transfer'
       token: string
@@ -99,6 +101,7 @@ export type PageFileCall = (
   progress?: FileProgress,
 ) => Promise<FileResult>
 export interface ClipFileHandler {
+  readonly activeBatch?: boolean
   offered(offer: FileOffer, id: number, paste: boolean): void
   want(id: number): void
   cancel(id: number): void

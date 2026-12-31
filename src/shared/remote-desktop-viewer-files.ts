@@ -47,6 +47,9 @@ export class ViewerFiles {
     private readonly synced: () => void,
     private readonly sequence?: () => Promise<number | null>,
   ) {}
+  get finishingDrop(): boolean {
+    return !!(this.batch?.drop && this.batch.handedOff && this.batch.token)
+  }
   inspect(files?: unknown[], paste = false) {
     return this.call(
       { op: 'inspect', hostId: this.hostId, ...(paste ? { paste } : {}) },
@@ -126,7 +129,7 @@ export class ViewerFiles {
     const batch = this.batch
     if (batch) this.say({ kind: 'fileProgress', cancel: () => this.stop(batch) })
   }
-  status({ id, token, status, failure }: FileStatus): void {
+  status({ id, token, status, failure, savedCount }: FileStatus): void {
     if (!this.active()) return
     if (!id && (status === 'folder' || status === 'failed')) {
       if (this.batch && !this.batch.accepted) this.batch = undefined
@@ -145,6 +148,7 @@ export class ViewerFiles {
         op: 'settle',
         token: batch.token,
         failure,
+        savedCount: batch.drop && status === 'failed' ? savedCount : undefined,
         success: status === 'done' || status === 'stored' || status === 'dropped',
       }).catch(() => {})
       batch.token = undefined

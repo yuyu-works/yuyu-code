@@ -14,6 +14,7 @@ import {
 import { HugeiconsIcon } from '@hugeicons/react'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
+import { CLIP_JOB_PREFIX } from '@shared/remote-desktop-files'
 import type { RemoteTransferItem } from '@shared/remote/transfers'
 import { Bar } from '@renderer/components/ui/bar'
 import { hostRouteBadge } from '@renderer/features/settings/host-text'
@@ -44,6 +45,7 @@ function progressSummary(item: RemoteTransferItem, t: TFunction<['files', 'yuyu'
   if (item.phase) return t(`yuyu:transfers.${item.phase}`)
   if (item.state === 'cancelled') return t('transfer.cancelled')
   if (item.state === 'done') {
+    if (item.savedPath && item.id.startsWith(CLIP_JOB_PREFIX)) return t('yuyu:transfers.saved')
     const size = item.bytesTotal ?? item.bytesDone
     return size > 0
       ? t('transfer.doneWithSize', { size: formatStorageBytes(size) })

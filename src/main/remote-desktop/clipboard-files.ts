@@ -20,7 +20,6 @@ import {
   type PageFileRequest,
 } from '@shared/remote-desktop-files'
 import type { ClipTransfer, IncomingClip } from '@shared/remote-desktop-clip'
-import type { RemoteTransferFailure } from '@shared/remote/transfers'
 import { transferFailureOf, TransferFailure } from '../../remote-host/transfer-run'
 import { ClipboardBatch, type TransferHost } from './clipboard-transfers'
 
@@ -30,20 +29,19 @@ export async function localClipboardFiles(
   clipboard: Partial<Pick<Electron.Clipboard, 'read'>> & Pick<Electron.Clipboard, 'has'>,
 ): Promise<string[]> {
   if (!clipboard.read || !(await clipboard.has(URI_LIST))) return []
-  const paths: string[] = []
+  let text = ''
   for (const item of await clipboard.read()) {
     if (!item.types.includes(URI_LIST)) continue
     const list = await item.getType(URI_LIST)
     if (list.size > 1024 * 1024) throw new UnsupportedFiles('File list too long')
-    const text = await list.text()
-    const local = uriListPaths(text)
-    if (
-      local.length !== (text.match(/^\s*file:/gim)?.length ?? 0) ||
-      local.some((path) => /^[\\/]{2}/.test(path))
-    )
-      throw new UnsupportedFiles('Not a local file')
-    paths.push(...local)
+    text += (await list.text()) + '\n'
   }
+  const entries = text.split(/\r?\n/).filter((line) => !/^\s*(?:#|$)/.test(line))
+  const fileUri = /^\s*(?:file|smb|sftp|ftps?|nfs|afp|(?:web)?davs?):/i
+  if (!entries.some((line) => fileUri.test(line))) return []
+  const paths = uriListPaths(text)
+  if (paths.length !== entries.length || paths.some((path) => /^[\\/]{2}/.test(path)))
+    throw new UnsupportedFiles('Not a local file')
   return paths
 }
 const day = 86400000
@@ -69,7 +67,9 @@ function missing(error: NodeJS.ErrnoException) {
 }
 async function removeOwned({ path, id }: Owned) {
   const now = await fs.lstat(path, { bigint: true }).catch(missing)
-  if (id && now?.isFile() && identity(now) === id) await fs.unlink(path)
+  if (!now) return !!(await fs.stat(dirname(path)).catch(missing))
+  if (id && now.isFile() && identity(now) === id) await fs.unlink(path)
+  return true
 }
 
 export class FileShelf {
@@ -91,16 +91,27 @@ export class FileShelf {
     for (const entry of await fs.readdir(root, { withFileTypes: true })) {
       if (!entry.isDirectory() || !/^batch-[a-f0-9]{32}$/.test(entry.name)) continue
       const path = join(root, entry.name)
-      const stat = await fs.lstat(path).catch(() => null)
-      if (!stat?.isDirectory() || Date.now() - stat.mtimeMs <= day) continue
-      if ((await fs.realpath(path)) !== path) continue
-      const record = await fs.readFile(journal(path), 'utf8').catch(missing)
-      if (record) {
-        const temp: Owned = JSON.parse(record)
-        if (isAbsolute(temp.path) && basename(temp.path) === temporaryName(path))
-          await removeOwned(temp)
+      try {
+        const stat = await fs.lstat(path)
+        if (!stat.isDirectory() || Date.now() - stat.mtimeMs <= day) continue
+        if ((await fs.realpath(path)) !== path) continue
+        const record = await fs.readFile(journal(path), 'utf8').catch(missing)
+        if (record) {
+          const temp: Owned = JSON.parse(record)
+          const name = temporaryName(path)
+          const valid = isAbsolute(temp.path) && basename(temp.path) === name
+          if (valid && !(await removeOwned(temp))) {
+            // The destination is offline. Keep only the journal eligible for the next startup.
+            for (const file of await fs.readdir(path))
+              if (file !== name) await fs.rm(join(path, file), { recursive: true })
+            await fs.utimes(path, stat.atime, stat.mtime)
+            continue
+          }
+        }
+        await fs.rm(path, { recursive: true })
+      } catch {
+        // A damaged or inaccessible batch must not block the others.
       }
-      await fs.rm(path, { recursive: true })
     }
   }
   async inspect(paths: string[]): Promise<Selection | 'folder' | null> {
@@ -138,7 +149,7 @@ export class FileShelf {
     offer: FileOffer,
     download: boolean,
     current: () => boolean,
-    commit?: (paths: string[]) => Promise<void>,
+    saved: string[] = [],
   ): Promise<string[]> {
     const actual = await this.inspect(paths)
     if (
@@ -159,35 +170,22 @@ export class FileShelf {
     if (!download) return paths
     const dir = this.system.downloads()
     await fs.mkdir(dir, { recursive: true })
-    const saved: Owned[] = []
-    try {
-      for (const path of paths) {
-        check()
-        saved.push(await this.publish(path, dir))
-      }
-      const result = saved.map((item) => item.path)
+    for (const path of paths) {
       check()
-      await commit?.(result)
-      check()
-      return result
-    } catch (error) {
-      await Promise.allSettled(saved.map(removeOwned))
-      throw error
+      saved.push(await this.publish(path, dir, check))
     }
+    return saved
   }
 
-  private async publish(source: string, dir: string): Promise<Owned> {
-    const name = basename(source)
-    const move = async (path: string, id: string) => ({
-      path: (await commitUploadWithoutOverwrite(path, dir, name)).savedPath,
-      id,
-    })
+  private async publish(source: string, dir: string, check: () => void): Promise<string> {
+    const move = (path: string) => commitUploadWithoutOverwrite(path, dir, basename(source))
     try {
-      return await move(source, identity(await fs.lstat(source, { bigint: true })))
+      return (await move(source)).savedPath
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error
     }
     // The same batch uses one temporary name, moved away before the next file starts.
+    check()
     const batch = dirname(source)
     const path = join(dir, temporaryName(batch))
     const file = await fs.open(path, 'wx', 0o600)
@@ -203,7 +201,8 @@ export class FileShelf {
       await this.system.mark(path)
       if (identity(await fs.lstat(path, { bigint: true })) !== temp.id)
         throw Error('Temporary file changed')
-      return await move(path, temp.id)
+      check()
+      return (await move(path)).savedPath
     } catch (error) {
       await removeOwned(temp)
       throw error
@@ -226,6 +225,7 @@ interface Batch {
   id: number
   offer: FileOffer
   paths: string[]
+  saved?: string[]
   versions?: FileVersion[]
   link?: ClipTransfer
   stamp?: Promise<number | null>
@@ -241,25 +241,16 @@ export class HostClipboardFiles {
     private readonly events: HostEvents,
   ) {}
   get activeBatch(): boolean {
-    return !!this.batch
+    return !!this.batch && this.batch.phase !== 'dropped'
+  }
+  get finishingDrop(): boolean {
+    return !!this.batch?.upload && !this.batch.paste && this.batch.phase === 'finishing'
   }
   private current(batch: Batch): boolean {
     return this.batch === batch && this.events.active()
   }
-  private say(
-    id: number,
-    status: FileStatus['status'],
-    token?: string,
-    failure?: RemoteTransferFailure,
-  ): void {
-    if (this.events.active())
-      this.events.status({
-        type: 'clipboard.files',
-        id,
-        status,
-        ...(failure ? { failure } : {}),
-        ...(token ? { token } : {}),
-      })
+  private say(id: number, status: FileStatus['status'], detail?: Partial<FileStatus>): void {
+    if (this.events.active()) this.events.status({ ...detail, type: 'clipboard.files', id, status })
   }
   async read() {
     try {
@@ -330,7 +321,7 @@ export class HostClipboardFiles {
       direction: batch.upload ? 'upload' : 'download',
       versions: batch.versions,
     })
-    this.say(id, 'ready', token)
+    this.say(id, 'ready', { token })
   }
   action(action: FileAction): void {
     const batch = this.batch
@@ -358,10 +349,12 @@ export class HostClipboardFiles {
   }
   private async finish(batch: Batch, shouldPaste: boolean): Promise<void> {
     const current = () => this.current(batch)
-    const paths = await this.shelf.finish(batch.paths, batch.offer, !batch.paste, current)
+    const { paths, offer, paste } = batch
+    if (!paste) batch.saved = []
+    await this.shelf.finish(paths, offer, !paste, current, batch.saved)
     if (!current()) return
-    if (!batch.paste) {
-      batch.paths = paths
+    if (batch.saved) {
+      batch.paths = batch.saved
       batch.phase = 'dropped'
       this.say(batch.id, 'dropped')
       return
@@ -382,7 +375,9 @@ export class HostClipboardFiles {
   private fail(batch: Batch, error: unknown): void {
     if (this.current(batch)) {
       this.cancel(batch.id)
-      this.say(batch.id, 'failed', undefined, transferFailureOf(error))
+      const savedCount = batch.saved?.length
+      const failure = transferFailureOf(error)
+      this.say(batch.id, 'failed', savedCount ? { failure, savedCount } : { failure })
     }
   }
   cancel(id: number): void {
@@ -428,9 +423,8 @@ export class PageFiles {
       if (!pending || pending.page !== page) return 'failed'
       if (r.op === 'retry') return pending.retry() ? 'done' : 'failed'
       if ((r.op === 'settle') !== pending.awaitingReceipt) return 'failed'
-      pending.finish(
-        r.op === 'cancel' ? 'cancelled' : r.success === true ? undefined : (r.failure ?? 'failed'),
-      )
+      if (r.op === 'cancel') pending.finish('cancelled')
+      else pending.finish(r.success === true ? undefined : (r.failure ?? 'failed'), r.savedCount)
       this.running.delete(r.token)
       return null
     }
@@ -507,25 +501,21 @@ export class PageFiles {
       }
       if (!batch.current()) return 'cancelled'
       if (source) {
-        // The remote side still has to mark and publish its staged files.
         batch.handoff()
-      } else {
-        const expected = (await stamp) ?? null
-        let copied = false
-        const copy = async (paths: string[]) => {
-          if (expected === null) return
-          try {
-            await this.shelf.system.write(paths, batch.current, expected)
-            copied = true
-          } catch {
-            // The download is complete even when another copy wins the clipboard.
-          }
-        }
-        const delivered = await this.shelf.finish(paths, offer, true, batch.current, copy)
-        batch.finish(undefined, delivered)
-        if (!copied) return 'downloaded'
+        return 'done'
       }
-      return 'done'
+      const expected = await stamp
+      batch.delivery = this.shelf.finish(paths, offer, true, batch.current, batch.saved)
+      const delivered = await batch.delivery
+      batch.finish()
+      if (expected == null) return 'downloaded'
+      const current = () => this.running.get(r.token) === batch
+      try {
+        await this.shelf.system.write(delivered, current, expected)
+        return 'done'
+      } catch {
+        return 'downloaded'
+      }
     } catch (error) {
       if (!batch.current()) return 'cancelled'
       const failure = transferFailureOf(error)

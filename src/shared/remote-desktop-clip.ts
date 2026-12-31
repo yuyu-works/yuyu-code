@@ -380,6 +380,8 @@ export class ClipTransfer {
     if (files) this.options.files?.cancel(files.id)
   }
   cancel(): void {
+    // A stale file ID must not send a cancellation ahead of its final control message.
+    if (this.files && this.options.files?.activeBatch === false) this.files = undefined
     const item = this.incoming ?? this.outgoing ?? this.files
     this.clear()
     if (item && !this.closed) this.send(clipFrame(CANCEL, item.id))

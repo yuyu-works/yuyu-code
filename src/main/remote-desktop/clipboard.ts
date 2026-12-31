@@ -427,7 +427,8 @@ export class ClipboardShare {
   receive(part: RemoteDesktopClipboardPart): CameText | null {
     const text = this.assembler.push(part)
     if (text === null) return null
-    if (part.paste) this.peer?.clip?.()?.link.cancel()
+    const clip = part.paste && this.peer?.clip?.()
+    if (clip && !clip.files?.finishingDrop) clip.link.cancel()
     this.newest?.abort()
     this.newest = part.paste ? null : new AbortController()
     return { text, paste: part.paste === true, signal: this.newest?.signal }

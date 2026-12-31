@@ -298,7 +298,7 @@ export class ViewerClipboard {
     const focus = this.focus
     if (text) {
       this.files?.dismiss()
-      this.link?.cancel()
+      if (!this.files?.finishingDrop) this.link?.cancel()
       this.reading++
     }
     const before = this.pasting

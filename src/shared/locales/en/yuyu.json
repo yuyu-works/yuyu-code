@@ -478,6 +478,7 @@
     "question": "Needs an answer"
   },
   "transfers": {
+    "saved": "Saved",
     "reconnecting": "Connection lost. Reconnecting…",
     "verifying": "Checking the file…",
     "retry": "Try again",

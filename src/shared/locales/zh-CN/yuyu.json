@@ -469,6 +469,7 @@
     "question": "等你回答"
   },
   "transfers": {
+    "saved": "已保存",
     "reconnecting": "连接断了，正在重连…",
     "verifying": "正在核对文件…",
     "retry": "重试",

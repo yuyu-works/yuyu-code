@@ -1,64 +1,53 @@
 import { randomUUID } from 'node:crypto'
 import type { RemoteHost } from '../remote-host'
 import type { RemoteTransferFailure, RemoteTransferItem } from '@shared/remote/transfers'
-import type { FileProgress } from '@shared/remote-desktop-files'
+import { CLIP_JOB_PREFIX, type FileProgress } from '@shared/remote-desktop-files'
 import { TransferFailure } from '../../remote-host/transfer-run'
 
 type Start = Parameters<RemoteHost['startFileTransfer']>[0]
 type Report = Pick<RemoteTransferItem, 'id' | 'state' | 'failure'>
 type Failure = RemoteTransferFailure | 'cancelled'
 type Saved = (path?: string, failure?: Failure | 'handoff') => void
-// A late transport event for a retired clipboard job must never enter the ordinary tray.
-const CLIP_JOB = 'rd-clip-'
 const waiting = new Map<string, ((item: Report, saved?: Saved) => void) | null>()
 export const handedOff = (id: string) => waiting.get(id) === null
 export function reportClipboardTransfer(item: Report, saved?: Saved): boolean {
   const receive = waiting.get(item.id)
-  if (!receive) return false
-  receive(item, saved)
-  return true
+  receive?.(item, saved)
+  return !!receive
 }
 
-function resumable(item: Report) {
+function resumable(item: Report): item is Report & { failure: 'connection_lost' | 'unreachable' } {
   return (
     item.state === 'error' && (item.failure === 'connection_lost' || item.failure === 'unreachable')
   )
 }
 
-// A completed transport has only reached staging. Publish the final result once the batch commits.
+const verifying = { state: 'running', phase: 'verifying' } as const
+// A completed transport has only reached staging. Publish the final result when delivery ends.
 export function clipboardTransferEvent(
   item: RemoteTransferItem,
   publish: (item: RemoteTransferItem) => void,
 ): boolean {
-  if (!waiting.get(item.id)) return item.id.startsWith(CLIP_JOB)
+  const receive = waiting.get(item.id)
+  if (!receive) return item.id.startsWith(CLIP_JOB_PREFIX)
   const clean = { ...item }
   delete clean.savedPath
   delete clean.error
   if (item.state !== 'running') delete clean.phase
-  if (
-    !reportClipboardTransfer(item, (path, failure) => {
-      if (failure === 'handoff') {
-        publish({
-          ...clean,
-          state: 'running',
-          phase: 'verifying',
-          cancelable: false,
-          updatedAt: Date.now(),
-        })
-        return
-      }
-      delete clean.failure
-      publish({
-        ...clean,
-        updatedAt: Date.now(),
-        state: failure === 'cancelled' ? 'cancelled' : failure ? 'error' : 'done',
-        ...(failure && failure !== 'cancelled' ? { failure, retryable: false } : {}),
-        ...(path && clean.direction === 'download' ? { savedPath: path } : {}),
-      })
+  receive(item, (path, failure) => {
+    const updatedAt = Date.now()
+    if (failure === 'handoff')
+      return publish({ ...clean, ...verifying, cancelable: false, updatedAt })
+    delete clean.failure
+    publish({
+      ...clean,
+      updatedAt,
+      state: failure === 'cancelled' ? 'cancelled' : failure ? 'error' : 'done',
+      ...(failure && failure !== 'cancelled' ? { failure, retryable: false } : {}),
+      ...(path && clean.direction === 'download' ? { savedPath: path } : {}),
     })
-  )
-    return false
-  if (item.state === 'done') publish({ ...clean, state: 'running', phase: 'verifying' })
+  })
+  if (item.state === 'done') publish({ ...clean, ...verifying })
   else publish(item.state === 'error' ? { ...clean, retryable: resumable(item) } : clean)
   return true
 }
@@ -67,6 +56,8 @@ export type TransferHost = Pick<RemoteHost, 'startFileTransfer' | 'cancelFileTra
   Partial<Pick<RemoteHost, 'retryFileTransfer'>>
 
 export class ClipboardBatch {
+  readonly saved: string[] = []
+  delivery?: Promise<string[]>
   private readonly staged = new Map<string, Saved | undefined>()
   private active?: string
   private retryId?: string
@@ -100,10 +91,10 @@ export class ClipboardBatch {
   transfer(hostId: string, op: Start['op']): Promise<void> {
     return new Promise((resolve, reject) => {
       if (this.ended) return reject(new Error('Transfer cancelled'))
-      const id = CLIP_JOB + randomUUID()
+      const id = CLIP_JOB_PREFIX + randomUUID()
       this.active = id
       const receive = (item: Report, saved?: Saved) => {
-        if (item.state === 'cancelled') return this.finish('cancelled', undefined, id)
+        if (item.state === 'cancelled') return this.finish('cancelled', 0, id)
         if (this.active !== id) return
         if (item.state === 'running') {
           this.latest = saved
@@ -113,10 +104,7 @@ export class ClipboardBatch {
           }
           return
         }
-        if (
-          item.state === 'error' &&
-          (item.failure === 'connection_lost' || item.failure === 'unreachable')
-        ) {
+        if (resumable(item)) {
           this.retryId = id
           this.latest = saved
           this.progress?.(item.failure)
@@ -144,7 +132,7 @@ export class ClipboardBatch {
     })
   }
   private rejectActive?: (reason: Error) => void
-  finish(failure?: Failure, paths?: string[], cancelled?: string): void {
+  finish(failure?: Failure, savedCount = 0, cancelled?: string): void {
     if (this.ended) return
     this.ended = true
     if (this.active) {
@@ -153,12 +141,19 @@ export class ClipboardBatch {
       this.latest?.(undefined, 'cancelled')
       if (this.active !== cancelled) this.host.cancelFileTransfer(this.active)
     }
-    let i = 0
-    for (const [id, saved] of this.staged) {
-      waiting.delete(id)
-      saved?.(paths?.[i], failure)
-      i++
+    const settle = () => {
+      const partial = Number.isInteger(savedCount) && savedCount < this.staged.size ? savedCount : 0
+      let i = 0
+      for (const [id, saved] of this.staged) {
+        waiting.delete(id)
+        const path = this.saved[i]
+        saved?.(path, path || i < partial ? undefined : failure)
+        i++
+      }
+      this.staged.clear()
     }
-    this.staged.clear()
+    // A rename in flight may already have published a file when cancellation arrived.
+    if (failure === 'cancelled' && this.delivery) void this.delivery.then(settle, settle)
+    else settle()
   }
 }
