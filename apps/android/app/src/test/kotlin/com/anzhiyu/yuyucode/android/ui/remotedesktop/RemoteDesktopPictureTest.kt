@@ -11,7 +11,6 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import java.util.Base64
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -306,33 +305,6 @@ class RemoteDesktopPictureTest {
         }
     }
 
-    private fun TestScope.legacyPacket(
-        channel: FakeHostChannel,
-        kind: RemoteDesktopFrameKind,
-        seq: Int,
-        index: Int,
-        included: Boolean? = null,
-        capturedUs: Long? = null,
-        viewer: String = "rpc",
-    ) {
-        val data = when (kind) {
-            RemoteDesktopFrameKind.CONFIG -> buildValidAvcC()
-            RemoteDesktopFrameKind.DELTA -> buildAvccAccessUnit(64, nalHeader = 0x41)
-            else -> buildAvccAccessUnit(64)
-        }
-        channel.emit(buildJsonObject {
-            put("type", "remoteDesktop.frame")
-            put("viewerId", viewer)
-            put("kind", kind.rawValue)
-            put("seq", seq)
-            if (capturedUs != null) put("timestampUs", capturedUs)
-            put("displayIndex", index)
-            if (included != null) put("cursorIncluded", included)
-            put("data", Base64.getEncoder().encodeToString(data))
-        })
-        runCurrent()
-    }
-
     private val main = RemoteDesktopDisplay(10, 1, "Primary", 1920, 1080, primary = true)
     private val side = main.copy(id = 20, index = 2, name = "Side", primary = false)
     private val zero = side.copy(id = 30, index = 0, name = "Other")
@@ -340,18 +312,8 @@ class RemoteDesktopPictureTest {
 
     private fun legacyWithScreens(index: Int = 0) = buildJsonObject {
         legacyOpen("rpc").forEach { (key, value) -> put(key, value) }
-        put("displays", table(screens))
+        put("displays", displayTable(screens))
         put("activeDisplayIndex", index)
-    }
-
-    private fun table(list: List<RemoteDesktopDisplay>) = buildJsonArray {
-        for (screen in list) add(buildJsonObject {
-            if (screen.id >= 0) put("id", screen.id)
-            put("index", screen.index)
-            put("primary", screen.primary)
-            put("width", screen.width)
-            put("height", screen.height)
-        })
     }
 
     @Test
@@ -372,12 +334,12 @@ class RemoteDesktopPictureTest {
             var requested: Int? = null
             val selected = mutableListOf<Int>()
             val channel = FakeHostChannel()
-                .handle("remoteDesktop.status") { _, _ -> buildJsonObject { put("displays", table(available)) } }
+                .handle("remoteDesktop.status") { _, _ -> buildJsonObject { put("displays", displayTable(available)) } }
                 .handle("remoteDesktop.open") { _, params ->
                     requested = params["displayIndex"]?.toString()?.toInt()
                     buildJsonObject {
                         legacyOpen("rpc").forEach { (key, value) -> put(key, value) }
-                        put("displays", table(available))
+                        put("displays", displayTable(available))
                         put("activeDisplayIndex", reported)
                     }
                 }.handle("remoteDesktop.selectDisplay") { _, params ->
@@ -634,7 +596,7 @@ class RemoteDesktopPictureTest {
             assertEquals(listOf(3), second.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.SessionSelectDisplay>()
                 .map { it.displayIndex })
             controller.selectDisplay(1)
-            reply.complete(buildJsonObject { put("displays", table(screens)) })
+            reply.complete(buildJsonObject { put("displays", displayTable(screens)) })
             second.emit(RemoteDesktopBinaryInbound.Control(RemoteDesktopHostToViewerControl.DisplaysChanged(list, 3)))
             renderVideo(second, display = 3)
             assertFalse(controller.uiState.value.canControl)
@@ -935,7 +897,7 @@ class RemoteDesktopPictureTest {
                     put("type", "remoteDesktop.displays")
                     put("viewerId", "rpc")
                     put("activeDisplayIndex", 2)
-                    put("displays", table(next))
+                    put("displays", displayTable(next))
                 })
                 runCurrent()
                 deliver()
@@ -963,7 +925,7 @@ class RemoteDesktopPictureTest {
             val replacement = side.copy(id = 99, index = 0)
             val channel = FakeHostChannel().handle("remoteDesktop.open") { count, _ -> buildJsonObject {
                 legacyOpen(if (count == 1) "rpc" else "fresh").forEach { (key, value) -> put(key, value) }
-                put("displays", table(listOf(if (count == 1) zero else replacement)))
+                put("displays", displayTable(listOf(if (count == 1) zero else replacement)))
             } }
             val h = createHarness(useBinaryTransport = binary, channel = channel)
             try {

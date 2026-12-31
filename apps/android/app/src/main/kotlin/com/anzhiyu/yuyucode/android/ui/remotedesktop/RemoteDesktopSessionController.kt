@@ -884,10 +884,7 @@ internal class RemoteDesktopSessionController(
         if (!tearDownSession(closeRemoteViewer = true, resetPhase = false)) return
         if (!automatic) claim.openedByUser()
         captures.reset()
-        val hint = place.open()
-        place.probe = if (place.shown == null) null else scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            runCatching { host.remoteDesktop.status() }.onSuccess { hint.value = place.target(it.displays, -1).takeIf { i -> i >= 0 } }
-        }
+        val hint = place.open(scope) { host.remoteDesktop.status().displays }
         trace = newTrace(automatic)
         displayGeneration++
         wasActiveOrConnectingBeforePause = pausedByLifecycle
@@ -1133,6 +1130,7 @@ internal class RemoteDesktopSessionController(
     }
 
     private fun applyStatus(status: RemoteDesktopHostStatus) {
+        place.noteDisplays(status.displays)
         _uiState.update { cur ->
             cur.copy(
                 activeController = status.activeController?.takeIf { it.viewerId != cur.viewerId },
@@ -1370,7 +1368,10 @@ internal class RemoteDesktopSessionController(
 
             fun applyEvent(ev: RemoteDesktopEvent) {
                 if (stopped || generation != gen) return
-                val currentId = resolvedViewerId ?: return
+                val currentId = resolvedViewerId ?: run {
+                    if (ev is RemoteDesktopEvent.Status) place.noteDisplays(ev.status.displays)
+                    return
+                }
                 when (ev) {
                     is RemoteDesktopEvent.Frame -> {
                         val frame = ev.frame
