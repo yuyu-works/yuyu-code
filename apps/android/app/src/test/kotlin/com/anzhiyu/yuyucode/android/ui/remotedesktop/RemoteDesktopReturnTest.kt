@@ -1,5 +1,13 @@
 package com.anzhiyu.yuyucode.android.ui.remotedesktop
 
+import com.anzhiyu.yuyucode.android.app.HostUiState
+import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
+import com.anzhiyu.yuyucode.kit.model.HostUpdateTracker
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopHostToViewerControl
+import com.anzhiyu.yuyucode.kit.remote.ChannelMessage
+import com.anzhiyu.yuyucode.kit.remote.ClosingReason
+import com.anzhiyu.yuyucode.kit.remote.ConnectionState
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopDisplay
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopQuality
@@ -131,6 +139,69 @@ class RemoteDesktopReturnTest {
             assertEquals(1f, back.viewport.value.zoom)
         } finally {
             h.tearDown()
+        }
+    }
+
+    @Test
+    fun reconnectCopyUsesTheCurrentComputerAndOnlyALiveUpdate() {
+        assertEquals("正在重新连接", desktopReconnectTitle(true))
+        assertEquals("Reconnecting…", desktopReconnectTitle(false))
+        val update = HostUpdateTracker(restartSession = HostUpdateTracker.RestartSession("1", startedAtMs = time))
+        val host = HostUiState("one", "Studio", updateTracker = update)
+        val timeout = time + HostUpdateTracker.DEFAULT_RESTART_TIMEOUT_MS
+        assertEquals("Studio 正在更新鱼鱼 Code，装好后会自动接上", host.desktopWait(true, timeout - 1))
+        assertEquals("Studio is updating Yuyu Code. Remote Desktop will reconnect automatically when the update finishes.",
+            host.desktopWait(false, timeout - 1))
+        assertEquals("Studio 离线了，上线后会自动接上", host.desktopWait(true, timeout))
+        assertEquals("Studio is offline. Remote Desktop will reconnect automatically when it’s back online.",
+            host.desktopWait(false, timeout))
+        val stopping = host.copy(desktopStopping = true)
+        assertEquals("Studio 上的鱼鱼 Code 正在退出或重启，回来后会自动接上", stopping.desktopWait(true, time))
+        assertEquals("Yuyu Code is quitting or restarting on Studio. Remote Desktop will reconnect automatically when it’s back.",
+            stopping.desktopWait(false, time))
+        assertNull(stopping.copy(linkVisual = HostLinkVisual.Online).desktopWait(true, time))
+        val longName = "Office / ".repeat(15) + "Laptop"
+        assertEquals("$longName 离线了，上线后会自动接上", HostUiState("two", longName).desktopWait(true, time))
+    }
+
+    @Test
+    fun stoppingSurvivesDiallingUntilOnlineThenTheViewerWaitsForAPictureOrTermination() = runTest {
+        for (closed in listOf(true, false)) {
+            val h = createHarness()
+            try {
+                val controller = h.controller
+                controller.start()
+                runCurrent()
+                val sessions = requireNotNull(h.transport).openedSessions
+                val first = sessions.single()
+                bringToLive(first, RemoteDesktopRouteKind.DIRECT)
+                renderVideo(first)
+                val host = h.host
+                host.handleChannelMessage(ChannelMessage.Closing(ClosingReason.STOPPING))
+                first.emit(RemoteDesktopBinaryInbound.Closed(null, true, RemoteDesktopRouteKind.DIRECT))
+                runCurrent()
+                for (link in listOf(ConnectionState.Offline(), ConnectionState.Connecting, ConnectionState.Reconnecting)) {
+                    host.handleChannelMessage(ChannelMessage.State(link))
+                    assertTrue(controller.uiState.value.reconnecting)
+                    assertTrue(host.state.value.desktopStopping)
+                    assertTrue(host.state.value.desktopWait(false, time)!!.contains("quitting or restarting"))
+                }
+                host.handleChannelMessage(ChannelMessage.State(ConnectionState.Online))
+                assertFalse(host.state.value.desktopStopping)
+                assertNull(host.state.value.desktopWait(false, time))
+                val next = sessions[1]
+                bringToLive(next, RemoteDesktopRouteKind.DIRECT)
+                assertTrue(controller.uiState.value.reconnecting)
+                if (closed) next.emit(RemoteDesktopBinaryInbound.Control(
+                    RemoteDesktopHostToViewerControl.SessionClosed(next.viewerId, "rd_owner_disconnected"),
+                )) else renderVideo(next)
+                runCurrent()
+                assertFalse(controller.uiState.value.reconnecting)
+                host.handleChannelMessage(ChannelMessage.State(ConnectionState.Offline()))
+                assertTrue(host.state.value.desktopWait(false, time)!!.contains("offline"))
+            } finally {
+                h.tearDown()
+            }
         }
     }
 

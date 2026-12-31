@@ -419,6 +419,7 @@ data class HostUiState(
     val failureReason: ConnectionFailure? = null,
     /** 主机主动关闭连接时的终止原因（如已移除、需升级版本等）。 */
     val closingReason: ClosingReason? = null,
+    val desktopStopping: Boolean = false,
     val lastOnlineMs: Long? = null,
     /** Timestamp (epoch ms) when this host last lost its connection, used for live reconnect elapsed minutes. */
     val disconnectedAtMs: Long? = null,
@@ -958,6 +959,15 @@ data class HostUiState(
     /** 当前是否处于尚未超时的更新重启安装流程中（超时后恢复常规断连判定）。 */
     fun isActivelyRestartingForUpdate(nowMs: Long = System.currentTimeMillis()): Boolean =
         updateTracker.isRestarting && !updateTracker.isRestartTimedOut(nowMs)
+
+    internal fun desktopWait(zh: Boolean, nowMs: Long): String? = when {
+        linkVisual == HostLinkVisual.Online -> null
+        desktopStopping -> if (zh) "${name} 上的鱼鱼 Code 正在退出或重启，回来后会自动接上"
+            else "Yuyu Code is quitting or restarting on $name. Remote Desktop will reconnect automatically when it’s back."
+        isActivelyRestartingForUpdate(nowMs) -> if (zh) "${name} 正在更新鱼鱼 Code，装好后会自动接上"
+            else "$name is updating Yuyu Code. Remote Desktop will reconnect automatically when the update finishes."
+        else -> if (zh) "${name} 离线了，上线后会自动接上" else "$name is offline. Remote Desktop will reconnect automatically when it’s back online."
+    }
 
     /** 主机是否支持新版远程更新生命周期与时机确认协议（旧版主机回退本地兼容逻辑）。 */
     val supportsRemoteUpdateFlow: Boolean
@@ -2159,6 +2169,7 @@ class HostModel(
                 disconnectedAtMs = nextDisconnectedAt,
                 retryAttempt = if (st is ConnectionState.Online) 0 else cur.retryAttempt,
                 retryUntilMs = if (st is ConnectionState.Online) 0L else cur.retryUntilMs,
+                desktopStopping = st !is ConnectionState.Online && (cur.desktopStopping || nextClosing == ClosingReason.STOPPING),
                 closingReason = nextClosing,
                 missedProblem = nextProblem,
                 failureReason = nextFailure,
@@ -2468,6 +2479,7 @@ class HostModel(
                 val clearPairedLinks = !com.anzhiyu.yuyucode.kit.model.isPairedBotHomeHost(msg.reason)
                 _state.update { cur ->
                     val updated = cur.copy(
+                        desktopStopping = cur.desktopStopping || msg.reason == ClosingReason.STOPPING,
                         closingReason = msg.reason,
                         boardRoundPending = false,
                         pairedDeviceHostIds = if (clearPairedLinks) emptyMap() else cur.pairedDeviceHostIds,

@@ -86,6 +86,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -111,6 +112,7 @@ import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.RelayDisplay
 import com.anzhiyu.yuyucode.android.app.YuyuNodes
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.kit.model.HostUpdateTracker
 import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
@@ -472,9 +474,8 @@ fun RemoteDesktopScreen(
             )
         }
         SideEffect {
-            if (session.hasCurrentPicture && fittedRect.width > 0 && fittedRect.height > 0) {
+            if (session.hasCurrentPicture && fittedRect.width > 0 && fittedRect.height > 0)
                 place.layout(keyboard, layout.viewportArea, touchMode == RemoteDesktopTouchMode.TRACKPAD)
-            }
         }
         val shift = keyboard.shift
         val videoRect = fittedRect.copy(top = fittedRect.top - shift)
@@ -587,7 +588,7 @@ fun RemoteDesktopScreen(
                 app.state.map { it.toast != null }.distinctUntilChanged()
             }.collectAsState(initial = false)
             val delayText = when {
-                session.reconnecting -> YuyuStrings.t("Reconnecting…")
+                session.reconnecting -> desktopReconnectTitle(YuyuStrings.isChinese())
                 showsLatency && session.phase is RemoteDesktopSessionUiState.Phase.Live ->
                     (session.overlayLatencyMs ?: session.displayRttMs)?.let { value ->
                         val key = if (session.poorNetwork) "Poor network, %@ ms" else "%@ ms"
@@ -595,21 +596,31 @@ fun RemoteDesktopScreen(
                     }
                 else -> null
             }
+            var labelHeight by remember { mutableStateOf(48.dp) }
             if (delayText != null && !panelOpen) {
                 val poor = session.poorNetwork && !session.reconnecting
-                Text(
-                    text = delayText,
-                    color = if (poor) Color(0xFF4B3200) else HudInk,
-                    style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
-                    modifier = Modifier
+                Column(Modifier.onSizeChanged { labelHeight = with(density) { it.height.toDp() } }
                         .align(AbsoluteAlignment.TopLeft)
                         .absolutePadding(left = (placement.insetLeft + 8).dp, top = (insetTop + 8).dp)
                         .widthIn(max = 212.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(if (poor) Color(0xF5FFEDB7) else HudGlassBg)
-                        .clickable(role = Role.Button, onClickLabel = YuyuStrings.t("Controls")) { panelOpen = true }
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                )
+                        .background(if (poor) Color(0xF5FFEDB7) else HudGlassBg),
+                ) {
+                    Text(delayText, color = if (poor) Color(0xFF4B3200) else HudInk,
+                        style = YuyuType.facts.copy(fontWeight = FontWeight.Medium), modifier = Modifier
+                            .clickable(role = Role.Button, onClickLabel = YuyuStrings.t("Controls")) { panelOpen = true }
+                            .padding(horizontal = 10.dp, vertical = 8.dp))
+                    if (session.reconnecting) {
+                        val end = hostUi.updateRestartSession?.let { it.startedAtMs + HostUpdateTracker.DEFAULT_RESTART_TIMEOUT_MS }
+                        var expiry by remember(end) { mutableLongStateOf(0L) }
+                        if (end != null) LaunchedEffect(end) {
+                            delay(end - System.currentTimeMillis())
+                            expiry = end
+                        }
+                        val reason = hostUi.desktopWait(YuyuStrings.isChinese(), maxOf(expiry, System.currentTimeMillis()))
+                        if (reason != null) Text(reason, Modifier.padding(start = 10.dp, end = 10.dp, bottom = 8.dp), color = HudInk, style = YuyuType.tag)
+                    }
+                }
             }
             val banners = bannerBounds(placement, layout, panelOpen)
             Banners(
@@ -634,7 +645,7 @@ fun RemoteDesktopScreen(
                     .align(AbsoluteAlignment.TopLeft)
                     .absoluteOffset(x = banners.left.dp)
                     .width(banners.width.dp)
-                    .padding(top = if (delayText == null || panelOpen) 0.dp else 48.dp),
+                    .padding(top = if (delayText == null || panelOpen) 0.dp else maxOf(48.dp, labelHeight)),
             )
 
             val region by app.regionSnapshot.collectAsState()
@@ -1701,6 +1712,8 @@ internal fun localizedNoticeMessage(code: String, hostName: String): String = wh
         "The computer sent a notice this version of the app doesn't know yet. Update the app to see it.",
     )
 }
+
+internal fun desktopReconnectTitle(zh: Boolean) = if (zh) "正在重新连接" else "Reconnecting…"
 
 private fun localizedWithChineseFallback(key: String, zhFallback: String): String {
     val translated = YuyuStrings.t(key)
