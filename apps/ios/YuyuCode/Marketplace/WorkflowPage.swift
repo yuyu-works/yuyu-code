@@ -29,6 +29,7 @@ struct WorkflowPage: View {
 
   @State private var fileSheet: FileSheet?
   @State private var removing: WorkflowRemoval?
+  @State private var unsupportedRemovalHost: String?
   @State private var removalTask: Task<Void, Never>?
   @State private var checking = false
   @State private var checked: String?
@@ -46,6 +47,9 @@ struct WorkflowPage: View {
         if let about = entry.shownDescription, !about.isEmpty { lead(about) }
         if entry.awaitsApproval && entry.workflow != nil { approval(entry) }
         if !entry.problems.isEmpty { problems(entry) }
+        if entry.source != .official && !canOfferRemoval(entry) {
+          lead(yuyuVersionText("Remove this workflow file on that computer."))
+        }
         if let workflow = entry.workflow {
           steps(entry, workflow)
           uses(workflow)
@@ -318,13 +322,15 @@ struct WorkflowPage: View {
   /// Delete at the left, Approve at the right, while it waits for approval.
   private func approvalBar(_ entry: WorkflowEntry) -> some View {
     MarketBar {
-      Button {
-        openRemoval(entry)
-      } label: {
-        Text("Delete").foregroundStyle(Palette.danger).frame(maxWidth: .infinity)
+      if canOfferRemoval(entry) {
+        Button {
+          openRemoval(entry)
+        } label: {
+          Text("Delete").foregroundStyle(Palette.danger).frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.secondary(.large, fill: true))
+        .disabled(removalDisabled)
       }
-      .buttonStyle(.secondary(.large, fill: true))
-      .disabled(removalDisabled)
       Button {
         approve(entry)
       } label: {
@@ -687,6 +693,7 @@ struct WorkflowPage: View {
           entry.approval == .changed ? String(localized: "View changes") : String(localized: "View file"), icon: .doc
         ) { fileSheet = .current })
     }
+    guard canOfferRemoval(entry) else { return items }
     if !items.isEmpty { items.append(.line) }
     items.append(
       .row(
@@ -731,12 +738,16 @@ struct WorkflowPage: View {
     }
   }
 
+  private func canOfferRemoval(_ entry: WorkflowEntry) -> Bool {
+    WorkflowRemoval.canRemove(entry, supportsBrokenRemoval: unsupportedRemovalHost != host.id)
+  }
+
   private var removalDisabled: Bool {
     !host.state.isConnected || host.wasRemoved || approving || removalTask != nil || removing != nil
   }
 
   private func openRemoval(_ entry: WorkflowEntry) {
-    guard !removalDisabled, entry.id == workflowId else { return }
+    guard !removalDisabled, entry.id == workflowId, canOfferRemoval(entry) else { return }
     removing = WorkflowRemoval(hostID: host.id, entry: entry)
   }
 
@@ -764,7 +775,7 @@ struct WorkflowPage: View {
           failure = yuyuVersionText("This workflow file has changed. Check it again.")
           await library.load()
         case .onComputer:
-          failure = yuyuVersionText("Remove this workflow file on that computer.")
+          if target.entry.workflow == nil { unsupportedRemovalHost = host.id }
         }
       } catch {
         guard !Task.isCancelled else { return }

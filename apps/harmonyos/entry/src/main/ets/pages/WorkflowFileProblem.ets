@@ -8,6 +8,7 @@ import {
   brokenWorkflowFileGone,
   brokenWorkflowOnComputerText,
   hasBrokenWorkflowIdentity,
+  brokenWorkflowRemoveConfirmText,
   brokenWorkflowRemoveUnconfirmedText,
   brokenWorkflowTargetFromRow,
   hostRemovesBrokenWorkflowFileSafely,
@@ -149,7 +150,7 @@ export struct WorkflowFileProblem {
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
       }
       if (this.confirming) {
-        Text(this.lang === 'zh-CN' ? '从这台电脑移除此流程文件？' : 'Remove this workflow file from this computer?')
+        Text(brokenWorkflowRemoveConfirmText(this.lang))
           .fontColor(this.palette.ink).fontSize(14);
         Row({ space: 16 }) {
           Text(this.lang === 'zh-CN' ? '取消' : 'Cancel').fontSize(14).fontColor(this.palette.control).height(44)

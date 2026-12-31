@@ -203,6 +203,12 @@ export function brokenWorkflowChangedText(lang: string): string {
     : 'This workflow file has changed. Check it again.';
 }
 
+export function brokenWorkflowRemoveConfirmText(lang: string): string {
+  return lang.toLowerCase().startsWith('zh')
+    ? '只移除这份损坏的工作流文件。'
+    : 'Only this damaged workflow file will be removed.';
+}
+
 export function brokenWorkflowRemoveUnconfirmedText(lang: string): string {
   return lang.toLowerCase().startsWith('zh')
     ? '未能确认移除结果，请刷新流程库。'

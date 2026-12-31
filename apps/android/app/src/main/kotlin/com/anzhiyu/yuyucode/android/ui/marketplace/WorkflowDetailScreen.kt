@@ -174,6 +174,7 @@ fun WorkflowDetailScreen(
     var fileSheetTarget by remember { mutableStateOf<WorkflowFileSheetTarget?>(null) }
     var pinStepTarget by remember { mutableStateOf<WorkflowStep?>(null) }
     var confirmRemove by remember(host, workflowId) { mutableStateOf<WorkflowRemoval?>(null) }
+    var supportsBrokenRemoval by remember(host) { mutableStateOf(true) }
     val currentRoute by rememberUpdatedState(host to workflowId)
     var showOverflowMenu by remember { mutableStateOf(false) }
     var communityUpdateVersion by remember(host.id, workflowId) { mutableStateOf<String?>(null) }
@@ -222,7 +223,7 @@ fun WorkflowDetailScreen(
     val communityOrigin = entry?.origin as? WorkflowOrigin.Community
     val canRefresh = entry?.origin is WorkflowOrigin.GitHub
     val canDelete = entry != null && entry.id == workflowId &&
-        entry.source != WorkflowSource.OFFICIAL && entry.plugin.isNullOrBlank()
+        WorkflowRemoval.canRemove(entry, supportsBrokenRemoval)
 
     Column(
         modifier = Modifier
@@ -651,6 +652,16 @@ fun WorkflowDetailScreen(
                                     )
                                 }
                             }
+                        }
+                    }
+
+                    if (!canDelete && entry.source != WorkflowSource.OFFICIAL) {
+                        item {
+                            Text(
+                                text = YuyuStrings.t("Remove this workflow file on that computer."),
+                                style = YuyuType.facts,
+                                color = colors.ink2,
+                            )
                         }
                     }
 
@@ -1148,8 +1159,9 @@ fun WorkflowDetailScreen(
                                         snapshot = WorkflowDetailSnapshot(readGeneration = snapshot.readGeneration + 1)
                                         reload(preserveError = true)
                                     }
-                                    WorkflowRemoval.Outcome.ON_COMPUTER ->
-                                        error = YuyuStrings.t("Remove this workflow file on that computer.")
+                                    WorkflowRemoval.Outcome.ON_COMPUTER -> {
+                                        if (removal.entry.workflow == null) supportsBrokenRemoval = false
+                                    }
                                 }
                             } catch (cancelled: CancellationException) {
                                 throw cancelled

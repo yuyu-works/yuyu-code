@@ -19,6 +19,17 @@ import java.io.File
 
 class WorkflowVersionGuardTest {
 
+    @Test
+    fun workflowRemovalMenuAndPromptUseTheConfirmedFile() {
+        val detail = File("src/main/kotlin/com/anzhiyu/yuyucode/android/ui/marketplace/WorkflowDetailScreen.kt").readText()
+        assertTrue(detail.substringAfter("val canDelete =").substringBefore("Column(").contains("WorkflowRemoval.canRemove(entry"))
+        assertTrue(detail.substringAfter("if (canDelete)").substringBefore("LazyColumn(").contains("confirmRemove = WorkflowRemoval(host.id, entry)"))
+        assertTrue(detail.contains("Remove this workflow file on that computer."))
+        val prompt = detail.substringAfter("if (removal.entry.workflow == null)").substringBefore("AlertDialog(")
+        assertTrue(prompt.contains("Only this damaged workflow file will be removed."))
+        assertTrue(prompt.contains("This workflow will be deleted from this computer."))
+    }
+
     private fun sampleWorkflow(name: String): Workflow = Workflow(
         format = 2,
         name = name,

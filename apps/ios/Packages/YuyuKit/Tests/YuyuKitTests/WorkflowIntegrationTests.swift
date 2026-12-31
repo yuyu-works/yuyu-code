@@ -18,8 +18,14 @@ import Testing
       let action = page[start.upperBound...].components(separatedBy: "private func ").first ?? ""
       #expect(action.contains("openRemoval(entry)"))
       #expect(action.contains("removalDisabled"))
+      #expect(action.contains("canOfferRemoval(entry)"))
     }
     #expect(page.contains("guard !removalDisabled"))
+    #expect(page.contains("WorkflowRemoval.canRemove(entry"))
+    #expect(page.contains("Remove this workflow file on that computer."))
+    #expect(page.contains("if target.entry.workflow == nil"))
+    #expect(page.contains("Only this damaged workflow file will be removed."))
+    #expect(page.contains("Its file and its pins are removed."))
     #expect(page.contains("removing = WorkflowRemoval(hostID: host.id, entry: entry)"))
     #expect(!page.contains("removing = true"))
     #expect(page.contains("presenting: removing"))

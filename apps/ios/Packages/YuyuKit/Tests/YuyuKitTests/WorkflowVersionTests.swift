@@ -874,6 +874,8 @@ private func pendingReadJSON(
   @Test func exactFileAndRemainingControlNavigation() async throws {
     let entry = try broken()
     let removal = WorkflowRemoval(hostID: "desk", entry: entry)
+    #expect(WorkflowRemoval.canRemove(entry))
+    #expect(!WorkflowRemoval.canRemove(entry, supportsBrokenRemoval: false))
     for remaining in [true, false] {
       let channel = CallRecorder(["workflows.removeBroken": ["remaining": .bool(remaining)]])
       let outcome = try await removal.confirm(on: HostClient(channel: channel), hostID: "desk", current: entry)
@@ -909,9 +911,15 @@ private func pendingReadJSON(
     noHash.hash = ""
     var noFile = try broken()
     noFile.file = nil
-    var plugin = try entryJSON().decode(as: WorkflowEntry.self)
-    plugin.origin = try JSONValue.object(["kind": "plugin"]).decode(as: WorkflowOrigin.self)
-    for entry in [gone, noHash, noFile, plugin] {
+    var raw = try #require(entryJSON().objectValue)
+    raw["source"] = "plugin"
+    raw["origin"] = ["kind": "plugin"]
+    let plugin = try JSONValue.object(raw).decode(as: WorkflowEntry.self)
+    var brokenPlugin = try broken()
+    brokenPlugin.source = plugin.source
+    brokenPlugin.origin = plugin.origin
+    for entry in [gone, noHash, noFile, plugin, brokenPlugin] {
+      #expect(!WorkflowRemoval.canRemove(entry))
       let removal = WorkflowRemoval(hostID: "desk", entry: entry)
       let outcome = try await removal.confirm(on: HostClient(channel: channel), hostID: "desk", current: entry)
       #expect(outcome == .onComputer)
@@ -922,6 +930,7 @@ private func pendingReadJSON(
   @Test(arguments: ["pending", "approved"])
   func readableWorkflowStillUsesWholeRemoval(approval: String) async throws {
     let entry = try entryJSON(approval: approval).decode(as: WorkflowEntry.self)
+    #expect(WorkflowRemoval.canRemove(entry, supportsBrokenRemoval: false))
     let removal = WorkflowRemoval(hostID: "desk", entry: entry)
     let channel = CallRecorder()
     let outcome = try await removal.confirm(on: HostClient(channel: channel), hostID: "desk", current: entry)

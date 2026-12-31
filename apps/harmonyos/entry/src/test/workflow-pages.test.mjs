@@ -1178,3 +1178,32 @@ test('leaving the foreground during verification still cancels a write before di
   assert.equal(app.backed(), 0);
   assert.equal(app.page.removing, false);
 });
+
+test('detail confirms just the damaged file and keeps the ordinary workflow prompt in both languages', async () => {
+  for (const [lang, remove, file, whole] of [
+    ['en', 'Remove', 'Only this damaged workflow file will be removed.', 'Remove this workflow from the computer?'],
+    ['zh-CN', '移除', '只移除这份损坏的工作流文件。', '确定从该电脑移除此工作流？'],
+  ]) {
+    for (const broken of [true, false]) {
+      const app = openMarketplaceBrokenWorkflow({
+        hostVersion: '0.2.20', initialRaw: broken ? brokenWorkflowRaw() : validWorkflowRaw(),
+        remove() {
+          app.setNextReadRaw(validWorkflowRaw());
+          return { remaining: true };
+        },
+      });
+      app.page.lang = lang;
+      await app.page.loadFile();
+      app.buttons(remove)[0].press();
+      const prompt = String(textOn(app.page));
+      assert.ok(prompt.includes(broken ? file : whole), prompt);
+      assert.ok(!prompt.includes(broken ? whole : file), prompt);
+      assert.equal(app.removes.length, 0);
+      app.buttons(remove).at(-1).press();
+      await settle();
+      assert.deepEqual(app.removes.map(item => item.req.method), [broken ? 'workflows.removeBroken' : 'workflows.remove']);
+      assert.equal(app.backed(), broken ? 0 : 1);
+      if (broken) assert.equal(app.page.wfFile.entry.workflow.name, 'Draft');
+    }
+  }
+});

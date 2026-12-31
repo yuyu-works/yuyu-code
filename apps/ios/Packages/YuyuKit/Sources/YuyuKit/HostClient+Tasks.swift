@@ -209,6 +209,19 @@ public struct WorkflowRemoval: Sendable {
     self.entry = entry
   }
 
+  public static func canRemove(_ entry: WorkflowEntry, supportsBrokenRemoval: Bool = true) -> Bool {
+    guard entry.source != .official, entry.source != .unknown, entry.origin != .unknown,
+      entry.approval != .official
+    else { return false }
+    if entry.workflow != nil { return true }
+    guard supportsBrokenRemoval, entry.id.wholeMatch(of: /[a-z0-9][a-z0-9-]{0,63}/) != nil,
+      let file = entry.file, file.hasPrefix("/") || file.hasPrefix("\\\\") || file.prefixMatch(of: #/[A-Za-z]:[\\/]/#) != nil,
+      entry.hash.wholeMatch(of: /[0-9a-f]{64}/) != nil,
+      entry.approval != .unknown, !entry.problems.isEmpty
+    else { return false }
+    return !entry.problems.contains { $0.code == "workflowFile.fileGone" }
+  }
+
   private struct Receipt: Decodable { let remaining: Bool }
 
   public func confirm(on client: HostClient, hostID: String, current: WorkflowEntry?) async throws -> Outcome {
@@ -216,23 +229,13 @@ public struct WorkflowRemoval: Sendable {
       (current.workflow == nil) == (entry.workflow == nil),
       current.source == entry.source, current.origin == entry.origin
     else { return .changed }
-    guard !hostID.isEmpty, entry.source != .official, entry.source != .unknown, entry.origin != .unknown,
-      entry.approval != .official, current.approval != .official
-    else { return .onComputer }
+    if entry.workflow == nil, current.file != entry.file || current.hash != entry.hash { return .changed }
+    guard !hostID.isEmpty, Self.canRemove(entry), Self.canRemove(current) else { return .onComputer }
     if entry.workflow != nil {
       try await client.removeWorkflow(entry.id)
       return .dismiss
     }
-
-    guard current.file == entry.file, current.hash == entry.hash else { return .changed }
-    guard entry.id.wholeMatch(of: /[a-z0-9][a-z0-9-]{0,63}/) != nil,
-      let file = entry.file, file.hasPrefix("/") || file.hasPrefix("\\\\") || file.prefixMatch(of: #/[A-Za-z]:[\\/]/#) != nil,
-      entry.hash.wholeMatch(of: /[0-9a-f]{64}/) != nil,
-      [entry, current].allSatisfy({ value in
-        value.approval != .unknown && !value.problems.isEmpty
-          && !value.problems.contains { $0.code == "workflowFile.fileGone" }
-      })
-    else { return .onComputer }
+    guard let file = entry.file else { return .onComputer }
 
     do {
       let receipt: Receipt = try await client.call(

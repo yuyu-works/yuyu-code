@@ -320,3 +320,16 @@ test('library removal refreshes the surviving copy after confirmation', async ()
   assert.equal(app.store.workflowFor('h1', 'draft')?.workflow?.name, 'draft');
   assert.deepEqual(app.writes, []);
 });
+
+test('library confirmation names only the damaged workflow file in both languages', () => {
+  for (const [lang, remove, message] of [
+    ['en', 'Remove', 'Only this damaged workflow file will be removed.'],
+    ['zh-CN', '移除', '只移除这份损坏的工作流文件。'],
+  ]) {
+    const { page, writes, button } = library();
+    page.lang = lang;
+    button(remove)();
+    assert.ok(String(textOn(page)).includes(message));
+    assert.equal(writes.length, 0);
+  }
+});

@@ -14,31 +14,33 @@ import kotlinx.serialization.json.put
 class WorkflowRemoval(private val hostId: String, val entry: WorkflowEntry) {
     enum class Outcome { DISMISS, REFRESH, CHANGED, ON_COMPUTER }
 
+    companion object {
+        fun canRemove(entry: WorkflowEntry, supportsBrokenRemoval: Boolean = true): Boolean {
+            if (entry.source == WorkflowSource.OFFICIAL || entry.source == WorkflowSource.UNKNOWN ||
+                entry.origin == WorkflowOrigin.Unknown || !entry.plugin.isNullOrBlank() ||
+                entry.approval == WorkflowApproval.OFFICIAL
+            ) return false
+            if (entry.workflow != null) return true
+            val file = entry.file ?: return false
+            return supportsBrokenRemoval && entry.id.matches(Regex("[a-z0-9][a-z0-9-]{0,63}")) &&
+                (file.startsWith("/") || file.startsWith("\\\\") || Regex("""^[A-Za-z]:[\\/]""").containsMatchIn(file)) &&
+                entry.hash.matches(Regex("[0-9a-f]{64}")) && entry.approval != WorkflowApproval.UNKNOWN &&
+                entry.problems.isNotEmpty() && entry.problems.none { it.code == "workflowFile.fileGone" }
+        }
+    }
+
     suspend fun confirm(client: HostClient, currentHostId: String, current: WorkflowEntry?): Outcome {
         if (hostId != currentHostId || current == null || entry.id != current.id ||
             (entry.workflow == null) != (current.workflow == null) ||
             entry.source != current.source || entry.origin != current.origin
         ) return Outcome.CHANGED
-        if (hostId.isBlank() || entry.source == WorkflowSource.OFFICIAL || entry.source == WorkflowSource.UNKNOWN ||
-            entry.origin == WorkflowOrigin.Unknown || !entry.plugin.isNullOrBlank() || !current.plugin.isNullOrBlank() ||
-            entry.approval == WorkflowApproval.OFFICIAL || current.approval == WorkflowApproval.OFFICIAL
-        ) return Outcome.ON_COMPUTER
+        if (entry.workflow == null && (entry.file != current.file || entry.hash != current.hash)) return Outcome.CHANGED
+        if (hostId.isBlank() || !canRemove(entry) || !canRemove(current)) return Outcome.ON_COMPUTER
         if (entry.workflow != null) {
             client.removeWorkflow(entry.id)
             return Outcome.DISMISS
         }
-
-        if (entry.file != current.file || entry.hash != current.hash) return Outcome.CHANGED
         val file = entry.file ?: return Outcome.ON_COMPUTER
-        if (!entry.id.matches(Regex("[a-z0-9][a-z0-9-]{0,63}")) ||
-            !(file.startsWith("/") || file.startsWith("\\\\") || Regex("""^[A-Za-z]:[\\/]""").containsMatchIn(file)) ||
-            !entry.hash.matches(Regex("[0-9a-f]{64}")) ||
-            listOf(entry, current).any { value ->
-                value.approval == WorkflowApproval.UNKNOWN || value.problems.isEmpty() ||
-                    value.problems.any { it.code == "workflowFile.fileGone" }
-            }
-        ) return Outcome.ON_COMPUTER
-
         val receipt = try {
             client.call<JsonObject>("workflows.removeBroken", buildJsonObject {
                 put("workflowId", entry.id)

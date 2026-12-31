@@ -58,6 +58,7 @@ import {
   brokenWorkflowOnComputerText,
   hasBrokenWorkflowIdentity,
   hostRemovesBrokenWorkflowFileSafely,
+  brokenWorkflowRemoveConfirmText,
   brokenWorkflowRemoveUnconfirmedText,
   brokenWorkflowTargetFromEntry,
   canRemoveBrokenWorkflowEntry,
@@ -2154,7 +2155,9 @@ export struct WorkflowDetailPage {
           .fontSize(16)
           .fontWeight(600)
           .fontColor(this.palette.ink);
-        Text(workflowCopy(this.lang).workflowDeleteConfirm)
+        Text(this.pendingBrokenTarget !== undefined
+          ? brokenWorkflowRemoveConfirmText(this.lang)
+          : workflowCopy(this.lang).workflowDeleteConfirm)
           .fontSize(13.5)
           .lineHeight(19)
           .fontColor(this.palette.ink2);
