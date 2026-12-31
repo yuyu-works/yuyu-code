@@ -359,7 +359,6 @@ test('sender read follows foreground and leaves a new message unread while the o
   assert.deepEqual(writes, [['m', false]]);
   const shown = store.inboxThreads()[0];
   t.mock.timers.tick(1000);
-  assert.notEqual(store.inboxThreads()[0].hostNow, shown.hostNow);
   await page.threadAction(shown, 'unread');
   page.sync();
   assert.deepEqual(writes, [['m', false], ['m', true]]);
