@@ -31,7 +31,8 @@ import {
   type TrendUnit,
 } from './model'
 import { niceStep, rectIn, topRounded, useSize } from './plot'
-import { useAgentColor, usageAgentName } from './series'
+import { useAgentColor } from './series'
+import { useUsageName } from './yuyu-names'
 import { useMetricText, usePeriodText } from './text'
 
 /** What the chart counts and by what unit. */
@@ -117,6 +118,7 @@ function TrendDrawing({
 }: TrendProps) {
   const { t } = useTranslation('usage')
   const tokenUnit = useTokenUnit()
+  const usageAgentName = useUsageName()
   const color = useAgentColor()
   const text = useMetricText(kind, currency.code)
   const format = (value: number) =>
@@ -638,6 +640,7 @@ function ThemedTrend({ of, ...props }: TrendProps & { of: ActiveComponent<'usage
   const { unit, bars, begun, kind, currency, legend: controlledLegend, onLegendChange } = props
   const { t } = useTranslation('usage')
   const tokenUnit = useTokenUnit()
+  const usageAgentName = useUsageName()
   const color = useAgentColor()
   const labels = usePeriodText(unit, bars, props.zoned)
   const { useSettingsStore } = useHostScope()

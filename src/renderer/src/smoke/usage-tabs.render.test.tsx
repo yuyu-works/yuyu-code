@@ -7,26 +7,23 @@ import { mountGuard, seedStores, settle } from './fixtures'
 
 afterEach(() => cleanup())
 
-it.each(['en', 'zh-CN'] as const)(
-  'switches usage tabs from the title in %s',
-  async (locale) => {
-    seedStores()
-    applyLanguage(locale)
-    setUsageView('usage')
-    const guard = mountGuard()
-    try {
-      const { container } = render(<UsagePage />, guard.rootOptions)
-      const [stats, quota] = container.querySelectorAll<HTMLButtonElement>('[role="tab"]')
-      stats!.focus()
-      for (const target of [quota!, stats!]) {
-        fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' })
-        await settle()
-        expect(document.activeElement).toBe(target)
-        expect(target.getAttribute('aria-selected')).toBe('true')
-      }
-      guard.expectNoCrash('Usage')
-    } finally {
-      guard.restore()
+it.each(['en', 'zh-CN'] as const)('switches usage tabs from the title in %s', async (locale) => {
+  seedStores()
+  applyLanguage(locale)
+  setUsageView('usage')
+  const guard = mountGuard()
+  try {
+    const { container } = render(<UsagePage />, guard.rootOptions)
+    const [stats, quota] = container.querySelectorAll<HTMLButtonElement>('[role="tab"]')
+    stats!.focus()
+    for (const target of [quota!, stats!]) {
+      fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' })
+      await settle()
+      expect(document.activeElement).toBe(target)
+      expect(target.getAttribute('aria-selected')).toBe('true')
     }
-  },
-)
+    guard.expectNoCrash('Usage')
+  } finally {
+    guard.restore()
+  }
+})

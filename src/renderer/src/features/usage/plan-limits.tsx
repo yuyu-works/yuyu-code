@@ -25,6 +25,8 @@ import {
   PlugSocketIcon,
   ServerStack01Icon,
   SortingDownIcon,
+  ViewIcon,
+  ViewOffSlashIcon,
 } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
@@ -169,7 +171,18 @@ function formatCardFailure(card: UsageCard, t: TFunction<'usage'>): CardFailureS
 }
 
 /** Sticky toolbar for the Quota view: Used/Left switch, sort picker, and what the bars' tick means. */
-export function QuotaToolbar({ quota, away }: { quota: PlanQuotaState; away: boolean }) {
+export function QuotaToolbar({
+  quota,
+  away,
+  hidden,
+  toggleNames,
+}: {
+  quota: PlanQuotaState
+  away: boolean
+  hidden: boolean
+  toggleNames: () => void
+}) {
+  const { t: y } = useTranslation('yuyu')
   const { t } = useTranslation('usage')
   const hasAny = quota.cards.length > 0 || quota.externalSections.length > 0
   if (!hasAny) return null
@@ -183,6 +196,16 @@ export function QuotaToolbar({ quota, away }: { quota: PlanQuotaState; away: boo
           <Icon icon={InformationCircleIcon} size={13} />
           <span>{t('quota.tickHint')}</span>
         </span>
+        <button
+          type="button"
+          className="k-u-ibtn"
+          onClick={toggleNames}
+          aria-pressed={hidden}
+          title={y(hidden ? 'usagePage.show' : 'usagePage.hide')}
+          aria-label={y(hidden ? 'usagePage.show' : 'usagePage.hide')}
+        >
+          <Icon icon={hidden ? ViewOffSlashIcon : ViewIcon} size={15} />
+        </button>
       </span>
     </div>
   )

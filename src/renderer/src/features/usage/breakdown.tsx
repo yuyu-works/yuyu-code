@@ -28,7 +28,8 @@ import {
   type MetricKind,
   type ShownCurrency,
 } from './model'
-import { useAgentColor, usageAgentName } from './series'
+import { useAgentColor } from './series'
+import { useUsageName } from './yuyu-names'
 import { shareWhole } from './text'
 
 type Grouping = 'model' | 'project' | 'agent' | 'type'
@@ -119,6 +120,7 @@ export function BreakdownCard({
   const { t } = useTranslation('usage')
   const { t: pageText } = useTranslation('yuyu')
   const tokenUnit = useTokenUnit()
+  const usageAgentName = useUsageName()
   const color = useAgentColor()
   const groupings: Grouping[] =
     agent === 'all' || (Array.isArray(agent) && agent.length > 1)
@@ -220,7 +222,7 @@ export function BreakdownCard({
       })
     }
     return { donutLines: top, allLines: full, canExpand: hasRest, all: rows.length }
-  }, [grouping, summary, agent, metric, scope, facts.parts, currencies, color, t])
+  }, [grouping, summary, agent, metric, scope, facts.parts, currencies, color, t, usageAgentName])
 
   const showAll = expanded && canExpand
   const visibleLines = useMemo(

@@ -1,7 +1,14 @@
 {
   "usagePage": {
     "cacheRate": "缓存率",
-    "cacheSummary": "缓存率 <b>{{share}}</b>"
+    "cacheSummary": "缓存率 <b>{{share}}</b>",
+    "find": "搜账号",
+    "findN": "搜 {{n}} 个账号",
+    "recent": "最近看过",
+    "none": "没找到账号",
+    "hide": "藏起账号名字",
+    "show": "显示账号名字",
+    "allOf": "全部 {{name}}"
   },
   "macControl": "在应用中点击与输入。那台 Mac 的系统设置里的名称：{{names}}。",
   "overview": {

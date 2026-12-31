@@ -1,7 +1,14 @@
 {
   "usagePage": {
     "cacheRate": "Cache rate",
-    "cacheSummary": "Cache rate <b>{{share}}</b>"
+    "cacheSummary": "Cache rate <b>{{share}}</b>",
+    "find": "Search accounts",
+    "findN": "Search {{n}} accounts",
+    "recent": "Recently viewed",
+    "none": "No matching accounts",
+    "hide": "Hide account names",
+    "show": "Show account names",
+    "allOf": "All {{name}} accounts"
   },
   "macControl": "Click and type in apps. In that Mac’s System Settings: {{names}}.",
   "overview": {

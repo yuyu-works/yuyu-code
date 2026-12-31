@@ -39,6 +39,7 @@ export interface UsageExportLabels {
   unknownModel: string
   noProject: string
   agentName: (id: AgentId) => string
+  agentKey?: (id: AgentId) => string
   /** A computer's name, null being this one. */
   hostName: (hostId: string | null) => string
 }
@@ -224,7 +225,12 @@ function buildRows(input: UsageExportInput) {
       toEntry(row, row.name ?? labels.noProject, row.path ?? '', projectTotal),
     ),
     agents: agents.map((row) =>
-      toEntry(row, labels.agentName(row.key as AgentId), row.key, agentTotal),
+      toEntry(
+        row,
+        labels.agentName(row.key as AgentId),
+        labels.agentKey?.(row.key as AgentId) ?? row.key,
+        agentTotal,
+      ),
     ),
     seriesUnit: unit,
     series: (periods ?? inRangeDays).map((point) => {
@@ -387,6 +393,7 @@ export function formatUsageJson(input: UsageExportInput): string {
   const rate = data.facts.cacheShare
   const cacheRate = rate === null ? null : roundNumber(rate, 4)
 
+  const keyOf = (id: AgentId) => input.labels.agentKey?.(id) ?? id
   const payload = {
     schemaVersion: 1,
     exportedAt,
@@ -396,7 +403,12 @@ export function formatUsageJson(input: UsageExportInput): string {
       host: hostLabel,
       scope: filters.scope,
       metric: filters.metric,
-      agent: filters.agent,
+      agent:
+        filters.agent === 'all'
+          ? 'all'
+          : typeof filters.agent === 'string'
+            ? keyOf(filters.agent)
+            : filters.agent.map(keyOf),
       model: filters.model,
       project: filters.project,
       range: {
@@ -428,7 +440,7 @@ export function formatUsageJson(input: UsageExportInput): string {
       models: data.models.map((row) => ({
         key: row.key,
         name: row.name,
-        agents: row.agents,
+        agents: row.agents.map(keyOf),
         tokens: row.tokens,
         ...formatParts(row.parts, row.lines),
         share: row.share === null ? null : roundNumber(row.share, 4),
@@ -437,7 +449,7 @@ export function formatUsageJson(input: UsageExportInput): string {
         key: row.key,
         name: row.name,
         path: row.path,
-        agents: row.agents,
+        agents: row.agents.map(keyOf),
         tokens: row.tokens,
         ...formatParts(row.parts, row.lines),
         share: row.share === null ? null : roundNumber(row.share, 4),
@@ -460,7 +472,7 @@ export function formatUsageJson(input: UsageExportInput): string {
       points: data.series.map((point) => ({
         at: point.at,
         timestamp: point.timestamp,
-        agents: point.agents,
+        agents: point.agents.map(keyOf),
         tokens: point.tokens,
         ...formatParts(point.parts, point.lines),
         share: point.share === null ? null : roundNumber(point.share, 4),

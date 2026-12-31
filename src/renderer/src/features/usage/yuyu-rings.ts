@@ -33,11 +33,12 @@ function accountCircles(
     }))
 }
 
-
 export function compactDial(windows: readonly QuotaWindowItem[], view: LimitView) {
   const circles = accountCircles(windows)
   return {
     circles: circles.map((c) => ({ ...c, percent: shownPercent(c.percent, view) })),
-    percent: circles.length ? shownPercent(Math.max(...circles.map((c) => c.percent)), view) + '%' : '—',
+    percent: circles.length
+      ? shownPercent(Math.max(...circles.map((c) => c.percent)), view) + '%'
+      : '—',
   }
 }

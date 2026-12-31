@@ -22,7 +22,6 @@ import {
   CpuIcon,
   DatabaseIcon,
   Download04Icon,
-  FilterIcon,
   Folder01Icon,
   GridTableIcon,
   InformationCircleIcon,
@@ -47,7 +46,6 @@ import { SUBSCRIPTION_ACCOUNTS } from '@shared/yuyu/features'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
-import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { AgentMarkHost } from '@renderer/components/agents/agent-mark-host'
 import { useRefresh } from '@renderer/components/refresh'
 import { RefreshIcon as RefreshMark } from '@renderer/components/refresh-icon'
@@ -123,7 +121,6 @@ import {
   hourBars,
   hourValues,
   hoursSoFar,
-  isSingleAgentFilter,
   matchesAgentFilter,
   metricKind,
   presets,
@@ -150,7 +147,8 @@ import {
 } from './quota-windows'
 import { usePlanQuota, type PlanQuotaState } from './use-plan-quota'
 import { SubscriptionEdits } from './use-subscription-edit'
-import { usageAgentName } from './series'
+import { UsageNames, useUsageNames, useUsageName } from './yuyu-names'
+import { AgentFilterControl } from './yuyu-picker'
 import { momentText, useRangeText } from './text'
 import { TimeOfDay } from './time-of-day'
 import { TrendCard } from './trend'
@@ -163,6 +161,7 @@ const DAY_MS = 86_400_000
 /** The computer choice for every host added up; host ids never take this form. */
 const ALL_HOSTS = '\nall'
 const NO_USED: Readonly<Record<string, readonly AgentId[]>> = {}
+const NO_AGENTS: AgentId[] = []
 const NO_TOTALS: DayTotal[] = []
 /** A quicker read shows no loading, so a range switch does not flash. */
 const LOADING_AFTER_MS = 200
@@ -274,7 +273,9 @@ function Page() {
   const hasPage = page !== null
   // Both tabs share a single read pass. Only the initial tab sets its starting priorities.
   const [initialView] = useState(view)
-  const quota = usePlanQuota(page?.used ?? NO_USED, initialView)
+  const source = usePlanQuota(page?.used ?? NO_USED, initialView)
+  const agents = page?.summary.agents ?? NO_AGENTS
+  const { quota, hidden, toggleNames, name } = useUsageNames(source, agents)
   const account = useQuotaAccount(quota, page?.used ?? NO_USED)
   useFollowQuotaWindow(account)
   useFollowAccountPlaces(account)
@@ -498,87 +499,89 @@ function Page() {
   )
 
   return (
-    <div data-kettu-region="usage" className="flex h-full flex-col">
-      {!phone && (
-        <TopBar>
-          {title}
-          {waitingMark}
-          {headTools}
-        </TopBar>
-      )}
-      <div
-        ref={scroller}
-        className="k-u"
-        onScroll={(event) => {
-          const top = event.currentTarget.scrollTop
-          if (pendingRestore.current !== null && top < pendingRestore.current - 2) return
-          scrollTopRef.current = top
-        }}
-      >
-        {phone && (
-          <header className="k-u__top" data-cornered style={cornerStyle}>
-            <div className="k-u__top-lead">
-              {title}
-              {waitingMark}
-            </div>
+    <UsageNames.Provider value={name}>
+      <div data-kettu-region="usage" className="flex h-full flex-col">
+        {!phone && (
+          <TopBar>
+            {title}
+            {waitingMark}
             {headTools}
-          </header>
+          </TopBar>
         )}
+        <div
+          ref={scroller}
+          className="k-u"
+          onScroll={(event) => {
+            const top = event.currentTarget.scrollTop
+            if (pendingRestore.current !== null && top < pendingRestore.current - 2) return
+            scrollTopRef.current = top
+          }}
+        >
+          {phone && (
+            <header className="k-u__top" data-cornered style={cornerStyle}>
+              <div className="k-u__top-lead">
+                {title}
+                {waitingMark}
+              </div>
+              {headTools}
+            </header>
+          )}
 
-        <div ref={sentinelRef} aria-hidden className="k-u__sentinel" />
+          <div ref={sentinelRef} aria-hidden className="k-u__sentinel" />
 
-        {showToolbar && (
+          {showToolbar && (
+            <div
+              className="k-u-bar"
+              data-stuck={stuck || undefined}
+              data-cornered={phone || undefined}
+              style={cornerStyle}
+            >
+              {view === 'usage' ? (
+                <>
+                  <div
+                    className="k-u-bar__inner"
+                    inert={away || undefined}
+                    data-away={away || undefined}
+                  >
+                    <CurrencySwitch page={page} />
+                    <RangeChoice page={page} used={used} />
+                    {account && account.ranges.length > 0 && <WindowPicker account={account} />}
+                    <span aria-hidden className="k-u-vr" />
+                    <AgentFilterControl cards={quota.cards} agents={agents} />
+                    <SourcePicker />
+                    <span className="k-u-bar__end">
+                      {page && rangeKind !== 'custom' && page.filters.range.kind !== 'window' && (
+                        <span className="k-u-bar__span k-num">
+                          {rangeText(page.range.from, page.range.to)}
+                        </span>
+                      )}
+                      <ExportMenu page={shownPage} waiting={waiting} hidden={hidden} />
+                    </span>
+                  </div>
+                  {account && <WindowNote account={account} now={quota.now} />}
+                  <DrillFilterBar away={away} />
+                </>
+              ) : (
+                <QuotaToolbar quota={quota} away={away} hidden={hidden} toggleNames={toggleNames} />
+              )}
+            </div>
+          )}
+
           <div
-            className="k-u-bar"
-            data-stuck={stuck || undefined}
-            data-cornered={phone || undefined}
-            style={cornerStyle}
+            role="tabpanel"
+            id={panelId}
+            aria-labelledby={view === 'usage' ? usageTabId : quotaTabId}
+            className="k-u__content"
           >
-            {view === 'usage' ? (
-              <>
-                <div
-                  className="k-u-bar__inner"
-                  inert={away || undefined}
-                  data-away={away || undefined}
-                >
-                  <CurrencySwitch page={page} />
-                  <RangeChoice page={page} used={used} />
-                  {account && account.ranges.length > 0 && <WindowPicker account={account} />}
-                  <span aria-hidden className="k-u-vr" />
-                  <AgentFilterControl page={page} />
-                  <SourcePicker />
-                  <span className="k-u-bar__end">
-                    {page && rangeKind !== 'custom' && page.filters.range.kind !== 'window' && (
-                      <span className="k-u-bar__span k-num">
-                        {rangeText(page.range.from, page.range.to)}
-                      </span>
-                    )}
-                    <ExportMenu page={shownPage} waiting={waiting} />
-                  </span>
-                </div>
-                {account && <WindowNote account={account} now={quota.now} />}
-                <DrillFilterBar away={away} />
-              </>
+            {SUBSCRIPTION_ACCOUNTS ? (
+              <SubscriptionEdits key={quota.scope}>{panelBody}</SubscriptionEdits>
             ) : (
-              <QuotaToolbar quota={quota} away={away} />
+              panelBody
             )}
           </div>
-        )}
-
-        <div
-          role="tabpanel"
-          id={panelId}
-          aria-labelledby={view === 'usage' ? usageTabId : quotaTabId}
-          className="k-u__content"
-        >
-          {SUBSCRIPTION_ACCOUNTS ? (
-            <SubscriptionEdits key={quota.scope}>{panelBody}</SubscriptionEdits>
-          ) : (
-            panelBody
-          )}
         </div>
       </div>
-    </div>
+    </UsageNames.Provider>
   )
 }
 
@@ -837,138 +840,6 @@ function PickerTrigger({
         {logo}
         <b className="k-u-qpick__label">{text}</b>
       </span>
-      <span aria-hidden className="k-u-qpick__chev">
-        <Icon icon={ArrowDown01Icon} size={13} />
-      </span>
-    </button>
-  )
-}
-
-/**
- * Agent filter in the Usage toolbar: a plain picker when showing all agents, or an active account
- * / agent chip with a clear button when filtered to a single agent or plan account.
- */
-function AgentFilterControl({ page }: { page: PageData | null }) {
-  const { t } = useTranslation('usage')
-  const agent = useUsageStore((s) => s.filters.agent)
-  const accountChip = useUsageStore((s) => s.accountChip)
-  const agents = page?.summary.agents ?? []
-
-  // Keep any currently filtered agent(s) in the dropdown even if the current range has zero rows.
-  const activeIds: AgentId[] =
-    agent === 'all' ? [] : isSingleAgentFilter(agent) ? [agent] : [...agent]
-  const choices: AgentId[] = [...agents]
-  for (const id of activeIds) {
-    if (!choices.includes(id)) choices.push(id)
-  }
-
-  const menuItems: MenuItem[] = [
-    {
-      label: t('page.allAgents'),
-      checked: agent === 'all',
-      onSelect: () => setUsageFilters({ agent: 'all' }),
-    },
-    ...choices.map((id, i) => ({
-      label: usageAgentName(id, choices),
-      logo: <AgentMark agent={id} size={16} />,
-      divider: i === 0,
-      checked: isSingleAgentFilter(agent) && agent === id,
-      onSelect: () => setUsageFilters({ agent: id }),
-    })),
-  ]
-
-  if (agent !== 'all') {
-    const firstId = activeIds[0]
-    const chipAgentId = accountChip?.agentId ?? firstId
-    const chipHostId = accountChip?.hostId ?? null
-    const chipName =
-      accountChip?.name ??
-      (isSingleAgentFilter(agent)
-        ? usageAgentName(agent, choices)
-        : activeIds.map((id) => usageAgentName(id, choices)).join(' · '))
-    const chipTier = accountChip?.tier ?? null
-
-    return (
-      <span className="k-u-achip">
-        <Dropdown
-          align="start"
-          items={menuItems}
-          trigger={({ open, toggle }) => (
-            <AgentChipTrigger
-              open={open}
-              toggle={toggle}
-              agentId={chipAgentId}
-              hostId={chipHostId}
-              name={chipName}
-              tier={chipTier}
-              ariaLabel={`${t('page.agents')}: ${chipName}`}
-            />
-          )}
-        />
-        <button
-          type="button"
-          className="k-u-achip__x"
-          aria-label={t('drill.clearAgent')}
-          onClick={() => setUsageFilters({ agent: 'all' })}
-        >
-          <Icon icon={Cancel01Icon} size={12} />
-        </button>
-      </span>
-    )
-  }
-
-  if (choices.length <= 1) return null
-
-  return (
-    <Picker<string>
-      icon={FilterIcon}
-      label={t('page.agents')}
-      value="all"
-      choices={[
-        { value: 'all', label: t('page.allAgents') },
-        ...choices.map((id, i) => ({
-          value: id,
-          label: usageAgentName(id, choices),
-          logo: <AgentMark agent={id} size={16} />,
-          divider: i === 0,
-        })),
-      ]}
-      onChange={(next) => setUsageFilters({ agent: next === 'all' ? 'all' : (next as AgentId) })}
-    />
-  )
-}
-
-function AgentChipTrigger({
-  open,
-  toggle,
-  agentId,
-  hostId,
-  name,
-  tier,
-  ariaLabel,
-}: {
-  open: boolean
-  toggle: () => void
-  agentId: AgentId | undefined
-  hostId: string | null
-  name: string
-  tier: string | null
-  ariaLabel: string
-}) {
-  useOverlayPresence(open, { dismissible: true })
-  return (
-    <button
-      type="button"
-      className="k-u-achip__main"
-      aria-label={ariaLabel}
-      aria-expanded={open}
-      aria-haspopup="menu"
-      data-open={open || undefined}
-      onClick={toggle}
-    >
-      {agentId && <AgentMark agent={agentId} hostId={hostId} size={14} />}
-      <b className="k-u-achip__name">{name}</b>
-      {tier && <span className="k-u-achip__tier">· {tier}</span>}
       <span aria-hidden className="k-u-qpick__chev">
         <Icon icon={ArrowDown01Icon} size={13} />
       </span>
@@ -1300,7 +1171,15 @@ function countedText(choice: WindowChoice, t: TFunction<'usage'>): string | null
 }
 
 /** Export dropdown in the Usage toolbar: downloads complete CSV details or full JSON summary. */
-function ExportMenu({ page, waiting }: { page: PageData | null; waiting: boolean }) {
+function ExportMenu({
+  page,
+  waiting,
+  hidden,
+}: {
+  page: PageData | null
+  waiting: boolean
+  hidden: boolean
+}) {
   const { t } = useTranslation('usage')
   const filters = useUsageStore((s) => s.filters)
   const hosts = useOtherHosts()
@@ -1328,6 +1207,7 @@ function ExportMenu({ page, waiting }: { page: PageData | null; waiting: boolean
     return new Intl.ListFormat(currentLocale(), { type: 'conjunction' }).format(own.map(hostName))
   }, [hosts, hostFilter, places, hostName, t])
 
+  const usageAgentName = useUsageName()
   const runExport = (format: UsageExportFormat) => {
     if (disabled || !page) return
     void import('./export').then(({ exportUsageReport }) =>
@@ -1339,6 +1219,7 @@ function ExportMenu({ page, waiting }: { page: PageData | null; waiting: boolean
           unknownModel: t('breakdown.unknownModel'),
           noProject: t('breakdown.noProject'),
           agentName: usageAgentName,
+          agentKey: hidden ? usageAgentName : undefined,
           hostName,
         },
       }),
@@ -1947,6 +1828,7 @@ function Footnote({
   const tokenUnit = useTokenUnit()
   const unpriced = unpricedTokensOf(parts)
   const list = new Intl.ListFormat(i18n.language, { type: 'conjunction' })
+  const usageAgentName = useUsageName()
   const bySource = new Map<UsageSource, AgentId[]>()
   for (const [id, source] of Object.entries(page.summary.sources) as [AgentId, UsageSource][]) {
     if (!matchesAgentFilter(id, agent)) continue

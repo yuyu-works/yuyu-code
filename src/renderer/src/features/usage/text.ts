@@ -12,7 +12,7 @@ import {
   type TrendBar,
   type TrendUnit,
 } from './model'
-import { usageAgentName } from './series'
+import { useUsageName } from './yuyu-names'
 
 /** "Sep 1 - Oct 22" for [from, to), or one day alone. */
 export function useRangeText(): (from: number, to: number) => string {
@@ -76,6 +76,7 @@ export function momentText(at: number): string {
 /** An amount in the metric, compact, and in words for screen readers. */
 export function useMetricText(kind: MetricKind, currency: string) {
   const { t } = useTranslation('usage')
+  const usageAgentName = useUsageName()
   const tokenUnit = useTokenUnit()
   return useMemo(() => {
     const short = (value: number) =>
@@ -109,7 +110,7 @@ export function useMetricText(kind: MetricKind, currency: string) {
         },
       )
     return { short, sentence, part }
-  }, [kind, currency, t, tokenUnit])
+  }, [kind, currency, t, tokenUnit, usageAgentName])
 }
 
 /** A share as a whole percentage: "21%". */
