@@ -135,6 +135,7 @@ describe('replacing a synced custom skill', () => {
         if (failure === 'recreated') {
           await mkdir(dir, { recursive: true })
           await writeFile(path.join(dir, 'SKILL.md'), text('More edits.'))
+          return false
         }
         return true
       }
