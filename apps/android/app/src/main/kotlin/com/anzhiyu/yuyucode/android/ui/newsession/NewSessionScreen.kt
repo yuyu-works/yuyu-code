@@ -261,6 +261,13 @@ internal enum class NewSessionSheetKind {
     Model,
 }
 
+internal val NewSessionComposerPillsState.permissionSheet: NewSessionSheetKind
+    get() {
+        if (!mode?.choices.isNullOrEmpty()) return NewSessionSheetKind.Mode
+        val hasSwitch = modelSheetOptions.any { it.category == ConfigOption.Category.MODE && it.isBoolean }
+        return if (hasSwitch) NewSessionSheetKind.Model else NewSessionSheetKind.Mode
+    }
+
 private const val RESELECT_MODE = "The permission mode you chose is unavailable. Choose again."
 
 internal fun newSessionHostId(
@@ -421,6 +428,29 @@ internal class NewSessionFormState(
         manualMode = key to value
         if (errorText == YuyuStrings.t(RESELECT_MODE)) errorText = null
         return true
+    }
+
+    fun pickModelOption(
+        host: HostModel,
+        shown: AgentStatus,
+        option: ConfigOption,
+        value: ConfigValue,
+        controller: NewSessionPreparedSessionController,
+        draftEffort: Boolean = false,
+    ) {
+        if (submitting) return
+        if (option.category == ConfigOption.Category.MODE) {
+            if (!option.isBoolean || value !is ConfigValue.Bool) return
+            if (!selectMode(host.state.value, shown, option.id, value)) return
+        } else {
+            markAgentUserSelected(host.state.value.agents)
+            when (option.category) {
+                ConfigOption.Category.MODEL -> roleHints = roleHints?.copy(model = null)
+                ConfigOption.Category.THOUGHT_LEVEL -> roleHints = roleHints?.copy(effort = null)
+                else -> Unit
+            }
+        }
+        controller.pickOption(host, shown.id, option.id, value, draftEffort)
     }
 
     fun applyReconciledAgent(reconciled: NewSessionAgentReconciliation) {
@@ -2005,7 +2035,7 @@ private fun NewSessionComposerBar(
         }
         form.errorText?.takeIf { it.isNotBlank() }?.let { err ->
             val action = if (err == YuyuStrings.t(RESELECT_MODE)) {
-                Modifier.clickable { form.activeSheet = NewSessionSheetKind.Mode }
+                Modifier.clickable { form.activeSheet = pillsState.permissionSheet }
             } else Modifier
             Row(
                 modifier = action
@@ -2728,29 +2758,12 @@ private fun NewSessionModalSheets(
                         }
                     },
                     onSetOption = setOption@{ optId, value ->
-                        if (form.submitting) return@setOption
-                        form.markAgentUserSelected(usableAgents)
-                        val opt = pillsState.modelSheetOptions.firstOrNull { it.id == optId }
-                        val draftEffort = opt?.category == ConfigOption.Category.THOUGHT_LEVEL &&
+                        val opt = pillsState.modelSheetOptions.firstOrNull { it.id == optId } ?: return@setOption
+                        val shown = usableAgents.firstOrNull { it.id == aid } ?: return@setOption
+                        if (app.hostById(selectedHost.id) !== selectedHost || opt !in currentPills.modelSheetOptions) return@setOption
+                        val draftEffort = opt.category == ConfigOption.Category.THOUGHT_LEVEL &&
                             form.composeKind == ComposeKind.Session && form.roleHints?.model != null && activeNewProv == null
-                        when (opt?.category) {
-                            ConfigOption.Category.MODEL -> form.roleHints = form.roleHints?.copy(model = null)
-                            ConfigOption.Category.THOUGHT_LEVEL -> form.roleHints = form.roleHints?.copy(effort = null)
-                            else -> Unit
-                        }
-                        val choice = opt?.choices?.firstOrNull { it.value == (value as? ConfigValue.Text)?.value }
-                        if (opt?.category == ConfigOption.Category.MODE && choice != null) {
-                            val shown = usableAgents.firstOrNull { it.id == aid } ?: return@setOption
-                            scope.pickMode(app.lock, aid, choice, opt.stringValue) {
-                                if (app.hostById(selectedHost.id) === selectedHost && opt in currentPills.modelSheetOptions &&
-                                    form.selectMode(selectedHost.state.value, shown, optId, value)
-                                ) {
-                                    preparedController.pickOption(selectedHost, aid, optId, value)
-                                }
-                            }
-                        } else {
-                            preparedController.pickOption(selectedHost, aid, optId, value, draftEffort)
-                        }
+                        form.pickModelOption(selectedHost, shown, opt, value, preparedController, draftEffort)
                     },
                     onSwitchAgent = { nextAgentId ->
                         usableAgents.firstOrNull { it.id == nextAgentId }?.let { form.selectAgent(it) }

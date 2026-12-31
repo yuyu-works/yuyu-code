@@ -13,6 +13,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonObject
 import org.junit.jupiter.api.AfterEach
@@ -1245,6 +1246,109 @@ class NewSessionLogicTest {
             assertEquals(listOf("draft.png"), rig.uploadedNames)
             val options = rig.createCalls.single().getValue("options").jsonObject
             assertEquals(if (manual) write.value else null, options.str(optionId))
+        } finally {
+            controller.dispose()
+            scope.cancel()
+            rig.stop()
+        }
+    }
+
+    @Test
+    fun permissionSwitchReplacesRemovedTextModeAtCreate() = checkPermissionSwitch(rejected = false)
+
+    @Test
+    fun rejectedPermissionSwitchStopsBeforeUploadAndKeepsDraft() = checkPermissionSwitch(rejected = true)
+
+    private fun checkPermissionSwitch(rejected: Boolean) = runBlocking {
+        val codex = agent("codex", "Work")
+        val rig = submitHostRig(listOf(codex), onSetConfigOption = {
+            if (rejected) error("Permission change refused")
+        })
+        val host = rig.host
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val controller = NewSessionPreparedSessionController(scope)
+        val storage = SubmitTestAttachmentStorage()
+        val items = listOf(storage.stage("a", "draft.png"))
+        val files = NewSessionAttachmentsController(scope, storage, Dispatchers.Unconfined, initial = items)
+        val form = newForm(host.id, codex, "Review this")
+        val key = requireNotNull(newSessionStartKey(host.id, codex.id, form.effectiveProjectPath, codex.sessionLoginId()))
+        val toggle = ConfigOption(
+            id = "__mode", name = "Read only", type = "boolean", category = ConfigOption.Category.MODE,
+            value = ConfigValue.Bool(false),
+        )
+        fun show(option: ConfigOption): NewSessionComposerPillsState {
+            val config = listOf(submitModelOption("sonnet"), option)
+            val held = requireNotNull(host.state.value.prepared)
+            host.holdPrepared(held.copy(prepared = PreparedInfo(config = config, openedAt = 2_000.0)), key)
+            return resolveNewSessionComposerPills(config, codex.id, codex.name)
+        }
+        suspend fun send() {
+            submitNewSession(
+                scope = this, host = host, selectedAgent = codex, isOnline = true, form = form,
+                inWorktree = false, selectedWorkflow = null, customFullBranch = null, branchError = null,
+                preparedController = controller, attachmentsController = files, onSent = {}, onNavigate = {},
+            )
+            coroutineContext.job.children.toList().joinAll()
+            assertFalse(form.submitting)
+        }
+        try {
+            rig.loadInitial()
+            controller.syncTarget(
+                host, codex.id, form.effectiveProjectPath, true, host.state.value.connectionEpoch,
+                codex.sessionLoginId(), form.accountChoice,
+            )
+            if (!rejected) {
+                val read = ConfigValue.Text("read-only")
+                val mode = toggle.copy(
+                    id = "autonomy_level", type = "select", value = read,
+                    choices = listOf(ConfigOption.Choice(read.value, "Read only")),
+                )
+                assertEquals(NewSessionSheetKind.Mode, show(mode).permissionSheet)
+                assertTrue(form.selectMode(host.state.value, codex, mode.id, read))
+                controller.pickOption(host, codex.id, mode.id, read)
+                controller.awaitSettled()
+                for (other in listOf(
+                    toggle.copy(id = "fast", category = ConfigOption.Category.MODEL_CONFIG),
+                    toggle.copy(id = "reasoning", category = ConfigOption.Category.THOUGHT_LEVEL),
+                )) {
+                    assertEquals(NewSessionSheetKind.Mode, show(other).permissionSheet)
+                    form.pickModelOption(host, codex, other, ConfigValue.Bool(true), controller)
+                    controller.awaitSettled()
+                    assertEquals(mode.id to read, form.manualMode)
+                }
+                show(toggle)
+                send()
+                assertTrue(rig.createCalls.isEmpty())
+                assertTrue(rig.uploadedNames.isEmpty())
+                assertNotNull(form.errorText)
+            }
+            val pills = show(toggle)
+            assertEquals(NewSessionSheetKind.Model, pills.permissionSheet)
+            val option = pills.modelSheetOptions.single { it.id == toggle.id }
+            val picked = ConfigValue.Bool(true)
+            form.pickModelOption(host, codex, option, picked, controller)
+            controller.awaitSettled()
+            val request = rig.channel.recorded.last { it.method == "sessions.setConfigOption" }
+            assertEquals(toggle.id, request.params.str("optionId"))
+            assertEquals(JsonPrimitive(true), request.params["value"])
+            assertEquals(toggle.id to picked, form.manualMode)
+            assertNull(form.errorText)
+            if (!rejected) show(toggle.copy(value = picked))
+            send()
+            if (rejected) {
+                assertEquals(1, rig.setOptionCalls)
+                assertTrue(controller.state.value.optionPicks.isEmpty())
+                assertTrue(rig.createCalls.isEmpty())
+                assertTrue(rig.uploadedNames.isEmpty())
+                assertEquals("Review this", form.draftFieldValue.text)
+                assertEquals(items, files.state.value.items)
+                assertEquals("The permission mode you chose is unavailable. Choose again.", form.errorText)
+            } else {
+                assertEquals(listOf("draft.png"), rig.uploadedNames)
+                val options = rig.createCalls.single().getValue("options").jsonObject
+                assertEquals(JsonPrimitive(true), options[toggle.id])
+                assertFalse("autonomy_level" in options)
+            }
         } finally {
             controller.dispose()
             scope.cancel()
