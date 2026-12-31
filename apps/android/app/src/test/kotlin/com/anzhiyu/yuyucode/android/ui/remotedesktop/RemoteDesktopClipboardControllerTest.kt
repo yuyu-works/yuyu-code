@@ -23,12 +23,14 @@ class RemoteDesktopClipboardControllerTest {
     private class Phone : RemoteDesktopPhoneClipboard {
         var reads = 0
         var writes = 0
+        var lastWritten: String? = null
         var imageOnly = false
         override var stamp = 1L
         override fun read(images: Boolean, physical: Boolean) =
             if (images || !imageOnly) RemoteDesktopPhoneClipboard.Held(stamp, "words", false).also { reads++ } else null
         override fun write(text: String): Boolean {
             writes++
+            lastWritten = text
             return true
         }
     }
@@ -52,6 +54,46 @@ class RemoteDesktopClipboardControllerTest {
             assertEquals(RemoteDesktopInputEvent.Text("words"), input.event)
         } finally {
             h.tearDown()
+        }
+    }
+
+    @Test
+    fun aReplacementViewerOnlyHonorsItsOwnClipboardLock() = runTest {
+        for (lockedFirst in listOf(false, true)) {
+            val phone = Phone()
+            val h = createHarness(phoneClipboard = phone)
+            try {
+                h.controller.start()
+                runCurrent()
+                val session = requireNotNull(h.transport).openedSessions.single()
+                fun control(message: RemoteDesktopHostToViewerControl) {
+                    session.emit(RemoteDesktopBinaryInbound.Control(message, session.viewerId))
+                }
+                fun ready() = sampleSessionReady(session.viewerId).copy(clipboard = true)
+                control(ready())
+                control(RemoteDesktopHostToViewerControl.Notice("screen_locked", "", 90L))
+                runCurrent()
+                assertTrue(h.controller.uiState.value.hostWait.locked)
+
+                // The first route lost video before opening. The next one shares the same dial.
+                session.viewerId = "second"
+                if (lockedFirst) control(RemoteDesktopHostToViewerControl.Notice("screen_locked", "", 0L))
+                bringToLive(session, RemoteDesktopRouteKind.DIRECT, ready = ready())
+                renderVideo(session)
+                assertTrue(h.controller.uiState.value.canControl)
+                if (lockedFirst) {
+                    control(RemoteDesktopHostToViewerControl.Clipboard(RemoteDesktopClipboardPart(1, 0, 1, "locked")))
+                    runCurrent()
+                    assertEquals(0, phone.writes)
+                    control(RemoteDesktopHostToViewerControl.Notice("screen_unlocked", ""))
+                }
+                control(RemoteDesktopHostToViewerControl.Clipboard(RemoteDesktopClipboardPart(2, 0, 1, "second copy")))
+                runCurrent()
+                assertEquals(1, phone.writes)
+                assertEquals("second copy", phone.lastWritten)
+            } finally {
+                h.tearDown()
+            }
         }
     }
 

@@ -957,6 +957,7 @@ internal class RemoteDesktopSessionController(
             var candidate: String? = null
             fun enterViewer(id: String?) {
                 if (candidate != null && candidate != id) {
+                    if (id != null) clipboard?.reset()
                     resetViewerWait()
                     _uiState.update { it.withoutViewer() }
                 }
