@@ -4,6 +4,7 @@ import { fileExportError, hostFilesCopy } from '../main/ets/yuyu/YuyuHostFilesTe
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { HostDownloads } from '../../../yuyu_kit/src/main/ets/protocol/HostDownloads.ts';
 import { all, load, open, textOn, controls } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
 import { projectFilesText } from '../main/ets/yuyu/YuyuProjectToolsText.ts';
@@ -554,7 +555,10 @@ test('a file conflict discards the partial download and Retry starts the same ac
   await settle();
   f.reply();
   await settle();
-  f.client.receive({ type: 'response', id: f.pending.at(-1).id, error: { code: 'conflict', message: 'changed' } });
+  const downloads = new HostDownloads(raw => f.client.receive(JSON.parse(raw)), () => {});
+  downloads.begin(f.pending.at(-1).id, 2, 2, { kind: 'granted', offset: 3, length: 2, size: 5 });
+  await downloads.append(2, Uint8Array.of(7));
+  await downloads.end(2, false, { code: 'conflict', message: 'changed' });
   await task;
   assert.deepEqual(f.ops, ['close', 'unlink', 'rmdir']);
   assert.equal(page.errorText(), fileExportError('en', 'fileChanged'));

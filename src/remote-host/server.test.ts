@@ -4375,13 +4375,17 @@ describe('control lane file.read and file.archive', () => {
         return open.call(this, source, options)
       })
       try {
-        const req = device.port.request.bind(device.port) as (m: string, p: unknown) => Promise<unknown>
+        const req = device.port.request.bind(device.port) as (
+          m: string,
+          p: unknown,
+        ) => Promise<unknown>
         const result = (await req('file.read', { path: file })) as { bytes: { $stream: number } }
         const stream = result.bytes.$stream
         if (change === 'append') {
           expect(Buffer.from(await device.download(stream)).equals(original)).toBe(true)
         } else {
-          await expect(device.download(stream).then((bytes) => bytes.length)).rejects.toMatchObject({
+          const received = device.download(stream).then((bytes) => bytes.length)
+          await expect(received).rejects.toMatchObject({
             type: 'stream.cancel',
             error: { code: 'conflict', message: 'The file changed during download. Try again.' },
           })
