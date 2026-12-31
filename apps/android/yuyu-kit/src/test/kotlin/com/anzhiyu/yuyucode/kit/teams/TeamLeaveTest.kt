@@ -47,6 +47,17 @@ class TeamLeaveTest {
     private val posts get() = world.asked.filter { it.endsWith("/leave") || it == confirmPath }
     private val changed = TeamLeave.Blocked(TeamTrouble.CHANGED)
 
+    @Test
+    fun onlyMemberRequiresAnExplicitSelfAndCountsSuspendedMembers() {
+        val team = TeamView("team", "Studio")
+        val self = TeamMemberView("self", role = TeamRole.OWNER, isMe = true)
+        val other = TeamMemberView("other", isSuspended = true)
+        assertFalse(team.onlyMemberIsMe)
+        assertFalse(team.copy(members = listOf(other)).onlyMemberIsMe)
+        assertTrue(team.copy(members = listOf(self)).onlyMemberIsMe)
+        assertFalse(team.copy(members = listOf(self, other)).onlyMemberIsMe)
+    }
+
     private fun join(isLead: Boolean = false): WorldProject {
         phone.identify(team)
         team.admit(phone.gear)

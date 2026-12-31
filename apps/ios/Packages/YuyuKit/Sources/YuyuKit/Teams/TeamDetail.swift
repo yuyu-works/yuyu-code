@@ -340,6 +340,8 @@ extension TeamDetail {
     ["Time: \(pause.since.ISO8601Format())", "Team: \(id)", "Reason: \(pause.reason)"].joined(separator: "\n")
   }
 
+  public var onlyMemberIsMe: Bool { people.count == 1 && people.first?.isMe == true }
+
   public func person(_ account: String) -> TeamPerson? { people.first { $0.id == account } }
 
   /// Whether a device waits for somebody who leads the project that comes with it, which this account does not.

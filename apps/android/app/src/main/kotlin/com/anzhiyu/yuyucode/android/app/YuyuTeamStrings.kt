@@ -33,6 +33,10 @@ object YuyuTeamStrings {
         "Team ownership changed"
     const val hostedOwnerHelp =
         "The owner changed from %@ to %@. If you didn’t expect this change, contact the team owner. If that doesn’t help, use “Report a problem”."
+    const val ownerOnly =
+        "You’re the only member of this team. You can dissolve it under My account › Teams on the website without transferring ownership."
+    const val owner =
+        "You own this team. Transfer ownership to another member first. To dissolve the team, remove all other members, then go to My account › Teams on the website."
     const val hostedEmpty =
         "These projects will be empty. Only a project recovery code can reopen them."
     const val hostedUnsupported =
@@ -97,8 +101,9 @@ object YuyuTeamStrings {
         "%@ member" to "%@ 名成员",
         "%@ members" to "%@ 名成员",
         "Leave and keep code" to "退出并保留代码",
-        "You own this team. Transfer ownership to another member or dissolve the team first." to
-            "你是团队所有者，请先把团队转让给其他成员或解散团队。",
+        ownerOnly to "团队里只有你一个人，不用转让。到官网「我的账号 › 团队」里解散它就行。",
+        owner to "你是团队所有者。先把团队转让给另一位成员；想解散，先移出其他成员，再到官网「我的账号 › 团队」里解散。",
+        "Dissolve on the website" to "去官网解散",
         "You’re the only lead. Make another member a lead on each affected project first." to
             "你是唯一的项目负责人，请先为每个受影响的项目指定另一名负责人。",
         "You’re the only member. Add another member and make them a lead, or leave the whole team." to

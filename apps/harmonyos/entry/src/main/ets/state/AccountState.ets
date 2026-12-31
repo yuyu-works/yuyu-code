@@ -431,6 +431,10 @@ export async function openAccountDevices(context: common.Context | undefined, zh
   await openOfficialAccountPage(context, yuyuSiteUrl('/account/devices/', zh));
 }
 
+export async function openAccountTeams(context: common.Context | undefined): Promise<void> {
+  await openOfficialAccountPage(context, yuyuSiteUrl('/account/teams/', true));
+}
+
 export async function openAccountManage(context: common.Context | undefined, zh: boolean): Promise<void> {
   await openOfficialAccountPage(context, yuyuSiteUrl('/account/', zh));
 }

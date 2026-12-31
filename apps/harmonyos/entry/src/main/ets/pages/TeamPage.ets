@@ -2,6 +2,7 @@
 
 import type { TeamDeviceEntry, TeamLeaveObserver } from '@yuyu/kit';
 import { teamStepText } from '../yuyu/YuyuTeamStepText';
+import { common } from '@kit.AbilityKit';
 import { AccountViewState, initialAccountState, OpenTeam, TEAM_INSTANCES, TeamDeskState, TeamObstacle } from '@yuyu/kit';
 import {
   teamLeaveAction, teamLeavePending, teamLeaveScope, TeamLeaveStep, TeamLeaveText, teamLeaveText, teamLeaveUnconfirmed,
@@ -14,7 +15,7 @@ import {
 import { TeamPauseNote } from '../components/TeamPauseNote';
 import { YuyuButton } from '../components/YuyuControls';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
-import { ACCOUNT_STATE_KEY } from '../state/AccountState';
+import { ACCOUNT_STATE_KEY, openAccountTeams } from '../state/AccountState';
 import type { AppStore } from '../state/AppStore';
 import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot } from '../state/SecurityLockStore';
 import { emptyInstanceSnapshot, INSTANCE_STATE_KEY, InstanceViewSnapshot } from '../state/InstanceStore';
@@ -170,6 +171,20 @@ export struct TeamPage {
       return '';
     }
     return teamLeaveScope(open, this.kind === 'project' ? this.itemId : null);
+  }
+
+  private openTeamsPage(): void {
+    if (!this.question().dissolve) return;
+    const ctx = this.getUIContext().getHostContext() as common.Context | undefined;
+    void openAccountTeams(ctx).catch((): void => {
+      try {
+        this.getUIContext().getPromptAction().showToast({
+          message: this.lang().toLowerCase().startsWith('zh') ? '无法打开账号网页' : 'Could not open the account page',
+        });
+      } catch {
+        // Ignore toast errors.
+      }
+    });
   }
 
   private question(): TeamLeaveText {
@@ -470,6 +485,15 @@ export struct TeamPage {
             palette: this.palette,
             textSizeIndex: this.store.textSizeIndex,
             onTap: (): void => this.resetLeave(),
+          });
+        }
+        if (this.question().dissolve) {
+          YuyuButton({
+            text: this.question().dissolve ?? '',
+            buttonStyle: 'primary',
+            palette: this.palette,
+            textSizeIndex: this.store.textSizeIndex,
+            onTap: (): void => this.openTeamsPage(),
           });
         }
         if (this.question().action.length > 0) {
