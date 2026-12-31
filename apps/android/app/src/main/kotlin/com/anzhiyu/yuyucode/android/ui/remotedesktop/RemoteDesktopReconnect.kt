@@ -3,6 +3,7 @@ package com.anzhiyu.yuyucode.android.ui.remotedesktop
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
 import com.anzhiyu.yuyucode.kit.remote.DataLaneAttempts.Relay
+import com.anzhiyu.yuyucode.kit.remote.P2pFailureReason
 import com.anzhiyu.yuyucode.kit.remote.RemoteChannel.DesktopReadiness
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -131,12 +132,74 @@ internal class RemoteDesktopReconnect(
     companion object {
         private val waits = longArrayOf(0, 1000, 2000, 4000, 8000, 10_000)
 
+        private val NON_RETRYABLE_ERROR_CODES = setOf(
+            "forbidden",
+            "permission_denied",
+            "unauthorized",
+            "restricted",
+            "unsupported",
+            "disabled",
+            "not_installed",
+            "invalid_params",
+            "invalid_request",
+        )
+
+        private val NON_RETRYABLE_ERROR_REASONS = setOf(
+            "forbidden",
+            "permission_denied",
+            "permission_lost",
+            "permissions_missing",
+            "unauthorized",
+            "restricted",
+            "unsupported",
+            "disabled",
+            "not_installed",
+            "kicked_by_owner",
+            "removed",
+            "other_account",
+            "remote_off",
+            "rd_owner_disconnected",
+            "official_relay_restricted",
+            "main_relay_restricted",
+        )
+
+        /**
+         * Returns true when [error] represents a transient transport/dial failure eligible for
+         * desktop auto-reconnect backoff or foreground resume retry, strictly excluding explicit
+         * permission denials, disabled/unsupported errors, and terminal official-relay restrictions.
+         */
+        internal fun isRetryableTransientError(error: HostRpcException): Boolean {
+            if (error.isOfficialRelayRestricted) {
+                if (error.dataLaneAttempts?.relay == Relay.APPROVAL_TIMEOUT ||
+                    error.dataLaneAttempts?.relay == Relay.DECLINED
+                ) {
+                    return false
+                }
+                return when (error.p2pReason) {
+                    P2pFailureReason.ICE_FAILED,
+                    P2pFailureReason.TIMEOUT,
+                    P2pFailureReason.CLOSED,
+                    -> true
+                    P2pFailureReason.SYMMETRIC_NAT,
+                    P2pFailureReason.UDP_BLOCKED,
+                    P2pFailureReason.NO_STUN,
+                    P2pFailureReason.RATE_LIMITED,
+                    P2pFailureReason.UNSUPPORTED,
+                    null,
+                    -> false
+                }
+            }
+            val code = error.code.lowercase()
+            val reason = error.reason?.lowercase()
+            return code !in NON_RETRYABLE_ERROR_CODES && (reason == null || reason !in NON_RETRYABLE_ERROR_REASONS)
+        }
+
         fun failure(error: HostRpcException): Ending = when (error.dataLaneAttempts?.relay) {
             Relay.ACCOUNT_LIMIT -> Ending.FULL
             Relay.BUSY, Relay.APPROVAL_TIMEOUT, Relay.HOST_SIGNED_OUT, Relay.FORBIDDEN,
             Relay.HOST_DISABLED, Relay.UNSUPPORTED -> Ending.OVER
             Relay.DECLINED, Relay.NODE_FAILED, Relay.NO_ROUTE, Relay.FAILED -> Ending.MISSED
-            null -> if (RemoteDesktopSessionController.isRetryableTransientError(error)) Ending.MISSED else Ending.OVER
+            null -> if (isRetryableTransientError(error)) Ending.MISSED else Ending.OVER
         }
 
         fun closed(reason: String?, dropped: Boolean, hadRoute: Boolean): Ending = when {

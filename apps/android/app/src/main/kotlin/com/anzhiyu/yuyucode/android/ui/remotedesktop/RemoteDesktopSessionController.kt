@@ -71,7 +71,6 @@ import com.anzhiyu.yuyucode.kit.remote.ClientDataLane
 import com.anzhiyu.yuyucode.kit.remote.ConnectionState
 import com.anzhiyu.yuyucode.kit.remote.HostReach
 import com.anzhiyu.yuyucode.kit.remote.DataLaneAttempts
-import com.anzhiyu.yuyucode.kit.remote.P2pFailureReason
 import com.anzhiyu.yuyucode.kit.remote.RemoteChannel
 
 /** Minimal binary viewer session boundary so [RemoteDesktopSessionController] can be unit-tested on JVM. */
@@ -1924,67 +1923,7 @@ internal class RemoteDesktopSessionController(
          */
         private const val MAP_PRIMARY_MODIFIER: Boolean = false
 
-        private val NON_RETRYABLE_ERROR_CODES = setOf(
-            "forbidden",
-            "permission_denied",
-            "unauthorized",
-            "restricted",
-            "unsupported",
-            "disabled",
-            "not_installed",
-            "invalid_params",
-            "invalid_request",
-        )
-
-        private val NON_RETRYABLE_ERROR_REASONS = setOf(
-            "forbidden",
-            "permission_denied",
-            "permission_lost",
-            "permissions_missing",
-            "unauthorized",
-            "restricted",
-            "unsupported",
-            "disabled",
-            "not_installed",
-            "kicked_by_owner",
-            "removed",
-            "other_account",
-            "remote_off",
-            "rd_owner_disconnected",
-            "official_relay_restricted",
-            "main_relay_restricted",
-        )
-
-        /**
-         * Returns true when [error] represents a transient transport/dial failure eligible for
-         * desktop auto-reconnect backoff or foreground resume retry, strictly excluding explicit
-         * permission denials, disabled/unsupported errors, and terminal official-relay restrictions.
-         */
-        internal fun isRetryableTransientError(error: HostRpcException): Boolean {
-            if (error.isOfficialRelayRestricted) {
-                if (error.dataLaneAttempts?.relay == DataLaneAttempts.Relay.APPROVAL_TIMEOUT ||
-                    error.dataLaneAttempts?.relay == DataLaneAttempts.Relay.DECLINED
-                ) {
-                    return false
-                }
-                return when (error.p2pReason) {
-                    P2pFailureReason.ICE_FAILED,
-                    P2pFailureReason.TIMEOUT,
-                    P2pFailureReason.CLOSED,
-                    -> true
-                    P2pFailureReason.SYMMETRIC_NAT,
-                    P2pFailureReason.UDP_BLOCKED,
-                    P2pFailureReason.NO_STUN,
-                    P2pFailureReason.RATE_LIMITED,
-                    P2pFailureReason.UNSUPPORTED,
-                    null,
-                    -> false
-                }
-            }
-            val code = error.code.lowercase()
-            val reason = error.reason?.lowercase()
-            return code !in NON_RETRYABLE_ERROR_CODES && (reason == null || reason !in NON_RETRYABLE_ERROR_REASONS)
-        }
+        internal fun isRetryableTransientError(error: HostRpcException) = RemoteDesktopReconnect.isRetryableTransientError(error)
     }
 }
 
