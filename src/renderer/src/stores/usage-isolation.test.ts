@@ -345,6 +345,64 @@ describe('usage changes across computers', () => {
     expect(useUsageStore.getState().tile?.todayTokens).toBe(71)
   })
 
+  it.each([
+    [false, false],
+    [true, false],
+    [false, true],
+    [true, true],
+  ])(
+    'retries missing tile answers after filtering (all failed: %s, cached: %s)',
+    async (all, cached) => {
+      used.set(null, [{ at: Date.now(), agentId: 'codex', tokens: 10 }])
+      used.set('remote', [{ at: Date.now(), agentId: 'codex', tokens: 71 }])
+      const answerNow = hostAt.getMockImplementation()!
+      let fail = true
+      hostAt.mockImplementation((...args) => {
+        if (
+          args[1] === 'usage.summary' &&
+          args[2].dayStarts.length === 31 &&
+          !args[2].project &&
+          !args[2].model &&
+          fail &&
+          (all || args[0] === 'remote')
+        ) {
+          return Promise.reject(new Error('summary busy'))
+        }
+        return answerNow(...args)
+      })
+      if (cached) {
+        // A prior online reading must not stand in for this attempt.
+        setUsageFilters({ scope: 'kettu' })
+        await vi.advanceTimersByTimeAsync(0)
+        expect(useUsageStore.getState().tile?.todayTokens).toBe(81)
+        setUsageFilters({ scope: 'computer' })
+        await vi.advanceTimersByTimeAsync(0)
+      }
+      setUsageFilters({ scope: 'kettu', project: '/work' })
+      await vi.advanceTimersByTimeAsync(0)
+      const state = useUsageStore.getState()
+      expect(state.page?.missing).toEqual([])
+      expect(state.tile?.todayTokens).toBe(all ? undefined : 10)
+      expect(state.tileMissing).toEqual(all ? [null, 'remote'] : ['remote'])
+      used.set('remote', [{ at: Date.now(), agentId: 'codex', tokens: 83 }])
+      hostAt.mockClear()
+      fail = false
+      if (all) await loadUsagePage()
+      else setUsageFilters({ project: null, model: MODEL })
+      await vi.advanceTimersByTimeAsync(0)
+      const retries = hostAt.mock.calls.filter(
+        ([, method, params]) =>
+          method === 'usage.summary' &&
+          params.dayStarts.length === 31 &&
+          !params.project &&
+          !params.model,
+      )
+      expect(retries.map(([id]) => id)).toEqual(all ? [null, 'remote'] : ['remote'])
+      expect(useUsageStore.getState().tile?.todayTokens).toBe(93)
+      expect(useUsageStore.getState().tileMissing).toEqual([])
+    },
+  )
+
   it('retries a cancelled tile refresh under the new range', async () => {
     setUsageFilters({ project: '/work' })
     await vi.advanceTimersByTimeAsync(0)

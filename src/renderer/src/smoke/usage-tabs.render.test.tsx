@@ -107,6 +107,32 @@ function studio(state: 'online' | 'offline' | 'connecting') {
   useHostsStore.setState({ status: { ...status, hosts: [{ ...host, connection }] } })
 }
 
+it('shows a dash and offers retry when the filtered page has no tile replies', () => {
+  seedStores()
+  applyLanguage('zh-CN')
+  const saved = useUsageStore.getState()
+  const { filters, page } = reading()
+  filters.project = '/work'
+  try {
+    useUsageStore.setState({
+      view: 'usage',
+      filters,
+      page,
+      preview: null,
+      tile: null,
+      tileMissing: [null, 'studio'],
+    })
+    const { container } = render(<UsagePage />)
+    expect(container.querySelector('.k-u-tile__num > span')?.textContent).toBe('—')
+    const notice = container.querySelector('.k-u-missing')
+    expect(notice?.textContent).toContain('Studio')
+    expect(notice?.querySelector('button')?.textContent).toBe(i18n.t('usage:error.retry'))
+  } finally {
+    cleanup()
+    useUsageStore.setState(saved, true)
+  }
+})
+
 it.each(['missing', 'failed', 'complete'])(
   'shows first use only after a complete empty read of all computers (%s)',
   (result) => {

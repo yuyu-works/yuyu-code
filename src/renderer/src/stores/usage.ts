@@ -603,8 +603,9 @@ const keptPages = new UsagePages()
 // Limiting this by a fixed number of readings could evict members of the current selection.
 interface TileReading {
   today: number
-  days: UsageSummary['days']
-  stale: boolean
+  days: UsageSummary['days'] | null
+  /** A retained page or offline reading stays visible until confirmed. A failed standalone tile does not. */
+  state: 'current' | 'retained' | 'failed'
 }
 const keptTiles = new Map<string, TileReading>()
 
@@ -639,6 +640,7 @@ function noteTiles(
   today: number,
   answers: HostSummaries['summaries'],
   starts: number[],
+  standalone = false,
 ): void {
   const offset = starts.indexOf(addDays(today, 1 - TILE_SPARK_DAYS))
   if (offset < 0) return
@@ -646,15 +648,19 @@ function noteTiles(
     const answer = answers.get(host)
     const kept = tileReading(host, scope, today)
     const online = reachable(host)
-    if (!answer || (!online && kept)) {
-      if (kept) kept.stale = true
+    if (!answer) {
+      if (!standalone && kept?.days) kept.state = 'retained'
+      else if (kept?.state !== 'retained') {
+        keptTiles.set(tileKey(host, scope), { today, days: kept?.days ?? null, state: 'failed' })
+      }
       continue
     }
+    if (!online && kept) continue
     // Day indexes on the wire belong to that query. Rebase them on the tile's dates.
     const days = answer.days
       .filter((row) => row.day >= offset && row.day < offset + TILE_SPARK_DAYS)
       .map((row) => ({ ...row, day: row.day - offset }))
-    keptTiles.set(tileKey(host, scope), { today, days, stale: !online })
+    keptTiles.set(tileKey(host, scope), { today, days, state: online ? 'current' : 'retained' })
   }
 }
 
@@ -669,8 +675,8 @@ function tileOf(
   let read = 0
   for (const host of hosts) {
     const kept = tileReading(host, scope, today)
-    if (!reachable(host) || kept?.stale) tileMissing.push(host)
-    if (!kept) continue
+    if (!reachable(host) || (kept && kept.state !== 'current')) tileMissing.push(host)
+    if (!kept?.days || kept.state === 'failed') continue
     days.push(...kept.days)
     read++
   }
@@ -813,7 +819,7 @@ async function loadUsageTile(
     ).catch(() => [])
     const hosts = usageHosts()
     if (id !== tileRequest || usageKey(hosts) !== key) return
-    noteTiles(targets, page.filters.scope, today, new Map(summaries), starts)
+    noteTiles(targets, page.filters.scope, today, new Map(summaries), starts, true)
     useUsageStore.setState(tileOf(hosts, page.filters.scope, today))
   } finally {
     done()
@@ -1017,10 +1023,7 @@ export async function loadUsagePage(kind: UsageReadKind = 'manual'): Promise<voi
       const needed =
         startedDirty > tileEpoch
           ? targets
-          : targets.filter((host) => {
-              const kept = tileReading(host, filters.scope, today)
-              return !kept || kept.stale
-            })
+          : targets.filter((host) => tileReading(host, filters.scope, today)?.state !== 'current')
       if (needed.length) void loadUsageTile(next, needed, kind)
     }
     warmRanges()
@@ -1594,7 +1597,7 @@ export function followUsageHosts(): () => void {
           keptPages.invalidate(id)
           for (const scope of ['computer', 'kettu'] as const) {
             const kept = keptTiles.get(tileKey(id, scope))
-            if (kept) kept.stale = true
+            if (kept?.days) kept.state = 'retained'
           }
         }
       }
