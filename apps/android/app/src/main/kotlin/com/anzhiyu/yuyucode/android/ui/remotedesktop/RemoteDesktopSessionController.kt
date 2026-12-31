@@ -162,6 +162,7 @@ internal class RemoteDesktopSessionController(
     decoderExecutor: DecoderExecutor? = null,
     codecFactory: VideoCodecFactory = AndroidMediaCodecFactory,
     private val sound: RemoteDesktopSound? = null,
+    val place: RemoteDesktopReturn = RemoteDesktopReturn(),
     private val newTrace: (Boolean) -> RdDesktopTrace? = { null },
 ) {
     private val postToMain: (() -> Unit) -> Unit = mainExecutor ?: run {
@@ -169,8 +170,7 @@ internal class RemoteDesktopSessionController(
         val runner: (() -> Unit) -> Unit = { block -> handler.post(block) }
         runner
     }
-    val place = RemoteDesktopReturn()
-    private val _uiState = MutableStateFlow(RemoteDesktopSessionUiState())
+    private val _uiState = MutableStateFlow(RemoteDesktopSessionUiState(quality = place.quality))
     val uiState: StateFlow<RemoteDesktopSessionUiState> = _uiState.asStateFlow()
 
     private var preferredCodec: RemoteDesktopCodec = RemoteDesktopCodec.H264
@@ -546,6 +546,7 @@ internal class RemoteDesktopSessionController(
     /** A pause or handoff may already have released the screen's button. */
     fun sendScreenInput(event: RemoteDesktopInputEvent) {
         if (event.isRelease() && !held.contains(event)) return
+        if (!event.isRelease()) place.follow = true
         sendInput(event)
     }
 
@@ -621,8 +622,7 @@ internal class RemoteDesktopSessionController(
 
     private fun updateDisplays(displays: List<RemoteDesktopDisplay>, reported: Int, known: Boolean = true) {
         val before = _uiState.value
-        val activeIndex = place.resolve(displays, reported, known)
-        val correct = place.correct(activeIndex, reported)
+        val (activeIndex, correct) = place.resolve(displays, reported, known)
         if (known && before.activeDisplay != null && displays.isEmpty()) captures.interrupted()
         if (correct || before.viewerId != null && before.changesDisplay(displays, activeIndex)) {
             beginDisplaySwitch(activeIndex, displays, immediate = true)
@@ -665,7 +665,7 @@ internal class RemoteDesktopSessionController(
         if (stopped) return
         val previousDisplayIndex = _uiState.value.activeDisplayIndex
         if (displayIndex == previousDisplayIndex) return
-        place.select(displayIndex)
+        place.manual = displayIndex
         beginDisplaySwitch(displayIndex)
         requestDisplay(displayIndex, previousDisplayIndex)
     }
@@ -836,6 +836,7 @@ internal class RemoteDesktopSessionController(
     /** Stops the session permanently, closes remote viewer/Data Lane, and releases the MediaCodec decoder. */
     fun closeAndRelease() {
         if (stopped) return
+        place.leave(_uiState.value.quality)
         stopped = true
         changes?.cancel()
         clearLifecycleAndReconnectState()
@@ -1235,7 +1236,7 @@ internal class RemoteDesktopSessionController(
             )
         }
 
-        if ((place.waiting && packet.kind != RemoteDesktopFrameKind.CONFIG) || !_uiState.value.acceptsFrame(packet.displayIndex) ||
+        if ((place.probe != null && packet.kind != RemoteDesktopFrameKind.CONFIG) || !_uiState.value.acceptsFrame(packet.displayIndex) ||
             !captures.accepts(packet.kind, packet.timestampUs.toLong())
         ) return
 

@@ -31,6 +31,8 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopQuality
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopPhoneClipboard
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopRouteKind
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopVideoPacket
+import com.anzhiyu.yuyucode.kit.model.TrackpadViewportArea
+import com.anzhiyu.yuyucode.kit.model.TrackpadViewportState
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopViewerToHostControl
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -392,6 +394,8 @@ class RemoteDesktopPictureTest {
                 ready()
                 frame(2)
                 assertEquals(20, controller.place.shown?.id)
+                val zoom = TrackpadViewportState(zoom = 3f, panX = 0.65f, panY = 0.72f)
+                controller.place.viewport.value = zoom
                 controller.selectDisplay(1)
                 runCurrent()
                 selected.clear()
@@ -409,6 +413,9 @@ class RemoteDesktopPictureTest {
                 assertEquals(20, controller.place.shown?.id)
                 frame(expected)
                 assertTrue(controller.uiState.value.canControl)
+                controller.place.layout(DesktopKeyboardPlacement(0f, false, false), TrackpadViewportArea(), true)
+                val same = list.count { it.id == side.id } == 1
+                assertEquals(if (same) zoom else zoom.resetZoom(), controller.place.viewport.value)
                 assertEquals(expected, controller.place.shown?.index)
             } finally {
                 h.tearDown()

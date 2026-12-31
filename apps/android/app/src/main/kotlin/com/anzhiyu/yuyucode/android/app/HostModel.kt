@@ -1232,6 +1232,7 @@ class HostModel(
     }
 
     val id: String = knownHost.id
+    internal val desktopPairing = Any() // A new HostModel replaces this token on re-pair, even with the same ID.
     /** Test-only override for [AppModel.fileEditorDrafts] when [app] is null. */
     internal var fileEditorDraftsOverride: FileEditorDraftStore? = null
     /** 按 HostUiState 引用精确命中的单槽首页树与项目派生缓存，供首页、顶栏与弹窗共享复用。 */

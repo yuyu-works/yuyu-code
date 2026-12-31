@@ -209,7 +209,10 @@ fun RemoteDesktopScreen(
     var panelOpen by remember(host.id) { mutableStateOf(false) }
     var keyboardOpen by remember(host.id) { mutableStateOf(false) }
 
-    var viewport by remember(host.id) { mutableStateOf(TrackpadViewportState()) }
+    val account by app.account.status.collectAsState()
+    val owner = DesktopOwner(account.accountOrNull?.profile?.id, host.desktopPairing, host.id)
+    val place = remember(owner) { RemoteDesktopReturn(owner) }
+    var viewport by place.viewport
     var mouseOnPicture by remember(host.id) { mutableStateOf(false) }
     var isLocalDragging by remember(host.id) { mutableStateOf(false) }
     var lastTouchEndMs by remember(host.id) { mutableLongStateOf(0L) }
@@ -218,10 +221,11 @@ fun RemoteDesktopScreen(
     var soundSelected by remember(host.id) { mutableStateOf<Boolean?>(null) }
     val sound = rememberDesktopSound(host.id, prefs, { app.showToast(it) }) { soundSelected = it }
     val confirmNode = rememberRelayConsent(host.id)
-    val controller = remember(host.id) {
+    val controller = remember(place) {
         RemoteDesktopSessionController(
             host = host,
             scope = scope,
+            place = place,
             onRemoteCursorUpdate = { cursor ->
                 // What the computer says while a finger moves the pointer, and just after, is where it was.
                 val echo = SystemClock.uptimeMillis() - lastTouchEndMs < CURSOR_ECHO_MS
@@ -229,7 +233,7 @@ fun RemoteDesktopScreen(
                     viewport = viewport.withRemoteCursor(
                         x = cursor.x.toFloat(),
                         y = cursor.y.toFloat(),
-                        edgeFollow = touchMode == RemoteDesktopTouchMode.TRACKPAD,
+                        edgeFollow = place.follow && touchMode == RemoteDesktopTouchMode.TRACKPAD,
                     )
                 }
             },
@@ -247,7 +251,7 @@ fun RemoteDesktopScreen(
     WatchDesktopSound(sound, app.lock, controller.clipboardAccess)
     controller.clipboardAccess.WatchFocus(view)
     val session by controller.uiState.collectAsState()
-    val zoomed by remember(host.id) { derivedStateOf { viewport.zoom > ZOOMED } }
+    val zoomed by remember(place) { derivedStateOf { viewport.zoom > ZOOMED } }
 
     val localTouchLocked = controller.clipboardAccess.viewOnly
     val canControl = session.canControl && !localTouchLocked
@@ -447,10 +451,10 @@ fun RemoteDesktopScreen(
             )
         }
         // These change far less often than what they come from, which does with every motion.
-        val toolbarOnPicture by remember(host.id, layout) {
+        val toolbarOnPicture by remember(place, layout) {
             derivedStateOf { layout.toolbarCovers(viewport.drawn(layout.picture)) }
         }
-        val floatingKeys by remember(host.id, layout) {
+        val floatingKeys by remember(place, layout) {
             derivedStateOf { layout.floating(viewport.drawn(layout.picture)) }
         }
         // What the toolbar takes from the right, or else from the bottom.
@@ -468,7 +472,9 @@ fun RemoteDesktopScreen(
             )
         }
         SideEffect {
-            viewport = keyboard.applyBounds(viewport, layout.viewportArea, touchMode == RemoteDesktopTouchMode.TRACKPAD)
+            if (session.hasCurrentPicture && fittedRect.width > 0 && fittedRect.height > 0) {
+                place.layout(keyboard, layout.viewportArea, touchMode == RemoteDesktopTouchMode.TRACKPAD)
+            }
         }
         val shift = keyboard.shift
         val videoRect = fittedRect.copy(top = fittedRect.top - shift)
@@ -633,7 +639,6 @@ fun RemoteDesktopScreen(
 
             val region by app.regionSnapshot.collectAsState()
             val settings by app.state.collectAsState()
-            val account by app.account.status.collectAsState()
             val nodes = if ((panelOpen || session.previousNode != null) &&
                 account is AccountStatus.SignedIn && !settings.localMode && settings.relayEnabled &&
                 !settings.officialNodesOnly && controller.allowsNodes()
@@ -742,7 +747,7 @@ fun RemoteDesktopScreen(
                         panelOpen = false
                         voice.startOrAsk(context)
                     },
-                    onFitScreen = { viewport = viewport.resetZoom() },
+                    onFitScreen = place::fit,
                     onSelectNode = { id ->
                         panelOpen = false
                         val regions = app.regions
@@ -759,7 +764,6 @@ fun RemoteDesktopScreen(
                     onSelectDisplay = { index ->
                         panelOpen = false
                         controller.selectDisplay(index)
-                        viewport = viewport.resetZoom()
                     },
                     onTouchMode = { mode ->
                         if (mode != touchMode) haptics.segmentTick()
