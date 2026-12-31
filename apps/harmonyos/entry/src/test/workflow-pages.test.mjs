@@ -772,7 +772,8 @@ function validWorkflowRaw(overrides = {}) {
 }
 
 function openMarketplaceBrokenWorkflow(options = {}) {
-  const { store } = openApp(new Map());
+  const accountSession = { state: { status: 'signedOut' }, sessionGeneration: 1 };
+  const { store } = openApp(new Map(), { accountSession });
   const version = Object.hasOwn(options, 'hostVersion') ? options.hostVersion : '0.2.17';
   store.hosts = [{ ...store.hosts[0], version }];
   const client = store.clients.get('h1');
@@ -790,6 +791,7 @@ function openMarketplaceBrokenWorkflow(options = {}) {
   client.call = async (req, _, current, mode) => {
     if (req.method === 'workflows.read') {
       reads.push({ req, current, mode });
+      if (reads.length === 2) options.onVerify?.();
       if (nextReadError) throw nextReadError;
       return client.wire.receive({ type: 'response', id: req.id, result: { entry: nextReadRaw, text: 'broken: [' } });
     }
@@ -832,7 +834,7 @@ function openMarketplaceBrokenWorkflow(options = {}) {
   assert.deepEqual(opened, [['h1', initialRaw.id]]);
 
   const { WorkflowDetailPage } = load('pages/WorkflowDetailPage.ets', {
-    ...parts, ...marketStrings, friendlyErrorWords, HostCallError,
+    ...parts, ...marketStrings, friendlyErrorWords, HostCallError, accountSession,
   });
   const page = Object.assign(new WorkflowDetailPage.struct(), {
     hostId: opened[0][0],
@@ -844,7 +846,7 @@ function openMarketplaceBrokenWorkflow(options = {}) {
   });
   const buttons = label => controls(page).filter(c => c.label === label);
   return {
-    store, client, page, reads, removes, refreshes, toasts, buttons,
+    store, client, page, reads, removes, refreshes, toasts, buttons, accountSession,
     backed: () => backed,
     setNextReadRaw: value => { nextReadRaw = value; },
     setNextReadError: error => { nextReadError = error; },
@@ -1052,4 +1054,127 @@ test('a receipt for the previous computer cannot close or refresh the current pa
     assert.equal(app.refreshes.length, 0);
     assert.equal(app.reads.length, 2);
   }
+});
+
+function showSurvivingCopy(app) {
+  app.setNextReadRaw(validWorkflowRaw());
+  app.store.setWorkflowList('h1', [{ ...validWorkflowRaw(), hostId: 'h1' }], []);
+  app.page.onStoreChanged();
+}
+
+function leaveForeground(app) {
+  app.store.foreground = false;
+  app.page.hostForeground = false;
+  app.page.onForegroundChanged();
+}
+
+async function removeFromDetail(remove) {
+  const app = openMarketplaceBrokenWorkflow({ hostVersion: '0.2.20', remove: () => remove(app) });
+  await app.page.loadFile();
+  app.buttons('Remove')[0].press();
+  app.buttons('Remove').at(-1).press();
+  await settle();
+  assert.deepEqual(app.removes.map(item => item.req.method), ['workflows.removeBroken']);
+  return app;
+}
+
+test('background receipts wait for the original workflow page and are consumed exactly once', async () => {
+  for (const remaining of [true, false]) {
+    const app = await removeFromDetail(app => {
+      leaveForeground(app);
+      if (remaining) showSurvivingCopy(app);
+      return { remaining };
+    });
+    assert.equal(app.backed(), 0);
+    assert.equal(app.reads.length, 2);
+    assert.equal(app.refreshes.length, 0);
+    app.page.hostForeground = true;
+    app.page.onForegroundChanged();
+    assert.equal(app.refreshes.length, 0);
+    app.store.foreground = true;
+    app.page.onStoreChanged();
+    app.page.onForegroundChanged();
+    await settle();
+    assert.equal(app.refreshes.length, 1);
+    assert.equal(app.removes.length, 1);
+    assert.equal(app.backed(), remaining ? 0 : 1);
+    assert.equal(app.reads.length, remaining ? 3 : 2);
+    if (remaining) {
+      assert.equal(app.page.wfFile.entry.workflow?.name, 'Draft');
+      assert.doesNotMatch(textOn(app.page), /Missing step name/);
+    }
+  }
+});
+
+test('a deferred receipt expires on account, pairing, route or page changes', async () => {
+  for (const change of ['account', 'pairing', 'workflow', 'computer', 'closed']) {
+    const app = await removeFromDetail(app => {
+      leaveForeground(app);
+      return { remaining: false };
+    });
+    if (change === 'account') app.accountSession.sessionGeneration++;
+    if (change === 'pairing') app.store.hostPairingKey = () => 'replacement';
+    if (change === 'workflow') app.page.workflowId = 'other';
+    if (change === 'computer') app.page.hostId = 'h2';
+    if (change === 'closed') app.page.aboutToDisappear();
+    app.store.foreground = true;
+    app.page.hostForeground = true;
+    app.page.onForegroundChanged();
+    app.page.onStoreChanged();
+    await settle();
+    assert.equal(app.backed(), 0, change);
+    assert.equal(app.refreshes.length, 0, change);
+    assert.equal(app.reads.length, 2, change);
+  }
+});
+
+test('a working copy before or after a lost reply or conflict replaces the broken detail without replay', async () => {
+  for (const first of [true, false]) {
+    for (const error of [new Error('Lost reply'), new HostCallError('conflict', 'Changed')]) {
+      const app = await removeFromDetail(app => {
+        if (first) showSurvivingCopy(app);
+        throw error;
+      });
+      if (!first) showSurvivingCopy(app);
+      await settle();
+      assert.equal(app.page.confirmRemove, false);
+      assert.equal(app.page.wfFile.entry.workflow?.name, 'Draft');
+      assert.equal(app.page.wfFile.entry.file, validWorkflowRaw().file);
+      assert.doesNotMatch(textOn(app.page), /Missing step name|Removal not confirmed|file has changed/);
+      assert.equal(app.reads.length, 3);
+      assert.equal(app.removes.length, 1);
+      assert.equal(app.backed(), 0);
+    }
+  }
+});
+
+test('a repair in the list dismisses an open broken confirmation and reloads the file', async () => {
+  const app = openMarketplaceBrokenWorkflow({ hostVersion: '0.2.20' });
+  await app.page.loadFile();
+  app.buttons('Remove')[0].press();
+  const stale = app.buttons('Remove').at(-1);
+  showSurvivingCopy(app);
+  await settle();
+  stale.press();
+  await settle();
+  assert.equal(app.page.confirmRemove, false);
+  assert.equal(app.page.wfFile.entry.workflow?.name, 'Draft');
+  assert.equal(app.reads.length, 2);
+  assert.equal(app.removes.length, 0);
+});
+
+test('leaving the foreground during verification still cancels a write before dispatch', async () => {
+  const app = openMarketplaceBrokenWorkflow({ hostVersion: '0.2.20', onVerify: () => leaveForeground(app) });
+  await app.page.loadFile();
+  app.buttons('Remove')[0].press();
+  app.buttons('Remove').at(-1).press();
+  await settle();
+  app.store.foreground = true;
+  app.page.hostForeground = true;
+  app.page.onForegroundChanged();
+  await settle();
+  assert.equal(app.reads.length, 2);
+  assert.equal(app.removes.length, 0);
+  assert.equal(app.backed(), 0);
+  assert.equal(app.page.removing, false);
 });

@@ -38,6 +38,7 @@ import type {
   WorkflowVersionDiff,
 } from '@yuyu/kit';
 import { HOST_FOREGROUND_KEY } from '../entryability/EntryAbility';
+import { accountSession } from '../state/AccountState';
 import type { AppStore } from '../state/AppStore';
 import { friendlyErrorWords } from '../state/ErrorWords';
 import { HostCallError, ownAnswers } from '../state/HostSessions';
@@ -77,7 +78,7 @@ import {
   workflowVersionStepCountsText,
   workflowVersionStepReviewLines,
 } from '../yuyu/YuyuWorkflowText';
-import type { BrokenWorkflowTarget } from '../yuyu/YuyuWorkflowText';
+import type { BrokenWorkflowRemovalResult, BrokenWorkflowTarget } from '../yuyu/YuyuWorkflowText';
 import { ANSWER_WAIT_OPACITY } from '../components/AnswerSwitch';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { StepPickSheet } from '../components/StepPickSheet';
@@ -127,7 +128,8 @@ export struct WorkflowDetailPage {
   private loadSeq: number = 0;
   private loadInFlight: boolean = false;
   private removeGuard?: () => boolean;
-  private removeOwner?: () => boolean;
+  private brokenOwner?: () => boolean;
+  private pendingRemoval?: () => void;
   private pendingBrokenTarget?: BrokenWorkflowTarget;
 
   aboutToAppear(): void {
@@ -138,15 +140,18 @@ export struct WorkflowDetailPage {
   aboutToDisappear(): void {
     this.closed = true;
     this.pause.dispose();
+    this.pendingRemoval = undefined;
     this.cancelRemove();
   }
 
   onForegroundChanged(): void {
     this.pause.setActive(this.hostForeground);
+    this.reconcileBrokenFile();
   }
 
   onStoreChanged(): void {
     this.checkRemoveTarget();
+    this.reconcileBrokenFile();
     if (this.showFileModal && this.modalMode === 'version' && !this.loadingFile && !this.approving) {
       const livePending = this.store.workflowFor(this.hostId, this.workflowId)?.pending;
       if (livePending !== undefined && this.expectedPendingHash.length > 0 && livePending.hash !== this.expectedPendingHash) {
@@ -196,6 +201,7 @@ export struct WorkflowDetailPage {
       if (this.closed || seq !== this.loadSeq) return;
       if (file !== undefined) {
         this.wfFile = file;
+        this.brokenOwner = isBrokenWorkflowEntry(file.entry) ? this.fileOwner(file.entry) : undefined;
         if (this.showFileModal && this.modalMode === 'version') {
           const nextHash = file.pending?.hash ?? '';
           const hashChanged = nextHash.length > 0 &&
@@ -417,7 +423,6 @@ export struct WorkflowDetailPage {
 
   private cancelRemove(): void {
     this.removeGuard = undefined;
-    this.removeOwner = undefined;
     this.pendingBrokenTarget = undefined;
     this.confirmRemove = false;
   }
@@ -426,6 +431,39 @@ export struct WorkflowDetailPage {
     if (this.confirmRemove && this.removeGuard !== undefined && !this.removeGuard()) {
       this.cancelRemove();
     }
+  }
+
+  // A reply can outlive the sending connection and a short trip to the background.
+  private fileOwner(entry: WorkflowEntry): () => boolean {
+    const host = entry.hostId;
+    const id = entry.id;
+    const scope = this.store.hostViewScope;
+    const account = accountSession.sessionGeneration;
+    const pairing = this.store.hostPairingKey(host);
+    return (): boolean => !this.closed && this.hostId === host && this.workflowId === id &&
+      this.store.hostViewScope === scope && accountSession.sessionGeneration === account &&
+      this.store.hostById(host) !== undefined && this.store.hostPairingKey(host) === pairing;
+  }
+
+  private reconcileBrokenFile(): void {
+    if (this.closed || !this.hostForeground || !this.store.inForeground) return;
+    const pending = this.pendingRemoval;
+    if (pending !== undefined) {
+      this.pendingRemoval = undefined;
+      this.removing = false;
+      pending();
+      return;
+    }
+    if (!this.removing) this.reloadSurvivingCopy();
+  }
+
+  private reloadSurvivingCopy(): boolean {
+    if (this.loadingFile || !this.brokenOwner?.() || !isBrokenWorkflowEntry(this.wfFile?.entry) ||
+      this.store.workflowFor(this.hostId, this.workflowId)?.workflow === undefined) return false;
+    this.cancelRemove();
+    this.wfFile = undefined;
+    void this.loadFile();
+    return true;
   }
 
   private openRemoveConfirm(): void {
@@ -439,18 +477,15 @@ export struct WorkflowDetailPage {
     const target = brokenWorkflowTargetFromEntry(e);
     if (target === undefined) return;
     const host = this.hostId;
-    const pairing = this.store.hostPairingKey(host);
+    const owner = this.brokenOwner ?? this.fileOwner(e);
     let guard: () => boolean;
     try {
       guard = this.store.hostWriteGuard(host);
     } catch {
       return;
     }
-    // A successful write can replace the list entry before the reply arrives.
-    const owner = (): boolean => !this.closed && this.hostId === host && this.workflowId === target.id &&
-      guard() && this.store.hostPairingKey(host) === pairing;
-    this.removeOwner = owner;
-    this.removeGuard = (): boolean => owner() && this.entry() === e && this.canRemove();
+    this.brokenOwner = owner;
+    this.removeGuard = (): boolean => owner() && guard() && this.entry() === e && this.canRemove();
     if (!this.removeGuard()) {
       this.cancelRemove();
       return;
@@ -621,6 +656,31 @@ export struct WorkflowDetailPage {
     }
   }
 
+  private applyRemoval(result: BrokenWorkflowRemovalResult): void {
+    if (result.outcome === 'removed') {
+      this.brokenOwner = undefined;
+      this.onBack();
+    } else if (result.outcome === 'remaining') {
+      this.wfFile = undefined;
+      void this.loadFile();
+    } else if (this.reloadSurvivingCopy()) {
+      return;
+    } else if (result.outcome === 'changed') {
+      if (result.latestFile !== undefined) {
+        this.wfFile = result.latestFile;
+        this.yamlTab = this.hasApprovedDiff() ? 'changes' : 'full';
+      }
+      const message = brokenWorkflowChangedText(this.lang);
+      this.errorText = message;
+      this.store.showToast(message, '', undefined, 'alert');
+    } else if (result.outcome === 'unsupported') {
+      this.removeUnsupported = true;
+      this.errorText = brokenWorkflowOnComputerText(this.lang);
+    } else if (result.outcome === 'failed') {
+      this.errorText = brokenWorkflowRemoveUnconfirmedText(this.lang);
+    }
+  }
+
   private async handleRemove(): Promise<void> {
     const e = this.entry();
     if (!this.confirmRemove || e === undefined || this.removing || !this.canRemove()) {
@@ -629,7 +689,7 @@ export struct WorkflowDetailPage {
     }
     if (this.pendingBrokenTarget !== undefined || isBrokenWorkflowEntry(e)) {
       const current = this.removeGuard;
-      const owner = this.removeOwner;
+      const owner = this.brokenOwner;
       const target = this.pendingBrokenTarget;
       if (!owner || !current || !target || !current()) {
         this.cancelRemove();
@@ -638,38 +698,27 @@ export struct WorkflowDetailPage {
       this.confirmRemove = false;
       this.removing = true;
       this.errorText = '';
+      let refresh = false;
+      let result: BrokenWorkflowRemovalResult;
       try {
-        const result = await removeBrokenWorkflowFile(
+        result = await removeBrokenWorkflowFile(
           () => this.store.requireHostClient(this.hostId),
           target,
           current,
           (): string | undefined => this.store.hostById(this.hostId)?.version,
-          (): void => { if (owner()) void this.store.refreshWorkflows(target.hostId); },
+          (): void => { refresh = true; },
         );
-        if (!owner()) return;
-        if (result.outcome === 'removed') {
-          this.onBack();
-        } else if (result.outcome === 'remaining') {
-          this.wfFile = undefined;
-          await this.loadFile();
-        } else if (result.outcome === 'changed') {
-          if (result.latestFile !== undefined) {
-            this.wfFile = result.latestFile;
-            this.yamlTab = this.hasApprovedDiff() ? 'changes' : 'full';
-          }
-          const message = brokenWorkflowChangedText(this.lang);
-          this.errorText = message;
-          this.store.showToast(message, '', undefined, 'alert');
-        } else if (result.outcome === 'unsupported') {
-          this.removeUnsupported = true;
-          this.errorText = brokenWorkflowOnComputerText(this.lang);
-        } else if (result.outcome === 'failed') {
-          this.errorText = brokenWorkflowRemoveUnconfirmedText(this.lang);
-        }
-      } finally {
-        this.cancelRemove();
-        this.removing = false;
+      } catch {
+        result = { outcome: 'failed' };
       }
+      this.cancelRemove();
+      if (this.closed) return;
+      this.pendingRemoval = (): void => {
+        if (!owner()) return;
+        if (refresh) void this.store.refreshWorkflows(target.hostId);
+        this.applyRemoval(result);
+      };
+      this.reconcileBrokenFile();
       return;
     }
     this.removing = true;
