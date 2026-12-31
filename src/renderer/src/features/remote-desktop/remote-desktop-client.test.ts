@@ -2452,6 +2452,8 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       await send(101)
       expect(drawFrame).toHaveBeenCalledOnce()
       expect(t.snapshot()).toMatchObject({ locked: 'pictured', hasFirstFrame: true })
+      await send(70)
+      expect(drawFrame).toHaveBeenCalledOnce()
       sendRemoteDesktopInput('pointer', click)
       expect(t.inputs()).toEqual([click])
     },

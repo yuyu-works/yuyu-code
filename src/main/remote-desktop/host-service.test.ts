@@ -57,7 +57,8 @@ import { remoteDesktopClosedFor } from '@shared/remote-desktop-comeback'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { DataLaneRouter } from '../../remote-host/data-lane'
 import { bridgeRemoteDesktopDataLane } from '../../remote-host/device-remote-desktop'
-import { MEDIA_CHANNEL } from '../../remote-host/rd-media/line'
+import { MEDIA_CHANNEL, systemClock } from '../../remote-host/rd-media/line'
+import { MediaHost } from '../../remote-host/rd-media/host'
 import { ViewerClipboard, type ClipboardNotice } from '@shared/remote-desktop-viewer-clipboard'
 import { clock, path, signals } from '../../remote-host/rd-media/testing'
 import { HostViewer, type ViewerLane } from '../../remote-host/rd-viewer-lane'
@@ -8507,6 +8508,99 @@ describe('media controls on the video port', () => {
       expect(count()).toBe(before)
     } finally {
       vi.useRealTimers()
+    }
+  })
+
+  it('uses real media acknowledgements to resume a static display on the first new key', async () => {
+    const { service, handle, video, control, send } = await start(
+      true,
+      true,
+      'direct',
+      undefined,
+      true,
+    )
+    const { peers, link } = path(systemClock)
+    link.loss = 0
+    const connection = { peers, stun: [] }
+    const stream = signals()
+    const channel = signals()
+    channel.host.onData((data) => control.receive({ type: 'lane.data', data }))
+    const lane: ViewerLane = {
+      routeKind: 'lan-direct',
+      closed: false,
+      answers: async () => true,
+      welcome: { features: ['remote-desktop-media'] },
+      openStream: async (target) =>
+        (target.kind === 'plugin' && target.channel === MEDIA_CHANNEL ? stream : channel)
+          .viewer as unknown as MuxStream,
+    }
+    const media = new MediaHost({
+      writeVideo: vi.fn(),
+      target: () => video.receive(rate),
+      requestKey: vi.fn(),
+    })
+    const seen: number[] = []
+    const viewer = new HostViewer(
+      'rd_media',
+      lane,
+      {
+        control: vi.fn(),
+        warn: vi.fn(),
+        closed: vi.fn(),
+        packet({ kind, seq }) {
+          if (kind === 'config') return
+          seen.push(seq)
+          viewer.write({ type: 'video.ack', seq })
+          viewer.write({ type: 'video.ack', seq, decodeMs: 3 })
+        },
+      },
+      connection,
+    )
+    let offset = 0
+    const deliver = (seq: number) => {
+      handle.emitVideo(picture('config', seq - 1))
+      handle.emitVideo(picture('key', seq))
+      for (const msg of video.sent.slice(offset)) {
+        if (msg.type === 'lane.discardPictures') media.discardPictures()
+        if (msg.type === 'lane.data') media.video(msg.data)
+      }
+      offset = video.sent.length
+    }
+    const click = () => {
+      send({ type: 'input', event: { kind: 'key', code: 'Enter', action: 'press' } })
+      return handle.sentControls.filter((m) => m.type === 'input').length
+    }
+    const restart = (seq: number) => {
+      handle.emitControl({ type: 'capture.paused', reason: 'interrupted' })
+      handle.emitControl({ type: 'capture.resumed', seq, locked: false })
+    }
+    vi.useFakeTimers()
+    try {
+      await viewer.openControl({ mode: 'control' }, viewer.signal)
+      media.connect(stream.host, connection)
+      void viewer.openMedia(vi.fn())
+      await vi.advanceTimersByTimeAsync(150)
+      for (const seq of [2, 4, 6, 8]) {
+        if (seq === 6) {
+          send({ type: 'session.setMode', mode: 'view' })
+          await vi.advanceTimersByTimeAsync(0)
+          send({ type: 'session.setMode', mode: 'control' })
+        } else if (seq === 8) {
+          send({ type: 'video.pause', paused: true })
+          send({ type: 'video.pause', paused: false })
+        } else restart(seq)
+        await vi.advanceTimersByTimeAsync(0)
+        expect(click()).toBe(seen.length)
+        deliver(seq)
+        await vi.advanceTimersByTimeAsync(120)
+        expect(seen.at(-1)).toBe(seq)
+        expect(click()).toBe(seen.length)
+      }
+    } finally {
+      viewer.close()
+      media.close()
+      vi.useRealTimers()
+      await service.dispose()
     }
   })
 

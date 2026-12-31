@@ -627,7 +627,7 @@ function processVideoPacket(entry: ManagedSession, packet: RemoteDesktopVideoPac
     if (packet.kind !== 'config') sendAck(entry, { seq: packet.seq, recvAtUs, bytes: packetBytes })
     return
   }
-  if (entry.snapshot.locked === 'dark' && !entry.sleep.afterLock(packet.timestampUs)) {
+  if (entry.snapshot.locked && !entry.sleep.afterLock(packet.timestampUs)) {
     if (packet.kind !== 'config') {
       sendAck(entry, { seq: packet.seq, recvAtUs, bytes: packetBytes })
       requestFreshKeyframe(entry)

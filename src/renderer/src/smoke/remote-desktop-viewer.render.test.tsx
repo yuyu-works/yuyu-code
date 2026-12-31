@@ -152,7 +152,11 @@ function fileSession(inspect: PageFileCall) {
     subscribe: () => () => {},
   })
   vi.stubGlobal('createImageBitmap', async () => ({ width: 800, height: 600, close() {} }))
-  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage() {} } as never)
+  const clearRect = vi.fn()
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+    drawImage() {},
+    clearRect,
+  } as never)
 
   let seq = 0
   const mount = async (surface: FileSurface) => {
@@ -222,7 +226,14 @@ function fileSession(inspect: PageFileCall) {
     Object.assign(window.kettu, { remoteDesktop: api })
     vi.unstubAllGlobals()
   }
-  return { writeClip, send, mount, close, emit: (event: RemoteDesktopViewerInbound) => emit(event) }
+  return {
+    writeClip,
+    send,
+    mount,
+    close,
+    clearRect,
+    emit: (event: RemoteDesktopViewerInbound) => emit(event),
+  }
 }
 
 it.each(['page', 'standalone'] as const)(
@@ -326,7 +337,7 @@ it.each([
     }
     control('agent')
     vi.spyOn(hostApi, 'host').mockResolvedValue(undefined)
-    const { mount, emit, writeClip, close } = fileSession(async () => null)
+    const { mount, emit, writeClip, close, clearRect } = fileSession(async () => null)
     const offer = (id: number) => {
       const data = new TextEncoder().encode(
         JSON.stringify({ kind: 'files', count: 1, names: ['a'], total: 1 }),
@@ -403,6 +414,7 @@ it.each([
       act(() =>
         emit({ type: 'control', message: { type: 'notice', code: 'screen_locked', message: '' } }),
       )
+      expect(clearRect).toHaveBeenCalledOnce()
       offer(14)
       expect(take(current)).toBeNull()
       act(() => {
