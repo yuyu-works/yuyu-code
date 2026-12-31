@@ -174,7 +174,7 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
     try {
       const res = await api.prepareRecoveryCode(3)
       if (!res.ok || !res.data) {
-        setError(formatTeamError(t, res.ok ? 'service' : res.code))
+        setError(formatTeamError(t, res.ok ? 'service' : res))
         return
       }
       setEarlier(null)
@@ -223,7 +223,7 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
         setError(
           !res.ok && res.code === 'network'
             ? t('teamWorkspace.create.retryCreate')
-            : formatTeamError(t, res.ok ? 'service' : res.code, res.ok ? undefined : res.limit),
+            : formatTeamError(t, res.ok ? 'service' : res),
         )
         return
       }

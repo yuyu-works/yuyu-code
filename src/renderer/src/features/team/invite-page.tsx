@@ -102,6 +102,7 @@ type InviteFlowState =
       kind: 'error'
       code: InviteActionErrorCode
       teamErrorCode?: TeamErrorCode
+      retryAfterMs?: number
       origin?: string
       instanceId?: string
       minimumClientVersion?: string | null
@@ -333,6 +334,7 @@ function InviteFlow({ initialLink }: InvitePageProps) {
               kind: 'error',
               code: mapped.code,
               teamErrorCode: mapped.teamErrorCode,
+              retryAfterMs: chainRes.ok ? undefined : chainRes.retryAfterMs,
               origin: server?.origin,
               instanceId: server?.id,
             })
@@ -454,6 +456,7 @@ function InviteFlow({ initialLink }: InvitePageProps) {
           kind: 'error',
           code: mapped.code,
           teamErrorCode: mapped.teamErrorCode,
+          retryAfterMs: joined.ok ? undefined : joined.retryAfterMs,
           origin: flow.preview.origin,
           instanceId: flow.preview.instanceId,
         })
@@ -745,7 +748,7 @@ function InviteFlow({ initialLink }: InvitePageProps) {
     if (err.teamErrorCode && err.code === 'service') {
       return {
         title: t('teamInstances.invite.errServiceTitle'),
-        body: formatTeamError(tw, err.teamErrorCode),
+        body: formatTeamError(tw, { code: err.teamErrorCode, retryAfterMs: err.retryAfterMs }),
         primary: (
           <Button size="md" onClick={() => void loadPreview()}>
             {t('teamInstances.common.retry')}

@@ -85,6 +85,7 @@ export type TeamActionResult<T = void> =
       code: TeamErrorCode
       /** Ownership limit, when the server reports it on team creation. */
       limit?: number
+      retryAfterMs?: number
       message?: string
       /** Local owner recovery only. Keep the displayed replacement while the write is uncertain. */
       recoveryDraft?: 'discard' | 'pending'

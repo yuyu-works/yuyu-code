@@ -251,7 +251,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
       try {
         const res = await api.prepareRecoveryCode(4)
         if (!res.ok || !res.data) {
-          setError(formatTeamError(t, res.ok ? 'service' : res.code))
+          setError(formatTeamError(t, res.ok ? 'service' : res))
           return
         }
         setPrepared(res.data)
@@ -280,7 +280,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
             : {}),
         })
         if (!res.ok || !res.data) {
-          setError(formatTeamError(t, res.ok ? 'service' : res.code))
+          setError(formatTeamError(t, res.ok ? 'service' : res))
           return
         }
         await syncSingleTeam(detail.summary.instanceId, teamId)
@@ -468,7 +468,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
         ...(description ? { description } : {}),
       })
       if (res.ok) setEditingInfo(false)
-      else setError(formatTeamError(t, res.code))
+      else setError(formatTeamError(t, res))
     } catch {
       setError(formatTeamError(t, 'service'))
     } finally {
@@ -499,7 +499,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
         ...(repoDefaultBranch.trim() ? { defaultBranch: repoDefaultBranch.trim() } : {}),
       })
       if (!res.ok) {
-        setError(formatTeamError(t, res.code))
+        setError(formatTeamError(t, res))
         return
       }
       setRepoOpen(false)
@@ -521,7 +521,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
       if (!folder) return
       const res = await api.inspectLocalRepoFolder(teamId, project.projectId, folder)
       if (!res.ok || !res.data) {
-        setError(formatTeamError(t, res.ok ? 'service' : res.code))
+        setError(formatTeamError(t, res.ok ? 'service' : res))
         return
       }
       setInspectedBinding(res.data)
@@ -538,7 +538,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
     try {
       const res = await api.bindLocalRepoFolder(teamId, project.projectId, folderPath)
       if (!res.ok) {
-        setError(formatTeamError(t, res.code))
+        setError(formatTeamError(t, res))
         return
       }
       setInspectedBinding(null)
@@ -572,7 +572,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
         accountId,
         role,
       })
-      if (!res.ok) setError(formatTeamError(t, res.code))
+      if (!res.ok) setError(formatTeamError(t, res))
       else setAddAccountId('')
     } finally {
       setBusy(null)
@@ -586,7 +586,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
     setError(null)
     try {
       const res = await api.removeProjectMember(teamId, project.projectId, accountId)
-      if (!res.ok) setError(formatTeamError(t, res.code))
+      if (!res.ok) setError(formatTeamError(t, res))
     } finally {
       setBusy(null)
     }
@@ -599,7 +599,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
     setError(null)
     try {
       const res = await api.resyncScope(teamId, project.projectId)
-      if (!res.ok) setError(formatResyncError(t, res.code))
+      if (!res.ok) setError(formatResyncError(t, res))
     } finally {
       setBusy(null)
     }
@@ -612,7 +612,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
     setError(null)
     try {
       const res = await api.acceptRolledBack(teamId, wentBack)
-      if (!res.ok) setError(formatResyncError(t, res.code))
+      if (!res.ok) setError(formatResyncError(t, res))
     } finally {
       setBusy(null)
     }
@@ -629,7 +629,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
         setRotatePrepared(res.data)
         setRotateAnswers({})
       } else {
-        setError(formatTeamError(t, res.ok ? 'service' : res.code))
+        setError(formatTeamError(t, res.ok ? 'service' : res))
       }
       return
     }
@@ -643,7 +643,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
       confirmedGroups: buildConfirmedGroups(rotatePrepared, rotateAnswers),
     })
     setBusy(null)
-    if (!res.ok) setError(formatTeamError(t, res.code))
+    if (!res.ok) setError(formatTeamError(t, res))
     else {
       setRotatePrepared(null)
       setRotateAnswers({})

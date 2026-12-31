@@ -15,7 +15,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import type {
   TeamEnrollmentRequestView,
-  TeamErrorCode,
+  TeamActionResult,
   TeamInviteRecord,
   TeamPostRemovalChecklist,
 } from '@shared/teams'
@@ -148,8 +148,8 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
     }
   }
 
-  const approvalError = (req: TeamEnrollmentRequestView, code: TeamErrorCode) => {
-    if (code !== 'member_has_device') return formatTeamError(t, code)
+  const approvalError = (req: TeamEnrollmentRequestView, failure: Extract<TeamActionResult, { ok: false }>) => {
+    if (failure.code !== 'member_has_device') return formatTeamError(t, failure)
     const name = personName(
       t,
       detail,
@@ -180,7 +180,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
     clearNotices()
     try {
       const res = await api.startSasChallenge(teamId, req.requestId)
-      if (!res.ok) setError(approvalError(req, res.code))
+      if (!res.ok) setError(approvalError(req, res))
     } finally {
       setBusyKey(null)
     }
@@ -229,7 +229,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
       if (!other) {
         setError(
           res.code !== 'sas_mismatch'
-            ? approvalError(req, res.code)
+            ? approvalError(req, res)
             : method === 'own-sas'
               ? t('teamWorkspace.members.sasMismatchOwn')
               : t('teamWorkspace.members.sasMismatch', { name }),
@@ -271,7 +271,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
         ...(inviteProjectId ? { projectId: inviteProjectId } : {}),
       })
       if (!res.ok) {
-        setError(formatTeamError(t, res.code))
+        setError(formatTeamError(t, res))
       } else {
         setInviteTargetAccountId('')
         setInviteProjectId('')
@@ -288,7 +288,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
     clearNotices()
     try {
       const res = await api.revokeInvite(teamId, inviteId)
-      if (!res.ok) setError(formatTeamError(t, res.code))
+      if (!res.ok) setError(formatTeamError(t, res))
     } finally {
       setBusyKey(null)
     }
@@ -301,7 +301,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
     clearNotices()
     try {
       const res = await api.changeMemberRole(teamId, accountId, newRole)
-      if (!res.ok) setError(formatTeamError(t, res.code))
+      if (!res.ok) setError(formatTeamError(t, res))
     } finally {
       setBusyKey(null)
     }
@@ -322,7 +322,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
         clearNotices()
         try {
           const res = await restore({ teamId, instanceId, myAccountId, accountId })
-          if (!res.ok) setError(formatTeamError(t, res.code))
+          if (!res.ok) setError(formatTeamError(t, res))
         } finally {
           setBusyKey(null)
         }
@@ -351,7 +351,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
             projectCount: res.projectIds?.length ?? 1,
           })
         } else {
-          setError(formatTeamError(t, res.code))
+          setError(formatTeamError(t, res))
         }
         return
       }

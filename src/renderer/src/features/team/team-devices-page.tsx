@@ -172,7 +172,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
 
   const dismissTeam = async () => {
     const res = await window.kettu?.teams?.dismissRemovedTeam(teamId)
-    if (res && !res.ok) return setError(formatTeamError(t, res.code))
+    if (res && !res.ok) return setError(formatTeamError(t, res))
     await selectActiveTeam(null)
     openNewSession(null, null)
   }
@@ -203,7 +203,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
         onAnswer={(answer) => {
           request(null)
           if (answer.ok) openNewSession(null, null)
-          else setError(formatTeamError(t, answer.code))
+          else setError(formatTeamError(t, answer))
         }}
       />
     )
@@ -292,7 +292,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
   const resync = () =>
     void runAction('resync', async () => {
       const res = await window.kettu?.teams?.resyncScope(teamId)
-      if (res && !res.ok) setError(formatResyncError(t, res.code))
+      if (res && !res.ok) setError(formatResyncError(t, res))
     })
 
   const compareRecords = () =>
@@ -301,14 +301,14 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
       const res = await window.kettu?.teams?.replayRestoreHistory(teamId)
       if (!res) return
       if (res.ok) setRestored(res.data)
-      else if (res.code === 'restore_over') setInfoNotice(formatTeamError(t, res.code))
-      else setError(t('teamWorkspace.restore.brokeOff', { reason: formatTeamError(t, res.code) }))
+      else if (res.code === 'restore_over') setInfoNotice(formatTeamError(t, res))
+      else setError(t('teamWorkspace.restore.brokeOff', { reason: formatTeamError(t, res) }))
     })
 
   const goOnWithOlder = () =>
     void runAction('go-on', async () => {
       const res = await window.kettu?.teams?.acceptRolledBack(teamId, wentBack)
-      if (res && !res.ok) setError(formatResyncError(t, res.code))
+      if (res && !res.ok) setError(formatResyncError(t, res))
     })
 
   const sendRequest = (alarmId?: string) =>
@@ -318,7 +318,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
         detail.summary.instanceId,
         alarmId,
       )
-      if (res && !res.ok) setError(formatTeamError(t, res.code))
+      if (res && !res.ok) setError(formatTeamError(t, res))
     })
 
   const requestApproval = () => confirmEnrollment(detail.summary, sendRequest)
@@ -328,7 +328,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
     await runAction('sas-reveal', async () => {
       const res = await window.kettu?.teams?.lockAndRevealSas(teamId, approverDeviceId)
       if (res?.ok) code = res.data.safetyCode
-      else if (res) setError(formatTeamError(t, res.code))
+      else if (res) setError(formatTeamError(t, res))
     })
     return code
   }
@@ -336,7 +336,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
   const answerCode = (requestId: string, matches: boolean) =>
     void runAction('sas-answer', async () => {
       const res = await window.kettu?.teams?.answerSafetyCode(teamId, requestId, matches)
-      if (res && !res.ok) setError(formatTeamError(t, res.code))
+      if (res && !res.ok) setError(formatTeamError(t, res))
     })
 
   const askToRevoke = (dev: TeamDeviceRecord, saidLast = false) => {
@@ -363,7 +363,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
           if (!res || res.ok) return
           // Another device may have gone since this page was read.
           if (res.code === 'last_device' && !isLast) askToRevoke(dev, true)
-          else setError(formatTeamError(t, res.code))
+          else setError(formatTeamError(t, res))
         }),
     })
   }
@@ -514,7 +514,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
           onKeep={() =>
             void runAction('m4-accept', async () => {
               const res = await window.kettu?.teams?.confirmMethod4Join(teamId, true)
-              if (res && !res.ok) setError(formatTeamError(t, res.code))
+              if (res && !res.ok) setError(formatTeamError(t, res))
             })
           }
           onLeave={() =>
@@ -629,7 +629,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                   onClick={() =>
                     void runAction('rotate-keys', async () => {
                       const res = await window.kettu?.teams?.rotateScopeKeys(teamId)
-                      if (res && !res.ok) setError(formatTeamError(t, res.code))
+                      if (res && !res.ok) setError(formatTeamError(t, res))
                     })
                   }
                 >
@@ -666,7 +666,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                         setRotateYtrkDraft(res.data)
                         setRotateYtrkAnswers({})
                       } else if (res && !res.ok) {
-                        setError(formatTeamError(t, res.code))
+                        setError(formatTeamError(t, res))
                       }
                     })
                   }
@@ -718,7 +718,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                           confirmedGroups: buildConfirmedGroups(rotateYtrkDraft, rotateYtrkAnswers),
                         })
                         if (res?.ok) setRotateYtrkDraft(null)
-                        else if (res && !res.ok) setError(formatTeamError(t, res.code))
+                        else if (res && !res.ok) setError(formatTeamError(t, res))
                       })
                     }
                   >
@@ -787,7 +787,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                             setRecoverProjCode('')
                             setInfoNotice(t('teamWorkspace.members.checklistDone'))
                           } else if (res && !res.ok) {
-                            setError(formatTeamError(t, res.code))
+                            setError(formatTeamError(t, res))
                           }
                         })
                       }
@@ -847,7 +847,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                               setTransferAcceptDraft(res.data)
                               setTransferAcceptAnswers({})
                             } else if (res && !res.ok) {
-                              setError(formatTeamError(t, res.code))
+                              setError(formatTeamError(t, res))
                             }
                           })
                         }
@@ -897,7 +897,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                                 ),
                               })
                               if (res?.ok) setTransferAcceptDraft(null)
-                              else if (res && !res.ok) setError(formatTeamError(t, res.code))
+                              else if (res && !res.ok) setError(formatTeamError(t, res))
                             })
                           }
                         >
@@ -959,7 +959,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                             setTransferOldCode('')
                             setInfoNotice(t('teamWorkspace.members.checklistDone'))
                           } else if (res && !res.ok) {
-                            setError(formatTeamError(t, res.code))
+                            setError(formatTeamError(t, res))
                           }
                         })
                       }
@@ -1060,7 +1060,7 @@ function OwnerRecovery({
                   })
                   if (result && !result.ok) {
                     if (result.code === 'reauth_required') setNeedsSignIn(true)
-                    else setError(formatTeamError(t, result.code))
+                    else setError(formatTeamError(t, result))
                   } else if (result?.ok) {
                     setRecoverCode('')
                   }
@@ -1102,7 +1102,7 @@ function OwnerRecovery({
                           setRecoverNewDraft(prep.data)
                           setRecoverNewAnswers({})
                         } else if (prep) {
-                          setError(formatTeamError(t, prep.code))
+                          setError(formatTeamError(t, prep))
                         }
                       })
                     }
@@ -1179,7 +1179,7 @@ function OwnerRecovery({
                     } else if (res.code === 'reauth_required') {
                       setNeedsSignIn(true)
                     } else {
-                      setError(formatTeamError(t, res.code))
+                      setError(formatTeamError(t, res))
                     }
                   })
                 }

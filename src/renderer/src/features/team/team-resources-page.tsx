@@ -7,7 +7,6 @@ import {
   diffPlainTextLines,
   type DecryptedResourceVersion,
   type TeamActionResult,
-  type TeamErrorCode,
   type TeamResourceKind,
   type TeamResourceWithdrawalMode,
   type TeamResourceWithdrawalReason,
@@ -213,7 +212,7 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
         body,
       })
       if (!res.ok) {
-        setError(formatTeamError(t, res.code))
+        setError(formatTeamError(t, res))
         return
       }
       setComposing(false)
@@ -258,7 +257,7 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
           },
         ],
       })
-      if (!res.ok) setError(formatTeamError(t, res.code))
+      if (!res.ok) setError(formatTeamError(t, res))
     } finally {
       setBusy(null)
     }
@@ -283,7 +282,7 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
         projectId: targetProjectId,
         entries: remaining,
       })
-      if (!res.ok) setError(formatTeamError(t, res.code))
+      if (!res.ok) setError(formatTeamError(t, res))
     } finally {
       setBusy(null)
     }
@@ -309,7 +308,7 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
         mode: withdrawMode,
       })
       if (!res.ok) {
-        setError(formatTeamError(t, res.code))
+        setError(formatTeamError(t, res))
         return
       }
       setWithdrawing(null)
@@ -821,12 +820,12 @@ function RestoredListRow({
   setBusy: (key: string | null) => void
 }) {
   const { t } = useTeamWorkspaceText()
-  const [failure, setFailure] = useState<TeamErrorCode | null>(null)
+  const [failure, setFailure] = useState<Extract<TeamActionResult, { ok: false }> | null>(null)
   const [confirming, setConfirming] = useState(false)
   const sending = useRef(false)
   const rebuild = window.kettu?.teams?.rebuildRestoredList
   const offer =
-    failure === 'list_original_needed' &&
+    failure?.code === 'list_original_needed' &&
     rebuild &&
     publishedVersion !== undefined &&
     Number.isSafeInteger(publishedVersion) &&
@@ -846,9 +845,9 @@ function RestoredListRow({
     setConfirming(false)
     try {
       const res = await send()
-      if (!res.ok) setFailure(res.code)
+      if (!res.ok) setFailure(res)
     } catch {
-      setFailure('service')
+      setFailure({ ok: false, code: 'service' })
     } finally {
       sending.current = false
       setBusy(null)

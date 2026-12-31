@@ -118,7 +118,7 @@ export function LeaveMembership({
       case 'project_changed':
         return t('teamWorkspace.leave.changed')
       default:
-        return formatTeamError(t, failure.code)
+        return formatTeamError(t, failure)
     }
   }
 
