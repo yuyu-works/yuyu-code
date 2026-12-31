@@ -227,6 +227,7 @@ struct DesktopStage {
   @State private landscapeKeys: boolean = true;
   private forceSideColumn: boolean = false;
   private shortcutSettings?: DesktopShortcutSettings;
+  private unwatchShortcuts?: () => void;
   private shortcutsLoaded: boolean = false;
   @State private stickyRevision: number = 0;
   @State private resetId: number = 0;
@@ -340,8 +341,7 @@ struct DesktopStage {
         if (state.phase !== 'live') this.answerSwitch?.(false);
         if (this.info.imagePercent !== state.imagePercent) this.imageProgress(state.imagePercent);
         this.info = state;
-        if (!this.shortcutAccess()) this.stopShortcuts();
-        else if (!this.shortcutSettings) this.loadShortcuts();
+        this.syncShortcuts();
         if (state.phase === 'live' && !this.streamed) {
           this.streamed = true;
           this.reconnect?.pictureCame();
@@ -497,8 +497,22 @@ struct DesktopStage {
       !this.info.screenLocked && this.choices.allowed?.() !== false;
   }
 
+  private syncShortcuts(): void {
+    if (!this.shortcutAccess()) { this.stopShortcuts(); return; }
+    if (this.shortcutSettings && (!this.shortcutSettings.sameConnection() || !this.store.hostOnline(this.hostId))) {
+      this.stopShortcuts();
+    }
+    if (!this.shortcutSettings) this.loadShortcuts();
+  }
+
   private loadShortcuts(): void {
     const hostId = this.hostId;
+    if (!this.unwatchShortcuts) {
+      this.unwatchShortcuts = this.store.onHostConnectionChange((id: string): void => {
+        if (!id || id === hostId) this.syncShortcuts();
+      });
+    }
+    if (!this.store.hostOnline(hostId)) return;
     this.shortcutOS = shortcutOS(this.platform());
     const settings = new DesktopShortcutSettings(this.store, this.hostId, this.platform(),
       (items: RemoteDesktopShortcut[]): void => {
@@ -528,6 +542,8 @@ struct DesktopStage {
   }
 
   private stopShortcuts(): void {
+    this.unwatchShortcuts?.();
+    this.unwatchShortcuts = undefined;
     this.closeShortcuts();
     if (!this.shortcutSettings) return;
     this.shortcutSettings.close();
@@ -558,6 +574,7 @@ struct DesktopStage {
   }
 
   private editShortcuts(): void {
+    this.syncShortcuts();
     if (!this.displayedPlan().shortcuts || backSteps.covered) return;
     if (!this.shortcutsLoaded || this.shortcutSettings?.ready === false) {
       this.shortcutSettings?.start();

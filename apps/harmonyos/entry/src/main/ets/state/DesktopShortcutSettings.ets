@@ -117,8 +117,11 @@ export class DesktopShortcutSettings {
   }
 
   private connected(): boolean {
-    return this.owner !== undefined && phoneOwner() === this.owner && this.sameHost() &&
-      this.store.hostOnline(this.hostId) &&
+    return this.owner !== undefined && this.store.hostOnline(this.hostId) && this.sameConnection();
+  }
+
+  sameConnection(): boolean {
+    return phoneOwner() === this.owner && this.sameHost() &&
       this.store.hostConnectionGeneration(this.hostId) === this.connection &&
       this.store.hostPairingKey(this.hostId) === this.pairing;
   }

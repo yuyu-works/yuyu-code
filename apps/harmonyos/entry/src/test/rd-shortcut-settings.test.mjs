@@ -93,7 +93,7 @@ function phone(t, host, { id = 'h1', disk = new Map(), scope = 'official', pairi
     await setImmediate();
     return view;
   };
-  return Object.assign(device, { prefs, store });
+  return Object.assign(device, { prefs, store, DesktopShortcutSettings });
 }
 
 test('a second phone reads the edited list and only the target OS is ever written', async t => {
@@ -404,3 +404,56 @@ test('edits wait for a successful read on this opening even after a previous suc
   assert.equal(desktopShortcutStrings('zh-CN').failed, '读不到，再试一次');
   assert.equal(desktopShortcutStrings('zh-CN').notSaved, '没存上，再试一次');
 });
+
+for (const duringRead of [true, false]) {
+  test(`a direct desktop resubscribes to shortcut settings after a network change (reading: ${duringRead})`, async t => {
+    const host = computer({ mac: list('copy') });
+    const device = phone(t, host);
+    const { store, DesktopShortcutSettings } = device;
+    const link = new kit.HostLink({}, {}, {});
+    Object.assign(link, {
+      host: { id: 'h1', name: 'Mac', platform: 'darwin', addresses: [] }, key: {},
+      welcomed: true, compareSoon() {},
+      connection: { isDirect: true, failure: null, carriesBytes: true, networkChanged() {}, probe() {},
+        welcomeFeatures: [kit.DATA_LANE_FEATURE] },
+    });
+    const binding = link.desktopConnection('h1', () => {}, () => assert.fail('the direct lane stays open'));
+    binding.options.selected('direct');
+    store.connections.set('h1', link);
+    store.foreground = false;
+    const { DesktopStage } = load('pages/RemoteDesktopPage.ets', { ...kit, DesktopShortcutSettings });
+    const stage = Object.assign(Object.create(DesktopStage.struct.prototype), {
+      store, hostId: 'h1', visible: true, foreground: true, security: {}, choices: binding,
+      info: { phase: 'live', control: true, hasPicture: true }, platform: () => 'darwin',
+      arrange() {}, showsShortcuts: () => true, shortcutPlan: { shortcuts: {} },
+    });
+    t.after(() => stage.stopShortcuts());
+    const delayed = gate(t);
+    if (duringRead) device.read = delayed.promise;
+    stage.loadShortcuts();
+    await setImmediate();
+    const old = stage.shortcutSettings;
+    host.settings.remoteDesktop.shortcuts.mac = list('search');
+    device.read = undefined;
+    store.networkChanged(false);
+    await setImmediate();
+    assert.equal(binding.allowed(), true);
+    assert.deepEqual(stage.shortcutItems, list('search'));
+    assert.equal(device.requests.filter(m => m === 'settings.get').length, 2);
+    delayed.resolve();
+    old.update(list('paste'));
+    await setImmediate();
+    assert.deepEqual(stage.shortcutItems, list('search'));
+    assert.equal(device.writes.length, 0);
+    host.settings.remoteDesktop.shortcuts.mac = list('newTab');
+    host.publish();
+    await setImmediate();
+    assert.deepEqual(stage.shortcutItems, list('newTab'));
+    stage.shortcutSettings.update(list('newTab', 'save'));
+    await setImmediate();
+    assert.equal(device.writes.length, 1);
+    assert.equal(store.hostEventListeners.size, 1);
+    stage.stopShortcuts();
+    assert.equal(store.hostConnectionListeners.size, 0);
+  });
+}

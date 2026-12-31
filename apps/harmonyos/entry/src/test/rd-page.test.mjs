@@ -37,6 +37,7 @@ function desktop(kept = {}, firstFrame = true, system = {}) {
         this.os = kit.shortcutOS(platform);
         this.update = changed;
       }
+      sameConnection() { return true; }
       start() { this.update(kit.shortcutsFor(undefined, this.os)); }
       close() {}
     },
@@ -61,7 +62,7 @@ function desktop(kept = {}, firstFrame = true, system = {}) {
     RemoteDesktopCanvas: draws('canvas'), RemoteDesktopControls: draws('controls'), RemoteDesktopPanel: draws('panel'),
     DesktopShortcutStrip: draws('strip'), DesktopShortcutSheet: draws('editor'),
   });
-  const store = { hostById: () => ({ platform: 'darwin' }), hostPlugins: () => [], desktopConnection: () => ({
+  const store = { hostOnline: () => true, onHostConnectionChange: () => () => {}, hostById: () => ({ platform: 'darwin' }), hostPlugins: () => [], desktopConnection: () => ({
     observe(listener) { notify = listener; return () => { notify = undefined; }; },
   }) };
   const stage = open(DesktopStage, { store, hostId: 'h1', language: 'en', palette: {}, phone: true });

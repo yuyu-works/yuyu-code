@@ -204,7 +204,7 @@ async function desktop(t, {
         f.patch = params.patch;
         return settings;
       },
-      hostConnectionGeneration: () => 1,
+      onHostConnectionChange: () => () => {}, hostConnectionGeneration: () => 1,
     };
     f.stage = open(DesktopStage, { store, hostId, language: 'en', palette: {}, phone: true, choices, retry });
     if (voice) {
