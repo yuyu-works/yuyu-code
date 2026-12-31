@@ -2,7 +2,6 @@ import AVFoundation
 import CoreMedia
 import CoreVideo
 import YuyuKit
-import Synchronization
 import VideoToolbox
 
 /// Decodes one device's frames with VideoToolbox off the main thread and shows each at once in
@@ -17,7 +16,7 @@ nonisolated final class DeviceDecoder: @unchecked Sendable {
 
   let layer: AVSampleBufferDisplayLayer
   private let renderer: AVSampleBufferVideoRenderer
-  private let queue = DispatchQueue(label: "sh.kettu.device-decoder", qos: .userInteractive)
+  private let queue = MobileDeviceDecodeQueue()
   /// 独立的低优录屏串行队列，避免视频编码写入阻塞实时解码与上屏渲染。
   private let recordQueue = DispatchQueue(label: "sh.kettu.device-recorder", qos: .utility)
   private var video: MobileDeviceVideoFormat?
@@ -26,11 +25,10 @@ nonisolated final class DeviceDecoder: @unchecked Sendable {
   private var imageFormat: CMVideoFormatDescription?
   private var shownCount: Int64 = 0
   private var recorder: DeviceRecorder?
-  private let pendingCount = Mutex(0)
 
   /// Number of decode jobs currently queued or executing on the decoder's serial queue.
   var pendingDecodeCount: Int {
-    pendingCount.withLock { $0 }
+    queue.pendingDecodeCount
   }
 
   @MainActor init() {
@@ -69,13 +67,9 @@ nonisolated final class DeviceDecoder: @unchecked Sendable {
     dropStaleDisplay: Bool = false,
     done: @escaping @MainActor (Outcome) -> Void
   ) {
-    pendingCount.withLock { $0 += 1 }
-    queue.async { [self] in
-      let newerQueued = pendingCount.withLock { $0 > 1 }
-      let outcome = decodeNow(unit, skipDisplay: dropStaleDisplay && newerQueued)
-      pendingCount.withLock { $0 = max(0, $0 - 1) }
-      Self.onMain { done(outcome) }
-    }
+    queue.decode(dropStaleDisplay: dropStaleDisplay) { [self] skip in
+      decodeNow(unit, skipDisplay: skip)
+    } done: { done($0) }
   }
 
   /// Records each frame shown from now on, until `stopRecording`.

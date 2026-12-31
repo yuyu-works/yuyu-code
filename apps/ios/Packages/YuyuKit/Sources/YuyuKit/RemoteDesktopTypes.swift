@@ -1016,6 +1016,21 @@ public struct RemoteDesktopFrameGate: Sendable {
 
   public init() {}
 
+  /// Carry the display generation and rendering decision through the asynchronous decoder.
+  public struct Job: Sendable {
+    public let step: Step
+    public let generation: Int
+    public let dropStaleDisplay: Bool
+  }
+
+  public mutating func receive(
+    _ frame: RemoteDesktopFrame, display: RemoteDesktopDisplaySwitch, showingJPEG: Bool
+  ) -> Job? {
+    // A skipped enqueue still reports a successful decode. The first H.264 image must actually
+    // replace what is on screen, including a JPEG covering the video layer.
+    Job(step: admit(frame.kind), generation: display.generation, dropStaleDisplay: !display.needsPicture && !showingJPEG)
+  }
+
   public mutating func admit(_ kind: RemoteDesktopFrame.Kind) -> Step {
     switch kind {
     case .config:

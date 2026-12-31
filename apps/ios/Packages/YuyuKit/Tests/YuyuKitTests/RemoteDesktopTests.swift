@@ -580,6 +580,86 @@ private final class RemoteDesktopStubChannel: HostChannel {
 }
 
 @Suite struct RemoteDesktopVideoAndFlowTests {
+  @MainActor @Test(arguments: ["first", "reconnect", "route", "resume", "switch", "jpeg", "live"])
+  func queuedKeyframeReachesTheRendererBeforeInput(_ path: String) async throws {
+    var picture = RemoteDesktopDisplaySwitch()
+    var watchdog = RemoteDesktopFirstFrameWatchdogState()
+    var gate = RemoteDesktopFrameGate()
+    var wire = RemoteDesktopVideoStreamDecoder()
+    var inputs = RemoteDesktopInputQueue()
+    let channel = RemoteDesktopStubChannel()
+    let client = RemoteDesktopClient(channel: channel)
+    let queue = MobileDeviceDecodeQueue()
+    let format = Mutex<MobileDeviceVideoFormat?>(nil)
+    let rendered = Mutex<[Int]>([])
+    let release = DispatchSemaphore(value: 0)
+    let showingJPEG = path == "jpeg" || path == "route"
+    if path != "first" {
+      picture.rendered()
+      switch path {
+      case "resume": picture.interrupted()
+      case "switch": picture.begin()
+      case "route", "reconnect": picture.reset()
+      default: break
+      }
+    }
+    let waiting = path != "jpeg" && path != "live"
+    if waiting { watchdog.arm(viewerId: "current", generation: picture.generation, at: .zero) }
+    // Hold the same serial queue as DeviceDecoder until another access unit is waiting behind the key.
+    queue.async { _ = release.wait(timeout: .now() + 10) }
+    var completed: [Bool] = []
+    for (index, kind) in [RemoteDesktopFrame.Kind.config, .key, .delta].enumerated() {
+      let bytes = index == 0 ? rdAvcC : index == 1 ? rdH264Key : Data(rdH264Key.dropLast())
+      let packet = RemoteDesktopVideoPacket(
+        kind: kind, displayIndex: 0, cursorIncluded: true, hardwareEncoded: false,
+        seq: UInt32(index), timestampUs: 0, width: 64, height: 48, payload: bytes)
+      let packets = try wire.push(RemoteDesktopBinaryCodec.encodeVideoPacket(packet))
+      let frame = try #require(packets.first).asFrame(viewerId: "current")
+      let admission = gate.receive(frame, display: picture, showingJPEG: showingJPEG)
+      let job = try #require(admission)
+      switch job.step {
+      case .configure:
+        queue.async { format.withLock { $0 = try? MobileDeviceVideoFormat(record: frame.data, codec: .h264) } }
+      case .decode:
+        queue.decode(dropStaleDisplay: job.dropStaleDisplay) { skip in
+          guard let video = format.withLock({ $0 }),
+            let sample = try? video.sampleBuffer(frame.data, format: video.formatDescription())
+          else { return false }
+          if !skip { rendered.withLock { $0.append(CMSampleBufferGetNumSamples(sample)) } }
+          return true
+        } done: { success in
+          completed.append(success)
+          guard success, picture.accepts(job), picture.needsPicture else { return }
+          #expect(rendered.withLock { $0 } == [1])
+          picture.rendered()
+          watchdog.markFirstFrameReceived()
+        }
+      case .jpeg, .skip: Issue.record("Unexpected packet admission")
+      }
+    }
+    #expect(queue.pendingDecodeCount == 2)
+    #expect(watchdog.isArmed == waiting)
+    if waiting {
+      inputs.add(.text("before"))
+      while let event = inputs.next(canControl: !picture.needsPicture) {
+        try await client.input(viewerId: "current", event: event)
+      }
+      #expect(channel.requests.isEmpty)
+    }
+    release.signal()
+    let deadline = ContinuousClock.now + patience
+    while completed.count < 2, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
+    #expect(completed == [true, false])
+    let samples = rendered.withLock { $0 }
+    #expect(samples == (path == "live" ? [] : [1]))
+    #expect(!watchdog.isArmed)
+    inputs.add(.text("after"))
+    while let event = inputs.next(canControl: !picture.needsPicture) {
+      try await client.input(viewerId: "current", event: event)
+    }
+    #expect(channel.requests.compactMap { $0.params["event"] } == [RemoteDesktopInputEvent.text("after").json])
+  }
+
   @Test func validatesAvcCAndAvccSampleBuffersWithFrameGateAndAcks() throws {
     var gate = RemoteDesktopFrameGate()
     var acks = RemoteDesktopAcks()

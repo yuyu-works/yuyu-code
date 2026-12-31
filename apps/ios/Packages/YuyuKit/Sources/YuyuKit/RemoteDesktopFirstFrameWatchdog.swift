@@ -48,6 +48,8 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
     confirmed = false
   }
 
+  public func accepts(_ job: RemoteDesktopFrameGate.Job) -> Bool { job.generation == generation }
+
   public func acceptsReply(_ token: Int) -> Bool {
     token == generation && awaitingFrame && !confirmed
   }

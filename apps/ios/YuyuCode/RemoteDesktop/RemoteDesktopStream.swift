@@ -1768,7 +1768,7 @@ final class RemoteDesktopStream {
       return
     }
     if isSwitchingDisplay { displaySwitch.hostConfirmed() }
-    let frameDisplayGen = displayGeneration
+    guard let job = gate.receive(frame, display: displaySwitch, showingJPEG: usingJpegFallback) else { return }
     if frame.width > 0, frame.height > 0 {
       let announced = CGSize(width: frame.width, height: frame.height)
       if pictureSize == nil { pictureSize = announced }
@@ -1777,10 +1777,10 @@ final class RemoteDesktopStream {
     if hardwareEncoded != frame.hardwareEncoded { hardwareEncoded = frame.hardwareEncoded }
 
     let seq = frame.seq
-    switch gate.admit(frame.kind) {
+    switch job.step {
     case .configure:
       decoder.configure(record: frame.data, codec: .h264) { [weak self] size in
-        guard let self, self.generation == gen, self.displayGeneration == frameDisplayGen else { return }
+        guard let self, self.generation == gen, self.displaySwitch.accepts(job) else { return }
         if let size, size.width > 0, size.height > 0 {
           if self.pictureSize != size { self.pictureSize = size }
         } else if size == nil {
@@ -1801,7 +1801,7 @@ final class RemoteDesktopStream {
         let image = await Task.detached(priority: .userInitiated) {
           UIImage(data: data)?.preparingForDisplay()
         }.value
-        guard let self, self.generation == gen, self.displayGeneration == frameDisplayGen else { return }
+        guard let self, self.generation == gen, self.displaySwitch.accepts(job) else { return }
         self.pendingJpegDecodes = max(0, self.pendingJpegDecodes - 1)
         let decodeMs = (ContinuousClock.now - startedAt) / .milliseconds(1)
         // Render only the latest JPEG frame when bursts queue up.
@@ -1836,9 +1836,8 @@ final class RemoteDesktopStream {
 
     case .decode:
       let startedAt = ContinuousClock.now
-      let awaitingSwitchFrame = isSwitchingDisplay
-      decoder.decode(frame.data, dropStaleDisplay: !awaitingSwitchFrame) { [weak self] outcome in
-        guard let self, self.generation == gen, self.displayGeneration == frameDisplayGen else { return }
+      decoder.decode(frame.data, dropStaleDisplay: job.dropStaleDisplay) { [weak self] outcome in
+        guard let self, self.generation == gen, self.displaySwitch.accepts(job) else { return }
         let decodeMs = (ContinuousClock.now - startedAt) / .milliseconds(1)
         switch outcome {
         case .shown(let size):
