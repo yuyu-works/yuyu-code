@@ -1,12 +1,23 @@
 // Pure UI model helpers for Team Edition Y3 screens (zero DOM/window dependencies).
 
 import type {
+  DecryptedResourceVersion,
   PreparedRecoveryCode,
   TeamDetailSnapshot,
+  TeamFormFields,
   TeamMemberRecord,
   TeamRolledBackItem,
   TeamSummary,
 } from './types'
+
+export function needsResourceDraftReview(
+  draft: TeamFormFields,
+  resource: DecryptedResourceVersion,
+) {
+  return draft.base
+    ? draft.base.version !== resource.version || draft.base.digestHex !== resource.digestHex
+    : draft.body !== resource.body
+}
 
 /** Validates that all 4 challenged recovery code groups match exactly (never skippable). */
 export function recoveryAnswersMatch(
