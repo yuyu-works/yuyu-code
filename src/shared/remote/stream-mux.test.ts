@@ -1,5 +1,12 @@
 import { encodeRemoteDesktopAudioPacket } from '../remote-desktop-audio'
-import { REMOTE_DESKTOP_ID } from '../remote-desktop'
+import {
+  encodeRemoteDesktopVideoFrame,
+  REMOTE_DESKTOP_ID,
+  REMOTE_DESKTOP_VIDEO_HEADER_BYTES,
+} from '../remote-desktop'
+import { CLIP_WINDOW, ClipTransfer, clipFrame } from '../remote-desktop-clip'
+import { writeClipFrame } from '../remote-desktop-clip-lane'
+import { PictureWrites } from '../../remote-host/rd-picture-writes'
 // Data Lane 线缆消息严格校验器与 StreamMux 单流信用流控多路复用器单元测试。
 
 import { describe, expect, it, vi } from 'vitest'
@@ -1423,7 +1430,8 @@ describe('desktop sound on a rate-limited link', () => {
       })
       return drain
     }
-    tx.sendBytes = async (id, data) => {
+    tx.sendBytes = async (id, data, start) => {
+      if (start && !start()) return
       trace.push([id, data.length])
       enqueue(data.length + 7, () => initiator.handleBytes(id, data))
     }
@@ -1453,6 +1461,140 @@ describe('desktop sound on a rate-limited link', () => {
       payload: new Uint8Array(240),
     })
   }
+
+  it.each([2, 10])(
+    'keeps a key frame and sound moving during a %i Mbps clipboard download',
+    async (mbps) => {
+      vi.useFakeTimers()
+      const { initiator, responder } = createLinkedMuxes({
+        responderOnIncoming: (request) => void request.accept(),
+      })
+      const open = (channel: string, initWindow?: number) =>
+        initiator.openStream(
+          { kind: 'plugin', pluginId: REMOTE_DESKTOP_ID, channel },
+          { initWindow },
+        )
+      await open('rd/control')
+      const video = await open('rd/video')
+      const audio = await open('rd/audio')
+      const clip = await open('rd/clip', CLIP_WINDOW)
+      const source = responder.getStream(clip.id)!
+      const picture = responder.getStream(video.id)!
+      const sound = responder.getStream(audio.id)!
+      limit(initiator, responder, mbps * 125)
+      const send = initiator.transport.sendJson
+      initiator.transport.sendJson = async (msg) => {
+        if (msg.type === 'lane.credit') await new Promise((done) => setTimeout(done, 2))
+        await send(msg)
+      }
+      let stalls = 0,
+        received = 0,
+        heard = 0,
+        copied = 0
+      let first = Infinity,
+        complete = Infinity
+      const pictures = new PictureWrites(responder.transport.buffered!, (_, stalled) => {
+        if (stalled) stalls++
+      })
+      const download = new ClipTransfer({
+        image: async () => {},
+        write: async (data) => {
+          await writeClipFrame(source, data)
+          await new Promise((done) => setTimeout(done, 1))
+        },
+      })
+      try {
+        video.onData((part) => {
+          if (!received) first = performance.now()
+          received += part.length
+          if (received === 100_000) complete = performance.now()
+          video.consume(part.length)
+        })
+        audio.onData((packet) => {
+          heard++
+          audio.consume(packet.length)
+        })
+        clip.onData((part) => {
+          copied += part.length
+          clip.consume(part.length)
+        })
+        const image = new Uint8Array(4 * 1024 * 1024)
+        image.set(Buffer.from('89504e470d0a1a0a0000000d494844520000000100000001', 'hex'))
+        download.offer(image)
+        download.read(clipFrame(2, 1))
+        const key = encodeRemoteDesktopVideoFrame({
+          kind: 'key',
+          seq: 1,
+          displayIndex: 0,
+          width: 1920,
+          height: 1080,
+          timestampUs: 0,
+          cursorIncluded: false,
+          hardwareEncoded: false,
+          payload: new Uint8Array(100_000 - REMOTE_DESKTOP_VIDEO_HEADER_BYTES),
+        })
+        for (let tick = 0; tick < 200; tick++) {
+          void sound.write(soundPacket(tick))
+          if (tick === 16) pictures.push(key, (data, start) => picture.write(data, { start }))
+          await vi.advanceTimersByTimeAsync(20)
+        }
+        expect(copied).toBeGreaterThan(512 * 1024)
+        expect.soft(first).toBeLessThan(mbps === 2 ? 750 : 400)
+        expect.soft(complete).toBeLessThan(mbps === 2 ? 1000 : 500)
+        expect.soft(received).toBe(key.length)
+        expect.soft(heard).toBeGreaterThanOrEqual(mbps === 2 ? 187 : 200)
+        expect(stalls).toBe(0)
+      } finally {
+        download.close()
+        pictures.close()
+        responder.close()
+        initiator.close()
+        vi.useRealTimers()
+      }
+    },
+  )
+
+  it('refunds a queued clipboard fragment without counting it towards bulk traffic', async () => {
+    vi.useFakeTimers()
+    const { initiator, responder } = createLinkedMuxes({
+      responderOnIncoming: (request) => void request.accept(),
+    })
+    try {
+      const open = (channel: string) =>
+        initiator.openStream({ kind: 'plugin', pluginId: REMOTE_DESKTOP_ID, channel })
+      const clip = await open('rd/clip')
+      const sender = responder.getStream(clip.id)!
+      const file = await initiator.openStream({ kind: 'core', service: 'file-transfer' })
+      const bulk = responder.getStream(file.id)!
+      const queued = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const send = responder.transport.sendBytes
+      responder.transport.sendBytes = async (id, data, start) => {
+        if (id === clip.id && data[1] === 3) {
+          queued.resolve()
+          await release.promise
+        }
+        if (!start || start()) await send(id, data)
+      }
+      const before = sender.sendCredit
+      const stop = clipFrame(4, 1)
+      await bulk.write(new Uint8Array(16384 - stop.length - 1))
+      const content = writeClipFrame(sender, clipFrame(3, 1, 0, new Uint8Array(8064)))
+      await queued.promise
+      expect(sender.sendCredit).toBe(before - 8080)
+      const cancel = writeClipFrame(sender, stop)
+      release.resolve()
+      await Promise.all([content, cancel])
+      expect(sender.sendCredit).toBe(before - stop.length)
+      expect(responder.recentBulk).toBe(false)
+      await bulk.write(Uint8Array.of(1))
+      expect(responder.recentBulk).toBe(true)
+    } finally {
+      initiator.close()
+      responder.close()
+      vi.useRealTimers()
+    }
+  })
 
   it.each([false, true])(
     'keeps pictures moving during a 10 Mbps download (listening: %s)',

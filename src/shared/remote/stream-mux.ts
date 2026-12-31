@@ -510,7 +510,7 @@ class MuxStreamImpl implements MuxStream {
         } else await this.mux.transport.sendBytes(this.id, slice)
         options?.picture?.(streamFrameBytes(slice.byteLength))
         if (splitVideo) this.mux.videoSent()
-        if (desktop === undefined) this.mux.ordinarySent(sendLen)
+        if (desktop === undefined || desktop === 'rd/clip') this.mux.ordinarySent(sendLen)
       }
     }
 
