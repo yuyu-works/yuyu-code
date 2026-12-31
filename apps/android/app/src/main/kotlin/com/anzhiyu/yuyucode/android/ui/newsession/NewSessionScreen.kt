@@ -306,8 +306,16 @@ internal class NewSessionFormState(
     var selectedHostId by mutableStateOf(initialHostId)
         private set
 
-    fun settleHost(candidate: String?) {
-        if (selectedHostId == null) selectedHostId = candidate
+    fun settleHost(candidate: String?, paired: Set<String>? = null, firstOnline: HostModel? = null) {
+        val current = selectedHostId
+        if (current == null) {
+            selectedHostId = candidate
+            return
+        }
+        if (paired == null || current in paired || firstOnline == null) return
+        // A missing candidate can still own a draft or an incoming share. Let the user move it.
+        if (candidate == null || candidate !in paired) return
+        switchHost(firstOnline, null, null, firstOnline.state.value)
     }
 
     var noProject by mutableStateOf(initialNoProject)
@@ -584,8 +592,9 @@ fun NewSessionScreen(
     }
 
     val hostFilterAtOpen = remember(opened) { ui.hostFilter }
+    val firstOnline = onlineHosts.firstOrNull()
     val candidate = newSessionHostId(
-        target, hostStates.keys, ui.visibleHostsInitialized, onlineHosts.firstOrNull()?.id, opened.draft, hostFilterAtOpen,
+        target, hostStates.keys, ui.visibleHostsInitialized, firstOnline?.id, opened.draft, hostFilterAtOpen,
     )
     val form = remember(opened) {
         val draftPlace = opened.draft.place.takeIf { opened.restored }
@@ -634,7 +643,10 @@ fun NewSessionScreen(
         }
     }
 
-    LaunchedEffect(form, candidate) { form.settleHost(candidate) }
+    val paired = hostStates.keys.takeIf { ui.visibleHostsInitialized }
+    LaunchedEffect(form, candidate, paired, firstOnline, form.submitting) {
+        form.settleHost(candidate, paired, firstOnline)
+    }
     val selectedHost = ui.hosts.firstOrNull { it.id == form.selectedHostId }
     val selectedHostState = selectedHost?.let { hostStates[it.id] }
     val isOnline = selectedHostState?.effectiveLinkVisual(form.nowMs) == HostLinkVisual.Online
@@ -1798,7 +1810,7 @@ private fun NewSessionBodyList(
                     onAddComputer = { onNavigate(AppRoute.AddComputer) },
                 )
             }
-        } else if (selectedHost != null && selectedHostState != null) {
+        } else {
             if (form.composeKind == ComposeKind.Session && draft.isBlank()) {
                 item(key = "pick_up") {
                     NewSessionPickUpRow(
@@ -1823,18 +1835,19 @@ private fun NewSessionBodyList(
                 }
             }
 
-            if (hosts.size > 1) {
+            if (hosts.size > 1 || selectedHost == null) {
                 item(key = "computer_block") {
                     NewSessionComputerBlock(
                         pairedHosts = hosts,
                         hostStates = hostStates,
-                        selectedHostId = selectedHost.id,
+                        selectedHostId = selectedHost?.id,
                         onSelectHost = onSwitchHost,
                         onOpenAllComputers = { form.activeSheet = NewSessionSheetKind.Computer },
                     )
                 }
             }
 
+            if (selectedHost == null || selectedHostState == null) return@LazyColumn
             item(key = "project_block") {
                 NewSessionProjectBlock(
                     hostState = selectedHostState,

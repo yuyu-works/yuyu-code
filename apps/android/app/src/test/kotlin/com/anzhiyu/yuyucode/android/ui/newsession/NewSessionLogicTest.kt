@@ -52,6 +52,7 @@ import com.anzhiyu.yuyucode.kit.model.TaskSummary
 import com.anzhiyu.yuyucode.kit.model.WorkflowEntry
 import com.anzhiyu.yuyucode.kit.model.menuAgents
 import com.anzhiyu.yuyucode.kit.remote.ChannelMessage
+import com.anzhiyu.yuyucode.kit.remote.ClosingReason
 import com.anzhiyu.yuyucode.kit.remote.ConnectionState
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import java.util.Calendar
@@ -998,6 +999,57 @@ class NewSessionLogicTest {
         assertEquals("my-branch", form.worktree.customSlug)
         assertEquals(pin, form.stepPins["review"])
         assertEquals(role, form.activeRole)
+    }
+
+    @Test
+    fun aRemovedSelectionFallsBackEvenWhenTheFirstOnlineComputerHasNotChanged() {
+        val rig = submitHostRig(emptyList())
+        try {
+            val form = emptyForm()
+            val first = rig.host
+            val remaining = setOf(first.id, "offline")
+            form.settleHost("removed")
+            form.worktree = WorktreeChoice(customSlug = "old-branch")
+            form.settleHost(first.id, remaining + "removed", first)
+            assertEquals("removed", form.selectedHostId)
+            form.settleHost(first.id, null, first)
+            assertEquals("removed", form.selectedHostId)
+            form.settleHost(null, remaining, null)
+            form.submitting = true
+            form.settleHost(first.id, remaining, first)
+            assertEquals("removed", form.selectedHostId)
+            form.submitting = false
+            form.settleHost("offline", remaining, first)
+            assertEquals(first.id, form.selectedHostId)
+            assertEquals(WorktreeChoice(), form.worktree)
+        } finally {
+            rig.stop()
+        }
+    }
+
+    @Test
+    fun aMissingDraftOwnerIsNotReplacedWithAnOnlineComputer() {
+        val rig = submitHostRig(emptyList())
+        try {
+            val paired = setOf(rig.host.id)
+            val draft = NewSessionDraft("saved", NewSessionPlace("a"), text = "Private draft")
+            val candidate = newSessionHostId(NewSessionTarget(), paired, true, rig.host.id, draft)
+            val form = emptyForm()
+            form.settleHost(candidate)
+            form.settleHost(candidate, paired, rig.host)
+            assertEquals("a", form.selectedHostId)
+        } finally {
+            rig.stop()
+        }
+    }
+
+    @Test
+    fun onlyRetryNewSessionConnectionsThatCanRecover() {
+        val offline = HostUiState("a", "A")
+        assertTrue(offline.canRetryNewSession)
+        assertFalse(offline.copy(closingReason = ClosingReason.REMOVED).canRetryNewSession)
+        assertFalse(offline.copy(closingReason = ClosingReason.REJECTED).canRetryNewSession)
+        assertFalse(offline.copy(closingReason = ClosingReason.UPDATE_HOST).canRetryNewSession)
     }
 
     @Test
