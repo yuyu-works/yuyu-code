@@ -1424,6 +1424,7 @@ function parseBotChannelBinding(value: unknown): BotChannelBinding | undefined {
   if (start !== undefined) binding.start = start;
   const project = parseBotChannelProject(raw.project);
   if (project !== undefined) binding.project = project;
+  if (asObj(raw.access) !== undefined) binding.choosesWhoAsks = true;
   return binding;
 }
 

@@ -34,6 +34,7 @@ export interface DraftOptions {
   /** Absent: not chosen. Null: the agent's own account. */
   provider?: SessionProviderView | null;
   worktree?: DraftWorktree;
+  taskWorktree?: DraftWorktree;
   model?: string;
   effort?: string;
   mode?: string;
@@ -236,6 +237,14 @@ function savedString(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
+function savedWorktree(value: unknown): DraftWorktree | undefined {
+  if (isObject(value) && (value.mode === 'local' || value.mode === 'worktree') &&
+    typeof value.base === 'string' && typeof value.branch === 'string') {
+    return { mode: value.mode, base: value.base, branch: value.branch };
+  }
+  return undefined;
+}
+
 // An option that cannot be read is left out: it must not take the text with it.
 function savedOptions(value: unknown): DraftOptions | undefined {
   if (!isObject(value)) return undefined;
@@ -289,11 +298,10 @@ function savedOptions(value: unknown): DraftOptions | undefined {
       protocol: savedString(provider.protocol) as ProviderProtocol | undefined,
     };
   }
-  const worktree = value.worktree;
-  if (isObject(worktree) && (worktree.mode === 'local' || worktree.mode === 'worktree') &&
-    typeof worktree.base === 'string' && typeof worktree.branch === 'string') {
-    options.worktree = { mode: worktree.mode, base: worktree.base, branch: worktree.branch };
-  }
+  const worktree = savedWorktree(value.worktree);
+  if (worktree !== undefined) options.worktree = worktree;
+  const taskWorktree = savedWorktree(value.taskWorktree);
+  if (taskWorktree !== undefined) options.taskWorktree = taskWorktree;
   return options;
 }
 

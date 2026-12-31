@@ -1,0 +1,638 @@
+{
+  "agentOptions": [
+    {
+      "agentId": "codex",
+      "config": [
+        {
+          "id": "model",
+          "name": "Model",
+          "category": "model",
+          "type": "select",
+          "value": "gpt-6.3",
+          "choices": [
+            {
+              "value": "gpt-6.3",
+              "name": "GPT-6.3"
+            },
+            {
+              "value": "gpt-6.3-mini",
+              "name": "GPT-6.3 Mini"
+            }
+          ]
+        },
+        {
+          "id": "reasoning_effort",
+          "name": "Reasoning effort",
+          "category": "thought_level",
+          "type": "select",
+          "value": "medium",
+          "choices": [
+            {
+              "value": "low",
+              "name": "Low"
+            },
+            {
+              "value": "medium",
+              "name": "Medium"
+            },
+            {
+              "value": "high",
+              "name": "High"
+            }
+          ]
+        }
+      ],
+      "levels": {},
+      "remembered": {},
+      "observedAt": 0
+    },
+    {
+      "agentId": "claude-code",
+      "config": [
+        {
+          "id": "model",
+          "name": "Model",
+          "category": "model",
+          "type": "select",
+          "value": "opus",
+          "choices": [
+            {
+              "value": "opus",
+              "name": "Opus"
+            },
+            {
+              "value": "sonnet",
+              "name": "Sonnet"
+            }
+          ]
+        },
+        {
+          "id": "effort",
+          "name": "Effort",
+          "category": "thought_level",
+          "type": "select",
+          "value": "high",
+          "choices": [
+            {
+              "value": "low",
+              "name": "Low"
+            },
+            {
+              "value": "medium",
+              "name": "Medium"
+            },
+            {
+              "value": "high",
+              "name": "High"
+            }
+          ]
+        }
+      ],
+      "levels": {
+        "sonnet": {
+          "id": "thinking",
+          "name": "Thinking",
+          "category": "thought_level",
+          "type": "select",
+          "value": "medium",
+          "choices": [
+            {
+              "value": "low",
+              "name": "Low"
+            },
+            {
+              "value": "medium",
+              "name": "Medium"
+            },
+            {
+              "value": "high",
+              "name": "High"
+            }
+          ]
+        }
+      },
+      "remembered": {},
+      "observedAt": 0
+    },
+    {
+      "agentId": "kilo",
+      "config": [
+        {
+          "id": "llm",
+          "name": "Model",
+          "category": "model",
+          "type": "select",
+          "value": "house/base",
+          "choices": [
+            {
+              "value": "house/base",
+              "name": "Base"
+            },
+            {
+              "value": "house/large",
+              "name": "Large"
+            }
+          ]
+        },
+        {
+          "id": "depth",
+          "name": "Depth",
+          "category": "thought_level",
+          "type": "select",
+          "value": "medium",
+          "choices": [
+            {
+              "value": "low",
+              "name": "Low"
+            },
+            {
+              "value": "medium",
+              "name": "Medium"
+            },
+            {
+              "value": "high",
+              "name": "High"
+            }
+          ]
+        }
+      ],
+      "levels": {},
+      "remembered": {},
+      "observedAt": 0
+    }
+  ],
+  "cases": [
+    {
+      "name": "follows its Bot, whatever it had before",
+      "bot": {
+        "agentId": "codex",
+        "model": "gpt-6.3",
+        "effort": "high"
+      },
+      "routine": {
+        "agentId": "claude-code",
+        "options": [
+          {
+            "id": "model",
+            "value": "opus"
+          },
+          {
+            "id": "effort",
+            "value": "low"
+          }
+        ],
+        "inheritBotAgent": true
+      },
+      "run": {
+        "agentId": "codex",
+        "options": {
+          "model": "gpt-6.3",
+          "reasoning_effort": "high"
+        },
+        "followsBot": true
+      }
+    },
+    {
+      "name": "follows a Bot that leaves the model to its agent",
+      "bot": {
+        "agentId": "codex",
+        "model": null,
+        "effort": null
+      },
+      "routine": {
+        "agentId": "claude-code",
+        "options": [
+          {
+            "id": "model",
+            "value": "opus"
+          }
+        ],
+        "inheritBotAgent": true
+      },
+      "run": {
+        "agentId": "codex",
+        "options": {},
+        "followsBot": true
+      }
+    },
+    {
+      "name": "leaves the model to a Bot on the same agent",
+      "bot": {
+        "agentId": "codex",
+        "model": "gpt-6.3",
+        "effort": "high"
+      },
+      "routine": {
+        "agentId": "codex",
+        "options": []
+      },
+      "run": {
+        "agentId": "codex",
+        "options": {
+          "model": "gpt-6.3",
+          "reasoning_effort": "high"
+        },
+        "followsBot": true
+      }
+    },
+    {
+      "name": "has a model of its own, without the effort of the Bot",
+      "bot": {
+        "agentId": "codex",
+        "model": "gpt-6.3",
+        "effort": "high"
+      },
+      "routine": {
+        "agentId": "codex",
+        "options": [
+          {
+            "id": "model",
+            "value": "gpt-6.3-mini"
+          }
+        ]
+      },
+      "run": {
+        "agentId": "codex",
+        "options": {
+          "model": "gpt-6.3-mini"
+        },
+        "followsBot": false
+      }
+    },
+    {
+      "name": "has the model of the Bot as its own, with the effort of the Bot",
+      "bot": {
+        "agentId": "codex",
+        "model": "gpt-6.3",
+        "effort": "high"
+      },
+      "routine": {
+        "agentId": "codex",
+        "options": [
+          {
+            "id": "model",
+            "value": "gpt-6.3"
+          }
+        ]
+      },
+      "run": {
+        "agentId": "codex",
+        "options": {
+          "model": "gpt-6.3",
+          "reasoning_effort": "high"
+        },
+        "followsBot": false
+      }
+    },
+    {
+      "name": "has only an effort of its own",
+      "bot": {
+        "agentId": "codex",
+        "model": "gpt-6.3",
+        "effort": "high"
+      },
+      "routine": {
+        "agentId": "codex",
+        "options": [
+          {
+            "id": "reasoning_effort",
+            "value": "low"
+          }
+        ]
+      },
+      "run": {
+        "agentId": "codex",
+        "options": {
+          "reasoning_effort": "low",
+          "model": "gpt-6.3"
+        },
+        "followsBot": false
+      }
+    },
+    {
+      "name": "has a model and an effort of its own",
+      "bot": {
+        "agentId": "codex",
+        "model": "gpt-6.3",
+        "effort": "high"
+      },
+      "routine": {
+        "agentId": "codex",
+        "options": [
+          {
+            "id": "model",
+            "value": "gpt-6.3-mini"
+          },
+          {
+            "id": "reasoning_effort",
+            "value": "low"
+          }
+        ]
+      },
+      "run": {
+        "agentId": "codex",
+        "options": {
+          "model": "gpt-6.3-mini",
+          "reasoning_effort": "low"
+        },
+        "followsBot": false
+      }
+    },
+    {
+      "name": "keeps another option of its own beside what the Bot fills in",
+      "bot": {
+        "agentId": "codex",
+        "model": "gpt-6.3",
+        "effort": "high"
+      },
+      "routine": {
+        "agentId": "codex",
+        "options": [
+          {
+            "id": "web_search",
+            "value": true
+          }
+        ]
+      },
+      "run": {
+        "agentId": "codex",
+        "options": {
+          "web_search": true,
+          "model": "gpt-6.3",
+          "reasoning_effort": "high"
+        },
+        "followsBot": true
+      }
+    },
+    {
+      "name": "is on another agent, which decides the rest",
+      "bot": {
+        "agentId": "codex",
+        "model": "gpt-6.3",
+        "effort": "high"
+      },
+      "routine": {
+        "agentId": "claude-code",
+        "options": []
+      },
+      "run": {
+        "agentId": "claude-code",
+        "options": {},
+        "followsBot": false
+      }
+    },
+    {
+      "name": "is on another agent with a model and an effort of its own",
+      "bot": {
+        "agentId": "codex",
+        "model": "gpt-6.3",
+        "effort": "high"
+      },
+      "routine": {
+        "agentId": "claude-code",
+        "options": [
+          {
+            "id": "model",
+            "value": "sonnet"
+          },
+          {
+            "id": "thinking",
+            "value": "high"
+          }
+        ]
+      },
+      "run": {
+        "agentId": "claude-code",
+        "options": {
+          "model": "sonnet",
+          "thinking": "high"
+        },
+        "followsBot": false
+      }
+    },
+    {
+      "name": "was told not to follow its Bot",
+      "bot": {
+        "agentId": "codex",
+        "model": "gpt-6.3",
+        "effort": "high"
+      },
+      "routine": {
+        "agentId": "claude-code",
+        "options": [
+          {
+            "id": "model",
+            "value": "opus"
+          }
+        ],
+        "inheritBotAgent": false
+      },
+      "run": {
+        "agentId": "claude-code",
+        "options": {
+          "model": "opus"
+        },
+        "followsBot": false
+      }
+    },
+    {
+      "name": "fills in a model option by the id the agent gives it",
+      "bot": {
+        "agentId": "kilo",
+        "model": "house/large",
+        "effort": "high"
+      },
+      "routine": {
+        "agentId": "kilo",
+        "options": []
+      },
+      "run": {
+        "agentId": "kilo",
+        "options": {
+          "llm": "house/large",
+          "depth": "high"
+        },
+        "followsBot": true
+      }
+    },
+    {
+      "name": "has a model of its own under the id the agent gives it",
+      "bot": {
+        "agentId": "kilo",
+        "model": "house/large",
+        "effort": "high"
+      },
+      "routine": {
+        "agentId": "kilo",
+        "options": [
+          {
+            "id": "llm",
+            "value": "house/base"
+          }
+        ]
+      },
+      "run": {
+        "agentId": "kilo",
+        "options": {
+          "llm": "house/base"
+        },
+        "followsBot": false
+      }
+    },
+    {
+      "name": "has only an effort of its own under the id the agent gives it",
+      "bot": {
+        "agentId": "kilo",
+        "model": "house/large",
+        "effort": "high"
+      },
+      "routine": {
+        "agentId": "kilo",
+        "options": [
+          {
+            "id": "depth",
+            "value": "low"
+          }
+        ]
+      },
+      "run": {
+        "agentId": "kilo",
+        "options": {
+          "depth": "low",
+          "llm": "house/large"
+        },
+        "followsBot": false
+      }
+    },
+    {
+      "name": "fills in the effort by the option of that model",
+      "bot": {
+        "agentId": "claude-code",
+        "model": "sonnet",
+        "effort": "high"
+      },
+      "routine": {
+        "agentId": "claude-code",
+        "options": []
+      },
+      "run": {
+        "agentId": "claude-code",
+        "options": {
+          "model": "sonnet",
+          "thinking": "high"
+        },
+        "followsBot": true
+      }
+    },
+    {
+      "name": "fills in the effort for a model of a provider",
+      "bot": {
+        "agentId": "codex",
+        "model": "kettu-provider:relay/gpt-large",
+        "effort": "high"
+      },
+      "routine": {
+        "agentId": "codex",
+        "options": []
+      },
+      "run": {
+        "agentId": "codex",
+        "options": {
+          "model": "kettu-provider:relay/gpt-large",
+          "reasoning_effort": "high"
+        },
+        "followsBot": true
+      }
+    },
+    {
+      "name": "has a model of a provider under an id the agent no longer has",
+      "bot": {
+        "agentId": "codex",
+        "model": "gpt-6.3",
+        "effort": "high"
+      },
+      "routine": {
+        "agentId": "codex",
+        "options": [
+          {
+            "id": "old_model",
+            "value": "kettu-provider:relay/gpt-large"
+          }
+        ]
+      },
+      "run": {
+        "agentId": "codex",
+        "options": {
+          "old_model": "kettu-provider:relay/gpt-large"
+        },
+        "followsBot": false
+      }
+    },
+    {
+      "name": "knows the usual effort ids before the options are read",
+      "bot": {
+        "agentId": "codex",
+        "model": "gpt-6.3",
+        "effort": "high"
+      },
+      "routine": {
+        "agentId": "codex",
+        "options": [
+          {
+            "id": "effort",
+            "value": "low"
+          }
+        ]
+      },
+      "agentOptions": [],
+      "run": {
+        "agentId": "codex",
+        "options": {
+          "effort": "low",
+          "model": "gpt-6.3"
+        },
+        "followsBot": false
+      }
+    },
+    {
+      "name": "fills in both before the options are read",
+      "bot": {
+        "agentId": "codex",
+        "model": "gpt-6.3",
+        "effort": "high"
+      },
+      "routine": {
+        "agentId": "codex",
+        "options": []
+      },
+      "agentOptions": [],
+      "run": {
+        "agentId": "codex",
+        "options": {
+          "model": "gpt-6.3",
+          "thought_level": "high"
+        },
+        "followsBot": true
+      }
+    },
+    {
+      "name": "gets only an effort from a Bot without a model",
+      "bot": {
+        "agentId": "codex",
+        "model": null,
+        "effort": "high"
+      },
+      "routine": {
+        "agentId": "codex",
+        "options": []
+      },
+      "run": {
+        "agentId": "codex",
+        "options": {
+          "reasoning_effort": "high"
+        },
+        "followsBot": true
+      }
+    }
+  ]
+}

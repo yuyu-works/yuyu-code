@@ -166,7 +166,9 @@ struct AgentsPage: View {
         Button("Move down", image: .arrowDown) { _ = move(group.id, to: groups[index + 1].id, in: groups) }
       }
       if host.canManageAccounts && host.canUseForSessions(group.current) && !host.isDefaultAgent(group.current) {
-        Button(String(localized: "Set as default for new sessions", table: "Yuyu")) { setDefault(group.current) }
+        Button(String(localized: "Set as default for new sessions", table: "Yuyu")) {
+          host.saveDefaultAgent(.use(group.current.id), confirmed: [group.current]) { failure = $0 }
+        }
       }
     }
   }
@@ -188,21 +190,11 @@ struct AgentsPage: View {
     Section {
       SetMenu(
         Text("Default agent"),
-        value: host.sessionDefault.map { Text(verbatim: host.agentName($0)) } ?? Text("Ask each time")
+        value: host.defaultAgentLabel
       ) {
-        let chosen = host.sessionDefault
-        return host.setUpAgents.filter { host.canUseForSessions($0) }.map { agent in
-          PopItem.row(agent.name, art: AgentMark(agent.id, size: 19), on: chosen == agent.id) {
-            setDefault(agent)
-          }
-        } + [
-          .line,
-          .row(String(localized: "Ask each time"), icon: .help, on: chosen == nil) {
-            setDefault(nil)
-          },
-        ]
+        host.defaultAgentMenuItems(includeIcons: true, useRegistrationLabels: false) { failure = $0 }
       }
-      .disabled(!host.canManageAccounts || !settings.general.supportsDefaultAgent)
+      .disabled(!host.canManageAccounts || !host.supportsDefaultAgentSetting)
       if let model = settings.general.lightModel {
         SetMenu(
           Text("Model for lightweight tasks"), note: Text("Titles, summaries, commit messages"),
@@ -279,14 +271,6 @@ struct AgentsPage: View {
     }
   }
 
-  private func setDefault(_ agent: AgentStatus?) {
-    Task {
-      do {
-        try await host.changeAccount(.use(agent?.id), confirmed: agent.map { [$0] } ?? [])
-      } catch { failure = error.localizedDescription }
-    }
-  }
-
   private func change(_ patch: HostSettingsPatch) {
     Task {
       do { try await admin.update(patch) } catch {
@@ -330,6 +314,88 @@ extension HostModel {
 
   /// New sessions start with this agent.
   func isDefaultAgent(_ agent: AgentStatus) -> Bool { sessionDefault == agent.id }
+
+  /// What the computer's Default agent setting currently holds, read from live `hostSettings`.
+  var defaultAgentSetting: DefaultAgentSetting {
+    hostSettings?.general.defaultAgentSetting ?? .ask
+  }
+
+  /// Display text for the Default agent row: agent name (even if disabled), its id when unlisted,
+  /// "Last used", or "Ask each time".
+  var defaultAgentLabel: Text {
+    switch defaultAgentSetting {
+    case .agent(let id):
+      if let name = agents.first(where: { $0.id == id })?.name, !name.isEmpty {
+        return Text(verbatim: name)
+      }
+      return Text(verbatim: id)
+    case .lastUsed:
+      return Text("Last used")
+    case .ask:
+      return Text("Ask each time")
+    }
+  }
+
+  /// Whether this computer reports `defaultAgent` in its live settings.
+  var supportsDefaultAgentSetting: Bool {
+    hostSettings?.general.supportsDefaultAgent == true
+  }
+
+  /// Menu items for picking the computer's Default agent, shared by Agents and New sessions pages.
+  func defaultAgentMenuItems(
+    includeIcons: Bool,
+    useRegistrationLabels: Bool,
+    onFailure: @escaping @MainActor (String) -> Void
+  ) -> [PopItem] {
+    let chosen = defaultAgentSetting
+    let supportsLastUsed = hostSettings?.general.supportsLastUsedDefaultAgent == true
+    let unsetItems: [PopItem] =
+      (supportsLastUsed
+        ? [
+          PopItem.row(
+            String(localized: "Last used"), icon: includeIcons ? ImageResource.history : nil,
+            on: chosen == .lastUsed
+          ) {
+            self.saveDefaultAgent(.useLast, onFailure: onFailure)
+          }
+        ]
+        : [])
+      + [
+        PopItem.row(
+          String(localized: "Ask each time"), icon: includeIcons ? ImageResource.help : nil,
+          on: chosen == .ask
+        ) {
+          self.saveDefaultAgent(.use(nil), onFailure: onFailure)
+        }
+      ]
+    let agentItems: [PopItem] = setUpAgents.filter { canUseForSessions($0) }.map { agent in
+      PopItem.row(
+        useRegistrationLabels ? agent.registrationLabel : agent.name,
+        art: AgentMark(agent.id, size: 19),
+        on: chosen == .agent(agent.id)
+      ) {
+        self.saveDefaultAgent(.use(agent.id), confirmed: [agent], onFailure: onFailure)
+      }
+    }
+    if includeIcons {
+      return (agentItems.isEmpty ? [] : agentItems + [.line]) + unsetItems
+    }
+    return unsetItems + agentItems
+  }
+
+  func saveDefaultAgent(
+    _ change: AccountChange,
+    confirmed: [AgentStatus] = [],
+    onFailure: @escaping @MainActor (String) -> Void
+  ) {
+    Task {
+      do {
+        try await changeAccount(change, confirmed: confirmed)
+      } catch {
+        onFailure(error.localizedDescription)
+      }
+    }
+  }
 }
 
 extension [String] {

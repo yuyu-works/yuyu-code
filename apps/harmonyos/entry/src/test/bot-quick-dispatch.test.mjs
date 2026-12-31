@@ -1,22 +1,24 @@
-import { formatBotActionFailure } from '../main/ets/state/BotActionFeedback.ts';
+import { botPauseActionKey, formatBotActionFailure } from '../main/ets/state/BotActionFeedback.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 
 import * as kit from '@yuyu/kit';
 import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
-import { parseBotRequest } from '../main/ets/state/BotProtocol.ts';
+import { encodeBotDispatchParams, parseBotRequest } from '../main/ets/state/BotProtocol.ts';
+import { botDispatchWords } from '../main/ets/yuyu/YuyuBotDispatchText.ts';
 import { botCreationRefused } from '../main/ets/yuyu/YuyuBotRefusalText.ts';
 
 const parts = {
   ...kit,
   ...load('theme/BotStrings.ets', kit),
-  botCreationRefused, formatBotActionFailure, LengthMetrics: { vp: n => n },
+  botDispatchWords, botCreationRefused, botPauseActionKey, formatBotActionFailure, LengthMetrics: { vp: n => n },
   scaledFont: size => size,
   YuyuType: { button: { size: 14 }, buttonSmall: { size: 12 } },
 };
 const { BotQuickDispatchSheet } = load('components/BotQuickDispatchSheet.ets', {
   ...parts,
+  ...load('components/BotBadges.ets', parts),
   ...load('components/YuyuControls.ets', parts),
 });
 
@@ -38,6 +40,7 @@ function fixture() {
     targets: [host],
     hostById: id => ({ id, name: 'Home' }),
     isHostConnected: () => true,
+    isBotActionBusy: () => false,
     overviewResolutionScope: () => 'paired-home',
     botWriteGuard: () => () => true,
     hostClockNow: () => 1000,
@@ -175,7 +178,6 @@ test('review survives reopening and only an explicit resend repeats the original
   const { page, store, show, received, sent, alerts } = fixture();
   page.customAgentId = 'custom';
   page.customModel = 'small';
-  page.useWorktree = true;
   store.refreshBots = async () => { throw new Error('host_offline'); };
   await page.submit();
   page.aboutToDisappear();
@@ -288,7 +290,6 @@ test('an offline resend keeps the original draft and confirmation across reopens
   const { page, store, show, sent, alerts, received } = fixture();
   page.customAgentId = 'custom';
   page.customModel = 'small';
-  page.useWorktree = true;
   await page.submit();
   const resend = Promise.withResolvers();
   store.hostClockNow = () => 2000;
@@ -310,7 +311,6 @@ test('an offline resend keeps the original draft and confirmation across reopens
   assert.equal(reopened.taskTitle, sent[0].params.title);
   assert.equal(reopened.customAgentId, 'custom');
   assert.equal(reopened.customModel, 'small');
-  assert.equal(reopened.useWorktree, true);
   assert.match(textOn(reopened), /Lab.*\/sample/);
   await reopened.submit();
   button(reopened, 'Send again')();
@@ -540,7 +540,6 @@ test('quick dispatch keeps draft across onManageAccess once, clears on dispatch/
   first.taskPrompt = 'Add regression test for reconnect.';
   first.customAgentId = 'codex';
   first.customModel = 'gpt-5';
-  first.useWorktree = true;
   button(first, 'Manage')();
   assert.equal(managed, 1);
   first.aboutToDisappear();
@@ -560,7 +559,6 @@ test('quick dispatch keeps draft across onManageAccess once, clears on dispatch/
   assert.equal(restored.customModel, 'gpt-5');
   assert.equal(restored.selectedHostKey, 'lab');
   assert.equal(restored.selectedProjectPath, '/lab-b');
-  assert.equal(restored.useWorktree, true);
 
   // Closing the sheet directly leaves no draft for the next open.
   restored.onClose();
@@ -571,12 +569,10 @@ test('quick dispatch keeps draft across onManageAccess once, clears on dispatch/
   assert.equal(afterClose.taskPrompt, '');
   assert.equal(afterClose.customAgentId, '');
   assert.equal(afterClose.customModel, '');
-  assert.equal(afterClose.useWorktree, false);
 
   // 2. Dispatching clears the draft and never restores after dispatch completes.
   afterClose.taskTitle = 'Ship';
   afterClose.taskPrompt = 'Ship it.';
-  afterClose.useWorktree = true;
   button(afterClose, 'Manage')();
   afterClose.aboutToDisappear();
   const toSend = openSheet();
@@ -587,7 +583,6 @@ test('quick dispatch keeps draft across onManageAccess once, clears on dispatch/
   const afterDispatch = openSheet();
   assert.equal(afterDispatch.taskTitle, '');
   assert.equal(afterDispatch.taskPrompt, '');
-  assert.equal(afterDispatch.useWorktree, false);
 
   // 3. Changing overviewResolutionScope (account or host replaced) discards saved draft.
   afterDispatch.taskTitle = 'Stale';
@@ -609,4 +604,77 @@ test('BotChatPage and BotPage wire onManageAccess to close the sheet and open Se
     const block = text.slice(idx, text.indexOf('});', idx));
     assert.match(block, /onManageAccess:\s*\(\):\s*void\s*=>\s*\{[\s\S]*this\.quickDispatchOpen\s*=\s*false;[\s\S]*this\.onOpenSettings\(this\.hostId,\s*this\.botId,\s*'access'\);/, rel);
   }
+});
+
+
+test('quick dispatch ignores daily limit, omits worktree param, and shows factual access and branch copy', async () => {
+  const { store, sent, received } = fixture();
+  const bot = {
+    id: 'b-cap', hostId: 'home', name: 'Helper', handle: '', agentId: 'agent',
+    grants: [{ kind: 'project', hostId: 'lab', path: '/sample', level: 'write' }],
+    targetMode: 'all', targets: [], scope: { level: 'commands', web: true }, todayCount: 20,
+    limits: { maxConcurrent: 3, maxDaily: 20, timeLimitMinutes: 15 },
+    paused: false,
+  };
+  store.botById = () => bot;
+  store.dispatchBot = async (home, params) => {
+    sent.push({ home, params });
+    return request({ id: 'ok-1', botId: 'b-cap', status: 'running' });
+  };
+
+  for (const [lang, wantHeader, wantLevel, wantWorktree, wantConc, forbid] of [
+    [
+      'en',
+      'Access',
+      'Runs at the higher of the chat level and the project’s grant.',
+      'In a Git project, its changes go on a branch of their own, away from your checkout.',
+      'Max 3 concurrent',
+      ['Permission ceiling', '20/20 today', '15m limit', 'Daily dispatch limit', 'Isolate in git worktree'],
+    ],
+    [
+      'zh-CN',
+      '权限',
+      '按对话权限和项目授权中较高的一个执行。',
+      '在 Git 项目里，它的改动放在单独的分支上，不影响你的工作目录。',
+      '最多 3 并发',
+      ['权限上限', '今日 20/20', '限时 15 分钟', '今日派发次数已达上限', '在工作树中隔离'],
+    ],
+  ]) {
+    const page = open(BotQuickDispatchSheet, {
+      store, hostId: 'home', bot, palette: {}, lang,
+      onDispatched: req => received.push(req.id),
+    });
+    const shown = textOn(page);
+    assert.ok(shown.includes(wantHeader), `${lang}: missing header ${wantHeader}: ${shown}`);
+    assert.ok(shown.includes(wantLevel), `${lang}: missing level note: ${shown}`);
+    assert.ok(shown.includes(wantWorktree), `${lang}: missing worktree note: ${shown}`);
+    assert.ok(shown.includes(wantConc), `${lang}: missing concurrent tag: ${shown}`);
+    for (const bad of forbid) {
+      assert.ok(!shown.includes(bad), `${lang}: should not show ${bad}: ${shown}`);
+    }
+    page.aboutToDisappear();
+  }
+
+  // Reached daily limit still dispatches and sends no worktree key.
+  const page = open(BotQuickDispatchSheet, {
+    store, hostId: 'home', bot, palette: {},
+    onDispatched: req => received.push(req.id),
+  });
+  page.taskTitle = 'Run checks';
+  page.taskPrompt = 'Verify build.';
+  assert.equal(page.canSubmit(), true);
+  await page.submit();
+  assert.equal(sent.length, 1);
+  assert.equal('worktree' in sent[0].params, false);
+  assert.equal('worktree' in encodeBotDispatchParams(sent[0].params), false);
+  assert.deepEqual(received, ['ok-1']);
+
+  // Paused Bot is still blocked.
+  const pausedBot = { ...bot, paused: true };
+  store.botById = () => pausedBot;
+  const pausedPage = open(BotQuickDispatchSheet, { store, hostId: 'home', bot: pausedBot, palette: {} });
+  pausedPage.taskPrompt = 'Verify build.';
+  assert.equal(pausedPage.canSubmit(), false);
+  assert.ok(textOn(pausedPage).includes('paused'));
+  pausedPage.aboutToDisappear();
 });

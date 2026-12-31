@@ -1597,4 +1597,103 @@ class BotTypesV2Test {
         assertEquals(BotChannelReplyModes.AUTO, unset.replyMode ?: autoChannel.defaultReplyMode)
         assertEquals(BotChannelReplyModes.REVIEW_FIRST, unset.replyMode ?: reviewChannel.defaultReplyMode)
     }
+
+    @Test
+    fun `BotPermissionCapInfo only blocks dispatch when paused and not at daily limit`() {
+        val limited = BotView(
+            id = "b-limit",
+            name = "Dev",
+            limits = BotLimits(maxConcurrent = 2, maxDaily = 20, timeLimitMinutes = 30),
+            paused = false,
+            todayCount = 20,
+        )
+        val limitCap = BotPermissionCapInfo(limited)
+        assertTrue(limitCap.isDailyLimitReached)
+        assertEquals(0, limitCap.remainingDailyDispatches)
+        assertNull(limitCap.dispatchBlocker)
+        assertTrue(limitCap.canDispatch)
+
+        val paused = BotView(
+            id = "b-paused",
+            name = "Dev",
+            limits = BotLimits(maxDaily = 20),
+            paused = true,
+            todayCount = 0,
+        )
+        val pausedCap = BotPermissionCapInfo(paused)
+        assertEquals(BotPermissionCapInfo.DispatchBlocker.Paused, pausedCap.dispatchBlocker)
+        assertFalse(pausedCap.canDispatch)
+    }
+
+    @Test
+    fun `BotChannelView takesPrivateChats matches desktop rule`() {
+        val conn = BotChannelConnectionView(id = "c1", botId = "b1", active = true, state = BotChannelConnectionState.CONNECTED)
+        val otherConn = BotChannelConnectionView(id = "c2", botId = "other", active = true, state = BotChannelConnectionState.CONNECTED)
+
+        val directOneToOne = BotChannelView(
+            channelKey = "plugin:tg:bot",
+            pluginId = "tg",
+            channelId = "bot",
+            capabilities = BotChannelCapabilities(direct = true, group = true),
+            mode = BotChannelMode.CONNECTIONS,
+            connections = listOf(conn),
+        )
+        assertTrue(directOneToOne.takesPrivateChats("b1"))
+        assertFalse(directOneToOne.takesPrivateChats("missing"))
+
+        val inferredConnections = directOneToOne.copy(
+            mode = null,
+            connection = BotChannelConnectionSpec(),
+        )
+        assertTrue(inferredConnections.takesPrivateChats("b1"))
+
+        assertFalse(directOneToOne.copy(capabilities = BotChannelCapabilities(direct = false, group = true)).takesPrivateChats("b1"))
+        assertFalse(directOneToOne.copy(capabilities = BotChannelCapabilities(direct = null, group = true)).takesPrivateChats("b1"))
+        assertFalse(directOneToOne.copy(connections = listOf(otherConn)).takesPrivateChats("b1"))
+        assertFalse(directOneToOne.copy(connections = emptyList()).takesPrivateChats("b1"))
+        assertFalse(directOneToOne.copy(mode = BotChannelMode.SHARED).takesPrivateChats("b1"))
+    }
+
+    @Test
+    fun `BotChannelBinding decodes access tolerantly and preserves it across round-trip`() {
+        val withAccess = ModelJson.decodeFromString<BotChannelBinding>(
+            """{"enabled":true,"replyMode":"review_first","access":{"owner":"act","member":"ask"}}""",
+        )
+        assertTrue(withAccess.enabled)
+        assertEquals("review_first", withAccess.replyMode)
+        assertTrue(withAccess.access is JsonObject)
+        assertTrue(withAccess.choosesWhoAsks)
+
+        val roundTripped = ModelJson.decodeFromString<BotChannelBinding>(ModelJson.encodeToString(withAccess))
+        assertEquals(withAccess, roundTripped)
+        assertTrue(roundTripped.choosesWhoAsks)
+        assertEquals(withAccess.access, roundTripped.access)
+
+        val withoutAccess = ModelJson.decodeFromString<BotChannelBinding>(
+            """{"enabled":true,"replyMode":"review_first"}""",
+        )
+        assertNull(withoutAccess.access)
+        assertFalse(withoutAccess.choosesWhoAsks)
+        assertNotEquals(withAccess, withoutAccess)
+        assertEquals(withAccess, withoutAccess.copy(access = withAccess.access))
+
+        val numberAccess = ModelJson.decodeFromString<BotChannelBinding>(
+            """{"enabled":true,"replyMode":"review_first","access":42}""",
+        )
+        assertTrue(numberAccess.enabled)
+        assertEquals("review_first", numberAccess.replyMode)
+        assertFalse(numberAccess.choosesWhoAsks)
+
+        val stringAccess = ModelJson.decodeFromString<BotChannelBinding>(
+            """{"enabled":true,"replyMode":"review_first","access":"broken"}""",
+        )
+        assertTrue(stringAccess.enabled)
+        assertFalse(stringAccess.choosesWhoAsks)
+
+        val arrayAccess = ModelJson.decodeFromString<BotChannelBinding>(
+            """{"enabled":true,"replyMode":"review_first","access":["owner"]}""",
+        )
+        assertTrue(arrayAccess.enabled)
+        assertFalse(arrayAccess.choosesWhoAsks)
+    }
 }

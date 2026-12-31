@@ -611,7 +611,8 @@ export interface TaskStartInput {
   agentId: string;
   options: Record<string, string | boolean>;
   pins?: Record<string, StepPick>;
-  worktree?: TaskStartWorktree;
+  /** Absent: host creates a new worktree from HEAD. `false`: run in the project folder. Object: create from that base/branch. */
+  worktree?: TaskStartWorktree | false;
   fromSession?: string;
 }
 

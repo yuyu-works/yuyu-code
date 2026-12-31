@@ -449,7 +449,16 @@
     "Agents listed here have their own setting and don’t follow the switch.": "列在这里的智能体单独设过，不跟着上面的开关。",
     "you and people you let in": "你，和你放行的人",
     "You, and people you let in": "你，和你放行的人",
-    "Chosen channel by channel on the computer": "在电脑上按渠道定"
+    "Chosen channel by channel on the computer": "在电脑上按渠道定",
+    "Environment & system": "跟随环境与系统",
+    "Uses the proxy %@’s environment or system sets, if any": "用 %@ 的环境变量或系统里设的代理，没设就直接连",
+    "No proxy": "不使用代理",
+    "Agents, npx and updates connect directly": "智能体、npx 和更新都直接连",
+    "Last used": "上次使用的",
+    "Runs at the higher of the chat level and the project’s grant.": "按对话权限和项目授权中较高的一个执行。",
+    "In a Git project, its changes go on a branch of their own, away from your checkout.": "在 Git 项目里，它的改动放在单独的分支上，不影响你的工作目录。",
+    "%@ is private: it only takes your private chats, not groups, comments or webhooks.": "%@ 是私密的：只接你的私聊，群、评论和 Webhook 不接。",
+    "You, and people you set to “Act without asking” on the computer, are answered right away.": "你问的，和你在电脑上设成「直接做」的人问的，答完就直接发回去。"
   },
   "YuyuWidgets/Localizable.xcstrings": {
     "Kettu": "鱼鱼 Code",

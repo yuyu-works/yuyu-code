@@ -54,4 +54,29 @@ struct RoutineWaitTests {
     let routine = try routine(["waiting": value], state: "paused")
     #expect(routine.activity == .paused(nil))
   }
+
+  @Test func owedWaitStaysVisibleWhileARunIsWorking() throws {
+    let run: JSONValue = [
+      "id": "run", "routineId": "r", "trigger": "schedule", "status": "running", "startedAt": 100,
+    ]
+    let routine = try routine(["waiting": ["for": "overlap", "at": 1]], run: run)
+    #expect(routine.owedWait?.wait == .overlap)
+    #expect(routine.owedWait?.pause == nil)
+    #expect(routine.activity == .running(since: 100))
+  }
+
+  @Test func owedWaitIgnoresDisabledAndUnknownAndCarriesPause() throws {
+    let pause: JSONValue = ["agentId": "claude-code", "window": "five_hour", "usedPercent": 92, "resetsAt": 5]
+    let plan = try routine(["waiting": ["for": "plan_limit", "at": 1], "pause": pause], state: "paused")
+    #expect(plan.owedWait?.wait == .planLimit)
+    #expect(
+      plan.owedWait?.pause == .init(agentId: "claude-code", window: "five_hour", usedPercent: 92, resetsAt: 5))
+
+    let disabled = try routine(["enabled": false, "waiting": ["for": "overlap", "at": 1]], state: "off")
+    #expect(disabled.owedWait == nil)
+    #expect(disabled.activity == .off)
+
+    let unknown = try routine(["waiting": ["for": "something_new", "at": 1]])
+    #expect(unknown.owedWait == nil)
+  }
 }

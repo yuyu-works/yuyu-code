@@ -147,6 +147,28 @@ test('parseStepPick and encodeStepPick preserve omitted, null, valid, and unreco
   }
 });
 
+test('encodeTaskStart encodes omitted, false, and object worktree choices', () => {
+  const baseInput = {
+    projectPath: '/srv/api',
+    workflowId: 'ship',
+    text: 'Go',
+    pace: 'balanced',
+    agentId: 'claude-code',
+    options: {},
+  };
+  const omitted = encodeTaskStart(baseInput);
+  assert.equal('worktree' in omitted, false);
+
+  const local = encodeTaskStart({ ...baseInput, worktree: false });
+  assert.equal(local.worktree, false);
+
+  const autoBranch = encodeTaskStart({ ...baseInput, worktree: { base: 'dev' } });
+  assertWireExact(autoBranch.worktree, { base: 'dev' }, 'encodeTaskStart.worktree auto');
+
+  const namedBranch = encodeTaskStart({ ...baseInput, worktree: { base: 'dev', branch: 'feat/task' } });
+  assertWireExact(namedBranch.worktree, { base: 'dev', branch: 'feat/task' }, 'encodeTaskStart.worktree named');
+});
+
 test('ComposerDrafts saves and restores all five extra StepPick fields and still reads legacy drafts', async () => {
   const saved = new Map();
   const storage = {
@@ -368,9 +390,9 @@ test('TaskScreen, WorkflowDetailPage, and NewSessionPage apply phoneStepPick and
   const nsSheetParts = {
     ...kit, ...load('theme/WorkflowStrings.ets'), ...load('theme/ProjectStrings.ets'), scaledFont: (n) => n,
   };
-  const { resolveNewWorktree } = load('components/WorktreeSheet.ets', nsSheetParts);
+  const { resolveNewWorktree, resolveTaskWorktree } = load('components/WorktreeSheet.ets', nsSheetParts);
   const { NewSessionPage } = load('pages/NewSessionPage.ets', {
-    ...workflowParts(), attachmentsReady, ATTACHMENT_COUNT: 10, buildGitProjectPathParams, resolveNewWorktree,
+    ...workflowParts(), attachmentsReady, ATTACHMENT_COUNT: 10, buildGitProjectPathParams, resolveNewWorktree, resolveTaskWorktree,
     newSessionCommands,
     StepPickSheet: (props) => { nsSheetProps = props; },
   });
@@ -445,9 +467,9 @@ function makeNewSessionFixture({
   const sheetParts = {
     ...kit, ...load('theme/WorkflowStrings.ets'), ...load('theme/ProjectStrings.ets'), scaledFont: (n) => n,
   };
-  const { resolveNewWorktree } = load('components/WorktreeSheet.ets', sheetParts);
+  const { resolveNewWorktree, resolveTaskWorktree } = load('components/WorktreeSheet.ets', sheetParts);
   const { NewSessionPage } = load('pages/NewSessionPage.ets', {
-    ...kit, attachmentsReady, ATTACHMENT_COUNT: 10, buildGitProjectPathParams, resolveNewWorktree,
+    ...kit, attachmentsReady, ATTACHMENT_COUNT: 10, buildGitProjectPathParams, resolveNewWorktree, resolveTaskWorktree,
   });
 
   const { store } = openApp(new Map(), { writeAppearancePref() {} });

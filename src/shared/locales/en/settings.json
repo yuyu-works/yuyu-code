@@ -1436,7 +1436,8 @@
       "customActiveNote": "Applies immediately to the built-in browser; local dev servers stay direct.",
       "directNote": "The built-in browser always connects directly, ignoring global and system proxies.",
       "followGlobalCustomNote": "Following the global custom proxy ({{url}}); local dev servers stay direct. <a>Open Advanced › Network proxy</a>",
-      "followSystemNote": "Following the system proxy. If you enable “Apply to built-in browser” in <a>Advanced › Network proxy</a>, it will apply here too."
+      "followSystemNote": "Following the system proxy. If you enable “Apply to built-in browser” in <a>Advanced › Network proxy</a>, it will apply here too.",
+      "followOffNote": "Following the global setting (No proxy), so it connects directly. <a>Open Advanced › Network proxy</a>"
     },
     "openLinksIn": {
       "name": "Open links in",
@@ -1670,6 +1671,7 @@
       "description": "For agents, npx and updates.",
       "keywords": "http https network browser built-in browser system environment",
       "useEnvironment": "Environment & system",
+      "off": "No proxy",
       "custom": "Custom",
       "url": "URL",
       "noProxyFor": "No proxy for",
@@ -1684,6 +1686,8 @@
       "pathQueryFragment": "Proxy URLs cannot include a path, query, or fragment. Use only scheme://host:port, such as http://proxy.example.com:8080.",
       "socksCredentials": "Authenticated SOCKS proxies aren’t supported by Electron and break sign-in and relay. Use HTTP/HTTPS or an unauthenticated proxy.",
       "environmentNote": "Uses environment proxy variables first, falling back to the system proxy until a URL is in.",
+      "offNote": "Agents, npx and updates connect directly, ignoring environment and system proxies. An agent with a proxy of its own still uses it.",
+      "offBrowserNote": "The built-in browser connects directly too. To set a proxy just for the browser, go to <a>the built-in browser’s proxy</a> below.",
       "browserFollowNote": "The built-in browser follows the system proxy by default. To set or disable a proxy just for the browser, go to <a>the built-in browser’s proxy</a> below.",
       "browserOverriddenDirectNote": "The built-in browser is currently set to “No proxy” and ignores both this setting and the system proxy. Change it in <a>the built-in browser’s proxy</a> below.",
       "browserOverriddenCustomNote": "The built-in browser currently uses its own custom proxy ({{url}}) and ignores both this setting and the system proxy. Change it in <a>the built-in browser’s proxy</a> below.",
@@ -2037,8 +2041,10 @@
       "directNote": "Connects directly, ignoring global and environment proxies. Takes effect on next start.",
       "followGlobalCustomNote": "Following the global custom proxy ({{url}}). <a>Open Advanced › Network proxy</a>",
       "followEnvironmentNote": "Following the global proxy setting (environment & system). <a>Open Advanced › Network proxy</a>",
+      "followOffNote": "Following the global setting (No proxy), so it connects directly. <a>Open Advanced › Network proxy</a>",
       "addFollowCustomHint": "Follows Advanced › Network proxy ({{url}}).",
       "addFollowEnvironmentHint": "Follows Advanced › Network proxy (environment & system).",
+      "addFollowOffHint": "Follows Advanced › Network proxy (No proxy).",
       "addDirectHint": "Connects directly, ignoring both global and environment proxy variables.",
       "addCustomHint": "Applies only to this agent. Localhost addresses stay direct."
     },

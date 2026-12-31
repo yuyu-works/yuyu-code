@@ -1236,7 +1236,9 @@ export function encodeTaskStart(input: TaskStartInput): WireObj {
     }
     params.pins = encodedPins;
   }
-  if (input.worktree !== undefined) {
+  if (input.worktree === false) {
+    params.worktree = false;
+  } else if (input.worktree !== undefined) {
     const wt: WireObj = { base: input.worktree.base };
     if (input.worktree.branch !== undefined && input.worktree.branch.length > 0) {
       wt.branch = input.worktree.branch;

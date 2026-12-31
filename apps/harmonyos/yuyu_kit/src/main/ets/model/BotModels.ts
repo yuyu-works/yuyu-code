@@ -345,6 +345,7 @@ export interface BotChannelBinding {
   maxLevel?: BotGrantLevel;
   start?: BotChatStart;
   project?: BotChannelProject;
+  choosesWhoAsks?: boolean;
 }
 
 export type BotChannelsConfig = Record<string, BotChannelBinding>;
@@ -420,6 +421,12 @@ export function botChannelConnectionFor(
     if (ch.connections[i].botId === botId) return ch.connections[i];
   }
   return undefined;
+}
+
+export function botChannelTakesPrivateChats(ch: BotChannelView, botId: string): boolean {
+  return botChannelEffectiveMode(ch) === 'connections' &&
+    ch.capabilities.direct === true &&
+    botChannelConnectionFor(ch, botId) !== undefined;
 }
 
 export interface BotChannelTestResult {
@@ -962,8 +969,7 @@ export interface BotDispatchTargetOption {
 }
 
 export interface BotDispatchBlocker {
-  kind: 'paused' | 'daily_limit_reached';
-  limit?: number;
+  kind: 'paused';
 }
 
 export interface BotPermissionCapInfo {
@@ -1945,12 +1951,7 @@ export function botPermissionCapInfo(bot: BotView): BotPermissionCapInfo {
   const maxDaily: number | null = bot.limits.maxDaily;
   const todayCount = Math.max(0, bot.todayCount);
   const isDailyLimitReached = maxDaily !== null && todayCount >= maxDaily;
-  let dispatchBlocker: BotDispatchBlocker | null = null;
-  if (bot.paused) {
-    dispatchBlocker = { kind: 'paused' };
-  } else if (isDailyLimitReached && maxDaily !== null) {
-    dispatchBlocker = { kind: 'daily_limit_reached', limit: maxDaily };
-  }
+  const dispatchBlocker: BotDispatchBlocker | null = bot.paused ? { kind: 'paused' } : null;
   return {
     level,
     webAllowed: bot.scope.web,
