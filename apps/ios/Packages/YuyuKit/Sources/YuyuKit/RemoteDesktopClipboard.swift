@@ -197,8 +197,8 @@ extension RemoteDesktopClipboardShare {
   private static var lastPreparation: Task<Void, Never>?
   private var timer: Task<Void, Never>?
   private var shown: Int?
-  // The computer numbers its offers from 1. Cancel frames don't specify a direction.
-  private var next = 0x8000_0000
+  // Cancel frames have no direction. Reserve odd IDs for viewer offers.
+  private var nextImageID: UInt32
 
   @MainActor private final class PendingPaste {
     let change: Int
@@ -256,8 +256,9 @@ extension RemoteDesktopClipboardShare {
     self.init(board: board) { try await RDClipImage.prepare($0) }
   }
 
-  init(board: any RemoteDesktopPasteboard, prepareImage: @escaping PrepareImage) {
+  init(board: any RemoteDesktopPasteboard, firstImageID: UInt32 = 1, prepareImage: @escaping PrepareImage) {
     self.board = board
+    nextImageID = firstImageID | 1
     self.prepareImage = prepareImage
   }
 
@@ -471,9 +472,9 @@ extension RemoteDesktopClipboardShare {
     // A failed image lane cannot paste a new local image. A shortcut would paste unrelated remote data.
     guard opening || canTransfer else { return }
     cancelTransfer()
-    let item = Transfer(next, change: paste.change)
+    let item = Transfer(Int(nextImageID), change: paste.change)
+    nextImageID &+= 2
     item.readImage = read
-    next = (next + 1) & 0xffff_ffff
     item.focus = paste.focus
     item.storeOnly = paste.delayedClick
     start(item)

@@ -1437,6 +1437,40 @@ private let png = Data(
     #expect(host.board.textReads == 2 && host.keyEvents.isEmpty)
   }
 
+  private func sendThreeImages(_ host: ClipDesktop) async throws -> [Int] {
+    try await host.open()
+    for count in 1...3 {
+      host.board.changeCount += 1
+      host.pasteFromPanel()
+      try await eventually { host.offers.count == count }
+      let id = host.offers[count - 1].id
+      try await host.send(.init(.want, id))
+      try await eventually { host.frames.contains { $0.kind == .content && $0.id == id && $0.data == png } }
+      try await host.say(["type": "clipboard.image", "status": "pasted", "id": .int(id)])
+      #expect(!host.phone.transferring)
+    }
+    let ids = host.offers.map { $0.id }
+    let targets = host.messages.filter { $0["type"] == "clipboard.target" }.compactMap { $0["id"]?.intValue }
+    #expect(targets == ids)
+    return ids
+  }
+
+  @Test func phoneImageOffersUseOddIDs() async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    let ids = try await sendThreeImages(host)
+    #expect(ids == [1, 3, 5])
+  }
+
+  @Test func phoneImageIDsStayOddAcrossUInt32Wrap() async throws {
+    let board = Board()
+    let phone = RemoteDesktopViewerClipboard(board: board, firstImageID: .max) { try await RDClipImage.prepare($0) }
+    let host = try ClipDesktop(board: board, using: phone)
+    defer { host.close() }
+    let ids = try await sendThreeImages(host)
+    #expect(ids == [Int(UInt32.max), 1, 3])
+  }
+
   @Test func recognizesImageReceipts() throws {
     let message = try #require(
       RemoteDesktopHostToViewerControl(json: [
