@@ -155,6 +155,7 @@ import {
   validTimeoutMs,
   type HostsOptions as BaseHostsOptions,
 } from './hosts-support'
+import { boundShutdownStep, DAEMON_SHUTDOWN_TIMEOUTS } from './run-signals'
 import { daemonUserAgent } from './update'
 
 export interface HostsOptions extends Omit<BaseHostsOptions, 'pluginSecret'> {
@@ -2357,11 +2358,29 @@ export class Hosts {
 
   /** Stops the hosts as main does when the app quits: devices hear why before the agent host goes. */
   async stop(): Promise<void> {
+    const failures: unknown[] = []
+    const attempt = async (stop: () => Promise<unknown>): Promise<void> => {
+      try {
+        await stop()
+      } catch (error) {
+        failures.push(error)
+      }
+    }
+    // Reserve half the host shutdown window for saving sessions even if device notice stalls.
+    const remote = attempt(() =>
+      boundShutdownStep(
+        'remote-host',
+        () => this.remote.stop(),
+        DAEMON_SHUTDOWN_TIMEOUTS.hostsStopMs / 2,
+        log,
+      ),
+    )
     await Promise.all([
-      this.remote.stop().then(() => Promise.all([this.agent.stop(), this.hostPool.stop()])),
-      this.terminal.stop(),
-      this.deviceHost.stop(),
-      this.pluginHost.stop(),
+      remote.then(() => attempt(() => this.agent.stop())),
+      remote.then(() => attempt(() => this.hostPool.stop())),
+      attempt(() => this.terminal.stop()),
+      attempt(() => this.deviceHost.stop()),
+      attempt(() => this.pluginHost.stop()),
     ])
     this.terminalExited()
     this.deviceHostExited()
@@ -2370,6 +2389,8 @@ export class Hosts {
     }
     for (const answer of [...this.deviceLeaseReconcileRequests.values()]) answer(null)
     this.deviceLeaseReconcileRequests.clear()
+    if (failures.length === 1) throw failures[0]
+    if (failures.length > 1) throw new AggregateError(failures, 'Multiple hosts failed to stop')
   }
 
   private setRemoteStatus(status: RemoteHostStatus | null): void {

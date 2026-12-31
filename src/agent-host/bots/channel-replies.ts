@@ -78,6 +78,7 @@ export interface ChannelRepliesHost {
   log: LogFn
   load(): Promise<void>
   save(): void
+  flushReplies(): Promise<void>
   chatOf(sessionId: string): { bot: Bot; chat: BotChat } | null
   /** The work whose session this is. */
   workOf(sessionId: string): BotRequest | undefined
@@ -112,7 +113,7 @@ export class ChannelReplies {
    * older one quotes it. Not kept across restarts: a reply then quotes only a reply.
    */
   private readonly latest = new Map<string, string | null>()
-  /** Kept replies being sent now, so a second press does not send one twice. */
+  /** Lock the card, since the reply id changes when the owner edits the text. */
   private readonly sending = new Set<string>()
   /** When the owner last heard of messages going unanswered, by channel and reason. */
   private readonly told = new Map<string, number>()
@@ -648,8 +649,18 @@ export class ChannelReplies {
     await this.host.load()
     const bot = this.host.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
-    const stored = this.waiting.get(botId)?.find((item) => item.id === replyId)
-    if (!stored || this.sending.has(replyId)) {
+    const waiting = this.waiting.get(botId) ?? []
+    const stored = waiting.find((item) => item.id === replyId)
+    if (!stored) {
+      // A restart can fall between saving the new reply and updating the thread.
+      const edit = waiting.find((item) => item.previousId === replyId)
+      if (edit && !this.sending.has(JSON.stringify([edit.sessionId, edit.entryId]))) {
+        await this.showEdit(edit)
+      }
+      throw new HostError('conflict', t('bot.channel.reply.answered'))
+    }
+    const key = JSON.stringify([stored.sessionId, stored.entryId])
+    if (this.sending.has(key)) {
       throw new HostError('conflict', t('bot.channel.reply.answered'))
     }
     if (action === 'keep') {
@@ -664,12 +675,20 @@ export class ChannelReplies {
     if ((stored.files?.length ?? 0) > 0 && !hasShownPart(shown, 'files')) {
       throw new HostError('restricted', t('hostError.cardNeedsUpdate'))
     }
-    this.sending.add(replyId)
+    this.sending.add(key)
     try {
       return await this.sendKept(bot, stored, text)
     } finally {
-      this.sending.delete(replyId)
+      this.sending.delete(key)
     }
+  }
+
+  private async showEdit(reply: BotStoredChannelReply): Promise<void> {
+    await this.host.sessions.updateChannelReplyEntry?.(reply.sessionId, reply.entryId, {
+      replyId: reply.id,
+      body: reply.body,
+      edited: true,
+    })
   }
 
   /** Sends a reply kept for the owner with its files, as written or as they changed it. */
@@ -687,7 +706,41 @@ export class ChannelReplies {
         ? stripExternalChannelLinks(text).trim().slice(0, BOT_CHANNEL_REPLY_CHARS)
         : ''
     const edited = written !== '' && written !== stored.body
-    const body = edited ? written : stored.body
+    const reply = edited
+      ? { ...stored, id: makeId('reply'), previousId: stored.id, body: written }
+      : stored
+    const waiting = this.waiting.get(bot.id)
+    if (!waiting?.includes(stored) || host.disposed()) {
+      throw new HostError('conflict', t('bot.channel.reply.answered'))
+    }
+    if (edited) {
+      // An older screen can approve only the text it was shown.
+      this.waiting.set(
+        bot.id,
+        waiting.map((item) => (item === stored ? reply : item)),
+      )
+    }
+    try {
+      await host.flushReplies()
+    } catch (error) {
+      // Leave the saved card usable. The editor keeps its draft when sending fails.
+      const current = this.waiting.get(bot.id)
+      if (edited && current?.includes(reply)) {
+        this.waiting.set(
+          bot.id,
+          current.map((item) => (item === reply ? stored : item)),
+        )
+      }
+      throw error
+    }
+    if (edited && this.waiting.get(bot.id)?.includes(reply)) {
+      await this.showEdit(reply)
+      await host.changed(host.bots.get(bot.id) ?? bot)
+    }
+    if (!this.waiting.get(bot.id)?.includes(reply) || host.disposed()) {
+      throw new HostError('conflict', t('bot.channel.reply.answered'))
+    }
+    const { body } = reply
     const target: ChannelReplyTarget = {
       botId: bot.id,
       channelKey: stored.channelKey,
@@ -697,21 +750,24 @@ export class ChannelReplies {
       deliveryId: stored.deliveryId,
       replyMode: stored.length,
     }
-    const sent = await host.channels.sendReply(target, { body, status: 'done' }, files?.message)
+    const message = { ready: [], unsent: 0, ...files?.message, confirm: true }
+    const sent = await host.channels.sendReply(target, { body, status: 'done' }, message)
     if (!sent) {
       this.logUnsent(`owner-approved reply ${stored.id}`, target, stored.sessionId)
       const error = this.unsentText(stored.channelKey, bot.id)
       await host.sessions.updateChannelReplyEntry?.(stored.sessionId, stored.entryId, { error })
       throw new HostError('agent_unavailable', error)
     }
-    this.remove(bot.id, stored.id)
+    this.remove(bot.id, reply.id)
+    // A successful delivery must not be offered again while waiting for a delayed save.
+    if (!host.disposed()) await host.flushReplies().catch(() => host.save())
     await host.sessions.updateChannelReplyEntry?.(stored.sessionId, stored.entryId, {
       state: 'sent',
       by: 'owner',
       at: now,
       error: undefined,
       ...(files ? { files: files.shown } : {}),
-      ...(edited ? { body, edited: true } : {}),
+      ...(reply.previousId ? { body, edited: true } : {}),
     })
     const request = stored.requestId ? host.requests.get(stored.requestId) : undefined
     if (request?.botId === bot.id) {
