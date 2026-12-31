@@ -6,6 +6,7 @@ import android.app.Notification
 import android.app.NotificationManager
 import com.anzhiyu.yuyucode.android.app.MainActivity
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.kit.model.TaskStatus
 import com.anzhiyu.yuyucode.kit.model.TaskSummary
 import com.anzhiyu.yuyucode.kit.push.HostAttention
 import com.anzhiyu.yuyucode.kit.push.NotificationChoices
@@ -95,6 +96,19 @@ class TaskNotificationsTest {
         post(current = task.copy(needsYou = true))
         notices.tasks.onTaskChanged("h", task)
         assertTrue(posted.isEmpty())
+    }
+
+    @Test
+    fun aReadCancellationWithdrawsTheNoticeInEitherDeliveryOrder() {
+        val cancelled = task.copy(status = TaskStatus.CANCELLED, unread = false)
+        post(ended, current = cancelled)
+        assertTrue(posted.isEmpty())
+        post(ended, current = task.copy(status = TaskStatus.RUNNING))
+        assertEquals(1, posted.size)
+        notices.tasks.onTaskChanged("h", cancelled)
+        assertTrue(posted.isEmpty())
+        post(ended, current = cancelled.copy(unread = true))
+        assertEquals(1, posted.size)
     }
 
     @Test

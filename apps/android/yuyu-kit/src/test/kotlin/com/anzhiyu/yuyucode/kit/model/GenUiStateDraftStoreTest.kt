@@ -130,6 +130,33 @@ class GenUiStateDraftStoreTest {
     }
 
     @Test
+    fun `a remote patch during a failed submit keeps local edits on other fields`() = runTest {
+        val sent = mutableListOf<GenUiState>()
+        val store = GenUiStateDraftStore(
+            scope = backgroundScope,
+            isHostOnline = { true },
+            saveState = { _, state ->
+                sent.add(state)
+                GenUiSaveResult.SAVED
+            },
+        )
+        val original = mapOf("a" to GenUiValue.of("1"), "b" to GenUiValue.of("1"))
+        val session = store.open(GenUiCardKey("h", "s", "card"), original, GenUiStatus.WAITING)
+        session.attach()
+        session.editField("a", GenUiValue.of("local"))
+        session.beginTerminalAction()
+        session.syncRemote(original + ("b" to GenUiValue.of("remote")), GenUiStatus.WAITING)
+        advanceTimeBy(GENUI_STATE_SAVE_DEBOUNCE_MS)
+        runCurrent()
+        assertTrue(sent.isEmpty())
+        session.endTerminalAction(succeeded = false)
+        runCurrent()
+        val merged = mapOf("a" to GenUiValue.of("local"), "b" to GenUiValue.of("remote"))
+        assertEquals(merged, session.currentDraft())
+        assertEquals(listOf(merged), sent)
+    }
+
+    @Test
     fun `merges agent change to another field and accepts agent overwrite of same field after local save`() = runTest {
         val sent = mutableListOf<GenUiState>()
         val store = GenUiStateDraftStore(

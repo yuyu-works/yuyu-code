@@ -5,6 +5,7 @@ import android.os.Bundle
 import androidx.core.app.NotificationManagerCompat
 import com.anzhiyu.yuyucode.android.app.MainActivity
 import com.anzhiyu.yuyucode.android.app.TaskRef
+import com.anzhiyu.yuyucode.kit.model.TaskStatus
 import com.anzhiyu.yuyucode.kit.model.TaskSummary
 import com.anzhiyu.yuyucode.kit.push.HostAttention
 import com.anzhiyu.yuyucode.kit.push.NotificationChoices
@@ -15,6 +16,7 @@ private val TaskRef.tag get() = "task:$hostId:$taskId"
 
 internal fun taskNoticeStep(kind: TaskAttention.Kind, applied: Boolean, task: TaskSummary): NoticeStep {
     if (task.archivedAt != null) return NoticeStep.WITHDRAW
+    if (task.status == TaskStatus.CANCELLED && !task.unread) return NoticeStep.WITHDRAW
     val applies = when (kind) {
         TaskAttention.Kind.NEEDS_YOU -> task.needsYou
         TaskAttention.Kind.ENDED -> task.unread

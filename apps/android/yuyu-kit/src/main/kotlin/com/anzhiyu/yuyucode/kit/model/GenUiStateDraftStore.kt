@@ -525,7 +525,8 @@ class GenUiStateDraftStore(
                 record.pendingSave != null ||
                     record.inFlight ||
                     record.owedSave ||
-                    (record.dirtyKeys.isNotEmpty() && record.unackedSaves.isNotEmpty())
+                    (record.dirtyKeys.isNotEmpty() &&
+                        (record.terminalActionInFlight || record.unackedSaves.isNotEmpty()))
 
             if (!hasUnsyncedLocal) {
                 record.dirtyKeys.clear()
@@ -584,7 +585,8 @@ class GenUiStateDraftStore(
             } else if (record.pendingSave != null) {
                 record.pendingSave = merged
             } else if (preservedLocalKey) {
-                if (record.owedSave || !isHostOnline(record.key.hostId)) {
+                // Submit paused the debounce. Only a failed submit should save the merged draft.
+                if (record.terminalActionInFlight || record.owedSave || !isHostOnline(record.key.hostId)) {
                     record.owedSave = true
                 } else {
                     record.localGeneration++
