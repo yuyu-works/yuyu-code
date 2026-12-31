@@ -4329,6 +4329,47 @@ describe('Remote Desktop full-screen Agent vision mode (caller.kind = agent, #59
     act: null,
   }
 
+  it('ends an agent frame wait on capture failure without waking the display', async () => {
+    const h = createAgentHarness()
+    const wakeDisplay = vi.fn(() => true)
+    Object.assign(h.service, {
+      wakeDisplay,
+      inspectDisplayState: () => 'asleep',
+      wakeRetryDelaysMs: [0],
+    })
+    const click = () =>
+      h.service.handleAgentCall('local', AGENT_CALLER, 'computer_screen_act', {
+        action: 'click',
+        x: 0.4,
+        y: 0.6,
+      })
+    try {
+      await click()
+      const [id, handle] = [...h.bridge.viewerHandles.entries()][0]!
+      vi.useFakeTimers()
+      handle.emitControl({ type: 'notice', code: 'display_waiting', message: '' })
+      await vi.advanceTimersByTimeAsync(9000)
+      const picture = h.service['agentByViewerId'].get(id)!.picture
+      const waiter = picture.wait()
+      const rejected = vi.fn()
+      void waiter.frame.catch(rejected)
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(rejected).toHaveBeenCalledWith(
+        expect.objectContaining({ message: expect.stringMatching(/capture/i) }),
+      )
+      h.bridge.state.displays = []
+      handle.emitControl({ type: 'notice', code: 'permission_lost', message: '' })
+      await vi.advanceTimersByTimeAsync(0)
+      const action = click()
+      await vi.advanceTimersByTimeAsync(10)
+      expect(wakeDisplay).not.toHaveBeenCalled()
+      expect((await action).isError).toBe(true)
+    } finally {
+      vi.useRealTimers()
+      await h.service.dispose()
+    }
+  })
+
   it('honors a paused window even after the phone leaves and its control port closes', async () => {
     const h = createAgentHarness({ computerHold: pausedWindow, platform: 'linux' })
     const click = () =>
@@ -8163,7 +8204,10 @@ describe('media controls on the video port', () => {
     const bridge = new MockPluginBridge()
     Object.assign(bridge, { capturePause })
     if (rate) bridge.state.capabilities = ['video.rate']
+    const wakeDisplay = vi.fn(() => true)
     const service = new RemoteDesktopHostService({
+      wakeDisplay,
+      lockScreen: vi.fn(),
       supported: true,
       platform: 'darwin',
       program: '/mock/bin',
@@ -8219,6 +8263,7 @@ describe('media controls on the video port', () => {
       control.receive({ type: 'lane.data', data: encodeRemoteDesktopControlMessage(msg) })
     return {
       bridge,
+      wakeDisplay,
       attach,
       handle,
       video,
@@ -8244,6 +8289,249 @@ describe('media controls on the video port', () => {
       hardwareEncoded: true,
       payload: Uint8Array.of(seq),
     })
+
+  async function openPictureViewer(capturePause = true) {
+    const bridge = Object.assign(new MockPluginBridge(), { capturePause })
+    const wakeDisplay = vi.fn(() => true)
+    const inspectDisplayState = vi.fn(async (): Promise<'none' | 'asleep'> => 'none')
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      program: '/mock/bin',
+      bridge,
+      wakeDisplay,
+      inspectDisplayState,
+      lockScreen: vi.fn(),
+      getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }),
+    })
+    onTestFinished(() => service.dispose())
+    const open = async (deviceId: string, mode: 'control' | 'view') => {
+      const port = createMemoryPortPair()
+      service.connectRemotePort({ deviceId, deviceName: 'Viewer', via: 'direct' }, port.host)
+      const { viewerId } = (await port.rpc('remoteDesktop.open', { mode, codec: 'jpeg' })) as {
+        viewerId: string
+      }
+      const handle = bridge.viewerHandles.get(viewerId)!
+      return {
+        handle,
+        port,
+        viewerId,
+        notices: () => port.clientEvents.filter((e) => e.type === 'remoteDesktop.notice'),
+        key: () =>
+          port.rpc('remoteDesktop.input', {
+            viewerId,
+            event: { kind: 'key', action: 'down', code: 'ShiftLeft' },
+          }),
+        sleep: () => handle.emitControl({ type: 'capture.paused', reason: 'sleep' }),
+      }
+    }
+    const active = await open('owner', 'control')
+    const displays = (on: boolean) => {
+      bridge.state.displays = on ? structuredClone(TEST_DISPLAYS) : []
+      bridge.events.emit('state', structuredClone(bridge.state))
+    }
+    vi.useFakeTimers()
+    onTestFinished(() => {
+      vi.useRealTimers()
+    })
+    return { ...active, service, displays, open, inspectDisplayState, wakeDisplay }
+  }
+
+  it('announces each sleep once and refreshes the lock boundary before the waking picture', async () => {
+    const t = await openPictureViewer()
+    t.sleep()
+    t.sleep()
+    expect(t.notices().map((n) => n.code)).toEqual(['display_asleep'])
+    t.service.onScreenLockChanged(true)
+    expect(t.notices().map((n) => n.code)).toEqual([
+      'display_asleep',
+      'screen_locked',
+      'display_asleep',
+    ])
+    t.handle.emitVideo(picture('jpeg', 2))
+    for (let i = 0; i < 2; i++) t.handle.emitControl({ type: 'capture.paused', reason: 'locked' })
+    expect(t.notices()).toHaveLength(4)
+    expect(t.notices().at(-1)).toMatchObject({ code: 'screen_locked', afterSeq: 2 })
+    t.handle.emitVideo(picture('jpeg', 3))
+    t.handle.emitControl({ type: 'capture.resumed', seq: 3, locked: true })
+    expect(t.port.clientEvents.at(-1)).toMatchObject({ type: 'remoteDesktop.frame', seq: 3 })
+    t.sleep()
+    expect(t.notices().map((n) => n.code)).toEqual([
+      'display_asleep',
+      'screen_locked',
+      'display_asleep',
+      'screen_locked',
+      'display_asleep',
+    ])
+  })
+
+  it.each(['none', 'asleep'] as const)(
+    'checks an empty Mac display list after 3.5 seconds (%s)',
+    async (state) => {
+      const t = await openPictureViewer()
+      t.inspectDisplayState.mockResolvedValue(state)
+      t.displays(false)
+      await vi.advanceTimersByTimeAsync(3400)
+      t.displays(true)
+      await vi.advanceTimersByTimeAsync(500)
+      expect(t.notices()).toEqual([])
+      t.displays(false)
+      await vi.advanceTimersByTimeAsync(3499)
+      expect(t.notices()).toEqual([])
+      await vi.advanceTimersByTimeAsync(1)
+      expect(t.notices().map((n) => n.code)).toEqual([
+        state === 'asleep' ? 'display_asleep' : 'no_active_display',
+      ])
+    },
+  )
+
+  it.each([true, false])(
+    'sends one empty capture failure notice after ten seconds (pause: %s)',
+    async (pause) => {
+      const t = await openPictureViewer(pause)
+      const notice = (code: 'display_waiting' | 'display_ready') =>
+        t.handle.emitControl({ type: 'notice', code, message: '' })
+      notice('display_waiting')
+      await vi.advanceTimersByTimeAsync(9900)
+      notice('display_ready')
+      await vi.advanceTimersByTimeAsync(100)
+      expect(t.notices().map((n) => n.code)).toEqual(['display_waiting', 'display_ready'])
+      notice('display_waiting')
+      await vi.advanceTimersByTimeAsync(9900)
+      notice('display_waiting')
+      expect(t.notices()).toHaveLength(4)
+      await vi.advanceTimersByTimeAsync(100)
+      expect(t.notices().at(-1)).toMatchObject({ code: 'capture_failed', message: '' })
+      notice('display_waiting')
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(t.notices().filter((n) => n.code === 'capture_failed')).toHaveLength(1)
+    },
+  )
+
+  it.each(['sleep', 'lock', 'permission', 'no displays', 'resumed', 'closed', 'dispose'])(
+    'cancels a waiting capture on %s',
+    async (cause) => {
+      const t = await openPictureViewer()
+      t.handle.emitControl({ type: 'notice', code: 'display_waiting', message: '' })
+      await vi.advanceTimersByTimeAsync(9900)
+      if (cause === 'sleep') t.sleep()
+      if (cause === 'lock') t.service.onScreenLockChanged(true)
+      if (cause === 'permission')
+        t.handle.emitControl({
+          type: 'notice',
+          code: 'permission_lost',
+          message: 'Permission required',
+        })
+      if (cause === 'no displays') t.displays(false)
+      if (cause === 'resumed')
+        t.handle.emitControl({ type: 'capture.resumed', seq: 1, locked: false })
+      if (cause === 'closed') await t.port.rpc('remoteDesktop.close', { viewerId: t.viewerId })
+      if (cause === 'dispose') await t.service.disconnectAll()
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(t.notices().some((n) => n.code === 'capture_failed')).toBe(false)
+    },
+  )
+
+  it('ignores a sleep probe from an earlier empty display list', async () => {
+    const t = await openPictureViewer()
+    const pending = Promise.withResolvers<'asleep'>()
+    t.inspectDisplayState.mockImplementationOnce(() => pending.promise)
+    t.displays(false)
+    await vi.advanceTimersByTimeAsync(3500)
+    t.displays(true)
+    t.displays(false)
+    pending.resolve('asleep')
+    await vi.advanceTimersByTimeAsync(3400)
+    expect(t.notices()).toEqual([])
+    await vi.advanceTimersByTimeAsync(100)
+    expect(t.notices().map((n) => n.code)).toEqual(['no_active_display'])
+  })
+
+  it.each([true, false])(
+    'ends a legacy lane wait only on a complete picture (complete: %s)',
+    async (complete) => {
+      const { service, control, handle } = await start()
+      onTestFinished(() => service.dispose())
+      vi.useFakeTimers()
+      onTestFinished(() => {
+        vi.useRealTimers()
+      })
+      handle.emitControl({ type: 'notice', code: 'display_waiting', message: '' })
+      handle.emitVideo(picture('config', 1))
+      const bytes = picture('key', 2)
+      handle.emitVideo(bytes.subarray(0, -1))
+      if (complete) handle.emitVideo(bytes.subarray(-1))
+      await vi.advanceTimersByTimeAsync(10_000)
+      const decoder = new RemoteDesktopControlDecoder()
+      const codes = control.sent.flatMap((m) => {
+        if (m.type !== 'lane.data') return []
+        const result = decoder.push(m.data)
+        if (!result.ok) throw new Error(result.message)
+        return (result.messages as RemoteDesktopHostToViewerControl[]).flatMap((msg) =>
+          msg.type === 'notice' ? [msg.code] : [],
+        )
+      })
+      expect(codes).toEqual(complete ? ['display_waiting'] : ['display_waiting', 'capture_failed'])
+    },
+  )
+
+  it('consumes wake keys only from the current RPC controller', async () => {
+    const t = await openPictureViewer()
+    const other = await t.open('other', 'view')
+    t.sleep()
+    other.sleep()
+    await other.key()
+    expect(t.wakeDisplay).not.toHaveBeenCalled()
+    for (let i = 0; i < 20; i++) await t.key()
+    expect(t.wakeDisplay).toHaveBeenCalledTimes(1)
+    await other.port.rpc('remoteDesktop.takeOver', { viewerId: other.viewerId })
+    await vi.advanceTimersByTimeAsync(5000)
+    await t.key()
+    expect(t.wakeDisplay).toHaveBeenCalledTimes(1)
+    await other.key()
+    expect(t.wakeDisplay).toHaveBeenCalledTimes(2)
+    for (const viewer of [t, other])
+      expect(viewer.handle.sentControls.filter((m) => m.type === 'input')).toEqual([])
+  })
+
+  it('consumes wake input before the data lane gate without replaying it', async () => {
+    const { service, handle, send, wakeDisplay, attach, bridge } = await start(
+      true,
+      true,
+      'direct',
+      undefined,
+      true,
+    )
+    onTestFinished(() => service.dispose())
+    const other = await attach('rd/control', 'rd_other')
+    const event = { type: 'input', event: { kind: 'key', code: 'ShiftLeft', action: 'press' } }
+    const fromOther = (message: Record<string, unknown>) =>
+      other.receive({ type: 'lane.data', data: encodeRemoteDesktopControlMessage(message) })
+    vi.useFakeTimers()
+    onTestFinished(() => {
+      vi.useRealTimers()
+    })
+    for (const h of [handle, bridge.viewerHandles.get('rd_other')!])
+      h.emitControl({ type: 'capture.paused', reason: 'sleep' })
+    fromOther(event)
+    expect(wakeDisplay).not.toHaveBeenCalled()
+    for (let i = 0; i < 20; i++) send(event)
+    await vi.advanceTimersByTimeAsync(4999)
+    send(event)
+    expect(wakeDisplay).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    send({ type: 'input', event: { kind: 'mouseMove', x: 0.4, y: 0.5 } })
+    expect(wakeDisplay).toHaveBeenCalledTimes(2)
+    fromOther({ type: 'session.takeOver' })
+    await vi.advanceTimersByTimeAsync(5000)
+    send(event)
+    expect(wakeDisplay).toHaveBeenCalledTimes(2)
+    handle.emitControl({ type: 'capture.paused', reason: 'unlocked' })
+    handle.emitVideo(picture('jpeg', 1))
+    handle.emitControl({ type: 'capture.resumed', seq: 1, locked: false })
+    await vi.advanceTimersByTimeAsync(1)
+    expect(handle.sentControls.filter((m) => m.type === 'input')).toEqual([])
+  })
 
   it.each(['direct', 'rd-relay'] as const)(
     'capture gate keeps partial video and late acknowledgements separate over %s',
