@@ -242,6 +242,7 @@ export function usageCards(
   const accountPlaces = collectAccountPlaces(hosts)
   const keys = planAccountKeys(hosts.flatMap(({ agents }) => agents))
   const accountByCardKey = new Map<string, string>()
+  const nativeByKey = new Map<string, UsageCard>()
   const agentsByAccount = new Map<string, { hostId: string | null; agent: AgentStatus }[]>()
   for (const { hostId, agents } of hosts) {
     for (const agent of agents) {
@@ -330,7 +331,7 @@ export function usageCards(
         continue
       }
       const key = account === null ? ownKey(hostId, agent.id) : accountCardKey(account)
-      const same = cards.find((card) => card.key === key)
+      const same = nativeByKey.get(key)
       if (same) {
         if (!same.places.some((p) => p.hostId === place.hostId && p.agentId === place.agentId)) {
           same.places.push(place)
@@ -414,6 +415,7 @@ export function usageCards(
           : {}),
       }
       cards.push(card)
+      nativeByKey.set(key, card)
       if (account === null) unidentifiedGroups.push({ card, group: agent.harnessId })
       else accountByCardKey.set(card.key, account)
     }

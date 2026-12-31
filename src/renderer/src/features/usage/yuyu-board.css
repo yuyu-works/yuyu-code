@@ -80,7 +80,7 @@
   background: none;
   outline: none;
   font-size: 13px;
-  color: var(--text);
+  color: var(--text-primary);
 }
 .k-u-bar__inner:has(.y-find) .y-find {
   margin-inline-start: auto;
@@ -201,10 +201,8 @@
   z-index: 10;
   width: 300px;
   border-radius: 14px;
-  background: var(--panel);
-  box-shadow:
-    0 0 0 1px var(--border-subtle),
-    0 12px 32px rgb(0 0 0/0.16);
+  background: var(--bg-raised);
+  box-shadow: var(--thread-float-shadow);
 }
 .y-side .k-u-card {
   padding-bottom: 10px;
@@ -226,7 +224,7 @@
   font-size: 12px;
   white-space: nowrap;
   text-align: start;
-  color: var(--text);
+  color: var(--text-primary);
 }
 .y-side p,
 .y-main p {
@@ -315,7 +313,7 @@
 .y-plan {
   padding: 12px 14px 0;
   min-width: 0;
-  color: var(--text);
+  color: var(--text-primary);
   font-size: 12.5px;
 }
 .y-plan > header {
@@ -438,7 +436,7 @@
 }
 .y-plan[data-dragging],
 .y-row[data-dragging] {
-  background: var(--panel);
+  background: var(--bg-raised);
   z-index: 3;
 }
 .y-float[class] {
@@ -467,7 +465,7 @@
 }
 .y-section button {
   margin-left: auto;
-  color: var(--text);
+  color: var(--text-primary);
 }
 .y-cols,
 .y-row {
@@ -486,7 +484,7 @@
   border-radius: 7px;
   font-size: 12.5px;
   white-space: nowrap;
-  color: var(--text);
+  color: var(--text-primary);
 }
 .y-row .k-sub-more {
   opacity: 0;
@@ -546,7 +544,7 @@
   justify-content: space-between;
   padding: 8px 10px;
   border-radius: 9px;
-  background: var(--panel);
+  background: var(--bg-raised);
   box-shadow: 0 0 0 0.5px var(--border-subtle);
 }
 .y-cards {
@@ -601,4 +599,55 @@
   .y-enough {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+}
+
+.k-u-bar__inner:has(.k-u-bar__range) .k-u-bar__range {
+  margin-left: auto;
+}
+.k-u-bar__inner:has(.k-u-bar__range) .k-u-bar__end {
+  margin-left: 0;
+}
+.k-u__top-end :is(.k-u-qpick, .k-u-achip) {
+  max-width: min(190px, 20vw);
+}
+.y-usage-title {
+  flex-shrink: 0;
+}
+.y-cards .y-end .k-sub-more {
+  opacity: 0;
+}
+.y-cards article:is(:hover, :focus-within) .k-sub-more,
+.y-cards .k-sub-more[aria-expanded='true'] {
+  opacity: 1;
+}
+.y-row:has(.y-reason) .y-tier {
+  z-index: 1;
+}
+.y-row:has(.y-tag) .y-tier {
+  grid-column: 2/4;
+  justify-self: start;
+}
+.y-row:has(.y-tag) .y-reason {
+  grid-column: 4;
+  min-width: 0;
+}
+.y-row:has(.y-tag) .y-tier .y-tag {
+  display: block;
+  max-width: 100%;
+}
+.y-row:has(.y-tag) {
+  grid-template-columns: minmax(104px, 1.3fr) 56px 46px minmax(96px, 2fr) 108px 78px 22px;
+}
+.y-row .y-reason {
+  color: var(--thread-muted);
+}
+.y-end:has(.k-sub-date) .k-sub-date b,
+.y-row .k-sub-date b {
+  max-width: 100%;
+}
+.y-few .y-end {
+  color: var(--thread-muted);
+}
+.y-few .y-end > span {
+  margin: 0;
 }

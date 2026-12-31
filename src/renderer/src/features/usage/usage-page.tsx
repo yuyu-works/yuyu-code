@@ -532,6 +532,12 @@ function Page() {
   const headTools = (
     <div className="k-u__top-end">
       <ComputerPicker />
+      {view === 'usage' && !usageBare && (
+        <>
+          <AgentFilterControl cards={quota.cards} agents={agents} />
+          <SourcePicker />
+        </>
+      )}
       {view === 'quota' ? (
         <QuotaRefreshControl
           balance={wallets.only}
@@ -589,12 +595,10 @@ function Page() {
                     inert={away || undefined}
                     data-away={away || undefined}
                   >
+                    <MetricPicker />
                     <CurrencySwitch page={page} />
                     <RangeChoice page={page} used={used} />
                     {account && account.ranges.length > 0 && <WindowPicker account={account} />}
-                    <span aria-hidden className="k-u-vr" />
-                    <AgentFilterControl cards={quota.cards} agents={agents} />
-                    <SourcePicker />
                     <span className="k-u-bar__end">
                       {page && rangeKind !== 'custom' && page.filters.range.kind !== 'window' && (
                         <span className="k-u-bar__span k-num">
@@ -994,6 +998,25 @@ function useCurrencies(page: PageData | null): { currencies: string[]; currency:
     currencies,
     currency: chosen !== null && currencies.includes(chosen) ? chosen : (currencies[0] ?? DOLLARS),
   }
+}
+
+function MetricPicker() {
+  const { t } = useTranslation('usage')
+  const metric = useUsageStore((s) => s.filters.metric)
+  const scope = useUsageStore((s) => s.filters.scope)
+  return (
+    <SegmentedControl<Metric>
+      aria-label={t('figures.label')}
+      variant="tray"
+      size="md"
+      value={metric}
+      onChange={handleMetricChange}
+      options={(['tokens', 'requests', 'cost'] as const).map((value) => ({
+        value,
+        label: t(`metrics.${metricKind(value, scope)}`),
+      }))}
+    />
+  )
 }
 
 /** The one currency the charts show costs in; only where the page has costs in several. */

@@ -1,3 +1,4 @@
+import type { WindowChoice } from './model'
 import type { UsageCard } from './plan-cards'
 import { createContext, useContext, useEffect, useMemo, useState } from 'react'
 import { harnessOf, type AgentId, type HarnessId } from '@shared/thread'
@@ -12,6 +13,7 @@ const orderKey = 'usage-account-numbers'
 type Numbers = Map<string, number>
 const saved = readJson<unknown>(orderKey, [])
 const numbers: Numbers = new Map()
+const aliases = new WeakMap<QuotaCardModel, QuotaCardModel>()
 if (Array.isArray(saved)) {
   for (const pair of saved) {
     if (
@@ -76,7 +78,9 @@ export function useUsageNames(source: PlanQuotaState, ids: readonly AgentId[]) {
     function mask(model: QuotaCardModel): QuotaCardModel {
       const { card } = model
       const title = alias(card.harnessId, accounts.get(model.key))
-      return {
+      const cached = aliases.get(model)
+      if (cached?.name === title) return cached
+      const result = {
         ...model,
         name: title,
         card: {
@@ -87,6 +91,8 @@ export function useUsageNames(source: PlanQuotaState, ids: readonly AgentId[]) {
           awaitsRun: card.awaitsRun ? title : undefined,
         },
       }
+      aliases.set(model, result)
+      return result
     }
     const masked = hidden
       ? {
@@ -125,16 +131,19 @@ export function useRecentAccounts() {
   return key ? [key, ...recent.filter((k) => k !== key)].slice(0, 3) : recent
 }
 
-export function viewAccount(card: UsageCard) {
+export function viewAccount(card: UsageCard, window?: WindowChoice) {
   if (card.places.length && !card.externalSource)
-    openUsageAccount({
-      card: card.key,
-      name: card.name,
-      tier: card.tier,
-      hostId: card.hostId,
-      agentId: card.agentId,
-      places: card.places,
-    })
+    openUsageAccount(
+      {
+        card: card.key,
+        name: card.name,
+        tier: card.tier,
+        hostId: card.hostId,
+        agentId: card.agentId,
+        places: card.places,
+      },
+      window,
+    )
 }
 
 export function accountMatches(

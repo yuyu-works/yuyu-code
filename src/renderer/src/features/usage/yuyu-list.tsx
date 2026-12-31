@@ -220,6 +220,7 @@ export function AccountList(props: Props) {
   if (b.counts.blank || b.segment === 'blank') keys.push('blank')
   const choose = (segment: Segment) => b.update({ segment, slot: null })
   const list = b.mode === 'list'
+  const pending = b.all.filter((a) => a.state === 'reading').length
   useLayoutEffect(() => {
     root?.current?.scrollTo({ top: 0 })
   }, [root, b.segment, b.agent, b.query, b.mode, b.slot])
@@ -238,6 +239,11 @@ export function AccountList(props: Props) {
               count: value === 'all' ? b.matches.length : b.counts[value],
             }))}
           />
+          {pending > 0 && (
+            <span className="y-meta" role="status">
+              {t('usagePage.progress', { n: b.all.length - pending, total: b.all.length })}
+            </span>
+          )}
           <Legend />
           {b.slot !== null && (
             <button className="k-u-qpick" type="button" onClick={() => choose('used')}>

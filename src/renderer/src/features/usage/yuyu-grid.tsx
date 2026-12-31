@@ -227,6 +227,7 @@ function Cells({
     >
       <canvas
         ref={canvas}
+        data-stride={stride}
         tabIndex={0}
         aria-label={t('subscription.ringHint')}
         style={{ width, height }}

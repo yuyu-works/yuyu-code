@@ -6,13 +6,11 @@ import { useLimitView } from '@renderer/hooks/use-limit-view'
 import { shownPercent } from '@renderer/lib/plan-limit'
 import { limitLength, monthDay } from '@renderer/lib/format'
 import { AccountMark } from './plan-window-rows'
-import { momentText } from './plan-window-format'
+import { countdown } from '@renderer/features/sidebar/plan-usage'
 import { useLabels, ordinal, type Account } from './yuyu-board'
 import { AccountGrid, Legend } from './yuyu-grid'
-import { Mini, Preview } from './yuyu-dials'
+import { Mini, StatisticsCard } from './yuyu-dials'
 import { viewAccount } from './yuyu-names'
-import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
-
 type Props = { items: Account[]; now: number; onSlot: (slot: number) => void }
 const slots = [
   'usagePage.slot0',
@@ -80,7 +78,7 @@ function Soon({ items, now, stats }: { items: Account[]; now: number; stats: boo
     <div className="y-times">
       {rows.map(({ a, next }) => (
         <button type="button" key={a.id} onClick={() => viewAccount(a.model.card)}>
-          <span>{momentText(next.resetsAt!, now)}</span>
+          <span>{countdown(next.resetsAt! - now)}</span>
           <AccountMark card={a.model.card} size={14} />
           <b title={a.model.name}>{a.model.name}</b>
           <small>{limitLength(next.ring.limit)}</small>
@@ -203,23 +201,7 @@ export function StatisticsPlans({ items, now, onSlot }: Props) {
         ) : (
           <div className="y-few">
             {items.map((a) => (
-              <HoverCard key={a.id}>
-                <HoverCardTrigger
-                  render={
-                    <div
-                      className="k-u-card"
-                      tabIndex={0}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') viewAccount(a.model.card)
-                      }}
-                      onClick={() => viewAccount(a.model.card)}
-                    />
-                  }
-                >
-                  <Preview a={a} now={now} />
-                </HoverCardTrigger>
-                <HoverCardContent>{a.model.name}</HoverCardContent>
-              </HoverCard>
+              <StatisticsCard key={a.id} a={a} now={now} />
             ))}
           </div>
         )}

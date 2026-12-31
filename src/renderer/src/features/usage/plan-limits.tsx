@@ -312,7 +312,7 @@ function SortTrigger({
   )
 }
 
-/** Quota view body: empty state card, or 2-column grid of bar account cards + bottom info line. */
+/** A standalone quota surface can also own its filters. */
 type ViewProps = {
   wallets?: Wallets
   quota: PlanQuotaState
@@ -480,7 +480,7 @@ function QuotaContent({ board, quota, away, scrollRoot, wallets }: ViewProps & {
         board={board}
         root={scrollRoot}
         items={items}
-        flat={quota.sort !== 'risk'}
+        flat={quota.sort !== 'risk' || !!board.query.trim()}
         now={quota.now}
         render={(a, index) => (
           <NativeAccount

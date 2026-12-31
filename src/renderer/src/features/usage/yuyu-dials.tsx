@@ -4,7 +4,7 @@ import { dialWindows, kindOf, line, lead } from '@shared/yuyu/usage-accounts'
 import { PlanRings } from '@renderer/components/plan-rings'
 import { useLimitView } from '@renderer/hooks/use-limit-view'
 import { shownPercent } from '@renderer/lib/plan-limit'
-import { monthDay, longAgo } from '@renderer/lib/format'
+import { limitLength, monthDay, longAgo } from '@renderer/lib/format'
 import { useHostName } from '@renderer/stores/window-host'
 import { HoverCard, HoverCardTrigger, HoverCardContent } from '@renderer/components/ui/hover-card'
 import { AccountMark, QuotaBarRow, RemainingOnlyRow } from './plan-window-rows'
@@ -13,6 +13,7 @@ import { ringStroke } from './plan-cards'
 import type { WindowChoice } from './model'
 import type { Account } from './yuyu-board'
 import { compactDial } from './yuyu-rings'
+import { countdown } from '@renderer/features/sidebar/plan-usage'
 import { viewAccount } from './yuyu-names'
 
 type Props = { a: Account; now: number }
@@ -165,6 +166,51 @@ export function RowBars({
       ))}
       <ResetText a={a} now={now} />
     </>
+  )
+}
+
+export function StatisticsCard({ a, now }: Props) {
+  const { t } = useTranslation('usage')
+  const { card, windows } = a.model
+  const next = windows
+    .filter((w) => w.resetsAt !== null && w.resetsAt > now)
+    .sort((x, y) => x.resetsAt! - y.resetsAt!)[0]
+  return (
+    <div className="k-u-card y-plan">
+      <header>
+        <HoverCard>
+          <HoverCardTrigger
+            render={<button type="button" className="y-name" onClick={() => viewAccount(card)} />}
+          >
+            <AccountMark card={card} size={19} />
+            <b>{card.name}</b>
+          </HoverCardTrigger>
+          <HoverCardContent className="y-float">
+            <Preview a={a} now={now} />
+          </HoverCardContent>
+        </HoverCard>
+        {a.attention ? (
+          <Attention a={a} />
+        ) : (
+          card.tier && <span className="k-u-qtier">{card.tier}</span>
+        )}
+      </header>
+      <Dial
+        a={a}
+        now={now}
+        onOpen={card.externalSource ? undefined : (window) => viewAccount(card, window)}
+      />
+      {next && (
+        <div className="y-end">
+          <span>
+            {t('limits.nextReset', {
+              window: limitLength(next.ring.limit),
+              time: countdown(next.resetsAt! - now),
+            })}
+          </span>
+        </div>
+      )}
+    </div>
   )
 }
 
