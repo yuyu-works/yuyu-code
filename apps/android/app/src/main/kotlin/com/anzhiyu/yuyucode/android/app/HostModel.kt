@@ -325,6 +325,7 @@ import com.anzhiyu.yuyucode.kit.model.sessionArchivedAt
 import com.anzhiyu.yuyucode.kit.model.served
 import com.anzhiyu.yuyucode.kit.model.work
 import com.anzhiyu.yuyucode.kit.push.HostAttention
+import com.anzhiyu.yuyucode.kit.push.TaskAttention
 import com.anzhiyu.yuyucode.kit.push.NotificationChoices
 import com.anzhiyu.yuyucode.kit.remote.ChannelMessage
 import com.anzhiyu.yuyucode.kit.remote.ClosingReason
@@ -2747,12 +2748,14 @@ class HostModel(
                     app?.requests?.onTaskChanged(id, parsed.task)
                     app?.taskScreenState?.syncTaskSummary(TaskRef(id, parsed.task.id), parsed.task)
                     app?.stoppedWorkflowBanners?.onTaskChanged(id, parsed.task)
+                    app?.notifications?.tasks?.onTaskChanged(id, parsed.task)
                 }
                 if (parsed is HostEventMessage.TaskRemoved) {
                     readAhead?.update()
                     app?.requests?.evictTask(id, parsed.taskId)
                     app?.taskScreenState?.removeTask(TaskRef(id, parsed.taskId))
                     app?.stoppedWorkflowBanners?.onTaskRemoved(id, parsed.taskId)
+                    app?.notifications?.tasks?.onTaskRemoved(id, parsed.taskId)
                     taskSessionsLoadedKeys.remove(parsed.taskId)
                     workflowNotes.remove(parsed.taskId)
                     saveDraft(WorkflowNote.key(parsed.taskId), SessionDraft())
@@ -2822,8 +2825,12 @@ class HostModel(
                     }
                     if (parsed.type == "attention") {
                         val session = HostAttention.fromEvent(parsed.json)
-                        if (session != null) app?.onAttention(this@HostModel, session)
-                        else if (remote == null) app?.onSubscriptionAttention(this@HostModel, parsed.json)
+                        val task = if (session == null) TaskAttention.fromEvent(parsed.json) else null
+                        when {
+                            session != null -> app?.onAttention(this@HostModel, session)
+                            task != null -> app?.onTaskAttention(this@HostModel, task)
+                            remote == null -> app?.onSubscriptionAttention(this@HostModel, parsed.json)
+                        }
                     }
                     val adminEvent = (parsed.json as? JsonObject)?.let { HostAdminEvent.fromJson(it) }
                     when (adminEvent) {
@@ -3468,6 +3475,7 @@ class HostModel(
                 app?.requests?.reconcileHostTasks(id, liveTasks)
                 app?.taskScreenState?.reconcileHostTasks(id, liveTasks)
                 app?.stoppedWorkflowBanners?.reconcileHostTasks(id, liveTasks)
+                app?.notifications?.tasks?.reconcileHostTasks(id, liveTasks)
             }
             if (tasksApplied || sessionsApplied) {
                 sessionModels.values.toList().forEach { model ->
