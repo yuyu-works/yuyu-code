@@ -21,6 +21,7 @@
     "resizeHint": "Drag to resize. Double-click to reset."
   },
   "tab": {
+    "revokeFailed": "Couldn’t revoke the agent’s terminal access. Revoke it on the computer running the terminal.",
     "rename": "Rename",
     "nameLabel": "Terminal name",
     "newOutput": "New output",

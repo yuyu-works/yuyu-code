@@ -1,4 +1,4 @@
-import type { BotView } from '@yuyu/kit';
+import type { BotChannelView, BotChat, BotView, HomeNode, SessionSummary } from '@yuyu/kit';
 import { sessionReasonText } from '../../components/RequestCopy';
 import { SwarmMemberMark } from '../../components/SwarmMarks';
 import { WorkflowMovedNotice, WorkflowRecordList, WorkflowRecordRow } from '../../components/WorkflowRecord';
@@ -29,13 +29,100 @@ import type {
 } from './YuyuProjectListModel';
 import { YuyuWaitCount } from './YuyuWaitCount';
 
+interface ListRowKey {
+  key: string;
+  id: string;
+  kind: 'task' | 'session' | 'batch' | 'chat';
+  hostId: string;
+  title: string;
+  agentId: string;
+  updatedAt: number;
+  session?: SessionSummary;
+  node?: HomeNode;
+  chat?: BotChat;
+  bot?: HomeFace;
+  channel?: BotChannelView;
+  members?: SwarmSidebarMember[];
+  dispatchedBy?: HomeFace;
+  ownerPending?: boolean;
+  pinnedProjectName?: string;
+  batch?: number;
+  waiting: number;
+  running: number;
+  fresh: boolean;
+  failed: boolean;
+  activity?: string;
+  main?: boolean;
+  pinnable?: boolean;
+  editable?: boolean;
+  chatBotId?: string;
+  project?: string;
+}
+
+export function listBotFace(bot: BotView): HomeFace {
+  return { hostId: bot.hostId, botId: bot.id, avatar: bot.avatar, name: bot.name, updatedAt: bot.updatedAt };
+}
+
+export function rowKey(row: ListRow): string {
+  const compact: ListRowKey = {
+    key: row.key,
+    id: row.id,
+    kind: row.kind,
+    hostId: row.hostId,
+    title: row.title,
+    agentId: row.agentId,
+    updatedAt: row.updatedAt,
+    // A session row's node holds the same summary, so write it once.
+    session: row.node?.session === row.session ? undefined : row.session,
+    node: row.node,
+    chat: row.chat,
+    bot: row.bot !== undefined ? listBotFace(row.bot) : undefined,
+    channel: row.channel,
+    members: row.members,
+    dispatchedBy: row.dispatchedBy !== undefined ? listBotFace(row.dispatchedBy) : undefined,
+    ownerPending: row.ownerPending,
+    pinnedProjectName: row.pinnedProjectName,
+    batch: row.batch,
+    waiting: row.waiting,
+    running: row.running,
+    fresh: row.fresh,
+    failed: row.failed,
+    activity: row.activity,
+    main: row.main,
+    pinnable: row.pinnable,
+    editable: row.editable,
+    chatBotId: row.chatBotId,
+    project: row.project,
+  };
+  return JSON.stringify(compact);
+}
+
 class GroupRows implements IDataSource {
   private items: ListRow[] = [];
+  // Keys of the first rows, as far as the last comparison went: a key is the whole row as JSON, so a long list
+  // stops at the first row that differs instead of keying every row on each refresh.
+  private keys: string[] = [];
   private listeners: Set<DataChangeListener> = new Set();
 
   replace(rows: ListRow[]): void {
+    const before = this.items;
+    const known = this.keys;
+    const keys: string[] = [];
+    let kept = rows.length >= before.length;
+    for (let i = 0; kept && i < before.length; i++) {
+      const key = rowKey(rows[i]);
+      keys.push(key);
+      kept = key === (i < known.length ? known[i] : rowKey(before[i]));
+    }
     this.items = rows;
-    this.reload();
+    this.keys = keys;
+    if (!kept) {
+      this.reload();
+      return;
+    }
+    for (let i = before.length; i < rows.length; i++) {
+      this.listeners.forEach((listener: DataChangeListener): void => listener.onDataAdd(i));
+    }
   }
 
   reload(): void {
@@ -63,10 +150,6 @@ interface ListSection {
   foldable: boolean;
   count: number;
   rows: GroupRows;
-}
-
-export function listBotFace(bot: BotView): HomeFace {
-  return { hostId: bot.hostId, botId: bot.id, avatar: bot.avatar, name: bot.name, updatedAt: bot.updatedAt };
 }
 
 function cardData(row: ListRow, language: AppLanguage, nowMs: number): HomeCardData {
@@ -142,9 +225,14 @@ export struct YuyuSessionList {
   @Prop selected: string[] = [];
   @BuilderParam leading?: () => void;
   @Prop archivedCount: number = 0;
+  @Prop moreLabel: string = '';
+  @Prop moreStatus: string = '';
+  @Prop moreAction: string = '';
+  @Prop moreActionEnabled: boolean = false;
   /** How long ago the computer went out of reach, while it is. */
   @Prop away: string | undefined = undefined;
   onOpenArchived: () => void = () => {};
+  onMoreAction: () => void = () => {};
   onOpenRecord: () => void = () => {};
   onOpenTask: (hostId: string, taskId: string) => void = () => {};
   onQuery: (value: string) => void = () => {};
@@ -157,6 +245,7 @@ export struct YuyuSessionList {
   swipeGuard?: (row: ListRow) => () => boolean;
   onAction: (row: ListRow, action: ListAction) => void = () => {};
   @State private sections: ListSection[] = [];
+  @State private sectionCounts: Record<string, number> = {};
   @State private expanded: string[] = [];
   @State private openCards: string[] = [];
   private scroller: ListScroller = new ListScroller();
@@ -198,14 +287,17 @@ export struct YuyuSessionList {
   private update(): void {
     this.lastView = this.view;
     const next = new Map<string, GroupRows>();
+    const counts: Record<string, number> = {};
     this.sections = this.view.groups.map((group: ListGroup): ListSection => {
       const rows = this.sources.get(group.key) ?? new GroupRows();
       rows.replace(group.rows);
       next.set(group.key, rows);
+      counts[group.key] = group.count;
       return { id: group.key, title: this.heading(group), waiting: group.kind === 'waiting',
         foldable: group.foldable, count: group.count, rows };
     });
     this.sources = next;
+    this.sectionCounts = counts;
     if (!this.settled && !this.query.trim() && this.view.state !== 'reading' &&
       this.view.state !== 'failed' && this.view.groups.length > 0) {
       const picked = defaultExpandedGroup(this.view.groups);
@@ -257,6 +349,10 @@ export struct YuyuSessionList {
     }
   }
 
+  private sectionCount(section: ListSection): number {
+    return this.sectionCounts[section.id] ?? section.count;
+  }
+
   @Builder
   private HeadingRow(section: ListSection) {
     if (section.title) {
@@ -264,7 +360,7 @@ export struct YuyuSessionList {
         Text(section.title).fontSize(scaledFont(this.folded(section) ? 16 : 15, this.textSizeIndex))
           .fontWeight(this.folded(section) ? FontWeight.Medium : 600).flexShrink(1)
           .fontColor(section.waiting ? this.palette.att : this.folded(section) ? this.palette.ink : this.palette.ink2);
-        Text(String(section.count)).fontSize(scaledFont(15, this.textSizeIndex))
+        Text(String(this.sectionCount(section))).fontSize(scaledFont(15, this.textSizeIndex))
           .fontWeight(FontWeight.Regular).fontColor(this.palette.ink3);
         Blank();
         if (section.foldable && !this.query.trim()) {
@@ -273,7 +369,7 @@ export struct YuyuSessionList {
       }.padding({ left: this.folded(section) ? 17 : 8, right: 16, top: 8, bottom: 8 })
         .constraintSize({ minHeight: this.folded(section) ? 54 : section.foldable ? 44 : 36 })
         .width('100%').backgroundColor(this.folded(section) ? Color.Transparent : this.palette.desk)
-        .accessibilityText(section.title + ' ' + section.count)
+        .accessibilityText(section.title + ' ' + this.sectionCount(section))
         .enabled(section.foldable && !this.query.trim()).onClick((): void => this.toggle(section.id));
     }
   }
@@ -315,6 +411,28 @@ export struct YuyuSessionList {
     }.width('100%').padding(16).borderRadius(18).backgroundColor(this.palette.card)
       .margin({ top: this.view.record?.length ? 8 : 12 }).accessibilityRole(AccessibilityRoleType.BUTTON)
       .onClick((): void => this.onOpenArchived());
+  }
+
+  @Builder
+  private MoreFooter() {
+    Row({ space: 10 }) {
+      Text(this.moreLabel).fontSize(scaledFont(13.5, this.textSizeIndex)).fontColor(this.palette.ink3)
+        .layoutWeight(1);
+      if (this.moreStatus.length > 0) {
+        Text(this.moreStatus).fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.ink3);
+      } else if (this.moreAction.length > 0) {
+        Text(this.moreAction).fontSize(scaledFont(14, this.textSizeIndex))
+          .fontColor(this.moreActionEnabled ? this.palette.control : this.palette.ink3)
+          .opacity(this.moreActionEnabled ? 1 : 0.45)
+          .padding({ left: 6, right: 2 }).constraintSize({ minHeight: 44 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .enabled(this.moreActionEnabled)
+          .onClick((): void => {
+            if (this.moreActionEnabled) this.onMoreAction();
+          });
+      }
+    }.width('100%').padding({ left: 16, right: 16, top: 8, bottom: 8 }).borderRadius(18)
+      .backgroundColor(this.palette.card).margin({ top: 8 }).alignItems(VerticalAlign.Center);
   }
 
   @Builder
@@ -461,7 +579,7 @@ export struct YuyuSessionList {
                 YuyuIcon({ icon: 'user', iconSize: 16, tint: this.palette.ink3 });
               }
             }.width(26).height(26).margin({ left: child.level > 1 ? 40 : 0 }).backgroundColor(this.palette.card);
-          }.width(child.level > 1 ? 66 : 38).height(42);
+          }.width(child.level > 1 ? 66 : 38).height(48);
           Text(child.title)
             .fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1);
           if ((child.step?.rounds ?? 0) > 1) {
@@ -479,7 +597,8 @@ export struct YuyuSessionList {
               .fontColor(child.step?.state === 'error' ? this.palette.danger : this.palette.ink3)
               .constraintSize({ maxWidth: '32%' });
           }
-        }.padding({ left: 20, right: 16 }).constraintSize({ minHeight: 42 }).width('100%')
+        }.padding({ left: 20, right: 16, top: 4, bottom: 4 }).constraintSize({ minHeight: 48 }).width('100%')
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
           .accessibilityText(child.title + ' ' + this.childStatus(child))
           .enabled(!!child.member || !!child.sessionId).onClick((): void => this.openChild($$.row, child));
       }, (child: HomeNested, index: number): string => JSON.stringify([child, index + 1 === $$.children.length]))
@@ -532,11 +651,11 @@ export struct YuyuSessionList {
                 }.width('100%').padding({ left: 12, right: 12 });
               }.width('100%').padding({ bottom: 8 }).backgroundColor(this.palette.desk)
                 .swipeAction(this.swipe(row));
-            }, (row: ListRow): string => JSON.stringify([this.identity, this.rowVersion, row]))
+            }, (row: ListRow): string => `${JSON.stringify([this.identity, String(this.rowVersion)])}:${rowKey(row)}`)
           }
         }
       }, (section: ListSection, index: number): string =>
-        JSON.stringify([this.identity, index, section.id, section.title, section.count]))
+        JSON.stringify([this.identity, index, section.id, section.title]))
       if (this.view.record?.length && !this.query.trim()) {
         ListItem() {
           this.Record();
@@ -555,6 +674,11 @@ export struct YuyuSessionList {
       if (this.archivedCount && !this.query.trim()) {
         ListItem() {
           this.Archived();
+        }.padding({ left: 12, right: 12 }).backgroundColor(this.palette.desk);
+      }
+      if (this.moreLabel.length > 0) {
+        ListItem() {
+          this.MoreFooter();
         }.padding({ left: 12, right: 12 }).backgroundColor(this.palette.desk);
       }
     }.sticky(StickyStyle.Header).cachedCount(4).scrollBar(BarState.Auto)
@@ -757,6 +881,7 @@ export struct YuyuProjectListPage {
 
   build() {
     Column() {
+      Column() {
       this.Top();
       YuyuSessionList({
         identity: this.identity(), rowVersion: this.actionVersion, swipeGuard: this.swipeGuard,
@@ -789,8 +914,9 @@ export struct YuyuProjectListPage {
             sessionListWords(this.language).newSession.replace('{name}', this.title()),
           onTap: (): void => this.onNewSession(this.input.hostId, this.input.path) });
       }
-    }.width('100%').height('100%').constraintSize({ maxWidth: 680 }).backgroundColor(this.palette.desk)
-      .padding({ top: this.topInset, bottom: this.bottomInset })
+      }.width('100%').height('100%').constraintSize({ maxWidth: 680 })
+      .padding({ top: this.topInset, bottom: this.bottomInset });
+    }.width('100%').height('100%').alignItems(HorizontalAlign.Center).backgroundColor(this.palette.desk)
       .bindSheet($$this.recordShown, this.RecordSheet, {
         height: SheetSize.FIT_CONTENT, dragBar: true, showClose: false, backgroundColor: this.palette.desk,
         onWillAppear: (): void => backSteps.notifyCover(),

@@ -26,12 +26,14 @@ export function UsageAtLimitFooter({
 
   const hostId = projectPath !== undefined ? hostOfPath(projectPath) : null
   const useScopedSettingsStore = scopeOfHost(hostId).useSettingsStore
-  const mode = useScopedSettingsStore(({ settings }) =>
-    settings.atLimit === undefined
-      ? null
-      : (settings.atLimit[agentId]?.mode ??
-        (settings.general.continueAfterLimit ? 'wait' : 'stop')),
-  )
+  const mode = useScopedSettingsStore(({ settings, loaded, error }) => {
+    // Another host's values show once it sent them, never the defaults in their place.
+    if (hostId !== null && (!loaded || error)) return null
+    if (settings.atLimit === undefined) return null
+    return (
+      settings.atLimit[agentId]?.mode ?? (settings.general.continueAfterLimit ? 'wait' : 'stop')
+    )
+  })
   if (!mode || origin === 'subagent' || origin === 'bot_work') return null
   if (sessionView?.provider || sessionView?.pendingProvider?.provider) return null
 

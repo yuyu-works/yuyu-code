@@ -12,7 +12,7 @@ import { load as loadPluginPage } from '../../../yuyu_kit/src/test/ets-page.mjs'
 import { tabComputers } from '../main/ets/yuyu/parity/YuyuComputersModel.ts';
 import * as admin from '../main/ets/state/HostAdminProtocol.ts';
 import { HostCallError, HostRequestNotStarted, HostSessions } from '../main/ets/state/HostSessions.ts';
-import { agentsTurnedOff, harnessesToAddTo, parseRichAgentStatus, runHostHarnessUninstall, takesStartMode } from '../main/ets/state/HostAgentsProtocol.ts';
+import { agentsTurnedOff, harnessesToAddTo, parseRichAgentStatus, runHostHarnessUninstall, startModeChoices, takesStartMode } from '../main/ets/state/HostAgentsProtocol.ts';
 import { encodeHostSettingsPatch, hostSupportsAgyAutoCompact, parseHostSettings, parseIdleReleaseState, parseInstalledPlugin, parseRelayRegionSamples } from '../main/ets/state/HostAdminProtocol.ts';
 import { parsePluginSetting } from '../main/ets/state/BotProtocol.ts';
 import { parsePluginSettingsList } from '../main/ets/state/MarketplaceProtocol.ts';
@@ -1575,10 +1575,103 @@ test('an agent is turned off, and its new sessions get a mode, in the settings t
 });
 
 test('a mode for new sessions is offered only where the computer takes one', () => {
-  assert.deepEqual(['claude-code', 'codex', 'opencode', 'gemini', 'added-by-a-plugin'].map(takesStartMode), [true, true, false, false, false]);
-  const page = readFileSync(new URL('../main/ets/pages/HostAgentDetailPage.ets', import.meta.url), 'utf8');
-  assert.match(/private startModeOption\(\)[\s\S]*?\n  \}/.exec(page)[0], /if \(!takesStartMode\(/);
-  assert.match(/private modes\(\)[\s\S]*?\n  \}/.exec(page)[0], /this\.startModeOption\(\)\?\.choices/);
+  assert.deepEqual(
+    ['qoder', 'qoder-cn', 'claude-code', 'codex', 'deepseek', 'antigravity', 'grok', 'pi', 'omp', 'opencode', 'droid', 'gemini', 'added-by-a-plugin'].map((id) => takesStartMode(id)),
+    [true, true, true, true, true, true, true, true, true, false, false, false, false],
+  );
+  const baseSettings = parseHostSettings({});
+  const piOnSettings = parseHostSettings({ agents: { pi: { permissionModes: true } } });
+  const piOffSettings = parseHostSettings({ agents: { pi: { permissionModes: false } } });
+  assert.equal(baseSettings.agents, undefined);
+  assert.equal(piOnSettings.agents?.pi?.permissionModes, true);
+  assert.equal(piOffSettings.agents?.pi?.permissionModes, false);
+
+  const modeConfig = {
+    id: 'mode', name: 'Mode', category: 'mode', type: 'select', value: 'default',
+    choices: [
+      { value: 'default', name: 'Ask' },
+      { value: 'dontAsk', name: "Don't ask" },
+      { value: 'acceptEdits', name: 'Accept edits' },
+      { value: 'auto', name: 'Auto' },
+      { value: 'yolo', name: 'Full access' },
+      { value: 'other', name: 'Other' },
+      { value: '', name: 'Empty' },
+      { value: 'a'.repeat(65), name: 'Too long' },
+    ],
+  };
+  const opt = (agentId, config = [modeConfig]) => ({ agentId, config });
+  for (const id of ['qoder', 'qoder-cn', 'qoder-cn~work']) {
+    assert.deepEqual(startModeChoices(baseSettings, opt(id)).map((c) => c.value), ['default', 'acceptEdits', 'auto', 'yolo'], id);
+    assert.deepEqual(startModeChoices(baseSettings, opt(id), '0.2.17'), [], `${id}@0.2.17`);
+    assert.deepEqual(startModeChoices(baseSettings, opt(id), '0.2.18').map((c) => c.value), ['default', 'acceptEdits', 'auto', 'yolo'], `${id}@0.2.18`);
+    assert.deepEqual(startModeChoices(baseSettings, opt(id), '0.2.19').map((c) => c.value), ['default', 'acceptEdits', 'auto', 'yolo'], `${id}@0.2.19`);
+  }
+  assert.deepEqual(
+    startModeChoices(baseSettings, opt('codex')).map((c) => c.value),
+    ['default', 'dontAsk', 'acceptEdits', 'auto', 'yolo', 'other'],
+  );
+  assert.deepEqual(
+    startModeChoices(baseSettings, opt('codex'), '0.2.17').map((c) => c.value),
+    ['default', 'dontAsk', 'acceptEdits', 'auto', 'yolo', 'other'],
+  );
+  assert.deepEqual(startModeChoices(baseSettings, opt('pi')), []);
+  assert.deepEqual(startModeChoices(piOffSettings, opt('pi')), []);
+  assert.deepEqual(
+    startModeChoices(piOnSettings, opt('pi')).map((c) => c.value),
+    ['default', 'dontAsk', 'acceptEdits', 'auto', 'yolo', 'other'],
+  );
+  assert.deepEqual(startModeChoices(baseSettings, opt('opencode')), []);
+  assert.deepEqual(startModeChoices(baseSettings, opt('qoder', [{ ...modeConfig, category: 'model' }])), []);
+  assert.deepEqual(startModeChoices(baseSettings, opt('qoder', [])), []);
+
+  // Verify HostAgentDetailPage filters Qoder/Pi choices and keeps an unlisted stored start mode visible.
+  const pageParts = {
+    ...kit, ...load('theme/HostAdminStrings.ets'), ...load('theme/ProvidersThemesStrings.ets'),
+    SUBSCRIPTION_DATES, startModeChoices, takesStartMode, yuyuAgentText, showAppToast() {},
+    securityLock: { snapshot: () => ({ locked: false }), mayChooseFullAccess: async () => true },
+    fullAccessVerifyPrompt: () => '',
+    scaledFont: size => size, LengthMetrics: { vp: size => size },
+  };
+  const { HostAgentDetailPage } = load('pages/HostAgentDetailPage.ets', pageParts);
+  const sent = [];
+  const renderPage = (agentId, harnessId, settings, config = [modeConfig], version = undefined) => {
+    const store = {
+      hostRichAgentsByHost: { h1: [parseRichAgentStatus({ id: agentId, name: agentId, harnessId, isDefault: true, state: 'ready' })] },
+      hostSettingsByHost: { h1: settings },
+      agentOptionsByHost: { h1: [{ agentId, config }] },
+      hostEnvironmentByHost: {}, hostDetailsByHost: version ? { h1: { version } } : {}, hostAdminRevision: 1, textSizeIndex: 2,
+      hostById() {}, hostSignal: () => 'connected', hostConnectionGeneration: () => 1, offersCodexDeviceSignInFor: () => false,
+      async updateHostSettingsPatch(id, patch) { sent.push([id, patch]); },
+      async refreshHostAgents() {}, async refreshHostEnvironment() {}, async refreshAgentOptions() {},
+      async refreshHostSettings() {}, async fetchHostAutoCompact() {},
+    };
+    return open(HostAgentDetailPage, { store, hostId: 'h1', agentId, palette: {}, strings: { language: 'en' } });
+  };
+  // Pi off hides mode picker; Pi on shows it.
+  const piOffView = renderPage('pi', 'pi', piOffSettings);
+  assert.ok(!controls(piOffView).some((c) => c.label === 'Default'));
+  const piOnView = renderPage('pi', 'pi', piOnSettings);
+  assert.ok(controls(piOnView).some((c) => c.label === 'Default'));
+  assert.ok(controls(piOnView).some((c) => c.label === 'Auto'));
+  // Qoder shows only the 4 allowed choices plus Default, and keeps an unlisted stored mode ("dontAsk") visible as chosen.
+  const qoderView = renderPage('qoder', 'qoder', parseHostSettings({ startModes: { qoder: 'dontAsk' } }));
+  const qoderLabels = controls(qoderView).map((c) => c.label);
+  assert.ok(qoderLabels.includes('Ask') && qoderLabels.includes('Accept edits') && qoderLabels.includes('Auto') && qoderLabels.includes('Full access'));
+  assert.ok(!qoderLabels.includes('Other'));
+  assert.ok(qoderLabels.includes("Don't ask"));
+  assert.equal(qoderView.storedUnlistedStartModeLabel(), "Don't ask");
+  // An unlisted custom stored mode not even in raw choices keeps its raw name.
+  const customView = renderPage('qoder', 'qoder', parseHostSettings({ startModes: { qoder: 'legacy-mode' } }));
+  assert.ok(controls(customView).some((c) => c.label === 'legacy-mode'));
+  assert.equal(customView.storedUnlistedStartModeLabel(), 'legacy-mode');
+  // Qoder on a 0.2.17 host hides start-mode choices and refuses setStartMode writes; 0.2.18+ shows them.
+  const qoderOldView = renderPage('qoder', 'qoder', parseHostSettings({}), [modeConfig], '0.2.17');
+  assert.ok(!controls(qoderOldView).some((c) => c.label === 'Default'));
+  qoderOldView.setStartMode('auto');
+  qoderOldView.setStartMode('');
+  assert.deepEqual(sent, []);
+  const qoder018View = renderPage('qoder', 'qoder', parseHostSettings({}), [modeConfig], '0.2.18');
+  assert.ok(controls(qoder018View).some((c) => c.label === 'Auto'));
 });
 
 test('the sheets of the pages for agents bring their own close button, so the system adds none', async () => {
@@ -1598,7 +1691,7 @@ test('the sheets of the pages for agents bring their own close button, so the sy
   const copied = [];
   const parts = {
     ...kit, ...load('theme/HostAdminStrings.ets'), ...load('theme/ProvidersThemesStrings.ets'),
-    SUBSCRIPTION_DATES, takesStartMode, yuyuAgentText, showAppToast() {},
+    SUBSCRIPTION_DATES, startModeChoices, takesStartMode, yuyuAgentText, showAppToast() {},
     scaledFont: size => size, LengthMetrics: { vp: size => size },
     pasteboard: {
       MIMETYPE_TEXT_PLAIN: 'text/plain', createData: (type, text) => ({ type, text }),

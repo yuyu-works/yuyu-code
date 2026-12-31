@@ -42,6 +42,7 @@ import {
   TIME_LIMITS,
   type KeptRuns,
   type PermissionScope,
+  type RoutineReportPolicy,
   type Schedule,
   type TimeLimitMinutes,
 } from '@shared/routines'
@@ -90,6 +91,7 @@ import { useProjectsStore } from '@renderer/stores/projects'
 import {
   clearNewRoutineDraft,
   getNewRoutineDraft,
+  hostTimeZoneOf,
   setNewRoutineDraft,
   useRoutinesStore,
 } from '@renderer/stores/routines'
@@ -312,8 +314,13 @@ function NewRoutineForm({
   )
   const [allowSubsessions, setAllowSubsessions] = useState(initial.form.allowSubsessions)
   const [botId, setBotId] = useState<string | null>(initial.form.botId)
+  const [inheritBotAgent, setInheritBotAgent] = useState(initial.form.inheritBotAgent === true)
+  const [reportPolicy, setReportPolicy] = useState<RoutineReportPolicy | undefined>(
+    initial.form.reportPolicy,
+  )
   const [deliverTo, setDeliverTo] = useState<RoutineDelivery | null>(initial.form.deliverTo ?? null)
   const [schedule, setSchedule] = useState<Schedule>(initial.form.schedule)
+  const hostTimeZone = useRoutinesStore((s) => hostTimeZoneOf(s, hostId))
   const [scheduleProblem, setScheduleProblem] = useState<ScheduleProblem | null>(null)
   const [scheduleValidatedAt, setScheduleValidatedAt] = useState<number | undefined>(undefined)
   const now = useNow()
@@ -342,6 +349,8 @@ function NewRoutineForm({
     permissionMode,
     allowSubsessions,
     botId,
+    ...(botId !== null && inheritBotAgent ? { inheritBotAgent: true } : {}),
+    ...(botId !== null && reportPolicy !== undefined ? { reportPolicy } : {}),
     deliverTo,
     schedule,
   }
@@ -378,6 +387,8 @@ function NewRoutineForm({
       permissionMode,
       allowSubsessions,
       botId,
+      ...(botId !== null && inheritBotAgent ? { inheritBotAgent: true } : {}),
+      ...(botId !== null && reportPolicy !== undefined ? { reportPolicy } : {}),
       deliverTo,
       schedule,
     })
@@ -402,6 +413,8 @@ function NewRoutineForm({
     permissionMode,
     allowSubsessions,
     botId,
+    inheritBotAgent,
+    reportPolicy,
     deliverTo,
     schedule,
   ])
@@ -450,6 +463,7 @@ function NewRoutineForm({
       defaultHostId,
       schedule,
       now: submitNow,
+      ...(hostTimeZone ? { scheduleTimeZone: hostTimeZone } : {}),
       checkAgentAvailability: (candidateAgent, targetHost) =>
         checkHostAgentAvailability(agentsState, candidateAgent, targetHost),
       resolveBotHome,
@@ -494,6 +508,8 @@ function NewRoutineForm({
           ...(permissionMode !== null ? { permissionMode } : {}),
           ...(allowSubsessions ? { allowSubsessions: true } : {}),
           ...(botId ? { botId } : {}),
+          ...(botId && inheritBotAgent ? { inheritBotAgent: true } : {}),
+          ...(botId && reportPolicy !== undefined ? { reportPolicy } : {}),
           timeLimitMinutes: timeLimit,
           ...keptRunFields(effectiveKept),
         },
@@ -700,6 +716,8 @@ function NewRoutineForm({
                 setValues(next.values)
                 setReadRoots(next.readRoots)
                 setBotId(next.botId)
+                setInheritBotAgent(false)
+                setReportPolicy(undefined)
                 setBotFullAccess(false)
                 setDeliverTo(null)
               }
@@ -709,6 +727,7 @@ function NewRoutineForm({
             values={values}
             onChoose={(id, model) => {
               markDirty()
+              setInheritBotAgent(false)
               setUserPickedAgent(true)
               setAgentId(id)
               const entry = optionsOn(useAgentOptionsStore.getState(), hostId)[id]
@@ -720,6 +739,7 @@ function NewRoutineForm({
             }}
             onValues={(optionId, value) => {
               markDirty()
+              setInheritBotAgent(false)
               setValues((current) => ({ ...current, [optionId]: value }))
             }}
             timeLimit={timeLimit}
@@ -762,7 +782,11 @@ function NewRoutineForm({
               if (nextBotId !== null && resolveBotHome(nextBotId) !== hostId) return
               markDirty()
               setBotId(nextBotId)
-              if (nextBotId !== botId) setBotFullAccess(false)
+              if (nextBotId !== botId) {
+                setBotFullAccess(false)
+                setInheritBotAgent(false)
+                setReportPolicy(undefined)
+              }
               setDeliverTo(null)
             }}
             deliverTo={deliverTo}
@@ -772,6 +796,7 @@ function NewRoutineForm({
             }}
             schedule={schedule}
             savedSchedule={null}
+            {...(hostTimeZone ? { timeZone: hostTimeZone } : {})}
             {...(scheduleValidatedAt !== undefined ? { scheduleValidatedAt } : {})}
             onSchedule={(nextSchedule) => {
               markDirty()
@@ -788,7 +813,11 @@ function NewRoutineForm({
           />
           <RunsCard>
             <RunsEmpty
-              hint={scheduleProblem ? t('runsHint.new') : firstRunHint(schedule, previewNow)}
+              hint={
+                scheduleProblem
+                  ? t('runsHint.new')
+                  : firstRunHint(schedule, previewNow, hostTimeZone)
+              }
             />
           </RunsCard>
         </div>

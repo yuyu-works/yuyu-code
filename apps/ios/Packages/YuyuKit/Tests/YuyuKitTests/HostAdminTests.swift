@@ -216,9 +216,13 @@ private let settings: JSONValue = [
     for id in ["qoder", "qoder-cn~work"] {
       entry.agentId = id
       #expect(host.startModeChoices(entry).map(\.value) == ["default", "auto", "yolo"])
+      #expect(host.startModeChoices(entry, hostVersion: "0.2.17").isEmpty)
+      #expect(host.startModeChoices(entry, hostVersion: "0.2.18").map(\.value) == ["default", "auto", "yolo"])
+      #expect(host.startModeChoices(entry, hostVersion: "0.2.19").map(\.value) == ["default", "auto", "yolo"])
     }
     entry.agentId = "codex"
     #expect(host.startModeChoices(entry).count == 4)
+    #expect(host.startModeChoices(entry, hostVersion: "0.2.17").count == 4)
     entry.agentId = "pi"
     #expect(host.startModeChoices(entry).isEmpty)
     entry.agentId = "qoder"

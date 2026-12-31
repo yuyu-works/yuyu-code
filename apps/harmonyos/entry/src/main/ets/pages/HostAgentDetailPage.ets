@@ -47,7 +47,7 @@ import type { AppStore } from '../state/AppStore';
 import type { AgentStartOptions } from '../state/BotProtocol';
 import { securityLock } from '../state/SecurityLockStore';
 import { fullAccessVerifyPrompt } from '../yuyu/YuyuNewBotText';
-import { takesStartMode } from '../state/HostAgentsProtocol';
+import { startModeChoices, takesStartMode } from '../state/HostAgentsProtocol';
 import { PROMPT_CACHE_TTLS, compactLabel, compactSteps, parseCompactInput } from '../state/AgentSettingsModel';
 import type { AutoCompactSettings } from '../state/SessionInfoModel';
 import type { ThemePalette } from '../theme/Palette';
@@ -381,15 +381,36 @@ export struct HostAgentDetailPage {
 
   /** The permission modes the agent itself lists; none until it has been started once, or when it takes no default. */
   private startModeOption(): SessionConfig | undefined {
-    if (!takesStartMode(this.agent()?.harnessId ?? '')) return undefined;
-    if (this.store.hostSettingsByHost[this.hostId]?.startModes === undefined) return undefined;
+    const rawHarness = this.agent()?.harnessId;
+    const tilde = this.agentId.indexOf('~');
+    const harness = rawHarness !== undefined && rawHarness.length > 0
+      ? rawHarness
+      : (tilde >= 0 ? this.agentId.substring(0, tilde) : this.agentId);
+    if (!takesStartMode(harness, this.hostVersion())) return undefined;
+    const settings = this.store.hostSettingsByHost[this.hostId];
+    if (settings?.startModes === undefined) return undefined;
+    if (harness === 'pi' && settings.agents?.pi?.permissionModes !== true) return undefined;
     const options = (this.store.agentOptionsByHost[this.hostId] ?? [])
       .find((o: AgentStartOptions): boolean => o.agentId === this.agentId);
-    return options?.config.find((c: SessionConfig): boolean => c.category === 'mode');
+    return options?.config.find((c: SessionConfig): boolean =>
+      c.category === 'mode' && (c.type === undefined || c.type === 'select') && typeof c.value !== 'boolean');
   }
 
   private modes(): ConfigChoice[] {
-    return this.startModeOption()?.choices ?? [];
+    const settings = this.store.hostSettingsByHost[this.hostId];
+    if (settings?.startModes === undefined) return [];
+    const options = (this.store.agentOptionsByHost[this.hostId] ?? [])
+      .find((o: AgentStartOptions): boolean => o.agentId === this.agentId);
+    return startModeChoices(settings, options, this.hostVersion());
+  }
+
+  /** Label for a stored start mode outside `modes()`, so it stays visible instead of looking blank or Default. */
+  private storedUnlistedStartModeLabel(): string {
+    const stored = this.startMode();
+    if (stored.length === 0) return '';
+    if (this.modes().some((choice: ConfigChoice): boolean => choice.value === stored)) return '';
+    const raw = this.startModeOption()?.choices.find((choice: ConfigChoice): boolean => choice.value === stored);
+    return raw !== undefined ? wordedText(raw.nameMessage, raw.name, this.strings.language) : stored;
   }
 
   /** Empty when new sessions start in the agent's own mode. */
@@ -441,9 +462,9 @@ export struct HostAgentDetailPage {
   private hostVersion(): string | undefined {
     const _rev = this.store.hostAdminRevision;
     void _rev;
-    const detailsVersion = (this.store.hostDetailsByHost[this.hostId]?.version ?? '').trim();
+    const detailsVersion = (this.store.hostDetailsByHost?.[this.hostId]?.version ?? '').trim();
     if (detailsVersion.length > 0) return detailsVersion;
-    const summaryVersion = (this.store.hostById(this.hostId)?.version ?? '').trim();
+    const summaryVersion = (this.store.hostById?.(this.hostId)?.version ?? '').trim();
     return summaryVersion.length > 0 ? summaryVersion : undefined;
   }
 
@@ -1139,6 +1160,14 @@ export struct HostAgentDetailPage {
                         onChoose: (): void => this.setStartMode(mode.value),
                       });
                     }, (mode: ConfigChoice): string => mode.value);
+                    if (this.storedUnlistedStartModeLabel().length > 0) {
+                      AgentChoice({
+                        label: this.storedUnlistedStartModeLabel(),
+                        chosen: true,
+                        usable: this.online() && !this.busy, palette: this.palette, textStep: this.store.textSizeIndex,
+                        onChoose: (): void => {},
+                      });
+                    }
                   }.width('100%');
                 }.alignItems(HorizontalAlign.Start).width('100%');
               }

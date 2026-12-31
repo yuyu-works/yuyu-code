@@ -365,6 +365,22 @@ export function panelArtifactsCount(
   return { projectCount, sessionCount, badge: shown > 0 ? String(shown) : '' };
 }
 
+// Only the final report counts. The quoted command can itself mention an exit code.
+const EXIT_CODE_IN_SUMMARY: RegExp = /(?:\(exit code (-?\d+)\)|(?:^|\s)(?:exit code|exited with code) (-?\d+))\.?\s*$/;
+
+export function exitCodeFromSummary(summary: string | undefined): number | undefined {
+  if (!summary) return undefined;
+  const match = EXIT_CODE_IN_SUMMARY.exec(summary);
+  if (!match) return undefined;
+  const code = Number(match[1] ?? match[2]);
+  return Number.isSafeInteger(code) ? code : undefined;
+}
+
+export function hostFailureReason(task: BackgroundTask): string | undefined {
+  if (task.status !== 'failed' || !task.summary?.trim()) return undefined;
+  return exitCodeFromSummary(task.summary) === undefined ? task.summary : undefined;
+}
+
 export interface SessionBoardWork {
   agents: SessionSummary[];
   runningAgents: SessionSummary[];

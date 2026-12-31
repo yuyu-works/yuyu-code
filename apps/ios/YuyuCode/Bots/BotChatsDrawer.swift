@@ -191,7 +191,7 @@ struct BotChatsDrawer: View {
       }
       if more {
         HStack {
-          Text("\(all.count) of \(total)")
+          Text("\(all.count) of \(total) chats listed", tableName: "Yuyu")
           if loading {
             ProgressView()
           } else if failed {

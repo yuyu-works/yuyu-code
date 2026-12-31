@@ -28,6 +28,7 @@ const shared = {
   },
   ...kit, yuyuAgentText, ...modelMenuText, ...sessionText, ...roles, homeWords, libraryWords, YuyuNewSessionPosition, roleText, personalAgentCopy, attachmentsReady, newSessionCommands, ATTACHMENT_COUNT: 20,
   $r: id => id, LengthMetrics: { vp: n => n }, animateTo: (_, fn) => fn(), agentMarkMedia: () => null,
+  supportsVoiceInput: () => true, VOLCENGINE_SELECTED: 'cloud',
 };
 for (const name of ['Metrics', 'Typography', 'Strings', 'HomeNewSessionStrings', 'SessionStrings',
   'ProjectStrings', 'ProvidersThemesStrings', 'RoutineStrings', 'WorkflowStrings']) {

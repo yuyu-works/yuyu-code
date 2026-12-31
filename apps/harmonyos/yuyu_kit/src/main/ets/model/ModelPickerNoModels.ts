@@ -1,5 +1,7 @@
 import { harnessIdOf } from './AgentProviderModels';
-import { compareStableVersion, parseStableVersionParts } from '../yuyu/InstanceModels';
+import { isHostVersionKnownOlderThan } from '../yuyu/StableVersion';
+
+export { isHostVersionKnownOlderThan };
 
 /** What the model menu shows in the model area when no selectable models are listed. */
 export type ModelPickerNoModelsNotice = 'none' | 'agent_managed' | 'update_host';
@@ -17,18 +19,6 @@ export interface ModelPickerNoModelsInput {
   agentId: string;
   harnessId?: string;
   hostVersion?: string;
-}
-
-/**
- * True only when `hostVersion` is a known non-zero semver strictly older than `floor`.
- * Unknown, empty, malformed, and `0.0.0` dev versions return false.
- */
-export function isHostVersionKnownOlderThan(hostVersion: string | undefined, floor: string): boolean {
-  if (hostVersion === undefined) return false;
-  const parts = parseStableVersionParts(hostVersion);
-  if (parts === null) return false;
-  if (parts[0] === 0 && parts[1] === 0 && parts[2] === 0) return false;
-  return compareStableVersion(hostVersion, floor) < 0;
 }
 
 /**

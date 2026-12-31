@@ -2,6 +2,7 @@
 // (YuyuKit/BotTypes.swift and YuyuKit/BotDispatchHelpers.swift).
 // Field names match the host JSON contract; timestamps are milliseconds since 1970.
 
+import type { BotChatPage } from './BotChatPages';
 import type { BotLimits } from './BotLimits';
 import type { ConfigChoice, SessionSummary } from './DomainModels';
 import { hostMessageText } from '../yuyu/HostMessage';
@@ -512,6 +513,7 @@ export interface BotView {
   mainSessionId?: string;
   defaultChatId?: string;
   chats?: BotChat[];
+  chatPage?: BotChatPage;
   chatLevel?: BotGrantLevel;
   notify?: BotNotify;
   collab?: BotCollab;
@@ -1316,9 +1318,10 @@ export function resolveBotEmptyPermissionMode(
   explicitMode: string | undefined,
   agentStartMode: string | undefined,
   fallbackValue: string,
+  hostVersion?: string,
 ): string {
   const harnessId = botPermissionHarness(agentId);
-  const ranked = hasRankedPermissionHarness(harnessId);
+  const ranked = hasRankedPermissionHarness(harnessId, hostVersion);
   const outside = chat !== undefined && isBotChatOutsideGroup(chat);
   if (bot === undefined || choices.length === 0 || agentId.trim().length === 0) return '';
   const ceiling = botChatCeiling(bot, chat);
@@ -1334,7 +1337,7 @@ export function resolveBotEmptyPermissionMode(
   const trimmedExplicit = (explicitMode ?? '').trim();
   if (trimmedExplicit.length > 0) {
     const normalized = ranked ? normalizeBotPermissionModeAlias(harnessId, trimmedExplicit) : trimmedExplicit;
-    if (choiceSet.has(normalized) && (!outside || isBotPermissionModeAllowed(agentId, normalized, ceiling))) {
+    if (choiceSet.has(normalized) && (!outside || isBotPermissionModeAllowed(agentId, normalized, ceiling, hostVersion))) {
       return normalized;
     }
   }
@@ -1363,7 +1366,7 @@ export function resolveBotEmptyPermissionMode(
 
   // 4. Fall back to chat level -> Bot level -> commands, capped at entry ceiling.
   const level = effectiveBotChatLevel(bot, chat);
-  const mapped = defaultBotPermissionMode(choices, level, agentId);
+  const mapped = defaultBotPermissionMode(choices, level, agentId, hostVersion);
   if (mapped !== undefined) return mapped;
   // An unknown full-access mode must not be labelled as asking for permission.
   if (level === 'full' && choices.length > 1 && /^(default|ask|read[-_]?only|plan)$/i.test(fallbackValue)) return '';
@@ -1408,7 +1411,7 @@ export function botTotalWaitingCount(bot: BotView): number {
 }
 
 /** A shallow copy of `bot`, field by field since ArkTS has no object spread. */
-function copyOfBot(bot: BotView): BotView {
+export function copyOfBot(bot: BotView): BotView {
   return {
     showWorkInProjects: bot.showWorkInProjects,
     id: bot.id,
@@ -1434,6 +1437,7 @@ function copyOfBot(bot: BotView): BotView {
     mainSessionId: bot.mainSessionId,
     defaultChatId: bot.defaultChatId,
     chats: bot.chats,
+    chatPage: bot.chatPage,
     chatLevel: bot.chatLevel,
     notify: bot.notify,
     collab: bot.collab,
@@ -1474,6 +1478,7 @@ export function withBotUnread(bot: BotView, unread: boolean): BotView {
 export function withBotChatsOf(bot: BotView, source: BotView): BotView {
   const copy = copyOfBot(bot);
   copy.chats = source.chats;
+  copy.chatPage = source.chatPage;
   copy.mainSessionId = source.mainSessionId;
   copy.defaultChatId = source.defaultChatId;
   return copy;

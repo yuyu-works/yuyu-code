@@ -1506,15 +1506,20 @@ struct BotChatView: View {
     .typing(connected ? $firstFocused : nil)
   }
 
+  private var hostVersion: String? {
+    host.admin.details?.version ?? host.info.version
+  }
+
   private func firstModeItems(for bot: BotView, header: BotChatHeaderContext) -> [PopItem] {
     guard let mode = firstOptions(for: bot).first(where: { $0.category == .mode }) else { return [] }
     let ceiling = header.chatCeiling
     let agentId = firstAgentId(for: bot)
+    let version = hostVersion
     let capped = header.isOutsideGroup && ceiling != .full
     return ModeMenu.items(
       mode, agentId: agentId,
       isDisabled: ceiling == .full
-        ? nil : { !BotPermissionMode.isAllowed(agentId: agentId, mode: $0, ceiling: ceiling) },
+        ? nil : { !BotPermissionMode.isAllowed(agentId: agentId, mode: $0, ceiling: ceiling, hostVersion: version) },
       limits: capped
         ? (String(localized: "Settings › Triggers"), header.onOpenEntries)
         : (String(localized: "Settings › Access"), header.onOpenProjects)
@@ -1555,7 +1560,8 @@ struct BotChatView: View {
         choices: modeOption.choices ?? [],
         explicitMode: active.mode,
         agentStartMode: entry.startMode,
-        fallbackValue: modeOption.stringValue
+        fallbackValue: modeOption.stringValue,
+        hostVersion: hostVersion
       )
       if let resolvedMode {
         picks[modeOption.id] = .string(resolvedMode)
@@ -1576,7 +1582,7 @@ struct BotChatView: View {
     switch option.category {
     case .mode:
       let ceiling = bot.chatCeiling(for: chat)
-      guard BotPermissionMode.isAllowed(agentId: active.agentId, mode: stringValue, ceiling: ceiling) else {
+      guard BotPermissionMode.isAllowed(agentId: active.agentId, mode: stringValue, ceiling: ceiling, hostVersion: hostVersion) else {
         return
       }
       pendingModel = PendingBotModel(

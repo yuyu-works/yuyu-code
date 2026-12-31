@@ -1,3 +1,5 @@
+import Foundation
+
 /// Hosts that send a window of chats include a separate cursor for each list.
 public struct BotChatPage: Codable, Hashable, Sendable {
   public struct Cursor: Codable, Hashable, Sendable {
@@ -121,5 +123,35 @@ extension BotView {
     self.chats = chats
     chatPage = page
     return true
+  }
+}
+
+public enum BotChatPageLoader {
+  public static let maxPages = 10
+
+  /// Limit a single opening to a bounded run of pages, even with a moving or broken host.
+  /// When the host updates the Bot while a page is in flight, `taken()` advances; discard that
+  /// stale page and retry from the fresh cursor within the same `maxPages` budget.
+  public static func load(
+    isolation: isolated (any Actor)? = #isolation,
+    maxPages: Int = maxPages,
+    archived: Bool,
+    liveBot: () -> BotView?,
+    taken: () -> Int,
+    fetch: (String, BotChatPage.Cursor) async throws -> BotChatsResult,
+    append: (BotChatsResult, String, BotChatPage.Cursor, Int) -> Bool
+  ) async throws {
+    for _ in 0..<maxPages {
+      try Task.checkCancellation()
+      guard let bot = liveBot() else { throw CancellationError() }
+      guard let before = bot.chatCursor(archived: archived) else { return }
+      let askedAt = taken()
+      let result = try await fetch(bot.id, before)
+      try Task.checkCancellation()
+      guard liveBot() != nil else { throw CancellationError() }
+      if !append(result, bot.id, before, askedAt) {
+        if taken() == askedAt { throw CocoaError(.coderReadCorrupt) }
+      }
+    }
   }
 }

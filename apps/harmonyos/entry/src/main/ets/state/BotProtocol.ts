@@ -48,6 +48,10 @@ import type {
   BotChat,
   BotChatChannel,
   BotChatKind,
+  BotChatPage,
+  BotChatPageCursor,
+  BotChatPageMark,
+  BotChatsResult,
   BotChatStart,
   BotCheckFolderResult,
   BotCollab,
@@ -635,6 +639,57 @@ function parseBotChats(value: unknown): BotChat[] | undefined {
     if (parsed !== undefined) out.push(parsed);
   }
   return out;
+}
+
+function parseBotChatPageCursor(value: unknown): BotChatPageCursor | null | undefined {
+  if (value === null || value === undefined) return null;
+  const raw = asObj(value);
+  if (raw === undefined) return undefined;
+  const at = optNum(raw.at);
+  const id = optStr(raw.id);
+  if (at === undefined || id === undefined || id.length === 0) return undefined;
+  return { at, id };
+}
+
+function parseBotChatPageMark(value: unknown): BotChatPageMark | undefined {
+  const raw = asObj(value);
+  if (raw === undefined) return undefined;
+  const total = optNum(raw.total);
+  if (total === undefined || total < 0 || Math.floor(total) !== total) return undefined;
+  const before = parseBotChatPageCursor(raw.before);
+  if (before === undefined) return undefined;
+  return { total, before };
+}
+
+function parseBotChatPage(value: unknown): BotChatPage | undefined {
+  if (value === undefined || value === null) return undefined;
+  const raw = asObj(value);
+  if (raw === undefined) return undefined;
+  const open = parseBotChatPageMark(raw.open);
+  const archived = parseBotChatPageMark(raw.archived);
+  if (open === undefined || archived === undefined) return undefined;
+  if (!Array.isArray(raw.removed)) return undefined;
+  const removed: string[] = [];
+  for (let i = 0; i < raw.removed.length; i++) {
+    const item = raw.removed[i];
+    if (typeof item !== 'string') return undefined;
+    removed.push(item);
+  }
+  return { open, archived, removed };
+}
+
+export function parseBotChatsResult(value: unknown): BotChatsResult | undefined {
+  const raw = asObj(value);
+  if (raw === undefined || !Array.isArray(raw.chats)) return undefined;
+  const chats: BotChat[] = [];
+  for (let i = 0; i < raw.chats.length; i++) {
+    const parsed = parseBotChat(raw.chats[i]);
+    if (parsed === undefined) return undefined;
+    chats.push(parsed);
+  }
+  const before = parseBotChatPageCursor(raw.before);
+  if (before === undefined) return undefined;
+  return { chats, before };
 }
 
 export function parseBotNewChatResult(value: unknown, hostId: string): BotNewChatResult | undefined {
@@ -1578,6 +1633,7 @@ export function parseBotView(value: unknown, hostId: string): BotView | undefine
     mainSessionId: optStr(raw.mainSessionId),
     defaultChatId: optStr(raw.defaultChatId),
     chats: parseBotChats(raw.chats),
+    chatPage: parseBotChatPage(raw.chatPage),
     chatLevel: optGrantLevel(raw.chatLevel),
     notify: parseBotNotify(raw.notify),
     collab: parseBotCollab(raw.collab),

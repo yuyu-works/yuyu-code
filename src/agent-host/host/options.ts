@@ -12,6 +12,7 @@ import type { Platform } from '@shared/platform'
 import type { HostSettings } from '@shared/settings'
 import { HARNESSES_FOLDER, YUYU_HOME_FOLDER } from '@shared/storage'
 import type { AgentLauncher, AgentManagerDeps, AgentTimings } from '../agent-manager/deps'
+import type { LimitsRequestQueueOptions } from '../agent-manager/limits-requests'
 import type { Env } from '../find-command'
 import type { GitServiceApi, GitServiceDeps } from '../git/api'
 import type { ProcessControl } from '../process-tree'
@@ -85,6 +86,8 @@ export interface HostOptions {
   /** Drivers over the built-in ones, as a test's own. */
   drivers?: AgentManagerDeps['drivers']
   agentTimings?: Partial<AgentTimings>
+  /** Optional limits request queue overrides for deterministic tests. */
+  limitsRequests?: LimitsRequestQueueOptions
   sessionTimings?: Partial<SessionTimings>
   /** How long a minute of a run's time limit lasts, shortened by tests. */
   routineTimings?: Partial<RoutineTimings>

@@ -2,11 +2,12 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MotionGlobalConfig } from 'motion/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { newRoutineDraftKey } from '@shared/routine-new-draft'
-import type { Schedule } from '@shared/routines'
+import { ROUTINE_NAME_CHARS, type Routine, type Schedule } from '@shared/routines'
 import { nextRuns } from '@shared/schedule'
 import type { AgentId } from '@shared/thread'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import RoutinePage from '@renderer/features/routines/routine-page'
+import { duplicateRoutineDraft, duplicateRoutineName } from '@renderer/features/routines/model'
 import { ScheduleField } from '@renderer/features/routines/schedule-field'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { dropFormDrafts } from '@renderer/stores/form-drafts'
@@ -262,5 +263,135 @@ describe('schedule field Escape after invalid time (#11483)', () => {
     expect(timeInput.value).toBe('09:00')
     expect(screen.queryByRole('alert')).toBeNull()
     expect(onSchedule).toHaveBeenCalledTimes(0)
+  })
+
+  it('duplicateRoutineDraft keeps standalone unheld full-access, drops Bot/held full-access, and narrows holds', () => {
+    const base: Routine = {
+      id: 'r-0123456789ab',
+      name: 'a'.repeat(ROUTINE_NAME_CHARS),
+      prompt: 'Check status',
+      agentId: 'claude-code',
+      projectPath: '/repo',
+      readRoots: ['/docs'],
+      botId: 'bot-1',
+      inheritBotAgent: true,
+      options: [{ id: 'model', value: 'opus' }],
+      trigger: {
+        kind: 'schedule',
+        schedule: { kind: 'weekly', days: [1, 3], time: '09:00', timeZone: 'Asia/Tokyo' },
+      },
+      scope: { level: 'commands', web: true },
+      botFullAccess: true,
+      permissionMode: 'auto',
+      allowSubsessions: true,
+      reportPolicy: 'on_error',
+      timeLimitMinutes: 120,
+      keptRunSessions: 25,
+      enabled: true,
+      createdAt: 1,
+      updatedAt: 2,
+      checkedThrough: 2,
+    }
+
+    const copied = duplicateRoutineDraft(base)
+    expect(copied.name.length).toBeLessThanOrEqual(ROUTINE_NAME_CHARS)
+    expect(copied.name.endsWith('(Copy)')).toBe(true)
+    expect(copied.botId).toBe('bot-1')
+    expect(copied.inheritBotAgent).toBe(true)
+    expect(copied.readRoots).toEqual(['/docs'])
+    expect(copied.trigger.schedule).toEqual({
+      kind: 'weekly',
+      days: [1, 3],
+      time: '09:00',
+      timeZone: 'Asia/Tokyo',
+    })
+    expect(copied.permissionMode).toBe('auto')
+    expect(copied.allowSubsessions).toBe(true)
+    expect(copied.reportPolicy).toBe('on_error')
+    expect(copied.keptRunSessions).toBe(25)
+    expect(copied.botFullAccess).toBeUndefined()
+
+    const standaloneFull = duplicateRoutineDraft({
+      ...base,
+      botId: undefined,
+      inheritBotAgent: true,
+      botFullAccess: undefined,
+      permissionMode: 'full-access',
+    })
+    expect(standaloneFull.botId).toBeUndefined()
+    expect(standaloneFull.inheritBotAgent).toBeUndefined()
+    expect(standaloneFull.permissionMode).toBe('full-access')
+    expect(standaloneFull.botFullAccess).toBeUndefined()
+
+    const heldCommandsFull = duplicateRoutineDraft({
+      ...base,
+      botId: undefined,
+      botFullAccess: undefined,
+      permissionMode: 'full-access',
+      hold: { outside: false, level: 'commands' },
+    })
+    expect(heldCommandsFull.permissionMode).toBe('auto')
+    expect(heldCommandsFull.permissionMode).not.toBe('full-access')
+
+    const heldOutsideFull = duplicateRoutineDraft({
+      ...base,
+      botId: undefined,
+      botFullAccess: undefined,
+      permissionMode: 'full-access',
+      hold: { outside: true, level: 'full' },
+    })
+    expect(heldOutsideFull.permissionMode).toBeUndefined()
+
+    const botFullPreset = duplicateRoutineDraft({
+      ...base,
+      botId: 'bot-1',
+      botFullAccess: true,
+      permissionMode: 'full-access',
+    })
+    expect(botFullPreset.permissionMode).toBeUndefined()
+    expect(botFullPreset.botFullAccess).toBeUndefined()
+
+    const unknownPreset = duplicateRoutineDraft({
+      ...base,
+      botId: undefined,
+      inheritBotAgent: undefined,
+      botFullAccess: undefined,
+      permissionMode: 'future-preset' as unknown as Routine['permissionMode'],
+    })
+    expect(unknownPreset.permissionMode).toBe('ask')
+
+    const heldOutside = duplicateRoutineDraft({
+      ...base,
+      hold: { outside: true, level: 'read' },
+    })
+    expect(heldOutside.scope).toEqual({ level: 'read', web: false })
+    expect(heldOutside.permissionMode).toBe('ask')
+    expect(heldOutside.allowSubsessions).toBeUndefined()
+    expect(heldOutside.botFullAccess).toBeUndefined()
+
+    const heldWrite = duplicateRoutineDraft({
+      ...base,
+      hold: { outside: false, level: 'write' },
+    })
+    expect(heldWrite.scope).toEqual({ level: 'edit', web: true })
+    expect(heldWrite.permissionMode).toBe('accept-edits')
+    expect(heldWrite.allowSubsessions).toBeUndefined()
+
+    const heldUnread = duplicateRoutineDraft({
+      ...base,
+      hold: { outside: false, level: 'future-tier' } as unknown as Routine['hold'],
+    })
+    expect(heldUnread.scope).toEqual({ level: 'read', web: false })
+    expect(heldUnread.permissionMode).toBe('ask')
+    expect(heldUnread.allowSubsessions).toBeUndefined()
+    expect(heldUnread.readRoots).toBeUndefined()
+
+    const clamped = duplicateRoutineName('x'.repeat(ROUTINE_NAME_CHARS))
+    expect(clamped.length).toBe(ROUTINE_NAME_CHARS)
+    expect(clamped.endsWith('(Copy)')).toBe(true)
+    const emojiClamped = duplicateRoutineName('\uD83D\uDE80'.repeat(65))
+    expect(emojiClamped.length).toBeLessThanOrEqual(ROUTINE_NAME_CHARS)
+    expect(emojiClamped.endsWith('(Copy)')).toBe(true)
+    expect(emojiClamped.isWellFormed()).toBe(true)
   })
 })

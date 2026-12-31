@@ -479,7 +479,8 @@ struct SurfacesPage: View {
       Button(role: .destructive) {
         Task {
           do { try await host.client.revokeTerminalAccess(sessionId, terminalId: info.id) } catch {
-            model.failed(error)
+            model.failed(error, quietly: true)
+            model.error = String(localized: "Couldn’t revoke the agent’s terminal access. Revoke it on the computer running the terminal.")
           }
         }
       } label: {

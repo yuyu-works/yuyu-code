@@ -16,6 +16,7 @@ import type { SaveSubscription } from '../state/UsageSubscriptions';
 import { PageTitleBar } from './PageTitleBar';
 import { YuyuButton } from './YuyuControls';
 import { UsageLimitsRings, usageLimitsColor } from './UsageLimitsRings';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 @Component
 export struct UsageLimitsAccountPage {
@@ -260,6 +261,8 @@ export struct UsageLimitsAccountPage {
                     .borderRadius(8)
                     .height(this.subscriptionDates ? scaledFont(26, this.textSizeIndex) : 26)
                     .padding({ left: 10, right: 10 })
+                    .constraintSize({ minWidth: 48 })
+                    .responseRegion(minTouchRegion(26))
                     .onClick((): void => this.onDisplayModeChange('used'));
                   Button(usageLimitsText(this.language, 'Left', '剩余'), { type: ButtonType.Normal })
                     .fontSize(scaledFont(12, this.textSizeIndex))
@@ -269,6 +272,8 @@ export struct UsageLimitsAccountPage {
                     .borderRadius(8)
                     .height(this.subscriptionDates ? scaledFont(26, this.textSizeIndex) : 26)
                     .padding({ left: 10, right: 10 })
+                    .constraintSize({ minWidth: 48 })
+                    .responseRegion(minTouchRegion(26))
                     .onClick((): void => this.onDisplayModeChange('left'));
                 }
                 .padding(2)
@@ -293,8 +298,7 @@ export struct UsageLimitsAccountPage {
                 .fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.ink3).padding(14);
             }
             if (this.card.balances.length > 0) {
-              Text(usageLimitsText(this.language, 'Balance', '余额'))
-                .fontSize(scaledFont(14, this.textSizeIndex)).fontWeight(FontWeight.Medium).fontColor(this.palette.ink);
+              this.SectionTitle(usageLimitsText(this.language, 'Balance', '余额'));
               Column() {
                 ForEach(this.card.balances, (balance: UsageLimitsBalance, index: number) => {
                   Row({ space: 10 }) {
@@ -316,8 +320,7 @@ export struct UsageLimitsAccountPage {
               }.width('100%').backgroundColor(this.palette.card).borderRadius(16).clip(true);
             }
             if (this.card.resets !== null && (this.card.resets.count > 0 || !!this.card.resets.error)) {
-              Text(usageLimitsText(this.language, 'Rate-limit resets', '额度重置'))
-                .fontSize(scaledFont(14, this.textSizeIndex)).fontWeight(FontWeight.Medium).fontColor(this.palette.ink);
+              this.SectionTitle(usageLimitsText(this.language, 'Rate-limit resets', '额度重置'));
               Row({ space: 10 }) {
                 Column({ space: 3 }) {
                   Text(usageLimitsText(this.language, `${this.card.resets.count} resets`, `${this.card.resets.count} 次重置`))
@@ -418,7 +421,7 @@ export struct UsageLimitsAccountPage {
               .border({ width: this.subscriptionDates ? 1 : 0, color: this.palette.lineSubtle })
               .borderRadius(this.subscriptionDates ? 18 : 16)
               .onClick(() => { if (this.card) this.onOpenUsage(this.card.hostId, this.card.agentId); });
-          }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 16, right: 16, top: 8, bottom: 32 });
+          }.width('100%').constraintSize({ maxWidth: 680 }).alignItems(HorizontalAlign.Start).padding({ left: 16, right: 16, top: 8, bottom: 32 });
         }.align(Alignment.Top).width('100%').layoutWeight(1);
       }
     }.width('100%').height('100%').backgroundColor(this.palette.desk);

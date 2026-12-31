@@ -611,11 +611,12 @@ public struct HostSettings: Codable, Hashable, Sendable {
   }
 
   /// Match startModeView and isStartMode: a session mode is not always a valid default.
-  public func startModeChoices(_ entry: AgentOptions) -> [ConfigOption.Choice] {
+  public func startModeChoices(_ entry: AgentOptions, hostVersion: String? = nil) -> [ConfigOption.Choice] {
     guard let choices = entry.config.first(where: { $0.category == .mode && $0.isSelect })?.choices else { return [] }
     let harness = entry.agentId.prefix { $0 != "~" }
     switch harness {
     case "qoder", "qoder-cn":
+      guard !ModelPickerNoModelsNotice.isKnownOlderThan(hostVersion, "0.2.18") else { return [] }
       return choices.filter { ["default", "acceptEdits", "auto", "yolo"].contains($0.value) }
     case "pi" where agents["pi"]?.permissionModes == true,
       "claude-code", "codex", "deepseek", "antigravity", "grok", "omp":

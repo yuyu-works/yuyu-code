@@ -2,6 +2,8 @@
 // Supports blank start, example template prefill, or duplicating an existing routine.
 
 import {
+  buildDuplicateRoutineDraft,
+  resolveNewRoutineSubmitDraft,
   scheduleProblem,
   STANDARD_PERMISSION_SCOPE,
 } from '@yuyu/kit';
@@ -51,6 +53,10 @@ export struct NewRoutinePage {
   @State timeLimitMinutes: number = 60;
   @State saving: boolean = false;
   @State errorText: string = '';
+  private copiedDraft?: RoutineDraft;
+  private copiedHostId?: string;
+  private agentChanged: boolean = false;
+  private scopeChanged: boolean = false;
 
   aboutToAppear(): void {
     const online = this.store.hosts.filter((h: HostSummary): boolean => h.signal === 'connected');
@@ -66,14 +72,17 @@ export struct NewRoutinePage {
 
     if (this.duplicateFrom !== undefined) {
       const src = this.duplicateFrom;
-      this.name = this.lang === 'zh-CN' ? `${src.name} 副本` : `${src.name} copy`;
-      this.prompt = src.prompt;
-      this.projectPath = src.projectPath ?? null;
-      this.agentId = src.agentId.length > 0 ? src.agentId : defaultAgent;
-      this.options = src.options.slice();
-      this.schedule = src.trigger.schedule;
-      this.scope = { level: src.scope.level, web: src.scope.web };
-      this.timeLimitMinutes = src.timeLimitMinutes;
+      const copyDraft = buildDuplicateRoutineDraft(src, this.lang === 'zh-CN' ? '副本' : 'copy');
+      this.copiedDraft = copyDraft;
+      this.copiedHostId = src.hostId;
+      this.name = copyDraft.name;
+      this.prompt = copyDraft.prompt;
+      this.projectPath = copyDraft.projectPath;
+      this.agentId = copyDraft.agentId.length > 0 ? copyDraft.agentId : defaultAgent;
+      this.options = copyDraft.options.slice();
+      this.schedule = copyDraft.schedule;
+      this.scope = { level: copyDraft.scope.level, web: copyDraft.scope.web };
+      this.timeLimitMinutes = copyDraft.timeLimitMinutes;
     } else if (this.template !== undefined) {
       this.name = this.template.name;
       this.prompt = this.template.prompt;
@@ -98,16 +107,21 @@ export struct NewRoutinePage {
     this.saving = true;
     this.errorText = '';
     try {
-      const draft: RoutineDraft = {
-        name: this.name.trim(),
-        prompt: this.prompt.trim(),
-        agentId: this.agentId,
-        projectPath: this.projectPath,
-        options: this.options,
-        schedule: this.schedule,
-        scope: this.scope,
-        timeLimitMinutes: this.timeLimitMinutes,
-      };
+      const draft: RoutineDraft = resolveNewRoutineSubmitDraft(
+        this.copiedDraft,
+        this.copiedHostId,
+        this.hostId,
+        this.name,
+        this.prompt,
+        this.agentId,
+        this.projectPath,
+        this.options,
+        this.schedule,
+        this.scope,
+        this.timeLimitMinutes,
+        this.agentChanged,
+        this.scopeChanged,
+      );
       const created = await this.store.createRoutine(this.hostId, draft);
       this.onCreated(created);
     } catch (e) {
@@ -119,20 +133,24 @@ export struct NewRoutinePage {
   build() {
     Column() {
       // Header bar
-      Row({ space: 10 }) {
+      Row({ space: 6 }) {
         Text(routineCopy(this.lang).cancel)
           .fontSize(15)
           .fontColor(this.palette.ink2)
+          .constraintSize({ minWidth: 48, minHeight: 48 })
+          .padding({ left: 4, right: 4 })
+          .textAlign(TextAlign.Start)
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
           .onClick((): void => this.onClose());
-
-        Column().layoutWeight(1);
 
         Text(routineCopy(this.lang).newRoutineTitle)
           .fontSize(16.5)
           .fontWeight(600)
-          .fontColor(this.palette.ink);
-
-        Column().layoutWeight(1);
+          .fontColor(this.palette.ink)
+          .textAlign(TextAlign.Center)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1);
 
         Row({ space: 6 }) {
           if (this.saving) {
@@ -143,10 +161,16 @@ export struct NewRoutinePage {
             .fontWeight(600)
             .fontColor(this.canSubmit() ? this.palette.control : this.palette.disabled);
         }
+        .constraintSize({ minWidth: 48, minHeight: 48 })
+        .padding({ left: 4, right: 4 })
+        .justifyContent(FlexAlign.End)
+        .alignItems(VerticalAlign.Center)
+        .accessibilityGroup(true)
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
         .onClick((): void => { void this.submit(); });
       }
       .width('100%')
-      .padding({ left: 16, right: 16, top: this.topInset + 10, bottom: 12 })
+      .padding({ left: 12, right: 12, top: this.topInset + 4, bottom: 4 })
       .backgroundColor(this.palette.app)
       .border({ width: { bottom: 0.5 }, color: this.palette.lineSubtle })
       .alignItems(VerticalAlign.Center);
@@ -242,6 +266,7 @@ export struct NewRoutinePage {
               palette: this.palette,
               lang: this.lang,
               onChange: (sel: RoutineWhereSelection): void => {
+                if (sel.agentId !== this.agentId || sel.options !== this.options) this.agentChanged = true;
                 this.hostId = sel.hostId;
                 this.projectPath = sel.projectPath;
                 this.agentId = sel.agentId;
@@ -264,7 +289,10 @@ export struct NewRoutinePage {
               scope: this.scope,
               palette: this.palette,
               lang: this.lang,
-              onChange: (nextScope: PermissionScope): void => { this.scope = nextScope; },
+              onChange: (nextScope: PermissionScope): void => {
+                this.scope = nextScope;
+                this.scopeChanged = true;
+              },
             });
           }
           .width('100%')
@@ -289,6 +317,8 @@ export struct NewRoutinePage {
           .alignItems(HorizontalAlign.Start);
         }
         .width('100%')
+        .width('100%')
+        .constraintSize({ maxWidth: 760 })
         .padding({ left: 16, right: 16, top: 14, bottom: this.bottomInset + 32 })
         .alignItems(HorizontalAlign.Start);
       }

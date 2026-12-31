@@ -9,7 +9,7 @@ import type {
   AgentDotColor,
   BackgroundTask, BackgroundTaskStatus,
   BotAvatarCrop, BotChangeDecision, BotChanges, BotChannelBindingPatch, BotChannelConfigPatch, BotChannelTestResult,
-  BotChannelView, BotChatStart, BotCheckFolderResult, BotCopiedSessionResult, BotDeliveryAction, BotDispatchParams,
+  BotChannelView, BotChatPageCursor, BotChatsResult, BotChatStart, BotCheckFolderResult, BotCopiedSessionResult, BotDeliveryAction, BotDispatchParams,
   BotDraft, BotExportResult, BotGrantLevel, BotHostProjectMode, BotHostTarget, BotList, BotMemoryProposal,
   BotNewChatResult, BotPairingCode, BotPersonalState, BotReassignParams, BotReassignResult, BotRequest,
   BotRoutineSummary, BotRoutingMode, BotSendMainResult, BotSpaceList,
@@ -50,6 +50,7 @@ import type {
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import {
   AGENT_DOT_COLORS,
+  BOT_CHATS_PAGE_LIMIT,
   buildAgentInboxAnswerParams, buildAgentInboxArchiveReportsParams, buildAgentInboxIdParams,
   botRoutineTitle, buildAgentInboxLaterParams, buildAgentInboxListParams, buildAgentInboxMarkReadParams, buildMoveQueuedParams, commandOfInput,
   DEFAULT_WORKTREE_BRANCH_TEMPLATE, emptyReplies, encodeProjectIcon, MOVE_QUEUED_METHOD, normalizeBotProjectPath, normalizeFileDiffTooLargeReason, parseAgentInboxChangedEvent, parseAgentInboxCountResult,
@@ -105,7 +106,7 @@ import {
   encodeBotChatStart, encodeBotDispatchParams, encodeBotDraft, encodeBotGrants, encodeBotReassignParams, encodeBotSetPersonalParams,
   encodeBotWebhookInput, parseAgentStartOptions,
   parseBotChangeEntry, parseBotChannelReplyEntry, parseBotChannelTestResult, parseBotChannelView,
-  parseBotCheckFolderResult, parseBotDeliveryEntry, parseBotDispatchEntry, parseBotEventEntry, parseBotExportResult,
+  parseBotChatsResult, parseBotCheckFolderResult, parseBotDeliveryEntry, parseBotDispatchEntry, parseBotEventEntry, parseBotExportResult,
   parseBotHandoffEntry, parseBotHostTargets, parseBotList, parseBotMemoryProposals, parseBotNewChatResult,
   parseBotNoticeEntry, parseBotOrder, parseBotPairingCode, parseBotPersonalState, parseBotReassignResult,
   parseBotReceiptEntry,
@@ -593,6 +594,7 @@ export interface LiveSessionUpdate {
   botCheckFolder?: BotCheckFolderResult;
   botExport?: BotExportResult;
   botDismissedIdleCount?: number;
+  botChats?: BotChatsResult;
   botNewChat?: BotNewChatResult;
   botCopiedSession?: BotCopiedSessionResult;
   botSpaceList?: BotSpaceList;
@@ -2958,6 +2960,14 @@ export class LiveSessions {
     return this.request('bots.pin', params);
   }
   getBot(botId: string): LiveSessionRequest { return this.request('bots.get', { botId: identifier(botId) }); }
+  botChats(botId: string, archived: boolean, before: BotChatPageCursor): LiveSessionRequest {
+    return this.request('bots.chats', {
+      botId: identifier(botId),
+      archived,
+      before: { at: before.at, id: before.id },
+      limit: BOT_CHATS_PAGE_LIMIT,
+    });
+  }
   showBot(botId: string | null, chatSessionId?: string): LiveSessionRequest {
     const params: WireObject = { botId };
     if (chatSessionId !== undefined && chatSessionId.length > 0) params.chatSessionId = chatSessionId;
@@ -6013,6 +6023,11 @@ export class LiveSessions {
         request.method === 'bots.webhookRemove') {
       const bot = parseBotView(result, this.hostId);
       return bot !== undefined ? { botChanged: bot } : {};
+    }
+    if (request.method === 'bots.chats') {
+      const page = parseBotChatsResult(result);
+      if (page === undefined) throw new Error('Malformed bot chats response');
+      return { botChats: page };
     }
     if (request.method === 'bots.delete') {
       return { botRemovedId: text(request.params?.botId) };

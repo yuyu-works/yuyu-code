@@ -74,6 +74,9 @@ import com.anzhiyu.yuyucode.kit.client.memoryOverview
 import com.anzhiyu.yuyucode.kit.client.queryMemory
 import com.anzhiyu.yuyucode.kit.model.BotChat
 import com.anzhiyu.yuyucode.kit.model.BotChatKind
+import com.anzhiyu.yuyucode.kit.model.archivedChatCount
+import com.anzhiyu.yuyucode.kit.model.chatCursor
+import com.anzhiyu.yuyucode.kit.model.openChatCount
 import com.anzhiyu.yuyucode.kit.model.BotHandoffView
 import com.anzhiyu.yuyucode.kit.model.BotMemoryProposal
 import com.anzhiyu.yuyucode.kit.model.BotRequest
@@ -1113,6 +1116,7 @@ fun BotChatSwitcherSheet(
     onDismiss: () -> Unit,
 ) {
     val colors = Palette.colors
+    val hostState by host.state.collectAsState()
     var showArchived by remember { mutableStateOf(false) }
 
     val allChats = remember(bot.chats, bot.defaultChatId, bot.mainSessionId) { bot.allChats }
@@ -1128,6 +1132,26 @@ fun BotChatSwitcherSheet(
     val archivedChats = remember(allChats) {
         allChats.filter { it.archived }.sortedByDescending { it.updatedAt }
     }
+    val openTotal = maxOf(bot.openChatCount, openChats.size)
+    val archivedTotal = maxOf(bot.archivedChatCount, archivedChats.size)
+    val openMore = bot.chatCursor(archived = false) != null
+    val archivedMore = bot.chatCursor(archived = true) != null
+    val openLoader = rememberBotChatPagesLoader(
+        host = host,
+        hostState = hostState,
+        bot = bot,
+        archived = false,
+        enabled = true,
+        online = isOnline,
+    )
+    val archivedLoader = rememberBotChatPagesLoader(
+        host = host,
+        hostState = hostState,
+        bot = bot,
+        archived = true,
+        enabled = showArchived,
+        online = isOnline,
+    )
     val currentChat = remember(allChats, currentChatId) {
         allChats.firstOrNull { it.id == currentChatId }
     }
@@ -1259,10 +1283,21 @@ fun BotChatSwitcherSheet(
                         HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
                     }
                 }
+                if (openMore) {
+                    if (openChats.isNotEmpty()) {
+                        HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+                    }
+                    BotChatPagesFooterRow(
+                        listedCount = openChats.size,
+                        totalCount = openTotal,
+                        state = openLoader,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    )
+                }
             }
 
             // Archived chats toggleable sub-list
-            if (archivedChats.isNotEmpty()) {
+            if (archivedTotal > 0) {
                 BotFormSectionCard {
                     Row(
                         modifier = Modifier
@@ -1278,7 +1313,7 @@ fun BotChatSwitcherSheet(
                             tint = colors.ink3,
                         )
                         Text(
-                            text = YuyuStrings.tf("Archived chats (%lld)", archivedChats.size.toLong()),
+                            text = YuyuStrings.tf("Archived chats (%lld)", archivedTotal.toLong()),
                             style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
                             color = colors.ink2,
                             modifier = Modifier.weight(1f),
@@ -1312,6 +1347,15 @@ fun BotChatSwitcherSheet(
                                     YuyuIconView(icon = YuyuIcon.Check, size = 14.dp, tint = colors.control)
                                 }
                             }
+                        }
+                        if (archivedMore) {
+                            HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+                            BotChatPagesFooterRow(
+                                listedCount = archivedChats.size,
+                                totalCount = archivedTotal,
+                                state = archivedLoader,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            )
                         }
                     }
                 }

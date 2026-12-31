@@ -268,6 +268,7 @@ import { registerContentCapability } from './artifacts/types/capability'
 import { ExportError, exportVersion, savedVersion } from './artifacts/types/export'
 import { ArtifactTypes } from './artifacts/types/registry'
 import { upgradeContent } from './artifacts/types/writes'
+import { LimitsRequestQueue } from './agent-manager/limits-requests'
 import { AgentManager } from './agents'
 import { processLauncher } from './agent-manager/deps'
 import { buildCatalog, configFolders, type AgentDefinition } from './catalog'
@@ -1630,6 +1631,7 @@ export class AgentHost {
   })
   /** Unified registry for external quota sources (Tier 2 `quotaSource` plugins + HTTP `quotaSpec`). */
   private readonly externalQuotas: ExternalQuotaRegistry
+  private readonly limitsRequests: LimitsRequestQueue
   private lastProcesses = '[]'
   private activityTimer: NodeJS.Timeout | null = null
   private readonly activityReport = new LiveActivityReport()
@@ -3893,6 +3895,13 @@ export class AgentHost {
       proxyHealth: this.proxyHealth,
       resolveLaunchPath: (folder) => this.resolveLaunchPath(folder),
     })
+    this.limitsRequests = new LimitsRequestQueue({
+      ...options.limitsRequests,
+      run: (agentId, opts) => this.agents.refreshLimits(agentId, opts),
+      isReading: (agentId) => this.agents.isReadingLimits(agentId),
+      isEligible: (agentId) => this.agents.has(agentId) && !this.agents.isDisabled(agentId),
+      isStopped: () => this.stopping !== null,
+    })
     const routineHooks: RoutineSessionHooksRef = { current: null }
     const taskHooks: TaskSessionHooksRef = { current: null }
     this.worktrees = new WorktreeManager({
@@ -4417,6 +4426,14 @@ export class AgentHost {
               if (how === 'own' && !aside) this.mcpProblems.ownRun(sessionId, server)
             },
             skipped: (server, why) => !aside && this.mcpProblems.skip(sessionId, server, why),
+            rejected: (server, reason) => {
+              this.diagnostics.log(
+                'warn',
+                `Profer skipped MCP ${JSON.stringify(server.name)}: ${reason}`,
+              )
+              if (!aside)
+                this.mcpProblems.failed(sessionId, server, t(`notice.mcp.profer.${reason}`))
+            },
             ...own,
             holds: (server) => this.mcpProblems.holdsBack(sessionId, server),
             copies: (server, names) => !aside && this.mcpProblems.copy(sessionId, server, names),
@@ -4495,14 +4512,16 @@ export class AgentHost {
         toolsChanged: (sessionId) => {
           void this.artifactService.notifySessionToolsChanged(sessionId)
         },
-        guide: (agentId, suggests, plan = true, record, sessionId, version) => {
+        guide: (agentId, suggests, plan = true, record, sessionId, version, hasOwnServer) => {
           const listing =
             record?.provider && harnessOf(agentId) === 'claude-code'
               ? 'core'
               : record && this.sendsEveryTool(record) // yuyu
                 ? 'lean'
                 : this.agents.toolListing(agentId, version)
-          if (harnessOf(agentId) === 'profer') return tCatalog('yuyu:agent.proferCapabilities')
+          if (harnessOf(agentId) === 'profer' && !hasOwnServer) {
+            return tCatalog('yuyu:agent.proferCapabilities')
+          }
           if (harnessOf(agentId) === 'openclaw') return t('agent.openclawCapabilities')
           return this.artifactService.guidePrompt(
             this.marketSkills.loadsSkills(agentId),
@@ -9220,7 +9239,7 @@ export class AgentHost {
   private marketChanged(servers: HostSettings['marketplace']['mcp'], keys: MarketKeys): void {
     // Routed servers compare by where they go, without a session's token.
     const oauth = { access: (server: MarketServer) => this.marketConnections.access(server) }
-    const router = { origin: '', token: '', allow: () => undefined }
+    const router = { origin: 'http://127.0.0.1', token: '', allow: () => undefined }
     const options = {
       platform: this.options.platform,
       oauth,
@@ -11681,6 +11700,7 @@ export class AgentHost {
       this.sessions.shutdown()
       this.sshTools.disconnectAll()
       this.externalQuotas.dispose()
+      this.limitsRequests.dispose()
       this.providerLibrary.stop()
       this.providerModelWatch.stop()
       this.gatewayWatch.stop()
@@ -12126,7 +12146,8 @@ export class AgentHost {
       'agents.gatewayModels': ({ agentId }) => this.gateways.models(agentId),
       'agents.refreshGateway': ({ agentId, force }) => this.gateways.refresh(agentId, force),
       'agents.updateGateway': (update) => this.gateways.update(update),
-      'agents.refreshLimits': ({ agentId, force }) => agents.refreshLimits(agentId, { force }),
+      'agents.refreshLimits': ({ agentId, force }) =>
+        this.limitsRequests.request(agentId, { force }),
       'agents.spendReset': ({ agentId, creditId, requestId }) =>
         agents.spendReset(agentId, creditId, requestId),
       'agents.details': ({ agentId }) => agents.details(agentId),
@@ -13308,8 +13329,8 @@ export class AgentHost {
         sessions.takeReturned(sessionId, portId),
       'routines.list': () => routines.list(),
       'routines.create': (draft) => routines.create(draft),
-      'routines.update': ({ routineId, changes, shown }) =>
-        routines.update(routineId, changes, undefined, shown),
+      'routines.update': ({ routineId, changes, shown }, { device }) =>
+        routines.update(routineId, changes, undefined, shown, undefined, device),
       'routines.delete': ({ routineId }) => routines.delete(routineId),
       'routines.deliveryTargets': ({ botId }) => this.bots.routineResults.choices(botId),
       'routines.setDelivery': async ({ routineId, to }) =>

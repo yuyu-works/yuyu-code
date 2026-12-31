@@ -32,6 +32,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { STALE_OVERVIEW_COUNTS, STALE_OVERVIEW_KEYS } from './android-overview-strings.mjs'
+import { BOT_EXTRA_TEXT } from './android-bot-strings.mjs'
 import { WORKFLOW_TEXT } from './android-workflow-strings.mjs'
 import {
   brand,
@@ -47,7 +48,6 @@ import {
 } from './ios-strings.mjs'
 
 export const ANDROID = fileURLToPath(new URL('../../apps/android/', import.meta.url))
-
 const TABLE = 'app/src/main/kotlin/com/anzhiyu/yuyucode/android/app/YuyuStrings.kt'
 const ACCOUNT_SEARCH = 'You › Sign in, profile and plan'
 const STALE_DEVICE_KEYS = [
@@ -64,10 +64,8 @@ const RESOURCES = [
   ['app/src/main/res/values/strings.xml', false],
   ['app/src/main/res/values-zh-rCN/strings.xml', true],
 ]
-
 /** The files of upstream's text, under apps/android. */
 export const STRINGS = [TABLE, COUNT_FORMS, ...RESOURCES.map(([path]) => path)]
-
 const ENTRY = /^\s+(this|m)\["((?:[^"\\]|\\.)*)"\] = "((?:[^"\\]|\\.)*)"$/gm
 const unescape = (text) =>
   text.replace(/\\(.)/g, (_, char) => ({ n: '\n', r: '\r', t: '\t' })[char] ?? char)
@@ -154,7 +152,6 @@ function closeHanGaps(text) {
 }
 
 const PUBLISHING_AS = 'Publishing as %@. Your public page lives at marketplace.kettu.sh/@<handle>.'
-
 // Android has no iOS Keychain; replace device-local and Android-only keychain wording separately.
 const ANDROID_STORAGE_TEXT = [
   [
@@ -199,7 +196,6 @@ const ANDROID_STORAGE_TEXT = [
     '此电脑的系统安全存储不可用；SSH 密钥将以非系统加密方式保存在本地。',
   ],
 ]
-
 // Android's own keys about the permissions a Mac asks for, beside those it shares with iOS.
 const ANDROID_MAC_PERMISSION_TEXT = [
   ['Mac control permission', MAC_CONTROL.en, MAC_CONTROL.zh],
@@ -1677,21 +1673,7 @@ function brandTable(source) {
       'Couldn’t confirm project registration. The Bot can still access %@ (%@). Try adding the project again.',
       '未能确认项目已添加。Bot 仍可访问“%1$@”（%2$@），请重试添加项目。',
     ],
-    [
-      'Couldn’t confirm project registration. The Bot can’t access %@ yet. Try adding the project again.',
-      'Couldn’t confirm project registration. The Bot can’t access %@ yet. Try adding the project again.',
-      '未能确认项目已添加。Bot 暂时无法访问“%@”，请重试添加项目。',
-    ],
-    [
-      'The grant for %@ (%@) was saved. Project registration and current folder access are unconfirmed.',
-      'The grant for %@ (%@) was saved. Project registration and current folder access are unconfirmed.',
-      '已保存“%1$@”的授权记录（%2$@）。暂时无法确认项目是否已添加、Bot 能否访问文件夹。',
-    ],
-    [
-      'Access level unknown. Check on that computer.',
-      'Access level unknown. Check on that computer.',
-      '档位未知，请到那台电脑上看',
-    ],
+    ...BOT_EXTRA_TEXT,
     ["Doesn't support download only", "Doesn't support download only", '不支持仅下载'],
     [
       '%@ could not continue this session.',
@@ -1721,6 +1703,11 @@ function brandTable(source) {
     ...ANDROID_STORAGE_TEXT,
     ...MAC_PERMISSION_TEXT,
     ...ANDROID_MAC_PERMISSION_TEXT,
+    [
+      'Couldn’t revoke the agent’s terminal access. Revoke it on the computer running the terminal.',
+      'Couldn’t revoke the agent’s terminal access. Revoke it on the computer running the terminal.',
+      '未能收回智能体的终端权限，请到运行终端的那台电脑上收回。',
+    ],
     ...WORKFLOW_TEXT,
   ]) {
     if (en !== key) english.set(key, ours(english.get(key), en))

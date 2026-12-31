@@ -153,14 +153,19 @@ export function parsePiTimes(
   return { sentAt, endedAt, at: endedAt ?? sentAt }
 }
 
-/** Extracts the session id and working directory from a Pi `session` header record. */
-export function parsePiSessionHeader(
-  record: Rec,
-): { id: string | null; cwd: string | null } | null {
+/** Extracts session metadata (id, cwd, creation time, parent file) from a Pi `session` header. */
+export function parsePiSessionHeader(record: Rec): {
+  id: string | null
+  cwd: string | null
+  createdAt: number | null
+  parentSession: string | null
+} | null {
   if (record.type !== 'session') return null
   return {
     id: nonEmpty(record.id),
     cwd: nonEmpty(record.cwd),
+    createdAt: parseIsoMs(record.timestamp),
+    parentSession: nonEmpty(record.parentSession) ?? nonEmpty(record.branchedFrom),
   }
 }
 

@@ -3090,3 +3090,49 @@ test('BotChatPage binds manual mode and effort picks to the active agent across 
     });
   }
 });
+
+test('BotChatPage prefers hostById version over stale hostDetailsByHost for Droid pre-start mode', () => {
+  const droidChoices = [
+    { value: 'spec', name: 'Spec' },
+    { value: 'normal', name: 'Normal' },
+    { value: 'auto-low', name: 'Auto Low' },
+    { value: 'auto-medium', name: 'Auto Medium' },
+    { value: 'auto-high', name: 'Auto High' },
+  ];
+  const agentOptionsByHost = {
+    h1: [{
+      agentId: 'droid',
+      config: [{ id: 'mode', name: 'Mode', category: 'mode', type: 'select', value: 'normal', choices: droidChoices }],
+    }],
+  };
+  const bots = new Map([
+    ['h1/bot-a', {
+      id: 'bot-a',
+      name: 'DroidBot',
+      agentId: 'droid',
+      chats: [{ id: 'main', kind: 'main', sessionId: null }],
+    }],
+  ]);
+
+  const upgraded = makeBotChatTestPage({
+    bots,
+    agentOptionsByHost,
+    storeExtra: {
+      hostById: (id) => (id === 'h1' ? { id: 'h1', version: '0.2.19' } : undefined),
+      hostDetailsByHost: { h1: { version: '0.2.18' } },
+      hostAdminRevision: 1,
+    },
+  });
+  assert.equal(upgraded.page.effectiveModeValue(), 'auto-high');
+
+  const fallbackOnly = makeBotChatTestPage({
+    bots,
+    agentOptionsByHost,
+    storeExtra: {
+      hostById: (id) => (id === 'h1' ? { id: 'h1' } : undefined),
+      hostDetailsByHost: { h1: { version: '0.2.18' } },
+      hostAdminRevision: 1,
+    },
+  });
+  assert.equal(fallbackOnly.page.effectiveModeValue(), 'normal');
+});

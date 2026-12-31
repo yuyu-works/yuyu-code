@@ -20,14 +20,8 @@ import { isAgyPlaceholderModel, resolveAgyModelName } from '../acp/agy-proto'
 import { transaction } from '../sqlite'
 import { foldWal, foldWalToClose } from '../wal'
 import { bucketQuery } from './codex-fallback'
-import {
-  GAP_PREFIX,
-  HIDDEN_PREFIX,
-  isHiddenKey,
-  leavesNoLog,
-  sessionGaps,
-  type SessionUsage,
-} from './gaps'
+import { GAP_PREFIX, HIDDEN_PREFIX, isHiddenKey, sessionGaps, type SessionUsage } from './gaps'
+import { unloggedRecord } from './unlogged'
 import {
   addUsageParts,
   canonicalModel,
@@ -878,6 +872,7 @@ export interface BucketPage {
 export interface SourceStats {
   agentId: AgentId
   source: UsageSource
+  /** Among the logs only what those gave, not the rows that stand in for Kettu's record. */
   rows: number
   first: number
   last: number
@@ -987,6 +982,7 @@ function prepareAll(db: DatabaseSync) {
     codexOwner: sql(`
       SELECT agent_id FROM usage INDEXED BY usage_log_sessions
       WHERE source = 'log' AND session_id = ? AND (agent_id = 'codex' OR agent_id GLOB 'codex~*')
+        AND key NOT GLOB '${HIDDEN_PREFIX}*'
       LIMIT 1`),
     row: sql('SELECT * FROM usage WHERE key = ?'),
     insertRow: sql(`
@@ -1128,16 +1124,11 @@ function prepareAll(db: DatabaseSync) {
     moveRow: sql('UPDATE usage SET session_id = ? WHERE key = ?'),
     claudeRows: sql(`SELECT * FROM usage WHERE ${CLAUDE_KEYS} AND session_id = ?`),
     kettuRows: sql("SELECT * FROM usage WHERE source = 'kettu' AND session_id = ?"),
-    agentKettuRows: sql("SELECT * FROM usage WHERE source = 'kettu' AND agent_id = ?"),
     // A row an agent's log gave, not one worked out beside it.
     logRow: sql(`
       SELECT 1 FROM usage WHERE source = 'log' AND agent_id = ?
         AND key NOT GLOB '${GAP_PREFIX}*' AND key NOT GLOB '${HIDDEN_PREFIX}*' LIMIT 1`),
-    // The sessions Kettu has a record of that the agent's own log holds as well.
-    recordedLogSessions: sql(`
-      SELECT DISTINCT session_id FROM usage WHERE source = 'log' AND agent_id = ?
-        AND key NOT GLOB '${HIDDEN_PREFIX}*'
-        AND session_id IN (SELECT session_id FROM usage WHERE source = 'kettu' AND agent_id = ?)`),
+    unlogged: unloggedRecord(db),
     hiddenRows: sql(`SELECT * FROM usage WHERE key GLOB '${HIDDEN_PREFIX}*'`),
     addKin: sql('INSERT OR IGNORE INTO kin (session_id, other) VALUES (?, ?)'),
     dropKin: sql('DELETE FROM kin WHERE session_id = ? AND other = ?'),
@@ -1584,6 +1575,10 @@ export class UsageDb {
           }
           changed += this.keepTurnPrice(sql, row)
         }
+        for (const row of sql.unlogged.replacedBy(rows)) {
+          this.remove(sql, fromRow(row))
+          changed++
+        }
         if (cursor) {
           // Drop the previous owner's cursor for this file so a future handoff rereads it cleanly.
           for (const previousOwner of previousOwners!) {
@@ -1834,17 +1829,16 @@ export class UsageDb {
   }
 
   stats(): SourceStats[] {
-    return this.guard(
-      (sql) =>
-        sql.stats.all().map((row) => ({
-          agentId: String(row.agent_id) as AgentId,
-          source: String(row.source) as UsageSource,
-          rows: num(row.rows),
-          first: num(row.first) * QUARTER_MS,
-          last: (num(row.last) + 1) * QUARTER_MS,
-        })),
-      [],
-    )
+    return this.guard((sql) => {
+      const shown = sql.unlogged.counts()
+      return sql.stats.all().map((row) => ({
+        agentId: String(row.agent_id) as AgentId,
+        source: String(row.source) as UsageSource,
+        rows: num(row.rows) - (row.source === 'log' ? (shown.get(String(row.agent_id)) ?? 0) : 0),
+        first: num(row.first) * QUARTER_MS,
+        last: (num(row.last) + 1) * QUARTER_MS,
+      }))
+    }, [])
   }
 
   /**
@@ -2049,34 +2043,31 @@ export class UsageDb {
   }
 
   /**
-   * Shows the requests Kettu made of an agent for itself among the agent's logs, where those do not
-   * hold them. An agent that keeps such a session until Kettu removes it may have it read before or
-   * after the record is shown; its log counts then. Returns how many rows changed.
+   * Shows what Kettu recorded of an agent among its logs, where those do not hold it, as the record
+   * says it by now. Returns how many rows changed.
    */
-  settleHidden(agentId: AgentId): number {
+  settleUnlogged(agentId: AgentId): number {
     return this.guard((sql, db) => {
-      if (!sql.logRow.get(agentId)) return 0
-      const hidden = sql.agentKettuRows
-        .all(agentId)
-        .map(fromRow)
-        .filter((row) => isHiddenKey(row.key))
-      if (hidden.length === 0) return 0
-      const logged = new Set(
-        leavesNoLog(agentId)
-          ? []
-          : sql.recordedLogSessions.all(agentId, agentId).map((row) => String(row.session_id)),
-      )
-      let changed = 0
+      const { wanted, shown } = sql.unlogged.of(agentId)
+      const missing = new Map<string, UsageRow>()
+      for (const recorded of wanted) {
+        const key = `${HIDDEN_PREFIX}${recorded}`
+        const row = fromRow(sql.row.get(recorded)!)
+        // A log names its session in lower case, and finds the row to replace by that name.
+        const sessionId = row.sessionId && row.sessionId.toLowerCase()
+        missing.set(key, { ...row, key, source: 'log', sessionId, turn: 0, modelTurn: 0 })
+      }
+      const stale: UsageRow[] = []
+      for (const row of shown.map(fromRow)) {
+        const next = missing.get(row.key)
+        if (next && sameUsage(row, next)) missing.delete(row.key)
+        else stale.push(row)
+      }
+      const changed = missing.size + stale.length
+      if (changed === 0) return 0
       this.transaction(db, () => {
-        for (const row of hidden) {
-          const key = `${HIDDEN_PREFIX}${row.key}`
-          const shown = sql.row.get(key)
-          const inLog = row.sessionId !== null && logged.has(row.sessionId)
-          if (inLog === !shown) continue
-          if (shown) this.remove(sql, fromRow(shown))
-          else this.insert(sql, { ...row, key, source: 'log', turn: 0, modelTurn: 0 })
-          changed++
-        }
+        for (const row of stale) this.remove(sql, row)
+        for (const row of missing.values()) this.insert(sql, row)
       })
       return changed
     }, 0)
@@ -2260,9 +2251,12 @@ function sameUsage(a: UsageRow, b: UsageRow): boolean {
   return (
     a.at === b.at &&
     a.agentId === b.agentId &&
+    a.sessionId === b.sessionId &&
     a.project === b.project &&
+    a.model === b.model &&
     a.input === b.input &&
     a.output === b.output &&
+    a.reasoning === b.reasoning &&
     a.cacheRead === b.cacheRead &&
     a.cacheWrite === b.cacheWrite &&
     a.cacheWrite1h === b.cacheWrite1h &&

@@ -349,13 +349,17 @@ export struct SideChatSheet {
             .borderRadius(16)
             .backgroundColor(this.palette.inkFill)
             .opacity(this.isActionPending('stop') && !this.isActionSpinning('stop') ? 0.6 : 1)
+            .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(this.strings.composerStop)
             .onClick((): void => { void this.handleStopSide(); });
           } else {
             Row() {
               if (this.isActionSpinning('ask')) {
                 TurnDots({ phase: 'chase', color: this.palette.onFill, dotGridSize: 14, reduceMotion: this.store.reduceMotion });
               } else {
-                YuyuIcon({ icon: 'send-up', iconSize: 16, tint: this.draft.trim().length > 0 ? this.palette.onFill : this.palette.faint });
+                YuyuIcon({ icon: 'send-up', iconSize: 16, tint: this.draft.trim().length > 0 ? this.palette.onFill : this.palette.faint })
+                  .accessibilityLevel('no-hide-descendants');
               }
             }
             .width(32)
@@ -363,6 +367,9 @@ export struct SideChatSheet {
             .justifyContent(FlexAlign.Center)
             .borderRadius(16)
             .backgroundColor(this.draft.trim().length > 0 || this.isActionPending('ask') ? this.palette.inkFill : this.palette.selected)
+            .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(this.strings.composerSend)
             .onClick((): void => { void this.sendQuestion(); });
           }
         }

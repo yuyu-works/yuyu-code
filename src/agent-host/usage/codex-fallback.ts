@@ -1,11 +1,13 @@
 // When one account takes over a Codex folder, the app's record stays with the old
 // account. Its fallback must exclude only the turns covered by the new owner's logs,
 // keeping later turns that only exist in the app's record. The ordinary buckets have
-// no session id, so read those fallback rows directly.
+// no session id, so read those fallback rows directly. An Antigravity account that was
+// removed falls back the same way.
 
 import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite'
 import { DOLLARS } from '@shared/usage'
 import type { SourceMap } from './db'
+import { HIDDEN_PREFIX, hiddenKeySql } from './gaps'
 import { QUARTER_MS } from './model'
 
 // Kettu stamps a turn's row at turn end (matching turnLogRows's upper bound), whereas
@@ -13,8 +15,10 @@ import { QUARTER_MS } from './model'
 // Since rollouts are append-only, any log row at or after `k.at - 10s` shows the log
 // covers that turn while absorbing IPC/flush lag at turn end without swallowing later turns.
 const LOG_COVER_SLACK_MS = 10_000
+// One reader has the logs of all Antigravity accounts, so there any log row covers the session.
+const COVERED_FROM = `CASE WHEN k.agent_id GLOB 'codex*' THEN k.at - ${LOG_COVER_SLACK_MS} ELSE 0 END`
 
-const MIXED_CODEX = `
+const MIXED = `
   WITH buckets AS (
     SELECT quarter, source, agent_id, model, project, reported, currency, rows, input, output,
       reasoning, cache_read, cache_write, cache_write_1h, turns, cost, saved, model_turns, unknown_requests
@@ -34,12 +38,15 @@ const MIXED_CODEX = `
       k.usage_unknown
     FROM usage k
     WHERE k.source = 'kettu' AND k.agent_id IN (SELECT value FROM json_each(?))
-      AND NOT EXISTS (
+      -- No Codex log holds Kettu's own requests, even one recorded under a session that it holds.
+      AND (k.agent_id GLOB 'codex*' AND ${hiddenKeySql('k.key')} OR NOT EXISTS (
         SELECT 1 FROM usage l INDEXED BY usage_log_sessions
-        WHERE l.source = 'log' AND l.session_id = k.session_id
-          AND l.at >= k.at - ${LOG_COVER_SLACK_MS}
+        WHERE l.source = 'log' AND l.session_id IN (k.session_id, LOWER(k.session_id))
+          AND l.at >= ${COVERED_FROM}
           AND l.agent_id IN (SELECT value FROM json_each(?))
-      )
+          -- What stands in for another account's turns covers none of these.
+          AND l.key NOT GLOB '${HIDDEN_PREFIX}*'
+      ))
   )`
 
 export function bucketQuery(db: DatabaseSync, query: string) {
@@ -48,13 +55,18 @@ export function bucketQuery(db: DatabaseSync, query: string) {
   return (sources: SourceMap, ...params: SQLInputValue[]) => {
     const logs: string[] = []
     const fallback: string[] = []
-    for (const [id, source] of Object.entries(sources)) {
-      if (id !== 'codex' && !id.startsWith('codex~')) continue
-      if (source === 'log') logs.push(id)
-      if (source === 'kettu') fallback.push(id)
+    for (const harness of ['codex', 'antigravity']) {
+      const accounts = Object.entries(sources).filter(
+        ([id]) => id === harness || id.startsWith(`${harness}~`),
+      )
+      const own = accounts.filter(([, source]) => source === 'kettu')
+      const logged = accounts.filter(([, source]) => source === 'log')
+      if (!own.length || !logged.length) continue
+      for (const [id] of own) fallback.push(id)
+      for (const [id] of logged) logs.push(id)
     }
-    if (!logs.length || !fallback.length) return ordinary.all(...params)
-    mixed ??= db.prepare(MIXED_CODEX + query)
+    if (!fallback.length) return ordinary.all(...params)
+    mixed ??= db.prepare(MIXED + query)
     const ids = JSON.stringify(fallback)
     return mixed.all(ids, ids, JSON.stringify(logs), ...params)
   }

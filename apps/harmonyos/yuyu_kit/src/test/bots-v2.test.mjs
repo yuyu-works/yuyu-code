@@ -692,6 +692,91 @@ test('BotScreens prevents push-race nil overwrite, handles reconnect/resumed, an
   ]);
 });
 
+test('BotScreens drops old queued bots.show after reconnected(), while resumed() delivers queued calls in order', async () => {
+  const runCase = async (mode) => {
+    const calls = [];
+    let holdFirst = true;
+    let releaseFirst = null;
+    let rejectFirst = null;
+    let firstStarted = null;
+    const firstHeld = new Promise((resolve) => { firstStarted = resolve; });
+
+    const screens = new BotScreens({
+      showBot: async (botId, chatSessionId) => {
+        calls.push({ botId, chatSessionId });
+        if (holdFirst) {
+          holdFirst = false;
+          await new Promise((resolve, reject) => {
+            releaseFirst = resolve;
+            rejectFirst = reject;
+            firstStarted();
+          });
+        }
+      },
+    });
+
+    screens.reconnected();
+    screens.appear('s1', 'b-1');
+    await firstHeld;
+    screens.appear('s2', 'b-2');
+    screens.appear('s3', 'b-3', 'chat-3');
+    screens.disconnected();
+    if (mode === 'reconnected') {
+      screens.reconnected();
+    } else {
+      screens.resumed();
+    }
+    rejectFirst(new Error('host_restarted'));
+    await screens.flush();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    return { calls, screens };
+  };
+
+  const reconnected = await runCase('reconnected');
+  assert.deepEqual(reconnected.calls, [
+    { botId: 'b-1', chatSessionId: undefined },
+    { botId: 'b-3', chatSessionId: 'chat-3' },
+  ]);
+
+  const resumed = await runCase('resumed');
+  assert.deepEqual(resumed.calls, [
+    { botId: 'b-1', chatSessionId: undefined },
+    { botId: 'b-2', chatSessionId: undefined },
+    { botId: 'b-3', chatSessionId: 'chat-3' },
+    { botId: 'b-3', chatSessionId: 'chat-3' },
+  ]);
+
+  // Late error from an old connection must not mark a fresh idle connection unknown.
+  const idleCalls = [];
+  let rejectOld = null;
+  let started = null;
+  const oldHeld = new Promise((resolve) => { started = resolve; });
+  const idle = new BotScreens({
+    showBot: async (botId, chatSessionId) => {
+      idleCalls.push({ botId, chatSessionId });
+      if (idleCalls.length === 1) {
+        await new Promise((_, reject) => {
+          rejectOld = reject;
+          started();
+        });
+      }
+    },
+  });
+  idle.reconnected();
+  idle.appear('s1', 'b-1');
+  await oldHeld;
+  idle.disappear('s1');
+  idle.disconnected();
+  idle.reconnected();
+  rejectOld(new Error('host_restarted'));
+  await idle.flush();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  idle.disconnected();
+  idle.resumed();
+  await idle.flush();
+  assert.deepEqual(idleCalls, [{ botId: 'b-1', chatSessionId: undefined }]);
+});
+
 // MARK: - BotTaskHelpersTests (PR #138 1:1 port from iOS)
 
 test('only a coded routine interruption leaves the failure bucket', () => {
@@ -1259,15 +1344,62 @@ test('resolveBotEmptyPermissionMode matches every row in shared bot-empty-modes.
             : undefined,
         };
     const choices = row.choices.map((value) => ({ value, name: value }));
-    const actual = resolveBotEmptyPermissionMode(
-      row.agentId,
-      bot,
-      chat,
-      choices,
-      row.explicitMode ?? undefined,
-      row.startMode ?? undefined,
-      row.fallbackValue,
-    );
-    assert.equal(actual, row.expected, row.name);
+    const checks = [
+      [undefined, row.expected],
+      ['0.2.19', row.expected],
+      ['0.2.17', row.olderHost ?? row.expected],
+      ['0.2.18', row.olderHost ?? row.expected],
+    ];
+    for (const [version, want] of checks) {
+      const actual = resolveBotEmptyPermissionMode(
+        row.agentId,
+        bot,
+        chat,
+        choices,
+        row.explicitMode ?? undefined,
+        row.startMode ?? undefined,
+        row.fallbackValue,
+        version,
+      );
+      assert.equal(actual, want, `${row.name} (host=${version ?? 'none'})`);
+    }
   }
+});
+
+test('droid ceilings and non-full auto-high match host across old and 0.2.19 hosts', () => {
+  assert.equal(BotPermissionMode.isFullAccess('auto-high', 'droid'), false);
+  assert.equal(BotPermissionMode.isAllowed('droid', 'spec', 'read'), true);
+  assert.equal(BotPermissionMode.isAllowed('droid', 'normal', 'read'), true);
+  assert.equal(BotPermissionMode.isAllowed('droid', 'auto-low', 'read'), false);
+  assert.equal(BotPermissionMode.isAllowed('droid', 'auto-low', 'write'), true);
+  assert.equal(BotPermissionMode.isAllowed('droid', 'auto-medium', 'write'), true);
+  assert.equal(BotPermissionMode.isAllowed('droid', 'auto-high', 'write'), false);
+  assert.equal(BotPermissionMode.isAllowed('droid', 'auto-high', 'commands'), true);
+  assert.equal(BotPermissionMode.isAllowed('droid', 'full-access', 'commands'), false);
+
+  // Hosts before 0.2.19 do not rank droid, so only their unranked rule applies.
+  for (const oldVersion of ['0.2.17', '0.2.18']) {
+    assert.equal(BotPermissionMode.isAllowed('droid', 'spec', 'read', oldVersion), false, `spec@${oldVersion}`);
+    assert.equal(BotPermissionMode.isAllowed('droid', 'normal', 'read', oldVersion), false, `normal@${oldVersion}`);
+    assert.equal(BotPermissionMode.isAllowed('droid', 'auto-low', 'read', oldVersion), false, `auto-low@${oldVersion}`);
+    assert.equal(BotPermissionMode.isAllowed('droid', 'auto-low', 'write', oldVersion), true, `auto-low-w@${oldVersion}`);
+    assert.equal(BotPermissionMode.isAllowed('droid', 'auto-medium', 'write', oldVersion), true, `auto-med-w@${oldVersion}`);
+    assert.equal(BotPermissionMode.isAllowed('droid', 'auto-high', 'write', oldVersion), true, `auto-high-w@${oldVersion}`);
+    assert.equal(BotPermissionMode.isAllowed('droid', 'auto-high', 'commands', oldVersion), true, `auto-high-c@${oldVersion}`);
+    assert.equal(BotPermissionMode.isAllowed('doubao', 'default', 'read', oldVersion), true, `doubao-def@${oldVersion}`);
+    assert.equal(BotPermissionMode.isAllowed('doubao', 'plan', 'read', oldVersion), true, `doubao-plan@${oldVersion}`);
+    assert.equal(BotPermissionMode.isAllowed('doubao', 'auto', 'read', oldVersion), false, `doubao-auto@${oldVersion}`);
+    assert.equal(BotPermissionMode.isAllowed('grok', 'plan', 'read', oldVersion), true, `grok-plan@${oldVersion}`);
+  }
+  assert.equal(BotPermissionMode.isAllowed('droid', 'spec', 'read', '0.2.19'), true);
+  assert.equal(BotPermissionMode.isAllowed('droid', 'normal', 'read', '0.2.19'), true);
+  assert.equal(BotPermissionMode.isAllowed('droid', 'auto-low', 'read', '0.2.19'), false);
+  assert.equal(BotPermissionMode.isAllowed('droid', 'auto-low', 'write', '0.2.19'), true);
+  assert.equal(BotPermissionMode.isAllowed('droid', 'auto-medium', 'write', '0.2.19'), true);
+  assert.equal(BotPermissionMode.isAllowed('droid', 'auto-high', 'write', '0.2.19'), false);
+  assert.equal(BotPermissionMode.isAllowed('droid', 'auto-high', 'commands', '0.2.19'), true);
+  assert.equal(BotPermissionMode.isAllowed('doubao', 'default', 'read', '0.2.19'), true);
+  assert.equal(BotPermissionMode.isAllowed('doubao', 'plan', 'read', '0.2.19'), true);
+  assert.equal(BotPermissionMode.isAllowed('doubao', 'auto', 'read', '0.2.19'), false);
+  assert.equal(BotPermissionMode.isAllowed('grok', 'plan', 'read', '0.2.19'), true);
 });

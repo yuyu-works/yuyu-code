@@ -484,7 +484,7 @@ private fun parseOptionalStrictBoolean(el: JsonElement?): Pair<Boolean, Boolean?
     else -> false to null
 }
 
-private object LenientOptionalBooleanSerializer : KSerializer<Boolean?> {
+internal object LenientOptionalBooleanSerializer : KSerializer<Boolean?> {
     override val descriptor = PrimitiveSerialDescriptor("LenientOptionalBoolean", PrimitiveKind.BOOLEAN)
 
     override fun serialize(encoder: Encoder, value: Boolean?) {

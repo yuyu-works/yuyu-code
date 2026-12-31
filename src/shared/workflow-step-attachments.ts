@@ -362,9 +362,21 @@ export async function ensureStepAttachmentsUploaded<F extends StepAttachmentFile
 
   return {
     ok: true,
-    attachments: nextDrafts.map((draft) => draft.attachment),
+    attachments: nextDrafts.map(submittedAttachment),
     drafts: nextDrafts,
   }
+}
+
+function submittedAttachment<F extends StepAttachmentFileLike>(
+  draft: StepAttachmentDraft<F>,
+): StepInputAttachment {
+  const { attachment } = draft
+  if (!draft.preserved || !attachment.path || !('attachmentId' in attachment)) {
+    return attachment
+  }
+  const submitted: StepInputAttachment = { ...attachment }
+  delete submitted.attachmentId
+  return submitted
 }
 
 /** Best-effort removes an unsubmitted host attachment record when the user clears a draft chip. */

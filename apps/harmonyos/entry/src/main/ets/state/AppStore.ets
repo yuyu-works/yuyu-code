@@ -113,7 +113,11 @@ import {
   BotChannelTestResult,
   BotChannelView,
   botChatForSessionId,
+  BotChatPageCursor,
+  BotChatsLoadOutcome,
   BotChatsOrder,
+  BotChatsResult,
+  loadBotChatPages,
   BotChatStart,
   BotCheckFolderDenied,
   BotCheckFolderResult,
@@ -446,6 +450,7 @@ import {
   NewWorktree,
   RemoteSettingsPatch,
   ReportContext,
+  buildDuplicateRoutineDraft,
   Routine,
   RoutineChangeDecision,
   RoutineDraft,
@@ -5622,17 +5627,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (current && !current()) this.showToast(message, '', undefined, 'alert');
       return new Error(message);
     };
-    const draft: RoutineDraft = {
-      name: `${routine.name} ${copySuffix}`.trim(),
-      enabled: false,
-      prompt: routine.prompt,
-      agentId: routine.agentId,
-      projectPath: routine.projectPath ?? null,
-      options: routine.options.slice(),
-      schedule: routine.trigger.schedule,
-      scope: { level: routine.scope.level, web: routine.scope.web },
-      timeLimitMinutes: routine.timeLimitMinutes,
-    };
+    const draft: RoutineDraft = buildDuplicateRoutineDraft(routine, copySuffix);
     const create = client.wire.createRoutine(draft, row => valid() && row.id !== routine.id);
     const reply = await client.call(create, undefined, valid, 'noReplay');
     const created = reply.routineChanged;
@@ -9546,6 +9541,52 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return this.normalizeVisibleBot(res.botChanged);
   }
 
+  private applyAppendedBotChats(hostId: string, botId: string): boolean {
+    const idx = this.bots.findIndex((b: BotView): boolean => b.hostId === hostId && b.id === botId);
+    if (idx < 0) return false;
+    const merged = this.botChatsOrder.withHostChats(this.bots[idx]);
+    const normalized = this.normalizeVisibleBot(merged);
+    const next = this.bots.slice();
+    next[idx] = normalized;
+    this.bots = next;
+    this.onSessionCardChange?.();
+    this.saveListsToCache(hostId);
+    return true;
+  }
+
+  async loadBotChats(
+    hostId: string,
+    botId: string,
+    archived: boolean,
+    createdAt: number,
+    isActive?: () => boolean,
+  ): Promise<BotChatsLoadOutcome> {
+    const client = this.clients.get(hostId);
+    if (client === undefined || !this.hostOnline(hostId) || !this.hasCurrentBotList(hostId)) return 'cancelled';
+    const generation = this.hostConnectionGeneration(hostId);
+    return await loadBotChatPages({
+      isValid: (): boolean => {
+        if (isActive !== undefined && !isActive()) return false;
+        if (!this.hostOnline(hostId) || !this.hasCurrentBotList(hostId)) return false;
+        if (this.clients.get(hostId) !== client) return false;
+        if (this.hostConnectionGeneration(hostId) !== generation) return false;
+        const live = this.botById(hostId, botId);
+        return live !== undefined && live.createdAt === createdAt;
+      },
+      liveBot: (): BotView | undefined => this.botById(hostId, botId),
+      taken: (): number => this.botChatsOrder.taken,
+      sequenceOf: (): number | undefined => this.botChatsOrder.sequenceOf(hostId, botId),
+      fetchPage: async (before: BotChatPageCursor): Promise<BotChatsResult | undefined> => {
+        const res = await client.call(client.wire.botChats(botId, archived, before), undefined, undefined, 'noReplay');
+        return res.botChats;
+      },
+      append: (result: BotChatsResult, before: BotChatPageCursor, askedAt: number): boolean => {
+        if (!this.botChatsOrder.append(hostId, botId, result, archived, before, askedAt)) return false;
+        return this.applyAppendedBotChats(hostId, botId);
+      },
+    }, archived);
+  }
+
   async exportBot(hostId: string, botId: string): Promise<BotExportResult> {
     const client = this.requireBotClient(hostId);
     const res = await client.call(client.wire.exportBot(botId));
@@ -11889,9 +11930,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   async revokeTerminalAccess(sessionId: string, terminalId: string): Promise<void> {
     const target = this.target(sessionId);
-    if (target !== undefined) {
-      await this.callSessionRequest(sessionId, target, target.client.wire.revokeTerminalAccess(target.id, terminalId), false);
-    }
+    if (target === undefined) throw new Error('Host is offline');
+    await this.sendSessionAnswer(sessionId, target, target.client.wire.revokeTerminalAccess(target.id, terminalId));
   }
 
   async submitProblemReport(sessionId: string, entryId: string, description: string, errorText?: string): Promise<string> {
@@ -18160,16 +18200,16 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (!resumed || !wasOnline) {
       this.botAvatarCache.onHostConnected(host.id);
     }
-    void this.refreshBots(host.id);
-    void this.refreshSshServers(host.id);
-    this.agentInboxUnsupportedHosts.delete(host.id);
-    void this.refreshAgentInbox(host.id);
     const botScreens = this.botScreensByHost.get(host.id);
     if (botScreens !== undefined) {
       if (resumed) botScreens.resumed();
       else botScreens.reconnected();
       this.clearUnreadForVisibleBots(host.id);
     }
+    void this.refreshBots(host.id);
+    void this.refreshSshServers(host.id);
+    this.agentInboxUnsupportedHosts.delete(host.id);
+    void this.refreshAgentInbox(host.id);
     const deviceListWatcher = this.deviceListWatchersByHost.get(host.id);
     if (deviceListWatcher !== undefined) {
       if (resumed) deviceListWatcher.resumed();

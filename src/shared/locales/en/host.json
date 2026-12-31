@@ -486,6 +486,13 @@
         "title": "{{agent}} did not connect to Kettu MCP",
         "description": "Kettu MCP did not connect over HTTP in this session, so report_step was unavailable. Future sessions on {{agent}} will use the stdio bridge; retry this step to open a fresh session."
       },
+      "profer": {
+        "name": "Profer cannot use this server name.",
+        "command": "Profer needs an absolute command path of up to 8,192 characters without control characters.",
+        "arguments": "Profer accepts up to 256 arguments, each at most 8,192 characters long and free of null characters.",
+        "environment": "Profer cannot use this server because an environment variable has an invalid name or value.",
+        "address": "Profer cannot use this server address or its request headers."
+      },
       "commandNotFound": "{{command}} was not found on this computer. Install it, or change its path on the server's page in the Marketplace, then restart the session.",
       "held": {
         "title_one": "{{server}}: {{count}} tool is held back",

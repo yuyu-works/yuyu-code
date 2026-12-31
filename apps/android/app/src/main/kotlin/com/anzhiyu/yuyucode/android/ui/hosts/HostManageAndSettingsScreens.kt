@@ -8519,26 +8519,35 @@ fun AgentDetailScreen(
                 }
 
                 // New sessions: default start mode & Kettu tools (1:1 parity with iOS AgentPage)
-                val supportsStartMode = harnessId.contains("claude", ignoreCase = true) ||
-                    harnessId.contains("codex", ignoreCase = true)
-                val modeChoices: List<ConfigOption.Choice> = hostUi.agentOptions
-                    .firstOrNull { it.agentId == a.id }
+                val currentSettings = settings
+                val modeHostVersion = hostUi.effectiveVersion?.takeIf { it.isNotBlank() } ?: fallbackHostVersion
+                val modeEntry = hostUi.agentOptions.firstOrNull { it.agentId == a.id }
+                val modeChoices: List<ConfigOption.Choice> =
+                    if (currentSettings != null && modeEntry != null) {
+                        currentSettings.startModeChoices(modeEntry, hostVersion = modeHostVersion)
+                    } else {
+                        emptyList()
+                    }
+                val rawModeChoices: List<ConfigOption.Choice> = modeEntry
                     ?.config
                     ?.firstOrNull { it.category == ConfigOption.Category.MODE && it.isSelect }
                     ?.choices
                     .orEmpty()
-                val storedStartMode = settings?.startModes?.get(a.id)
-                val kettuOffList = settings?.mcp?.kettu?.off
+                val supportsStartMode = modeChoices.isNotEmpty()
+                val storedStartMode = currentSettings?.startModes?.get(a.id)
+                val kettuOffList = currentSettings?.mcp?.kettu?.off
                 if (supportsStartMode || kettuOffList != null) {
                     item {
                         YuyuSectionHeader(title = YuyuStrings.t("New sessions"))
                         Spacer(Modifier.height(4.dp))
                         YuyuCard(modifier = Modifier.fillMaxWidth()) {
                             if (supportsStartMode) {
-                                val modeLabel = if (storedStartMode == null) {
+                                val modeLabel = if (storedStartMode.isNullOrEmpty()) {
                                     YuyuStrings.tf("Follow %@", a.harnessName ?: a.name)
                                 } else {
-                                    modeChoices.firstOrNull { it.value == storedStartMode }?.shownName ?: storedStartMode
+                                    modeChoices.firstOrNull { it.value == storedStartMode }?.shownName
+                                        ?: rawModeChoices.firstOrNull { it.value == storedStartMode }?.shownName
+                                        ?: storedStartMode
                                 }
                                 Row(
                                     modifier = Modifier
@@ -8926,13 +8935,13 @@ fun AgentDetailScreen(
     // Mode for new sessions picker sheet.
     if (showModeSheet && agent != null) {
         val a = agent!!
+        val currentSettings = settings
+        val modeHostVersion = hostUi.effectiveVersion?.takeIf { it.isNotBlank() } ?: fallbackHostVersion
         val modeChoices: List<ConfigOption.Choice> = hostUi.agentOptions
             .firstOrNull { it.agentId == a.id }
-            ?.config
-            ?.firstOrNull { it.category == ConfigOption.Category.MODE && it.isSelect }
-            ?.choices
+            ?.let { entry -> currentSettings?.startModeChoices(entry, hostVersion = modeHostVersion) }
             .orEmpty()
-        val currentMode = settings?.startModes?.get(a.id)
+        val currentMode = currentSettings?.startModes?.get(a.id)
         AlertDialog(
             onDismissRequest = { showModeSheet = false },
             containerColor = colors.card,
@@ -8954,18 +8963,20 @@ fun AgentDetailScreen(
                                 .background(if (picked) colors.primaryBg else Color.Transparent)
                                 .clickable {
                                     showModeSheet = false
-                                    val save = {
-                                        busy = true
-                                        scope.launch {
-                                            runCatching {
-                                                settings = host.client.updateHostSettings(HostSettingsPatch().startMode(a.id, value))
-                                            }.onFailure { error = it.message }
-                                            busy = false
+                                    applyStartModeSelection(currentMode, value) {
+                                        val save = {
+                                            busy = true
+                                            scope.launch {
+                                                runCatching {
+                                                    settings = host.client.updateHostSettings(HostSettingsPatch().startMode(a.id, value))
+                                                }.onFailure { error = it.message }
+                                                busy = false
+                                            }
+                                            Unit
                                         }
-                                        Unit
+                                        val choice = modeChoices.firstOrNull { it.value == value }
+                                        if (choice == null) save() else scope.pickMode(app.lock, a.id, choice, currentMode, save)
                                     }
-                                    val choice = modeChoices.firstOrNull { it.value == value }
-                                    if (choice == null) save() else scope.pickMode(app.lock, a.id, choice, currentMode, save)
                                 }
                                 .padding(horizontal = 10.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -11609,4 +11620,14 @@ internal fun hostOnlyResetGuidance(hostName: String, isDaemon: Boolean): String 
         "Resetting remote access can only be done locally on %@ in Settings › Remote access.",
         hostName,
     )
+}
+
+/** Applies a start-mode pick only when it differs from [currentMode], avoiding redundant writes. */
+internal fun applyStartModeSelection(
+    currentMode: String?,
+    chosenValue: String?,
+    onApply: () -> Unit,
+) {
+    if (chosenValue == currentMode) return
+    onApply()
 }

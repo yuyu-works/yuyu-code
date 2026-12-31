@@ -36,6 +36,7 @@ export struct ModeMenuCard {
   @Prop locked: boolean = false;
   @Prop botAgentId: string = '';
   @Prop botChatCeiling: BotGrantLevel | '' = '';
+  @Prop hostVersion: string = '';
   @Prop footerNote: string = '';
   @Prop footerActionTitle: string = '';
   onFooterAction: () => void = () => {};
@@ -43,7 +44,12 @@ export struct ModeMenuCard {
 
   private isChoiceCapped(choice: ConfigChoice): boolean {
     if (this.botChatCeiling === '' || this.botChatCeiling === 'full') return false;
-    return !isBotPermissionModeAllowed(this.botAgentId, choice.value, this.botChatCeiling);
+    return !isBotPermissionModeAllowed(
+      this.botAgentId,
+      choice.value,
+      this.botChatCeiling,
+      this.hostVersion.length > 0 ? this.hostVersion : undefined,
+    );
   }
 
   private plain(): ConfigChoice[] {

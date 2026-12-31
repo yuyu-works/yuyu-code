@@ -427,6 +427,7 @@ import {
 } from './agent-manager/timings'
 import { agentError, agentGone, handsOverPage } from './agent-manager/errors'
 import { UsageLimits } from './agent-manager/limits'
+import { WarmPrograms } from './agent-manager/warm-programs'
 import { mergeObserved } from './agent-manager/observed-limits'
 import { agentStatusBroadcastKey } from './agent-manager/status-dedup'
 import {
@@ -520,23 +521,27 @@ export class AgentManager {
   readonly subscriptions: Subscriptions
   private readonly configWatch: ConfigWatch
   private readonly codexSignIns: CodexSignIns
+  private readonly warmPrograms: WarmPrograms
 
   constructor(private readonly deps: AgentManagerDeps) {
     this.timings = { ...AGENT_TIMINGS, ...deps.timings }
-    this.usageLimits = new UsageLimits({
+    const shared = {
       deps: this.deps,
-      network: () => this.network,
       slots: this.slots,
       timings: this.timings,
-      deferredLimitsHomes: this.deferredLimitsHomes,
       stopped: () => this.stopped,
       hooks: () => this.hooks,
+    }
+    this.usageLimits = new UsageLimits({
+      ...shared,
+      network: () => this.network,
+      deferredLimitsHomes: this.deferredLimitsHomes,
       has: (agentId) => this.has(agentId),
       registeredSlot: (agentId) => this.registeredSlot(agentId),
       isDisabled: (agentId) => this.isDisabled(agentId),
       slot: (agentId) => this.slot(agentId),
       detectAll: () => this.detectAll(),
-      ensureReady: (agentId) => this.ensureReady(agentId),
+      ensureReady: (id) => this.warmPrograms.ensureForLimits(() => this.ensureReadyCore(id)),
       programVersion: (h, spec) => this.programVersion(h, spec),
       startEnv: (slot) => this.startEnv(slot),
       driver: (slot) => this.driver(slot),
@@ -581,11 +586,7 @@ export class AgentManager {
       emit: (slot) => this.emit(slot),
     })
     this.configWatch = new ConfigWatch({
-      deps: this.deps,
-      slots: this.slots,
-      timings: this.timings,
-      stopped: () => this.stopped,
-      hooks: () => this.hooks,
+      ...shared,
       usageLimits: this.usageLimits,
       has: (agentId) => this.has(agentId),
       isDisabled: (agentId) => this.isDisabled(agentId),
@@ -606,11 +607,15 @@ export class AgentManager {
       emit: (slot) => this.emit(slot),
     })
     this.codexSignIns = new CodexSignIns({
-      timings: this.timings,
-      stopped: () => this.stopped,
+      ...shared,
       ensureReady: (agentId) => this.ensureReady(agentId),
       replaceProcess: (slot) => this.configWatch.replaceCodexProcess(slot),
       log: (message) => this.deps.diagnostics.log('warn', message),
+    })
+    this.warmPrograms = new WarmPrograms({
+      ...shared,
+      isSigningIn: (slot) => this.codexSignIns.pending(slot),
+      stop: (id) => this.stop(id),
     })
     this.pluginTrees = deps.trees
       ? new ProgramKeeper({
@@ -1553,7 +1558,15 @@ export class AgentManager {
    * checked again after each wait, so between the last check and `slot.starting` nothing else
    * runs, and callers that waited together share one start.
    */
-  async ensureReady(agentId: AgentId): Promise<AgentRuntime> {
+  ensureReady(agentId: AgentId): Promise<AgentRuntime> {
+    return this.warmPrograms.ensureForOther(agentId, () => this.ensureReadyCore(agentId))
+  }
+
+  noteRuntimeUse(agentId: AgentId): void {
+    this.warmPrograms.noteOtherUse(agentId)
+  }
+
+  private async ensureReadyCore(agentId: AgentId): Promise<AgentRuntime> {
     // A session keeps its agent, which may have been removed since.
     this.registeredSlot(agentId)
     this.assertEnabled(agentId)
@@ -5432,20 +5445,7 @@ export class AgentManager {
     if (slot.def.id === 'antigravity' && !this.stopped) {
       this.flushPendingAntigravityOptions(slot)
     }
-    if (live > 0 || !slot.runtime || slot.def.external?.keepRunning()) {
-      if (slot.idleTimer) {
-        clearTimeout(slot.idleTimer)
-        slot.idleTimer = null
-      }
-      return
-    }
-    slot.idleTimer ??= setTimeout(() => {
-      slot.idleTimer = null
-      if (liveSessionCount(slot, this.hooks) === 0 && !slot.signInAbort) {
-        this.deps.diagnostics.event(agentId, 'idle stop')
-        void this.stop(agentId)
-      }
-    }, this.timings.idleMs)
+    this.warmPrograms.sync(slot)
   }
 
   /**
@@ -5747,6 +5747,7 @@ export class AgentManager {
    */
   async stopAll(): Promise<void> {
     this.stopped = true
+    this.warmPrograms.clear()
     this.agyLogin.dispose()
     this.updateChecksScheduled = false
     if (this.updateTimer) clearTimeout(this.updateTimer)
@@ -6794,7 +6795,15 @@ export class AgentManager {
     agentId: AgentId,
     options?: { force?: boolean; probePlan?: boolean; skipCooldown?: boolean },
   ): Promise<void> {
-    await this.usageLimits.refreshLimits(agentId, options)
+    try {
+      await this.usageLimits.refreshLimits(agentId, options)
+    } finally {
+      this.warmPrograms.onReadFinished(agentId)
+    }
+  }
+
+  isReadingLimits(agentId: AgentId): boolean {
+    return Boolean(this.slots.get(agentId)?.limitsRun)
   }
 
   /** Whether the agent tells its plan limits: from its connection, or from its report. */

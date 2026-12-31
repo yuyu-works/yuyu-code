@@ -179,6 +179,7 @@ internal fun resolveBotModeOption(
     agentOptions: List<AgentOptions>,
     preSessionPicks: Map<String, ConfigValue> = emptyMap(),
     preSessionAgentId: String? = null,
+    hostVersion: String? = null,
 ): ConfigOption? {
     val liveMode = sessionOptions.firstOrNull { it.category == ConfigOption.Category.MODE && !it.isBoolean }
     if (liveMode != null) return liveMode
@@ -197,6 +198,7 @@ internal fun resolveBotModeOption(
         explicitMode = picked,
         agentStartMode = entry.startMode,
         fallbackValue = fallbackValue,
+        hostVersion = hostVersion,
     )
     if (effectiveValue == null) return baseMode
     return baseMode.copy(value = ConfigValue.Text(effectiveValue))

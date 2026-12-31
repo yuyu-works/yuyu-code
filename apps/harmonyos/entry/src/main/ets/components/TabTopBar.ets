@@ -7,6 +7,7 @@ import { resolveOverviewBadge } from '@yuyu/kit';
 import type { OverviewBadgeState } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
+import { stringsFor } from '../theme/Strings';
 import type { AppLanguage } from '../theme/Strings';
 import { systemTabletStrings } from '../theme/SystemTabletStrings';
 import { AccountAvatar } from './AccountParts';
@@ -120,6 +121,7 @@ export struct TabTopBar {
       if (badgeLabel.length > 0 && badgeWaiting) {
         Text(badgeLabel)
           .fontSize(10)
+          .maxFontScale(1)
           .fontWeight(FontWeight.Bold)
           .fontColor('#FFFFFF')
           .padding({ left: 4, right: 4 })
@@ -132,6 +134,7 @@ export struct TabTopBar {
       } else if (badgeLabel.length > 0) {
         Text(badgeLabel)
           .fontSize(10)
+          .maxFontScale(1)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.palette.ink2)
           .padding({ left: 4, right: 4 })
@@ -181,6 +184,7 @@ export struct TabTopBar {
       if (this.overviewBadge().label.length > 0 && this.overviewBadge().kind === 'waiting') {
         Text(this.overviewBadge().label)
           .fontSize(10)
+          .maxFontScale(1)
           .fontWeight(FontWeight.Bold)
           .fontColor('#FFFFFF')
           .padding({ left: 4.5, right: 4.5 })
@@ -194,6 +198,7 @@ export struct TabTopBar {
       } else if (this.overviewBadge().label.length > 0) {
         Text(this.overviewBadge().label)
           .fontSize(10)
+          .maxFontScale(1)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.palette.ink2)
           .padding({ left: 4.5, right: 4.5 })
@@ -310,7 +315,7 @@ export struct TabTopBar {
           systemTabletStrings(this.lang).shellSearch,
         );
       } else {
-        this.RoundGlassButton('refresh', '', false, (): void => this.onRefreshUsage(), this.usageBusy);
+        this.RoundGlassButton('refresh', '', false, (): void => this.onRefreshUsage(), this.usageBusy, stringsFor(this.lang).acctRefresh);
         this.RoundGlassButton(
           'search',
           '',

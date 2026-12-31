@@ -666,6 +666,13 @@ object BotPermissionMode {
             "plan" to 1,
             "full-access" to 4,
         ),
+        "droid" to mapOf(
+            "spec" to 1,
+            "normal" to 1,
+            "auto-low" to 2,
+            "auto-medium" to 2,
+            "auto-high" to 3,
+        ),
     )
 
     private val rankedModeOrder: Map<String, List<String>> = mapOf(
@@ -679,6 +686,7 @@ object BotPermissionMode {
         "grok" to listOf("default", "auto", "plan", "bypassPermissions"),
         "pi" to listOf("default", "accept-edits", "auto", "plan", "full-access"),
         "omp" to listOf("default", "auto", "plan", "full-access"),
+        "droid" to listOf("normal", "auto-low", "auto-medium", "spec", "auto-high"),
     )
 
     private val rankedFullAccessIds: Map<String, String> = mapOf(
@@ -721,6 +729,16 @@ object BotPermissionMode {
         "danger-full-access" to 4,
     )
 
+    private val harnessModeRulesSince: Map<String, String> = mapOf(
+        "droid" to "0.2.19",
+        "doubao" to "0.2.19",
+    )
+
+    private fun usesModeRules(harness: String, hostVersion: String?): Boolean {
+        val floor = harnessModeRulesSince[harness] ?: return true
+        return !isHostVersionKnownOlderThan(hostVersion, floor)
+    }
+
     private val scopeAskingModes: Map<String, Map<String, String>> = mapOf(
         "claude-code" to mapOf("read" to "default", "edit" to "default", "commands" to "default"),
         "codex" to mapOf("read" to "read-only", "edit" to "workspace-write", "commands" to "workspace-write"),
@@ -735,6 +753,8 @@ object BotPermissionMode {
         "opencode" to mapOf("read" to "plan", "edit" to "build", "commands" to "build"),
         "zcode" to mapOf("read" to "plan", "edit" to "edit", "commands" to "build"),
         "trae" to mapOf("read" to "plan", "edit" to "default", "commands" to "default"),
+        "doubao" to mapOf("read" to "plan", "edit" to "default", "commands" to "default"),
+        "gitlab-duo" to mapOf("read" to "plan", "edit" to "build", "commands" to "build"),
         "cline" to mapOf("read" to "plan"),
         "fake-agent" to mapOf("read" to "ask", "edit" to "ask", "commands" to "ask"),
     )
@@ -782,7 +802,7 @@ object BotPermissionMode {
         val ranks = rankedModes[harness] ?: return null
         var best: String? = null
         for (mode in ordered) {
-            if (mode == "plan") continue
+            if (mode == "plan" || (harness == "droid" && mode == "spec")) continue
             val rank = ranks[mode] ?: continue
             if (rank > ceiling) continue
             if (!allowFullAccess && rank == 4) continue
@@ -803,7 +823,7 @@ object BotPermissionMode {
     }
 
     /** Returns true when native permission [mode] is within [ceiling], matching `botModeAllowedByCeiling`. */
-    fun isAllowed(agentId: String, mode: String, ceiling: BotGrantLevel): Boolean {
+    fun isAllowed(agentId: String, mode: String, ceiling: BotGrantLevel, hostVersion: String? = null): Boolean {
         if (ceiling == BotGrantLevel.FULL) return true
         val harnessId = harness(agentId)
         if (harnessId == "kimi") {
@@ -811,8 +831,10 @@ object BotPermissionMode {
             return isSafeUnranked(mode)
         }
         if (isExactFullAccess(mode, agentId) || isUnrestrictedSandbox(mode)) return false
+        val unrankedAllowed = ceiling != BotGrantLevel.READ ||
+            mode == "plan" || mode == "read-only" || mode == "ask" || mode == "default"
         val table = rankedModes[harnessId]
-        if (table != null) {
+        if (table != null && usesModeRules(harnessId, hostVersion)) {
             val maxRank = when (ceiling) {
                 BotGrantLevel.READ -> 1
                 BotGrantLevel.WRITE -> 2
@@ -822,21 +844,24 @@ object BotPermissionMode {
             val rank = table[mode]
             return if (rank != null) rank <= maxRank else ceiling != BotGrantLevel.READ
         }
-        if (ceiling == BotGrantLevel.READ) {
-            return mode == "plan" || mode == "read-only" || mode == "ask" || mode == "default"
-        }
-        return true
+        return unrankedAllowed
     }
 
     /**
      * Picks the host-consistent fallback native permission mode for an unstarted Bot chat at [level],
      * matching Step 3 of `src/shared/bots.ts:resolveBotEmptyPermissionMode`.
      */
-    fun defaultMode(choices: List<ConfigOption.Choice>, level: BotGrantLevel, agentId: String = ""): String? {
+    fun defaultMode(
+        choices: List<ConfigOption.Choice>,
+        level: BotGrantLevel,
+        agentId: String = "",
+        hostVersion: String? = null,
+    ): String? {
         val harnessId = harness(agentId)
         if (harnessId == "kimi") return null
         val choiceSet = choices.mapTo(HashSet()) { it.value }
-        val ranked = harnessId in rankedModes
+        val usesRules = usesModeRules(harnessId, hostVersion)
+        val ranked = usesRules && harnessId in rankedModes
         val offersFullAccess = choices.any { isExactFullAccess(it.value, agentId) }
         fun firstMatching(predicate: (String) -> Boolean): String? =
             choices.firstOrNull { predicate(it.value) }?.value
@@ -873,7 +898,7 @@ object BotPermissionMode {
             return if (mapped != null && mapped in choiceSet) mapped else null
         }
 
-        val asking = scopeAskingModes[harnessId]?.get(scopeKey)
+        val asking = if (usesRules) scopeAskingModes[harnessId]?.get(scopeKey) else null
         if (asking != null && asking in choiceSet) return asking
 
         return when (level) {
@@ -912,9 +937,10 @@ object BotPermissionMode {
         explicitMode: String?,
         agentStartMode: String?,
         fallbackValue: String?,
+        hostVersion: String? = null,
     ): String? {
         val harnessId = harness(agentId)
-        val ranked = harnessId in rankedModes
+        val ranked = usesModeRules(harnessId, hostVersion) && harnessId in rankedModes
         val outside = chat?.isOutsideGroup == true
         val ceiling = bot.chatCeiling(chat)
         val choiceSet = choices.mapTo(HashSet()) { it.value }
@@ -924,7 +950,7 @@ object BotPermissionMode {
         val trimmedExplicit = explicitMode?.trim().orEmpty()
         if (trimmedExplicit.isNotEmpty()) {
             val normalized = if (ranked) normalizeModeAlias(harnessId, trimmedExplicit) else trimmedExplicit
-            if (normalized in choiceSet && (!outside || isAllowed(agentId, normalized, ceiling))) {
+            if (normalized in choiceSet && (!outside || isAllowed(agentId, normalized, ceiling, hostVersion))) {
                 return normalized
             }
         }
@@ -950,7 +976,7 @@ object BotPermissionMode {
         }
 
         // 4. Fall back to chat level -> Bot level -> commands, capped at entry ceiling.
-        return defaultMode(choices, bot.effectiveChatLevel(chat), agentId) ?: fallbackValue
+        return defaultMode(choices, bot.effectiveChatLevel(chat), agentId, hostVersion) ?: fallbackValue
     }
 
     /**

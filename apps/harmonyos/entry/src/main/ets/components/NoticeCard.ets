@@ -252,11 +252,13 @@ export struct NoticeCard {
                   Text(this.actionBusy && !this.startOverBusy ? noticeRetryingText(this.lang) : noticeRetryText(this.lang))
                     .fontSize(scaledFont(12.5, this.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.ink);
+                    .fontColor(this.palette.ink)
+                    .flexShrink(1);
                 }
+                .alignItems(VerticalAlign.Center);
               }
-              .height(32)
-              .padding({ left: 10, right: 10 })
+              .constraintSize({ minHeight: 32 })
+              .padding({ left: 10, right: 10, top: 4, bottom: 4 })
               .margin({ right: 6, top: 6 })
               .backgroundColor(this.palette.card)
               .border({ width: 0.5, color: this.palette.line })
@@ -271,11 +273,13 @@ export struct NoticeCard {
                   Text(noticeResumeText(this.lang))
                     .fontSize(scaledFont(12.5, this.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.ink);
+                    .fontColor(this.palette.ink)
+                    .flexShrink(1);
                 }
+                .alignItems(VerticalAlign.Center);
               }
-              .height(32)
-              .padding({ left: 10, right: 10 })
+              .constraintSize({ minHeight: 32 })
+              .padding({ left: 10, right: 10, top: 4, bottom: 4 })
               .margin({ right: 6, top: 6 })
               .backgroundColor(this.palette.card)
               .border({ width: 0.5, color: this.palette.line })
@@ -294,11 +298,13 @@ export struct NoticeCard {
                   Text(sessionContinueNewConversationText(this.lang))
                     .fontSize(scaledFont(12.5, this.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.ink);
+                    .fontColor(this.palette.ink)
+                    .flexShrink(1);
                 }
+                .alignItems(VerticalAlign.Center);
               }
-              .height(32)
-              .padding({ left: 10, right: 10 })
+              .constraintSize({ minHeight: 32 })
+              .padding({ left: 10, right: 10, top: 4, bottom: 4 })
               .margin({ right: 6, top: 6 })
               .backgroundColor(this.palette.card)
               .border({ width: 0.5, color: this.palette.line })
@@ -315,11 +321,13 @@ export struct NoticeCard {
                   Text(noticeSwitchAgentText(this.lang))
                     .fontSize(scaledFont(12.5, this.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.ink);
+                    .fontColor(this.palette.ink)
+                    .flexShrink(1);
                 }
+                .alignItems(VerticalAlign.Center);
               }
-              .height(32)
-              .padding({ left: 10, right: 10 })
+              .constraintSize({ minHeight: 32 })
+              .padding({ left: 10, right: 10, top: 4, bottom: 4 })
               .margin({ right: 6, top: 6 })
               .backgroundColor(this.palette.card)
               .border({ width: 0.5, color: this.palette.line })
@@ -336,11 +344,13 @@ export struct NoticeCard {
                   Text(noticeRetryWithBackupText(this.lang, this.backupName))
                     .fontSize(scaledFont(12.5, this.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.primaryInk);
+                    .fontColor(this.palette.primaryInk)
+                    .flexShrink(1);
                 }
+                .alignItems(VerticalAlign.Center);
               }
-              .height(32)
-              .padding({ left: 10, right: 10 })
+              .constraintSize({ minHeight: 32 })
+              .padding({ left: 10, right: 10, top: 4, bottom: 4 })
               .margin({ right: 6, top: 6 })
               .borderRadius(9)
               .backgroundColor(this.palette.primaryBg)
@@ -356,11 +366,13 @@ export struct NoticeCard {
                   Text(noticeViewUsageText(this.lang))
                     .fontSize(scaledFont(12.5, this.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.ink);
+                    .fontColor(this.palette.ink)
+                    .flexShrink(1);
                 }
+                .alignItems(VerticalAlign.Center);
               }
-              .height(32)
-              .padding({ left: 10, right: 10 })
+              .constraintSize({ minHeight: 32 })
+              .padding({ left: 10, right: 10, top: 4, bottom: 4 })
               .margin({ right: 6, top: 6 })
               .backgroundColor(this.palette.card)
               .border({ width: 0.5, color: this.palette.line })
@@ -375,11 +387,13 @@ export struct NoticeCard {
                   Text(this.copied ? noticeCopiedText(this.lang) : noticeCopyDetailsText(this.lang))
                     .fontSize(scaledFont(12.5, this.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.ink2);
+                    .fontColor(this.palette.ink2)
+                    .flexShrink(1);
                 }
+                .alignItems(VerticalAlign.Center);
               }
-              .height(32)
-              .padding({ left: 10, right: 10 })
+              .constraintSize({ minHeight: 32 })
+              .padding({ left: 10, right: 10, top: 4, bottom: 4 })
               .margin({ top: 6 })
               .borderRadius(9)
               .backgroundColor(Color.Transparent)
@@ -393,11 +407,13 @@ export struct NoticeCard {
                   Text(noticeMcpServerActionText(this.mcpServerAction()!.kind, this.lang))
                     .fontSize(scaledFont(12.5, this.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.ink);
+                    .fontColor(this.palette.ink)
+                    .flexShrink(1);
                 }
+                .alignItems(VerticalAlign.Center);
               }
-              .height(32)
-              .padding({ left: 10, right: 10 })
+              .constraintSize({ minHeight: 32 })
+              .padding({ left: 10, right: 10, top: 4, bottom: 4 })
               .margin({ right: 6, top: 6 })
               .backgroundColor(this.palette.card)
               .border({ width: 0.5, color: this.palette.line })

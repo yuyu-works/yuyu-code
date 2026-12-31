@@ -828,8 +828,12 @@ export struct BrowserLivePage {
         Row({ space: 10 }) {
           if (this.onClose !== undefined) {
             Row() { BackArrow({ iconSize: 17, tint: this.palette.ink, onBack: (): void => { this.onClose?.(); } }); }
-              .width(34).height(34).borderRadius(17).backgroundColor(this.palette.subtle)
+              .width(36).height(36).borderRadius(18).backgroundColor(this.palette.subtle)
               .justifyContent(FlexAlign.Center)
+              .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+              .accessibilityGroup(true)
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
+              .accessibilityText(this.language === 'zh-CN' ? '返回' : 'Back')
               .onClick((): void => { this.onClose?.(); });
           }
           Text(this.copy().browserTitle)
@@ -951,9 +955,12 @@ export struct BrowserLivePage {
 
         // New tab `+`
         if (this.canControl()) {
-          Row() { YuyuIcon({ icon: 'plus', iconSize: 15, tint: this.palette.control }); }
+          Row() { YuyuIcon({ icon: 'plus', iconSize: 15, tint: this.palette.control }).accessibilityLevel('no-hide-descendants'); }
             .width(32).height(32).borderRadius(16).backgroundColor(this.palette.controlTint)
             .justifyContent(FlexAlign.Center)
+            .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(this.language === 'zh-CN' ? '新建标签页' : 'New tab')
             .onClick((): void => {
               void this.runBrowserRpc('browser.newTab', { sessionId: this.rawSessionId() });
             });
@@ -981,8 +988,11 @@ export struct BrowserLivePage {
                   : this.palette.disabled,
               });
             }
-            .width(30).height(30).borderRadius(15)
+            .width(32).height(32).borderRadius(16)
             .justifyContent(FlexAlign.Center)
+            .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(this.language === 'zh-CN' ? '后退' : 'Back')
             .enabled(this.currentTab()!.canGoBack === true && this.currentTab()!.control !== 'agent')
             .onClick((): void => {
               void this.runBrowserRpc('browser.goBack', { sessionId: this.rawSessionId(), tabId: this.currentTab()!.id });
@@ -997,8 +1007,11 @@ export struct BrowserLivePage {
                   : this.palette.disabled,
               });
             }
-            .width(30).height(30).borderRadius(15)
+            .width(32).height(32).borderRadius(16)
             .justifyContent(FlexAlign.Center)
+            .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(this.language === 'zh-CN' ? '前进' : 'Forward')
             .enabled(this.currentTab()!.canGoForward === true && this.currentTab()!.control !== 'agent')
             .onClick((): void => {
               void this.runBrowserRpc('browser.goForward', { sessionId: this.rawSessionId(), tabId: this.currentTab()!.id });
@@ -1042,9 +1055,12 @@ export struct BrowserLivePage {
           .alignItems(VerticalAlign.Center);
 
           if (this.canControl()) {
-            Row() { YuyuIcon({ icon: 'refresh', iconSize: 14, tint: this.palette.ink2 }); }
-              .width(30).height(30).borderRadius(15)
+            Row() { YuyuIcon({ icon: 'refresh', iconSize: 14, tint: this.palette.ink2 }).accessibilityLevel('no-hide-descendants'); }
+              .width(32).height(32).borderRadius(16)
               .justifyContent(FlexAlign.Center)
+              .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
+              .accessibilityText(this.language === 'zh-CN' ? '刷新' : 'Refresh')
               .enabled(this.currentTab()!.control !== 'agent')
               .onClick((): void => {
                 void this.runBrowserRpc('browser.reload', { sessionId: this.rawSessionId(), tabId: this.currentTab()!.id });

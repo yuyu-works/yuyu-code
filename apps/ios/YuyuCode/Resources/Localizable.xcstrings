@@ -120329,6 +120329,16 @@
           }
         }
       }
+    },
+    "Couldn’t revoke the agent’s terminal access. Revoke it on the computer running the terminal.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未能收回智能体的终端权限，请到运行终端的那台电脑上收回。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

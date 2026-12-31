@@ -21,7 +21,7 @@ import { friendlyToastErrorWords } from '../../../entry/src/main/ets/state/Error
 import * as settingsModel from '../../../entry/src/main/ets/state/AgentSettingsModel.ts';
 import { parseHostModelProviders } from '../../../entry/src/main/ets/state/ProvidersProtocol.ts';
 import { parseHostSettings } from '../../../entry/src/main/ets/state/HostAdminProtocol.ts';
-import { harnessesToAddTo, parseRichAgentStatus, takesStartMode } from '../../../entry/src/main/ets/state/HostAgentsProtocol.ts';
+import { harnessesToAddTo, parseRichAgentStatus, startModeChoices, takesStartMode } from '../../../entry/src/main/ets/state/HostAgentsProtocol.ts';
 import { HostCallError } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
 import { yuyuAgentText } from '../../../entry/src/main/ets/yuyu/YuyuAgentText.ts';
@@ -41,7 +41,7 @@ const told = [];
 let menu;
 const parts = {
   formatAppActionFailure,
-  takesStartMode, friendlyToastErrorWords, ...kit, ...agentPlan, ...subscriptions, ...model, ...format, ...subscriptionText, ...settingsModel, codexSignInText, rpcFailureWords, yuyuAgentText,
+  startModeChoices, takesStartMode, friendlyToastErrorWords, ...kit, ...agentPlan, ...subscriptions, ...model, ...format, ...subscriptionText, ...settingsModel, codexSignInText, rpcFailureWords, yuyuAgentText,
   scaledFont: (size) => size, ATTACHMENT_COUNT: 0, LengthMetrics: { vp: (size) => size },
   AppStorage: { get() {}, setOrCreate: (_, toast) => told.push(toast.message) },
   setTimeout() {}, clearTimeout() {},

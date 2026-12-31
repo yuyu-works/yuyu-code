@@ -213,6 +213,7 @@ export struct BotChatPage {
   onOpenTask?: (hostId: string, taskId: string) => void;
   onOpenTaskDocument?: (hostId: string, artifactId: string, version: number, title: string) => void;
   onAbout?: (hostId: string, botId: string) => void;
+  onArchivedChats?: (hostId: string, botId: string) => void;
   onChatChanged?: (hostId: string, botId: string, chatId: string) => void;
   onQuoteApplied?: (chatId: string, quote: string) => void;
   threadVisit?: ThreadVisit;
@@ -814,6 +815,15 @@ export struct BotChatPage {
     return botChatCeiling(bot, chat);
   }
 
+  private hostVersion(): string | undefined {
+    const summaryVersion = (this.store.hostById?.(this.hostId)?.version ?? '').trim();
+    if (summaryVersion.length > 0) return summaryVersion;
+    const _rev = this.store.hostAdminRevision;
+    void _rev;
+    const detailsVersion = (this.store.hostDetailsByHost?.[this.hostId]?.version ?? '').trim();
+    return detailsVersion.length > 0 ? detailsVersion : undefined;
+  }
+
   /** Display-only permission mode aligned with what the computer will actually start in. */
   private effectiveModeValue(): string {
     const cfg = this.modeConfig();
@@ -828,6 +838,7 @@ export struct BotChatPage {
       this.pickedAgentId.length > 0 && this.pickedMode.length > 0 ? this.pickedMode : undefined,
       this.currentAgentOptions()?.startMode,
       fallback,
+      this.hostVersion(),
     );
   }
 
@@ -856,7 +867,7 @@ export struct BotChatPage {
   private isModeChoiceLocked(choice: ConfigChoice): boolean {
     const ceiling = this.chatCeiling();
     if (ceiling === '' || ceiling === 'full') return false;
-    return !isBotPermissionModeAllowed(this.effectiveAgentId(), choice.value, ceiling);
+    return !isBotPermissionModeAllowed(this.effectiveAgentId(), choice.value, ceiling, this.hostVersion());
   }
 
   private firstModelWords(): ModelWords {
@@ -991,7 +1002,7 @@ export struct BotChatPage {
     const chatId = this.effectiveChatId();
     const ceiling = this.chatCeiling();
     if (this.pickedMode.length > 0 && ceiling !== '' && ceiling !== 'full' &&
-      !isBotPermissionModeAllowed(this.effectiveAgentId(), this.pickedMode, ceiling)) {
+      !isBotPermissionModeAllowed(this.effectiveAgentId(), this.pickedMode, ceiling, this.hostVersion())) {
       // A draft saved when Kimi auto was misclassified must not silently fall back on retry.
       if (!isKimiAuto(this.effectiveAgentId(), this.pickedMode)) {
         this.pickedMode = '';
@@ -1516,6 +1527,10 @@ export struct BotChatPage {
         .borderRadius(19)
         .border({ width: 0.5, color: this.glassBorder() })
         .shadow(this.glassShadow())
+        .responseRegion({ x: -5, y: -5, width: 48, height: 48 })
+        .accessibilityGroup(true)
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
+        .accessibilityText(this.strings.back)
         .onClick((): void => this.onBack());
       }
 
@@ -1560,9 +1575,13 @@ export struct BotChatPage {
             }
             if (this.onAbout) {
               Button() {
-                YuyuIcon({ icon: 'chevron-down', iconSize: 11, tint: this.palette.ink3 });
+                YuyuIcon({ icon: 'chevron-down', iconSize: 11, tint: this.palette.ink3 })
+                  .accessibilityLevel('no-hide-descendants');
               }
               .width(32).height(24).padding(0).backgroundColor(Color.Transparent)
+              .responseRegion({ x: -8, y: -12, width: 48, height: 48 })
+              .accessibilityGroup(true)
+              .accessibilityText(botV2Strings(this.lang()).allChats)
               .onClick((): void => { this.switcherOpen = true; });
             } else {
               YuyuIcon({ icon: 'chevron-down', iconSize: 11, tint: this.palette.ink3 }).flexShrink(0);
@@ -1852,6 +1871,7 @@ export struct BotChatPage {
           .padding({ left: 22, right: 22, top: 20, bottom: 20 });
         }
         .width('100%')
+        .constraintSize({ maxWidth: 680 })
         .alignItems(HorizontalAlign.Center);
       }
       .align(Alignment.Top)
@@ -1871,7 +1891,7 @@ export struct BotChatPage {
             onReplyInstead: (): void => this.messageBotInstead(),
           });
         }
-        .padding({ left: 8, right: 8, bottom: 8 + this.bottomInset });
+        .width('100%').constraintSize({ maxWidth: 680 }).padding({ left: 8, right: 8, bottom: 8 + this.bottomInset });
       } else {
         this.FirstComposer();
       }
@@ -2025,12 +2045,16 @@ export struct BotChatPage {
           Row({ space: 6 }) {
             // + menu: Photos, Camera, Files, Quick dispatch…
             Stack({ alignContent: Alignment.Center }) {
-              YuyuIcon({ icon: 'plus', iconSize: 16, tint: this.palette.ink });
+              YuyuIcon({ icon: 'plus', iconSize: 16, tint: this.palette.ink })
+                .accessibilityLevel('no-hide-descendants');
             }
             .width(32)
             .height(32)
             .borderRadius(16)
             .backgroundColor(this.palette.subtle)
+            .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(sessionStrings(this.strings.language).addAttachment)
             .bindMenu(this.FirstPlusMenu);
 
             // Native Permission Mode picker
@@ -2107,6 +2131,9 @@ export struct BotChatPage {
             .borderRadius(17)
             .backgroundColor(this.canSendFirst() || this.isSendingFirst() ? this.palette.inkFill : this.palette.subtle)
             .opacity(this.isSendingFirst() && !this.isSpinning('send_first') ? 0.6 : 1)
+            .responseRegion({ x: -7, y: -7, width: 48, height: 48 })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(this.strings.composerSend)
             .onClick((): void => {
               if (this.canSendFirst()) {
                 void this.sendFirstMessage(this.firstDraft, 'send_first');
@@ -2125,6 +2152,7 @@ export struct BotChatPage {
       }
     }
     .width('100%')
+    .constraintSize({ maxWidth: 680 })
     .enabled(!this.closingChat());
   }
 
@@ -2233,6 +2261,17 @@ export struct BotChatPage {
     return this.quickDispatchOpen || this.switcherOpen;
   }
 
+  private openArchivedChats(): void {
+    if (this.closed || securityLock.isLocked || this.liveBot() === undefined) return;
+    const open = this.onArchivedChats;
+    if (open !== undefined) {
+      this.switcherOpen = false;
+      open(this.hostId, this.botId);
+    } else {
+      this.archivedOpen = true;
+    }
+  }
+
   // A required child prop can update before the enclosing branch unmounts.
   // Keep its initial value only for that teardown, never for actions.
   @Builder
@@ -2273,7 +2312,7 @@ export struct BotChatPage {
         onNewChat: (): void => { void this.startAndSwitchNewChat(); },
         canFindCurrent: this.resolvedFullSessionId().length > 0,
         canOpenSideChat: this.canOpenSideChat(),
-        onOpenArchived: (): void => { this.archivedOpen = true; },
+        onOpenArchived: (): void => this.openArchivedChats(),
         onFindCurrent: (): void => this.openChatAction('findInSession'),
         onOpenSideChat: (): void => this.openChatAction('sideChat'),
         onRenameCurrent: (): void => {
@@ -2376,6 +2415,10 @@ export struct BotChatPage {
               .borderRadius(19)
               .border({ width: 0.5, color: this.glassBorder() })
               .shadow(this.glassShadow())
+              .responseRegion({ x: -5, y: -5, width: 48, height: 48 })
+              .accessibilityGroup(true)
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
+              .accessibilityText(this.strings.back)
               .onClick((): void => this.onBack());
             }
             Blank();
@@ -2413,7 +2456,7 @@ export struct BotChatPage {
               onSelectChat: (id: string): void => this.switchToChat(id),
               onNewChat: (): void => { void this.startAndSwitchNewChat(); },
               onManageChat: (): void => { this.switcherOpen = true; },
-              onArchived: (): void => { this.archivedOpen = true; },
+              onArchived: (): void => this.openArchivedChats(),
               onWaiting: this.onWaiting, onTools: (): void => { this.columnOpen = true; },
             });
           } else {
@@ -2438,6 +2481,7 @@ export struct BotChatPage {
                   showBackButton: false,
                   hideHeader: true,
                   hideComposer: this.shouldShowApprovalDock(),
+                  contentMaxWidth: 680,
                   botSideChat: this.canOpenSideChat(),
                   externalActionSignal: this.sessionActionSignal,
                   botWork: this.shouldShowApprovalDock() ? undefined : this.activeWorkRequest(),
@@ -2447,6 +2491,7 @@ export struct BotChatPage {
                   isDark: this.isDark,
                   topInset: this.topInset,
                   botChatCeiling: this.chatCeiling(),
+                  botHostVersion: this.hostVersion() ?? '',
                   modeFooterNote: this.modeFooterNote(),
                   modeFooterActionTitle: this.isOutsideGroupCapped()
                     ? botV2Strings(this.lang()).settingsEntriesLink
@@ -2486,7 +2531,7 @@ export struct BotChatPage {
                     onReplyInstead: (): void => this.messageBotInstead(),
                   });
                 }
-                .padding({ left: 8, right: 8, bottom: 8 + this.bottomInset });
+                .width('100%').constraintSize({ maxWidth: 680 }).padding({ left: 8, right: 8, bottom: 8 + this.bottomInset });
               }
             }
             .layoutWeight(1)

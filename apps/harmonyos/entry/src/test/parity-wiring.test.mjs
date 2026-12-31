@@ -28,7 +28,7 @@ const { LIGHT_PALETTE, DARK_PALETTE, resolveProtectedPalette } = load('theme/Pal
 const glass = load('components/GlassParts.ets', load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }));
 const dock = load('components/BottomNavDock.ets');
 const path = 'yuyu/parity/Yuyu';
-const parts = { ...kit, YuyuOverviewShell() {}, ...load('theme/PullColors.ets'), downloadOnlyUnsupportedText, supportedFleetStrategy, routineCardsEnabled, ...glass, ...dock, ...model, ShellNav, libraryWords,
+const parts = { ...kit, stringsFor, YuyuOverviewShell() {}, ...load('theme/PullColors.ets'), downloadOnlyUnsupportedText, supportedFleetStrategy, routineCardsEnabled, ...glass, ...dock, ...model, ShellNav, libraryWords,
   ...load('theme/SystemTabletStrings.ets'), ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }),
   scaledFont: size => size, loadStoredNumberPref: (key, fallback) => fallback, writeAppearancePref() {} };
 const KeyType = { Down: 0, Up: 1 };
@@ -942,8 +942,16 @@ test('host hits locate the message in its chat without treating the message inde
     chat.onAbout('b', 'same');
     assert.deepEqual(page.topRoute().parity, { kind: 'botAbout', hostId: 'b', botId: 'same' });
     page.popRoute();
+    chat.onArchivedChats('a', 'same');
+    assert.equal(page.topRoute().kind, 'bot_chat');
+    chat.onArchivedChats('b', 'other');
+    assert.equal(page.topRoute().kind, 'bot_chat');
+    chat.onArchivedChats('b', 'same');
+    assert.deepEqual(page.topRoute().parity, { kind: 'botChats', hostId: 'b', botId: 'same', chatTab: 'archived' });
+    page.popRoute();
     chat.onBack();
     chat.onAbout('b', 'same');
+    chat.onArchivedChats('b', 'same');
     assert.equal(page.topRoute(), search);
     textOn(page);
   }
@@ -952,6 +960,7 @@ test('host hits locate the message in its chat without treating the message inde
   old.build = () => old.CompactShellSlot();
   textOn(old);
   assert.equal(chat.onAbout, undefined);
+  assert.equal(chat.onArchivedChats, undefined);
 });
 
 test('dispatch, paused calls, a settings row and an installed prompt are consumed once', () => {

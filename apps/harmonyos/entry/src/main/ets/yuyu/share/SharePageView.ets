@@ -270,6 +270,7 @@ export struct SharePageView {
         YuyuIcon({ icon: 'close', iconSize: 17, tint: this.painted() ? '#1f1f1f' : this.palette.ink });
       }.width(44).height(44).borderRadius(22).justifyContent(FlexAlign.Center)
       .backgroundColor(this.painted() ? '#EBFFFFFF' : this.palette.subtle).position({ x: 16, y: 18 })
+      .responseRegion({ x: -2, y: -2, width: 48, height: 48 })
       .accessibilityRole(AccessibilityRoleType.BUTTON).accessibilityText(this.zh ? '关闭' : 'Close')
       .onClick((): void => this.onClose());
     }.width('100%').margin({ bottom: this.painted() ? (this.snapshot.plan.link ? -26 : -4) : 0 });

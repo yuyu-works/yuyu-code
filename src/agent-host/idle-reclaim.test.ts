@@ -10,6 +10,7 @@ describe('IdleReclaimer', () => {
     vi.useFakeTimers()
     let busy = false
     let clock = 0
+    let heap = 128 * 1024 * 1024
     const shrink = vi.fn(async () => {})
     const gc = vi.fn(() => {
       clock += 12
@@ -23,6 +24,7 @@ describe('IdleReclaimer', () => {
       shrinkDatabases: shrink,
       gc,
       now: () => clock,
+      heapUsed: () => heap,
       log: (level, message) => logs.push({ level, message }),
     })
 
@@ -51,6 +53,7 @@ describe('IdleReclaimer', () => {
     expect(gc).toHaveBeenCalledTimes(1)
 
     busy = false
+    heap += 64 * 1024 * 1024
     reclaimer.checkIdle()
     await vi.advanceTimersByTimeAsync(59_999)
     expect(gc).toHaveBeenCalledTimes(1)
@@ -78,6 +81,7 @@ describe('IdleReclaimer', () => {
       isBusy: () => busy,
       shrinkDatabases: shrink,
       gc,
+      heapUsed: () => 128 * 1024 * 1024,
       log: () => {},
     })
 
@@ -104,9 +108,10 @@ describe('IdleReclaimer', () => {
     reclaimer.stop()
   })
 
-  it('permanently disables idle GC after a pause exceeding 100 ms while still shrinking SQLite', async () => {
+  it('backs off after a long pause and retries once idle with enough growth', async () => {
     vi.useFakeTimers()
     let clock = 0
+    let heap = 128 * 1024 * 1024
     const shrink = vi.fn(async () => {})
     const gc = vi.fn(() => {
       clock += 135
@@ -120,6 +125,7 @@ describe('IdleReclaimer', () => {
       shrinkDatabases: shrink,
       gc,
       now: () => clock,
+      heapUsed: () => heap,
       log: (level, message) => logs.push({ level, message }),
     })
 
@@ -131,12 +137,42 @@ describe('IdleReclaimer', () => {
       true,
     )
 
-    // Subsequent busy-to-idle cycles still shrink SQLite caches, but never invoke GC again.
+    heap += 64 * 1024 * 1024
+    clock += 60_000
     reclaimer.noteActivity()
     await vi.advanceTimersByTimeAsync(60_000)
     expect(shrink).toHaveBeenCalledTimes(2)
     expect(gc).toHaveBeenCalledTimes(1)
 
+    clock += 29 * 60_000
+    await vi.advanceTimersByTimeAsync(29 * 60_000)
+    expect(gc).toHaveBeenCalledTimes(2)
+    reclaimer.stop()
+  })
+
+  it('compares growth with the heap after collection, including across small idle cycles', async () => {
+    vi.useFakeTimers()
+    const mib = 1024 * 1024
+    let heap = 192 * mib
+    const gc = vi.fn(() => {
+      heap = 96 * mib
+    })
+    const reclaimer = new IdleReclaimer({
+      isBusy: () => false,
+      gc,
+      heapUsed: () => heap,
+      log: () => {},
+    })
+    reclaimer.checkIdle()
+    await vi.advanceTimersByTimeAsync(60_000)
+    heap += 16 * mib
+    reclaimer.noteActivity()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(gc).toHaveBeenCalledTimes(1)
+    heap += 16 * mib
+    reclaimer.noteActivity()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(gc).toHaveBeenCalledTimes(2)
     reclaimer.stop()
   })
 })
