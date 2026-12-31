@@ -728,6 +728,7 @@ public enum RemoteDesktopNoticeCode: String, Codable, Hashable, Sendable {
   case displayReady = "display_ready"
   case displayAsleep = "display_asleep"
   case noActiveDisplay = "no_active_display"
+  case captureFailed = "capture_failed"
   case privacyCovered = "privacy_covered"
   case privacyUncovered = "privacy_uncovered"
   case unknown
@@ -741,14 +742,31 @@ public enum RemoteDesktopNoticeCode: String, Codable, Hashable, Sendable {
     case .uipiCleared: [.uipiBlocked]
     case .screenSaverCleared: [.screenSaverViewOnly, .screenSaverProtected, .screenSaverActive]
     case .screenUnlocked: [.screenLocked]
-    case .displayReady: [.displayWaiting, .displayAsleep, .noActiveDisplay]
+    case .displayReady: [.displayWaiting, .displayAsleep, .noActiveDisplay, .captureFailed]
     default: nil
     }
   }
 
   /// Whether a picture shown after it ends it too, as the notice that ends it may never come.
   public var endsWithPicture: Bool {
-    self == .displayWaiting || self == .displayAsleep || self == .noActiveDisplay
+    Self.displayReady.ends?.contains(self) == true
+  }
+
+  public var offersRetry: Bool { self == .captureFailed || self == .noActiveDisplay || self == .permissionLost }
+
+  public func pictureMessage(hasControl: Bool) -> String? {
+    switch self {
+    case .displayAsleep:
+      hasControl
+        ? t("The display is asleep. Tap Wake to continue.")
+        : t("The display is asleep. The picture returns when it wakes.")
+    case .noActiveDisplay:
+      t("No display is on at that computer. Connect one or open the lid, and the picture will appear.")
+    case .permissionLost: HostMessage("rd_permissions_missing").text
+    case .captureFailed:
+      t("That computer can’t capture its screen right now. Retrying automatically.")
+    default: nil
+    }
   }
 
   /// What a viewer does with the notice it shows once this one arrives.
@@ -761,6 +779,7 @@ public enum RemoteDesktopNoticeCode: String, Codable, Hashable, Sendable {
 
   public func effect(on shown: RemoteDesktopNoticeCode?, message: String) -> Effect {
     if self == .privacyCovered || self == .privacyUncovered { return .keep }
+    if self == .displayWaiting, shown?.offersRetry == true || shown == .displayAsleep { return .keep }
     if let ends { return shown.map(ends.contains) == true ? .clear : .keep }
     guard self == .unknown else { return .show }
     // Without a message it most likely ends another. With one it says something, but not more than a

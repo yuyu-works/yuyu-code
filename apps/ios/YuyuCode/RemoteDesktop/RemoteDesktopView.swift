@@ -382,8 +382,10 @@ struct RemoteDesktopView: View {
           .accessibilityAction { stream.cancelImageTransfer() }
       }
 
-      if let sent = stream.notice, !stream.phase.isEnded || sent.code.staysAfterEnd || sent.isReturnFailure {
-        notice(Text(verbatim: noticeText(sent)), icon: .alert, tint: Self.warning) { stream.dismissNotice() }
+      if let sent = stream.notice, !stream.phase.isEnded || sent.code.staysAfterEnd || sent.isReturnFailure,
+        let text = noticeText(sent)
+      {
+        notice(Text(verbatim: text), icon: .alert, tint: Self.warning) { stream.dismissNotice() }
           .transition(.move(edge: .top).combined(with: .opacity))
       }
 
@@ -445,8 +447,8 @@ struct RemoteDesktopView: View {
   // MARK: - Connection / Restriction / Ended Card
 
   private var showsState: Bool {
-    stream.canWake || showsRouteCard || !stream.hasRenderedFrame || stream.phase == .reconnecting || stream.phase.isEnded
-      || stream.isWaitingForHost
+    stream.pictureNotice != nil || showsRouteCard || !stream.hasRenderedFrame || stream.phase == .reconnecting
+      || stream.phase.isEnded || stream.isWaitingForHost
   }
 
   private var showsRouteCard: Bool {
@@ -476,10 +478,15 @@ struct RemoteDesktopView: View {
   @ViewBuilder private var stateContent: some View {
     if let prompt = stream.nodePrompt {
       nodeConsent(prompt)
-    } else if stream.canWake {
-      cardButton(Text("Wake", tableName: "Yuyu"), prominent: true) { stream.sendWake() }
     } else if stream.isWaitingForHost && !showsRouteCard {
       progress(Text(verbatim: host.statusLabel))
+    } else if let code = stream.pictureNotice, let text = code.pictureMessage(hasControl: stream.waitingWithControl) {
+      stateText(Text(verbatim: text))
+      if stream.canWake {
+        cardButton(Text("Wake", tableName: "Yuyu"), prominent: true) { stream.sendWake() }
+      } else if code.offersRetry {
+        endedButtons(retryLabel: "Retry")
+      }
     } else {
       switch stream.phase {
       case .connecting:
@@ -689,22 +696,16 @@ struct RemoteDesktopView: View {
     }
   }
 
-  private func noticeText(_ notice: RemoteDesktopStream.Notice) -> String {
+  private func noticeText(_ notice: RemoteDesktopStream.Notice) -> String? {
     switch notice.code {
     case .uipiBlocked:
       return String(
         localized: "An elevated administrator window is blocking remote input on \(host.displayName)."
       )
-    case .permissionLost:
-      return String(
-        localized: "Screen Recording or Accessibility permission was revoked on \(host.displayName)."
-      )
+    case .permissionLost, .displayAsleep, .noActiveDisplay, .captureFailed:
+      return nil  // The state card carries the action as well as the message.
     case .encoderFallback:
       return String(localized: "Switched to compatibility video mode.")
-    case .displayAsleep:
-      return RemoteDesktopText.string("The display on \(host.displayName) is asleep and could not be woken.")
-    case .noActiveDisplay:
-      return RemoteDesktopText.string("No active display is available on \(host.displayName).")
     case .screenSaverViewOnly:
       return String(
         localized:

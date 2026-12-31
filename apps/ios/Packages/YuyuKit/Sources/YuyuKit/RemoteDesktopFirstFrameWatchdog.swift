@@ -93,6 +93,7 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
   public private(set) var fitGeneration = 0
   /// The host's condition survives dismissing or replacing the banner.
   public private(set) var unavailable: RemoteDesktopNoticeCode?
+  public var canTimeout: Bool { unavailable == nil && !missing }
   /// Duplicate sleep notices invalidate decodes, but not a wake queued for the same wait.
   public private(set) var wakeGeneration: Int?
   public var wakeSent: Bool { wakeGeneration != nil }
@@ -182,7 +183,11 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
   }
 
   public func canWake(hasControl: Bool, foreground: Bool) -> Bool {
-    foreground && hasControl && unavailable != nil && needsPicture && !wakeSent
+    foreground && hasControl && unavailable == .displayAsleep && needsPicture && !wakeSent
+  }
+
+  public mutating func allowWakeRetry(for token: Int) {
+    if wakeGeneration == token { wakeGeneration = nil }
   }
 
   public mutating func wake(
@@ -202,8 +207,22 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
 
   private mutating func notice(_ code: RemoteDesktopNoticeCode, foreground: Bool, atUs: Int64) -> Change {
     switch code {
+    case .captureFailed where unavailable == nil:
+      unavailable = code
+      interrupted()
+      return Change(releaseInput: true)
+    case .screenLocked:
+      // Cover the desktop until a picture captured after the lock actually renders.
+      endWait()
+      lostAtUs = max(lostAtUs ?? 0, atUs)
+      begin()
+      return Change(releaseInput: true, requestPicture: foreground)
+    case .permissionLost:
+      endWait()
+      return Change()
     case .displayAsleep, .noActiveDisplay:
-      let first = unavailable == nil
+      let first = unavailable == nil || unavailable == .captureFailed
+      if code != .displayAsleep { wakeGeneration = nil }
       unavailable = code
       lostAtUs = max(0, atUs)
       interrupted()
@@ -267,7 +286,8 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
         || (!needsPicture && shown?.id != nil && unique(shown?.id, in: list) == nil))
     let resized =
       previous?.width != next?.width || previous?.height != next?.height || previous?.scaleFactor != next?.scaleFactor
-    let recovered = unavailable != nil && !list.isEmpty
+    // A sleeping display or one that cannot be captured can still appear in every list.
+    let recovered = unavailable != nil && !list.isEmpty && (unavailable == .noActiveDisplay || replaced)
     if recovered { endWait() }
     if replaced { begin() }
     if awaitingFrame { hostConfirmed() }
@@ -506,6 +526,15 @@ public final class RemoteDesktopFirstFrameWatchdog {
 
   public var phase: RemoteDesktopFirstFrameWatchdogState.Phase { state.phase }
   public var isArmed: Bool { state.isArmed }
+
+  @discardableResult
+  public func retryWake(_ retry: @escaping @MainActor () -> Void) -> Task<Void, Never> {
+    let due = clock.now() + .seconds(5)
+    return Task { [clock] in
+      do { try await clock.sleep(max(.zero, due - clock.now())) } catch { return }
+      retry()
+    }
+  }
 
   /// Starts or restarts the first-frame countdown for `(viewerId, generation)`.
   public func arm(

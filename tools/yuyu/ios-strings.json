@@ -480,6 +480,12 @@
     "Loading": "正在加载"
   },
   "Packages/YuyuKit/Sources/YuyuKit/Resources/Localizable.xcstrings": {
+    "The display is asleep. Tap Wake to continue.": "显示器睡着了，点「唤醒」就能接着看。",
+    "The display is asleep. The picture returns when it wakes.": "显示器睡着了，要等那台电脑亮屏。",
+    "No display is on at that computer. Connect one or open the lid, and the picture will appear.": "那台电脑没有亮着的显示器。接上显示器或打开盖子，画面会自动出现。",
+    "That computer hasn’t allowed Screen Recording or Accessibility. Turn it on in its System Settings, then retry.": "那台电脑没有给录屏或辅助功能权限。请在它的系统设置里打开，再重试。",
+    "That computer can’t capture its screen right now. Retrying automatically.": "那台电脑暂时抓不到画面，正在自动重试。",
+    "Enable Remote Desktop locally on that computer first.": "请先在那台电脑上启用远程桌面。",
     "Studio PC": "书房台式机",
     "Fix the midnight streak reset": "修复零点后连续天数归零",
     "Add a weekly habit grid": "给习惯列表加周视图",

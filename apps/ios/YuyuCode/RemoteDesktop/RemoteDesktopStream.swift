@@ -307,23 +307,33 @@ final class RemoteDesktopStream {
   private var hasControl: Bool { inputAccess.hasControl }
   var hasCurrentPicture: Bool { !displaySwitch.needsPicture }
   var canControl: Bool { hasControl && hasCurrentPicture }
-  var waitingWithControl: Bool { hasControl && displaySwitch.needsPicture }
+  var waitingWithControl: Bool {
+    hasControl && displaySwitch.needsPicture && (activeController == nil || activeController?.viewerId == viewerId)
+  }
+
+  var pictureNotice: RemoteDesktopNoticeCode? {
+    notice?.code == .permissionLost ? .permissionLost : displaySwitch.unavailable
+  }
 
   var canWake: Bool {
-    displaySwitch.canWake(hasControl: hasControl, foreground: foreground)
+    displaySwitch.canWake(hasControl: waitingWithControl, foreground: foreground)
   }
 
   /// A real pointer movement or the explicit Wake button can wake a confirmed display before its first frame.
   func sendWake(motion: RemoteDesktopViewport.Point? = nil) {
-    guard let viewerId, let event = displaySwitch.wake(hasControl: hasControl, foreground: foreground, motion: motion)
+    guard let viewerId,
+      let event = displaySwitch.wake(hasControl: waitingWithControl, foreground: foreground, motion: motion)
     else { return }
+    let token = displayGeneration
+    firstFrameWatchdog.retryWake { [weak self] in
+      if self?.viewerId == viewerId { self?.displaySwitch.allowWakeRetry(for: token) }
+    }
     if let binarySession {
       binarySession.send(.input(event))
     } else {
-      let token = displayGeneration
       Task { [weak self] in
         guard let self, self.viewerId == viewerId, self.displaySwitch.wakeGeneration == token,
-          self.hasControl, self.foreground
+          self.waitingWithControl, self.foreground
         else { return }
         try? await self.client.input(viewerId: viewerId, event: event)
       }
@@ -2241,7 +2251,7 @@ final class RemoteDesktopStream {
       },
       canTimeout: { [weak self] in
         guard let self else { return false }
-        return self.started && self.sceneActive && !self.pausedByScene
+        return self.started && self.sceneActive && !self.pausedByScene && self.displaySwitch.canTimeout
       },
       onRequestKeyframe: { [weak self] in
         self?.requestKeyframeRecovery()
@@ -2468,8 +2478,17 @@ final class RemoteDesktopStream {
   }
 
   private func applyDisplayNotice(_ update: RemoteDesktopDisplaySwitch.Change) {
-    guard update.lostPicture || update.recovered else { return }
-    applyDisplaysUpdate(update)
+    if update.lostPicture || update.recovered { return applyDisplaysUpdate(update) }
+    guard update.releaseInput else { return }
+    releaseInput()
+    if displaySwitch.unavailable == .captureFailed {
+      firstFrameWatchdog.close()
+      pendingJpegDecodes = 0
+    } else {
+      // Clear the locked desktop locally without treating the monitor as disconnected.
+      clearDisplayPicture()
+      if update.requestPicture { requestKeyframeRecovery() }
+    }
   }
 
   private func applyDisplaysUpdate(_ update: RemoteDesktopDisplaySwitch.Change, readyViewer: String? = nil) {
@@ -2486,7 +2505,7 @@ final class RemoteDesktopStream {
       flushBinaryReceiveAcks()
     }
     if update.recovered {
-      if notice?.code == .displayAsleep || notice?.code == .noActiveDisplay { dismissNotice() }
+      if notice?.code.endsWithPicture == true { dismissNotice() }
       recovery.reset()
     }
     if let active = activeDisplay, active.width > 0, active.height > 0 {
