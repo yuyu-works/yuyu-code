@@ -97,6 +97,7 @@ export interface QuitDeps {
 type Phase = 'idle' | 'asking' | 'stopping' | 'done'
 type FlushStatus = 'pending' | 'saved' | 'failed'
 interface PendingFlush {
+  background: boolean
   version: number
   warned: boolean
   leave: () => void
@@ -421,7 +422,7 @@ export class QuitFlow {
   }
 
   /** Each true signal reports new work, even if older work is still in flight. */
-  setPendingFlush(webContents: WebContents, pending: boolean): void {
+  setPendingFlush(webContents: WebContents, pending: boolean | 'background'): void {
     const id = webContents.id
     const previous = this.pendingFlush.get(id)
     if (!pending) {
@@ -429,7 +430,12 @@ export class QuitFlow {
       this.pendingFlush.delete(id)
     } else if (!webContents.isDestroyed()) {
       const leave = previous?.leave ?? onPageGone(webContents, () => this.pendingFlush.delete(id))
-      this.pendingFlush.set(id, { version: this.nextFlushVersion++, warned: false, leave })
+      this.pendingFlush.set(id, {
+        background: pending === 'background',
+        version: this.nextFlushVersion++,
+        warned: false,
+        leave,
+      })
     }
   }
 
@@ -669,7 +675,7 @@ export class QuitFlow {
         hasAdditions(files, this.unsaved.get(contentsId), fileKey) ||
         hasAdditions(guards, this.unsavedGuards.get(contentsId), guardKey)
       const current = this.pendingFlush.get(contentsId)
-      const complete = status === 'saved' && !current
+      const complete = current?.background || (status === 'saved' && !current)
       answer =
         this.phase === 'idle' &&
         !edited &&
@@ -879,10 +885,11 @@ export class QuitFlow {
           hasAdditions(guards.get(id), list, guardKey),
         )?.[0]
       const added = [...this.pendingFlush].find(
-        ([id, batch]) => pending.get(id)?.version !== batch.version,
+        ([id, batch]) => !batch.background && pending.get(id)?.version !== batch.version,
       )?.[0]
       const unfinished = [...results].find(
         ([id, status]) =>
+          !this.pendingFlush.get(id)?.background &&
           !pending.get(id)?.warned &&
           (status === 'failed' || this.pendingFlush.has(id)) &&
           this.windowFor(id),

@@ -217,6 +217,117 @@ afterEach(() => {
   useAgentInboxStore.setState({ byId: {}, hosts: {}, loadedHosts: {}, loaded: false })
 })
 
+describe('Inbox replies before close', () => {
+  const later = {
+    senderKey: 'sender',
+    messageKey: 'b',
+    bannerLabel: 'Later',
+    bannerKind: 'later',
+    overlay: { kind: 'later', itemId: 'b', until: 100 },
+    commit: async () => {},
+    onError: vi.fn(),
+  } as const
+  const offline = async () => {
+    throw new Error('offline')
+  }
+  const reply = {
+    ...later,
+    messageKey: 'a',
+    draftKey: 'question-a',
+    savedDraft: 'answer',
+    bannerKind: 'done',
+    overlay: { kind: 'done', itemId: 'a', answer: { text: 'answer' }, label: 'answer', at: 1 },
+    commit: offline,
+  } as const
+
+  it('reports the snooze error without leaving a reply behind', async () => {
+    const onError = vi.fn()
+    useInboxUiStore.getState().scheduleCommit({ ...later, commit: offline, onError })
+    await inboxUndoQueue.flushNow()
+    expect(onError).toHaveBeenCalledOnce()
+    await expect(inboxUndoQueue.flushBeforeClose()).resolves.toBe(true)
+  })
+
+  it('keeps a restored draft across an unrelated successful snooze', async () => {
+    const ui = useInboxUiStore.getState()
+    ui.scheduleCommit(reply)
+    await inboxUndoQueue.flushNow()
+    ui.scheduleCommit(later)
+    await expect(inboxUndoQueue.flushBeforeClose()).resolves.toBe(false)
+    expect(useInboxUiStore.getState().drafts[reply.draftKey]).toBe('answer')
+  })
+
+  it('signals a new version only for edits to restored text and clears it on deletion', async () => {
+    const ui = useInboxUiStore.getState()
+    const events: boolean[] = []
+    const unsubscribe = inboxUndoQueue.subscribeWork((pending) => events.push(pending))
+    try {
+      ui.scheduleCommit(reply)
+      await inboxUndoQueue.flushNow()
+      ui.setDraft('b', 'other')
+      ui.setDraft(reply.draftKey, 'revised')
+      ui.setDraft(reply.draftKey, 'revised')
+      expect(events).toEqual([true, true])
+      ui.setDraft(reply.draftKey, '')
+      await expect(inboxUndoQueue.flushBeforeClose()).resolves.toBe(true)
+      expect(events.at(-1)).toBe(false)
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  it('retains only picks actually restored and drops each custom answer separately', async () => {
+    const ui = useInboxUiStore.getState()
+    const pick = { text: 'custom', label: 'custom' }
+    ui.scheduleCommit({ ...reply, savedPicks: { one: pick, two: pick, three: pick } })
+    ui.setDraft(reply.draftKey, 'new')
+    ui.setItemPick('a', 'three', { text: 'new', label: 'new' })
+    await inboxUndoQueue.flushNow()
+    ui.setItemPick('a', 'one', null)
+    await expect(inboxUndoQueue.flushBeforeClose()).resolves.toBe(false)
+    ui.setItemPick('a', 'two', null)
+    await expect(inboxUndoQueue.flushBeforeClose()).resolves.toBe(true)
+  })
+
+  it('keeps the second failed reply when the first is retried successfully', async () => {
+    const ui = useInboxUiStore.getState()
+    ui.scheduleCommit(reply)
+    ui.scheduleCommit({ ...reply, draftKey: 'question-b' })
+    await inboxUndoQueue.flushNow()
+    ui.setDraft(reply.draftKey, '')
+    ui.scheduleCommit({ ...reply, commit: async () => {} })
+    await expect(inboxUndoQueue.flushBeforeClose()).resolves.toBe(false)
+    ui.setDraft('question-b', '')
+    await expect(inboxUndoQueue.flushBeforeClose()).resolves.toBe(true)
+  })
+
+  it('waits for immediate replies and tracks the restored text until it is cleared', async () => {
+    await applyLanguage('en')
+    const item = ITEMS.find((value) => value.kind === 'report')!
+    useAgentInboxStore.setState({ byId: { [item.id]: item }, hosts: { [item.id]: null } })
+    const send = Promise.withResolvers<never>()
+    vi.spyOn(useAgentInboxStore.getState(), 'answer').mockReturnValueOnce(send.promise)
+    render(
+      <TooltipProvider>
+        <InboxPage />
+      </TooltipProvider>,
+    )
+    await settle()
+    const input = screen.getByPlaceholderText('Reply') as HTMLInputElement
+    fireEvent.change(input, { target: { value: 'ship' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    const closing = inboxUndoQueue.flushBeforeClose()
+    await settle()
+    await act(async () => {
+      send.reject(new Error('offline'))
+    })
+    expect(input.value).toBe('ship')
+    await expect(closing).resolves.toBe(false)
+    fireEvent.change(input, { target: { value: '' } })
+    await expect(inboxUndoQueue.flushBeforeClose()).resolves.toBe(true)
+  })
+})
+
 describe.each(['en', 'zh-CN'] as const)('Inbox (%s)', (locale) => {
   it('renders empty state without errors', async () => {
     applyLanguage(locale)

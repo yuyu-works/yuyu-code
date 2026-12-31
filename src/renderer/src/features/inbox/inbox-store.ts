@@ -131,6 +131,8 @@ export interface ScheduleInboxCommitInput {
 /** Shared 6-second undo queue; flushes immediately on window close, quit, or reload. */
 export const inboxUndoQueue = new InboxUndoQueue<InboxUndoBanner>(INBOX_UNDO_MS)
 
+const pickKey = (message: string, id: string) => JSON.stringify(['pick', message, id])
+
 let replySeq = 0
 let commitSeq = 0
 
@@ -377,7 +379,7 @@ export const useInboxUiStore = create<InboxUiStore>()((set, get) => ({
       return { sentReplies: next }
     }),
 
-  setDraft: (messageKey, text) =>
+  setDraft: (messageKey, text) => {
     set((s) => {
       if (text === '') {
         if (!(messageKey in s.drafts)) return s
@@ -392,18 +394,20 @@ export const useInboxUiStore = create<InboxUiStore>()((set, get) => ({
         drafts: { ...s.drafts, [messageKey]: text },
         draftEdits: { ...s.draftEdits, [messageKey]: ++nextDraftEdit },
       }
-    }),
+    })
+    inboxUndoQueue.editRestoredInput(
+      messageKey,
+      text.trim() ? get().draftEdits[messageKey] : undefined,
+    )
+  },
 
-  restoreDraftIfEmpty: (messageKey, text) =>
-    set((s) => {
-      if (!text || (s.drafts[messageKey] && s.drafts[messageKey]!.length > 0)) return s
-      return {
-        drafts: { ...s.drafts, [messageKey]: text },
-        draftEdits: { ...s.draftEdits, [messageKey]: ++nextDraftEdit },
-      }
-    }),
+  restoreDraftIfEmpty: (messageKey, text) => {
+    if (!text || get().drafts[messageKey]) return
+    get().setDraft(messageKey, text)
+    if (text.trim()) inboxUndoQueue.restoreInput(messageKey, get().draftEdits[messageKey]!)
+  },
 
-  setItemPick: (messageKey, subItemId, pick) =>
+  setItemPick: (messageKey, subItemId, pick) => {
     set((s) => {
       const prevMap = s.itemPicks[messageKey] ?? {}
       if (pick === null) {
@@ -421,23 +425,33 @@ export const useInboxUiStore = create<InboxUiStore>()((set, get) => ({
           [messageKey]: { ...prevMap, [subItemId]: pick },
         },
       }
-    }),
+    })
+    inboxUndoQueue.editRestoredInput(
+      pickKey(messageKey, subItemId),
+      pick?.text?.trim() || undefined,
+    )
+  },
 
-  restoreItemPicksIfEmpty: (messageKey, picks) =>
-    set((s) => {
-      if (Object.keys(picks).length === 0) return s
-      const existing = s.itemPicks[messageKey] ?? {}
-      const merged = { ...picks, ...existing }
-      return { itemPicks: { ...s.itemPicks, [messageKey]: merged } }
-    }),
+  restoreItemPicksIfEmpty: (messageKey, picks) => {
+    const existing = get().itemPicks[messageKey] ?? {}
+    for (const [id, pick] of Object.entries(picks)) {
+      if (!existing[id] && pick.text?.trim())
+        inboxUndoQueue.restoreInput(pickKey(messageKey, id), pick.text.trim())
+    }
+    set((s) => ({ itemPicks: { ...s.itemPicks, [messageKey]: { ...picks, ...existing } } }))
+  },
 
-  clearItemPicks: (messageKey) =>
+  clearItemPicks: (messageKey) => {
+    for (const id of Object.keys(get().itemPicks[messageKey] ?? {})) {
+      inboxUndoQueue.editRestoredInput(pickKey(messageKey, id), undefined)
+    }
     set((s) => {
       if (!(messageKey in s.itemPicks)) return s
       const next = { ...s.itemPicks }
       delete next[messageKey]
       return { itemPicks: next }
-    }),
+    })
+  },
 
   scheduleCommit: (input) => {
     const pendingMessage = get().pendingMessage ?? undefined
@@ -488,6 +502,8 @@ export const useInboxUiStore = create<InboxUiStore>()((set, get) => ({
 
     inboxUndoQueue.schedule({
       id: commitId,
+      background:
+        !savedDraft?.trim() && !Object.values(savedPicks ?? {}).some((pick) => pick.text?.trim()),
       meta: {
         commitId,
         senderKey,
@@ -576,7 +592,9 @@ inboxUndoQueue.subscribe((banner) => {
 })
 
 const flushReplies = () => inboxUndoQueue.flushBeforeClose()
-inboxUndoQueue.subscribeWork((pending) => setPendingFlush(flushReplies, pending))
+inboxUndoQueue.subscribeWork((pending, hasInput) =>
+  setPendingFlush(flushReplies, pending && !hasInput ? 'background' : pending),
+)
 
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
   const flushOnUnload = () => {

@@ -601,6 +601,24 @@ describe('QuitFlow unresponsive page fallback and shutdown handling', () => {
 })
 
 describe('QuitFlow pre-shutdown window flush', () => {
+  it.each(['quit', 'close'])('flushes a slow snooze without warning on %s', async (action) => {
+    vi.useFakeTimers()
+    const win = new FakeWindow()
+    const page = win.webContents as never
+    mockState.windows = [win, new FakeWindow(2)]
+    const { quit, shutDown } = makeQuitFlow({ busySessions: async () => [] })
+    quit.watchWindow(win as never)
+    quit.setPendingFlush(page, 'background')
+    if (action === 'quit') quit.request('quit')
+    else win.emit('close', { preventDefault: vi.fn() })
+    await flushMicrotasks()
+    expect(mockState.sendEvent.mock.lastCall![1]).toBe('app:flush-before-quit')
+    quit.flushStarted(mockState.sendEvent.mock.lastCall![2] as number, page)
+    await vi.advanceTimersByTimeAsync(FLUSH_BEFORE_QUIT_TIMEOUT_MS)
+    expect(mockState.showMessageBox).not.toHaveBeenCalled()
+    expect(action === 'quit' ? shutDown : win.close).toHaveBeenCalledOnce()
+  })
+
   it.each(['quit', 'close'] as const)(
     'honors %s when a page repeats the confirmed files and editors',
     async (action) => {

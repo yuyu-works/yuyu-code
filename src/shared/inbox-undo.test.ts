@@ -162,7 +162,7 @@ describe('InboxUndoQueue', () => {
 
   it('reports a failed first reply even if the last reply succeeds during close', async () => {
     const queue = new InboxUndoQueue()
-    const onError = vi.fn()
+    const onError = vi.fn(() => queue.restoreInput('first', 1))
     const action = { meta: null, onUndo: vi.fn(), onError }
     queue.schedule({
       ...action,
@@ -174,6 +174,7 @@ describe('InboxUndoQueue', () => {
     queue.schedule({ ...action, id: 'second', commit: async () => {} })
     await expect(queue.flushBeforeClose()).resolves.toBe(false)
     expect(onError).toHaveBeenCalledOnce()
+    queue.editRestoredInput('first', undefined)
     queue.schedule({ ...action, id: 'retry', commit: async () => {} })
     await expect(queue.flushBeforeClose()).resolves.toBe(true)
   })
@@ -196,7 +197,7 @@ describe('InboxUndoQueue', () => {
     const queue = new InboxUndoQueue()
     const seen: boolean[] = []
     queue.subscribeWork((pending) => seen.push(pending))
-    const base = { id: 'a', meta: null, onUndo: vi.fn(), onError: vi.fn() }
+    const base = { id: 'a', meta: null, onUndo: vi.fn(), onError: () => queue.restoreInput('a', 1) }
     queue.schedule({
       ...base,
       commit: async () => {
@@ -207,6 +208,7 @@ describe('InboxUndoQueue', () => {
     expect(seen).toEqual([true])
     await expect(queue.flushBeforeClose()).resolves.toBe(false)
     queue.schedule({ ...base, commit: async () => {} })
+    queue.editRestoredInput('a', undefined)
     await expect(queue.flushBeforeClose()).resolves.toBe(true)
     expect(seen).toEqual([true, true, false])
   })

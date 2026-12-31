@@ -3264,7 +3264,6 @@ export function registerIpcHandlers({
   })
 
   registerQuitConfirmationIpc(on, quit)
-
   on('app:set-unsaved', (event, files) => {
     const valid = unsavedFiles(files)
     if (valid) quit.setUnsaved(event.sender, valid)
@@ -3278,7 +3277,8 @@ export function registerIpcHandlers({
   })
 
   on('app:set-pending-flush', (event, pending) => {
-    if (typeof pending === 'boolean') quit.setPendingFlush(event.sender, pending)
+    if (typeof pending === 'boolean' || pending === 'background')
+      quit.setPendingFlush(event.sender, pending)
     else log.warn('Rejected "app:set-pending-flush" with invalid pending flag')
   })
 

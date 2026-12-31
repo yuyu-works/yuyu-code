@@ -83,7 +83,7 @@ import { useHostName } from '@renderer/stores/window-host'
 import { InboxSubItemsList } from './inbox-items-list'
 import { InboxSenderMark } from './inbox-mark'
 import { InboxOptionsList } from './inbox-options-list'
-import { useInboxUiStore, type InboxSubItemPick } from './inbox-store'
+import { inboxUndoQueue, useInboxUiStore, type InboxSubItemPick } from './inbox-store'
 import { inboxLaterPresets, laterPresetLabelKey } from './later-presets'
 import { buildRoutineFailureRunSpecs } from './routine-runs-model'
 import { localizeAutoFailedInboxItem } from '@renderer/lib/turn-failure'
@@ -1079,6 +1079,7 @@ export function InboxMessageView({
         expectsWork: willWakeSession,
         restored: wasArchived && willWakeSession,
       })
+      const finish = trimmedText ? inboxUndoQueue.beginImmediateReply() : undefined
       setDraft(selectionSource, '')
       try {
         if (latest && latest.status === 'open') {
@@ -1093,16 +1094,16 @@ export function InboxMessageView({
             })
           }
         }
-        if (sender.sessionId) {
-          await markSessionUnread(sender.sessionId, false).catch(() => {})
-        }
       } catch (caught) {
         removeReply(targetSenderKey, targetMessageKey, replyId)
         restoreDraftIfEmpty(selectionSource, draft || trimmedText)
         toast(sendErrorMessage(caught), undefined, { tone: 'warning' })
+        return
       } finally {
+        finish?.()
         setSenderBusy(targetSenderKey, false)
       }
+      if (sender.sessionId) await markSessionUnread(sender.sessionId, false).catch(() => {})
     },
     [
       canSend,
