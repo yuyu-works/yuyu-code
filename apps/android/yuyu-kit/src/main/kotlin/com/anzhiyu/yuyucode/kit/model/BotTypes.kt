@@ -705,6 +705,10 @@ data class BotChannelView(
     fun connection(botId: String): BotChannelConnectionView? =
         connections?.firstOrNull { it.botId == botId }
 
+    /** Whether this channel still takes the owner's private chats for [botId] when the Bot is private. */
+    fun takesPrivateChats(botId: String): Boolean =
+        effectiveMode == BotChannelMode.CONNECTIONS && capabilities.direct == true && connection(botId) != null
+
     /** Resolves the localized channel title for the active locale with English and ID fallback. */
     fun localizedTitle(locale: String): String =
         resolvePluginText(title, pluginTitle.ifBlank { channelId.ifBlank { channelKey } }, locale)

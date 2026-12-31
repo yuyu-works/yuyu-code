@@ -32,6 +32,7 @@ import {
   BOT_SSH_GRANT_LEVELS,
   botChannelConnectionFor,
   botChannelEffectiveMode,
+  botChannelTakesPrivateChats,
   botChannelTitle,
   botGrantDisplayLabel,
   botGrantId,
@@ -923,16 +924,21 @@ export struct BotSettingsPage {
   }
 
   private currentChannelStatus(ch: BotChannelView): string {
-    if (botChannelEffectiveMode(ch) === 'connections') {
-      const conn = botChannelConnectionFor(ch, this.botId);
-      return conn?.identity?.label ??
-        (conn !== undefined
-          ? botV2Strings(this.lang()).channelConnectedStatus
-          : botV2Strings(this.lang()).channelNotConnectedStatus);
+    const s = botV2Strings(this.lang());
+    const isPrivate = this.currentCollab().isPrivate;
+    const isConnections = botChannelEffectiveMode(ch) === 'connections';
+    const conn = isConnections ? botChannelConnectionFor(ch, this.botId) : undefined;
+    const connected = isConnections ? conn !== undefined : ch.state === 'connected';
+    const base = isConnections
+      ? (conn?.identity?.label ?? (connected ? s.channelConnectedStatus : s.channelNotConnectedStatus))
+      : (connected ? s.channelConnectedStatus : s.channelNotConnectedStatus);
+    if (!isPrivate || !connected || conn?.conflict === true) {
+      return base;
     }
-    return ch.state === 'connected'
-      ? botV2Strings(this.lang()).channelConnectedStatus
-      : botV2Strings(this.lang()).channelNotConnectedStatus;
+    if (botChannelTakesPrivateChats(ch, this.botId)) {
+      return `${base} · ${this.lang() === 'zh-CN' ? '只听你的' : 'only you'}`;
+    }
+    return this.lang() === 'zh-CN' ? '已关闭，私密' : 'Off, private';
   }
 
   private currentGrantAsks(): BotGrantAsk[] {

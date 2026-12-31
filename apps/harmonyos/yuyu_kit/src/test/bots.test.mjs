@@ -10,6 +10,7 @@ import {
   botAvatarPreset,
   botChannelBadgeLabel,
   botChannelDescription,
+  botChannelTakesPrivateChats,
   botChannelTitle,
   botHomePriority,
   botManagedProjectsSummary,
@@ -401,4 +402,35 @@ test('a figure shows the status its Bot has', () => {
   assert.equal(botStatusToFigureState('needs_you'), 'needs');
   assert.equal(botStatusToFigureState('paused'), 'paused');
   assert.equal(botStatusToFigureState('idle'), 'idle');
+});
+
+
+test('botChannelTakesPrivateChats requires 1:1 connections mode, explicit direct=true, and this Bot connection', () => {
+  const baseConn = {
+    id: 'c1', botId: 'b1', fields: {}, set: ['token'], active: true, state: 'connected',
+    conflict: false, owners: [],
+  };
+  const ch = (overrides = {}) => ({
+    hostId: 'h1', channelKey: 'plugin:tg:bot', pluginId: 'tg', pluginName: 'tg', pluginTitle: 'Telegram',
+    channelId: 'bot', title: { en: 'Telegram' }, shortLabel: 'TG',
+    capabilities: { direct: true, group: true }, howToAsk: '', missingRequiredSettings: [],
+    config: { enabled: true, ownerIds: [], allowGroupMention: false, allowedChatIds: [] }, state: 'connected', mode: 'connections',
+    connections: [baseConn],
+    ...overrides,
+  });
+
+  // 1. 1:1 + direct:true + connection for b1 -> true
+  assert.equal(botChannelTakesPrivateChats(ch(), 'b1'), true);
+  // Inferred connections mode via connection spec when mode omitted
+  assert.equal(botChannelTakesPrivateChats(ch({ mode: undefined, connection: { fields: [] } }), 'b1'), true);
+  // 2. direct false or omitted -> false
+  assert.equal(botChannelTakesPrivateChats(ch({ capabilities: { direct: false, group: true } }), 'b1'), false);
+  assert.equal(botChannelTakesPrivateChats(ch({ capabilities: { group: true } }), 'b1'), false);
+  // 3. No connection for this Bot -> false
+  assert.equal(botChannelTakesPrivateChats(ch({ connections: [] }), 'b1'), false);
+  assert.equal(botChannelTakesPrivateChats(ch({ connections: [{ ...baseConn, botId: 'other' }] }), 'b1'), false);
+  assert.equal(botChannelTakesPrivateChats(ch({ connections: undefined }), 'b1'), false);
+  // 4. Shared / legacy mode -> false
+  assert.equal(botChannelTakesPrivateChats(ch({ mode: 'shared' }), 'b1'), false);
+  assert.equal(botChannelTakesPrivateChats(ch({ mode: 'legacy' }), 'b1'), false);
 });

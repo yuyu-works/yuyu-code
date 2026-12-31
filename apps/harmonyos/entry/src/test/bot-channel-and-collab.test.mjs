@@ -283,3 +283,122 @@ test('BotSettingsPage collaboration card matches host private/non-private rules 
   assert.ok(privEn.text.includes('Private Bot'));
   assert.ok(privEn.text.includes('Allow handoffs only from these Bots'));
 });
+
+
+test('BotSettingsPage privateModeActiveNote and channel status reflect private-chat channels accurately', () => {
+  assert.equal(
+    botV2StringsMod.botV2Strings('en').privateModeActiveNote,
+    'It only takes your private chats and work from the Bots you list as exceptions. Groups, comments and webhooks are paused.',
+  );
+  assert.equal(
+    botV2StringsMod.botV2Strings('zh-CN').privateModeActiveNote,
+    '只接你的私聊和你列为例外的 Bot 交来的活，群、评论和 Webhook 都停着。',
+  );
+
+  const { BotSettingsPage } = load('pages/BotSettingsPage.ets', {
+    ...kit,
+    ...botStringsMod,
+    ...botV2StringsMod,
+    ...routineStringsMod,
+    ...accessText,
+    HostCallError,
+    securityLock: { mayChooseFullAccess: async () => true, isLocked: false, snapshot: () => ({ locked: false, lockCount: 0 }) },
+    accountSession: { sessionGeneration: 1 },
+    botActionFailedLead,
+    botPauseActionKey,
+    friendlyErrorWords,
+    formatBotCount,
+    personalAgentCopy,
+    movedBotChatsText,
+    botHandoffState: botHelpers.botHandoffState,
+    botHasDeliveryRules: () => false,
+    saveBotExportZip: async () => 'saved',
+    scaledFont: (s) => s,
+    MONO_FONT_FAMILY: 'mono',
+    LengthMetrics: { vp: (n) => n },
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+  });
+
+  const makeCh = (key, title, extra) => ({
+    hostId: 'h1', channelKey: key, pluginId: key, pluginTitle: title, channelId: 'main',
+    title: { en: title, 'zh-CN': title }, shortLabel: title.slice(0, 2),
+    capabilities: { direct: true }, mode: 'connections', state: 'connected',
+    ...extra,
+  });
+  const chDirect = makeCh('plugin:tg:bot', 'Telegram', {
+    connections: [{ id: 'c1', botId: 'b1', identity: { label: '@my_bot' }, active: true, state: 'connected', conflict: false, fields: {}, set: [], owners: [] }],
+  });
+  const chDirectNoLabel = makeCh('plugin:fs:bot', 'Feishu', {
+    connections: [{ id: 'c2', botId: 'b1', active: true, state: 'connected', conflict: false, fields: {}, set: [], owners: [] }],
+  });
+  const chNoDirect = makeCh('plugin:gh:issues', 'GitHub', {
+    capabilities: { direct: false, group: true },
+    connections: [{ id: 'c3', botId: 'b1', identity: { label: 'org/repo' }, active: true, state: 'connected', conflict: false, fields: {}, set: [], owners: [] }],
+  });
+  const chConflict = makeCh('plugin:tg:dup', 'Dup', {
+    connections: [{ id: 'c4', botId: 'b1', identity: { label: '@dup' }, active: true, state: 'error', conflict: true, fields: {}, set: [], owners: [] }],
+  });
+  const chUnconnected = makeCh('plugin:tg:off', 'OffTG', { connections: [] });
+  const chSharedOn = makeCh('plugin:slack:shared', 'Slack', { mode: 'shared', state: 'connected', connections: undefined });
+  const chSharedOff = makeCh('plugin:discord:shared', 'Discord', { mode: 'shared', state: 'off', connections: undefined });
+
+  function build(isPrivate, lang) {
+    const bot = {
+      id: 'b1', hostId: 'h1', name: 'Main', handle: 'main', agentId: 'codex',
+      grants: [], chats: [], targets: [], webhooks: [], handoffs: [], grantAsks: [],
+      limits: { maxConcurrent: null, maxDaily: null, timeLimitMinutes: null },
+      notify: { waiting: true, done: true, failed: true },
+      collab: { acceptHandoffs: true, isPrivate, exceptions: [] },
+      createdAt: 1, updatedAt: 2,
+    };
+    const store = {
+      textSizeIndex: 2, reduceMotion: true,
+      hosts: [{ id: 'h1', name: 'Mac', connection: 'direct', signal: 'connected' }],
+      bots: [bot], botChannels: [chDirect, chDirectNoLabel, chNoDirect, chConflict, chUnconnected, chSharedOn, chSharedOff],
+      botRequests: [], routines: [], sshServers: [],
+      hostAgentsByHost: { h1: [{ id: 'codex', name: 'Codex' }] },
+      agentOptionsByHost: { h1: [] }, personalRoutingModeByHost: {},
+      hostById: () => ({ id: 'h1', name: 'Mac' }), botById: () => bot, botsForHost: () => [bot],
+      sshServersForHost: () => [], getSshVault: () => undefined,
+      isHostConnected: () => true, isBotActionBusy: () => false, botAvatarUrl: () => '',
+      agentNameForHost: () => 'Codex', agentOptionsFor: () => ({ agentId: 'codex', config: [] }),
+      selectableModelChoices: () => [], agentAccount: () => undefined,
+      modelWordsFor: (_h, _a, m) => kit.modelNameOnly(m),
+      personalBotIdForHost: () => undefined, routingModeForHost: () => 'auto',
+      workflowOwner: () => 'owner-1', hostConnectionGeneration: () => 1,
+      hostSupportsPersonalAgent: () => false, hostWelcomeFeatures: () => ({}),
+      isPersonalBot: () => false, selectableEffortOption: () => undefined,
+      formatEffortChoiceLabel: (_a, v) => v, findSession: () => undefined,
+      botWriteGuard: () => () => true,
+      refreshAgentOptions: async () => {}, refreshBotTargets: async () => {},
+      refreshSshServers: async () => {}, refreshRoutines: async () => {},
+      listMemory: async () => [], botMemoryProposals: async () => [], botMemoryProposalsFor: () => [],
+      botSpaceList: async () => ({ files: [], totalBytes: 0 }),
+    };
+    return open(BotSettingsPage, { store, hostId: 'h1', botId: 'b1', palette, strings: { language: lang } });
+  }
+
+  const privZh = build(true, 'zh-CN');
+  assert.equal(privZh.currentChannelStatus(chDirect), '@my_bot · 只听你的');
+  assert.equal(privZh.currentChannelStatus(chDirectNoLabel), '已连接 · 只听你的');
+  assert.equal(privZh.currentChannelStatus(chNoDirect), '已关闭，私密');
+  assert.equal(privZh.currentChannelStatus(chConflict), '@dup');
+  assert.equal(privZh.currentChannelStatus(chUnconnected), '未连接');
+  assert.equal(privZh.currentChannelStatus(chSharedOn), '已关闭，私密');
+  assert.equal(privZh.currentChannelStatus(chSharedOff), '未连接');
+  privZh.aboutToDisappear?.();
+
+  const privEn = build(true, 'en');
+  assert.equal(privEn.currentChannelStatus(chDirect), '@my_bot · only you');
+  assert.equal(privEn.currentChannelStatus(chDirectNoLabel), 'Connected · only you');
+  assert.equal(privEn.currentChannelStatus(chNoDirect), 'Off, private');
+  assert.equal(privEn.currentChannelStatus(chSharedOn), 'Off, private');
+  privEn.aboutToDisappear?.();
+
+  const pubEn = build(false, 'en');
+  assert.equal(pubEn.currentChannelStatus(chDirect), '@my_bot');
+  assert.equal(pubEn.currentChannelStatus(chNoDirect), 'org/repo');
+  assert.equal(pubEn.currentChannelStatus(chSharedOn), 'Connected');
+  pubEn.aboutToDisappear?.();
+});

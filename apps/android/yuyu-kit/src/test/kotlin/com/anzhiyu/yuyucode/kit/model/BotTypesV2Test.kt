@@ -1624,4 +1624,33 @@ class BotTypesV2Test {
         assertEquals(BotPermissionCapInfo.DispatchBlocker.Paused, pausedCap.dispatchBlocker)
         assertFalse(pausedCap.canDispatch)
     }
+
+    @Test
+    fun `BotChannelView takesPrivateChats matches desktop rule`() {
+        val conn = BotChannelConnectionView(id = "c1", botId = "b1", active = true, state = BotChannelConnectionState.CONNECTED)
+        val otherConn = BotChannelConnectionView(id = "c2", botId = "other", active = true, state = BotChannelConnectionState.CONNECTED)
+
+        val directOneToOne = BotChannelView(
+            channelKey = "plugin:tg:bot",
+            pluginId = "tg",
+            channelId = "bot",
+            capabilities = BotChannelCapabilities(direct = true, group = true),
+            mode = BotChannelMode.CONNECTIONS,
+            connections = listOf(conn),
+        )
+        assertTrue(directOneToOne.takesPrivateChats("b1"))
+        assertFalse(directOneToOne.takesPrivateChats("missing"))
+
+        val inferredConnections = directOneToOne.copy(
+            mode = null,
+            connection = BotChannelConnectionSpec(),
+        )
+        assertTrue(inferredConnections.takesPrivateChats("b1"))
+
+        assertFalse(directOneToOne.copy(capabilities = BotChannelCapabilities(direct = false, group = true)).takesPrivateChats("b1"))
+        assertFalse(directOneToOne.copy(capabilities = BotChannelCapabilities(direct = null, group = true)).takesPrivateChats("b1"))
+        assertFalse(directOneToOne.copy(connections = listOf(otherConn)).takesPrivateChats("b1"))
+        assertFalse(directOneToOne.copy(connections = emptyList()).takesPrivateChats("b1"))
+        assertFalse(directOneToOne.copy(mode = BotChannelMode.SHARED).takesPrivateChats("b1"))
+    }
 }

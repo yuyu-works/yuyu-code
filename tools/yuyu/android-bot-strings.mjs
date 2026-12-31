@@ -18,6 +18,10 @@ const TEXT = [
     'In a Git project, its changes go on a branch of their own, away from your checkout.',
     '在 Git 项目里，它的改动放在单独的分支上，不影响你的工作目录。',
   ],
+  [
+    'It only takes your private chats and work from the Bots you list as exceptions. Groups, comments and webhooks are paused.',
+    '只接你的私聊和你列为例外的 Bot 交来的活，群、评论和 Webhook 都停着。',
+  ],
 ]
 
 /** Each key with its English and its Chinese. */

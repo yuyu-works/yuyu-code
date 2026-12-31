@@ -120469,6 +120469,16 @@
           }
         }
       }
+    },
+    "%@ is private: it only takes your private chats, not groups, comments or webhooks.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 是私密的：只接你的私聊，群、评论和 Webhook 不接。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

@@ -422,6 +422,12 @@ export function botChannelConnectionFor(
   return undefined;
 }
 
+export function botChannelTakesPrivateChats(ch: BotChannelView, botId: string): boolean {
+  return botChannelEffectiveMode(ch) === 'connections' &&
+    ch.capabilities.direct === true &&
+    botChannelConnectionFor(ch, botId) !== undefined;
+}
+
 export interface BotChannelTestResult {
   ok: boolean;
   label?: string;
