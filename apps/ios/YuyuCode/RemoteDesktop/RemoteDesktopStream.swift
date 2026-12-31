@@ -2238,7 +2238,7 @@ final class RemoteDesktopStream {
   }
 
   private func resetDisplayInput() {
-    clipboard.cancel()
+    clipboard.lostFocus()
     releaseInput()
     binaryInputFlushTask?.cancel()
     binaryInputFlushTask = nil

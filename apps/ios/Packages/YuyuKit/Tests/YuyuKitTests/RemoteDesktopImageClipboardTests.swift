@@ -19,8 +19,14 @@ private let png = Data(
   var changeCount = 1
   var isPrivate = false
   var textReads = 0
+  var denyText = false
+  var onTextRead: (() -> Void)?
   var text: String? {
-    get { textReads += 1; return storedText }
+    get {
+      textReads += 1
+      onTextRead?()
+      return denyText ? nil : storedText
+    }
     set { storedText = newValue }
   }
   private var storedText: String?
@@ -931,6 +937,71 @@ private let png = Data(
     let sent = host.messages.filter { $0["type"] == "clipboard" || $0["type"] == "clipboard.target" }
     #expect(sent.count == 2 && sent.first?["text"] == "first" && sent.last?["id"] == .int(offer.id))
     #expect(host.keyEvents.isEmpty)
+  }
+
+  @Test(arguments: ["blur", "click", "background", "rebind", "release"])
+  func declinedPasteChecksItsTargetBeforeSendingAKey(_ action: String) async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    try await host.open()
+    host.board.text = "withheld"
+    host.board.denyText = true
+    host.board.onTextRead = { [unowned host] in
+      switch action {
+      case "blur": host.phone.lostFocus()
+      case "click": host.session.send(.input(.mouseButton(button: .left, action: .click)))
+      case "background":
+        host.phone.setActive(false)
+        host.phone.setActive(true)
+      case "rebind": host.phone.bind(nil)
+      default: host.session.send(.input(.mouseButton(button: .left, action: .up)))
+      }
+    }
+    host.pasteFromPanel()
+    try await host.flushInput()
+    let shortcut = RemoteDesktopInputEvent.key(code: "KeyV", action: .press, modifiers: [.meta]).json
+    #expect(host.keyEvents == (action == "release" ? [shortcut] : []))
+    #expect(host.board.textReads == 1 && host.board.imageRequests.isEmpty && host.offers.isEmpty)
+  }
+
+  @Test(arguments: ["blur", "click", "release", "background"])
+  func delayedTextAndRejectedReadKeepTheirOriginalTarget(_ action: String) async throws {
+    let host = try ClipDesktop()
+    defer { host.board.releaseText(); host.close() }
+    try await host.open()
+    host.board.image = nil
+    host.board.text = ""
+    host.board.alternate = "first"
+    host.board.holdAlternate = true
+    host.pasteFromPanel()
+    try await eventually { host.board.waitingTexts.count == 1 }
+    host.board.changeCount += 1
+    host.board.text = "withheld"
+    host.board.denyText = true
+    host.pasteFromPanel()
+    #expect(host.board.textReads == 2)
+    switch action {
+    case "blur": host.phone.lostFocus()
+    case "click": host.session.send(.input(.mouseButton(button: .left, action: .click)))
+    case "background":
+      host.phone.setActive(false)
+      host.phone.setActive(true)
+    default: host.session.send(.input(.mouseButton(button: .left, action: .up)))
+    }
+    host.board.changeCount += 1
+    host.board.denyText = false
+    host.board.text = "last"
+    host.pasteFromPanel()
+    host.board.releaseText()
+    try await eventually { host.messages.contains { $0["text"] == "last" } }
+    try await host.flushInput()
+    let pasted: [String] = host.messages.compactMap { message in
+      if message["type"] == "clipboard" { return message["text"]?.stringValue }
+      if message["event"]?["code"] == "KeyV" { return "shortcut" }
+      return nil
+    }
+    #expect(pasted == (action == "release" ? ["first", "shortcut", "last"] : ["last"]))
+    #expect(host.offers.isEmpty)
   }
 
   @Test func recognizesImageReceipts() throws {

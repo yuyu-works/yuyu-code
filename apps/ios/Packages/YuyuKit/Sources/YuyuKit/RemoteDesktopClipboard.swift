@@ -187,6 +187,7 @@ extension RemoteDesktopClipboardShare {
   private var stream: MuxStream?
   private var transfer: Transfer?
   private var pastes: [PendingPaste] = []
+  private var pasteGeneration = 0
   private var work: Task<Void, Never>?
   // Synchronous ImageIO work may outlive cancellation or even the viewer that started it.
   // Queue before loading bytes so waiters hold only providers, never a second photo.
@@ -199,6 +200,8 @@ extension RemoteDesktopClipboardShare {
   @MainActor private final class PendingPaste {
     let change: Int
     let focus: Int
+    let primary: RemoteDesktopModifier?
+    var shortcut = false
     var text: String?
     var hasImage = false
     var isImage: Bool { hasImage && lookup == nil && text?.isEmpty != false }
@@ -206,11 +209,10 @@ extension RemoteDesktopClipboardShare {
     var lookup: Task<String?, Never>?
     var timeout: Task<Void, Never>?
 
-    init(change: Int, focus: Int, text: String?, lookup: Task<String?, Never>?) {
+    init(change: Int, focus: Int, primary: RemoteDesktopModifier?) {
       self.change = change
       self.focus = focus
-      self.text = text
-      self.lookup = lookup
+      self.primary = primary
     }
 
     func stop() {
@@ -285,7 +287,7 @@ extension RemoteDesktopClipboardShare {
 
   /// A call or Control Center releases input but lets the computer finish storing the image.
   public func lostFocus() {
-    guard images, enabled, transfer?.change != nil || !pastes.isEmpty else { return }
+    guard images, enabled else { return }
     session?.send(.inputReleaseAll)
   }
 
@@ -339,33 +341,38 @@ extension RemoteDesktopClipboardShare {
   }
 
   public func paste(primary: RemoteDesktopModifier, send: (RemoteDesktopInputEvent) -> Void) {
-    if !paste() { send(.key(code: "KeyV", action: .press, modifiers: [primary])) }
+    if !handlePaste(primary: primary) { send(.key(code: "KeyV", action: .press, modifiers: [primary])) }
   }
 
   /// True when the paste is handled here. Otherwise leave the computer its usual shortcut.
-  @discardableResult public func paste() -> Bool {
+  @discardableResult public func paste() -> Bool { handlePaste(primary: nil) }
+
+  private func handlePaste(primary: RemoteDesktopModifier?) -> Bool {
     guard enabled, let session else { return false }
+    let generation = pasteGeneration
+    let focus = session.clipboardFocus
     let change = board.changeCount
-    if share.alreadyShared(change) { return false }
+    let paste = PendingPaste(change: change, focus: focus, primary: primary)
+    let deadline = ContinuousClock.now + .milliseconds(300)
     let hasText = board.hasStrings
     let canReadImage = images && !share.screenLocked && board.hasImages
-    guard hasText || canReadImage, !board.isPrivate else { return false }
-    let focus = session.clipboardFocus
-    let text = hasText ? board.text : nil
-    // A withheld string is different from an empty representation. Do not ask for access again.
-    let empty = !hasText || text == ""
-    let deadline = ContinuousClock.now + .milliseconds(300)
-    let lookup = images && !share.screenLocked && empty ? board.alternateText(change: change) : nil
-    let paste = PendingPaste(change: change, focus: focus, text: text, lookup: lookup)
-    if empty && canReadImage {
-      paste.hasImage = true
-      if opening || canTransfer {
-        paste.readImage = board.imageReader(change: change)
-      } else if lookup == nil {
-        return true
+    if share.alreadyShared(change) || !(hasText || canReadImage) || board.isPrivate {
+      paste.shortcut = true
+    } else {
+      paste.text = hasText ? board.text : nil
+      // A withheld string is different from an empty representation. Do not ask for access again.
+      if !hasText || paste.text == "" {
+        if images && !share.screenLocked { paste.lookup = board.alternateText(change: change) }
+        paste.hasImage = canReadImage
+        if canReadImage && (opening || canTransfer) { paste.readImage = board.imageReader(change: change) }
       }
     }
-    if lookup != nil || !pastes.isEmpty {
+    // The permission prompt itself may have let the viewer or its target change.
+    guard generation == pasteGeneration, enabled, self.session === session else {
+      paste.stop()
+      return true
+    }
+    if paste.lookup != nil || !pastes.isEmpty {
       queue(paste, until: deadline)
       return true
     }
@@ -393,7 +400,9 @@ extension RemoteDesktopClipboardShare {
     while let first = pastes.first, first.lookup == nil {
       pastes.removeFirst()
       guard enabled, !share.screenLocked, let session else { continue }
-      _ = perform(first, session: session)
+      if !perform(first, session: session), let primary = first.primary, let viewer {
+        session.pasteShortcut(primary, viewer: viewer, focus: first.focus)
+      }
     }
   }
 
@@ -407,6 +416,8 @@ extension RemoteDesktopClipboardShare {
       pasteImage(change: change, focus: paste.focus, read: read)
       return true
     }
+    guard paste.focus == session.clipboardFocus else { return true }
+    if paste.shortcut { return false }
     cancelTransfer()
     switch share.pasteCaptured(change: paste.change, text: paste.text) {
     case .shortcut: return false
@@ -619,6 +630,7 @@ extension RemoteDesktopClipboardShare {
   }
 
   private func discardPastes() {
+    pasteGeneration &+= 1
     for paste in pastes { paste.stop() }
     pastes.removeAll()
   }

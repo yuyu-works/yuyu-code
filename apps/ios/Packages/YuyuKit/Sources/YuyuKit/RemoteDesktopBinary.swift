@@ -1052,6 +1052,17 @@ public final class RemoteDesktopBinarySession: Sendable {
 
   var clipboardFocus: Int { state.withLock { $0.viewer?.focus ?? 0 } }
 
+  /// A queued shortcut completes an earlier gesture. It mustn't invalidate later pastes
+  /// made at that same target while waiting for permission.
+  func pasteShortcut(_ primary: RemoteDesktopModifier, viewer id: String, focus: Int) {
+    state.withLock { state in
+      guard !state.closed, !state.receivedServerClose, let viewer = state.viewer, viewer.path.viewerId == id,
+        viewer.isLive, viewer.controls, !viewer.locked, viewer.images, viewer.focus == focus
+      else { return }
+      viewer.outbound?.yield(Outbound(message: .input(.key(code: "KeyV", action: .press, modifiers: [primary]))))
+    }
+  }
+
   /// A click or release of all input must reach the host before a blocked image can trigger a paste.
   var clipboardInputSent: Bool {
     state.withLock { $0.viewer?.sentFocus == $0.viewer?.focus }
