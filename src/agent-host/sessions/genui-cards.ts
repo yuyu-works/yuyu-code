@@ -244,13 +244,21 @@ export class GenUiCards {
       return
     }
 
-    if (entry.interaction === 'blocking') {
+    if (entry.interaction === 'blocking' || entry.status !== 'active') {
       throw new HostError('not_found', t('session.waiting.genui.answered'), {
         reason: ALREADY_ANSWERED,
         device: entry.device ?? null,
       })
     }
 
+    const notice = formatGenUiActionNotice({
+      entryId: entry.id,
+      title: entry.title,
+      action: params.action,
+      summary: summary ?? params.action,
+      state: params.state,
+      ...(params.payload !== undefined ? { payload: params.payload } : {}),
+    })
     const fallbackMarkdown = buildGenUiFallbackMarkdown(
       entry.title,
       entry.spec,
@@ -273,29 +281,46 @@ export class GenUiCards {
     this.host.persist(live)
     this.host.touch(live.id)
 
-    const notice = formatGenUiActionNotice({
-      entryId: entry.id,
-      title: entry.title,
-      action: params.action,
-      summary: summary ?? params.action,
-      state: params.state,
-      ...(params.payload !== undefined ? { payload: params.payload } : {}),
-    })
-    await this.host.queue(
-      params.sessionId,
-      [{ type: 'text', text: notice }],
-      portId,
-      device,
-      undefined,
-      {
-        source: 'answer',
-        // An HTML frame can submit by script, without a user action.
-        madeAt:
-          entry.mode === 'spec' && !entry.html
-            ? localCardTime(live, entry.id, entry.at)
-            : undefined,
-      },
-    )
+    try {
+      await this.host.queue(
+        params.sessionId,
+        [{ type: 'text', text: notice }],
+        portId,
+        device,
+        undefined,
+        {
+          source: 'answer',
+          // An HTML frame can submit by script, without a user action.
+          madeAt:
+            entry.mode === 'spec' && !entry.html
+              ? localCardTime(live, entry.id, entry.at)
+              : undefined,
+        },
+      )
+    } catch (error) {
+      const target = this.host.live.get(live.id)
+      if (!target) throw error
+      const card = target.thread.byId[entry.id]
+      if (
+        card?.kind === 'genui' &&
+        card.status === 'submitted' &&
+        card.submission?.submittedAt === submission.submittedAt
+      ) {
+        this.host.emit(target, [
+          {
+            op: 'entry.update',
+            id: entry.id,
+            changes: {
+              status: 'active',
+              state: params.state,
+              fallbackMarkdown: buildGenUiFallbackMarkdown(card.title, card.spec, params.state),
+            },
+          },
+        ])
+        this.host.persist(target)
+      }
+      throw error
+    }
   }
 
   /** Dismisses a waiting or active GenUI card without submitting. */
