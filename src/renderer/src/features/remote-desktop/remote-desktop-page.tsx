@@ -1,7 +1,7 @@
 // The main window's page for a computer's screen: the viewer with the way back to the hub, or where
 // the screen went when a window of its own has it.
 
-import { useEffect, useMemo, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { ArrowLeft01Icon, LinkSquare02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { RemoteDesktopRouteKind } from '@shared/remote-desktop'
@@ -15,7 +15,9 @@ import { CaptionSpace, CornerControlsSpace } from '@renderer/features/shell/top-
 import { cn } from '@renderer/lib/utils'
 import { useFleetUpdatesStore } from '@renderer/stores/fleet-updates'
 import { useHostsStore } from '@renderer/stores/hosts'
+import { remoteDesktopStop } from '@renderer/stores/remote-desktop-return'
 import {
+  forgetRemoteDesktopHost,
   remoteDesktopSessionKey,
   useRemoteDesktopSessionsStore,
 } from '@renderer/stores/remote-desktop-sessions'
@@ -76,16 +78,18 @@ function BarStart({
   )
 }
 
-/** What the page shows while a window of its own has the screen. */
-function InItsWindow({
+/** A screen that moved to its own window or is no longer available to this page. */
+function ScreenAway({
   hostId,
   name,
+  reason,
   barStart,
   barEnd,
   cornered,
 }: {
-  hostId: string
+  hostId: string | null
   name: string
+  reason?: string
   barStart: ReactNode
   barEnd: ReactNode
   cornered: boolean
@@ -110,21 +114,23 @@ function InItsWindow({
           <div className="k-rd-away__frame" aria-hidden>
             <Icon icon={LinkSquare02Icon} size={24} stroke={1.6} />
           </div>
-          <h2>{t('viewer.ownWindow.title')}</h2>
-          <p>{t('viewer.ownWindow.summary', { host: name })}</p>
-          <div className="k-rd-empty__actions">
-            <button type="button" className="k-rd-btn" onClick={() => bringScreenBack(hostId)}>
-              {t('viewer.ownWindow.back')}
-            </button>
-            <button
-              type="button"
-              className="k-rd-btn"
-              data-v="primary"
-              onClick={() => showScreenWindow(hostId)}
-            >
-              {t('viewer.ownWindow.show')}
-            </button>
-          </div>
+          <h2>{reason ? t('viewer.disconnected') : t('viewer.ownWindow.title')}</h2>
+          <p>{reason ?? t('viewer.ownWindow.summary', { host: name })}</p>
+          {!reason && hostId !== null && (
+            <div className="k-rd-empty__actions">
+              <button type="button" className="k-rd-btn" onClick={() => bringScreenBack(hostId)}>
+                {t('viewer.ownWindow.back')}
+              </button>
+              <button
+                type="button"
+                className="k-rd-btn"
+                data-v="primary"
+                onClick={() => showScreenWindow(hostId)}
+              >
+                {t('viewer.ownWindow.show')}
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </div>
@@ -145,6 +151,19 @@ export function RemoteDesktopPage({
   const own = useScreenWindow(hostId)
   const opening = useScreenWindowOpening(hostId)
   const returning = useScreenReturn(hostId)
+  // A later list can restore the computer, but only the user can open a new viewer.
+  const [stop, setStop] = useState(() => remoteDesktopStop(hostId))
+  useEffect(() => {
+    if (stop) return
+    const check = () => {
+      const reason = remoteDesktopStop(hostId)
+      if (!reason) return
+      forgetRemoteDesktopHost(hostId)
+      setStop((previous) => previous ?? reason)
+    }
+    check()
+    return hostId === null ? useWebHostStore.subscribe(check) : useHostsStore.subscribe(check)
+  }, [hostId, stop])
   const movable = useRemoteDesktopSessionsStore((s) => {
     const session = s.byKey[remoteDesktopSessionKey(hostId)]
     return session?.phase === 'live' && session.ownLane
@@ -197,9 +216,18 @@ export function RemoteDesktopPage({
 
   const barEnd = captioned && <CaptionSpace />
 
-  if (hostId !== null && own?.taken && !returning) {
+  if (stop || (hostId !== null && own?.taken && !returning)) {
+    const name = displayName
+    const reason = !stop
+      ? undefined
+      : stop === 'unknown_host'
+        ? ts('hosts.failed.unknown_host', { name })
+        : stop === 'wrong_account' || stop === 'signed_out'
+          ? ts(`hosts.state.relay.${stop}`)
+          : ts(`hosts.page.${stop}.title`, { name })
     return (
-      <InItsWindow
+      <ScreenAway
+        reason={reason}
         hostId={hostId}
         name={displayName}
         barStart={<BarStart hostId={hostId} cornered={cornered} divided={false} animate={false} />}

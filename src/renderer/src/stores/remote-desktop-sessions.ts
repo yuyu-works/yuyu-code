@@ -4,7 +4,7 @@ import { create } from 'zustand'
 import { useScreenWindowsStore } from './screen-window-list'
 import type { HostConnection } from '@shared/remote/hosts'
 import {
-  isLostRemoteDesktopHost,
+  remoteDesktopLoss,
   isRemoteDesktopSessionAlive as isAlive,
   remoteDesktopRouteCopyKey,
   remoteDesktopSessionKey,
@@ -62,7 +62,8 @@ import {
   requestRemoteDesktop,
   subscribeRemoteDesktop,
 } from '@renderer/features/remote-desktop/remote-desktop-client'
-import { waitForRemoteDesktopReturn } from './remote-desktop-return'
+import { remoteDesktopStop, waitForRemoteDesktopReturn } from './remote-desktop-return'
+import { useWebHostStore } from './web-host'
 import { togglePrivacy, updatePrivacy } from './remote-desktop-privacy'
 import {
   createEmptySnapshot,
@@ -332,17 +333,13 @@ function lastConnectionPatch(
 }
 
 function clearPing(entry: ManagedSession): void {
-  if (entry.pingTimer !== null) {
-    clearInterval(entry.pingTimer)
-    entry.pingTimer = null
-  }
+  if (entry.pingTimer !== null) clearInterval(entry.pingTimer)
+  entry.pingTimer = null
 }
 
 function clearConnectTimer(entry: ManagedSession): void {
-  if (entry.connectTimer !== null) {
-    clearTimeout(entry.connectTimer)
-    entry.connectTimer = null
-  }
+  if (entry.connectTimer !== null) clearTimeout(entry.connectTimer)
+  entry.connectTimer = null
 }
 
 function clearPictureRetry(entry: ManagedSession): void {
@@ -889,9 +886,9 @@ function comeBack(entry: ManagedSession): void {
     hostStats: null,
     capabilities: [],
   })
-  entry.cancelReturn = waitForRemoteDesktopReturn(entry.hostId, entry.comeback.nextWait(), () =>
-    startConnection(entry, { automatic: true }),
-  )
+  const reopen = () => startConnection(entry, { automatic: true })
+  const now = transport.monotonicMs()
+  entry.cancelReturn = waitForRemoteDesktopReturn(entry.hostId, entry.comeback, now, reopen)
 }
 
 /** A connection that brought no picture: the next try for one that broke, else the reason. */
@@ -992,6 +989,7 @@ function startConnection(
     takeOver?: boolean
   },
 ): void {
+  if (entry.hostId === null && remoteDesktopStop(null)) return forgetRemoteDesktopHost(null)
   // Reopening keeps the session's own mode, so a view-only session never regains input by itself.
   const requestedMode: RemoteDesktopMode = options?.initialMode ?? entry.snapshot.mode
   const lastFrameDataUrl = thumbnail(entry)
@@ -1637,7 +1635,7 @@ export function recordRemoteDesktopConnectError(
 }
 
 /** Drops all in-memory session state (including last frame thumbnail) for an unpaired or lost host. */
-export function forgetRemoteDesktopHost(hostId: string): void {
+export function forgetRemoteDesktopHost(hostId: string | null): void {
   const key = remoteDesktopSessionKey(hostId)
   const entry = managed.get(key)
   if (!entry) return
@@ -1658,11 +1656,16 @@ export function forgetRemoteDesktopHost(hostId: string): void {
   })
 }
 
+// The web page's own host is never in the paired host list.
+useWebHostStore.subscribe(({ host }) => {
+  if (host?.connection.state === 'stopped') forgetRemoteDesktopHost(null)
+})
+
 /** Purges in-memory sessions and cached last-frame thumbnails for removed or lost paired hosts. */
 export function pruneRemoteDesktopSessions(
   hosts: readonly { id: string; connection: HostConnection }[],
 ): void {
-  const kept = new Set(hosts.filter((h) => !isLostRemoteDesktopHost(h.connection)).map((h) => h.id))
+  const kept = new Set(hosts.filter((h) => !remoteDesktopLoss(h.connection)).map((h) => h.id))
   useScreenWindowsStore.getState().pruneWindows?.(kept)
   const selfKey = remoteDesktopSessionKey(null)
   for (const key of [...managed.keys()]) {

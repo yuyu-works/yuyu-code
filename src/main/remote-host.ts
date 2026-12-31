@@ -79,6 +79,7 @@ import {
   type HostPairingState,
   type HostRelayRoute,
   type HostStatus,
+  type HostsStatus,
   type SshAddress,
   type SshManageAction,
   type SshManageResult,
@@ -561,9 +562,17 @@ export class RemoteHost {
     return { hosts: hosts ?? [], knownHosts: hosts === null ? null : this.knownHosts }
   }
 
-  /** How many known hosts belong to another account than the one signed in to now. */
-  get otherAccountHosts(): number {
-    return this.hostList?.filter(folded).length ?? 0
+  /** Identify a change of account only for computers visible in the preceding list. */
+  listStatus(
+    previous?: ReadonlyMap<string, string> | null,
+  ): Pick<HostsStatus, 'hosts' | 'otherAccount' | 'newlyFolded'> {
+    const hidden = this.knownHosts.filter(folded)
+    const newlyFolded = hidden.filter((h) => previous?.has(h.id)).map((h) => h.id)
+    return {
+      hosts: this.hosts,
+      otherAccount: hidden.length,
+      ...(newlyFolded.length ? { newlyFolded } : {}),
+    }
   }
 
   /** Latest client-side relay selection snapshot from the remote host, retained while idle. */

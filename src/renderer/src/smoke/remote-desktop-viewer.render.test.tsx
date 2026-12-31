@@ -2,11 +2,13 @@ import { readFileSync } from 'node:fs'
 import { PictureInPictureExitIcon } from '@hugeicons/core-free-icons'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import type { RemoteDesktopViewerInbound } from '@shared/remote-desktop'
 import { parseHostStatus, type HostConnection } from '@shared/remote/hosts'
 import { useFleetUpdatesStore } from '@renderer/stores/fleet-updates'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { reduceWebHost, useWebHostStore } from '@renderer/stores/web-host'
 import { RemoteDesktopPage } from '@renderer/features/remote-desktop/remote-desktop-page'
+import { useRemoteDesktopAvailability } from '@renderer/features/remote-desktop/remote-desktop-availability'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import {
   RemoteDesktopViewer,
@@ -197,6 +199,68 @@ function link(connection: HostConnection) {
   act(() => useHostsStore.setState({ status: { ...status, hosts } }))
 }
 
+it.each([
+  ['removed', 'Studio 移除了这台电脑'],
+  ['other_account', 'Studio 属于另一个账号'],
+  ['folded', 'Studio 属于另一个账号'],
+  ['missing', '这台电脑的列表里已经没有 Studio 了。'],
+] as const)('keeps the reason after a paired screen is lost (%s)', (reason, message) => {
+  function Availability() {
+    useRemoteDesktopAvailability()
+    return null
+  }
+  applyLanguage('zh-CN')
+  vi.mocked(sessions.attachRemoteDesktopViewer).mockRestore()
+  vi.mocked(sessions.detachRemoteDesktopViewer).mockRestore()
+  let emit: (event: RemoteDesktopViewerInbound) => void
+  const open = vi.fn(() => ({
+    send: vi.fn(),
+    close: vi.fn(),
+    onMessage(listener: typeof emit) {
+      emit = listener
+      return () => {}
+    },
+  }))
+  sessions.resetRemoteDesktopSessionsForTest({
+    openBinaryViewer: open,
+    request: vi.fn().mockResolvedValue({}),
+    subscribe: () => () => {},
+    supportsWebCodecs: () => false,
+  })
+  const status = useHostsStore.getState().status!
+  const show = (update: Partial<typeof status>) =>
+    act(() => useHostsStore.setState({ status: { ...status, ...update } }))
+  const mounted = render(
+    <TooltipProvider>
+      <Availability />
+      <RemoteDesktopPage hostId="studio" hostName="Studio" />
+    </TooltipProvider>,
+  )
+  try {
+    act(() => emit({ type: 'phase', phase: 'live', routeKind: 'p2p', viewerId: 'rd_1' }))
+    link({ state: 'offline' })
+    act(() => emit({ type: 'closed', transportDropped: true, routeKind: 'p2p' }))
+    show({ hosts: null })
+    expect(store.getState().byKey[key]?.phase).toBe('reconnecting')
+    show({ hosts: [], hostsReadFailed: true })
+    expect(store.getState().byKey[key]?.phase).toBe('reconnecting')
+    show({})
+    if (reason === 'missing' || reason === 'folded') {
+      show({ hosts: [], otherAccount: 1, newlyFolded: reason === 'folded' ? ['studio'] : [] })
+    } else {
+      link({ state: 'stopped', reason })
+    }
+    expect(screen.getByText(message)).toBeTruthy()
+    expect(store.getState().byKey[key]).toBeUndefined()
+    show({})
+    expect(screen.getByText(message)).toBeTruthy()
+    expect(open).toHaveBeenCalledOnce()
+  } finally {
+    mounted.unmount()
+    sessions.resetRemoteDesktopSessionsForTest()
+  }
+})
+
 it('explains a missing link, prioritizes stopping over an update and clears on recovery', () => {
   applyLanguage('zh-CN')
   waitingPage('studio')
@@ -243,17 +307,34 @@ it.each([null, 'data:image/jpeg;base64,AA=='])(
   },
 )
 
+const home = {
+  id: 'home',
+  name: 'Home',
+  platform: null,
+  version: null,
+  address: null,
+  connection: { state: 'online', peer: true } as const,
+  lastOnlineAt: null,
+  device: { id: null, name: 'Here' },
+}
+it('keeps the web home viewer closed after its account changes', () => {
+  applyLanguage('zh-CN')
+  useWebHostStore.setState({ host: home })
+  waitingPage(null)
+  const stopped = reduceWebHost(
+    home,
+    { kind: 'stopped', reason: 'other_account' },
+    Date.UTC(2027, 0, 1),
+    { relay: 'relay' },
+  )
+  act(() => useWebHostStore.setState({ host: stopped }))
+  expect(screen.getByText('Home 属于另一个账号')).toBeTruthy()
+  act(() => useWebHostStore.setState({ host: home }))
+  expect(screen.getByText('Home 属于另一个账号')).toBeTruthy()
+  expect(sessions.attachRemoteDesktopViewer).toHaveBeenCalledOnce()
+})
+
 it('keeps a web home computer’s stopping notice through failed dials', () => {
-  const home = {
-    id: 'home',
-    name: 'Home',
-    platform: null,
-    version: null,
-    address: null,
-    connection: { state: 'online', peer: true } as const,
-    lastOnlineAt: null,
-    device: { id: null, name: 'Here' },
-  }
   const stopped = reduceWebHost(
     home,
     { kind: 'reconnecting', reason: 'stopping', kept: false },

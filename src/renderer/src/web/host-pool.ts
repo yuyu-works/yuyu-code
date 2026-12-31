@@ -476,7 +476,8 @@ export class HostPool {
         // While the host keeps the session nothing is lost yet, and its requests wait in the link:
         // it shows as offline only once a try fails.
         if (state.kept) {
-          if (entry.connection.state === 'online') this.set(entry, { state: 'connecting' })
+          if (state.reason) this.set(entry, offlineConnection(entry.connection, state.reason))
+          else if (entry.connection.state === 'online') this.set(entry, { state: 'connecting' })
           return
         }
         return this.close(entry, offlineConnection(entry.connection, state.reason))

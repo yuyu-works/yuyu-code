@@ -3914,17 +3914,18 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
         })
       })
 
+      const home = {
+        id: 'home',
+        name: 'Home',
+        platform: null,
+        version: null,
+        address: null,
+        connection: online,
+        lastOnlineAt: null,
+        device: { id: null, name: 'Here' },
+      }
+
       it('wakes the web home screen only on its own link returning', async () => {
-        const home = {
-          id: 'home',
-          name: 'Home',
-          platform: null,
-          version: null,
-          address: null,
-          connection: online,
-          lastOnlineAt: null,
-          device: { id: null, name: 'Here' },
-        }
         useWebHostStore.setState({ host: home })
         const t = watch(null)
         t.live('p2p')
@@ -3941,18 +3942,87 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
         expect(t.opens).toHaveLength(3)
       })
 
-      it('keeps the next delay after an early try and ignores repeated online reports', async () => {
+      it.each([
+        ['waiting', 'other_account'],
+        ['opening', 'removed'],
+        ['live', 'update_host'],
+        ['opening', 'update_client'],
+      ] as const)('ends the web home viewer while %s on %s', async (phase, reason) => {
+        useWebHostStore.setState({ host: home })
+        const t = watch(null)
+        t.ready()
+        t.live('p2p')
+        await t.picture()
+        useWebHostStore.setState({ host: { ...home, connection: offline } })
+        if (phase !== 'live') {
+          t.drop('p2p')
+          await t.pass(0)
+          expect(t.opens).toHaveLength(2)
+          if (phase === 'waiting') fail(t)
+        }
+        const count = t.opens.length
+        useWebHostStore.setState({ host: { ...home, connection: { state: 'stopped', reason } } })
+        expect(t.last().isClosed()).toBe(true)
+        expect(t.session()).toBeUndefined()
+        expect(vi.getTimerCount()).toBe(0)
+        t.drop('p2p')
+        setRemoteDesktopDocumentHidden(null, false)
+        useWebHostStore.setState({ host: { ...home, connection: offline } })
+        useWebHostStore.setState({ host: home })
+        await t.pass(301_000)
+        expect(t.opens).toHaveLength(count)
+      })
+
+      it('does not open the web home screen after its link already stopped', () => {
+        useWebHostStore.setState({
+          host: { ...home, connection: { state: 'stopped', reason: 'other_account' } },
+        })
+        const t = watch(null)
+        expect(t.opens).toHaveLength(0)
+        expect(t.session()).toBeUndefined()
+        expect(vi.getTimerCount()).toBe(0)
+      })
+
+      it('keeps the original deadline when an early return fails', async () => {
         const t = watch()
         t.live('p2p')
         report(offline)
         t.drop('p2p')
         await t.pass(0)
         fail(t)
+        await t.pass(1_000)
+        fail(t)
+        await t.pass(1_800)
         report(online)
-        expect(t.opens).toHaveLength(3)
+        expect(t.opens).toHaveLength(4)
+        await t.pass(100)
         fail(t)
         report({ ...online, rtt: 9 })
-        await t.pass(1999)
+        await t.pass(99)
+        expect(t.opens).toHaveLength(4)
+        await t.pass(1)
+        expect(t.opens).toHaveLength(5)
+        fail(t)
+        await t.pass(3_999)
+        expect(t.opens).toHaveLength(5)
+        await t.pass(1)
+        expect(t.opens).toHaveLength(6)
+      })
+
+      it('counts an early opening still in progress at the deadline only once', async () => {
+        const t = watch()
+        t.live('p2p')
+        report(offline)
+        t.drop('p2p')
+        await t.pass(0)
+        fail(t)
+        await t.pass(900)
+        report(online)
+        const opening = t.last()
+        await t.pass(100)
+        expect(t.opens.filter((o) => !o.isClosed())).toEqual([opening])
+        fail(t)
+        await t.pass(1_999)
         expect(t.opens).toHaveLength(3)
         await t.pass(1)
         expect(t.opens).toHaveLength(4)

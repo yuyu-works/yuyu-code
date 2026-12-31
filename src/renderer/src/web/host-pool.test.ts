@@ -184,6 +184,30 @@ describe('the other computers of a page', () => {
     expect(heard).toHaveLength(1)
   })
 
+  it('shows a stop during a kept handshake without ending the session', async () => {
+    const { pool, link, heard } = await open()
+    const connection = async () => (await pool.api.status()).hosts![0]!.connection
+    const retry = (reason: 'stopping' | 'unavailable' | null) => {
+      const state = { kind: 'reconnecting', kept: true, reason }
+      link.become(state)
+    }
+    link.become(connected(studio))
+    retry(null)
+    link.options.retryDelay(1)
+    retry('stopping')
+    link.options.retryDelay(2)
+    expect(await connection()).toEqual({ state: 'offline', closing: 'stopping' })
+    retry(null)
+    link.options.retryDelay(3)
+    expect(await connection()).toEqual({ state: 'offline', closing: 'stopping' })
+    retry('unavailable')
+    expect(await connection()).toEqual({ state: 'offline' })
+    retry('stopping')
+    link.become(connected(studio))
+    expect(await connection()).not.toHaveProperty('closing')
+    expect(heard).toEqual([[STUDIO, { kind: 'open' }]])
+  })
+
   it('forgets a computer that removed this browser', async () => {
     const { link, forgotten } = await open()
     link.become(connected(studio))

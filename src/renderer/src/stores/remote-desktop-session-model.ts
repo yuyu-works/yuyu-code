@@ -129,12 +129,14 @@ export function isRemoteDesktopSessionAlive(phase: RemoteDesktopSessionPhase): b
   )
 }
 
-export function isLostRemoteDesktopHost(connection: HostConnection): boolean {
-  if (connection.state === 'stopped') return true
-  return (
+export function remoteDesktopLoss(connection: HostConnection) {
+  if (connection.state === 'stopped') return connection.reason
+  if (
     connection.state === 'offline' &&
     (connection.relay === 'wrong_account' || connection.relay === 'signed_out')
   )
+    return connection.relay
+  return null
 }
 
 export type RemoteDesktopRouteCopyKey =
