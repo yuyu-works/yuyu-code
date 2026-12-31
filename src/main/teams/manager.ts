@@ -3472,7 +3472,11 @@ export class TeamManager {
     const deviceRows = [...state.devices.entries()]
     const memberIds = new Set([
       ...[...state.members.keys()].map(uuidOf),
-      ...(rows ?? last?.members ?? []).map((m) => m.accountId),
+      // Managers also receive historical rows. They must not bring a former
+      // member back into the roster as a person waiting for a device.
+      ...(rows ?? last?.members ?? [])
+        .filter((m) => m.status !== 'removed')
+        .map((m) => m.accountId),
     ])
     const members = [...memberIds].map((accountId): TeamMemberRecord => {
       const hex = bytesToHex(uuidToBytes(accountId))

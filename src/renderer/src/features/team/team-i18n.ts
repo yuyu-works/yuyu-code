@@ -77,6 +77,7 @@ export function useTeamText(hosted = false): {
 export function formatTeamError(
   t: TeamWorkspaceTranslate,
   code: TeamErrorCode | undefined,
+  limit?: number,
 ): string {
   switch (code) {
     case 'keyring_unavailable':
@@ -148,7 +149,9 @@ export function formatTeamError(
     case 'storage_full':
       return t('teamWorkspace.errors.storage_full')
     case 'team_limit':
-      return t('teamWorkspace.errors.team_limit')
+      return limit === undefined
+        ? t('teamWorkspace.errors.team_limit')
+        : t('teamWorkspace.errors.teamLimitKnown', { limit })
     case 'project_limit':
       return t('teamWorkspace.errors.project_limit')
     case 'new_owner_limit':

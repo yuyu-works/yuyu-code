@@ -223,7 +223,7 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
         setError(
           !res.ok && res.code === 'network'
             ? t('teamWorkspace.create.retryCreate')
-            : formatTeamError(t, res.ok ? 'service' : res.code),
+            : formatTeamError(t, res.ok ? 'service' : res.code, res.ok ? undefined : res.limit),
         )
         return
       }
