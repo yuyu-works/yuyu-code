@@ -11,6 +11,7 @@ import {
   followUsageHosts,
   loadUsagePage,
   setUsageView,
+  usageChanged,
   useUsageStore,
   type UsagePage as PageData,
 } from '@renderer/stores/usage'
@@ -106,15 +107,19 @@ it('enables export only when every selected computer has answered for the range'
   }
 })
 
-function studio(state: 'online' | 'offline' | 'connecting') {
+function studio(state: 'online' | 'offline' | 'connecting' | 'removed') {
   const status = useHostsStore.getState().status!
   const host = status.hosts!.find((h) => h.id === 'studio')!
   const connection: typeof host.connection =
-    state === 'online' ? { state, peer: true as const } : { state }
+    state === 'online'
+      ? { state, peer: true as const }
+      : state === 'removed'
+        ? { state: 'stopped', reason: state }
+        : { state }
   useHostsStore.setState({ status: { ...status, hosts: [{ ...host, connection }] } })
 }
 
-it.each(['offline', 'tile', 'both', 'body'])(
+it.each(['offline', 'mixed', 'tile', 'both', 'body'])(
   'keeps one warning beside the cards and retries only missing reads (%s)',
   async (scenario) => {
     seedStores()
@@ -125,6 +130,9 @@ it.each(['offline', 'tile', 'both', 'body'])(
     const { filters, page } = reading()
     filters.project = '/work'
     const calls: string[] = []
+    const body = Promise.withResolvers<void>()
+    let slow = false
+    let localBusy = false
     let failTile = scenario === 'tile' || scenario === 'both'
     let failBody = scenario === 'body' || scenario === 'both'
     const original = host.hostAt
@@ -133,12 +141,14 @@ it.each(['offline', 'tile', 'both', 'body'])(
       const { project, dayStarts: starts } = params as HostParams<'usage.summary'>
       const tile = !project && starts.length === 31
       calls.push((id ?? 'local') + (tile ? '/tile' : '/body'))
-      if (id && (tile ? failTile : failBody)) return Promise.reject(new Error('busy'))
-      const input = id ? (scenario === 'offline' ? 71 : 89) : 10
-      return Promise.resolve({
+      if ((!id && localBusy && tile) || (id && (tile ? failTile : failBody)))
+        return Promise.reject(new Error('busy'))
+      const wait = id && !tile && slow
+      const input = id ? (scenario === 'offline' || scenario === 'mixed' || wait ? 71 : 89) : 10
+      return (wait ? body.promise : Promise.resolve()).then(() => ({
         ...page.summary,
         days: [{ ...page.summary.days[0]!, day: starts.indexOf(page.today), input }],
-      })
+      }))
     }) as typeof host.hostAt)
     useUsageStore.setState({ ...useUsageStore.getInitialState(), view: 'usage', filters }, true)
     const stop = followUsageHosts()
@@ -151,16 +161,32 @@ it.each(['offline', 'tile', 'both', 'body'])(
       const warning = () => {
         expect(missing()).toHaveLength(1)
         expect(missing()[0]?.textContent).toContain('Studio')
-        return missing()[0]!.querySelector('button')!
+        return missing()[0]!.querySelector('button')
       }
-      if (scenario === 'offline') {
+      if (scenario === 'offline' || scenario === 'mixed') {
         expect(number()).toBe('81')
         act(() => studio('offline'))
         await settle()
+        if (scenario === 'mixed') {
+          localBusy = true
+          await act(async () => {
+            usageChanged(null)
+            await loadUsagePage()
+          })
+          await settle()
+          expect(useUsageStore.getState().tileMissing).toEqual([null, 'studio'])
+          calls.length = 0
+          localBusy = false
+          fireEvent.click(missing()[0]!.querySelector('button')!)
+          await settle()
+          expect(calls).toEqual(['local/tile'])
+          expect(warning()).toBeNull()
+          return
+        }
         const tabs = container.querySelectorAll('.k-u-tiles [role="tab"]')
         for (const i of [1, 0, 1]) {
           expect(number()).toBe('81')
-          expect(warning().disabled).toBe(false)
+          expect(warning()).toBeNull()
           fireEvent.click(tabs[i]!)
           await settle()
         }
@@ -169,13 +195,37 @@ it.each(['offline', 'tile', 'both', 'body'])(
         expect(missing()).toHaveLength(0)
         fireEvent.click(tabs[0]!)
         expect(missing()).toHaveLength(0)
+        const computer = () =>
+          container.querySelector(`button[aria-label^="${i18n.t('usage:page.computer')}"]`)
+        expect(computer()).not.toBeNull()
+        act(() => studio('removed'))
+        await settle()
+        expect(number()).toBe('10')
+        expect(computer()).toBeNull()
         return
       }
       expect(number()).toBe(failTile ? '10' : '99')
       calls.length = 0
       failTile = false
       failBody = scenario !== 'body'
-      const retry = warning()
+      const retry = warning()!
+      if (scenario === 'body') {
+        slow = true
+        fireEvent.click(retry)
+        fireEvent.click(retry)
+        expect(calls).toEqual(['studio/body'])
+        act(() => usageChanged('studio'))
+        slow = false
+        body.resolve()
+        await settle()
+        expect(calls.filter((c) => c === 'studio/body')).toHaveLength(2)
+        expect(number()).toBe('99')
+        expect(useUsageStore.getState().page?.byHost.summaries.get('studio')?.days[0]?.input).toBe(
+          89,
+        )
+        expect(missing()).toHaveLength(0)
+        return
+      }
       fireEvent.click(retry)
       if (scenario === 'tile') fireEvent.click(retry)
       await settle()
@@ -186,7 +236,7 @@ it.each(['offline', 'tile', 'both', 'body'])(
       if (scenario === 'both') {
         failBody = false
         calls.length = 0
-        fireEvent.click(warning())
+        fireEvent.click(warning()!)
         await settle()
         expect(calls).toEqual(['studio/body'])
       }
@@ -261,7 +311,7 @@ it.each(['missing', 'failed', 'complete'])(
         result === 'complete',
       )
       if (result === 'complete') return
-      expect(container.textContent).toContain(i18n.t('usage:error.retry'))
+      expect(container.textContent?.includes(i18n.t('usage:error.retry'))).toBe(result === 'failed')
       if (result === 'failed') expect(container.textContent).toContain(i18n.t('usage:error.title'))
       else expect(container.querySelector('.k-u-missing')?.textContent).toContain('Studio')
       expect(container.querySelector('.k-u-tile__num > span')?.textContent).toBe('—')

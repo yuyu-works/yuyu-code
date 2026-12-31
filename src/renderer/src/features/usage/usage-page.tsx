@@ -87,6 +87,7 @@ import { useOverlayPresence } from '@renderer/stores/overlays'
 import { openReport } from '@renderer/stores/report'
 import {
   loadUsagePage,
+  pairedForUsage,
   setUsageFilters,
   setUsageHostFilter,
   setUsageUi,
@@ -106,7 +107,7 @@ import {
 } from '@renderer/stores/usage'
 import { chooseUsageCurrency, useUsageCurrency } from '@renderer/stores/usage-currency'
 import { returnedTo, THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
-import { useHostName, useNamesHosts } from '@renderer/stores/window-host'
+import { useHostName } from '@renderer/stores/window-host'
 import { Activity } from './activity'
 import { BreakdownCard } from './breakdown'
 import type { UsageExportFormat } from './export'
@@ -918,11 +919,10 @@ function PickerTrigger({
 /** Computer picker scoped to the Usage page; both tiles and both views follow it. */
 function ComputerPicker() {
   const { t } = useTranslation('usage')
-  const names = useNamesHosts()
-  const hosts = useOtherHosts()
+  const hosts = useOtherHosts().filter(pairedForUsage)
   const filter = useUsageStore((s) => s.hostFilter)
   const hostName = useHostName()
-  if (!names) return null
+  if (!hosts.length) return null
   const value =
     chosenHost(
       filter,

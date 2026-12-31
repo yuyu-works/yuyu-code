@@ -7,7 +7,8 @@ import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/ui/button'
 import { Notice } from '@renderer/features/routines/kit'
-import { retryUsageTile, retryUsageBody, useUsageStore } from '@renderer/stores/usage'
+import { useHostsStore } from '@renderer/stores/hosts'
+import { reachable, retryUsageTile, retryUsageBody, useUsageStore } from '@renderer/stores/usage'
 import { useHostName } from '@renderer/stores/window-host'
 
 interface Props {
@@ -19,13 +20,14 @@ interface Props {
 export function MissingHosts({ missing, unread, retry: target = 'body' }: Props) {
   const { t, i18n } = useTranslation('usage')
   const hostName = useHostName()
+  const canRetry = useHostsStore(() => missing.some(reachable))
   const loading = useUsageStore((s) => s.loading)
   const names = useMemo(
     () => new Intl.ListFormat(i18n.language, { type: 'conjunction' }).format(missing.map(hostName)),
     [i18n.language, missing, hostName],
   )
   if (missing.length === 0) return null
-  const retry = (
+  const retry = canRetry && (
     <Button
       size={unread ? 'md' : 'sm'}
       variant="secondary"
