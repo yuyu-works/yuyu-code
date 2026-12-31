@@ -113,7 +113,9 @@ import {
   BotChannelConfigPatch,
   BotChannelTestResult,
   BotChannelView,
+  botChatById,
   botChatForSessionId,
+  isBotChatOutsideGroup,
   BotChatPageCursor,
   BotChatsLoadOutcome,
   BotChatsOrder,
@@ -2895,7 +2897,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const request = ++this.listReadSequence;
     const generation = this.hostConnectionGeneration(id);
     this.homeListRequests.set(key, request);
-    if (!this.homeListReads[key] || this.homeListReads[key] === 'failed') {
+    if (!this.homeListReads[key] || this.homeListReads[key] === 'failed' ||
+      (list === 'bots' && this.homeListReads[key] === 'unsupported')) {
       this.homeListReads = recordSet(this.homeListReads, key, 'reading');
     }
     return (state: HomeListState): void => {
@@ -8731,6 +8734,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return client !== undefined && this.botListGeneration.get(client) === this.hostConnectionGeneration(hostId);
   }
 
+  private currentBotConnection(id: string, client: HostSessions, generation: number): boolean {
+    return this.clients.get(id) === client && this.hostOnline(id) && generation === this.hostConnectionGeneration(id);
+  }
+
   async refreshBots(hostId?: string): Promise<void> {
     const targetIds: string[] = hostId !== undefined
       ? [hostId]
@@ -8741,17 +8748,18 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       await Promise.all([
         (async (): Promise<void> => {
           const report = this.trackHomeList(id, client, 'bots');
+          const generation = this.hostConnectionGeneration(id);
           try {
             const owner = this.cardOwner?.();
             const askedAt = this.botChatsOrder.taken;
             const request = ++this.listReadSequence;
-            const generation = this.hostConnectionGeneration(id);
             const update = await client.call(client.wire.listBots());
+            if (!this.currentBotConnection(id, client, generation)) return;
             report(update.botList === undefined ? 'failed' : 'ready');
-            if (this.clients.get(id) !== client || update.botList === undefined ||
-              request < (this.lastBotList.get(client) ?? 0)) return;
-            this.lastBotList.set(client, request);
-            this.botListGeneration.set(client, generation);
+            if (update.botList === undefined || request < (this.lastBotList.get(client) ?? 0)) return;
+            const active = this.activeSessionId;
+            const resumeHeld = active !== null && active.startsWith(id + '/') &&
+              this.activeDraft.held.length > 0 && this.groupPermissionsPending(active);
             const list = update.botList;
             if (hostBotsShowOrigamiSupport(list.bots)) {
               this.clearLegacyBotAvatarHost(id);
@@ -8761,6 +8769,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
               this.normalizeVisibleBot(this.botChatsOrder.listed(b, askedAt)));
             this.botAvatarCache.onBotsListed(id, prevHostBots, normalizedBots);
             this.bots = sortBotsHomeOrder(this.bots.filter((b: BotView): boolean => b.hostId !== id).concat(normalizedBots));
+            this.lastBotList.set(client, request);
+            this.botListGeneration.set(client, generation);
             if (owner === this.cardOwner?.()) this.onCardBots?.(id);
             this.botChatsOrder.keepOnly(this.bots);
             this.botRequests = this.botRequests.filter((r: BotRequest): boolean => r.hostId !== id)
@@ -8800,8 +8810,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
             this.saveListsToCache(id);
             this.settleBotOrder(id);
             this.markListRead(id, 'bots');
+            if (active !== null && resumeHeld) this.scheduleHeld(active, 0);
             void this.loadBotAvatars(id, normalizedBots.map((b: BotView): string => b.id));
           } catch (error) {
+            if (!this.currentBotConnection(id, client, generation)) return;
             report(this.isMethodUnavailable(error as Error) ? 'unsupported' : 'failed');
             if (!this.isMethodUnavailable(error as Error)) {
               console.warn('bots.list failed:', (error as Error).message);
@@ -9118,11 +9130,12 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     refs: ContentRefItem[] = [],
   ): Promise<BotSendMainResult> {
     const client = this.requireBotClient(hostId);
+    const generation = this.hostConnectionGeneration(hostId);
     const res = await client.call(
       client.wire.sendBotMain(botId, textValue, undefined, undefined, attachments, refs, start),
     );
     if (res.botSendMain === undefined) throw new Error('Missing sendMain response');
-    this.upsertBot(res.botSendMain.bot);
+    if (this.currentBotConnection(hostId, client, generation)) this.upsertBot(res.botSendMain.bot);
     return res.botSendMain;
   }
 
@@ -9752,9 +9765,15 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     requestId?: string,
   ): Promise<BotSendMainResult> {
     const client = this.requireBotClient(hostId);
+    const generation = this.hostConnectionGeneration(hostId);
+    if (!this.hasCurrentBotList(hostId)) {
+      const bot = this.botById(hostId, botId);
+      const chat = bot === undefined ? undefined : botChatById(bot, chatId);
+      if (!chat || isBotChatOutsideGroup(chat)) throw new HostRequestNotStarted('offline');
+    }
     const res = await client.call(client.wire.sendBotChat(botId, chatId, textValue, attachments, start, refs, requestId));
     if (res.botSendMain === undefined) throw new HostResponseError('invalid_message');
-    this.upsertBot(res.botSendMain.bot);
+    if (this.currentBotConnection(hostId, client, generation)) this.upsertBot(res.botSendMain.bot);
     return res.botSendMain;
   }
 
@@ -12291,7 +12310,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         requestId?: string,
       ): Promise<void> => {
         const target = this.target(sessionId);
-        if (target === undefined) throw new Error('offline');
+        if (target === undefined || this.groupPermissionsPending(sessionId)) throw new Error('offline');
         const slash = sessionId.indexOf('/');
         const hostId = this.findSession(sessionId)?.hostId ?? (slash > 0 ? sessionId.substring(0, slash) : '');
         const resolvedProvider = hostId.length > 0
@@ -12321,6 +12340,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
           [switchTo.agentId, text, JSON.stringify(opts), String(switchTo.summarize === true),
             JSON.stringify(attachments), JSON.stringify(refs), JSON.stringify(resolvedProvider ?? null)],
           async (reqId: string): Promise<void> => {
+            if (this.groupPermissionsPending(sessionId)) throw new Error('offline');
             await target.client.call(
               target.client.wire.switchSessionAgent(
                 target.id,
@@ -12345,7 +12365,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         requestId?: string,
       ): Promise<string | null> => {
         const target = this.target(sessionId);
-        if (target === undefined) throw new Error('offline');
+        if (target === undefined || this.groupPermissionsPending(sessionId)) throw new Error('offline');
         const slash = sessionId.indexOf('/');
         const hostId = this.findSession(sessionId)?.hostId ?? (slash > 0 ? sessionId.substring(0, slash) : '');
         if (requestId !== undefined) {
@@ -12360,6 +12380,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
           target.id,
           [text, JSON.stringify(attachments), JSON.stringify(refs)],
           async (reqId: string): Promise<string | null> => {
+            if (this.groupPermissionsPending(sessionId)) throw new Error('offline');
             const update = await target.client.call(
               target.client.wire.queueText(target.id, text, attachments, refs, reqId),
             );
@@ -13370,9 +13391,20 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return host?.signal ?? (host !== undefined && host.connection !== 'offline' ? 'connected' : 'offline');
   }
 
+  private groupPermissionsPending(id: string, session: SessionSummary | undefined = this.findSession(id)): boolean {
+    if (!session || session.origin !== 'bot_main' || !this.hostOnline(session.hostId) ||
+      this.hasCurrentBotList(session.hostId)) return false;
+    const raw = rawSessionIdOf(id, session.hostId);
+    const botId = session.bot?.botId;
+    const bot = botId ? this.botById(session.hostId, botId) : this.bots.find((item: BotView): boolean =>
+      item.hostId === session.hostId && botChatForSessionId(item, raw) !== undefined);
+    const chat = bot ? botChatForSessionId(bot, raw) : undefined;
+    return chat !== undefined && isBotChatOutsideGroup(chat);
+  }
+
   private canSendBase(id: string): boolean {
     const session = this.findSession(id);
-    if (session === undefined) return false;
+    if (session === undefined || this.groupPermissionsPending(id, session)) return false;
     const thread = this.getThread(id);
     if (session.origin === 'subagent' || thread.origin === 'subagent') return false;
     if (thread.heldOutside || thread.status === 'starting' || thread.status === 'auth_required') return false;
@@ -13396,6 +13428,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   async setConfig(id: string, optionId: string, value: string | boolean): Promise<void> {
     const thread = this.getThread(id);
     const option = thread.config?.find((item: SessionConfig): boolean => item.id === optionId);
+    if (option?.category === 'mode' && this.groupPermissionsPending(id)) return;
     const cancellingPending = option !== undefined && option.pending !== undefined &&
       option.pending.wait !== 'restarting' && value === option.value;
     if (option === undefined || (option.idleOnly === true && this.running(id) && !cancellingPending)) return;
@@ -13413,7 +13446,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (!await securityLock.mayChooseFullAccess(fullAccessVerifyPrompt(this.effectiveAppLanguage()))) return;
       const live = this.getThread(id);
       const current = live.config?.find((item: SessionConfig): boolean => item.id === optionId);
-      if (this.activeSessionId !== id || !this.sameSessionConnection(id, connection) || current?.category !== 'mode' ||
+      if (this.activeSessionId !== id || !this.sameSessionConnection(id, connection) || this.groupPermissionsPending(id) ||
+        current?.category !== 'mode' ||
         (this.findSession(id)?.agentId ?? live.agentId) !== agentId ||
         this.configOverrides.get(id)?.get(optionId) !== localPick ||
         current.value !== previous || current.pending?.value !== pending || current.pending?.wait !== wait ||
@@ -13893,6 +13927,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   private async sendNow(id: string, target: LiveSessionTarget, itemId: string, current?: () => boolean): Promise<void> {
+    if (this.groupPermissionsPending(id)) throw new HostRequestNotStarted('offline');
     if (this.queueSends.has(id)) throw new Error('A queued message is already being sent');
     this.queueSends.set(id, itemId);
     if (id === this.activeSessionId) this.queuedSend = itemId;
