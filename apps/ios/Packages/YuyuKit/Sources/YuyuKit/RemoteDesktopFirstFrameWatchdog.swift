@@ -84,6 +84,8 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
   public private(set) var gotPicture = false
   public var needsPicture: Bool { awaitingFrame || !gotPicture }
   public private(set) var coveredUntilPicture = false
+  private var hostLocked = false
+  public var canTimeout: Bool { !missing && (!hostLocked || (unavailable == .displayAsleep && wakeSent)) }
   private(set) var afterSeq: Int?
   private var pendingReply: Int?
   private(set) var hasTarget = false
@@ -208,6 +210,7 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
 
   /// Invalidate decodes without cancelling a pending display selection or a wake.
   public mutating func screenLocked(afterSeq: Int? = nil) {
+    hostLocked = true
     if let afterSeq { self.afterSeq = max(self.afterSeq ?? 0, afterSeq) }
     generation &+= 1
     coveredUntilPicture = true
@@ -227,6 +230,10 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
       lostAtUs = max(0, atUs)
       interrupted()
       return Change(clearPicture: first, releaseInput: first, lostPicture: true)
+    case .screenUnlocked where hostLocked:
+      hostLocked = false
+      guard needsPicture, !missing, unavailable == nil || unavailable == .displayAsleep else { return Change() }
+      fallthrough
     case .displayReady where unavailable != nil:
       endWait()
       if shown == nil { missing = false }
@@ -358,6 +365,7 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
     endWait()
     interrupted()
     afterSeq = nil
+    hostLocked = false
     awaitingFrame = coveredUntilPicture
     hasTarget = false
     missing = false
@@ -533,6 +541,12 @@ public final class RemoteDesktopFirstFrameWatchdog {
 
   public var phase: RemoteDesktopFirstFrameWatchdogState.Phase { state.phase }
   public var isArmed: Bool { state.isArmed }
+
+  /// A resumed display gets its own full deadline, even if Wake already started a timer.
+  public func prepareToArm(for display: RemoteDesktopDisplaySwitch, recovered: Bool = false) -> Bool {
+    if recovered { close() }
+    return display.needsPicture && !display.missing && !isArmed && (display.unavailable == nil || display.wakeSent)
+  }
 
   /// Starts or restarts the first-frame countdown for `(viewerId, generation)`.
   public func arm(

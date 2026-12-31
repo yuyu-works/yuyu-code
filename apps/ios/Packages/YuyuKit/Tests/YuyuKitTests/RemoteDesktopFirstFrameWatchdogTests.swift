@@ -129,6 +129,103 @@ private final class VirtualWatchdogClock: Sendable {
 }
 
 @Suite struct RemoteDesktopFirstFrameWatchdogTests {
+  @MainActor private final class Waiting {
+    let clock = VirtualWatchdogClock()
+    lazy var watch = clock.makeWatchdog()
+    var screen = RemoteDesktopDisplaySwitch()
+    var requests: [Duration] = []
+    var failures: [Duration] = []
+    let rpc: Bool
+
+    init(_ rpc: Bool) { self.rpc = rpc }
+
+    func arm(recovered: Bool = false) {
+      guard watch.prepareToArm(for: screen, recovered: recovered) else { return }
+      watch.arm(
+        viewerId: "viewer", generation: 1, isStillValid: { self.screen.needsPicture },
+        canTimeout: { self.screen.canTimeout },
+        onRequestKeyframe: { self.requests.append(self.clock.now) },
+        onTimeout: { _ in self.failures.append(self.clock.now) })
+    }
+
+    func send(_ code: RemoteDesktopNoticeCode) throws {
+      let json: JSONValue = [
+        "type": .string(rpc ? "remoteDesktop.notice" : "notice"), "viewerId": "viewer",
+        "code": .string(code.rawValue), "message": "",
+      ]
+      let change: RemoteDesktopDisplaySwitch.Change
+      if rpc {
+        change = screen.receive(try RemoteDesktopEvent(json: json), foreground: true)
+      } else {
+        let control = try #require(RemoteDesktopHostToViewerControl(json: json))
+        change = screen.receive(control, foreground: true)
+      }
+      if change.coverPicture || change.clearPicture { watch.close() }
+      if change.armWatchdog { arm(recovered: change.recovered) }
+      if change.requestPicture { requests.append(clock.now) }
+    }
+
+    func wake() {
+      let event = screen.wake(hasControl: true, foreground: true)
+      #expect(event == .key(code: "ShiftLeft", action: .press))
+      arm()
+    }
+  }
+
+  @MainActor @Test(arguments: [false, true], ["unlock", "lateUnlock", "ready"])
+  func recoveryStartsAFullPictureDeadline(rpc: Bool, path: String) async throws {
+    for renders in [false, true] {
+      let wait = Waiting(rpc)
+      let waking = path == "ready"
+      let start: Duration = waking ? .seconds(12) : path == "lateUnlock" ? .seconds(30) : .seconds(10)
+      if path != "unlock" { wait.screen.rendered() }
+      try wait.send(waking ? .displayAsleep : .screenLocked)
+      if waking { wait.wake() }
+      await wait.clock.advance(by: start)
+      #expect(Array(wait.requests.suffix(2)) == [.milliseconds(1500), .seconds(4)])
+      #expect(wait.failures.isEmpty && wait.screen.needsPicture)
+      if !waking { #expect(wait.screen.coveredUntilPicture) }
+      try wait.send(waking ? .displayReady : .screenUnlocked)
+      #expect(wait.requests.last == start && wait.screen.needsPicture)
+      await wait.clock.advance(by: .seconds(4))
+      #expect(Array(wait.requests.suffix(2)) == [start + .milliseconds(1500), start + .seconds(4)])
+      if renders {
+        if !waking { await wait.clock.advance(by: .seconds(2)) }
+        wait.screen.rendered()
+        wait.watch.markFirstFrameReceived()
+        #expect(!wait.screen.coveredUntilPicture)
+      }
+      await wait.clock.advance(by: start + .milliseconds(14999) - wait.clock.now)
+      #expect(wait.failures.isEmpty)
+      await wait.clock.advance(by: .milliseconds(1))
+      #expect(wait.failures == (renders ? [] : [start + .seconds(15)]))
+    }
+  }
+
+  @MainActor @Test(arguments: [false, true])
+  func lockWaitsUnlessWakingAndDoesNotFollowANewViewer(rpc: Bool) async throws {
+    let wait = Waiting(rpc)
+    wait.screen.rendered()
+    try wait.send(.screenLocked)
+    await wait.clock.advance(by: .seconds(30))
+    #expect(wait.failures.isEmpty && wait.screen.needsPicture && wait.screen.coveredUntilPicture)
+    try wait.send(.displayAsleep)
+    wait.wake()
+    await wait.clock.advance(by: .seconds(15))
+    #expect(wait.failures == [.seconds(45)])
+    wait.screen.reset()
+    wait.arm()
+    await wait.clock.advance(by: .seconds(15))
+    #expect(wait.failures == [.seconds(45), .seconds(60)])
+
+    let waking = Waiting(rpc)
+    try waking.send(.displayAsleep)
+    waking.wake()
+    try waking.send(.screenLocked)
+    await waking.clock.advance(by: .seconds(15))
+    #expect(waking.failures == [.seconds(15)])
+  }
+
   @Test @MainActor func switchingAgainRestartsTheFirstPictureDeadline() async {
     let clock = VirtualWatchdogClock()
     let watchdog = clock.makeWatchdog()

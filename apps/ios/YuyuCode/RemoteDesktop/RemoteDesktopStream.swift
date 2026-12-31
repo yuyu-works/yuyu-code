@@ -2255,9 +2255,8 @@ final class RemoteDesktopStream {
     }
   }
 
-  private func scheduleFirstFrameWatchdog(for targetViewerId: String, generation gen: Int) {
-    guard sceneActive, !pausedByScene, displaySwitch.needsPicture, !displaySwitch.missing, !firstFrameWatchdog.isArmed,
-      displaySwitch.unavailable == nil || displaySwitch.wakeSent
+  private func scheduleFirstFrameWatchdog(for targetViewerId: String, generation gen: Int, recovered: Bool = false) {
+    guard sceneActive, !pausedByScene, firstFrameWatchdog.prepareToArm(for: displaySwitch, recovered: recovered)
     else { return }
     firstFrameWatchdog.arm(
       viewerId: targetViewerId,
@@ -2273,7 +2272,7 @@ final class RemoteDesktopStream {
       },
       canTimeout: { [weak self] in
         guard let self else { return false }
-        return self.started && self.sceneActive && !self.pausedByScene
+        return self.started && self.sceneActive && !self.pausedByScene && self.displaySwitch.canTimeout
       },
       onRequestKeyframe: { [weak self] in
         self?.requestKeyframeRecovery()
@@ -2532,7 +2531,7 @@ final class RemoteDesktopStream {
     if let target = update.select, viewerId != nil { return selectDisplay(target, automatic: true) }
     // A display list can arrive before ready supplies the viewer needed to start the clock.
     if update.armWatchdog || readyViewer != nil, let viewerId {
-      scheduleFirstFrameWatchdog(for: viewerId, generation: generation)
+      scheduleFirstFrameWatchdog(for: viewerId, generation: generation, recovered: update.recovered)
     }
     if update.requestPicture || (readyViewer != nil && displaySwitch.coveredUntilPicture) {
       requestKeyframeRecovery()
