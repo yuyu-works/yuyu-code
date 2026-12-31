@@ -68,6 +68,9 @@ class RemoteDesktopInputPolicyTest {
             picture: Boolean = true,
         ) = drawsPointer(picture, mode, control, keys, hostShowsPointer = host, pointerInPicture = inPicture)
         assertTrue(drawn(TRACKPAD, keys = false, host = false, inPicture = true))
+        assertFalse(drawn(TRACKPAD, keys = false, host = true, inPicture = true), "the picture already shows a visible pointer")
+        assertFalse(drawn(TRACKPAD, keys = true, host = true, inPicture = true), "mouse keys do not overlay a visible host pointer")
+        assertTrue(drawn(TRACKPAD, keys = false, host = true, inPicture = false))
         assertTrue(drawn(DIRECT, host = false))
         assertFalse(drawn(DIRECT, keys = false))
         assertFalse(drawn(DIRECT, inPicture = true), "the picture shows it already")

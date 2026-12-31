@@ -975,6 +975,7 @@ internal class RemoteDesktopSessionController(
                 capabilities = emptyList(),
                 privacy = if (automatic) cur.privacy else cur.privacy.end(),
                 sharesClipboard = false,
+                cursorVisible = true,
                 cursorIncluded = true,
             )
         }

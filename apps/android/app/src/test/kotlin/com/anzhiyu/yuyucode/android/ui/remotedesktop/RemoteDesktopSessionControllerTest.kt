@@ -42,6 +42,7 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryOpenParams
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopCodec
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopControllerInfo
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopCursorState
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopDisplay
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopFrameKind
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopHostToViewerControl
@@ -2197,6 +2198,117 @@ class RemoteDesktopSessionControllerTest {
             assertNull(h.controller.uiState.value.noticeCode)
             assertTrue(h.controller.uiState.value.hasCurrentPicture)
             assertTrue(h.controller.uiState.value.canControl)
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    @Test
+    fun `draws only one pointer across local cursor toggles display switches and reconnects`() = runTest {
+        val h = createHarness()
+        try {
+            h.controller.start()
+            runCurrent()
+            val sessions = requireNotNull(h.transport).openedSessions
+            val first = sessions.single()
+            val displays = listOf(
+                RemoteDesktopDisplay(id = 1, index = 0, name = "Main", width = 1920, height = 1080, primary = true),
+                RemoteDesktopDisplay(id = 2, index = 1, name = "Side", width = 2560, height = 1440, primary = false),
+            )
+            bringToLive(
+                first,
+                RemoteDesktopRouteKind.DIRECT,
+                ready = sampleSessionReady(first.viewerId).copy(displays = displays, activeDisplayIndex = 0),
+            )
+            fun overlayDrawn(): Boolean {
+                val s = h.controller.uiState.value
+                return drawsPointer(
+                    hasPicture = s.hasCurrentPicture && s.phase is RemoteDesktopSessionUiState.Phase.Live,
+                    mode = RemoteDesktopTouchMode.TRACKPAD,
+                    canControl = s.canControl,
+                    mouseKeysShown = false,
+                    hostShowsPointer = s.cursorVisible,
+                    pointerInPicture = s.cursorIncluded,
+                )
+            }
+            fun frame(session: FakeBinarySession, seq: UInt, displayIndex: Int, cursorIncluded: Boolean) {
+                session.emit(
+                    RemoteDesktopBinaryInbound.Video(
+                        RemoteDesktopVideoPacket(
+                            kind = RemoteDesktopFrameKind.CONFIG,
+                            displayIndex = displayIndex,
+                            cursorIncluded = cursorIncluded,
+                            hardwareEncoded = true,
+                            seq = seq,
+                            timestampUs = 0uL,
+                            width = 1920,
+                            height = 1080,
+                            payload = buildValidAvcC(),
+                        ),
+                    ),
+                )
+                runCurrent()
+            }
+
+            // Default local cursor on: host strips cursor from video -> overlay draws one pointer.
+            frame(first, seq = 1u, displayIndex = 0, cursorIncluded = false)
+            h.controller.pictureCame()
+            assertTrue(overlayDrawn())
+
+            // Toggle local cursor off and on repeatedly: overlay follows actual frame flag without doubling.
+            h.controller.setLocalCursor(false)
+            assertTrue(first.sentMessages.contains(RemoteDesktopViewerToHostControl.SessionSetLocalCursor(false)))
+            frame(first, seq = 2u, displayIndex = 0, cursorIncluded = true)
+            assertFalse(overlayDrawn())
+
+            // When the host hides its own cursor (e.g. while typing), trackpad mode still draws one.
+            first.emit(
+                RemoteDesktopBinaryInbound.Control(
+                    RemoteDesktopHostToViewerControl.CursorState(RemoteDesktopCursorState(0.5, 0.5, visible = false)),
+                ),
+            )
+            runCurrent()
+            assertTrue(overlayDrawn())
+
+            first.emit(
+                RemoteDesktopBinaryInbound.Control(
+                    RemoteDesktopHostToViewerControl.CursorState(RemoteDesktopCursorState(0.5, 0.5, visible = true)),
+                ),
+            )
+            runCurrent()
+            assertFalse(overlayDrawn())
+
+            h.controller.setLocalCursor(true)
+            frame(first, seq = 3u, displayIndex = 0, cursorIncluded = false)
+            assertTrue(overlayDrawn())
+
+            h.controller.setLocalCursor(false)
+            frame(first, seq = 4u, displayIndex = 0, cursorIncluded = true)
+            assertFalse(overlayDrawn())
+
+            // Switch display: stale frame from display 0 cannot flip cursorIncluded; display 1 frame keeps a single pointer.
+            h.controller.selectDisplay(1)
+            assertFalse(overlayDrawn())
+            frame(first, seq = 5u, displayIndex = 0, cursorIncluded = false)
+            frame(first, seq = 6u, displayIndex = 1, cursorIncluded = true)
+            h.controller.pictureCame()
+            assertFalse(overlayDrawn())
+
+            // Hide cursor before disconnect, then reconnect with localCursorPreferred = false -> still only one pointer.
+            first.emit(
+                RemoteDesktopBinaryInbound.Control(
+                    RemoteDesktopHostToViewerControl.CursorState(RemoteDesktopCursorState(0.5, 0.5, visible = false)),
+                ),
+            )
+            runCurrent()
+            first.emit(RemoteDesktopBinaryInbound.Closed(null, transportDropped = true, RemoteDesktopRouteKind.DIRECT))
+            runCurrent()
+            val second = sessions.last()
+            assertFalse(second.openParams.localCursor)
+            bringToLive(second, RemoteDesktopRouteKind.DIRECT)
+            frame(second, seq = 1u, displayIndex = 1, cursorIncluded = true)
+            h.controller.pictureCame()
+            assertFalse(overlayDrawn())
         } finally {
             h.tearDown()
         }
