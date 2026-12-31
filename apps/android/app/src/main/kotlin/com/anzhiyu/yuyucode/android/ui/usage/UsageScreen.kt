@@ -512,6 +512,11 @@ fun UsageTabScreen(
     }
     val home = providers.home(planCards, hostStatesKey)
     val showsProviders = home.showsProviders
+    val retryBalance = balanceRetry(scope, read = { target ->
+        app.hostById(target.hostId)?.refreshUsageBalance(target.provider)
+    }) { name ->
+        balanceRefreshFailure(listOf(name), isZh)?.let { app.showToast(it) }
+    }
     fun triggerManualSync() {
         val online = targetHosts.filter { it.isOnline }
         if (online.isEmpty() || syncing) return
@@ -703,7 +708,7 @@ fun UsageTabScreen(
                     }
                     balances(app, providers, showsProviders,
                         currentSnapshot.takeIf { selectedScope == UsageScope.COMPUTER && !pageState.includesDisk },
-                        maxColumns, onNavigate) {
+                        maxColumns, onNavigate, retryBalance) {
                         selectedAgentFilter = null
                         metric = UsageMetric.COST
                         usageRange = UsageRange.Days(30)

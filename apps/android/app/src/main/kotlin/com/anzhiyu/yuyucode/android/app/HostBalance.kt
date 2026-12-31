@@ -2,6 +2,7 @@ package com.anzhiyu.yuyucode.android.app
 
 import com.anzhiyu.yuyucode.kit.model.HostModelProvider
 import com.anzhiyu.yuyucode.kit.model.HostProviderBalance
+import com.anzhiyu.yuyucode.kit.model.ProviderStatus
 import com.anzhiyu.yuyucode.kit.model.refreshedBalance
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.currentCoroutineContext
@@ -12,44 +13,38 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.withTimeoutOrNull
 
-private fun HostModelProvider.sameConfiguration(other: HostModelProvider) =
-    copy(status = other.status, balance = other.balance) == other
+// The provider id and configuration identify the request. Readings and health checks can change in flight.
+internal val HostModelProvider.balanceRequestKey get() = copy(status = ProviderStatus(), balance = null)
 
 // Each computer owns its requests. Card retries and page refreshes await the same reply.
 internal class BalanceRequests(
     private val state: MutableStateFlow<HostUiState>, private val active: () -> Boolean = { true },
 ) {
-    private val pending = MutableStateFlow<Map<String, CompletableDeferred<HostProviderBalance?>>>(emptyMap())
+    private val pending = MutableStateFlow<Map<HostModelProvider, CompletableDeferred<HostProviderBalance?>>>(emptyMap())
     val inFlight = pending.asStateFlow()
 
     suspend fun refresh(
         provider: HostModelProvider, epoch: Long? = state.value.onlineEpoch, read: suspend () -> HostProviderBalance?,
     ): HostProviderBalance? {
         if (epoch == null || state.value.onlineEpoch != epoch) return null
-        val current = state.value.providers.firstOrNull { it.id == provider.id } ?: return null
-        if (!provider.sameConfiguration(current)) return null
-        val id = provider.id
+        val cached = state.value.providers.firstOrNull { it.id == provider.id }
+        val key = provider.balanceRequestKey
+        if (cached != null && cached.balanceRequestKey != key) return null
         val own = CompletableDeferred<HostProviderBalance?>()
-        val request = pending.updateAndGet { if (id in it) it else it + (id to own) }.getValue(id)
-        if (request !== own) {
-            val result = request.await() ?: return null
-            val latest = state.value
-            return result.takeIf {
-                latest.onlineEpoch == epoch && latest.providers.any { it.balance == result && current.sameConfiguration(it) }
-            }
-        }
+        val request = pending.updateAndGet { if (key in it) it else it + (key to own) }.getValue(key)
+        if (request !== own) return request.await()
         var result: HostProviderBalance? = null
         try {
-            result = readAndApply(current, epoch, read)
+            result = readAndApply(cached ?: provider, cached != null, epoch, read)
             return result
         } finally {
-            pending.update { it - id }
+            pending.update { it - key }
             own.complete(result)
         }
     }
 
     private suspend fun readAndApply(
-        current: HostModelProvider, epoch: Long, read: suspend () -> HostProviderBalance?,
+        current: HostModelProvider, cached: Boolean, epoch: Long, read: suspend () -> HostProviderBalance?,
     ): HostProviderBalance? {
         val answer = try {
             withTimeoutOrNull(30_000L) { read() }
@@ -62,11 +57,12 @@ internal class BalanceRequests(
         while (active()) {
             val snapshot = state.value
             if (snapshot.onlineEpoch != epoch) return null
+            if (!cached) return reading
             val index = snapshot.providers.indexOfFirst { it.id == current.id }
             val latest = snapshot.providers.getOrNull(index) ?: return null
-            if (!current.sameConfiguration(latest)) return null
-            // The host can broadcast this exact result before the refresh reply arrives.
-            if (latest.balance != current.balance && latest.balance != result) return null
+            // Auto detection can publish both the resolved reader and its result before replying.
+            if (latest.balance == result) return result
+            if (latest.balanceRequestKey != current.balanceRequestKey || latest.balance != current.balance) return null
             val updated = snapshot.providers.toMutableList()
             updated[index] = latest.copy(balance = reading)
             if (state.compareAndSet(snapshot, snapshot.copy(providers = updated))) return reading
@@ -80,7 +76,7 @@ internal class BalanceRequests(
 internal fun HostModelProvider.retainingBalanceFailure(previous: HostModelProvider?): HostModelProvider {
     val old = previous?.balance ?: return this
     val next = balance ?: return this
-    if (!old.phoneRefreshFailed || next.fetchedAt != old.fetchedAt || !previous.sameConfiguration(this)) return this
+    if (!old.phoneRefreshFailed || next.fetchedAt != old.fetchedAt || previous.balanceRequestKey != balanceRequestKey) return this
     return copy(balance = next.copy(error = next.error?.takeIf { it.isNotEmpty() } ?: old.error, phoneRefreshFailed = true))
 }
 
