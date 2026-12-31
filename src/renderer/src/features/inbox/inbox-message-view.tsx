@@ -1868,7 +1868,7 @@ export function InboxMessageView({
                       {row.title}
                     </span>
                     {row.detail && (
-                      <span className="k-ib-att__detail" dir="auto">
+                      <span className="k-ib-att__detail" dir="auto" title={row.detail}>
                         {row.detail}
                       </span>
                     )}

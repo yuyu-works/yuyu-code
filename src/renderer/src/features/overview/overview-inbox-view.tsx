@@ -1690,7 +1690,11 @@ function FloatingUndoPill({
       <span className="k-oi-undo__icon" aria-hidden="true">
         <Icon icon={icon} size={15} stroke={2.2} />
       </span>
-      <span className="k-oi-undo__label" dir="auto">
+      <span
+        className="k-oi-undo__label"
+        dir="auto"
+        title={titleText && detailText ? titleText : fallbackLabel}
+      >
         {titleText && detailText ? (
           <>
             <span className="k-oi-undo__title">{titleText}</span>
