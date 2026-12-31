@@ -13856,6 +13856,23 @@
         }
       }
     },
+    "Preview of page %lld · %lld pages": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preview of page %lld · %lld pages"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预览第 %lld 页 · 共 %lld 页"
+          }
+        }
+      }
+    },
     "Preparing files…": {
       "extractionState": "manual",
       "localizations": {
