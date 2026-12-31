@@ -278,7 +278,7 @@ class SessionCreateOnceTest {
             host.refreshAll()
             host.applyHostSettings(HostSettings())
             val form = NewSessionFormState(
-                host.id, "/work/app", false, agent.id, null, "my draft", emptyList(), emptyList(), host.id,
+                host.id, "/work/app", false, agent.id, null, "my draft", emptyList(), emptyList(),
             )
             val storage = MemoryAttachmentStorage()
             val items = if (step == "upload") {

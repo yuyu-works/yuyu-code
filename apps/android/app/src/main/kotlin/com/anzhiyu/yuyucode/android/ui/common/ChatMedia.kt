@@ -18,30 +18,25 @@ import com.anzhiyu.yuyucode.android.ui.session.RemoteMediaPlayerDialog
 import com.anzhiyu.yuyucode.kit.client.downloadMediaToDir
 import com.anzhiyu.yuyucode.kit.model.MediaKind
 import java.io.File
-import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
-private val opening = ConcurrentHashMap.newKeySet<Triple<String, String?, String>>()
-
 internal suspend fun <T> openChatMedia(
-    hostId: String,
-    sessionId: String?,
+    opening: MutableSet<String>,
     path: String,
     current: () -> Boolean,
     download: suspend () -> T,
     present: (Result<T>) -> Unit,
 ) {
-    val target = Triple(hostId, sessionId, path)
-    if (!current() || !opening.add(target)) return
+    if (!current() || !opening.add(path)) return
     try {
         val result = runCatching { download() }
         currentCoroutineContext().ensureActive()
         if (result.exceptionOrNull() !is CancellationException && current()) present(result)
     } finally {
-        opening.remove(target)
+        opening.remove(path)
     }
 }
 
@@ -58,13 +53,14 @@ internal fun rememberChatMediaOpener(
 ): (LinkTapDecision.OpenMediaFile, String) -> Unit = key(host, sessionId, botChat) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val opening = remember { mutableSetOf<String>() }
     var playing by remember { mutableStateOf<Playing?>(null) }
     playing?.let {
         RemoteMediaPlayerDialog(it.file, it.link.kind, it.link.title, it.mime) { playing = null }
     }
     val open: (LinkTapDecision.OpenMediaFile, String) -> Unit = { link, projectPath ->
         scope.launch {
-            openChatMedia(host.id, sessionId, link.path, { app.hostById(host.id) === host && current() }, {
+            openChatMedia(opening, link.path, { app.hostById(host.id) === host && current() }, {
                 app.showToast(YuyuStrings.t("Downloading…"))
                 host.client.downloadMediaToDir(
                     cacheRoot = File(context.serverCacheDir, "remote-media"),
