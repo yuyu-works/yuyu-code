@@ -53,7 +53,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
@@ -89,7 +91,7 @@ import com.anzhiyu.yuyucode.kit.client.marketConnections
 import com.anzhiyu.yuyucode.kit.client.marketplace
 import com.anzhiyu.yuyucode.kit.client.pinWorkflowStep
 import com.anzhiyu.yuyucode.kit.client.refreshWorkflow
-import com.anzhiyu.yuyucode.kit.client.removeWorkflow
+import com.anzhiyu.yuyucode.kit.client.WorkflowRemoval
 import com.anzhiyu.yuyucode.kit.client.setWorkflowEnabled
 import com.anzhiyu.yuyucode.kit.client.undoWorkflowApprove
 import com.anzhiyu.yuyucode.kit.client.workflow
@@ -167,11 +169,12 @@ fun WorkflowDetailScreen(
     var marketSettings by remember { mutableStateOf<MarketSettings?>(null) }
     var connections by remember { mutableStateOf<Map<String, MarketConnection>>(emptyMap()) }
     var loading by remember { mutableStateOf(true) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var busy by remember(host, workflowId) { mutableStateOf(false) }
+    var error by remember(host, workflowId) { mutableStateOf<String?>(null) }
     var fileSheetTarget by remember { mutableStateOf<WorkflowFileSheetTarget?>(null) }
     var pinStepTarget by remember { mutableStateOf<WorkflowStep?>(null) }
-    var confirmRemove by remember { mutableStateOf(false) }
+    var confirmRemove by remember(host, workflowId) { mutableStateOf<WorkflowRemoval?>(null) }
+    val currentRoute by rememberUpdatedState(host to workflowId)
     var showOverflowMenu by remember { mutableStateOf(false) }
     var communityUpdateVersion by remember(host.id, workflowId) { mutableStateOf<String?>(null) }
     val isOnline = hostUi.effectiveLinkVisual() == HostLinkVisual.Online
@@ -218,7 +221,8 @@ fun WorkflowDetailScreen(
     val locale = if (YuyuStrings.isChinese()) "zh-CN" else "en"
     val communityOrigin = entry?.origin as? WorkflowOrigin.Community
     val canRefresh = entry?.origin is WorkflowOrigin.GitHub
-    val canDelete = entry != null && entry.source != WorkflowSource.OFFICIAL && entry.plugin.isNullOrBlank()
+    val canDelete = entry != null && entry.id == workflowId &&
+        entry.source != WorkflowSource.OFFICIAL && entry.plugin.isNullOrBlank()
 
     Column(
         modifier = Modifier
@@ -307,7 +311,7 @@ fun WorkflowDetailScreen(
                                     leadingIcon = { YuyuIconView(YuyuIcon.Trash, size = 18.dp, tint = colors.dangerStrong) },
                                     onClick = {
                                         showOverflowMenu = false
-                                        confirmRemove = true
+                                        confirmRemove = WorkflowRemoval(host.id, entry)
                                     },
                                 )
                             }
@@ -1104,29 +1108,64 @@ fun WorkflowDetailScreen(
         )
     }
 
-    if (confirmRemove && entry != null) {
+    val removal = confirmRemove
+    if (removal != null) {
+        val message = if (removal.entry.workflow == null) {
+            "Only this damaged workflow file will be removed."
+        } else {
+            "This workflow will be deleted from this computer."
+        }
         AlertDialog(
-            onDismissRequest = { confirmRemove = false },
+            onDismissRequest = { confirmRemove = null },
             containerColor = colors.card,
-            title = { Text(YuyuStrings.tf("Remove %@?", entry.name), style = YuyuType.navTitle, color = colors.ink) },
-            text = { Text(YuyuStrings.t("This workflow will be deleted from this computer."), style = YuyuType.facts, color = colors.ink2) },
+            title = { Text(YuyuStrings.tf("Remove %@?", removal.entry.name), style = YuyuType.navTitle, color = colors.ink) },
+            text = { Text(YuyuStrings.t(message), style = YuyuType.facts, color = colors.ink2) },
             confirmButton = {
                 TextButton(
+                    enabled = isOnline && !busy,
                     onClick = {
-                        confirmRemove = false
+                        if (confirmRemove !== removal || busy) return@TextButton
+                        confirmRemove = null
+                        busy = true
+                        error = null
                         scope.launch {
-                            runCatching {
-                                host.client.removeWorkflow(workflowId)
-                                host.marketplaceState.markInstalledDirty()
-                                app.showToast(YuyuStrings.t("Workflow removed"))
-                                onBack()
-                            }.onFailure { error = it.message }
+                            fun current() = isActive && currentRoute.first === host && currentRoute.second == workflowId
+                            try {
+                                if (!current() || !host.isOnline) return@launch
+                                val outcome = removal.confirm(host.client, host.id, snapshot.file?.entry)
+                                if (!current()) return@launch
+                                when (outcome) {
+                                    WorkflowRemoval.Outcome.DISMISS -> {
+                                        host.marketplaceState.markInstalledDirty()
+                                        app.showToast(YuyuStrings.t("Workflow removed"))
+                                        onBack()
+                                    }
+                                    WorkflowRemoval.Outcome.REFRESH, WorkflowRemoval.Outcome.CHANGED -> {
+                                        host.marketplaceState.markInstalledDirty()
+                                        if (outcome == WorkflowRemoval.Outcome.CHANGED) {
+                                            error = YuyuStrings.t("This workflow file has changed. Check it again.")
+                                        }
+                                        snapshot = WorkflowDetailSnapshot(readGeneration = snapshot.readGeneration + 1)
+                                        reload(preserveError = true)
+                                    }
+                                    WorkflowRemoval.Outcome.ON_COMPUTER ->
+                                        error = YuyuStrings.t("Remove this workflow file on that computer.")
+                                }
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (failure: Exception) {
+                                if (!current()) return@launch
+                                error = failure.message ?: YuyuStrings.t("Could not load workflow")
+                                if (removal.entry.workflow == null) reload(preserveError = true)
+                            } finally {
+                                busy = false
+                            }
                         }
                     },
                 ) { Text(YuyuStrings.t("Remove"), color = colors.dangerStrong) }
             },
             dismissButton = {
-                TextButton(onClick = { confirmRemove = false }) { Text(YuyuStrings.t("Cancel"), color = colors.ink2) }
+                TextButton(onClick = { confirmRemove = null }) { Text(YuyuStrings.t("Cancel"), color = colors.ink2) }
             },
         )
     }
@@ -1283,193 +1322,6 @@ internal data class WorkflowDetailSnapshot(
         if (entry.file != null && currentFile.text.isNullOrEmpty()) return false
         return true
     }
-}
-
-internal enum class WorkflowSheetReadAction {
-    NONE,
-    READ,
-    DISMISS,
-}
-
-internal data class WorkflowFileSheetState(
-    val isVersionReview: Boolean,
-    val loaded: WorkflowFile? = null,
-    val loading: Boolean = false,
-    val failure: String? = null,
-    val activeExpectedHash: String = "",
-    val reviewNotice: String? = null,
-    val pauseGeneration: Int = 0,
-    val loadedReadGeneration: Long? = null,
-    val lastReadPendingHash: String? = null,
-    val lastAttempt: Int = -1,
-    val dismissing: Boolean = false,
-) {
-    data class ReadStep(
-        val state: WorkflowFileSheetState,
-        val notifyParent: WorkflowFile? = null,
-        val shouldRetry: Boolean = false,
-        val shouldDismiss: Boolean = false,
-    )
-
-    companion object {
-        fun initial(
-            isVersionReview: Boolean,
-            reusableInitialFile: WorkflowFile?,
-            reviewPendingHash: String?,
-        ): WorkflowFileSheetState = WorkflowFileSheetState(
-            isVersionReview = isVersionReview,
-            loaded = reusableInitialFile,
-            loading = isVersionReview || reusableInitialFile == null,
-            activeExpectedHash = reviewPendingHash.orEmpty(),
-        )
-    }
-
-    /** Decides whether the sheet effect should stay idle, fetch again, or dismiss. */
-    fun effectAction(
-        livePendingHash: String?,
-        attempt: Int,
-        currentReadGeneration: Long,
-        isBusy: Boolean,
-    ): WorkflowSheetReadAction {
-        if (dismissing || isBusy) return WorkflowSheetReadAction.NONE
-        if (!isVersionReview) {
-            return if (attempt == 0 && loaded != null) {
-                WorkflowSheetReadAction.NONE
-            } else if (attempt != lastAttempt || (loaded == null && failure == null)) {
-                WorkflowSheetReadAction.READ
-            } else {
-                WorkflowSheetReadAction.NONE
-            }
-        }
-        if (livePendingHash.isNullOrEmpty()) return WorkflowSheetReadAction.DISMISS
-        if (attempt != lastAttempt) return WorkflowSheetReadAction.READ
-        if (loadedReadGeneration != currentReadGeneration) return WorkflowSheetReadAction.READ
-        if (failure != null) {
-            return if (lastReadPendingHash != livePendingHash) {
-                WorkflowSheetReadAction.READ
-            } else {
-                WorkflowSheetReadAction.NONE
-            }
-        }
-        val currentLoaded = loaded ?: return WorkflowSheetReadAction.READ
-        val loadedEntryPending = currentLoaded.entry.pending?.hash
-        if (loadedEntryPending != livePendingHash) return WorkflowSheetReadAction.READ
-        val loadedPending = currentLoaded.pending?.hash
-        if (loadedPending != null && loadedPending != livePendingHash) return WorkflowSheetReadAction.READ
-        return WorkflowSheetReadAction.NONE
-    }
-
-    /** Marks the sheet as loading and drops stale review content before issuing a read. */
-    fun onReadStarted(attempt: Int, livePendingHash: String?): WorkflowFileSheetState = copy(
-        loaded = if (isVersionReview) null else loaded,
-        loading = true,
-        failure = null,
-        pauseGeneration = if (isVersionReview) pauseGeneration + 1 else pauseGeneration,
-        lastReadPendingHash = if (isVersionReview) livePendingHash else lastReadPendingHash,
-        lastAttempt = attempt,
-    )
-
-    /**
-     * Checks generation and live pending hash before touching sheet state. A stale success or
-     * failure is dropped wholesale so old review text or errors never surface, and a single
-     * fresh read is scheduled unless the sheet is busy or closing.
-     */
-    fun onReadFinished(
-        result: Result<WorkflowFile>,
-        readToken: Long,
-        currentReadGeneration: Long,
-        startedPendingHash: String?,
-        currentLivePendingHash: String?,
-        isBusy: Boolean,
-        changedNotice: String = YuyuStrings.t(
-            "The file changed while you were looking at it. This is the new version; look at it again before you approve.",
-        ),
-        defaultError: String = YuyuStrings.t("Couldn't read the file"),
-    ): ReadStep {
-        if (dismissing) {
-            return ReadStep(state = this)
-        }
-        val pendingShifted = isVersionReview && currentLivePendingHash != startedPendingHash
-        if (currentReadGeneration != readToken || pendingShifted) {
-            if (isVersionReview && !isBusy && currentLivePendingHash.isNullOrEmpty()) {
-                return ReadStep(
-                    state = copy(loaded = null, loading = false, dismissing = true),
-                    shouldDismiss = true,
-                )
-            }
-            return ReadStep(
-                state = this,
-                shouldRetry = !isBusy,
-            )
-        }
-        if (result.isFailure) {
-            val message = result.exceptionOrNull()?.message ?: defaultError
-            return ReadStep(
-                state = copy(
-                    loading = false,
-                    failure = message,
-                    loadedReadGeneration = readToken,
-                    lastReadPendingHash = if (isVersionReview) startedPendingHash else lastReadPendingHash,
-                ),
-            )
-        }
-        val fetched = result.getOrThrow()
-        if (isVersionReview && fetched.entry.pending == null) {
-            return ReadStep(
-                state = copy(loaded = null, loading = false, dismissing = true),
-                notifyParent = fetched,
-                shouldDismiss = true,
-            )
-        }
-        var nextNotice = reviewNotice
-        var nextExpectedHash = activeExpectedHash
-        var nextPauseGen = pauseGeneration
-        if (isVersionReview) {
-            val fetchedPending = fetched.pending
-            if (fetchedPending != null && fetchedPending.hash == fetched.entry.pending?.hash) {
-                if (activeExpectedHash.isNotEmpty() && activeExpectedHash != fetchedPending.hash) {
-                    nextNotice = changedNotice
-                }
-                nextExpectedHash = fetchedPending.hash
-            }
-            nextPauseGen = pauseGeneration + 1
-        }
-        return ReadStep(
-            state = copy(
-                loaded = fetched,
-                loading = false,
-                failure = null,
-                activeExpectedHash = nextExpectedHash,
-                reviewNotice = nextNotice,
-                pauseGeneration = nextPauseGen,
-                loadedReadGeneration = readToken,
-                lastReadPendingHash = if (isVersionReview) fetched.entry.pending?.hash else lastReadPendingHash,
-            ),
-            notifyParent = fetched,
-        )
-    }
-
-    fun onConflictReload(
-        changedNotice: String = YuyuStrings.t(
-            "The file changed while you were looking at it. This is the new version; look at it again before you approve.",
-        ),
-    ): WorkflowFileSheetState = copy(
-        loaded = if (isVersionReview) null else loaded,
-        loading = if (isVersionReview) true else loading,
-        failure = null,
-        reviewNotice = changedNotice,
-        pauseGeneration = pauseGeneration + 1,
-    )
-
-    fun onActionStarted(): WorkflowFileSheetState = copy(reviewNotice = null)
-
-    fun onActionError(message: String): WorkflowFileSheetState = copy(reviewNotice = message)
-
-    fun onDismissing(): WorkflowFileSheetState = copy(
-        loaded = if (isVersionReview) null else loaded,
-        loading = false,
-        dismissing = true,
-    )
 }
 
 private sealed class WorkflowFileSheetTarget {
