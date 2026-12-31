@@ -436,16 +436,18 @@ final class RemoteDesktopCanvasUIView: UIView {
 
       case .directClick(let point, let order):
         click(
-          .left, .click, at: CGPoint(x: point.x, y: point.y), order: order,
+          .left, .click, at: point, order: order,
           haptic: hapticLight, intensity: order == .next ? 0.65 : 0.45
         )
 
       case .directDoubleClick(let point):
-        click(.left, .doubleClick, at: CGPoint(x: point.x, y: point.y), haptic: hapticLight, intensity: 0.65)
+        click(
+          .left, .doubleClick, at: picturePoint(at: CGPoint(x: point.x, y: point.y)),
+          haptic: hapticLight, intensity: 0.65)
 
       case .directRightClick(let point, let isLongPress):
         click(
-          .right, .click, at: CGPoint(x: point.x, y: point.y),
+          .right, .click, at: picturePoint(at: CGPoint(x: point.x, y: point.y)),
           haptic: hapticMedium, intensity: isLongPress ? 0.8 : 0.65
         )
 
@@ -569,15 +571,15 @@ final class RemoteDesktopCanvasUIView: UIView {
   /// beside the picture. A click would let go of what an on-screen button holds.
   private func click(
     _ button: RemoteDesktopInputEvent.MouseButton, _ action: RemoteDesktopInputEvent.MouseAction,
-    at point: CGPoint? = nil, order: RemoteDesktopMouseButtons.Order = .first, haptic: UIImpactFeedbackGenerator,
-    intensity: CGFloat
+    at target: RemoteDesktopViewport.Point? = nil, order: RemoteDesktopMouseButtons.Order = .first,
+    haptic: UIImpactFeedbackGenerator, intensity: CGFloat
   ) {
     guard canControl, !stream.holdsMouseKey else { return }
     switch touchMode {
     case .trackpad:
       stream.sendTrackpadMouseButton(button, action: action, order: order)
     case .direct:
-      guard let point, let norm = picturePoint(at: point) else { return }
+      guard let norm = target else { return }
       // One that follows goes where the first went, so the pointer stays there.
       if order == .first { stream.sendDirectMove(x: norm.x, y: norm.y) }
       stream.sendMouseButton(button, action: action, x: norm.x, y: norm.y, order: order)

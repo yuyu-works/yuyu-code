@@ -367,6 +367,7 @@ public struct RemoteDesktopCanvasTouch: Sendable {
   public enum Action: Hashable, Sendable {
     case trackpad([RemoteDesktopTrackpadTouch.Action])
     case trackpadEnd
+    /// Already normalized at lift, even when sent after the double-tap window.
     case directClick(point: Point, order: RemoteDesktopMouseButtons.Order)
     case directDoubleClick(point: Point)
     case directRightClick(point: Point, isLongPress: Bool)
@@ -389,8 +390,9 @@ public struct RemoteDesktopCanvasTouch: Sendable {
   }
 
   private struct PendingTap: Sendable {
-    var point: Point
-    var time: TimeInterval
+    let point: Point  // Local distance decides whether the next tap belongs to this one.
+    let target: Point
+    let time: TimeInterval
   }
 
   /// How far beside the picture a finger still counts as on its edge.
@@ -499,7 +501,7 @@ public struct RemoteDesktopCanvasTouch: Sendable {
     if let pending = pendingDirectTap {
       pendingDirectTap = nil
       if context.canControl, !context.holdsMouseKey {
-        out.append(.directClick(point: pending.point, order: .first))
+        out.append(.directClick(point: pending.target, order: .first))
       }
     }
     return out
@@ -639,7 +641,7 @@ public struct RemoteDesktopCanvasTouch: Sendable {
           if expired || tooFar {
             pendingDirectTap = nil
             if context.canControl, !context.holdsMouseKey {
-              out.append(.directClick(point: pending.point, order: .first))
+              out.append(.directClick(point: pending.target, order: .first))
             }
           }
         }
@@ -920,11 +922,12 @@ public struct RemoteDesktopCanvasTouch: Sendable {
       isViewOnlyPanning = false
     } else if !endedSteering, !landedForSteering, !endedDirectDrag, !isDirectLongPressed, !directSlid, !caughtGlide,
       context.canControl, !context.holdsMouseKey,
-      time - firstDownTime <= RemoteDesktopTrackpadTouch.tapTime
+      time - firstDownTime <= RemoteDesktopTrackpadTouch.tapTime,
+      let target = picturePoint(at: liftPoint, in: context)
     {
       if countsClicks {
         let follows = tapRow.tap(down: firstDownPoint, at: firstDownTime, up: liftPoint, at: time)
-        out.append(.directClick(point: liftPoint, order: follows ? .next : .first))
+        out.append(.directClick(point: target, order: follows ? .next : .first))
       } else if let pending = pendingDirectTap,
         firstDownTime - pending.time < RemoteDesktopTrackpadTouch.doubleTapTime,
         Self.distance(liftPoint, pending.point) <= Self.directDoubleTapDistance
@@ -933,14 +936,14 @@ public struct RemoteDesktopCanvasTouch: Sendable {
         out.append(.directDoubleClick(point: liftPoint))
       } else {
         if let pending = pendingDirectTap {
-          out.append(.directClick(point: pending.point, order: .first))
+          out.append(.directClick(point: pending.target, order: .first))
         }
-        pendingDirectTap = PendingTap(point: liftPoint, time: time)
+        pendingDirectTap = PendingTap(point: liftPoint, target: target, time: time)
       }
     } else if let pending = pendingDirectTap {
       pendingDirectTap = nil
       if context.canControl, !context.holdsMouseKey {
-        out.append(.directClick(point: pending.point, order: .first))
+        out.append(.directClick(point: pending.target, order: .first))
       }
     }
 
@@ -988,7 +991,7 @@ public struct RemoteDesktopCanvasTouch: Sendable {
     if let pending = pendingDirectTap {
       pendingDirectTap = nil
       if context.canControl, !context.holdsMouseKey {
-        out.append(.directClick(point: pending.point, order: .first))
+        out.append(.directClick(point: pending.target, order: .first))
       }
     }
     resetActiveFingerSession()
@@ -1023,7 +1026,7 @@ public struct RemoteDesktopCanvasTouch: Sendable {
       {
         if let pending = pendingDirectTap {
           pendingDirectTap = nil
-          out.append(.directClick(point: pending.point, order: .first))
+          out.append(.directClick(point: pending.target, order: .first))
         }
         isDirectLongPressed = true
         out.append(.directRightClick(point: firstDownPoint, isLongPress: true))
@@ -1035,7 +1038,7 @@ public struct RemoteDesktopCanvasTouch: Sendable {
     {
       pendingDirectTap = nil
       if context.canControl, !context.holdsMouseKey {
-        out.append(.directClick(point: pending.point, order: .first))
+        out.append(.directClick(point: pending.target, order: .first))
       }
     }
 
@@ -1124,7 +1127,7 @@ public struct RemoteDesktopCanvasTouch: Sendable {
     if let pending = pendingDirectTap {
       pendingDirectTap = nil
       if context.canControl, !context.holdsMouseKey {
-        out.append(.directClick(point: pending.point, order: .first))
+        out.append(.directClick(point: pending.target, order: .first))
       }
     }
 
@@ -1197,7 +1200,7 @@ public struct RemoteDesktopCanvasTouch: Sendable {
     }
     if let pending = pendingDirectTap {
       pendingDirectTap = nil
-      out.append(.directClick(point: pending.point, order: .first))
+      out.append(.directClick(point: pending.target, order: .first))
     }
     guard let start = picturePoint(at: firstDownPoint, in: context) else { return out }
     isDirectDragging = true

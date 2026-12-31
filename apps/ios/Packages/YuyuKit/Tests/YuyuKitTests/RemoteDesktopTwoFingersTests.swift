@@ -751,7 +751,7 @@ import Testing
         if isTrackpad {
           #expect(after == [.trackpad([.click])], "kind=\(kind) counts=\(counts)")
         } else {
-          #expect(after == [.directClick(point: Point(x: 200, y: 200), order: .first)], "kind=\(kind) counts=\(counts)")
+          #expect(after == [.directClick(point: Point(x: 0.5, y: 0.5), order: .first)], "kind=\(kind) counts=\(counts)")
         }
       }
 
@@ -1305,7 +1305,7 @@ import Testing
     h.wait(0.04)
     h.up()
     h.settleTap()
-    let expected: Action = isTrackpad ? .trackpad([.click]) : .directClick(point: center, order: .first)
+    let expected: Action = isTrackpad ? .trackpad([.click]) : .directClick(point: Point(x: 0.5, y: 0.5), order: .first)
     #expect(h.actions == [expected])
   }
 
@@ -1327,7 +1327,7 @@ import Testing
     direct.wait(0.05)
     direct.up()
     direct.wait(0.4)
-    #expect(Array(direct.actions.dropFirst(beforeTap)) == [.directClick(point: Point(x: 200, y: 200), order: .first)])
+    #expect(Array(direct.actions.dropFirst(beforeTap)) == [.directClick(point: Point(x: 0.5, y: 0.5), order: .first)])
 
     // 2. Direct touch resting (not yet dragging) when display switches: leaves no ghost finger.
     var resting = Harness(isTrackpad: false)
@@ -1339,7 +1339,7 @@ import Testing
     resting.wait(0.05)
     resting.up()
     resting.wait(0.4)
-    #expect(resting.actions == [.directClick(point: Point(x: 200, y: 200), order: .first)])
+    #expect(resting.actions == [.directClick(point: Point(x: 0.5, y: 0.5), order: .first)])
 
     // 3. Trackpad mode mid-hold-drag when display switches: releases held button and clears finger.
     var pad = Harness(isTrackpad: true)
@@ -1382,7 +1382,7 @@ import Testing
     heldTooLong.down([Finger(id: 2, point: Point(x: 200, y: 200))])
     heldTooLong.time += 0.45
     heldTooLong.up()
-    #expect(heldTooLong.actions == [.directClick(point: Point(x: 200, y: 200), order: .first)])
+    #expect(heldTooLong.actions == [.directClick(point: Point(x: 0.5, y: 0.5), order: .first)])
 
     // 3. Second tap cancelled by system: flushes the pending first click.
     var cancelledSecond = Harness(isTrackpad: false, countsClicks: false)
@@ -1393,7 +1393,7 @@ import Testing
     cancelledSecond.down([Finger(id: 2, point: Point(x: 200, y: 200))])
     cancelledSecond.wait(0.04)
     cancelledSecond.cancel()
-    #expect(cancelledSecond.actions == [.directClick(point: Point(x: 200, y: 200), order: .first)])
+    #expect(cancelledSecond.actions == [.directClick(point: Point(x: 0.5, y: 0.5), order: .first)])
   }
 
   @Test func nonFingerTouchesSkipJoinWindowAndPointerButtonsRejectNonPrimary() {
@@ -1647,10 +1647,60 @@ import Testing
     #expect(!h.engine.hasActiveFingers)
   }
 
+  @Test(arguments: ["panel", "settled", "off", "counted", "display", "control", "double"])
+  func directTapKeepsItsLiftTargetAcrossActions(scenario: String) {
+    let counts = scenario == "counted"
+    var h = Harness(isTrackpad: false, countsClicks: counts)
+    h.context.containerSize = .init(width: 1024, height: 768)
+    func layout(open: Bool) -> RemoteDesktopControlLayout {
+      .init(
+        size: CGSize(width: 1024, height: 768), safe: .init(top: 24, bottom: 20),
+        video: CGSize(width: 1920, height: 1080), cutoutOnRight: false, showsLatency: true,
+        showsShortcuts: scenario != "off", showsMouseKeys: true, panelOpen: open)
+    }
+    let before = layout(open: false)
+    let after = layout(open: true)
+    h.context.viewport.covers = before.covers
+    let center = Point(x: 512, y: before.picture(in: .init()).midY)
+    #expect(center.y == (scenario == "off" ? 384 : 284))
+    let finger = Finger(id: 1, point: center)
+    h.down([finger])
+    h.wait(0.05)
+    h.up()
+    h.wait(scenario == "settled" ? 0.36 : 0.15)
+    #expect(h.actions.isEmpty == (!counts && scenario != "settled"))
+    h.engine.stopGlide()
+    h.context.viewport.covers = after.covers
+    #expect(after.picture(in: .init()).midY == 384)
+    if scenario == "display" { h.environmentChange(displayChanged: true) }
+    if scenario == "control" { h.setControl(false) }
+    if scenario == "double" {
+      h.down([finger])
+      h.wait(0.05)
+      h.up()
+    }
+    h.wait(0.4)
+    if scenario == "display" || scenario == "control" {
+      #expect(h.actions.isEmpty)
+    } else if scenario == "double" {
+      #expect(h.actions == [.directDoubleClick(point: center)])
+    } else {
+      var buttons = RemoteDesktopMouseButtons()
+      buttons.countsClicks = counts
+      var sticky = RemoteDesktopStickyModifiers()
+      let events = h.actions.compactMap { action -> RemoteDesktopInputEvent? in
+        guard case .directClick(let point, let order) = action else { return nil }
+        return buttons.event(.left, .click, at: point, order: order, modifiers: &sticky, canControl: h.context.canControl)
+      }
+      #expect(events == [.mouseButton(button: .left, action: .click, x: 0.5, y: 0.5, clicks: counts ? 1 : nil)])
+    }
+  }
+
   @Test func settleTapFlushesWaitingClickBeforeExternalKeysAndNeverDoubles() {
     // 1. Direct touch without click counting: tap A, wait 0.2 s, settleTap emits one directClick
     //    at A; waiting another 0.5 s emits nothing else; another settleTap emits nothing.
     let targetA = Point(x: 180, y: 170)
+    let remoteA = Point(x: 180.0 / 400, y: (170 - 87.5) / 225)
     var direct = Harness(isTrackpad: false, countsClicks: false)
     direct.down([Finger(id: 1, point: targetA)])
     direct.wait(0.05)
@@ -1659,11 +1709,11 @@ import Testing
     #expect(direct.actions.isEmpty)
 
     direct.settleTap()
-    #expect(direct.actions == [.directClick(point: targetA, order: .first)])
+    #expect(direct.actions == [.directClick(point: remoteA, order: .first)])
     direct.wait(0.5)
-    #expect(direct.actions == [.directClick(point: targetA, order: .first)])
+    #expect(direct.actions == [.directClick(point: remoteA, order: .first)])
     direct.settleTap()
-    #expect(direct.actions == [.directClick(point: targetA, order: .first)])
+    #expect(direct.actions == [.directClick(point: remoteA, order: .first)])
 
     // 2. Trackpad without click counting: tap, wait 0.2 s, settleTap emits one `.click`; waiting
     //    another 0.5 s emits nothing else; another settleTap emits nothing.
