@@ -1297,6 +1297,13 @@ export struct RequestDock {
     return false;
   }
 
+  private dockAction(actionId: string): () => void {
+    const key = this.shownKey();
+    return (): void => {
+      if (key === this.shownKey()) void this.runAction(this.current()!, actionId);
+    };
+  }
+
   private async runAction(req: OpenRequest, actionId: string): Promise<void> {
     if (this.answersWait) return;
     if (actionId === OPEN_TARGET || (!this.isRefusal(req, actionId) && this.allowStep(req) !== 'now')) {
@@ -1394,7 +1401,7 @@ export struct RequestDock {
               : minBotGrantLevel(this.botGrantLevel, botTargetAccessRequestedLevel(e)),
             registerProject,
             decision !== 'decline' ? ['handoff'] : undefined,
-            this.check,
+            this.check, e?.grantRevision,
           );
           outcome = {};
           break;
@@ -3259,7 +3266,7 @@ export struct RequestDock {
                   .borderRadius(13)
                   .opacity(this.isAllowActionCooling(this.current()!, this.mainAction(this.current()!)!.id) ? 0.45 : 1)
                   .enabled(this.online && !this.isReqBusy(this.current()!.id) && !this.isAllowActionCooling(this.current()!, this.mainAction(this.current()!)!.id))
-                  .onClick((): void => { void this.runAction(this.current()!, this.mainAction(this.current()!)!.id); });
+                  .onClick(this.dockAction(this.mainAction(this.current()!)!.id));
                 } else {
                   Button() {
                     Row({ space: 6 }) {
@@ -3294,7 +3301,7 @@ export struct RequestDock {
                   .borderRadius(13)
                   .opacity(this.isAllowActionCooling(this.current()!, this.mainAction(this.current()!)!.id) ? 0.45 : 1)
                   .enabled(this.online && !this.isReqBusy(this.current()!.id) && !this.isAllowActionCooling(this.current()!, this.mainAction(this.current()!)!.id))
-                  .onClick((): void => { void this.runAction(this.current()!, this.mainAction(this.current()!)!.id); });
+                  .onClick(this.dockAction(this.mainAction(this.current()!)!.id));
                 }
               }
 
@@ -3328,8 +3335,8 @@ export struct RequestDock {
                     .borderRadius(12)
                     .opacity(this.isAllowActionCooling(this.current()!, act.id) ? 0.45 : 1)
                     .enabled(this.online && !this.isReqBusy(this.current()!.id) && !this.isAllowActionCooling(this.current()!, act.id))
-                    .onClick((): void => { void this.runAction(this.current()!, act.id); });
-                  }, (act: DockActionSpec): string => `${this.current()!.id}-${act.id}-${act.label}`);
+                    .onClick(this.dockAction(act.id));
+                  }, (act: DockActionSpec): string => `${this.shownKey()}-${act.id}-${act.label}`);
                 }
                 .width('100%');
               }
@@ -3373,8 +3380,8 @@ export struct RequestDock {
                 .borderRadius(11)
                 .opacity(this.isAllowActionCooling(this.current()!, act.id) ? 0.45 : 1)
                 .enabled(this.online && !this.isReqBusy(this.current()!.id) && !this.isAllowActionCooling(this.current()!, act.id))
-                .onClick((): void => { void this.runAction(this.current()!, act.id); });
-              }, (act: DockActionSpec): string => `${this.current()!.id}-ex-${act.id}-${act.label}`);
+                .onClick(this.dockAction(act.id));
+              }, (act: DockActionSpec): string => `${this.shownKey()}-ex-${act.id}-${act.label}`);
             }
             .width('100%');
           }

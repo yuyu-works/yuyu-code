@@ -929,6 +929,7 @@ export function requestAnswerId(request: OpenRequest | undefined): string {
     entry?.botChannelReply?.replyId ?? '',
     entry?.botWorkRequest?.permission?.requestId ?? '',
     entry?.botDelivery?.requestId ?? '',
+    entry?.botTargetAccess?.grantRevision?.toString() ?? '',
     inner?.permission?.requestId ?? '',
     inner?.question?.requestId ?? '',
   ].join('\u0001');

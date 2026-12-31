@@ -814,6 +814,17 @@ export struct BotTargetAccessCard {
     return s.endedTargetAccess.replace('{target}', target);
   }
 
+  private targetAction(decision: BotTargetAccessDecision, register: boolean = false): () => void {
+    const id = this.entry.id;
+    const revision = this.entry.grantRevision;
+    const level = this.chosenLevel;
+    return (): void => {
+      if (id === this.entry.id && revision === this.entry.grantRevision && level === this.chosenLevel) {
+        void this.submit(decision, register);
+      }
+    };
+  }
+
   private async submit(decision: BotTargetAccessDecision, registerProject: boolean = false): Promise<void> {
     if (!this.online) return;
     if (decision !== 'decline' && (this.entry.unregisterProjectOnly === true || this.entry.unknownLevel === true)) return;
@@ -839,6 +850,7 @@ export struct BotTargetAccessCard {
           decision === 'decline' || handoff ? undefined : minBotGrantLevel(this.chosenLevel, botTargetAccessRequestedLevel(this.entry)),
           decision !== 'decline' && !handoff && registerProject ? true : undefined,
           decision !== 'decline' ? ['handoff'] : undefined,
+          undefined, this.entry.grantRevision,
         );
       },
       {
@@ -1038,7 +1050,7 @@ export struct BotTargetAccessCard {
                 .backgroundColor(this.approvalPalette().primaryBg)
                 .borderRadius(10)
                 .enabled(!this.isBusy() && this.online)
-                .onClick((): void => { void this.submit('allow_once'); });
+                .onClick(this.targetAction('allow_once'));
             } else {
               Button(requestStrings(this.lang).targetOpen)
                 .layoutWeight(1)
@@ -1104,7 +1116,7 @@ export struct BotTargetAccessCard {
                 .backgroundColor(this.approvalPalette().primaryBg)
                 .borderRadius(10)
                 .enabled(!this.isBusy() && this.online)
-                .onClick((): void => { void this.submit('allow_permanent', true); });
+                .onClick(this.targetAction('allow_permanent', true));
               Button({ type: ButtonType.Normal }) {
                 Row({ space: 5 }) {
                   if (this.isSpinning('decline')) {
@@ -1141,7 +1153,7 @@ export struct BotTargetAccessCard {
                 .backgroundColor(this.approvalPalette().primaryBg)
                 .borderRadius(10)
                 .enabled(!this.isBusy() && this.online)
-                .onClick((): void => { void this.submit('allow_once'); });
+                .onClick(this.targetAction('allow_once'));
               Button({ type: ButtonType.Normal }) {
                 Row({ space: 5 }) {
                   if (this.isSpinning('allow_permanent')) {
@@ -1160,7 +1172,7 @@ export struct BotTargetAccessCard {
                 .backgroundColor(this.approvalPalette().subtle)
                 .borderRadius(10)
                 .enabled(!this.isBusy() && this.online)
-                .onClick((): void => { void this.submit('allow_permanent'); });
+                .onClick(this.targetAction('allow_permanent'));
               Button({ type: ButtonType.Normal }) {
                 Row({ space: 5 }) {
                   if (this.isSpinning('decline')) {
@@ -1200,7 +1212,7 @@ export struct BotTargetAccessCard {
               .border({ width: 0.5, color: this.approvalPalette().control })
               .borderRadius(10)
               .enabled(!this.isBusy() && this.online)
-              .onClick((): void => { void this.submit('allow_permanent', true); });
+              .onClick(this.targetAction('allow_permanent', true));
             }
           }
         }

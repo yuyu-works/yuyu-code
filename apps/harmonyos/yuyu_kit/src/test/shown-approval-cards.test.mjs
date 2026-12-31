@@ -1,3 +1,4 @@
+import { openApp } from '../../../entry/src/test/app-store.mjs';
 import { PendingActionTracker } from '../../../entry/src/main/ets/yuyu/YuyuPendingActions.ts';
 import * as choiceMenu from '../../../entry/src/main/ets/state/ChoiceMenuModel.ts';
 import * as botFeedback from '../../../entry/src/main/ets/state/BotActionFeedback.ts';
@@ -1406,4 +1407,62 @@ test('BotTargetAccessCard renders only Allowed for legacy unchecked project rece
   card.lang = 'zh-CN';
   assert.match(textOn(card), /只读/);
   card.aboutToDisappear?.();
+});
+
+function targetGrantPage(dock, register) {
+  const { store, calls } = openApp();
+  const base = { store, online: true, palette, lang: 'zh-CN' };
+  let page;
+  function show(grantRevision, extra = {}) {
+    const entry = parseBotTargetAccessEntry({
+      id: 'target', hostId: null, requestedProjectPath: '/repo', level: 'write',
+      requestedFolder: register, registerProjectOnly: register,
+      existingFolderGrantLevel: register ? undefined : 'write', grantRevision, ...extra,
+    });
+    const row = { id: entry.id, kind: 'bot_target_access', botTargetAccess: entry };
+    store.threads['h1/s'] = { sessionId: 'h1/s', entries: [row] };
+    const requests = [{ id: row.id, entryId: row.id, kind: row.kind, entry: row }];
+    if (!page) {
+      page = dock
+        ? open(RequestDock, { ...base, requests, sessionId: 'h1/s', hostId: 'h1', hostName: 'Mac', inSheet: true })
+        : open(BotTargetAccessCard, { ...base, entry, fullSessionId: 'h1/s' });
+    } else if (dock) page.requests = requests;
+    else page.entry = entry;
+    textOn(page);
+    if (dock) page.secondTap.choose(kit.requestAnswerId(page.current()));
+    return page;
+  }
+  return { show, calls, label: register ? '添加为项目并允许' : dock ? '始终允许' : '加入授权' };
+}
+
+for (const dock of [false, true]) {
+  for (const register of [true, false]) {
+    test(`target grant revisions follow the displayed ${register ? 'registration' : 'migration'} in ${dock ? 'dock' : 'thread'}`, async () => {
+      const { show, calls, label } = targetGrantPage(dock, register);
+      const page = show(undefined);
+      await press(page, label);
+      assert.equal('grantRevision' in calls[0].params, false);
+      show(1);
+      await press(page, label);
+      assert.equal(calls[1].params.grantRevision, 1);
+      page[dock ? 'botGrantLevel' : 'chosenLevel'] = 'read';
+      const old = controls(page).find(c => c.label.includes(label));
+      show(2);
+      assert.equal(page[dock ? 'botGrantLevel' : 'chosenLevel'], 'write');
+      old.press();
+      await new Promise(setImmediate);
+      assert.equal(calls.length, 2);
+      await press(page, label);
+      assert.equal(calls[2].params.grantRevision, 2);
+      assert.equal(calls[2].params.level, 'write');
+      page.aboutToDisappear?.();
+    });
+  }
+}
+
+test('target grant accepts only positive integer revisions', () => {
+  for (const grantRevision of [null, -1, 0, 1.5, '1', true, 2 ** 53]) {
+    assert.equal(parseBotTargetAccessEntry({ id: 't', grantRevision }).grantRevision, undefined);
+  }
+  assert.equal(parseBotTargetAccessEntry({ id: 't', grantRevision: 1 }).grantRevision, 1);
 });

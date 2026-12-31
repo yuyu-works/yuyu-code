@@ -2511,6 +2511,8 @@ export function parseBotTargetAccessEntry(raw: WireObj): BotTargetAccessEntry | 
     requestedProjectPath: optStr(raw.requestedProjectPath),
     requestedProjectName: optStr(raw.requestedProjectName),
     requestedFolder: optBool(raw.requestedFolder),
+    grantRevision: typeof raw.grantRevision === 'number' && Number.isSafeInteger(raw.grantRevision) &&
+      raw.grantRevision > 0 ? raw.grantRevision : undefined,
     grantsChecked: raw.grantsChecked === true ? true : undefined,
     registerProjectOnly: optBool(raw.registerProjectOnly),
     unregisterProjectOnly: optBool(raw.unregisterProjectOnly),

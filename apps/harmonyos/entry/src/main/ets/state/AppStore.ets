@@ -9398,6 +9398,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     registerProject?: boolean,
     shown?: string[],
     check?: AnswerCheck,
+    grantRevision?: number,
   ): Promise<void> {
     const target = this.target(fullSessionId);
     if (target === undefined) throw new Error('Host is offline');
@@ -9428,6 +9429,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         level,
         registerProject,
         shown,
+        grantRevision,
       ),
       undefined, guard, guard ? 'noReplay' : undefined, undefined,
       canSend ? VERIFIED_BOT_TARGET : undefined,
@@ -10345,8 +10347,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       existing.headline === ask.headline && existing.command === ask.command &&
       permissionFingerprint(existing.permission ?? existing.botWorkRequest?.permission) ===
         permissionFingerprint(ask.permission ?? ask.botWorkRequest?.permission) &&
-      (ask.botTargetAccess?.unregisterProjectOnly !== true ||
-        JSON.stringify(existing.botTargetAccess) === JSON.stringify(ask.botTargetAccess))) return;
+      JSON.stringify(existing.botTargetAccess) === JSON.stringify(ask.botTargetAccess)) return;
     const next: Record<string, PendingBotAsk> = {};
     for (const k of Object.keys(this.botPendingAsks)) next[k] = this.botPendingAsks[k];
     next[fullId] = ask;
@@ -10411,7 +10412,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         paths,
         approve ? (ta.level ?? 'read') : undefined,
         approve && registerOnly ? true : undefined,
-        undefined, check,
+        undefined, check, ta.grantRevision,
       );
     } else {
       throw new Error(this.fallbackError('request_failed'));
