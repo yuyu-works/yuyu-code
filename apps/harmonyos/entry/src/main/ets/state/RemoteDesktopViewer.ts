@@ -458,7 +458,7 @@ export class RemoteDesktopViewer {
         this.ping = setInterval(heartbeat, 1000);
       }
       if (!this.closed && !this.streaming() && !this.timeout.requestAfterUnlock) {
-        if (!this.missingDisplay) this.deadline(15000);
+        if (!this.missingDisplay && !this.waitingForWake()) this.deadline(15000);
         else if (!this.state.screens.length) this.timeout.stop();
       }
     } catch (error) {

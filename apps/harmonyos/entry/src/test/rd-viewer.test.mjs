@@ -1591,6 +1591,60 @@ for (const delay of [500, 5000]) {
   });
 }
 
+for (const order of [['switch', 'sleep'], ['sleep', 'switch']]) {
+  test('waiting for Wake never times out when ' + order.join(' and ') + ' beat the first video stream', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const steps = {
+      switch: { type: 'displays.changed', activeDisplayIndex: 1, displays },
+      sleep: { type: 'notice', code: 'display_asleep' },
+    };
+    const f = await binary(t, undefined, false, undefined, 'p2p', undefined, undefined, [
+      { type: 'session.ready', mode: 'control', activeDisplayIndex: 0, displays }, ...order.map(step => steps[step]),
+    ]);
+    const tick = ms => { f.now += ms; t.mock.timers.tick(ms); };
+    assert.equal(f.state.screen, 1);
+    tick(20000);
+    assert.notEqual(f.state.phase, 'stopped');
+    assert.equal(f.state.awaitingWake, true);
+    const wake = keyEvent('ShiftLeft', 'press');
+    f.viewer.input(wake);
+    assert.deepEqual(f.messages.filter(m => m.type === 'input').map(m => m.event), [wake]);
+    assert.ok(!f.messages.some(m => m.type === 'video.pause'));
+    f.video(21000, 1);
+    tick(14999);
+    assert.notEqual(f.state.phase, 'stopped');
+    if (order[0] === 'switch') {
+      f.presented();
+      assert.equal(f.state.hasPicture, true);
+    }
+    tick(1);
+    assert.equal(f.state.phase, order[0] === 'switch' ? 'live' : 'stopped');
+  });
+}
+
+for (const confirmed of [true, false]) {
+  test('a sleeping display selected during opening waits for Wake only once confirmed=' + confirmed, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const choices = new DesktopChoices();
+    Object.assign(choices, { screen: 1, displayId: 11, listed: true });
+    const rows = [{ index: 0, id: 10 }, { index: 1, id: 11 }];
+    const f = await binary(t, choices, false, undefined, 'p2p', undefined, undefined, [
+      { type: 'session.ready', mode: 'control', activeDisplayIndex: 0, displays: rows },
+      { type: 'notice', code: 'display_asleep' },
+    ]);
+    await setImmediate();
+    assert.deepEqual(f.messages.filter(m => m.type === 'session.selectDisplay').map(m => m.displayIndex), [1]);
+    assert.equal(f.state.awaitingWake, false);
+    t.mock.timers.tick(14999);
+    assert.notEqual(f.state.phase, 'stopped');
+    if (confirmed) f.control('displays.changed', { activeDisplayIndex: 1, displays: rows });
+    assert.equal(f.state.awaitingWake, confirmed);
+    t.mock.timers.tick(20000);
+    assert.equal(f.state.phase === 'stopped', !confirmed);
+    if (!confirmed) assert.equal(f.state.issue, 'timeout');
+  });
+}
+
 test('unlock restarts the deadline even when a display switch has not been confirmed', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = await binary(t);
