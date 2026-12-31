@@ -285,220 +285,83 @@ class RoutineDuplicateDraftTest {
         assertFalse("permissionMode" in untouched)
     }
 
+    private val followDraft = Routine(
+        id = "r-follow",
+        name = "Daily",
+        prompt = "Check status",
+        agentId = "codex",
+        botId = "bot-1",
+        inheritBotAgent = true,
+        options = listOf(RoutineOption("model", ConfigValue.Text("gpt-5"))),
+        trigger = RoutineTrigger(schedule = Schedule.STANDARD),
+    ).duplicateDraft { "$it (copy)" }
+
     @Test
-    fun `copying a Bot-following routine resolves the Bot current runner and detaches on edits`() {
-        val claudeOptions = AgentOptions(
-            agentId = "claude-code",
-            config = listOf(
-                ConfigOption(
-                    id = "model",
-                    name = "Model",
-                    category = ConfigOption.Category.MODEL,
-                    type = "select",
-                    value = ConfigValue.Text("claude-sonnet-4-6"),
-                ),
-                ConfigOption(
-                    id = "effort",
-                    name = "Effort",
-                    category = ConfigOption.Category.THOUGHT_LEVEL,
-                    type = "select",
-                    value = ConfigValue.Text("medium"),
-                ),
-            ),
-        )
-        val bot = BotView(
-            id = "bot-1",
-            name = "Ops",
-            handle = "ops",
-            agentId = "claude-code",
-            model = "claude-sonnet-4-6",
-            effort = "high",
-        )
-        val followingRoutine = Routine(
-            id = "r-follow",
-            name = "Daily",
-            prompt = "Check status",
-            agentId = "codex",
-            botId = "bot-1",
-            inheritBotAgent = true,
-            options = listOf(RoutineOption("model", ConfigValue.Text("gpt-5"))),
-            trigger = RoutineTrigger(schedule = Schedule.STANDARD),
-        )
-        val stagedFollowing = followingRoutine.duplicateDraft { "$it (copy)" }
+    fun `copyFollowsBot requires a Bot, inheritance, the original host and no manual pick`() {
+        assertTrue(RoutineDraft.copyFollowsBot(followDraft, "h1", "h1", false))
+        assertFalse(RoutineDraft.copyFollowsBot(followDraft.copy(botId = null), "h1", "h1", false))
+        assertFalse(RoutineDraft.copyFollowsBot(followDraft.copy(botId = " "), "h1", "h1", false))
+        assertFalse(RoutineDraft.copyFollowsBot(followDraft.copy(inheritBotAgent = false), "h1", "h1", false))
+        assertFalse(RoutineDraft.copyFollowsBot(followDraft, "h1", "h2", false))
+        assertFalse(RoutineDraft.copyFollowsBot(followDraft, null, null, false))
+        assertFalse(RoutineDraft.copyFollowsBot(followDraft, "h1", "h1", true))
+        assertFalse(RoutineDraft.copyFollowsBot(null, "h1", "h1", false))
+    }
 
-        // 1. Following Bot: resolves Claude Code + Bot's model/effort, and keeps inheritBotAgent on direct submit.
-        val resolved = RoutineDraft.resolveCopyBotRunner(
-            stagedDraft = stagedFollowing,
-            stagedHostId = "h1",
-            targetHostId = "h1",
-            agentChanged = false,
-            bot = bot,
-            agentOptions = listOf(claudeOptions),
-        )
-        assertTrue(resolved.followingBot)
-        assertTrue(resolved.botLoaded)
-        assertEquals("claude-code", resolved.agentId)
-        assertEquals(
-            listOf(
-                RoutineOption("model", ConfigValue.Text("claude-sonnet-4-6")),
-                RoutineOption("effort", ConfigValue.Text("high")),
-            ),
-            resolved.options,
-        )
-        val directSubmit = RoutineDraft.resolveForNewRoutineSubmit(
-            stagedDraft = stagedFollowing,
-            stagedHostId = "h1",
-            targetHostId = "h1",
-            name = "Daily renamed",
-            prompt = stagedFollowing.prompt,
-            agentId = resolved.agentId!!,
-            projectPath = stagedFollowing.projectPath,
-            options = resolved.options,
-            schedule = stagedFollowing.schedule,
-            scope = stagedFollowing.scope,
-            timeLimitMinutes = stagedFollowing.timeLimitMinutes,
-            agentChanged = false,
-        )
-        assertEquals(true, directSubmit.inheritBotAgent)
-        assertEquals("bot-1", directSubmit.botId)
-        assertEquals("claude-code", directSubmit.agentId)
-        assertEquals(resolved.options, directSubmit.options)
+    private fun submitCopy(
+        draft: RoutineDraft,
+        agentId: String = draft.agentId,
+        options: List<RoutineOption> = draft.options,
+        agentChanged: Boolean = false,
+    ) = RoutineDraft.resolveForNewRoutineSubmit(
+        stagedDraft = draft,
+        stagedHostId = "h1",
+        targetHostId = "h1",
+        name = "Daily renamed",
+        prompt = draft.prompt,
+        agentId = agentId,
+        projectPath = draft.projectPath,
+        options = options,
+        schedule = draft.schedule,
+        scope = draft.scope,
+        timeLimitMinutes = draft.timeLimitMinutes,
+        agentChanged = agentChanged,
+    )
 
-        // 2. Changing only model detaches from Bot and submits Claude Code with the new model.
-        val modelPickedRunner = RoutineDraft.resolveCopyBotRunner(
-            stagedDraft = stagedFollowing,
-            stagedHostId = "h1",
-            targetHostId = "h1",
-            agentChanged = true,
-            bot = bot,
-            agentOptions = listOf(claudeOptions),
-        )
-        assertFalse(modelPickedRunner.followingBot)
-        val newModelOpts = listOf(RoutineOption("model", ConfigValue.Text("claude-opus-4-6")))
-        val modelOnlySubmit = RoutineDraft.resolveForNewRoutineSubmit(
-            stagedDraft = stagedFollowing,
-            stagedHostId = "h1",
-            targetHostId = "h1",
-            name = stagedFollowing.name,
-            prompt = stagedFollowing.prompt,
-            agentId = resolved.agentId!!,
-            projectPath = stagedFollowing.projectPath,
-            options = newModelOpts,
-            schedule = stagedFollowing.schedule,
-            scope = stagedFollowing.scope,
-            timeLimitMinutes = stagedFollowing.timeLimitMinutes,
-            agentChanged = true,
-        )
-        assertNull(modelOnlySubmit.inheritBotAgent)
-        assertEquals("bot-1", modelOnlySubmit.botId)
-        assertEquals("claude-code", modelOnlySubmit.agentId)
-        assertEquals(newModelOpts, modelOnlySubmit.options)
+    @Test
+    fun `renaming a copy keeps inheritance without loading the Bot`() {
+        val json = submitCopy(followDraft).toJson()
+        assertEquals("Daily renamed", json["name"]?.jsonPrimitive?.content)
+        assertEquals("bot-1", json["botId"]?.jsonPrimitive?.content)
+        assertEquals(true, json["inheritBotAgent"]?.jsonPrimitive?.booleanOrNull)
+    }
 
-        // 3. Manually switching back to Codex detaches from Bot and submits Codex.
-        val manualCodexSubmit = RoutineDraft.resolveForNewRoutineSubmit(
-            stagedDraft = stagedFollowing,
-            stagedHostId = "h1",
-            targetHostId = "h1",
-            name = stagedFollowing.name,
-            prompt = stagedFollowing.prompt,
-            agentId = "codex",
-            projectPath = stagedFollowing.projectPath,
-            options = emptyList(),
-            schedule = stagedFollowing.schedule,
-            scope = stagedFollowing.scope,
-            timeLimitMinutes = stagedFollowing.timeLimitMinutes,
-            agentChanged = true,
-        )
-        assertNull(manualCodexSubmit.inheritBotAgent)
-        assertEquals("bot-1", manualCodexSubmit.botId)
-        assertEquals("codex", manualCodexSubmit.agentId)
-        assertEquals(emptyList<RoutineOption>(), manualCodexSubmit.options)
+    @Test
+    fun `picking either agent keeps the Bot but drops inheritance`() {
+        val opus = listOf(RoutineOption("model", ConfigValue.Text("claude-opus-4-6")))
+        val claude = submitCopy(followDraft, "claude-code", opus, agentChanged = true)
+        assertEquals("bot-1", claude.botId)
+        assertNull(claude.toJson()["inheritBotAgent"])
+        assertEquals("claude-code", claude.agentId)
+        assertEquals(opus, claude.options)
 
-        // 4. Bot routine with its own agent (inheritBotAgent = false) stays on its own agent/options.
-        val ownAgentDraft = followingRoutine.copy(inheritBotAgent = false).duplicateDraft { "$it (copy)" }
-        val ownRunner = RoutineDraft.resolveCopyBotRunner(
-            stagedDraft = ownAgentDraft,
-            stagedHostId = "h1",
-            targetHostId = "h1",
-            agentChanged = false,
-            bot = bot,
-            agentOptions = listOf(claudeOptions),
-        )
-        assertFalse(ownRunner.followingBot)
-        assertFalse(ownRunner.botLoaded)
-        assertNull(ownRunner.agentId)
-        val ownSubmit = RoutineDraft.resolveForNewRoutineSubmit(
-            stagedDraft = ownAgentDraft,
-            stagedHostId = "h1",
-            targetHostId = "h1",
-            name = ownAgentDraft.name,
-            prompt = ownAgentDraft.prompt,
-            agentId = ownAgentDraft.agentId,
-            projectPath = ownAgentDraft.projectPath,
-            options = ownAgentDraft.options,
-            schedule = ownAgentDraft.schedule,
-            scope = ownAgentDraft.scope,
-            timeLimitMinutes = ownAgentDraft.timeLimitMinutes,
-            agentChanged = false,
-        )
-        assertNull(ownSubmit.inheritBotAgent)
-        assertEquals("bot-1", ownSubmit.botId)
-        assertEquals("codex", ownSubmit.agentId)
-        assertEquals(ownAgentDraft.options, ownSubmit.options)
+        val codex = submitCopy(followDraft, "codex", emptyList(), agentChanged = true)
+        assertEquals("bot-1", codex.botId)
+        assertNull(codex.toJson()["inheritBotAgent"])
+        assertEquals("codex", codex.agentId)
+        assertTrue(codex.options.isEmpty())
+    }
 
-        // 5. Routine without a Bot stays unchanged.
-        val standaloneDraft = followingRoutine.copy(botId = null, inheritBotAgent = null).duplicateDraft { "$it (copy)" }
-        val standaloneRunner = RoutineDraft.resolveCopyBotRunner(
-            stagedDraft = standaloneDraft,
-            stagedHostId = "h1",
-            targetHostId = "h1",
-            agentChanged = false,
-            bot = bot,
-            agentOptions = listOf(claudeOptions),
-        )
-        assertFalse(standaloneRunner.followingBot)
-        assertNull(standaloneRunner.agentId)
-
-        // 6. Bot not loaded yet: marks followingBot=true & botLoaded=false so stale Codex is hidden,
-        // while direct submit still keeps inheritBotAgent=true; switching hosts drops followingBot.
-        val unloadedRunner = RoutineDraft.resolveCopyBotRunner(
-            stagedDraft = stagedFollowing,
-            stagedHostId = "h1",
-            targetHostId = "h1",
-            agentChanged = false,
-            bot = null,
-            agentOptions = listOf(claudeOptions),
-        )
-        assertTrue(unloadedRunner.followingBot)
-        assertFalse(unloadedRunner.botLoaded)
-        assertNull(unloadedRunner.agentId)
-        val unloadedSubmit = RoutineDraft.resolveForNewRoutineSubmit(
-            stagedDraft = stagedFollowing,
-            stagedHostId = "h1",
-            targetHostId = "h1",
-            name = stagedFollowing.name,
-            prompt = stagedFollowing.prompt,
-            agentId = stagedFollowing.agentId,
-            projectPath = stagedFollowing.projectPath,
-            options = stagedFollowing.options,
-            schedule = stagedFollowing.schedule,
-            scope = stagedFollowing.scope,
-            timeLimitMinutes = stagedFollowing.timeLimitMinutes,
-            agentChanged = false,
-        )
-        assertEquals(true, unloadedSubmit.inheritBotAgent)
-        assertEquals("bot-1", unloadedSubmit.botId)
-
-        val otherHostRunner = RoutineDraft.resolveCopyBotRunner(
-            stagedDraft = stagedFollowing,
-            stagedHostId = "h1",
-            targetHostId = "h2",
-            agentChanged = false,
-            bot = bot,
-            agentOptions = listOf(claudeOptions),
-        )
-        assertFalse(otherHostRunner.followingBot)
-        assertFalse(otherHostRunner.botLoaded)
-        assertNull(otherHostRunner.agentId)
+    @Test
+    fun `copies with a fixed agent keep their settings with or without a Bot`() {
+        for (botId in listOf("bot-1", null)) {
+            val draft = followDraft.copy(botId = botId, inheritBotAgent = null)
+            assertFalse(RoutineDraft.copyFollowsBot(draft, "h1", "h1", false))
+            val submitted = submitCopy(draft)
+            assertEquals(botId, submitted.botId)
+            assertNull(submitted.toJson()["inheritBotAgent"])
+            assertEquals("codex", submitted.agentId)
+            assertEquals(draft.options, submitted.options)
+        }
     }
 }

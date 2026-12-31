@@ -2824,75 +2824,24 @@ fun NewRoutineScreen(
     }
     val selectedHostOnline = hState?.isRoutineHostOnline() == true
 
-    val initialCopyRunner = remember(stagedDraft, stagedHostId, defaultHost?.id) {
-        val defaultState = defaultHost?.state?.value
-        RoutineDraft.resolveCopyBotRunner(
-            stagedDraft = stagedDraft,
-            stagedHostId = stagedHostId,
-            targetHostId = defaultHost?.id,
-            agentChanged = false,
-            bot = stagedDraft?.botId?.takeIf { it.isNotBlank() }?.let { defaultState?.bot(it) },
-            agentOptions = defaultState?.agentOptions.orEmpty(),
-        )
-    }
-
     var name by remember { mutableStateOf(stagedDraft?.name ?: "") }
     var prompt by remember { mutableStateOf(stagedDraft?.prompt ?: "") }
     var projectPath by remember { mutableStateOf(stagedDraft?.projectPath) }
     var agentId by remember {
         mutableStateOf(
-            initialCopyRunner.agentId
-                ?: stagedDraft?.agentId
+            stagedDraft?.agentId
                 ?: selectedHost?.state?.value?.agents?.menuAgents()?.firstOrNull()?.id
                 ?: "claude-code",
         )
     }
-    var options by remember {
-        mutableStateOf(
-            if (initialCopyRunner.botLoaded) initialCopyRunner.options else stagedDraft?.options ?: emptyList(),
-        )
-    }
+    var options by remember { mutableStateOf(stagedDraft?.options ?: emptyList()) }
     var schedule by remember { mutableStateOf(stagedDraft?.schedule ?: Schedule.STANDARD) }
     var permScope by remember { mutableStateOf(stagedDraft?.scope ?: PermissionScope.STANDARD) }
     var timeLimit by remember { mutableIntStateOf(stagedDraft?.timeLimitMinutes ?: 60) }
     var agentChanged by remember { mutableStateOf(false) }
     var scopeChanged by remember { mutableStateOf(false) }
 
-    val copyBot = remember(stagedDraft?.botId, hState?.bots) {
-        stagedDraft?.botId?.takeIf { it.isNotBlank() }?.let { hState?.bot(it) }
-    }
-    val copyRunner = remember(
-        stagedDraft,
-        stagedHostId,
-        selectedHost?.id,
-        agentChanged,
-        copyBot,
-        hState?.agentOptions,
-    ) {
-        RoutineDraft.resolveCopyBotRunner(
-            stagedDraft = stagedDraft,
-            stagedHostId = stagedHostId,
-            targetHostId = selectedHost?.id,
-            agentChanged = agentChanged,
-            bot = copyBot,
-            agentOptions = hState?.agentOptions.orEmpty(),
-        )
-    }
-    val awaitingCopyBot = copyRunner.followingBot && !copyRunner.botLoaded
-
-    LaunchedEffect(
-        copyRunner.followingBot,
-        copyBot?.agentId,
-        copyBot?.model,
-        copyBot?.effort,
-        hState?.agentOptions,
-    ) {
-        val resolvedAgentId = copyRunner.agentId
-        if (copyRunner.followingBot && copyRunner.botLoaded && resolvedAgentId != null) {
-            agentId = resolvedAgentId
-            options = copyRunner.options
-        }
-    }
+    val followingBot = RoutineDraft.copyFollowsBot(stagedDraft, stagedHostId, selectedHost?.id, agentChanged)
 
     var showHostPicker by remember { mutableStateOf(false) }
     var showProjectPicker by remember { mutableStateOf(false) }
@@ -2909,9 +2858,9 @@ fun NewRoutineScreen(
     }
 
     // 切换主机后若原项目或 Agent 不存在，则平滑校正
-    LaunchedEffect(selectedHost?.id, hState?.agents?.size, copyRunner.followingBot) {
+    LaunchedEffect(selectedHost?.id, hState?.agents?.size) {
         val agents = hState?.agents?.menuAgents().orEmpty()
-        if (!copyRunner.followingBot && agents.isNotEmpty() && agents.none { it.id == agentId }) {
+        if (!followingBot && agents.isNotEmpty() && agents.none { it.id == agentId }) {
             agentId = agents.first().id
             options = emptyList()
         }
@@ -3103,8 +3052,9 @@ fun NewRoutineScreen(
                     )
                     HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
 
-                    val agentLabel = if (awaitingCopyBot) {
-                        YuyuStrings.t("Bot")
+                    val agentLabel = if (followingBot) {
+                        stagedDraft?.botId?.let { hState?.bot(it)?.name }?.takeIf { it.isNotBlank() }
+                            ?: YuyuStrings.t("Bot")
                     } else {
                         hState?.agents?.firstOrNull { it.id == agentId }?.name ?: agentId
                     }
@@ -3112,7 +3062,7 @@ fun NewRoutineScreen(
                         label = tr(isZh, "Agent", "执行智能体"),
                         value = agentLabel,
                         leading = {
-                            if (awaitingCopyBot) {
+                            if (followingBot) {
                                 YuyuIconView(YuyuIcon.Bot, size = 18.dp, tint = colors.ink2)
                             } else {
                                 AgentMark(agentId, size = 20.dp)
@@ -3122,7 +3072,7 @@ fun NewRoutineScreen(
                     )
 
                     // Model and reasoning-effort selectors (hiding effort for models in noLevels)
-                    if (!awaitingCopyBot) {
+                    if (!followingBot) {
                         val newAgentEntry = hState?.agentOptions?.firstOrNull { it.agentId == agentId }
                         val modelOpt = newAgentEntry?.config
                             ?.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
@@ -3320,10 +3270,10 @@ fun NewRoutineScreen(
     if (showAgentPicker) {
         AgentPickerSheet(
             agents = hState?.agents.orEmpty(),
-            selectedAgentId = if (awaitingCopyBot) "" else agentId,
+            selectedAgentId = if (followingBot) "" else agentId,
             isZh = isZh,
             onSelect = { picked ->
-                if (awaitingCopyBot || picked != agentId) {
+                if (followingBot || picked != agentId) {
                     agentChanged = true
                     agentId = picked
                     options = emptyList()

@@ -1376,60 +1376,13 @@ data class RoutineDraft(
     }
 
     companion object {
-        /**
-         * Resolves whether a staged duplicate draft still follows its Bot on [targetHostId] and,
-         * once [bot] has loaded, the effective agent and options its next run will use.
-         */
-        fun resolveCopyBotRunner(
+        fun copyFollowsBot(
             stagedDraft: RoutineDraft?,
             stagedHostId: String?,
             targetHostId: String?,
             agentChanged: Boolean,
-            bot: BotView?,
-            agentOptions: List<AgentOptions>,
-        ): CopyBotRunner {
-            if (stagedDraft == null || stagedHostId == null || targetHostId == null || stagedHostId != targetHostId) {
-                return CopyBotRunner(
-                    followingBot = false,
-                    botLoaded = false,
-                    agentId = null,
-                    options = emptyList(),
-                )
-            }
-            val botId = stagedDraft.botId?.takeIf { it.isNotBlank() }
-            if (botId == null || stagedDraft.inheritBotAgent != true || agentChanged) {
-                return CopyBotRunner(
-                    followingBot = false,
-                    botLoaded = false,
-                    agentId = null,
-                    options = emptyList(),
-                )
-            }
-            if (bot == null || bot.id != botId) {
-                return CopyBotRunner(
-                    followingBot = true,
-                    botLoaded = false,
-                    agentId = null,
-                    options = emptyList(),
-                )
-            }
-            val known = agentOptions.firstOrNull { it.agentId == bot.agentId }
-            val resolved = routineRunAgent(
-                botAgentId = bot.agentId,
-                botModel = bot.model,
-                botEffort = bot.effort,
-                routineAgentId = stagedDraft.agentId,
-                routineOptions = stagedDraft.options,
-                inheritBotAgent = true,
-                agentOptions = known,
-            )
-            return CopyBotRunner(
-                followingBot = true,
-                botLoaded = true,
-                agentId = resolved.agentId,
-                options = resolved.options,
-            )
-        }
+        ): Boolean = stagedDraft?.inheritBotAgent == true && !stagedDraft.botId.isNullOrBlank() &&
+            stagedHostId != null && stagedHostId == targetHostId && !agentChanged
 
         /**
          * Combines form edits in NewRoutineScreen with any staged duplicate draft fields,
@@ -1452,11 +1405,8 @@ data class RoutineDraft(
         ): RoutineDraft {
             val sameHost = stagedDraft != null && stagedHostId != null && stagedHostId == targetHostId
             val keptBotId = if (sameHost) stagedDraft?.botId?.takeIf { it.isNotBlank() } else null
-            val keptInheritBotAgent = if (keptBotId != null && stagedDraft?.inheritBotAgent == true && !agentChanged) {
-                true
-            } else {
-                null
-            }
+            val keptInheritBotAgent = copyFollowsBot(stagedDraft, stagedHostId, targetHostId, agentChanged)
+                .takeIf { it }
             val keptReadRoots = if (sameHost) stagedDraft?.readRoots?.takeIf { it.isNotEmpty() } else null
             val keptReportPolicy = if (keptBotId != null) {
                 stagedDraft?.reportPolicy?.takeIf { it in Routine.ALLOWED_REPORT_POLICIES }
@@ -1507,18 +1457,6 @@ data class RoutineDraft(
         }
     }
 }
-
-/**
- * Effective runner state for a staged duplicate draft in NewRoutineScreen while it still follows
- * its Bot's agent. When [followingBot] is true and [botLoaded] is false, the Bot has not loaded
- * yet and the form hides the routine's stale agent and options behind "Bot".
- */
-data class CopyBotRunner(
-    val followingBot: Boolean,
-    val botLoaded: Boolean,
-    val agentId: String?,
-    val options: List<RoutineOption>,
-)
 
 /** 更新 Routine 的增量修改项。 */
 sealed class RoutineChange {
