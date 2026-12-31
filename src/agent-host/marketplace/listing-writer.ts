@@ -24,15 +24,18 @@ const CONTEXT_FILES = [
 const CONTEXT_BYTES = 24 * 1024
 
 /**
- * The folder's own describing files, as text for the prompt: only plain files at its top, never a
+ * A single workflow or the folder's describing files, as text for the prompt: only plain files at its top, never a
  * link out of it, and no more than `CONTEXT_BYTES` in all.
  */
-export async function listingContext(folder: string): Promise<string> {
+export async function listingContext(target: string): Promise<string> {
+  const root = await lstat(target).catch(() => null)
+  const single = root?.isFile() && /\.ya?ml$/i.test(target)
+  if (!single && !root?.isDirectory()) return ''
   const parts: string[] = []
   let left = CONTEXT_BYTES
-  for (const name of CONTEXT_FILES) {
+  for (const name of single ? ['workflow.yaml'] : CONTEXT_FILES) {
     if (left <= 0) break
-    const file = path.join(folder, name)
+    const file = single ? target : path.join(target, name)
     const info = await lstat(file).catch(() => null)
     if (!info?.isFile()) continue
     const text = (await readFile(file, 'utf8').catch(() => '')).slice(0, left)
