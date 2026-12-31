@@ -3421,6 +3421,26 @@ test('a completed child form only opens its session while it is the current page
   }
 });
 
+test('a late child creation leaves a new draft mounted on the same route', () => {
+  for (const split of [false, true]) {
+    const { page, store, show } = heldPages(['NewSubSessionPage'], split);
+    page.openSubSessionPage('a/parent', 'newSubSession');
+    const route = page.topRoute();
+    const first = show('NewSubSessionPage');
+    const sent = first.onVisit?.();
+    page.openSessionInStack('b/other');
+    assert.equal(page.popRoute(), true);
+    const next = show('NewSubSessionPage');
+    const editing = next.onVisit?.();
+    first.onCreated('a/first', sent);
+    assert.equal(page.topRoute(), route);
+    assert.notEqual(store.activeSessionId, 'a/first');
+    next.onCreated('a/second', editing);
+    assert.equal(page.topRoute().sessionId, 'a/second');
+    assert.equal(store.activeSessionId, 'a/second');
+  }
+});
+
 test('removing a Bot reveals the previous chat even when both hosts use the same Bot ID', () => {
   for (const id of ['same', 'other']) {
     const { page, store, show } = heldPages(['BotSettingsPage', 'BotChatPage']);
