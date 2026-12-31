@@ -766,6 +766,7 @@ import {
   isActiveStepStopPrompt,
   isPreemptedByStepStop,
   markStepStopTurn,
+  rollbackStepStop,
 } from './sessions/step-stop-queue'
 import {
   bringsOutsideText,
@@ -30392,8 +30393,7 @@ export class SessionManager {
         comments,
         workflowStepActive: this.deps.workflowStepActive,
       })
-      // While the agent is idle waiting on background work, steer the follow-up straight in instead
-      // of flashing it in the queue bar or trapping it behind a prompt held open by background tasks.
+      // Steer ordinary follow-ups past idle background work, but always queue a step stop.
       if (
         !stepStop &&
         !queuePaused &&
@@ -30438,8 +30438,7 @@ export class SessionManager {
         try {
           while (live.queueMoveWrite) await live.queueMoveWrite
           if (live.applyingPendingSwitch) await live.applyingPendingSwitch.catch(() => {})
-          const stillQueued = () =>
-            live.thread.session.queue.some((queued) => queued.id === item.id)
+          const stillQueued = () => live.thread.session.queue.some((q) => q.id === item.id)
           if (stillQueued() && live.turn && !live.turn.ended) {
             this.queueFirst(live, item, false)
             live.sendNext = item.id
@@ -30451,14 +30450,16 @@ export class SessionManager {
             live.sendNext = item.id
             this.drainQueue(live, true)
           }
+          return { itemId: stillQueued() ? item.id : null }
+        } catch (error) {
+          const rollback = rollbackStepStop(live, item.id, queuePaused)
+          if (!rollback) return { itemId: null }
+          this.update(live, rollback)
+          throw error
+        } finally {
           this.persist(live)
           this.touch(live.id)
           this.flushPatches(live)
-          return { itemId: stillQueued() ? item.id : null }
-        } catch (error) {
-          if (live.sendNext === item.id) live.sendNext = null
-          if (live.stepStopItemId === item.id) live.stepStopItemId = null
-          throw error
         }
       }
       if (canSend(live.thread.session.status) && !live.thread.session.queuePaused) {

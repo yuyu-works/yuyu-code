@@ -54,6 +54,7 @@ interface PromptDeferred {
 async function createStepQueueHarness(options: {
   steering: boolean
   cancelStopReason?: StopReason
+  beforeCancel?: (call: number) => Promise<void>
 }) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-step-stop-queue-'))
   dirs.push(dir)
@@ -126,6 +127,7 @@ async function createStepQueueHarness(options: {
     cancel: async (acpId: string) => {
       cancelCalls++
       cancelAcpIds.push(acpId)
+      if (options.beforeCancel) await options.beforeCancel(cancelCalls)
       const current = activePrompt
       activePrompt = null
       current?.resolve({
@@ -409,6 +411,57 @@ describe('sessions.queue immediate stop for running workflow steps', () => {
     const afterSession = (await h.sessions.open(sid)).session
     expect(afterSession.queue.map((q) => q.id)).toEqual([earlier.itemId])
     expect(afterSession.queuePaused).toBe(true)
+  })
+
+  it('rolls back only the rejected stop before retrying with an existing queue', async () => {
+    const h = await createStepQueueHarness({
+      steering: false,
+      beforeCancel: async (call) => {
+        if (call === 1) throw new Error('cancel rejected')
+      },
+    })
+    const task = await h.engine.start({
+      workflowId: h.wfEntry.id,
+      projectPath: h.repo,
+      text: 'Refactor module',
+      agentId: h.agentId,
+      options: {},
+    })
+    await vi.waitFor(() => expect(h.prompts).toHaveLength(1))
+    const sid = h.engine.get(task.id).rounds[0]!.sessionId!
+    const earlier = await h.sessions.queue(sid, [{ type: 'text', text: 'Follow up' }])
+    const stop = () => h.sessions.queue(sid, [{ type: 'text', text: '停止' }])
+    await expect(stop()).rejects.toThrow()
+    const session = (await h.sessions.open(sid)).session
+    expect(session.queue.map((q) => q.id)).toEqual([earlier.itemId])
+    expect(session.queuePaused).toBe(false)
+    await stop()
+    await vi.waitFor(() => expect(h.prompts.slice(1)).toEqual(['停止']))
+    expect((await h.sessions.open(sid)).session.queue.map((q) => q.id)).toEqual([earlier.itemId])
+  })
+
+  it('does not return a withdrawn stop to the composer after a late cancellation failure', async () => {
+    let reject!: (reason: Error) => void
+    const cancellation = new Promise<void>((_, fail) => {
+      reject = fail
+    })
+    const h = await createStepQueueHarness({ steering: false, beforeCancel: () => cancellation })
+    const task = await h.engine.start({
+      workflowId: h.wfEntry.id,
+      projectPath: h.repo,
+      text: 'Refactor module',
+      agentId: h.agentId,
+      options: {},
+    })
+    await vi.waitFor(() => expect(h.prompts).toHaveLength(1))
+    const sid = h.engine.get(task.id).rounds[0]!.sessionId!
+    const stop = h.sessions.queue(sid, [{ type: 'text', text: '停止' }])
+    await vi.waitFor(() => expect(h.cancelCalls).toBe(1))
+    const id = (await h.sessions.open(sid)).session.queue[0]!.id
+    await h.sessions.unqueue(sid, id)
+    reject(new Error('cancel rejected'))
+    await expect(stop).resolves.toEqual({ itemId: null })
+    expect((await h.sessions.open(sid)).session.queue).toEqual([])
   })
 
   it('interrupts immediately on a non-steering agent, sends stop next without flashing stuck, holds as stopped, and keeps trailing queue paused', async () => {

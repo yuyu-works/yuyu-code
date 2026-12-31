@@ -48,3 +48,16 @@ export function markStepStopTurn(live: Live, itemId: string): void {
   live.stepStopItemId = null
   if (live.turn) live.turn.stepStopped = true
 }
+
+/** A stop already taken from the queue must never be offered as a rejected draft. */
+export function rollbackStepStop(live: Live, id: string, wasPaused: boolean) {
+  const selected = live.stepStopItemId === id
+  if (live.sendNext === id) live.sendNext = null
+  if (selected) live.stepStopItemId = null
+  const session = live.thread.session
+  const queue = session.queue.filter((item) => item.id !== id)
+  if (queue.length === session.queue.length) return null
+  live.queuedBy.delete(id)
+  live.queuedLanguages.delete(id)
+  return { queue, queuePaused: queue.length > 0 && (selected ? wasPaused : session.queuePaused) }
+}
