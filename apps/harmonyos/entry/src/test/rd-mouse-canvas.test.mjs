@@ -207,6 +207,32 @@ test('a two-axis trackpad scroll and its system coast stay at the original pane 
   assert.equal(f.sent.length, length);
 });
 
+for (const pinch of [true, false]) {
+  test('edge pan resumes at the anchor after ' + (pinch ? 'a pinch' : 'trackpad inertia'), t => {
+    const f = screen(t);
+    const edge = { x: 395, y: 200 };
+    f.view.gestures.pinch(b, 2);
+    f.mouse('Move', edge);
+    f.wait(16);
+    f.pad('BEGIN', edge, 0, 0, pinch ? 1 : 0);
+    f.pad('UPDATE', b, 0, pinch ? 0 : 30, pinch ? 1.5 : 0);
+    const pan = f.view.viewport.panX;
+    f.wait(48);
+    assert.equal(f.view.viewport.panX, pan);
+    f.pad('END', b);
+    if (!pinch) {
+      f.coast(1, 0, 20);
+      f.coast(2, 0, 10);
+      f.wait(48);
+      assert.equal(f.view.viewport.panX, pan);
+      f.coast(3, 0, 0);
+    }
+    f.wait(16);
+    assert.ok(f.view.viewport.panX > pan);
+    assert.equal(f.view.pointerX, edge.x);
+  });
+}
+
 test('a pinch keeps the desktop position under the two-finger center and never sends a wheel', t => {
   const f = screen(t);
   const focus = { x: 140, y: 220 };

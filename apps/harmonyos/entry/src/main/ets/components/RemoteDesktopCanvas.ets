@@ -393,6 +393,7 @@ export struct RemoteDesktopCanvas {
     };
     if (sample.phase === 'begin' || sample.phase === 'update') this.axisDevice = sample.device;
     this.sendAxis(axes.step(sample, this.screenWidth, this.gestures.zoomed().width, this.mac), mouseModifiers(event));
+    this.gestures.mouseAxis(sample.device, axes.holdsAnchor);
     if (this.gestures.mouseOwns(sample.device)) this.onMouseDetected(sample.device);
   }
 
@@ -401,7 +402,10 @@ export struct RemoteDesktopCanvas {
     try {
       this.stopCoast = watchDesktopCoast(this.coastSlot, (phase: number, dx: number, dy: number): void => {
         if (!this.mounted || !this.mouseReady || !this.canControl) return;
-        this.sendAxis(this.axes?.coast(phase === 1 ? 'begin' : phase === 2 ? 'update' : 'end', dx, dy), []);
+        const axes = this.axes;
+        if (!axes) return;
+        this.sendAxis(axes.coast(phase === 1 ? 'begin' : phase === 2 ? 'update' : 'end', dx, dy), []);
+        this.gestures.mouseAxis(this.axisDevice, axes.holdsAnchor);
       });
     } catch { /* Normal axis events still work without system momentum. */ }
   }

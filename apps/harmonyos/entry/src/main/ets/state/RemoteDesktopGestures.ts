@@ -137,6 +137,7 @@ export class RemoteDesktopGestures {
   private mouseArea: DesktopRect = this.free;
   private keyboardBottom = Infinity;
   private edgeTimer = -1;
+  private axisAnchored = false;
   private holdTimer = -1;
   private buttonTimer = -1;
   private buttonAgain = false;
@@ -244,6 +245,8 @@ export class RemoteDesktopGestures {
   // that does not wait would go there. The times are the iPhone's.
   private catchUp(rtt: number): void {
     if (this.mouseOver || this.dragging || this.fingers > 0) return;
+    // The current pointer is the target of the legacy tap waiting for a second one.
+    if (!this.counts && this.trackpad.deadline !== undefined) return;
     const late = Math.min(1200, Math.max(180, rtt * 1.5 + 80));
     const wait = this.pushedAt + late - Date.now();
     if (wait > 0 && wait <= late) {
@@ -373,15 +376,24 @@ export class RemoteDesktopGestures {
     this.edgeTimer = -1;
   }
 
+  // A two-finger gesture owns its starting point until the system lets go.
+  mouseAxis(device: number, anchored: boolean): void {
+    if (!this.mousePoint || this.mouseDevice !== device) return;
+    this.axisAnchored = anchored;
+    if (!anchored) this.followEdge();
+  }
+
   private followEdge(): void {
-    this.stopEdge();
-    const point = this.mousePoint;
-    if (!point || this.viewport.zoom <= 1) return;
-    const next = desktopMousePan(this.viewport, point, this.picture, this.mouseArea, this.lift, this.keyboardBottom);
-    if (next.panX === this.viewport.panX && next.panY === this.viewport.panY) return;
+    if (this.edgeTimer !== -1 || this.axisAnchored || !this.mousePoint || this.viewport.zoom <= 1) return;
+    // A stream of moves can be faster than the frame rate. Keep the deadline
+    // and use the latest window coordinates, keyboard and zoom at that frame.
     this.edgeTimer = setTimeout((): void => {
       this.edgeTimer = -1;
-      if (point !== this.mousePoint || !this.control) return;
+      const point = this.mousePoint;
+      if (!point || !this.control || this.axisAnchored) return;
+      if (!this.hit(point)) { this.mouseLeave(); return; }
+      const next = desktopMousePan(this.viewport, point, this.picture, this.mouseArea, this.lift, this.keyboardBottom);
+      if (next.panX === this.viewport.panX && next.panY === this.viewport.panY) return;
       this.viewport = next;
       this.reprojectMouse();
     }, GLIDE_STEP);
@@ -408,6 +420,7 @@ export class RemoteDesktopGestures {
   }
 
   mouseLeave(): void {
+    this.axisAnchored = false;
     this.stopEdge();
     if (!this.mousePoint) return;
     this.mousePoint = undefined;
@@ -450,14 +463,15 @@ export class RemoteDesktopGestures {
   private takeMouse(point: TrackpadPoint, device: number): void {
     if (this.mouseDevice !== device) this.mouseGone();
     if (!this.mouseOver && !this.hardware.size) {
-      this.cancelTouch();
+      this.cancelTouch(true);
       for (const held of Array.from(this.buttons.keys())) this.button(held, 'up');
     }
     this.mouseDevice = device;
     this.ignoreEcho = false;
     this.lastMouse = point;
     this.mousePoint = this.hit(point) ? point : undefined;
-    this.stopEdge();
+    this.axisAnchored = false;
+    if (!this.mousePoint) this.stopEdge();
     this.stopGlide();
   }
 
@@ -532,6 +546,7 @@ export class RemoteDesktopGestures {
     const codes = this.keys.pressedCodes();
     desktopMouseWheel({ kind: 'wheel', deltaX, deltaY, x: p.x, y: p.y },
       desktopMouseModifiers(codes, flags, this.mac), desktopMouseModifiers(codes, [], this.mac), this.sink.input);
+    this.followEdge();
   }
 
   // The on-screen wheel. Taking hold of it scrolls by nothing yet, but ends a glide.
@@ -624,15 +639,21 @@ export class RemoteDesktopGestures {
       dx / this.picture.width, dy / this.picture.height));
   }
 
-  private cancelTouch(): void {
+  private cancelTouch(mouseTakesOver = false): void {
     this.clearHold();
-    this.clearClick();
+    // A completed legacy tap is waiting only for a possible second click.
+    // Send it at its original location before the mouse moves the cursor.
+    if (mouseTakesOver) {
+      this.flushClick();
+      this.finishPreviousTap();
+    } else {
+      this.clearClick();
+      this.trackpad.cancel();
+      this.keepTime();
+    }
     this.clearButton();
     if (this.toldTimer !== -1) clearTimeout(this.toldTimer);
     this.toldTimer = -1;
-    // What it still waited for is dropped.
-    this.trackpad.cancel();
-    this.keepTime();
     this.clearJoin();
     this.early = [];
     this.stopGlide();
@@ -864,15 +885,20 @@ export class RemoteDesktopGestures {
     if (distance(this.previous, this.origin) > 0) this.absolute(this.previous);
   }
 
-  // Another finger joins the ones before it.
-  private join(points: TrackpadPoint[]): void {
-    this.clearHold();
-    // A tap that waited for a second one still clicks, and a finger that moved the pointer makes no tap.
-    if (this.second && (!this.moved || this.joinTimer !== -1) && !this.counts) this.click('click', this.clickAt);
+  private finishPreviousTap(): void {
+    if (this.fingers === 1 && this.second && (!this.moved || this.joinTimer !== -1) && !this.counts) {
+      this.click('click', this.clickAt);
+    }
     this.second = false;
     if (this.trackpad.following) this.moved = true;
     this.dropEarly();
     this.perform(this.trackpad.cancel());
+  }
+
+  // Another finger joins the ones before it.
+  private join(points: TrackpadPoint[]): void {
+    this.clearHold();
+    this.finishPreviousTap();
     this.letGo();
     this.fingers = points.length;
     this.started = Date.now();

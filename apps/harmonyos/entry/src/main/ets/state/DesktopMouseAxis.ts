@@ -44,6 +44,10 @@ export class DesktopMouseAxis {
   private unitsPerPixel = 0;
   private momentum: 'none' | 'waiting' | 'running' = 'none';
 
+  get holdsAnchor(): boolean {
+    return this.anchor !== undefined && this.momentum !== 'waiting' && (this.source === 'touchpad' || this.pinch > 0);
+  }
+
   reset(): void {
     this.scroll.stop();
     this.anchor = undefined;

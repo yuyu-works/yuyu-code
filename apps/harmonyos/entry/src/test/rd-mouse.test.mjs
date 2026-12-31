@@ -37,6 +37,61 @@ test('touch takes over a mouse drag without jumping back on a late release or sy
 });
 
 for (const pad of [true, false]) {
+  const mode = pad ? 'pointer' : 'touch';
+  for (const counts of [false, true]) {
+    test('mouse takeover preserves only a completed tap in ' + mode + ' mode, counts=' + counts, t => {
+      const { g, sent, wait, buttons } = fixture(t, pad, counts);
+      g.remote(0.2, 0.25);
+      g.touch([a], true);
+      g.touch([], false, a);
+      wait(50);
+      assert.equal(buttons().length, counts ? 1 : 0);
+      g.mouse(b);
+      assert.deepEqual(buttons().map(e => [e.action, e.x, e.y]), [['click', 0.2, 0.25]]);
+      assert.equal(sent.at(-1).kind, 'mouseMove');
+      assert.equal(sent.at(-1).x, 0.6);
+      const n = sent.length;
+      wait(500);
+      assert.equal(sent.length, n);
+      g.touch([a], true);
+      wait(50);
+      g.mouse(center);
+      g.touch([], false, a);
+      wait(500);
+      assert.equal(buttons().length, 1);
+      assert.deepEqual(g.cursor(), center);
+    });
+  }
+
+  test('only the first tap survives a mouse move during a second press in ' + mode + ' mode', t => {
+    const { g, sent, wait, buttons } = fixture(t, pad, false);
+    g.remote(0.2, 0.25);
+    g.touch([a], true);
+    g.touch([], false, a);
+    wait(50);
+    g.touch([{ x: 82, y: 100 }], true);
+    wait(20);
+    g.mouse(b);
+    g.touch([], false, a);
+    wait(500);
+    assert.deepEqual(buttons().map(e => [e.action, e.x, e.y]), [['click', 0.2, 0.25]]);
+    assert.equal(sent.at(-1).x, 0.6);
+  });
+
+  test('cancellation and losing control discard a waiting tap in ' + mode + ' mode', t => {
+    const { g, wait, buttons } = fixture(t, pad, false);
+    for (const end of [() => g.cancel(), () => g.mode(pad, false, false)]) {
+      g.touch([a], true);
+      g.touch([], false, a);
+      wait(50);
+      end();
+      g.mode(pad, true, false);
+      g.mouse(b);
+      wait(500);
+      assert.deepEqual(buttons(), []);
+    }
+  });
+
   test('mouse takes over even a jittering old finger in ' + (pad ? 'pointer' : 'touch') + ' mode', t => {
     const { g, sent, wait, buttons } = fixture(t, pad);
     for (const hold of [1, 700]) {
@@ -52,6 +107,20 @@ for (const pad of [true, false]) {
     }
   });
 }
+
+test('a delayed host cursor cannot relocate a completed pointer tap during mouse takeover', t => {
+  const { g, sent, buttons, wait } = fixture(t, true, false);
+  g.remote(0.2, 0.25);
+  g.touch([a], true);
+  g.touch([], false, a);
+  wait(40);
+  g.remote(0.75, 0.75);
+  wait(10);
+  g.mouse(b);
+  wait(500);
+  assert.deepEqual(buttons().map(e => [e.action, e.x, e.y]), [['click', 0.2, 0.25]]);
+  assert.equal(sent.at(-1).x, 0.6);
+});
 
 test('three buttons release independently on drag, unplug and control loss, even on old hosts', t => {
   const { g, sent, wait, buttons } = fixture(t, true, false);
@@ -116,6 +185,60 @@ test('hover uses the visible zoom, ignores finger speed and rejects delayed curs
   assert.equal(g.mouseOver, true);
   g.layout(400, 400, 400, 40);
   assert.equal(g.mouseOver, false);
+});
+
+test('eight millisecond drag events cannot starve the pan frame or make it use an old point', t => {
+  const { g, sent, wait, buttons } = fixture(t);
+  g.pinch(b, 2);
+  const start = g.viewport.panX;
+  g.mouse({ x: 395, y: 100 }, 'left', true);
+  for (let i = 1; i <= 70; i++) {
+    wait(8);
+    if (i === 2) {
+      assert.ok(g.viewport.panX > start);
+      assert.equal(sent.filter(e => e.kind === 'mouseMove').length, 3);
+      assert.equal(sent.at(-1).y, (101 + 200) / 800);
+    }
+    g.mouse({ x: 395, y: 100 + i });
+  }
+  assert.equal(g.zoomed().x + g.zoomed().width, 400);
+  const size = sent.length;
+  wait(80);
+  assert.equal(sent.length, size);
+  g.mouse({ x: 395, y: 170 }, 'left', false);
+  assert.deepEqual(buttons().map(e => e.action), ['down', 'up']);
+});
+
+test('one notch at a stationary edge keeps the pan running until the last column', t => {
+  const { g, sent, wait } = fixture(t);
+  const edge = { x: 395, y: 200 };
+  g.pinch(b, 2);
+  g.mouse(edge);
+  wait(16);
+  const before = g.viewport.panX;
+  g.wheel(edge, 0, 40);
+  for (let i = 0; i < 63; i++) wait(16);
+  assert.ok(g.viewport.panX > before);
+  assert.equal(g.zoomed().x + g.zoomed().width, 400);
+  assert.equal(sent.filter(e => e.kind === 'wheel').length, 1);
+  const count = sent.length;
+  wait(100);
+  assert.equal(sent.length, count);
+});
+
+test('an edge frame cannot outlive the pointer, a touch handoff or control', t => {
+  const { g, sent, wait } = fixture(t);
+  g.pinch(b, 2);
+  for (const stop of [() => g.mouseLeave(), () => g.touch([a], true), () => g.mode(false, false, false)]) {
+    g.mouse({ x: 395, y: 220 });
+    wait(8);
+    stop();
+    const x = g.viewport.panX;
+    const n = sent.length;
+    wait(48);
+    assert.equal(sent.length, n);
+    assert.equal(g.viewport.panX, x);
+  }
 });
 
 test('edge pan continues under a stationary mouse through a keyboard lift and stops at the limit', t => {
