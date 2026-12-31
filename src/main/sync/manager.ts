@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { DEFAULT_BOT_LIMITS, isBotSyncMode } from '@shared/bots'
-import type { SyncUnavailableScope } from '@shared/config-sync-bridge'
+import { customSkillFilesDigest, type SyncUnavailableScope } from '@shared/config-sync-bridge'
 import {
   CONFIG_SYNC_COLLECTION_DOMAINS,
   CONFIG_SYNC_DOMAINS,
@@ -292,6 +292,7 @@ export interface SyncApplyBatch {
     approved?: true
     /** The user chose this version over the one here, whose host key or edits then give way. */
     replaces?: boolean
+    expectedSkillDigest?: string
   }>
   expectedPluginSecrets?: MarketKeyValues
   expectedRunningSend?: unknown
@@ -4395,7 +4396,11 @@ export class ConfigSyncManager {
       expectedRunningSend: before.exported.settings['general.runningSend.choice'],
       upserts: batch.upserts.map((item) => {
         const entry = state.items[itemKey(item.domain, item.itemId)]
-        return this.withSource(this.withBeside(item, entry), entry?.record.deviceId, names)
+        const upsert = this.withSource(this.withBeside(item, entry), entry?.record.deviceId, names)
+        const skill = item.domain === 'skills' ? before.exported.skills[item.itemId] : undefined
+        return skill?.kind === 'custom'
+          ? { ...upsert, expectedSkillDigest: customSkillFilesDigest(skill.files) }
+          : upsert
       }),
     })
     const applied = this.recordApplyOutcomes(batch.upserts, result, state)

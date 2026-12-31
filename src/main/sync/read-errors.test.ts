@@ -345,6 +345,73 @@ describe('custom skills sync read error isolation (#12438)', () => {
     expect(local()?.origin).toBe(own.origin)
   })
 
+  it.each(['edited', 'unchanged'])(
+    'checks the managed skill after a slow source read (%s)',
+    async (change) => {
+      const { a, b, settle } = await makePair()
+      const own = await seedCustomSkill(a)
+      const folder = a.skills.managedSkillDir(own)
+      // Portable paths are trimmed. Local binary attachments stay outside the comparison.
+      if (change === 'unchanged') await writeFile(join(folder, ' guide.md'), 'local guide')
+      await writeFile(join(folder, 'asset.bin'), 'local attachment')
+      await settle()
+      const peer = b.settings.get().marketplace.skills[0]!
+      const peerNotes = join(b.skills.managedSkillDir(peer), 'notes.md')
+      await writeFile(peerNotes, 'updated elsewhere')
+      expect((await b.manager.sync()).status).toBe('ok')
+
+      const main = join(folder, 'SKILL.md')
+      const before = await readFile(main, 'utf8')
+      const edited = before.replace('Initial body.', 'Changed here.')
+      const entered = Promise.withResolvers<void>()
+      const resume = Promise.withResolvers<void>()
+      const service = a.skills as unknown as { readSource(skill: typeof own): Promise<unknown> }
+      const read = service.readSource.bind(a.skills)
+      service.readSource = async (skill) => {
+        entered.resolve()
+        await resume.promise
+        return read(skill)
+      }
+      const pull = a.manager.sync()
+      try {
+        await Promise.race([
+          entered.promise,
+          pull.then(() => {
+            throw new Error('No source read')
+          }),
+        ])
+        if (change === 'edited') await writeFile(main, edited)
+      } finally {
+        resume.resolve()
+      }
+      const { conflicts } = await pull
+      expect(await readFile(peerNotes, 'utf8')).toBe('updated elsewhere')
+      expect(await readFile(join(folder, 'asset.bin'), 'utf8')).toBe('local attachment')
+      if (change === 'unchanged') {
+        expect(conflicts).toEqual([])
+        expect(await readFile(join(folder, 'guide.md'), 'utf8')).toBe('local guide')
+        expect(await readFile(join(folder, 'notes.md'), 'utf8')).toBe('updated elsewhere')
+        return
+      }
+      expect.soft(await readFile(main, 'utf8')).toBe(edited)
+      expect.soft(await readFile(join(folder, 'notes.md'), 'utf8')).toBe('keep me')
+      expect(conflicts).toMatchObject([{ domain: 'skills', itemId: `custom:${own.id}` }])
+      const [conflict] = await a.manager.listConflicts()
+      expect(conflict?.localValue).toMatchObject({
+        files: expect.arrayContaining([{ relativePath: 'SKILL.md', content: edited }]),
+      })
+      expect(conflict?.remoteValue).toMatchObject({
+        files: expect.arrayContaining([{ relativePath: 'notes.md', content: 'updated elsewhere' }]),
+      })
+      await a.manager.sync()
+      expect(await readFile(main, 'utf8')).toBe(edited)
+      expect(await a.manager.listConflicts()).toMatchObject([{ id: conflict!.id }])
+      await a.manager.resolveConflict(conflict!.id, 'local')
+      await settle()
+      expect(await readFile(join(b.skills.managedSkillDir(peer), 'SKILL.md'), 'utf8')).toBe(edited)
+    },
+  )
+
   function saveSkill(device: SyncDevice): SaveSkill {
     return async (skill) => {
       device.settings.update({ marketplace: { skillsEdit: { put: [skill] } } }, { copies: true })

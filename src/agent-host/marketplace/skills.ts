@@ -19,6 +19,7 @@ import {
 } from 'node:fs/promises'
 import path from 'node:path'
 import {
+  customSkillFilesDigest,
   normalizeLocalCustomSkillId,
   type HostSyncAppliedCustomSkill,
   type HostSyncCustomSkillFile,
@@ -815,7 +816,7 @@ export class MarketSkillsService {
     const parsedInfo = skillInfo(skillText(skillFiles), item.name)
     const localId = normalizeLocalCustomSkillId(item.id)
     const folderName = await this.changeSkill(localId, () =>
-      this.writeSynced(localId, item.name, skillFiles),
+      this.writeSynced(localId, item.name, skillFiles, item.expectedSkillDigest),
     )
     this.present.add(folderName)
     return {
@@ -833,8 +834,14 @@ export class MarketSkillsService {
   }
 
   /** Writes a synced skill's files in place of the copy before, and gives its folder's name. */
-  private async writeSynced(id: string, name: string, files: SkillFiles): Promise<string> {
+  private async writeSynced(
+    id: string,
+    name: string,
+    files: SkillFiles,
+    expectedSkillDigest?: string,
+  ): Promise<string> {
     const current = this.deps.settings().find((skill) => skill.id === id)
+    if (expectedSkillDigest && !current) throw new Error('local_change')
     const folderName = keptFolder(current ?? { id })
     await mkdir(this.store, { recursive: true })
     const partial = path.join(await realpath(this.store), `${PARTIAL}${randomUUID()}`)
@@ -842,7 +849,9 @@ export class MarketSkillsService {
     const aside = replacedPath(target)
     try {
       await writeSyncedFiles(path.join(partial, name), files)
-      await keepUnsyncedFiles(path.join(target, name), path.join(partial, name))
+      const previous =
+        expectedSkillDigest && current ? this.managedSkillDir(current) : path.join(target, name)
+      await keepUnsyncedFiles(previous, path.join(partial, name))
       if (current?.name === name && current.source === 'local') {
         const state = await sourceState(this.store, current).catch(() => 'unreadable')
         if (state !== 'none') {
@@ -852,6 +861,13 @@ export class MarketSkillsService {
       }
       const there = await lstat(target).catch(() => null)
       const moves = [...(there ? [{ from: target, to: aside }] : []), { from: partial, to: target }]
+      // Copying local attachments and reading a slow source can both outlast an editor save.
+      if (expectedSkillDigest) {
+        const latest = await this.readCustomSkillFiles(previous)
+        if (!Array.isArray(latest) || customSkillFilesDigest(latest) !== expectedSkillDigest) {
+          throw new Error('local_change')
+        }
+      }
       await this.moveFolders(id, name, moves, async () => {})
     } catch (error) {
       await rm(partial, { recursive: true, force: true }).catch(() => {})
