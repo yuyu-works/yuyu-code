@@ -4861,7 +4861,8 @@ private fun HostMemoryPage(
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
 
-    var overview by remember(host.id) { mutableStateOf<MemoryOverview?>(null) }
+    val controls = rememberHostMemoryControls(host.client)
+    val overview = controls.overview
     var currentScope by remember(host.id) { mutableStateOf<MemoryScope>(MemoryScope.Global) }
     var entries by remember(host.id) { mutableStateOf<List<MemoryEntry>>(emptyList()) }
     var hasMore by remember(host.id) { mutableStateOf(false) }
@@ -4927,8 +4928,7 @@ private fun HostMemoryPage(
         loading = true
         error = null
         runCatchingActive {
-            val ov = host.client.memoryOverview()
-            overview = ov
+            val ov = controls.reload()
             fetchScopeEntries(ov, target, queryText)
         }.onFailure { error = memoryErrorText(it) }
         loading = false
@@ -4959,7 +4959,7 @@ private fun HostMemoryPage(
     }
 
     // Initial load & reload on host/scope/explicit refresh
-    LaunchedEffect(host.id, currentScope, refreshNonce) {
+    LaunchedEffect(host.id, controls, currentScope, refreshNonce) {
         reloadOverviewAndScope(currentScope, search)
     }
 
@@ -5076,6 +5076,26 @@ private fun HostMemoryPage(
                                 }
                             },
                         )
+
+                        controls.botEnabled?.let { bots ->
+                            Spacer(Modifier.height(12.dp))
+                            HostCardDivider(startIndent = 0.dp)
+                            Spacer(Modifier.height(12.dp))
+                            HostSwitchRow(
+                                title = YuyuStrings.t("Bot memory"),
+                                subtitle = YuyuStrings.t("On this computer") + " · " +
+                                    YuyuStrings.t("Each Bot keeps its own across chats"),
+                                checked = bots,
+                                enabled = !controls.savingBots && hostUi.effectiveLinkVisual() == HostLinkVisual.Online,
+                                onCheckedChange = { on ->
+                                    scope.launch {
+                                        error = null
+                                        runCatchingActive { controls.setBotEnabled(on) }
+                                            .onFailure { error = memoryErrorText(it) }
+                                    }
+                                },
+                            )
+                        }
 
                         if (ov.enabled) {
                             Spacer(Modifier.height(12.dp))
