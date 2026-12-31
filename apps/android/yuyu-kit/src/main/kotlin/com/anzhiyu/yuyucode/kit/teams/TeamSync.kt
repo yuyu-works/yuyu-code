@@ -49,12 +49,12 @@ internal class RecordReader(private val server: TeamServerSource) {
     private var hasReadServerAgain = false
 
     /**
-     * Reads [ledger] on with the pages that [next] gives. False when the server's last record is one of those
-     * here and not the last, so that it is only behind.
+     * Reads [ledger] on with the pages that [next] gives. False when the server is behind, or when
+     * [next] leaves the remaining pages for the next pass. A partial history cannot authorize a write.
      */
-    suspend fun pull(ledger: TeamLedger, next: suspend (from: Long) -> ChainPage): Boolean {
+    suspend fun pull(ledger: TeamLedger, next: suspend (from: Long) -> ChainPage?): Boolean {
         while (true) {
-            val page = next(ledger.size)
+            val page = next(ledger.size) ?: return false
             val last = ledger.size - 1
             if (page.head.seq <= last) {
                 if (!ledger.holds(page.head)) throw TeamCryptoException(ProtocolReason.CHAIN_CONFLICT)
@@ -107,11 +107,13 @@ internal class TeamSync(
     private val team = session.id
     private val me = TeamIds.hex(account)
     private val reader = RecordReader(server)
+    private val login = api.currentLogin
     private var rejected = 0
     private var isFilling = false
 
-    /** Some skill or prompt is there for this account and not on this phone. */
-    private var lacksResources = false
+    /** Scopes with a missing resource list or text, and projects waiting only for their turn. */
+    private val lacksResources = HashSet<String?>()
+    private val deferred = HashSet<String>()
     private val used = HashSet<String>()
 
     /** The projects that are not read, or not to the end, of which everything stays. */
@@ -157,6 +159,9 @@ internal class TeamSync(
         /** What became of this phone's request, and all of the team once it is in. */
         REQUEST,
         ALL,
+
+        /** Read everything before deciding whether this device can finish its handoffs and leave. */
+        BEFORE_REVOKE,
     }
 
     /** Reads the team. Projects in [skipped] stay as they are. */
@@ -200,7 +205,7 @@ internal class TeamSync(
             }
             view = view.copy(standing = TeamStanding.APPROVED, ending = null)
         }
-        readPeople(ledger, state)
+        val roster = readPeople(ledger, state)
         val projects = api.projects(team).map { it.id }.distinct()
         // A missing grant alone cannot settle a lost reply. Keep that project isolated until
         // this account is listed again outside a restore.
@@ -209,11 +214,12 @@ internal class TeamSync(
         }
         view = view.copy(projectCount = projects.size)
         onProgress()
-        if (view.standing == TeamStanding.APPROVED) {
-            readContent(state, projects, skipped, onProgress)
-            readTasks()
-        }
+        val taskLimit = if (view.standing == TeamStanding.APPROVED) {
+            readContent(state, projects, skipped, roster, depth != Depth.BEFORE_REVOKE, onProgress)
+        } else null
         view = view.copy(savedAtMs = nowMs(), rejected = rejected, isFilling = isFilling)
+        // Publish the reading, but skip further writes until key tasks can be checked.
+        taskLimit?.let { throw it }
         return Outcome.Read
     }
 
@@ -249,19 +255,20 @@ internal class TeamSync(
         return if (removal?.reason in SUSPENSIONS) TeamEnding.SUSPENDED else TeamEnding.REMOVED
     }
 
-    private suspend fun readContent(state: ChainState, listed: List<String>, skipped: Set<String>, onProgress: () -> Unit) {
+    private suspend fun readContent(
+        state: ChainState,
+        listed: List<String>,
+        skipped: Set<String>,
+        roster: DeliveryRoster,
+        deliver: Boolean,
+        onProgress: () -> Unit,
+    ): TeamCallException.Refused? {
         view = view.copy(access = takeKeys(null))
         untouched.addAll(skipped)
         untouched.addAll(saved.leavingProjects)
         leaveProjects(listed.toSet())
-        withdrawn[null] = openWithdrawals(null, listOfNotNull(state.publications[withdrawalsOf(null)]?.version))
-        for (project in listed) {
-            val read = reading(project) { readProject(project) } ?: continue
-            val isShown = view.projects.any { it.id == project }
-            view = view.copy(
-                projects = if (isShown) view.projects.map { if (it.id == project) read else it } else view.projects + read,
-            )
-        }
+        val upkeep = TeamUpkeep(account, session, api, store, this, roster)
+        val grants = readGrants(listed, reserveTeam = deliver && api.requestsLeft != null && upkeep.letIn.isNotEmpty())
         val known = view.projects.associateBy { it.id }
         val kept = session.projects.keys + former?.projects?.keys.orEmpty()
         view = view.copy(
@@ -270,13 +277,44 @@ internal class TeamSync(
                 known.values.filter { it.id !in listed && it.id in kept },
         )
         onProgress()
+        // A routine refresh can still open verified content while key tasks are throttled.
+        // An explicit action such as revoking this device must see the failure immediately.
+        var taskLimit: TeamCallException.Refused? = null
+        val tasks = try {
+            api.keyTasks(team)
+        } catch (e: TeamCallException.Refused) {
+            if (!e.isTooOften || api.requestsLeft == null) throw e
+            taskLimit = e
+            null
+        }
+        if (tasks != null) checkTasks(tasks)
+        // Both handoffs come before opening any texts, including those activated by a project.
+        if (tasks != null && deliver && login != null && former == null && !isRestoring && !saved.leavingTeam &&
+            saved.clearingProject == null && api.isCurrent(login)
+        ) {
+            upkeep.handOverPending(grants.keys) {
+                TeamProjectBackfill(account, session, api, store, login, roster).run(grants.keys, ::writesPaused)
+            }
+        }
+        withdrawn[null] = openWithdrawals(null, listOfNotNull(state.publications[withdrawalsOf(null)]?.version))
+        for ((project, grant) in grants) {
+            val read = reading(project) { readProject(project, grant) } ?: continue
+            view = view.copy(projects = view.projects.map { if (it.id == project) read else it })
+        }
+        onProgress()
         val before = view.resources.groupBy { it.project }
+        val readBefore = if (view.areResourcesRead) known.keys else saved.readResourceLists
         val shown = (listOf(null) + view.projects.map { it.id }).flatMap { project ->
             val kept = before[project].orEmpty()
-            reading(project) { readResources(project, kept) } ?: kept.also { lacksResources = true }
+            if (project in deferred && project in readBefore) kept
+            else reading(project) { readResources(project, kept) } ?: kept.also { lacksResources.add(project) }
         }
-        view = view.copy(resources = shown, areResourcesRead = !lacksResources)
+        saved = saved.copy(
+            view = view.copy(resources = shown, areResourcesRead = lacksResources.isEmpty()),
+            readResourceLists = if (lacksResources.isEmpty()) emptySet() else listed.filterTo(HashSet()) { it !in lacksResources },
+        )
         dropUnused()
+        return taskLimit
     }
 
     /**
@@ -315,7 +353,7 @@ internal class TeamSync(
         val before = former?.ledgerOf(project)
         val known = listOfNotNull(ledger.head, before?.head, session.keys.head.takeIf { project == null })
         try {
-            val isCurrent = reader.pull(ledger) { api.chain(TeamPlace(team, project), it) }
+            val isCurrent = reader.pull(ledger) { if (reserved()) null else api.chain(TeamPlace(team, project), it) }
             val (later, shared) = known.partition { it.seq >= ledger.size }
             // Read again from the first, the records can also end before those that were there.
             val isPartOfThem = before == null || ledger.size > before.size || before.holds(ledger.head!!)
@@ -366,24 +404,28 @@ internal class TeamSync(
 
     private fun nameOf(hexAccount: String): String? = saved.names[TeamIds.textOfHex(hexAccount)]
 
-    private suspend fun readPeople(ledger: TeamLedger, state: ChainState) {
-        val rows = api.members(team).filterNot { it.isRemoved }
+    private suspend fun readPeople(ledger: TeamLedger, state: ChainState): DeliveryRoster {
+        val people = api.members(team)
+        val rows = people.filterNot { it.isRemoved }
         // A name that is missing once is still the last one heard.
         val heard = rows.mapNotNull { row -> row.name?.let { row.accountId to it } }
         saved = saved.copy(names = saved.names + heard)
         val role = roleOf(state, me)
+        val counts = state.devices.values.asSequence().filter { !it.revoked && it.isPersonal() }
+            .groupingBy { it.account }.eachCount()
         val members = rows.map { row ->
             val id = TeamIds.hex(row.accountId)
             TeamMemberView(
                 account = row.accountId,
                 name = nameOf(id),
                 role = roleOf(state, id),
-                deviceCount = state.devices.values.count { !it.revoked && it.isPersonal() && it.account == id },
+                deviceCount = counts[id] ?: 0,
                 isSuspended = row.isSuspended,
                 isMe = id == me,
             )
         }
-        val models = api.devices(team).associate { it.deviceId to (it.model ?: it.name) }
+        val listed = api.devices(team)
+        val models = listed.associate { it.deviceId to (it.model ?: it.name) }
         val devices = ownDevices(ledger, state, models)
         val gone = if (session.device == null && devices.isNotEmpty()) shutOut(api.keyTasks(team)) else emptySet()
         view = view.copy(
@@ -392,7 +434,16 @@ internal class TeamSync(
             devices = devices.filterNot { it.id in gone },
             notices = notices(ledger, state),
         )
-        rejected += TeamWaiting(account, session, api).read(rows)
+        try {
+            val inbox = TeamWaiting(account, session, api).read(rows)
+            saved = saved.copy(rejectedRequests = inbox)
+        } catch (e: TeamCallException.Refused) {
+            // A throttled approval inbox has no bearing on the verified members or their devices.
+            if (!e.isTooOften) throw e
+        }
+        // Project texts are checked afresh. The previous total already included them.
+        rejected += saved.rejectedRequests
+        return DeliveryRoster(people, listed)
     }
 
     private fun ownDevices(ledger: TeamLedger, state: ChainState, models: Map<String, String?>): List<TeamDeviceView> {
@@ -469,8 +520,9 @@ internal class TeamSync(
      * Reads which keys have to change, and shows since when. The owner of a team, their devices and the codes on
      * paper stay in whatever the server says, so one that wants them out is not followed in anything.
      */
-    suspend fun readTasks(): List<KeyTask> {
-        val tasks = api.keyTasks(team)
+    suspend fun readTasks(): List<KeyTask> = checkTasks(api.keyTasks(team))
+
+    private suspend fun checkTasks(tasks: List<KeyTask>): List<KeyTask> {
         fun isForbidden(task: KeyTask): Boolean {
             val state = session.ledger!!.state!!
             if (task.project != null) return false
@@ -509,7 +561,7 @@ internal class TeamSync(
         val found = HashMap<Long, ByteArray>()
         val wrong = HashSet<Long>()
         var from = wanted.minOrNull()
-        while (from != null) {
+        while (from != null && !reserved()) {
             val page = api.envelopes(TeamPlace(team, project), TeamIds.text(deviceId), from)
             for (row in page.envelopes) {
                 if (row.epoch !in wanted || row.epoch in found) continue
@@ -583,19 +635,78 @@ internal class TeamSync(
         false
     }
 
-    /**
-     * Null when the project stays as it is: the server does not have all of its records again, or
-     * they do not have this account, which the list is ahead of or behind.
-     */
-    private suspend fun readProject(project: String): TeamProjectView? {
+    private class ProjectGrant(val effective: EffectiveState, val access: TeamAccess)
+
+    /** Kept aside only while paging through the projects of one bounded refresh. */
+    private var reservedRequests = 0
+    private fun reserved(): Boolean = reservedRequests > 0 && (api.requestsLeft ?: Int.MAX_VALUE) <= reservedRequests
+
+    private suspend fun readGrants(listed: List<String>, reserveTeam: Boolean): Map<String, ProjectGrant> {
+        val bounded = api.requestsLeft != null
+        if (bounded && listed.isEmpty()) saved = saved.copy(nextProject = null)
+        val start = if (bounded) listed.indexOfFirst { it == saved.nextProject }.coerceAtLeast(0) else 0
+        val order = listed.drop(start) + listed.take(start)
+        val grants = LinkedHashMap<String, ProjectGrant>()
+        fun leaveForLater(from: Int) {
+            order.drop(from).filterTo(deferred) { it !in untouched }
+            untouched.addAll(deferred)
+        }
+        try {
+            for ((index, project) in order.withIndex()) {
+                if (bounded) {
+                    // One task list and one team resource list. Per project leave room for both
+                    // chain heads, tasks and submission, then its name and resource list.
+                    reservedRequests = 2 + (grants.size + 1) * 6
+                    if (reserveTeam) reservedRequests += TeamKeyDelivery.TEAM_RETRY
+                    if (reserved()) {
+                        saved = saved.copy(nextProject = project)
+                        leaveForLater(index)
+                        break
+                    }
+                    saved = saved.copy(nextProject = order.getOrNull(index + 1))
+                }
+                reading(project) { readGrant(project) }?.let { grants[project] = it }
+                // A project at the end can otherwise get just its chain head every time,
+                // never the next page of keys. Let it start once with the full budget.
+                if (index > 0 && reserved()) {
+                    saved = saved.copy(nextProject = project)
+                    leaveForLater(index + 1)
+                    break
+                }
+            }
+        } finally {
+            reservedRequests = 0
+        }
+        // Never displace a project still waiting for its first turn in a bounded reading.
+        if (bounded && saved.nextProject == null && deferred.isNotEmpty()) {
+            saved = saved.copy(nextProject = order.firstOrNull { it in deferred })
+        }
+        return grants
+    }
+
+    /** Only a grant checked against both current histories can enter this pass. */
+    private suspend fun readGrant(project: String): ProjectGrant? {
         val effective = withNewest(project) {
             if (pull(project)) effective(project) else null
         } ?: return null
-        val ledger = session.projects.getValue(project)
-        val state = ledger.state!!
+        val state = session.projects.getValue(project).state!!
         val teamState = session.ledger!!.state!!
         if (!TeamChain.active(state, teamState, me)) return null
-        val access = takeKeys(project)
+        return try {
+            ProjectGrant(effective, takeKeys(project))
+        } catch (e: TeamCallException.Refused) {
+            // Only a project's own key page can be deferred here. Never substitute old grants
+            // for this reading, or let a departure continue on incomplete information.
+            if (!e.isTooOften || api.requestsLeft == null || isRestoring || former != null) throw e
+            deferred.add(project)
+            null
+        }
+    }
+
+    private suspend fun readProject(project: String, grant: ProjectGrant): TeamProjectView {
+        val state = session.projects.getValue(project).state!!
+        val teamState = session.ledger!!.state!!
+        val effective = grant.effective
         for ((key, latest) in effective.latest) {
             for (version in TeamLocal.requiredVersions(effective.versions[key].orEmpty(), latest)) openControl(project, key, version)
         }
@@ -641,21 +752,33 @@ internal class TeamSync(
             id = project,
             // What was readable with an earlier key stays, until the newer one is here.
             name = name ?: known?.name,
-            access = access,
+            access = grant.access,
             members = members.sortedByDescending { it.isLead },
             repository = repository ?: known?.repository?.takeIf { isPublished(REPOSITORY) },
             resources = active ?: known?.resources.orEmpty().filter { isPublished(ACTIVATIONS) && !isWithdrawn(it.ref, project) },
             isRepositoryRead = repository != null || !isPublished(REPOSITORY),
             areResourcesRead = active != null || !isPublished(ACTIVATIONS),
             lacksTexts = if (active == null) known?.lacksTexts == true else lacksTexts,
-            // What waits is read once all projects are.
             rekeyingSinceMs = known?.rekeyingSinceMs,
         )
     }
 
+    // A later team revocation can change the effect of an unchanged project grant.
+    private class WriteStatus(val team: ChainState?, val project: ChainState?, val paused: Boolean)
+    private val writes = HashMap<String, WriteStatus>()
+
+    fun writesPaused(project: String): Boolean {
+        val state = session.projects[project]?.state ?: return true
+        val status = writes[project]
+        if (status != null && status.team === session.ledger?.state && status.project === state) return status.paused
+        return effective(project).pauseWrites
+    }
+
     private fun effective(project: String): EffectiveState {
         val ledger = session.projects.getValue(project)
-        return checking(project) { TeamLocal.effective(ledger.history(), session.ledger!!.history()) }
+        val result = checking(project) { TeamLocal.effective(ledger.history(), session.ledger!!.history()) }
+        writes[project] = WriteStatus(session.ledger?.state, ledger.state, result.pauseWrites)
+        return result
     }
 
     // Objects.
@@ -832,7 +955,7 @@ internal class TeamSync(
             }
             // One can be gone since the list was made, and everything is for who has just been taken out.
             val resource = orNone { openResource(ref, project) }
-            if (resource == null) lacksResources = true
+            if (resource == null) lacksResources.add(project)
             resource?.asView(ref, project) ?: newestOf(before + inUse)
         }
     }
@@ -957,11 +1080,13 @@ internal class TeamSync(
         val names = shown.mapTo(HashSet()) { it.first }
         val files = shown.mapTo(HashSet()) { it.second }
         saved = saved.copy(
-            resources = saved.resources.filterKeys { it in names },
+            resources = saved.resources.filterKeys { it in names || it.substringBefore('/') in deferred },
             objects = saved.objects.filterKeys { it in used || it.substringBefore('/') in untouched },
         )
         for (file in store.names(account, team)) {
-            if (file.startsWith(RESOURCE_FILES) && file !in files) store.delete(account, team, file)
+            if (file.startsWith(RESOURCE_FILES) && file !in files && deferred.none { file.startsWith("$RESOURCE_FILES$it-") }) {
+                store.delete(account, team, file)
+            }
         }
     }
 

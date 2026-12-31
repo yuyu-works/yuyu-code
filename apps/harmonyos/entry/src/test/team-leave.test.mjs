@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { TEAM_INSTANCES, TeamApi, TeamStore, teamInUse } from '../../../yuyu_kit/src/main/ets/index.ts';
 import { DAY, HOUR, MINUTE, reply, withPhone } from '../../../yuyu_kit/src/test/company-server.mjs';
 import { OFFICIAL, SHANQUE, until } from '../../../yuyu_kit/src/test/team-app.mjs';
+import { teamLeaveText } from '../main/ets/yuyu/YuyuTeamLeave.ts';
 import { has, hasNot, labels, look, openTeam, press } from './team-pages.mjs';
 
 async function example(name = 'chen') {
@@ -169,7 +170,13 @@ test('an old server cannot fall back to a direct leave or clear the team', async
   const { app, server, prepare, current, store, teamId, posts } = await example();
   server.preview = () => reply(404, 'Not Found');
   const start = app.asked.length;
-  assert.ok((await prepare(null)).reason);
+  const problem = await prepare(null);
+  assert.equal(problem.reason, 'leave-unsupported');
+  const text = (lang) => teamLeaveText(current(), null, { problem }, lang);
+  assert.equal(text('zh').message, '这台服务器还不支持在手机上退出团队。请在电脑上退出，或请管理员更新服务器。');
+  assert.equal(text('en').message,
+    'This server doesn’t support leaving a team from your phone yet. Leave from your computer, or ask an admin to update the server.');
+  assert.equal(text('en').action, '');
   assert.deepEqual(app.asked.slice(start).map((line) => line.split(' ')[1]),
     [`/api/v1/teams/${teamId}/leave/preview`, '/api/v1/teams']);
   assert.equal(posts.length, 0);
@@ -221,6 +228,37 @@ test('a different device or a cancelled preview never authorizes a team leave', 
     await members.confirmLeave();
     assert.equal(posts.length, 0);
   }
+});
+
+test('time in transit counts towards the five minutes of a team leave preview', async () => {
+  const { app, prepare, posts, current } = await example();
+  await app.desk.setInFront(false);
+  let delay = 5 * MINUTE;
+  app.delay = ({ path }) => path.endsWith('/leave/preview') ? app.pass(delay) : null;
+  assert.equal((await prepare(null)).reason, 'changed');
+  delay = 10_000;
+  const preview = await prepare(null);
+  await app.pass(5 * MINUTE - delay);
+  assert.equal((await preview.confirm()).reason, 'changed');
+  assert.equal(posts.length, 0);
+  assert.ok(current().team.content);
+});
+
+test('a scope change requires review even when membership counts stay the same', async () => {
+  const { prepare, server, previews, posts, current } = await example();
+  const first = await prepare(null);
+  const confirm = server.confirm;
+  // A change of member identity can leave all the displayed counts and roles intact.
+  server.confirm = () => reply(409, { error: 'leave_scope_changed' });
+  assert.equal((await first.confirm()).reason, 'changed');
+  server.confirm = confirm;
+  assert.equal((await first.confirm()).reason, 'changed');
+  assert.ok(current().team.content);
+  const second = await prepare(null);
+  assert.deepEqual(previews[0].projects, previews[1].projects);
+  assert.equal(posts.length, 1);
+  assert.equal(await second.confirm(), null);
+  assert.deepEqual(posts.map((r) => JSON.parse(r.body).scopeToken), previews.map((p) => p.scopeToken));
 });
 
 test('after five minutes even an unused confirmation must be replaced', async () => {

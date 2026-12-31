@@ -464,6 +464,22 @@ test('a request that ended says how, and what to do about it', async () => {
   ], ({ requestId, world }) => world.approve(requestId(), world.computer, 4));
 });
 
+test('another phone can only compare digits after a decline, with the reason in both languages', async () => {
+  const { devices: [phone], flows, pass, requestId, screen, tap, world } = await joining([PHONE]);
+  await screen.shows('code');
+  await calm();
+  await world.act(phone, requestId(), 'decline');
+  await pass(LOOK);
+  await screen.shows('over declined');
+  tap(AGAIN);
+  await screen.shows('start');
+  await screen.says('上次被拒绝了，这次核对数字');
+  assert.equal(screen.view.hasCode, false);
+  screen.language = 'en';
+  flows.update();
+  await screen.says('Your last request was declined. Check the digits this time.');
+});
+
 test('the user said no on another device of their own', async () => {
   const { devices: [computer], pass, requestId, screen, world } = await joining([COMPUTER]);
   await screen.shows('start');

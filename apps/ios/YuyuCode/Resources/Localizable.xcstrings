@@ -120339,6 +120339,66 @@
           }
         }
       }
+    },
+    "Your company hasn’t allowed this relay.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "公司没有允许这个中继"
+          }
+        }
+      }
+    },
+    "Voice input was interrupted, and the recognized text wasn’t kept.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "语音输入已中断，识别到的文字没有保留。"
+          }
+        }
+      }
+    },
+    "Agents listed here have their own setting and don’t follow the switch.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列在这里的智能体单独设过，不跟着上面的开关。"
+          }
+        }
+      }
+    },
+    "you and people you let in": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你，和你放行的人"
+          }
+        }
+      }
+    },
+    "You, and people you let in": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你，和你放行的人"
+          }
+        }
+      }
+    },
+    "Chosen channel by channel on the computer": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在电脑上按渠道定"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

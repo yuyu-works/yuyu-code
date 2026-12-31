@@ -9,6 +9,7 @@ import {
   diffPlanLines,
   displayWorkflowUsedTool,
   evaluateWorkflowVersionReview,
+  phoneStepPick,
   planDiffStats,
   verifyBeforeApprovePendingWorkflow,
   wordedText,
@@ -782,7 +783,8 @@ export struct WorkflowDetailPage {
             const e = this.entry();
             this.pickingStep = undefined;
             if (target === undefined || e === undefined) return;
-            void this.store.pinWorkflowStep(this.hostId, e.id, target.id, pick)
+            const sent = phoneStepPick(pick, e.pins[target.id]);
+            void this.store.pinWorkflowStep(this.hostId, e.id, target.id, sent)
               .then((updated: WorkflowEntry): void => {
                 if (this.wfFile !== undefined) {
                   this.wfFile = {

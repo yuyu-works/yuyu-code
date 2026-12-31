@@ -63,6 +63,7 @@ export function openApp(disk = new Map(), system = {}) {
     personalAgentCopy, restoredTile, SessionSendCoordinator, ThreadReadAhead, withSessionChanges, withThread,
     HarmonyChannelCompression: class {},
     currentHostStorageScope: () => 'official',
+    relayRegions: { companyRelays: undefined },
     LiveHost: { pairingKey: id => JSON.stringify(['official', id, 0]) },
     deleteAppearancePref(key) { disk.delete(key); },
     appStoreFallbackError, formatRequestAnswerError, friendlyErrorWords, friendlyToastErrorWords,

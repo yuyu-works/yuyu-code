@@ -78,6 +78,20 @@ public enum AgentPanelSelection {
     }
     return summaryAgentId
   }
+
+  /// True when tapping an already-checked model row on the active agent should only dismiss the
+  /// drawer without re-sending: only when the model option actually carries a pending switch.
+  /// Without a pending switch, tapping the checked row still runs the normal pick callback so New
+  /// Session, sub-session, Bot pre-session, and staged provider-to-official switches keep working.
+  public static func shouldDismissPendingModelRepick(
+    viewedAgentId: String,
+    activeAgentId: String,
+    entryId: String,
+    chosenId: String,
+    modelOption: ConfigOption?
+  ) -> Bool {
+    viewedAgentId == activeAgentId && entryId == chosenId && modelOption?.pending != nil
+  }
 }
 
 /// Routing rules for staged agent switches so messages never enter the old agent's queue while a

@@ -19,7 +19,7 @@ import {
   teamProjectPeople, teamWaitingDevices,
 } from './TeamContent';
 import type {
-  TeamContent, TeamHandledDevice, TeamKeyState, TeamLists, TeamProject, TeamResource, TeamSavedContent,
+  TeamContent, TeamHandledDevice, TeamKeyState, TeamLists, TeamProject, TeamProjectBackfill, TeamResource, TeamSavedContent,
   TeamWaitingDevice,
 } from './TeamContent';
 import { pauseTeamScope, reportTeamFault, TEAM_BEHIND, TEAM_DEVICE_MISSING, TEAM_MISSING } from './TeamFault';
@@ -35,12 +35,15 @@ import {
   TEAM_WITHDRAWALS, teamVersionOf,
 } from './TeamObjects';
 import type { TeamListEntry, TeamObjectScope, TeamOpenedObject, TeamRepository } from './TeamObjects';
+import { TeamObstacle } from './TeamObstacle';
 import { emptyTeamRecord, holdsTeamHead, pullTeamChain, reopenTeamRecord } from './TeamRecord';
 import type { TeamRecord } from './TeamRecord';
 import { checkTeamRequests } from './TeamRequests';
 import type { TeamCheckedRequest } from './TeamRequests';
 import type { TeamSigner } from './TeamSigner';
 import type { TeamFarewellReason } from './TeamStore';
+import { TeamUpkeep } from './TeamUpkeep';
+import type { TeamDeliveryIntent } from './TeamUpkeep';
 import { forgetTeamCheck, isTeamGuest } from './TeamWork';
 import type { TeamWork } from './TeamWork';
 
@@ -67,6 +70,8 @@ export interface TeamPassEnd {
   isTeamRead: boolean;
   /** The scopes whose record came whole, also those of projects that nobody has set up yet. */
   records: Set<string>;
+  /** Verified scopes eligible for a final check before delivery, including '' for the team. */
+  writable: Set<string>;
 }
 
 export interface TeamPassOptions {
@@ -82,8 +87,14 @@ export interface TeamPassOptions {
   isLast: boolean;
   /** In milliseconds. */
   now: number;
+  /** Wall clock for deadlines relative to the response, after the pass started. */
+  requestTime: () => number;
   /** Writes down what is new of the team, and says whether that worked. */
   keep: () => Promise<boolean>;
+  /** Only a regular refresh may deliver keys, and only while it is still current. */
+  deliver?: () => boolean;
+  /** Keep pending withdrawals and alarms local until an unreadable departure has been checked. */
+  checkingNotice?: boolean;
 }
 
 /** A scope whose record was read, on the way to what lies in it. */
@@ -93,6 +104,12 @@ interface Reading {
   scope: TeamObjectScope;
   /** Which versions count in a project. In a team it is always the newest. */
   effective: TeamEffectiveState | null;
+}
+
+interface ProjectRecord {
+  record: TeamRecord;
+  effective: TeamEffectiveState;
+  keyState: TeamKeyState;
 }
 
 interface ProjectReading {
@@ -144,6 +161,10 @@ export class TeamPass {
   private readonly troubles: TeamRequestError[] = [];
   /** Where something that should be there did not come. */
   private readonly unread = new Set<string>();
+  /** Keep the last readable project intact until this project's key pages can be fetched again. */
+  private readonly limitedKeys = new Set<string>();
+  /** Reuse the verified records when reading resources later in this same pass. */
+  private readonly prepared = new Map<string, ProjectRecord | null>();
   /** Where something that was published could not be shown, for want of an answer or of a key. */
   private readonly partial = new Set<string>();
   /** What this pass found wrong, by scope. */
@@ -154,6 +175,7 @@ export class TeamPass {
   /** The records that were read anew in this pass. */
   private readonly renewed = new Set<string>();
   private readonly whole = new Set<string>();
+  private readonly writable = new Set<string>();
   /** The projects that are here and were left out of the list, and those of them that the account is out of. */
   private readonly unlisted = new Set<string>();
   private readonly left = new Set<string>();
@@ -227,7 +249,7 @@ export class TeamPass {
       return this.lookBriefly(team, this.before, asker);
     }
     const isIn = saved.keys.device !== null;
-    await Promise.all([this.readLists(team), this.readRequests(team), asker.tidy()]);
+    await Promise.all([this.readLists(team), this.readRequests(team), this.options.checkingNotice ? null : asker.tidy()]);
     const reading: Reading = {
       id: '', scope: { record: team, team, keys: teamScopeKeys(saved.keys, '').keys }, effective: null,
     };
@@ -236,6 +258,7 @@ export class TeamPass {
     let isPartial = this.before?.isPartial ?? true;
     if (isIn) {
       keyState = await this.readKeys('', team);
+      await this.deliverKeys(team, name, keyState);
       const [withdrawn, texts] = await Promise.all([
         this.readPublished(reading, TEAM_WITHDRAWALS, teamId), this.readResources(reading),
       ]);
@@ -274,7 +297,7 @@ export class TeamPass {
 
   /** The rest for an account that somebody still has to say yes to. The server tells it nothing else. */
   private async lookAsGuest(team: TeamRecord, asker: TeamAsker, name: string): Promise<TeamPassEnd> {
-    await asker.tidy();
+    if (!this.options.checkingNotice) await asker.tidy();
     return this.end(await this.contentOf(team, {
       savedAt: this.savedAt(), name, projects: [], resources: [], keyState: 'unknown', isPartial: true,
       updatingSince: 0, isFilling: false, rejected: 0,
@@ -330,7 +353,8 @@ export class TeamPass {
         notices: teamNoticesOf(team, accountId, dismissed),
       },
       lists: this.lists, gone, opened: this.opened, dismissed, aside, owed: content?.owed ?? [],
-      toWrap: content?.toWrap ?? [],
+      backfill: content?.backfill?.filter((p: TeamProjectBackfill): boolean => !this.left.has(p.projectId)),
+      nextDelivery: content?.nextDelivery, toWrap: content?.toWrap ?? [],
     };
   }
 
@@ -349,7 +373,7 @@ export class TeamPass {
     return {
       connection: has('signed-out') ? 'signed-out' : has('offline') ? 'offline' : 'online', leaves, content,
       isBehind: this.behind.size > 0, isTeamRead: !this.unread.has('') && !this.unread.has(this.options.projectId),
-      records: this.whole,
+      records: this.whole, writable: this.writable,
     };
   }
 
@@ -406,6 +430,7 @@ export class TeamPass {
 
   private asker(): TeamAsker {
     return new TeamAsker({
+      now: this.options.requestTime,
       api: this.api, accountId: this.place.accountId, work: this.work, keep: this.options.keep,
       meet: (accountId: string, name: string): void => this.meet(accountId, name),
       isRestoring: (): Promise<boolean> => this.isServerRestoring(),
@@ -793,6 +818,7 @@ export class TeamPass {
       const asked: number = from;
       const page = await this.attempt(() => this.api.envelopes(teamId, scope, device.id, asked));
       if (page instanceof TeamRequestError) {
+        if (page.status === 429) this.limitedKeys.add(scope);
         if (page.trouble !== 'refused') {
           this.miss(scope, page);
         }
@@ -1015,6 +1041,90 @@ export class TeamPass {
     this.work.hasNewKeys = true;
   }
 
+  /** Recheck just the affected scopes, without running background work or hiding an upload failure. */
+  async retryShelved(deliveries: TeamProjectBackfill[], intent: TeamDeliveryIntent): Promise<void> {
+    const { now, keep } = this.options;
+    const signer = await this.signer.current();
+    if (signer === null) throw new TeamObstacle('unreached');
+    this.instance = teamIdBytes(signer.instanceId);
+    const team = await this.readRecord('', null);
+    if (this.isPaused('')) throw new TeamObstacle('paused');
+    if (team === null || !this.whole.has('')) throw this.troubles[0] ?? new TeamObstacle('unreached');
+    await this.readLists(team);
+    if (this.unread.has('')) throw this.troubles[0] ?? new TeamObstacle('unreached');
+    const upkeep = new TeamUpkeep({
+      api: this.api, accountId: this.place.accountId, work: this.work, now, keep,
+      end: this.end(this.work.content, null), lists: this.lists,
+    });
+    for (const delivery of deliveries) {
+      const scope = delivery.projectId;
+      await intent.ready(scope);
+      if (this.isPaused(scope)) throw new TeamObstacle('paused');
+      let record = team;
+      if (scope.length > 0) {
+        // As in a regular pass, check the record even when the project list omitted it.
+        const project = await this.prepareProject(scope, team, false);
+        if (this.isPaused(scope) || project?.effective.pauseWrites) throw new TeamObstacle('paused');
+        if (this.left.has(scope)) continue;
+        if (project === null) throw this.troubles[0] ?? new TeamObstacle('unreached');
+        record = project.record;
+        if (!isActiveTeamMember(record.state, team.state, this.me)) continue;
+        if (this.unlisted.has(scope) || !this.lists.projects.some((p: TeamProjectRow): boolean => p.id === scope)) {
+          throw new TeamObstacle('changed');
+        }
+      }
+      this.writable.add(scope);
+      await upkeep.retryConflicts(delivery, record, team, intent);
+    }
+  }
+
+  /** The same verified records and write gate serve approvals and deliveries on behalf of a peer. */
+  private async deliverKeys(team: TeamRecord, name: string, keyState: TeamKeyState): Promise<void> {
+    const { deliver, now, keep } = this.options;
+    if (deliver === undefined || !deliver() || this.options.listing === null || this.isRestoring ||
+      !this.whole.has('') || this.isPaused('') || this.unread.has('') || this.behind.size > 0) return;
+    const listed = this.lists.projects.filter((row: TeamProjectRow): boolean => !this.unlisted.has(row.id));
+    // On a new phone even the first receipt must have a durable home before reading any resources.
+    if (this.work.content === null) {
+      this.work.content = await this.contentOf(team, {
+        savedAt: now, name, projects: [], resources: [], keyState, isPartial: true,
+        updatingSince: 0, isFilling: false, rejected: 0,
+      });
+    }
+    const upkeep = new TeamUpkeep({
+      api: this.api, accountId: this.place.accountId, work: this.work, now, keep,
+      end: this.end(this.work.content, null), lists: this.lists,
+    });
+    // Do not let the resource reads consume the team's turn, even if there are no listed projects.
+    this.writable.add('');
+    if (deliver()) await upkeep.deliver('', team);
+    const start = Math.max(0, listed.findIndex((row: TeamProjectRow): boolean =>
+      row.id === this.work.content?.nextDelivery));
+    for (let n = 0; n < listed.length; n++) {
+      const i = (start + n) % listed.length;
+      const id = listed[i].id;
+      if (!deliver() || !upkeep.canContinue) break;
+      // Advance before work that can fail or use up the window. The next receipt will also save the cursor.
+      this.work.content.nextDelivery = listed[(i + 1) % listed.length].id;
+      if (!upkeep.needsProject(id, team) || this.isPaused(id)) continue;
+      const checked = await this.prepareProject(id, team, true);
+      this.prepared.set(id, checked);
+      if (checked === null || checked.effective.pauseWrites || this.isPaused(id) ||
+        this.unread.has(id) || this.behind.has(id) || !deliver()) continue;
+      this.writable.add(id);
+      await upkeep.deliver(id, team);
+    }
+  }
+
+  private async prepareProject(id: string, team: TeamRecord, isOpen: boolean): Promise<ProjectRecord | null> {
+    const record = await this.readRecord(id, team);
+    if (record === null) return null;
+    const effective = this.effectiveOf(id, record, team);
+    if (effective === null) return null;
+    const keyState = isOpen && !this.isPaused(id) && !this.isPaused('') ? await this.readKeys(id, record) : 'unknown';
+    return { record, effective, keyState };
+  }
+
   private async readProject(row: TeamProjectRow, team: Reading, isOpen: boolean): Promise<ProjectReading> {
     const known: TeamProject = {
       ...(this.before?.projects.find(({ id }: TeamProject): boolean => id === row.id) ?? {
@@ -1028,14 +1138,14 @@ export class TeamPass {
       resources: this.before?.resources.filter(({ key, projectId }: TeamResource): boolean =>
         projectId === row.id || known.active.includes(key)) ?? [],
     });
-    const record = await this.readRecord(row.id, team.scope.team);
-    const effective = record === null ? null : this.effectiveOf(row.id, record, team.scope.team);
-    if (record === null || effective === null) {
-      return asBefore();
-    }
+    const checked = this.prepared.has(row.id) ? this.prepared.get(row.id) :
+      await this.prepareProject(row.id, team.scope.team, isOpen);
+    if (checked === null || checked === undefined) return asBefore();
+    const { record, effective, keyState } = checked;
     if (this.unlisted.has(row.id) && !isActiveTeamMember(record.state, team.scope.team.state, this.me)) {
       this.leave(row.id);
     }
+    if (this.limitedKeys.has(row.id)) return asBefore();
     const people = teamProjectPeople(record, team.scope.team);
     if (!isOpen || this.isPaused(row.id) || this.isPaused('')) {
       const { project, resources } = asBefore();
@@ -1046,7 +1156,6 @@ export class TeamPass {
       scope: { record, team: team.scope.team, keys: teamScopeKeys(this.work.saved.keys, row.id).keys },
       effective,
     };
-    const keyState = await this.readKeys(row.id, record);
     const [info, repository, active, withdrawn, resources] = await Promise.all([
       this.readPublished(reading, TEAM_PROJECT_INFO, row.id), this.readRepository(reading),
       this.readPublished(reading, TEAM_ACTIVATIONS, row.id), this.readPublished(reading, TEAM_WITHDRAWALS, row.id),
@@ -1180,7 +1289,14 @@ export class TeamPass {
 
   /** Takes a project off this device that the account is no longer in. */
   private async dropProject(id: string, team: TeamRecord): Promise<void> {
-    const { records, saved } = this.work;
+    const { records, saved, content } = this.work;
+    if (content !== null) {
+      if (content.nextDelivery === id) content.nextDelivery = undefined;
+      for (const owed of content.owed) {
+        owed.projects = owed.projects?.filter((p: TeamProjectBackfill): boolean => p.projectId !== id);
+        owed.done = owed.done.filter((scope: string): boolean => scope !== id);
+      }
+    }
     const { active, projects, withdrawn } = this.lists;
     this.lists.projects = projects.filter((row: TeamProjectRow): boolean => row.id !== id);
     delete active[id];

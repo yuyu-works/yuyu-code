@@ -509,6 +509,9 @@ test('a server that takes no more for now is asked again after the next refresh'
   assert.deepEqual([added(team), triesOf(world)], [[0, 0, 0, 0], 1]);
   world.answer = null;
   await phone.look();
+  assert.equal(triesOf(world), 1);
+  phone.now += 60_000;
+  await phone.look();
   assert.deepEqual([added(team), triesOf(world), isSettled(team)], [[0, 1, 1, 0], 3, true]);
 });
 
@@ -518,6 +521,7 @@ test('a busy server is asked once more a moment later', async () => {
   world.answer = async ({ method, path }) => {
     if (method !== 'POST' || !path.endsWith('/chain')) return null;
     world.answer = null;
+    phone.meanwhile = async () => { phone.now += 1000; };
     return reply(429, { error: 'rate_limited', retryAfter: 1 });
   };
   world.changes.due('wrap_limit');
@@ -673,6 +677,50 @@ for (const [what, leave] of [
   });
 }
 
+async function limitRotation({ world, phone }, scope) {
+  world.answer = async ({ method, path }) => method === 'POST' && path.endsWith('/chain')
+    ? reply(429, { error: 'rate_limited', retryAfter: 90 }) : null;
+  const rotate = () => obstacleOf(phone.sync.replaceKey(world.teamId, scope.project));
+  assert.equal(await rotate(), 'too-often');
+  world.answer = null;
+  world.seen.length = 0;
+  assert.equal(await rotate(), 'too-often');
+  assert.equal(triesOf(world), 0);
+}
+
+test('a limit on plain team rotation still allows device revocation', async () => {
+  const team = await setting();
+  const { world, phone, chenComputer } = team;
+  await damage(team, world.team);
+  await limitRotation(team, world.team);
+  await phone.revoke(chenComputer);
+  assert.equal(triesOf(world), 1);
+  assert.equal(isRecipient(world.team, chenComputer), false);
+});
+
+test('a limit on plain rotation leaves other projects free to rotate', async () => {
+  const team = await setting();
+  const { world, phone, settlement, ledger } = team;
+  await damage(team, settlement);
+  await damage(team, ledger);
+  await limitRotation(team, settlement);
+  await phone.sync.replaceKey(world.teamId, ledger.project);
+  assert.equal(triesOf(world), 1);
+  assert.deepEqual([keyStateOf(team, ledger), keyStateOf(team, settlement)], ['open', 'broken']);
+});
+
+test('a limit on plain rotation does not delay a required change on the same project', async () => {
+  const team = await setting();
+  const { world, phone, settlement, he } = team;
+  await damage(team, settlement);
+  await limitRotation(team, settlement);
+  phone.isStill = true;
+  world.changes.expelFrom(settlement, he);
+  await phone.sync.replaceKey(world.teamId, settlement.project);
+  assert.equal(triesOf(world), 1);
+  assert.deepEqual(lastOf(settlement).ops, [[23, he.id, 1], [27]]);
+});
+
 test('the server says why it takes no new key', async () => {
   const team = await setting();
   const { world, phone, settlement } = team;
@@ -689,6 +737,11 @@ test('the server says why it takes no new key', async () => {
     world.seen.length = 0;
     world.answer = async ({ method, path }) => (method === 'POST' && path.endsWith('/chain') ? answer : null);
     assert.deepEqual([await replace(), triesOf(world)], [reason, tries]);
+    if (reason === 'too-often') {
+      phone.now += 599_999;
+      assert.deepEqual([await replace(), triesOf(world)], [reason, tries]);
+      phone.now += 1;
+    }
   }
   world.answer = null;
   world.isRestoring = true;

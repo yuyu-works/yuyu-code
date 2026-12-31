@@ -2701,6 +2701,8 @@ struct Index {
       this.computerPickerOpen = true;
       return true;
     };
+    this.store.draftStorage?.watchRemoval?.((scope: string, shareIds: string[]): void =>
+      this.store.forgetCompanyDrafts(scope, shareIds));
     instanceStore.onInstanceSwitched = (): void => {
       // The next server may have no computers, which must not bring the first run back.
       if (!this.store.showsOnboarding) {
@@ -2827,6 +2829,7 @@ struct Index {
     this.store.isOfficialRelayAllowedByPolicy = null;
     this.store.onAddComputerRefused = null;
     instanceStore.onInstanceSwitched = null;
+    this.store.draftStorage?.watchRemoval?.(null);
     this.store.closeConnections();
   }
 
@@ -3576,6 +3579,8 @@ struct Index {
     if (raw) {
       this.restoredInbox = true;
       this.pendingSystemShare = '';
+      // An arrival can outlive removal and a second sign-in with the very same account.
+      if (arrival?.payload && owner.startsWith('["inst_') && !this.savedShare(arrival.payload.id)) return;
       if (arrival && (loginNotice || arrival.owner === owner)) this.shareIntake.arrived(arrival);
     } else if (!this.restoredInbox) {
       this.restoredInbox = true;

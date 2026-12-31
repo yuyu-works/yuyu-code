@@ -1533,13 +1533,13 @@ export class Projects {
         Object.assign(differs, { [key]: settings[key] })
       }
     }
-    if (settings.repositories !== undefined) {
-      differs.repositories = settings.repositories === 'all' ? 'all' : [...settings.repositories]
-    }
-    if (settings.defaultWorkspace === 'local' || settings.defaultWorkspace === 'worktree') {
-      differs.defaultWorkspace = settings.defaultWorkspace
-    }
     // A client that does not know these settings leaves them out, which must not change them.
+    const repositories = settings.repositories ?? record.worktree?.repositories
+    if (repositories !== undefined) {
+      differs.repositories = repositories === 'all' ? 'all' : [...repositories]
+    }
+    const workspace = settings.defaultWorkspace ?? record.worktree?.defaultWorkspace
+    if (workspace === 'local' || workspace === 'worktree') differs.defaultWorkspace = workspace
     if (settings.botsOnCurrentBranch ?? record.worktree?.botsOnCurrentBranch) {
       differs.botsOnCurrentBranch = true
     }

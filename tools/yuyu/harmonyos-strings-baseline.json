@@ -784,7 +784,7 @@
       }
     },
     "entry/src/main/ets/theme/BotV2Strings.ets": {
-      "skeleton": "e27a4227000d7d58",
+      "skeleton": "29516f974bbf8fb8",
       "entries": {
         "EN_BOT_V2.tasks": "b3a60e61a5233d05",
         "EN_BOT_V2.memory": "c3963aedaac6c83c",
@@ -1357,7 +1357,6 @@
         "EN_BOT_V2.replyModeLabel": "f5cd47f04cfce2b6",
         "EN_BOT_V2.replyModeAuto": "0286249762f7c943",
         "EN_BOT_V2.replyModeReview": "a6f703fd0ee8eb14",
-        "EN_BOT_V2.replyModeSilent": "ddbcf06726488a43",
         "EN_BOT_V2.defaultProjectLabel": "4bed14e1b9e479e1",
         "EN_BOT_V2.webhookSecretWarning": "2f8ae09fdd13167e",
         "EN_BOT_V2.endpointUrlLabel": "2578179d177903e1",
@@ -1378,7 +1377,6 @@
         "EN_BOT_V2.privateBotLabel": "ee8d61b86d3f918c",
         "EN_BOT_V2.privateBotBody": "9fed111b63001510",
         "EN_BOT_V2.collabAllowExceptions": "9b29a7365753df8a",
-        "EN_BOT_V2.collabBlockExceptions": "7c8182d86239b63c",
         "EN_BOT_V2.notificationsHeader": "788011833a5a0f22",
         "EN_BOT_V2.notifyWhenWaiting": "e51ebf9f709a5c6a",
         "EN_BOT_V2.notifyWhenDone": "a112000907e0ac29",
@@ -2137,7 +2135,6 @@
         "ZH_BOT_V2.replyModeLabel": "5bc04cddf138ba31",
         "ZH_BOT_V2.replyModeAuto": "ecfe4c3b70cd07ca",
         "ZH_BOT_V2.replyModeReview": "d4c0d2cc1430f8b1",
-        "ZH_BOT_V2.replyModeSilent": "bf436f2fa4597ffb",
         "ZH_BOT_V2.defaultProjectLabel": "fa2c05a0a9cdfa02",
         "ZH_BOT_V2.webhookSecretWarning": "69f5e93e2c5a70a7",
         "ZH_BOT_V2.endpointUrlLabel": "5ee277d217c40c19",
@@ -2158,7 +2155,6 @@
         "ZH_BOT_V2.privateBotLabel": "364d2221df76bf64",
         "ZH_BOT_V2.privateBotBody": "34760bc1c49fbb49",
         "ZH_BOT_V2.collabAllowExceptions": "f14360861622a5de",
-        "ZH_BOT_V2.collabBlockExceptions": "e0259c3774ca75ee",
         "ZH_BOT_V2.notificationsHeader": "e9bfe7c62de23105",
         "ZH_BOT_V2.notifyWhenWaiting": "e6d018328bce67bb",
         "ZH_BOT_V2.notifyWhenDone": "840076b9058ff1b3",

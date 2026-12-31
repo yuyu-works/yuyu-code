@@ -409,7 +409,7 @@ final class SessionModel {
     mirrorSummary()
     // Here rather than when the screen appears, so its first frame is the saved thread.
     drawCached()
-    if let stored = host.savedDraft(id) {
+    if let stored = host.savedDraft(id, opening: true) {
       movingDraftContent = true
       let saved = attachments.restore(stored)
       appliedShares = Set(saved.appliedShares ?? [])
@@ -2344,8 +2344,26 @@ final class SessionModel {
   }
 
   func isolateHeldShares(for accountId: String?) {
+    restoreInterruptedVoice(for: accountId)
     guard held.contains(where: { !$0.taken.belongs(to: accountId) }) else { return }
     held.removeAll { !$0.taken.belongs(to: accountId) }
+  }
+
+  /// An open session model can outlive the sign-in. Changing the text on display is not an edit.
+  func restoreInterruptedVoice(for accountId: String?) {
+    guard let app = host.app, app.allHosts.contains(where: { $0 === host }),
+      let restored = app.draftStore.reopenVoice(.session(id, on: host.id), for: accountId),
+      currentSessionDraft() != restored.draft
+    else { return }
+    let wasMoving = movingDraftContent
+    movingDraftContent = true
+    let saved = attachments.restore(restored.draft)
+    appliedShares = Set(saved.appliedShares ?? [])
+    pendingSend = saved.pending
+    held = saved.held.map { HeldMessage(saved: $0, in: id, options: runsWith, host: host) }
+    unconfirmed = saved.sending.map { HeldMessage(saved: $0, in: id, options: runsWith, host: host) }
+    draft = saved.text
+    movingDraftContent = wasMoving
   }
 
   /// Sends what waits for the computer, oldest first. One whose answer was lost is looked for in
@@ -2688,6 +2706,12 @@ final class SessionModel {
       return
 
     case .cancelPending, .queueProvider, .applyInPlace, .applySameProtocol:
+      if nextView == nil, currentBase == nil, session?.pendingProvider == nil, providerSwitchNotice == nil,
+        let modelOpt = session?.config.first(where: { $0.category == .model && !$0.isBoolean }),
+        modelOpt.matchesPending(.string(selection.modelId))
+      {
+        return
+      }
       if switchingTo == currentAgentId {
         switchingTo = nil
         switchProvider = nil

@@ -21,6 +21,7 @@ struct ServerCertificateView: View {
   private enum Answer {
     case trusted(X509CertificateInfo)
     case trouble(CompanyTrouble)
+    case superseded
   }
 
   private var server: ServerInstance? { app.instances.first { $0.id == id } }
@@ -30,6 +31,10 @@ struct ServerCertificateView: View {
       CompanyStepPage(title: yuyuText("Check certificate"), cancel: cancel, next: next(server)) {
         switch answer {
         case nil: connecting(server)
+        case .superseded:
+          Section {
+            CompanyFact(Text("Address", tableName: "Yuyu"), code: server.origin)
+          }
         case .trusted(let certificate): good(certificate, of: server)
         case .trouble(.certificateChanged(let previous, let presented)):
           CertificateCheck(
@@ -51,7 +56,10 @@ struct ServerCertificateView: View {
   // MARK: Buttons
 
   private var cancel: StepButton? {
-    if case .trouble = answer { .init(title: yuyuText("Not now")) { dismiss() } } else { nil }
+    switch answer {
+    case .trouble, .superseded: .init(title: yuyuText("Not now")) { dismiss() }
+    default: nil
+    }
   }
 
   private func next(_ server: ServerInstance) -> StepButton {
@@ -60,6 +68,7 @@ struct ServerCertificateView: View {
     }
     switch answer {
     case nil: return retry(yuyuText("Connecting…"))
+    case .superseded: return retry(yuyuText("Check again"))
     case .trusted: return .init(title: yuyuText("Done")) { dismiss() }
     case .trouble(.certificateChanged(_, let presented)):
       let matched =
@@ -174,17 +183,23 @@ struct ServerCertificateView: View {
     defer { asking = false }
     let began = ContinuousClock.now
     if let trusted { asked.pinnedCertificate = trusted }
-    let found: Answer?
-    do {
-      let result = try await app.probe(asked)
-      guard !Task.isCancelled else { return }
-      found = take(result)
-    } catch {
-      found = .trouble(CompanyTrouble(error))
-    }
-    // However fast the answer, the button is seen to have tried.
-    try? await Task.sleep(until: began + .seconds(0.6))
+    let request = app.beginCompanyRead(asked.origin)
+    let result: Result<InstanceProbeResult, any Error>
+    do { result = .success(try await app.probe(asked)) } catch { result = .failure(error) }
     guard !Task.isCancelled else { return }
+    // A newer check supersedes both a certificate and an error. Let the user check the current server afresh.
+    guard app.companyReads.isCurrent(request) else {
+      trusted = nil
+      fingerprint = ""
+      stillUnknown = false
+      answer = .superseded
+      return
+    }
+    let found: Answer?
+    switch result {
+    case .success(let reply): found = take(reply, request: request)
+    case .failure(let error): found = .trouble(CompanyTrouble(error))
+    }
     guard let found else { return dismiss() }
     if case .trouble(.certificateNotInstalled) = answer, case .trouble(.certificateNotInstalled) = found {
       stillUnknown = true
@@ -197,10 +212,12 @@ struct ServerCertificateView: View {
       fingerprint = ""
     }
     answer = found
+    // Keep the retry button busy briefly without delaying the application of a current result.
+    try? await Task.sleep(until: began + .seconds(0.6))
   }
 
   /// Takes what the server answered; nil when it is the certificate just checked, which ends the page.
-  private func take(_ result: InstanceProbeResult) -> Answer? {
+  private func take(_ result: InstanceProbeResult, request: CompanyDiscoveryOrder.Request) -> Answer? {
     var checked = false
     if case .verified(let certificate, _, _) = result, let trusted,
       trusted.sha256Fingerprint == certificate.sha256Fingerprint
@@ -215,7 +232,7 @@ struct ServerCertificateView: View {
       }
     }
     guard let server else { return nil }
-    let trouble = app.take(result, from: server)
+    let trouble = app.take(result, from: server, request: request)
     if server.id == app.activeInstance.id { app.companyWatch.learn(trouble) }
     if let trouble { return .trouble(trouble) }
     guard !checked, case .verified(let certificate, _, _) = result else { return nil }

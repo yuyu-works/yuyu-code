@@ -1496,6 +1496,7 @@ export function parseBotChannelView(value: unknown, hostId: string): BotChannelV
     mode,
     connection: parseBotChannelConnectionSpec(raw.connection),
     connections,
+    replyReview: optBool(raw.replyReview),
   };
   return view;
 }

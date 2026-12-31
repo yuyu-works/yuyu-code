@@ -41,13 +41,14 @@ import { voiceVault } from '../state/VoiceVault';
 import { voiceText } from '../yuyu/YuyuVoiceText';
 import { showAppToast } from '../components/ToastOverlay';
 import { accountScopeKey, accountSession, initializeAccount, observeAccountState, refreshAccount } from '../state/AccountState';
-import { SecureAccountVault } from '../state/AccountVault';
+import { relayVault } from '../state/RelayVaultReader';
 import { botAvatarImageStore } from '../state/BotAvatarImageStore';
 import { initializeDeviceCache } from '../state/DeviceCacheStore';
 import { crashReports } from '../state/CrashReportStore';
 import { initializeDrafts } from '../state/DraftStore';
 import {
-  cleanupStagedShareFiles, initializeOfflineShares, nextShareSequence, savePendingShare, shareOwner, stageSharedFileUri,
+  beginShareIntake, cleanupStagedShareFiles, initializeOfflineShares, nextShareSequence, savePendingShare,
+  shareOwner, stageSharedFileUri,
 } from '../state/OfflineShareStore';
 import { initializeAppearancePrefs, loadAppearancePrefs } from '../state/AppearancePrefs';
 import { effectiveAppLanguageTag, preferredSystemLanguageTag } from '../state/LanguagePreferenceSync';
@@ -156,7 +157,7 @@ export default class EntryAbility extends UIAbility {
     this.applyAppPreferredLanguage();
     initializeDeviceCache(this.context.cacheDir);
     initializeOwnRelayDiscovery(this.context);
-    accountSession.relayVault = SecureAccountVault.relayVault(this.context.cacheDir);
+    accountSession.relayVault = relayVault(this.context.cacheDir);
     initializeInstanceStore(this.context, this.context.filesDir, readManagedDevicePolicy());
     accountAvatarStore.ensureStorageInitialized();
     botAvatarImageStore.ensureStorageInitialized();
@@ -172,14 +173,16 @@ export default class EntryAbility extends UIAbility {
       }
       accountAvatarStore.onAccountState(state);
       observeCardAccount(this.context.filesDir, accountScopeKey(), state, this.context.config?.fontSizeScale);
+    }, (state: AccountViewState): void => {
+      voiceVault.willBind(accountScopeKey(), state);
     });
-    initializeOfflineShares(this.context);
+    initializeOfflineShares(this.context, (): boolean => instanceStore.hasCompanyStorage());
     appUpdateStore.initialize();
     themeStore.initialize(this.context.filesDir);
     initializeAccount(this.context.filesDir);
     crashReports.start(this.context.filesDir, launchParam);
     initializeDrafts(this.context, accountScopeKey() || 'official', accountSession.state);
-    initializeTeams(this.context.filesDir);
+    initializeTeams(this.context.filesDir, TEAM_INSTANCES && this.isDemoLaunch(want));
     relayRegions.initialize(this.context.filesDir, this.context);
     this.observeNetwork();
     this.observeFoldStatus();
@@ -218,7 +221,12 @@ export default class EntryAbility extends UIAbility {
     void notificationController.refreshPermission();
     instanceStore.refreshPolicy();
     accountSession.setForeground(true);
-    void refreshAccount();
+    // An offline check also resolves. Only a fresh profile confirms that the owner stayed the same.
+    const before = accountSession.state.reading;
+    const checked = voiceVault.afterForegroundCheck();
+    void refreshAccount().then((): void => {
+      if (before === null || accountSession.state.reading !== before) checked();
+    });
     void teamDesk()?.setInFront(true);
     relayRegions.setForeground(true);
   }
@@ -570,19 +578,15 @@ export default class EntryAbility extends UIAbility {
     return out;
   }
 
+  private isDemoLaunch(want: Want): boolean {
+    if (!BuildProfile.DEBUG || want.parameters === undefined) return false;
+    const flag = want.parameters['kettu_demo'];
+    return flag === true || flag === 'true' || flag === 1;
+  }
+
   private captureDemoLaunch(want: Want): void {
-    if (!BuildProfile.DEBUG) {
-      return;
-    }
     const params = want.parameters;
-    if (params === undefined) {
-      return;
-    }
-    const rawFlag = params['kettu_demo'];
-    const enabled = rawFlag === true || rawFlag === 'true' || rawFlag === 1;
-    if (!enabled) {
-      return;
-    }
+    if (params === undefined || !this.isDemoLaunch(want)) return;
     this.demoSeq += 1;
     const rawTextSize = params['kettu_demo_text_size'];
     const parsedTextSize = typeof rawTextSize === 'number' ? rawTextSize :
@@ -700,6 +704,7 @@ export default class EntryAbility extends UIAbility {
     const owner = shareOwner();
     const copies: string[] = [];
     if (!owner) return this.rejectUnownedShare(seq, copies);
+    const current = beginShareIntake(owner);
     const receivedAt = Date.now();
     const loading: ShareArrival = { seq, owner, loading: true, payload: null };
     AppStorage.setOrCreate<string>(PENDING_SYSTEM_SHARE_KEY, JSON.stringify(loading));
@@ -718,6 +723,7 @@ export default class EntryAbility extends UIAbility {
       failed = true;
     }
 
+    if (!current()) return;
     const params = want.parameters;
     const intentText = params?.['ohos.intent.param.TEXT'];
     const text = typeof intentText === 'string' ? intentText : params?.['text'];
@@ -745,13 +751,17 @@ export default class EntryAbility extends UIAbility {
       if (!this.isOtherAppsFile(uri)) rec.skipped = 'unreadable';
       else if (copies.length >= SHARED_ATTACHMENT_MAX_COUNT) rec.skipped = 'limit';
       else {
-        const staged = await stageSharedFileUri(uri, name);
+        const staged = await stageSharedFileUri(uri, name, owner);
         if (!staged) rec.skipped = 'unreadable';
         else if (staged.oversized) rec.skipped = 'oversized';
         else {
           rec.uri = staged.stagedUri;
           rec.sizeBytes = staged.sizeBytes;
           copies.push(staged.stagedUri);
+        }
+        if (!current()) {
+          cleanupStagedShareFiles(copies);
+          return;
         }
         if (!shareOwner()) return this.rejectUnownedShare(seq, copies);
       }

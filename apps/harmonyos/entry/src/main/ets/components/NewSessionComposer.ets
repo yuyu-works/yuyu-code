@@ -7,7 +7,7 @@
 import { VoiceButton, VoiceRecordingBar } from './VoiceRecordingBar';
 import { supportsVoiceInput } from '../state/SystemVoiceInput';
 import { VOLCENGINE_SELECTED } from '../state/VoiceVault';
-import type { KeepVoice, VoiceDraft } from '../state/VoiceInputController';
+import type { KeepAccountVoice, KeepVoice, VoiceDraft } from '../state/VoiceInputController';
 import { modelRefreshFailedText, noSentMessagesText, sentMessagesText, workflowAttachmentHint } from '../yuyu/YuyuSessionText';
 import type { SentText } from '../state/ComposerInput';
 import { camera } from '@kit.CameraKit';
@@ -141,6 +141,8 @@ export struct NewSessionComposer {
   @Prop draftHost: string = '';
   @Prop draftOwner: string = '';
   keepVoice?: KeepVoice;
+  keepAccountVoice?: KeepAccountVoice;
+  voiceRevision?: (id: string) => number;
   @Prop readUnsupported: boolean = false;
   readDraftImage?: DraftImageReader;
   @Prop canAttach: boolean = false;
@@ -352,6 +354,7 @@ export struct NewSessionComposer {
             original: this.voice, target: this.host?.id ?? '',
             palette: this.palette, language: this.strings.language, editor: this.editor,
             draft: (): VoiceDraft => this.voiceDraft(),
+            keepAccountVoice: this.keepAccountVoice, voiceRevision: this.voiceRevision,
             keepVoice: this.keepVoice, connected: this.host !== undefined,
             insert: (text: string, caret: number): void => {
               this.caret = caret;
@@ -829,6 +832,8 @@ export struct ComposerMenuLayer {
   @Prop agents: LiveAgent[] = [];
   @Prop agentId: string = '';
   @Prop config: SessionConfig[] = [];
+  @Prop running: boolean = false;
+  @Prop liveModelValue: string = '';
   @Prop boundProviders: BoundModelProvider[] = [];
   @Prop hostProviders: HostModelProvider[] = [];
   @Prop activeProvider: SessionProviderView | null = null;
@@ -873,6 +878,10 @@ export struct ComposerMenuLayer {
 
   private modeOption(): SessionConfig | undefined {
     return this.config.find((option: SessionConfig): boolean => option.category === 'mode' && !isBooleanOption(option));
+  }
+
+  private modeOptionHeld(): boolean {
+    return this.running && this.modeOption()?.idleOnly === true;
   }
 
   /** Room above the card's bottom edge before the page's top bar. */
@@ -949,6 +958,8 @@ export struct ComposerMenuLayer {
             textSizeIndex: this.textSizeIndex,
             cardMaxHeight: this.menuRoom(this.modeBottomMargin()) - 12,
             heading: this.strings.nsPermissionMode,
+            locked: this.modeOptionHeld(),
+            lockedNote: this.modeOptionHeld() ? sessionStrings(this.strings.language).betweenTurns : '',
             botAgentId: this.agentId,
             botChatCeiling: this.botChatCeiling,
             hostVersion: this.hostVersion.length > 0 ? this.hostVersion : (this.host?.version ?? ''),
@@ -990,6 +1001,8 @@ export struct ComposerMenuLayer {
             ? this.modelLoadError
             : (this.modelRefreshFailed ? modelRefreshFailedText(this.strings.language) : ''),
           options: this.config,
+          running: this.running,
+          liveModelValue: this.liveModelValue,
           agents: this.agents,
           agentId: this.agentId,
           hostName: this.host?.name ?? '',
@@ -1252,6 +1265,7 @@ export struct ComposerMenuLayer {
       loadingModels: sessionStrings(this.strings.language).loading,
       offlineNotice: modelMenuOfflineText(this.strings.language),
       signedOutModels: modelMenuSignedOutText(this.strings.language),
+      betweenTurns: sessionStrings(this.strings.language).betweenTurns,
       clear: this.strings.storageClear,
     };
   }

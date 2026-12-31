@@ -102,6 +102,7 @@ import {
   resolveWorktreeGoneBarState,
   sanitizeOutlineEntries,
   sessionContinuesAtOf,
+  showingPendingModel,
   stepCheckDataOf,
   AnswerNotShown,
   AnswerPause,
@@ -2711,9 +2712,16 @@ export struct SessionDetailPage {
     return false;
   }
 
-  private chosenModelWords(): ModelWords | null {
+  private chosenModelWords(pendingModel: boolean = false): ModelWords | null {
+    const config = this.store.activeThread.config ?? [];
     return this.store.chosenModelWords(this.resolvedHostId(), this.resolvedAgentId(), this.activeSessionProvider(),
-      this.store.activeThread.config ?? []);
+      pendingModel ? showingPendingModel(config) : config);
+  }
+
+  private liveModelValue(): string {
+    const model = (this.store.activeThread.config ?? []).find(
+      (option: SessionConfig): boolean => option.category === 'model' && !isBooleanOption(option));
+    return typeof model?.value === 'string' ? model.value : '';
   }
 
   private sessionProject(): string | null | undefined {
@@ -4041,6 +4049,7 @@ export struct SessionDetailPage {
             onOpenVoiceSettings: this.onOpenVoiceSettings,
             currentSession: (): string => this.store.activeSessionId ?? '',
             currentPrompt: (): string => this.composerText(),
+            keepAccountVoice: this.store.keepAccountVoice, voiceRevision: this.store.voiceRevision,
             keepVoice: (original: VoiceDraft, text: string): void => this.keepInterruptedVoice(original, text),
             guardVoiceSend: (): () => boolean => {
               const id = this.sessionId;
@@ -4064,7 +4073,7 @@ export struct SessionDetailPage {
               ? this.store.projectIsRepo(this.store.activeSummary.hostId, this.store.activeSummary.projectPath)
               : false,
             activeProvider: this.activeSessionProvider(),
-            modelWords: this.chosenModelWords(),
+            modelWords: this.chosenModelWords(true),
             providers: this.store.providersForHost(this.resolvedHostId()),
             officialDisabled: this.sessionOfficialDisabled(),
             hasUsableProvider: this.sessionBoundProviders().length > 0,
@@ -4307,7 +4316,9 @@ export struct SessionDetailPage {
           account: this.store.agentAccount(this.resolvedHostId(), this.store.activeSummary.agentId),
         }] : [],
         agentId: this.resolvedAgentId(),
-        config: this.store.activeThread.config ?? [],
+        config: showingPendingModel(this.store.activeThread.config ?? []),
+        running: this.isThreadRunning(),
+        liveModelValue: this.liveModelValue(),
         boundProviders: this.sessionBoundProviders(),
         hostProviders: this.store.providersForHost(this.resolvedHostId()),
         activeProvider: this.activeSessionProvider(),

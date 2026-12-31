@@ -53,6 +53,7 @@ export type OwnRelayComputersStatus =
   | 'idle'
   | 'loading'
   | 'ready'
+  | 'companyBlocked'
   | 'keyRefused'
   | 'unsupported'
   | 'unreachable';
@@ -96,7 +97,8 @@ async function fetchHosts(
   origin: string,
   token: string,
   allowRegional: boolean = false,
-  pin?: string
+  pin?: string,
+  credential: () => string | null = (): string | null => relayRegions.relayCredentialCheck(token).canSend(origin) ? token : null
 ): Promise<HostsResponse | null> {
   if (!allowRegional) {
     if (origin !== RELAY_URL) {
@@ -112,7 +114,11 @@ async function fetchHosts(
         'Authorization': `Bearer ${token}`,
         'Accept': 'application/json',
       };
-      const pinned = await pinnedHttpGet(origin, '/v1/hosts', pin, headers, 10000);
+      const pinned = await pinnedHttpGet(origin, '/v1/hosts', pin, headers, 10000, undefined, (): void => {
+        const live = credential();
+        if (live === null || relayRegions.officialPinOf(origin) !== pin) throw new Error('Relay credential no longer valid');
+        headers['Authorization'] = 'Bearer ' + live;
+      });
       if (pinned === null) {
         return null;
       }
@@ -126,9 +132,11 @@ async function fetchHosts(
   }
   const request = http.createHttp();
   try {
+    const live = credential();
+    if (live === null) return null;
     const response = await request.request(origin + '/v1/hosts', {
       method: http.RequestMethod.GET,
-      header: { 'Authorization': `Bearer ${token}`, 'Accept': 'application/json' },
+      header: { 'Authorization': `Bearer ${live}`, 'Accept': 'application/json' },
       expectDataType: http.HttpDataType.STRING,
       usingCache: false,
       maxRedirects: 0,
@@ -164,8 +172,9 @@ export async function refreshAccountComputers(known: KnownHostRef[]): Promise<Ac
     publish({ status: 'signedOut', computers: [] });
     return null;
   }
-  const current = (): boolean => generation === refreshGeneration && session === accountSession.sessionGeneration &&
+  const sameLogin = (): boolean => session === accountSession.sessionGeneration &&
     accountSession.state.status === 'signedIn' && accountSession.state.reading?.account.id === account;
+  const current = (): boolean => generation === refreshGeneration && sameLogin();
   const publishNow = publishedAccount === account && publishedSession === session
     ? AppStorage.get<AccountComputersState>(ACCOUNT_COMPUTERS_KEY) ?? emptyAccountComputers()
     : emptyAccountComputers();
@@ -184,7 +193,7 @@ export async function refreshAccountComputers(known: KnownHostRef[]): Promise<Ac
   let usedScoped = false;
   let credential: string | null = null;
   if (relayRegions.relayOn) {
-    if (canUseScoped) {
+    if (canUseScoped && !(accountSession.usableRelayToken === null && accountSession.hasRelayToken)) {
       const scoped = await accountSession.relayToken();
       if (scoped !== null) {
         credential = scoped.token;
@@ -199,6 +208,7 @@ export async function refreshAccountComputers(known: KnownHostRef[]): Promise<Ac
   if (!current()) return null;
   let listed: AccountHost[] | null = null;
   if (credential !== null && relayRegions.relayOn) {
+    let rejected = credential;
     const queryNodes: AccountHostRelay[] = usedScoped ? discoveryNodes : [mainNode];
     const pinByOrigin: Map<string, string> = new Map();
     for (let i = 0; i < queryNodes.length; i++) {
@@ -207,18 +217,33 @@ export async function refreshAccountComputers(known: KnownHostRef[]): Promise<Ac
         pinByOrigin.set(node.url, node.pin);
       }
     }
-    const fetchNode = (origin: string, tok: string): Promise<HostsResponse | null> =>
-      fetchHosts(origin, tok, usedScoped, usedScoped ? pinByOrigin.get(origin) : undefined);
+    const fetchNode = async (origin: string, tok: string): Promise<HostsResponse | null> => {
+      if (!current() || !relayRegions.relayOn) return null;
+      const check = relayRegions.relayCredentialCheck(tok);
+      let sent = tok;
+      const live = (): string | null => {
+        if (!sameLogin() || !officialDiscoveryAllowed() || !relayRegions.relayOn) return null;
+        const value = check.credential ? check.credential(origin) : check.canSend(origin) ? tok : null;
+        if (value !== null) sent = value;
+        return value;
+      };
+      const reply = await fetchHosts(origin, tok, usedScoped, usedScoped ? pinByOrigin.get(origin) : undefined, live);
+      // A newer refresh supersedes the list, never a refusal for this login and credential.
+      if (sameLogin() && (reply?.status === 401 || reply?.status === 403)) {
+        check.refused(sent);
+        if (reply.status === 401) rejected = sent;
+      }
+      return reply;
+    };
     // Query all verified account relays (including paired hosts for merge and auto-heal).
     let result = await collectAccountHosts(queryNodes, credential, [], fetchNode);
     if (result.kind === 'signedOut' && current() && relayRegions.relayOn) {
       const renewed: string | null = usedScoped
-        ? ((await accountSession.relayToken(credential))?.token ?? null)
-        : await relayRegions.mainCredential(credential);
+        ? ((await accountSession.relayToken(rejected))?.token ?? null)
+        : await relayRegions.mainCredential(rejected);
       if (!current()) return null;
-      if (renewed !== null && renewed !== credential && relayRegions.relayOn) {
+      if (renewed !== null && renewed !== rejected && relayRegions.relayOn) {
         result = await collectAccountHosts(queryNodes, renewed, [], fetchNode);
-        if (result.kind === 'signedOut' && current()) accountSession.refuseRelayCredential(renewed);
       }
     }
     if (result.kind === 'listed') {
@@ -369,7 +394,7 @@ export async function refreshOwnRelayComputers(known: KnownHostRef[]): Promise<v
   const answers: SingleOwnDiscoveryResult[] = await Promise.all(
     entries.map(async (entry: OwnRelayDiscoveryEntry): Promise<SingleOwnDiscoveryResult> => {
       if (!ownRelayAllowed(entry.url)) {
-        return { entry, status: 'unreachable', hosts: [] };
+        return { entry, status: 'companyBlocked', hosts: [] };
       }
       const accessKey = await ownRelayDiscoveryStore.loadAccessKeyFor(entry.id);
       if (accessKey === null || accessKey.length === 0) {
@@ -402,6 +427,11 @@ export async function refreshOwnRelayComputers(known: KnownHostRef[]): Promise<v
 
   for (let i = 0; i < answers.length; i++) {
     const answer = answers[i];
+    // A policy refresh can finish while another discovery request is in flight.
+    if (!ownRelayAllowed(answer.entry.url)) {
+      answer.status = 'companyBlocked';
+      answer.hosts = [];
+    }
     const displayLabel = answer.entry.name.length > 0 ? answer.entry.name : answer.entry.label;
     entryStatuses.push({
       id: answer.entry.id,
@@ -469,7 +499,8 @@ export async function refreshOwnRelayComputers(known: KnownHostRef[]): Promise<v
 
   const overallStatus: OwnRelayComputersStatus = anyKeyRefused
     ? 'keyRefused'
-    : (anyUnsupported ? 'unsupported' : 'unreachable');
+    : (anyUnsupported ? 'unsupported' :
+      answers.every(item => item.status === 'companyBlocked') ? 'companyBlocked' : 'unreachable');
   publishOwnRelay({
     status: overallStatus,
     relayLabel: primaryLabel,

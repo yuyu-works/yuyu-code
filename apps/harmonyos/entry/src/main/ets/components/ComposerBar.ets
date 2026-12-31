@@ -13,7 +13,7 @@
 import { VoiceButton, VoiceErrorBanner, VoiceRecordingBar } from './VoiceRecordingBar';
 import { supportsVoiceInput } from '../state/SystemVoiceInput';
 import { VOLCENGINE_SELECTED } from '../state/VoiceVault';
-import type { KeepVoice, VoiceDraft, VoiceIssue } from '../state/VoiceInputController';
+import type { KeepAccountVoice, KeepVoice, VoiceDraft, VoiceIssue } from '../state/VoiceInputController';
 import {
   acceptedSuggestionText,
   activeChoice,
@@ -36,6 +36,7 @@ import {
   replaceMentionQuery,
   resolveHardwareReturnKey,
   shortPermissionModeLabel,
+  showingPendingModel,
   shownEffortName,
   ultracodeOn,
   waitingPermission,
@@ -221,6 +222,8 @@ export struct ComposerBar {
   currentSession: () => string = (): string => this.session.id;
   currentPrompt: () => string = (): string => this.draftText();
   guardVoiceSend?: () => () => boolean;
+  keepAccountVoice?: KeepAccountVoice;
+  voiceRevision?: (id: string) => number;
   @Prop @Watch('bindReferences') session: SessionSummary;
   threadRefs?: ThreadRefDirectory;
   @Prop thread: SessionThread;
@@ -970,8 +973,12 @@ export struct ComposerBar {
     this.onCancelModeSwitch(option.id);
   }
 
+  private composerConfig(): SessionConfig[] {
+    return showingPendingModel(this.config());
+  }
+
   private modelOption(): SessionConfig | undefined {
-    return this.config().find((option: SessionConfig): boolean => option.category === 'model' && !isBooleanOption(option));
+    return this.composerConfig().find((option: SessionConfig): boolean => option.category === 'model' && !isBooleanOption(option));
   }
 
   private modeChipValue(): string {
@@ -1030,21 +1037,21 @@ export struct ComposerBar {
 
   /** The effort on the button, where neither a speed nor Ultracode stands in its place. */
   private shownEffort(): string {
-    return this.speedBadge() === null && !ultracodeOn(this.config()) ? this.effortName() : '';
+    return this.speedBadge() === null && !ultracodeOn(this.composerConfig()) ? this.effortName() : '';
   }
 
   private speedBadge(): string | null {
-    const speed = activeSpeed(this.config());
+    const speed = activeSpeed(this.composerConfig());
     if (speed === null) return null;
     return speed.ultrafast ? 'ultrafast' : 'fast';
   }
 
   private speedLabel(): string {
-    return activeSpeed(this.config())?.label ?? '';
+    return activeSpeed(this.composerConfig())?.label ?? '';
   }
 
   private effortName(): string {
-    const effort = this.config().find((option: SessionConfig): boolean => option.category === 'thought_level' && !isBooleanOption(option));
+    const effort = this.composerConfig().find((option: SessionConfig): boolean => option.category === 'thought_level' && !isBooleanOption(option));
     if (effort === undefined) return '';
     return shownEffortName(effort) ?? '';
   }
@@ -1639,6 +1646,7 @@ export struct ComposerBar {
               original: this.voice, target: this.session.id,
               palette: this.palette, language: this.strings.language, editor: this.editor,
               draft: (): VoiceDraft => this.voiceDraft(),
+              keepAccountVoice: this.keepAccountVoice, voiceRevision: this.voiceRevision,
               keepVoice: this.keepVoice, connected: this.online,
               canSendDirectly: this.canSendVoice(), guardSend: this.guardVoiceSend,
               onDirectSend: (text: string): void => this.sendVoice(text),

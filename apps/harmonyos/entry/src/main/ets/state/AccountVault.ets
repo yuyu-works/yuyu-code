@@ -72,6 +72,12 @@ export class SecureAccountVault implements AccountVault {
   static relayVault(cacheDir: string): RelayVault {
     const path = `${cacheDir}/relay-v1.sealed`;
     const alias = 'yuyu-relay-key-v1';
+    const invalid = path + '.invalid';
+    const scope = (binding: string): string => {
+      const md = cryptoFramework.createMd('SHA256');
+      md.updateSync({ data: utf8Encode(binding) });
+      return encodeBase64Url(md.digestSync().data) + '/';
+    };
     const bound = (binding: string): SecureAccountVault => {
       const record = new SecureAccountVault();
       record.path = path;
@@ -81,6 +87,29 @@ export class SecureAccountVault implements AccountVault {
     };
     return {
       read: (binding: string): string | null => bound(binding).read(),
+      readInvalidation: (binding: string): string | null => {
+        if (!fileIo.accessSync(invalid)) return null;
+        const prefix = scope(binding);
+        const marker = fileIo.readTextSync(invalid);
+        return marker.startsWith(prefix) ? marker.slice(prefix.length) : null;
+      },
+      writeInvalidation: (binding: string, marker: string | null): void => {
+        if (!marker) {
+          if (fileIo.accessSync(invalid)) fileIo.unlinkSync(invalid);
+          return;
+        }
+        // Only fingerprints go here. The marker must work even when Asset Store is locked.
+        const encoded = scope(binding) + marker;
+        const temp = invalid + '.tmp';
+        const file = fileIo.openSync(temp, fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC | fileIo.OpenMode.READ_WRITE);
+        try {
+          if (fileIo.writeSync(file.fd, encoded) !== encoded.length) throw new AccountError('storage');
+          fileIo.fsyncSync(file.fd);
+        } finally {
+          fileIo.closeSync(file);
+        }
+        fileIo.renameSync(temp, invalid);
+      },
       write: (binding: string, value: string): void => bound(binding).write(value),
       remove: (): void => {
         // Destroy the key independently: an undeletable file must not revive a refused token.
@@ -127,41 +156,35 @@ export class SecureAccountVault implements AccountVault {
 
   static purgeScope(filesDir: string, scopeKey: string): void {
     const clean = scopeKey.trim();
-    if (filesDir.length === 0 || clean.length === 0 || clean === 'official') {
-      return;
-    }
+    if (clean === 'official') return;
+    if (filesDir.length === 0 || !/^inst_[0-9a-f]{24}$/.test(clean)) throw new AccountError('storage');
     const safe = safeScope(clean);
     const sealedPath = `${filesDir}/instances/${safe}/account-v1.sealed`;
-    const tempPath = `${sealedPath}.tmp`;
-    try {
-      if (fileIo.accessSync(sealedPath)) {
-        fileIo.unlinkSync(sealedPath);
+    let incomplete = false;
+    // No recursive removal here. Other files in the server directory can belong to the user.
+    for (const path of [sealedPath, sealedPath + '.tmp']) {
+      try {
+        if (fileIo.accessSync(path)) fileIo.unlinkSync(path);
+      } catch {
+        incomplete = true;
       }
-    } catch {
-      // Best-effort cleanup of scoped vault file.
-    }
-    try {
-      if (fileIo.accessSync(tempPath)) {
-        fileIo.unlinkSync(tempPath);
-      }
-    } catch {
-      // Best-effort cleanup of temp file.
     }
     try {
       const query: asset.AssetMap = new Map();
       query.set(asset.Tag.ALIAS, utf8Encode(`yuyu-inst-account-key-${safe}`));
       asset.removeSync(query);
-    } catch {
-      // Ignore NOT_FOUND or unavailable asset store during removal.
+    } catch (error) {
+      if ((error as BusinessError).code !== asset.ErrorCode.NOT_FOUND) incomplete = true;
     }
     const secrets: SessionSecret[] = ['session', 'signIn'];
     for (let i = 0; i < secrets.length; i++) {
       try {
         new SecureSessionVault(clean).remove(secrets[i]);
       } catch {
-        // Ignore an unavailable asset store during removal.
+        incomplete = true;
       }
     }
+    if (incomplete) throw new AccountError('storage');
   }
 
   read(): string | null {

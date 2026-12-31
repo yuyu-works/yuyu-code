@@ -55,6 +55,7 @@ final class AccountModel {
 
   /// The server instance this account belongs to (official hosted or self-hosted company server).
   let instance: ServerInstance
+  @ObservationIgnored var prepareSignInDiscovery: (@MainActor @Sendable () -> YuyuAccount.DiscoveryHandler)?
   /// Storage namespace isolating Keychain credentials and defaults to `instance`.
   let scope: InstanceStorageScope
 
@@ -232,13 +233,8 @@ final class AccountModel {
     }
     let initialPreference = RelayPreference(
       rawValue: UserDefaults.standard.string(forKey: AccountModel.preferredRelayKey))
-    let checkRelay: @Sendable (URL) throws -> Void = { url in
-      if case .blocked(let reason) = InstanceEgressGuard.evaluateAuxiliaryRequest(
-        url: url, kind: .ownRelay, instance: instance, policy: policy())
-      {
-        throw InstanceEgressBlockedError(reason: reason, url: url)
-      }
-    }
+    let checkRelay = InstanceEgressGuard.relayCheck(
+      instance: instance, policy: policy, account: { core.pairingAccount })
     self.checkRelay = checkRelay
     let useOfficialRegions = !sample && launchPolicy.allowsOfficialRelay
     let regions =
@@ -261,6 +257,7 @@ final class AccountModel {
         policy().allowsOfficialRelay
           && (UserDefaults.standard.object(forKey: AccountModel.relayKey) as? Bool ?? true)
       },
+      recheckOwnRelay: instance.isPrivate ? checkRelay : nil,
       open: { url, pin in
         try checkRelay(url)
         return URLSessionRelaySocket(url: url, pin: pin)
@@ -331,9 +328,9 @@ final class AccountModel {
       }
     }
     let client = Self.client(for: scope)
-    let task = Task {
+    let task = Task { [prepareSignInDiscovery] in
       await core.describe(client)
-      return await core.signIn(with: web)
+      return await core.signIn(prepareDiscovery: prepareSignInDiscovery, with: web)
     }
     signing = task
     isReplacingSignIn = isPrivateInstance && isSignedIn

@@ -398,6 +398,11 @@ export interface BotChannelView {
   mode?: BotChannelMode;
   connection?: BotChannelConnectionSpec;
   connections?: BotChannelConnectionView[];
+  replyReview?: boolean;
+}
+
+export function botChannelDefaultReplyMode(ch?: BotChannelView): string {
+  return ch?.replyReview === false ? 'auto' : 'review_first';
 }
 
 export function botChannelEffectiveMode(ch: BotChannelView): BotChannelMode {

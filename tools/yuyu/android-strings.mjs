@@ -33,6 +33,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { STALE_OVERVIEW_COUNTS, STALE_OVERVIEW_KEYS } from './android-overview-strings.mjs'
 import { BOT_EXTRA_TEXT } from './android-bot-strings.mjs'
+import { TEAM_EXTRA_TEXT, TEAM_OVERRIDES } from './android-team-strings.mjs'
 import { WORKFLOW_TEXT } from './android-workflow-strings.mjs'
 import {
   brand,
@@ -1550,6 +1551,7 @@ function brandTable(source) {
       '你有 1 次重置额度，或者换一个智能体在此会话继续。',
     ],
     ['Your Bots', '你的 Bot'],
+    ...TEAM_OVERRIDES,
     ['Minimum context usage', '最低上下文占用'],
     [
       "Automatically compact Google Antigravity sessions after a turn once context usage reaches this percentage (default 85%; choose Off to disable). Independent of agy's built-in compaction and the Idle sessions switch.",
@@ -1642,6 +1644,7 @@ function brandTable(source) {
       'This name is reserved for the app. Choose another.',
       '这个名字留给应用自带的服务器，请换一个。',
     ],
+    ...TEAM_EXTRA_TEXT,
     [
       'New chats of your own start at this level. Work you give it in a project you granted runs at the higher of the chat level and the project’s grant, unless you pick a lower level for that run. Routines, group chats, outside channels and handoffs from other Bots stay within the project’s grant.',
       'New chats of your own start at this level. Work you give it in a project you granted runs at the higher of the chat level and the project’s grant, unless you pick a lower level for that run. Routines, group chats, outside channels and handoffs from other Bots stay within the project’s grant.',

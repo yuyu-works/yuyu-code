@@ -531,6 +531,51 @@ public struct HostSettings: Codable, Hashable, Sendable {
     return HostSettingsPatch().atLimit(agentId, rule)
   }
 
+  /// What the summary row of Kettu tools says for the agents currently set up on the host.
+  public enum KettuToolsSummary: Hashable, Sendable {
+    case noAgents
+    case allOn
+    case allOff
+    case partial(on: Int, total: Int)
+  }
+
+  /// Returns the items whose agent id has its own `atLimit` rule, keeping their order.
+  /// Returns empty when the host does not report `atLimit`.
+  public func agentsWithOwnQuotaPolicy<A>(in agents: [A], id: (A) -> String) -> [A] {
+    guard let atLimit else { return [] }
+    return agents.filter { atLimit[id($0)] != nil }
+  }
+
+  /// Returns the agent ids in `agentIds` that have their own `atLimit` rule, keeping their order.
+  public func agentsWithOwnQuotaPolicy(in agentIds: [String]) -> [String] {
+    agentsWithOwnQuotaPolicy(in: agentIds, id: { $0 })
+  }
+
+  /// Returns the updated `mcp.kettu.off` list after toggling one agent's Kettu tools access.
+  /// Keeps every other entry (including agents not currently set up) and avoids duplicates.
+  public static func kettuServerOff(_ currentOff: [String], setting agentId: String, on: Bool) -> [String] {
+    if on {
+      return currentOff.filter { $0 != agentId }
+    }
+    return currentOff.contains(agentId) ? currentOff : currentOff + [agentId]
+  }
+
+  /// Returns the updated `mcp.kettu.off` list from these settings after toggling one agent.
+  public func kettuServerOff(setting agentId: String, on: Bool) -> [String] {
+    Self.kettuServerOff(mcp.kettu.off, setting: agentId, on: on)
+  }
+
+  /// Summarizes how many of `setUpAgentIds` currently have Kettu tools enabled.
+  /// Entries in `mcp.kettu.off` for agents not in `setUpAgentIds` are ignored.
+  public func kettuToolsSummary(for setUpAgentIds: [String]) -> KettuToolsSummary {
+    guard !setUpAgentIds.isEmpty else { return .noAgents }
+    let off = Set(mcp.kettu.off)
+    let onCount = setUpAgentIds.count { !off.contains($0) }
+    if onCount == 0 { return .allOff }
+    if onCount == setUpAgentIds.count { return .allOn }
+    return .partial(on: onCount, total: setUpAgentIds.count)
+  }
+
   /// Effective host computer use settings, defaulting to off when absent from older or headless hosts.
   public var effectiveComputerUse: ComputerUse { computerUse ?? .default }
 

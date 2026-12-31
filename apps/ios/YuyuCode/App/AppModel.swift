@@ -138,6 +138,10 @@ final class AppModel {
     @ObservationIgnored var deviceCache: DeviceCache
     @ObservationIgnored var receivingShares = false
     @ObservationIgnored var receivesSharesAgain = false
+    @ObservationIgnored let companyReads = CompanyDiscoveryOrder()
+    @ObservationIgnored let voiceInputs = NSHashTable<VoiceInputController>.weakObjects()
+    @ObservationIgnored let outgoingDrafts = NSMapTable<NSURL, DraftStore>.strongToWeakObjects()
+    var interruptedVoiceRevision = 0
     @ObservationIgnored var draftStore: DraftStore
     @ObservationIgnored var followAccountTask: Task<Void, Never>?
     @ObservationIgnored var policyExpiry: Task<Void, Never>?
@@ -164,6 +168,7 @@ final class AppModel {
           managedConfig: { nil })
         : InstanceStore(officialOrigin: services.account.absoluteString)
       let teamEnabled = YuyuBrand.TEAM_INSTANCES
+      if !sample, teamEnabled { store.retryCompanyRemovals() }
       let active =
         teamEnabled
         ? store.activeInstance
@@ -183,8 +188,8 @@ final class AppModel {
       self.instancePolicy = policy()
       self.knownHosts = KnownHostStore(file: scope.knownHostsFile())
       self.ownRelayDiscoveryStore = OwnRelayDiscoveryStore(namespace: scope.ownRelayKeychainNamespace)
-      self.deviceCache = DeviceCache(folder: scope.deviceCacheFolder())
-      self.draftStore = DraftStore(folder: scope.draftsFolder())
+      let cache = DeviceCache(folder: scope.deviceCacheFolder())
+      self.deviceCache = cache
       self.hostOrder =
         sample ? [] : (UserDefaults.standard.stringArray(forKey: scope.hostOrderDefaultsKey) ?? [])
       let accountModel = AccountModel(
@@ -194,6 +199,10 @@ final class AppModel {
         managedLockedSHA256: teamEnabled ? store.managedConfig?.lockedCertificateSHA256 : nil,
         sample: sample)
       self.account = accountModel
+      let drafts = DraftStore(
+        folder: scope.draftsFolder(), voiceAccount: sample ? nil : accountModel.signedInId.read)
+      self.draftStore = drafts
+      if teamEnabled && !sample { store.trackWrites(for: active, cache: cache, drafts: drafts) }
       self.pairingLinks = PairingLinks(
         isLocked: { [lock] in lock.locked }, account: { [accountModel] in accountModel.pairingAccount },
         mainRelay: services.relay, defaults: defaults)
@@ -571,6 +580,11 @@ final class AppModel {
   var lock: AppLock { core.lock }
   /// Configured server instances (official hosted + added company servers) and active policy.
   var instanceStore: InstanceStore { core.instanceStore }
+  var companyReads: CompanyDiscoveryOrder { core.companyReads }
+
+  func beginCompanyRead(_ origin: String) -> CompanyDiscoveryOrder.Request {
+    companyReads.begin(origin: origin, owner: activeInstance.origin == origin ? account.pairingAccount : nil)
+  }
   /// Feature gate keeping team/company server entry points hidden until enabled.
   private(set) var teamInstancesEnabled: Bool {
     get { core.teamInstancesEnabled }
@@ -777,6 +791,12 @@ final class AppModel {
     get { core.followAccountTask }
     set { core.followAccountTask = newValue }
   }
+  var interruptedVoiceRevision: Int {
+    get { core.interruptedVoiceRevision }
+    set { core.interruptedVoiceRevision = newValue }
+  }
+  var voiceInputs: NSHashTable<VoiceInputController> { core.voiceInputs }
+  private var outgoingDrafts: NSMapTable<NSURL, DraftStore> { core.outgoingDrafts }
   /// Waits for the server's or device management's rules to run out.
   private var policyExpiry: Task<Void, Never>? {
     get { core.policyExpiry }
@@ -1077,6 +1097,15 @@ final class AppModel {
     if now.allowsOfficialRelay != before.allowsOfficialRelay {
       allHosts.forEach { host in Task { await host.remote?.relayChanged() } }
     }
+    if activeInstance.isPrivate,
+      now.hasServerRelayList != before.hasServerRelayList || now.allowedRelayOrigins != before.allowedRelayOrigins
+        || now.blockingReasons != before.blockingReasons
+    {
+      // Latch withdrawals before another discovery can restore the list, even for pending pairings.
+      account.relayAccess.recheckCompanyRelays()
+      pairingLinks.accountChanged()
+      allHosts.forEach { host in Task { await host.remote?.companyRelaysChanged() } }
+    }
   }
 
   /// Applies the end of a policy the moment it comes, while the app stays open.
@@ -1130,20 +1159,60 @@ final class AppModel {
 
   /// Keeps a company server the user trusted, without using it yet.
   func saveCompanyServer(
-    discovery: InstanceDiscovery, origin: String, pinnedCertificate: PinnedCertificate?
+    discovery: InstanceDiscovery, origin: String, pinnedCertificate: PinnedCertificate?,
+    request: CompanyDiscoveryOrder.Request
   ) throws -> ServerInstance {
-    guard !isSample else { throw InstanceStoreError.notFound }
-    let saved = try instanceStore.upsertCompany(
-      discovery: discovery, origin: origin, pinnedCertificate: pinnedCertificate)
+    guard teamInstancesEnabled, !isSample else { throw InstanceStoreError.notFound }
+    instanceStore.retryCompanyRemovals()
+    guard
+      let saved = try companyReads.accept(
+        request,
+        save: {
+          try instanceStore.upsertCompany(discovery: discovery, origin: origin, pinnedCertificate: pinnedCertificate)
+        })
+    else {
+      guard
+        let current = instanceStore.companyInstances.first(where: {
+          $0.origin == origin && $0.instanceId == discovery.instanceId && $0.pinnedCertificate == pinnedCertificate
+        })
+      else { throw InstanceStoreError.notFound }
+      return current
+    }
     companyServerRead(saved)
     return saved
   }
 
   /// The account of a saved server that is not in use, to sign in to it first.
   func account(of server: ServerInstance) -> AccountModel {
-    AccountModel(
+    let model = AccountModel(
       services: .current, instance: server, policy: Self.policy(of: server, in: instanceStore),
       managedLockedSHA256: instanceStore.managedConfig?.lockedCertificateSHA256)
+    followSignInDiscovery(of: model)
+    return model
+  }
+
+  /// Install the verified policy before sign-in can start hosts, including on an inactive server.
+  private func followSignInDiscovery(of model: AccountModel) {
+    guard model.isPrivateInstance else { return }
+    let reads = companyReads
+    model.prepareSignInDiscovery = { [weak self, weak model, server = model.instance] in
+      let request = reads.begin(origin: server.origin, owner: model?.pairingAccount)
+      return { [weak self] discovery in
+        guard let self, let current = instanceStore.companyInstances.first(where: { $0.id == server.id }),
+          current.origin == server.origin, current.pinnedCertificate == server.pinnedCertificate,
+          !instanceStore.isDistrusted(id: server.id)
+        else { throw SignInCancelled() }
+        if let saved = try reads.accept(
+          request,
+          save: {
+            try instanceStore.upsertCompany(
+              discovery: discovery, origin: current.origin, pinnedCertificate: current.pinnedCertificate)
+          })
+        {
+          companyServerRead(saved)
+        }
+      }
+    }
   }
 
   /// Uses a server once its sign-in is done.
@@ -1160,7 +1229,8 @@ final class AppModel {
       return
     }
     let certificate = \ServerInstance.pinnedCertificate?.sha256Fingerprint
-    if before.endpoints != saved.endpoints || before.identityProviders != saved.identityProviders
+    if before.storageScope != saved.storageScope || before.endpoints != saved.endpoints
+      || before.identityProviders != saved.identityProviders
       || before[keyPath: certificate] != saved[keyPath: certificate]
     {
       activateInstance(saved, keepsPages: true)
@@ -1177,22 +1247,20 @@ final class AppModel {
     companyServerRead(try instanceStore.updatePinnedCertificate(pin, for: instanceId))
   }
 
+  func removalOwner(of server: ServerInstance) -> PairingAccount? {
+    activeInstance.id == server.id ? account.pairingAccount : nil
+  }
+
   /// Removes a saved company server and purges its isolated Keychain credentials and disk caches.
-  func removeCompanyServer(id: String) throws {
-    guard !isSample else { throw InstanceStoreError.notFound }
+  func removeCompanyServer(_ confirmed: CompanyRemoval) throws {
+    guard teamInstancesEnabled, !isSample else { throw InstanceStoreError.notFound }
+    let id = confirmed.server.id
     let wasActive = activeInstance.id == id
-    let removed = try instanceStore.removeCompany(id: id)
-    let scope = removed.storageScope
     let activeHostIds: Set<String> = wasActive ? Set(allHosts.map(\.id)) : []
-    let removedHostIds = Set(KnownHostStore(file: scope.knownHostsFile()).hosts.map(\.id)).union(activeHostIds)
-    let remainingHostIds = instanceStore.instances.flatMap {
-      KnownHostStore(file: $0.storageScope.knownHostsFile()).hosts.map(\.id)
-    }
-    let purgeableHostIds = InstanceStorageScope.hostIdsToPurge(
-      removed: removedHostIds, remaining: remainingHostIds)
+    let removed = try instanceStore.removeCompany(
+      confirmed, owner: removalOwner(of: confirmed.server), activeHostIds: activeHostIds)
     if wasActive {
-      activateInstance(
-        instanceStore.activeInstance, discardingCurrent: true, purgeableHostIds: purgeableHostIds)
+      activateInstance(instanceStore.activeInstance, discardingCurrent: true)
     } else {
       instances = instanceStore.instances
       // Usually there is none, since leaving a server signs out there.
@@ -1200,20 +1268,9 @@ final class AppModel {
       left.leaveServer()
       left.stop()
     }
-    // Purge isolated Keychain items, UserDefaults keys, and disk folders belonging only to the removed server.
-    try? AccountStore(scope: scope).remove()
-    try? OwnRelayDiscoveryStore(namespace: scope.ownRelayKeychainNamespace).clearAll()
-    defaults.removeObject(forKey: scope.deviceIdDefaultsKey)
-    defaults.removeObject(forKey: scope.hostFilterDefaultsKey)
-    defaults.removeObject(forKey: scope.hostOrderDefaultsKey)
-    if let root = scope.instanceRootFolder() {
-      for hostId in purgeableHostIds where !activeHostIds.contains(hostId) {
-        PictureCache(diskFolder: PictureCache.diskFolder(for: hostId)).clearAll()
-        ArtifactCache(diskFolder: ArtifactCache.diskFolder(for: hostId)).clearAll()
-      }
-      try? FileManager.default.removeItem(at: root)
-    }
-    teams.forget(removed)
+    // Close the in-memory session, too. The queued cleanup checks the Keychain once all writers have stopped.
+    try? AccountStore(scope: removed.storageScope).remove()
+    teams.forget(removed, in: instanceStore)
   }
 
   /// Leaves no sign-in to any company server but the one in use on this device, as after that server moved.
@@ -1226,17 +1283,23 @@ final class AppModel {
   /// returning later never displays a stale signed-in state; leaving Official preserves the personal account.
   /// - Parameter keepsPages: for the server in use going on with something new, so the page that changed it stays.
   private func activateInstance(
-    _ next: ServerInstance, keepsPages: Bool = false, discardingCurrent: Bool = false,
-    purgeableHostIds: Set<String> = []
+    _ next: ServerInstance, keepsPages: Bool = false, discardingCurrent: Bool = false
   ) {
     overviewStore.discardPendingAnswers()
     overview.clear()
     core.requests = RequestStore()
     let previousInstance = activeInstance
     let previousAccount = account
+    // A background notification may share the personal sign-in. Only switching servers ends its cloud speech.
+    if teamInstancesEnabled && (previousInstance.isPrivate || next.isPrivate) {
+      // Hand back the visible words before the old hosts stop or their drafts are flushed.
+      for input in voiceInputs.allObjects { input.interrupt(switching: true, discarding: discardingCurrent) }
+      previousAccount.pairingAccount.endCloudVoice()
+    }
     let previousHosts = allHosts
     let previousCache = deviceCache
     let previousDrafts = draftStore
+    if !discardingCurrent { outgoingDrafts.setObject(previousDrafts, forKey: previousDrafts.folder as NSURL) }
     shared = nil
     openedShareIds.removeAll()
     emptyBotShares.removeAll()
@@ -1275,13 +1338,13 @@ final class AppModel {
       window.sessionFocusStack.removeAll()
     }
     if discardingCurrent {
-      previousHosts.forEach { $0.discardCaches(deleteSharedDiskCaches: purgeableHostIds.contains($0.id)) }
-      previousCache.discard()
-      previousDrafts.discard()
+      // The registry retired the stores. Their queues drain before shared caches are cleared.
+      previousHosts.forEach { $0.discardCaches(deleteSharedDiskCaches: false) }
     } else {
       previousCache.flush()
       previousDrafts.flush()
     }
+    previousAccount.pairingAccount.clearRelayCredentials()
     previousAccount.stop()
     // The same server at another address keeps its id, but not its sign-in.
     let isLeaving = previousInstance.isPrivate && previousInstance.storageScope != next.storageScope
@@ -1311,7 +1374,6 @@ final class AppModel {
     knownHosts = KnownHostStore(file: scope.knownHostsFile())
     ownRelayDiscoveryStore = OwnRelayDiscoveryStore(namespace: scope.ownRelayKeychainNamespace)
     deviceCache = DeviceCache(folder: scope.deviceCacheFolder())
-    draftStore = DraftStore(folder: scope.draftsFolder())
     ownRelayDiscoveries = (try? ownRelayDiscoveryStore.list()) ?? []
     ownRelayDiscoveryRevision += 1
     hostFilter = defaults.string(forKey: scope.hostFilterDefaultsKey)
@@ -1324,6 +1386,11 @@ final class AppModel {
       managedLockedSHA256: instanceStore.managedConfig?.lockedCertificateSHA256,
       sample: false)
     account = nextAccount
+    let folder = scope.draftsFolder()
+    draftStore = DraftStore(
+      folder: folder, voiceAccount: nextAccount.signedInId.read,
+      resumingVoiceFrom: outgoingDrafts.object(forKey: folder as NSURL))
+    if teamInstancesEnabled { instanceStore.trackWrites(for: next, cache: deviceCache, drafts: draftStore) }
     nextAccount.setForeground(foreground)
     pairingLinks = PairingLinks(
       isLocked: { [lock] in lock.locked }, account: { [nextAccount] in nextAccount.pairingAccount },
@@ -1394,6 +1461,7 @@ final class AppModel {
   private func followAccount() {
     // The account watcher must outlive the window that switched servers.
     if !isRootBacking, let root = core.rootApp { return root.followAccount() }
+    followSignInDiscovery(of: account)
     followAccountTask?.cancel()
     let statuses = account.statuses()
     let initialAccountId = account.signedInId.value
@@ -1447,6 +1515,7 @@ final class AppModel {
   func setRelay(_ on: Bool) {
     guard account.relayOn != on else { return }
     account.relayOn = on
+    if !on { account.pairingAccount.clearRelayCredentials() }
     let active = instancePolicy.allowsOfficialRelay && phase == .main && account.isSignedIn && on
     Task { await account.regions.setActive(active) }
     allHosts.forEach { host in Task { await host.remote?.relayChanged() } }
@@ -1868,16 +1937,14 @@ final class AppModel {
     guard instancePolicy.allowsOfficialRelay else { return .unavailable }
     let access = account.relayAccess
     guard account.relayOn else { return .unavailable }
-    let token = await access.token(nil)
-    var endpoints = token == nil ? [] : await account.regions.discoveryEndpoints()
-    guard access.allowed() else { return .unavailable }
-    var result = await Discovery.accountHosts(
-      endpoints: endpoints, token: token, signedIn: account.signedInId.value != nil, paired: [])
-    if let token, result == .signedOut, let fresh = await access.token(token), fresh != token {
-      endpoints = await account.regions.discoveryEndpoints()
-      guard access.allowed() else { return .unavailable }
-      result = await Discovery.accountHosts(endpoints: endpoints, token: fresh, paired: [])
-    }
+    let owner = account.pairingAccount
+    let regions = account.regions
+    let (token, endpoints) = await regions.discoveryCredentials(owner: owner)
+    guard access.allowed(), owner === account.pairingAccount, owner.isCurrent else { return .unavailable }
+    let result = await Discovery.accountHosts(
+      endpoints: endpoints, token: token, signedIn: account.signedInId.value != nil, paired: [], regions: regions,
+      owner: owner, allowed: access.allowed)
+    guard access.allowed(), owner === account.pairingAccount, owner.isCurrent else { return .unavailable }
     if case .listed(let discovered) = result {
       await healOfflineHosts(from: discovered)
     }
@@ -2004,6 +2071,8 @@ final class AppModel {
         return nil
       }
       return step
+    } catch TransportError.closed {
+      return .failed(.unreachable)
     } catch {
       pairingSaveFailed = true
       return .failed(KnownHostStore.isOutOfSpace(error) ? .outOfSpace : .storage)
@@ -2133,8 +2202,15 @@ final class AppModel {
 
   /// Leaves the welcome pages for the tabs, with or without a host, where the next launch opens too.
   func finishWelcome() {
+    do {
+      try instanceStore.markInitialSelection()
+    } catch {
+      if teamInstancesEnabled && instanceStore.isRecoveryBlocked {
+        toast = Toast(message: yuyuText("Couldn’t switch. Try again."), action: String(localized: "OK")) {}
+        return
+      }
+    }
     defaults.set(true, forKey: "welcomeFinished")
-    try? instanceStore.markInitialSelection()
     phase = .main
     if let welcomeListing {
       self.welcomeListing = nil

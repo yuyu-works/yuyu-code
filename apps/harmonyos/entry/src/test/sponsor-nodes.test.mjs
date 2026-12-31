@@ -53,6 +53,8 @@ async function setup({ sponsors = [nodeA, nodeB], tokens = [nodeA.id, nodeB.id],
   const reading = { account: { id: 'account', email: 'test@example.invalid', name: 'Test' }, subscription: { status: 'active' } };
   const service = new kit.AccountService({
     async request(path) {
+      if (path === '/api/v1/relay/token' && f.exchangeReply) return f.exchangeReply();
+      if (path === '/api/oauth/token' && f.refreshReply) return f.refreshReply();
       const body = path === '/api/v1/me' ? reading : path === '/api/v1/relay/token' ? f.exchange()
         : { access_token: 'access', refresh_token: 'refresh', expires_in: 360000 };
       return path === '/api/v1/relay/token' && f.exchangeFails ? { status: 503, body: '{}' }
@@ -63,6 +65,7 @@ async function setup({ sponsors = [nodeA, nodeB], tokens = [nodeA.id, nodeB.id],
     randomToken: bytes => randomBytes(bytes).toString('base64url'),
     challenge: async verifier => createHash('sha256').update(verifier).digest('base64url'),
   }, () => {}, () => f.wall);
+  f.reopen = () => f.account.reconfigure(service, vault);
   await f.account.signIn({ kind: 'harmonyos', name: 'Phone', os: 'HarmonyOS', arch: 'arm64', version: '1' }, async () => {});
   await f.account.completeSignIn(
     `${kit.ACCOUNT_REDIRECT_URI}?state=${JSON.parse(vault.value).pending.state}&code=code`);
@@ -126,7 +129,7 @@ async function setup({ sponsors = [nodeA, nodeB], tokens = [nodeA.id, nodeB.id],
     getSponsorNode: origin => f.store.sponsorNode(origin),
     isRelayBarred: origin => f.store.isRelayBarred(origin),
     isOfficialRelayAllowed: () => f.store.relayOn && f.account.state.status === 'signedIn',
-    prepareRelayToken: refused => f.store.token(refused ?? ''),
+    prepareRelayToken: (refused, onIndependent) => f.store.token(refused ?? '', onIndependent),
     resolveRelayTargets: (relay, options) => f.store.resolveTargets(relay, options),
     onRelayAttempted: (origin, attempt, node) => f.store.dialed(origin, attempt, node),
     getRelayPenalty: origin => f.store.regionPenalty(origin),
@@ -210,6 +213,134 @@ test('a node token that ran out is not sent, and nothing else is in its place', 
   assertTokensKept(f);
 });
 
+test('an independently valid sponsor can still dial while the expired main credential is unavailable', async () => {
+  const f = await setup();
+  const exchange = f.exchange;
+  const until = f.wall + 12 * 3600000;
+  f.exchange = () => {
+    const answer = exchange();
+    answer.nodeTokens[nodeA.id].validUntil = until;
+    return answer;
+  };
+  await f.account.renewRelayToken();
+  f.wall += 3600000;
+  f.exchangeFails = true;
+  f.options.prepareRelayToken = async () => null;
+  const result = await f.dial();
+  assert.equal(result.reason, 'offline');
+  assert.deepEqual(f.dials.map(dial => dial.origin), [nodeA.origin]);
+  assert.equal(nodeOf(f.dials[0].token), nodeA.id);
+  const node = f.store.sponsorNode(nodeA.origin);
+  assert.equal(node.expiresAtMs, until);
+  f.store.dialed(nodeA.origin, 'refusedNodeToken', { ...node, sessionGeneration: node.sessionGeneration - 1 });
+  assert.equal(f.account.nodeToken(nodeA.id), node.token);
+});
+
+for (const pending of ['exchange', 'refresh', 'long exchange']) {
+  test('a late independent node wakes the current dial during ' + pending, async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: 1_700_000_000_000 });
+    const f = await setup({ sponsors: [nodeA], tokens: [nodeA.id] });
+    const read = Promise.withResolvers();
+    const network = Promise.withResolvers();
+    let saved;
+    f.account.relayVault = {
+      write(_binding, value) { saved = value; }, remove() {}, readAsync: () => read.promise,
+    };
+    const issue = f.exchange;
+    f.exchange = () => {
+      const result = issue();
+      result.validUntil = f.wall + 2 * 3600000;
+      result.nodeTokens[nodeA.id].validUntil = f.wall + 12 * 3600000;
+      return result;
+    };
+    await f.account.renewRelayToken();
+    assert.ok(saved);
+    f.wall += 3 * 3600000;
+    f.uptime += 3 * 3600000;
+    let calls = 0;
+    const wait = () => { calls++; return network.promise; };
+    if (pending === 'refresh') f.refreshReply = wait;
+    else f.exchangeReply = wait;
+    f.options.relayCredentialCheck = value => f.store.relayCredentialCheck(value);
+    assert.ok(f.reopen());
+    const attempt = f.dial();
+    try {
+      await turn();
+      assert.equal(calls, 1);
+      assert.deepEqual(f.dials, []);
+      // The ordinary connection budget starts once the first grant is available.
+      if (pending === 'long exchange') t.mock.timers.tick(1001);
+      read.resolve(saved);
+      await turn();
+      assert.equal(f.store.sponsorNode(nodeA.origin)?.independent, true);
+      assert.equal(f.account.usableRelayToken, null);
+      assert.deepEqual(f.dials.map(d => d.origin), pending === 'refresh' ? [nodeA.origin] : [nodeA.origin, MAIN]);
+      assert.equal(nodeOf(f.dials[0].token), nodeA.id);
+      if (pending === 'exchange') assert.equal(f.dials[1].token, 'access');
+      assert.equal(calls, 1);
+    } finally {
+      network.resolve(pending === 'refresh'
+        ? { status: 200, body: JSON.stringify({ access_token: 'rotated', refresh_token: 'next', expires_in: 3600 }) }
+        : { status: 503, body: '{}' });
+      await attempt;
+    }
+    assert.deepEqual(f.dials.map(d => d.origin), [nodeA.origin, MAIN]);
+    assert.equal(f.dials[1].token, pending === 'refresh' ? 'rotated' : 'access');
+  });
+}
+
+test('failed independent nodes fall back once to main access without waiting for the scoped renewal', async () => {
+  const f = await setup();
+  f.wall += 61_000;
+  f.uptime += 61_000;
+  const exchange = f.exchange;
+  f.exchange = () => {
+    const answer = exchange();
+    answer.nodeTokens[nodeA.id].validUntil = f.wall + 12 * 3600000;
+    return answer;
+  };
+  await f.account.renewRelayToken();
+  f.wall += 3600000;
+  f.uptime += 3600000;
+  const renewal = Promise.withResolvers();
+  f.account.relayToken = () => renewal.promise;
+  f.options.relayCredentialCheck = value => f.store.relayCredentialCheck(value);
+  const attempt = f.dial();
+  await turn();
+  const early = f.dials.slice();
+  renewal.resolve(null);
+  await attempt;
+  assert.deepEqual(early.map(dial => dial.origin), [nodeA.origin, MAIN]);
+  assert.equal(nodeOf(early[0].token), nodeA.id);
+  assert.equal(early[1].token, 'access');
+  assert.equal(f.dials.length, 2);
+});
+
+test('renewal while a sponsor socket opens uses the new grant and refuses exactly what was sent', async () => {
+  const f = await setup();
+  const original = f.account.nodeToken(nodeA.id);
+  let sent;
+  let rejected;
+  const record = f.options.onRelayAttempted;
+  f.options.onRelayAttempted = (origin, attempt, node) => {
+    if (origin === nodeA.origin && attempt === 'refusedNodeToken') rejected = node?.token;
+    record(origin, attempt, node);
+  };
+  f.dialer.dialRelay = async (origin, id, token, drain, pin, options) => {
+    if (origin !== nodeA.origin) throw new kit.HostClosedError('offline');
+    f.wall += 61_000;
+    f.uptime += 61_000;
+    await f.account.renewRelayToken();
+    if (options.canSend()) sent = options.credential ? options.credential() : token;
+    f.exchangeFails = true;
+    throw new kit.HostClosedError('forbidden');
+  };
+  await f.dial();
+  assert.ok(sent && sent !== original && nodeOf(sent) === nodeA.id);
+  assert.equal(rejected, sent);
+  assert.equal(f.account.nodeToken(nodeA.id), null);
+});
+
 test('a node that refuses its token loses that one alone, and the account token is not renewed for it', async () => {
   const f = await setup();
   const refusedTokens = [];
@@ -284,6 +415,26 @@ test('keeping to official nodes, a company policy or signing out leaves every sp
     assert.deepEqual(f.dials.map(dial => dial.origin), left, name);
     assertTokensKept(f);
     if (name !== 'no community relays') assert.equal(f.store.sponsorNode(nodeA.origin), null, name);
+  }
+});
+
+test('company policy and sign-out still dial the owner without requesting account credentials', async () => {
+  for (const mode of ['company policy', 'signed out']) {
+    const f = await setup();
+    if (mode === 'company policy') {
+      f.store.setOfficialRelayAllowed(() => false);
+      f.options.isOfficialRelayAllowed = () => false;
+    } else {
+      await f.account.signOut();
+    }
+    let lookups = 0;
+    f.options.prepareRelayToken = async () => { lookups++; return null; };
+    f.options.relayCredentialCheck = () => { lookups++; return null; };
+    const own = { url: 'https://own.example:7443', pin: pinOf(91) };
+    f.relay = { ...f.relay, own };
+    await f.dial();
+    assert.deepEqual(f.dials, [{ origin: own.url, pin: own.pin, token: null }], mode);
+    assert.equal(lookups, 0, mode);
   }
 });
 

@@ -273,14 +273,15 @@ export class PinnedSocket {
     });
   }
 
-  write(bytes: Uint8Array, beforeWrite?: () => void): Promise<void> {
+  write(payload: Uint8Array | (() => Uint8Array), beforeWrite?: () => void): Promise<void> {
     const next = this.writeChain.then(async (): Promise<void> => {
       if (this.closed) {
         throw this.failure ?? new Error('pinned TLS closed');
       }
-      const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
-      // A desktop grant can be withdrawn while earlier TLS writes drain.
+      // Resolve authorization and any rotated credential after earlier TLS writes drain.
       beforeWrite?.();
+      const bytes = payload instanceof Uint8Array ? payload : payload();
+      const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
       await this.tls.send(buffer);
     });
     this.writeChain = next.catch((): void => {});
@@ -551,7 +552,8 @@ export async function pinnedHttpGet(
   pin: string,
   headers?: Record<string, string>,
   timeoutMs: number = 10000,
-  signal?: CancelSignal
+  signal?: CancelSignal,
+  beforeWrite?: () => void
 ): Promise<PinnedHttpResponse | null> {
   const target = pinnedTarget(origin);
   if (target === null || !isValidPin(pin)) {
@@ -567,7 +569,11 @@ export async function pinnedHttpGet(
   try {
     return await stream.withDeadline(timeoutMs, async (): Promise<PinnedHttpResponse | null> => {
       await stream.connect(target, pin, timeoutMs);
-      await stream.write(requestBytes);
+      if (beforeWrite) {
+        await stream.write((): Uint8Array => buildPinnedGetRequest(target, path, headers), beforeWrite);
+      } else {
+        await stream.write(requestBytes);
+      }
       let buffer = new Uint8Array(0);
       for (;;) {
         const head = parsePinnedHttpResponseHead(buffer);
@@ -718,6 +724,10 @@ export function readFrame(bytes: Uint8Array, limit: number = MAX_RELAY_MESSAGE):
 
 export async function writeFrame(stream: PinnedSocket, opcode: number, payload: Uint8Array,
   beforeWrite?: () => void): Promise<void> {
+  await stream.write(maskedFrame(opcode, payload), beforeWrite);
+}
+
+function maskedFrame(opcode: number, payload: Uint8Array): Uint8Array {
   // Clients must mask every frame.
   const mask = currentCryptoPrimitives().randomBytes(4);
   const header: number[] = [0x80 | opcode];
@@ -740,7 +750,17 @@ export async function writeFrame(stream: PinnedSocket, opcode: number, payload: 
   for (let i = 0; i < payload.length; i++) {
     body[i] = payload[i] ^ mask[i % 4];
   }
-  await stream.write(concatBytes([head, body]), beforeWrite);
+  return concatBytes([head, body]);
+}
+
+function joinCredential(token: string | null, options?: RelayDialOptions): string | null {
+  if (options?.canSend?.() === false) throw new Error('Relay credential no longer valid');
+  if (token === null || !options?.credential) return token;
+  const live = options.credential();
+  if (live === null || (options.sponsor ? relayTokenNode(live) !== options.sponsor.id : live.startsWith('kr2.'))) {
+    throw new Error('Relay credential no longer valid');
+  }
+  return live;
 }
 
 class RdRelayClosed extends Error {
@@ -830,10 +850,11 @@ class PinnedRelayTransport extends BufferedTransport implements RdTransport {
         transport.origin = relayOrigin;
         transport.desktop = desktop;
         transport.drainHandler = onDrain !== undefined ? onDrain : null;
-        await transport.handshake(desktop ? '/v1/rd/hosts/' + hostId + '/connect' : connectSocketPath(hostId));
+        const path = desktop ? '/v1/rd/hosts/' + hostId + '/connect' : connectSocketPath(hostId);
+        await transport.handshake(path, token !== null);
         transport.upgraded = true;
         if (options?.canSend?.() === false) throw new Error('Relay credential no longer valid');
-        await transport.awaitJoin(token);
+        await transport.awaitJoin(token, options);
         if (desktop) {
           checkRdAccess(desktop, desktop.grant);
           transport.watchExpiry(desktop.grant);
@@ -851,7 +872,7 @@ class PinnedRelayTransport extends BufferedTransport implements RdTransport {
     }
   }
 
-  private async handshake(path: string): Promise<void> {
+  private async handshake(path: string, hasRelayCredential: boolean): Promise<void> {
     const base64 = new util.Base64Helper();
     const key = base64.encodeToStringSync(currentCryptoPrimitives().randomBytes(16));
     const digest = cryptoFramework.createMd('SHA1');
@@ -869,7 +890,9 @@ class PinnedRelayTransport extends BufferedTransport implements RdTransport {
       const head = parsePinnedHttpHead(buffer);
       if (head !== null) {
         if (head.status !== 101) {
-          if (head.status === 401 || head.status === 403) throw new HostClosedError('forbidden');
+          // Only owner and desktop routes keep the old verdict. A pending account or
+          // node credential hasn't been sent yet and the upgrade cannot reject it.
+          if (!hasRelayCredential && (head.status === 401 || head.status === 403)) throw new HostClosedError('forbidden');
           if (head.status === 404) throw new HostClosedError('offline');
           if (head.status === 429) throw new HostClosedError('too_many');
           throw new Error(`pinned relay upgrade failed (${head.status})`);
@@ -934,11 +957,12 @@ class PinnedRelayTransport extends BufferedTransport implements RdTransport {
     }
   }
 
-  private async awaitJoin(token: string | null): Promise<void> {
+  private async awaitJoin(token: string | null, options?: RelayDialOptions): Promise<void> {
     if (this.desktop) {
       await this.writeGrant(this.desktop, 'connect', this.desktop.grant);
     } else {
-      await writeFrame(this.stream, WS_TEXT, utf8Encode(JSON.stringify(connectMessage(token))));
+      await this.stream.write((): Uint8Array =>
+        maskedFrame(WS_TEXT, utf8Encode(JSON.stringify(connectMessage(joinCredential(token, options))))));
     }
     for (;;) {
       const message = await this.nextMessage();
@@ -1071,6 +1095,7 @@ class HarmonyRelayTransport extends BufferedTransport {
     return new Promise<FrameTransport>((resolve, reject) => {
       let settled = false;
       let opened = false;
+      let connecting: Promise<boolean> | undefined;
       let errorTimer: number = -1;
       let unsubCancel: (() => void) | null = null;
       const cleanup = (): void => {
@@ -1119,13 +1144,16 @@ class HarmonyRelayTransport extends BufferedTransport {
         }
         opened = true;
         this.opened = true;
-        if (options?.canSend?.() === false) {
+        let safeToken: string | null;
+        try {
+          safeToken = joinCredential(trustedRelay(relayOrigin, RELAY_URL) ? token : null, options);
+        } catch {
           fail('Relay credential no longer valid');
           return;
         }
-        const safeToken = trustedRelay(relayOrigin, RELAY_URL) ? token : null;
         try {
-          ws.send(JSON.stringify(connectMessage(safeToken))).then((sent: boolean): void => {
+          connecting = ws.send(JSON.stringify(connectMessage(safeToken)));
+          connecting.then((sent: boolean): void => {
             if (!sent) fail('Relay connect message failed', undefined, true);
           }).catch((): void => fail('Relay connect message failed', undefined, true));
         } catch {
@@ -1192,6 +1220,20 @@ class HarmonyRelayTransport extends BufferedTransport {
         // NetworkKit AsyncCallback<CloseResult> may deliver undefined res when _err is non-null.
         const code: number = res?.code ?? 1006;
         this.ended(code);
+        if (!settled && token !== null && (code === 4401 || code === 4403)) {
+          const sent = connecting;
+          if (sent === undefined) {
+            fail('Relay upgrade failed');
+          } else {
+            // The socket has already closed. The race owns its deadline and may choose
+            // another winner, but only the native write result can settle this refusal.
+            if (signal !== undefined) cleanup();
+            void sent.then((written: boolean): void => {
+              fail('Relay closed before join', written ? code : undefined);
+            }).catch((): void => fail('Relay connect message failed'));
+          }
+          return;
+        }
         fail(`Relay closed before join (${code})`, code, opened);
       });
       try {

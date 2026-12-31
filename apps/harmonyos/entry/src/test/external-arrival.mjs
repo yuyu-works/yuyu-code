@@ -21,7 +21,7 @@ function abilityFor(page, parts) {
     AppStorage: { get: () => 1, setOrCreate: (_key, value) => { page.pendingDeepLink = value; } },
     securityLock: { ...startup, lockIfDue() {} }, notificationController: { ...startup, takePress: () => null },
     registerHarmonyCrypto: noop, initializeAppearancePrefs: noop, initializeDeviceCache: noop,
-    accountSession: {}, accountScopeKey: () => 'official', SecureAccountVault: { relayVault: () => ({}) },
+    accountSession: {}, accountScopeKey: () => 'official', relayVault: () => ({}),
     initializeOwnRelayDiscovery: noop, initializeInstanceStore: noop, readManagedDevicePolicy: noop,
     accountAvatarStore: startup, botAvatarImageStore: startup, observeAccountState: noop, initializeDrafts: noop,
     initializeOfflineShares: noop, appUpdateStore: startup, themeStore: startup, initializeAccount: noop,

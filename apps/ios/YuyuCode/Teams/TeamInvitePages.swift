@@ -67,7 +67,7 @@ final class TeamInvite {
     #if DEBUG
       if let staged { return staged }
     #endif
-    if isUnread { return .unread(isLink: text.contains("://")) }
+    if isUnread { return .unread(isLink: TeamInvitation.isIncompleteLink(text)) }
     guard let invitation else { return .paste }
     if let declined { return .declined(team: declined) }
     guard let server = server(of: invitation) else { return pageWithoutServer(of: invitation) }

@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.PosixFilePermissions
@@ -65,8 +66,14 @@ data class InstanceStorageLayout(
             "Refusing to delete built-in official storage roots"
         }
         val roots = listOf(filesRoot, cacheRoot, noBackupRoot)
-        roots.forEach { root -> runCatching { root.deleteRecursively() } }
-        return roots.none { it.exists() }
+        var cleared = true
+        for (root in roots) {
+            // A failed stat is not evidence that an inaccessible directory is gone.
+            if (!runCatching { root.deleteRecursively() && Files.notExists(root.toPath()) }.getOrDefault(false)) {
+                cleared = false
+            }
+        }
+        return cleared
     }
 
     companion object {
@@ -200,12 +207,15 @@ class InstanceRegistryStore(
 ) {
     private val lock = Any()
     private val _state: MutableStateFlow<InstanceRegistryState>
+    private val recordedRequests = mutableMapOf<String, Long>()
+    private var unreadable: Boolean
 
     val state: StateFlow<InstanceRegistryState>
         get() = _state.asStateFlow()
 
     init {
         val loaded = loadFromDisk()
+        unreadable = loaded.corrupt
         _state = MutableStateFlow(normalizeState(loaded.state, diskCorrupt = loaded.corrupt))
     }
 
@@ -240,9 +250,30 @@ class InstanceRegistryStore(
         if (!isAllowedOnThisDevice(target)) return@synchronized null
         if (current.activeKey == target.key && !current.recoveryBlocked) return@synchronized target
         val next = current.copy(activeKey = target.key, recoveryBlocked = false)
-        persist(next)
+        // An explicit personal choice is usable now, but cannot overwrite unknown removals.
+        if (!unreadable) persist(next)
         _state.value = next
         target
+    }
+
+    /** True only when this registration restored a previously unreadable list. */
+    fun recoverForRegistration(): Boolean = synchronized(lock) {
+        if (!unreadable) return@synchronized false
+        val loaded = loadFromDisk().state ?: throw IOException("Cannot read the server registry")
+        val restored = if (_state.value.recoveryBlocked) loaded else {
+            loaded.copy(activeKey = _state.value.activeKey, recoveryBlocked = false)
+        }
+        val next = normalizeState(restored, diskCorrupt = false)
+        unreadable = false
+        try {
+            // A pending removal can still prevent registration. Keep the user's choice independently.
+            if (restored != loaded) persist(next)
+        } catch (e: Exception) {
+            unreadable = true
+            throw e
+        }
+        _state.value = next
+        true
     }
 
     /**
@@ -255,6 +286,7 @@ class InstanceRegistryStore(
             "Invalid instance storage key: ${instance.key}"
         }
         val current = _state.value
+        check(instance.key !in current.removedKeys) { "Company storage cleanup is pending" }
         val existingByOrigin = current.instances.firstOrNull { it.origin == instance.origin }
         if (existingByOrigin != null && !existingByOrigin.isOfficial && existingByOrigin.instanceId != instance.instanceId) {
             throw InstanceIdentityMismatchException(
@@ -297,14 +329,19 @@ class InstanceRegistryStore(
                 activeKey = nextActiveKey,
                 instances = updatedList,
                 recoveryBlocked = if (clearRecovery) false else current.recoveryBlocked,
-                removedKeys = current.removedKeys - merged.key,
+                removedKeys = current.removedKeys,
             ),
             diskCorrupt = false,
         )
         persist(next)
+        // An outstanding read of a previous registration cannot update this one.
+        recordedRequests[merged.key] = InstanceDiscoveryClient.nextRequestNumber()
         _state.value = next
         merged
     }
+
+    fun recordAnswer(instanceKey: String, discovery: InstanceDiscovery, nowMs: Long): ServerInstance? =
+        recordAnswer(instanceKey, InstanceDiscoveryResult.Success(discovery), nowMs)
 
     /**
      * Takes in what the server behind [instanceKey] answered at [nowMs]. Hearing from a server is no
@@ -313,15 +350,18 @@ class InstanceRegistryStore(
      *
      * @throws InstanceIdentityMismatchException when another installation answers at its address.
      */
-    fun recordAnswer(instanceKey: String, discovery: InstanceDiscovery, nowMs: Long): ServerInstance? =
+    fun recordAnswer(instanceKey: String, answer: InstanceDiscoveryResult.Success, nowMs: Long): ServerInstance? =
         synchronized(lock) {
             val current = _state.value
             val known = current.instances.firstOrNull { it.key == instanceKey && !it.isOfficial }
                 ?: return@synchronized null
+            val discovery = answer.discovery
             if (discovery.instanceId != known.instanceId) {
                 throw InstanceIdentityMismatchException(known.origin, known.instanceId, discovery.instanceId)
             }
             if (discovery.mode != InstanceMode.SELF_HOSTED) return@synchronized null
+            // The monitor and sign-in can finish in either order, even at the same policy version.
+            if (answer.requestNumber <= (recordedRequests[instanceKey] ?: 0L)) return@synchronized known
             val updated = known.copy(
                 name = discovery.name,
                 mode = discovery.mode,
@@ -333,6 +373,7 @@ class InstanceRegistryStore(
                 instances = current.instances.map { if (it.key == instanceKey) updated else it },
             )
             persist(next)
+            recordedRequests[instanceKey] = answer.requestNumber
             _state.value = next
             updated
         }
@@ -383,6 +424,7 @@ class InstanceRegistryStore(
             diskCorrupt = false,
         )
         persist(next)
+        recordedRequests.remove(instanceKey)
         _state.value = next
         removed
     }
@@ -477,7 +519,7 @@ class InstanceRegistryStore(
 
     private fun loadFromDisk(): DiskLoad {
         val target = file ?: return DiskLoad(null, corrupt = false)
-        if (!target.exists()) return DiskLoad(null, corrupt = false)
+        if (Files.notExists(target.toPath())) return DiskLoad(null, corrupt = false)
         if (!target.isFile) return DiskLoad(null, corrupt = true)
         val decoded = runCatching {
             YuyuJson.decodeFromString(InstanceRegistryState.serializer(), target.readText(Charsets.UTF_8))
@@ -491,6 +533,7 @@ class InstanceRegistryStore(
 
     private fun persist(state: InstanceRegistryState) {
         val target = file ?: return
+        if (unreadable) throw IOException("Cannot replace an unreadable server registry")
         val parent = target.parentFile
         if (parent != null && !parent.exists()) parent.mkdirs()
         val encoded = YuyuJson.encodeToString(InstanceRegistryState.serializer(), state)

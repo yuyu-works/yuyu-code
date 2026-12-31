@@ -1069,6 +1069,7 @@ internal fun failureWords(error: Throwable, computer: String): String {
                 YuyuStrings.t("Computer declined pairing.")
             is PairingException.Handoff ->
                 YuyuStrings.t("Something went wrong on this phone. Try again.")
+            is PairingException.CompanyRelayDenied -> YuyuStrings.t("Your company hasn't allowed this relay.")
             is PairingException.NotAllowed ->
                 YuyuInstanceStrings.t("Connecting to computers is paused. Open Servers to see why.")
         }

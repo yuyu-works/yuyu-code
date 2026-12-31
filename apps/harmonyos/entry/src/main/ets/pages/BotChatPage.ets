@@ -2019,6 +2019,7 @@ export struct BotChatPage {
               original: this.voice, target: this.chatInView(),
               palette: this.palette, language: this.strings.language, editor: this.firstEditor,
               draft: (): VoiceDraft => this.voiceDraft(),
+              keepAccountVoice: this.store.keepAccountVoice, voiceRevision: this.store.voiceRevision,
               keepVoice: this.keepFirstVoice, connected: this.hostConnected(),
               canSendDirectly: this.canSendFirst(true),
               guardSend: (): () => boolean => this.store.hostWriteGuard(this.hostId),
@@ -2285,6 +2286,10 @@ export struct BotChatPage {
         lang: this.lang(),
         isDark: this.isDark,
         onClose: (): void => { this.quickDispatchOpen = false; },
+        onManageAccess: (): void => {
+          this.quickDispatchOpen = false;
+          this.onOpenSettings(this.hostId, this.botId, 'access');
+        },
         onDispatched: (req: BotRequest): void => {
           const place = req.projectName.length > 0 ? req.projectName : req.targetHostName;
           const msg = req.status === 'queued'

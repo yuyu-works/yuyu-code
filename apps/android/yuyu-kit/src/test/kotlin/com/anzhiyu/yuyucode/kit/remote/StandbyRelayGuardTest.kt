@@ -6,6 +6,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -14,6 +16,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.kit.core.jsonObj
@@ -97,6 +100,96 @@ class StandbyRelayGuardTest {
     private fun sendJson(transport: Transport, channel: NoiseChannel, payload: JsonObject) {
         for (frame in channel.seal(NoiseChannel.Message.Json(payload))) {
             transport.send(frame)
+        }
+    }
+
+    @Test
+    fun `withdrawn own relay is ignored for both host and global picks`() = runBlocking {
+        val a = "https://a.example.com"
+        val b = "https://b.example.com"
+        val allowed = mutableSetOf(a, b)
+        val service = RelayRegionService(
+            accessToken = { null },
+            exchangeRelayToken = { error("unused") },
+            initialPreference = RelayPreference.Own(a),
+            allowsOwnRelay = allowed::contains,
+        )
+        val relay = HostRelay("host", emptyList(), owns = listOf(OwnRelayEndpoint(a), OwnRelayEndpoint(b)))
+        val pick = HostRelayPreference.PreferOwn(a)
+        try {
+            assertEquals(a, service.preferredOrigin("host", relay, false, pick))
+            assertEquals(a, service.preferredOrigin("host", relay, false))
+            allowed.remove(a)
+            assertNull(service.preferredOrigin("host", relay, false, pick))
+            assertNull(service.preferredOrigin("host", relay, false))
+            assertEquals(service.resolveEffectivePolicy("host", relay), service.resolveEffectivePolicy("host", relay, pick))
+            assertEquals(b, service.preferredOrigin("host", relay, false, HostRelayPreference.PreferOwn(b)))
+        } finally {
+            service.close()
+        }
+    }
+
+    @Test
+    fun `withdrawing a pending manual pick preserves the approved standby socket`() = runTest {
+        val a = "https://a.example.com"
+        val b = "https://b.example.com"
+        val allowed = mutableSetOf(b)
+        val hostKey = NoiseKeyPair.generate()
+        val deviceKey = NoiseKeyPair.generate()
+        val (phone, direct) = MemoryTransport.pair()
+        val (relayPhone, standby) = MemoryTransport.pair()
+        val socket = TrackedRelaySocket(relayPhone)
+        var opens = 0
+        val channel = RemoteChannel(
+            host = KnownHost(
+                "Work", hostKey.publicKey,
+                addresses = listOf(DirectAddress("192.168.1.99", 42420)),
+                accountId = "acct_1",
+            ),
+            client = ClientInfo(version = "0.2.17", account = "acct_1"),
+            deviceKey = { deviceKey },
+            dispatcher = StandardTestDispatcher(testScheduler),
+            connect = { phone },
+            relay = RemoteChannel.RelayAccess(
+                token = { null },
+                allowsOwnRelay = allowed::contains,
+                open = { _, _ ->
+                    opens++
+                    socket
+                },
+            ),
+        )
+        try {
+            channel.start()
+            withTimeout(5_000L) {
+                val session = acceptHandshake(direct, hostKey)
+                session.open(direct.receive())
+                val relay = jsonObj(
+                    "id" to Relay.hostId(hostKey.publicKey),
+                    "urls" to JsonArray(emptyList()),
+                    "owns" to JsonArray(listOf(jsonObj("url" to a), jsonObj("url" to b))),
+                )
+                sendJson(direct, session, JsonObject(welcomeJson(null) + ("relay" to relay)))
+                channel.connectionState.first { it is ConnectionState.Online }
+                val backup = acceptHandshake(standby, hostKey)
+                val hello = backup.open(standby.receive()) as NoiseChannel.Message.Json
+                assertEquals("join", hello.value.str("standby"))
+                sendJson(standby, backup, jsonObj("type" to "standby"))
+            }
+            testScheduler.runCurrent()
+            assertEquals(1, opens)
+            assertFalse(socket.closed.get())
+            allowed.add(a)
+            channel.setRelayRoutePreference(HostRelayPreference.PreferOwn(a))
+            allowed.remove(a)
+            channel.relayPolicyChanged()
+            testScheduler.runCurrent()
+            assertFalse(socket.closed.get())
+            assertEquals(1, opens)
+            assertTrue(channel.reachState.value is HostReach.Direct)
+        } finally {
+            channel.stop()
+            testScheduler.runCurrent()
         }
     }
 

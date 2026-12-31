@@ -258,14 +258,24 @@ struct AgentsPage: View {
 
   @ViewBuilder private func planRunsOut(_ general: HostSettings.General) -> some View {
     if let on = general.continueAfterLimit {
+      let ownAgents = admin.settings?.agentsWithOwnQuotaPolicy(in: host.setUpAgents, id: { $0.id }) ?? []
       Section {
         SetSwitch(
           Text("Carry on once the plan resets"), note: Text("A session that stopped goes on by itself"),
           on: Binding(get: { on }, set: { change(HostSettingsPatch().continueAfterLimit($0)) }))
+          .disabled(!host.state.isConnected)
+        ForEach(ownAgents, id: \.id) { agent in
+          AgentQuotaPolicyRow(host: host, agent: agent)
+        }
       } header: {
         Text("When a plan runs out")
+      } footer: {
+        if !ownAgents.isEmpty {
+          FormFootnoteMark {
+            Text("Agents listed here have their own setting and don’t follow the switch.")
+          }
+        }
       }
-      .disabled(!host.state.isConnected)
     }
   }
 

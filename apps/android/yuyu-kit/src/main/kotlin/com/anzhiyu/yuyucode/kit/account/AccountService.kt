@@ -33,6 +33,8 @@ import com.anzhiyu.yuyucode.kit.remote.executeCancellable
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import java.io.ByteArrayOutputStream
 import java.net.URI
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -47,6 +49,8 @@ data class AccountHttpRequest(
     /** Optional leaf certificate SPKI SHA-256 base64url pin for bare-IP regional relays. */
     val pin: String? = null,
     val oneShot: Boolean = false,
+    /** Ordinary main-relay requests resolve the live credential after the network handshake. */
+    val beforeRelayWrite: (suspend () -> String?)? = null,
 )
 
 // An upload can have been accepted even if OkHttp receives a retryable response.
@@ -455,6 +459,7 @@ class AccountService(
     /** 换取仅用于连接 Kettu 中继的短期令牌（`POST /api/v1/relay/token`）。 */
     suspend fun relayToken(accessToken: String, rd: Boolean = false): RelayToken {
         val path = "/api/v1/relay/token"
+        var date: String? = null
         val body = send(
             AccountHttpRequest(
                 url = normalizedBase + path + if (rd) "?rd=1" else "",
@@ -463,18 +468,29 @@ class AccountService(
                 body = ByteArray(0),
             ),
             path = path,
+            onSuccess = { date = it.header("Date") },
         )
-        val token = body.str("token")
-        val expiresAt = (body as? JsonObject)?.get("expiresAt")?.primOrNull()?.takeIf { !it.isString }?.longOrNull
-        if (token == null || token.toByteArray(Charsets.UTF_8).size !in 1..Relay.MAX_ACCESS_TOKEN || expiresAt == null || expiresAt < 0L) {
+        val response = body as? JsonObject ?: throw unexpected(path)
+        val token = response.str("token")
+        val expiresAt = response["expiresAt"]?.primOrNull()?.takeIf { !it.isString }?.longOrNull
+        if (token == null || (!rd && token.startsWith("kr2.")) ||
+            token.toByteArray(Charsets.UTF_8).size !in 1..Relay.MAX_ACCESS_TOKEN || expiresAt == null || expiresAt < 0L
+        ) {
             throw unexpected("/api/v1/relay/token")
         }
-        val bodyGroups = AccountReading.parseRelayGroups(body) ?: Relay.relayTokenGroups(token)
+        val now = if (rd) null else httpDateMs(date) ?: nowMs()
+        val until = now?.let { RelayToken.validUntil(response, expiresAt, it) }
+        val table = response["nodeTokens"]
+        val nodes = RelayToken.parseNodeTokens(table, now)
+        val bodyGroups = AccountReading.parseRelayGroups(response) ?: Relay.relayTokenGroups(token)
         return RelayToken(
             token = token,
             expiresAtMs = expiresAt,
             relayGroups = bodyGroups,
-            nodeTokens = RelayToken.parseNodeTokens((body as? JsonObject)?.get("nodeTokens")),
+            nodeTokens = nodes,
+            validUntilMs = until,
+            serverTimeMs = now?.takeIf { until != null || nodes.values.any { node -> node.validUntilMs != null } },
+            emptyNodeTable = !rd && (table == null || table is JsonObject && table.isEmpty()),
         )
     }
 
@@ -590,6 +606,11 @@ class AccountService(
         return nowMs() + (maxOf(0.0, capped - marginSec) * 1000.0).toLong()
     }
 
+    private fun httpDateMs(value: String?): Long? = value?.let {
+        runCatching { ZonedDateTime.parse(it.trim(), DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli() }
+            .getOrNull()?.takeIf { time -> time in 1..(Long.MAX_VALUE - RelayToken.MAX_LIFETIME_MS) }
+    }
+
     private suspend fun postForm(path: String, fields: Map<String, String>): JsonElement? =
         postForm(path, formBody(fields))
 
@@ -609,7 +630,12 @@ class AccountService(
         path = path,
     )
 
-    private suspend fun send(request: AccountHttpRequest, path: String, expectedStatus: Int? = null): JsonElement? {
+    private suspend fun send(
+        request: AccountHttpRequest,
+        path: String,
+        expectedStatus: Int? = null,
+        onSuccess: ((AccountHttpResponse) -> Unit)? = null,
+    ): JsonElement? {
         val headers = LinkedHashMap<String, String>(request.headers.size + 1)
         headers.putAll(request.headers)
         headers["Accept"] = "application/json"
@@ -643,10 +669,16 @@ class AccountService(
             if (response.body.isNotEmpty() && parsed !is JsonObject) {
                 throw unexpected(path)
             }
+            onSuccess?.invoke(response)
             return parsed
         }
-        val retryAfterMs = response.header("Retry-After")?.trim()?.toLongOrNull()
-            ?.takeIf { it > 0L }?.let { minOf(it, MAX_RETRY_AFTER_SECONDS) * 1000L }
+        val retryAfter = response.header("Retry-After")
+        val retryAfterMs = if (response.statusCode == 429 && !isSelfHosted && request.url == "$normalizedBase/api/v1/relay/token") {
+            // An HTTP date is relative to this same response, regardless of the phone's clock.
+            AccountAvatarStore.parseRetryAfterMs(retryAfter, httpDateMs(response.header("Date")) ?: nowMs())
+        } else {
+            retryAfter?.trim()?.toLongOrNull()?.takeIf { it > 0L }?.let { minOf(it, MAX_RETRY_AFTER_SECONDS) * 1000L }
+        }
         val requestId = response.header("X-Request-ID")
         val code = parsed.str("error")?.takeIf { it.isNotEmpty() }
             ?: throw AccountServiceException(

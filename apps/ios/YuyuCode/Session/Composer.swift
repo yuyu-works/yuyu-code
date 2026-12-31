@@ -110,7 +110,7 @@ struct ComposerArea: View {
     if activeSessionAgentId != session.agentId {
       return model.host.startOptions(of: activeSessionAgentId, picks: [:], provider: activeProvider)
     }
-    return model.config
+    return model.config.showingPendingModel()
   }
 
   private func setOption(_ id: String, _ value: ConfigValue) {
@@ -583,6 +583,10 @@ struct ComposerArea: View {
       modelSheetOpen || attachDialogOpen || choosingPhotos || takingPhoto || choosingFiles
     )
     .animation(.easeOut(duration: 0.2), value: voice.phase)
+    .onChange(of: app.account.account?.profile.id, initial: true) { _, accountId in
+      model.restoreInterruptedVoice(for: accountId)
+    }
+    .onChange(of: app.interruptedVoiceRevision) { model.restoreInterruptedVoice(for: app.account.signedInId.value) }
     .onAppear {
       voice.onAutoFinish = { text in
         insertVoiceTranscript(text, focusEditor: false)
@@ -599,6 +603,11 @@ struct ComposerArea: View {
   }
 
   private func startVoice(engine: VoiceInputEngine? = nil) {
+    var draft: DraftStore.VoiceDraft?
+    if app.host(model.host.id) === model.host, !model.host.wasRemoved {
+      draft = app.draftStore.voiceDraft(
+        .session(model.id, on: model.host.id), owner: app.account.pairingAccount, text: model.draft, caret: caret)
+    }
     let session = model
     let host = session.host
     let target = VoiceDraftRecording.Target.session(hostId: host.id, sessionId: session.id)
@@ -617,7 +626,8 @@ struct ComposerArea: View {
           moveCaret = inserted.caretUTF16Offset
         }
       })
-    voice.start(appLanguage: app.language, engineOverride: engine, isSample: app.isSample, recording: recording)
+    voice.start(
+      appLanguage: app.language, engineOverride: engine, isSample: app.isSample, draft: draft, recording: recording)
   }
 
   private func insertVoiceTranscript(_ text: String, focusEditor: Bool) {
@@ -1071,8 +1081,10 @@ struct ComposerArea: View {
           let showOfficialLimit =
             activeProvider == nil
             && (!model.host.isOfficialDisabled(for: agentId) || (!switchingOtherAgent && model.hasTurns))
+          let limitOptions =
+            switchingOtherAgent || activeSessionAgentId != session.agentId ? options : model.config
           let modelOption =
-            options.first { $0.category == .model }
+            limitOptions.first { $0.category == .model }
             ?? (model.switchingTo == nil ? ConfigOption.modelOption(nil, value: model.summary?.model) : nil)
           if showOfficialLimit,
             let agent = model.host.agents.first(where: { $0.id == agentId }),
