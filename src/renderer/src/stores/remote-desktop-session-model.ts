@@ -97,6 +97,7 @@ export interface RemoteDesktopSessionSnapshot {
 
 export interface RemoteDesktopCanvasSink {
   canvas?: { style: Pick<CSSStyleDeclaration, 'cursor'> } | null
+  cursorStyle?: Pick<CSSStyleDeclaration, 'transform'>
   interactive?: boolean
   drawFrame(source: VideoFrame | ImageBitmap, width: number, height: number): boolean | void
   captureThumbnail?(): string | null
@@ -289,7 +290,9 @@ export function modeForOpen(
   const watchOnly = options?.handover ? options.watchOnly : entry.snapshot.watchOnly
   const requestedMode = options?.automatic
     ? entry.snapshot.mode
-    : (options?.initialMode ?? (watchOnly ? 'view' : 'control'))
+    : watchOnly && (options?.handover || !options?.initialMode)
+      ? 'view'
+      : (options?.initialMode ?? 'control')
   entry.handoff = undefined
   if (!options?.automatic) entry.paneView = options?.initialMode === 'view' && !options.handover
   return { mode: requestedMode, watchOnly }

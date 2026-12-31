@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import type { RemoteDesktopViewerInbound } from '@shared/remote-desktop'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import ComputerPane from '@renderer/features/computer/computer-pane'
+import { RemoteDesktopViewer } from '@renderer/features/remote-desktop/remote-desktop-viewer'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { resetRemoteDesktopSessionsForTest } from '@renderer/stores/remote-desktop-sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
@@ -19,17 +20,18 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-it('moves the Computer pointer and thumbnail to the new canvas after retry', async () => {
+function mountPane(control: 'agent' | 'you') {
   applyLanguage('en')
   seedStores()
-  const computer = { control: 'you', remoteHost: { hostId: 'host', hostName: 'Remote' } }
+  const computer = { control, remoteHost: { hostId: 'host', hostName: 'Remote' } }
   useThreadsStore.setState({
     replicas: { running: { state: { session: { computer } } } } as never,
   })
   let emit!: (message: RemoteDesktopViewerInbound) => void
+  const send = vi.fn()
   resetRemoteDesktopSessionsForTest({
     openBinaryViewer: () => ({
-      send() {},
+      send,
       close() {},
       onMessage(listener) {
         emit = listener
@@ -69,6 +71,19 @@ it('moves the Computer pointer and thumbnail to the new canvas after retry', asy
         },
       })
     })
+  return {
+    view,
+    canvas,
+    live,
+    send,
+    emit: (message: RemoteDesktopViewerInbound) => emit(message),
+    drawImage,
+    getContext,
+  }
+}
+
+it('moves the Computer pointer and thumbnail to the new canvas after retry', async () => {
+  const { view, canvas, live, emit, drawImage, getContext } = mountPane('you')
   const old = canvas()
   await live()
   expect(old.style.cursor).toBe('default')
@@ -89,4 +104,56 @@ it('moves the Computer pointer and thumbnail to the new canvas after retry', asy
   expect(getContext.mock.contexts).toContain(current)
   view.unmount()
   expect(drawImage.mock.calls.at(-1)?.[0]).toBe(current)
+})
+
+it('replaces the watched pointer with the native one only on a grant after leaving the pane', async () => {
+  const { view, canvas, live, send, emit } = mountPane('agent')
+  act(() =>
+    emit({
+      type: 'control',
+      message: {
+        type: 'session.ready',
+        mode: 'view',
+        viewerId: 'v',
+        activeController: null,
+        codec: 'jpeg',
+        hardware: false,
+        width: 300,
+        height: 150,
+        displays: [],
+        activeDisplayIndex: 0,
+      },
+    }),
+  )
+  await live()
+  view.rerender(
+    <TooltipProvider>
+      <RemoteDesktopViewer hostId="host" name="Remote" routeKind="lan-direct" />
+    </TooltipProvider>,
+  )
+  expect(send.mock.calls.filter(([msg]) => msg.type === 'session.setMode')).toEqual([
+    [{ type: 'session.setMode', mode: 'control' }],
+  ])
+  await live()
+  const move = (x: number) =>
+    act(() =>
+      emit({
+        type: 'control',
+        message: { type: 'cursor.state', x, y: 0.5, shape: 'pointingHand', visible: true },
+      }),
+    )
+  move(0.5)
+  const overlay = () => view.container.querySelector<HTMLElement>('.k-rd-cursor')
+  expect(overlay()?.style.transform).toContain('translate(50%, 50%)')
+  move(0.75)
+  expect(overlay()?.style.transform).toContain('translate(75%, 50%)')
+  expect(canvas().style.cursor).toBe('')
+  act(() =>
+    emit({
+      type: 'control',
+      message: { type: 'mode.changed', mode: 'control', viewerId: 'v', activeController: null },
+    }),
+  )
+  expect(overlay()).toBeNull()
+  expect(canvas().style.cursor).toBe('pointer')
 })

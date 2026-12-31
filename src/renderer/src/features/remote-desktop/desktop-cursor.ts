@@ -39,8 +39,8 @@ export interface WatchedCursor extends CursorState {
   transform?: string
 }
 
-const hotspots: Record<RemoteDesktopCursorShape, [number, number]> = {
-  arrow: [2, 2],
+export const hotspots: Record<RemoteDesktopCursorShape, [number, number]> = {
+  arrow: [0.5, 0.5],
   pointingHand: [8, 2],
   ibeam: [7, 10],
   crosshair: [9, 9],
@@ -98,6 +98,26 @@ export class DesktopCursor {
       picture,
       transform: `translate(${state.x * 100}%, ${state.y * 100}%) translate(${-(picture?.hotX ?? x)}px, ${-(picture?.hotY ?? y)}px)`,
     }
+  }
+
+  /** React owns visibility and artwork. A move alone can go straight to the mounted overlay. */
+  move(
+    previous: WatchedCursor,
+    next: WatchedCursor,
+    style?: Pick<CSSStyleDeclaration, 'transform'>,
+  ): boolean {
+    if (
+      !style ||
+      !previous.visible ||
+      !next.visible ||
+      !next.transform ||
+      previous.shape !== next.shape ||
+      previous.picture !== next.picture ||
+      previous.image !== next.image
+    )
+      return false
+    style.transform = next.transform
+    return true
   }
 
   private paint(): void {

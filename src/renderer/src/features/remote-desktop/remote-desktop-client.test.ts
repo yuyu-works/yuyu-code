@@ -1626,6 +1626,19 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       expect(t.opens.map((p) => p.mode)).toEqual(['control', 'control', 'view', 'control'])
     })
 
+    it.each(['owner', 'user'] as const)(
+      'honors the latest %s choice when the screen window reloads',
+      (watchOnly) => {
+        const t = desktop()
+        attachRemoteDesktopViewer('pc', 'PC', noopCanvasSink, {
+          initialMode: 'control',
+          handover: true,
+          watchOnly,
+        })
+        expect(t.opens[0]?.mode).toBe('view')
+      },
+    )
+
     it('never takes a busy screen from a pane or retries when the other controller leaves', async () => {
       const t = desktop()
       t.panel()
@@ -3201,6 +3214,32 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     })
     t.control({ ...t.state, x: 0.5, visible: false })
     expect(t.snapshot().cursor.visible).toBe(false)
+  })
+
+  it('moves a watched cursor without publishing every position and resumes at the latest point', async () => {
+    const t = cursorSession('view')
+    const cursorStyle = { transform: '' }
+    attachRemoteDesktopViewer(
+      'pointer',
+      'Mac',
+      { ...noopCanvasSink, cursorStyle },
+      { initialMode: 'view' },
+    )
+    t.frame(1)
+    await Promise.resolve()
+    t.control(t.state)
+    const before = t.snapshot()
+    t.control({ ...t.state, x: 0.5 })
+    expect(cursorStyle.transform).toBe('translate(50%, 75%) translate(-8px, -2px)')
+    t.control(t.state)
+    expect(cursorStyle.transform).toBe(before.cursor.transform)
+    t.control({ ...t.state, x: 0.75 })
+    expect(t.snapshot()).toBe(before)
+    detachRemoteDesktopViewer('pointer')
+    attachRemoteDesktopViewer('pointer', 'Mac', noopCanvasSink, { initialMode: 'view' })
+    expect(t.snapshot().cursor.x).toBe(0.75)
+    t.control({ ...t.state, shape: 'ibeam' })
+    expect(t.snapshot().cursor.shape).toBe('ibeam')
   })
 
   it('follows take-over in the Computer pane and restores the cursor on handoff', async () => {
