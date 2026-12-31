@@ -268,7 +268,16 @@ private fun NewSessionComposerPillsState.usesPermissionSwitch(pick: ConfigValue?
 internal val NewSessionComposerPillsState.permissionSheet: NewSessionSheetKind
     get() = if (usesPermissionSwitch()) NewSessionSheetKind.Model else NewSessionSheetKind.Mode
 
-private const val RESELECT_MODE = "The permission mode you chose is unavailable. Choose again."
+private sealed interface NewSessionError {
+    val text: String
+
+    data class Message(override val text: String) : NewSessionError
+
+    data object UnavailableMode : NewSessionError {
+        override val text: String
+            get() = YuyuStrings.t("The permission mode you chose is unavailable. Choose again.")
+    }
+}
 
 internal fun newSessionHostId(
     target: NewSessionTarget,
@@ -359,7 +368,10 @@ internal class NewSessionFormState(
     var starring by mutableStateOf(false)
 
     var submitting by mutableStateOf(false)
-    var errorText by mutableStateOf<String?>(null)
+    private var error by mutableStateOf<NewSessionError?>(null)
+    var errorText: String?
+        get() = error?.text
+        set(value) { error = value?.let { NewSessionError.Message(it) } }
     val uploadedAttachments = NewSessionUploadedAttachments()
 
     var activeSheet by mutableStateOf(NewSessionSheetKind.None)
@@ -403,7 +415,7 @@ internal class NewSessionFormState(
         if (submitting) return
         if (status.id != selectedAgentId || agentNeedsChoice || accountChoice?.matches(status) == false) {
             manualMode = null
-            if (errorText == YuyuStrings.t(RESELECT_MODE)) errorText = null
+            if (error == NewSessionError.UnavailableMode) error = null
             selectedAgentId = status.id
             draftProvider = null
             activeRole = null
@@ -426,17 +438,17 @@ internal class NewSessionFormState(
         markAgentUserSelected(state.agents)
         if (!agentUserSelected) return false
         manualMode = key to value
-        if (errorText == YuyuStrings.t(RESELECT_MODE)) errorText = null
+        if (error == NewSessionError.UnavailableMode) error = null
         return true
     }
 
     fun errorSheet(pills: NewSessionComposerPillsState): NewSessionSheetKind? =
-        if (errorText == YuyuStrings.t(RESELECT_MODE)) pills.permissionSheet else null
+        if (error == NewSessionError.UnavailableMode) pills.permissionSheet else null
 
     fun showUnavailableMode(pills: NewSessionComposerPillsState) {
         // A switch cannot reselect its current value. After the warning, another send accepts it.
         if (pills.usesPermissionSwitch(manualMode?.second)) manualMode = null
-        errorText = YuyuStrings.t(RESELECT_MODE)
+        error = NewSessionError.UnavailableMode
     }
 
     fun pickModelOption(
