@@ -45,6 +45,7 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinarySession
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopClipboardShare
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopCodec
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopCursorState
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopDisplay
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopEvent
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopFrameKind
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopHostStatus
@@ -505,9 +506,7 @@ internal class RemoteDesktopSessionController(
                             }
                         }
                     }
-                    if (!_uiState.value.hasCurrentPicture) {
-                        startFirstFrameWatchdog(generation)
-                    }
+                    startFirstFrameWatchdog(generation)
                 }
             } else {
                 val bin = binarySession
@@ -515,9 +514,7 @@ internal class RemoteDesktopSessionController(
                     _uiState.update { it.copy(phase = RemoteDesktopSessionUiState.Phase.Live) }
                     bin.send(RemoteDesktopViewerToHostControl.VideoPause(false))
                     requestFreshKeyframe(force = true)
-                    if (!_uiState.value.hasCurrentPicture) {
-                        startFirstFrameWatchdog(generation)
-                    }
+                    startFirstFrameWatchdog(generation)
                 }
             }
         }
@@ -582,6 +579,18 @@ internal class RemoteDesktopSessionController(
         }
     }
 
+    private fun updateDisplays(displays: List<RemoteDesktopDisplay>, activeIndex: Int) {
+        val before = _uiState.value
+        _uiState.update { it.copy(displays = displays, activeDisplayIndex = activeIndex) }
+        if (activeIndex != before.activeDisplayIndex && before.phase is RemoteDesktopSessionUiState.Phase.Live) {
+            beginDisplaySwitch(activeIndex)
+        }
+        // Some hosts only send the restored list, with no display_ready notice.
+        if (displays.isNotEmpty() && before.hostWait.display == "no_active_display") {
+            takeNotice("display_ready", "")
+        }
+    }
+
     private fun beginDisplaySwitch(displayIndex: Int) {
         releaseHeldInputs()
         switchingDisplay = true
@@ -598,9 +607,7 @@ internal class RemoteDesktopSessionController(
                 videoHeight = target?.height?.takeIf { it > 0 } ?: cur.videoHeight,
             )
         }
-        if (!pausedByLifecycle && _uiState.value.phase is RemoteDesktopSessionUiState.Phase.Live) {
-            startFirstFrameWatchdog(generation)
-        }
+        startFirstFrameWatchdog(generation)
     }
 
     fun selectDisplay(displayIndex: Int) {
@@ -742,17 +749,22 @@ internal class RemoteDesktopSessionController(
     }
 
     private fun takeNotice(code: String, message: String) {
-        val effect = remoteDesktopNoticeEffect(shown = _uiState.value.noticeCode, code = code, message = message)
+        val before = _uiState.value
+        val effect = remoteDesktopNoticeEffect(shown = before.noticeCode, code = code, message = message)
+        _uiState.update { it.withNotice(code, effect, host.state.value.name) }
+        val after = _uiState.value
+        if (after.hostWait.display != null && before.hasCurrentPicture) {
+            beginDisplaySwitch(before.activeDisplayIndex)
+        } else if (before.needsFirstFrame != after.needsFirstFrame) {
+            startFirstFrameWatchdog(generation, immediate = true)
+        }
         if (effect == RemoteDesktopNoticeEffect.KEEP) return
         briefNoticeJob?.cancel()
-        _uiState.update { it.withNotice(code, effect, host.state.value.name) }
         if (effect == RemoteDesktopNoticeEffect.SHOW_BRIEFLY) {
             briefNoticeJob = scope.launch {
                 delay(UNKNOWN_REMOTE_DESKTOP_NOTICE_MS)
                 dismissNotice()
             }
-        } else if (effect == RemoteDesktopNoticeEffect.CLEAR && awaitingFirstFrame(generation) && !isFirstFrameWatchdogActive) {
-            startFirstFrameWatchdog(generation)
         }
     }
 
@@ -799,6 +811,7 @@ internal class RemoteDesktopSessionController(
                 reconnecting = returning || keepPicture,
                 hasRenderedVideo = keepPicture,
                 fallbackBitmap = cur.fallbackBitmap.takeIf { keepPicture },
+                hostWait = RemoteDesktopHostWait(),
                 wakeRequested = false,
                 noticeCode = null,
                 noticeMessage = null,
@@ -936,7 +949,6 @@ internal class RemoteDesktopSessionController(
                                     }
                                 } else {
                                     startPingLoop(gen, session)
-                                    startFirstFrameWatchdog(gen)
                                     _uiState.update { cur ->
                                         cur.copy(
                                             phase = RemoteDesktopSessionUiState.Phase.Live,
@@ -946,6 +958,7 @@ internal class RemoteDesktopSessionController(
                                             isBinaryDataLane = true,
                                         )
                                     }
+                                    startFirstFrameWatchdog(gen)
                                 }
                             }
                         }
@@ -1056,16 +1069,7 @@ internal class RemoteDesktopSessionController(
             }
 
             is RemoteDesktopHostToViewerControl.DisplaysChanged -> {
-                val switched = message.activeDisplayIndex != _uiState.value.activeDisplayIndex
-                _uiState.update { cur ->
-                    cur.copy(
-                        displays = message.displays,
-                        activeDisplayIndex = message.activeDisplayIndex,
-                    )
-                }
-                if (switched && _uiState.value.phase is RemoteDesktopSessionUiState.Phase.Live) {
-                    beginDisplaySwitch(message.activeDisplayIndex)
-                }
+                updateDisplays(message.displays, message.activeDisplayIndex)
             }
 
             is RemoteDesktopHostToViewerControl.CursorState -> {
@@ -1297,13 +1301,7 @@ internal class RemoteDesktopSessionController(
 
                     is RemoteDesktopEvent.Displays -> {
                         if (ev.viewerId != currentId) return
-                        val switched = ev.activeDisplayIndex != _uiState.value.activeDisplayIndex
-                        _uiState.update {
-                            it.copy(displays = ev.displays, activeDisplayIndex = ev.activeDisplayIndex)
-                        }
-                        if (switched && _uiState.value.phase is RemoteDesktopSessionUiState.Phase.Live) {
-                            beginDisplaySwitch(ev.activeDisplayIndex)
-                        }
+                        updateDisplays(ev.displays, ev.activeDisplayIndex)
                     }
 
                     is RemoteDesktopEvent.ModeChanged -> {
@@ -1484,8 +1482,10 @@ internal class RemoteDesktopSessionController(
         watchdogJob = null
     }
 
-    private fun startFirstFrameWatchdog(gen: Int) {
+    private fun startFirstFrameWatchdog(gen: Int, immediate: Boolean = false) {
         cancelFirstFrameWatchdog()
+        if (!awaitingFirstFrame(gen)) return
+        if (immediate) requestFreshKeyframe(force = true)
         watchdogJob = scope.launch {
             delay(1_500L)
             if (!awaitingFirstFrame(gen)) return@launch
@@ -1514,15 +1514,10 @@ internal class RemoteDesktopSessionController(
     }
 
     private fun awaitingFirstFrame(gen: Int): Boolean =
-        !stopped &&
-            generation == gen &&
-            !pausedByLifecycle &&
-            _uiState.value.phase is RemoteDesktopSessionUiState.Phase.Live &&
-            !_uiState.value.hasCurrentPicture &&
-            _uiState.value.noticeCode !in FIRST_FRAME_WAIT_NOTICES
+        !stopped && generation == gen && !pausedByLifecycle && _uiState.value.needsFirstFrame
 
     private fun requestFreshKeyframe(force: Boolean = false) {
-        if (stopped || pausedByLifecycle) return
+        if (stopped || pausedByLifecycle || !_uiState.value.canRequestPicture) return
         val now = elapsedRealtimeMs()
         if (!force && (now - lastKeyframeReqAtMs) < RemoteDesktopBinaryConstants.KEYFRAME_RECOVERY_MIN_GAP_MS) {
             return
@@ -1855,15 +1850,6 @@ internal class RemoteDesktopSessionController(
         private const val INPUT_COALESCE_INTERVAL_MS: Long = 16L
         private const val PING_INTERVAL_MS: Long = 2_000L
         private const val FIRST_FRAME_TIMEOUT_MS: Long = 15_000L
-        private val FIRST_FRAME_WAIT_NOTICES: Set<String> = setOf(
-            "display_waiting",
-            "display_asleep",
-            "no_active_display",
-            "screen_locked",
-            "screen_saver_view_only",
-            "screen_saver_protected",
-            "screen_saver_active",
-        )
 
         /**
          * The modifier keys on screen are the computer's own, so the host must not swap Ctrl and

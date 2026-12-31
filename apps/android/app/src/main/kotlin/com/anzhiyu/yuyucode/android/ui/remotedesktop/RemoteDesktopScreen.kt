@@ -1130,10 +1130,18 @@ private fun PhaseOverlay(
             is RemoteDesktopSessionUiState.Phase.Reconnecting -> Unit
 
             is RemoteDesktopSessionUiState.Phase.Live ->
-                if (onWake != null || (!session.hasRenderedVideo && !session.reconnecting)) {
+                if (session.waitingForPicture) {
                     ConnectingOverlayCard(text = YuyuStrings.t("Waiting for video stream…")) {
-                        if (onWake != null) {
-                            YuyuButton(text = YuyuStrings.t("Shift"), icon = YuyuIcon.Sun, onClick = onWake)
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (onWake != null) {
+                                YuyuButton(text = YuyuStrings.t("Shift"), icon = YuyuIcon.Sun, onClick = onWake)
+                            }
+                            YuyuButton(
+                                text = YuyuStrings.t("Retry"),
+                                style = YuyuButtonStyle.Subtle,
+                                icon = YuyuIcon.Refresh,
+                                onClick = onReconnect,
+                            )
                         }
                     }
                 }
@@ -1261,12 +1269,13 @@ private fun ConnectingOverlayCard(
 ) {
     Column(
         modifier = modifier
-            .widthIn(max = 310.dp)
-            .padding(horizontal = 24.dp)
+            .widthIn(max = 340.dp)
+            .padding(horizontal = 16.dp)
             .clip(RoundedCornerShape(18.dp))
             .background(CardBackground)
             .border(0.75.dp, HudGlassBorder, RoundedCornerShape(18.dp))
-            .padding(horizontal = 24.dp, vertical = 20.dp),
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {

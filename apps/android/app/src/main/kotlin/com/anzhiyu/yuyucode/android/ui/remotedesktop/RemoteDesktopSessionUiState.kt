@@ -18,6 +18,25 @@ import com.anzhiyu.yuyucode.kit.model.remoteDesktopNoticeEndsWithPicture
 import com.anzhiyu.yuyucode.kit.remote.DataLaneAttempts
 import com.anzhiyu.yuyucode.kit.remote.P2pFailureReason
 
+/** Display availability, locking and the screen saver can change independently of the banner. */
+internal data class RemoteDesktopHostWait(
+    val display: String? = null,
+    val locked: Boolean = false,
+    val screenSaver: Boolean = false,
+) {
+    val active: Boolean get() = display != null || locked || screenSaver
+
+    fun after(code: String): RemoteDesktopHostWait = when (code) {
+        "display_waiting", "display_asleep", "no_active_display" -> copy(display = code)
+        "display_ready" -> copy(display = null)
+        "screen_locked" -> copy(locked = true)
+        "screen_unlocked" -> copy(locked = false)
+        "screen_saver_view_only", "screen_saver_protected", "screen_saver_active" -> copy(screenSaver = true)
+        "screen_saver_cleared" -> copy(screenSaver = false)
+        else -> this
+    }
+}
+
 /**
  * UI snapshot of a live or connecting Remote Desktop session, covering binary Data Lane streams,
  * WebRTC P2P negotiation/reconnection, route diagnostics, local cursor state,
@@ -40,6 +59,7 @@ internal data class RemoteDesktopSessionUiState(
     val fallbackBitmap: Bitmap? = null,
     val activeController: RemoteDesktopControllerInfo? = null,
     val agentOperator: RemoteDesktopAgentOperator? = null,
+    val hostWait: RemoteDesktopHostWait = RemoteDesktopHostWait(),
     val wakeRequested: Boolean = false,
     val noticeCode: String? = null,
     val noticeMessage: String? = null,
@@ -105,10 +125,11 @@ internal data class RemoteDesktopSessionUiState(
 
     /** With a picture on screen, which ends a notice whose own end may never come. */
     fun withPicture(jpeg: Bitmap? = null): RemoteDesktopSessionUiState {
-        val ends = remoteDesktopNoticeEndsWithPicture(noticeCode)
-        if (hasRenderedVideo && fallbackBitmap === jpeg && !ends) return this
+        val ends = remoteDesktopNoticeEndsWithPicture(noticeCode) || noticeCode == "no_active_display"
+        if (hasRenderedVideo && fallbackBitmap === jpeg && !ends && hostWait.display == null) return this
         return copy(
             hasRenderedVideo = true,
+            hostWait = if (hostWait.display == null) hostWait else hostWait.copy(display = null),
             wakeRequested = false,
             fallbackBitmap = jpeg,
             noticeCode = noticeCode.takeUnless { ends },
@@ -117,13 +138,19 @@ internal data class RemoteDesktopSessionUiState(
     }
 
     /** With what the computer says now, or without what it says is over. */
-    fun withNotice(code: String, effect: RemoteDesktopNoticeEffect, hostName: String): RemoteDesktopSessionUiState =
-        when (effect) {
+    fun withNotice(code: String, effect: RemoteDesktopNoticeEffect, hostName: String): RemoteDesktopSessionUiState {
+        val wait = hostWait.after(code)
+        val next = if (wait == hostWait) this else copy(
+            hostWait = wait,
+            wakeRequested = wakeRequested && wait.display == "display_asleep",
+        )
+        return when (effect) {
             RemoteDesktopNoticeEffect.SHOW, RemoteDesktopNoticeEffect.SHOW_BRIEFLY ->
-                copy(noticeCode = code, noticeMessage = localizedNoticeMessage(code, hostName))
-            RemoteDesktopNoticeEffect.CLEAR -> copy(noticeCode = null, noticeMessage = null, wakeRequested = false)
-            RemoteDesktopNoticeEffect.KEEP -> this
+                next.copy(noticeCode = code, noticeMessage = localizedNoticeMessage(code, hostName))
+            RemoteDesktopNoticeEffect.CLEAR -> next.copy(noticeCode = null, noticeMessage = null)
+            RemoteDesktopNoticeEffect.KEEP -> next
         }
+    }
 
     val displayRttMs: Double?
         get() = e2eRttMs ?: sessionStats?.rttMs?.takeIf { it.isFinite() && it > 0.0 }
@@ -161,6 +188,16 @@ internal data class RemoteDesktopSessionUiState(
     val hasCurrentPicture: Boolean
         get() = hasRenderedVideo && !reconnecting
 
+    /** Manual recovery stays available while the host has suspended automatic recovery. */
+    val waitingForPicture: Boolean
+        get() = phase is Phase.Live && !hasCurrentPicture
+
+    val canRequestPicture: Boolean
+        get() = phase is Phase.Live && (hasCurrentPicture || !hostWait.active)
+
+    val needsFirstFrame: Boolean
+        get() = waitingForPicture && canRequestPicture
+
     private val controlsSession: Boolean
         get() = viewerId != null && phase is Phase.Live && mode == RemoteDesktopMode.CONTROL
 
@@ -169,7 +206,7 @@ internal data class RemoteDesktopSessionUiState(
         get() = controlsSession && hasCurrentPicture
 
     fun canWake(localTouchLocked: Boolean): Boolean =
-        controlsSession && !localTouchLocked && !hasCurrentPicture && noticeCode == "display_asleep" && !wakeRequested
+        controlsSession && !localTouchLocked && waitingForPicture && hostWait.display == "display_asleep" && !wakeRequested
 
     val takesClicks: Boolean
         get() = REMOTE_DESKTOP_CLICKS_CAPABILITY in capabilities

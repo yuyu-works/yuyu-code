@@ -315,6 +315,109 @@ class RemoteDesktopPictureTest {
     }
 
     @Test
+    fun `dismissed waits still allow waking and restart keyframes and timeout on recovery`() = runTest {
+        for ((code, recovery) in listOf(
+            "display_asleep" to "display_ready",
+            "screen_locked" to "screen_unlocked",
+            "no_active_display" to "same",
+            "no_active_display" to "different",
+        )) {
+            val h = createHarness()
+            try {
+                val controller = h.controller
+                controller.start()
+                runCurrent()
+                val session = requireNotNull(h.transport).openedSessions.single()
+                bringToLive(session, RemoteDesktopRouteKind.LAN_DIRECT)
+                fun requests() = session.sentMessages.count { it === RemoteDesktopViewerToHostControl.VideoRequestKeyframe }
+                notify(h, code)
+                advanceTimeBy(2_000)
+                controller.dismissNotice()
+                assertNull(controller.uiState.value.noticeMessage)
+                assertTrue(controller.uiState.value.waitingForPicture)
+                assertFalse(controller.uiState.value.canControl)
+                if (code == "display_asleep") {
+                    controller.wakeDisplay(localTouchLocked = false)
+                    assertEquals(listOf(RemoteDesktopInputEvent.Key("ShiftLeft")), session.inputs())
+                }
+                advanceTimeBy(16_000)
+                runCurrent()
+                assertEquals(0, requests(), recovery)
+                assertFalse(session.isClosed)
+                if (code == "no_active_display") {
+                    val index = if (recovery == "same") 0 else 1
+                    val display = sampleSessionReady().displays.single().copy(index = index)
+                    session.emit(RemoteDesktopBinaryInbound.Control(
+                        RemoteDesktopHostToViewerControl.DisplaysChanged(listOf(display), index),
+                    ))
+                    runCurrent()
+                } else {
+                    notify(h, recovery)
+                }
+                assertFalse(controller.uiState.value.canWake(false))
+                assertEquals(1, requests(), recovery)
+                advanceTimeBy(1_500)
+                runCurrent()
+                assertEquals(2, requests(), recovery)
+                advanceTimeBy(13_500)
+                runCurrent()
+                assertEquals(3, requests(), recovery)
+                assertEquals(
+                    RemoteDesktopSessionUiState.Phase.Failed(RemoteDesktopFailure.FirstFrameTimeout),
+                    controller.uiState.value.phase,
+                )
+            } finally {
+                h.tearDown()
+            }
+        }
+    }
+
+    @Test
+    fun `a rendered frame clears a missing display and manual retry works without an unlock event`() = runTest {
+        val h = createHarness()
+        try {
+            val controller = h.controller
+            controller.start()
+            runCurrent()
+            val sessions = requireNotNull(h.transport).openedSessions
+            val session = sessions.single()
+            bringToLive(session, RemoteDesktopRouteKind.DIRECT)
+            notify(h, "no_active_display")
+            render(session)
+            assertNull(controller.uiState.value.noticeMessage)
+            assertTrue(controller.uiState.value.canControl)
+            controller.selectDisplay(1)
+            notify(h, "screen_locked")
+            advanceTimeBy(2_000)
+            controller.dismissNotice()
+            notify(h, "encoder_fallback")
+            advanceTimeBy(16_000)
+            runCurrent()
+            assertTrue(controller.uiState.value.waitingForPicture)
+            controller.reconnect()
+            runCurrent()
+            assertEquals(2, sessions.size)
+            val second = sessions.last()
+            bringToLive(second, RemoteDesktopRouteKind.DIRECT)
+            notify(h, "display_asleep")
+            notify(h, "screen_locked")
+            notify(h, "display_ready")
+            assertFalse(controller.isFirstFrameWatchdogActive)
+            notify(h, "screen_unlocked")
+            assertTrue(controller.isFirstFrameWatchdogActive)
+            controller.closeAndRelease()
+            val sent = second.sentMessages.toList()
+            controller.reconnect()
+            advanceTimeBy(30_000)
+            runCurrent()
+            assertEquals(sent, second.sentMessages.toList())
+            assertEquals(2, sessions.size)
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    @Test
     fun `a viewer can take over but cannot wake a sleeping screen without control`() = runTest {
         val h = createHarness()
         try {
