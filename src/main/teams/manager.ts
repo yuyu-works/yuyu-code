@@ -369,7 +369,25 @@ export interface TeamManagerOptions {
   replayBatch?: number
 }
 
+// Compare only with verified chain membership, never with the first key we happen to have.
+function recoveryHistory(state: State, me: string, keys: Record<string, string> = {}) {
+  const since = state.members.get(me)?.epoch ?? 1
+  let before = false
+  for (let epoch = state.epoch; epoch >= 1; epoch--) {
+    if (keys[String(epoch)]) continue
+    if (epoch >= since) return 'missing'
+    before = true
+    break
+  }
+  return before ? 'before' : 'complete'
+}
+
+function uncertainWrite(error: TeamHttpError) {
+  return !error.fromServer || error.status >= 500 || error.status === 408
+}
+
 interface RecoveryDraft {
+  pending?: string
   started?: SyncScope
   completed?: string
   kind: 3 | 4
@@ -876,6 +894,7 @@ export class TeamManager {
   /** Ephemeral in-memory cache of one-time web invite links returned by `POST T/invites`. */
   private recentInviteLinks = new Map<string, string>()
   /** Ephemeral recovery code seeds kept strictly in memory until confirmed or cancelled. */
+  private pendingProjects = new Map<string, string>()
   private recoveryDrafts = new Map<string, RecoveryDraft>()
   private queues = new Map<string, Promise<unknown>>()
   /** Checking a signature is slow, so a chain that grew only has its new commits checked. */
@@ -984,7 +1003,7 @@ export class TeamManager {
   private cleanupExpiredDrafts(): void {
     const cutoff = this.now() - DRAFT_TTL_MS
     for (const [token, draft] of this.recoveryDrafts.entries()) {
-      if (draft.createdAt < cutoff) {
+      if (!draft.pending && draft.createdAt <= cutoff) {
         draft.seed.fill(0)
         this.recoveryDrafts.delete(token)
       }
@@ -1025,6 +1044,25 @@ export class TeamManager {
       draft.seed.fill(0)
       this.recoveryDrafts.delete(draftToken)
     }
+  }
+
+  private checkedRecoveryDraft(
+    token: string,
+    kind: 3 | 4,
+    groups: ReadonlyArray<{ index: number; value: string }>,
+    purpose: string,
+  ): { ok: true; seed: Uint8Array; draft: RecoveryDraft } | TeamFailure {
+    this.cleanupExpiredDrafts()
+    const draft = this.recoveryDrafts.get(token)
+    if (!draft) return { ok: false, code: 'recovery_expired' }
+    if (
+      draft.started ||
+      draft.kind !== kind ||
+      (draft.pending && draft.pending !== purpose) ||
+      !verifyRecoveryGroups(draft.code, groups)
+    )
+      return { ok: false, code: 'invalid_code' }
+    return { ok: true, seed: Uint8Array.from(draft.seed), draft }
   }
 
   private consumeRecoveryDraft(
@@ -2766,6 +2804,7 @@ export class TeamManager {
         projectCount: projects.length,
         chainSeq: state.head?.[0] ?? 0,
         keyEpoch: state.epoch,
+        missingPreJoinKeys: recoveryHistory(state, myAccountHex, secrets?.teamKeys) === 'before',
         rekeyPending: Boolean(secrets?.recoveryRekeys) || teamRekeys.length > 0,
         rekeyPendingSince: teamRekeys[0] ? Date.parse(teamRekeys[0].createdAt) : null,
         restoreReplayMode: restoring,
@@ -4099,6 +4138,8 @@ export class TeamManager {
         }
       }),
       hasProjectRecovery: Boolean(kind4),
+      missingPreJoinKeys:
+        recoveryHistory(state, myAccountHex, secrets?.projectKeys[projectId]) === 'before',
       projectRecoveryCustodianId: custodianId,
       projectRecoveryCustodianName: custodianId ? (names.get(custodianId) ?? null) : null,
       chainSeq: state.head?.[0] ?? 0,
@@ -5781,52 +5822,135 @@ export class TeamManager {
     recoveryDraftToken: string
     confirmedGroups: Array<{ index: number; value: string }>
   }): Promise<TeamActionResult<void>> {
-    const team = await this.openToSign(params.teamId)
+    return this.replaceCode({ ...params, projectId: undefined })
+  }
+
+  private async replaceCode(params: {
+    teamId: string
+    projectId?: string
+    recoveryDraftToken: string
+    confirmedGroups: Array<{ index: number; value: string }>
+  }): Promise<TeamActionResult<void>> {
+    const { teamId, projectId, recoveryDraftToken: token, confirmedGroups } = params
+    const kind = projectId ? 4 : 3
+    let team = await this.openToSign(teamId, projectId)
     if (!team.ok) return team
-    const { ctx, http, secrets, localState } = team
-    const draft = this.consumeRecoveryDraft(params.recoveryDraftToken, 3, params.confirmedGroups)
-    if (!draft.ok) return draft
-    const teamState = this.replayTeamChain(ctx, params.teamId, localState.teamChain).state
-    const signing = toSigningDevice(secrets.device)
-    const newKind3 = recovery(draft.seed, 3)
+    const { ctx } = team
+    const purpose = JSON.stringify([ctx.storageKey, ctx.accountId, teamId, projectId])
+    const checked = this.checkedRecoveryDraft(token, kind, confirmedGroups, purpose)
+    if (!checked.ok) return checked
+    const { seed, draft } = checked
+    const next = recovery(seed, kind)
+    const id = deviceID(next)
+    const done = () => {
+      this.cancelRecoveryDraft(token)
+      return { ok: true as const, data: undefined }
+    }
+    const unknown = { ok: false as const, code: 'recovery_unknown' as const }
+    const stateOf = (local: StoredTeamState) => {
+      const replay = this.replayTeamChain(ctx, teamId, local.teamChain)
+      const state = projectId
+        ? this.replayProjectChain(
+            ctx,
+            teamId,
+            projectId,
+            local.projectChains[projectId] ?? [],
+            replay,
+          ).state
+        : replay.state
+      return { state, teamState: replay.state }
+    }
+    const current = (state: State) => {
+      const d = state.devices.get(bytesToHex(id))
+      return d?.kind === kind && !d.revoked
+    }
+    // A retry can sign only after a fresh read. A cached view cannot rule out acceptance.
+    const refresh = async () => {
+      const synced = await this.syncTeam(ctx.instanceId, teamId)
+      if (!synced.ok || synced.data.summary.myAccountId !== ctx.accountId) return null
+      const fresh = await this.openToSign(teamId, projectId)
+      if (
+        !fresh.ok ||
+        fresh.ctx.accountId !== ctx.accountId ||
+        fresh.ctx.storageKey !== ctx.storageKey
+      )
+        return null
+      if (current(stateOf(fresh.localState).state)) return 'accepted'
+      return synced.data.summary.connection === 'online' ? fresh : null
+    }
     try {
-      const built = await buildTeamRotateRecoveryCodeCommit({
-        state: teamState,
-        signer: signing,
-        newRecoverySeed: draft.seed,
-      })
-      const backfill = await buildBackfillEnvelopesForDevice(
-        teamState,
-        bytesToUuid(deviceID(newKind3)),
-        newKind3.kem,
-        secrets.teamKeys,
-        1,
-      )
-      const res = await http.appendTeamChain(params.teamId, {
-        commit: encodeEnvelopeJson(built),
-        envelopes: envelopeMapToWire(built.envelopes),
-        backfillEnvelopes: backfill,
-      })
-      if (!res.ok) return mapHttpError(res)
-      secrets.teamKeys[String(built.nextState.epoch)] = toBase64(built.epochKey)
-      await writeTeamSecrets(
-        this.options.userDataPath,
-        ctx.storageKey,
-        ctx.accountId,
-        params.teamId,
-        this.options.cipher,
-        secrets,
-      )
-      await this.syncTeam(ctx.instanceId, params.teamId)
-      return { ok: true, data: undefined }
+      if (draft.pending) {
+        const fresh = await refresh()
+        if (!fresh) return unknown
+        if (fresh === 'accepted') return done()
+        team = fresh
+        draft.pending = undefined
+        draft.createdAt = this.now()
+      }
+      const { http, secrets, localState } = team
+      const { state, teamState } = stateOf(localState)
+      if (current(state)) return done()
+      const keys = projectId ? (secrets.projectKeys[projectId] ??= {}) : secrets.teamKeys
+      if (recoveryHistory(state, bytesToHex(uuidToBytes(ctx.accountId)), keys) === 'missing')
+        return { ok: false, code: 'recovery_missing_keys' }
+      const signer = toSigningDevice(secrets.device)
+      try {
+        const built = projectId
+          ? await buildProjectRecoveryAddOrRotateCommit({
+              projectState: state,
+              teamState,
+              signer,
+              custodianAccountId: ctx.accountId,
+              newProjectRecoverySeed: seed,
+            })
+          : await buildTeamRotateRecoveryCodeCommit({ state, signer, newRecoverySeed: seed })
+        const request = {
+          commit: encodeEnvelopeJson(built),
+          envelopes: envelopeMapToWire(built.envelopes),
+          backfillEnvelopes: await buildBackfillEnvelopesForDevice(
+            state,
+            bytesToUuid(id),
+            next.kem,
+            keys,
+            1,
+          ),
+        }
+        if (this.recoveryDrafts.get(token) !== draft) return { ok: false, code: 'recovery_expired' }
+        draft.pending = purpose
+        const res = projectId
+          ? await http.appendProjectChain(teamId, projectId, request)
+          : await http.appendTeamChain(teamId, request)
+        if (!res.ok) {
+          if (uncertainWrite(res)) {
+            const fresh = await refresh()
+            if (!fresh) return unknown
+            if (fresh === 'accepted') return done()
+          }
+          draft.pending = undefined
+          return mapHttpError(res)
+        }
+        this.cancelRecoveryDraft(token)
+        keys[String(built.nextState.epoch)] = toBase64(built.epochKey)
+        await writeTeamSecrets(
+          this.options.userDataPath,
+          ctx.storageKey,
+          ctx.accountId,
+          teamId,
+          this.options.cipher,
+          secrets,
+        )
+        await this.syncTeam(ctx.instanceId, teamId)
+        return { ok: true, data: undefined }
+      } finally {
+        signer.seed.fill(0)
+        signer.secret.fill(0)
+      }
     } catch (err) {
-      return mapProtocolError(err)
+      return draft.pending && this.recoveryDrafts.has(token) ? unknown : mapProtocolError(err)
     } finally {
-      draft.seed.fill(0)
-      signing.seed.fill(0)
-      signing.secret.fill(0)
-      newKind3.signSeed.fill(0)
-      newKind3.secret.fill(0)
+      seed.fill(0)
+      next.signSeed.fill(0)
+      next.secret.fill(0)
     }
   }
 
@@ -5962,7 +6086,13 @@ export class TeamManager {
     const team = await this.openToSign(params.teamId)
     if (!team.ok) return team
     const { ctx, http, secrets, localState } = team
-    const draft = this.consumeRecoveryDraft(params.recoveryDraftToken, 3, params.confirmedGroups)
+    const purpose = JSON.stringify(['transfer', ctx.storageKey, ctx.accountId, params.teamId])
+    const draft = this.checkedRecoveryDraft(
+      params.recoveryDraftToken,
+      3,
+      params.confirmedGroups,
+      purpose,
+    )
     if (!draft.ok) return draft
     const teamState = this.replayTeamChain(ctx, params.teamId, localState.teamChain).state
     const oldKind3 = [...teamState.devices.entries()].find(([, d]) => d.kind === 3 && !d.revoked)
@@ -5983,7 +6113,8 @@ export class TeamManager {
         acceptDevice: signing,
         issuedTeamHead: teamState.head,
       })
-      const postRes = await http.postTransferAccept(params.teamId, {
+      draft.draft.pending = purpose
+      let postRes = await http.postTransferAccept(params.teamId, {
         acceptDeviceId: secrets.device.deviceId,
         oldRecoveryDeviceId: oldKind3Uuid,
         newSignPk: toBase64(newKind3.sign),
@@ -5991,7 +6122,23 @@ export class TeamManager {
         issuedTeamHead: { seq: teamState.head[0], hash: toBase64(teamState.head[1]) },
         signature: toBase64(signed.signature),
       })
-      if (!postRes.ok) return mapHttpError(postRes)
+      if (!postRes.ok && uncertainWrite(postRes)) {
+        const list = await http.listTransferAccepts(params.teamId)
+        const saved =
+          list.ok &&
+          list.data.accepts.find(
+            (a) =>
+              a.accountId === ctx.accountId &&
+              a.acceptDeviceId === secrets.device.deviceId &&
+              a.signature === toBase64(signed.signature),
+          )
+        if (saved) postRes = { ok: true, status: 200, data: saved }
+      }
+      if (!postRes.ok) {
+        if (!uncertainWrite(postRes)) draft.draft.pending = undefined
+        return mapHttpError(postRes)
+      }
+      this.cancelRecoveryDraft(params.recoveryDraftToken)
 
       // Retain ONLY the public keys of the new kind-3 recovery identity (seed is immediately zeroed!).
       secrets.pendingTransferAccept = {
@@ -6314,21 +6461,54 @@ export class TeamManager {
   async createProject(input: CreateProjectInput): Promise<TeamActionResult<{ projectId: string }>> {
     const name = input.name.trim()
     if (!name || name.length > 128) return { ok: false, code: 'validation' }
-    const team = await this.openToSign(input.teamId)
+    let team = await this.openToSign(input.teamId)
     if (!team.ok) return team
-    const { ctx, http, secrets, localState } = team
-
+    const { ctx } = team
+    const token = input.enableProjectRecovery ? input.recoveryDraftToken : undefined
+    // Reuse the ID only for a retry of the same form on this account and server.
+    const form = JSON.stringify([
+      'project',
+      ctx.storageKey,
+      ctx.accountId,
+      input.teamId,
+      token ?? [name, input.description],
+    ])
+    const previous = this.pendingProjects.get(form)
+    if (previous) {
+      const synced = await this.syncTeam(ctx.instanceId, input.teamId)
+      if (!synced.ok) return synced
+      if (synced.data.summary.myAccountId !== ctx.accountId)
+        return { ok: false, code: 'unauthorized' }
+      if (synced.data.projects.some((p) => p.projectId === previous)) {
+        this.pendingProjects.delete(form)
+        if (token) this.cancelRecoveryDraft(token)
+        return { ok: true, data: { projectId: previous } }
+      }
+      if (synced.data.summary.connection !== 'online') return { ok: false, code: 'network' }
+      team = await this.openToSign(input.teamId)
+      if (!team.ok) return team
+      if (team.ctx.storageKey !== ctx.storageKey || team.ctx.accountId !== ctx.accountId)
+        return { ok: false, code: 'unauthorized' }
+    }
+    const { http, secrets, localState } = team
+    let projectDraft: RecoveryDraft | undefined
     let projectRecoverySeed: Uint8Array | undefined
     if (input.enableProjectRecovery) {
       if (!input.recoveryDraftToken || !input.confirmedGroups) {
         return { ok: false, code: 'invalid_code' }
       }
-      const consumed = this.consumeRecoveryDraft(input.recoveryDraftToken, 4, input.confirmedGroups)
+      const consumed = this.checkedRecoveryDraft(
+        input.recoveryDraftToken,
+        4,
+        input.confirmedGroups,
+        form,
+      )
       if (!consumed.ok) return consumed
       projectRecoverySeed = consumed.seed
+      projectDraft = consumed.draft
     }
 
-    const projectId = generateUuidV4()
+    const projectId = previous ?? generateUuidV4()
     const teamState = this.replayTeamChain(ctx, input.teamId, localState.teamChain).state
     const signing = toSigningDevice(secrets.device)
     try {
@@ -6340,6 +6520,8 @@ export class TeamManager {
         metadataPayload: encodeProjectMetadata({ name, description: input.description }),
         projectRecoverySeed,
       })
+      if (projectDraft) projectDraft.pending = form
+      this.pendingProjects.set(form, projectId)
       const res = await http.createProject(input.teamId, {
         id: projectId,
         header: toBase64(built.metadataObject.header),
@@ -6349,7 +6531,15 @@ export class TeamManager {
         projectEnvelopes: envelopeMapToWire(built.envelopes),
         publishCommit: encodeEnvelopeJson(built.metadataCommit),
       })
-      if (!res.ok) return mapQuotaError(res, 'project_limit')
+      if (!res.ok) {
+        if (!uncertainWrite(res) && res.errorCode !== 'team_conflict') {
+          this.pendingProjects.delete(form)
+          if (projectDraft) projectDraft.pending = undefined
+        }
+        return mapQuotaError(res, 'project_limit')
+      }
+      this.pendingProjects.delete(form)
+      if (token) this.cancelRecoveryDraft(token)
 
       secrets.projectKeys[projectId] = { '1': toBase64(built.epochKey) }
       await writeTeamSecrets(
@@ -6490,66 +6680,7 @@ export class TeamManager {
     recoveryDraftToken: string
     confirmedGroups: Array<{ index: number; value: string }>
   }): Promise<TeamActionResult<void>> {
-    const team = await this.openToSign(params.teamId, params.projectId)
-    if (!team.ok) return team
-    const { ctx, http, secrets, localState } = team
-    const draft = this.consumeRecoveryDraft(params.recoveryDraftToken, 4, params.confirmedGroups)
-    if (!draft.ok) return draft
-    const teamReplay = this.replayTeamChain(ctx, params.teamId, localState.teamChain)
-    const projState = this.replayProjectChain(
-      ctx,
-      params.teamId,
-      params.projectId,
-      localState.projectChains[params.projectId] ?? [],
-      teamReplay,
-    ).state
-
-    const signing = toSigningDevice(secrets.device)
-    const newKind4 = recovery(draft.seed, 4)
-    try {
-      const built = await buildProjectRecoveryAddOrRotateCommit({
-        projectState: projState,
-        teamState: teamReplay.state,
-        signer: signing,
-        custodianAccountId: ctx.accountId,
-        newProjectRecoverySeed: draft.seed,
-      })
-      const backfill = await buildBackfillEnvelopesForDevice(
-        projState,
-        bytesToUuid(deviceID(newKind4)),
-        newKind4.kem,
-        secrets.projectKeys[params.projectId] ?? {},
-        1,
-      )
-      const res = await http.appendProjectChain(params.teamId, params.projectId, {
-        commit: encodeEnvelopeJson(built),
-        envelopes: envelopeMapToWire(built.envelopes),
-        backfillEnvelopes: backfill,
-      })
-      if (!res.ok) return mapHttpError(res)
-      secrets.projectKeys[params.projectId] = {
-        ...(secrets.projectKeys[params.projectId] ?? {}),
-        [String(built.nextState.epoch)]: toBase64(built.epochKey),
-      }
-      await writeTeamSecrets(
-        this.options.userDataPath,
-        ctx.storageKey,
-        ctx.accountId,
-        params.teamId,
-        this.options.cipher,
-        secrets,
-      )
-      await this.syncTeam(ctx.instanceId, params.teamId)
-      return { ok: true, data: undefined }
-    } catch (err) {
-      return mapProtocolError(err)
-    } finally {
-      draft.seed.fill(0)
-      signing.seed.fill(0)
-      signing.secret.fill(0)
-      newKind4.signSeed.fill(0)
-      newKind4.secret.fill(0)
-    }
+    return this.replaceCode(params)
   }
 
   /** Refresh a competing publication before the user retries. Never sign over an unseen edit. */
@@ -7429,6 +7560,7 @@ export class TeamManager {
       draft.seed.fill(0)
     }
     this.restoreRetryAt.clear()
+    this.pendingProjects.clear()
     this.recoveryDrafts.clear()
     this.passed.clear()
   }

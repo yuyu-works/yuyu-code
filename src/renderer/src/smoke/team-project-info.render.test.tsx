@@ -24,7 +24,12 @@ afterEach(() => {
   Object.defineProperty(window, 'kettu', { configurable: true, value: kettu })
 })
 
-async function openPage(teams: Partial<TeamsApi>, scope?: string | null, role = 'lead') {
+async function openPage(
+  teams: Partial<TeamsApi>,
+  scope?: string | null,
+  role = 'lead',
+  missingPreJoinKeys = false,
+) {
   await applyLanguage('en')
   seedStores()
   Object.defineProperty(window, 'kettu', { configurable: true, value: { ...kettu, teams } })
@@ -41,7 +46,9 @@ async function openPage(teams: Partial<TeamsApi>, scope?: string | null, role = 
       lockState,
     },
     members: [],
-    projects: [{ ...info, myRole: role, lockState, members: [], writesPaused: false }],
+    projects: [
+      { ...info, missingPreJoinKeys, myRole: role, lockState, members: [], writesPaused: false },
+    ],
     resources: [
       {
         resourceId: 'guide',
@@ -72,6 +79,29 @@ async function openPage(teams: Partial<TeamsApi>, scope?: string | null, role = 
     </TooltipProvider>,
   )
 }
+
+it.each([true, false])(
+  'explains which earlier project content the new code can open (joined later: %s)',
+  async (missing) => {
+    const { getByText, queryByText } = await openPage(
+      {
+        prepareRecoveryCode: vi.fn().mockResolvedValue({
+          ok: true,
+          data: { code: 'sample', draftToken: 'token', verifyGroups: [], fingerprint: 'sample' },
+        }),
+      },
+      undefined,
+      'lead',
+      missing,
+    )
+    fireEvent.click(getByText('Rotate project recovery code'))
+    await settle()
+    expect(getByText('sample')).toBeTruthy()
+    expect(!!queryByText(/This computer has no keys for content from before you joined/)).toBe(
+      missing,
+    )
+  },
+)
 
 it('lets a project lead republish the displayed name and description unchanged', async () => {
   const updateProjectMetadata = vi.fn(async () => ({ ok: true as const, data: undefined }))

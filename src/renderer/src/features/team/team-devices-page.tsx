@@ -678,6 +678,11 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
 
             {rotateYtrkDraft && (
               <>
+                {detail.summary.missingPreJoinKeys && (
+                  <p className="px-4 py-2 text-small text-warning">
+                    {t('teamWorkspace.errors.recoveryBeforeJoining')}
+                  </p>
+                )}
                 <RecoveryCodeConfirmPanel
                   inCard
                   prepared={rotateYtrkDraft}
@@ -701,7 +706,8 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                     size="sm"
                     disabled={
                       !recoveryAnswersMatch(rotateYtrkDraft, rotateYtrkAnswers) ||
-                      blocked ||
+                      busy !== null ||
+                      detail.summary.connection === 'signed-out' ||
                       isLocked
                     }
                     onClick={() =>
