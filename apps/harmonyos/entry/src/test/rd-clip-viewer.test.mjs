@@ -1,0 +1,504 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import { setImmediate } from 'node:timers/promises';
+import {
+  ClientDataLane, DATA_LANE_FEATURE, REMOTE_DESKTOP_REPLACES, RemoteDesktopControlDecoder,
+  StreamMux, encodeRemoteDesktopControlMessage, encodeRemoteDesktopVideoFrame,
+} from '@yuyu/kit';
+import {
+  CANCEL, CONTENT, OFFER, WANT, ClipDecoder, clipFrame,
+} from '../../../yuyu_kit/src/main/ets/remote-desktop/RemoteDesktopClip.ts';
+import { DesktopChoices, RemoteDesktopViewer } from '../main/ets/state/RemoteDesktopViewer.ts';
+
+const vectors = JSON.parse(readFileSync(
+  new URL('../../../../../src/shared/remote/rd-clip-vectors.json', import.meta.url), 'utf8'));
+const audio = JSON.parse(readFileSync(
+  new URL('../../../../../src/shared/remote/rd-audio-vectors.json', import.meta.url), 'utf8'));
+const soundPacket = Buffer.from(audio.cases.find(c => c.name === 'single').chunks[0], 'hex');
+const png = Uint8Array.from(Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'));
+const info = { kind: 'image', mime: 'image/png', width: 1, height: 1 };
+const offer = (id, bytes = png) =>
+  clipFrame(OFFER, id, bytes.length, new TextEncoder().encode(JSON.stringify(info)));
+const local = (change = 1, bytes = png) => ({
+  shareable: true, text: '', change,
+  image: async current => current() ? { bytes, mime: 'image/png', width: 1, height: 1 } : undefined,
+});
+const move = { kind: 'mouseMove', x: 0.3, y: 0.5 };
+const click = { kind: 'mouseButton', button: 'left', action: 'click' };
+const key = { kind: 'key', code: 'Enter', action: 'press' };
+const typing = { kind: 'text', text: 'here' };
+const pair = ['rd/control', 'rd/video'];
+const tick = async (t, ms) => { t.mock.timers.tick(ms); await setImmediate(); };
+const clock = t => t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 10000 });
+
+// Inject the wire at dial time. Record control and binary messages in a single
+// timeline so the host's target marker must precede the offer, even on a fast link.
+async function desktop(t, {
+  capabilities = ['clipboard.image'], clipboard = true, mode = 'control', early = false,
+  refuse = false, hold, choices = new DesktopChoices(), route = 'direct', retry = false,
+} = {}) {
+  const f = { opens: [], log: [], pictures: [], images: [], texts: [], notices: [], debt: 0 };
+  const control = new RemoteDesktopControlDecoder();
+  const clip = new ClipDecoder();
+  const held = [];
+  const phone = new StreamMux({
+    role: 'initiator', transport: { async send(frame) { host.receive(frame); } },
+  });
+  const host = new StreamMux({
+    role: 'responder',
+    transport: {
+      async send(frame) {
+        if (frame.value?.type === 'lane.ack' && hold && f.opens.at(-1).target.channel === hold) held.push(frame);
+        else if (f.delayImage && frame.kind === 'bytes' && frame.stream === f.clip.id) held.push(frame);
+        else phone.receive(frame);
+      },
+    },
+    onIncoming({ open, accept, reject }) {
+      f.opens.push(open);
+      switch (open.target.channel) {
+        case 'rd/control':
+          f.id = open.meta.viewerId;
+          f.control = accept();
+          f.control.onData(chunk => {
+            f.log.push(...control.push(chunk).messages);
+            f.control.consume(chunk.length);
+          });
+          if (early) void f.ready();
+          break;
+        case 'rd/video': f.video = accept(); break;
+        case 'rd/audio': f.sound = accept(); break;
+        case 'rd/clip':
+          if (refuse) return reject({ code: 'unsupported', message: 'Unavailable' });
+          f.clip = accept(32768);
+          f.clip.onData(chunk => {
+            f.log.push(...clip.push(chunk));
+            if (f.blockCredit) f.debt += chunk.length;
+            else f.clip.consume(chunk.length);
+          });
+          break;
+      }
+    },
+  });
+  f.viewer = new RemoteDesktopViewer({
+    update(state) { f.state = state; },
+    video(frame) { f.pictures.push(frame.seq); },
+    resetDisplay(presented) { f.presented = presented; },
+    nowMs: () => Date.now(), depth: () => 0, cursor() {},
+    clipboardNotice(code) { f.notices.push(code); },
+    async writeClipboard(text) { f.texts.push(text); },
+    async writeImage(bytes, current) {
+      if (f.writing) await f.writing;
+      if (!current()) return;
+      f.images.push(bytes);
+      return 900 + f.images.length;
+    },
+    audio: {
+      supported: () => true, load: () => true, save() {}, notice(code) { f.notices.push(code); },
+      create: () => ({ start() {}, async pause() {}, close() {}, packet(packet) { f.heard = packet.seq; } }),
+    },
+  });
+  t.after(() => { f.viewer.close('paused'); phone.close(); host.close(); });
+  f.channels = () => f.opens.map(open => open.target.channel);
+  f.frames = kind => f.log.filter(m => m.kind === kind);
+  f.messages = type => f.log.filter(m => m.type === type);
+  f.release = async () => {
+    assert.ok(held.length);
+    for (const frame of held.splice(0)) phone.receive(frame);
+    await setImmediate();
+  };
+  f.send = async message => {
+    await f.control.write(encodeRemoteDesktopControlMessage({ viewerId: f.id, ...message }));
+    await setImmediate();
+  };
+  f.ready = changes => f.send({
+    type: 'session.ready', mode, activeDisplayIndex: 0, clipboard, capabilities, ...changes,
+  });
+  f.receipt = (id, status = 'pasted') => f.send({ type: 'clipboard.image', id, status });
+  f.draw = async (size = 1) => {
+    const seq = f.pictures.length + 1;
+    await f.video.write(encodeRemoteDesktopVideoFrame({
+      seq, displayIndex: 0, kind: 'jpeg', width: 320, height: 240, timestampUs: seq * 1000,
+      cursorIncluded: false, hardwareEncoded: false, payload: new Uint8Array(size),
+    }));
+    assert.equal(f.pictures.at(-1), seq);
+    f.presented?.();
+    f.presented = undefined;
+    await setImmediate();
+    assert.equal(f.state.phase, 'live');
+  };
+  f.paste = async (copy = local(), platform = 'darwin') => {
+    f.viewer.paste(platform, async () => copy);
+    await setImmediate();
+  };
+  f.write = async (...frames) => {
+    for (const frame of frames) await f.clip.write(frame);
+    await setImmediate();
+  };
+  const dial = t.mock.method(ClientDataLane, 'dial', async (options, request) => {
+    options.onStage(route);
+    if (route === 'rdRelay') phone.nodeViewerId = request.freshId();
+    await request.attach(phone);
+    return phone;
+  });
+  await f.viewer.start({
+    link: {
+      hostId: 'host', route: 'direct', features: [DATA_LANE_FEATURE, REMOTE_DESKTOP_REPLACES],
+      async request(method) {
+        assert.equal(method, 'remoteDesktop.status');
+        return { supported: true, installed: true, enabled: true, permissionsReady: true };
+      },
+    },
+    options: { host: { id: 'host' } }, allowed: () => true, dispose() {},
+  }, choices, retry);
+  dial.mock.restore();
+  if (!early) await f.ready();
+  await f.draw();
+  assert.deepEqual(f.channels().slice(0, 2), pair);
+  if (route === 'rdRelay') assert.equal(f.id, phone.nodeViewerId);
+  for (const open of f.opens.filter(o => o.target.channel === 'rd/clip')) {
+    assert.deepEqual(open.target, { ...f.opens[0].target, channel: 'rd/clip' });
+    assert.deepEqual(open.meta, { viewerId: f.id, v: 1 });
+    assert.equal(open.initWindow, 32768);
+  }
+  return f;
+}
+
+test('old computers still get the same two streams and plain text pastes', async t => {
+  for (const capabilities of [null, [], ['clipboard'], ['audio.listen']]) {
+    const f = await desktop(t, { capabilities });
+    assert.deepEqual(f.channels(), capabilities?.includes('audio.listen') ? [...pair, 'rd/audio'] : pair);
+    await f.paste(local());
+    assert.deepEqual(f.messages('clipboard.target'), []);
+    await f.paste({ text: 'words', shareable: true });
+    assert.deepEqual(f.messages('clipboard').map(m => [m.text, m.paste]), [['words', true]]);
+    await f.send({ type: 'clipboard', id: 1, part: 0, parts: 1, text: 'copy' });
+    assert.deepEqual(f.texts, ['copy']);
+    f.viewer.close('paused');
+  }
+  for (const clipboard of [false, 'true']) {
+    const f = await desktop(t, { clipboard });
+    await f.paste();
+    assert.deepEqual(f.channels(), pair);
+    assert.deepEqual(f.messages('clipboard.target'), []);
+  }
+});
+
+test('video and ready can arrive in either order and neither optional stream waits for the other', async t => {
+  for (const hold of ['rd/audio', 'rd/clip']) {
+    const f = await desktop(t, { capabilities: ['audio.listen', 'clipboard.image'], early: hold === 'rd/clip', hold });
+    assert.deepEqual(f.channels().slice(2).sort(), ['rd/audio', 'rd/clip']);
+    if (hold === 'rd/audio') {
+      await f.write(offer(5));
+      assert.equal(f.frames(WANT)[0].id, 5);
+    } else {
+      await f.sound.write(soundPacket);
+      assert.equal(f.heard, 0);
+    }
+    await f.release();
+    await f.ready();
+    assert.equal(f.channels().filter(c => c === 'rd/clip').length, 1);
+    await f.control.end();
+    await setImmediate();
+    assert.equal(f.clip.closed, true);
+  }
+});
+
+test('refusing, corrupting or ending images leaves video, input, audio and text running', async t => {
+  const invalid = vectors.find(vector => vector.invalid);
+  for (const how of ['refuse', 'corrupt', 'end']) {
+    const f = await desktop(t, { refuse: how === 'refuse', capabilities: ['clipboard.image', 'audio.listen'] });
+    assert.equal(f.channels().filter(c => c === 'rd/clip').length, 1);
+    if (how !== 'refuse') {
+      const done = how === 'end' ? f.clip.end() : f.clip.write(Buffer.from(invalid.chunks[0], 'hex'));
+      await done.catch(error => assert.match(error.message, /Peer cancelled stream/));
+      await setImmediate();
+      assert.equal(f.clip.closed, true);
+    }
+    await f.draw();
+    f.viewer.input(move);
+    await f.paste({ text: 'still works', shareable: true });
+    assert.deepEqual(f.messages('input').at(-1).event, move);
+    assert.equal(f.messages('clipboard').at(-1).text, 'still works');
+    await f.sound.write(soundPacket);
+    assert.equal(f.heard, 0);
+    assert.equal(f.state.listening, true);
+    assert.deepEqual(f.images, []);
+    f.viewer.close('paused');
+  }
+});
+
+test('the target precedes the image, only its receipt confirms it, and a repeat uses the host shortcut', async t => {
+  clock(t);
+  const f = await desktop(t);
+  await f.paste();
+  const [image] = f.frames(OFFER);
+  const [target] = f.messages('clipboard.target');
+  assert.deepEqual(target, { type: 'clipboard.target', id: image.id });
+  assert.ok(f.log.indexOf(target) < f.log.indexOf(image));
+  assert.equal(image.value, png.length);
+  assert.equal(image.paste, true);
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(image.data)), info);
+  assert.deepEqual(f.frames(CONTENT), []);
+  await f.write(clipFrame(WANT, image.id));
+  await tick(t, 501);
+  assert.deepEqual(f.frames(CONTENT).map(part => [part.id, part.value, part.data]), [[image.id, 0, png]]);
+  assert.deepEqual(f.messages('input'), []);
+  await f.receipt(image.id + 1, 'stored');
+  assert.equal(f.state.imagePercent, 100);
+  assert.deepEqual(f.notices, []);
+  await f.receipt(image.id);
+  assert.equal(f.state.imagePercent, undefined);
+  await f.paste();
+  assert.equal(f.frames(OFFER).length, 1);
+  assert.deepEqual(f.messages('input').map(m => m.event), [
+    { kind: 'key', code: 'KeyV', action: 'press', modifiers: ['meta'] },
+  ]);
+  await f.paste(local(2));
+  assert.equal(f.frames(OFFER).length, 2);
+  assert.notEqual(f.frames(OFFER)[1].id, image.id);
+});
+
+test('text wins over images and the private share scope never reads image bytes', async t => {
+  const f = await desktop(t);
+  let reads = 0;
+  const copy = { ...local(), image: async () => { reads++; } };
+  await f.paste({ ...copy, text: 'words' });
+  await f.paste({ ...copy, shareable: false });
+  assert.deepEqual(f.messages('clipboard').map(m => m.text), ['words']);
+  assert.equal(reads, 0);
+  assert.deepEqual(f.messages('clipboard.target'), []);
+  assert.deepEqual(f.frames(OFFER), []);
+});
+
+test('a click, key or typed text during conversion disarms paste, motion alone does not', async t => {
+  for (const event of [move, click, key, typing]) {
+    const f = await desktop(t);
+    const gate = Promise.withResolvers();
+    const copy = local();
+    await f.paste({ ...copy, image: async current => { await gate.promise; return copy.image(current); } });
+    f.viewer.input(event);
+    await setImmediate();
+    assert.deepEqual(f.messages('input').at(-1).event, event);
+    gate.resolve();
+    await setImmediate();
+    const [image] = f.frames(OFFER);
+    assert.equal(image.paste, event === move);
+    f.viewer.close('paused');
+  }
+});
+
+test('video pacing and mux credit bound large pastes while all input continues', async t => {
+  clock(t);
+  const f = await desktop(t, { route: 'rdRelay' });
+  const bytes = new Uint8Array(50000);
+  bytes.set(png);
+  f.blockCredit = true;
+  await f.paste(local(4, bytes));
+  const [image] = f.frames(OFFER);
+  await f.write(clipFrame(WANT, image.id));
+  await tick(t, 100);
+  assert.deepEqual(f.frames(CONTENT), []);
+  await f.draw(19000);
+  await tick(t, 10);
+  assert.equal(f.frames(CONTENT).length, 1);
+  assert.ok(f.frames(CONTENT)[0].data.length <= 19000 * 3 / 7);
+  for (let i = 0; i < 8; i++) await tick(t, 310);
+  assert.equal(f.debt, 32768);
+  for (const event of [move, click, key, typing]) f.viewer.input(event);
+  await setImmediate();
+  assert.deepEqual(f.messages('input').map(m => m.event), [move, click, key, typing]);
+  f.blockCredit = false;
+  f.clip.consume(f.debt);
+  for (let i = 0; i < 6; i++) await tick(t, 10);
+  let offset = 0;
+  for (const part of f.frames(CONTENT)) {
+    assert.equal(part.id, image.id);
+    assert.equal(part.value, offset);
+    assert.ok(part.data.length <= 8192);
+    assert.deepEqual(part.data, bytes.subarray(offset, offset + part.data.length));
+    offset += part.data.length;
+  }
+  assert.equal(offset, bytes.length);
+  await f.receipt(image.id, 'stored');
+  await f.receipt(image.id, 'stored');
+  assert.deepEqual(f.notices, ['stored']);
+  assert.equal(f.state.imagePercent, undefined);
+});
+
+test('a received image goes straight to the clipboard, supersedes the prior one and never echoes', async t => {
+  const f = await desktop(t);
+  await f.write(offer(7), clipFrame(CONTENT, 7, 0, png.subarray(0, 2)), offer(8));
+  assert.deepEqual(f.frames(WANT).map(frame => frame.id), [7, 8]);
+  assert.deepEqual(f.frames(CANCEL).map(frame => frame.id), [7]);
+  await f.write(clipFrame(CONTENT, 7, 2, png.subarray(2)));
+  assert.deepEqual(f.images, []);
+  await f.write(clipFrame(CONTENT, 8, 0, png));
+  assert.deepEqual(f.images, [png]);
+  assert.deepEqual(f.notices, []);
+  await f.paste(local(901), 'win32');
+  assert.deepEqual(f.messages('input').map(m => m.event), [
+    { kind: 'key', code: 'KeyV', action: 'press', modifiers: ['ctrl'] },
+  ]);
+  assert.deepEqual(f.frames(OFFER), []);
+});
+
+test('progress starts at half a second, cancellation drops late bytes and permits another paste', async t => {
+  clock(t);
+  const f = await desktop(t);
+  const bytes = new Uint8Array(100);
+  bytes.set(png);
+  await f.write(offer(10, bytes), clipFrame(CONTENT, 10, 0, bytes.subarray(0, 37)));
+  await tick(t, 499);
+  assert.equal(f.state.imagePercent, undefined);
+  await tick(t, 1);
+  assert.equal(f.state.imagePercent, 37);
+  f.viewer.cancelImage();
+  await setImmediate();
+  assert.equal(f.state.imagePercent, undefined);
+  assert.deepEqual(f.frames(CANCEL).map(frame => frame.id), [10]);
+  await f.write(clipFrame(CONTENT, 10, 37, bytes.subarray(37)));
+  assert.deepEqual(f.images, []);
+  await f.paste();
+  const first = f.frames(OFFER)[0];
+  await tick(t, 500);
+  assert.equal(f.state.imagePercent, 0);
+  f.viewer.cancelImage();
+  await f.write(clipFrame(WANT, first.id));
+  await tick(t, 100);
+  assert.deepEqual(f.frames(CONTENT), []);
+  await f.receipt(first.id, 'stored');
+  assert.deepEqual(f.notices, []);
+  await f.paste();
+  const second = f.frames(OFFER)[1];
+  assert.notEqual(second.id, first.id);
+  await f.write(clipFrame(WANT, second.id));
+  await tick(t, 10);
+  assert.deepEqual(f.frames(CONTENT).map(frame => frame.id), [second.id]);
+});
+
+test('local and remote size warnings never share an oversized copy', async t => {
+  const f = await desktop(t);
+  await f.paste({ ...local(), image: async () => 'large' });
+  assert.deepEqual(f.notices, ['large']);
+  assert.deepEqual(f.frames(OFFER), []);
+  await f.send({ type: 'clipboard.image', status: 'large' });
+  assert.deepEqual(f.notices, ['large', 'large']);
+});
+
+test('two quick pastes of the same image result in a single transfer', async t => {
+  clock(t);
+  const f = await desktop(t);
+  const copy = local();
+  f.viewer.paste('darwin', async () => copy);
+  f.viewer.paste('darwin', async () => copy);
+  await setImmediate();
+  const offers = f.frames(OFFER);
+  assert.ok(offers.length);
+  for (const image of offers) await f.write(clipFrame(WANT, image.id));
+  await tick(t, 310);
+  assert.deepEqual(f.frames(CONTENT).map(part => part.id), [offers.at(-1).id]);
+  await f.receipt(offers.at(-1).id);
+  assert.deepEqual(f.messages('input'), []);
+});
+
+test('view-only sessions cannot exchange images in either direction', async t => {
+  const f = await desktop(t, { mode: 'view' });
+  await f.paste();
+  if (f.clip) await f.write(offer(9), clipFrame(CONTENT, 9, 0, png));
+  assert.deepEqual(f.frames(WANT), []);
+  assert.deepEqual(f.frames(OFFER), []);
+  assert.deepEqual(f.messages('clipboard.target'), []);
+  assert.deepEqual(f.images, []);
+});
+
+for (const change of ['lock', 'demotion', 'clipboard disabled']) {
+  test(`${change} invalidates partial images and outstanding reads, even after access returns`, async t => {
+    clock(t);
+    const f = await desktop(t);
+    const off = async () => {
+      if (change === 'lock') await f.send({ type: 'notice', code: 'screen_locked' });
+      else if (change === 'demotion') await f.send({ type: 'mode.changed', mode: 'view' });
+      else await f.ready({ clipboard: false });
+    };
+    const on = async () => {
+      if (change === 'lock') await f.send({ type: 'notice', code: 'screen_unlocked' });
+      else if (change === 'demotion') {
+        f.viewer.setMode('control');
+        await f.send({ type: 'mode.changed', mode: 'control' });
+      } else await f.ready();
+    };
+    await f.paste();
+    const [first] = f.frames(OFFER);
+    await f.write(clipFrame(WANT, first.id));
+    await off();
+    await f.paste(local(2));
+    if (!f.clip.closed) await f.write(offer(39), clipFrame(CONTENT, 39, 0, png));
+    await on();
+    await tick(t, 1000);
+    assert.deepEqual(f.frames(CONTENT), []);
+    assert.deepEqual(f.frames(WANT), []);
+    assert.equal(f.state.imagePercent, undefined);
+    assert.deepEqual(f.images, []);
+    const held = Promise.withResolvers();
+    f.viewer.paste('darwin', () => held.promise);
+    await off();
+    await on();
+    held.resolve(local(3));
+    await setImmediate();
+    assert.equal(f.frames(OFFER).length, 1);
+    if (f.clip.closed) return;
+    await f.write(offer(40), clipFrame(CONTENT, 40, 0, png.subarray(0, 2)));
+    assert.equal(f.frames(WANT).at(-1).id, 40);
+    await off();
+    await on();
+    if (!f.clip.closed) await f.write(clipFrame(CONTENT, 40, 2, png.subarray(2)));
+    assert.deepEqual(f.images, []);
+  });
+}
+
+test('a newer text cancels a pending image write before the phone clipboard is touched', async t => {
+  const f = await desktop(t);
+  const writing = Promise.withResolvers();
+  f.writing = writing.promise;
+  await f.write(offer(5), clipFrame(CONTENT, 5, 0, png));
+  await f.send({ type: 'clipboard', id: 5, part: 0, parts: 1, text: 'newest' });
+  writing.resolve();
+  await setImmediate();
+  assert.deepEqual(f.images, []);
+  assert.deepEqual(f.texts, ['newest']);
+});
+
+test('reconnection, a route change and background retirement drop old writes, frames and pending pastes', async t => {
+  const choices = new DesktopChoices();
+  const ids = new Set();
+  let old;
+  for (const route of ['direct', 'rdRelay', 'p2p']) {
+    const f = await desktop(t, { route, choices, retry: ids.size > 0 });
+    if (old) await old();
+    assert.deepEqual(f.channels(), [...pair, 'rd/clip']);
+    ids.add(f.id);
+    const writing = Promise.withResolvers();
+    f.writing = writing.promise;
+    await f.write(offer(8), clipFrame(CONTENT, 8, 0, png));
+    const pending = Promise.withResolvers();
+    f.viewer.paste('darwin', () => pending.promise);
+    f.delayImage = true;
+    await f.write(offer(9), clipFrame(CONTENT, 9, 0, png));
+    f.viewer.disconnected(route === 'rdRelay' ? 'background' : 'cut');
+    assert.ok(f.clip.closed);
+    old = async () => {
+      writing.resolve();
+      pending.resolve(local());
+      await f.release();
+      assert.equal(f.state.phase, 'stopped');
+      assert.equal(f.state.imagePercent, undefined);
+      assert.deepEqual(f.images, []);
+      assert.deepEqual(f.frames(OFFER), []);
+      assert.deepEqual(f.notices, []);
+    };
+  }
+  await old();
+  assert.equal(ids.size, 3);
+});

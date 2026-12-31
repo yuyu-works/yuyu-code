@@ -11,6 +11,8 @@ interface WaitingPaste {
   kind: 'paste';
   platform: string;
   held: Promise<DesktopPaste | undefined>;
+  target: number;
+  revision: number;
 }
 
 type WaitingInput = RemoteDesktopInputEvent | WaitingPaste;
@@ -30,7 +32,7 @@ export class RemoteDesktopPasteQueue {
     return MAX_WAITING - this.waiting.length - this.downs.size;
   }
 
-  paste(platform: string, share: boolean, read: DesktopPasteReader, failed: () => void): void {
+  paste(platform: string, share: boolean, read: DesktopPasteReader, failed: () => void, target = 0, revision = 0): void {
     if (this.room() < 1) return;
     const held = new Promise<DesktopPaste | undefined>(resolve => {
       const cancel = (): void => finish(undefined);
@@ -49,7 +51,7 @@ export class RemoteDesktopPasteQueue {
         fail();
       }
     });
-    this.waiting.push({ kind: 'paste', platform, held });
+    this.waiting.push({ kind: 'paste', platform, held, target, revision });
   }
 
   input(value: RemoteDesktopInputEvent): void {
