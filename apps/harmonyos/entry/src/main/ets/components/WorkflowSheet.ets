@@ -9,7 +9,6 @@ import {
 import type {
   StepPick,
   WorkflowEntry,
-  WorkflowPace,
   WorkflowStep,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
@@ -17,15 +16,12 @@ import { appStoreFallbackError } from '../state/LanguagePreferenceSync';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import {
-  paceLabel,
   workflowCopy,
 } from '../theme/WorkflowStrings';
 import { YuyuIcon } from './YuyuIcon';
 import { Scrim } from './Scrim';
 import { sessionStrings } from '../theme/SessionStrings';
 import { noStartableWorkflows } from '../yuyu/YuyuSessionText';
-
-const PACE_OPTIONS: WorkflowPace[] = ['quick', 'balanced', 'thorough'];
 
 @Component
 export struct WorkflowSheet {
@@ -194,11 +190,9 @@ export struct TaskStepsCard {
   @ObjectLink store: AppStore;
   @Prop hostId: string = '';
   @Prop workflow: WorkflowEntry;
-  @Prop pace: WorkflowPace = 'balanced';
   @Prop pins: Record<string, StepPick> = {};
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
-  onChangePace?: (pace: WorkflowPace) => void;
   onTapStep?: (step: WorkflowStep) => void;
   onClearWorkflow?: () => void;
 
@@ -255,12 +249,16 @@ export struct TaskStepsCard {
 
         if (this.onClearWorkflow !== undefined) {
           Stack({ alignContent: Alignment.Center }) {
-            YuyuIcon({ icon: 'close', iconSize: 14, tint: this.palette.ink3 });
+            YuyuIcon({ icon: 'close', iconSize: 14, tint: this.palette.ink3 })
+              .accessibilityLevel('no-hide-descendants');
           }
           .width(28)
           .height(28)
           .borderRadius(14)
           .backgroundColor(this.palette.subtle)
+          .responseRegion({ x: -10, y: -10, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(workflowCopy(this.lang).close)
           .onClick((): void => {
             if (this.onClearWorkflow !== undefined) this.onClearWorkflow();
           });
@@ -268,32 +266,6 @@ export struct TaskStepsCard {
       }
       .width('100%')
       .alignItems(VerticalAlign.Center);
-
-      // Pace segmented selector
-      Row({ space: 4 }) {
-        ForEach(
-          PACE_OPTIONS,
-          (p: WorkflowPace) => {
-            Text(paceLabel(p, this.lang))
-              .fontSize(12.5)
-              .fontWeight(this.pace === p ? 600 : 500)
-              .fontColor(this.pace === p ? this.palette.ink : this.palette.ink3)
-              .textAlign(TextAlign.Center)
-              .padding({ top: 6, bottom: 6 })
-              .borderRadius(8)
-              .backgroundColor(this.pace === p ? this.palette.card : Color.Transparent)
-              .layoutWeight(1)
-              .onClick((): void => {
-                if (this.onChangePace !== undefined) this.onChangePace(p);
-              });
-          },
-          (p: WorkflowPace): string => p,
-        );
-      }
-      .width('100%')
-      .padding(3)
-      .borderRadius(11)
-      .backgroundColor(this.palette.subtle);
 
       // Who does each step
       Column({ space: 6 }) {

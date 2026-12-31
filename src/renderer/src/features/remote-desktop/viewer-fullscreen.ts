@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
+import { useCallback, useEffect, useRef, useState, type FocusEvent, type RefObject } from 'react'
 
 /** The pointer rests this long on the handle first: it also passes there on its way to a menu bar. */
 const OPEN_AFTER_MS = 180
@@ -19,6 +19,7 @@ const keyboard = (): KeyboardLock | undefined =>
 export function useViewerFullscreen(pageRef: RefObject<HTMLElement | null>) {
   const [active, setActive] = useState(false)
   const [barShown, setBarShown] = useState(false)
+  const [barFocused, setBarFocused] = useState(false)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const showBar = useCallback((shown: boolean, afterMs: number) => {
@@ -32,12 +33,17 @@ export function useViewerFullscreen(pageRef: RefObject<HTMLElement | null>) {
         document.fullscreenElement !== null && document.fullscreenElement === pageRef.current
       setActive(now)
       if (now) {
+        setBarFocused(
+          !!document.activeElement?.matches(':focus-visible') &&
+            !!pageRef.current?.querySelector('header')?.contains(document.activeElement),
+        )
         setBarShown(true)
         showBar(false, SHOW_AT_START_MS)
         keyboard()
           ?.lock?.()
           .catch(() => {})
       } else {
+        setBarFocused(false)
         keyboard()?.unlock?.()
       }
     }
@@ -57,20 +63,35 @@ export function useViewerFullscreen(pageRef: RefObject<HTMLElement | null>) {
     }
   }, [pageRef])
 
+  const focus = {
+    onFocus: (event: FocusEvent<HTMLElement>) =>
+      setBarFocused(event.target.matches(':focus-visible')),
+    onBlur: (event: FocusEvent<HTMLElement>) => {
+      if (!event.currentTarget.contains(event.relatedTarget)) setBarFocused(false)
+    },
+  }
+
   return {
     available: typeof document !== 'undefined' && document.fullscreenEnabled,
     active,
-    barShown,
+    barShown: barShown || barFocused,
     toggle,
     /** For the handle at the top edge, which brings the bar out. */
     edge: {
+      ...focus,
       onPointerEnter: () => showBar(true, OPEN_AFTER_MS),
       onPointerLeave: () => showBar(false, HIDE_AFTER_MS),
-      onPointerDown: () => showBar(true, 0),
+      onPointerDown: () => {
+        setBarFocused(false)
+        showBar(true, 0)
+      },
     },
     /** For the bar, which stays while it is used. */
     bar: active
       ? {
+          ...focus,
+          // Clicking an already keyboard-focused control does not fire focus again.
+          onPointerDown: () => setBarFocused(false),
           onPointerEnter: () => showBar(true, 0),
           onPointerLeave: () => showBar(false, HIDE_AFTER_MS),
         }

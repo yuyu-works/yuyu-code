@@ -19,8 +19,9 @@ import * as subscriptions from '../../../entry/src/main/ets/state/UsageSubscript
 import * as subscriptionText from '../../../entry/src/main/ets/state/UsageSubscriptionText.ts';
 import { friendlyToastErrorWords } from '../../../entry/src/main/ets/state/ErrorWords.ts';
 import * as settingsModel from '../../../entry/src/main/ets/state/AgentSettingsModel.ts';
+import { parseHostModelProviders } from '../../../entry/src/main/ets/state/ProvidersProtocol.ts';
 import { parseHostSettings } from '../../../entry/src/main/ets/state/HostAdminProtocol.ts';
-import { harnessesToAddTo, parseRichAgentStatus, takesStartMode } from '../../../entry/src/main/ets/state/HostAgentsProtocol.ts';
+import { harnessesToAddTo, parseRichAgentStatus, startModeChoices, takesStartMode } from '../../../entry/src/main/ets/state/HostAgentsProtocol.ts';
 import { HostCallError } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
 import { yuyuAgentText } from '../../../entry/src/main/ets/yuyu/YuyuAgentText.ts';
@@ -40,7 +41,7 @@ const told = [];
 let menu;
 const parts = {
   formatAppActionFailure,
-  takesStartMode, friendlyToastErrorWords, ...kit, ...agentPlan, ...subscriptions, ...model, ...format, ...subscriptionText, ...settingsModel, codexSignInText, rpcFailureWords, yuyuAgentText,
+  startModeChoices, takesStartMode, friendlyToastErrorWords, ...kit, ...agentPlan, ...subscriptions, ...model, ...format, ...subscriptionText, ...settingsModel, codexSignInText, rpcFailureWords, yuyuAgentText,
   scaledFont: (size) => size, ATTACHMENT_COUNT: 0, LengthMetrics: { vp: (size) => size },
   AppStorage: { get() {}, setOrCreate: (_, toast) => told.push(toast.message) },
   setTimeout() {}, clearTimeout() {},
@@ -64,7 +65,6 @@ const { NewSessionPage } = load('pages/NewSessionPage.ets', {
   NewSessionProjectSheet: (props) => { projectsMenu = props; },
   ComposerMenuLayer: (props) => { composer = props; },
 });
-const { OverviewAlertStrip } = load('components/OverviewAlertStrip.ets', { ...parts, usageLimitsFullest: () => null });
 
 const CURL = ['/usr/bin/curl', '/bin/bash'];
 const BREW = '/opt/homebrew/bin/brew';
@@ -373,11 +373,14 @@ test('New session updates an agent that cannot start without it, and does not of
   assert.deepEqual(fallbackRows.map(({ id, installed }) => [id, installed]), [['Ready', true], ['Missing', false]]);
 });
 
-test('an agent that has to sign in again says so in New session and over Overview', async () => {
+test('New session offers sign-in only to agents that can sign in and start', async () => {
   const signedOut = { ...installed, signIn: 'required', account: null };
   const parsed = (statuses) => Object.entries(statuses)
     .map(([name, status]) => parseRichAgentStatus({ ...status, id: name, name }));
-  const agents = parsed({ Ready: installed, Out: signedOut, Old: { ...tooOld, signIn: 'required' } });
+  const agents = parsed({
+    Ready: installed, Out: signedOut, Old: { ...tooOld, signIn: 'required' },
+    Off: { ...signedOut, disabled: true }, 'Not added': { ...signedOut, registered: false },
+  });
   const asked = [];
   const [tiles, sheet] = [NewSessionAgentBlock, NewSessionAgentSheet].map((part) => open(part, {
     rows: buildAgentDisplayRows([], agents, [], '', 'en'), palette: {}, lang: 'en', store: {},
@@ -388,53 +391,38 @@ test('an agent that has to sign in again says so in New session and over Overvie
   // One that is too old to start has to be updated first.
   assert.match(textOn(sheet), /Old Update to cli\.update\.version Update/);
 
-  const quiet = { Off: { ...signedOut, disabled: true }, 'Not added': { ...signedOut, registered: false } };
-  const strip = open(OverviewAlertStrip, {
-    store: {
-      hosts: [{ id: 'mac' }], hostOnline: () => true, sessions: [], botSessions: [], tasks: [], routines: [],
-      usageLimits: { cards: [] }, hostUpdateTrackersByHost: {}, isOverviewAlertDismissed: () => false,
-      hostRichAgentsByHost: { mac: [...agents, ...parsed(quiet)] },
-    },
-    palette: {}, lang: 'en', onOpenHostAgents: (id) => asked.push(id),
+  assert.doesNotMatch(textOn(tiles), /Off Sign in required|Not added/);
+  assert.equal(controls(sheet).filter(c => c.label === 'Sign in').length, 1);
+  assert.deepEqual(asked, ['Out']);
+});
+
+// The surviving sign-in entry uses the provider bindings on the new-session screen.
+for (const [name, fields, expected] of [
+  ['a bound model provider', { hasUsableProvider: true }, false],
+  ['a disabled official source', { officialDisabled: true }, false],
+  ['only the official account', { officialDisabled: false }, true],
+  ['no usable bound provider', { officialDisabled: false, hasUsableProvider: false }, true],
+  ['an older computer without provider fields', {}, true],
+]) {
+  test('New session offers the right sign-in action with ' + name, () => {
+    const { officialDisabled: _, hasUsableProvider: __, ...older } = installed;
+    const agent = parseRichAgentStatus({ ...older, id: 'claude-code', name: 'Out', signIn: 'required', ...fields });
+    assert.equal(agent.officialDisabled, fields.officialDisabled);
+    assert.equal(agent.hasUsableProvider, fields.hasUsableProvider);
+    const providers = parseHostModelProviders([{
+      id: 'local', name: 'Example', endpoints: { anthropic: 'https://model.example.com' },
+      key: { set: true }, models: [{ id: 'alpha', name: 'Alpha', enabled: true }],
+    }]);
+    const bindings = fields.hasUsableProvider === undefined ? [] :
+      [{ providerId: fields.hasUsableProvider ? 'local' : 'removed' }];
+    const configs = Object.keys(fields).length === 0 ? {} :
+      { [agent.id]: { bindings, officialDisabled: agent.officialDisabled } };
+    const rows = buildAgentDisplayRows([], [agent], [], '', 'en', providers, configs);
+    assert.equal(rows[0].needsSignIn, expected);
+    const sheet = open(NewSessionAgentSheet, { rows, palette: {}, lang: 'en', store: {} });
+    assert.equal(controls(sheet).some(c => c.label === 'Sign in'), expected);
   });
-  assert.match(textOn(strip), /^(\S+ )?Out needs you to sign in again/);
-  await press(strip, 'Sign in');
-  assert.deepEqual(asked, ['Out', 'mac']);
-});
-
-/** What Overview says over a computer whose signed-out agent is reported with these fields. */
-function signInAlert(fields) {
-  const { officialDisabled: _, hasUsableProvider: __, ...older } = installed;
-  const agent = parseRichAgentStatus({ ...older, id: 'claude-code', name: 'Out', signIn: 'required', ...fields });
-  return textOn(open(OverviewAlertStrip, {
-    store: {
-      hosts: [{ id: 'mac' }], hostOnline: () => true, sessions: [], botSessions: [], tasks: [], routines: [],
-      usageLimits: { cards: [] }, hostUpdateTrackersByHost: {}, isOverviewAlertDismissed: () => false,
-      hostRichAgentsByHost: { mac: [agent] },
-    },
-    palette: {}, lang: 'en',
-  }));
 }
-
-test('Overview does not ask to sign in an agent with a usable model provider', () => {
-  assert.equal(signInAlert({ hasUsableProvider: true }), '');
-});
-
-test('Overview does not ask to sign in an agent whose official source is off', () => {
-  assert.equal(signInAlert({ officialDisabled: true }), '');
-});
-
-test('Overview asks to sign in a signed-out agent with only its official account', () => {
-  assert.match(signInAlert({ officialDisabled: false }), /Out needs you to sign in again/);
-});
-
-test('Overview asks to sign in a signed-out agent none of whose providers can be used', () => {
-  assert.match(signInAlert({ officialDisabled: false, hasUsableProvider: false }), /Out needs you to sign in again/);
-});
-
-test('Overview asks to sign in a signed-out agent on a computer that reports neither field', () => {
-  assert.match(signInAlert({}), /Out needs you to sign in again/);
-});
 
 test('a program path refill does not count as an edit until the user changes it', async () => {
   const status = { ...installed, program: 'tool', binaryOverride: '/cached/tool' };

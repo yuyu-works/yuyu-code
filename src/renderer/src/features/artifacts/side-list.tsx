@@ -124,8 +124,8 @@ export default function ArtifactsListPane({
   }, [])
 
   const written = useThreadsStore((s) => {
-    const state = sessionId ? s.replicas[sessionId]?.state : undefined
-    return state ? threadArtifacts(state) : NO_WRITTEN
+    const replica = sessionId ? s.replicas[sessionId] : undefined
+    return replica?.state ? threadArtifacts(replica.state, replica) : NO_WRITTEN
   })
   const writtenIds = useMemo(() => new Set(written.map((a) => a.artifactId)), [written])
   const context = useMemo(

@@ -6,6 +6,7 @@ import com.anzhiyu.yuyucode.kit.account.AccountHttpResponse
 import com.anzhiyu.yuyucode.kit.account.YuyuAccount
 import com.anzhiyu.yuyucode.kit.teamcrypto.SignedRecord
 import com.anzhiyu.yuyucode.kit.teamcrypto.TeamIdentity
+import com.anzhiyu.yuyucode.kit.teamcrypto.TeamWriter
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -19,6 +20,8 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import java.io.IOException
 import java.time.Instant
 
@@ -170,6 +173,97 @@ class TeamApiTest {
     }
 
     @Test
+    fun `all chain actions and a token retry share the login's request limit`() = runTest {
+        val world = TeamWorld()
+        val owner = Gear(Person("Lin Xiao"))
+        val team = world.team("Payments", owner)
+        val place = TeamPlace(team.id)
+        val written = TeamWriter(team.records.state, null, owner.keys, world.now / 1000).changeKey()
+        val login = SignIn(listOf("first", "second"))
+        val api = TeamApi(TeamWorld.ORIGIN, AccountHttpFetcher { request ->
+            asked.add(request)
+            when {
+                request.method == "GET" -> answer(200, """{"teams":[]}""")
+                request.headers["Authorization"] == "Bearer first" -> answer(401, """{"error":"invalid_token"}""")
+                else -> answer(200, "{}")
+            }
+        }, login, window = TeamRequestWindow { world.now })
+
+        repeat(119) { api.teams() }
+        // The last available request gets a 401. Renewing the token gives no extra write.
+        for (action in TeamApi.ChainAction.entries) {
+            val error = runCatching { api.forOneReading().append(place, written, action) }.exceptionOrNull()
+            assertTrue(error is TeamCallException.Spent, "$action: $error")
+        }
+        assertEquals(listOf("first"), login.refused)
+        assertEquals(120, asked.size)
+        assertTrue(asked.last().url.endsWith("${place.path}/chain"))
+        world.now += 60_000
+        api.append(place, written, TeamApi.ChainAction.ROTATE)
+        assertEquals(121, asked.size)
+        assertEquals("Bearer second", asked.last().headers["Authorization"])
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = ["", "<html>Too many requests</html>"])
+    fun `a 429 without a service error limits only the project fetching its keys`(body: String) = runTest {
+        val first = TeamPlace(TEAM, TEAM.dropLast(1) + "3")
+        val other = TeamPlace(TEAM, TEAM.dropLast(1) + "4")
+        val device = TEAM.dropLast(1) + "5"
+        var now = 100_000L
+        val api = TeamApi(TeamWorld.ORIGIN, AccountHttpFetcher { request ->
+            asked.add(request)
+            if (asked.size == 1) answer(429, body, mapOf("Retry-After" to "90"))
+            else answer(200, """{"envelopes":[]}""")
+        }, SignIn(listOf("first")), window = TeamRequestWindow { now })
+
+        val limited = refusal { api.envelopes(first, device, 1) }
+        assertEquals(429, limited.status)
+        assertEquals(90_000L, limited.retryAfterMs)
+        assertTrue(asked.single().url.endsWith("${first.path}/devices/$device/envelopes/from/1"))
+        val manual = api.forOneReading()
+        assertTrue(manual.envelopes(other, device, 1).envelopes.isEmpty())
+        now += 89_000
+        assertEquals(1_000L, refusal { manual.envelopes(first, device, 2) }.retryAfterMs)
+        assertEquals(2, asked.size)
+        now += 1_000
+        assertTrue(manual.envelopes(first, device, 2).envelopes.isEmpty())
+        assertEquals(3, asked.size)
+    }
+
+    @Test
+    fun `a device request limit follows the team and operation across manual readings`() = runTest {
+        val other = TEAM.dropLast(1) + "3"
+        val signIn = SignIn(listOf("first"))
+        var now = 100_000L
+        val api = TeamApi("https://yuyu.example", AccountHttpFetcher { request ->
+            asked.add(request)
+            when {
+                asked.size == 1 -> TeamWorld.tooMany(90)
+                request.url.endsWith("/leave/preview") -> answer(200, """{"projects":[],"scopeToken":"scope"}""")
+                request.url.endsWith("/envelopes") -> answer(200, """{"stored":0}""")
+                request.method == "GET" -> answer(200, """{"requests":[]}""")
+                else -> answer(200, """{"expiresAt":"2026-01-04T03:04:05.12Z"}""")
+            }
+        }, signIn, window = TeamRequestWindow { now })
+        val record = SignedRecord(byteArrayOf(1), ByteArray(64))
+        assertEquals(429, refusal { api.ask(TEAM, record, null) }.status)
+        val manual = api.forOneReading()
+        for (id in listOf(TEAM, other)) {
+            manual.previewLeave(id).discard()
+            manual.handOver(TeamPlace(id), TEAM, emptyList(), signIn.session)
+            assertTrue(manual.deviceRequests(id).isEmpty())
+        }
+        manual.ask(other, record, null)
+        now += 89_000
+        assertEquals(1_000L, refusal { manual.ask(TEAM, record, null) }.retryAfterMs)
+        assertEquals(8, asked.size)
+        now += 1_000
+        manual.ask(TEAM, record, null)
+        assertEquals(9, asked.size)
+    }
+
+    @Test
     fun `a request to be let in is filed and taken back as the service expects it`() = runTest {
         val filed = samples().getValue("request_create")
         val sent = filed.getValue("body").jsonObject
@@ -301,7 +395,7 @@ class TeamApiTest {
         }
         val scope = checkNotNull(service.previewLeave(TEAM).scope)
         val failure = runCatching { service.confirmLeave(TEAM, TEAM, scope) { } }.exceptionOrNull()
-        assertTrue(failure is TeamTroubleException)
+        assertTrue(failure is TeamCallException.Unreachable)
         assertFalse(failure.toString().contains(marker))
     }
 

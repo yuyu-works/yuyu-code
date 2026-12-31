@@ -68,7 +68,7 @@ struct TeamStopped: View {
     StartPage(floating: true) {
       StartCenterHead(
         title: Text("The team record doesn’t match, so we stopped", tableName: "Yuyu"),
-        detail: Text(
+        detail: app.activeInstance.isOfficial ? Text(verbatim: HostedTeamWords.stopped) : Text(
           "The server’s record differs from what this phone checked before. It may have been restored from a backup, or someone may have changed it. Contact your company’s IT.",
           tableName: "Yuyu")
       ) {
@@ -131,7 +131,7 @@ struct TeamPauseCard: View {
 
   private var text: String {
     if stillPaused {
-      return yuyuText("Don’t approve devices on this phone for now. Send the details to your company’s IT.")
+      return app.activeInstance.isOfficial ? HostedTeamWords.paused : yuyuText("Don’t approve devices on this phone for now. Send the details to your company’s IT.")
     }
     return project == nil
       ? yuyuText("The team record didn’t pass this phone’s safety check. You can still read what’s saved.")
@@ -158,21 +158,23 @@ struct TeamPauseCard: View {
 }
 
 extension TeamNotice {
-  func title(in team: TeamDetail) -> String {
+  func title(in team: TeamDetail, hosted: Bool) -> String {
     switch what {
     case .replacedDevices(let account):
-      yuyuText("All devices were replaced for \(team.listedName(of: account))")
-    case .recoveredOwner: yuyuText("Ownership was transferred using company recovery")
+      yuyuText("All devices were replaced for \(team.listedName(of: account, hosted: hosted))")
+    case .recoveredOwner: hosted ? yuyuText("Team ownership changed") : yuyuText("Ownership was transferred using company recovery")
     }
   }
 
-  func text(in team: TeamDetail) -> String {
+  func text(in team: TeamDetail, hosted: Bool) -> String {
     switch what {
     case .replacedDevices:
       yuyuText("Before you share anything important, call or meet to make sure it’s them.")
     case .recoveredOwner(let from, let to):
-      yuyuText(
-        "The owner changed from \(team.listedName(of: from)) to \(team.listedName(of: to)). If this is news to you, ask your company’s IT."
+      hosted
+        ? yuyuText("The owner changed from \(team.listedName(of: from, hosted: hosted)) to \(team.listedName(of: to, hosted: hosted)).") + " " + HostedTeamWords.ownerHelp
+        : yuyuText(
+        "The owner changed from \(team.listedName(of: from, hosted: hosted)) to \(team.listedName(of: to, hosted: hosted)). If this is news to you, ask your company’s IT."
       )
     }
   }

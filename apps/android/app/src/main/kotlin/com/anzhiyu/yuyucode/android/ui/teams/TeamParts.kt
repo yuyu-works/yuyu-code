@@ -160,22 +160,20 @@ internal val TeamAccess.trouble: String?
 internal val TeamNotice.icon: YuyuIcon
     get() = if (kind == TeamNoticeKind.DEVICES_REPLACED) YuyuIcon.Devices else YuyuIcon.Key
 
-internal val TeamNotice.title: String
-    get() = when (kind) {
-        TeamNoticeKind.DEVICES_REPLACED -> YuyuTeamStrings.tf("All devices were replaced for %@", personName(name))
-        TeamNoticeKind.OWNER_RECOVERED -> YuyuTeamStrings.t("Ownership was transferred using company recovery")
-    }
+internal fun TeamNotice.title(hosted: Boolean): String = when (kind) {
+    TeamNoticeKind.DEVICES_REPLACED -> YuyuTeamStrings.tf("All devices were replaced for %@", personName(name, hosted))
+    TeamNoticeKind.OWNER_RECOVERED -> YuyuTeamStrings.t(if (hosted) YuyuTeamStrings.hostedOwner else "Ownership was transferred using company recovery")
+}
 
-internal val TeamNotice.text: String
-    get() = when (kind) {
-        TeamNoticeKind.DEVICES_REPLACED ->
-            YuyuTeamStrings.t("Before you share anything important, call or meet to make sure it’s them.")
-        TeamNoticeKind.OWNER_RECOVERED -> YuyuTeamStrings.tf(
-            "The owner changed from %@ to %@. If this is news to you, ask your company’s IT.",
-            personName(name),
-            personName(otherName),
-        )
-    }
+internal fun TeamNotice.text(hosted: Boolean): String = when (kind) {
+    TeamNoticeKind.DEVICES_REPLACED ->
+        YuyuTeamStrings.t("Before you share anything important, call or meet to make sure it’s them.")
+    TeamNoticeKind.OWNER_RECOVERED -> YuyuTeamStrings.tf(
+        if (hosted) YuyuTeamStrings.hostedOwnerHelp else "The owner changed from %@ to %@. If this is news to you, ask your company’s IT.",
+        personName(name, hosted),
+        personName(otherName, hosted),
+    )
+}
 
 /** The title of a group on the home, with an orange dot when it waits for the user. */
 @Composable

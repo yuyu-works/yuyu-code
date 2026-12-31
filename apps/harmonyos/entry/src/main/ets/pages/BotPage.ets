@@ -12,7 +12,9 @@ import { accountSession } from '../state/AccountState';
 import { securityLock } from '../state/SecurityLockStore';
 import {
   allBotChats,
+  archivedChatCount,
   botChannelTitle,
+  botTotalChatCount,
   botChatCeiling,
   botMemoryScope,
   buildPinMenuModel,
@@ -23,6 +25,7 @@ import {
   isMemoryLayerDegraded,
   isMemoryLayerExternal,
   modelNameOnly,
+  openChatCount,
   resolveMemoryLayerStatus,
   waitingOnBackgroundText,
 } from '@yuyu/kit';
@@ -379,8 +382,7 @@ export struct BotPage {
   }
 
   private archivedChatsCount(bot: BotView | undefined): number {
-    if (!bot) return 0;
-    return allBotChats(bot).filter((c: BotChat): boolean => c.archived).length;
+    return bot ? archivedChatCount(bot) : 0;
   }
 
   private chatTimestamp(chat: BotChat): number {
@@ -844,7 +846,7 @@ export struct BotPage {
 
   private chatCount(): number {
     const bot = this.liveBot();
-    return bot ? allBotChats(bot).length : 0;
+    return bot ? botTotalChatCount(bot) : 0;
   }
 
   @Builder
@@ -1088,6 +1090,10 @@ export struct BotPage {
         lang: this.lang(),
         isDark: this.isDark,
         onClose: (): void => { this.quickDispatchOpen = false; },
+        onManageAccess: (): void => {
+          this.quickDispatchOpen = false;
+          this.onOpenSettings(this.hostId, this.botId, 'access');
+        },
         onDispatched: (req: BotRequest): void => {
           const place = req.projectName.length > 0 ? req.projectName : req.targetHostName;
           const msg = req.status === 'queued'
@@ -1202,6 +1208,10 @@ export struct BotPage {
             .borderRadius(19)
             .border({ width: 0.5, color: this.glassBorder() })
             .shadow(this.glassShadow())
+            .responseRegion({ x: -5, y: -5, width: 48, height: 48 })
+            .accessibilityGroup(true)
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(this.strings.back)
             .onClick((): void => this.onBack());
           }
 
@@ -1252,13 +1262,17 @@ export struct BotPage {
                   colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
                   inactiveColor: this.palette.card,
                 });
-              YuyuIcon({ icon: 'more', iconSize: 17, tint: this.palette.ink });
+              YuyuIcon({ icon: 'more', iconSize: 17, tint: this.palette.ink })
+                .accessibilityLevel('no-hide-descendants');
             }
             .width(36)
             .height(36)
             .borderRadius(18)
             .border({ width: 0.5, color: this.glassBorder() })
             .shadow(this.glassShadow())
+            .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(this.strings.ovMore)
             .bindMenu(this.MoreMenu);
           }
         }
@@ -1408,7 +1422,7 @@ export struct BotPage {
             // Chats Section Header: "Chats N · One shared memory" + "New"
             ListItem() {
               Row({ space: 8 }) {
-                Text(`${botV2Strings(this.lang()).yourChatsSection} ${this.activeChats(this.liveBot()).length} · ${botV2Strings(this.lang()).oneSharedMemory}`)
+                Text(`${botV2Strings(this.lang()).yourChatsSection} ${this.liveBot() ? openChatCount(this.liveBot()!) : 0} · ${botV2Strings(this.lang()).oneSharedMemory}`)
                   .fontSize(scaledFont(12, this.store.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.ink3)
@@ -1459,15 +1473,19 @@ export struct BotPage {
                     .placeholderColor(this.palette.faint)
                     .backgroundColor(Color.Transparent)
                     .layoutWeight(1)
-                    .height(34)
+                    .constraintSize({ minHeight: 36 })
                     .padding(0)
                     .onChange((val: string): void => { this.searchQuery = val; });
                   if (this.searchQuery.length > 0) {
                     Stack({ alignContent: Alignment.Center }) {
-                      YuyuIcon({ icon: 'close', iconSize: 13, tint: this.palette.ink3 });
+                      YuyuIcon({ icon: 'close', iconSize: 13, tint: this.palette.ink3 })
+                        .accessibilityLevel('no-hide-descendants');
                     }
-                    .width(24)
-                    .height(24)
+                    .width(28)
+                    .height(28)
+                    .responseRegion({ x: -10, y: -10, width: 48, height: 48 })
+                    .accessibilityRole(AccessibilityRoleType.BUTTON)
+                    .accessibilityText(this.strings.nsClose)
                     .onClick((): void => { this.searchQuery = ''; });
                   }
                 }

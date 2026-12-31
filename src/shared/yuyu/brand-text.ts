@@ -23,7 +23,7 @@ import {
   PRODUCT_NAME_ZH,
 } from './brand'
 import { withMacPermissions } from './mac-permissions'
-import { YUYU_STRINGS } from './strings'
+import { RELAY_NOT_ALLOWED, YUYU_STRINGS } from './strings'
 
 export { PRODUCT_NAME, PRODUCT_NAME_ZH, productName } from './brand'
 
@@ -238,6 +238,12 @@ function withOwnText(
   macVersion?: string,
 ): unknown {
   const strings = Object.entries(YUYU_STRINGS[locale]?.[namespace] ?? {})
+  if (locale === 'en' || locale === 'zh-CN') {
+    if (namespace === 'hosts') strings.push(['remote.relayNotAllowed', RELAY_NOT_ALLOWED[locale]])
+    if (namespace === 'web') {
+      strings.push(['hosted.problem.relay_not_allowed', RELAY_NOT_ALLOWED[locale]])
+    }
+  }
   return strings.reduce(
     (result, [path, text]) =>
       withText(result, path.split('.'), withMacPermissions(text, locale, macVersion)),

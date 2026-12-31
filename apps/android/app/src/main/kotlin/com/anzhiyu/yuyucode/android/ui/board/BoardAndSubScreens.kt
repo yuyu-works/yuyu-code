@@ -57,6 +57,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -66,9 +67,12 @@ import kotlinx.serialization.json.JsonArray
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.CountForms
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.SessionAnswers
+import com.anzhiyu.yuyucode.android.app.SESSION_CREATE_SCOPE
 import com.anzhiyu.yuyucode.android.app.SessionRef
+import com.anzhiyu.yuyucode.android.app.sessionCreateSent
 import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -123,7 +127,9 @@ import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
 import com.anzhiyu.yuyucode.kit.model.UserContent
+import com.anzhiyu.yuyucode.kit.model.hostFailureReason
 import com.anzhiyu.yuyucode.kit.model.menuAgents
+import com.anzhiyu.yuyucode.kit.model.reportedExitCode
 import com.anzhiyu.yuyucode.kit.model.startValues
 import com.anzhiyu.yuyucode.kit.yuyu.shownName
 import java.text.SimpleDateFormat
@@ -593,7 +599,11 @@ private fun BackgroundTaskBoardItem(
                             BackgroundTask.Status.OTHER -> task.status.rawValue
                         },
                     )
-                    if (!task.summary.isNullOrBlank()) add(task.summary!!)
+                    if (task.status == BackgroundTask.Status.FAILED || task.status == BackgroundTask.Status.COMPLETED) {
+                        val detail = task.reportedExitCode?.let { YuyuStrings.tf("Exit %@", it.toString()) }
+                            ?: task.hostFailureReason
+                        if (detail != null) add(detail)
+                    }
                 }.joinToString(" · ")
                 Text(
                     text = meta,
@@ -882,6 +892,42 @@ fun SubSessionsPanelScreen(
 // ----------------------------------------------------------------------------
 // 3. NewSubSessionScreen（发起新子会话）
 // ----------------------------------------------------------------------------
+
+internal suspend fun createSubSessionOnce(
+    host: HostModel,
+    agentId: String,
+    projectPath: String?,
+    options: Map<String, ConfigValue> = emptyMap(),
+    pickedOptions: Map<String, ConfigValue> = emptyMap(),
+    promptText: String,
+    parentId: String,
+    provider: SessionProviderArg? = null,
+): SessionSummary {
+    val content = listOf<UserContent>(UserContent.Text(promptText))
+    val sent = sessionCreateSent(
+        agentId = agentId,
+        projectPath = projectPath,
+        prompt = content,
+        parentId = parentId,
+        pickedOptions = pickedOptions,
+    )
+    return host.sendOnce.send(
+        place = "new-sub-session",
+        to = SESSION_CREATE_SCOPE,
+        sent = sent,
+        untilAnswered = true,
+    ) { requestId ->
+        host.client.createSession(
+            agentId = agentId,
+            projectPath = projectPath,
+            options = options,
+            prompt = content,
+            parentId = parentId,
+            provider = provider,
+            requestId = requestId,
+        )
+    }
+}
 
 /**
  * 新建子会话页。
@@ -1190,27 +1236,38 @@ fun NewSubSessionScreen(
                                 put(modeOption.id, ConfigValue.Text(currentModeVal))
                             }
                         }
+                        val userPickedOptions = buildMap<String, ConfigValue> {
+                            val pickedMode = selectedModeValue
+                            if (modeOption != null && pickedMode != null) {
+                                put(modeOption.id, ConfigValue.Text(pickedMode))
+                            }
+                        }
                         val options = startConfig.startValues(picks)
                         val targetProject = if (inheritProject) {
                             if (parentSummary?.scratch == true) null else parentSummary?.projectPath
                         } else {
                             chosenProjectPath
                         }
-                        runCatching {
-                            val created = host.client.createSession(
+                        try {
+                            val created = createSubSessionOnce(
+                                host = host,
                                 agentId = selectedAgentId,
                                 projectPath = targetProject,
                                 options = options,
-                                prompt = listOf(UserContent.Text(promptText)),
+                                pickedOptions = userPickedOptions,
+                                promptText = promptText,
                                 parentId = parentRef.sessionId,
                                 provider = startProvider?.let { SessionProviderArg.Provider(it) },
                             )
                             host.refreshAll()
                             onNavigate(AppRoute.Session(SessionRef(host.id, created.id)))
-                        }.onFailure { err ->
-                            errorText = err.message ?: YuyuStrings.t("Could not create sub-session")
+                        } catch (err: Throwable) {
+                            if (err is CancellationException) throw err
+                            errorText = host.sendFailureWords(err)
+                                ?: YuyuStrings.t("Could not create sub-session")
+                        } finally {
+                            creating = false
                         }
-                        creating = false
                     }
                 },
                 modifier = Modifier.fillMaxWidth(),
@@ -1915,11 +1972,10 @@ private fun formatShortClock(epochMs: Double): String {
 }
 
 internal fun formatSystemBlockHeader(blockNumber: Int, chars: Int): String {
-    val compact = formatCompactInt(chars)
-    if (!YuyuStrings.isChinese() && chars == 1) {
-        return YuyuStrings.tf("Block %lld (%@ char)", blockNumber, compact)
+    if (!YuyuStrings.isChinese() && chars in 0..999) {
+        return CountForms.english("Block %lld (%lld {char|chars})", blockNumber, chars)
     }
-    return YuyuStrings.tf("Block %lld (%@ chars)", blockNumber, compact)
+    return YuyuStrings.tf("Block %lld (%@ chars)", blockNumber, formatCompactInt(chars))
 }
 
 private fun formatCompactInt(value: Int): String = formatCompactCount(value.toLong())

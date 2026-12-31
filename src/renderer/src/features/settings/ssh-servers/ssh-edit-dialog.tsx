@@ -86,7 +86,7 @@ export function SshEditDialog({
   allGroups: string[]
   onSaved: (serverIds: string[]) => void
   onDelete: (server: ManagedSshServer) => void
-  onDeleteSavedLogin: (id: string) => void
+  onDeleteSavedLogin: (id: string) => void | Promise<void>
 }) {
   return (
     <Dialog open={server !== null} onOpenChange={onOpenChange}>
@@ -145,7 +145,7 @@ function SshEditDialogBody({
   allGroups: string[]
   onSaved: (serverIds: string[]) => void
   onDelete: (server: ManagedSshServer) => void
-  onDeleteSavedLogin: (id: string) => void
+  onDeleteSavedLogin: (id: string) => void | Promise<void>
 }) {
   const { t } = useTranslation('settings')
   const scope = useHostScope()

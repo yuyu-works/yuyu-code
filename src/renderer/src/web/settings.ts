@@ -13,7 +13,7 @@ import {
   READ_ONLY_HOST_SETTING_KEYS,
   readOnlyHostKeys,
   splitSettingsPatch,
-  withHostSettings,
+  withReportedHostSettings,
   type HostAdminEvent,
   type HostSettingsPart,
 } from '@shared/remote/host-admin'
@@ -41,10 +41,15 @@ import {
   type SettingsFile,
   type SettingsPatch,
 } from '@shared/settings'
+import { readModelLine } from '@shared/model-line'
 import { readPluginNoticeChoices } from '@shared/plugin-notice-choices'
 import { readPluginSlotChoices } from '@shared/plugin-slot-key'
 import { readTrayWidgets } from '@shared/tray-widgets'
-import { sanitizeShortcutOverrides, sanitizeToggleWindowShortcut } from '@shared/shortcuts'
+import {
+  sanitizeShortcutOverrides,
+  sanitizeStopSessionShortcut,
+  sanitizeToggleWindowShortcut,
+} from '@shared/shortcuts'
 import type { LinkState } from '@shared/remote/link'
 
 const KEY = 'kettu.settings'
@@ -152,7 +157,7 @@ export class WebSettings {
 
   /** The file as it stands now, with the defaults for the host's part until it comes. */
   current(): SettingsFile {
-    return this.host ? withHostSettings(this.client, this.host) : this.client
+    return this.host ? withReportedHostSettings(this.client, this.host) : this.client
   }
 
   /**
@@ -165,7 +170,10 @@ export class WebSettings {
     if (readOnly.length > 0) {
       throw new Error(`Only the host itself can change these settings: ${readOnly.join(', ')}`)
     }
-    const { host, client } = splitSettingsPatch(patch, { webRemoteAdmin })
+    const { host, client } = splitSettingsPatch(patch, {
+      webRemoteAdmin,
+      remoteGeneral: this.host?.general ?? null,
+    })
     if (host) {
       if (!this.link) throw new Error('This page is not connected to the host')
       this.host = (await this.link.request('settings.update', {
@@ -309,6 +317,7 @@ function merge(settings: SettingsFile, patch: SettingsPatch): SettingsFile {
     effortStyle: isEffortStyle(next.appearance.effortStyle)
       ? next.appearance.effortStyle
       : DEFAULT_SETTINGS.appearance.effortStyle,
+    modelLine: readModelLine(next.appearance.modelLine),
     uiSize: normalizeUiSize(next.appearance.uiSize) ?? DEFAULT_SETTINGS.appearance.uiSize,
     textSize:
       normalizeTextSize(
@@ -388,12 +397,17 @@ function merge(settings: SettingsFile, patch: SettingsPatch): SettingsFile {
     typeof patch.shortcuts?.toggleWindow === 'string'
       ? patch.shortcuts.toggleWindow
       : settings.shortcuts.toggleWindow
+  const givenStopSession =
+    typeof patch.shortcuts?.stopSession === 'string'
+      ? patch.shortcuts.stopSession
+      : settings.shortcuts.stopSession
   next.shortcuts = {
     overrides: sanitizeShortcutOverrides(givenOverrides),
     toggleWindow: sanitizeToggleWindowShortcut(givenToggleWindow),
     // A browser captures no screen, so these stay as they are.
     captureArea: settings.shortcuts.captureArea,
     captureAreaGlobal: settings.shortcuts.captureAreaGlobal,
+    stopSession: sanitizeStopSessionShortcut(givenStopSession),
   }
   next.hostWorkspaces = sanitizeHostWorkspaces(
     patch.hostWorkspaces !== undefined ? patch.hostWorkspaces : settings.hostWorkspaces,

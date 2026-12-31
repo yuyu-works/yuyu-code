@@ -10,6 +10,43 @@ class SessionBoardWorkTest {
     private val task = BackgroundTask("t", "shell", "Build")
 
     @Test
+    fun readsOnlyTheTrailingExitCode() {
+        fun code(summary: String?) = task.copy(status = BackgroundTask.Status.FAILED, summary = summary).reportedExitCode
+        assertEquals(1L, code("Background command \"x\" failed with exit code 1"))
+        assertEquals(0L, code("Background command \"x\" completed (exit code 0)"))
+        assertEquals(-1L, code("(exit code -1)"))
+        assertEquals(2L, code("Failed with exit code 2."))
+        assertEquals(0L, code("Completed (exit code 0)."))
+        assertEquals(1L, code("Background command \"check exit code 3 handling\" failed with exit code 1"))
+        assertEquals(null, code("Background command \"explain exit code 3\" was stopped"))
+        assertEquals(null, code("Check (exit code 3) was stopped"))
+        assertEquals(1L, code("Command exited with code 1."))
+        assertEquals(0L, code("Command exited with code 0."))
+        assertEquals(-1L, code("Command exited with code -1."))
+        assertEquals(null, code("Command was terminated by signal or canceled."))
+        assertEquals(null, code("Background command \"echo exited with code 3\" was stopped"))
+        assertEquals(null, code("Failed with exit code"))
+        assertEquals(null, code(""))
+        assertEquals(null, code(null))
+    }
+
+    @Test
+    fun showsHostReasonOnlyForUnrecognizedFailures() {
+        fun reason(status: BackgroundTask.Status, summary: String?) =
+            task.copy(status = status, summary = summary).hostFailureReason
+        val message = "The preview server could not start because the port is in use."
+        assertEquals(message, reason(BackgroundTask.Status.FAILED, message))
+        assertEquals(null, reason(BackgroundTask.Status.FAILED, "Background command failed with exit code 1"))
+        assertEquals(null, reason(BackgroundTask.Status.FAILED, "Command exited with code 1."))
+        assertEquals(null, reason(BackgroundTask.Status.FAILED, null))
+        assertEquals(null, reason(BackgroundTask.Status.FAILED, ""))
+        assertEquals(null, reason(BackgroundTask.Status.FAILED, "  \n"))
+        assertEquals(null, reason(BackgroundTask.Status.STOPPED, message))
+        assertEquals(null, reason(BackgroundTask.Status.COMPLETED, message))
+        assertEquals(null, reason(BackgroundTask.Status.RUNNING, message))
+    }
+
+    @Test
     fun clearedHostReportOverridesStaleDescendants() {
         val rows = listOf(agent("a"), agent("b", "a").copy(status = SessionStatus.STARTING))
         fun work(fields: String, extra: List<SessionSummary> = emptyList()): SessionBoardWork {

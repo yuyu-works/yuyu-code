@@ -108,6 +108,7 @@ object YuyuBrand {
     const val CLOUD_SYNC: Boolean = false
     const val PRO_RELAY: Boolean = false
     /** Team Edition company server UI entry points; kept off by default until server support ships. */
+    const val HOSTED_TEAMS: Boolean = true
     const val TEAM_INSTANCES: Boolean = false
 
     /** Relay nodes other people run and share. Off hides them whole, and only official ones are used. */

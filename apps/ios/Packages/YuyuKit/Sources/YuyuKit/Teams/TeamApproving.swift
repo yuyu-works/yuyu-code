@@ -439,6 +439,7 @@ extension TeamSync {
     guard !isOver, let held = teams[team], held.saved.detail.ending == nil else { throw .gone }
     guard !held.isPaused() else { throw .paused }
     guard !held.saved.detail.isRestoring else { throw .restoring }
+    if !api.waitForBudget, look.isLimited { throw .tooOften }
     guard look.gaps.isEmpty, let record = held.record else { throw look.isSignedOut ? .signInNeeded : .unreached }
     return (held, record)
   }

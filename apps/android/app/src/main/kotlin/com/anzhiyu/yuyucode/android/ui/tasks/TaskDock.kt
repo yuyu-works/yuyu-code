@@ -606,26 +606,24 @@ internal fun TaskReviewDock(
                         }
 
                         is TaskNeed.Blocked -> {
-                            val detail = when (val r = need.reason) {
-                                is BlockedReason.Limit -> {
-                                    val name = agents.firstOrNull { it.id == r.agentId }?.name ?: r.agentId
-                                    YuyuStrings.tf("%@ has reached its plan limit.", name)
-                                }
-                                is BlockedReason.Unusable -> {
-                                    val name = agents.firstOrNull { it.id == r.agentId }?.name ?: r.agentId
-                                    YuyuStrings.tf("%@ can't run: %@", name, r.why)
-                                }
-                                BlockedReason.NoAgent -> YuyuStrings.t("No available agent for this step.")
-                                BlockedReason.NoPicker -> YuyuStrings.t("No agent is allowed to pick who runs next.")
-                                is BlockedReason.Picking -> YuyuStrings.t("Waiting for the previous step to pick an agent.")
-                                BlockedReason.Unknown -> YuyuStrings.t("This step can't start yet.")
+                            val agentName: (String) -> String = { id ->
+                                agents.firstOrNull { it.id == id }?.name?.takeIf { it.isNotBlank() } ?: id
                             }
+                            val byAgent = step?.by == StepBy.AGENT
                             Text(
-                                text = detail,
+                                text = taskBlockedReasonText(need.reason, agentName = agentName, byAgent = byAgent),
                                 style = YuyuType.facts.copy(fontSize = 14.sp),
                                 color = colors.ink2,
                             )
-                            val retries = need.reason is BlockedReason.Unusable || need.reason is BlockedReason.NoAgent
+                            val elsewhere = taskBlockedElsewhereText(need.reason)
+                            if (elsewhere != null) {
+                                Text(
+                                    text = elsewhere,
+                                    style = YuyuType.facts.copy(fontSize = 14.sp),
+                                    color = colors.ink2,
+                                )
+                            }
+                            val retries = need.reason.canRetry
                             if (retries) {
                                 TaskDockNoteInput(
                                     value = note,
@@ -821,7 +819,7 @@ internal fun TaskReviewDock(
                     }
 
                     is TaskNeed.Blocked -> {
-                        val retries = need.reason is BlockedReason.Unusable || need.reason is BlockedReason.NoAgent
+                        val retries = need.reason.canRetry
                         val pinnable = step?.by == StepBy.AGENT && need.reason !is BlockedReason.Picking
                         if (retries || pinnable) {
                             Column(

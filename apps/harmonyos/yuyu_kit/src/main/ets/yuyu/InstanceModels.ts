@@ -6,6 +6,9 @@ import { isForbiddenOwnRelayHost, YUYU_CHINESE_NAME, YUYU_NAME, YUYU_SITE } from
 import type { InstanceTrustMode, TrustedCertificateRecord } from './CertificateVerification';
 import { decodeBase64, encodeBase64 } from '../crypto/BaseEncoding';
 import { isValidTeamSigningKey } from '../crypto/TeamEd25519';
+import { compareStableVersion, parseStableVersionParts, STABLE_VERSION_RE } from './StableVersion';
+
+export { compareStableVersion, parseStableVersionParts };
 
 export const OFFICIAL_INSTANCE_ID: string = 'official';
 export const OFFICIAL_INSTANCE_ORIGIN: string = YUYU_SITE;
@@ -72,10 +75,15 @@ export interface InstanceDiscoveryDocument {
   receiptKeys: string[];
 }
 
-export interface SavedInstanceRecord {
-  id: string;
-  instanceId: string;
+/** A local directory can be retired without changing the identity the server presents. */
+interface InstanceAddress {
   origin: string;
+  instanceId: string;
+  storageGeneration?: string;
+}
+
+export interface SavedInstanceRecord extends InstanceAddress {
+  id: string;
   name: string;
   mode: InstanceMode;
   egress: InstanceEgress;
@@ -98,6 +106,10 @@ export interface InstanceRegistrySnapshot {
   managedInstanceId: string | null;
   managedOrigin?: string | null;
   instances: SavedInstanceRecord[];
+  pendingRemovals?: string[];
+  removalInstallations?: Record<string, string>;
+  storageGeneration?: string;
+  retiredAddresses?: InstanceAddress[];
 }
 
 export type OriginParseError =
@@ -167,7 +179,7 @@ export interface UpsertInstanceOk {
 
 export interface UpsertInstanceFail {
   ok: false;
-  error: 'invalid_record' | 'instance_id_changed' | 'managed_locked' | 'limit_reached';
+  error: 'invalid_record' | 'instance_id_changed' | 'managed_locked' | 'limit_reached' | 'cleanup_pending';
 }
 
 export type RegistryRestoreError =
@@ -197,6 +209,10 @@ interface SerializedInstanceRegistry {
   managedInstanceId: string | null;
   managedOrigin?: string | null;
   instances: SavedInstanceRecord[];
+  pendingRemovals?: string[];
+  removalInstallations?: Record<string, string>;
+  storageGeneration?: string;
+  retiredAddresses?: InstanceAddress[];
 }
 
 export interface InstanceSwitchTransition {
@@ -209,7 +225,6 @@ export interface InstanceSwitchTransition {
 }
 
 const UUID_RE: RegExp = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const STABLE_VERSION_RE: RegExp = /^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$/;
 const HOSTNAME_RE: RegExp = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
 const IPV4_RE: RegExp = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
 const IPV6_BRACKET_RE: RegExp = /^\[([0-9a-f:]+)\]$/;
@@ -511,22 +526,6 @@ function readStringArray(value: Object | undefined, maxItems: number): string[] 
   return out;
 }
 
-/** Parses three-part numeric stable version `major.minor.patch`. */
-export function parseStableVersionParts(raw: string): number[] | null {
-  const clean = raw.trim().replace(/^v/i, '');
-  const hyphen = clean.indexOf('-');
-  const plus = clean.indexOf('+');
-  let cut = clean.length;
-  if (hyphen >= 0 && hyphen < cut) cut = hyphen;
-  if (plus >= 0 && plus < cut) cut = plus;
-  const base = clean.slice(0, cut);
-  const match = STABLE_VERSION_RE.exec(base);
-  if (match === null) {
-    return null;
-  }
-  return [parseInt(match[1], 10), parseInt(match[2], 10), parseInt(match[3], 10)];
-}
-
 /** Strictly checks `major.minor.patch` matching cloud's `validVersion`. */
 export function isValidStableVersion(raw: string): boolean {
   return STABLE_VERSION_RE.test(raw.trim());
@@ -534,21 +533,6 @@ export function isValidStableVersion(raw: string): boolean {
 
 export function isValidInstanceId(raw: string): boolean {
   return UUID_RE.test(raw);
-}
-
-/** Compares two three-part numeric versions: < 0 if a < b, 0 if equal, > 0 if a > b. */
-export function compareStableVersion(a: string, b: string): number {
-  const pa = parseStableVersionParts(a);
-  const pb = parseStableVersionParts(b);
-  if (pa === null || pb === null) {
-    return a === b ? 0 : (a < b ? -1 : 1);
-  }
-  for (let i = 0; i < 3; i++) {
-    if (pa[i] !== pb[i]) {
-      return pa[i] < pb[i] ? -1 : 1;
-    }
-  }
-  return 0;
 }
 
 /** True iff `clientVersion` is strictly below `minimumVersion` (or invalid when floor > 0.0.0). */
@@ -993,7 +977,12 @@ export function storageScopeKeyForInstance(instance: SavedInstanceRecord): strin
   if (instance.id === OFFICIAL_INSTANCE_ID && instance.mode === 'hosted' && instance.origin === OFFICIAL_INSTANCE_ORIGIN) {
     return OFFICIAL_INSTANCE_ID;
   }
-  return computeInstanceScopeKey(instance.origin, instance.instanceId);
+  return addressScope(instance);
+}
+
+function addressScope(address: InstanceAddress, generation: string = address.storageGeneration ?? ''): string {
+  const suffix = generation ? '\u0000' + generation : '';
+  return computeInstanceScopeKey(address.origin, address.instanceId + suffix);
 }
 
 export function computeInstanceScopeKey(origin: string, instanceId: string): string {
@@ -1104,7 +1093,7 @@ function cloneCertificate(c: TrustedCertificateRecord | null): TrustedCertificat
 }
 
 export function cloneInstanceRecord(r: SavedInstanceRecord): SavedInstanceRecord {
-  return {
+  const copy: SavedInstanceRecord = {
     id: r.id,
     instanceId: r.instanceId,
     origin: r.origin,
@@ -1124,6 +1113,8 @@ export function cloneInstanceRecord(r: SavedInstanceRecord): SavedInstanceRecord
     addedAtMs: r.addedAtMs,
     lastCheckedAtMs: r.lastCheckedAtMs,
   };
+  if (r.storageGeneration) copy.storageGeneration = r.storageGeneration;
+  return copy;
 }
 
 /**
@@ -1132,6 +1123,10 @@ export function cloneInstanceRecord(r: SavedInstanceRecord): SavedInstanceRecord
  */
 export class InstanceRegistry {
   private instances: SavedInstanceRecord[] = [createOfficialInstanceRecord()];
+  private storageGeneration?: string;
+  private retiredAddresses: InstanceAddress[] = [];
+  private readonly removed = new Set<string>();
+  private readonly removalOwners = new Map<string, string>();
   private activeId: string = OFFICIAL_INSTANCE_ID;
   private managedInstanceId: string | null = null;
   private managedOrigin: string | null = null;
@@ -1152,6 +1147,24 @@ export class InstanceRegistry {
     this.recoveryPending = true;
   }
 
+  hasStorageGeneration(generation: string): boolean {
+    return (this.storageGeneration ?? '') === generation;
+  }
+
+  /** A copy can identify pending cleanup and old directories, never a sign-in or a trusted certificate. */
+  isolateForRepair(generation: string): void {
+    for (const item of this.instances) {
+      if (item.mode !== 'self-hosted') continue;
+      this.retiredAddresses.push({
+        origin: item.origin, instanceId: item.instanceId, storageGeneration: item.storageGeneration,
+      });
+    }
+    this.instances = [createOfficialInstanceRecord()];
+    this.activeId = OFFICIAL_INSTANCE_ID;
+    this.storageGeneration = generation;
+    this.enterRecovery();
+  }
+
   private storedActiveId(): string {
     return this.recoveryPending ? RECOVERY_INSTANCE_ID : this.activeId;
   }
@@ -1166,7 +1179,31 @@ export class InstanceRegistry {
       managedInstanceId: this.managedInstanceId,
       managedOrigin: this.managedOrigin,
       instances: list,
+      pendingRemovals: this.pendingRemovals(),
+      removalInstallations: this.removalInstallations(),
+      storageGeneration: this.storageGeneration,
+      retiredAddresses: this.retiredAddresses.slice(),
     };
+  }
+
+  /** Only an explicit removal can authorize cleanup. A hidden server still owns its files. */
+  pendingRemovals(record?: SavedInstanceRecord): string[] {
+    if (record === undefined) return Array.from(this.removed);
+    // A freshly probed address has no local generation until the registry accepts it.
+    const directory = addressScope(record, this.storageGeneration);
+    return Array.from(this.removed).filter((scope: string): boolean =>
+      scope === record.id || scope === directory || this.removalOwners.get(scope) === record.instanceId);
+  }
+
+  private removalInstallations(): Record<string, string> {
+    const owners: Record<string, string> = {};
+    for (const [scope, installation] of this.removalOwners) owners[scope] = installation;
+    return owners;
+  }
+
+  finishRemoval(scope: string): void {
+    this.removed.delete(scope);
+    this.removalOwners.delete(scope);
   }
 
   activeInstance(): SavedInstanceRecord {
@@ -1264,18 +1301,28 @@ export class InstanceRegistry {
     return !this.isManagedLocked() || this.matchesManagedLock(target);
   }
 
-  canRemove(id: string): boolean {
-    if (id === OFFICIAL_INSTANCE_ID) {
-      return false;
-    }
+  /** Each verified address has its own vault, even when several belong to the same installation. */
+  installationScopes(id: string): string[] {
     const target = this.findById(id);
-    if (target === null) {
-      return false;
+    if (target === null || target.mode !== 'self-hosted') return [];
+    const scopes = new Set<string>();
+    const addresses: InstanceAddress[] = this.retiredAddresses.slice();
+    for (const item of this.instances) {
+      if (item.mode === 'self-hosted') addresses.push(item);
     }
-    if (this.isManagedLocked() && this.matchesManagedLock(target)) {
-      return false;
+    for (const address of addresses) {
+      if (address.instanceId !== target.instanceId) continue;
+      // An explicit removal covers both a pre-repair directory and its isolated replacement.
+      scopes.add(computeInstanceScopeKey(address.origin, address.instanceId));
+      scopes.add(addressScope(address));
     }
-    return true;
+    return Array.from(scopes);
+  }
+
+  canRemove(id: string): boolean {
+    const scopes = this.installationScopes(id);
+    return scopes.length > 0 && (!this.isManagedLocked() || !this.instances.some((item: SavedInstanceRecord): boolean =>
+      scopes.includes(item.id) && this.matchesManagedLock(item)));
   }
 
   /**
@@ -1290,6 +1337,10 @@ export class InstanceRegistry {
     }
     if (this.isManagedLocked() && !this.matchesManagedLock(record)) {
       return { ok: false, error: 'managed_locked' };
+    }
+    // A confirmation page can predate the removal or a previous cleanup attempt.
+    if (this.pendingRemovals(record).length > 0) {
+      return { ok: false, error: 'cleanup_pending' };
     }
     let existingByOriginIdx = -1;
     for (let i = 0; i < this.instances.length; i++) {
@@ -1306,6 +1357,7 @@ export class InstanceRegistry {
         return { ok: false, error: 'instance_id_changed' };
       }
       const updated = cloneInstanceRecord(record);
+      updated.storageGeneration = this.storageGeneration;
       updated.addedAtMs = existing.addedAtMs;
       this.instances[existingByOriginIdx] = updated;
       return { ok: true, record: cloneInstanceRecord(updated), replacedExisting: true };
@@ -1314,6 +1366,7 @@ export class InstanceRegistry {
       return { ok: false, error: 'limit_reached' };
     }
     const added = cloneInstanceRecord(record);
+    added.storageGeneration = this.storageGeneration;
     this.instances.push(added);
     return { ok: true, record: cloneInstanceRecord(added), replacedExisting: false };
   }
@@ -1374,14 +1427,22 @@ export class InstanceRegistry {
       return { removed: false, removedScope: '', transition: null };
     }
     const removedScope = storageScopeKeyForInstance(target);
-    const wasActive = this.activeId === id;
+    const scopes = this.installationScopes(id);
+    const wasActive = scopes.includes(this.activeId);
+    const previousId = this.activeId;
     const nextList: SavedInstanceRecord[] = [];
     for (let i = 0; i < this.instances.length; i++) {
-      if (this.instances[i].id !== id) {
+      if (!scopes.includes(this.instances[i].id)) {
         nextList.push(this.instances[i]);
       }
     }
     this.instances = nextList;
+    this.retiredAddresses = this.retiredAddresses.filter((item: InstanceAddress): boolean =>
+      item.instanceId !== target.instanceId);
+    for (const scope of scopes) {
+      this.removed.add(scope);
+      this.removalOwners.set(scope, target.instanceId);
+    }
     if (wasActive) {
       this.activeId = OFFICIAL_INSTANCE_ID;
       const official = this.activeInstance();
@@ -1391,9 +1452,9 @@ export class InstanceRegistry {
         transition: {
           ok: true,
           error: '',
-          previousId: target.id,
+          previousId,
           nextId: official.id,
-          previousScope: removedScope,
+          previousScope: previousId,
           nextScope: storageScopeKeyForInstance(official),
         },
       };
@@ -1443,6 +1504,10 @@ export class InstanceRegistry {
       managedOrigin: this.managedOrigin,
       instances: this.instances,
     };
+    if (this.removed.size > 0) payload.pendingRemovals = this.pendingRemovals();
+    if (this.removalOwners.size > 0) payload.removalInstallations = this.removalInstallations();
+    if (this.storageGeneration) payload.storageGeneration = this.storageGeneration;
+    if (this.retiredAddresses.length > 0) payload.retiredAddresses = this.retiredAddresses;
     return JSON.stringify(payload);
   }
 
@@ -1482,14 +1547,23 @@ export class InstanceRegistry {
       return { ok: false, error: 'corrupted_records', lostActiveId: '' };
     }
     const rawActive = typeof parsed['activeId'] === 'string' ? (parsed['activeId'] as string).trim() : '';
+    const generation = parsed['storageGeneration'] as string | undefined;
+    const retired = parsed['retiredAddresses'] as InstanceAddress[] | undefined;
+    if ((generation !== undefined && (typeof generation !== 'string' || !/^[0-9a-f]{24}$/.test(generation))) ||
+      (retired !== undefined && (!generation || !Array.isArray(retired) || !retired.every(validRetiredAddress)))) {
+      return { ok: false, error: 'corrupted_records', lostActiveId: rawActive };
+    }
     const rawManaged = typeof parsed['managedInstanceId'] === 'string'
       ? (parsed['managedInstanceId'] as string).trim() : null;
     const rawManagedOrigin = typeof parsed['managedOrigin'] === 'string'
       ? (parsed['managedOrigin'] as string).trim() : null;
 
     const validCompanies: SavedInstanceRecord[] = [];
+    const savedIds = new Set<string>([rawActive, rawManaged ?? '']);
     let droppedCorrupted = 0;
     for (let i = 0; i < listRaw.length; i++) {
+      const id = asObj(listRaw[i] as Object)?.['id'];
+      if (typeof id === 'string') savedIds.add(id.trim());
       const rec = parseStoredInstanceRecord(listRaw[i] as Object);
       if (rec === null) {
         droppedCorrupted++;
@@ -1498,6 +1572,11 @@ export class InstanceRegistry {
       if (rec.id === OFFICIAL_INSTANCE_ID) {
         continue;
       }
+      if (asObj(listRaw[i] as Object)?.['storageGeneration'] !== generation) {
+        return { ok: false, error: 'corrupted_records', lostActiveId: rawActive };
+      }
+      if (generation) rec.storageGeneration = generation;
+      savedIds.add(addressScope(rec));
       if (!validCompanies.some((item: SavedInstanceRecord): boolean => item.id === rec.id || item.origin === rec.origin)) {
         validCompanies.push(rec);
       }
@@ -1525,6 +1604,35 @@ export class InstanceRegistry {
       pushIfRoom(validCompanies[i]);
     }
 
+    const pending: string[] = [];
+    let unreadable = false;
+    const removed = parsed['pendingRemovals'];
+    if (removed !== undefined) {
+      if (!Array.isArray(removed)) return { ok: false, error: 'corrupted_records', lostActiveId: rawActive };
+      for (let i = 0; i < removed.length; i++) {
+        const scope = removed[i] as Object;
+        // A malformed record or an older registry may also name a saved or managed server.
+        if (typeof scope !== 'string' || !/^inst_[0-9a-f]{24}$/.test(scope) || savedIds.has(scope)) {
+          unreadable = true;
+          continue;
+        }
+        pending.push(scope);
+      }
+    }
+    // Earlier releases only stored individual scopes. Never discard a damaged list or its address bindings.
+    const owners: Record<string, string> = {};
+    if (parsed['removalInstallations'] !== undefined) {
+      const raw = asObj(parsed['removalInstallations']);
+      if (raw === null) return { ok: false, error: 'corrupted_records', lostActiveId: rawActive };
+      for (const scope of Object.keys(raw)) {
+        const owner = raw[scope];
+        if (!pending.includes(scope) || typeof owner !== 'string' || !UUID_RE.test(owner)) {
+          unreadable = true;
+          continue;
+        }
+        owners[scope] = owner;
+      }
+    }
     const loaded: SavedInstanceRecord[] = [createOfficialInstanceRecord()];
     for (let i = 0; i < prioritized.length; i++) {
       loaded.push(prioritized[i]);
@@ -1534,8 +1642,13 @@ export class InstanceRegistry {
       managedInstanceId: rawManaged && rawManaged.length > 0 ? rawManaged : null,
       managedOrigin: rawManagedOrigin && rawManagedOrigin.length > 0 ? rawManagedOrigin : null,
       instances: loaded,
+      pendingRemovals: unreadable ? [] : pending,
+      removalInstallations: owners,
+      storageGeneration: generation,
+      retiredAddresses: retired,
     });
 
+    if (unreadable) return { ok: false, error: 'corrupted_records', lostActiveId: rawActive };
     if (this.recoveryPending || (rawActive !== OFFICIAL_INSTANCE_ID && this.activeId !== rawActive)) {
       return { ok: false, error: 'active_instance_lost', lostActiveId: rawActive };
     }
@@ -1557,6 +1670,16 @@ export class InstanceRegistry {
       }
     }
     this.instances = next;
+    this.storageGeneration = snap.storageGeneration;
+    this.retiredAddresses = snap.retiredAddresses?.slice() ?? [];
+    this.removed.clear();
+    this.removalOwners.clear();
+    for (const scope of snap.pendingRemovals ?? []) {
+      if (!/^inst_[0-9a-f]{24}$/.test(scope) || this.findById(scope) !== null) continue;
+      this.removed.add(scope);
+      const owner = snap.removalInstallations?.[scope];
+      if (owner !== undefined) this.removalOwners.set(scope, owner);
+    }
     let restoredOrigin: string | null = null;
     if (snap.managedOrigin !== undefined && snap.managedOrigin !== null && snap.managedOrigin.trim().length > 0) {
       const check = canonicalizeCompanyServerOrigin(snap.managedOrigin);
@@ -1588,6 +1711,14 @@ export class InstanceRegistry {
       this.recoveryPending = true;
     }
   }
+}
+
+function validRetiredAddress(item: InstanceAddress): boolean {
+  if (!item || typeof item.origin !== 'string' || typeof item.instanceId !== 'string' ||
+    !UUID_RE.test(item.instanceId)) return false;
+  const parsed = canonicalizeCompanyServerOrigin(item.origin);
+  return parsed.ok && parsed.origin === item.origin && (item.storageGeneration === undefined ||
+    (typeof item.storageGeneration === 'string' && /^[0-9a-f]{24}$/.test(item.storageGeneration)));
 }
 
 function parseStoredCertificate(raw: Object | undefined): TrustedCertificateRecord | null {

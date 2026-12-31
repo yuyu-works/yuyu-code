@@ -188,7 +188,7 @@ struct AgentListRow: View {
 
   private var trail: some View {
     TimelineView(.periodic(from: .now, by: 60)) { context in
-      if let window = host.planLimits(of: agent).tightest(now: context.date.timeIntervalSince1970 * 1000) {
+      if let window = host.planLimits(of: agent).leadTightest(now: context.date.timeIntervalSince1970 * 1000) {
         UsageColumns(window: window)
       } else if let balance = agent.balances?.first ?? agent.balance {
         Text(verbatim: balance.formattedAmount())

@@ -42,7 +42,6 @@ import { normalizeHostDisplayName } from '@shared/remote/hosts'
 import { PUSH_URL, PUSH_URL_ENV, pushUrlFrom } from '@shared/remote/push'
 import {
   isRelayRoutingMode,
-  RELAY_TOKENS_FEATURE,
   RELAY_URL,
   RELAY_URL_ENV,
   relayOrigin,
@@ -170,9 +169,14 @@ import {
   saveDaemonSettings,
   syncWritableDaemonSettings,
 } from './settings-guard'
-import { applyDaemonEnvSettings, withRuntimeDirectListen } from './env-settings'
+import { withRuntimeDirectListen } from './env-settings'
+import {
+  createDaemonSettingsRecovery,
+  withUnreadSettingsRecovery,
+  type DaemonSettingsRecovery,
+} from './settings-recovery'
 import { createDaemonNativePlugins, type DaemonNativePlugins } from './native-plugins'
-import { keyPath, logFolderPath } from './paths'
+import { HomeDirectoryError, keyPath, logFolderPath, safeHome } from './paths'
 import { buildDaemonStartupSummary, type DaemonStartupSummary } from './run-output'
 import {
   DAEMON_SHUTDOWN_TIMEOUTS,
@@ -221,6 +225,8 @@ export interface DaemonOptions {
   timings?: HostTimings
   signal?: AbortSignal
   shutdownTimeouts?: Partial<DaemonShutdownTimeouts>
+  /** Interval for periodic retries when settings.json was unreadable at startup (default 30 s). */
+  unreadRetryIntervalMs?: number
 }
 
 export { AlreadyRunning }
@@ -585,15 +591,15 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       const before = running.directStatus()
       await syncWritableDaemonSettings(settings)
       const now = settings.get().remote.direct.listen ?? null
-      const wasBlocked = directListenBlockedByInvalidEnv
+      const wasBlocked = directListenBlocked()
       if (JSON.stringify(listen) !== JSON.stringify(now)) {
         validateSettingsPatch({ remote: { direct: { listen } } })
-        directListenBlockedByInvalidEnv = false
+        settingsRecovery?.clearDirectListenBlocked()
         await saveSettingsChange({ remote: { direct: { listen } } })
         running.directChanged()
         await running.directSettled(before)
       } else if (wasBlocked) {
-        directListenBlockedByInvalidEnv = false
+        settingsRecovery?.clearDirectListenBlocked()
         running.directChanged()
         await running.directSettled(before)
       }
@@ -879,13 +885,19 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     ...options.shutdownTimeouts,
   }
   throwIfStartupAborted(options.signal)
+  let settingsRecovery: DaemonSettingsRecovery | null = null
   const claimed = await claimControlSocket(options.controlSocket, (bindPath) =>
-    serveControl(bindPath, handlers, (message) => log.warn(message)),
+    serveControl(
+      bindPath,
+      withUnreadSettingsRecovery(handlers, () => settingsRecovery),
+      (message) => log.warn(message),
+    ),
   )
 
   let settings: SettingsStore
   let settingsToFlush: SettingsStore | null = null
-  let directListenBlockedByInvalidEnv = false
+  const directListenBlocked = (): boolean =>
+    settingsRecovery?.directListenBlockedByInvalidEnv ?? false
   let identity: RemoteIdentity
   let relayKey: RemoteIdentity | null = null
   let deviceKey: RemoteIdentity | null = null
@@ -922,12 +934,19 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         controlSocket: options.controlSocket,
         logDir:
           options.logDir ??
-          logFolderPath({
-            platform: process.platform,
-            home: os.homedir(),
-            env: options.env,
-            cwd: process.cwd(),
-          }),
+          (() => {
+            try {
+              return logFolderPath({
+                platform: process.platform,
+                home: safeHome(options.env),
+                env: options.env,
+                cwd: process.cwd(),
+              })
+            } catch (error) {
+              if (error instanceof HomeDirectoryError) return path.join(options.dataPath, 'logs')
+              throw error
+            }
+          })(),
         service: options.env[SERVICE_ENV] === '1',
       },
       isAlive: async (socketPath) => {
@@ -946,20 +965,17 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     settings = await SettingsStore.load(options.dataPath)
     settingsToFlush = settings
     throwIfStartupAborted(options.signal)
-    directListenBlockedByInvalidEnv = applyDaemonEnvSettings(
+    const recovery = createDaemonSettingsRecovery({
       settings,
-      options.env,
+      dataPath: options.dataPath,
+      env: options.env,
       log,
-    ).directListenBlockedByInvalidEnv
-    let lastSavedListen = JSON.stringify(settings.get().remote.direct.listen ?? null)
-    settings.onChange((next, changed) => {
-      if (!changed.has('remote')) return
-      const nextSavedListen = JSON.stringify(next.remote.direct.listen ?? null)
-      if (nextSavedListen !== lastSavedListen) {
-        lastSavedListen = nextSavedListen
-        directListenBlockedByInvalidEnv = false
-      }
+      ...(options.unreadRetryIntervalMs !== undefined
+        ? { intervalMs: options.unreadRetryIntervalMs }
+        : {}),
+      isStopping: () => stopping,
     })
+    settingsRecovery = recovery
     sshPort = await readSshPort(options.dataPath)
     const skippedUpdate = await readSkippedUpdate(options.dataPath)
     // The daemon always serves devices; the first run picks the direct connections' port, which
@@ -970,7 +986,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     const systemLocale = matchLocale([Intl.DateTimeFormat().resolvedOptions().locale])
     setLocale(resolveLocale(settings.get().general.language, systemLocale))
     syncProcessProxy()
-    settings.onChange((next, changed) => {
+    recovery.onChange((next, changed) => {
       if (changed.has('general')) setLocale(resolveLocale(next.general.language, systemLocale))
       if (changed.has('proxy') || changed.has('remote')) syncProcessProxy()
     })
@@ -1070,6 +1086,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         failureText: () => '',
         // The daemon has no switch for Kettu's services.
         cloud: () => true,
+        relayAccessRejected: (access) => relayToken?.rejectAccess(access),
         changed: () => {
           relayToken?.update()
           hosts?.accountChanged()
@@ -1081,7 +1098,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         log: accountLog,
       })
     }
-    const signedIn = (): boolean => account?.status().state === 'signed-in'
+    const accountId = (): string | null => {
+      const status = account?.status()
+      return status?.state === 'signed-in' ? status.account.id : null
+    }
+    const signedIn = (): boolean => accountId() !== null
     throwIfStartupAborted(options.signal)
     const marketAccount = (): MarketAccount | null =>
       settings.get().cloud.enabled ? (account?.marketAccount() ?? null) : null
@@ -1174,7 +1195,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         `Could not initialize headless native plugins: ${error instanceof Error ? error.message : String(error)}`,
       )
     })
-    settings.onChange((_, changed, uninstalled) => {
+    recovery.onChange((_, changed, uninstalled) => {
       configSync?.localChanged()
       if (changed.has('marketplace')) marketKeys.prune(uninstalled)
     })
@@ -1240,7 +1261,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         arch: process.arch,
         ...(daemonUser ? { user: daemonUser } : {}),
       },
-      settings: () => withRuntimeDirectListen(settings.get(), directListenBlockedByInvalidEnv),
+      settings: () => withRuntimeDirectListen(settings.get(), directListenBlocked()),
       marketKeys: () => marketKeys.contentsForHost(),
       sshVault: () => sshVault.snapshot(),
       sshSecrets: () => sshSecrets.pushPayload(),
@@ -1298,15 +1319,13 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       pushUrl,
       signedIn,
       accountProblem,
-      accountId: () => {
-        const status = account?.status()
-        return status?.state === 'signed-in' ? status.account.id : null
-      },
+      accountId,
       marketAccount,
       projectMoves: (moves) =>
         settings.followMoves(moves, process.platform as 'darwin' | 'win32' | 'linux'),
-      settingsCall: (call) =>
-        answerSettingsCall(call, {
+      settingsCall: async (call) => {
+        if (settingsRecovery?.isUnread()) await settingsRecovery.retryNow()
+        return answerSettingsCall(call, {
           settings,
           marketKeys,
           desktop: false,
@@ -1326,7 +1345,8 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
             daemonAgentFolders.remember(configDir)
             return daemonAgentFolders.add(harnessId, name, configDir, { readOnlyExisting: true })
           },
-        }),
+        })
+      },
       themeCall: (call) =>
         themesRef
           ? answerThemeCall(call, {
@@ -1351,10 +1371,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
           log.warn(`Could not keep the port for SSH: ${(error as Error).message}`)
         })
       },
-      admin: async (deviceId, method, params) =>
-        admin
-          ? admin.answer(deviceId, method, params)
-          : { error: { code: 'unavailable', message: t('hostAdmin.starting') } },
+      admin: async (deviceId, method, params) => {
+        if (!admin) return { error: { code: 'unavailable', message: t('hostAdmin.starting') } }
+        if (settingsRecovery?.isUnread()) await settingsRecovery.retryNow()
+        return admin.answer(deviceId, method, params)
+      },
       discoveryChanged: (event) => {
         admin?.discoveryChanged(event)
         for (const watcher of requestWatchers) watcher.notify({ type: 'discovery', event })
@@ -1367,7 +1388,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         log.info(`Device ${device.id} joined (${via})`)
       },
       relayUnauthorized: (token) => relayToken?.unauthorized(token),
-      nodeTokensMissing: () => relayToken?.nodeTokensMissing(),
+      nodeTokensMissing: (refused) => relayToken?.nodeTokensMissing(refused),
       syncPeerNotified: (notification) => configSync?.handleIncomingPeerNotification(notification),
       syncHandoffConfirm: (prompt) => configSync?.handleIncomingKeyHandoffConfirm(prompt),
       pluginSyncBackendsChanged: () => void configSync?.onPluginBackendsChanged(),
@@ -1378,12 +1399,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       const signed = account
       const mainRelay = new RelayFeatures(() => readRelayFeatures(relayUrl))
       relayToken = new RelayToken({
-        current: (refused) => signed.currentToken(refused),
-        exchange: async () =>
-          (await mainRelay.has(RELAY_TOKENS_FEATURE)) ? signed.relayToken() : null,
-        signedIn,
+        current: (refused) => signed.currentToken(refused, 'relay'),
+        ...mainRelay.exchanges(signed),
+        signedIn: () => (accountId() ? signed.relayLogin() : null),
         needed: () => true,
-        send: (token, relay, nodes) => running.setToken(token, relay, nodes),
+        send: (...args) => running.setToken(...args),
       })
     }
     const multiOwnDeps = (signal?: AbortSignal) => ({
@@ -1809,6 +1829,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       onAgentFolders: (folders) => {
         daemonAgentFolders = folders
       },
+      subscribeSettings: (listener) => recovery.onChange(listener),
       useOwnRelay: useOwn,
       addOwnRelay: addOwn,
       updateOwnRelay: updateOwn,
@@ -1885,7 +1906,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       }
     }
     applyVerbose()
-    settings.onChange((_, changed) => {
+    recovery.onChange((_, changed) => {
       if (changed.has('diagnostics')) applyVerbose()
       if (changed.has('remote')) void account?.syncClientName()
       if (changed.has('cloud')) {
@@ -1897,6 +1918,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     })
     throwIfStartupAborted(options.signal)
     running.start()
+    recovery.start()
     if (signedIn()) void account?.syncClientName()
     // The daemon has no window to check the account at launch and on focus.
     const checkAccount = () => {
@@ -1941,13 +1963,14 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         pid: process.pid,
         dataPath: options.dataPath,
         controlSocket: options.controlSocket,
-        remote: withRuntimeDirectListen(settings.get(), directListenBlockedByInvalidEnv).remote,
+        remote: withRuntimeDirectListen(settings.get(), directListenBlocked()).remote,
         signedIn: signedIn(),
         accessKeys: accessKeyStore.current(),
       }),
       stop: () => {
         stopped ??= (async () => {
           stopping = true
+          settingsRecovery?.stop()
           relayEnvAbort.abort()
           log.info('Stopping')
           if (verboseTimer) {
@@ -1994,6 +2017,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   } finally {
     if (!started) {
       stopping = true
+      settingsRecovery?.stop()
       relayEnvAbort.abort()
       if (verboseTimer) {
         clearTimeout(verboseTimer)
@@ -2071,13 +2095,13 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       web,
       addresses,
       listen = null,
-    } = withRuntimeDirectListen(settings.get(), directListenBlockedByInvalidEnv).remote.direct
+    } = withRuntimeDirectListen(settings.get(), directListenBlocked()).remote.direct
     return {
       port,
       web,
       own: addresses,
       listen,
-      ...(directListenBlockedByInvalidEnv ? { listenEnvInvalid: true } : {}),
+      ...(directListenBlocked() ? { listenEnvInvalid: true } : {}),
       status: starting().directStatus(),
     }
   }

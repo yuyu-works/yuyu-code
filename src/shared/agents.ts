@@ -61,6 +61,7 @@ export type HarnessId =
   | 'doubao'
   | 'deveco'
   | 'openclaw'
+  | 'gitlab-duo'
   // What an agent a plugin adds runs on: each has a program of its own, so this id alone names no
   // harness that starts. A plugin's questions to a model provider are recorded under it too.
   | 'plugin'
@@ -125,6 +126,7 @@ export const HARNESS_IDS: readonly HarnessId[] = [
   'doubao',
   'deveco',
   'openclaw',
+  'gitlab-duo',
   'plugin',
   ...(EXTERNAL_BOTS ? (['external'] as const) : []),
   'fake-agent',
@@ -272,19 +274,35 @@ export function filterValidAgentStatuses<T extends { id: AgentId }>(value: unkno
   return value.filter((item): item is T => hasValidAgentId<T>(item))
 }
 
+// Keep a short, stable tag when folding to ASCII would discard part of the name.
+// Combining accents and ordinary separators alone should not change existing slugs.
+function agentNameTag(name: string, hasEmoji: boolean): string {
+  const omitted = name.replace(/[a-z0-9]/g, '')
+  if (!hasEmoji && !/[\p{L}\p{N}]/u.test(omitted)) return ''
+  let hash = 0x811c9dc5
+  for (let i = 0; i < name.length; i++) {
+    hash = Math.imul(hash ^ name.charCodeAt(i), 0x01000193)
+  }
+  return '-' + (hash >>> 0).toString(16).padStart(8, '0').slice(-6)
+}
+
 /** The id an added agent gets from its name, unique among `taken`. */
 export function addedAgentId(harness: HarnessId, name: string, taken: readonly string[]): AgentId {
+  // NFKD turns some emoji into ordinary punctuation, such as ‼ into !!.
+  const hasEmoji = /[\p{Extended_Pictographic}\p{Emoji_Presentation}\u20e3]/u.test(name)
+  const normalized = name.normalize('NFKD').toLowerCase()
   const base =
-    name
-      .normalize('NFKD')
-      .toLowerCase()
+    normalized
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-+|-+$/g, '')
       .slice(0, 32) || 'agent'
+  const tag = agentNameTag(normalized, hasEmoji)
+  const used = new Set(taken)
   for (let n = 1; ; n++) {
-    const slug = n === 1 ? base : `${base}-${n}`
+    const suffix = n === 1 ? tag : `${tag}-${n}`
+    const slug = base.slice(0, 40 - suffix.length) + suffix
     const id = `${harness}~${slug}` as const
-    if (!taken.includes(id)) return id
+    if (!used.has(id)) return id
   }
 }
 

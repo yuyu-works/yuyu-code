@@ -474,6 +474,7 @@ export interface FleetHostInput {
   currentVersion: string;
   isConnected: boolean;
   supportsUpdates?: boolean;
+  supportsDownloadOnly?: boolean;
   tracker: HostUpdateTrackerState;
   runningSessions: number;
   localError?: string;
@@ -500,6 +501,7 @@ export interface FleetHostSnapshot {
   updatedFrom?: string;
   canTrigger: boolean;
   inPrimaryList: boolean;
+  downloadOnlyUnsupported?: boolean;
 }
 
 export interface FleetUpdateSummary {
@@ -562,6 +564,7 @@ export function deriveFleetHost(
   input: FleetHostInput,
   fleetLatestVersion?: string,
   nowMs: number = Date.now(),
+  strategy: FleetUpdateStrategy = 'whenIdle',
 ): FleetHostSnapshot {
   const status = input.tracker.status;
   const current = status !== undefined && status.current.length > 0 ? status.current : input.currentVersion;
@@ -644,6 +647,7 @@ export function deriveFleetHost(
 
   if (status === undefined) {
     if (input.localError !== undefined && input.localError.length > 0) {
+      const unsupported = strategy === 'downloadOnly' && input.supportsDownloadOnly !== true;
       return {
         id: input.id,
         name: input.name,
@@ -656,8 +660,9 @@ export function deriveFleetHost(
         unsavedFiles: 0,
         restartTimedOut: false,
         error: input.localError,
-        canTrigger: true,
+        canTrigger: !unsupported,
         inPrimaryList: true,
+        downloadOnlyUnsupported: unsupported,
       };
     }
     return {
@@ -842,8 +847,9 @@ export function deriveFleetHost(
       unsavedFiles: 0,
       restartTimedOut: false,
       error: input.localError,
-      canTrigger: !input.batchSkipped,
+      canTrigger: !input.batchSkipped && strategy !== 'downloadOnly',
       inPrimaryList: !input.batchSkipped,
+      downloadOnlyUnsupported: false,
     };
   }
   if (status.stateKind === 'available') {
@@ -864,6 +870,8 @@ export function deriveFleetHost(
         inPrimaryList: false,
       };
     }
+    const unsupported = !input.batchSkipped && strategy === 'downloadOnly' &&
+      (input.supportsDownloadOnly !== true || status.readOnly);
     return {
       id: input.id,
       name: input.name,
@@ -876,13 +884,16 @@ export function deriveFleetHost(
       unsavedFiles: 0,
       restartTimedOut: false,
       error: input.localError,
-      canTrigger: !input.batchSkipped,
+      canTrigger: !input.batchSkipped && !unsupported,
       inPrimaryList: !input.batchSkipped,
+      downloadOnlyUnsupported: unsupported,
     };
   }
   if (status.stateKind === 'error') {
     const msg = status.errorMessage !== undefined && status.errorMessage.length > 0
       ? status.errorMessage : input.localError;
+    const unsupported = strategy === 'downloadOnly' &&
+      (input.supportsDownloadOnly !== true || status.readOnly);
     return {
       id: input.id,
       name: input.name,
@@ -895,12 +906,15 @@ export function deriveFleetHost(
       unsavedFiles: 0,
       restartTimedOut: false,
       error: msg,
-      canTrigger: true,
+      canTrigger: !unsupported,
       inPrimaryList: true,
+      downloadOnlyUnsupported: unsupported,
     };
   }
 
   if (input.localError !== undefined && input.localError.length > 0) {
+    const unsupported = strategy === 'downloadOnly' &&
+      (input.supportsDownloadOnly !== true || status.readOnly);
     return {
       id: input.id,
       name: input.name,
@@ -913,8 +927,9 @@ export function deriveFleetHost(
       unsavedFiles: 0,
       restartTimedOut: false,
       error: input.localError,
-      canTrigger: true,
+      canTrigger: !unsupported,
       inPrimaryList: true,
+      downloadOnlyUnsupported: unsupported,
     };
   }
 
@@ -938,6 +953,7 @@ export function summarizeFleetUpdates(
   inputs: FleetHostInput[],
   checkingAll: boolean,
   nowMs: number = Date.now(),
+  strategy: FleetUpdateStrategy = 'whenIdle',
 ): FleetUpdateSummary {
   let latest: string | undefined = undefined;
   for (let i = 0; i < inputs.length; i++) {
@@ -955,7 +971,7 @@ export function summarizeFleetUpdates(
   let highestTargetVersion: string | undefined = undefined;
 
   for (let i = 0; i < inputs.length; i++) {
-    const snap = deriveFleetHost(inputs[i], latest, nowMs);
+    const snap = deriveFleetHost(inputs[i], latest, nowMs, strategy);
     hosts.push(snap);
     if (snap.inPrimaryList) primaryHosts.push(snap);
     else skippedHosts.push(snap);

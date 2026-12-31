@@ -24,7 +24,6 @@ import type {
   RemoteSyncHandoffConfirmPrompt,
   RemoteSyncHandoffResult,
   RemoteSyncPeerNotificationWire,
-  OwnRelayInit,
 } from '@shared/host-control'
 import type { InboxAsk, InboxRecentItem } from '@shared/remote/inbox'
 import type { RemoteDesktopBinaryViewerOpenParams } from '@shared/remote-desktop'
@@ -106,7 +105,8 @@ import type {
   OwnRelayInput,
   UpdateOwnRelayInput,
 } from '@shared/remote/own-relay'
-import type { NodeTokens, RelayGroup, RelayRoutingMode } from '@shared/remote/relay'
+import type { RelayRoutingMode } from '@shared/remote/relay'
+import { RelayCredentials } from './relay-credentials'
 import { sortOfficialRelayNodes } from '@shared/remote/relay-regions'
 import type { DirectSettings, RemoteInboxSettings } from '@shared/settings'
 import remoteHostPath from '../remote-host/index?modulePath'
@@ -117,6 +117,7 @@ import type { StoredDevices } from './remote-devices'
 import type { PendingActivity } from '../remote-host/activity'
 import { DeviceKeyDecryptionError, type RemoteIdentity } from './remote-identity'
 import { deriveDeviceId, OutboundDevice, type DeviceKeyResult } from './remote-device-key'
+import { relayFields, type HostRelaySettings } from './remote-host-relay'
 import { isRemoteHostStatus } from './remote-host-status'
 import { UtilityHost } from './utility-host'
 
@@ -159,17 +160,7 @@ export interface RemoteHostDeps {
   /** The push gateway's origin. */
   pushUrl: string
   /** The relays to sign in to, as the settings and per-ID access keys are now. */
-  relay(): {
-    enabled: boolean
-    officialEnabled?: boolean
-    communityEnabled?: boolean
-    relayGroups?: RelayGroup[]
-    mode?: RelayRoutingMode
-    order?: string[]
-    own: OwnRelayInit | null
-    owns?: OwnRelayInit[]
-    regions?: string[] | null
-  }
+  relay(): HostRelaySettings
   /** Serialized client-side relay preference (`'auto'`, `'official:<id>'`, or `'own:<origin>'`). */
   relayPreference?(): string
   /** Whether Use official nodes only is on. */
@@ -205,7 +196,7 @@ export interface RemoteHostDeps {
   /** A usable network changed or the user requested another relay connection. */
   relayReconnect?(): void
   /** A listed relay node has no token, or did not take it; new ones are to be had. */
-  nodeTokensMissing?(): void
+  nodeTokensMissing?(refused?: { id: string; token: string }): void
   /** The key this computer connects to other hosts with, made on first use; rejects like it. */
   deviceKey(retry?: boolean): Promise<RemoteIdentity>
   resetDeviceKey?(failure: DeviceKeyDecryptionError, active: () => boolean): Promise<RemoteIdentity>
@@ -358,11 +349,7 @@ export class RemoteHost {
   private twoWayRequest: TwoWayPrompt | null = null
   /** The inbox offers that wait for the user, in the order they came. */
   private inboxAsks: InboxAsk[] = []
-  /** The account's access token, which the process signs in to the relay and other hosts with. */
-  private token: string | null = null
-  /** The relay token the relays get in its place, once the main relay takes them. */
-  private relayToken: string | null = null
-  private nodeTokens: NodeTokens = {}
+  private readonly credentials = new RelayCredentials()
   private relayIdentity: RemoteIdentity | null = null
   private quitting = false
   private failed = false
@@ -608,6 +595,7 @@ export class RemoteHost {
   /** Tells every device why and stops for good, as when Kettu quits. */
   stop(): Promise<void> {
     this.quitting = true
+    this.credentials.update(null)
     const run = this.changes
       .catch(() => {})
       .then(async () => {
@@ -977,22 +965,7 @@ export class RemoteHost {
     const relay = this.deps.relay()
     const sent = JSON.stringify(relay)
     if (sent === this.relayOn) return
-    if (
-      this.host?.post({
-        type: 'remote-host:relay',
-        enabled: relay.enabled,
-        ...(relay.officialEnabled !== undefined ? { officialEnabled: relay.officialEnabled } : {}),
-        ...(relay.communityEnabled !== undefined
-          ? { communityEnabled: relay.communityEnabled }
-          : {}),
-        ...(relay.relayGroups !== undefined ? { relayGroups: relay.relayGroups } : {}),
-        ...(relay.mode !== undefined ? { mode: relay.mode } : {}),
-        ...(relay.order !== undefined ? { order: relay.order } : {}),
-        own: relay.own,
-        ...(relay.owns !== undefined ? { owns: relay.owns } : {}),
-        regions: relay.regions ?? null,
-      })
-    ) {
+    if (this.host?.post({ type: 'remote-host:relay', ...relayFields(relay) })) {
       this.relayOn = sent
     }
   }
@@ -1029,6 +1002,7 @@ export class RemoteHost {
     const login = this.deps.daemonLogin?.() ?? null
     const switched = account !== this.accountOn
     if (!switched && login === this.daemonLoginOn) return
+    if (switched && this.accountOn !== null) this.setToken(null)
     this.limitScope.changeAccount(account)
     this.accountOn = account
     this.daemonLoginOn = login
@@ -1174,13 +1148,9 @@ export class RemoteHost {
    * the process signs in to the relay and reaches other hosts through it with it, or with `relay`,
    * the relay token, once the main relay takes them.
    */
-  setToken(token: string | null, relay: string | null = null, nodes: NodeTokens = {}): void {
-    const sameNodes = JSON.stringify(nodes) === JSON.stringify(this.nodeTokens)
-    if (token === this.token && relay === this.relayToken && sameNodes) return
-    this.token = token
-    this.relayToken = relay
-    this.nodeTokens = nodes
-    this.host?.post({ type: 'remote-host:token', token, relay, nodes })
+  setToken(...args: Parameters<RelayCredentials['update']>): void {
+    const message = this.credentials.update(...args)
+    if (message) this.host?.post(message)
   }
 
   /** Checks the owner's own relay and its key, and switches to it once both pass. */
@@ -1424,7 +1394,11 @@ export class RemoteHost {
     ) {
       port1.postMessage({
         type: 'error',
-        error: { code: 'unavailable', message: 'Remote host service is not running' },
+        error: {
+          code: 'unavailable',
+          message: 'Remote host service is not running',
+          errorReason: 'failed',
+        },
       })
       try {
         webContents.postMessage('remote-desktop:viewer-port', sessionId, [port2])
@@ -2093,20 +2067,10 @@ export class RemoteHost {
     const key = serving ? this.relayIdentity?.privateKey : undefined
     return {
       url: this.deps.relayUrl,
-      enabled: relay.enabled,
-      ...(relay.officialEnabled !== undefined ? { officialEnabled: relay.officialEnabled } : {}),
-      ...(relay.communityEnabled !== undefined ? { communityEnabled: relay.communityEnabled } : {}),
-      ...(relay.relayGroups !== undefined ? { relayGroups: relay.relayGroups } : {}),
-      ...(relay.mode !== undefined ? { mode: relay.mode } : {}),
-      ...(relay.order !== undefined ? { order: relay.order } : {}),
-      own: relay.own,
-      ...(relay.owns !== undefined ? { owns: relay.owns } : {}),
-      regions: relay.regions ?? null,
+      ...relayFields(relay),
       preference,
       officialOnly: this.officialOnlyOn,
-      token: this.token,
-      relayToken: this.relayToken,
-      nodeTokens: this.nodeTokens,
+      ...this.credentials.init(),
       ...(key ? { key } : {}),
     }
   }
@@ -2830,7 +2794,7 @@ export class RemoteHost {
         if (this.host === host) this.deps.relayReconnect?.()
         break
       case 'remote-host:node-tokens-missing':
-        if (this.host === host) this.deps.nodeTokensMissing?.()
+        if (this.host === host) this.deps.nodeTokensMissing?.(message.refused)
         break
       default:
         log.warn(`Ignored unknown message "${(message as { type: string }).type}"`)

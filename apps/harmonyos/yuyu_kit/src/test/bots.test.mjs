@@ -10,6 +10,7 @@ import {
   botAvatarPreset,
   botChannelBadgeLabel,
   botChannelDescription,
+  botChannelTakesPrivateChats,
   botChannelTitle,
   botHomePriority,
   botManagedProjectsSummary,
@@ -25,8 +26,10 @@ import {
   LEGACY_COMPATIBLE_BOT_AVATAR_PRESETS,
   normalizeBotProjectPath,
   resolveBotAvatarPreset,
+  isValidBotHandle,
   sanitizeBotHandleInput,
   slugifyBotHandle,
+  uniqueBotHandle,
   sortBotsHomeOrder,
   standardBotLimits,
   standardPermissionScope,
@@ -241,9 +244,8 @@ test('derivedBotTaskTitle, permission cap info, detach eligibility, handle slugg
   const limitCap = botPermissionCapInfo(makeBot({ todayCount: 20, limits: { ...standardBotLimits(), maxDaily: 20 } }));
   assert.equal(limitCap.isDailyLimitReached, true);
   assert.equal(limitCap.remainingDailyDispatches, 0);
-  assert.equal(limitCap.canDispatch, false);
-  assert.equal(limitCap.dispatchBlocker?.kind, 'daily_limit_reached');
-  assert.equal(limitCap.dispatchBlocker?.limit, 20);
+  assert.equal(limitCap.canDispatch, true);
+  assert.equal(limitCap.dispatchBlocker, null);
 
   const underCap = botPermissionCapInfo(makeBot({ todayCount: 5, limits: { ...standardBotLimits(), maxDaily: 20 } }));
   assert.equal(underCap.isDailyLimitReached, false);
@@ -257,7 +259,17 @@ test('derivedBotTaskTitle, permission cap info, detach eligibility, handle slugg
   assert.equal(isBotSessionDetachEligible('s1', 'h1', 'h1', undefined, undefined), true);
 
   assert.equal(slugifyBotHandle('Release Bot #1!'), 'release-bot-1');
+  assert.equal(slugifyBotHandle('小助手'), 'bot');
   assert.equal(sanitizeBotHandleInput('@My_Bot!! 2'), 'my_bot2');
+  assert.equal(isValidBotHandle('bot'), true);
+  assert.equal(isValidBotHandle('bot-2'), true);
+  assert.equal(isValidBotHandle(''), false);
+  assert.equal(isValidBotHandle('-bot'), false);
+  assert.equal(isValidBotHandle('_bot'), false);
+  assert.equal(uniqueBotHandle(slugifyBotHandle('小助手'), []), 'bot');
+  assert.equal(uniqueBotHandle(slugifyBotHandle('小助手'), ['bot']), 'bot-2');
+  assert.equal(uniqueBotHandle(slugifyBotHandle('小助手'), ['BOT', 'bot-2']), 'bot-3');
+  assert.equal(uniqueBotHandle('a'.repeat(32), ['a'.repeat(32)]).length, 32);
 
   assert.equal(botManagedProjectsSummary(makeBot(), 'Desk', 'All projects').projectsText, 'All projects');
   assert.equal(
@@ -390,4 +402,35 @@ test('a figure shows the status its Bot has', () => {
   assert.equal(botStatusToFigureState('needs_you'), 'needs');
   assert.equal(botStatusToFigureState('paused'), 'paused');
   assert.equal(botStatusToFigureState('idle'), 'idle');
+});
+
+
+test('botChannelTakesPrivateChats requires 1:1 connections mode, explicit direct=true, and this Bot connection', () => {
+  const baseConn = {
+    id: 'c1', botId: 'b1', fields: {}, set: ['token'], active: true, state: 'connected',
+    conflict: false, owners: [],
+  };
+  const ch = (overrides = {}) => ({
+    hostId: 'h1', channelKey: 'plugin:tg:bot', pluginId: 'tg', pluginName: 'tg', pluginTitle: 'Telegram',
+    channelId: 'bot', title: { en: 'Telegram' }, shortLabel: 'TG',
+    capabilities: { direct: true, group: true }, howToAsk: '', missingRequiredSettings: [],
+    config: { enabled: true, ownerIds: [], allowGroupMention: false, allowedChatIds: [] }, state: 'connected', mode: 'connections',
+    connections: [baseConn],
+    ...overrides,
+  });
+
+  // 1. 1:1 + direct:true + connection for b1 -> true
+  assert.equal(botChannelTakesPrivateChats(ch(), 'b1'), true);
+  // Inferred connections mode via connection spec when mode omitted
+  assert.equal(botChannelTakesPrivateChats(ch({ mode: undefined, connection: { fields: [] } }), 'b1'), true);
+  // 2. direct false or omitted -> false
+  assert.equal(botChannelTakesPrivateChats(ch({ capabilities: { direct: false, group: true } }), 'b1'), false);
+  assert.equal(botChannelTakesPrivateChats(ch({ capabilities: { group: true } }), 'b1'), false);
+  // 3. No connection for this Bot -> false
+  assert.equal(botChannelTakesPrivateChats(ch({ connections: [] }), 'b1'), false);
+  assert.equal(botChannelTakesPrivateChats(ch({ connections: [{ ...baseConn, botId: 'other' }] }), 'b1'), false);
+  assert.equal(botChannelTakesPrivateChats(ch({ connections: undefined }), 'b1'), false);
+  // 4. Shared / legacy mode -> false
+  assert.equal(botChannelTakesPrivateChats(ch({ mode: 'shared' }), 'b1'), false);
+  assert.equal(botChannelTakesPrivateChats(ch({ mode: 'legacy' }), 'b1'), false);
 });

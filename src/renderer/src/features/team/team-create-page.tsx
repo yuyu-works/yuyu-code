@@ -1,6 +1,7 @@
 // Full-page New Team creation flow (Frame A2):
 // Name -> server choice -> recovery policy (+ company key fingerprint) -> mandatory YTRK 4-group confirmation.
 
+import { TEAM_INSTANCES } from '@shared/yuyu/features'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
@@ -12,7 +13,7 @@ import {
   UserGroupIcon,
 } from '@hugeicons/core-free-icons'
 import { companyFingerprintDigits, OFFICIAL_INSTANCE_ID } from '@shared/instances'
-import type { PreparedRecoveryCode, TeamRecoveryMode } from '@shared/teams'
+import type { CreateTeamResult, PreparedRecoveryCode, TeamRecoveryMode } from '@shared/teams'
 import { productName } from '@shared/yuyu/brand-text'
 import { canShow } from '@renderer/app/history'
 import { Spinner } from '@renderer/components/ui/spinner'
@@ -58,7 +59,6 @@ export interface TeamCreatePageProps {
 }
 
 export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProps) {
-  const { t } = useTeamWorkspaceText()
   const { t: ty, i18n } = useTeamText()
   const { t: ts } = useTranslation('settings')
   const instancesSnap = useInstancesStore((s) => s.snapshot)
@@ -111,12 +111,19 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
   const [preparing, setPreparing] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [earlier, setEarlier] = useState<CreateTeamResult | null>(null)
+  const warningRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (earlier) warningRef.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [earlier])
   const nameInputRef = useRef<HTMLInputElement | null>(null)
 
   const currentServer = useMemo(
     () => signedInServers.find((s) => s.id === selectedServerId) ?? signedInServers[0] ?? null,
     [selectedServerId, signedInServers],
   )
+  const hosted = !TEAM_INSTANCES || currentServer?.id === OFFICIAL_INSTANCE_ID
+  const { t } = useTeamWorkspaceText(hosted)
   const { companyOrigin, companyKeyFp } = currentServer ?? {}
   const effectiveRecoveryMode: TeamRecoveryMode = companyKeyFp ? recoveryMode : 'members-only'
   const itFpDigits = companyFingerprintDigits(itFp)
@@ -170,6 +177,7 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
         setError(formatTeamError(t, res.ok ? 'service' : res.code))
         return
       }
+      setEarlier(null)
       setPrepared(res.data)
       setAnswers({})
     } catch {
@@ -187,11 +195,18 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
     recoveryAnswersMatch(prepared, answers) &&
     !submitting
 
+  const openCreatedTeam = async (teamId: string) => {
+    await syncAllTeams()
+    await selectActiveTeam(teamId)
+    openTeamMembers(teamId)
+  }
+
   const handleCreate = async () => {
     if (!canCreate || !currentServer || !prepared) return
     const api = window.kettu?.teams
     if (!api) return
     setSubmitting(true)
+    setEarlier(null)
     setError(null)
     try {
       const res = await api.createTeam({
@@ -205,12 +220,22 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
         confirmedGroups: buildConfirmedGroups(prepared, answers),
       })
       if (!res.ok || !res.data) {
-        setError(formatTeamError(t, res.ok ? 'service' : res.code))
+        setError(
+          !res.ok && res.code === 'network'
+            ? t('teamWorkspace.create.retryCreate')
+            : formatTeamError(t, res.ok ? 'service' : res.code),
+        )
         return
       }
-      await syncAllTeams()
-      await selectActiveTeam(res.data.teamId)
-      openTeamMembers(res.data.teamId)
+      if (res.data.previous) {
+        setEarlier(res.data)
+        if (res.data.previous.usedCurrentCode) {
+          setPrepared(null)
+          setAnswers({})
+        }
+        return
+      }
+      await openCreatedTeam(res.data.teamId)
     } catch {
       setError(t('teamWorkspace.create.errCreateFailed'))
     } finally {
@@ -224,6 +249,7 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
         <TeamMarks
           items={[
             { kind: 'info', text: t('teamWorkspace.create.asideServerSees1') },
+            { kind: 'info', text: t('teamWorkspace.create.asideServerSees3') },
             { kind: 'info', text: t('teamWorkspace.create.asideServerSees2') },
           ]}
         />
@@ -239,7 +265,7 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
     </>
   )
 
-  if (!instancesLoaded || !teamsLoaded) {
+  if ((TEAM_INSTANCES && !instancesLoaded) || !teamsLoaded) {
     return (
       <TeamPageLayout
         backLabel={t('teamWorkspace.common.back')}
@@ -385,7 +411,7 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
                     {t('teamWorkspace.create.noServerSignIn')}
                   </Button>
                 )}
-                {!policy?.managedLocked && (
+                {TEAM_INSTANCES && !policy?.managedLocked && (
                   <Button size="md" variant="secondary" onClick={() => openTeamServerAdd()}>
                     {ty('teamInstances.addServer.title')}
                   </Button>
@@ -416,6 +442,30 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
       glyph={UserGroupIcon}
       title={t('teamWorkspace.create.title')}
       aside={aside}
+      notice={
+        earlier?.previous && (
+          <div ref={warningRef} role="alert">
+            <StopCard
+              tone="warn"
+              title={t('teamWorkspace.create.previousTitle')}
+              body={t(
+                earlier.previous.usedCurrentCode
+                  ? 'teamWorkspace.create.previousCurrentCode'
+                  : 'teamWorkspace.create.previousOtherCode',
+                { name: earlier.previous.name },
+              )}
+            >
+              <Button
+                size="md"
+                disabled={submitting}
+                onClick={() => void openCreatedTeam(earlier.teamId)}
+              >
+                {t('teamWorkspace.create.openPrevious', { name: earlier.previous.name })}
+              </Button>
+            </StopCard>
+          </div>
+        )
+      }
       dock={
         <>
           <span className="yy-team-dock-note" role="status">
@@ -471,41 +521,45 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
           )}
         </TeamLine>
 
-        <TeamLine title={t('teamWorkspace.create.recoveryLabel')} />
-        <div className="yy-team-radio-group" role="radiogroup">
-          <label
-            className="yy-team-radio-option"
-            data-checked={effectiveRecoveryMode === 'members-only'}
-          >
-            <input
-              type="radio"
-              name="team-recovery-mode"
-              checked={effectiveRecoveryMode === 'members-only'}
-              onChange={() => setRecoveryMode('members-only')}
-            />
-            <span className="yy-team-radio-option__text">
-              <b>{t('teamWorkspace.create.recoveryMembersTitle')}</b>
-              <small>{t('teamWorkspace.create.recoveryMembersNote')}</small>
-            </span>
-          </label>
-          {companyKeyFp && (
-            <label
-              className="yy-team-radio-option"
-              data-checked={effectiveRecoveryMode === 'company'}
-            >
-              <input
-                type="radio"
-                name="team-recovery-mode"
-                checked={effectiveRecoveryMode === 'company'}
-                onChange={() => setRecoveryMode('company')}
-              />
-              <span className="yy-team-radio-option__text">
-                <b>{t('teamWorkspace.create.recoveryCompanyTitle')}</b>
-                <small>{t('teamWorkspace.create.recoveryCompanyNote')}</small>
-              </span>
-            </label>
-          )}
-        </div>
+        {!hosted && (
+          <>
+            <TeamLine title={t('teamWorkspace.create.recoveryLabel')} />
+            <div className="yy-team-radio-group" role="radiogroup">
+              <label
+                className="yy-team-radio-option"
+                data-checked={effectiveRecoveryMode === 'members-only'}
+              >
+                <input
+                  type="radio"
+                  name="team-recovery-mode"
+                  checked={effectiveRecoveryMode === 'members-only'}
+                  onChange={() => setRecoveryMode('members-only')}
+                />
+                <span className="yy-team-radio-option__text">
+                  <b>{t('teamWorkspace.create.recoveryMembersTitle')}</b>
+                  <small>{t('teamWorkspace.create.recoveryMembersNote')}</small>
+                </span>
+              </label>
+              {companyKeyFp && (
+                <label
+                  className="yy-team-radio-option"
+                  data-checked={effectiveRecoveryMode === 'company'}
+                >
+                  <input
+                    type="radio"
+                    name="team-recovery-mode"
+                    checked={effectiveRecoveryMode === 'company'}
+                    onChange={() => setRecoveryMode('company')}
+                  />
+                  <span className="yy-team-radio-option__text">
+                    <b>{t('teamWorkspace.create.recoveryCompanyTitle')}</b>
+                    <small>{t('teamWorkspace.create.recoveryCompanyNote')}</small>
+                  </span>
+                </label>
+              )}
+            </div>
+          </>
+        )}
         {effectiveRecoveryMode === 'company' && (
           <div className="k-row">
             <ItFingerprintField

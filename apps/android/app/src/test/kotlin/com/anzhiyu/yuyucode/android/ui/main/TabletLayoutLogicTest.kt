@@ -219,11 +219,9 @@ class TabletLayoutLogicTest {
         assertTrue(state.isOpen)
         assertNull(state.selectedPanel)
 
-        // Selecting an Overview detail opens Column 3 and stores the selection; leaving Overview clears it.
-        state.selectOverviewDetail("h1", "p1")
-        assertEquals(TabletOverviewSelection("h1", "p1"), state.overviewDetail)
-        state.onContextChanged(TabletColumn3Context.Overview, TabletColumn3Context.Bot("h1", "b1", "Dev"))
-        assertNull(state.overviewDetail)
+        // A Bot context starts on its Tasks tab, even after another Bot had Memory open.
+        state.selectedBotTab = BotPanelSection.Memory
+        state.onContextChanged(s2, TabletColumn3Context.Bot("h1", "b1", "Dev"))
         assertEquals(BotPanelSection.Tasks, state.selectedBotTab)
 
         // Switching to None closes Column 3 cleanly.
@@ -415,7 +413,6 @@ class TabletLayoutLogicTest {
             context = sessionCtx,
             selectedPanel = null,
             selectedPluginPanel = null,
-            hasOverviewDetail = false,
             floating = false,
             contribution = TabletWorkbenchHeaderContribution(
                 ownerKey = "stale",
@@ -425,7 +422,6 @@ class TabletLayoutLogicTest {
             ),
             workbenchLabel = "Workbench",
             botFallbackLabel = "Bot",
-            detailsLabel = "Details",
             panelTitleResolver = { it.name },
         )
         assertEquals("Workbench", gridModel.title)
@@ -440,7 +436,6 @@ class TabletLayoutLogicTest {
             context = sessionCtx,
             selectedPanel = SessionPanelKind.Files,
             selectedPluginPanel = null,
-            hasOverviewDetail = false,
             floating = false,
             contribution = TabletWorkbenchHeaderContribution(
                 ownerKey = "files",
@@ -449,7 +444,6 @@ class TabletLayoutLogicTest {
             ),
             workbenchLabel = "Workbench",
             botFallbackLabel = "Bot",
-            detailsLabel = "Details",
             panelTitleResolver = { it.name },
         )
         assertEquals("Files", filesModel.title)
@@ -464,12 +458,10 @@ class TabletLayoutLogicTest {
             context = sessionCtx,
             selectedPanel = SessionPanelKind.Swarm,
             selectedPluginPanel = null,
-            hasOverviewDetail = false,
             floating = false,
             contribution = TabletWorkbenchHeaderContribution(ownerKey = "swarm", subtitle = "Release Swarm"),
             workbenchLabel = "Workbench",
             botFallbackLabel = "Bot",
-            detailsLabel = "Details",
             panelTitleResolver = { it.name },
         )
         assertTrue(dockedSwarm.showSwarmExpand)
@@ -479,12 +471,10 @@ class TabletLayoutLogicTest {
             context = sessionCtx,
             selectedPanel = SessionPanelKind.Swarm,
             selectedPluginPanel = null,
-            hasOverviewDetail = false,
             floating = true,
             contribution = null,
             workbenchLabel = "Workbench",
             botFallbackLabel = "Bot",
-            detailsLabel = "Details",
             panelTitleResolver = { it.name },
         )
         assertFalse(floatingSwarm.showSwarmExpand)
@@ -495,12 +485,10 @@ class TabletLayoutLogicTest {
             context = sessionCtx,
             selectedPanel = null,
             selectedPluginPanel = pluginId,
-            hasOverviewDetail = false,
             floating = false,
             contribution = null,
             workbenchLabel = "Workbench",
             botFallbackLabel = "Bot",
-            detailsLabel = "Details",
             panelTitleResolver = { it.name },
         )
         assertEquals("issues", pluginFallback.title)
@@ -510,7 +498,6 @@ class TabletLayoutLogicTest {
             context = sessionCtx,
             selectedPanel = null,
             selectedPluginPanel = pluginId,
-            hasOverviewDetail = false,
             floating = false,
             contribution = TabletWorkbenchHeaderContribution(
                 ownerKey = "plugin",
@@ -520,7 +507,6 @@ class TabletLayoutLogicTest {
             ),
             workbenchLabel = "Workbench",
             botFallbackLabel = "Bot",
-            detailsLabel = "Details",
             panelTitleResolver = { it.name },
         )
         assertEquals("Issue #311", pluginNested.title)
@@ -533,12 +519,10 @@ class TabletLayoutLogicTest {
             context = botCtx,
             selectedPanel = null,
             selectedPluginPanel = null,
-            hasOverviewDetail = false,
             floating = false,
             contribution = null,
             workbenchLabel = "Workbench",
             botFallbackLabel = "Bot",
-            detailsLabel = "Details",
             panelTitleResolver = { it.name },
         )
         assertEquals("DevBot", botInitial.title)
@@ -550,7 +534,6 @@ class TabletLayoutLogicTest {
             context = botCtx,
             selectedPanel = null,
             selectedPluginPanel = null,
-            hasOverviewDetail = false,
             floating = false,
             contribution = TabletWorkbenchHeaderContribution(
                 ownerKey = "bot",
@@ -559,49 +542,10 @@ class TabletLayoutLogicTest {
             ),
             workbenchLabel = "Workbench",
             botFallbackLabel = "Bot",
-            detailsLabel = "Details",
             panelTitleResolver = { it.name },
         )
         assertEquals("Mac Studio Pro", botLive.subtitle)
         assertEquals(2, botLive.visibleActions.size)
-
-        // Overview placeholder ignores stale contributions; active detail accepts title + host subtitle.
-        val overviewEmpty = resolveTabletWorkbenchHeaderModel(
-            context = TabletColumn3Context.Overview,
-            selectedPanel = null,
-            selectedPluginPanel = null,
-            hasOverviewDetail = false,
-            floating = false,
-            contribution = TabletWorkbenchHeaderContribution(ownerKey = "stale", title = "Stale", subtitle = "Host"),
-            workbenchLabel = "Workbench",
-            botFallbackLabel = "Bot",
-            detailsLabel = "Details",
-            panelTitleResolver = { it.name },
-        )
-        assertEquals("Details", overviewEmpty.title)
-        assertNull(overviewEmpty.subtitle)
-        assertFalse(overviewEmpty.acceptsContribution)
-
-        val overviewDetail = resolveTabletWorkbenchHeaderModel(
-            context = TabletColumn3Context.Overview,
-            selectedPanel = null,
-            selectedPluginPanel = null,
-            hasOverviewDetail = true,
-            floating = false,
-            contribution = TabletWorkbenchHeaderContribution(
-                ownerKey = "overview",
-                title = "Session overview",
-                subtitle = "Mac Studio",
-            ),
-            workbenchLabel = "Workbench",
-            botFallbackLabel = "Bot",
-            detailsLabel = "Details",
-            panelTitleResolver = { it.name },
-        )
-        assertEquals("Session overview", overviewDetail.title)
-        assertEquals("Mac Studio", overviewDetail.subtitle)
-        assertFalse(overviewDetail.showBackButton)
-        assertTrue(overviewDetail.acceptsContribution)
     }
 
     @Test

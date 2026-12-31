@@ -103,6 +103,23 @@ function titleMcpName(title: string | null | undefined): string | null {
   return match?.[1] ?? null
 }
 
+/** Read snake_case, kebab-case and camelCase as separate words for the policy checks. */
+export function tokenizeToolName(name: string): string[] {
+  return name
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean)
+}
+
+/** Fallback for a flat name when the call has no explicit MCP origin. */
+export function splitMcpName(agyName: string): { server: string; tool: string } {
+  const rest = agyName.slice('mcp_'.length)
+  const sep = rest.indexOf('_')
+  if (sep <= 0) return { server: '', tool: rest }
+  return { server: rest.slice(0, sep), tool: rest.slice(sep + 1) }
+}
+
 /** The names a server goes by in agy's calls: its own, and the one agy rewrites it to. */
 function agyNamesOf(server: string): Set<string> {
   return new Set([server, server.replace(/[^A-Za-z0-9_]/g, '_')])

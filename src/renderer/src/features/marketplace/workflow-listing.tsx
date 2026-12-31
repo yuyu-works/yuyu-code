@@ -54,7 +54,7 @@ import { workflowMaker, type Maker } from './makers'
 import { StepsPicture } from './market-pictures'
 import { useStepsLine } from './flow-steps'
 import { MarketButton, MarketStatus, type MarketFact } from './market-ui'
-import { homeShort, itemKey, parentPath } from './model'
+import { homeShort, itemKey } from './model'
 import { FromPluginOrigin } from './plugin-ui'
 import { openPublishFolder } from './publish-flow'
 import { startRequestWith } from './ready'
@@ -295,16 +295,18 @@ function WorkflowPage({
                   : t('market.is.on')}
               </MarketStatus>
             )}
-            <SettingSwitch
-              label={t('listing.switch', { name })}
-              checked={enabled}
-              disabled={toggling || offline}
-              onChange={(on) => {
-                setToggling(true)
-                void setWorkflowEnabled(scope, entry.id, on).finally(() => setToggling(false))
-              }}
-            />
           </>
+        }
+        toggle={
+          <SettingSwitch
+            label={t('listing.switch', { name })}
+            checked={enabled}
+            disabled={toggling || offline}
+            onChange={(on) => {
+              setToggling(true)
+              void setWorkflowEnabled(scope, entry.id, on).finally(() => setToggling(false))
+            }}
+          />
         }
         facts={[
           installsFact(t, listing?.visibility === 'private' ? null : listing?.installs),
@@ -523,7 +525,7 @@ function useWorkflowMenu(
       origin?.kind !== 'community' && {
         label: t('v2.publishHere'),
         icon: Upload01Icon,
-        onSelect: () => openPublishFolder({ path: parentPath(file), draftId: null }),
+        onSelect: () => openPublishFolder({ path: file, draftId: null }),
       },
     origin?.kind === 'community' &&
       !mine &&

@@ -1,6 +1,6 @@
 import { i18n } from '@kit.LocalizationKit';
-import { routineRunTime, schedulesEqual } from '@yuyu/kit';
-import type { ArtifactSummary, PermissionScope, Routine, RoutineRun, RoutineSchedule, RoutineUpdatePatch } from '@yuyu/kit';
+import { routineOwedWait, routineRunTime, schedulesEqual } from '@yuyu/kit';
+import type { ArtifactSummary, PermissionScope, Routine, RoutineOption, RoutineRun, RoutineSchedule, RoutineUpdatePatch } from '@yuyu/kit';
 import { previewSchedule, routineZone, untilNext } from '../../../../../../yuyu_kit/src/main/ets/model/RoutineZone';
 import { BackArrow } from '../../components/BackStep';
 import { RoutineWhereRows } from '../../components/RoutineForm';
@@ -13,7 +13,7 @@ import type { HostWireEvent } from '../../state/LiveSessions';
 import {
   canGrantRoutineAccess, executeRoutineFullAccessGrant, hasRoutineFullAccess, matchesRoutineGrantContext,
   matchesRoutineGrantTarget, matchesRoutineScopeContext, matchesRoutineScopeTarget, shouldShowRoutineFullAccess,
-  supportsRoutineFullAccess,
+  standaloneRoutinePermissionMode, supportsRoutineFullAccess,
 } from '../../state/RoutineProtocol';
 import type { RoutineFullAccessGrantOutcome } from '../../state/RoutineProtocol';
 import { securityLock } from '../../state/SecurityLockStore';
@@ -26,13 +26,29 @@ import { scaledFont } from '../../theme/Typography';
 import { yuyuRoutineText } from '../YuyuRoutineText';
 import { performRoutineAction, routineChanged, routineRepairDraftOptions, routineRevision } from './YuyuRoutineActions';
 import { RoutineCardAvatar, routineAgentLabel, routineLargeText } from './YuyuRoutineCardParts';
-import { RoutineCardSize, routineCardWords } from './YuyuRoutineCards';
+import { RoutineCardSize, routineCardWords, routineWaitTitle } from './YuyuRoutineCards';
 import { routineElapsed, routineUnread } from './YuyuRoutineCardsModel';
 import { YuyuRoutineLevelSheet } from './YuyuRoutineLevelSheet';
 import type { RoutineLevel } from './YuyuRoutineLevelSheet';
 import { YuyuRoutineResults } from './YuyuRoutineResults';
-import { DetailSwitch, projectTitle, YuyuRoutineSettings } from './YuyuRoutineSettings';
+import { DetailSwitch, projectTitle, resolvedRoutineRunAgent, YuyuRoutineSettings } from './YuyuRoutineSettings';
 import { RoutineSheetHeader, scheduleLine, YuyuRoutineTimeSheet, zoneClock, zoneDay, zoneOffset } from './YuyuRoutineTimeSheet';
+import { minTouchRegion } from '../../theme/TouchRegion';
+
+const CLOCK_RUN = /(?:(?:上午|下午|凌晨|中午|傍晚|晚上)[ \u00A0]*)?\d{1,2}:\d{2}(?:[ \u00A0]*(?:AM|PM|am|pm))?/g;
+
+export function keepClock(text: string): string {
+  return text.replace(CLOCK_RUN, (part: string): string => {
+    let out = '';
+    for (let i = 0; i < part.length; i++) {
+      const ch = part[i];
+      const isSpace = ch === ' ' || ch === '\u00A0';
+      if (i > 0 && !isSpace && part[i - 1] !== ' ' && part[i - 1] !== '\u00A0') out += '\u2060';
+      out += isSpace ? '\u00A0' : ch;
+    }
+    return out;
+  });
+}
 
 function sameSchedule(a: RoutineSchedule, b: RoutineSchedule): boolean {
   return schedulesEqual(a, b) && routineZone(a) === routineZone(b);
@@ -327,18 +343,20 @@ export struct YuyuRoutineCardPage {
       (): void => { void this.requestFullAccess(confirmedRevision); });
   }
 
-  private changeScope(revision: number, scope: PermissionScope, revoke?: boolean): void {
+  private changeScope(revision: number, scope: PermissionScope, revoke?: boolean, clearPreset?: boolean): void {
     if (this.unsubEvents === null || this.savingScope) return;
     const shown = this.promptBase;
     if (revision !== this.grantRevision || !shown) {
       this.reviewChanges();
       return;
     }
-    void this.saveScope(shown, scope, revoke ? false : undefined, this.store.hostConnectionGeneration(shown.hostId));
+    void this.saveScope(
+      shown, scope, revoke ? false : undefined, this.store.hostConnectionGeneration(shown.hostId), clearPreset === true,
+    );
   }
 
   private async saveScope(
-    target: Routine, scope: PermissionScope, full: boolean | undefined, generation: number,
+    target: Routine, scope: PermissionScope, full: boolean | undefined, generation: number, clearPreset: boolean = false,
   ): Promise<void> {
     if (this.savingScope || !this.hostOnline() || this.unsubEvents === null) return;
     const revision = this.grantRevision;
@@ -386,11 +404,13 @@ export struct YuyuRoutineCardPage {
       }
       const patch: RoutineUpdatePatch = { scope };
       if (full !== undefined && this.supportsFullAccess(target)) patch.botFullAccess = full;
+      if (clearPreset && standaloneRoutinePermissionMode(target) !== undefined) patch.clearPermissionMode = true;
       this.errorText = '';
       const saved = await this.store.updateRoutine(target.hostId, target.id, patch, scopeCurrent);
       if (saved.hostId !== target.hostId || saved.id !== target.id || !matchesRoutineScopeTarget(saved, this.routine()) ||
         saved.scope.level !== scope.level || saved.scope.web !== scope.web ||
-        (patch.botFullAccess === false && saved.botFullAccess === true)) {
+        (patch.botFullAccess === false && saved.botFullAccess === true) ||
+        (patch.clearPermissionMode === true && standaloneRoutinePermissionMode(saved) !== undefined)) {
         this.reviewChanges();
         return;
       }
@@ -566,14 +586,25 @@ export struct YuyuRoutineCardPage {
     if (!this.showLevel || this.savingScope || !this.hostOnline()) return;
     const target = this.sheetTarget;
     this.showLevel = false;
+    if (value === 'preset') {
+      return;
+    }
     if (!target || this.sheetRevision !== this.grantRevision || !matchesRoutineScopeTarget(target, this.routine())) {
       this.reviewChanges();
       return;
     }
     if (value === 'full') {
       if (!hasRoutineFullAccess(target)) void this.requestFullAccess(this.sheetRevision);
-    } else if (target.unknownScope || value !== target.scope.level || hasRoutineFullAccess(target)) {
-      this.changeScope(this.sheetRevision, { level: value, web: target.scope.web }, this.showFullAccess(target));
+    } else {
+      const hasPreset = standaloneRoutinePermissionMode(target) !== undefined;
+      if (target.unknownScope || value !== target.scope.level || hasRoutineFullAccess(target) || hasPreset) {
+        this.changeScope(
+          this.sheetRevision,
+          { level: value, web: target.scope.web },
+          this.showFullAccess(target),
+          hasPreset,
+        );
+      }
     }
   }
 
@@ -723,6 +754,16 @@ export struct YuyuRoutineCardPage {
     }
   }
 
+  private ownRunner(rt: Routine): boolean {
+    const run = resolvedRoutineRunAgent(this.store, rt);
+    return run !== undefined && !run.followsBot;
+  }
+
+  private whereOptions(rt: Routine): RoutineOption[] {
+    const run = resolvedRoutineRunAgent(this.store, rt);
+    return run !== undefined && !run.followsBot ? run.options : rt.options;
+  }
+
   private async chooseWhere(sel: RoutineWhereSelection): Promise<void> {
     const rt = this.sheetTarget;
     if (!rt || sel.hostId !== rt.hostId || !this.hostOnline() || this.writing) return;
@@ -730,7 +771,7 @@ export struct YuyuRoutineCardPage {
     if (sel.projectPath !== (rt.projectPath ?? null)) {
       patch.projectPathSet = true;
       patch.projectPath = sel.projectPath;
-    } else if (!rt.botId) {
+    } else if (!rt.botId || this.ownRunner(rt)) {
       if (sel.agentId !== rt.agentId) patch.agentId = sel.agentId;
       patch.options = sel.options;
     } else return;
@@ -822,16 +863,17 @@ export struct YuyuRoutineCardPage {
 
   private next(): number {
     const r = this.routine()!;
-    if (!r.enabled || r.state !== 'on' || !r.nextRunAt) return 0;
+    if (routineOwedWait(r) !== undefined || !r.enabled || r.state !== 'on' || !r.nextRunAt) return 0;
     return r.nextRunAt;
   }
 
   private title(): string {
     const rt = this.routine()!;
+    const wait = routineOwedWait(rt);
+    if (wait !== undefined) return routineWaitTitle(wait, this.lang);
     const c = routineCopy(this.lang);
     if (rt.state === 'done') return c.done;
     if (rt.state === 'paused') return this.lang === 'zh-CN' ? '先停着' : 'On hold';
-    if (rt.state === 'owed') return routineCardWords(this.lang).owed;
     if (rt.state === 'off' || !rt.enabled) return routineCardWords(this.lang).off;
     if (rt.state !== 'on') return this.lang === 'zh-CN' ? '未知状态' : 'Unknown status';
     return c.schedNoUpcoming;
@@ -840,18 +882,33 @@ export struct YuyuRoutineCardPage {
   private subtitle(): string {
     const rt = this.routine()!;
     const zh = this.lang === 'zh-CN';
+    const words = routineCardWords(this.lang);
+    const owed = routineOwedWait(rt);
+    if (owed !== undefined) {
+      if (owed === 'overlap') return words.waitOverlapNote;
+      if (owed === 'bot_slots') return words.waitBotSlotsNote;
+      if (owed === 'bot_daily') return words.waitBotDailyNote;
+      const percent = rt.pause?.usedPercent;
+      const reset = rt.pause?.resetsAt;
+      if (percent !== undefined) {
+        const used = zh ? '额度用了 ' + Math.round(percent) + '%' : Math.round(percent) + '% used';
+        if (reset !== undefined) return used + ' · ' + words.waitPlanAfter.replace('{time}', this.when(reset, false));
+        return used + (zh ? '，恢复后补跑一次' : ', runs once when it resets');
+      }
+      if (reset !== undefined) return words.waitPlanAfter.replace('{time}', this.when(reset, false));
+      return words.waitPlanRoom;
+    }
     const cadence = scheduleLine(rt.trigger.schedule, this.lang, this.hour24, this.hostZone);
     if (rt.state === 'done') {
       const at = rt.lastRun ? routineRunTime(rt.lastRun) ?? rt.lastRun.endedAt : undefined;
-      if (!at) return routineCardWords(this.lang).once;
+      if (!at) return words.once;
       return zh ? '只一次，' + this.when(at, true) + ' 跑过了' : 'Once, ran ' + this.when(at, true);
     }
-    if (rt.state === 'paused' || rt.state === 'owed') {
+    if (rt.state === 'paused') {
       const percent = rt.pause?.usedPercent;
       const reset = rt.pause?.resetsAt;
       const used = percent === undefined ? (zh ? '额度快用完了' : 'Near the plan limit') :
         (zh ? '额度用了 ' + Math.round(percent) + '%' : Math.round(percent) + '% used');
-      if (rt.state === 'owed') return used + (zh ? '，恢复后补跑一次' : ', runs once when it resets');
       return reset ? used + (zh ? '，' + this.when(reset, false) + ' 恢复' : ', resumes ' + this.when(reset, false)) : used;
     }
     if (rt.state === 'off' || !rt.enabled) return zh ? '打开以后，' + cadence + ' 跑' : 'Once on, runs ' + cadence;
@@ -907,14 +964,14 @@ export struct YuyuRoutineCardPage {
       Stack() {
         BackArrow({ iconSize: 18, tint: this.palette.ink, onBack: (): void => { void this.goBack(); } });
       }.height(44).width(44).backgroundColor(this.palette.card).border({ width: 0.5, color: this.palette.line })
-      .borderRadius(22).accessibilityText(stringsFor(this.lang).back).onClick((): void => { void this.goBack(); });
+      .borderRadius(22).responseRegion({ x: -2, y: -2, width: 48, height: 48 }).accessibilityText(stringsFor(this.lang).back).onClick((): void => { void this.goBack(); });
       Text(this.compact ? this.routine()?.name ?? '' : '').fontSize(this.font(17)).fontWeight(600)
         .fontColor(this.palette.ink).textAlign(TextAlign.Center).layoutWeight(1).maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis });
       Stack() {
         YuyuIcon({ icon: 'more', iconSize: 18, tint: this.palette.ink });
       }.height(44).width(44).backgroundColor(this.palette.card).border({ width: 0.5, color: this.palette.line })
-      .borderRadius(22).enabled(this.hostOnline() && !!this.routine() && !this.writing && !this.savingScope)
+      .borderRadius(22).responseRegion({ x: -2, y: -2, width: 48, height: 48 }).enabled(this.hostOnline() && !!this.routine() && !this.writing && !this.savingScope)
       .accessibilityText(this.lang === 'zh-CN' ? '更多' : 'More').bindMenu(this.More(this.routine()?.activeRun));
     }.width('100%').padding({ left: 16, right: 16, top: this.topInset + 8, bottom: 10 });
   }
@@ -939,12 +996,14 @@ export struct YuyuRoutineCardPage {
             Span(zoneDay(this.wall(this.next()), this.wall(this.now), this.lang, false) +
               (zoneDay(this.wall(this.next()), this.wall(this.now), this.lang, false) ? ' ' : ''))
               .fontSize(this.font(18));
-            Span(zoneClock(this.wall(this.next()), this.lang, this.hour24)).fontSize(this.font(30));
-          }.fontColor(this.palette.ink).fontWeight(600).fontFeature("'tnum' 1");
+            Span(keepClock(zoneClock(this.wall(this.next()), this.lang, this.hour24))).fontSize(this.font(30));
+          }.fontColor(this.palette.ink).fontWeight(600).fontFeature("'tnum' 1")
+          .accessibilityText(this.when(this.next(), false));
         } else {
           Text(this.title()).fontSize(this.font(30)).fontWeight(600).fontColor(this.palette.ink);
         }
-        Text(this.subtitle()).fontSize(this.font(14.5)).fontColor(this.palette.ink2);
+        Text(keepClock(this.subtitle())).fontSize(this.font(14.5)).fontColor(this.palette.ink2)
+          .accessibilityText(this.subtitle());
       }.layoutWeight(1).alignItems(HorizontalAlign.Start).accessibilityGroup(true)
       .onClick((): void => this.edit('time', this.grantRevision));
       if (this.routine()!.state !== 'done') {
@@ -967,7 +1026,7 @@ export struct YuyuRoutineCardPage {
         .backgroundColor(this.settings === settings ? (this.isDark ? this.palette.selected : this.palette.card) : Color.Transparent)
         .borderRadius(20)
         .accessibilityGroup(true).accessibilitySelected(this.settings === settings)
-        .responseRegion({ x: 0, y: -5, width: '100%', height: '130%' })
+        .responseRegion(minTouchRegion(34))
         .onClick((): void => { this.settings = settings; });
       });
     }.width('100%').padding(3).margin({ top: 18 }).borderRadius(20).backgroundColor(this.palette.selected);
@@ -1028,16 +1087,31 @@ export struct YuyuRoutineCardPage {
           Button(routineCopy(this.lang).reload).enabled(this.hostOnline()).onClick((): void => { void this.reloadAll(); });
         }
       }.width('100%').alignItems(HorizontalAlign.Start)
-      .padding({ left: 12, right: 12, bottom: this.bottomInset + (this.settings ? 40 : 124) });
+      .padding({ left: 12, right: 12, bottom: this.settings ? this.bottomInset + 40 : Math.max(34, this.bottomInset + 12) + 96 });
     }.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
     .onDidScroll((): void => { this.compact = this.scroll.currentOffset().yOffset > 60; });
+  }
+
+  private runButtonBackdropHeight(): number {
+    return Math.max(34, this.bottomInset + 12) + 80;
+  }
+
+  private runButtonSolidStop(): number {
+    return 24 / this.runButtonBackdropHeight();
   }
 
   @Builder
   private RunButton() {
     Stack({ alignContent: Alignment.Bottom }) {
-      Column().height(110 + this.bottomInset).width('100%')
-        .linearGradient({ angle: 180, colors: [[withAlpha(this.palette.desk, 0), 0], [this.palette.desk, 1]] })
+      Column().height(this.runButtonBackdropHeight()).width('100%')
+        .linearGradient({
+          angle: 180,
+          colors: [
+            [withAlpha(this.palette.desk, 0), 0],
+            [this.palette.desk, this.runButtonSolidStop()],
+            [this.palette.desk, 1],
+          ],
+        })
         .hitTestBehavior(HitTestMode.None);
       Button({ type: ButtonType.Capsule }) {
         Row({ space: 8 }) {
@@ -1105,7 +1179,7 @@ export struct YuyuRoutineCardPage {
       } else if (this.sheetTarget) {
         Scroll() {
           RoutineWhereRows({ store: this.store, hostId: this.hostId, allowHostChange: false, expandedPicker: this.editor,
-            projectPath: this.sheetTarget.projectPath ?? null, agentId: this.sheetTarget.agentId, options: this.sheetTarget.options,
+            projectPath: this.sheetTarget.projectPath ?? null, agentId: this.sheetTarget.agentId, options: this.whereOptions(this.sheetTarget),
             palette: this.palette, lang: this.lang, disabled: !this.hostOnline() || this.writing,
             onChange: (selection: RoutineWhereSelection): void => { void this.chooseWhere(selection); } });
         }.align(Alignment.Top).layoutWeight(1).width('100%');

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CANVAS_SPLIT_NOTE } from '@shared/artifact-canvas'
 import { CANVAS_FILE, CANVAS_LIMITS, parseCanvasDoc, type CanvasDoc } from '@shared/canvas-doc'
 import { isPending } from '@shared/artifact-comments'
+import { parseWorkbook } from '@shared/artifact-sheet'
 import { startThreadService } from '../threads/service'
 import { ThreadStoreError, type ThreadStore } from '../threads/store'
 import { versionInHand, type ArtifactSession, type ArtifactWritingPlace } from '@shared/artifacts'
@@ -625,6 +626,31 @@ describe('the pieces an agent holds while its turn writes', () => {
     // A deck naming a picture that is not there is refused as before.
     await expect(write(2, deck('images/c.png'), [])).rejects.toMatchObject({ code: 'invalid' })
     expect((await store.get(id)).artifact.head).toBe(2)
+  })
+
+  it('stores native workbook errors compatibly for both agent and viewer writes', async () => {
+    const book = (v: string) => ({ sheets: [{ name: 'Data', cells: { A1: { v, error: true } } }] })
+    const made = await call('create_artifact_from_type', {
+      type: 'sheet',
+      title: 'Errors',
+      files: [{ path: 'workbook.json', content: JSON.stringify(book('#N/A')) }],
+    })
+    expect(made.error).toBeNull()
+    const id = made.value.id as string
+    async function checkStored(v: string): Promise<void> {
+      const found = await store.get(id)
+      const text = (await store.bytes(found, found.files[0]!)).toString('utf8')
+      expect(text).not.toContain('"error"')
+      expect(parseWorkbook(text)).toEqual({ book: book(v) })
+    }
+    await checkStored('#N/A')
+    nextTurn()
+    await writeContent(store, new ArtifactTypes(), {
+      id,
+      baseVersion: 1,
+      text: JSON.stringify(book('#REF!')),
+    })
+    await checkStored('#REF!')
   })
 
   it('makes a sheet from workbook.json or a CSV, and refuses a workbook that does not fit', async () => {

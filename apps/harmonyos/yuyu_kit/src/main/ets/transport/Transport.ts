@@ -77,6 +77,8 @@ export interface DirectDialOptions {
 export interface RelayDialOptions {
   /** Checked again after the socket opens, immediately before sending the credential. */
   canSend?: () => boolean;
+  /** Resolve a rotation on this socket, without giving an owner relay a credential. */
+  credential?: () => string | null;
   timeoutMs?: number;
   signal?: CancelSignal;
   /** Official SPKI pin from a verified signed region list (allows scoped relay token). */
@@ -91,6 +93,8 @@ export interface SponsorTarget {
 }
 
 export interface FrameTransport {
+  /** For a company owner relay, recheck its actual route before handing the socket on. */
+  relayCurrent?: () => boolean;
   send(frame: Uint8Array): Promise<void>;
   close(code?: number, reason?: string): void;
   onFrame(handler: (frame: Uint8Array) => void): void;

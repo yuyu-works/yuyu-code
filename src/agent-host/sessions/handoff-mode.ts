@@ -10,11 +10,12 @@ import {
 } from '@shared/permission-modes'
 import { piPermissionModesEnabled, type HostSettings } from '@shared/settings'
 import type { AgentId, ConfigOption, SessionProviderView } from '@shared/thread'
-import { isValueOf, type AgentOptionsStore } from '../agent-options'
+import { isValueOf, resolveStartOption, type AgentOptionsStore } from '../agent-options'
 import { agentError } from '../agent-manager/errors'
 import type { AgentConnection } from '../connection'
 import { mergeConfig, SYNTHETIC_MODE_ID } from '../session-updates'
 import {
+  inheritedMode,
   isRanked,
   isSafeUnrankedMode,
   modeLabel,
@@ -431,6 +432,9 @@ export function prepareTakeoverModeGuard(params: {
         const candidate = takeoverMode(harness, current, maxRank, allowFull, params.carry, modeIds)
         if (isValueOf(option, candidate)) clamped = candidate
       } else if (maxRank < FULL_ACCESS_RANK && !unrankedModeAllowed(current, maxRank, agentId)) {
+        for (const k of Object.keys(values)) {
+          if (k === 'mode' || k === SYNTHETIC_MODE_ID || modeIds.has(k)) delete values[k]
+        }
         const safe = safeUnrankedModeFrom(option.choices?.map((choice) => choice.value) ?? [])
         if (safe !== null && isValueOf(option, safe)) clamped = safe
       }
@@ -601,4 +605,87 @@ export async function enforceTakeoverModeAfterApply(params: {
   }
 
   return config
+}
+
+/**
+ * Resolves the effective permission mode a takeover requests on attach, clamped fail-closed to
+ * `maxRank` when present.
+ */
+export function resolveTakeoverTargetMode(params: {
+  deps: Pick<HandoffModeDeps, 'isRankedTarget' | 'allowsAgentFullAccess' | 'modeOptionIdsOf'>
+  agentId: AgentId
+  knownConfig: readonly ConfigOption[]
+  merged: Readonly<Record<string, string | boolean>>
+  carry: PendingCarry
+}): string | undefined {
+  const { deps, agentId, knownConfig, merged, carry } = params
+  const { maxRank } = carry
+  const modeIds = deps.modeOptionIdsOf(agentId, knownConfig)
+  let mode: string | undefined
+  for (const [key, value] of Object.entries(merged)) {
+    if (typeof value !== 'string') continue
+    if (key === 'mode' || key === SYNTHETIC_MODE_ID || modeIds.has(key)) {
+      mode = value
+    }
+  }
+  if (maxRank === undefined) return mode
+  const harness = harnessOf(agentId)
+  const ranked = deps.isRankedTarget(harness) && isRanked(harness)
+  const allowFull = maxRank >= FULL_ACCESS_RANK && deps.allowsAgentFullAccess(agentId)
+  const modeOpt = knownConfig.find(
+    (option) => option.category === 'mode' && option.type === 'select',
+  )
+  const current = mode ?? (typeof modeOpt?.value === 'string' ? modeOpt.value : undefined)
+  if (current === undefined) {
+    return ranked && maxRank === 1
+      ? inheritedMode(harness, 1, { allowFullAccess: false })
+      : undefined
+  }
+  if (ranked) {
+    return takeoverMode(harness, current, maxRank, allowFull, carry, modeIds)
+  }
+  if (maxRank < FULL_ACCESS_RANK && !unrankedModeAllowed(current, maxRank, agentId)) {
+    return safeUnrankedModeFrom(modeOpt?.choices?.map((choice) => choice.value) ?? []) ?? undefined
+  }
+  return current
+}
+
+/**
+ * Applies merged takeover values onto `config`, clamping any mode value fail-closed to `maxRank`.
+ */
+export function resolveTakeoverConfigValues(params: {
+  deps: Pick<HandoffModeDeps, 'isRankedTarget' | 'allowsAgentFullAccess' | 'modeOptionIdsOf'>
+  agentId: AgentId
+  config: readonly ConfigOption[]
+  merged: Readonly<Record<string, string | boolean>>
+  carry: PendingCarry
+}): ConfigOption[] {
+  const { deps, agentId, config, merged, carry } = params
+  const { maxRank } = carry
+  const modeIds = deps.modeOptionIdsOf(agentId, config)
+  const byId = new Map<string, string | boolean>()
+  for (const [id, raw] of Object.entries(merged)) {
+    const resolved = resolveStartOption(config, id, raw)
+    if (resolved && isValueOf(resolved.option, resolved.value)) {
+      byId.set(resolved.option.id, resolved.value)
+    }
+  }
+  const harness = harnessOf(agentId)
+  const ranked = deps.isRankedTarget(harness) && isRanked(harness)
+  const allowFull =
+    maxRank !== undefined && maxRank >= FULL_ACCESS_RANK && deps.allowsAgentFullAccess(agentId)
+  return config.map((option): ConfigOption => {
+    let value: string | boolean | undefined = byId.get(option.id)
+    if (maxRank !== undefined && option.category === 'mode' && option.type === 'select') {
+      const current = typeof value === 'string' ? value : String(option.value)
+      if (ranked) {
+        const clamped = takeoverMode(harness, current, maxRank, allowFull, carry, modeIds)
+        value = isValueOf(option, clamped) ? clamped : undefined
+      } else if (maxRank < FULL_ACCESS_RANK && !unrankedModeAllowed(current, maxRank, agentId)) {
+        const safe = safeUnrankedModeFrom(option.choices?.map((choice) => choice.value) ?? [])
+        value = safe !== null && isValueOf(option, safe) ? safe : undefined
+      }
+    }
+    return value !== undefined && isValueOf(option, value) ? { ...option, value } : option
+  })
 }

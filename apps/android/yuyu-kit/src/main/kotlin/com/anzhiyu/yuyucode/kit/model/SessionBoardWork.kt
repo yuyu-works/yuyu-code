@@ -2,6 +2,20 @@ package com.anzhiyu.yuyucode.kit.model
 
 import kotlinx.serialization.json.JsonPrimitive
 
+// Match only the final report, since the command itself may mention an exit code.
+private val trailingExitCode = Regex(
+    """(?:\(exit code (-?\d+)\)|(?:^|\s)(?:exit code|exited with code) (-?\d+))\.?\s*$""",
+)
+
+val BackgroundTask.reportedExitCode: Long?
+    get() {
+        val match = trailingExitCode.find(summary ?: return null) ?: return null
+        return (match.groups[1] ?: match.groups[2])?.value?.toLongOrNull()
+    }
+
+val BackgroundTask.hostFailureReason: String?
+    get() = summary?.takeIf { status == BackgroundTask.Status.FAILED && it.isNotBlank() && reportedExitCode == null }
+
 data class SessionBoardWork(
     val runningAgents: List<SessionSummary>,
     val waitingAgents: List<SessionSummary>,

@@ -168,6 +168,26 @@ public struct BackgroundTask: Codable, Hashable, Sendable, Identifiable {
   }
 }
 
+extension BackgroundTask {
+  /// A failure description to show verbatim when no exit code can replace it.
+  public var hostFailureReason: String? {
+    guard status == .failed, let summary, !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+      exitCode == nil
+    else { return nil }
+    return summary
+  }
+
+  /// The exit code reported at the end of the summary, never one quoted in the command.
+  public var exitCode: Int? {
+    guard
+      let match = summary?.firstMatch(
+        of: /(?:\(exit code (-?[0-9]+)\)|(?:^|\s)(?:exit code|exited with code) (-?[0-9]+))\.?\s*$/),
+      let digits = match.1 ?? match.2
+    else { return nil }
+    return Int(digits)
+  }
+}
+
 /// A session's hold on the computer, which the label on its composer shows.
 public struct ComputerUse: Codable, Hashable, Sendable {
   /// The app it last read or drove; nil before its first.
@@ -190,6 +210,13 @@ public struct ComputerUse: Codable, Hashable, Sendable {
 public struct SessionError: Codable, Hashable, Sendable {
   public var message: String
   public var detail: String?
+  public var canStartOver: Bool?
+
+  public init(message: String, detail: String? = nil, canStartOver: Bool? = nil) {
+    self.message = message
+    self.detail = detail
+    self.canStartOver = canStartOver
+  }
 }
 
 public struct QueuedPrompt: Codable, Hashable, Sendable, Identifiable {
@@ -940,6 +967,27 @@ extension [ConfigOption] {
   /// Model-configuration select options (such as Codex's `service-tier` speed picker) rendered as
   /// segmented controls in the model menu.
   public var modelConfigSelects: [ConfigOption] { filter { $0.isModelConfigSelect || $0.isSpeedSelect } }
+
+  /// The options as the composer and its model picker show them: any non-boolean `model` option
+  /// with a host-queued `pending` target displays `pending.value` while keeping `pending` intact,
+  /// and every other option stays untouched. Returns `self` unchanged when nothing changes.
+  public func showingPendingModel() -> [ConfigOption] {
+    guard
+      contains(where: { option in
+        guard option.category == .model, !option.isBoolean, let pending = option.pending, !pending.value.isEmpty
+        else { return false }
+        return option.stringValue != pending.value
+      })
+    else { return self }
+    return map { option in
+      guard option.category == .model, !option.isBoolean, let pending = option.pending, !pending.value.isEmpty,
+        option.stringValue != pending.value
+      else { return option }
+      var copy = option
+      copy.value = .string(pending.value)
+      return copy
+    }
+  }
 
   /// The active non-standard speed tier across the options, preferring a multi-tier `service-tier`
   /// select over a legacy boolean fast switch.

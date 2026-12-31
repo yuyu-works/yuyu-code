@@ -20,6 +20,7 @@ import type {
   MainToHost,
   MainToRemoteHost,
   MainToTerminalHost,
+  RelayInit,
   RemoteHostToMain,
   TerminalHostToMain,
 } from '@shared/host-control'
@@ -59,6 +60,7 @@ interface HostsTestView {
   terminalBusyRequests: Map<number, unknown>
   receive(message: HostToMain): void
   receiveRemote(message: RemoteHostToMain): void
+  initRelay(): RelayInit
   terminalExited(): void
   deviceHostExited(): void
   agentExited(clean: boolean): void
@@ -123,6 +125,127 @@ function makeDaemonHosts(
     ...overrides,
   })
 }
+
+describe('Daemon relay credentials', () => {
+  const expiresAt = Date.now() + 60_000
+  const deadline = {
+    expiresAt,
+    validUntil: expiresAt + 60_000,
+    monotonicUntil: Number(process.hrtime.bigint()) / 1e6 + 60_000,
+  }
+  const nodes = { nearby: { token: 'node', expiresAt, validUntil: expiresAt + 30_000 } }
+
+  it('keeps legacy fields for older hosts and carries deadlines across host restarts', () => {
+    const hosts = makeDaemonHosts()
+    const internal = hosts as unknown as HostsTestView
+    const post = vi.spyOn(internal.remote, 'post').mockReturnValue(true)
+    hosts.setToken('access', 'relay', nodes, deadline)
+    expect(post).toHaveBeenCalledWith({
+      type: 'remote-host:token',
+      token: 'access',
+      relay: 'relay',
+      nodes,
+      relayDeadline: deadline,
+    })
+    expect(internal.initRelay()).toMatchObject({
+      token: 'access',
+      relayToken: 'relay',
+      nodeTokens: nodes,
+      relayDeadline: { ...deadline, monotonicUntil: expect.any(Number) },
+    })
+    post.mockClear()
+    const corrected = { ...deadline, localExpiresAt: expiresAt }
+    hosts.setToken('access', 'relay', nodes, corrected)
+    hosts.setToken('access', 'relay', nodes, corrected)
+    expect(post).toHaveBeenCalledTimes(1)
+    corrected.localExpiresAt--
+    hosts.setToken('access', 'relay', nodes, corrected)
+    expect(post).toHaveBeenCalledTimes(2)
+    expect(post).toHaveBeenLastCalledWith(expect.objectContaining({ relayDeadline: corrected }))
+  })
+
+  it('corrects both deadlines on restart after a wall clock rollback', () => {
+    const hosts = makeDaemonHosts()
+    const internal = hosts as unknown as HostsTestView
+    hosts.setToken('access', 'main', { nearby: { token: 'node', ...deadline } }, deadline)
+    const rolledBack = Date.now() - 86_400_000
+    const wall = vi.spyOn(Date, 'now').mockReturnValue(rolledBack)
+    try {
+      const init = internal.initRelay()
+      expect(init.relayDeadline?.localExpiresAt).toBeLessThan(rolledBack + 61_000)
+      expect(init.nodeTokens?.nearby?.localExpiresAt).toBeLessThan(rolledBack + 61_000)
+    } finally {
+      wall.mockRestore()
+    }
+  })
+
+  it('omits expired credentials independently when restarting during a stalled renewal', () => {
+    const hosts = makeDaemonHosts()
+    const internal = hosts as unknown as HostsTestView
+    const expired = {
+      expiresAt: Date.now() - 60_000,
+      validUntil: Date.now() - 1,
+      monotonicUntil: Number(process.hrtime.bigint()) / 1e6 - 60_000,
+    }
+    const grace = { ...expired, validUntil: Date.now() + 60_000 }
+    const current = { nearby: { token: 'node', ...grace } }
+    const mixed = {
+      ...current,
+      old: { token: 'old', expiresAt: expired.expiresAt },
+      gone: { token: 'gone', ...expired },
+    }
+    hosts.setToken('access', 'relay', mixed, expired)
+    const init = internal.initRelay()
+    expect(init.relayToken).toBeNull()
+    expect(init).not.toHaveProperty('relayDeadline')
+    expect(Object.keys(init.nodeTokens ?? {})).toEqual(['nearby'])
+    expect(init.nodeTokens?.nearby).toMatchObject({
+      ...current.nearby,
+      monotonicUntil: expect.any(Number),
+    })
+    hosts.setToken('access', 'new', mixed, grace)
+    expect(internal.initRelay()).toMatchObject({
+      relayToken: 'new',
+      relayDeadline: { ...grace, monotonicUntil: expect.any(Number) },
+    })
+  })
+
+  it('accepts old missing-token messages and forwards scoped refusals from newer hosts', () => {
+    const nodeTokensMissing = vi.fn()
+    const hosts = makeDaemonHosts(undefined, { nodeTokensMissing })
+    const internal = hosts as unknown as HostsTestView
+    hosts.setToken('access', 'relay', nodes)
+    expect(internal.initRelay()).not.toHaveProperty('relayDeadline')
+    hosts.setToken('access', null, nodes, undefined, true)
+    expect(internal.initRelay()).toMatchObject({ accessRefused: true, nodeTokens: nodes })
+    const type = 'remote-host:node-tokens-missing'
+    internal.receiveRemote({ type })
+    expect(nodeTokensMissing).toHaveBeenCalledTimes(1)
+    const refused = { id: 'nearby', token: 'node' }
+    internal.receiveRemote({ type, refused })
+    expect(nodeTokensMissing).toHaveBeenLastCalledWith(refused)
+  })
+
+  it.each(['second', null])('clears every credential on account change to %s', (next) => {
+    let account: string | null = 'first'
+    const hosts = makeDaemonHosts(undefined, { accountId: () => account })
+    const internal = hosts as unknown as HostsTestView
+    const post = vi.spyOn(internal.remote, 'post').mockReturnValue(true)
+    hosts.accountChanged()
+    hosts.setToken('access', 'relay', nodes, deadline)
+    account = next
+    hosts.accountChanged()
+    expect(post).toHaveBeenCalledWith({
+      type: 'remote-host:token',
+      token: null,
+      relay: null,
+      nodes: {},
+    })
+    const init = internal.initRelay()
+    expect(init).toMatchObject({ token: null, relayToken: null, nodeTokens: {} })
+    expect(init).not.toHaveProperty('relayDeadline')
+  })
+})
 
 const sampleMoveBundle: BotMoveBundle = {
   toHostId: HOST_ONLINE,
@@ -244,9 +367,6 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
             result: { id: 'work-remote-created', branch: 'bot/patch' },
           })
           return
-        case 'bots.list':
-          remote.send({ type: 'response', id: msg.id, result: { bots: [], requests: [] } })
-          return
         case 'bots.checkFolder':
           remote.send({
             type: 'response',
@@ -310,6 +430,40 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
           return
         case 'sessions.botWorkFullAccess':
           remote.send({ type: 'response', id: msg.id, result: null })
+          return
+        case 'bots.list':
+          remote.send({
+            type: 'response',
+            id: msg.id,
+            result: { bots: [], requests: [], channels: [] },
+          })
+          return
+        case 'bots.agentHandoff':
+          remote.send({
+            type: 'response',
+            id: msg.id,
+            result: {
+              handoffId: 'ho-remote-1',
+              botId: 'bot-1',
+              botName: 'Helper',
+              botHandle: 'helper',
+              botSessionId: 'remote-ho-sess-1',
+            },
+          })
+          return
+        case 'bots.agentHandoffResult':
+          remote.send({
+            type: 'response',
+            id: msg.id,
+            result: { found: true, status: 'running', botSessionId: 'remote-ho-sess-1' },
+          })
+          return
+        case 'bots.agentHandoffFollowUp':
+          remote.send({
+            type: 'response',
+            id: msg.id,
+            result: { delivered: 'sent' },
+          })
           return
         case 'sessions.botWorkDelivery':
           remote.send({
@@ -469,6 +623,36 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
         sessionId: 'work-remote-1',
         op: 'clean',
         why: 'merged',
+      },
+      list_remote_bots: { kind: 'list_remote_bots' },
+      agent_handoff: {
+        kind: 'agent_handoff',
+        hostId: HOST_ONLINE,
+        payload: {
+          botId: 'bot-1',
+          sourceSessionId: 'sess-a',
+          sourceHostId: 'host-a',
+          text: 'Take over',
+          callerLevel: 'commands',
+          origin: 'owner',
+          chain: [],
+          fromBotId: null,
+        },
+      },
+      read_remote_handoff: {
+        kind: 'read_remote_handoff',
+        hostId: HOST_ONLINE,
+        handoffId: 'ho-remote-1',
+      },
+      agent_handoff_follow_up: {
+        kind: 'agent_handoff_follow_up',
+        hostId: HOST_ONLINE,
+        payload: {
+          handoffId: 'ho-remote-1',
+          sourceSessionId: 'sess-a',
+          text: 'Follow up',
+          now: false,
+        },
       },
     }
 

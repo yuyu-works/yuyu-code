@@ -118,6 +118,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.anzhiyu.yuyucode.android.app.AppRoute
@@ -182,6 +183,7 @@ import com.anzhiyu.yuyucode.kit.model.ComposerChipExtractor
 import com.anzhiyu.yuyucode.kit.model.ComposerGitHubChip
 import com.anzhiyu.yuyucode.kit.model.ComposerTrayFoldPolicy
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
+import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
 import com.anzhiyu.yuyucode.kit.model.ModelOrigin
 import com.anzhiyu.yuyucode.kit.model.ProjectIcon
@@ -232,6 +234,7 @@ import com.anzhiyu.yuyucode.kit.model.modelName
 import com.anzhiyu.yuyucode.kit.model.modelWords
 import com.anzhiyu.yuyucode.kit.model.resolvePromptCacheSnapshot
 import com.anzhiyu.yuyucode.kit.model.scope
+import com.anzhiyu.yuyucode.kit.model.showingPendingModel
 import com.anzhiyu.yuyucode.kit.model.shownEffortLabel
 import com.anzhiyu.yuyucode.kit.model.stripLeadingBotMention
 import com.anzhiyu.yuyucode.kit.model.switches
@@ -498,7 +501,16 @@ fun ComposerTray(
             AgentProviderRouting.displayModelName(ap.model, entry?.name)
         }
     }
-    var loadingSwitchOptions by remember(switchTargetId) { mutableStateOf(false) }
+    var loadingSwitchOptions by remember(host.id, switchTargetId, isOnline) {
+        mutableStateOf(
+            switchTargetId != null &&
+                isOnline &&
+                hostState.agentOptions.none { it.agentId == switchTargetId },
+        )
+    }
+    var switchOptionsLoadFailed by remember(host.id, switchTargetId, isOnline) {
+        mutableStateOf(false)
+    }
     val pendingSwitchConfig = remember(
         stagedAgentId,
         sessionState.pendingSwitchOptions,
@@ -521,7 +533,9 @@ fun ComposerTray(
             emptyList()
         }
     }
-    val effectiveOptions = pendingSwitchConfig.ifEmpty { if (switchTargetId != null) emptyList() else options }
+    val effectiveOptions = remember(pendingSwitchConfig, switchTargetId, options) {
+        pendingSwitchConfig.ifEmpty { if (switchTargetId != null) emptyList() else options.showingPendingModel() }
+    }
 
     val sessionModelOption = remember(options) {
         options.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
@@ -902,7 +916,8 @@ fun ComposerTray(
 
     val voice = compositionKey(sessionModel, isArchived) {
         rememberVoiceInput(
-            host.app, isSample = host.channel is FixtureChannel, draftHostOnline = isOnline, draftHost = host,
+            host.app, isSample = host.channel is FixtureChannel, draftHostOnline = isOnline,
+            draft = VoiceDraft(host, { sessionModel.state.value.draft }, sessionModel::saveInterruptedVoice),
         ) { text, send ->
             if (!sessionModel.isScopeActive) return@rememberVoiceInput
             val next = insertVoiceTranscript(effectiveTextFieldValue, text, sessionModel.state.value.draft)
@@ -912,18 +927,55 @@ fun ComposerTray(
         }
     }
 
+    fun openModelPicker() {
+        showModelPicker = true
+        val targetId = switchTargetId
+        if (targetId != null &&
+            switchOptionsLoadFailed &&
+            isOnline &&
+            !loadingSwitchOptions &&
+            hostState.agentOptions.none { it.agentId == targetId }
+        ) {
+            loadingSwitchOptions = true
+            switchOptionsLoadFailed = false
+            scope.launch {
+                var failed = false
+                try {
+                    failed = host.refreshAgentOptions().isFailure
+                } finally {
+                    loadingSwitchOptions = false
+                    switchOptionsLoadFailed = failed &&
+                        host.isOnline &&
+                        host.state.value.agentOptions.none { it.agentId == targetId }
+                }
+            }
+        }
+    }
+
     // 待切换智能体时若本地尚未缓存目标智能体的启动配置，在线拉取一次以供模型/推理强度选择与限额池匹配
-    LaunchedEffect(switchTargetId, isOnline, hostState.agentOptions) {
+    LaunchedEffect(host.id, switchTargetId, isOnline, hostState.agentOptions) {
         val targetId = switchTargetId ?: run {
             loadingSwitchOptions = false
+            switchOptionsLoadFailed = false
             return@LaunchedEffect
         }
         if (isOnline && hostState.agentOptions.none { it.agentId == targetId }) {
             loadingSwitchOptions = true
-            host.refreshAgentOptions()
-            loadingSwitchOptions = false
+            switchOptionsLoadFailed = false
+            var failed = false
+            try {
+                failed = host.refreshAgentOptions().isFailure
+            } finally {
+                if (isActive) {
+                    loadingSwitchOptions = false
+                    switchOptionsLoadFailed = failed &&
+                        host.isOnline &&
+                        host.state.value.agentOptions.none { it.agentId == targetId }
+                }
+            }
         } else {
             loadingSwitchOptions = false
+            switchOptionsLoadFailed = false
         }
     }
     val usage = sessionState.sessionUsage
@@ -1080,7 +1132,7 @@ fun ComposerTray(
                     summarize = sessionState.summarizeBeforeSwitch,
                     onPickModel = {
                         haptics.contextClick()
-                        showModelPicker = true
+                        openModelPicker()
                     },
                     onToggleSummarize = { sessionModel.setSummarizeBeforeSwitch(it) },
                     onCancel = { sessionModel.cancelAgentSwitch() },
@@ -1650,7 +1702,7 @@ fun ComposerTray(
                             online = isOnline,
                             open = showModelPicker,
                             enabled = !sessionState.switchTaken,
-                            onClick = { showModelPicker = true },
+                            onClick = { openModelPicker() },
                         )
                     },
                 )
@@ -1698,7 +1750,24 @@ fun ComposerTray(
             options = effectiveOptions,
             running = if (switchTargetId != null) false else isRunning,
             isOnline = isOnline,
-            loading = switchTargetId != null && loadingSwitchOptions,
+            loading = if (switchTargetId != null) {
+                loadingSwitchOptions
+            } else {
+                sessionState.loading ||
+                    (view == null && sessionState.error == null) ||
+                    view?.status == SessionStatus.STARTING
+            },
+            loadError = if (switchTargetId != null) {
+                if (switchOptionsLoadFailed && hostState.agentOptions.none { it.agentId == switchTargetId }) {
+                    YuyuStrings.t("Could not refresh models. Reopen to retry.")
+                } else {
+                    null
+                }
+            } else if (view == null) {
+                sessionState.error
+            } else {
+                null
+            },
             activeSwitchSourceAgentId = if (switchTargetId != null) agentId else null,
             activeProvider = activeProvider,
             baseProvider = sessionState.baseProvider,

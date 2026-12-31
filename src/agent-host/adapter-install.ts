@@ -31,6 +31,8 @@ import {
 } from './spawn-retry'
 import { compareVersions, isVersion } from './versions'
 
+// Kept only to start or uninstall an existing pre-Registry adapter.
+export const AUTOHAND_NPM = '@autohandai/autohand-acp'
 export const INSTALLED_FILE = 'installed.json'
 export const PARTIAL_PREFIX = '.partial-'
 /** Default upper bound on retained `stdout` bytes in `runProgram`. */

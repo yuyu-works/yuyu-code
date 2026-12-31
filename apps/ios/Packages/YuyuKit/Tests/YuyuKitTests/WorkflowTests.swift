@@ -758,12 +758,12 @@ private func suggestionFields(answer: JSONValue = ["kind": "waiting"]) -> JSONOb
     _ = try await client.startTask(
       TaskStart(
         projectPath: "/Users/me/habit-tracker", workflowId: "feature-development", text: "Add an export shortcut",
-        pace: .quick, agentId: "claude-code", options: ["model": .string("opus"), "fast": .bool(true)],
+        agentId: "claude-code", options: ["model": .string("opus"), "fast": .bool(true)],
         pins: ["ship": StepPick(agentId: "claude-code", model: "sonnet", effort: nil)],
         worktree: .init(base: "main", branch: nil), fromSession: "s-parent"))
     let params = try #require(channel.requests.first?.params)
     #expect(channel.requests.first?.method == "tasks.start")
-    #expect(params["pace"] == "quick" && params["title"] == nil && params["paceReason"] == nil)
+    #expect(params["pace"] == nil && params["title"] == nil && params["paceReason"] == nil)
     #expect(params["options"] == ["model": "opus", "fast": true])
     // A pick names the agent's own model or effort with null, which the host requires.
     #expect(params["pins"] == ["ship": ["agentId": "claude-code", "model": "sonnet", "effort": nil]])
@@ -835,6 +835,22 @@ private func suggestionFields(answer: JSONValue = ["kind": "waiting"]) -> JSONOb
     let documented: TaskView = try taskView().decode()
     #expect(documented.rounds[0].document?.artifactId == "art_1" && !documented.rounds[0].isNoteOnlyReview)
     #expect(!documented.rounds[1].isNoteOnlyReview)
+  }
+
+  @Test func sendsDocumentBackWithoutWaitingForLocalComments() async throws {
+    let channel = RecordingChannel(["tasks.review": taskView()])
+    let documented: TaskView = try taskView().decode()
+    let view = try noteOnlyReview(note: nil)
+    let bare = view.rounds[1]
+    var round = bare
+    round.document = try #require(documented.rounds[0].document)
+    #expect(!round.needsSendBackReason(note: nil))
+    _ = try await HostClient(channel: channel).reviewRound(taskId: view.id, roundId: round.id, approve: false, note: nil)
+    #expect(channel.requests.count == 1)
+    #expect(
+      channel.requests.first?.params == ["taskId": .string(view.id), "roundId": .string(round.id), "approve": false])
+    #expect(bare.needsSendBackReason(note: nil))
+    #expect(!bare.needsSendBackReason(note: "Fix the example"))
   }
 
   @Test func reviewsANoteOnlyRoundWithoutADocument() async throws {
@@ -1169,14 +1185,16 @@ private func suggestionFields(answer: JSONValue = ["kind": "waiting"]) -> JSONOb
   }
 
   @Test func offersAStuckStepWhatItsReasonTakes() throws {
+    #expect(try stuck("send_back_limit").recovery(hostVersion: "0.2.14") == .allowSendBack)
+    #expect(try stuck("send_back_limit").recovery(hostVersion: "0.2.17") == .allowSendBack)
     #expect(try stuck("send_back_limit").recovery(hostVersion: "0.2.18") == .allowSendBack)
-    #expect(try stuck("send_back_limit").recovery(hostVersion: "0.2.19") == .allowSendBack)
+    #expect(try stuck("send_back_limit").recovery(hostVersion: YuyuHostVersion.SINCE_KETTU_0_1_112) == .allowSendBack)
     #expect(try stuck("paths_outside").recovery(hostVersion: "0.1.100") == nil)
     #expect(try stuck("something_new").recovery(hostVersion: "0.0.0") == nil)
   }
 
   @Test(
-    arguments: [nil, "0.1.9", "0.1.52", "0.1.53", "0.2.17", "0.2.18-beta.1", "0.0.0", "bad", "1.2.3.4"] as [String?])
+    arguments: [nil, "0.1.9", "0.1.52", "0.1.53", "0.2.13", "0.2.14-beta.1", "0.2.18-beta.1", "0.0.0", "bad", "1.2.3.4"] as [String?])
   func offersAStuckStepNothingOnAComputerWithoutTheRequests(version: String?) throws {
     #expect(try stuck("send_back_limit").recovery(hostVersion: version) == nil)
   }

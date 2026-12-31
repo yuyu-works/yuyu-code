@@ -280,6 +280,12 @@
   color: var(--shell-muted);
 }
 
+.ss-mi-text .ss-field__error {
+  color: var(--danger);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 /* Dialog forms (New password, New key, Edit server). */
 .ss-fields {
   display: grid;

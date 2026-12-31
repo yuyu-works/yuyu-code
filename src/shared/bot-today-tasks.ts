@@ -98,10 +98,11 @@ export function isBotRequestNotDone(
  */
 export function isBotHandoffFailedToday(
   botId: string,
-  handoff: Pick<BotHandoffView, 'toBotId' | 'status' | 'createdAt' | 'endedAt'>,
+  handoff: Pick<BotHandoffView, 'toBotId' | 'status' | 'createdAt' | 'endedAt' | 'dismissedAt'>,
   dayStart: number,
 ): boolean {
   if (handoff.toBotId === botId || handoff.status !== 'failed') return false
+  if (handoff.dismissedAt !== undefined) return false
   return (handoff.endedAt ?? handoff.createdAt) >= dayStart
 }
 

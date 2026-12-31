@@ -181,7 +181,7 @@ public actor RelayRegionService {
   private var officialOnly: Bool
   private var nodeTokensAskedAt: Date?
   private let rdAccount: YuyuAccount?
-  private var relayOwner: PairingAccount?
+  nonisolated var relayOwner: PairingAccount? { rdAccount?.pairingAccount }
   private var etagOwner: PairingAccount?
   private var rdView: RDView?
   private var rdBinding = UUID()
@@ -191,9 +191,33 @@ public actor RelayRegionService {
   private var features: Set<String>?
   private var featuresAt: Date?
   private var readingFeatures: Task<Void, Never>?
-  private var relay: RelayToken?
-  private var exchanging: Task<RelayToken?, Never>?
+  private let localGrants = RelayCredentials()
+  private var grants: RelayCredentials { relayOwner?.grants ?? localGrants }
+
+  // A failed legacy renewal retires this revision for dialing without deleting the saved item.
+  private var lapsedLegacy: (revision: UUID, fingerprint: Data?)?
+  // A legacy server may issue a credential that already looks expired on a fast phone.
+  // As before, offer that answer to the main relay for the requesting dial only.
+  private var legacyOffer: (revision: UUID, token: String)?
+  private var relay: RelayToken? {
+    guard active, features?.contains(Relay.relayTokensFeature) != false else { return nil }
+    let owner = relayOwner
+    guard isOfThisSignIn(owner) else { return nil }
+    let cache = owner?.grants ?? localGrants
+    guard lapsedLegacy?.revision != cache.revision else { return nil }
+    guard let held = cache.current(main: main, now: now()), !held.token.isEmpty || held.hasValidity else {
+      return nil
+    }
+    return held
+  }
+
+  private var mainGrant: RelayToken? {
+    guard let relay, !relay.token.isEmpty else { return nil }
+    return relay
+  }
+  private(set) var exchanging: Task<RelayToken?, Never>?
   private var exchangeOwner: PairingAccount?
+  private var tokenEpoch: UInt64 = 0
   private var reading: Task<Void, Never>?
   private var lastRead: Date?
   private var times: [String: (rtt: Int?, at: Date)] = [:]
@@ -380,8 +404,7 @@ public actor RelayRegionService {
 
   // MARK: Running
 
-  /// Whether the device may use the relay: signed in, not in Local mode. Off, nothing is read,
-  /// timed or reported, and the relay token goes.
+  /// Whether this service may use the relay. The sign-in owns any grants shared with other services.
   public func setActive(_ active: Bool) {
     guard self.active != active else { return }
     self.active = active
@@ -391,14 +414,30 @@ public actor RelayRegionService {
       rdRetries.removeAll()
       saved.etag = nil
       etagOwner = nil
-      relayOwner = nil
-      relay = nil
+      // A notification can stop while the foreground still owns the sign-in.
+      localGrants.clear()
+      cancelExchange()
       sponsorList?.clearPoolPreference()
-      exchanging?.cancel()
-      exchanging = nil
     }
     reschedule()
     changed()
+  }
+
+  /// Invalidate pending token reads as well as exchanges, even if the relay stays enabled.
+  public func clearRelayToken() {
+    let had = relay != nil
+    grants.clear()
+    cancelExchange()
+    if had { changed() }
+  }
+
+  private func cancelExchange(keepNodeLimit: Bool = false) {
+    tokenEpoch &+= 1
+    legacyOffer = nil
+    if !keepNodeLimit { nodeTokensAskedAt = nil }
+    exchanging?.cancel()
+    exchanging = nil
+    exchangeOwner = nil
   }
 
   /// In the background nothing is read or timed; back in front, what is due is.
@@ -512,6 +551,7 @@ public actor RelayRegionService {
   public func measureAll() async {
     guard foreground else { return }
     if active {
+      retryBackgroundRenewal()
       await readFeatures()
       if features?.contains(Relay.regionsFeature) == true
         || (features == nil && (list != nil || !verifiedForwarded.isEmpty))
@@ -765,22 +805,101 @@ public actor RelayRegionService {
   /// relay and the account service may each take seconds, and what they say is for the next dial.
   public func token(refused: String?) async -> String? {
     guard active else { return nil }
-    let refusedRelay = refused != nil && refused == relay?.token
-    if refusedRelay { relay = nil }
+    let refusedRelay = refused?.hasPrefix(Relay.relayTokenPrefix) == true || (refused != nil && refused == relay?.token)
+    if let refused, refusedRelay { refuse(refused) }
     if let held = relayTokenInHand() {
       askFeatures()
-      if held.expiresAt.timeIntervalSince(now()) <= timing.renew { renewal() }
+      if grants.needsRenewal(main: main, now: now(), within: timing.renew) { renewal() }
       return held.token
     }
     let owner = rdAccount?.pairingAccount
-    guard let access = await accessToken(refusedRelay ? nil : refused), active else { return nil }
+    let epoch = tokenEpoch
+    let declined = refusedRelay ? nil : refused
+    let cache = owner?.grants ?? localGrants
+    if cache.restoring {
+      let (events, signal) = AsyncStream<Void>.makeStream()
+      if let id = cache.observeRestore(signal) {
+        defer {
+          cache.stopObserving(id)
+          signal.finish()
+        }
+        let network = Task {
+          defer { signal.finish() }
+          return await self.requestToken(declined, owner: owner, epoch: epoch)
+        }
+        for await _ in events {
+          guard active, epoch == tokenEpoch, isOfThisSignIn(owner) else { return nil }
+          if let held = relayTokenInHand() { return held.token }
+          if relay?.token.isEmpty == true { return nil }
+        }
+        guard !Task.isCancelled else { return nil }
+        return await network.value
+      }
+    }
+    // The read can finish between the first lookup and installing the observer. Recheck
+    // independent nodes as well as the main grant before waiting for the account.
+    if let held = relayTokenInHand() { return held.token }
+    if relay?.token.isEmpty == true {
+      askFeatures()
+      // Only a main refusal has already given the other routes their turn.
+      if refusedRelay { return await mainIfNeeded(for: [RelayEndpoint(origin: main)], afterRefusal: true) }
+      renewal()
+      return nil
+    }
+    return await requestToken(declined, owner: owner, epoch: epoch)
+  }
+
+  private func requestToken(_ declined: String?, owner: PairingAccount?, epoch: UInt64) async -> String? {
+    // Keep the access provider's signed-out lookup, but never start one for a superseded login.
+    guard active, epoch == tokenEpoch, owner === relayOwner, owner?.isCurrent != false else { return nil }
+    let access = await accessToken(declined)
+    guard active, epoch == tokenEpoch, isOfThisSignIn(owner) else { return nil }
+    // The optional Keychain read may have finished while asking for access.
+    guard let access else {
+      if let held = relayTokenInHand() { return held.token }
+      if mainGrant?.hasValidity == false { lapsedLegacy = (grants.revision, nil) }
+      return nil
+    }
     let reading = askFeatures()
     // Only a device that knows nothing of the main relay yet waits for what it takes.
     if features == nil && list == nil && verifiedForwarded.isEmpty { await reading?.value }
-    guard active else { return nil }
+    guard active, epoch == tokenEpoch, isOfThisSignIn(owner) else { return nil }
     let token = await relayTokenNow() ?? access
     // The sign-in may have ended while the account service took its time.
-    return active && isOfThisSignIn(owner) ? token : nil
+    return active && epoch == tokenEpoch && isOfThisSignIn(owner) ? token : nil
+  }
+
+  /// Only wait for a missing main credential when no listed node in this plan can go first.
+  func mainIfNeeded(for endpoints: [RelayEndpoint], afterRefusal: Bool = false) async -> String? {
+    guard active, mainGrant == nil, relay != nil else { return relayTokenInHand()?.token }
+    for endpoint in endpoints where endpoint.sendsToken && endpoint.origin != main {
+      if authorizedForDial(endpoint)?.token != nil { return nil }
+    }
+    guard endpoints.contains(where: { $0.sendsToken && $0.origin == main }) else {
+      // A single requested node may be missing from a batch with other usable routes.
+      if endpoints.contains(where: { $0.sendsToken }), let exchanging { _ = await exchanging.value }
+      return nil
+    }
+    let owner = relayOwner
+    let epoch = tokenEpoch
+    if let fresh = await renewRelayToken() { return fresh.token }
+    // A main-only plan retains the legacy account fallback, even if another node has a grant.
+    guard active, epoch == tokenEpoch, isOfThisSignIn(owner),
+      !afterRefusal || !grants.isRateLimited,
+      let access = await accessToken(nil), active, epoch == tokenEpoch, isOfThisSignIn(owner),
+      !afterRefusal || !grants.isRateLimited
+    else { return nil }
+    return access
+  }
+
+  /// Only a caller whose policy admitted the fixed main relay may take this fallback.
+  func mainFallback(owner: PairingAccount?) async -> String? {
+    guard active, !isBarred(main), isOfThisSignIn(owner), !Task.isCancelled else { return nil }
+    if let held = mainGrant { return held.token }
+    let epoch = tokenEpoch
+    let access = await accessToken(nil)
+    guard active, epoch == tokenEpoch, !isBarred(main), isOfThisSignIn(owner), !Task.isCancelled else { return nil }
+    return mainGrant?.token ?? access
   }
 
   /// Whether `owner` is the sign-in of now, which no token outlives.
@@ -790,74 +909,126 @@ public actor RelayRegionService {
     return owner === rdAccount.pairingAccount && owner.isCurrent
   }
 
-  /// The relay token held, unless it is about to lapse or its sign-in ended.
+  /// A legacy relay needs enough time to complete the handshake. Extended grants use the signed deadline.
   private func relayTokenInHand() -> RelayToken? {
-    if !isOfThisSignIn(relayOwner) { relay = nil }
-    guard active, let relay, relay.expiresAt.timeIntervalSince(now()) > timing.retryGap else { return nil }
-    return relay
+    guard let held = mainGrant,
+      held.hasValidity || held.expiresAt.timeIntervalSince(now()) > timing.retryGap
+    else { return nil }
+    return held
   }
 
   /// The relay token, renewed once under `renew` is left of it; nil where the main relay takes
   /// none, or when none can be had.
   private func relayTokenNow() async -> String? {
     let supportsRelayTokens =
-      features?.contains(Relay.relayTokensFeature) ?? (list != nil || !verifiedForwarded.isEmpty)
+      features?.contains(Relay.relayTokensFeature) ?? (list != nil || !verifiedForwarded.isEmpty || relay != nil)
     guard active, supportsRelayTokens else { return nil }
-    if let held = relayTokenInHand(), held.expiresAt.timeIntervalSince(now()) > timing.renew { return held.token }
+    if let held = relayTokenInHand() {
+      if !grants.needsRenewal(main: main, now: now(), within: timing.renew) { return held.token }
+      if held.hasValidity {
+        renewal()
+        return held.token
+      }
+    }
     DialToken.onRenewal?()
     return await renewRelayToken()?.token
   }
 
   /// A new relay token; without one, the one held while it lasts.
-  private func renewRelayToken() async -> RelayToken? { await renewal().value }
+  private func renewRelayToken() async -> RelayToken? {
+    guard active else { return nil }
+    let epoch = tokenEpoch
+    let owner = rdAccount?.pairingAccount
+    let result = await renewal()?.value
+    guard active, epoch == tokenEpoch, isOfThisSignIn(owner) else { return nil }
+    if let result, isLegacyOffer(result.token) { return result }
+    return mainGrant
+  }
+
+  private func retryBackgroundRenewal() {
+    if relay?.hasValidity == true, grants.needsRenewal(main: main, now: now(), within: timing.renew) {
+      renewal(immediate: true)
+    }
+  }
 
   /// The exchange for a new relay token under way, or a new one. One for a sign-in that ended is
   /// given up.
   @discardableResult
-  private func renewal() -> Task<RelayToken?, Never> {
+  private func renewal(immediate: Bool = false) -> Task<RelayToken?, Never>? {
     let owner = rdAccount?.pairingAccount
     if let exchanging, exchangeOwner === owner { return exchanging }
     exchanging?.cancel()
+    let epoch = tokenEpoch
     let exchange = exchange
+    let cache = owner?.grants ?? localGrants
+    let revision = cache.revision
+    guard cache.startRenewal(immediate: immediate) else { return nil }
+    // Natural expiry during the exchange can remove this value before the socket finishes opening.
+    let legacy = mainGrant.flatMap { $0.hasValidity ? nil : $0 }
     let task = Task { () -> RelayToken? in
       let fresh: RelayToken?
+      var retryAfter: TimeInterval?
       do {
         fresh = try await exchange()
       } catch {
-        Logger.remote.warning("Could not get a relay token: \(error.localizedDescription)")
+        if let refusal = error as? AccountServiceError, refusal.status == 429 {
+          retryAfter = refusal.retryAfter
+        }
+        Logger.remote.warning("Could not get a relay token")
         fresh = nil
       }
-      guard !Task.isCancelled else { return nil }
+      guard !Task.isCancelled, self.active, self.tokenEpoch == epoch else { return nil }
+      cache.finishRenewal(revision: revision, succeeded: fresh != nil, retryAfter: retryAfter)
       // Concurrent catalog readers must see the token before any waiter resumes.
-      return self.applyRelayToken(fresh, owner: owner)
+      return self.applyRelayToken(fresh, owner: owner, revision: revision, renewingLegacy: legacy)
     }
     exchanging = task
     exchangeOwner = owner
     return task
   }
 
-  private func applyRelayToken(_ fresh: RelayToken?, owner: PairingAccount?) -> RelayToken? {
+  private func applyRelayToken(
+    _ fresh: RelayToken?, owner: PairingAccount?, revision: UUID, renewingLegacy: RelayToken?
+  ) -> RelayToken? {
     exchanging = nil
-    guard owner?.isCurrent != false else { return nil }
-    // Meanwhile the main relay said that it takes none.
-    guard features?.contains(Relay.relayTokensFeature) != false else { return nil }
-    if fresh != nil { Logger.remote.info("Got a relay token") }
-    let had = relay != nil
-    let prevGroups = relay?.relayGroups
-    let prevNodes = relay?.nodeTokens.keys
-    if let fresh {
-      relayOwner = owner
-      relay = fresh
-    } else if let held = relay, held.expiresAt.timeIntervalSince(now()) <= timing.retryGap {
-      relay = nil
+    guard isOfThisSignIn(owner), features?.contains(Relay.relayTokensFeature) != false else { return nil }
+    let previous = relay
+    legacyOffer = nil
+    if let fresh, !fresh.hasValidity, fresh.expiresAt <= now(), fresh.token.hasPrefix(Relay.relayTokenPrefix),
+      revision == grants.revision, !grants.wasRefused(fresh.token)
+    {
+      legacyOffer = (revision, fresh.token)
+      return fresh
     }
-    if had != (relay != nil) || prevGroups != relay?.relayGroups || prevNodes != relay?.nodeTokens.keys { changed() }
-    return relay
+    if let fresh {
+      let cache = owner?.grants ?? localGrants
+      let save = { cache.accept(fresh, main: self.main, now: self.now(), revision: revision) }
+      if let owner { _ = owner.commit(save) } else { save() }
+    } else if let previous = previous ?? renewingLegacy, !previous.hasValidity,
+      previous.expiresAt.timeIntervalSince(now()) <= timing.retryGap
+    {
+      lapsedLegacy = (revision, RelayCredentials.fingerprint(previous.token))
+    }
+    let current = relay
+    if previous?.relayGroups != current?.relayGroups || previous?.nodeTokens.keys != current?.nodeTokens.keys {
+      changed()
+    }
+    return mainGrant
   }
 
-  private var hasRelayToken: Bool {
-    guard let relay else { return false }
-    return relay.expiresAt > now()
+  private var hasRelayToken: Bool { relay != nil }
+
+  /// Check the credential actually sent. A late refusal must not erase its replacement.
+  func refuse(_ sent: String) { refuse(sent, owner: relayOwner) }
+
+  func refuse(_ sent: String, owner: PairingAccount?) {
+    guard isOfThisSignIn(owner),
+      (owner?.grants ?? localGrants).refuse(sent, main: main, now: now())
+    else { return }
+    let isNode = Relay.nodeOfToken(sent) != nil
+    if relay?.hasValidity != true { cancelExchange(keepNodeLimit: isNode) }
+    if isNode { askNodeTokens() }
+    changed()
   }
 
   /// Ranking and the stagger within a tier use this device's verified view, even before renewal.
@@ -876,12 +1047,11 @@ public actor RelayRegionService {
     guard hasRelayToken else {
       return endpoints.filter { !$0.sendsToken || verifiedRegion(origin: $0.origin)?.isSponsor != true }
     }
-    let at = now()
     var missing = false
     let usable = endpoints.compactMap { endpoint -> RelayEndpoint? in
-      guard endpoint.sendsToken, endpoint.origin != (Relay.origin(of: main) ?? main) else { return endpoint }
-      guard let region = verifiedRegion(origin: endpoint.origin), let own = relay?.nodeTokens[region.id],
-        own.expiresAt > at
+      guard endpoint.sendsToken else { return endpoint }
+      if endpoint.origin == (Relay.origin(of: main) ?? main) { return mainGrant == nil ? nil : endpoint }
+      guard let region = verifiedRegion(origin: endpoint.origin), let own = relay?.nodeTokens[region.id]
       else {
         missing = true
         return nil
@@ -898,7 +1068,7 @@ public actor RelayRegionService {
   /// Recheck the scope and pin here, including when a renewal replaced a cached grant.
   func authorizedForDial(_ endpoint: RelayEndpoint) -> RelayEndpoint? {
     guard endpoint.sendsToken, !isBarred(endpoint.origin) else { return nil }
-    if endpoint.origin == (Relay.origin(of: main) ?? main) { return endpoint }
+    if endpoint.origin == (Relay.origin(of: main) ?? main) { return endpoint.token == nil ? endpoint : nil }
     if !hasRelayToken {
       guard endpoint.pin == nil, endpoint.token == nil, !endpoint.isSponsor,
         Relay.isTrusted(endpoint.origin, main: main), !allowed([endpoint.origin]).isEmpty
@@ -912,8 +1082,45 @@ public actor RelayRegionService {
     return current
   }
 
+  private func isLegacyOffer(_ token: String) -> Bool {
+    guard let legacyOffer, legacyOffer.token == token, features?.contains(Relay.relayTokensFeature) != false else {
+      return false
+    }
+    return legacyOffer.revision == grants.revision && !grants.wasRefused(token)
+  }
+
+  /// Resolve again after opening the socket. A grant can expire or be replaced during TLS.
+  func credential(for endpoint: RelayEndpoint, offered: String?, owner: PairingAccount?) async -> String? {
+    guard active, isOfThisSignIn(owner), let current = authorizedForDial(endpoint) else { return nil }
+    if let node = current.token { return node }
+    let isMain = endpoint.origin == (Relay.origin(of: main) ?? main)
+    if isMain, let grant = mainGrant { return grant.token }
+    if isMain, let offered, isLegacyOffer(offered) { return offered }
+    var candidate = offered
+    if isMain, let offered, let lapsedLegacy, lapsedLegacy.revision == grants.revision,
+      lapsedLegacy.fingerprint == RelayCredentials.fingerprint(offered), !grants.wasRefused(offered)
+    {
+      // The handshake started outside the legacy margin. Keep this socket and obtain access
+      // without tying its cancellation to a shared sign-in refresh.
+      let epoch = tokenEpoch
+      let lookup = DialToken(timeout: nil, waiting: nil)
+      candidate = await lookup.value { await self.mainFallback(owner: owner) }
+      guard active, epoch == tokenEpoch, isOfThisSignIn(owner), !Task.isCancelled,
+        !grants.wasRefused(offered), authorizedForDial(endpoint) != nil
+      else { return nil }
+      if let grant = mainGrant { return grant.token }
+      guard lapsedLegacy.revision == grants.revision else { return nil }
+    }
+    guard let candidate, !grants.wasRefused(candidate), !candidate.hasPrefix(Relay.relayTokenPrefix),
+      !candidate.hasPrefix("kr2."),
+      isMain || features?.contains(Relay.relayTokensFeature) == false
+    else { return nil }
+    return candidate
+  }
+
   /// Asks for new tokens because a node had none or did not take it, once a minute at most.
   private func askNodeTokens() {
+    if relay?.hasValidity == true { renewal(); return }
     let at = now()
     if let asked = nodeTokensAskedAt, at.timeIntervalSince(asked) < 60 { return }
     nodeTokensAskedAt = at
@@ -940,7 +1147,10 @@ public actor RelayRegionService {
     }
     if let readingFeatures { return readingFeatures }
     let main = main
+    let owner = relayOwner
+    let epoch = tokenEpoch
     let task = Task {
+      defer { readingFeatures = nil }
       guard let url = URL(string: main + Relay.infoPath) else { return }
       var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
       request.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -952,14 +1162,11 @@ public actor RelayRegionService {
       } else {
         read = nil
       }
+      guard epoch == tokenEpoch, owner === relayOwner, owner?.isCurrent != false else { return }
       if let read { features = read }
       featuresAt = now()
-      readingFeatures = nil
-      // The one held is no use anywhere once the main relay takes none.
-      if let read, !read.contains(Relay.relayTokensFeature), relay != nil {
-        relay = nil
-        changed()
-      }
+      // Capability discovery controls use, but does not refuse a specific credential.
+      if let read, !read.contains(Relay.relayTokensFeature), active { changed() }
     }
     readingFeatures = task
     return task
@@ -1003,7 +1210,7 @@ public actor RelayRegionService {
     var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
     request.setValue("application/json", forHTTPHeaderField: "Accept")
     let owner =
-      endpoint.origin == main && hasRelayToken && relay?.token.hasPrefix(Relay.relayTokenPrefix) == true
+      endpoint.origin == main && mainGrant?.token.hasPrefix(Relay.relayTokenPrefix) == true
       ? relayOwner : nil
     // Without a sponsors' list and an ETag from this same sign-in, read the whole response.
     if useETag, let etag = saved.etag, list != nil, sponsorList != nil || !YuyuBrand.SPONSOR_NODES,
@@ -1014,13 +1221,16 @@ public actor RelayRegionService {
     let binding = rdBinding
     // The main relay alone hears who asks, to order the list for the account's plan.
     var requestedToken: String?
-    if endpoint.origin == main, hasRelayToken, let token = relay?.token, rdAccount == nil || owner?.isCurrent == true {
+    if endpoint.origin == main, let token = mainGrant?.token, rdAccount == nil || owner?.isCurrent == true {
       requestedToken = token
       request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
     }
     do {
       let (data, response) = try await fetchEndpoint(endpoint, request)
       if let owner, !owner.isCurrent { return false }
+      if let requestedToken, response.statusCode == 401 || response.statusCode == 403 {
+        refuse(requestedToken, owner: owner)
+      }
       if response.statusCode == 304 { return true }
       guard response.statusCode == 200 else { throw RegionsError("it answered \(response.statusCode)") }
       let body = try? JSONDecoder().decode(JSONValue.self, from: data)
@@ -1541,6 +1751,28 @@ public actor RelayRegionService {
     return order.firstIndex(of: "community") ?? order.count
   }
 
+  /// A leftover node outside the discovery list cannot substitute for a main credential.
+  public func discoveryCredentials(
+    refused: String? = nil, owner expectedOwner: PairingAccount? = nil
+  ) async -> (String?, [RelayEndpoint]) {
+    let owner = expectedOwner ?? relayOwner
+    guard active, isOfThisSignIn(owner) else { return (nil, []) }
+    let token = await token(refused: refused)
+    guard active, isOfThisSignIn(owner) else { return (nil, []) }
+    if let refused {
+      guard let token, token != refused, !isBarred(main) else { return (nil, []) }
+      return (token, [RelayEndpoint(origin: main)])
+    }
+    let endpoints = discoveryEndpoints()
+    if token != nil || endpoints.contains(where: { $0.token != nil }) { return (token, endpoints) }
+    guard let fresh = await mainIfNeeded(for: [RelayEndpoint(origin: main)]), isOfThisSignIn(owner) else {
+      return (nil, [])
+    }
+    let refreshed = discoveryEndpoints()
+    if refreshed.isEmpty, !isBarred(main) { return (fresh, [RelayEndpoint(origin: main)]) }
+    return (fresh, refreshed)
+  }
+
   /// Official relay endpoints to query for account discovery (`GET /v1/hosts`): active verified
   /// regions (including SPKI-pinned bare-IP nodes when a relay token is held) plus `main`, ordered
   /// fastest-first so `AccountPairing` dials the fastest discovered node first.
@@ -1598,12 +1830,12 @@ public actor RelayRegionService {
     awaitingToken: Bool = false
   ) -> RelayDialPlan {
     // Only a dial rechecks these candidates with authorizedForDial before opening a socket.
-    let pending = awaitingToken && !hasRelayToken && features?.contains(Relay.relayTokensFeature) != false
+    let pending = awaitingToken && mainGrant == nil && features?.contains(Relay.relayTokensFeature) != false
     let at = now()
     let knownOfficial = officialOrigins()
     let live = hostOwn[hostId]
     let activeGroups = live?.groups ?? hostRelay.groups
-    let tokenGroups = pending ? nil : relay?.relayGroups
+    let tokenGroups = pending || !isOfThisSignIn(relayOwner) ? nil : relay?.relayGroups
     let effective = resolveEffectivePolicy(for: hostId, hostRelay: hostRelay, routePreference: routePreference)
 
     func cloudGroupPermitted(_ origin: String) -> Bool {
@@ -2232,10 +2464,7 @@ public actor RelayRegionService {
   /// triggers a region list refresh.
   public func dialed(_ origin: String, _ attempt: RelayAttempt) {
     switch attempt {
-    case .answered: return
-    case .refusedNodeToken:
-      if let id = verifiedRegion(origin: origin)?.id { relay?.nodeTokens[id] = nil }
-      askNodeTokens()
+    case .answered, .refusedNodeToken: return
     case .joined:
       count(origin) { $0.connected($1, ok: true, at: $2) }
       if origin != main, isOfficialOrigin(origin) {
@@ -2331,7 +2560,7 @@ public actor RelayRegionService {
     for (origin, time) in times { if let rtt = time.rtt { snapshot.roundTrips[origin] = rtt } }
     for (origin, time) in ownTimes { if let rtt = time.rtt { snapshot.ownRoundTrips[origin] = rtt } }
     snapshot.officialOrigins = officialOrigins()
-    snapshot.relayTokenGroups = relay?.relayGroups
+    snapshot.relayTokenGroups = isOfThisSignIn(relayOwner) ? relay?.relayGroups : nil
     for (origin, endpoint) in ownRelays {
       if let name = endpoint.name, !name.isEmpty {
         snapshot.ownNames[origin] = name
@@ -2420,6 +2649,7 @@ public actor RelayRegionService {
 
   /// Once per network, independent of how many host channels are open.
   public func networkChanged() {
+    retryBackgroundRenewal()
     clearFailures()
     guard !history.nodes.isEmpty else { return }
     retryOnReturn = true
@@ -2629,7 +2859,9 @@ public actor RelayRegionService {
   }
 
   private func report() async {
+    let owner = relayOwner
     guard active, features?.contains(Relay.reportsFeature) == true, let token = await relayTokenNow(),
+      isOfThisSignIn(owner), mainGrant?.token == token,
       let body = saved.stats.due(at: now()), let day = body["day"]?.stringValue,
       let url = URL(string: main + Relay.reportsPath)
     else { return }
@@ -2642,6 +2874,7 @@ public actor RelayRegionService {
     do {
       let (_, response) = try await fetchEndpoint(RelayEndpoint(origin: main), request)
       let status = response.statusCode
+      if status == 401 || status == 403 { refuse(token, owner: owner) }
       // A report the relay will never take is not sent again; it tries again tomorrow.
       if status < 500 && status != 401 && status != 429 {
         saved.stats.sent(day, at: now())

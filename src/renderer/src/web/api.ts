@@ -63,6 +63,7 @@ import { normalizeDeviceName } from '@shared/remote/device'
 import type { HostAttention } from '@shared/remote/host-admin'
 import type { RemoteStatus } from '@shared/remote/status'
 import { parseHostRenamed, type DirectAddress } from '@shared/remote/protocol'
+import { limited } from '@shared/remote/request-limit'
 import {
   parseJoined,
   type DiagnosticsStatus,
@@ -98,7 +99,7 @@ import type { HostLink, LinkState } from '@shared/remote/link'
 import { artifactAt, otherLink, type OtherLink } from './links'
 import { HOSTED, accountUrl, relayUrl } from './hosted/config'
 import { WebInstanceManager } from './instances'
-import { WebTeamManager } from './teams'
+import { webTeamApi, WebTeamManager } from './teams'
 import {
   createShortPairingCode,
   redeemShortPairingCode,
@@ -306,6 +307,12 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     ): Promise<HostAdminResult<M>> =>
       at.request(method, params[0]) as Promise<HostAdminResult<M>>
   const admin = adminAt(link)
+  const requestAgent = (method: string, params: unknown): Promise<unknown> =>
+    limited(
+      method,
+      (progress) =>
+        mediaRequest(link, method, params) ?? link.request(method, params, undefined, progress),
+    )
   const { pool } = context
   const others: OtherLink | undefined = pool && ((hostId) => pool.linkOf(hostId))
   const keeps = (ref: string): { link: HostLink; id: string } => artifactAt(link, others, ref)
@@ -410,9 +417,18 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
   const notices = new Set<(notice: AttentionNotice) => void>()
   const inFront = (): boolean => document.visibilityState === 'visible' && document.hasFocus()
   followTabFront(inFront)
+  // A service worker can deliver the launch click before the app mounts its command listener.
+  let pendingClick: AppCommand | null = null
+  const deliverClick = (): void => {
+    if (!pendingClick || commands.size === 0) return
+    const command = pendingClick
+    pendingClick = null
+    for (const listener of commands) listener(command)
+  }
   const open = (command: AppCommand): void => {
     window.focus()
-    for (const listener of commands) listener(command)
+    pendingClick = command
+    deliverClick()
   }
   adminEvent('remote.changed', ({ status }) => {
     remoteRev += 1
@@ -579,6 +595,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       quitByShortcut: () => {},
       onCommand: (listener) => {
         commands.add(listener)
+        if (pendingClick) queueMicrotask(deliverClick)
         return () => commands.delete(listener)
       },
       onAttention: (listener) => {
@@ -674,67 +691,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
           },
         }
       : {}),
-    ...(teams
-      ? {
-          teams: {
-            snapshot: () => Promise.resolve(teams.snapshot()),
-            syncAll: () => teams.syncAll(),
-            syncTeam: (instanceId, teamId) => teams.syncTeam(instanceId, teamId),
-            setActiveTeam: (teamId) => teams.setActiveTeam(teamId),
-            prepareRecoveryCode: (kind) => teams.prepareRecoveryCode(kind),
-            cancelRecoveryDraft: (draftToken) => teams.cancelRecoveryDraft(draftToken),
-            createTeam: (input) => teams.createTeam(input),
-            createInvite: (input) => teams.createInvite(input),
-            revokeInvite: (teamId, inviteId) => teams.revokeInvite(teamId, inviteId),
-            previewInviteWithChain: (rawInput, explicitInstanceId) =>
-              teams.previewInviteWithChain(rawInput, explicitInstanceId),
-            joinAndEnrollFromInvite: (rawInput, explicitInstanceId) =>
-              teams.joinAndEnrollFromInvite(rawInput, explicitInstanceId),
-            startOwnDeviceEnrollment: (teamId, explicitInstanceId) =>
-              teams.startOwnDeviceEnrollment(teamId, explicitInstanceId),
-            startSasChallenge: (teamId, requestId) => teams.startSasChallenge(teamId, requestId),
-            lockAndRevealSas: (teamId, approverDeviceId) =>
-              teams.lockAndRevealSas(teamId, approverDeviceId),
-            answerSafetyCode: (teamId, requestId, matches) =>
-              teams.answerSafetyCode(teamId, requestId, matches),
-            approveDeviceRequest: (params) => teams.approveDeviceRequest(params),
-            confirmMethod4Join: (teamId, accept) => teams.confirmMethod4Join(teamId, accept),
-            changeMemberRole: (teamId, accountId, newRole) =>
-              teams.changeMemberRole(teamId, accountId, newRole),
-            removeOrSuspendMember: (params) => teams.removeOrSuspendMember(params),
-            togglePostRemovalExternalItem: (teamId, memberAccountId, itemId) =>
-              teams.togglePostRemovalExternalItem(teamId, memberAccountId, itemId),
-            revokeDevice: (teamId, deviceId, last) => teams.revokeDevice(teamId, deviceId, last),
-            rotateScopeKeys: (teamId, projectId) => teams.rotateScopeKeys(teamId, projectId),
-            recoverTeamWithCode: (params) => teams.recoverTeamWithCode(params),
-            rotateTeamRecoveryCode: (params) => teams.rotateTeamRecoveryCode(params),
-            recoverEmptyProjectWithCode: (params) => teams.recoverEmptyProjectWithCode(params),
-            prepareTransferAccept: (params) => teams.prepareTransferAccept(params),
-            revokeTransferAccept: (teamId) => teams.revokeTransferAccept(teamId),
-            executeOwnerTransfer: (params) => teams.executeOwnerTransfer(params),
-            replayRestoreHistory: (teamId) => teams.replayRestoreHistory(teamId),
-            createProject: (input) => teams.createProject(input),
-            setProjectMemberRole: (params) => teams.setProjectMemberRole(params),
-            removeProjectMember: (teamId, projectId, accountId) =>
-              teams.removeProjectMember(teamId, projectId, accountId),
-            rotateProjectRecoveryCode: (params) => teams.rotateProjectRecoveryCode(params),
-            registerProjectRepo: (input) => teams.registerProjectRepo(input),
-            inspectLocalRepoFolder: (teamId, projectId, folderPath) =>
-              teams.inspectLocalRepoFolder(teamId, projectId, folderPath),
-            bindLocalRepoFolder: (teamId, projectId, folderPath) =>
-              teams.bindLocalRepoFolder(teamId, projectId, folderPath),
-            unbindLocalRepoFolder: (teamId, projectId) =>
-              teams.unbindLocalRepoFolder(teamId, projectId),
-            publishResourceVersion: (input) => teams.publishResourceVersion(input),
-            activateProjectResources: (params) => teams.activateProjectResources(params),
-            withdrawResourceVersion: (input) => teams.withdrawResourceVersion(input),
-            resyncScope: (teamId, projectId) => teams.resyncScope(teamId, projectId),
-            acceptRolledBack: (teamId, shown) => teams.acceptRolledBack(teamId, shown),
-            dismissRemovedTeam: (teamId) => teams.dismissRemovedTeam(teamId),
-            onChanged: (listener) => teams.onChanged(listener),
-          },
-        }
-      : {}),
+    ...(teams ? { teams: webTeamApi(teams) } : {}),
     sharing: {
       status: () => admin('sharing.status'),
       refresh: () => admin('sharing.refresh'),
@@ -1211,6 +1168,8 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       status: () => Promise.resolve({ state: 'off' }),
       retry: () => Promise.resolve(),
       onChanged: () => () => {},
+      displays: () => Promise.resolve([]),
+      onDisplaysChanged: () => () => {},
     },
     // Web 浏览器客户端不承载本机桌面原生插件（Tier 3）。
     nativePlugins: {
@@ -1430,6 +1389,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       externalRevokeTab: () => unsupported('revoke a Chrome tab'),
       externalFocusTab: () => unsupported('focus a Chrome tab'),
       externalCloseTab: () => unsupported('close a Chrome tab'),
+      externalCloseAllTabs: () => unsupported('close Chrome tabs'),
       externalRegisterHost: () => unsupported('register the browser extension host'),
       externalSetDefaultInstance: () => unsupported('select the default browser profile'),
       externalPingInstance: async () => ({ ok: false, error: 'Unavailable in web client' }),
@@ -1463,11 +1423,14 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       fromClipboard: () => null,
     },
     agents: {
-      request: ((method: string, params: unknown) =>
-        mediaRequest(link, method, params) ??
-        link.request(method, params)) as YuyuApi['agents']['request'],
+      request: requestAgent as YuyuApi['agents']['request'],
       onEvent: (listener) => link.onHostEvent((event) => listener(event as HostEvent)),
       onConnection: connectionListener,
+      // Only the computer's own windows are told: to a browser a host that hangs is one that is away.
+      onSilent: (listener) => {
+        listener(null)
+        return () => {}
+      },
       // The link connects again by itself; a host that stopped its agent host starts it here.
       restart: async () => {
         link.wake()
@@ -1476,55 +1439,55 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     },
     providers: {
       list: () =>
-        link.request('providers.list', undefined) as ReturnType<YuyuApi['providers']['list']>,
+        requestAgent('providers.list', undefined) as ReturnType<YuyuApi['providers']['list']>,
       get: (providerId) =>
-        link.request('providers.get', { providerId }) as ReturnType<YuyuApi['providers']['get']>,
+        requestAgent('providers.get', { providerId }) as ReturnType<YuyuApi['providers']['get']>,
       presets: (options) =>
-        link.request('providers.presets', options) as ReturnType<YuyuApi['providers']['presets']>,
+        requestAgent('providers.presets', options) as ReturnType<YuyuApi['providers']['presets']>,
       create: (input) =>
-        link.request('providers.create', input) as ReturnType<YuyuApi['providers']['create']>,
+        requestAgent('providers.create', input) as ReturnType<YuyuApi['providers']['create']>,
       update: (providerId, patch) =>
-        link.request('providers.update', { providerId, patch }) as ReturnType<
+        requestAgent('providers.update', { providerId, patch }) as ReturnType<
           YuyuApi['providers']['update']
         >,
       setKey: (providerId, apiKey) =>
-        link.request('providers.setKey', { providerId, apiKey }) as ReturnType<
+        requestAgent('providers.setKey', { providerId, apiKey }) as ReturnType<
           YuyuApi['providers']['setKey']
         >,
       confirmKey: (providerId, endpoints) =>
-        link.request('providers.confirmKey', { providerId, endpoints }) as ReturnType<
+        requestAgent('providers.confirmKey', { providerId, endpoints }) as ReturnType<
           YuyuApi['providers']['confirmKey']
         >,
       clearKey: (providerId) =>
-        link.request('providers.clearKey', { providerId }) as ReturnType<
+        requestAgent('providers.clearKey', { providerId }) as ReturnType<
           YuyuApi['providers']['clearKey']
         >,
       remove: (providerId) =>
-        link.request('providers.remove', { providerId }) as ReturnType<
+        requestAgent('providers.remove', { providerId }) as ReturnType<
           YuyuApi['providers']['remove']
         >,
       test: (input) =>
-        link.request('providers.test', input) as ReturnType<YuyuApi['providers']['test']>,
+        requestAgent('providers.test', input) as ReturnType<YuyuApi['providers']['test']>,
       refreshBalance: (providerId) =>
-        link.request('providers.refreshBalance', { providerId }) as ReturnType<
+        requestAgent('providers.refreshBalance', { providerId }) as ReturnType<
           YuyuApi['providers']['refreshBalance']
         >,
       syncModels: (providerId) =>
-        link.request('providers.syncModels', { providerId }) as ReturnType<
+        requestAgent('providers.syncModels', { providerId }) as ReturnType<
           YuyuApi['providers']['syncModels']
         >,
       applyModelSync: (input) =>
-        link.request('providers.applyModelSync', input) as ReturnType<
+        requestAgent('providers.applyModelSync', input) as ReturnType<
           YuyuApi['providers']['applyModelSync']
         >,
       refreshModels: (input) =>
-        link.request('providers.refreshModels', input) as ReturnType<
+        requestAgent('providers.refreshModels', input) as ReturnType<
           YuyuApi['providers']['refreshModels']
         >,
       discover: (input) =>
-        link.request('providers.discover', input) as ReturnType<YuyuApi['providers']['discover']>,
+        requestAgent('providers.discover', input) as ReturnType<YuyuApi['providers']['discover']>,
       import: (input) =>
-        link.request('providers.import', input) as ReturnType<YuyuApi['providers']['import']>,
+        requestAgent('providers.import', input) as ReturnType<YuyuApi['providers']['import']>,
       onChanged: (listener) =>
         link.onHostEvent((event) => {
           if ((event as HostEvent).type === 'providers.changed') listener()
@@ -1532,39 +1495,39 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     },
     agentProviders: {
       listAll: () =>
-        link.request('agentProviders.listAll', undefined) as ReturnType<
+        requestAgent('agentProviders.listAll', undefined) as ReturnType<
           YuyuApi['agentProviders']['listAll']
         >,
       get: (agentId) =>
-        link.request('agentProviders.get', { agentId }) as ReturnType<
+        requestAgent('agentProviders.get', { agentId }) as ReturnType<
           YuyuApi['agentProviders']['get']
         >,
       setSelected: (agentId, selections) =>
-        link.request('agentProviders.setSelected', { agentId, selections }) as ReturnType<
+        requestAgent('agentProviders.setSelected', { agentId, selections }) as ReturnType<
           YuyuApi['agentProviders']['setSelected']
         >,
       updateBinding: (agentId, binding) =>
-        link.request('agentProviders.updateBinding', { agentId, binding }) as ReturnType<
+        requestAgent('agentProviders.updateBinding', { agentId, binding }) as ReturnType<
           YuyuApi['agentProviders']['updateBinding']
         >,
       disconnect: (agentId, providerId) =>
-        link.request('agentProviders.disconnect', { agentId, providerId }) as ReturnType<
+        requestAgent('agentProviders.disconnect', { agentId, providerId }) as ReturnType<
           YuyuApi['agentProviders']['disconnect']
         >,
       setDefault: (agentId, choice) =>
-        link.request('agentProviders.setDefault', { agentId, choice }) as ReturnType<
+        requestAgent('agentProviders.setDefault', { agentId, choice }) as ReturnType<
           YuyuApi['agentProviders']['setDefault']
         >,
       setOfficialDisabled: (agentId, disabled) =>
-        link.request('agentProviders.setOfficialDisabled', { agentId, disabled }) as ReturnType<
+        requestAgent('agentProviders.setOfficialDisabled', { agentId, disabled }) as ReturnType<
           YuyuApi['agentProviders']['setOfficialDisabled']
         >,
       discover: (agentId) =>
-        link.request('agentProviders.discover', { agentId }) as ReturnType<
+        requestAgent('agentProviders.discover', { agentId }) as ReturnType<
           YuyuApi['agentProviders']['discover']
         >,
       importDiscovered: (input) =>
-        link.request('agentProviders.import', input) as ReturnType<
+        requestAgent('agentProviders.import', input) as ReturnType<
           YuyuApi['agentProviders']['importDiscovered']
         >,
       onChanged: (listener) =>

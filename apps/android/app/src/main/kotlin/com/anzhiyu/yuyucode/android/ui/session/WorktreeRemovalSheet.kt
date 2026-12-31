@@ -128,9 +128,11 @@ private fun WorktreeRemovalSheet(app: AppModel, question: WorktreeQuestion) {
     // computer refused stays to be read.
     question.delivery?.let { work ->
         val host by work.host.state.collectAsState()
-        val delivery = host.botRequests.firstOrNull { it.id == work.requestId }?.delivery
+        val request = host.botRequests.firstOrNull { it.id == work.requestId }
+        val delivery = request?.delivery
         val settled = delivery?.isSettled == true
-        val passed = delivery?.isPassed == true
+        val workActive = request?.status?.isTerminal == false
+        val passed = delivery?.isPassed == true && (workActive || !delivery.canActAfterChat)
         LaunchedEffect(settled, passed) {
             val now = removal.state.value
             val over = settled || (passed && now.failure == null)

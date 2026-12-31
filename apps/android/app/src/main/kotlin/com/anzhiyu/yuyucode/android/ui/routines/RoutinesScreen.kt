@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.routines
 import com.anzhiyu.yuyucode.android.app.CountForms
+import com.anzhiyu.yuyucode.android.ui.routines.cards.permissionModeLabel
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 import androidx.compose.animation.AnimatedVisibility
 
@@ -1102,16 +1103,7 @@ fun RoutinesTabScreen(
                     onClick = {
                         actionTarget = null
                         RoutineDraftTransfer.stage(
-                            draft = RoutineDraft(
-                                name = "${routine.name} (${tr(isZh, "copy", "副本")})",
-                                prompt = routine.prompt,
-                                agentId = routine.agentId,
-                                projectPath = routine.projectPath,
-                                options = routine.options,
-                                schedule = routine.schedule,
-                                scope = routine.scope,
-                                timeLimitMinutes = routine.timeLimitMinutes,
-                            ),
+                            draft = routine.duplicateDraft { "$it (${tr(isZh, "copy", "副本")})" },
                             hostId = host.id,
                         )
                         onNavigate(AppRoute.NewRoutine(hostId = host.id))
@@ -2314,6 +2306,13 @@ fun RoutineDetailScreen(
                                         if (grant) confirmingAccess = routine
                                         else autoSave.updateScope(editScope, revokeFullAccess = true)
                                     },
+                                    permissionMode = routine?.standalonePermissionMode,
+                                    onSelectLevel = { level ->
+                                        autoSave.updateScope(
+                                            editScope.copy(level = level),
+                                            clearPermissionMode = routine?.standalonePermissionMode != null,
+                                        )
+                                    },
                                 )
 
                                 HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
@@ -2839,6 +2838,8 @@ fun NewRoutineScreen(
     var schedule by remember { mutableStateOf(stagedDraft?.schedule ?: Schedule.STANDARD) }
     var permScope by remember { mutableStateOf(stagedDraft?.scope ?: PermissionScope.STANDARD) }
     var timeLimit by remember { mutableIntStateOf(stagedDraft?.timeLimitMinutes ?: 60) }
+    var agentChanged by remember { mutableStateOf(false) }
+    var scopeChanged by remember { mutableStateOf(false) }
 
     var showHostPicker by remember { mutableStateOf(false) }
     var showProjectPicker by remember { mutableStateOf(false) }
@@ -2876,8 +2877,9 @@ fun NewRoutineScreen(
             .onSuccess { hostTimeZone = it }
     }
 
-    val resolvedScheduleZone = remember(schedule.timeZone, hostTimeZone) {
-        resolveScheduleEvaluationZone(schedule.timeZone, hostTimeZone)
+    val resolvedScheduleZone = remember(schedule, stagedDraft?.timeZone, hostTimeZone) {
+        val explicitTz = (schedule.timeZone ?: stagedDraft?.timeZone).takeUnless { schedule is Schedule.Every }
+        resolveScheduleEvaluationZone(explicitTz, hostTimeZone)
     }
     val scheduleProblem = remember(schedule, nowMs, resolvedScheduleZone.zoneId) {
         schedule.problem(nowMs, resolvedScheduleZone.zoneId)
@@ -2894,15 +2896,20 @@ fun NewRoutineScreen(
         if (!canSubmit) return
         creating = true
         submitError = null
-        val draft = RoutineDraft(
-            name = name.trim(),
-            prompt = prompt.trim(),
+        val draft = RoutineDraft.resolveForNewRoutineSubmit(
+            stagedDraft = stagedDraft,
+            stagedHostId = stagedHostId,
+            targetHostId = host.id,
+            name = name,
+            prompt = prompt,
             agentId = agentId,
             projectPath = projectPath,
             options = options,
             schedule = schedule,
             scope = permScope,
             timeLimitMinutes = timeLimit,
+            agentChanged = agentChanged,
+            scopeChanged = scopeChanged,
         )
         scope.launch {
             runCatching { host.client.createRoutine(draft) }
@@ -3081,6 +3088,7 @@ fun NewRoutineScreen(
                                                 AgentProviderRouting.effortOptionId(agentId)?.let(::add)
                                                 nextEffort?.id?.let(::add)
                                             }
+                                            agentChanged = true
                                             options = options.filterNot { opt ->
                                                 opt.id == modelOpt.id || (
                                                     opt.id in thoughtIds &&
@@ -3120,6 +3128,7 @@ fun NewRoutineScreen(
                                                 AgentProviderRouting.effortOptionId(agentId)?.let(::add)
                                                 add(newEffortOpt.id)
                                             }
+                                            agentChanged = true
                                             options = options.filterNot { it.id in thoughtIds } +
                                                 RoutineOption(newEffortOpt.id, ConfigValue.Text(c.value))
                                         },
@@ -3183,7 +3192,10 @@ fun NewRoutineScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     PermissionScopeSelector(
                         scope = permScope,
-                        onChange = { permScope = it },
+                        onChange = {
+                            permScope = it
+                            scopeChanged = true
+                        },
                         isZh = isZh,
                     )
                     HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
@@ -3247,6 +3259,7 @@ fun NewRoutineScreen(
             isZh = isZh,
             onSelect = { picked ->
                 if (picked != agentId) {
+                    agentChanged = true
                     agentId = picked
                     options = emptyList()
                 }
@@ -3784,6 +3797,8 @@ private fun PermissionScopeSelector(
     botFullAccess: Boolean? = null,
     accessEnabled: Boolean = false,
     onFullAccess: (Boolean) -> Unit = {},
+    permissionMode: String? = null,
+    onSelectLevel: ((PermissionScope.Level) -> Unit)? = null,
 ) {
     val colors = Palette.colors
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -3792,15 +3807,38 @@ private fun PermissionScopeSelector(
             style = YuyuType.facts,
             color = colors.ink3,
         )
+        val levelOptions = buildList {
+            add("read" to tr(isZh, "Read", "仅读取"))
+            add("edit" to tr(isZh, "Edit files", "读写文件"))
+            add("commands" to tr(isZh, "Commands", "执行命令"))
+            if (permissionMode != null) {
+                add("preset" to permissionModeLabel(permissionMode))
+            }
+        }
+        val selectedKey = if (permissionMode != null) "preset" else when (scope.level) {
+            PermissionScope.Level.READ -> "read"
+            PermissionScope.Level.EDIT -> "edit"
+            PermissionScope.Level.COMMANDS -> "commands"
+        }
         YuyuSegmentedControl(
-            options = listOf(
-                PermissionScope.Level.READ to tr(isZh, "Read", "仅读取"),
-                PermissionScope.Level.EDIT to tr(isZh, "Edit files", "读写文件"),
-                PermissionScope.Level.COMMANDS to tr(isZh, "Commands", "执行命令"),
-            ),
-            selected = scope.level,
-            onSelect = { onChange(scope.copy(level = it)) },
+            options = levelOptions,
+            selected = selectedKey,
+            onSelect = { picked ->
+                val level = when (picked) {
+                    "read" -> PermissionScope.Level.READ
+                    "edit" -> PermissionScope.Level.EDIT
+                    "commands" -> PermissionScope.Level.COMMANDS
+                    else -> null
+                }
+                if (level != null) {
+                    if (onSelectLevel != null) onSelectLevel(level)
+                    else onChange(scope.copy(level = level))
+                }
+            },
         )
+        if (permissionMode == "full-access") {
+            Text(fullAccessWarning(isZh), style = YuyuType.facts, color = colors.dangerStrong)
+        }
         if (botFullAccess != null && scope.level == PermissionScope.Level.COMMANDS) {
             val fullAccessLabel = YuyuStrings.t("Full access")
             Row(

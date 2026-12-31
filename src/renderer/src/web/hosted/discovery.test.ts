@@ -11,7 +11,6 @@ import {
   revealMatches,
 } from '@shared/remote/discovery'
 import { FakeRelays } from '@shared/remote/fake-relay'
-import type { RelayProblem } from '@shared/remote/hosts'
 import { Handshake, generateKeyPair } from '@shared/remote/noise'
 import {
   PROTOCOL_VERSION,
@@ -31,6 +30,7 @@ import {
 } from '@shared/remote/relay'
 import { dialRelay } from '@shared/remote/relay-device'
 import { RelayHost } from '@shared/remote/relay-host'
+import type { ListedRegion } from '@shared/remote/relay-regions'
 import type { Transport } from '@shared/remote/transport'
 import { webSocketTransport } from '@shared/remote/websocket-transport'
 import type { HostedHost } from './hosts'
@@ -58,7 +58,7 @@ afterEach(() => {
 })
 
 class DialMiss extends Error {
-  constructor(readonly problem: RelayProblem) {
+  constructor(readonly problem: 'host_offline' | 'wrong_account' | 'unreachable') {
     super(problem)
   }
 }
@@ -422,6 +422,47 @@ describe('listAccountHosts', () => {
     ).toEqual({ state: 'unavailable' })
   })
 
+  it('never borrows another login when the account changes during discovery', async () => {
+    let login = 'first'
+    const fetchJson = vi.fn(async () => {
+      login = 'second'
+      return { status: 503, body: null }
+    })
+    await listAccountHosts({
+      main: MAIN,
+      token: async () => login,
+      credentials: () => {
+        const original = login
+        return { tokenFor: () => (login === original ? login : null), refused: () => {} }
+      },
+      allowed: (urls) => urls,
+      paired: [],
+      accountId: ACCOUNT_ID,
+      fetchJson,
+    })
+    expect(fetchJson).toHaveBeenCalledTimes(1)
+  })
+
+  it('uses a separate grant for discovery and scopes a node refusal to that grant', async () => {
+    const relays = new FakeRelays()
+    relays.relay(MAIN).regions = [{ id: 'sg', url: REGION }]
+    relays.accounts.set('main', ACCOUNT_ID)
+    const refused = vi.fn()
+    const onUnauthorized = vi.fn()
+    await listAccountHosts({
+      main: MAIN,
+      token: async () => 'main',
+      credentials: () => ({ tokenFor: (url) => (url === MAIN ? 'main' : 'sg'), refused }),
+      allowed: (urls) => urls,
+      paired: [],
+      accountId: ACCOUNT_ID,
+      onUnauthorized,
+      fetchJson: relays.fetchJson,
+    })
+    expect(refused).toHaveBeenCalledWith(REGION, 'sg')
+    expect(onUnauthorized).not.toHaveBeenCalled()
+  })
+
   it('returns signed_out and notifies onUnauthorized on 401, and distinguishes offline token failure', async () => {
     const relays = new FakeRelays()
     const onUnauthorized = vi.fn()
@@ -462,6 +503,231 @@ describe('listAccountHosts', () => {
         fetchJson: relays.fetchJson,
       }),
     ).toEqual({ state: 'signed_out' })
+  })
+
+  it('shows a listed host before regions and slow peers reply, then merges later routes', async () => {
+    const regions = Promise.withResolvers<ListedRegion[]>()
+    const peers = Promise.withResolvers<void>()
+    const mainHost = {
+      id: 'abcdefghijklmnopqrstuvwxyz',
+      name: 'Studio',
+      platform: 'darwin',
+      key: encodeRelayBytes((await generateKeyPair()).publicKey),
+    }
+    const slow = Array.from({ length: 7 }, (_, i) => ({
+      id: `c-${i}`,
+      url: `https://c-${i}.kettu.test`,
+    }))
+    const partial: HostedDiscoveredHost[][] = []
+    const queried: string[] = []
+    const pending = listAccountHosts({
+      main: MAIN,
+      token: async () => 'token',
+      allowed: (urls) => urls,
+      relayGroups: () => ['official', 'community'],
+      signedRegions: () => regions.promise,
+      paired: [],
+      accountId: ACCOUNT_ID,
+      onHosts: (hosts) => partial.push(hosts),
+      fetchJson: async (url) => {
+        if (url === `${MAIN}/v1`) {
+          return {
+            status: 200,
+            body: { relay: 'kettu', protocol: 1, regions: slow, features: [HOSTS_FEATURE] },
+          }
+        }
+        queried.push(url)
+        if (url !== `${MAIN}/v1/hosts`) await peers.promise
+        return { status: 200, body: { hosts: [mainHost] } }
+      },
+    })
+    try {
+      await vi.waitFor(() => expect(partial[0]?.[0]?.relays).toEqual([MAIN]))
+      expect(queried.length).toBeLessThanOrEqual(7)
+    } finally {
+      regions.resolve([
+        {
+          id: 'sg',
+          name: 'Singapore',
+          country: 'SG',
+          url: REGION,
+          pin: null,
+          group: 'official',
+          state: 'active',
+          penaltyMs: 0,
+        },
+      ])
+      peers.resolve()
+    }
+    const result = await pending
+    if (result.state !== 'ok') throw new Error('expected ok')
+    expect(result.hosts).toHaveLength(1)
+    expect(result.hosts[0]?.relays).toEqual([MAIN, ...slow.map((region) => region.url), REGION])
+    expect(partial[0]?.[0]?.relays).toEqual([MAIN])
+    expect(new Set(queried).size).toBe(queried.length)
+  })
+
+  it('merges signed domain official nodes beyond MAX_REGIONS when entitled, bounds concurrency, and skips them without official entitlement (#11361)', async () => {
+    const kr1ProPayload = encodeRelayBytes(
+      new TextEncoder().encode(
+        JSON.stringify({ k: 'k1', a: ACCOUNT_ID, g: ['official', 'community'] }),
+      ),
+    )
+    const proToken = `kr1.${kr1ProPayload}.sig`
+    const kr1FreePayload = encodeRelayBytes(
+      new TextEncoder().encode(JSON.stringify({ k: 'k1', a: ACCOUNT_ID, g: ['community'] })),
+    )
+    const freeToken = `kr1.${kr1FreePayload}.sig`
+
+    const communityRegions = Array.from({ length: 9 }, (_, i) => ({
+      id: `c-${i + 1}`,
+      url: `https://c-${i + 1}.kettu.test`,
+    }))
+    const officialDomain1 = 'https://off-1.kettu.test'
+    const officialDomain2 = 'https://off-2.kettu.test'
+    const officialPinned = 'https://203.0.113.7:7443'
+    const officialProbe = 'https://off-probe.kettu.test'
+    const untrustedOfficial = 'https://evil.example.com'
+    const signedList: ListedRegion[] = [
+      {
+        id: 'off-ip',
+        name: 'Official IP',
+        country: 'CN',
+        url: officialPinned,
+        pin: 'A'.repeat(43),
+        state: 'active',
+        group: 'official',
+        penaltyMs: 0,
+      },
+      {
+        id: 'off-probe',
+        name: 'Official Probe',
+        country: 'CN',
+        url: officialProbe,
+        pin: null,
+        state: 'probe',
+        group: 'official',
+        penaltyMs: 0,
+      },
+      {
+        id: 'off-evil',
+        name: 'Untrusted',
+        country: 'US',
+        url: untrustedOfficial,
+        pin: null,
+        state: 'active',
+        group: 'official',
+        penaltyMs: 0,
+      },
+      {
+        id: 'off-1',
+        name: 'Official 1',
+        country: 'CN',
+        url: officialDomain1,
+        pin: null,
+        state: 'active',
+        group: 'official',
+        penaltyMs: 0,
+      },
+      {
+        id: 'off-2',
+        name: 'Official 2',
+        country: 'JP',
+        url: officialDomain2,
+        pin: null,
+        state: 'active',
+        group: 'official',
+        penaltyMs: 0,
+      },
+      {
+        id: 'comm-extra',
+        name: 'Community Extra',
+        country: 'SG',
+        url: 'https://comm-extra.kettu.test',
+        pin: null,
+        state: 'active',
+        group: 'community',
+        penaltyMs: 0,
+      },
+    ]
+
+    const hostKey = await generateKeyPair()
+    const hostKeyB64 = encodeRelayBytes(hostKey.publicKey)
+    const hostId = 'abcdefghijklmnopqrstuvwxyz'
+
+    const queried: string[] = []
+    let inFlight = 0
+    let maxInFlight = 0
+    const fetchJson = async (url: string, bearer?: string | null) => {
+      if (url === `${MAIN}/v1`) {
+        return {
+          status: 200,
+          body: {
+            relay: 'kettu',
+            protocol: 1,
+            regions: communityRegions,
+            features: [HOSTS_FEATURE],
+          },
+        }
+      }
+      queried.push(url)
+      inFlight++
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      inFlight--
+      if (url === `${officialDomain1}/v1/hosts` && bearer === proToken) {
+        return {
+          status: 200,
+          body: { hosts: [{ id: hostId, key: hostKeyB64, name: 'Pro Mac', platform: 'darwin' }] },
+        }
+      }
+      return { status: 200, body: { hosts: [] } }
+    }
+
+    // Pro account discovers the official-only host even though GET /v1 has 9 community regions
+    // (filling relayList()'s MAX_REGIONS=8 cap) and signedRegions resolves asynchronously.
+    const proResult = await listAccountHosts({
+      main: MAIN,
+      token: async () => proToken,
+      allowed: (urls) => urls,
+      signedRegions: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 5))
+        return signedList
+      },
+      paired: [],
+      accountId: ACCOUNT_ID,
+      fetchJson,
+    })
+    expect(proResult.state).toBe('ok')
+    if (proResult.state !== 'ok') throw new Error('expected ok')
+    expect(proResult.hosts.map((h) => ({ id: h.relayId, relays: h.relays }))).toEqual([
+      { id: hostId, relays: [officialDomain1] },
+    ])
+    expect(queried).toContain(`${officialDomain1}/v1/hosts`)
+    expect(queried).toContain(`${officialDomain2}/v1/hosts`)
+    expect(queried).not.toContain(`${officialPinned}/v1/hosts`)
+    expect(queried).not.toContain(`${officialProbe}/v1/hosts`)
+    expect(queried).not.toContain(`${untrustedOfficial}/v1/hosts`)
+    expect(queried).not.toContain('https://comm-extra.kettu.test/v1/hosts')
+    expect(maxInFlight).toBeLessThanOrEqual(6)
+
+    // Free account without official entitlement never loads signedRegions or sends tokens to
+    // official nodes.
+    queried.length = 0
+    const signedRegionsSpy = vi.fn(async () => signedList)
+    const freeResult = await listAccountHosts({
+      main: MAIN,
+      token: async () => freeToken,
+      allowed: (urls) => urls,
+      signedRegions: signedRegionsSpy,
+      paired: [],
+      accountId: ACCOUNT_ID,
+      fetchJson,
+    })
+    expect(freeResult).toEqual({ state: 'ok', hosts: [] })
+    expect(signedRegionsSpy).not.toHaveBeenCalled()
+    expect(queried).not.toContain(`${officialDomain1}/v1/hosts`)
+    expect(queried).not.toContain(`${officialDomain2}/v1/hosts`)
   })
 })
 

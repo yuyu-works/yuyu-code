@@ -26,20 +26,22 @@ internal fun HostReach.pacesUploads(
 
 /** Plain pongs carry no id. Keep their places even when the socket changes hands. */
 internal class ConnectionPings {
-    private data class Probe(val path: PathPings?, val pace: RelayPace?)
+    private data class Probe(val path: PathPings?, val pace: RelayPace?, val verifiesRoute: Boolean)
     private val pending = ArrayDeque<Probe>()
     private var previous = 0
 
-    fun sent(path: PathPings?, pace: RelayPace?, now: Long) {
+    fun sent(path: PathPings?, pace: RelayPace?, now: Long, verifiesRoute: Boolean) {
         pace?.pinged(now)
-        pending.addLast(Probe(path, pace))
+        pending.addLast(Probe(path, pace, verifiesRoute))
     }
 
-    fun answer(path: PathPings?, pace: RelayPace?, now: Long, behind: Long?) {
-        if (takePrevious()) return
-        val probe = pending.removeFirstOrNull() ?: return
+    /** Only the reply to the ping sent after a failed handoff verifies the old route. */
+    fun answer(path: PathPings?, pace: RelayPace?, now: Long, behind: Long?): Boolean {
+        if (takePrevious()) return false
+        val probe = pending.removeFirstOrNull() ?: return false
         if (probe.pace === pace) pace?.answered(now)
         if (probe.path === path) path?.pong(behind)
+        return probe.verifiesRoute
     }
 
     /** A previous reader's pongs must pass before timing the new reader's first ping. */
@@ -62,7 +64,7 @@ internal class UploadQueue(
     private val nowMs: () -> Long,
     private val paced: Boolean,
     private val probes: ConnectionPings,
-    private val sendPing: () -> Boolean,
+    private val sendPing: (verifiesRoute: Boolean) -> Boolean,
 ) {
     private class Waiting(val count: Int, val start: () -> Job?)
     private class Turn(val count: Int, var writer: Job? = null, var hold: Job? = null)
@@ -132,17 +134,17 @@ internal class UploadQueue(
         if (pace != null && !pacing && nowMs() - lastPieceAt >= DataLaneConstants.IDLE_TIMEOUT_MS) pace = null
     }
 
-    fun ping(path: PathPings?): Boolean {
+    fun ping(path: PathPings?, verifiesRoute: Boolean = false): Boolean {
         expireIdle()
-        if (closed || !sendPing()) return false
+        if (closed || !sendPing(verifiesRoute)) return false
         if (pacing) path?.hold()
-        probes.sent(path, pace, nowMs())
+        probes.sent(path, pace, nowMs(), verifiesRoute)
         return true
     }
 
-    fun pong(path: PathPings?, behind: Long?) {
+    fun pong(path: PathPings?, behind: Long?): Boolean {
         expireIdle()
-        probes.answer(path, pace, nowMs(), behind)
+        return probes.answer(path, pace, nowMs(), behind)
     }
 
     /** Only attachment writers queue here. Neither the wait for a turn nor its delay holds lock. */

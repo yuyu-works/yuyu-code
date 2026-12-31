@@ -88,6 +88,10 @@ internal class TeamWorld(private val mode: Int = 2) : AccountHttpFetcher {
     /** What clients said did not pass. */
     val alarms = ArrayList<JsonObject>()
 
+    /** Directory changes may precede the corresponding signed records. */
+    var disabledAccount: String? = null
+    var revokedDevice: String? = null
+
     /** What was sent to be written, as it came. */
     val sent = ArrayList<String>()
 
@@ -256,7 +260,7 @@ internal class TeamWorld(private val mode: Int = 2) : AccountHttpFetcher {
                         member.name?.let { put("displayName", it) }
                         put("role", "member")
                         put("status", "active")
-                        put("accountStatus", "active")
+                        put("accountStatus", if (member.account == disabledAccount) "disabled" else "active")
                     }
                 }
             }
@@ -273,6 +277,9 @@ internal class TeamWorld(private val mode: Int = 2) : AccountHttpFetcher {
                 putJsonArray("devices") {
                     for (gear in team.gear.values) addJsonObject {
                         put("deviceId", TeamIds.text(gear.id))
+                        put("accountId", gear.person.account)
+                        put("kind", gear.kind)
+                        if (gear.hex == revokedDevice) put("revokedAt", timeOf(now))
                         gear.model?.let { put("deviceModel", it) }
                     }
                 }
@@ -627,6 +634,7 @@ internal class WorldTeam(
 
     /** Every key that was handed over apart from a record: where, which generation and to whom. */
     val handedOver = ArrayList<Triple<String?, Long, String>>()
+    val senders = mutableMapOf<Triple<String?, Long, String>, MutableSet<String>>()
 
     /** Stands for the codes kept on paper: the owner's, and the company's where the team has one. */
     private val paper = List(recovery) { TeamSuite.generateDevice() }
@@ -787,13 +795,13 @@ internal class WorldProject(world: TeamWorld, val id: String, private val team: 
     fun rename(name: String) = records.publish(lead, 1, TeamIds.bytes(id), TeamCbor.fields(CborText(name)))
 
     /** Gives someone a place in the project, and with [rewraps] the keys to what is in it already. */
-    fun place(person: Person, isLead: Boolean = false, rewraps: Boolean = true) {
+    fun place(person: Person, isLead: Boolean = false, rewraps: Boolean = true, by: Gear = lead) {
         val state = records.state
         val since = state.members[person.hex]?.since ?: team.state.head!!.seq
         val next = state.copy(members = state.members + (person.hex to ChainMember(if (isLead) 1 else 2, since, state.epoch + 1)))
         people[person.account] = person
         val step = TeamCbor.fields(CborUint(22), CborBytes(person.id), CborUint(if (isLead) 1 else 2))
-        records.record(lead, listOf(step, records.rotation(next)))
+        records.record(by, listOf(step, records.rotation(next)))
         if (rewraps) records.rewrap(lead)
     }
 

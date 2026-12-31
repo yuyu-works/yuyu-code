@@ -10,10 +10,13 @@ struct ArchivedSessionsView: View {
   var repo = false
   /// 是否仅显示未绑定项目的归档会话（优先级高于 `project`）。
   var noProject = false
+  /// 从某个 Bot 的「派出去的」页进入时，仅显示该 Bot 派出去的归档会话。
+  var bot: BotSessionRef? = nil
 
   @Environment(AppModel.self) private var app
   @Environment(\.splitCanDockColumns) private var splitCanDockColumns
   @State private var projectFilter: ArchivedProjectFilter
+  @State private var botFilter: BotSessionRef?
   @State private var agentFilter: String?
   @State private var query = ""
   @State private var selecting = false
@@ -21,11 +24,15 @@ struct ArchivedSessionsView: View {
   @State private var deletingOne: SessionSummary?
   @State private var confirmingBatchDelete = false
 
-  init(host: HostModel, project: String? = nil, repo: Bool = false, noProject: Bool = false) {
+  init(
+    host: HostModel, project: String? = nil, repo: Bool = false, noProject: Bool = false,
+    bot: BotSessionRef? = nil
+  ) {
     self.host = host
     self.project = project
     self.repo = repo
     self.noProject = noProject
+    self.bot = bot
     let initial: ArchivedProjectFilter =
       if noProject {
         .noProject
@@ -35,6 +42,7 @@ struct ArchivedSessionsView: View {
         .all
       }
     _projectFilter = State(initialValue: initial)
+    _botFilter = State(initialValue: bot)
   }
 
   private var online: Bool { host.state.isConnected }
@@ -45,6 +53,7 @@ struct ArchivedSessionsView: View {
     ArchivedSessionsModel.filter(
       allArchived,
       project: projectFilter,
+      botId: botFilter?.botId,
       agentId: agentFilter,
       query: query,
       projectName: { host.projectName($0) },
@@ -56,9 +65,13 @@ struct ArchivedSessionsView: View {
     ArchivedSessionsModel.groupByDate(shown)
   }
 
+  private var projectScopedArchived: [SessionSummary] {
+    ArchivedSessionsModel.filter(allArchived, project: .all, botId: botFilter?.botId)
+  }
+
   private var projectFacets: [ArchivedProjectFacet] {
     ArchivedSessionsModel.projectFacets(
-      allArchived,
+      projectScopedArchived,
       projectName: { host.projectName($0) },
       noProjectLabel: String(localized: "No project")
     )
@@ -68,6 +81,7 @@ struct ArchivedSessionsView: View {
     let scoped = ArchivedSessionsModel.filter(
       allArchived,
       project: projectFilter,
+      botId: botFilter?.botId,
       agentId: nil,
       query: "",
       projectName: { host.projectName($0) },
@@ -83,7 +97,12 @@ struct ArchivedSessionsView: View {
   }
 
   private var hasActiveFilter: Bool {
-    projectFilter != .all || agentFilter != nil || !searchWords.isEmpty
+    projectFilter != .all || botFilter != nil || agentFilter != nil || !searchWords.isEmpty
+  }
+
+  private func botLabel(_ ref: BotSessionRef) -> Text {
+    let name = app.resolveBot(for: ref, fallbackHost: host)?.bot.name ?? ref.botName
+    return name.map { Text(verbatim: $0) } ?? Text("Bot")
   }
 
   var body: some View {
@@ -169,14 +188,19 @@ struct ArchivedSessionsView: View {
   private var navSubtitle: Text {
     let computer = Text("\(Image(host: host.info, size: 12)) \(host.displayName)")
     if selecting {
-      switch projectFilter {
-      case .all:
-        return computer
-      case .noProject:
-        return Text("\(computer) · \(Text("No project"))")
-      case .project(let path):
-        return Text("\(computer) · \(Text(verbatim: host.projectName(path)))")
+      let base: Text =
+        switch projectFilter {
+        case .all:
+          computer
+        case .noProject:
+          Text("\(computer) · \(Text("No project"))")
+        case .project(let path):
+          Text("\(computer) · \(Text(verbatim: host.projectName(path)))")
+        }
+      if let botFilter {
+        return Text("\(base) · \(botLabel(botFilter))")
       }
+      return base
     }
     if hasActiveFilter {
       return Text("\(computer) · \(Text("^[\(shown.count) match](inflect: true)"))")
@@ -222,6 +246,7 @@ struct ArchivedSessionsView: View {
     ScrollView(.horizontal, showsIndicators: false) {
       HStack(spacing: 8) {
         projectFilterChip
+        botFilterChip
         agentFilterChip
       }
       .padding(.horizontal, 16)
@@ -239,7 +264,7 @@ struct ArchivedSessionsView: View {
             withAnimation(.snappy) { projectFilter = .all }
           } label: {
             Label {
-              Text("All projects (\(allArchived.count))")
+              Text("All projects (\(projectScopedArchived.count))")
             } icon: {
               Image(icon: .check)
             }
@@ -310,6 +335,42 @@ struct ArchivedSessionsView: View {
       }
       .buttonStyle(.plain)
       .accessibilityLabel(Text("Show every project's"))
+    }
+  }
+
+  @ViewBuilder private var botFilterChip: some View {
+    if let ref = botFilter {
+      let resolved = app.resolveBot(for: ref, fallbackHost: host)
+      Button {
+        withAnimation(.snappy) { botFilter = nil }
+      } label: {
+        HStack(spacing: 6) {
+          if let found = resolved {
+            BotAvatarView(
+              avatar: found.bot.avatar,
+              size: 15,
+              host: found.host,
+              botId: found.bot.id,
+              fallbackName: found.bot.name,
+              showStatusDot: false,
+              quiet: true
+            )
+          } else {
+            Image(icon: .bot).font(Typography.icon(13.5)).foregroundStyle(Palette.primaryInk)
+          }
+          botLabel(ref)
+            .font(Typography.scaled(13.5, .medium, relativeTo: .footnote))
+            .foregroundStyle(Palette.primaryInk)
+            .lineLimit(1)
+          Image(icon: .xCircle).font(Typography.icon(14)).foregroundStyle(Palette.primaryInk.opacity(0.72))
+        }
+        .padding(.horizontal, 10)
+        .frame(minHeight: 30)
+        .background(Palette.primaryBg, in: Capsule())
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel(botLabel(ref))
+      .accessibilityHint(Text("Clear"))
     }
   }
 
@@ -526,6 +587,7 @@ struct ArchivedSessionsView: View {
           withAnimation(.snappy) {
             query = ""
             projectFilter = .all
+            botFilter = nil
             agentFilter = nil
           }
         }

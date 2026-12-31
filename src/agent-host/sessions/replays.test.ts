@@ -8,6 +8,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { AgentId, ConfigOption, Patch, ThreadEntry, ToolEntry } from '@shared/thread'
 import { mapSessionUpdate } from '../acp/mapper'
 import type { AgentManager } from '../agents'
+import { RpcReplyTooLarge } from '../codex/rpc'
+import { readThreadHistory } from '../codex/thread-history'
 import type { AgentConnection, PermissionAnswer, SessionSetup, SessionTarget } from '../connection'
 import { Diagnostics } from '../diagnostics'
 import type { Projects } from '../projects'
@@ -623,6 +625,72 @@ describe('a replay that brings a subagent back in part', () => {
     expect(entries[1]).toMatchObject({ status: 'completed' })
     expect(entries[2]).toMatchObject({ markdown: 'Work goes on' })
   })
+})
+
+describe('a parent replay that cannot read a known Codex subagent', () => {
+  it.each([
+    { watched: false, failure: new RpcReplyTooLarge(300_000_000, 'thread/turns/list') },
+    { watched: true, failure: new Error('no rollout') },
+  ])(
+    'preserves the child until a successful reload (watched $watched)',
+    async ({ watched, failure }) => {
+      const h = await setup('codex')
+      const child = h.startChild()
+      const image: ThreadEntry = {
+        kind: 'user',
+        id: 'picture',
+        content: [
+          { type: 'ref', ref: { kind: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=' } },
+        ],
+      }
+      h.apply(CHILD, adds(image))
+      h.apply(ROOT, [], [subagent(CHILD, { state: idle })])
+      const stored = () => h.stored.get(child)?.entries.map(({ entry }) => entry)
+      if (!watched) {
+        h.sessions.unwatch(child, PORT)
+        await h.sessions.close(h.root)
+        h.outsideTail.uuid = 'tail-2'
+      }
+      await expect.poll(stored, POLL).toContainEqual(image)
+      const before = stored()
+      expect(before).toContainEqual(user('c:u', 'Look it up'))
+
+      h.script.load = async () => {
+        h.apply(ROOT, adds(user('parent', 'Reloaded')), [subagent(CHILD, { state: idle })])
+        // Like replayTree, complete the parent without applying any items from the failed child.
+        await expect(
+          readThreadHistory(
+            async () => {
+              throw failure
+            },
+            CHILD,
+            true,
+            true,
+          ),
+        ).rejects.toBe(failure)
+        return { config: [] }
+      }
+      if (watched) await h.sessions['runOpening'](h.sessions['live'].get(h.root)!)
+      const parent = await h.view(h.root)
+      expect(parent.session.status).toBe('ready')
+      expect(parent.entries[0]?.id).toBe('parent')
+      await h.sessions.flush()
+      expect(stored()).toEqual(before)
+      expect(h.targets.has(CHILD)).toBe(watched)
+      expect((await h.view(child)).entries).toEqual(before)
+
+      await h.sessions.close(h.root)
+      h.outsideTail.uuid = 'tail-3'
+      h.script.load = async () => {
+        h.apply(ROOT, adds(user('again', 'Again')), [subagent(CHILD, { state: idle })])
+        h.apply(CHILD, adds(reply('new', 'New history')))
+        return { config: [] }
+      }
+      expect((await h.view(h.root)).session.status).toBe('ready')
+      await expect.poll(stored, POLL).toEqual([reply('new', 'New history')])
+      expect(await h.ids(child)).toEqual(['new'])
+    },
+  )
 })
 
 describe('a load that does not finish', () => {

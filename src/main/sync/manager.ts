@@ -99,6 +99,8 @@ import {
   type PendingApply,
 } from './pending-apply'
 import * as pluginIds from './plugin-ids'
+import { HELD_PREF, isHeld, isSameHere } from './held-settings'
+import type { GateEvaluationOptions } from './gate'
 import { approvalIdFor, ExecutableApprovalGate, inspectExecutableCandidate } from './gate'
 import {
   type ConflictNotice,
@@ -199,8 +201,8 @@ import {
   trackSettingConflicts,
   type PersistedSettingsGroupState,
 } from './settings-groups'
-import { losesContent, mergesSetting, sameValue } from './settings-merge'
-import { splitSetting } from './split-settings'
+import { portableAtLimit, runningSendFields, takeLatestSend } from './split-settings'
+import { losesContent, mergesSetting, sameValue, settingOf } from './settings-merge'
 import {
   openConflicts,
   portableBookmark,
@@ -292,6 +294,7 @@ export interface SyncApplyBatch {
     replaces?: boolean
   }>
   expectedPluginSecrets?: MarketKeyValues
+  expectedRunningSend?: unknown
   pluginChoiceCurrent?: PluginVersionCheck
   providerKeyHolds?: Array<{ id: string; waiting: boolean }>
   deletes: Array<{ domain: Exclude<ConfigSyncDomain, 'settings'>; itemId: string }>
@@ -756,15 +759,6 @@ interface RemoteIssue extends SyncIssue {
 
 type SyncUpsert = SyncApplyBatch['upserts'][number]
 
-/** Before the key of a client preference in `held`, which differs from the setting of that key. */
-const HELD_PREF = 'prefs:'
-
-/** What earlier versions had for settings that are in px now, which `held` may still note. */
-const EARLIER_VALUES: Readonly<Record<string, readonly unknown[]>> = {
-  'appearance.textSize': ['small', 'default', 'large'],
-  'appearance.codeSize': ['small', 'default', 'large'],
-}
-
 const MEMORY_SETTINGS = 'memory/settings.json'
 /** The one item that says which of its values nobody chose, as `unset` does. */
 const PREFS_ITEM = 'prefs:default'
@@ -961,16 +955,6 @@ function pluginValues(item: unknown, pluginId: string) {
     throw new Error(t('marketKeys.pluginConflict'))
   }
   return item.values as Record<string, string>
-}
-
-/** The setting a name stands for, and which of its fields if it is a section. */
-function settingOf(name: string): { key: string; field?: string } {
-  // A field that travels under a key of its own is no part of its section here.
-  if (splitSetting(name)) return { key: name }
-  const dot = name.indexOf('.')
-  const section = name.slice(0, dot)
-  if (dot < 0 || !PORTABLE_SETTINGS_SECTIONS.has(section)) return { key: name }
-  return { key: section, field: name.slice(dot + 1) }
 }
 
 /** The value of a setting here, by its name in `unset` or `held`. */
@@ -2128,7 +2112,7 @@ export class ConfigSyncManager {
     itemId: string,
     value: unknown,
     source: string | null,
-    options?: { reconsiderRejected: boolean },
+    options?: GateEvaluationOptions,
   ) {
     if (!this.requireExecutableGate || source === this.options.deviceId) return null
     const candidate = inspectExecutableCandidate(domain, itemId, value, source)
@@ -2233,25 +2217,10 @@ export class ConfigSyncManager {
 
       // The conflict shows what was here when it was found; what is here now may be newer.
       const local = await this.readLocal(this.state)
-      for (const { domain, itemId, encryptedValues } of conflicts) {
-        if (
-          domain !== 'settings' &&
-          (asked !== 'local' ||
-            pair ||
-            (domain === 'secrets' && itemId.startsWith('plugin-secret:'))) &&
-          local.gaps.has(domain, itemId)
-        ) {
-          throw new Error('This item cannot be read on this computer right now')
-        }
-        if (encryptedValues) throw new Error('The versions of this secret cannot be read right now')
-      }
-      if (pair && local.gaps.has(pair.provider.domain, pair.provider.itemId)) {
-        throw new Error('This item cannot be read on this computer right now')
-      }
       const { domain, itemId, remoteValue, remoteDeviceId } = conflict
       const approvalId = approvalIdFor(domain, itemId)
       let approvedMcp: unknown
-      if (approvals) {
+      if (approvals && !local.gaps.has(domain, itemId)) {
         if (domain === 'mcp') {
           approvedMcp = staging.approvalValue(
             { domain, localMcp: conflict.pendingChoice?.localMcp, value: remoteValue },
@@ -2267,6 +2236,16 @@ export class ConfigSyncManager {
       if (strategy === 'both' && !this.canKeepBoth(conflict, local)) {
         // Do not recreate an original that disappeared while its copy waited for approval.
         throw new Error('This item cannot be kept twice')
+      }
+      for (const { domain, itemId, encryptedValues } of conflicts) {
+        // Even the local choice writes the saved value back when the current one is missing.
+        if (domain !== 'settings' && local.gaps.has(domain, itemId)) {
+          throw new Error('This item cannot be read on this computer right now')
+        }
+        if (encryptedValues) throw new Error('The versions of this secret cannot be read right now')
+      }
+      if (pair && local.gaps.has(pair.provider.domain, pair.provider.itemId)) {
+        throw new Error('This item cannot be read on this computer right now')
       }
       if (!approvedMcp && (strategy === 'remote' || strategy === 'both')) {
         const decision = await this.evaluateRemote(domain, itemId, remoteValue, remoteDeviceId, {
@@ -2894,6 +2873,7 @@ export class ConfigSyncManager {
       const incoming = await this.pullChanges(round, first, list.items)
       if (incoming.wrongKey) return { result: this.keyMismatch(round), rerun: false }
       this.takeUnsetSettings(round.state, first, incoming.batch)
+      takeLatestSend(round.state.settingsGroups.general?.fields, incoming.batch.settings)
       this.holdConflictedPreferences(round, incoming)
       const settings = Object.keys(incoming.batch.settings)
       const latest = await this.applyIncoming(round, first, incoming).catch(
@@ -3227,6 +3207,7 @@ export class ConfigSyncManager {
       if (!held) continue
       gaps.addScope(scope)
       gapScopes.push(scope)
+      exported.unavailableScopes = gapScopes
     }
     return {
       exported,
@@ -3974,8 +3955,12 @@ export class ConfigSyncManager {
       existing?.gated === true ||
       existing?.pendingApply !== undefined ||
       checksumOf(localValue) !== merged.record.checksum
+    const previous = existing?.pendingApply || existing?.gated ? undefined : existing?.record.value
+    const change = { previous, local: localValue, incoming: value }
     if (contentChanged) {
-      const decision = await this.evaluateRemote(domain, itemId, value, decrypted.deviceId)
+      const decision = await this.evaluateRemote(domain, itemId, value, decrypted.deviceId, {
+        change,
+      })
       if (decision && !decision.allowed) {
         // Not approved here yet: held back unwritten, and marked so it does not look deleted.
         state.items[key] = {
@@ -3997,6 +3982,15 @@ export class ConfigSyncManager {
         }
         return 'merged'
       }
+    } else if (
+      domain === 'mcp' &&
+      this.requireExecutableGate &&
+      decrypted.deviceId !== this.options.deviceId &&
+      previous
+    ) {
+      // A remote project reset can match this computer exactly without writing anything.
+      const candidate = inspectExecutableCandidate(domain, itemId, value, decrypted.deviceId)
+      if (candidate) await this.gate.carryApproval(candidate, change)
     }
 
     if (prior) {
@@ -4398,6 +4392,7 @@ export class ConfigSyncManager {
     const result = await this.applyLocally({
       ...batch,
       settings: this.withClearedModes(before, incoming),
+      expectedRunningSend: before.exported.settings['general.runningSend.choice'],
       upserts: batch.upserts.map((item) => {
         const entry = state.items[itemKey(item.domain, item.itemId)]
         return this.withSource(this.withBeside(item, entry), entry?.record.deviceId, names)
@@ -4452,20 +4447,27 @@ export class ConfigSyncManager {
     return after
   }
 
-  // Clear modes removed in the cloud unless known to be local-only. Restoring a revoked
-  // grant is worse than clearing a mode whose origin is unknown.
+  /**
+   * Clear absent entries by name. Keep start modes known only to this device. When we cannot
+   * tell which those are, honor the removal so access taken back elsewhere does not return.
+   */
   private withClearedModes(
     local: LocalRead,
     { batch, syncedModes }: Pick<IncomingChanges, 'batch' | 'syncedModes'>,
   ): SyncApplyBatch['settings'] {
-    const modes = batch.settings[START_MODES]
-    const here = local.exported.settings[START_MODES]
-    if (!isFields(modes) || !isFields(here)) return batch.settings
-    const cleared = Object.keys(here).filter(
-      (id) => !Object.hasOwn(modes, id) && (syncedModes?.has(id) ?? true),
-    )
-    const value = { ...modes, ...Object.fromEntries(cleared.map((id) => [id, null])) }
-    return { ...batch.settings, [START_MODES]: value }
+    const settings = { ...batch.settings }
+    for (const key of [START_MODES, 'atLimit']) {
+      const modes = settings[key]
+      const here = local.exported.settings[key]
+      if (!isFields(modes) || !isFields(here)) continue
+      const next = { ...modes }
+      for (const id of Object.keys(here)) {
+        if (key === START_MODES && syncedModes && !syncedModes.has(id)) continue
+        if (!Object.hasOwn(modes, id)) next[id] = null
+      }
+      settings[key] = next
+    }
+    return settings
   }
 
   private conflictedPreferences(state: PersistedSyncState): Set<string> | undefined {
@@ -4563,6 +4565,9 @@ export class ConfigSyncManager {
     if (known !== undefined && this.isHeld(state, key, value)) return known
     if (!PORTABLE_SETTINGS_SECTIONS.has(key)) {
       if (this.isSameHere(key, known, value)) return known
+      if (key === 'atLimit' && isFields(value) && !local.unset.has(key)) {
+        return portableAtLimit(value, knownFields)
+      }
       return local.unset.has(key) ? undefined : value
     }
     if (!isFields(value)) return undefined
@@ -4576,29 +4581,12 @@ export class ConfigSyncManager {
     return { ...knownFields, ...Object.fromEntries(own) }
   }
 
-  /**
-   * Whether `known`, what the cloud has for a setting, reads here as `value`. An earlier version
-   * may have written the same choice differently, and converting it is no change of the user's.
-   */
   private isSameHere(name: string, known: unknown, value: unknown): boolean {
-    if (known === undefined || value === undefined) return false
-    const own = checksumOf(value)
-    if (checksumOf(known) === own) return true
-    const here = this.options.adapter.settingHere?.(name, known)
-    return here !== undefined && checksumOf(here) === own
+    return isSameHere(this.options.adapter, name, known, value)
   }
 
   private isHeld(state: PersistedSyncState, name: string, value: unknown): boolean {
-    const held = state.held?.[name]
-    if (held === undefined) return false
-    if (held === checksumOf(value)) return true
-    // Noted by a version that did not export a missing value as a cleared one.
-    if (held === null) return isClearedSetting(name, value)
-    // Noted by a version that wrote the same choice differently.
-    const key = name.startsWith(HELD_PREF) ? name.slice(HELD_PREF.length) : name
-    return (EARLIER_VALUES[key] ?? []).some(
-      (earlier) => held === checksumOf(earlier) && this.isSameHere(key, earlier, value),
-    )
+    return isHeld(this.options.adapter, state, name, value)
   }
 
   /** A setting changed here since it was held is a choice like any other. */
@@ -4689,6 +4677,14 @@ export class ConfigSyncManager {
     for (const key of Object.keys(batch.settings)) {
       const was = checksumOf(first.exported.settings[key])
       if (checksumOf(before.exported.settings[key]) === was) continue
+      // Choosing quick reply removes the legacy parent. That disappearance is a local edit.
+      if (
+        key === 'general.runningSend' &&
+        before.exported.settings['general.runningSend.choice'] === 'quickReply'
+      ) {
+        delete batch.settings[key]
+        continue
+      }
       const current = this.ownSetting(state, before, key)
       if (current === undefined) continue
       delete batch.settings[key]
@@ -5380,12 +5376,17 @@ export class ConfigSyncManager {
       }
       // The pull may settle what conflicts, and then needs to know what the user changed here.
       const heldPrefs = includeUnknown ? this.conflictedPreferences(state) : undefined
+      const send = runningSendFields(
+        state.held?.['general.runningSend.choice'] === null
+          ? undefined
+          : state.settingsGroups.general?.fields,
+      )
       for (const fieldKey of Object.keys(local.exported.settings)) {
         if (heldPrefs?.has(fieldKey)) continue
         const value = this.ownSetting(state, local, fieldKey)
         if (value === undefined) continue
         const groupId = settingsGroupOf(fieldKey)
-        const existing = state.settingsGroups[groupId]?.fields[fieldKey]
+        const existing = send[fieldKey] ?? state.settingsGroups[groupId]?.fields[fieldKey]
         if (!existing && !includeUnknown) continue
         // Never set as far as sync knows, so nothing was cleared.
         if ((!existing || existing.deleted) && isClearedSetting(fieldKey, value)) continue

@@ -11,6 +11,8 @@ import {
 import { formatProviderChoicesInText } from '@shared/model-choice-label'
 import type { AgentId, ToolEntry } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { namedModelLine, namedModelText } from '@renderer/features/agents/model-origins'
+import { useModelLine } from '@renderer/features/agents/model-line'
 import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -357,6 +359,7 @@ function PickCard({
   forceOpenNonce?: number
 }) {
   const levelName = useLevelName()
+  const line = useModelLine()
   const { t } = useTranslation('session')
   const { hostId, task } = useCaller(sessionId)
   const { nameOf } = useStepText(task)
@@ -397,7 +400,7 @@ function PickCard({
               return names.model
                 ? t('workflow.check.lines.pick.model', {
                     agent: who,
-                    model: [names.origin, names.model].filter(Boolean).join(' · '),
+                    model: namedModelText({ origin: names.origin, name: names.model }),
                   })
                 : t('workflow.check.lines.pick.modelPlain', { agent: who })
             case 'effort':
@@ -419,7 +422,9 @@ function PickCard({
               <span className="font-medium text-primary">{who}</span>
               {(names.model || effort) && (
                 <span className="text-secondary">
-                  {[names.origin, names.model, effort].filter(Boolean).join(' · ')}
+                  {names.model
+                    ? namedModelLine(line, { origin: names.origin, name: names.model }, effort)
+                    : effort}
                 </span>
               )}
               {steps.length > 1 && <span className="text-tertiary">· {nameOf(pick.step)}</span>}

@@ -23,12 +23,19 @@ public protocol RelaySocket: AnyObject, Sendable {
   func open() async throws
   /// 入队发送消息，保证按调用顺序发出。
   func send(_ message: RelaySocketMessage)
+  /// Wait for the connect frame to be written before attributing a refusal to its credential.
+  func sendConnect(_ text: String) async throws
   /// 读取下一条消息；连接关闭后抛出 `RelaySocketClosed`。同一时间只允许一个调用方。
   func receive() async throws -> RelaySocketMessage
   /// 等待待发缓冲区低于 `limit` 字节或连接已关闭。
   func drained(below limit: Int) async
   /// 以正常关闭码 1000 关闭连接。
   func close()
+}
+
+extension RelaySocket {
+  /// In-memory transports write synchronously.
+  public func sendConnect(_ text: String) async throws { send(.text(text)) }
 }
 
 /// 基于 `URLSessionWebSocketTask`（普通域名节点）或 `NWRelaySocket`（带 SPKI 指纹的裸 IP 节点）的中继 WebSocket 实现。
@@ -72,6 +79,15 @@ public final class URLSessionRelaySocket: RelaySocket {
       } onCancel: {
         self.close()
       }
+    }
+  }
+
+  public func sendConnect(_ text: String) async throws {
+    switch backend {
+    case .network(let socket):
+      try await socket.sendConnect(text)
+    case .urlSession(_, _, let task):
+      try await task.send(.string(text))
     }
   }
 
@@ -229,7 +245,18 @@ public final class NWRelaySocket: RelaySocket {
     }
   }
 
+  public func sendConnect(_ text: String) async throws {
+    let written = await withCheckedContinuation { continuation in
+      send(.text(text)) { continuation.resume(returning: $0) }
+    }
+    if !written { throw RelaySocketClosed(code: nil) }
+  }
+
   public func send(_ message: RelaySocketMessage) {
+    send(message, completion: nil)
+  }
+
+  private func send(_ message: RelaySocketMessage, completion: (@Sendable (Bool) -> Void)?) {
     let (opcode, payload): (NWProtocolWebSocket.Opcode, Data) =
       switch message {
       case .text(let text): (.text, Data(text.utf8))
@@ -241,12 +268,13 @@ public final class NWRelaySocket: RelaySocket {
       state.unsent += count
       return true
     }
-    guard accepted else { return }
+    guard accepted else { completion?(false); return }
     let metadata = NWProtocolWebSocket.Metadata(opcode: opcode)
     let context = NWConnection.ContentContext(identifier: "ws", metadata: [metadata])
     connection.send(
       content: payload, contentContext: context, isComplete: true,
       completion: .contentProcessed { [weak self] error in
+        completion?(error == nil)
         guard let self else { return }
         if error != nil { self.finish(code: nil) }
         let released = self.state.withLock { state -> [CheckedContinuation<Void, Never>] in

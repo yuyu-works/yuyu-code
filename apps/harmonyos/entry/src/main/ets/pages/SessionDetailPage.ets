@@ -22,10 +22,13 @@ import type {
   HostSignal,
   HostSummary,
   ImageBlobRef,
+  MarkdownBlock,
   MediaItem,
   NoticeCardActions,
   ModelWords,
   RetryTarget,
+  SessionError,
+  SessionStartFailureState,
   OpenRequest,
   BotRequest,
   OutlineEntry,
@@ -79,14 +82,19 @@ import {
   isBotWorkHostRestrictedRequest,
   isRetryBlockedByLegacyPausedQueue,
   isWorktreeGone,
+  isWorktreeUnreadable,
   mediaBlobSourceKey,
   mediaCarriedSourceKey,
+  mediaDisplayName,
   mediaFileSourceKey,
   needsRewindConfirmation,
   newestWorkflow,
   rawSessionIdOf,
   resolveBackupRetryExecution,
   resolveBotWorkFailure,
+  resolveSessionStartFailure,
+  sessionStartFailureDetail,
+  sessionStartFailureShowStartOver,
   resolveNoticeCardActionsMap,
   resolvePlainRetryExecution,
   resolveSwitchAgentExecution,
@@ -94,6 +102,7 @@ import {
   resolveWorktreeGoneBarState,
   sanitizeOutlineEntries,
   sessionContinuesAtOf,
+  showingPendingModel,
   stepCheckDataOf,
   AnswerNotShown,
   AnswerPause,
@@ -131,6 +140,8 @@ import type { LiveAgent, LiveAgentStatus } from '../state/LiveSessions';
 import type { AgentStartOptions } from '../state/BotProtocol';
 import {
   botWorkStartFailedTitleText,
+  sessionCouldNotContinueText,
+  sessionStoppedTitleText,
   legacyPausedQueueRetryBlockedText,
   noticeContinuePromptText,
   noticeRetryWithBackupText,
@@ -221,6 +232,7 @@ import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 import { BOTTOM_INSET_KEY, HOST_FOREGROUND_KEY, KEYBOARD_UP_KEY } from '../entryability/EntryAbility';
 import { codexSignInText } from '../yuyu/YuyuCodexSignInText';
 import { returnCopy } from '../yuyu/YuyuWorkflowReturnText';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 const THREAD_HORIZONTAL_INSET_VP: number = 16;
 
@@ -279,6 +291,7 @@ export struct SessionDetailPage {
   @Prop showPanelButton: boolean = true;
   @Prop hideHeader: boolean = false;
   @Prop @Watch('syncDockPlace') hideComposer: boolean = false;
+  @Prop contentMaxWidth: number = 760;
   /** A task the Bot of this chat has running, shown on a strip above the bar. */
   @Prop botWork: BotRequest | undefined = undefined;
   @Prop botWorkCount: number = 0;
@@ -291,6 +304,7 @@ export struct SessionDetailPage {
   @State private sideDraftForAgent: string = '';
   private lastSideAnswer?: string;
   @Prop botChatCeiling: BotGrantLevel | '' = '';
+  @Prop botHostVersion: string = '';
   @Prop modeFooterNote: string = '';
   @Prop modeFooterActionTitle: string = '';
   /** Whether the Swarm panel is currently visible for this session. */
@@ -378,6 +392,7 @@ export struct SessionDetailPage {
   private switchFailure?: RetryTarget;
   private menuFailure?: RetryTarget;
   @State noticeActionBusy: boolean = false;
+  @State private startOverBusy: boolean = false;
   @State private pendingRev: number = 0;
   @State threadRefTarget: ThreadRefTarget | null = null;
   private threadRefs: ThreadRefDirectory = new ThreadRefDirectory();
@@ -457,6 +472,26 @@ export struct SessionDetailPage {
     if (summaryHost !== undefined && summaryHost.length > 0) return summaryHost;
     const slash = this.sessionId.indexOf('/');
     return slash > 0 ? this.sessionId.substring(0, slash) : '';
+  }
+
+  private sessionModelOnline(): boolean {
+    return this.store.hostOnline(this.resolvedHostId());
+  }
+
+  private sessionModelLoading(): boolean {
+    if (this.store.threadError === this.sessionId) return false;
+    return !this.store.isLive(this.sessionId) ||
+      this.store.activeThread.sessionId !== this.sessionId ||
+      this.store.activeThread.status === 'starting';
+  }
+
+  private sessionModelLoadError(): string {
+    if (this.store.threadError !== this.sessionId) return '';
+    return !this.store.sessionSyncPending
+      ? this.strings.chatFailed
+      : (this.strings.language === 'zh-CN'
+        ? '同步失败。当前会话内容可能不是最新的。'
+        : 'Sync failed. This conversation may be out of date.');
   }
 
   private resolvedFolder(): string {
@@ -652,6 +687,7 @@ export struct SessionDetailPage {
     this.continueCancelledLocally = false;
     this.switchAgentSource = 'limit_card';
     this.noticeActionBusy = false;
+    this.startOverBusy = false;
     this.pending.reset();
     this.focusedFieldId = '';
     this.fieldScrolledAway = false;
@@ -1518,6 +1554,65 @@ export struct SessionDetailPage {
       showCopyDetails: true,
       allowAgentSwitch: true,
     };
+  }
+
+  private sessionStartFailure(): SessionStartFailureState {
+    const summary = this.store.activeSummary;
+    const thread = this.store.activeThread;
+    const hostId = this.resolvedHostId();
+    const agentId = this.resolvedAgentId();
+    const allAgents = this.store.allAgentsByHost[hostId];
+    const foundAgent = allAgents?.find((a: LiveAgentStatus): boolean => a.id === agentId);
+    const agentRemoved = foundAgent !== undefined ? foundAgent.registered === false : allAgents !== undefined;
+    const error: SessionError | undefined = thread.sessionError ?? (thread.error ? { message: thread.error } : undefined);
+    return resolveSessionStartFailure({
+      status: thread.status ?? summary?.status,
+      origin: thread.origin ?? summary?.origin,
+      isBotWork: this.isBotWorkSession(),
+      error,
+      isOnline: this.store.isLive(this.sessionId),
+      isArchived: summary?.archivedAt !== undefined,
+      worktreeUnreadable: isWorktreeUnreadable(summary?.worktree),
+      agentRemoved,
+    });
+  }
+
+  private sessionStartFailureEntry(failure: SessionStartFailureState): ThreadEntry {
+    const agentName = this.resolvedAgentName();
+    const title = sessionStoppedTitleText(this.strings.language, agentName);
+    const desc = failure.kind === 'failed' && !failure.usesFallbackMessage
+      ? failure.message
+      : sessionCouldNotContinueText(this.strings.language, agentName);
+    return {
+      id: `session-start-failed-${this.sessionId}`,
+      kind: 'notice',
+      createdAt: Date.now(),
+      severity: 'error',
+      noticeTitle: title,
+      noticeDescription: desc,
+      text: `${title}\n${desc}`,
+    };
+  }
+
+  private sessionStartFailureActions(failure: SessionStartFailureState): NoticeCardActions {
+    return {
+      primaryAction: failure.kind === 'failed' && failure.showRetry ? 'retry' : null,
+      showUsageAction: false,
+      showCopyDetails: false,
+      allowAgentSwitch: false,
+    };
+  }
+
+  private async handleStartOverNotice(): Promise<void> {
+    if (this.noticeActionBusy || this.startOverBusy) return;
+    this.noticeActionBusy = true;
+    this.startOverBusy = true;
+    try {
+      await this.store.retrySessionTurn(this.sessionId, undefined, undefined, true);
+    } finally {
+      this.startOverBusy = false;
+      this.noticeActionBusy = false;
+    }
   }
 
   private currentFailure(): RetryTarget | undefined {
@@ -2617,9 +2712,16 @@ export struct SessionDetailPage {
     return false;
   }
 
-  private chosenModelWords(): ModelWords | null {
+  private chosenModelWords(pendingModel: boolean = false): ModelWords | null {
+    const config = this.store.activeThread.config ?? [];
     return this.store.chosenModelWords(this.resolvedHostId(), this.resolvedAgentId(), this.activeSessionProvider(),
-      this.store.activeThread.config ?? []);
+      pendingModel ? showingPendingModel(config) : config);
+  }
+
+  private liveModelValue(): string {
+    const model = (this.store.activeThread.config ?? []).find(
+      (option: SessionConfig): boolean => option.category === 'model' && !isBooleanOption(option));
+    return typeof model?.value === 'string' ? model.value : '';
   }
 
   private sessionProject(): string | null | undefined {
@@ -2810,13 +2912,16 @@ export struct SessionDetailPage {
           });
         }
       }
-      if ((e.kind === 'assistant' || e.kind === 'user') && e.text && e.text.length > 0) {
+      if ((e.kind === 'assistant' || e.kind === 'user' || e.kind === 'session_message') && e.text && e.text.length > 0) {
+        const hostId = this.resolvedHostId();
         const refs = extractMediaReferencesFromMarkdown(e.text, projectPath);
         for (let j = 0; j < refs.length; j++) {
           const ref = refs[j];
           if (ref.mediaKind === 'audio') continue;
-          const baseSlash = Math.max(ref.path.lastIndexOf('/'), ref.path.lastIndexOf('\\'));
-          const baseName = baseSlash >= 0 ? ref.path.slice(baseSlash + 1) : ref.path;
+          const baseName = mediaDisplayName(ref.path);
+          const cached = ref.mediaKind === 'image'
+            ? this.store.peekGalleryImage(hostId, projectPath, ref.path, this.sessionId)
+            : undefined;
           out.push({
             sourceKey: mediaFileSourceKey(projectPath, ref.path, this.sessionId),
             canonicalKey: canonicalMediaFileKey(ref.path, projectPath),
@@ -2826,6 +2931,11 @@ export struct SessionDetailPage {
             projectPath,
             path: ref.path,
             sessionId: this.sessionId,
+            thumb: cached?.dataUrl,
+            mimeType: cached?.mimeType,
+            width: cached?.width,
+            height: cached?.height,
+            size: cached?.size,
           });
         }
       }
@@ -2841,14 +2951,61 @@ export struct SessionDetailPage {
     this.openSheet('media');
   }
 
+  private openGalleryImage(rawPath: string): void {
+    const hostId = this.resolvedHostId();
+    const projectPath = this.resolvedFolder();
+    const cached = this.store.peekGalleryImage(hostId, projectPath, rawPath, this.sessionId);
+    const action = classifyLocalFileLink(rawPath, projectPath);
+    if (action !== null && action.kind === 'media') {
+      const mKind = action.mediaKind === 'video' ? 'video' : 'image';
+      this.openMediaItem({
+        sourceKey: mediaFileSourceKey(projectPath, action.path, this.sessionId),
+        canonicalKey: canonicalMediaFileKey(action.path, projectPath),
+        sourceKind: 'file',
+        mediaKind: mKind,
+        name: mediaDisplayName(action.path),
+        projectPath,
+        path: action.path,
+        sessionId: this.sessionId,
+        thumb: mKind === 'image' ? cached?.dataUrl : undefined,
+        mimeType: cached?.mimeType,
+        width: cached?.width,
+        height: cached?.height,
+        size: cached?.size,
+      });
+      return;
+    }
+    if (cached !== undefined) {
+      this.openMediaItem({
+        sourceKey: mediaFileSourceKey(projectPath, rawPath, this.sessionId),
+        canonicalKey: canonicalMediaFileKey(rawPath, projectPath),
+        sourceKind: 'file',
+        mediaKind: 'image',
+        name: mediaDisplayName(rawPath),
+        projectPath,
+        path: rawPath,
+        sessionId: this.sessionId,
+        thumb: cached.dataUrl,
+        mimeType: cached.mimeType,
+        width: cached.width,
+        height: cached.height,
+        size: cached.size,
+      });
+      return;
+    }
+    this.openLocalFileLink(rawPath);
+  }
+
   private openLocalFileLink(rawPath: string): void {
     const projectPath = this.resolvedFolder();
     const action = classifyLocalFileLink(rawPath, projectPath);
     if (action === null) return;
-    const baseSlash = Math.max(action.path.lastIndexOf('/'), action.path.lastIndexOf('\\'));
-    const baseName = baseSlash >= 0 ? action.path.slice(baseSlash + 1) : action.path;
+    const baseName = mediaDisplayName(action.path);
     if (action.kind === 'media') {
       const mKind = action.mediaKind === 'video' ? 'video' : 'image';
+      const cached = mKind === 'image'
+        ? this.store.peekGalleryImage(this.resolvedHostId(), projectPath, action.path, this.sessionId)
+        : undefined;
       this.openMediaItem({
         sourceKey: mediaFileSourceKey(projectPath, action.path, this.sessionId),
         canonicalKey: canonicalMediaFileKey(action.path, projectPath),
@@ -2858,6 +3015,11 @@ export struct SessionDetailPage {
         projectPath,
         path: action.path,
         sessionId: this.sessionId,
+        thumb: cached?.dataUrl,
+        mimeType: cached?.mimeType,
+        width: cached?.width,
+        height: cached?.height,
+        size: cached?.size,
       });
       return;
     }
@@ -3229,7 +3391,9 @@ export struct SessionDetailPage {
                   .fontWeight(FontWeight.Medium);
               }
             }
-            .height(32)
+            .constraintSize({ minHeight: 36 })
+            .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+            .responseRegion(minTouchRegion(36))
             .backgroundColor(Color.Transparent)
             .enabled(!this.isPageActionPending('retrySession'))
             .onClick((): void => this.handleRetrySession());
@@ -3241,7 +3405,7 @@ export struct SessionDetailPage {
               if (this.store.activeThread.older !== undefined) {
                 Button(this.store.pageLoading ? sessionStrings(this.strings.language).loading : sessionStrings(this.strings.language).history)
                   .fontColor(this.palette.control).fontSize(scaledFont(13, this.store.textSizeIndex))
-                  .backgroundColor(Color.Transparent).height(32).enabled(!this.store.pageLoading)
+                  .backgroundColor(Color.Transparent).constraintSize({ minHeight: 36 }).padding({ left: 10, right: 10, top: 6, bottom: 6 }).responseRegion(minTouchRegion(36)).enabled(!this.store.pageLoading)
                   .onClick((): void => { void this.older(); });
               }
               if (this.store.readySession !== this.sessionId &&
@@ -3365,6 +3529,7 @@ export struct SessionDetailPage {
                     onSwitchAgentNotice: (failure?: RetryTarget): void => this.openSwitchAgentPicker('notice_card', failure),
                     onRetryNoticeWithBackup: (failure?: RetryTarget): void => { void this.handleRetryWithBackup(undefined, failure); },
                     onViewUsageNotice: (): void => this.onOpenUsage(this.resolvedHostId()),
+                    onOpenMcpServer: this.onOpenMcpServer,
                     onEnsureBlob: (hash: string): void => this.store.ensureSessionBlob(this.sessionId, hash),
                     canEdit: row.entries[0]?.kind === 'user' && this.editableEntryIdSet().has(row.entries[0].id),
                     takeoverAgentName: row.entries[0]?.takeover !== undefined
@@ -3375,6 +3540,10 @@ export struct SessionDetailPage {
                     onOpenSession: (fullSessionId: string): void => this.onOpenSession(fullSessionId),
                     onOpenLocalLink: (rawPath: string): void => this.openLocalFileLink(rawPath),
                     onOpenArtifactLink: (rawUrl: string): void => { void this.openArtifactLink(rawUrl); },
+                    onOpenGalleryImage: (rawPath: string): void => this.openGalleryImage(rawPath),
+                    galleryLoader: row.markdown?.some((block: MarkdownBlock): boolean => block.kind === 'card_gallery')
+                      ? this.store.galleryLoaderFor(this.resolvedHostId(), this.resolvedFolder(), this.sessionId)
+                      : undefined,
                     threadRefs: this.threadRefs,
                     onOpenMedia: (item: MediaItem): void => this.openMediaItem(item),
                     anchorId: `transcript:${encodeURIComponent(this.sessionId)}:${encodeURIComponent(row.id)}`,
@@ -3446,7 +3615,22 @@ export struct SessionDetailPage {
                   onSwitchAgent: (): void => this.openSwitchAgentPicker('startup_card'),
                   onRetryWithBackup: (): void => { void this.handleRetryWithBackup(); },
                 });
-              } else if (this.store.activeThread.error) {
+              } else if ((this.store.activeThread.status ?? this.store.activeSummary?.status) === 'failed' &&
+                this.sessionStartFailure().kind === 'failed') {
+                NoticeCard({
+                  entry: this.sessionStartFailureEntry(this.sessionStartFailure()),
+                  actions: this.sessionStartFailureActions(this.sessionStartFailure()),
+                  actionBusy: this.noticeActionBusy,
+                  detailText: sessionStartFailureDetail(this.sessionStartFailure()),
+                  showStartOver: sessionStartFailureShowStartOver(this.sessionStartFailure()),
+                  startOverBusy: this.startOverBusy,
+                  palette: this.palette,
+                  lang: this.strings.language,
+                  textSizeIndex: this.store.textSizeIndex,
+                  onRetry: (): void => { void this.handleRetryNotice(); },
+                  onStartOver: (): void => { void this.handleStartOverNotice(); },
+                });
+              } else if (this.store.activeThread.error && this.store.activeThread.status !== 'auth_required') {
                 Text(this.store.activeThread.error).fontColor(this.palette.danger).fontSize(scaledFont(14, this.store.textSizeIndex))
                   .width('100%');
               }
@@ -3530,7 +3714,8 @@ export struct SessionDetailPage {
               .margin({ bottom: 7 });
             }.height('100%').hitTestBehavior(HitTestMode.Transparent);
           }
-        }.width('100%').layoutWeight(1);
+        }.width('100%').constraintSize({ maxWidth: this.contentMaxWidth }).layoutWeight(1);
+        Column() {
         if (this.isComputerUseLive()) {
           Column() {
             ComputerUseLiveBanner({
@@ -3656,9 +3841,10 @@ export struct SessionDetailPage {
                       .fontColor(this.palette.ink);
                   }
                 }
-                .height(34)
-                .padding({ left: 11, right: 11 })
-                .margin({ right: 8, top: 4 })
+                .constraintSize({ minHeight: 38 })
+                .padding({ left: 11, right: 11, top: 7, bottom: 7 })
+                .responseRegion(minTouchRegion(38))
+                .margin({ right: 8, top: 5, bottom: 5 })
                 .borderRadius(10)
                 .backgroundColor(this.palette.subtle)
                 .enabled(!this.noticeActionBusy)
@@ -3674,9 +3860,10 @@ export struct SessionDetailPage {
                         .fontColor(this.palette.primaryInk);
                     }
                   }
-                  .height(34)
-                  .padding({ left: 11, right: 11 })
-                  .margin({ top: 4 })
+                  .constraintSize({ minHeight: 38 })
+                  .padding({ left: 11, right: 11, top: 7, bottom: 7 })
+                  .responseRegion(minTouchRegion(38))
+                  .margin({ top: 5, bottom: 5 })
                   .borderRadius(10)
                   .backgroundColor(this.palette.primaryBg)
                   .enabled(!this.noticeActionBusy)
@@ -3757,8 +3944,9 @@ export struct SessionDetailPage {
                     .maxLines(2);
                   if (this.canOpenActiveBot()) {
                     Button(botV2Strings(this.strings.language).answerInBotChat, { type: ButtonType.Normal })
-                      .height(32)
-                      .padding({ left: 10, right: 10 })
+                      .constraintSize({ minHeight: 36 })
+                      .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                      .responseRegion(minTouchRegion(36))
                       .fontSize(scaledFont(12, this.store.textSizeIndex))
                       .fontWeight(FontWeight.Medium)
                       .fontColor(this.palette.primaryInk)
@@ -3861,6 +4049,7 @@ export struct SessionDetailPage {
             onOpenVoiceSettings: this.onOpenVoiceSettings,
             currentSession: (): string => this.store.activeSessionId ?? '',
             currentPrompt: (): string => this.composerText(),
+            keepAccountVoice: this.store.keepAccountVoice, voiceRevision: this.store.voiceRevision,
             keepVoice: (original: VoiceDraft, text: string): void => this.keepInterruptedVoice(original, text),
             guardVoiceSend: (): () => boolean => {
               const id = this.sessionId;
@@ -3884,7 +4073,7 @@ export struct SessionDetailPage {
               ? this.store.projectIsRepo(this.store.activeSummary.hostId, this.store.activeSummary.projectPath)
               : false,
             activeProvider: this.activeSessionProvider(),
-            modelWords: this.chosenModelWords(),
+            modelWords: this.chosenModelWords(true),
             providers: this.store.providersForHost(this.resolvedHostId()),
             officialDisabled: this.sessionOfficialDisabled(),
             hasUsableProvider: this.sessionBoundProviders().length > 0,
@@ -3980,6 +4169,7 @@ export struct SessionDetailPage {
           // No bar, as when the app starts with the computer away: the strip keeps clear of the screen's edge.
           Column().width('100%').height(this.bottomInset);
         }
+        }.width('100%').constraintSize({ maxWidth: this.contentMaxWidth });
       }.width('100%').height('100%').backgroundColor(this.palette.app)
         .onTouch((event: TouchEvent): void => {
           if (event.type === TouchType.Up) this.editor.stopEditing();
@@ -4104,6 +4294,7 @@ export struct SessionDetailPage {
       ComposerMenuLayer({
         canAttach: this.canAttach(),
         botChatCeiling: this.botChatCeiling,
+        hostVersion: this.botHostVersion,
         modeFooterNote: this.modeFooterNote,
         modeFooterActionTitle: this.modeFooterActionTitle,
         onModeFooterAction: (): void => this.onModeFooterAction(),
@@ -4120,10 +4311,14 @@ export struct SessionDetailPage {
         agents: this.store.activeSummary !== undefined ? [{
           id: this.store.activeSummary.agentId,
           name: this.store.activeSummary.agentName,
+          harnessId: (this.store.allAgentsByHost[this.resolvedHostId()] ?? [])
+            .find((a: LiveAgentStatus): boolean => a.id === this.store.activeSummary?.agentId)?.harnessId,
           account: this.store.agentAccount(this.resolvedHostId(), this.store.activeSummary.agentId),
         }] : [],
         agentId: this.resolvedAgentId(),
-        config: this.store.activeThread.config ?? [],
+        config: showingPendingModel(this.store.activeThread.config ?? []),
+        running: this.isThreadRunning(),
+        liveModelValue: this.liveModelValue(),
         boundProviders: this.sessionBoundProviders(),
         hostProviders: this.store.providersForHost(this.resolvedHostId()),
         activeProvider: this.activeSessionProvider(),
@@ -4132,6 +4327,13 @@ export struct SessionDetailPage {
         hasTurns: this.sessionHasTurns(),
         commands: this.composerCommands(),
         modelRefreshFailed: this.modelRefreshFailed,
+        modelLoadError: this.sessionModelLoadError(),
+        modelOnline: this.sessionModelOnline(),
+        modelLoading: this.sessionModelLoading(),
+        modelSignedOut: this.store.activeThread.status === 'auth_required' ||
+          (!this.sessionOfficialDisabled() && this.sessionBoundProviders().length === 0 &&
+            (this.store.allAgentsByHost[this.resolvedHostId()] ?? [])
+              .find((a: LiveAgentStatus): boolean => a.id === this.resolvedAgentId())?.signIn === 'required'),
         showSideChat: this.canOpenBotSideChat(),
         onOpenSideChat: (): void => { if (this.canOpenBotSideChat()) this.openSheet('sideChat'); },
         onHistory: (): void => this.toggleCard('history'),
@@ -4384,6 +4586,7 @@ export struct SessionDetailPage {
       MediaViewerSheet({
         store: this.store,
         hostId: this.resolvedHostId(),
+        online: this.store.isHostConnected(this.resolvedHostId()),
         items: this.mediaViewerItems,
         initialSourceKey: this.mediaViewerInitialKey,
         zh: this.strings.language === 'zh-CN',

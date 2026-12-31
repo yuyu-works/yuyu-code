@@ -8,7 +8,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { sameHostAccount } from '../main/ets/state/AgentSettingsModel.ts';
-import { executeRoutineFullAccessGrant } from '../main/ets/state/RoutineProtocol.ts';
+import { executeRoutineFullAccessGrant, withRoutineRuns } from '../main/ets/state/RoutineProtocol.ts';
 import * as drafts from '../main/ets/state/ComposerDrafts.ts';
 import { normalizeLoadedDraft } from '../main/ets/state/DraftTypes.ts';
 import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
@@ -165,7 +165,7 @@ test('a Bot renamed or given another avatar on the computer is drawn again in ev
   assert.equal(kit.botFaceKey({ ...bot, status: 'running' }), key);
   assert.notEqual(kit.botFaceKey({ ...bot, name: 'Other' }), key);
   assert.notEqual(kit.botFaceKey({ ...bot, avatar: { kind: 'image', file: 'avatar.2.png' } }), key);
-  for (const [file, lists] of [['components/HomeBotsStrip', 2], ['components/OverviewPanoramaView', 1], ['pages/ProjectPage', 1], ['pages/HostMemoryPage', 1]]) {
+  for (const [file, lists] of [['components/HomeBotsStrip', 2], ['pages/ProjectPage', 1], ['pages/HostMemoryPage', 1]]) {
     const source = read(`${file}.ets`);
     assert.equal(source.split('${botFaceKey(bot)}').length - 1, lists, file);
   }
@@ -180,7 +180,7 @@ function storeClass() {
   const source = stripTypeScriptTypes(storeSource.replace(/^@Observed\r?\n/gm, ''))
     .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
   const deps = {
-    ...kit, sameHostAccount, HostCallError, HostSessions, AttachmentDraft, restoredTile, withSessionChanges, withThread,
+    ...kit, sameHostAccount, HostCallError, HostSessions, AttachmentDraft, restoredTile, withRoutineRuns, withSessionChanges, withThread,
     allowsNotificationKind, SUBSCRIPTION_DATES,
     buildGlobalNeedItems, isSessionPending, pendingAskReadKey, listAllAgentProviders, listModelProviders,
     writeAppearancePref: () => {},
@@ -435,7 +435,7 @@ test('the end of a routine run is told once, and an old run sent again changes n
 test('finished and failed turn notifications follow host attention events, with legacy fallback for old hosts', () => {
   const { store, hosts } = connect('modern', 'legacy');
   store.hosts[0].version = '0.2.18';
-  store.hosts[1].version = '0.2.17';
+  store.hosts[1].version = '0.2.13';
   const told = [];
   store.onTurnCompleted = (event) => told.push(event);
 

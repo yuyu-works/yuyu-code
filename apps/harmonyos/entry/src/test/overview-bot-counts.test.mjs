@@ -1,4 +1,4 @@
-// Overview Panorama running count and Bot Tasks/Preview Today counts (#1250).
+// Bot Tasks/Preview Today counts (#1250).
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -61,10 +61,6 @@ const parts = {
   BotGrantAskCard: () => {},
   BotTargetAccessCard: () => {},
   BotStatusCapsuleButton: () => {},
-  OverviewAlertStrip: () => {},
-  OverviewResolvedView: () => {},
-  OverviewDetailPage: () => {},
-  OverviewContextSheet: () => {},
   TeamInboxGroup: () => {},
   PageTitleBar: () => {},
   TeamWaitingCard: () => {},
@@ -84,11 +80,9 @@ for (const path of [
   'components/RequestCopy.ets',
   'components/RequestCardParts.ets',
   'components/OverviewReviewTypes.ets',
-  'components/OverviewPanoramaView.ets',
   'components/BotAVComponents.ets',
   'components/BotTasksView.ets',
   'components/HomeBotsStrip.ets',
-  'pages/OverviewPage.ets',
 ]) {
   Object.assign(parts, load(path, parts));
 }
@@ -224,91 +218,6 @@ const makeStore = (overrides = {}) => ({
   markAllAgentInboxRead: async () => {},
   clearOverviewResolved: () => {},
   ...overrides,
-});
-
-test('Overview Panorama running count counts only jobs actually running (#1250)', () => {
-  const bot = makeBot({ id: 'bot-q', name: 'QueueBot' });
-  const store = makeStore({
-    bots: [bot],
-    sessions: [
-      makeSession({ id: 'h1/s-run', rawId: 's-run', title: 'Working job', status: 'running', phase: 'running' }),
-      makeSession({ id: 'h1/s-paused', rawId: 's-paused', title: 'Cut off job', status: 'ready', phase: 'idle', lastTurnReason: 'interrupted' }),
-      makeSession({ id: 'h1/s-wait', rawId: 's-wait', title: 'Waiting job', status: 'awaiting_permission', phase: 'needs_you', pendingRequestCount: 1 }),
-    ],
-    botRequests: [
-      makeRequest({ id: 'req-q', botId: 'bot-q', title: 'Queued job', status: 'queued', endedAt: undefined }),
-    ],
-  });
-
-  const jobs = parts.buildPanoramaLiveJobs(store, null, 'en');
-  assert.equal(jobs.length, 4, 'Panorama lists all four live jobs');
-  assert.equal(jobs.find((j) => j.botRequestId === 'req-q')?.state, 'queued');
-  assert.equal(parts.runningPanoramaLiveJobs(jobs).length, 1);
-
-  const panorama = open(parts.OverviewPanoramaView, {
-    store,
-    hostScope: null,
-    reviewCounts: { blocking: 1, delivery: 0, failure: 0, total: 1 },
-    palette,
-    lang: 'en',
-    textSizeIndex: 2,
-    isDark: false,
-  });
-  let rendered;
-  try {
-    rendered = textOn(panorama).replace(/\s+/g, ' ');
-  } finally {
-    panorama.aboutToDisappear();
-  }
-  assert.ok(rendered.includes('Running 1 jobs 1 session'), `Expected Running pulse card to show 1 job / 1 session, got: ${rendered}`);
-
-  // OverviewPage header/footer runningCount also counts only actually running jobs (1, not 4).
-  const overviewPage = open(parts.OverviewPage, {
-    store,
-    palette,
-    strings: { language: 'en' },
-    isWide: false,
-  });
-  try {
-    overviewPage.refreshReview();
-    assert.equal(overviewPage.runningCount, 1);
-  } finally {
-    overviewPage.aboutToDisappear?.();
-  }
-
-  // A stuck workflow with both needsYou and error is needs-you (not running), and a queued routine is queued (not running).
-  const stuckStore = makeStore({
-    tasks: [{
-      id: 't-stuck',
-      hostId: 'h1',
-      title: 'Stuck flow',
-      workflowName: 'Release',
-      projectName: 'repo',
-      status: 'running',
-      needsYou: true,
-      error: true,
-      steps: [
-        { id: 's1', name: 'Build', state: 'done' },
-        { id: 's2', name: 'Docs', state: 'running' },
-        { id: 's3', name: 'Merge', state: 'error' },
-      ],
-      createdAt: NOW - 60_000,
-      updatedAt: NOW,
-    }],
-    routines: [{
-      id: 'rt-q',
-      hostId: 'h1',
-      name: 'Nightly',
-      agentId: 'codex',
-      updatedAt: NOW,
-      activeRun: { id: 'run-q', status: 'queued', startedAt: NOW - 10_000 },
-    }],
-  });
-  const stuckJobs = parts.buildPanoramaLiveJobs(stuckStore, null, 'en');
-  assert.equal(stuckJobs.find((j) => j.taskId === 't-stuck')?.state, 'needs-you');
-  assert.equal(stuckJobs.find((j) => j.taskId === 't-stuck')?.stepText, 'Merge');
-  assert.equal(stuckJobs.find((j) => j.routineId === 'rt-q')?.state, 'queued');
-  assert.equal(parts.runningPanoramaLiveJobs(stuckJobs).length, 0);
 });
 
 test('Bot work rows separate only the project, computer and time that are present', t => {
@@ -474,117 +383,4 @@ test('Bot Tasks, Preview, and Home strip show listed Today count without cancell
   });
   const paText = textOn(paTasksView).replace(/\s+/g, ' ');
   assert.ok(paText.includes('2 today · 0 working'), `Expected 2 today for 1 running today + 1 completed today handoffs (excluding old running handoff), got: ${paText}`);
-});
-
-test('cross-host Bot dispatch from host A to host B counts once, respects host scope, and detects remote waiting', () => {
-  const bot = makeBot({ id: 'bot-a', hostId: 'hA', name: 'Deployer' });
-  const runningRemoteSession = makeSession({
-    id: 'hB/s-remote',
-    rawId: 's-remote',
-    hostId: 'hB',
-    hostName: 'Linux',
-    title: 'Deploy on Linux',
-    origin: 'bot_work',
-    status: 'running',
-    phase: 'running',
-    bot: { botId: 'bot-a', botName: 'Deployer', homeHostId: 'hA' },
-  });
-  const remoteDispatch = makeRequest({
-    id: 'req-x',
-    hostId: 'hA',
-    botId: 'bot-a',
-    targetHostId: 'hB',
-    sessionId: 's-remote',
-    title: 'Deploy on Linux',
-    status: 'running',
-    endedAt: undefined,
-  });
-  const store = makeStore({
-    hosts: [
-      { id: 'hA', name: 'Mac', signal: 'connected', connection: 'direct' },
-      { id: 'hB', name: 'Linux', signal: 'connected', connection: 'direct' },
-    ],
-    bots: [bot],
-    botRequests: [remoteDispatch],
-    botSessions: [runningRemoteSession],
-  });
-
-  // All computers view deduplicates home A dispatch + target B session into one running job on B.
-  const allJobs = parts.buildPanoramaLiveJobs(store, null, 'en');
-  assert.equal(allJobs.length, 1, `Expected 1 deduplicated cross-host job, got ${allJobs.length}`);
-  assert.equal(parts.runningPanoramaLiveJobs(allJobs).length, 1);
-  assert.equal(allJobs[0].hostId, 'hB');
-  assert.equal(allJobs[0].botHostId, 'hA');
-  assert.equal(allJobs[0].sessionId, 'hB/s-remote');
-  assert.equal(allJobs[0].canStop, true);
-
-  // Host filter scopes by target host B, not home host A.
-  assert.equal(parts.buildPanoramaLiveJobs(store, 'hB', 'en').length, 1);
-  assert.equal(parts.buildPanoramaLiveJobs(store, 'hA', 'en').length, 0);
-
-  // Remote session waiting for permission downgrades the dispatch to needs-you (0 running).
-  const waitingStore = makeStore({
-    hosts: store.hosts,
-    bots: [bot],
-    botRequests: [remoteDispatch],
-    botSessions: [{
-      ...runningRemoteSession,
-      status: 'awaiting_permission',
-      phase: 'needs_you',
-      pendingRequestCount: 1,
-    }],
-  });
-  const waitingJobs = parts.buildPanoramaLiveJobs(waitingStore, null, 'en');
-  assert.equal(waitingJobs.length, 1);
-  assert.equal(waitingJobs[0].state, 'needs-you');
-  assert.equal(parts.runningPanoramaLiveJobs(waitingJobs).length, 0);
-  assert.equal(waitingJobs[0].canStop, false);
-
-  // A queued cross-host dispatch without sessionId keeps botHostId = home host A so opening the Bot targets hA.
-  const queuedStore = makeStore({
-    hosts: store.hosts,
-    bots: [bot],
-    botRequests: [makeRequest({
-      id: 'req-q',
-      hostId: 'hA',
-      botId: 'bot-a',
-      targetHostId: 'hB',
-      sessionId: undefined,
-      title: 'Queued on Linux',
-      status: 'queued',
-      endedAt: undefined,
-    })],
-  });
-  const queuedJobs = parts.buildPanoramaLiveJobs(queuedStore, 'hB', 'en');
-  assert.equal(queuedJobs.length, 1);
-  assert.equal(queuedJobs[0].hostId, 'hB');
-  assert.equal(queuedJobs[0].botHostId, 'hA');
-});
-
-
-test('live jobs use the dispatch clock for Bot times and compare all hosts on the phone clock', () => {
-  const dispatch = makeRequest({
-    status: 'running', hostId: 'home', targetHostId: 'work',
-    startedAt: NOW + 240_000, updatedAt: NOW + 250_000,
-  });
-  const store = makeStore({
-    botRequests: [dispatch, makeRequest({
-      id: 'fallback', hostId: 'unknown', status: 'running', updatedAt: NOW - 90_000,
-    })],
-    sessions: [makeSession({ status: 'running', phase: 'running', hostId: 'work',
-      id: 'work/s1', updatedAt: NOW - 310_000 })],
-    tasks: [{ id: 't', hostId: 'home', title: 'Task', steps: [], status: 'running',
-      createdAt: NOW, updatedAt: NOW + 270_000 }],
-    routines: [{ id: 'r', hostId: 'work', name: 'Run', updatedAt: NOW - 340_000,
-      activeRun: { id: 'r1', status: 'running', startedAt: NOW - 370_000 } }],
-    onPhoneClock: (host, at) => at + ({ home: -300_000, work: 300_000 }[host] ?? 0),
-  });
-  const jobs = parts.buildPanoramaLiveJobs(store, null, 'en');
-  assert.deepEqual(jobs.map((j) => j.id), [
-    'session:work/s1', 'task:home/t', 'routine:work/r:r1', 'botreq:home/req-1', 'botreq:unknown/fallback',
-  ]);
-  assert.equal(jobs[3].hostId, 'work');
-  assert.equal(jobs[3].startedAt, NOW - 60_000);
-  assert.equal(jobs[4].startedAt, NOW - 90_000);
-  assert.equal(dispatch.updatedAt, NOW + 250_000);
 });

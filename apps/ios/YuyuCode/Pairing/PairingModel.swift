@@ -126,6 +126,10 @@ final class PairingModel {
       app.teams.flow = .approve(TeamApproval(code: text, teams: app.teams))
       return
     }
+    if !app.isSample, HostedTeamGate.acceptsInvite(text) {
+      app.openInvite(text)
+      return
+    }
     guard let input = PairingInput(text) else {
       notACode = true
       return

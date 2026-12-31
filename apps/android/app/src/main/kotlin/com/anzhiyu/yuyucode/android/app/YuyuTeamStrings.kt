@@ -5,8 +5,61 @@ package com.anzhiyu.yuyucode.android.app
  * servers. The English text is the key.
  */
 object YuyuTeamStrings {
+    const val hostedAccount =
+        "Yuyu Code account"
+    const val hostedRestoring =
+        "The team is being restored"
+    const val hostedRetry =
+        "Try again later. Ask the team owner if it persists. If that doesn’t help, use “Report a problem”."
+    const val hostedMismatch =
+        "Nothing was sent. Choose “They don’t match” on the new device, request again and compare the numbers. If they still differ, ask the team owner, then use “Report a problem” if needed."
+    const val hostedJoinMismatch =
+        "This code no longer works. Request again and compare the numbers. If they still differ, ask whoever invited you, then use “Report a problem” if needed."
+    const val hostedUnproven =
+        "The request keys were deleted. Request again and check the security code. If this happens again, ask the team owner, then use “Report a problem” if needed."
+    const val hostedChanged =
+        "Team keys were removed from this phone. Don’t reuse this invite. Ask whoever invited you. If that doesn’t help, use “Report a problem”."
+    const val hostedBadLink =
+        "You haven’t joined. Don’t reuse this link. Ask whoever invited you. If that doesn’t help, use “Report a problem”."
+    const val hostedStopped =
+        "The server record differs from the one this phone checked. Contact the team owner. If that doesn’t help, use “Report a problem”."
+    const val hostedPaused =
+        "Don’t approve devices for now. Send the details to the team owner. If that doesn’t help, use “Report a problem”."
+    const val hostedDiffers =
+        "Not approved. Team actions are paused. Don’t retry. Send the details to the team owner. If that doesn’t help, use “Report a problem”."
+    const val hostedNotMine =
+        "Someone used your Yuyu Code account to add a device. Secure your account and contact the team owner. If you still need help, use “Report a problem”."
+    const val hostedOwner =
+        "Team ownership changed"
+    const val hostedOwnerHelp =
+        "The owner changed from %@ to %@. If you didn’t expect this change, contact the team owner. If that doesn’t help, use “Report a problem”."
+    const val hostedEmpty =
+        "These projects will be empty. Only a project recovery code can reopen them."
+    const val hostedUnsupported =
+        "This version only supports invites from Yuyu Code."
+    const val hostedRetryOne =
+        "This can’t be done right now. Try again later. Ask the team owner if it persists. If that doesn’t help, use “Report a problem”."
+
     private val zh: Map<String, String> = mapOf(
+        hostedAccount to "鱼鱼 Code 账号",
+        hostedRestoring to "团队正在恢复",
+        hostedRetry to "请稍后再试。仍有问题请联系团队所有者，还不行请用「报告问题」告诉我们。",
+        hostedMismatch to "没有发送任何内容。请在新设备上选「对不上」，重新申请并核对数字。仍对不上请联系团队所有者，还不行请用「报告问题」告诉我们。",
+        hostedJoinMismatch to "这组数字已失效。请重新申请并核对数字。仍对不上请联系邀请你的人，还不行请用「报告问题」告诉我们。",
+        hostedUnproven to "已删除本次申请的密钥。请重新申请并核对安全码。再次遇到请联系团队所有者，还不行请用「报告问题」告诉我们。",
+        hostedChanged to "已清除本机的团队密钥。请勿再用这份邀请。请联系邀请你的人，还不行请用「报告问题」告诉我们。",
+        hostedBadLink to "你还没加入。请勿再用这条链接。请联系邀请你的人，还不行请用「报告问题」告诉我们。",
+        hostedStopped to "服务器的记录和本机核对过的不一致。请联系团队所有者，还不行请用「报告问题」告诉我们。",
+        hostedPaused to "请暂停批准设备，把详情发给团队所有者。还不行请用「报告问题」告诉我们。",
+        hostedDiffers to "未批准，团队操作已暂停。请勿重试。请把详情发给团队所有者，还不行请用「报告问题」告诉我们。",
+        hostedNotMine to "有人用你的鱼鱼 Code 账号添加设备。请立即检查账号安全并联系团队所有者。还需要帮助请用「报告问题」告诉我们。",
+        hostedOwner to "团队所有者已变更",
+        hostedOwnerHelp to "团队所有者已从 %@ 变为 %@。如果你不知道这次变更，请联系团队所有者，还不行请用「报告问题」告诉我们。",
+        hostedEmpty to "这些项目将没有成员，只能用项目恢复码重新打开。",
+        hostedUnsupported to "此版本只支持来自鱼鱼 Code 官方服务的邀请。",
+        hostedRetryOne to "现在无法操作。请稍后再试。仍有问题请联系团队所有者，还不行请用「报告问题」告诉我们。",
         // The list of computers and teams
+        "Company server invites aren’t supported in this version." to "这个版本暂不支持公司服务器的邀请。",
         "Computers & teams" to "电脑和团队",
         "Computers" to "电脑",
         "%@ project" to "%@ 个项目",
@@ -24,6 +77,7 @@ object YuyuTeamStrings {
         "Project" to "项目",
         "You" to "你",
         // Leaving the team or one project
+        "You can’t leave from this phone yet. Leave from a computer." to "暂时无法在手机上退出团队。请在电脑上退出。",
         "Leave team" to "退出团队",
         "Leave project" to "退出项目",
         "Leave the team “%@”?" to "退出团队「%@」？",

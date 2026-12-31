@@ -1,10 +1,12 @@
 package com.anzhiyu.yuyucode.kit.remote
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -284,7 +286,29 @@ class PairingAndDiscoveryTest {
     @Test
     fun `early welcome preserves an existing host`() = runAccountPairing(confirm = false, existing = true)
 
-    private fun runAccountPairing(confirm: Boolean, existing: Boolean = false) = runBlocking {
+    @Test
+    fun `a withdrawn discovery relay cannot send pair confirm after comparing the code`() =
+        runAccountPairing(confirm = true, change = RelayChange.BEFORE_CONFIRM)
+
+    @Test
+    fun `a discovery relay withdrawn before welcome cannot replace an existing computer`() =
+        runAccountPairing(confirm = true, existing = true, change = RelayChange.BEFORE_WELCOME)
+
+    @Test
+    fun `removing another discovery relay still permits confirmation and saving`() =
+        runAccountPairing(confirm = true, change = RelayChange.OTHER)
+
+    @Test
+    fun `a withdrawn relay closes while the user is still reading the pairing code`() =
+        runAccountPairing(confirm = true, change = RelayChange.WHILE_READING)
+
+    private enum class RelayChange { BEFORE_CONFIRM, BEFORE_WELCOME, WHILE_READING, OTHER }
+
+    private fun runAccountPairing(
+        confirm: Boolean,
+        existing: Boolean = false,
+        change: RelayChange? = null,
+    ) = runBlocking {
         val dir = Files.createTempDirectory("kettu-acc-pair").toFile()
         val storeFile = File(dir, "known-hosts.json")
         try {
@@ -292,6 +316,10 @@ class PairingAndDiscoveryTest {
             val deviceKey = NoiseKeyPair.generate()
             val (deviceEnd, hostEnd) = MemoryTransport.pair()
 
+            val origin = "https://192.0.2.1:7443"
+            val other = "https://192.0.2.2:7443"
+            val allowed = AtomicReference(setOf(origin, other))
+            val sawHello = CompletableDeferred<Unit>()
             var hostDerivedCode: String? = null
             val hostJob = launch {
                 val hs = NoiseHandshake(
@@ -324,7 +352,13 @@ class PairingAndDiscoveryTest {
 
                 val hello = nextJson()
                 assertEquals("hello", hello.str("type"))
+                sawHello.complete(Unit)
+                if (change == RelayChange.BEFORE_CONFIRM || change == RelayChange.WHILE_READING) {
+                    assertNull(runCatching { nextJson() }.getOrNull(), "The withdrawn relay must close without pair-confirm")
+                    return@launch
+                }
                 if (confirm) assertEquals("pair-confirm", nextJson().str("type"))
+                if (change == RelayChange.BEFORE_WELCOME) allowed.set(setOf(other))
                 sendJson(
                     jsonObj(
                         "type" to "welcome",
@@ -349,21 +383,53 @@ class PairingAndDiscoveryTest {
                 name = "Mac Studio",
                 platform = "darwin",
                 relays = listOf("https://relay.kettu.sh"),
+                ownRelay = change?.let { OwnRelayEndpoint(url = origin) },
             )
-            val pairing = AccountPairing(
-                host = accountHost,
-                device = PairingDevice("Pixel 9", "Pixel"),
-                client = ClientInfo(version = "0.1.0", platform = "android"),
-                deviceKey = { deviceKey },
-                store = store,
-                accountId = "acc-1",
-            ) { deviceEnd to "https://relay.kettu.sh" }
+            val device = PairingDevice("Pixel 9", "Pixel")
+            val client = ClientInfo(version = "0.1.0", platform = "android")
+            val pairing = if (change == null) {
+                AccountPairing(
+                    host = accountHost, device = device, client = client,
+                    deviceKey = { deviceKey }, store = store, accountId = "acc-1",
+                ) { deviceEnd to "https://relay.kettu.sh" }
+            } else if (change == RelayChange.BEFORE_WELCOME) {
+                AccountPairing.viaRelay(
+                    host = accountHost, device = device, client = client,
+                    deviceKey = { deviceKey }, store = store,
+                    relayAccess = RemoteChannel.RelayAccess(
+                        token = { error("No cloud token") },
+                        allowsOwnRelay = { it in allowed.get() },
+                        open = { _, _ -> RemoteChannelReconnectTest.MemoryRelaySocket(deviceEnd) },
+                    ),
+                )
+            } else {
+                AccountPairing.viaOwnRelay(
+                    host = accountHost, device = device, client = client,
+                    deviceKey = { deviceKey }, store = store,
+                    allowsOwnRelay = { it in allowed.get() },
+                    open = { _, _ -> RemoteChannelReconnectTest.MemoryRelaySocket(deviceEnd) },
+                )
+            }
 
             val collected = ArrayList<AccountPairing.Step>()
             val collectJob = launch {
                 pairing.steps().collect { step ->
                     collected.add(step)
                     if (confirm && step is AccountPairing.Step.Compare && !step.matched) {
+                        sawHello.await()
+                        when (change) {
+                            RelayChange.BEFORE_CONFIRM -> allowed.set(setOf(other))
+                            RelayChange.OTHER -> {
+                                allowed.set(setOf(origin))
+                                pairing.relayPolicyChanged()
+                            }
+                            RelayChange.WHILE_READING -> {
+                                allowed.set(setOf(other))
+                                pairing.relayPolicyChanged()
+                                return@collect
+                            }
+                            else -> Unit
+                        }
                         pairing.match(true)
                     }
                     if (step is AccountPairing.Step.Added || step is AccountPairing.Step.Failed) {
@@ -371,23 +437,27 @@ class PairingAndDiscoveryTest {
                     }
                 }
             }
-            hostJob.join()
-            collectJob.join()
+            withTimeout(10_000L) {
+                hostJob.join()
+                collectJob.join()
+            }
 
             assertNotNull(hostDerivedCode)
             assertEquals(AccountPairing.Step.Connecting, collected.first())
             assertTrue(collected.contains(AccountPairing.Step.Compare(hostDerivedCode!!, false)))
-            if (!confirm) {
+            if (!confirm || (change != null && change != RelayChange.OTHER)) {
                 assertEquals(before, store.hosts)
                 assertEquals(before, KnownHostStore(storeFile).hosts)
-                assertEquals(AccountPairing.Step.Failed(AccountPairingFailure.VOID), collected.last())
+                val expected = if (confirm) AccountPairingFailure.UNREACHABLE else AccountPairingFailure.VOID
+                assertEquals(AccountPairing.Step.Failed(expected), collected.last())
                 return@runBlocking
             }
             assertTrue(collected.contains(AccountPairing.Step.Compare(hostDerivedCode!!, true)))
             val added = collected.last() as AccountPairing.Step.Added
             assertEquals("Mac Studio", added.host.name)
             assertEquals("Pixel 9", added.host.deviceName)
-            assertEquals("acc-1", added.host.accountId)
+            assertEquals(if (change == null) "acc-1" else null, added.host.accountId)
+            if (change != null) assertEquals(origin, added.host.lastRelay)
             assertEquals(1, KnownHostStore(storeFile).hosts.size)
         } finally {
             dir.deleteRecursively()
@@ -547,6 +617,34 @@ class PairingAndDiscoveryTest {
         assertNull(parsed[4].clientId)
         assertNull(parsed[5].clientId)
         assertNull(parsed[6].clientId)
+    }
+
+    @Test
+    fun `account discovery rechecks authorization after connecting and before writing headers`() = runBlocking {
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            server.soTimeout = 3_000
+            val received = AtomicReference<String?>("not connected")
+            val peer = thread(isDaemon = true) {
+                server.accept().use { socket ->
+                    socket.soTimeout = 3_000
+                    val line = socket.getInputStream().bufferedReader().readLine()
+                    received.set(line)
+                    if (line != null) {
+                        socket.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".toByteArray())
+                    }
+                }
+            }
+            // The initial permission to start the request does not survive the handshake.
+            val allowed = AtomicBoolean(true)
+            val result = Discovery.accountHosts(
+                endpoints = listOf(RelayEndpoint("http://127.0.0.1:${server.localPort}")),
+                token = "fixture", pairedPublicKeys = emptySet(), signedIn = true,
+                current = { allowed.getAndSet(false) },
+            )
+            peer.join(4_000)
+            assertEquals(AccountHosts.Unavailable, result)
+            assertNull(received.get())
+        }
     }
 
     @Test

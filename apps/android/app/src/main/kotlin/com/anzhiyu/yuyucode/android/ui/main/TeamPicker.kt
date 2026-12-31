@@ -24,6 +24,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.YuyuInstanceStrings
@@ -103,7 +104,7 @@ internal fun PickerTeams(
     val inUse = ui.activeInstance
     val openTeam = app.homePlace() as? HomePlace.Team
     val mayUseOwn = ui.instancePolicy.allowPersonalOfficialInstance
-    val servers = ui.instances.sortedByDescending { it.isOfficial }
+    val servers = ui.instances.filter { YuyuBrand.TEAM_INSTANCES || it.isOfficial }.sortedByDescending { it.isOfficial }
         .filter { !it.isOfficial || mayUseOwn || it.key == inUse.key }
         .map { server ->
             key(server.key) {
@@ -156,25 +157,27 @@ internal fun PickerTeams(
                 showChevron = false,
                 onClick = { onNavigate(AppRoute.JoinTeam) },
             )
-            PickerDivider()
-            PickerActionRow(
-                icon = YuyuIcon.Plus,
-                iconTint = Palette.colors.primaryInk,
-                title = YuyuInstanceStrings.t("Add company server…"),
-                titleColor = Palette.colors.primaryInk,
-                showChevron = false,
-                onClick = { onNavigate(AppRoute.AddServer()) },
-            )
-            if (ui.instances.any { !it.isOfficial } || !inUse.isOfficial) {
+            if (YuyuBrand.TEAM_INSTANCES) {
                 PickerDivider()
                 PickerActionRow(
-                    icon = YuyuIcon.ServerStack,
-                    iconTint = Palette.colors.iconInk,
-                    title = YuyuInstanceStrings.t("Manage servers…"),
-                    titleColor = Palette.colors.ink,
-                    showChevron = true,
-                    onClick = { onNavigate(AppRoute.Servers) },
+                    icon = YuyuIcon.Plus,
+                    iconTint = Palette.colors.primaryInk,
+                    title = YuyuInstanceStrings.t("Add company server…"),
+                    titleColor = Palette.colors.primaryInk,
+                    showChevron = false,
+                    onClick = { onNavigate(AppRoute.AddServer()) },
                 )
+                if (ui.instances.any { !it.isOfficial } || !inUse.isOfficial) {
+                    PickerDivider()
+                    PickerActionRow(
+                        icon = YuyuIcon.ServerStack,
+                        iconTint = Palette.colors.iconInk,
+                        title = YuyuInstanceStrings.t("Manage servers…"),
+                        titleColor = Palette.colors.ink,
+                        showChevron = true,
+                        onClick = { onNavigate(AppRoute.Servers) },
+                    )
+                }
             }
         }
     }

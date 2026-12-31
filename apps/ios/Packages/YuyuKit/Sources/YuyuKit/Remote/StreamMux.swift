@@ -113,6 +113,12 @@ public final class MuxStream: Sendable {
     let continuation: CheckedContinuation<Void, any Error>
   }
 
+  private struct DrainWaiter {
+    let token: UInt64
+    let continuation: CheckedContinuation<Void, any Error>
+    let drainTask: Task<Void, Never>
+  }
+
   private struct State {
     weak var mux: StreamMux?
     var sendCredit: Int
@@ -128,6 +134,7 @@ public final class MuxStream: Sendable {
     var nextWaiterToken: UInt64 = 1
     var writeQueue: [WriteTurnWaiter] = []
     var creditWaiters: [CreditWaiter] = []
+    var drainWaiters: [DrainWaiter] = []
   }
 
   public let id: UInt32
@@ -184,9 +191,9 @@ public final class MuxStream: Sendable {
     while offset < data.count {
       try Task.checkCancellation()
 
-      // Wait for transport send buffer to stay below high-water mark (O(1) fast-path when clear).
-      await mux.transport.drained(below: DataLaneConstants.transportHighWater)
-      try Task.checkCancellation()
+      // Wait for transport send buffer to stay below high-water mark, waking immediately on
+      // stream cancellation/closure or writer task cancellation.
+      try await waitTransportDrained(on: mux)
 
       // Reserve send credit, waiting if currently exhausted.
       let reserved: Int = try await reserveSendCredit(
@@ -367,7 +374,10 @@ public final class MuxStream: Sendable {
   @discardableResult
   func finalize(_ error: HostRequestError?) -> Bool {
     let teardown = state.withLock {
-      state -> (writeWaiters: [WriteTurnWaiter], creditWaiters: [CreditWaiter], closeError: HostRequestError)? in
+      state -> (
+        writeWaiters: [WriteTurnWaiter], creditWaiters: [CreditWaiter], drainWaiters: [DrainWaiter],
+        closeError: HostRequestError
+      )? in
       guard !state.closed else { return nil }
       state.closed = true
       state.closeError = error
@@ -376,13 +386,19 @@ public final class MuxStream: Sendable {
       state.writeQueue.removeAll()
       let cw = state.creditWaiters
       state.creditWaiters.removeAll()
-      return (ww, cw, err)
+      let dw = state.drainWaiters
+      state.drainWaiters.removeAll()
+      return (ww, cw, dw, err)
     }
     guard let teardown else { return false }
     for waiter in teardown.writeWaiters {
       waiter.continuation.resume(throwing: teardown.closeError)
     }
     for waiter in teardown.creditWaiters {
+      waiter.continuation.resume(throwing: teardown.closeError)
+    }
+    for waiter in teardown.drainWaiters {
+      waiter.drainTask.cancel()
       waiter.continuation.resume(throwing: teardown.closeError)
     }
     continuation.yield(.closed(error))
@@ -400,6 +416,75 @@ public final class MuxStream: Sendable {
       remaining -= chunk
       try? muxRef?.transport.sendJson(.credit(stream: id, addBytes: chunk))
     }
+  }
+
+  private func waitTransportDrained(on mux: StreamMux) async throws {
+    if let closeError = state.withLock({ state -> HostRequestError? in
+      guard state.closed else { return nil }
+      return state.closeError ?? HostRequestError(code: "unavailable", message: "Stream \(id) is closed")
+    }) {
+      throw closeError
+    }
+    try Task.checkCancellation()
+
+    let tokenBox = Mutex<UInt64?>(nil)
+    let taskBox = Mutex<Task<Void, Never>?>(nil)
+    try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+        let immediate = state.withLock { state -> Result<Void, any Error>? in
+          if state.closed {
+            return .failure(
+              state.closeError ?? HostRequestError(code: "unavailable", message: "Stream \(id) is closed"))
+          }
+          if Task.isCancelled {
+            return .failure(CancellationError())
+          }
+          let token = state.nextWaiterToken
+          state.nextWaiterToken += 1
+          tokenBox.withLock { $0 = token }
+          let drainTask = Task { [weak self] in
+            await mux.transport.drained(below: DataLaneConstants.transportHighWater)
+            guard let self else { return }
+            let resolved = self.state.withLock {
+              state -> (CheckedContinuation<Void, any Error>, Result<Void, any Error>)? in
+              guard let idx = state.drainWaiters.firstIndex(where: { $0.token == token }) else {
+                return nil
+              }
+              let waiter = state.drainWaiters.remove(at: idx)
+              if state.closed {
+                let err =
+                  state.closeError ?? HostRequestError(code: "unavailable", message: "Stream \(self.id) is closed")
+                return (waiter.continuation, .failure(err))
+              }
+              return (waiter.continuation, .success(()))
+            }
+            if let (cont, result) = resolved {
+              cont.resume(with: result)
+            }
+          }
+          taskBox.withLock { $0 = drainTask }
+          state.drainWaiters.append(DrainWaiter(token: token, continuation: continuation, drainTask: drainTask))
+          return nil
+        }
+        if let immediate {
+          continuation.resume(with: immediate)
+        }
+      }
+    } onCancel: {
+      let removed = state.withLock { state -> DrainWaiter? in
+        guard let token = tokenBox.withLock({ $0 }),
+          let idx = state.drainWaiters.firstIndex(where: { $0.token == token })
+        else { return nil }
+        return state.drainWaiters.remove(at: idx)
+      }
+      if let removed {
+        removed.drainTask.cancel()
+        removed.continuation.resume(throwing: CancellationError())
+      } else {
+        taskBox.withLock { $0 }?.cancel()
+      }
+    }
+    try Task.checkCancellation()
   }
 
   private func acquireWriteTurn() async throws {
@@ -440,6 +525,9 @@ public final class MuxStream: Sendable {
           }
           if state.localEnded {
             return .failure(HostRequestError(code: "invalid_params", message: "Stream \(id) is already ended"))
+          }
+          if Task.isCancelled {
+            return .failure(CancellationError())
           }
           if !state.writing {
             state.writing = true
@@ -506,6 +594,9 @@ public final class MuxStream: Sendable {
               if state.closed {
                 return .failure(
                   state.closeError ?? HostRequestError(code: "unavailable", message: "Stream \(id) is closed"))
+              }
+              if Task.isCancelled {
+                return .failure(CancellationError())
               }
               if state.sendCredit > 0 { return .success(()) }
               let token = state.nextWaiterToken

@@ -272,7 +272,9 @@ final class Following {
           .first { $0.path == path }.map(FollowState.init)
       case .session(_, let id):
         host.summaries[id].map { summary in
-          if let row = waiting.first(where: { $0.hostId == host.id && $0.itemId == id }) { return FollowState(row) }
+          if let row = waiting.first(where: { !$0.isTask && $0.hostId == host.id && $0.itemId == id }) {
+            return FollowState(row)
+          }
           if summary.waits { return FollowState(phase: .needsYou, count: 1) }
           let faceKey = app.botFaceKey(for: summary, on: host, snapshotsProvider: botHomeHostSnapshots)
           if summary.work == .running {
@@ -283,10 +285,12 @@ final class Following {
         }
       case .task(_, let id):
         host.homeTree.first { node in if case .task(let task) = node.kind { task.id == id } else { false } }
-          .map { node in
-            var state = FollowState(SessionsSnapshot.Row(node))
-            if !node.needsYou, !node.running { state.phase = .resting }
-            return state
+          .flatMap { node in
+            node.core.followTaskState(
+              hostId: host.id,
+              waiting: waiting,
+              localTime: host.clock.local,
+              waitingLine: { String(localized: "\($0) is waiting for you") })
           }
       }
     guard var state else { return FollowState(phase: .resting) }

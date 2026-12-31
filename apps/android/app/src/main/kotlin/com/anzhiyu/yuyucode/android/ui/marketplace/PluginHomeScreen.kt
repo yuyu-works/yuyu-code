@@ -137,14 +137,7 @@ fun PluginHomeScreen(
     var showOverflowMenu by remember { mutableStateOf(false) }
     var communityUpdateVersion by remember(host.id, pluginId) { mutableStateOf<String?>(null) }
     var showToolAgentsSheet by remember { mutableStateOf(false) }
-    val textDrafts = remember(plugin?.id, plugin?.values) {
-        mutableStateMapOf<String, String>().apply {
-            plugin?.contents?.settings?.forEach { s ->
-                val cur = plugin?.setting(s.key) ?: s.defaultValue
-                if (cur is PluginSettingValue.TextVal) put(s.key, cur.value)
-            }
-        }
-    }
+    val textDrafts = rememberPluginSettingDrafts(host.id, plugin)
     val viewResults = remember(host.id, pluginId) { mutableStateMapOf<String, PluginViewResult>() }
 
     suspend fun reload() {
@@ -646,7 +639,7 @@ fun PluginHomeScreen(
                                             }
                                         }
                                         else -> {
-                                            val draft = textDrafts[setting.key].orEmpty()
+                                            val draft = textDrafts.value(current, setting)
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -654,7 +647,7 @@ fun PluginHomeScreen(
                                             ) {
                                                 MarketTextField(
                                                     value = draft,
-                                                    onValueChange = { textDrafts[setting.key] = it },
+                                                    onValueChange = { textDrafts.edits[setting.key] = it },
                                                     placeholder = if (setting.isSecret && current.secretIsSet(setting.key)) "••••••••" else setting.key,
                                                     secret = setting.isSecret,
                                                     mono = setting.isSecret || setting.type == "url",
@@ -663,17 +656,14 @@ fun PluginHomeScreen(
                                                 YuyuButton(
                                                     text = YuyuStrings.t("Save"),
                                                     compact = true,
+                                                    enabled = textDrafts.canSave(setting),
                                                     onClick = {
                                                         scope.launch {
-                                                            runCatching {
-                                                                plugin = if (setting.isSecret) {
-                                                                    host.client.setPluginSecret(current.id, setting.key, draft.trim().ifBlank { null })
-                                                                } else {
-                                                                    host.client.setPluginSetting(current.id, setting.key, PluginSettingValue.TextVal(draft))
-                                                                }
-                                                                if (setting.isSecret) textDrafts[setting.key] = ""
-                                                                app.showToast(YuyuStrings.t("Settings saved"))
-                                                            }.onFailure { error = it.message }
+                                                            val updated = textDrafts.save(host.client, current, setting) {
+                                                                error = it
+                                                            } ?: return@launch
+                                                            plugin = updated
+                                                            app.showToast(YuyuStrings.t("Settings saved"))
                                                         }
                                                     },
                                                 )
@@ -686,7 +676,7 @@ fun PluginHomeScreen(
                                                             scope.launch {
                                                                 runCatching {
                                                                     plugin = host.client.setPluginSecret(current.id, setting.key, null)
-                                                                    textDrafts[setting.key] = ""
+                                                                    textDrafts.discardIfUnchanged(setting.key, draft)
                                                                     app.showToast(YuyuStrings.t("Cleared"))
                                                                 }.onFailure { error = it.message }
                                                             }

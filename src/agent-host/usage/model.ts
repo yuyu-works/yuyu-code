@@ -9,6 +9,8 @@ import prices from './prices.json'
 
 export type { UsageSource }
 
+export { addTokenParts as addUsageParts } from '@shared/usage'
+
 /** Every time zone's offset is a multiple of 15 minutes, so a local day is a range of these. */
 export const QUARTER_MS = 900_000
 
@@ -49,6 +51,8 @@ export interface UsageRow {
   saved?: number | null
   /** On a row of Kettu's own, what the turn's requests in the agent's log are billed at too. */
   billing?: TurnBilling
+  /** True when the reported token counts are unknown or gateway-estimated and excluded from totals. */
+  usageUnknown?: boolean
   /** Read from a line a fork copied; the session it was copied from keeps the row. Not stored. */
   copied?: boolean
 }
@@ -142,6 +146,10 @@ export interface ScanContext {
   ownsPath?(file: string): Promise<boolean>
   codexOwner?(sessionId: string): AgentId | undefined
   cursor(id: string): FileCursor | null
+  /** The saved cursor as stored, even when a full rescan hides `cursor()` from the reader. */
+  stored?(id: string): FileCursor | null
+  /** All saved cursors of this reader's harness, used only when a folder cannot be listed. */
+  storedCursors?(): readonly Pick<FileCursor, 'id' | 'agentId' | 'state'>[]
   /** Stores a file's new rows, its running totals and its cursor in one transaction. */
   commit(rows: UsageRow[], cursor: FileCursor, totals?: SessionTotals): void
   /** Announces how much this scan will read, once the files are listed. */

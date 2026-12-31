@@ -380,6 +380,22 @@ test('puts nothing into the log that an answer could have copied from the reques
   assert.deepEqual(phone.logged, ['Company sign-in renewal: 400 ? (?), request ?']);
 }));
 
+test('a company sign-in applies its verified relay list before the browser or a reconnect', () =>
+  withPhone(async ({ server, phone }) => {
+    server.says = { policy: { version: 1, allowedRelayOrigins: ['https://new.corp.example'] } };
+    const lists = [];
+    phone.session.service.instanceConfig().beginDiscovery = () => doc => {
+      assert.notEqual(phone.state.status, 'signedIn');
+      lists.push(doc.policy.allowedRelayOrigins);
+    };
+    const start = await phone.openSignIn();
+    assert.ok(start);
+    assert.deepEqual(lists, [['https://new.corp.example']]);
+    server.says = { instanceId: '550e8400-e29b-41d4-a716-446655440011' };
+    await assert.rejects(phone.session.service.renewsSignIns(), { code: 'instance_mismatch' });
+    assert.equal(lists.length, 1);
+  }));
+
 test('asks a server that renews nothing for the same as ever', () => withPhone(async ({ clock, server, phone }) => {
   server.renews = false;
   await phone.signIn();

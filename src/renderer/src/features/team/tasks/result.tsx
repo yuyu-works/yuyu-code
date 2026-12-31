@@ -27,6 +27,7 @@ import {
 } from '../team-parts'
 import { ask } from './client'
 import { OpenCopy } from './copies'
+import { LocalResult } from './local-result'
 import {
   codeNow,
   isFullCommit,
@@ -50,14 +51,17 @@ import { viewOnlyText } from './say'
 import {
   command,
   keepResultDraft,
-  useRuns,
+  offerRunDetails,
+  selectedReport,
+  useLocalResult,
   useSending,
   useTaskStore,
   type ResultDraft,
 } from './store'
+import { watchSubmission } from './submission'
 import { failureText, useTaskText, type TaskTextKey } from './text'
 
-type TextField = 'summary' | 'tests' | 'unfinished'
+type TextField = 'summary' | 'files' | 'tests' | 'unfinished'
 type Switched = keyof ResultDraft['on']
 
 const NEW_DRAFT: ResultDraft = {
@@ -178,26 +182,37 @@ export function ResultPage({ scope, detail }: { scope: TaskScope; detail: TeamTa
     ? lastAttempt(detail)
     : (detail.attempts.findLast((one) => one.by.isMe && drafts[one.attemptId]) ?? null)
   const attemptId = attempt?.attemptId ?? ''
-  const run = useRuns()?.find((one) => one.attemptId === attemptId)
+  const local = useLocalResult(team.summary, task, attempt)
+  const { run } = local
   const copy = useCopy(run?.runId)
 
   const repoId = content?.repositories[0]?.repoId ?? project.repo?.repoId ?? null
-  const draft = codeNow(
+  const saved = codeNow(
     drafts[attemptId] ?? { ...NEW_DRAFT, branch: run?.run?.manifest.repository.branch ?? '' },
     copy,
   )
-  const set = (change: Partial<ResultDraft>) => keepResultDraft(attemptId, { ...draft, ...change })
+  const offered = local.result?.ok ? local.result.data : null
+  const draft = offerRunDetails(saved, offered, t)
+  // Suggestions stay outside the saved draft until chosen. Switching them on keeps exactly the
+  // text the member saw, even if a later read of the run is different.
+  const set = (change: Partial<ResultDraft>) => keepResultDraft(attemptId, { ...saved, ...change })
   // Not switched yet, the branch comes on with the first commit in it, and the link with it.
   const isOn = (field: Switched): boolean =>
     draft.on[field] ??
-    (field === 'pullRequest' ? isOn('branch') : field !== 'branch' || draft.commit !== '')
-  const turn = (field: Switched, on: boolean) => set({ on: { ...draft.on, [field]: on } })
+    (field === 'pullRequest'
+      ? isOn('branch')
+      : field !== 'files' && (field !== 'branch' || draft.commit !== ''))
+  const turn = (field: Switched, on: boolean) =>
+    set({
+      ...(field === 'files' || field === 'tests' ? { [field]: draft[field] } : {}),
+      on: { ...saved.on, [field]: on },
+    })
   const typeCode = (field: keyof ResultDraft['typed'], value: string) =>
     set({
       [field]: value,
       typed: { ...draft.typed, [field]: true },
       // It stays open while the member empties it to type another.
-      on: { ...draft.on, branch: true },
+      on: { ...saved.on, branch: true },
     })
 
   const branch = draft.branch.trim()
@@ -206,9 +221,7 @@ export function ResultPage({ scope, detail }: { scope: TaskScope; detail: TeamTa
   const sendsBranch = repoId !== null && isOn('branch')
   const isBranchGood = branch !== '' && isFullCommit(commit)
   const toSend: TeamTaskDeliveryDraft = {
-    summary: draft.summary.trimEnd(),
-    tests: (isOn('tests') && draft.tests.trimEnd()) || null,
-    unfinished: (isOn('unfinished') && draft.unfinished.trimEnd()) || null,
+    ...selectedReport(draft),
     repositories:
       sendsBranch && isBranchGood
         ? [
@@ -235,7 +248,7 @@ export function ResultPage({ scope, detail }: { scope: TaskScope; detail: TeamTa
   const missing =
     viewOnly || !canSend
       ? viewOnlyText(t, team, detail)
-      : !toSend.summary.trim()
+      : !draft.summary.trim()
         ? t('deliver.needsSummary')
         : tooLong
           ? t('make.tooLong', { field: t(tooLong[0]) })
@@ -248,31 +261,69 @@ export function ResultPage({ scope, detail }: { scope: TaskScope; detail: TeamTa
                 : null
 
   const back = () => openTeamTasks(teamId, { projectId, taskId })
+  const deliver = async (): Promise<TeamTaskResult<TeamTaskDetail>> => {
+    let current = task
+    if (!allowed.includes('deliver')) {
+      const finished = await command(current, 'finishManual', { attemptId })
+      if (!finished.ok) return finished
+      current = finished.data.task
+    }
+    return command(current, 'deliver', { attemptId, draft: toSend })
+  }
   const submit = async () => {
-    const result = await send('deliver', async (): Promise<TeamTaskResult<TeamTaskDetail>> => {
-      let current = task
-      if (!allowed.includes('deliver')) {
-        const finished = await command(current, 'finishManual', { attemptId })
-        if (!finished.ok) return finished
-        current = finished.data.task
-      }
-      return command(current, 'deliver', { attemptId, draft: toSend })
+    const pending = watchSubmission(team.summary, {
+      page: 'result',
+      projectId,
+      taskId,
+      attemptId,
+      draft: drafts[attemptId],
     })
-    if (result.ok) {
-      keepResultDraft(attemptId, null)
-      back()
-    } else if (result.deliveryProblems?.length) found(result.deliveryProblems)
+    try {
+      const result = await send('deliver', deliver)
+      if (!pending.isMine()) return
+      if (result.ok) {
+        if (!pending.unchanged) return
+        keepResultDraft(attemptId, null)
+        if (pending.stayed) back()
+      } else if (result.deliveryProblems?.length) found(result.deliveryProblems)
+    } finally {
+      pending.stop()
+    }
   }
 
+  // The checker returns offsets in the combined summary. Mark each part in its own editor.
+  const filesStart = draft.summary.trimEnd().length + 2
   const textField = (field: TextField, title: TaskTextKey, hint: TaskTextKey) => (
     <ResultField
       title={t(title)}
       hint={t(hint)}
-      value={draft[field]}
-      problems={problems.filter((problem) => problem.field === field)}
+      note={
+        (field === 'files' || (field === 'tests' && offered?.tests?.length)) &&
+        draft[field] &&
+        !isOn(field)
+          ? t('deliver.prepared')
+          : undefined
+      }
+      value={draft[field] ?? ''}
+      problems={problems.flatMap((problem) => {
+        if (problem.field !== 'summary') return problem.field === field ? [problem] : []
+        const { start, end } = problem
+        if (field === 'files' && end > filesStart) {
+          return [{ ...problem, start: Math.max(0, start - filesStart), end: end - filesStart }]
+        }
+        if (field === 'summary' && start < filesStart) {
+          return [{ ...problem, end: Math.min(end, draft.summary.trimEnd().length) }]
+        }
+        return []
+      })}
       on={field === 'summary' || isOn(field)}
       onTurn={field === 'summary' ? undefined : (on) => turn(field, on)}
-      onChange={(value) => set({ [field]: value })}
+      onChange={(value) =>
+        set({
+          [field]: value,
+          ...(field === 'tests' ? { on: { ...saved.on, tests: true } } : {}),
+        })
+      }
     />
   )
   const uncommitted = copy?.dirtyFiles.length ?? 0
@@ -379,6 +430,7 @@ export function ResultPage({ scope, detail }: { scope: TaskScope; detail: TeamTa
           )}
           {attempt && (
             <>
+              <LocalResult {...local} />
               <Head title={t('deliver.head')} note={t('deliver.headNote')} />
               {error && (
                 <Banner
@@ -396,6 +448,8 @@ export function ResultPage({ scope, detail }: { scope: TaskScope; detail: TeamTa
               )}
               <TeamCard className="yy-task-form">
                 {textField('summary', 'deliver.summary', 'deliver.summaryHint')}
+                {draft.files !== undefined &&
+                  textField('files', 'run.changedFiles', 'deliver.filesHint')}
                 {textField('tests', 'deliver.tests', 'deliver.testsHint')}
                 {textField('unfinished', 'deliver.unfinished', 'deliver.unfinishedHint')}
                 <FieldFrame
@@ -542,6 +596,7 @@ function ProblemNotice({
 function ResultField({
   title,
   hint,
+  note,
   value,
   problems,
   on,
@@ -550,6 +605,7 @@ function ResultField({
 }: {
   title: string
   hint: string
+  note?: string
   value: string
   problems: readonly TeamTaskDeliveryProblem[]
   on: boolean
@@ -559,7 +615,7 @@ function ResultField({
   const id = useId()
   const first = problems[0]
   return (
-    <FieldFrame title={title} on={on} labelFor={id} onTurn={onTurn}>
+    <FieldFrame title={title} note={note} on={on} labelFor={id} onTurn={onTurn}>
       <div className="yy-task-marked">
         <div aria-hidden>{markedText(value, problems)}</div>
         <textarea

@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.anzhiyu.yuyucode.android.ui.composer.ComposerAttachmentUploadRequest
@@ -47,6 +48,7 @@ import com.anzhiyu.yuyucode.kit.model.UnsentMessage
 import com.anzhiyu.yuyucode.kit.model.UserContent
 import com.anzhiyu.yuyucode.kit.model.applyConfigOptionPick
 import com.anzhiyu.yuyucode.kit.model.modelName
+import com.anzhiyu.yuyucode.kit.model.showingPendingModel
 
 /**
  * Resolves the config options displayed in a Bot conversation's model picker.
@@ -148,7 +150,7 @@ internal fun resolveBotActiveModelLabel(
     agentDisplayName: String?,
     effectiveAgentId: String = bot.agentId,
 ): String {
-    val modelOption = options.firstOrNull {
+    val modelOption = options.showingPendingModel().firstOrNull {
         it.category == ConfigOption.Category.MODEL && !it.isBoolean
     }
     if (modelOption != null) {
@@ -179,6 +181,7 @@ internal fun resolveBotModeOption(
     agentOptions: List<AgentOptions>,
     preSessionPicks: Map<String, ConfigValue> = emptyMap(),
     preSessionAgentId: String? = null,
+    hostVersion: String? = null,
 ): ConfigOption? {
     val liveMode = sessionOptions.firstOrNull { it.category == ConfigOption.Category.MODE && !it.isBoolean }
     if (liveMode != null) return liveMode
@@ -197,6 +200,7 @@ internal fun resolveBotModeOption(
         explicitMode = picked,
         agentStartMode = entry.startMode,
         fallbackValue = fallbackValue,
+        hostVersion = hostVersion,
     )
     if (effectiveValue == null) return baseMode
     return baseMode.copy(value = ConfigValue.Text(effectiveValue))
@@ -494,6 +498,18 @@ class BotComposerController(
                 ),
             )
         }
+    }
+
+    /** The usual draft collector can already have stopped along with the previous server. */
+    internal suspend fun saveInterruptedVoice(text: String): Boolean {
+        val key = draftKey ?: return false
+        val before = _state.value
+        if (before.sending || (!scope.isActive && host.scopeJob?.isActive == true)) return false
+        if (!host.confirmInterruptedVoice(key, before.copy(draft = text).toDraft())) return false
+        if (scope.isActive) _state.update {
+            if (!it.sending && it.draft == before.draft) it.copy(draft = text) else it
+        }
+        return true
     }
 
     /** Appends [text] after any existing unsent pre-session draft without erasing what the user typed. */

@@ -6,7 +6,7 @@ import type { McpSkip } from '../marketplace/servers'
 import { heldTools } from '../mcp-router/tool-changes'
 import type { McpHanded } from './helpers'
 
-export type McpProblem = { server: string } & (
+export type McpProblem = { id: string; server: string } & (
   | { why: McpSkip }
   | { why: 'copy'; names: string[] }
   | { why: 'held'; tools: string[] }
@@ -39,9 +39,17 @@ export class McpProblems {
     this.ownRuns.delete(sessionId)
   }
 
+  failed(sessionId: string, server: MarketServer, reason: string): void {
+    const list = this.skipped.get(sessionId) ?? []
+    this.skipped.set(sessionId, [
+      ...list,
+      { id: server.id, server: server.name, why: 'failed', reason },
+    ])
+  }
+
   skip(sessionId: string, server: MarketServer, why: McpSkip): void {
     const list = this.skipped.get(sessionId) ?? []
-    this.skipped.set(sessionId, [...list, { server: server.name, why }])
+    this.skipped.set(sessionId, [...list, { id: server.id, server: server.name, why }])
   }
 
   /** Whether Kettu keeps the server, or any of its tools, from the session's agent. */
@@ -70,7 +78,10 @@ export class McpProblems {
   /** The agent runs copies of its own of a server Kettu holds something back of. */
   copy(sessionId: string, server: MarketServer, names: string[]): void {
     const list = this.skipped.get(sessionId) ?? []
-    this.skipped.set(sessionId, [...list, { server: server.name, why: 'copy', names }])
+    this.skipped.set(sessionId, [
+      ...list,
+      { id: server.id, server: server.name, why: 'copy', names },
+    ])
   }
 
   of(sessionId: string): McpProblem[] {
@@ -79,13 +90,15 @@ export class McpProblems {
       const server = how === 'agent' || how === 'own' ? undefined : this.deps.server(id)
       if (!server) continue
       const state = this.deps.state(server)
-      if (state.state === 'needs-sign-in') out.push({ server: server.name, why: 'sign-in' })
+      if (state.state === 'needs-sign-in')
+        out.push({ id: server.id, server: server.name, why: 'sign-in' })
       else if (state.state === 'error') {
         const mask = this.deps.mask(id)
         const reason = mask(state.reason)
         const missingCommand =
           state.missingCommand !== undefined ? mask(state.missingCommand) : undefined
         out.push({
+          id: server.id,
           server: server.name,
           why: 'failed',
           reason,
@@ -93,7 +106,7 @@ export class McpProblems {
         })
       }
       const tools = heldTools(server, this.deps.changes(server))
-      if (tools.length > 0) out.push({ server: server.name, why: 'held', tools })
+      if (tools.length > 0) out.push({ id: server.id, server: server.name, why: 'held', tools })
     }
     return out
   }

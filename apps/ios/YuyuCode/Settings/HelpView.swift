@@ -143,14 +143,14 @@ struct HelpView: View {
   }
 }
 
-/// This app's release notes, one group per version, newest first and bundled with it; every
+/// This app's release notes, one group per build, newest first and bundled with it; every
 /// release on the website at the bottom.
 struct WhatsNewView: View {
   @Environment(AppModel.self) private var app
 
   var body: some View {
     Form {
-      ForEach(WhatsNew.releases, id: \.version) { release in
+      ForEach(AppRelease.all, id: \.versionAndBuild) { release in
         Section {
           VStack(alignment: .leading, spacing: 7) {
             ForEach(Array(release.notes.enumerated()), id: \.offset) { _, note in
@@ -158,7 +158,7 @@ struct WhatsNewView: View {
                 Circle().fill(Palette.faint).frame(width: 4, height: 4).alignmentGuide(.firstTextBaseline) {
                   $0.height + 3
                 }
-                Text(note.shown).fixedSize(horizontal: false, vertical: true)
+                Text(verbatim: note).fixedSize(horizontal: false, vertical: true)
               }
             }
           }
@@ -166,10 +166,10 @@ struct WhatsNewView: View {
           .lineSpacing(2)
           .formRowInsets(EdgeInsets(top: 11, leading: 14, bottom: 12, trailing: 14))
         } header: {
-          Text(verbatim: release.version)
+          Text(verbatim: release.versionAndBuild)
           Spacer(minLength: 8)
           Group {
-            if release.version == AboutView.version {
+            if release.version == AboutView.version && release.build == AboutView.build {
               Text("\(release.date.formatted(.dateTime.month(.abbreviated).day())) · this version")
             } else {
               Text(release.date.formatted(.dateTime.month(.abbreviated).day()))
@@ -192,56 +192,5 @@ struct WhatsNewView: View {
       }
     }
     .formPage(Text("What's new"))
-  }
-}
-
-/// The notes of the app's releases, newest first.
-enum WhatsNew {
-  struct Release {
-    let version: String
-    let date: Date
-    let notes: [LocalizedStringResource]
-  }
-
-  static let releases: [Release] = [
-    Release(
-      version: "0.0.10", date: day(2026, 11, 23),
-      notes: [
-        "A new look on every screen, the same as the desktop's",
-        "Requests are answered at the bottom of a session, or right on Home",
-        "You: your account, your computers and this iPhone's settings, behind your picture",
-        "The Overview, and pairing with a computer on the same Kettu account",
-        "The Marketplace's community listings, and publishing your own",
-        "Images, diagrams and formulas in replies",
-        "Text size in Appearance, and the desktop's terms in Chinese",
-      ]),
-    Release(
-      version: "0.0.9", date: day(2026, 11, 13),
-      notes: [
-        "A first launch in steps, from the account to notifications",
-        "Pull requests and issues in replies show their state",
-        "Artifacts filter by kind, agent and project, and pages open at desktop width",
-        "Markdown files read rendered, with their source a tap away",
-        "A tab for Routines",
-        "Reply text is larger, and coming back to a computer no longer shows a drop",
-      ]),
-    Release(
-      version: "0.0.8", date: day(2026, 11, 12),
-      notes: [
-        "Each step of connecting to a computer shows on its dot",
-        "Home, sessions, settings, artifacts and usage redrawn in a native look",
-        "Usage and the Marketplace redesigned",
-      ]),
-    Release(
-      version: "0.0.6", date: day(2026, 11, 11),
-      notes: [
-        "The session page, the composer and its menus redesigned",
-        "A computer's page and the pages under it redesigned",
-        "The app icon and the fox back in fox orange",
-      ]),
-  ]
-
-  private static func day(_ year: Int, _ month: Int, _ day: Int) -> Date {
-    Calendar(identifier: .gregorian).date(from: DateComponents(year: year, month: month, day: day)) ?? .distantPast
   }
 }

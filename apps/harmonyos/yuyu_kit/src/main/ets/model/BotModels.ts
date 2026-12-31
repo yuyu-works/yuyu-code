@@ -2,6 +2,7 @@
 // (YuyuKit/BotTypes.swift and YuyuKit/BotDispatchHelpers.swift).
 // Field names match the host JSON contract; timestamps are milliseconds since 1970.
 
+import type { BotChatPage } from './BotChatPages';
 import type { BotLimits } from './BotLimits';
 import type { ConfigChoice, SessionSummary } from './DomainModels';
 import { hostMessageText } from '../yuyu/HostMessage';
@@ -344,6 +345,7 @@ export interface BotChannelBinding {
   maxLevel?: BotGrantLevel;
   start?: BotChatStart;
   project?: BotChannelProject;
+  choosesWhoAsks?: boolean;
 }
 
 export type BotChannelsConfig = Record<string, BotChannelBinding>;
@@ -397,6 +399,11 @@ export interface BotChannelView {
   mode?: BotChannelMode;
   connection?: BotChannelConnectionSpec;
   connections?: BotChannelConnectionView[];
+  replyReview?: boolean;
+}
+
+export function botChannelDefaultReplyMode(ch?: BotChannelView): string {
+  return ch?.replyReview === false ? 'auto' : 'review_first';
 }
 
 export function botChannelEffectiveMode(ch: BotChannelView): BotChannelMode {
@@ -414,6 +421,12 @@ export function botChannelConnectionFor(
     if (ch.connections[i].botId === botId) return ch.connections[i];
   }
   return undefined;
+}
+
+export function botChannelTakesPrivateChats(ch: BotChannelView, botId: string): boolean {
+  return botChannelEffectiveMode(ch) === 'connections' &&
+    ch.capabilities.direct === true &&
+    botChannelConnectionFor(ch, botId) !== undefined;
 }
 
 export interface BotChannelTestResult {
@@ -512,6 +525,7 @@ export interface BotView {
   mainSessionId?: string;
   defaultChatId?: string;
   chats?: BotChat[];
+  chatPage?: BotChatPage;
   chatLevel?: BotGrantLevel;
   notify?: BotNotify;
   collab?: BotCollab;
@@ -955,8 +969,7 @@ export interface BotDispatchTargetOption {
 }
 
 export interface BotDispatchBlocker {
-  kind: 'paused' | 'daily_limit_reached';
-  limit?: number;
+  kind: 'paused';
 }
 
 export interface BotPermissionCapInfo {
@@ -1184,6 +1197,7 @@ export function allBotChats(bot: BotView): BotChat[] {
       kind: c.kind,
       sessionId: c.sessionId,
       title: c.title,
+      titleManuallySet: c.titleManuallySet,
       archived: c.archived,
       createdAt: c.createdAt,
       updatedAt: c.updatedAt,
@@ -1309,16 +1323,18 @@ export function shouldBotChatInheritAgentStartMode(
  */
 export function resolveBotEmptyPermissionMode(
   agentId: string,
-  bot: BotView,
+  bot: BotView | undefined,
   chat: BotChat | undefined,
   choices: ConfigChoice[],
   explicitMode: string | undefined,
   agentStartMode: string | undefined,
   fallbackValue: string,
+  hostVersion?: string,
 ): string {
   const harnessId = botPermissionHarness(agentId);
-  const ranked = hasRankedPermissionHarness(harnessId);
+  const ranked = hasRankedPermissionHarness(harnessId, hostVersion);
   const outside = chat !== undefined && isBotChatOutsideGroup(chat);
+  if (bot === undefined || choices.length === 0 || agentId.trim().length === 0) return '';
   const ceiling = botChatCeiling(bot, chat);
   const choiceSet: Set<string> = new Set();
   let offersFullAccess = false;
@@ -1332,7 +1348,7 @@ export function resolveBotEmptyPermissionMode(
   const trimmedExplicit = (explicitMode ?? '').trim();
   if (trimmedExplicit.length > 0) {
     const normalized = ranked ? normalizeBotPermissionModeAlias(harnessId, trimmedExplicit) : trimmedExplicit;
-    if (choiceSet.has(normalized) && (!outside || isBotPermissionModeAllowed(agentId, normalized, ceiling))) {
+    if (choiceSet.has(normalized) && (!outside || isBotPermissionModeAllowed(agentId, normalized, ceiling, hostVersion))) {
       return normalized;
     }
   }
@@ -1360,7 +1376,12 @@ export function resolveBotEmptyPermissionMode(
   }
 
   // 4. Fall back to chat level -> Bot level -> commands, capped at entry ceiling.
-  return defaultBotPermissionMode(choices, effectiveBotChatLevel(bot, chat), agentId) ?? fallbackValue;
+  const level = effectiveBotChatLevel(bot, chat);
+  const mapped = defaultBotPermissionMode(choices, level, agentId, hostVersion);
+  if (mapped !== undefined) return mapped;
+  // An unknown full-access mode must not be labelled as asking for permission.
+  if (level === 'full' && choices.length > 1 && /^(default|ask|read[-_]?only|plan)$/i.test(fallbackValue)) return '';
+  return choiceSet.has(fallbackValue) ? fallbackValue : '';
 }
 
 export function botLastWorkTimestamp(bot: BotView): number | undefined {
@@ -1401,7 +1422,7 @@ export function botTotalWaitingCount(bot: BotView): number {
 }
 
 /** A shallow copy of `bot`, field by field since ArkTS has no object spread. */
-function copyOfBot(bot: BotView): BotView {
+export function copyOfBot(bot: BotView): BotView {
   return {
     showWorkInProjects: bot.showWorkInProjects,
     id: bot.id,
@@ -1427,6 +1448,7 @@ function copyOfBot(bot: BotView): BotView {
     mainSessionId: bot.mainSessionId,
     defaultChatId: bot.defaultChatId,
     chats: bot.chats,
+    chatPage: bot.chatPage,
     chatLevel: bot.chatLevel,
     notify: bot.notify,
     collab: bot.collab,
@@ -1467,6 +1489,7 @@ export function withBotUnread(bot: BotView, unread: boolean): BotView {
 export function withBotChatsOf(bot: BotView, source: BotView): BotView {
   const copy = copyOfBot(bot);
   copy.chats = source.chats;
+  copy.chatPage = source.chatPage;
   copy.mainSessionId = source.mainSessionId;
   copy.defaultChatId = source.defaultChatId;
   return copy;
@@ -1928,12 +1951,7 @@ export function botPermissionCapInfo(bot: BotView): BotPermissionCapInfo {
   const maxDaily: number | null = bot.limits.maxDaily;
   const todayCount = Math.max(0, bot.todayCount);
   const isDailyLimitReached = maxDaily !== null && todayCount >= maxDaily;
-  let dispatchBlocker: BotDispatchBlocker | null = null;
-  if (bot.paused) {
-    dispatchBlocker = { kind: 'paused' };
-  } else if (isDailyLimitReached && maxDaily !== null) {
-    dispatchBlocker = { kind: 'daily_limit_reached', limit: maxDaily };
-  }
+  const dispatchBlocker: BotDispatchBlocker | null = bot.paused ? { kind: 'paused' } : null;
   return {
     level,
     webAllowed: bot.scope.web,
@@ -1998,6 +2016,31 @@ export function slugifyBotHandle(input: string): string {
   while (result.endsWith('-')) result = result.slice(0, -1);
   while (result.startsWith('-') || result.startsWith('_')) result = result.slice(1);
   return result.length === 0 ? 'bot' : result;
+}
+
+const BOT_HANDLE_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+
+export function isValidBotHandle(handle: string): boolean {
+  return BOT_HANDLE_RE.test(handle);
+}
+
+export function uniqueBotHandle(wanted: string, existing: ReadonlyArray<string>): string {
+  const normalizedWanted = wanted.trim().toLowerCase();
+  const base = isValidBotHandle(normalizedWanted) ? normalizedWanted : slugifyBotHandle(wanted);
+  const taken = new Set<string>();
+  for (let i = 0; i < existing.length; i++) {
+    const h = existing[i].trim().toLowerCase();
+    if (h.length > 0) taken.add(h);
+  }
+  if (!taken.has(base)) return base;
+  for (let n = 2; n <= 99; n++) {
+    const suffix = `-${n}`;
+    let stem = base.length + suffix.length <= 32 ? base : base.slice(0, 32 - suffix.length);
+    while (stem.endsWith('-')) stem = stem.slice(0, -1);
+    const candidate = `${stem.length > 0 ? stem : 'bot'}${suffix}`;
+    if (!taken.has(candidate)) return candidate;
+  }
+  return base;
 }
 
 export function sanitizeBotHandleInput(input: string): string {

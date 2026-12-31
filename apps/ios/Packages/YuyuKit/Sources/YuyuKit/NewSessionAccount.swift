@@ -112,6 +112,7 @@ public struct NewSessionAccount: Sendable, Equatable {
 
 public enum AccountChange: Sendable {
   case use(String?)
+  case useLast
   case disabled(String, Bool)
   case remove(String)
   case disableGroup([String])
@@ -127,7 +128,12 @@ public enum AccountChange: Sendable {
   public func matches(_ settings: HostSettings) -> Bool {
     switch self {
     case .disableGroup(let ids): ids.allSatisfy(settings.disabledAgents.contains)
-    case .use(let id): settings.general.supportsDefaultAgent && settings.general.defaultAgent == id
+    case .use(let id):
+      settings.general.supportsDefaultAgent && settings.general.defaultAgent == id
+        && (id != nil || settings.general.defaultAgentUnset != "last")
+    case .useLast:
+      settings.general.supportsDefaultAgent && settings.general.defaultAgent == nil
+        && settings.general.defaultAgentUnset == "last"
     case .disabled(let id, let off): settings.disabledAgents.contains(id) == off
     case .remove(let id): settings.general.defaultAgent != id && !settings.disabledAgents.contains(id)
     }
@@ -156,7 +162,13 @@ extension HostClient {
       guard current.general.supportsDefaultAgent else {
         throw HostRequestError(code: "unknown_method", message: ShownLanguage.localized("Update on your computer.", table: "Yuyu"))
       }
-      next = try await updateHostSettings(HostSettingsPatch().defaultAgent(id))
+      let unset = (id == nil && current.general.supportsLastUsedDefaultAgent) ? "ask" : nil
+      next = try await updateHostSettings(HostSettingsPatch().defaultAgent(id, unset: unset))
+    case .useLast:
+      guard current.general.supportsDefaultAgent, current.general.supportsLastUsedDefaultAgent else {
+        throw HostRequestError(code: "unknown_method", message: ShownLanguage.localized("Update on your computer.", table: "Yuyu"))
+      }
+      next = try await updateHostSettings(HostSettingsPatch().defaultAgent(nil, unset: "last"))
     case .disableGroup, .disabled:
       var disabled = try await hostSettings().disabledAgents
       guard await stillCurrent() else {

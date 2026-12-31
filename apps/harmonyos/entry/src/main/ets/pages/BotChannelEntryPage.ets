@@ -14,6 +14,7 @@ import {
   botChannelConnectionFor,
   botChannelConnectionHelp,
   botChannelConnectionNoun,
+  botChannelDefaultReplyMode,
   botChannelEffectiveMode,
   botChannelTitle,
   pluginSettingDescription,
@@ -40,10 +41,11 @@ import type {
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import { botActionFailedLead } from '../state/BotActionFeedback';
+import { botDispatchWords } from '../yuyu/YuyuBotDispatchText';
 import { friendlyErrorWords } from '../state/ErrorWords';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage, YuyuStrings } from '../theme/Strings';
-import { botStrings } from '../theme/BotStrings';
+import { botReplyModeText, botStrings } from '../theme/BotStrings';
 import {
   botV2Strings,
   relativeTimeText,
@@ -380,9 +382,9 @@ export struct BotChannelEntryPage {
   private replyModeOptions(): BotOptionChoice[] {
     const s = botV2Strings(this.lang());
     return [
+      { key: 'review_first', label: s.replyModeReview },
       { key: 'auto', label: s.replyModeAuto },
-      { key: 'review', label: s.replyModeReview },
-      { key: 'silent', label: s.replyModeSilent },
+      { key: 'kettu_only', label: botReplyModeText('kettu_only', this.lang()) },
     ];
   }
 
@@ -494,6 +496,9 @@ export struct BotChannelEntryPage {
             .height(30)
             .borderRadius(15)
             .backgroundColor(this.palette.subtle)
+            .responseRegion({ x: -9, y: -9, width: 48, height: 48 })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(botV2Strings(this.lang()).close)
             .onClick((): void => { if (!this.busy) this.connectSheetOpen = false; });
           }
           .width('100%')
@@ -1035,7 +1040,7 @@ export struct BotChannelEntryPage {
                   .width('100%');
                 BotOptionPicker({
                   options: this.replyModeOptions(),
-                  selectedKey: this.binding()?.replyMode ?? 'auto',
+                  selectedKey: this.binding()?.replyMode ?? botChannelDefaultReplyMode(this.channel()),
                   palette: this.palette,
                   textSizeIndex: this.store.textSizeIndex,
                   radius: 9,
@@ -1048,6 +1053,14 @@ export struct BotChannelEntryPage {
                     void this.patchBinding({ replyMode: mode }, `replyMode:${mode}`);
                   },
                 });
+                if ((this.binding()?.replyMode ?? botChannelDefaultReplyMode(this.channel())) === 'review_first' &&
+                  this.binding()?.choosesWhoAsks === true) {
+                  Text(botDispatchWords(this.lang()).reviewFirstDirectNote)
+                    .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+                    .fontColor(this.palette.ink3)
+                    .lineHeight(scaledFont(16, this.store.textSizeIndex))
+                    .width('100%');
+                }
               }
               .width('100%')
               .padding(14)

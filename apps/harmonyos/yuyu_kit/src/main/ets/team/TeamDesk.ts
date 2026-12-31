@@ -13,6 +13,7 @@ import { asTeamObstacle, TeamObstacle } from './TeamObstacle';
 import { TeamRestore } from './TeamRestore';
 import { TeamStore } from './TeamStore';
 import type { TeamFiles, TeamLastUse, TeamSafe } from './TeamStore';
+import { TeamRetry } from './TeamRetry';
 import { TeamSync } from './TeamSync';
 import type { TeamListAnswer, TeamSnapshot } from './TeamSync';
 
@@ -82,6 +83,7 @@ export interface TeamServerTeams {
 }
 
 export interface TeamDeskState {
+  hosted?: boolean;
   /** The servers with teams. */
   servers: TeamServerTeams[];
   /** The team on the server in use whose pages are open, or ''. */
@@ -132,6 +134,7 @@ export class TeamDesk {
   /** By the server's scope, like everything here. */
   private readonly held = new Map<string, Held>();
   /** Only times, scoped to the same server, account and team across sign-ins. */
+  private readonly retries = new Map<string, TeamRetry>();
   private readonly restores = new Map<string, TeamRestore>();
   private readonly uses = new Map<string, TeamLastUse>();
   /** Where the last use is not saved yet. */
@@ -144,6 +147,7 @@ export class TeamDesk {
   private isInFront = false;
   private isOnline = true;
   private refreshGeneration = 0;
+  private lastRead: number | null = null;
   private stopTimer: (() => void) | null = null;
   private isTelling = false;
   /** Whether what was saved for the server in use is open by now, or could not be opened. */
@@ -157,7 +161,7 @@ export class TeamDesk {
     const servers: TeamServerTeams[] = [];
     for (const server of this.servers) {
       const held = this.shown(server.scope);
-      const teams = held?.sync.teams() ?? [];
+      const teams = held?.sync.selectableTeams() ?? [];
       if (held !== undefined && teams.length > 0) {
         const { accountId } = held;
         servers.push({ serverId: server.id, isInUse: server.scope === this.seat?.scope, accountId, teams });
@@ -181,6 +185,7 @@ export class TeamDesk {
       before.sessionGeneration === seat.sessionGeneration;
     if (!sameSession) {
       this.cancelTeamLeave?.();
+      this.lastRead = null;
       this.stopRefreshing();
     }
     this.seat = seat;
@@ -199,6 +204,36 @@ export class TeamDesk {
         return active && generation === this.refreshGeneration && (!sameSession || pending)
           ? this.update(true) : Promise.resolve();
       });
+  }
+
+  /** Stop a login without removing any saved team or device. */
+  close(): Promise<void> {
+    this.isInFront = false;
+    this.stopRefreshing();
+    return this.inOrder('closing', async (): Promise<void> => {
+      for (const scope of [...this.held.keys()]) this.letGo(scope);
+      await Promise.all([...this.ending.values()]);
+    });
+  }
+
+  hasHostedTeams(): boolean {
+    return (this.shown(this.seat?.scope ?? '')?.sync.selectableTeams().length ?? 0) > 0;
+  }
+
+  /** Waiting devices should be visible immediately once a minute has passed since the last read. */
+  resumeHosted(): void {
+    this.isInFront = true;
+    if (this.stopTimer !== null || !this.isOnline) return;
+    const wait = !this.hasHostedTeams() ? REFRESH_MS :
+      this.lastRead === null ? 0 : REFRESH_MS - (this.options.uptime() - this.lastRead);
+    if (wait <= 0) {
+      void this.update(true);
+      return;
+    }
+    this.stopTimer = this.options.after(wait, (): void => {
+      this.stopTimer = null;
+      void this.update(true);
+    });
   }
 
   setInFront(isInFront: boolean): Promise<void> {
@@ -242,6 +277,7 @@ export class TeamDesk {
     this.chosen.set(server.scope, teamId);
     this.tell();
     return this.inOrder('saving a choice', async (): Promise<void> => {
+      if (!this.servers.some((current: TeamServer): boolean => current.scope === server.scope)) return;
       const { accountId } = await this.lastUse(server.scope);
       await this.saveUse(server.scope, accountId);
     });
@@ -477,14 +513,25 @@ export class TeamDesk {
 
   /** Destroys everything there is of the teams on a server that the app no longer knows. */
   forget(scope: string): Promise<void> {
-    return this.inOrder('forgetting a server', async (): Promise<void> => {
+    this.servers = this.servers.filter((server: TeamServer): boolean => server.scope !== scope);
+    const removing = this.tail.then(async (): Promise<void> => {
       this.letGo(scope);
       this.uses.delete(scope);
       this.unsaved.delete(scope);
       this.chosen.delete(scope);
+      const prefix = JSON.stringify([scope]).slice(0, -1) + ',';
+      for (const key of this.retries.keys()) {
+        if (key.startsWith(prefix)) this.retries.delete(key);
+      }
+      for (const key of this.restores.keys()) {
+        if (key.startsWith(prefix)) this.restores.delete(key);
+      }
       await this.ending.get(scope);
       await TeamStore.forgetServer(this.options.files, this.options.safe, scope);
     });
+    // Keep the queue usable but let the registry know a later attempt is needed.
+    this.tail = this.attempt('forgetting a server', removing);
+    return removing;
   }
 
   private inOrder(what: string, run: () => Promise<void>): Promise<void> {
@@ -536,7 +583,11 @@ export class TeamDesk {
     }
     await this.ending.get(scope);
     const { after, files, safe, now, uptime } = this.options;
+    const id = JSON.stringify([scope, accountId]);
+    const retry = this.retries.get(id) ?? new TeamRetry(now, uptime);
+    this.retries.set(id, retry);
     const sync = new TeamSync({
+      retry,
       place: { isHosted: server.isHosted, origin: server.origin, accountId },
       store: new TeamStore(files, safe, scope, accountId),
       sender: (request: AccountRequest): Promise<AccountResponse> =>
@@ -550,6 +601,7 @@ export class TeamDesk {
         return restore;
       },
       first: (): string => this.chosen.get(scope) ?? '',
+      cleanupFailed: (): void => this.options.log('Teams: local cleanup is pending'),
       changed: (): void => this.tell(),
     });
     const held: Held = { accountId, sync, isOpen: false };
@@ -560,7 +612,7 @@ export class TeamDesk {
       held.isOpen = true;
     }
     const isSignedIn = this.seat?.scope === scope && this.seat.accountId.length > 0;
-    if (!isSignedIn && sync.teams().length === 0 && this.chosen.get(scope) !== '') {
+    if (!isSignedIn && sync.selectableTeams().length === 0 && this.chosen.get(scope) !== '') {
       // All that is known is which team was open, as on a phone that was set up from a backup.
       this.chosen.set(scope, '');
       await this.attempt('saving a choice', this.saveUse(scope, accountId));
@@ -679,6 +731,7 @@ export class TeamDesk {
     }
     const held = this.held.get(this.seat.scope);
     if (held !== undefined) {
+      this.lastRead = this.options.uptime();
       await this.attempt('a refresh', held.sync.refresh(isQuiet, timed, current));
     }
     if (!current()) {
@@ -709,7 +762,7 @@ export class TeamDesk {
     if (server === undefined || server.isHosted || held === undefined || !held.isOpen) {
       return;
     }
-    const teams = held.sync.teams();
+    const teams = held.sync.selectableTeams();
     const chosen = this.chosen.get(server.scope) ?? '';
     // A team that nothing was saved of yet is only there again once the server has told.
     const mayStillCome = chosen.length > 0 && held.sync.listAnswer() === 'waiting';

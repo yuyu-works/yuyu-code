@@ -44,7 +44,7 @@ export function LeaveMembership({
   project?: TeamProjectSummary
   disabled: boolean
 }) {
-  const { t } = useTeamWorkspaceText()
+  const { t } = useTeamWorkspaceText(!detail.summary.company)
   const { t: tt } = useTeamText()
   const [checking, setChecking] = useState(false)
   const [asked, setAsked] = useState<{ scope: MembershipScope; answer: Answer } | null>(null)

@@ -235,7 +235,11 @@ export default function CompanyHomePage() {
       if (!result.ok) {
         // A check holds for ten minutes. Do it again, so that trying again can work.
         if (result.code === 'not-probed') setCertProbe(await api.probe(instance.origin))
-        setCertError(t('teamInstances.addServer.errTrustFailed'))
+        setCertError(
+          result.code === 'cleanup-pending'
+            ? t('teamInstances.info.cleanupPending')
+            : t('teamInstances.addServer.errTrustFailed'),
+        )
         return
       }
       applyInstancesSnapshot(result.snapshot)

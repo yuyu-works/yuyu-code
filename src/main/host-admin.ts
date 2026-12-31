@@ -3,13 +3,13 @@
 // the daemon each hand it what they run, so it never imports Electron.
 
 import type { ThemeComponentSource } from '@shared/theme-components/files'
-import { stat } from 'node:fs/promises'
-import path from 'node:path'
+import type { AgentStatus } from '@shared/agent-host'
+import { attentionTarget } from '@shared/attention'
 import type { ComputerUseStatus } from '@shared/computer-use'
 import type { AdminAnswer, HostToMain } from '@shared/host-control'
 import type { RunningWork } from '@shared/ipc'
 import type { Platform } from '@shared/platform'
-import { PortRequestError, type PortErrorCode } from '@shared/port-rpc'
+import { PortRequestError } from '@shared/port-rpc'
 import type { DeviceActivity } from '@shared/remote/activity'
 import { MAX_MESSAGE } from '@shared/remote/channel'
 import {
@@ -17,7 +17,6 @@ import {
   isDesktopPairingDevice,
   isDiscoveryApprovalDevice,
   isWebAdminDevice,
-  normalizeDeviceName,
   type PairedDevice,
 } from '@shared/remote/device'
 import {
@@ -94,7 +93,7 @@ import {
   type ThemeMarketplaceInstallResult,
 } from '@shared/themes'
 import { isRetiredHarness } from '@shared/agents'
-import { isHarnessId, type HarnessId } from '@shared/thread'
+import { isHarnessId } from '@shared/thread'
 import type {
   SshAuditQuery,
   SshBatchImportOptions,
@@ -120,16 +119,25 @@ import {
   type UpdateInitiator,
   type UpdateStatus,
 } from '@shared/updates'
-import { isDesktopAppBinary } from '../agent-host/desktop-app-binary'
-import { isAbsolutePath } from '../agent-host/paths'
 import type { AgentFolders } from './agent-folders'
 import type { Avatars } from './avatars'
-import { isExecutableFile, type ExecutableFileOptions } from './executable'
+import {
+  AdminError,
+  deviceIdArg,
+  deviceName,
+  fields,
+  invalid,
+  isDirectory,
+  pairingCode,
+  runnableProgram,
+  typedPath,
+  updateRequestId,
+} from './host-admin-args'
 import { t } from './i18n'
-import type { AgentStatus } from '@shared/agent-host'
 import { createLogger } from './log'
 import { MarketKeysError, type MarketKeys } from './market-keys'
 import { setDeviceKeys, settingsWithKeyVersions } from './market-key-version'
+import { withKeptBrowserProxy } from './phone-settings'
 import { SshSecretsError } from './ssh-secrets'
 import type { SettingsStore } from './settings'
 import { applyRemoteSettingsChange, writesHostSettings } from './settings-call'
@@ -165,102 +173,22 @@ import {
   type ThemeSelect,
 } from './themes'
 
+export {
+  AdminError,
+  deviceIdArg,
+  deviceName,
+  foundProgram,
+  pairingCode,
+  runnableProgram,
+} from './host-admin-args'
+
 const log = createLogger('host-admin')
 
-// Windows extended-length paths go up to 32,767 characters.
-const PATH_CHARS = 32_767
 const FILE_NAME_CHARS = 255
 const AVATAR_URL_CHARS = 8_192
 
 /** The largest PDF whose base64, with room for the answer around it, fits one channel message. */
 export const PRINT_PDF_MAX_BYTES = Math.floor((MAX_MESSAGE - 64 * 1024) / 4) * 3
-
-/** A call refused with the code its caller is answered, such as `invalid_params`. */
-export class AdminError extends Error {
-  constructor(
-    readonly code: PortErrorCode,
-    message: string,
-  ) {
-    super(message)
-    this.name = 'AdminError'
-  }
-}
-
-const invalid = (message: string): AdminError => new AdminError('invalid_params', message)
-
-/** A paired device's id: untrusted input from a window or a device. */
-export function deviceIdArg(value: unknown): string {
-  if (typeof value !== 'string' || !DEVICE_ID.test(value)) throw invalid('Not a device id')
-  return value
-}
-
-/** A device's name as the owner typed it, cleaned up as the remote host keeps it. */
-export function deviceName(value: unknown): string {
-  const name = normalizeDeviceName(value)
-  if (!name) throw invalid(t('hostAdmin.deviceNeedsName'))
-  return name
-}
-
-export function pairingCode(value: unknown): number {
-  if (!Number.isSafeInteger(value)) throw invalid('A pairing code id must be an integer')
-  return value as number
-}
-
-/** A program the host may run, as a dialog picked it or a device typed it; refused otherwise. */
-export async function runnableProgram(
-  file: string,
-  platform: Platform,
-  options?: ExecutableFileOptions,
-): Promise<string> {
-  if (!(await isExecutableFile(file, platform, options))) {
-    throw invalid(t('hostAdmin.notProgram', { path: file }))
-  }
-  if (await isDesktopAppBinary(file, platform)) {
-    throw invalid(t('hostAdmin.desktopAppProgram', { path: file }))
-  }
-  return file
-}
-
-/** The program the agent host found on PATH for a harness whose picked one is gone, if any. */
-export function foundProgram(
-  statuses: readonly Pick<AgentStatus, 'harnessId' | 'reason'>[],
-  harnessId: HarnessId,
-): string | null {
-  const reason = statuses.find((status) => status.harnessId === harnessId)?.reason
-  return (reason?.kind === 'cannot-run' && reason.missing?.found) || null
-}
-
-/** An absolute path on the host as a device typed it, normalized. */
-function typedPath(value: unknown, key: string, platform: Platform): string {
-  if (typeof value !== 'string' || value.length === 0 || value.length > PATH_CHARS) {
-    throw invalid(`${key} must be a path of 1 to ${PATH_CHARS} characters`)
-  }
-  if (value.includes('\0')) throw invalid(`${key} must not contain a NUL character`)
-  if (!isAbsolutePath(value, platform)) throw invalid(`${key} must be an absolute path`)
-  return (platform === 'win32' ? path.win32 : path.posix).resolve(value)
-}
-
-async function isDirectory(folder: string): Promise<boolean> {
-  try {
-    return (await stat(folder)).isDirectory()
-  } catch {
-    return false
-  }
-}
-
-function fields(params: unknown): Record<string, unknown> {
-  if (typeof params !== 'object' || params === null || Array.isArray(params)) {
-    throw invalid('params must be an object')
-  }
-  return params as Record<string, unknown>
-}
-
-function updateRequestId(value: unknown): string {
-  if (typeof value !== 'string' || !value.trim() || value.length > 128) {
-    throw invalid('"requestId" must be a non-empty string')
-  }
-  return value
-}
 
 /** Remote access as the parent runs it, as Settings > Remote access uses it. */
 export interface AdminRemote {
@@ -720,6 +648,8 @@ export class HostAdmin {
     } else if ('taskId' in message) {
       attention = { kind: message.kind, taskId: message.taskId, title, body }
     } else {
+      const target = attentionTarget(message)?.command
+      const sideSessionId = target?.kind === 'open-session' ? target.sideSessionId : undefined
       attention = {
         kind: message.kind,
         sessionId: message.sessionId,
@@ -731,8 +661,12 @@ export class HostAdmin {
         ...(message.backgroundTasks !== undefined
           ? { backgroundTasks: message.backgroundTasks }
           : {}),
-        ...(message.allowOnce ? { allowOnce: message.allowOnce } : {}),
+        ...(sideSessionId ? { sideSessionId } : {}),
+        ...(message.allowOnce && message.sideSessionId === undefined
+          ? { allowOnce: message.allowOnce }
+          : {}),
         ...(message.reminder ? { reminder: message.reminder, soundScenario: 'approval' } : {}),
+        ...(target?.kind === 'open-inbox-item' ? { inboxItemId: target.itemId } : {}),
       }
     }
     if (message.titleTemplate) attention.titleTemplate = message.titleTemplate
@@ -866,7 +800,9 @@ export class HostAdmin {
         return this.hostPart()
       case 'settings.update': {
         const { patch, disabledAgentIds: targets } = fields(params)
-        const record = fields(patch)
+        const record = withKeptBrowserProxy(fields(patch), settings.get(), () =>
+          this.deviceOf(deviceId),
+        )
         const webRemoteAdmin = this.canWebAdminDevice(deviceId)
         const readOnly = readOnlyHostKeys(record, { webRemoteAdmin })
         if (readOnly.length > 0) {
@@ -925,8 +861,14 @@ export class HostAdmin {
         return null
       }
       case 'settings.removeAgent': {
-        const { agentId, trash, expectedLoginId } = fields(params)
-        await agentFolders.remove(agentId, trash, expectedLoginId, this.deps.agentStatuses)
+        const { agentId, trash, permanent, expectedLoginId } = fields(params)
+        await agentFolders.remove(
+          agentId,
+          trash,
+          permanent === undefined ? undefined : { permanent },
+          expectedLoginId,
+          this.deps.agentStatuses,
+        )
         return null
       }
       case 'settings.setAgentBinary': {

@@ -18,6 +18,7 @@ import {
   connectControl,
   serveControl,
   type ControlConnection,
+  type ControlEvent,
   type ControlHandlers,
 } from './control'
 import { changePort, directReport } from './direct'
@@ -1038,6 +1039,49 @@ describe('kettu pair and the 8-character code', () => {
     },
   )
 
+  it('waits for queued discovery before requesting a replacement short code', async () => {
+    const answer = Promise.withResolvers<string>()
+    const ask = vi.fn(async () => answer.promise)
+    const createShortCode = vi.fn(async () => 'WXYZ-1234').mockResolvedValueOnce('ABCD-EFGH')
+    const revokeShortCode = vi.fn(async () => {})
+    const { first, second, waiting, output, connection } = await changingNetwork(
+      { watchDiscovery: true, createShortCode, revokeShortCode },
+      ask,
+    )
+    await vi.waitFor(() => expect(output()).toContain('ABCD-EFGH'))
+    connection().notify({
+      type: 'pairing',
+      codeId: 7,
+      pairing: { state: 'confirm', device: sampleDevice(), code: '111222', attempt: 'att_phone' },
+    })
+    await vi.waitFor(() => expect(ask).toHaveBeenCalledOnce())
+    connection().notify({
+      type: 'discovery',
+      event: {
+        requestId: 9,
+        request: {
+          state: 'confirm',
+          device: sampleDevice({ name: 'Tablet' }),
+          code: '314159',
+          startedAt: 0,
+          expiresAt: 120_000,
+          deviceConfirmed: false,
+          transcript: { hash: 'a', hostNonce: 'b', deviceNonce: 'c' },
+        },
+      },
+    })
+    waiting(second)
+    await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(2))
+    expect(revokeShortCode.mock.calls).toEqual([['ABCD-EFGH']])
+    expect(createShortCode).toHaveBeenCalledOnce()
+    answer.resolve('n')
+    await vi.waitFor(() => expect(output()).toContain('WXYZ-1234'))
+    expect(createShortCode.mock.calls).toEqual([
+      [first, 300_000],
+      [second, 300_000],
+    ])
+  })
+
   it('discards a late short code after the direct pairing address changes', async () => {
     const pending = Promise.withResolvers<string>()
     const createShortCode = vi.fn(async () => 'WXYZ-1234').mockReturnValueOnce(pending.promise)
@@ -1287,6 +1331,133 @@ describe('Pair per-attempt binding and re-prompting', () => {
       { codeId: 5, add: true, name: 'Second Device', attempt: 'att_second' },
     ])
   })
+
+  it.each(['discovery', 'link'] as const)(
+    'queues the other pairing source during the %s name prompt and skips cancelled requests',
+    async (first) => {
+      const link = {
+        type: 'pairing',
+        codeId: 5,
+        pairing: {
+          state: 'confirm',
+          device: sampleDevice({ name: 'Phone' }),
+          code: '111222',
+          attempt: 'att_phone',
+        },
+      } as const
+      const discovery = {
+        type: 'discovery',
+        event: {
+          requestId: 42,
+          request: {
+            state: 'confirm',
+            device: sampleDevice({ name: 'Tablet' }),
+            code: '333444',
+            startedAt: 0,
+            expiresAt: 120_000,
+            deviceConfirmed: false,
+            transcript: { hash: 'a', hostNonce: 'b', deviceNonce: 'c' },
+          },
+        },
+      } as const
+      const released = {
+        type: 'pairing',
+        codeId: 5,
+        pairing: { state: 'waiting', link: samplePairingLink(), expiresAt: 300_000 },
+      } as const
+      const cancelled = (requestId: number): ControlEvent => ({
+        type: 'discovery',
+        event: { requestId, request: { state: 'closed', reason: 'cancelled' } },
+      })
+      const linkFirst = first === 'link'
+      const answers: unknown[] = []
+      let peer: ControlConnection | undefined
+      const socket = await startControl({
+        'pair.open': async () => ({ codeId: 5 }),
+        'requests.subscribe': async (_, conn) => {
+          peer = conn
+          return null
+        },
+        'requests.get': async () => ({ event: discovery.event, added: false }),
+        'requests.answer': async (params) => {
+          answers.push(params)
+          return null
+        },
+        'pair.answer': async (params) => {
+          answers.push(params)
+          return null
+        },
+      })
+      const prompts: {
+        question: string
+        initial?: string
+        signal?: AbortSignal
+        resolve(value: string): void
+      }[] = []
+      const written: string[] = []
+      const client = await connectControl(socket)
+      const stop = new AbortController()
+      const done = pairDevice(
+        client,
+        {
+          ...AT_TERMINAL,
+          write: (text) => written.push(text),
+          ask: (question, initial, signal) =>
+            new Promise<string | null>((resolve) => {
+              prompts.push({ question, initial, signal, resolve })
+            }),
+        },
+        stop.signal,
+        { now: () => 0, noQr: true, watchDiscovery: true },
+      )
+      const delivered = vi.fn()
+      client.onEvent(delivered)
+      try {
+        await vi.waitFor(() => expect(peer).toBeDefined())
+        peer!.notify(released)
+        peer!.notify(linkFirst ? link : discovery)
+        await vi.waitFor(() => expect(prompts).toHaveLength(1))
+        prompts[0]!.resolve('y')
+        await vi.waitFor(() => expect(prompts).toHaveLength(2))
+        expect(prompts[1]!.initial).toBe(linkFirst ? 'Phone' : 'Tablet')
+
+        // One queued device leaves before the active name prompt ends. Only its successor stays.
+        if (linkFirst) {
+          peer!.notify({ ...discovery, event: { ...discovery.event, requestId: 41 } })
+          peer!.notify(cancelled(41))
+        } else {
+          peer!.notify({ ...link, pairing: { ...link.pairing, attempt: 'att_old' } })
+          peer!.notify(released)
+        }
+        const second = linkFirst ? discovery : link
+        peer!.notify(second)
+        await vi.waitFor(() => expect(delivered).toHaveBeenCalledWith(second))
+        expect(prompts).toHaveLength(2)
+        expect(written.join('')).not.toContain(linkFirst ? '333 444' : '111 222')
+
+        peer!.notify(linkFirst ? released : cancelled(42))
+        await vi.waitFor(() => expect(prompts).toHaveLength(3))
+        expect(prompts[1]!.signal?.aborted).toBe(true)
+        expect(prompts[2]!.question).toBe('Add this device? [y/N] ')
+        expect(written.join('')).toContain(linkFirst ? '333 444' : '111 222')
+        prompts[1]!.resolve('Stale name')
+        prompts[2]!.resolve('yes')
+        await vi.waitFor(() => expect(prompts).toHaveLength(4))
+        expect(prompts[3]!.initial).toBe(linkFirst ? 'Tablet' : 'Phone')
+        prompts[3]!.resolve('Selected')
+        await vi.waitFor(() =>
+          expect(answers).toEqual([
+            linkFirst
+              ? { requestId: 42, add: true, name: 'Selected' }
+              : { codeId: 5, attempt: 'att_phone', add: true, name: 'Selected' },
+          ]),
+        )
+      } finally {
+        stop.abort()
+        await done
+      }
+    },
+  )
 
   it('aborts an open TTY terminalQuestions prompt cleanly and ignores stray lines typed between prompts', async () => {
     const input = Object.assign(new PassThrough(), { isTTY: true })

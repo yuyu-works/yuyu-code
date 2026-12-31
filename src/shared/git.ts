@@ -546,6 +546,26 @@ export interface FileDiff {
   newVersion?: string | null
 }
 
+const FILE_DIFF_OVERHEAD_BYTES = 256
+
+/** Estimates retained UTF-16 memory size of a `FileDiff` for bounded byte-budget caches. */
+export function estimateFileDiffBytes(diff: FileDiff): number {
+  let chars = diff.path.length
+  if (diff.oldText) chars += diff.oldText.length
+  if (diff.newText) chars += diff.newText.length
+  if (diff.patch) chars += diff.patch.length
+  if (diff.oldVersion) chars += diff.oldVersion.length
+  if (diff.newVersion) chars += diff.newVersion.length
+  if (diff.encoding) {
+    chars +=
+      (diff.encoding.before?.length ?? 0) +
+      (diff.encoding.after?.length ?? 0) +
+      (diff.encoding.chosen?.length ?? 0) +
+      (diff.encoding.passedOver?.length ?? 0)
+  }
+  return FILE_DIFF_OVERHEAD_BYTES + chars * 2
+}
+
 /** One side of a picture's change, its bytes in base64. */
 export interface DiffImage {
   mimeType: MediaImageType
@@ -1473,9 +1493,15 @@ export interface ProjectWorktreeSettings {
    * client leaves it out of a save, the host keeps what it has.
    */
   setupMinutes?: SetupMinutes
-  /** Default repositories selected for multi-repo worktrees; omitted uses the <= 8 rule. */
+  /**
+   * Default repositories selected for multi-repo worktrees; the <= 8 rule until one is chosen. When a
+   * client leaves it out of a save, the host keeps what it has.
+   */
   repositories?: 'all' | string[]
-  /** Project-level override for new sessions' default workspace; omitted or 'inherit' follows global. */
+  /**
+   * Project-level override for new sessions' default workspace; 'inherit' follows global. When a
+   * client leaves it out of a save, the host keeps what it has.
+   */
   defaultWorkspace?: ProjectNewSessionWorkspace
   /**
    * Lets a Bot start work that changes files on the project's current branch, without a worktree,

@@ -155,7 +155,7 @@ function keyNoteOf(lines: TeamLine[], canTryAgain: boolean): TeamKeyNote | null 
 /** The parts of a page that differ from one to the next. */
 type Parts = Omit<TeamPageView, 'isGone' | 'pausedScope'>;
 
-function projectParts(team: TeamSnapshot, project: TeamProject, me: string, now: number, language: string): Parts {
+function projectParts(team: TeamSnapshot, project: TeamProject, me: string, now: number, language: string, hosted: boolean): Parts {
   const words = yuyuTeamCopy(language);
   const content = team.content as TeamContent;
   const { repository, keyState, isPartial, inUse } = project;
@@ -164,7 +164,7 @@ function projectParts(team: TeamSnapshot, project: TeamProject, me: string, now:
   // Only what was read whole can say that nothing is there.
   const isKnown = keyState === 'open' && !isPartial;
   const groups: TeamPageGroup[] = [];
-  const people = teamProjectPersonRows(project, content, me, language).map(personRow);
+  const people = teamProjectPersonRows(project, content, me, language, hosted).map(personRow);
   if (people.length > 0 || isComing) {
     groups.push(group(words.projectPeople, people, { isLoading: people.length === 0 }));
   }
@@ -185,7 +185,7 @@ function projectParts(team: TeamSnapshot, project: TeamProject, me: string, now:
     }));
   }
   return {
-    title: teamProjectName(project, language), subtitle: teamProjectSubtitle(team, project, me, language),
+    title: teamProjectName(project, language), subtitle: teamProjectSubtitle(team, project, me, language, hosted),
     keyNote: keyNoteOf(lines, keyState === 'waiting'),
     lines: lines.filter((line: TeamLine): boolean => line.icon !== 'key'), groups,
     history: isPartial && !team.pauses.has(project.id) ? teamFillingLines(team, language) : [], historyTitle: '',
@@ -193,10 +193,10 @@ function projectParts(team: TeamSnapshot, project: TeamProject, me: string, now:
   };
 }
 
-function memberParts(team: TeamSnapshot, me: string, now: number, language: string): Parts {
+function memberParts(team: TeamSnapshot, me: string, now: number, language: string, hosted: boolean): Parts {
   const words = yuyuTeamCopy(language);
   const waiting = teamWaitingRows(team, me, now, language).map(waitingRow);
-  const people = teamPersonRows(team.content as TeamContent, me, language).map(personRow);
+  const people = teamPersonRows(team.content as TeamContent, me, language, hosted).map(personRow);
   return {
     title: words.membersRow, subtitle: teamTitle(team, language), keyNote: null, lines: [],
     groups: [...(waiting.length > 0 ? [group(words.waitingDevices, waiting, { isWaiting: true })] : []),
@@ -234,10 +234,10 @@ function keyRows(team: TeamSnapshot, me: string, now: number, language: string):
   return line === undefined ? [] : [row('keys', 'key', line.title, line.body)];
 }
 
-function deviceParts(team: TeamSnapshot, me: string, now: number, language: string): Parts {
+function deviceParts(team: TeamSnapshot, me: string, now: number, language: string, hosted: boolean): Parts {
   const words = yuyuTeamCopy(language);
   const content = team.content as TeamContent;
-  const devices = teamDeviceRows(team, me, now, language);
+  const devices = teamDeviceRows(team, me, now, language, hosted);
   const own = devices.find((device: TeamDeviceRow): boolean => device.id === team.deviceId);
   const others = devices.filter((device: TeamDeviceRow): boolean => device.id !== team.deviceId);
   const here = own === undefined ? [] : [
@@ -256,7 +256,7 @@ function deviceParts(team: TeamSnapshot, me: string, now: number, language: stri
       }),
     ],
     history: notices.map((notice: TeamContentNotice): TeamLine => {
-      const { title, body } = teamNoticeCard(notice, content, language);
+      const { title, body } = teamNoticeCard(notice, content, language, hosted);
       return { icon: 'shield', title, body };
     }),
     historyTitle: notices.length > 0 ? words.pastNotices : '', foot: words.devicesNote,
@@ -264,20 +264,20 @@ function deviceParts(team: TeamSnapshot, me: string, now: number, language: stri
 }
 
 function partsOf(
-  place: TeamPagePlace, open: OpenTeam, now: number, language: string,
+  place: TeamPagePlace, open: OpenTeam, now: number, language: string, hosted: boolean,
 ): Parts | null {
   const me = open.server.accountId;
   switch (place.kind) {
     case 'project': {
       const project = (open.team.content as TeamContent).projects.find((one: TeamProject): boolean => one.id === place.id);
-      return project === undefined ? null : projectParts(open.team, project, me, now, language);
+      return project === undefined ? null : projectParts(open.team, project, me, now, language, hosted);
     }
     case 'resources':
       return resourceParts(open.team, language);
     case 'devices':
-      return deviceParts(open.team, me, now, language);
+      return deviceParts(open.team, me, now, language, hosted);
     default:
-      return memberParts(open.team, me, now, language);
+      return memberParts(open.team, me, now, language, hosted);
   }
 }
 
@@ -286,7 +286,7 @@ export function teamPageView(
   place: TeamPagePlace, open: OpenTeam, server: TeamServerLook, now: number, language: string, most: number,
 ): TeamPageView {
   const { team } = open;
-  const parts = partsOf(place, open, now, language);
+  const parts = partsOf(place, open, now, language, server.isHosted);
   if (parts === null) {
     return {
       title: '', subtitle: teamTitle(team, language), isGone: true, pausedScope: null, keyNote: null, lines: [],
@@ -311,7 +311,7 @@ export function teamPageView(
 
 /** How many rows such a page would have. */
 export function teamPageSize(place: TeamPagePlace, open: OpenTeam, now: number, language: string): number {
-  return (partsOf(place, open, now, language)?.groups ?? [])
+  return (partsOf(place, open, now, language, false)?.groups ?? [])
     .reduce((count: number, group: TeamPageGroup): number => count + group.rows.length, 0);
 }
 
@@ -332,6 +332,17 @@ export function teamResourceView(content: TeamContent, key: string, language: st
   }
   const { name, summary, body } = resource;
   return { title: name, subtitle: teamResourceFacts(resource, language), summary, body };
+}
+
+// Reading may follow a newer version. Only copy the exact version opened, while its scopes still allow it.
+export function teamCopyBody(team: TeamSnapshot, key: string, from: string): string {
+  const content = team.content;
+  if (team.approval !== 'approved' || content === null || team.pauses.has('')) return '';
+  const resource = content.resources.find((one: TeamResource): boolean => one.key === key);
+  if (resource === undefined || resource.isWithdrawn || team.pauses.has(resource.projectId)) return '';
+  if (from.length > 0 && (team.pauses.has(from) ||
+    !content.projects.some((one: TeamProject): boolean => one.id === from && one.active.includes(key)))) return '';
+  return resource.body;
 }
 
 const MOST_IN_PART = 2000;

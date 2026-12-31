@@ -3,11 +3,24 @@ import type { DiscoveredHosts } from '@shared/remote/discovery'
 import { useCloudOff } from '@renderer/lib/cloud'
 import { useAccountStore } from '@renderer/stores/account'
 import { loadDiscovered, useHostsStore } from '@renderer/stores/hosts'
+import { useRemoteStore } from '@renderer/stores/remote'
 import { useSettingsStore } from '@renderer/stores/settings'
 
 const REREAD_MS = 30_000
 
 const SIGNED_OUT: DiscoveredHosts = { state: 'signed_out' }
+
+/** Discovery also reports signed_out when policy has removed its last self-hosted source. */
+export function useOwnDiscoveryBlocked(): boolean {
+  return useRemoteStore(({ status }) => {
+    const relay = status?.relay
+    if (!relay?.ownRelays?.length) {
+      return relay?.own?.enabled !== false && relay?.own?.blockedByPolicy === true
+    }
+    const enabled = relay.ownRelays.filter((entry) => entry.enabled !== false)
+    return enabled.length > 0 && enabled.every((entry) => entry.blockedByPolicy)
+  })
+}
 
 function enabledOwnRelayDiscoveryKey(remote: {
   ownRelays?: readonly { id: string; url: string; pin: string | null; enabled: boolean }[]
@@ -31,20 +44,27 @@ function enabledOwnRelayDiscoveryKey(remote: {
  * self-hosted relays change. Self-hosted relay discovery works even when signed out or in Local mode.
  */
 export function useDiscoveredHosts(enabled = true): DiscoveredHosts | null {
-  // Re-read when paired hosts are added, removed or renamed so account computers stay in sync.
+  // Re-read when paired hosts are added, removed, renamed, or flip online/offline so account
+  // computers and topology stay in sync.
   const hostKey = useHostsStore(
     (s) =>
-      s.status?.hosts?.map((h) => `${h.id}\0${h.removed ? '1' : '0'}\0${h.name}`).join('\n') ?? '',
+      s.status?.hosts
+        ?.map(
+          (h) =>
+            `${h.id}\0${h.removed ? '1' : '0'}\0${h.name}\0${h.connection.state === 'online' ? '1' : '0'}`,
+        )
+        .join('\n') ?? '',
   )
   const account = useAccountStore((s) =>
     s.status?.state === 'signed-in' ? s.status.account.id : (s.status?.state ?? ''),
   )
   const cloudOff = useCloudOff()
   const ownRelayKey = useSettingsStore((s) => enabledOwnRelayDiscoveryKey(s.settings.remote))
+  const blocked = useOwnDiscoveryBlocked()
   const noSource = (account === 'signed-out' || cloudOff) && ownRelayKey === ''
   useEffect(() => {
     if (enabled && !noSource) void loadDiscovered()
-  }, [enabled, hostKey, account, ownRelayKey, noSource])
+  }, [enabled, hostKey, account, ownRelayKey, noSource, blocked])
   const discovered = useHostsStore((s) => s.discovered)
   return noSource ? SIGNED_OUT : discovered
 }

@@ -9,6 +9,7 @@ import type { TeamHttpResult } from '../teams/http'
 import type { TeamTransportContext } from '../teams/manager'
 import type { StoredTeamDeviceKey } from '../teams/storage'
 import { TaskHttpClient, taskPath, type ServerLease } from './http'
+import { sameMember } from './member'
 
 /** A lease that takes longer to answer than this is no use to a run that waits for it. */
 const LEASE_TIMEOUT_MS = 8_000
@@ -28,6 +29,7 @@ export interface AttemptClientOptions {
 export class AttemptClient {
   private ctx: TeamTransportContext
   private readonly path: string
+  private stopNeedsSignIn = false
 
   constructor(private readonly options: AttemptClientOptions) {
     this.ctx = options.ctx
@@ -51,24 +53,31 @@ export class AttemptClient {
   }
 
   /** The member stops it. The server then waits for `confirmStop`. */
-  stop(leaseGen?: number): Promise<TeamHttpResult<unknown>> {
-    return this.tell('stop', { leaseGen, reasonCode: 'user_stop' })
+  stop(leaseGen?: number, signedIn?: () => boolean): Promise<TeamHttpResult<unknown>> {
+    return this.tell('stop', { leaseGen, reasonCode: 'user_stop' }, signedIn)
   }
 
   /** Every process of the run is gone. */
   confirmStop(
     stoppedLeaseGen: number,
     hasUncommittedChanges: boolean,
+    signedIn?: () => boolean,
   ): Promise<TeamHttpResult<unknown>> {
-    return this.tell('stop-ack', {
-      stoppedLeaseGen,
-      worktreePreserved: true,
-      hasUncommittedChanges,
-    })
+    const report = { stoppedLeaseGen, worktreePreserved: true, hasUncommittedChanges }
+    return this.tell('stop-ack', report, signedIn)
   }
 
-  private tell(route: string, value: unknown): Promise<TeamHttpResult<unknown>> {
-    return this.ask(route, value, (http, path, body, proof) => http.report(path, body, proof))
+  private tell(
+    route: string,
+    value: unknown,
+    signedIn?: () => boolean,
+  ): Promise<TeamHttpResult<unknown>> {
+    return this.ask(
+      route,
+      value,
+      (http, path, body, proof) => http.report(path, body, proof),
+      signedIn,
+    )
   }
 
   private async ask<T>(
@@ -80,24 +89,35 @@ export class AttemptClient {
       body: string,
       proof: Record<string, string>,
     ) => Promise<TeamHttpResult<T>>,
+    signedIn?: () => boolean,
   ): Promise<TeamHttpResult<T>> {
     const path = `${this.path}/${route}`
     const body = JSON.stringify(value)
-    await this.refresh()
-    for (let again = false; ; again = true) {
+    // A local stop can wait for the member. Unlike a lease, it needs no grace credential.
+    const waiting = { ok: false, status: 0, errorCode: 'signed_out', fromServer: false } as const
+    let previous: { bearer: string; answer: TeamHttpResult<T> } | undefined
+    for (;;) {
+      if (signedIn && !signedIn()) return waiting
+      const fresh = await this.refresh()
+      if (signedIn && (!fresh || !signedIn() || this.stopNeedsSignIn)) return waiting
       const { origin, bearer, fetcher } = this.ctx
+      if (previous?.bearer === bearer) return previous.answer
       const http = new TaskHttpClient(origin, bearer, fetcher)
       const answer = await send(http, path, body, this.proof(path, body))
-      if (answer.ok || answer.status !== 401 || again) return answer
+      // The server may see expiry before the desktop does. Never resend a rejected sign-in.
+      if (signedIn && !answer.ok && answer.status === 401) {
+        this.stopNeedsSignIn = bearer === this.ctx.bearer
+        return waiting
+      }
+      if (answer.ok || answer.status !== 401 || previous) return answer
       // It may have been renewed while the request was on its way.
-      await this.refresh()
-      if (this.ctx.bearer === bearer) return answer
+      previous = { bearer, answer }
     }
   }
 
-  private async refresh(): Promise<void> {
+  private async refresh(): Promise<boolean> {
     const { resolveTransport } = this.options
-    const { instanceId, accountId } = this.ctx
+    const { instanceId } = this.ctx
     let timer: ReturnType<typeof setTimeout> | undefined
     const late = new Promise<null>((resolve) => {
       timer = setTimeout(() => resolve(null), SIGN_IN_MS)
@@ -105,7 +125,11 @@ export class AttemptClient {
     const now = await Promise.race([resolveTransport(instanceId).catch(() => null), late])
     clearTimeout(timer)
     // Whoever else signed in since has nothing to do with this run.
-    if (now?.accountId === accountId) this.ctx = now
+    if (!now || !sameMember(now, this.ctx) || now.instanceUuid !== this.ctx.instanceUuid)
+      return false
+    if (now.bearer !== this.ctx.bearer) this.stopNeedsSignIn = false
+    this.ctx = now
+    return true
   }
 
   /** Proves that the request comes from the computer that runs the task. */

@@ -24,6 +24,7 @@ import { readRelayFeatures } from '../relay-token'
 import type { TeamReceiptKeys } from '../teams/manager'
 import { guardedMarketCall } from '../yuyu/market'
 import { InstanceManager, type InstanceManagerOptions } from './manager'
+import * as storage from './storage'
 import {
   instanceAccountFilePath,
   instancesRootDir,
@@ -278,9 +279,12 @@ const silentLog = {
 }
 
 /** A manager for the servers `s<n>.corp.example`, whose certificates this computer trusts. */
-async function loadWithTrustedServers() {
+async function loadWithTrustedServers(
+  userDataPath = mkdtempSync(join(rootTmp, 'ud-trusted-')),
+  aliases: Record<number, number> = {},
+) {
   const originOf = (n: number) => `https://s${n}.corp.example`
-  const idOf = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
+  const idOf = (n: number) => `00000000-0000-4000-8000-${String(aliases[n] ?? n).padStart(12, '0')}`
   const inspectCertificate = vi.fn(async (origin: string) => ({
     sha256: '1'.repeat(64),
     spkiSha256: 'spki',
@@ -296,7 +300,6 @@ async function loadWithTrustedServers() {
     notYetValid: false,
     selfSigned: false,
   }))
-  const userDataPath = mkdtempSync(join(rootTmp, 'ud-trusted-'))
   const manager = await InstanceManager.load({
     userDataPath,
     clientVersion: '0.2.5',
@@ -365,6 +368,8 @@ async function signedInTo(server: MockCompanyServer, userDataPath: string) {
   await vi.waitFor(() => expect(manager.snapshot().accounts[instanceId]?.state).toBe('signed-in'), {
     timeout: 5_000,
   })
+  // It is signed in before what it keeps of that is on disk.
+  await manager.flush()
   return manager
 }
 
@@ -1199,6 +1204,125 @@ describe('InstanceManager: cert pinning, per-instance isolation, OIDC, policy, a
       await expect(trust(1)).rejects.toThrow()
       expect(manager.snapshot().instances).toEqual(before)
     } finally {
+      manager.stop()
+    }
+  })
+
+  it('clears all addresses of one installation only on explicit removal, even after restart', async () => {
+    const first = await loadWithTrustedServers(undefined, { 2: 1 })
+    const { manager, userDataPath, idOf, probe, trust } = first
+    let next: InstanceManager | undefined
+    try {
+      const directories: string[] = []
+      for (const n of [1, 2, 3]) {
+        await probe(n)
+        expect(await trust(n)).toMatchObject({ ok: true })
+        const key = manager.snapshot().instances.find((s) => s.id === idOf(n))!.storageKey
+        await writeInstanceCache(userDataPath, key, 'sample', n)
+        directories.push(storage.instanceDataDir(userDataPath, key))
+      }
+      manager.stop()
+      next = (await loadWithTrustedServers(userDataPath)).manager
+      expect(directories.map((path) => existsSync(path))).toEqual([true, true, true])
+      expect((await next.removeInstance(idOf(1))).ok).toBe(true)
+      expect(directories.map((path) => existsSync(path))).toEqual([false, false, true])
+    } finally {
+      manager.stop()
+      next?.stop()
+    }
+  })
+
+  it('finishes a pending cleanup before adding the same installation at another address', async () => {
+    const { manager, userDataPath, idOf, probe, trust } = await loadWithTrustedServers(undefined, {
+      2: 1,
+    })
+    const remove = vi.spyOn(storage, 'removeInstanceStorage')
+    try {
+      await probe(1)
+      await trust(1)
+      const { storageKey } = manager.snapshot().instances[0]!
+      await writeInstanceCache(userDataPath, storageKey, 'sample', 'old')
+      remove.mockRejectedValue(new Error('busy'))
+      await manager.removeInstance(idOf(1))
+      await probe(2)
+      expect(await trust(2)).toMatchObject({ ok: false, code: 'cleanup-pending' })
+      remove.mockRestore()
+      expect(await trust(2)).toMatchObject({ ok: true })
+      expect(existsSync(storage.instanceDataDir(userDataPath, storageKey))).toBe(false)
+      expect((await readInstanceRegistry(userDataPath)).pendingRemovals).toBeUndefined()
+    } finally {
+      remove.mockRestore()
+      manager.stop()
+    }
+  })
+
+  it.each(['restart', 'add'])('retries unfinished company cleanup before %s', async (when) => {
+    const { manager, userDataPath, idOf, probe, trust } = await loadWithTrustedServers()
+    const remove = vi.spyOn(storage, 'removeInstanceStorage')
+    let next: InstanceManager | undefined
+    try {
+      await probe(1)
+      await trust(1)
+      const { storageKey } = manager.snapshot().instances[0]!
+      await writeInstanceCache(userDataPath, storageKey, 'old', 'private')
+      const worktree = join(userDataPath, 'team-isolation', 'runs', 'kept', 'workspace')
+      mkdirSync(worktree, { recursive: true })
+      const kept = join(worktree, 'file')
+      writeFileSync(kept, 'local work')
+      remove.mockRejectedValue(new Error('busy'))
+      const result = await manager.removeInstance(idOf(1))
+      expect(result.snapshot).toMatchObject({ instances: [], pendingServerCleanups: 1 })
+      await probe(1)
+      expect(await trust(1)).toMatchObject({ ok: false, code: 'cleanup-pending' })
+      expect((await readInstanceRegistry(userDataPath)).instances).toEqual([])
+      await probe(2)
+      expect(await trust(2)).toMatchObject({ ok: true })
+      remove.mockRestore()
+      if (when === 'restart') {
+        manager.stop()
+        next = (await loadWithTrustedServers(userDataPath)).manager
+        expect(next.snapshot().instances.map((item) => item.id)).toEqual([idOf(2)])
+      } else {
+        expect(await trust(1)).toMatchObject({ ok: true })
+      }
+      expect(await readInstanceCache(userDataPath, storageKey, 'old')).toBeNull()
+      expect(readFileSync(kept, 'utf8')).toBe('local work')
+      expect((await readInstanceRegistry(userDataPath)).pendingRemovals).toBeUndefined()
+    } finally {
+      remove.mockRestore()
+      next?.stop()
+      manager.stop()
+    }
+  })
+
+  it('serializes removal and adding the same server and never cleans a listed directory', async () => {
+    const { manager, userDataPath, idOf, probe, trust } = await loadWithTrustedServers()
+    let next: InstanceManager | undefined
+    try {
+      await probe(1)
+      await trust(1)
+      const { storageKey } = manager.snapshot().instances[0]!
+      await writeInstanceCache(userDataPath, storageKey, 'cache', 'old')
+      await probe(1)
+      const [, added, repeated] = await Promise.all([
+        manager.removeInstance(idOf(1)),
+        trust(1),
+        manager.removeInstance(idOf(1)),
+      ])
+      expect(added.ok).toBe(true)
+      expect(repeated.ok).toBe(false)
+      expect(await readInstanceCache(userDataPath, storageKey, 'cache')).toBeNull()
+      await writeInstanceCache(userDataPath, storageKey, 'cache', 'new')
+      manager.stop()
+      await storage.writeInstanceRegistry(userDataPath, {
+        ...(await readInstanceRegistry(userDataPath)),
+        pendingRemovals: [storageKey, '..', 'official'],
+      })
+      next = (await loadWithTrustedServers(userDataPath)).manager
+      expect(await readInstanceCache(userDataPath, storageKey, 'cache')).toBe('new')
+      expect(next.snapshot().pendingServerCleanups).toBeUndefined()
+    } finally {
+      next?.stop()
       manager.stop()
     }
   })

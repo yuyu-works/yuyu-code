@@ -18,6 +18,7 @@ import type { RoutineView } from '@shared/routines'
 import { resolveRoutineBot } from '@shared/routine-bot'
 import { rawSessionId, sessionKey } from '@shared/session-keys'
 import { ATTACHMENT_LIMIT } from '@shared/attachments'
+import { isEntryWaiting } from '@shared/thread-waiting'
 import type {
   AgentId,
   Attachment,
@@ -34,6 +35,7 @@ import type { TaskSummary, TaskView } from '@shared/workflow'
 
 const hostMock = vi.fn()
 const hostAtMock = vi.fn()
+const learnAgentInboxHostMock = vi.fn()
 const hintArtifactHostMock = vi.fn()
 const terminalsMock = vi.fn()
 const terminalsAtMock = vi.fn()
@@ -139,7 +141,7 @@ vi.mock('@renderer/lib/host', async () => ({
     if (hostId === undefined || sessionHosts.get(id) === hostId) sessionHosts.delete(id)
   },
   routineHost: (id: string) => mockHostOfBotKey(id),
-  learnAgentInboxHost: () => {},
+  learnAgentInboxHost: learnAgentInboxHostMock,
   botHost: (id: string) => mockBotHost(id),
   botWorkspaceHost: () => null,
   artifactRefOf: (id: string) => id,
@@ -340,6 +342,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     }))
     hostMock.mockReset()
     hostAtMock.mockReset()
+    learnAgentInboxHostMock.mockReset()
     terminalsMock.mockReset()
     terminalsAtMock.mockReset()
     notifyTerminalMock.mockReset()
@@ -8435,6 +8438,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const line = { bytesPerSecond, freeAt: 0 }
       /** Methods whose next request times out. */
       const failing = new Set<string>()
+      const unsupported = new Set<string>()
       /** The sessions watched on this connection, the only ones whose changes come over it. */
       const watching = new Set<string>()
       /** What is asked while there is no connection, and goes out in order once one opens. */
@@ -8458,6 +8462,9 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         return index < 0 ? rows.length : index
       }
       const read = (method: string, params: Record<string, unknown>): unknown => {
+        if (unsupported.has(method)) {
+          throw Object.assign(new Error('Unknown method'), { code: 'unknown_method' })
+        }
         const id = params.sessionId as string
         const known = thread(id)
         const from = params.from as number | undefined
@@ -8479,9 +8486,15 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
             const end = at(known, params.before as number)
             return cut(known, Math.max(0, end - PAGE), end)
           }
+          case 'sessions.requests':
+            return { entries: known.rows.map((row) => row.entry).filter(isEntryWaiting) }
           case 'sessions.pageWindow': {
-            const start = at(known, from ?? 0)
+            const start =
+              from === undefined
+                ? known.rows.findIndex(({ entry }) => entry.id === params.entryId)
+                : at(known, from)
             const bound = at(known, params.before as number)
+            if (start < 0 || start >= bound) return { entries: [], older: null, newer: null }
             const end = Math.min(bound, start + PAGE)
             return { ...cut(known, start, end), newer: end < bound ? known.rows[end]!.pos : null }
           }
@@ -8535,6 +8548,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         asked,
         line,
         failing,
+        unsupported,
         watching,
         most,
         /** The connection goes, and with it what was watched on it. */
@@ -8799,6 +8813,570 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       ]
       return { setting, artifact, end, changed }
     }
+
+    describe('live thread retention', () => {
+      async function stream(
+        host: ReturnType<typeof farHost>,
+        protectedEntry?: ThreadEntry,
+        extra: [number, ThreadEntry][] = [],
+      ) {
+        host.session('S', { status: 'running', turnStartedAt: 1 })
+        const view = await shown('S', 1)
+        const entries = texts('e', 0, 2100)
+        for (let i = 0; i < entries.length; i += 20) {
+          entries[i] = { kind: 'user', id: `u${i}`, content: [{ type: 'text', text: 'go' }], at: i }
+          for (let j = 1; j <= 16; j++) entries[i + j] = tool(`t${i + j}`, 'completed')
+          if (i + 20 < entries.length) {
+            entries[i + 19] = {
+              kind: 'turn_end',
+              id: `end${i}`,
+              stopReason: 'end_turn',
+              durationMs: 10,
+            }
+          }
+        }
+        entries[2] = {
+          kind: 'plan',
+          id: 'plan',
+          items: [{ content: 'Build', status: 'in_progress', priority: 'high' }],
+        }
+        if (protectedEntry) entries[3] = protectedEntry
+        for (const [index, entry] of extra) entries[index] = entry
+        // A rewind left unused positions in the first page. Counting entries would lose history.
+        for (const batch of [
+          entries.slice(0, 300),
+          entries.slice(300, 1200),
+          entries.slice(1200),
+        ]) {
+          const from = host.seq('S') + 1
+          host.add('S', batch, batch[0] === entries[300] ? 31 : 0)
+          view.receive(
+            from,
+            host.seq('S'),
+            batch.map((entry) => ({ op: 'entry.add', entry })),
+          )
+        }
+        await vi.advanceTimersByTimeAsync(1000)
+        return view
+      }
+
+      it('pages out complete turns and reads them back after switching, reconnecting and jumping', async () => {
+        const host = farHost()
+        const view = await stream(host)
+        const { threads, run } = view
+        const first = host.ids('S').indexOf(view.order()[0]!)
+        expect(first).toBeGreaterThanOrEqual(500)
+        expect(view.held()[0]?.kind).toBe('user')
+        expect(view.order()).toEqual(host.ids('S').slice(first))
+        expect(view.replica().state!.byId.u0).toBeUndefined()
+        expect(view.replica().older).toBe(first + 31)
+        expect(view.replica().plan?.id).toBe('plan')
+
+        threads.keepWatched(['other'])
+        await run(threads.focusSession('other'))
+        threads.keepWatched(['S'])
+        await run(threads.focusSession('S'))
+        host.disconnect()
+        host.add('S', texts('new', 0, 5))
+        host.connect()
+        await view.reconnect()
+        expect(view.order()).toEqual(host.ids('S').slice(first))
+        await run(threads.loadForJump('S', { pos: null, entryId: 'u40' }))
+        expect(view.order()).toContain('u40')
+        expect(view.order().at(-1)).toBe('new4')
+        await view.readAll('after')
+        expect(view.held()).toEqual(host.entries('S'))
+      })
+
+      it('keeps a long reply intact and cancels an in-flight trim when reading starts', async () => {
+        const { leaveThread } = await import('@renderer/features/session/reading-position')
+        const host = farHost()
+        const view = await shown('S', 1)
+        const entries = texts('e', 0, 2600)
+        for (const i of [0, 550]) {
+          entries[i] = { kind: 'user', id: `u${i}`, content: [{ type: 'text', text: 'go' }], at: i }
+        }
+        const append = (batch: ThreadEntry[]) => {
+          const from = host.seq('S') + 1
+          host.add('S', batch)
+          view.receive(
+            from,
+            host.seq('S'),
+            batch.map((entry) => ({ op: 'entry.add', entry })),
+          )
+        }
+        append(entries.slice(0, 900))
+        append(entries.slice(900, 1800))
+        append(entries.slice(1800))
+        expect(host.asked.at(-1)).toMatchObject({ method: 'sessions.pageWindow', entryId: 'u550' })
+        leaveThread('S', { item: 'u0', entry: 'u0', from: 'u0', older: null, offset: 3 })
+        try {
+          await vi.advanceTimersByTimeAsync(1000)
+          expect(view.order()).toEqual(host.ids('S'))
+        } finally {
+          leaveThread('S', null)
+        }
+        append(texts('new', 0, 1))
+        append(texts('new', 1, 1))
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(view.replica().older).toBe(550)
+        expect(view.order()).toEqual(host.ids('S').slice(550))
+      })
+
+      it('keeps the live history on hosts without page windows', async () => {
+        const host = farHost()
+        host.unsupported.add('sessions.pageWindow')
+        const view = await stream(host)
+        expect(host.asked.some(({ method }) => method === 'sessions.pageWindow')).toBe(true)
+        expect(view.replica()).toMatchObject({ status: 'ready', older: null, error: null })
+        expect(view.order()).toEqual(host.ids('S'))
+      })
+
+      it('honors a saved reading position, an open viewer and a draft comment', async () => {
+        const { leaveThread } = await import('@renderer/features/session/reading-position')
+        const { writeDraftComments } = await import('@renderer/features/session/composer/drafts')
+        const { openViewer, closedViewer } = await import('./viewer')
+        const host = farHost()
+        leaveThread('S', { item: 'u0', entry: 'u0', from: 'u0', older: null, offset: 3 })
+        const view = await stream(host)
+        expect(view.order()).toEqual(host.ids('S'))
+        leaveThread('S', null)
+        const append = async (id: string) => {
+          const entries = texts(id, 0, 1)
+          host.add('S', entries)
+          view.receive(host.seq('S'), host.seq('S'), [{ op: 'entry.add', entry: entries[0]! }])
+          await vi.advanceTimersByTimeAsync(1000)
+        }
+        openViewer({
+          sessionId: 'S',
+          from: null,
+          draft: null,
+          projectPath: null,
+          item: { key: 'p', name: null, alt: '', source: { kind: 'file', path: 'test.png' } },
+        })
+        await append('picture')
+        expect(view.order()).toEqual(host.ids('S'))
+        closedViewer()
+        writeDraftComments('S', [
+          { id: 'note', entryId: 'e17', passage: '17', start: 0, end: 2, comment: 'check' },
+        ])
+        await append('comment')
+        expect(view.order()).toEqual(host.ids('S'))
+        writeDraftComments('S', [])
+        await append('released')
+        expect(view.replica().older).not.toBeNull()
+        await view.readAll('before')
+        expect(view.held()).toEqual(host.entries('S'))
+      })
+
+      const edit: ToolEntry = {
+        ...tool('edit', 'completed'),
+        toolKind: 'edit',
+        content: [{ type: 'diff', path: 'file.ts', oldText: 'a', newText: 'b' }],
+        locations: [{ path: '/repo/other.ts' }],
+      }
+      const { artifact, setting } = mutableCards()
+      const waiting = { ...setting, asked: true, outcome: null }
+      const protectedEntries: ThreadEntry[] = [tool('running', 'in_progress'), waiting]
+      it.each(protectedEntries)('keeps an older page containing $id', async (entry) => {
+        const host = farHost()
+        const view = await stream(host, entry)
+        expect(view.replica().older).toBeNull()
+        expect(view.replica().state!.byId[entry.id]).toEqual(entry)
+        expect(view.order()).toEqual(host.ids('S'))
+      })
+
+      it('releases answered requests on the next addition', async () => {
+        const host = farHost()
+        const view = await stream(host, waiting)
+        expect(view.replica().older).toBeNull()
+        host.set('S', setting)
+        view.receive(host.seq('S'), host.seq('S'), [
+          { op: 'entry.update', id: setting.id, changes: { outcome: setting.outcome } },
+        ])
+        const entry = texts('next', 0, 1)[0]!
+        host.add('S', [entry])
+        view.receive(host.seq('S'), host.seq('S'), [{ op: 'entry.add', entry }])
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(view.replica().older).not.toBeNull()
+        expect(view.replica().state!.byId.setting).toBeUndefined()
+      })
+
+      it('shows renewed requests from outside the live window and jumps to their new versions', async () => {
+        const host = farHost()
+        const decision: ThreadEntry = {
+          kind: 'decision',
+          id: 'choice',
+          format: 1,
+          version: 1,
+          title: 'Choose',
+          context: '',
+          options: [],
+          compare: 'side',
+          blocking: false,
+          status: 'answered',
+          answer: { kind: 'pick', optionId: 'a', answeredAt: 2 },
+          fallbackMarkdown: 'Choose',
+          after: null,
+          at: 1,
+        }
+        const form: ThreadEntry = {
+          kind: 'genui',
+          id: 'form',
+          format: 1,
+          mode: 'html',
+          title: 'Form',
+          interaction: 'blocking',
+          status: 'submitted',
+          html: '<div>Form</div>',
+          state: {},
+          after: null,
+        }
+        const view = await stream(host, decision, [[4, form]])
+        expect(view.replica().older).toBe(631)
+        const { entryToInboxItem, reconcileWaitingEntries } =
+          await import('@renderer/features/inbox/requests-model')
+        const summary = {
+          id: 'S',
+          projectPath: '/repo',
+          title: 'Session',
+          updatedAt: 2,
+          agentId: 'codex',
+        } as SessionSummary
+        const renewed: ThreadEntry[] = [
+          { ...decision, status: 'waiting', answer: null, version: 2 },
+          { ...form, status: 'waiting', title: 'Again' },
+        ]
+        for (const entry of renewed) {
+          host.set('S', entry)
+          view.receive(host.seq('S'), host.seq('S'), [
+            { op: 'entry.update', id: entry.id, changes: { status: 'waiting' } },
+          ])
+          expect(view.replica().state!.byId[entry.id]).toBeUndefined()
+        }
+        const pending = hostMock('sessions.requests', { sessionId: 'S' })
+        await vi.advanceTimersByTimeAsync(100)
+        const bucket = { entries: (await pending).entries, loaded: true, error: null }
+        const requests = () => reconcileWaitingEntries(bucket, view.replica().state, true)
+        expect(requests().map((e) => entryToInboxItem(e, summary, undefined)?.requestKind)).toEqual(
+          ['decision', 'form'],
+        )
+        await view.run(view.threads.loadForJump('S', { pos: null, entryId: 'choice' }))
+        for (const entry of renewed) expect(view.replica().state!.byId[entry.id]).toEqual(entry)
+        expect(requests()).toEqual(renewed)
+      })
+
+      it('retains running commands and background logs across a trim', async () => {
+        const host = farHost()
+        const view = await stream(host, { ...tool('old', 'completed'), rawInput: 'pwd' }, [
+          [4, { ...tool('job', 'completed'), rawInput: 'build' }],
+          [900, { ...tool('current', 'in_progress'), rawInput: 'watch' }],
+        ])
+        const { collectSessionCommandRuns } =
+          await import('@renderer/features/board/command-runs-model')
+        const runs = () =>
+          collectSessionCommandRuns({
+            sessionId: 'S',
+            thread: view.replica().state,
+            projectPath: '/repo',
+            harness: 'claude-code',
+            backgroundTasks: [
+              {
+                id: 'build',
+                kind: 'shell',
+                title: 'Build',
+                command: 'build',
+                entryId: 'job',
+                status: 'completed',
+                startedAt: 1,
+                endedAt: 2,
+                summary: null,
+                outputReadable: true,
+              },
+              {
+                id: 'live',
+                kind: 'shell',
+                title: 'Watch',
+                command: 'watch',
+                status: 'running',
+                startedAt: 2,
+                endedAt: null,
+                summary: null,
+                outputReadable: true,
+              },
+            ],
+          })
+        expect(view.replica().older).toBe(631)
+        expect(runs().find((r) => r.id === 'old')).toBeUndefined()
+        expect(runs().find((r) => r.id === 'current')?.status).toBe('running')
+        expect(
+          runs()
+            .filter((r) => r.outputReadable)
+            .map((r) => r.taskId)
+            .sort(),
+        ).toEqual(['build', 'live'])
+        await view.readAll('before')
+        expect(runs().find((r) => r.id === 'old')).toMatchObject({ outputReadable: false })
+      })
+
+      it('carries the same lists when a background trim drops a page or a jumped prefix', async () => {
+        const { trimBackgroundReplica } = await import('./thread-trim')
+        const host = farHost()
+        const view = await stream(host, edit, [[4, artifact]])
+        await view.readAll('before')
+        const replica = { ...view.replica(), earlier: undefined }
+        const boundary = { entryId: 'u600', older: 631 }
+        const pages = new Map([['S', [boundary]]])
+        const gap = { from: 551, before: 631, beforeEntryId: 'u600', loading: false, failure: null }
+        for (const current of [replica, { ...replica, gap }]) {
+          const trimmed = trimBackgroundReplica('S', current, 1500, pages, vi.fn())
+          expect(trimmed?.earlier?.paths).toEqual(new Set(['file.ts', '/repo/other.ts']))
+          expect(trimmed?.earlier?.artifacts).toMatchObject([
+            { entryId: 'card', artifactId: 'chart' },
+          ])
+          expect(trimmed?.state?.byId.edit).toBeUndefined()
+        }
+      })
+
+      it('forgets earlier lists on a replacement snapshot', async () => {
+        const host = farHost()
+        const view = await stream(host, edit, [[4, artifact]])
+        expect(view.replica().earlier?.artifacts).toHaveLength(1)
+        host.rewind('S', 'u0')
+        host.add('S', texts('replacement', 0, 2))
+        await view.reconnect()
+        expect(view.order()).toEqual(host.ids('S'))
+        expect(view.replica().earlier).toBeUndefined()
+      })
+
+      async function sessionLists(view: Awaited<ReturnType<typeof stream>>) {
+        const { collectSessionRepoPaths } =
+          await import('@renderer/features/git/pane/session-changes')
+        const { threadArtifacts } = await import('@renderer/features/board/board-model')
+        return () => {
+          const replica = view.replica()
+          return {
+            artifacts: threadArtifacts(replica.state!, replica),
+            paths: collectSessionRepoPaths(replica.state, '/repo', '/repo', replica.earlier),
+          }
+        }
+      }
+
+      it('keeps earlier lists when the last prompt is taken back without reading older pages', async () => {
+        const host = farHost()
+        const view = await stream(host, edit, [[4, artifact]])
+        const lists = await sessionLists(view)
+        const before = lists()
+        expect(before.artifacts).toHaveLength(1)
+        expect(before.paths.size).toBe(2)
+        host.rewind('S', 'u2080')
+        view.receive(host.seq('S'), host.seq('S'), [{ op: 'thread.truncate', id: 'u2080' }])
+        expect(view.order().at(-1)).toBe('end2060')
+        expect(lists()).toEqual(before)
+      })
+
+      it('removes only writes taken back inside a reloaded page', async () => {
+        const host = farHost()
+        const view = await stream(host, edit, [
+          [4, artifact],
+          [582, { ...artifact, id: 'second', artifactId: 'plot' }],
+        ])
+        const lists = await sessionLists(view)
+        await view.run(view.threads.loadOlder('S'))
+        expect(view.order()).toContain('second')
+        expect(view.order()).not.toContain('card')
+        host.rewind('S', 'u580')
+        view.receive(host.seq('S'), host.seq('S'), [{ op: 'thread.truncate', id: 'u580' }])
+        expect(lists().artifacts).toEqual([{ entryId: 'card', artifactId: 'chart' }])
+        expect(lists().paths.size).toBe(2)
+      })
+
+      it.each(['live', 'reconnect'])(
+        'drops an artifact in a gap taken back on %s but keeps earlier writes',
+        async (mode) => {
+          const host = farHost()
+          const view = await stream(host, edit, [
+            [4, artifact],
+            [142, { ...artifact, id: 'second', artifactId: 'plot' }],
+          ])
+          const lists = await sessionLists(view)
+          await view.run(view.threads.loadForJump('S', { pos: null, entryId: 'u20' }))
+          expect(view.replica()).toMatchObject({ older: 20, gap: { from: 80 } })
+          expect(view.order()).not.toContain('second')
+          expect(lists().artifacts).toHaveLength(2)
+
+          if (mode === 'live') {
+            host.rewind('S', 'u60')
+            view.receive(host.seq('S'), host.seq('S'), [{ op: 'thread.truncate', id: 'u60' }])
+          } else {
+            host.disconnect()
+            // The new last page starts at u60, overlapping the page we jumped to.
+            host.rewind('S', 'u120')
+            host.connect()
+            await view.reconnect()
+          }
+          expect(view.replica()).toMatchObject({ older: 20, gap: null })
+          expect(lists().artifacts).toEqual([{ entryId: 'card', artifactId: 'chart' }])
+          expect(lists().paths.size).toBe(2)
+        },
+      )
+
+      it('keeps a write just inside a sparse gap across a reconnect and a tail truncate', async () => {
+        const host = farHost()
+        // The 31 unused positions before entry 300 put this write at 352, not 321.
+        const view = await stream(host, edit, [[321, artifact]])
+        const lists = await sessionLists(view)
+        await view.run(view.threads.loadForJump('S', { pos: null, entryId: 'u260' }))
+        const check = () => {
+          expect(view.replica()).toMatchObject({ older: 260, gap: { from: 351 } })
+          expect(view.order()).not.toContain('card')
+          expect(lists().artifacts).toEqual([{ entryId: 'card', artifactId: 'chart' }])
+        }
+        check()
+        host.disconnect()
+        host.connect()
+        await view.reconnect()
+        check()
+        host.rewind('S', 'u2080')
+        view.receive(host.seq('S'), host.seq('S'), [{ op: 'thread.truncate', id: 'u2080' }])
+        expect(view.order().at(-1)).toBe('end2060')
+        check()
+      })
+
+      it('keeps earlier lists across a reconnect gap', async () => {
+        const host = farHost()
+        const view = await stream(host, edit, [[4, artifact]])
+        const lists = await sessionLists(view)
+        const before = lists()
+        host.disconnect()
+        host.add('S', texts('later', 0, 200))
+        host.connect()
+        await view.reconnect()
+        expect(view.replica().gap).not.toBeNull()
+        expect(lists()).toEqual(before)
+        await view.readAll('after')
+        expect(lists()).toEqual(before)
+      })
+
+      it('drops earlier lists when a reread rejects the kept prefix', async () => {
+        const host = farHost()
+        const view = await stream(host, edit, [[4, artifact]])
+        expect(view.replica().earlier).toBeDefined()
+        host.disconnect()
+        host.rewind('S', 'u0')
+        host.add('S', texts('replacement', 0, 200))
+        host.connect()
+        await view.reconnect()
+        expect(host.asked.some((q) => q.method === 'sessions.entry')).toBe(true)
+        expect(view.order()).toEqual(host.ids('S').slice(-PAGE))
+        expect(view.replica().earlier).toBeUndefined()
+      })
+
+      it.each(['scroll', 'jump'])(
+        'orders writes before the first open page on %s',
+        async (action) => {
+          const host = farHost()
+          const old = texts('old', 0, 160)
+          old[0] = { ...artifact, id: 'original' }
+          old[1] = { ...artifact, id: 'draft', artifactId: 'plot' }
+          host.add('S', old)
+          const view = await stream(host, edit, [
+            [4, { ...artifact, id: 'deleted', action: 'delete', version: null }],
+            [
+              5,
+              {
+                ...artifact,
+                id: 'latest',
+                artifactId: 'plot',
+                action: 'update',
+                title: 'Latest',
+                version: 2,
+              },
+            ],
+          ])
+          const lists = await sessionLists(view)
+          const latest = [{ entryId: 'latest', artifactId: 'plot' }]
+          expect(lists().artifacts).toEqual(latest)
+          if (action === 'jump') {
+            await view.run(view.threads.loadForJump('S', { pos: null, entryId: 'original' }))
+            expect(view.replica().gap).not.toBeNull()
+          } else {
+            await view.readAll('before')
+          }
+          expect(view.order()[0]).toBe('original')
+          expect(lists().artifacts).toEqual(latest)
+        },
+      )
+
+      it('forgets earlier lists on reset', async () => {
+        const host = farHost()
+        const next = await stream(host, edit, [[4, artifact]])
+        expect(next.replica().earlier?.artifacts).toHaveLength(1)
+        next.receive(host.seq('S') + 1, host.seq('S') + 1, [{ op: 'thread.reset' }])
+        expect(next.replica().earlier).toBeUndefined()
+      })
+
+      it('carries files and artifacts through multiple trims, readback and deletion', async () => {
+        const host = farHost()
+        const second = { ...artifact, id: 'second', artifactId: 'plot' }
+        const view = await stream(host, edit, [
+          [4, artifact],
+          [640, { ...edit, id: 'later', content: [], locations: [{ path: 'later.ts' }] }],
+          [642, second],
+        ])
+        expect(view.replica().older).toBe(631)
+        const { collectSessionRepoPaths } =
+          await import('@renderer/features/git/pane/session-changes')
+        const { artifactDetails, threadArtifacts } =
+          await import('@renderer/features/board/board-model')
+        const files = () =>
+          collectSessionRepoPaths(view.replica().state, '/repo', '/repo', view.replica().earlier)
+        const written = () => threadArtifacts(view.replica().state!, view.replica())
+        const check = () => {
+          expect(artifactDetails(view.replica(), 'card')).toMatchObject({
+            title: 'Chart',
+            version: 1,
+          })
+          expect(files()).toEqual(new Set(['file.ts', 'other.ts', 'later.ts']))
+          expect(written()).toEqual([
+            { entryId: 'second', artifactId: 'plot' },
+            { entryId: 'card', artifactId: 'chart' },
+          ])
+        }
+        const append = async (batch: ThreadEntry[]) => {
+          const from = host.seq('S') + 1
+          host.add('S', batch)
+          view.receive(
+            from,
+            host.seq('S'),
+            batch.map((entry) => ({ op: 'entry.add', entry })),
+          )
+          await vi.advanceTimersByTimeAsync(1000)
+        }
+        check()
+        await append(texts('more', 0, 500))
+        expect(view.replica().older).toBe(1131)
+        expect(view.replica().earlier?.artifacts).toHaveLength(2)
+        expect(view.replica().state!.byId.later).toBeUndefined()
+        check()
+        await view.reconnect()
+        check()
+        await view.readAll('before')
+        check()
+        await append(texts('again', 0, 1))
+        check()
+        expect(view.replica().older).toBe(1131)
+        expect(view.replica().earlier?.artifacts).toHaveLength(2)
+        await append([{ ...artifact, id: 'delete', action: 'delete', version: null }])
+        expect(written()).toEqual([{ entryId: 'second', artifactId: 'plot' }])
+        await view.readAll('before')
+        expect(written()).toEqual([{ entryId: 'second', artifactId: 'plot' }])
+        host.rewind('S', 'u20')
+        view.receive(host.seq('S'), host.seq('S'), [{ op: 'thread.truncate', id: 'u20' }])
+        expect(files()).toEqual(new Set(['file.ts', 'other.ts']))
+        expect(written()).toEqual([{ entryId: 'card', artifactId: 'chart' }])
+      })
+    })
 
     it('refreshes undo, artifact versions and missing turn usage across a gap', async () => {
       const host = farHost()
@@ -17982,6 +18560,80 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       },
     )
 
+    it('patches dismissed and restored handoffs across all Bots on the same host and omits handoffIds when empty', async () => {
+      const botsMod = await import('./bots')
+      botsMod.followBotHosts((id) => id === HOST_B)
+      const store = botsMod.useBotsStore.getState()
+      const todayNoon = Date.UTC(2026, 11, 22, 12, 0, 0)
+      const ho: import('@shared/bots').BotHandoffView = {
+        id: 'ho-remote-fail',
+        fromBotId: SHARED_BOT_ID,
+        toBotId: PEER_BOT_ID,
+        fromSessionId: 'main-a',
+        title: 'Build release',
+        chain: [SHARED_BOT_ID, PEER_BOT_ID],
+        status: 'failed',
+        createdAt: todayNoon - 60_000,
+        endedAt: todayNoon - 30_000,
+      }
+      const botA = makeBot({ id: SHARED_BOT_ID, name: 'Assistant', handoffs: [ho] })
+      const botB = makeBot({ id: PEER_BOT_ID, name: 'Ops', handoffs: [ho] })
+      const req = makeRequest({
+        id: 'req-fail-b',
+        botId: SHARED_BOT_ID,
+        status: 'failed',
+        endedAt: todayNoon - 20_000,
+      })
+      store.receiveBotList({ bots: [botA, botB], requests: [req], channels: [] }, HOST_B)
+      const keyA = mockBotKey(HOST_B, SHARED_BOT_ID)
+      const keyB = mockBotKey(HOST_B, PEER_BOT_ID)
+
+      // Request-only call must NOT send handoffIds (older-host compatibility).
+      hostAtMock.mockResolvedValueOnce({ requests: [{ ...req, archivedAt: todayNoon }] })
+      await store.archiveRequests(keyA, [req.id])
+      expect(hostAtMock).toHaveBeenLastCalledWith(HOST_B, 'bots.archiveRequests', {
+        requestIds: [req.id],
+      })
+
+      // Handoff-only call updates both Bots on HOST_B immediately.
+      hostAtMock.mockResolvedValueOnce({
+        requests: [],
+        handoffs: [{ ...ho, fromBotId: keyA, toBotId: keyB, dismissedAt: todayNoon }],
+      })
+      const archived = await store.archiveRequests(keyA, [], [ho.id])
+      expect(hostAtMock).toHaveBeenLastCalledWith(HOST_B, 'bots.archiveRequests', {
+        handoffIds: [ho.id],
+      })
+      expect(archived.handoffs?.[0]).toMatchObject({ id: ho.id, dismissedAt: todayNoon })
+      expect(
+        (botsMod.useBotsStore.getState().byId[keyA]?.handoffs?.[0] as { dismissedAt?: number })
+          ?.dismissedAt,
+      ).toBe(todayNoon)
+      expect(
+        (botsMod.useBotsStore.getState().byId[keyB]?.handoffs?.[0] as { dismissedAt?: number })
+          ?.dismissedAt,
+      ).toBe(todayNoon)
+
+      // Undo restores both Bots on HOST_B immediately.
+      hostAtMock.mockResolvedValueOnce({
+        requests: [{ ...req, archivedAt: null }],
+        handoffs: [{ ...ho, fromBotId: keyA, toBotId: keyB }],
+      })
+      await store.unarchiveRequests(keyA, [req.id], [ho.id])
+      expect(hostAtMock).toHaveBeenLastCalledWith(HOST_B, 'bots.unarchiveRequests', {
+        requestIds: [req.id],
+        handoffIds: [ho.id],
+      })
+      expect(
+        (botsMod.useBotsStore.getState().byId[keyA]?.handoffs?.[0] as { dismissedAt?: number })
+          ?.dismissedAt,
+      ).toBeUndefined()
+      expect(
+        (botsMod.useBotsStore.getState().byId[keyB]?.handoffs?.[0] as { dismissedAt?: number })
+          ?.dismissedAt,
+      ).toBeUndefined()
+    })
+
     it('preserves remote Bot ownership and targetHostId across all 5 work-request actions when local shares the synced botId', async () => {
       const botsMod = await import('./bots')
       botsMod.followBotHosts((id) => id === HOST_A || id === HOST_B)
@@ -18620,7 +19272,13 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         })
         await page.bots().newChat(BOT_KEY)
         page.type('Half a sentence')
-        const start = { agentId: 'codex' as const, model: 'picked', effort: null, mode: null }
+        const start = {
+          agentId: 'codex' as const,
+          model: 'picked',
+          effort: null,
+          serviceTier: null,
+          mode: null,
+        }
         page.bots().setEmptyStart(`${BOT_KEY}:${BLANK.id}`, start)
         const scopeKey = page.draft()
         stashPrompt({
@@ -21195,6 +21853,118 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(useBotCommandsStore.getState().byKey[fallbackKey]).toEqual({
         commands: [],
         loaded: false,
+        loading: false,
+      })
+    })
+
+    it('keeps model A commands without duplicate RPCs on rapid A -> B -> A switches', async () => {
+      const { botCommandsKey, loadBotCommands, useBotCommandsStore } =
+        await import('@renderer/stores/bot-commands')
+
+      const commandsA = [{ name: 'alpha', description: 'Model A command' }]
+      const commandsB = [{ name: 'beta', description: 'Model B command' }]
+
+      for (const order of ['B-then-A', 'A-then-B'] as const) {
+        const botId = `bot-seq-${order}`
+        const key = botCommandsKey(null, botId, 'claude-code')
+        useBotCommandsStore.setState({ byKey: {} })
+        hostAtMock.mockReset()
+
+        const deferredA = Promise.withResolvers<{ commands: typeof commandsA }>()
+        const deferredB = Promise.withResolvers<{ commands: typeof commandsB }>()
+        hostAtMock.mockImplementation((_hostId, method, params) => {
+          if (method !== 'bots.listCommands') return Promise.resolve({})
+          const model = (params as { model?: string }).model
+          if (model === 'model-a') return deferredA.promise
+          if (model === 'model-b') return deferredB.promise
+          return Promise.resolve({ commands: [] })
+        })
+
+        const pA1 = loadBotCommands(null, botId, 'claude-code', 'model-a')
+        const pB = loadBotCommands(null, botId, 'claude-code', 'model-b')
+        const pA2 = loadBotCommands(null, botId, 'claude-code', 'model-a')
+
+        // Deduplicates the in-flight model-a RPC instead of sending a second request.
+        expect(pA2).toBe(pA1)
+        expect(hostAtMock).toHaveBeenCalledTimes(2)
+
+        if (order === 'B-then-A') {
+          deferredB.resolve({ commands: commandsB })
+          await pB
+          expect(useBotCommandsStore.getState().byKey[key]?.loading).toBe(true)
+          deferredA.resolve({ commands: commandsA })
+          await pA2
+        } else {
+          deferredA.resolve({ commands: commandsA })
+          await pA2
+          deferredB.resolve({ commands: commandsB })
+          await pB
+        }
+
+        expect(useBotCommandsStore.getState().byKey[key]).toEqual({
+          commands: commandsA,
+          loaded: true,
+          loading: false,
+        })
+      }
+    })
+
+    it('drops late loadBotPreparedCommands replies after a host epoch reset', async () => {
+      const {
+        botCommandsKey,
+        forgetHostBotCommands,
+        loadBotCommands,
+        loadBotPreparedCommands,
+        useBotCommandsStore,
+      } = await import('@renderer/stores/bot-commands')
+      const { forgetHostCommandRefs } = await import('@renderer/stores/command-refs')
+
+      const REMOTE_HOST = 'c'.repeat(32)
+      const BOT_ID = `kettu-host:${REMOTE_HOST}:bot-epoch`
+      const HASH = 'a'.repeat(64)
+      const key = botCommandsKey(REMOTE_HOST, BOT_ID, 'claude-code')
+      const staleCommands = [{ name: 'stale', description: 'Before reconnect' }]
+      const freshCommands = [{ name: 'fresh', description: 'After reconnect' }]
+
+      useBotCommandsStore.setState({ byKey: {} })
+      forgetHostCommandRefs(REMOTE_HOST)
+      forgetHostBotCommands(REMOTE_HOST)
+      hostAtMock.mockReset()
+
+      const stalePrepared = Promise.withResolvers<{
+        commands: typeof staleCommands
+        hash: string
+      }>()
+      const freshList = Promise.withResolvers<{ commands: typeof freshCommands }>()
+      hostAtMock.mockImplementation((_hostId, method) => {
+        if (method === 'sessions.preparedCommands') return stalePrepared.promise
+        if (method === 'bots.listCommands') return freshList.promise
+        return Promise.resolve({})
+      })
+
+      const preparedRead = loadBotPreparedCommands(
+        REMOTE_HOST,
+        BOT_ID,
+        'claude-code',
+        'prep-old',
+        HASH,
+      )
+
+      // Host disconnects/reconnects (hostEpoch increments and requestSeq clears).
+      forgetHostBotCommands(REMOTE_HOST)
+      // A fresh read starts with seq=1 again, matching the stale call's seq.
+      const freshRead = loadBotCommands(REMOTE_HOST, BOT_ID, 'claude-code', 'model-new')
+
+      stalePrepared.resolve({ commands: staleCommands, hash: HASH })
+      expect(await preparedRead).toBe(false)
+      expect(useBotCommandsStore.getState().byKey[key]?.commands).toEqual([])
+      expect(useBotCommandsStore.getState().byKey[key]?.loading).toBe(true)
+
+      freshList.resolve({ commands: freshCommands })
+      await freshRead
+      expect(useBotCommandsStore.getState().byKey[key]).toEqual({
+        commands: freshCommands,
+        loaded: true,
         loading: false,
       })
     })
@@ -25850,17 +26620,22 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         },
       )
 
-      it('uses only a scoped stop for an acknowledged ID without a capability flag', async () => {
-        const { fleet, request } = await setupBatch('downloadOnly')
+      it('warns without sending a stop when an older host omits remoteCancelByRequest', async () => {
+        const { fleet, request } = await setupBatch()
         fleet.useFleetUpdatesStore.setState({
-          hostInfos: { pc: { ...info, remoteCancelByRequest: undefined } },
+          hostInfos: {
+            pc: { ...info, remoteDownloadOnly: undefined, remoteCancelByRequest: undefined },
+          },
         })
         request.mockResolvedValueOnce(transfer('B', 'stage'))
         await fleet.startFleetUpdateAll()
+        toastMock.mockClear()
         await fleet.cancelFleetBatch()
-        expect(request).toHaveBeenLastCalledWith('pc', 'updates.cancelRequest', {
-          requestId: 'stage',
+        expect(request).toHaveBeenCalledExactlyOnceWith('pc', 'updates.download', undefined)
+        expect(toastMock).toHaveBeenCalledWith(expect.stringContaining('PC'), undefined, {
+          tone: 'warning',
         })
+        expect(fleet.useFleetUpdatesStore.getState().localErrors.pc).toBeUndefined()
       })
 
       it('keeps a replacement package ready when the host rejects a stale stop', async () => {
@@ -25905,25 +26680,26 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         expect(request).toHaveBeenCalledExactlyOnceWith('pc', 'updates.download', undefined)
       })
 
-      it('never falls back to an unscoped stop when the host lacks the new method', async () => {
+      it('warns without sending a delayed stop when the host omits remoteCancelByRequest', async () => {
         const { fleet, request, changed } = await setupBatch()
         fleet.useFleetUpdatesStore.setState({
-          hostInfos: { pc: { ...info, remoteCancelByRequest: undefined } },
+          hostInfos: {
+            pc: { ...info, remoteDownloadOnly: undefined, remoteCancelByRequest: undefined },
+          },
         })
         const pending = Promise.withResolvers<import('@shared/updates').UpdateStatus>()
-        request
-          .mockReturnValueOnce(pending.promise)
-          .mockRejectedValueOnce(new Error('Unknown method'))
+        request.mockReturnValueOnce(pending.promise)
         const start = fleet.startFleetUpdateAll()
         changed(transfer('B', 'own'))
+        toastMock.mockClear()
         await fleet.cancelFleetBatch()
         pending.resolve(transfer('B', 'own'))
         await start
-        expect(request.mock.calls).toEqual([
-          ['pc', 'updates.download', undefined],
-          ['pc', 'updates.cancelRequest', { requestId: 'own' }],
-        ])
-        expect(fleet.useFleetUpdatesStore.getState().localErrors.pc).toBe('Unknown method')
+        expect(request.mock.calls).toEqual([['pc', 'updates.download', undefined]])
+        expect(toastMock).toHaveBeenCalledWith(expect.stringContaining('PC'), undefined, {
+          tone: 'warning',
+        })
+        expect(fleet.useFleetUpdatesStore.getState().localErrors.pc).toBeUndefined()
       })
 
       it('waits for the matching download reply before acting on an early ready event', async () => {
@@ -28280,6 +29056,26 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       return out
     }
 
+    // yuyu: The shallow composer tree stops at StepDraftAttachments. Check the draft
+    // passed to that component and render it so even an empty list is tested for real.
+    function expectStepAttachments(composer: ReactEl, names: string[]) {
+      const lists = collectElements(
+        composer,
+        (el) => typeof el.type === 'function' && el.type.name === 'StepDraftAttachments',
+      )
+      expect(lists).toHaveLength(1)
+      const { type, props } = lists[0]!
+      expect(props.attachments).toMatchObject(names.map((name) => ({ attachment: { name } })))
+      const List = type as (props: Record<string, unknown>) => ReactEl | null
+      const list = mountComponent(() => List(props))
+      try {
+        const chips = collectElements(list.current, (el) => typeof el.props.children === 'string')
+        expect(chips.map((el) => el.props.children)).toEqual(names)
+      } finally {
+        list.unmount()
+      }
+    }
+
     /**
      * Returns the React reconciliation path from root to the first element matching `match`.
      * If every ancestor keeps identical `(type, key, index)` across renders, React preserves the
@@ -29023,8 +29819,10 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         composer.rerender()
 
         // Toggle details on wide and narrow layouts: both text and attachment chip survive.
+        expectStepAttachments(composer.current, ['notes.md'])
         toggleInspector()
         toggleInspector()
+        expectStepAttachments(composer.current, ['notes.md'])
         narrow = true
         page.rerender()
         syncComposer()
@@ -29032,9 +29830,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         toggleInspector()
 
         expect(readTextarea().props.value).toBe('first msg')
-        expect(
-          collectElements(composer.current, (el) => el.props.children === 'notes.md'),
-        ).toHaveLength(1)
+        expectStepAttachments(composer.current, ['notes.md'])
 
         // Start sending to the running step, then type a follow-up while sessions.queue is in flight.
         const sendPromise = (readSendButton().props.onClick as () => Promise<void>)()
@@ -29051,9 +29847,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
 
         // Newer text typed mid-flight and unsubmitted attachments are both preserved.
         expect(readTextarea().props.value).toBe('follow-up while sending')
-        expect(
-          collectElements(composer.current, (el) => el.props.children === 'notes.md'),
-        ).toHaveLength(1)
+        expectStepAttachments(composer.current, ['notes.md'])
       } finally {
         composer.unmount()
         page.unmount()
@@ -29205,6 +29999,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         )
         composer.rerender()
 
+        expectStepAttachments(composer.current, ['spec.md'])
         const retriggerSend1 = (readSendButton().props.onClick as () => Promise<void>)()
         await flushMicrotasks()
         composer.rerender()
@@ -29226,9 +30021,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
 
         // 'second' is preserved while the submitted attachment is cleared.
         expect(readTextarea().props.value).toBe('second')
-        expect(
-          collectElements(composer.current, (el) => el.props.children === 'spec.md'),
-        ).toHaveLength(0)
+        expectStepAttachments(composer.current, [])
 
         // 5. Completed step (`tasks.retriggerStep`): clear -> retype identical text mid-flight preserves draft.
         retriggerDeferred = deferred<TaskView>()
@@ -29393,18 +30186,14 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         await flushMicrotasks()
         composer.rerender()
 
-        expect(
-          collectElements(composer.current, (el) => el.props.children === 'sample.txt'),
-        ).toHaveLength(1)
+        expectStepAttachments(composer.current, ['sample.txt'])
         expect(readSendButton().props.disabled).toBe(false)
 
         // 2. Switch to running local step (step-2, state=working):
         //    step-1's sample.txt must NOT leak, Send stays disabled, and neither click nor Enter
         //    submits an empty sessions.queue payload.
         selectStep('step-2')
-        expect(
-          collectElements(composer.current, (el) => el.props.children === 'sample.txt'),
-        ).toHaveLength(0)
+        expectStepAttachments(composer.current, [])
         expect(readSendButton().props.disabled).toBe(true)
 
         await (readSendButton().props.onClick as () => Promise<void>)()
@@ -29469,6 +30258,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         ])
         // After text clears (keeping step-2's residual attachment), Send immediately disables again.
         expect(readTextarea().props.value).toBe('')
+        expectStepAttachments(composer.current, ['sample.txt'])
         expect(readSendButton().props.disabled).toBe(true)
 
         // 4. Async upload started on step-1 before switching to step-2 lands ONLY on step-1.
@@ -29485,19 +30275,12 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         await uploadPromise
         await flushMicrotasks()
         composer.rerender()
-        expect(
-          collectElements(composer.current, (el) => el.props.children === 'late.txt'),
-        ).toHaveLength(0)
+        expectStepAttachments(composer.current, ['sample.txt'])
         expect(readSendButton().props.disabled).toBe(true)
 
         // 5. Switch back to step-1: its attachments are preserved and can retrigger without text.
         selectStep('step-1')
-        expect(
-          collectElements(composer.current, (el) => el.props.children === 'sample.txt'),
-        ).toHaveLength(1)
-        expect(
-          collectElements(composer.current, (el) => el.props.children === 'late.txt'),
-        ).toHaveLength(1)
+        expectStepAttachments(composer.current, ['sample.txt', 'late.txt'])
         expect(readSendButton().props.disabled).toBe(false)
 
         // If step-1 transitions to running local in the store right before a stale click fires,
@@ -30748,7 +31531,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
   })
 
-  describe('PanoramaView remote routine stop routing (#7149)', () => {
+  describe('Decision compare selection sync (#7103)', () => {
     interface HookEffectSlot {
       deps: readonly unknown[] | undefined
       create: () => void | (() => void)
@@ -31034,1262 +31817,6 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       vi.doUnmock('react-i18next')
     })
 
-    const makeRunningRoutine = (
-      id: string,
-      name: string,
-      runId: string,
-      projectPath: string | null,
-      status: 'starting' | 'running' = 'starting',
-    ): RoutineView => ({
-      id,
-      name,
-      enabled: true,
-      prompt: 'Check status',
-      projectPath,
-      agentId: 'claude-code',
-      options: [],
-      trigger: { kind: 'schedule', schedule: { kind: 'every', minutes: 60, from: 1000 } },
-      scope: { level: 'read', web: false },
-      timeLimitMinutes: 30,
-      keptRunSessions: 10,
-      createdAt: 1000,
-      updatedAt: 2000,
-      checkedThrough: 1500,
-      state: 'on',
-      nextRunAt: null,
-      pause: null,
-      activeRun: {
-        id: runId,
-        routineId: id,
-        trigger: 'manual',
-        scheduledFor: null,
-        count: 1,
-        status,
-        reason: null,
-        sessionId: null,
-        startedAt: 2000,
-        endedAt: null,
-        workingMs: 0,
-        stopReason: null,
-        error: null,
-        output: null,
-        usage: null,
-        changedFiles: [],
-        seen: false,
-      },
-      lastRun: null,
-      unseen: { failed: 0, ended: 0 },
-      runs: 1,
-      sessions: 0,
-    })
-
-    it('routes routine stop requests from PanoramaView to the routine owning host and matches cancelRun', async () => {
-      installReactHarnessMocks()
-      Object.assign(window, {
-        setInterval: globalThis.setInterval.bind(globalThis),
-        clearInterval: globalThis.clearInterval.bind(globalThis),
-      })
-
-      const { onHost } = await import('@renderer/lib/host-paths')
-      const hostsMod = await import('./hosts')
-      const routinesMod = await import('./routines')
-      const { usePanoramaLiveJobs } = await import('@renderer/features/overview/use-overview')
-      const { PanoramaView } = await import('@renderer/features/overview/panorama-view')
-
-      const remoteHostId = 'b'.repeat(32)
-      const remoteProjId = mockBotKey(remoteHostId, 'r-remote-proj')
-      const remoteScratchId = mockBotKey(remoteHostId, 'r-remote-scratch')
-      hostsMod.useHostsStore.setState({
-        status: {
-          self: {
-            id: 'self',
-            deviceId: 'dev-self',
-            name: 'MacBook',
-            platform: 'darwin',
-            version: '0.1.88',
-          },
-          hosts: [
-            {
-              id: remoteHostId,
-              name: 'Linux Worker',
-              platform: 'linux',
-              version: '0.1.88',
-              features: [],
-              connection: { state: 'online', relay: 'self' },
-            },
-          ],
-        } as never,
-      })
-
-      hostMock.mockResolvedValue(undefined)
-      hostAtMock.mockImplementation(async (_hostId: string | null, method: string) => {
-        if (method === 'host.load.watch') {
-          return {
-            load: {
-              at: Date.now(),
-              cpu: { percent: 12 },
-              memory: { used: 100, total: 1000 },
-            },
-          }
-        }
-        if (method === 'artifacts.list' || method === 'artifacts.hidden') return []
-        return undefined
-      })
-
-      const remoteRoutine = makeRunningRoutine(
-        remoteProjId,
-        'Remote Nightly Check',
-        'run-remote-starting',
-        onHost(remoteHostId, '/work/remote-repo'),
-        'starting',
-      )
-      const remoteScratchRoutine = makeRunningRoutine(
-        remoteScratchId,
-        'Remote Scratch Job',
-        'run-remote-scratch',
-        null,
-        'running',
-      )
-      const localRoutine = makeRunningRoutine(
-        'r-local-proj',
-        'Local Health Check',
-        'run-local-running',
-        '/work/local-repo',
-        'running',
-      )
-
-      routinesMod.useRoutinesStore.getState().receive(remoteRoutine, remoteHostId)
-      routinesMod.useRoutinesStore.getState().receive(remoteScratchRoutine, remoteHostId)
-      routinesMod.useRoutinesStore.getState().receive(localRoutine, null)
-
-      const jobsHook = mountComponent(() => usePanoramaLiveJobs(null))
-      const liveJobs = jobsHook.current
-      const jobByRoutine = new Map(liveJobs.map((j) => [j.targetId, j]))
-      expect(jobByRoutine.get(remoteProjId)).toMatchObject({
-        kind: 'routine',
-        targetId: remoteProjId,
-        runId: 'run-remote-starting',
-        hostId: remoteHostId,
-        canStop: true,
-      })
-      expect(jobByRoutine.get(remoteScratchId)).toMatchObject({
-        kind: 'routine',
-        targetId: remoteScratchId,
-        runId: 'run-remote-scratch',
-        hostId: remoteHostId,
-        canStop: true,
-      })
-      expect(jobByRoutine.get('r-local-proj')).toMatchObject({
-        kind: 'routine',
-        targetId: 'r-local-proj',
-        runId: 'run-local-running',
-        hostId: null,
-        canStop: true,
-      })
-
-      const view = mountComponent(() =>
-        PanoramaView({
-          hostFilter: null,
-          loading: false,
-          reviewCounts: { blocking: 0, delivery: 0, failure: 0, total: 0 },
-          liveJobs,
-          onGoToReview: () => {},
-        }),
-      )
-
-      const findStopButtonFor = (jobId: string): ReactEl => {
-        const rows = collectElements(
-          view.current,
-          (el) => el.props.place === 'live' && el.key === jobId,
-        )
-        expect(rows).toHaveLength(1)
-        const buttons = collectElements(
-          rows[0]!,
-          (el) => el.props.children === 'workbench.panorama.live.stop',
-        )
-        expect(buttons).toHaveLength(1)
-        return buttons[0]!
-      }
-
-      try {
-        hostMock.mockClear()
-        hostAtMock.mockClear()
-
-        // 1. Stopping a remote project routine routes routines.cancelRun to remoteHostId.
-        const remoteStopBtn = findStopButtonFor(jobByRoutine.get(remoteProjId)!.id)
-        ;(remoteStopBtn.props.onClick as () => void)()
-        await flushMicrotasks()
-
-        const cancelCallsAfterRemote = hostAtMock.mock.calls.filter(
-          (call) => call[1] === 'routines.cancelRun',
-        )
-        expect(cancelCallsAfterRemote).toEqual([
-          [remoteHostId, 'routines.cancelRun', { runId: 'run-remote-starting' }],
-        ])
-        expect(hostMock.mock.calls.filter((call) => call[0] === 'routines.cancelRun')).toHaveLength(
-          0,
-        )
-
-        // 2. Stopping a remote scratch routine (projectPath: null) also routes to remoteHostId.
-        hostAtMock.mockClear()
-        const remoteScratchStopBtn = findStopButtonFor(jobByRoutine.get(remoteScratchId)!.id)
-        ;(remoteScratchStopBtn.props.onClick as () => void)()
-        await flushMicrotasks()
-
-        expect(hostAtMock.mock.calls.filter((call) => call[1] === 'routines.cancelRun')).toEqual([
-          [remoteHostId, 'routines.cancelRun', { runId: 'run-remote-scratch' }],
-        ])
-
-        // 3. Stopping a local routine routes routines.cancelRun to null (this computer).
-        hostAtMock.mockClear()
-        const localStopBtn = findStopButtonFor(jobByRoutine.get('r-local-proj')!.id)
-        ;(localStopBtn.props.onClick as () => void)()
-        await flushMicrotasks()
-
-        expect(hostAtMock.mock.calls.filter((call) => call[1] === 'routines.cancelRun')).toEqual([
-          [null, 'routines.cancelRun', { runId: 'run-local-running' }],
-        ])
-
-        // 4. Matches RoutinePage's store entry point for the same remote run.
-        hostAtMock.mockClear()
-        await routinesMod.useRoutinesStore
-          .getState()
-          .cancelRun(remoteRoutine.id, remoteRoutine.activeRun!.id)
-        expect(hostAtMock.mock.calls.filter((call) => call[1] === 'routines.cancelRun')).toEqual([
-          [remoteHostId, 'routines.cancelRun', { runId: 'run-remote-starting' }],
-        ])
-
-        // 5. Remote cancel failures surface via toast and release busy state for retry.
-        hostAtMock.mockImplementationOnce(async (_hostId: string | null, method: string) => {
-          if (method === 'routines.cancelRun') throw new Error('Remote host busy')
-          return undefined
-        })
-        toastMock.mockClear()
-        hostAtMock.mockClear()
-        ;(findStopButtonFor(jobByRoutine.get(remoteProjId)!.id).props.onClick as () => void)()
-        await flushMicrotasks()
-
-        expect(toastMock).toHaveBeenCalledWith('Remote host busy')
-        expect(hostAtMock.mock.calls.filter((call) => call[1] === 'routines.cancelRun')).toEqual([
-          [remoteHostId, 'routines.cancelRun', { runId: 'run-remote-starting' }],
-        ])
-
-        hostAtMock.mockClear()
-        ;(findStopButtonFor(jobByRoutine.get(remoteProjId)!.id).props.onClick as () => void)()
-        await flushMicrotasks()
-
-        expect(hostAtMock.mock.calls.filter((call) => call[1] === 'routines.cancelRun')).toEqual([
-          [remoteHostId, 'routines.cancelRun', { runId: 'run-remote-starting' }],
-        ])
-      } finally {
-        view.unmount()
-        jobsHook.unmount()
-      }
-    })
-
-    it('tracks live job and upcoming routine actions independently per row in PanoramaView (#7151)', async () => {
-      installReactHarnessMocks()
-      Object.assign(window, {
-        setInterval: globalThis.setInterval.bind(globalThis),
-        clearInterval: globalThis.clearInterval.bind(globalThis),
-      })
-
-      const routinesMod = await import('./routines')
-      const { PanoramaView } = await import('@renderer/features/overview/panorama-view')
-
-      const now = Date.now()
-      const makeIdleRoutine = (id: string, name: string, nextRunAt: number): RoutineView => ({
-        id,
-        name,
-        enabled: true,
-        prompt: 'Run check',
-        projectPath: '/work/repo',
-        agentId: 'claude-code',
-        options: [],
-        trigger: { kind: 'schedule', schedule: { kind: 'every', minutes: 60, from: 1000 } },
-        scope: { level: 'read', web: false },
-        timeLimitMinutes: 30,
-        keptRunSessions: 10,
-        createdAt: 1000,
-        updatedAt: 2000,
-        checkedThrough: 1500,
-        state: 'on',
-        nextRunAt,
-        pause: null,
-        activeRun: null,
-        lastRun: null,
-        unseen: { failed: 0, ended: 0 },
-        runs: 0,
-        sessions: 0,
-      })
-
-      routinesMod.useRoutinesStore
-        .getState()
-        .receive(makeIdleRoutine('rt-idle-1', 'Nightly Lint', now + 10 * 60_000), null)
-      routinesMod.useRoutinesStore
-        .getState()
-        .receive(makeIdleRoutine('rt-idle-2', 'Weekly Audit', now + 20 * 60_000), null)
-
-      const cancelJob1 = deferred<void>()
-      const cancelJob2 = deferred<void>()
-      const resumeJob3 = deferred<void>()
-      const runNow1 = deferred<RoutineView['activeRun']>()
-      const runNow2 = deferred<RoutineView['activeRun']>()
-
-      hostMock.mockImplementation((method: string, params?: unknown) => {
-        if (method === 'sessions.cancel') {
-          const sid = (params as { sessionId?: string })?.sessionId
-          if (sid === 'sess-live-1') return cancelJob1.promise
-          if (sid === 'sess-live-2') return cancelJob2.promise
-        }
-        if (method === 'sessions.resumeInterrupted') {
-          const sid = (params as { sessionId?: string })?.sessionId
-          if (sid === 'sess-paused-3') return resumeJob3.promise
-        }
-        if (method === 'routines.runNow') {
-          const rid = (params as { routineId?: string })?.routineId
-          if (rid === 'rt-idle-1') return runNow1.promise
-          if (rid === 'rt-idle-2') return runNow2.promise
-        }
-        return Promise.resolve(undefined)
-      })
-      hostAtMock.mockImplementation(async (_hostId: string | null, method: string) => {
-        if (method === 'host.load.watch') {
-          return {
-            load: {
-              at: Date.now(),
-              cpu: { percent: 15 },
-              memory: { used: 100, total: 1000 },
-            },
-          }
-        }
-        if (method === 'artifacts.list' || method === 'artifacts.hidden') return []
-        return undefined
-      })
-
-      const liveJobs: import('@renderer/features/overview/use-overview').PanoramaLiveJob[] = [
-        {
-          id: 'session:sess-live-1',
-          kind: 'session',
-          targetId: 'sess-live-1',
-          sessionId: 'sess-live-1',
-          runId: null,
-          botId: null,
-          agentId: 'claude-code',
-          agentHostId: null,
-          taskId: null,
-          projectPath: '/work/repo',
-          projectLabel: 'repo',
-          hostId: null,
-          title: 'First live job',
-          stepBadge: 'Session',
-          shimmer: 'Working',
-          startedAt: now - 5_000,
-          state: 'running',
-          canStop: true,
-          canCancel: false,
-          canResume: false,
-        },
-        {
-          id: 'session:sess-live-2',
-          kind: 'session',
-          targetId: 'sess-live-2',
-          sessionId: 'sess-live-2',
-          runId: null,
-          botId: null,
-          agentId: 'claude-code',
-          agentHostId: null,
-          taskId: null,
-          projectPath: '/work/repo',
-          projectLabel: 'repo',
-          hostId: null,
-          title: 'Second live job',
-          stepBadge: 'Session',
-          shimmer: 'Working',
-          startedAt: now - 4_000,
-          state: 'running',
-          canStop: true,
-          canCancel: false,
-          canResume: false,
-        },
-        {
-          id: 'session:sess-paused-3',
-          kind: 'session',
-          targetId: 'sess-paused-3',
-          sessionId: 'sess-paused-3',
-          runId: null,
-          botId: null,
-          agentId: 'claude-code',
-          agentHostId: null,
-          taskId: null,
-          projectPath: '/work/repo',
-          projectLabel: 'repo',
-          hostId: null,
-          title: 'Paused live job',
-          stepBadge: 'Session',
-          shimmer: 'Paused',
-          startedAt: now - 3_000,
-          state: 'paused',
-          canStop: false,
-          canCancel: false,
-          canResume: true,
-        },
-      ]
-
-      const view = mountComponent(() =>
-        PanoramaView({
-          hostFilter: null,
-          loading: false,
-          reviewCounts: { blocking: 0, delivery: 0, failure: 0, total: 0 },
-          liveJobs,
-          onGoToReview: () => {},
-        }),
-      )
-
-      const findLiveActionButton = (jobId: string, label: string): ReactEl => {
-        const rows = collectElements(
-          view.current,
-          (el) => el.props.place === 'live' && el.key === jobId,
-        )
-        expect(rows).toHaveLength(1)
-        const buttons = collectElements(rows[0]!, (el) => el.props.children === label)
-        expect(buttons).toHaveLength(1)
-        return buttons[0]!
-      }
-
-      const findRunNowButton = (routineId: string): ReactEl => {
-        const rows = collectElements(
-          view.current,
-          (el) => el.props.place === 'routines' && el.key === routineId,
-        )
-        expect(rows).toHaveLength(1)
-        const buttons = collectElements(
-          rows[0]!,
-          (el) => el.props.children === 'workbench.panorama.routines.runNow',
-        )
-        expect(buttons).toHaveLength(1)
-        return buttons[0]!
-      }
-
-      try {
-        hostMock.mockClear()
-        toastMock.mockClear()
-
-        // 1. Clicking Stop on live job 1 disables only job 1; job 2 and job 3 remain enabled.
-        const stop1 = findLiveActionButton('session:sess-live-1', 'workbench.panorama.live.stop')
-        ;(stop1.props.onClick as () => void)()
-
-        expect(
-          findLiveActionButton('session:sess-live-1', 'workbench.panorama.live.stop').props
-            .disabled,
-        ).toBe(true)
-        expect(
-          findLiveActionButton('session:sess-live-2', 'workbench.panorama.live.stop').props
-            .disabled,
-        ).toBe(false)
-        expect(
-          findLiveActionButton('session:sess-paused-3', 'workbench.panorama.live.resume').props
-            .disabled,
-        ).toBe(false)
-
-        // Duplicate click on in-flight job 1 is ignored.
-        ;(
-          findLiveActionButton('session:sess-live-1', 'workbench.panorama.live.stop').props
-            .onClick as () => void
-        )()
-        expect(hostMock.mock.calls.filter((call) => call[0] === 'sessions.cancel')).toHaveLength(1)
-
-        // 2. While job 1 is still pending, clicking Stop on job 2 and Resume on job 3 both dispatch immediately.
-        ;(
-          findLiveActionButton('session:sess-live-2', 'workbench.panorama.live.stop').props
-            .onClick as () => void
-        )()
-        ;(
-          findLiveActionButton('session:sess-paused-3', 'workbench.panorama.live.resume').props
-            .onClick as () => void
-        )()
-
-        expect(hostMock.mock.calls.filter((call) => call[0] === 'sessions.cancel')).toEqual([
-          ['sessions.cancel', { sessionId: 'sess-live-1' }],
-          ['sessions.cancel', { sessionId: 'sess-live-2' }],
-        ])
-        expect(
-          hostMock.mock.calls.filter((call) => call[0] === 'sessions.resumeInterrupted'),
-        ).toEqual([['sessions.resumeInterrupted', { sessionId: 'sess-paused-3' }]])
-        expect(
-          findLiveActionButton('session:sess-live-2', 'workbench.panorama.live.stop').props
-            .disabled,
-        ).toBe(true)
-        expect(
-          findLiveActionButton('session:sess-paused-3', 'workbench.panorama.live.resume').props
-            .disabled,
-        ).toBe(true)
-
-        // 3. Out-of-order completion: resolving job 2 only clears job 2's busy state.
-        cancelJob2.resolve(undefined)
-        await flushMicrotasks()
-        expect(
-          findLiveActionButton('session:sess-live-2', 'workbench.panorama.live.stop').props
-            .disabled,
-        ).toBe(false)
-        expect(
-          findLiveActionButton('session:sess-live-1', 'workbench.panorama.live.stop').props
-            .disabled,
-        ).toBe(true)
-        expect(
-          findLiveActionButton('session:sess-paused-3', 'workbench.panorama.live.resume').props
-            .disabled,
-        ).toBe(true)
-
-        // 4. Rejecting job 1 surfaces toast and clears only job 1; job 3 stays busy until settled.
-        cancelJob1.reject(new Error('Cancel timed out'))
-        await flushMicrotasks()
-        expect(toastMock).toHaveBeenCalledWith('Cancel timed out')
-        expect(
-          findLiveActionButton('session:sess-live-1', 'workbench.panorama.live.stop').props
-            .disabled,
-        ).toBe(false)
-        expect(
-          findLiveActionButton('session:sess-paused-3', 'workbench.panorama.live.resume').props
-            .disabled,
-        ).toBe(true)
-
-        resumeJob3.resolve(undefined)
-        await flushMicrotasks()
-        expect(
-          findLiveActionButton('session:sess-paused-3', 'workbench.panorama.live.resume').props
-            .disabled,
-        ).toBe(false)
-
-        // 5. Upcoming routines: clicking "Run now" on routine 1 leaves routine 2 clickable and dispatches both.
-        hostMock.mockClear()
-        toastMock.mockClear()
-
-        ;(findRunNowButton('rt-idle-1').props.onClick as () => void)()
-        expect(findRunNowButton('rt-idle-1').props.disabled).toBe(true)
-        expect(findRunNowButton('rt-idle-2').props.disabled).toBe(false)
-
-        // Duplicate click on pending routine 1 does not send a second request.
-        ;(findRunNowButton('rt-idle-1').props.onClick as () => void)()
-        expect(hostMock.mock.calls.filter((call) => call[0] === 'routines.runNow')).toEqual([
-          ['routines.runNow', { routineId: 'rt-idle-1' }],
-        ])
-
-        // While routine 1 is still pending, clicking "Run now" on routine 2 dispatches immediately.
-        ;(findRunNowButton('rt-idle-2').props.onClick as () => void)()
-        expect(hostMock.mock.calls.filter((call) => call[0] === 'routines.runNow')).toEqual([
-          ['routines.runNow', { routineId: 'rt-idle-1' }],
-          ['routines.runNow', { routineId: 'rt-idle-2' }],
-        ])
-        expect(findRunNowButton('rt-idle-1').props.disabled).toBe(true)
-        expect(findRunNowButton('rt-idle-2').props.disabled).toBe(true)
-
-        // Out-of-order rejection on routine 2 releases only routine 2; routine 1 stays disabled.
-        runNow2.reject(new Error('Routine host offline'))
-        await flushMicrotasks()
-        expect(toastMock).toHaveBeenCalledWith('Routine host offline')
-        expect(findRunNowButton('rt-idle-2').props.disabled).toBe(false)
-        expect(findRunNowButton('rt-idle-1').props.disabled).toBe(true)
-
-        // Resolving routine 1 updates its activeRun (so it remains disabled as running) and toasts.
-        runNow1.resolve({
-          id: 'run-started-1',
-          routineId: 'rt-idle-1',
-          trigger: 'manual',
-          scheduledFor: null,
-          count: 1,
-          status: 'starting',
-          reason: null,
-          sessionId: null,
-          startedAt: now,
-          endedAt: null,
-          workingMs: 0,
-          stopReason: null,
-          error: null,
-          output: null,
-          usage: null,
-          changedFiles: [],
-          seen: false,
-        })
-        await flushMicrotasks()
-        expect(toastMock).toHaveBeenCalledWith(
-          'workbench.panorama.routines.startedToast:{"name":"Nightly Lint"}',
-        )
-        expect(findRunNowButton('rt-idle-1').props.disabled).toBe(true)
-        expect(findRunNowButton('rt-idle-2').props.disabled).toBe(false)
-      } finally {
-        view.unmount()
-      }
-    })
-
-    it('renders destructive Cancel with confirmation dialog for Panorama workflows and auto-dismisses stale dialogs (#6463)', async () => {
-      installReactHarnessMocks()
-      Object.assign(window, {
-        setInterval: globalThis.setInterval.bind(globalThis),
-        clearInterval: globalThis.clearInterval.bind(globalThis),
-      })
-
-      const tasksMod = await import('./tasks')
-      const { usePanoramaLiveJobs } = await import('@renderer/features/overview/use-overview')
-      const { PanoramaView } = await import('@renderer/features/overview/panorama-view')
-      const { CancelTaskDialog } = await import('@renderer/features/tasks/cancel-task-dialog')
-      const alertDialogMod = await import('@renderer/components/ui/alert-dialog')
-
-      const makeWorkflowTaskView = (
-        id: string,
-        title: string,
-        overrides: Partial<TaskView> = {},
-      ): TaskView => ({
-        id,
-        projectPath: '/work/repo',
-        title,
-        workflowId: 'wf-ship',
-        workflowName: 'Ship Fix',
-        status: 'running',
-        end: null,
-        steps: [
-          {
-            id: 'step-1',
-            name: 'Implement',
-            state: 'running',
-            rounds: 1,
-            agentId: 'claude-code',
-            sessionId: `sess-${id}`,
-            startedAt: 1_000,
-            endedAt: null,
-          },
-        ],
-        at: 0,
-        needsYou: false,
-        error: false,
-        running: true,
-        branch: null,
-        worktreePath: null,
-        agents: ['claude-code'],
-        pinnedAt: null,
-        archivedAt: null,
-        unread: false,
-        createdAt: 1_000,
-        updatedAt: 2_000,
-        text: title,
-        workflow: {
-          format: 2,
-          name: 'Ship Fix',
-          description: 'Test workflow',
-          locales: {},
-          sendBackLimit: 2,
-          steps: [
-            {
-              id: 'step-1',
-              name: 'Implement',
-              prompt: 'Implement the fix',
-              by: 'agent',
-              handIn: 'note',
-              outcomes: [],
-              youReview: false,
-              hint: null,
-              reviewOf: [],
-              tools: { mcp: [], skills: [] },
-            },
-          ],
-        },
-        workflowHash: 'hash-wf',
-        pins: {},
-        notes: [],
-        rounds: [],
-        waiting: [],
-        arrows: [],
-        needs: [],
-        from: null,
-        ...overrides,
-      })
-
-      const wfRunning1 = makeWorkflowTaskView('wf-1', 'Ship Auth Fix', { branch: 'fix/auth' })
-      const wfRunning2 = makeWorkflowTaskView('wf-2', 'Refactor Router')
-      const wfNeedsYou = makeWorkflowTaskView('wf-wait', 'Review Design', {
-        needsYou: true,
-        steps: [
-          {
-            id: 'step-1',
-            name: 'Review',
-            state: 'needs_you',
-            rounds: 1,
-            agentId: 'claude-code',
-            sessionId: 'sess-wf-wait',
-            startedAt: 1_000,
-            endedAt: null,
-          },
-        ],
-      })
-      const wfErrored = makeWorkflowTaskView('wf-err', 'Run Migration', {
-        error: true,
-        steps: [
-          {
-            id: 'step-1',
-            name: 'Migrate',
-            state: 'error',
-            rounds: 1,
-            agentId: 'claude-code',
-            sessionId: 'sess-wf-err',
-            startedAt: 1_000,
-            endedAt: null,
-          },
-        ],
-      })
-
-      tasksMod.useTasksStore.getState().receive(wfRunning1, null)
-      tasksMod.useTasksStore.getState().receive(wfRunning2, null)
-      tasksMod.useTasksStore.getState().receive(wfNeedsYou, null)
-      tasksMod.useTasksStore.getState().receive(wfErrored, null)
-
-      const cancelWf1 = deferred<TaskView>()
-      const cancelWf2 = deferred<TaskView>()
-      hostMock.mockImplementation((method: string, params?: unknown) => {
-        if (method === 'tasks.cancel') {
-          const taskId = (params as { taskId?: string })?.taskId
-          if (taskId === 'wf-1') return cancelWf1.promise
-          if (taskId === 'wf-2') return cancelWf2.promise
-        }
-        return Promise.resolve(undefined)
-      })
-      hostAtMock.mockImplementation(async (_hostId: string | null, method: string) => {
-        if (method === 'host.load.watch') {
-          return {
-            load: {
-              at: Date.now(),
-              cpu: { percent: 10 },
-              memory: { used: 100, total: 1000 },
-            },
-          }
-        }
-        if (method === 'artifacts.list' || method === 'artifacts.hidden') return []
-        return undefined
-      })
-
-      const mounted = mountComponent(() => {
-        const liveJobs = usePanoramaLiveJobs(null)
-        return {
-          liveJobs,
-          tree: PanoramaView({
-            hostFilter: null,
-            loading: false,
-            reviewCounts: { blocking: 0, delivery: 0, failure: 0, total: 0 },
-            liveJobs,
-            onGoToReview: () => {},
-          }),
-        }
-      })
-
-      const findWorkflowRow = (taskId: string): ReactEl => {
-        const rows = collectElements(
-          mounted.current.tree,
-          (el) => el.props.place === 'live' && el.key === `task:${taskId}`,
-        )
-        expect(rows).toHaveLength(1)
-        return rows[0]!
-      }
-
-      const findCancelDialog = (): ReactEl | null => {
-        const dialogs = collectElements(mounted.current.tree, (el) => el.type === CancelTaskDialog)
-        expect(dialogs.length).toBeLessThanOrEqual(1)
-        return dialogs[0] ?? null
-      }
-
-      try {
-        hostMock.mockClear()
-        toastMock.mockClear()
-
-        // 1. usePanoramaLiveJobs exposes canCancel only on running workflows and never canPause.
-        const byTask = new Map(mounted.current.liveJobs.map((j) => [j.targetId, j]))
-        expect(byTask.get('wf-1')).toMatchObject({
-          kind: 'workflow',
-          state: 'running',
-          canStop: false,
-          canCancel: true,
-          canResume: false,
-        })
-        expect('canPause' in byTask.get('wf-1')!).toBe(false)
-        expect(byTask.get('wf-wait')).toMatchObject({
-          kind: 'workflow',
-          state: 'needs-you',
-          canStop: false,
-          canCancel: false,
-          canResume: false,
-        })
-        expect(byTask.get('wf-err')).toMatchObject({
-          kind: 'workflow',
-          state: 'paused',
-          canStop: false,
-          canCancel: false,
-          canResume: false,
-        })
-
-        // 2. Running workflow renders destructive-tint Cancel with aria-label and never Pause/Stop.
-        const wf1Row = findWorkflowRow('wf-1')
-        const wf1CancelBtns = collectElements(
-          wf1Row,
-          (el) => el.props.children === 'workbench.panorama.live.cancel',
-        )
-        expect(wf1CancelBtns).toHaveLength(1)
-        expect(wf1CancelBtns[0]!.props.variant).toBe('destructive-tint')
-        expect(wf1CancelBtns[0]!.props['aria-label']).toBe(
-          'workbench.panorama.live.cancelWorkflowAria:{"name":"Ship Auth Fix"}',
-        )
-        expect(
-          collectElements(
-            wf1Row,
-            (el) =>
-              el.props.children === 'workbench.panorama.live.pause' ||
-              el.props.children === 'workbench.panorama.live.stop',
-          ),
-        ).toHaveLength(0)
-
-        // Needs-you and errored workflows render neither Cancel nor Pause.
-        for (const nonRunningId of ['wf-wait', 'wf-err']) {
-          const row = findWorkflowRow(nonRunningId)
-          expect(
-            collectElements(
-              row,
-              (el) =>
-                el.props.children === 'workbench.panorama.live.cancel' ||
-                el.props.children === 'workbench.panorama.live.pause' ||
-                el.props.children === 'workbench.panorama.live.stop',
-            ),
-          ).toHaveLength(0)
-        }
-
-        // 3. Clicking Cancel opens CancelTaskDialog without invoking tasks.cancel immediately.
-        ;(wf1CancelBtns[0]!.props.onClick as () => void)()
-        expect(hostMock.mock.calls.filter((call) => call[0] === 'tasks.cancel')).toHaveLength(0)
-
-        const openedDialog = findCancelDialog()
-        expect(openedDialog).not.toBeNull()
-        expect(openedDialog!.props.open).toBe(true)
-        expect((openedDialog!.props.task as TaskView).id).toBe('wf-1')
-
-        // 4. Inspect rendered CancelTaskDialog: branch copy, dismiss button, destructive confirm.
-        const dialogMount = mountComponent(() =>
-          CancelTaskDialog(openedDialog!.props as Parameters<typeof CancelTaskDialog>[0]),
-        )
-        try {
-          const desc = collectElements(
-            dialogMount.current,
-            (el) => el.type === alertDialogMod.AlertDialogDescription,
-          )
-          expect(desc[0]?.props.children).toBe('menu.cancelBodyBranch')
-
-          const dismissBtns = collectElements(
-            dialogMount.current,
-            (el) => el.type === alertDialogMod.AlertDialogCancel,
-          )
-          expect(dismissBtns).toHaveLength(1)
-
-          const confirmBtns = collectElements(
-            dialogMount.current,
-            (el) => el.type === alertDialogMod.AlertDialogAction,
-          )
-          expect(confirmBtns).toHaveLength(1)
-          expect(confirmBtns[0]!.props.variant).toBe('destructive')
-
-          // Dismissing closes the dialog without cancelling the workflow.
-          ;(openedDialog!.props.onOpenChange as (open: boolean) => void)(false)
-          expect(findCancelDialog()).toBeNull()
-          expect(hostMock.mock.calls.filter((call) => call[0] === 'tasks.cancel')).toHaveLength(0)
-        } finally {
-          dialogMount.unmount()
-        }
-
-        // 5. Re-open for wf-1 and confirm; only wf-1 becomes busy while wf-2 stays actionable.
-        const wf1BtnAgain = collectElements(
-          findWorkflowRow('wf-1'),
-          (el) => el.props.children === 'workbench.panorama.live.cancel',
-        )[0]!
-        ;(wf1BtnAgain.props.onClick as () => void)()
-        const confirmDialog1 = findCancelDialog()
-        expect(confirmDialog1).not.toBeNull()
-
-        const dialogMount1 = mountComponent(() =>
-          CancelTaskDialog(confirmDialog1!.props as Parameters<typeof CancelTaskDialog>[0]),
-        )
-        try {
-          const confirmBtn1 = collectElements(
-            dialogMount1.current,
-            (el) => el.type === alertDialogMod.AlertDialogAction,
-          )[0]!
-          ;(confirmBtn1.props.onClick as () => void)()
-        } finally {
-          dialogMount1.unmount()
-        }
-
-        expect(findCancelDialog()).toBeNull()
-        expect(hostMock.mock.calls.filter((call) => call[0] === 'tasks.cancel')).toEqual([
-          ['tasks.cancel', { taskId: 'wf-1' }],
-        ])
-        expect(
-          collectElements(
-            findWorkflowRow('wf-1'),
-            (el) => el.props.children === 'workbench.panorama.live.cancel',
-          )[0]!.props.disabled,
-        ).toBe(true)
-        expect(
-          collectElements(
-            findWorkflowRow('wf-2'),
-            (el) => el.props.children === 'workbench.panorama.live.cancel',
-          )[0]!.props.disabled,
-        ).toBe(false)
-
-        // Clicking busy wf-1 again does not reopen dialog or dispatch a duplicate tasks.cancel.
-        ;(
-          collectElements(
-            findWorkflowRow('wf-1'),
-            (el) => el.props.children === 'workbench.panorama.live.cancel',
-          )[0]!.props.onClick as () => void
-        )()
-        expect(findCancelDialog()).toBeNull()
-        expect(hostMock.mock.calls.filter((call) => call[0] === 'tasks.cancel')).toHaveLength(1)
-
-        // 6. While wf-1 is in flight, wf-2 opens its own confirmation dialog (non-branch copy).
-        const wf2Btn = collectElements(
-          findWorkflowRow('wf-2'),
-          (el) => el.props.children === 'workbench.panorama.live.cancel',
-        )[0]!
-        ;(wf2Btn.props.onClick as () => void)()
-        const confirmDialog2 = findCancelDialog()
-        expect((confirmDialog2?.props.task as TaskView | undefined)?.id).toBe('wf-2')
-
-        // Stale dialog auto-dismissal: transitioning wf-2 to needs-you dismisses the dialog.
-        tasksMod.useTasksStore.getState().receive(
-          {
-            ...wfRunning2,
-            needsYou: true,
-            updatedAt: 3_000,
-          },
-          null,
-        )
-        expect(findCancelDialog()).toBeNull()
-
-        // Even when wf-2 returns to running, the dismissed stale dialog does NOT reopen.
-        tasksMod.useTasksStore.getState().receive(
-          {
-            ...wfRunning2,
-            needsYou: false,
-            updatedAt: 4_000,
-          },
-          null,
-        )
-        expect(findCancelDialog()).toBeNull()
-
-        // Confirming wf-2 now cancels wf-2 independently and updates store + toast on resolve.
-        ;(
-          collectElements(
-            findWorkflowRow('wf-2'),
-            (el) => el.props.children === 'workbench.panorama.live.cancel',
-          )[0]!.props.onClick as () => void
-        )()
-        const confirmDialog2Again = findCancelDialog()
-        expect((confirmDialog2Again?.props.task as TaskView | undefined)?.id).toBe('wf-2')
-        const dialogMount2 = mountComponent(() =>
-          CancelTaskDialog(confirmDialog2Again!.props as Parameters<typeof CancelTaskDialog>[0]),
-        )
-        try {
-          const desc2 = collectElements(
-            dialogMount2.current,
-            (el) => el.type === alertDialogMod.AlertDialogDescription,
-          )
-          expect(desc2[0]?.props.children).toBe('menu.cancelBody')
-          const confirmBtn2 = collectElements(
-            dialogMount2.current,
-            (el) => el.type === alertDialogMod.AlertDialogAction,
-          )[0]!
-          ;(confirmBtn2.props.onClick as () => void)()
-        } finally {
-          dialogMount2.unmount()
-        }
-
-        expect(hostMock.mock.calls.filter((call) => call[0] === 'tasks.cancel')).toEqual([
-          ['tasks.cancel', { taskId: 'wf-1' }],
-          ['tasks.cancel', { taskId: 'wf-2' }],
-        ])
-
-        // Rejecting wf-1 surfaces error toast and releases wf-1 busy state for retry.
-        cancelWf1.reject(new Error('Cancel failed'))
-        await flushMicrotasks()
-        expect(toastMock).toHaveBeenCalledWith('Cancel failed')
-        expect(
-          collectElements(
-            findWorkflowRow('wf-1'),
-            (el) => el.props.children === 'workbench.panorama.live.cancel',
-          )[0]!.props.disabled,
-        ).toBe(false)
-
-        // Resolving wf-2 marks it cancelled in store, removes it from live rows, and toasts.
-        cancelWf2.resolve({
-          ...wfRunning2,
-          status: 'cancelled',
-          running: false,
-          updatedAt: 5_000,
-        })
-        await flushMicrotasks()
-        expect(tasksMod.useTasksStore.getState().summaries['wf-2']?.status).toBe('cancelled')
-        expect(toastMock).toHaveBeenCalledWith(
-          'workbench.panorama.live.cancelledToast:{"name":"Refactor Router"}',
-        )
-        expect(mounted.current.liveJobs.some((j) => j.targetId === 'wf-2')).toBe(false)
-      } finally {
-        mounted.unmount()
-      }
-    })
-
-    it('rolls back failed remote archiveReports in OverviewPage, keeps the archive button, and retries failed hosts (#7150)', async () => {
-      installReactHarnessMocks()
-      const origResizeObserver = globalThis.ResizeObserver
-      class FakeResizeObserver {
-        observe(): void {}
-        unobserve(): void {}
-        disconnect(): void {}
-      }
-      globalThis.ResizeObserver = FakeResizeObserver as unknown as typeof ResizeObserver
-      Object.assign(window, {
-        setTimeout: globalThis.setTimeout.bind(globalThis),
-        clearTimeout: globalThis.clearTimeout.bind(globalThis),
-        setInterval: globalThis.setInterval.bind(globalThis),
-        clearInterval: globalThis.clearInterval.bind(globalThis),
-        addEventListener: () => {},
-        removeEventListener: () => {},
-      })
-
-      const hostsMod = await import('./hosts')
-      const agentInboxMod = await import('./agent-inbox')
-      const overviewUiMod = await import('@renderer/features/overview/use-overview')
-      const { default: OverviewPage } = await import('@renderer/features/overview/overview-page')
-
-      const remoteHostId = 'c'.repeat(32)
-      hostsMod.useHostsStore.setState({
-        status: {
-          self: {
-            id: 'self',
-            deviceId: 'dev-self',
-            name: 'MacBook',
-            platform: 'darwin',
-            version: '0.1.88',
-          },
-          hosts: [
-            {
-              id: remoteHostId,
-              name: 'Linux Worker',
-              platform: 'linux',
-              version: '0.1.88',
-              features: [],
-              connection: { state: 'online', relay: 'self' },
-            },
-          ],
-        } as never,
-      })
-
-      const remoteReport: import('@shared/agent-inbox').AgentInboxItem = {
-        id: 'ibx-remote-report-1',
-        sessionId: 'sess-remote-1',
-        kind: 'report',
-        renderKind: 'report',
-        title: 'Build completed on Linux Worker',
-        taskTitle: 'CI pipeline',
-        projectPath: '/work/remote-repo',
-        status: 'open',
-        unread: true,
-        createdAt: 1000,
-        updatedAt: 2000,
-      }
-
-      agentInboxMod.useAgentInboxStore.setState({
-        byId: { [remoteReport.id]: remoteReport },
-        hosts: { [remoteReport.id]: remoteHostId },
-        loadedHosts: { local: true, [remoteHostId]: true },
-        loaded: true,
-        error: null,
-        remoteErrors: {},
-      })
-      overviewUiMod.useOverviewUiStore.setState({
-        tab: 'review',
-        tabLocked: true,
-        hostFilter: remoteHostId,
-      })
-
-      let failArchive = true
-      let failList = true
-      hostAtMock.mockImplementation(async (hostId: string | null, method: string) => {
-        if (method === 'agentInbox.archiveReports' && hostId === remoteHostId) {
-          if (failArchive) throw new Error('Remote daemon unreachable')
-          return { count: 1 }
-        }
-        if (method === 'agentInbox.list' && hostId === remoteHostId) {
-          if (failList) throw new Error('Remote list failed')
-          return { items: [remoteReport] }
-        }
-        return undefined
-      })
-
-      const page = mountComponent(() => OverviewPage())
-
-      const findArchiveButton = (): ReactEl | undefined => {
-        const buttons = collectElements(
-          page.current,
-          (el) => el.props.title === 'workbench.topbar.archiveReportsHint',
-        )
-        return buttons[0]
-      }
-
-      const flushAllMicrotasks = async (): Promise<void> => {
-        for (let i = 0; i < 12; i++) await Promise.resolve()
-      }
-
-      try {
-        toastMock.mockClear()
-        hostAtMock.mockClear()
-
-        // 1. Archive button is visible for the open remote report.
-        const initialBtn = findArchiveButton()
-        expect(initialBtn).toBeDefined()
-
-        // 2. Click Archive while BOTH archiveReports and follow-up list fail.
-        ;(initialBtn!.props.onClick as () => void)()
-        await flushAllMicrotasks()
-
-        // Record is rolled back to open (NOT stuck as done), and the Archive button stays visible.
-        const storedAfterFail = agentInboxMod.useAgentInboxStore.getState().byId[remoteReport.id]
-        expect(storedAfterFail).toBe(remoteReport)
-        expect(storedAfterFail?.status).toBe('open')
-        expect(storedAfterFail?.done).toBeUndefined()
-        expect(findArchiveButton()).toBeDefined()
-        expect(findArchiveButton()!.props.disabled).toBe(false)
-
-        // Warning toast names the failed host, includes the error detail, and exposes a Retry action.
-        expect(toastMock).toHaveBeenCalledTimes(1)
-        const [title, action, options] = toastMock.mock.calls[0] as [
-          string,
-          { label: string; onClick: () => void } | undefined,
-          { tone?: string; description?: string } | undefined,
-        ]
-        expect(title).toBe('workbench.topbar.archiveReportsFailedHostToast:{"host":"Linux Worker"}')
-        expect(options).toEqual({
-          tone: 'warning',
-          description: 'Remote daemon unreachable',
-        })
-        expect(action?.label).toBe('inbox.retry')
-        expect(typeof action?.onClick).toBe('function')
-
-        // 3. Clicking Retry once the remote host recovers archives the report cleanly.
-        failArchive = false
-        failList = false
-        toastMock.mockClear()
-        hostAtMock.mockClear()
-
-        action!.onClick()
-        await flushAllMicrotasks()
-
-        expect(
-          hostAtMock.mock.calls.filter((call) => call[1] === 'agentInbox.archiveReports'),
-        ).toEqual([[remoteHostId, 'agentInbox.archiveReports', {}]])
-        expect(agentInboxMod.useAgentInboxStore.getState().byId[remoteReport.id]?.status).toBe(
-          'done',
-        )
-        expect(findArchiveButton()).toBeUndefined()
-        expect(toastMock).toHaveBeenCalledWith('workbench.topbar.archivedReportsToast:{"count":1}')
-
-        // 4. Multi-host partial failure: local succeeds while remote fails -> partial warning toast
-        //    reports the failed host, keeps remote open, and Retry targets only the failed host.
-        const localReport2: import('@shared/agent-inbox').AgentInboxItem = {
-          ...remoteReport,
-          id: 'ibx-local-report-2',
-          sessionId: 'sess-local-2',
-          projectPath: '/work/local-repo',
-          title: 'Local report',
-        }
-        const remoteReport2: import('@shared/agent-inbox').AgentInboxItem = {
-          ...remoteReport,
-          id: 'ibx-remote-report-2',
-          sessionId: 'sess-remote-2',
-          title: 'Remote report 2',
-        }
-        agentInboxMod.useAgentInboxStore.setState({
-          byId: {
-            [localReport2.id]: localReport2,
-            [remoteReport2.id]: remoteReport2,
-          },
-          hosts: {
-            [localReport2.id]: null,
-            [remoteReport2.id]: remoteHostId,
-          },
-          loadedHosts: { local: true, [remoteHostId]: true },
-          loaded: true,
-          error: null,
-          remoteErrors: {},
-        })
-        overviewUiMod.useOverviewUiStore.setState({
-          tab: 'review',
-          tabLocked: true,
-          hostFilter: null,
-        })
-
-        let failPartialRemote = true
-        hostAtMock.mockImplementation(async (hostId: string | null, method: string) => {
-          if (method === 'agentInbox.archiveReports') {
-            if (hostId === null) return { count: 1 }
-            if (hostId === remoteHostId) {
-              if (failPartialRemote) throw new Error('Timed out')
-              return { count: 1 }
-            }
-          }
-          if (method === 'agentInbox.list' && hostId === remoteHostId) {
-            throw new Error('Offline')
-          }
-          return undefined
-        })
-        toastMock.mockClear()
-        hostAtMock.mockClear()
-
-        const partialBtn = findArchiveButton()
-        expect(partialBtn).toBeDefined()
-        ;(partialBtn!.props.onClick as () => void)()
-        await flushAllMicrotasks()
-
-        expect(agentInboxMod.useAgentInboxStore.getState().byId[localReport2.id]?.status).toBe(
-          'done',
-        )
-        expect(agentInboxMod.useAgentInboxStore.getState().byId[remoteReport2.id]).toBe(
-          remoteReport2,
-        )
-        expect(toastMock).toHaveBeenCalledTimes(1)
-        const [partialTitle, partialAction, partialOpts] = toastMock.mock.calls[0] as [
-          string,
-          { label: string; onClick: () => void } | undefined,
-          { tone?: string; description?: string } | undefined,
-        ]
-        expect(partialTitle).toBe(
-          'workbench.topbar.archiveReportsPartialHostToast:{"count":1,"host":"Linux Worker"}',
-        )
-        expect(partialOpts).toEqual({ tone: 'warning', description: 'Timed out' })
-        expect(partialAction?.label).toBe('inbox.retry')
-
-        failPartialRemote = false
-        toastMock.mockClear()
-        hostAtMock.mockClear()
-
-        partialAction!.onClick()
-        await flushAllMicrotasks()
-
-        expect(
-          hostAtMock.mock.calls.filter((call) => call[1] === 'agentInbox.archiveReports'),
-        ).toEqual([[remoteHostId, 'agentInbox.archiveReports', {}]])
-        expect(agentInboxMod.useAgentInboxStore.getState().byId[remoteReport2.id]?.status).toBe(
-          'done',
-        )
-        expect(toastMock).toHaveBeenCalledWith('workbench.topbar.archivedReportsToast:{"count":1}')
-      } finally {
-        page.unmount()
-        globalThis.ResizeObserver = origResizeObserver
-      }
-    })
-
     it('preserves non-recommended decision selection from thread card into enlarged compare view and syncs back on close/switch (#7103)', async () => {
       installReactHarnessMocks()
       const origAddEventListener = window.addEventListener
@@ -32306,8 +31833,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           await import('@renderer/features/session/decision/decision-preview')
         const selectionMod = await import('@renderer/stores/decision-selection')
         const threadsMod = await import('@renderer/stores/threads')
-        const overviewUiMod = await import('@renderer/features/overview/use-overview')
-        const viewMod = await import('@renderer/stores/view')
+        const inboxUiMod = await import('@renderer/features/inbox/inbox-store')
 
         const renderThreadCard = (
           DecisionThreadCard as unknown as {
@@ -32427,6 +31953,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           }))
         }
 
+        // yuyu: The host checks the displayed revision so a pick cannot confirm a newer card.
         const answerCalls: unknown[] = []
         hostMock.mockImplementation((method: string, params?: unknown) => {
           if (method === 'decisions.answer') {
@@ -32438,11 +31965,8 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
 
         const resetAll = () => {
           selectionMod.useDecisionSelectionStore.setState({ byKey: {} })
-          overviewUiMod.useOverviewUiStore.setState({
-            tab: 'review',
-            tabLocked: false,
-            pickedOpen: null,
-            enlargedKey: null,
+          inboxUiMod.useInboxUiStore.setState({
+            enlargedDecision: null,
           })
           answerCalls.length = 0
         }
@@ -32483,11 +32007,13 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           expect(thumbs[0]!.props['data-picked']).toBe(true)
           expect(thumbs[1]!.props['data-picked']).toBe(false)
 
-          // Click thumbnail B: selects B and opens Overview enlarged compare without submitting.
+          // Click thumbnail B: selects B and opens enlarged compare without submitting.
           ;(thumbs[1]!.props.onClick as () => void)()
           expect(answerCalls).toEqual([])
-          expect(overviewUiMod.useOverviewUiStore.getState().enlargedKey).toBe('sess-1:dec-layout')
-          expect(viewMod.useViewStore.getState().main.kind).toBe('overview')
+          expect(inboxUiMod.useInboxUiStore.getState().enlargedDecision).toEqual({
+            sessionId: 'sess-1',
+            entryId: 'dec-layout',
+          })
         } finally {
           threadCard.unmount()
         }
@@ -32498,7 +32024,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
             entry: entryRec,
             agentName: 'Claude',
             enlarged: true,
-            onCloseEnlarge: () => overviewUiMod.useOverviewUiStore.getState().setEnlargedKey(null),
+            onCloseEnlarge: () => inboxUiMod.useInboxUiStore.getState().closeDecisionCompare(),
           }),
         )
         try {
@@ -32514,7 +32040,13 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           await Promise.resolve()
           await Promise.resolve()
           expect(answerCalls).toEqual([
-            { sessionId: 'sess-1', entryId: 'dec-layout', kind: 'pick', optionId: 'B' },
+            {
+              sessionId: 'sess-1',
+              entryId: 'dec-layout',
+              version: entryRec.version,
+              kind: 'pick',
+              optionId: 'B',
+            },
           ])
         } finally {
           enlargedCard.unmount()
@@ -32547,7 +32079,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
             agentName: 'Claude',
             embedded: true,
             onEnlarge: () =>
-              overviewUiMod.useOverviewUiStore.getState().setEnlargedKey('sess-1:dec-layout'),
+              inboxUiMod.useInboxUiStore.getState().openDecisionCompare('sess-1', 'dec-layout'),
           }),
         )
         try {
@@ -32566,7 +32098,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
             entry: entryRec,
             agentName: 'Claude',
             enlarged: true,
-            onCloseEnlarge: () => overviewUiMod.useOverviewUiStore.getState().setEnlargedKey(null),
+            onCloseEnlarge: () => inboxUiMod.useInboxUiStore.getState().closeDecisionCompare(),
           }),
         )
         try {
@@ -32657,7 +32189,13 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           await Promise.resolve()
           await Promise.resolve()
           expect(answerCalls).toEqual([
-            { sessionId: 'sess-2', entryId: 'dec-norec', kind: 'pick', optionId: 'B' },
+            {
+              sessionId: 'sess-2',
+              entryId: 'dec-norec',
+              version: entryNoRec.version,
+              kind: 'pick',
+              optionId: 'B',
+            },
           ])
         } finally {
           enlargedNoRecPicked.unmount()
@@ -32716,8 +32254,15 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           )
           expect(versionBtns).toHaveLength(2)
           ;(versionBtns[0]!.props.onClick as () => void)()
+          expect(findPrimaryButton(sessAV2Card.current)).toBeUndefined()
           ;(versionBtns[1]!.props.onClick as () => void)()
           expect(findCompareStage(sessAV2Card.current)?.props.selectedId).toBe('B')
+          ;(findPrimaryButton(sessAV2Card.current)!.props.onClick as () => void)()
+          await Promise.resolve()
+          await Promise.resolve()
+          expect(answerCalls).toEqual([
+            { sessionId: 'sess-a', entryId: 'same-id', version: 2, kind: 'pick', optionId: 'B' },
+          ])
         } finally {
           sessBCard.unmount()
           sessAV2Card.unmount()
@@ -32728,6 +32273,86 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           removeEventListener: origRemoveEventListener,
         })
       }
+    })
+  })
+
+  describe('agentInbox single-item receipts', () => {
+    type AgentInboxItem = import('@shared/agent-inbox').AgentInboxItem
+    const remote = 'a'.repeat(32)
+    const open: AgentInboxItem = {
+      id: 'question',
+      sessionId: 'session',
+      title: 'Choose',
+      taskTitle: 'Release',
+      kind: 'hand_off',
+      renderKind: 'question',
+      status: 'open',
+      unread: true,
+      createdAt: 1,
+      updatedAt: 1,
+    }
+    const answered: AgentInboxItem = {
+      ...open,
+      status: 'done',
+      unread: false,
+      done: { answer: { text: 'From the phone' }, at: 2 },
+      updatedAt: 2,
+    }
+
+    let store: typeof import('./agent-inbox').useAgentInboxStore
+
+    beforeEach(async () => {
+      store = (await import('./agent-inbox')).useAgentInboxStore
+    })
+
+    describe.each(['answer', 'markRead', 'later', 'archive', 'reopen'] as const)('%s', (action) => {
+      const previous = action === 'reopen' ? answered : open
+      function start() {
+        const { id } = previous
+        const reply = Promise.withResolvers<{ item: AgentInboxItem }>()
+        hostAtMock.mockReturnValueOnce(reply.promise)
+        const inbox = store.getState()
+        inbox.receive({ item: previous }, remote)
+        const sent = action === 'answer' ? inbox.answer(id, { text: 'Desktop' }) : inbox[action](id)
+        const optimistic = store.getState().byId[id]!
+        expect(optimistic).not.toBe(previous)
+        return { id, reply, optimistic, sent: sent.catch((error: unknown) => error) }
+      }
+
+      it.each(['success', 'failure'])('keeps a newer event on late %s', async (outcome) => {
+        const { id, reply, optimistic, sent } = start()
+        const next = { ...answered, title: 'Answered elsewhere' }
+        store.getState().receive({ item: next }, remote)
+        if (outcome === 'success') reply.resolve({ item: optimistic })
+        else reply.reject(new Error('Already answered'))
+        await sent
+        expect(store.getState().byId[id]).toBe(next)
+      })
+
+      it.each(['success', 'failure'])('keeps the computer gone on late %s', async (outcome) => {
+        const { id, reply, optimistic, sent } = start()
+        store.getState().hostClosed(remote)
+        learnAgentInboxHostMock.mockClear()
+        if (outcome === 'success') reply.resolve({ item: optimistic })
+        else reply.reject(new Error('Disconnected'))
+        await sent
+        expect(store.getState().byId[id]).toBeUndefined()
+        expect(store.getState().hosts[id]).toBeUndefined()
+        expect(learnAgentInboxHostMock).not.toHaveBeenCalled()
+      })
+
+      it('accepts a current response and rolls back a plain failure', async () => {
+        const first = start()
+        const result = { ...first.optimistic, updatedAt: 10 }
+        first.reply.resolve({ item: result })
+        await first.sent
+        expect(store.getState().byId[first.id]).toBe(result)
+        const second = start()
+        const error = new Error('Could not save')
+        second.reply.reject(error)
+        expect(await second.sent).toBe(action === 'markRead' ? undefined : error)
+        expect(store.getState().byId[second.id]).toBe(previous)
+      })
     })
   })
 
@@ -39475,6 +39100,86 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(counts.doneToday).toBe(1) // Only today's result; 3-day-old result excluded!
     })
 
+    it('excludes dismissed failed and expired handoffs from personal sidebar counts and only-job preview', async () => {
+      const personalMod = await import('@renderer/features/bots/personal-agent')
+      const todayNoon = new Date(2026, 11, 22, 12, 0, 0).getTime()
+      const dismissedFailed = {
+        id: 'ho-dismissed-fail',
+        fromBotId: 'bot-me',
+        toBotId: 'bot-ops',
+        fromSessionId: 'main-me',
+        title: 'Deploy hotfix',
+        chain: ['bot-me', 'bot-ops'],
+        status: 'failed' as const,
+        createdAt: todayNoon - 120_000,
+        endedAt: todayNoon - 60_000,
+        dismissedAt: todayNoon - 10_000,
+      }
+      const dismissedExpired = {
+        ...dismissedFailed,
+        id: 'ho-dismissed-expired',
+        title: 'Expired check',
+      }
+      const expiredReq: import('@shared/bots').BotRequest = {
+        id: 'req-expired-ho',
+        botId: 'bot-ops',
+        title: 'Expired check',
+        prompt: 'Check',
+        source: { kind: 'handoff', handoffId: 'ho-dismissed-expired' },
+        targetHostId: null,
+        targetHostName: 'This computer',
+        targetPlatform: 'darwin',
+        projectPath: '/work/app',
+        projectName: 'app',
+        agentId: 'claude-code',
+        model: null,
+        scope: { level: 'read', web: false },
+        worktree: false,
+        branch: null,
+        sessionId: null,
+        status: 'expired',
+        summary: null,
+        error: null,
+        dedupKey: null,
+        createdAt: todayNoon - 120_000,
+        updatedAt: todayNoon - 60_000,
+        startedAt: null,
+        endedAt: todayNoon - 60_000,
+        archivedAt: null,
+      }
+      const counts = personalMod.computePersonalSidebarCounts(
+        {
+          id: 'bot-me',
+          needsYouCount: 0,
+          handoffs: [dismissedFailed, dismissedExpired] as never,
+        },
+        [],
+        false,
+        { now: todayNoon, requestsById: { [expiredReq.id]: expiredReq } },
+      )
+      expect(counts.failedCount).toBe(0)
+      expect(counts.only).toBeNull()
+
+      // Undismissed failed handoff still counts; dismissing it drops failedCount to 0.
+      const stillFailed = {
+        ...dismissedFailed,
+        id: 'ho-active-fail',
+        dismissedAt: undefined,
+      }
+      const withOne = personalMod.computePersonalSidebarCounts(
+        {
+          id: 'bot-me',
+          needsYouCount: 0,
+          handoffs: [dismissedFailed, stillFailed] as never,
+        },
+        [],
+        false,
+        { now: todayNoon },
+      )
+      expect(withOne.failedCount).toBe(1)
+      expect(withOne.only?.title).toBe('Deploy hotfix')
+    })
+
     it('evaluates formulas and formats currency/dates in proxied sheet previews without leaking raw formulas', async () => {
       const sheetEval = await import('@renderer/features/artifacts/proxied-sheet-eval')
       const book: import('@shared/artifact-sheet').Workbook = {
@@ -42505,6 +42210,387 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(filesMod.getBuffer(project, 'a.ts')?.state.sliceDoc()).toBe('replacement draft')
       // Closing replacement a.ts now (with s2 deleted) must prompt instead of treating s2 as active.
       expect(filesMod.asksBeforeClose(s1, project, 'a.ts')).toBe(true)
+    })
+  })
+
+  describe('session switching performance helpers (S1/S2/S4)', () => {
+    it('enforces desktop vs web kept-session slot budgets, LRU eviction, start pruning, and host filters', async () => {
+      const keptViews = await import('@renderer/features/split/kept-views')
+      const { ONLINE_HOSTS, THIS_COMPUTER } = await import('./view')
+
+      expect(keptViews.keptSessionCap({ isWeb: false, panes: 1 })).toBe(keptViews.MAX_KEPT_DESKTOP)
+      expect(keptViews.keptSessionCap({ isWeb: false, panes: 2 })).toBe(1)
+      expect(keptViews.keptSessionCap({ isWeb: true, panes: 1 })).toBe(keptViews.MAX_KEPT_WEB)
+      expect(keptViews.keptSessionCap({ isWeb: true, panes: 2 })).toBe(1)
+
+      // Desktop single pane: 1 active + 2 offscreen = 3 kept sessions.
+      const keep = keptViews.keptSessionCap({ isWeb: false, panes: 1 })
+      let state = keptViews.showView(keptViews.NO_VIEWS, 's1', keep)
+      state = keptViews.showView(state, 's2', keep)
+      state = keptViews.showView(state, 's3', keep)
+      expect(state.views.map((v) => v.sessionId)).toEqual(['s1', 's2', 's3'])
+
+      // Revisiting s1 refreshes its recency; opening s4 evicts s2 (the least recently used).
+      state = keptViews.showView(state, 's1', keep)
+      state = keptViews.showView(state, 's4', keep)
+      expect(state.shown).toBe('s4')
+      expect(state.views.map((v) => v.sessionId)).toEqual(['s1', 's3', 's4'])
+
+      // Web budget keeps only 1 offscreen besides the active session.
+      const webKeep = keptViews.keptSessionCap({ isWeb: true, panes: 1 })
+      let webState = keptViews.showView(keptViews.NO_VIEWS, 'w1', webKeep)
+      webState = keptViews.showView(webState, 'w2', webKeep)
+      expect(webState.views.map((v) => v.sessionId)).toEqual(['w1', 'w2'])
+      webState = keptViews.showView(webState, 'w3', webKeep)
+      expect(webState.views.map((v) => v.sessionId)).toEqual(['w2', 'w3'])
+
+      // dropViews releases inactive sessions while keeping the shown one, and pruneKeptStarts drops stale map keys.
+      const dropped = keptViews.dropViews(state, (id) => id === 's1' || id === 's4')
+      expect(dropped.views.map((v) => v.sessionId)).toEqual(['s3', 's4'])
+      const starts = new Map<string, string | undefined>([
+        ['s1', 'e1'],
+        ['s2', 'e2'],
+        ['s3', 'e3'],
+        ['s4', 'e4'],
+      ])
+      keptViews.pruneKeptStarts(starts, dropped.views)
+      expect([...starts.keys()]).toEqual(['s3', 's4'])
+
+      // Host filter exclusion matches switched hosts without dropping on global/online filters.
+      expect(keptViews.isHostExcludedByFilter(null, null, THIS_COMPUTER, ONLINE_HOSTS)).toBe(false)
+      expect(
+        keptViews.isHostExcludedByFilter('h1', ONLINE_HOSTS, THIS_COMPUTER, ONLINE_HOSTS),
+      ).toBe(false)
+      expect(
+        keptViews.isHostExcludedByFilter('h1', THIS_COMPUTER, THIS_COMPUTER, ONLINE_HOSTS),
+      ).toBe(true)
+      expect(
+        keptViews.isHostExcludedByFilter(null, THIS_COMPUTER, THIS_COMPUTER, ONLINE_HOSTS),
+      ).toBe(false)
+      expect(keptViews.isHostExcludedByFilter('h1', 'h2', THIS_COMPUTER, ONLINE_HOSTS)).toBe(true)
+      expect(keptViews.isHostExcludedByFilter('h2', 'h2', THIS_COMPUTER, ONLINE_HOSTS)).toBe(false)
+    })
+
+    it('defers initial files.list when keepFilesFresh opts into deferInitial and cancels scheduleAfterPaintIdle on quick switch', async () => {
+      vi.useFakeTimers()
+      const filesMod = await import('./files')
+      const { POST_PAINT_IDLE_DELAY_MS, scheduleAfterPaintIdle } =
+        await import('@renderer/lib/idle-defer')
+
+      const projectA = '/project-s4-cancelled'
+      const projectB = '/project-s4-landed'
+      const requested: string[] = []
+      hostMock.mockImplementation((method: string, params?: { projectPath?: string }) => {
+        if (method === 'files.list' && params?.projectPath) {
+          requested.push(params.projectPath)
+          return Promise.resolve({
+            paths: ['README.md'],
+            folders: [],
+            ignored: [],
+            ignoredFolders: [],
+            truncated: false,
+          })
+        }
+        return Promise.resolve(undefined)
+      })
+
+      // Mounting session A with deferInitial registers live tracking without firing files.list immediately.
+      const stopA = filesMod.keepFilesFresh(projectA, { deferInitial: true })
+      const cancelA = scheduleAfterPaintIdle(() => filesMod.ensureFreshFiles(projectA))
+      await flushMicrotasks()
+      expect(requested).toEqual([])
+
+      // Switching away before the idle window cancels the pending refresh completely.
+      vi.advanceTimersByTime(Math.floor(POST_PAINT_IDLE_DELAY_MS / 2))
+      cancelA()
+      stopA()
+      vi.advanceTimersByTime(POST_PAINT_IDLE_DELAY_MS * 2)
+      await flushMicrotasks()
+      expect(requested).toEqual([])
+
+      // Landing on session B runs ensureFreshFiles after the post-paint idle window elapses.
+      const stopB = filesMod.keepFilesFresh(projectB, { deferInitial: true })
+      const cancelB = scheduleAfterPaintIdle(() => filesMod.ensureFreshFiles(projectB))
+      vi.advanceTimersByTime(POST_PAINT_IDLE_DELAY_MS + 300)
+      await flushMicrotasks()
+      expect(requested).toEqual([projectB])
+      expect(filesMod.useFilesStore.getState().byProject[projectB]?.known.has('README.md')).toBe(
+        true,
+      )
+
+      cancelB()
+      stopB()
+    })
+
+    it('keeps useViewStore.getState() synchronously up-to-date across rapid consecutive openSession calls', async () => {
+      const viewMod = await import('./view')
+      const sessionsMod = await import('./sessions')
+      const { focusedPane } = await import('@renderer/features/split/layout')
+
+      const project = '/project-s2-rapid'
+      const ids = ['rapid-1', 'rapid-2', 'rapid-3', 'rapid-4', 'rapid-5']
+      sessionsMod.useSessionsStore.getState().setAll(
+        ids.map((id) => ({
+          id,
+          agentId: 'claude-code' as const,
+          projectPath: project,
+          scratch: false,
+          title: id,
+          status: 'ready' as const,
+          attention: 'none' as const,
+          permissionCount: 0,
+          createdAt: 1,
+          updatedAt: 1,
+          parentId: null,
+          origin: 'user' as const,
+          routine: null,
+          description: null,
+          missing: false,
+          branch: null,
+          pr: null,
+          cache: null,
+          model: null,
+          pinnedAt: null,
+          archivedAt: null,
+          acpSessionId: null,
+        })),
+      )
+
+      for (const id of ids) {
+        viewMod.openSession(id, project)
+        expect(viewMod.useViewStore.getState().main).toEqual({ kind: 'session', sessionId: id })
+        const focused = focusedPane(viewMod.useViewStore.getState().layout).view
+        expect(focused).toEqual({ kind: 'session', sessionId: id, projectPath: project })
+      }
+    })
+  })
+
+  describe('frame-batch 60 Hz visible flush ceiling (C9)', () => {
+    it('flushes every frame at 60 Hz while spacing 120 Hz and 240 Hz streaming flushes by at least 16 ms', async () => {
+      vi.resetModules()
+      const rafQueue: FrameRequestCallback[] = []
+      vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+        rafQueue.push(cb)
+        return rafQueue.length
+      })
+      vi.stubGlobal('cancelAnimationFrame', () => {})
+
+      const batchMod = await import('./frame-batch')
+      const flushTimes: number[] = []
+      let currentFrameTime = 0
+      batchMod.registerThreadFrameFlush(() => {
+        flushTimes.push(currentFrameTime)
+      })
+      batchMod.setFlushGap(0)
+
+      // 60 Hz display (~16.67 ms per vsync): every streaming frame flushes with zero drops.
+      let t = 100
+      for (let i = 0; i < 10; i++) {
+        batchMod.scheduleFrameFlush()
+        t += 1000 / 60
+        currentFrameTime = t
+        const pending = rafQueue.splice(0, rafQueue.length)
+        for (const cb of pending) cb(t)
+      }
+      expect(flushTimes).toHaveLength(10)
+
+      // 120 Hz display (~8.33 ms per vsync): consecutive flushes stay >= 16 ms apart (60 Hz cap).
+      flushTimes.length = 0
+      batchMod.flushFrame('all')
+      flushTimes.length = 0
+      t = 1000
+      for (let i = 0; i < 10; i++) {
+        batchMod.scheduleFrameFlush()
+        t += 1000 / 120
+        currentFrameTime = t
+        const pending = rafQueue.splice(0, rafQueue.length)
+        for (const cb of pending) cb(t)
+      }
+      expect(flushTimes).toHaveLength(5)
+      for (let i = 1; i < flushTimes.length; i++) {
+        expect(flushTimes[i]! - flushTimes[i - 1]!).toBeGreaterThanOrEqual(
+          batchMod.MIN_VISIBLE_FLUSH_GAP_MS,
+        )
+      }
+
+      // 240 Hz display (~4.17 ms per vsync): flushes every 4th frame (>= 16 ms apart).
+      flushTimes.length = 0
+      batchMod.flushFrame('all')
+      flushTimes.length = 0
+      t = 5000
+      for (let i = 0; i < 12; i++) {
+        batchMod.scheduleFrameFlush()
+        t += 1000 / 240
+        currentFrameTime = t
+        const pending = rafQueue.splice(0, rafQueue.length)
+        for (const cb of pending) cb(t)
+      }
+      expect(flushTimes).toHaveLength(3)
+      for (let i = 1; i < flushTimes.length; i++) {
+        expect(flushTimes[i]! - flushTimes[i - 1]!).toBeGreaterThanOrEqual(
+          batchMod.MIN_VISIBLE_FLUSH_GAP_MS,
+        )
+      }
+    })
+  })
+
+  describe('prefetchSession', () => {
+    it('deduplicates ready and in-flight requests, enforces concurrency cap, and promotes cleanly on focus', async () => {
+      const threads = await import('./threads')
+      const snapshots = new Map<string, ReturnType<typeof deferred<SessionSnapshot>>>()
+      const openedIds: string[] = []
+      const readIds: string[] = []
+      hostMock.mockImplementation((method: string, params?: { sessionId?: string }) => {
+        if (method === 'sessions.open' && params?.sessionId) {
+          openedIds.push(params.sessionId)
+          return Promise.resolve(makeSnapshot(params.sessionId, 2))
+        }
+        if (method === 'sessions.snapshot' && params?.sessionId) {
+          readIds.push(params.sessionId)
+          const d = deferred<SessionSnapshot>()
+          snapshots.set(params.sessionId, d)
+          return d.promise
+        }
+        return Promise.resolve(undefined)
+      })
+
+      // Fire 3 concurrent prefetches: only the first 2 should start (MAX_CONCURRENT_PREFETCHES = 2).
+      const p1 = threads.prefetchSession('pf-1')
+      const p1Dup = threads.prefetchSession('pf-1')
+      const p2 = threads.prefetchSession('pf-2')
+      const p3 = threads.prefetchSession('pf-3')
+      expect(readIds).toEqual(['pf-1', 'pf-2'])
+
+      // Speculative prefetch must not prematurely write a loading replica to Zustand.
+      expect(threads.useThreadsStore.getState().replicas['pf-1']).toBeUndefined()
+
+      // yuyu: Only a real open may resume the queue, even if a hover read is still pending.
+      expect(openedIds).toEqual([])
+      expect(hostMock).not.toHaveBeenCalledWith('sessions.watch', { sessionId: 'pf-1' })
+      await threads.focusSession('pf-1')
+      expect(openedIds).toEqual(['pf-1'])
+      expect(readIds).toEqual(['pf-1', 'pf-2'])
+
+      snapshots.get('pf-1')!.resolve(makeSnapshot('pf-1', 1))
+      await Promise.all([p1, p1Dup])
+      expect(threads.useThreadsStore.getState().replicas['pf-1']?.seq).toBe(2)
+      expect(threads.useThreadsStore.getState().replicas['pf-1']?.status).toBe('ready')
+
+      // Now a concurrency slot opened; pf-3 can start while pf-2 is still in-flight.
+      const p3Retry = threads.prefetchSession('pf-3')
+      expect(readIds).toEqual(['pf-1', 'pf-2', 'pf-3'])
+
+      const queued = makeSnapshot('pf-2', 1)
+      queued.session.queue.push({ id: 'later', at: 1, content: [{ type: 'text', text: 'wait' }] })
+      snapshots.get('pf-2')!.resolve(queued)
+      snapshots.get('pf-3')!.resolve(makeSnapshot('pf-3', 1))
+      await Promise.all([p2, p3, p3Retry])
+      // yuyu: Unwatched snapshots are displayable, but live viewers still need to subscribe.
+      const previews = threads.useThreadsStore.getState().replicas
+      expect(previews['pf-2']).toMatchObject({ status: 'loading', kept: true })
+      expect(previews['pf-2']?.state?.session.queue).toEqual([])
+      expect(queued.session.queue).toHaveLength(1)
+      expect(previews['pf-3']).toMatchObject({ status: 'loading', kept: true })
+
+      // yuyu: A ready preview still needs one open, with no repeated speculative read.
+      expect(threads.latestPage('pf-2')).toBeNull()
+      expect(openedIds).toEqual(['pf-1'])
+      const countBeforeFocus = readIds.length
+      await threads.focusSession('pf-2')
+      await threads.focusSession('pf-2')
+      expect(openedIds).toEqual(['pf-1', 'pf-2'])
+      expect(threads.latestPage('pf-2')?.seq).toBe(2)
+      expect(readIds.length).toBe(countBeforeFocus)
+
+      // Calling prefetchSession on an already-ready session is a no-op.
+      await threads.prefetchSession('pf-3')
+      expect(readIds.length).toBe(countBeforeFocus)
+      await threads.observeSession('pf-3')
+      expect(openedIds).toEqual(['pf-1', 'pf-2', 'pf-3'])
+      expect(threads.latestPage('pf-3')?.seq).toBe(2)
+    })
+
+    it('skips offline remote hosts and silently cleans up failed pure prefetches', async () => {
+      const threads = await import('./threads')
+      const hosts = await import('./hosts')
+      const readIds: string[] = []
+      const failSpy = vi.fn()
+      threads.registerOpenFailed(failSpy)
+
+      sessionHosts.set('remote-off', 'host-off')
+      sessionHosts.set('remote-on', 'host-on')
+      hosts.useHostsStore.setState({
+        status: {
+          self: { name: 'Local', platform: 'darwin', version: '0.1.0', model: 'Mac' },
+          hosts: [
+            {
+              id: 'host-off',
+              name: 'Offline Box',
+              platform: 'linux',
+              connection: { state: 'offline', relay: 'unreachable' },
+            },
+            {
+              id: 'host-on',
+              name: 'Online Box',
+              platform: 'linux',
+              connection: { state: 'online', peer: true },
+            },
+          ],
+          plainTextKey: false,
+          keyFailed: false,
+        } as never,
+      })
+
+      hostMock.mockImplementation((method: string, params?: { sessionId?: string }) => {
+        if (method === 'sessions.snapshot' && params?.sessionId) {
+          readIds.push(params.sessionId)
+          if (params.sessionId === 'pf-fail') return Promise.reject(new Error('transient error'))
+          return Promise.resolve(makeSnapshot(params.sessionId, 1))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      await threads.prefetchSession('remote-off')
+      expect(readIds).toEqual([])
+
+      await threads.prefetchSession('remote-on')
+      expect(readIds).toEqual(['remote-on'])
+      // yuyu: Online previews stay read-only until opened.
+      expect(threads.useThreadsStore.getState().replicas['remote-on']?.kept).toBe(true)
+
+      await threads.prefetchSession('pf-fail')
+      expect(threads.useThreadsStore.getState().replicas['pf-fail']).toBeUndefined()
+      expect(failSpy).not.toHaveBeenCalled()
+    })
+
+    it('keeps prefetch eviction isolated from watched and pinned sessions', async () => {
+      const threads = await import('./threads')
+      hostMock.mockImplementation((method: string, params?: { sessionId?: string }) => {
+        if ((method === 'sessions.snapshot' || method === 'sessions.open') && params?.sessionId) {
+          return Promise.resolve(makeSnapshot(params.sessionId, 1))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      // Fill watched + pinned sessions first.
+      await threads.focusSession('active-1')
+      threads.keepWatched(['active-1'])
+      for (let i = 2; i <= 8; i++) await threads.focusSession(`active-${i}`)
+
+      // Prefetch 6 cold sessions sequentially (exceeding KEEP_PREFETCHED_DESKTOP = 4).
+      for (let i = 1; i <= 6; i++) await threads.prefetchSession(`cold-pf-${i}`)
+
+      const replicas = threads.useThreadsStore.getState().replicas
+      // None of the active watched/pinned sessions may be evicted by prefetching.
+      for (let i = 1; i <= 8; i++) {
+        expect(replicas[`active-${i}`]?.status).toBe('ready')
+      }
+      // Oldest prefetched-only entries were bounded to 4.
+      expect(replicas['cold-pf-1']).toBeUndefined()
+      expect(replicas['cold-pf-2']).toBeUndefined()
+      // yuyu: Eviction retains four read-only previews, without opening any of them.
+      expect(replicas['cold-pf-3']?.kept).toBe(true)
+      expect(replicas['cold-pf-6']?.kept).toBe(true)
     })
   })
 })

@@ -36,6 +36,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.DisposableHandle
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -47,7 +48,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 enum class VoicePhase { IDLE, PREPARING, CONSENT, RECORDING, FINALIZING, ERROR }
 enum class VoiceBackend { DEVICE, SYSTEM, VOLCENGINE }
-enum class VoiceIssue { PERMISSION, UNAVAILABLE, AUDIO, NO_SPEECH, CREDENTIALS, QUOTA, NETWORK, SERVER }
+enum class VoiceIssue { PERMISSION, UNAVAILABLE, AUDIO, NO_SPEECH, CREDENTIALS, QUOTA, NETWORK, SERVER, CLOUD_BLOCKED }
 
 /** Each recording owns its listeners. A late result cannot complete a subsequent recording. */
 class VoiceInputController(
@@ -71,6 +72,9 @@ class VoiceInputController(
     val canFallback: Boolean
         get() = phase == VoicePhase.ERROR && backend == VoiceBackend.VOLCENGINE && issue != VoiceIssue.PERMISSION
 
+    private val canContinue: Boolean
+        get() = if (backend == VoiceBackend.DEVICE) account?.isCurrent != false else account?.allowsCloudVoice != false
+
     private val app = context.applicationContext
     private val audio = app.getSystemService(AudioManager::class.java)
     private var languageTag = "en-US"
@@ -81,6 +85,7 @@ class VoiceInputController(
         @Volatile var cloud: VolcengineAsrClient? = null
         var job: Job? = null
         var timer: Job? = null
+        var observer: DisposableHandle? = null
         var focus: AudioFocusRequest? = null
         val stop = CompletableDeferred<Unit>()
         var send = false
@@ -95,6 +100,7 @@ class VoiceInputController(
         if (account?.isCurrent == false || !scope.isActive || (phase != VoicePhase.IDLE && phase != VoicePhase.ERROR)) return
         cancel()
         backend = if (useVolcengine) VoiceBackend.VOLCENGINE else VoiceBackend.DEVICE
+        if (!canContinue) return fail(VoiceIssue.CLOUD_BLOCKED)
         if (inCall()) return fail(VoiceIssue.AUDIO)
         if (app.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             permissionDenied()
@@ -120,6 +126,7 @@ class VoiceInputController(
     private fun offerSystemService() {
         release()
         backend = VoiceBackend.SYSTEM
+        if (!canContinue) return fail(VoiceIssue.CLOUD_BLOCKED)
         // A generic service can ignore EXTRA_PREFER_OFFLINE. Get consent for this turn first.
         phase = if (runCatching { SpeechRecognizer.isRecognitionAvailable(app) }.getOrDefault(false)) {
             VoicePhase.CONSENT
@@ -170,7 +177,14 @@ class VoiceInputController(
 
     private fun begin(): Session {
         phase = VoicePhase.PREPARING
-        return Session().also { current = it }
+        val session = Session()
+        current = session
+        val stop: () -> Unit = {
+            scope.launch(Dispatchers.Main.immediate) { if (current === session) interrupt() }
+        }
+        // A policy change can stop network speech without interrupting the installed recognizer.
+        session.observer = if (backend == VoiceBackend.DEVICE) account?.onEnd(stop) else account?.onCloudVoiceEnd(stop)
+        return session
     }
 
     private fun recording(session: Session) {
@@ -208,6 +222,7 @@ class VoiceInputController(
 
     private fun complete(session: Session, text: String) {
         if (current !== session) return
+        if (!canContinue) return interrupt()
         if (text.isBlank()) return fail(VoiceIssue.NO_SPEECH)
         val send = session.send && !inCall()
         cancel()
@@ -215,6 +230,7 @@ class VoiceInputController(
     }
 
     private fun fail(reason: VoiceIssue) {
+        if (!canContinue && reason != VoiceIssue.CLOUD_BLOCKED) return interrupt()
         val partial = interruptedText()
         cancel()
         issue = reason
@@ -225,6 +241,7 @@ class VoiceInputController(
     private fun release() {
         val session = current ?: return
         current = null
+        session.observer?.dispose()
         session.timer?.cancel()
         session.job?.cancel()
         session.recognizer?.let {
@@ -236,9 +253,11 @@ class VoiceInputController(
 
     private fun startSystem(target: VoiceBackend) {
         backend = target
+        if (!canContinue) return fail(VoiceIssue.CLOUD_BLOCKED)
         val session = begin()
         session.job = scope.launch {
             try {
+                if (current !== session || !canContinue) return@launch
                 val recognizer = if (target == VoiceBackend.DEVICE && Build.VERSION.SDK_INT >= 31) {
                     SpeechRecognizer.createOnDeviceSpeechRecognizer(app)
                 } else {
@@ -256,6 +275,7 @@ class VoiceInputController(
                 }
                 if (Build.VERSION.SDK_INT >= 34) enableInstalledLanguages(recognizer, intent)
                 if (current !== session) return@launch
+                if (!canContinue) return@launch interrupt()
                 if (inCall()) return@launch fail(VoiceIssue.AUDIO)
                 recognizer.setRecognitionListener(SystemListener(session))
                 recording(session)
@@ -331,7 +351,7 @@ class VoiceInputController(
         }
 
         override fun onPartialResults(partialResults: Bundle?) {
-            if (current === session) partialResults.topResult()?.let { transcript = it }
+            if (current === session && canContinue) partialResults.topResult()?.let { transcript = it }
         }
 
         override fun onResults(results: Bundle?) {
@@ -354,7 +374,7 @@ class VoiceInputController(
                 try {
                     client.start(
                         account = account,
-                        onPartial = { text -> scope.launch { if (current === session) transcript = text } },
+                        onPartial = { text -> scope.launch { if (current === session && canContinue) transcript = text } },
                         onError = { kind -> scope.launch { if (current === session) fail(kind.asIssue()) } },
                     )
                     capture(session, client)
@@ -392,7 +412,7 @@ class VoiceInputController(
         try {
             check(record.state == AudioRecord.STATE_INITIALIZED)
             withContext(Dispatchers.Main.immediate) {
-                if (current !== session || account?.isCurrent == false) throw CancellationException()
+                if (current !== session || !canContinue) throw CancellationException()
                 check(!inCall())
                 claimFocus(session)
                 record.startRecording()
@@ -402,7 +422,7 @@ class VoiceInputController(
             val bytes = ByteArray(RATE * 2 / 20) // 50 ms of mono PCM16
             while (true) {
                 currentCoroutineContext().ensureActive()
-                if (account?.isCurrent == false) throw CancellationException()
+                if (account?.allowsCloudVoice == false) throw CancellationException()
                 // A stop wakes the capture worker for one last read of already buffered audio.
                 val lastRead = session.stop.isCompleted
                 val size = record.read(bytes, 0, bytes.size, AudioRecord.READ_NON_BLOCKING)

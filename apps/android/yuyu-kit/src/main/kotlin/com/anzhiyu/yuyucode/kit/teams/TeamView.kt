@@ -186,6 +186,8 @@ data class RequestView(
     /** The accounts of who the team belongs to and of who let this phone in, next to [facts]. */
     val owner: String? = null,
     val approver: String? = null,
+    /** Only a retry of a confirmed decline explains why it has no code. */
+    val followsDecline: Boolean = false,
 )
 
 /** Why this phone's request came to nothing. */
@@ -425,6 +427,16 @@ data class TeamView(
     /** Whether this phone may sign anything for the team as things are. */
     val canSign: Boolean
         get() = standing == TeamStanding.APPROVED && ending == null && stop == null && !isRestoring
+
+    /** Sync omits withdrawn versions. A team resource opened through a project also needs that active project. */
+    fun canCopy(resource: TeamResourceView, fromProject: String? = null): Boolean {
+        if (standing != TeamStanding.APPROVED || ending != null || stop != null) return false
+        if (resource.project != null && projects.none { it.id == resource.project && it.stop == null }) return false
+        if (fromProject != null) {
+            return projects.any { it.id == fromProject && it.stop == null && resource in it.resources }
+        }
+        return resource in resources || projects.any { it.stop == null && resource in it.resources }
+    }
 
     /** The devices that this phone can let in at [nowMs]. */
     fun devicesToApprove(nowMs: Long): List<WaitingDevice> =

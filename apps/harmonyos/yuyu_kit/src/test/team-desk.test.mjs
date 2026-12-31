@@ -776,3 +776,52 @@ test('many changes at once are told once', async () => {
   assert.equal(app.states.length, 1);
   assert.deepEqual(app.states[0], app.desk.state());
 });
+
+for (const listed of [false, true]) {
+  test('key deletion alone cannot select a removed team, listed: ' + listed, async () => {
+    const { app, chen, world } = await chensApp();
+    const gone = '0b6f1c55-7d0e-4a51-9f0a-52a1c6a1d701';
+    const store = new TeamStore(app.files, app.safe, SHANQUE.scope, chen.id);
+    await store.sayFarewell(gone, { reason: 'removed', name: '会员组', at: app.now });
+    if (listed) app.others = [{ id: gone, name: '会员组', role: 'member' }];
+    const forget = app.safe.forget.bind(app.safe);
+    let attempts = 0;
+    app.safe.forget = async () => { attempts++; throw new Error('locked'); };
+    app.start();
+    await app.use(SHANQUE, chen);
+    assert.deepEqual([app.teams, app.desk.state().openTeam], [{ shanque: ['支付组 waiting'] }, world.teamId]);
+    await app.desk.setInFront(true);
+    assert.deepEqual([app.teams, app.desk.state().openTeam], [{ shanque: ['支付组 online'] }, world.teamId]);
+    assert.ok(app.logged.length);
+    assert.ok(attempts >= 2);
+    let retried = false;
+    app.safe.forget = async name => { retried = true; await forget(name); };
+    await app.desk.refresh();
+    assert.ok(retried);
+    assert.equal(app.desk.state().openTeam, world.teamId);
+  });
+}
+
+test('hosted foreground waits only the rest of a minute and keeps the empty account cadence', async () => {
+  const { app, tang } = await chensApp(OFFICIAL);
+  const lists = () => app.asked.filter(line => line.endsWith('/api/v1/teams')).length;
+  app.asked = [];
+  await app.desk.setInFront(false);
+  await app.pass(45000);
+  app.desk.resumeHosted();
+  await app.pass(14999);
+  assert.equal(lists(), 0);
+  await app.pass(1);
+  await until(() => lists() === 1 && [...app.timers].some(t => t.at === app.now + MINUTE));
+  await app.desk.setInFront(false);
+  await app.pass(61000);
+  app.desk.resumeHosted();
+  await until(() => lists() === 2);
+  await app.use(OFFICIAL, tang);
+  await app.desk.setInFront(false);
+  await app.pass(61000);
+  app.asked = [];
+  app.desk.resumeHosted();
+  await app.pass(59999);
+  assert.equal(lists(), 0);
+});

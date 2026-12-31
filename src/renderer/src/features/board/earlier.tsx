@@ -12,7 +12,7 @@ import { shortDuration } from '@renderer/lib/format'
 import { sessionTitle } from '@renderer/stores/sessions'
 import { openSession } from '@renderer/stores/view'
 import { endedNote, subagentFailed } from './board-model'
-import type { SessionCommandRun } from './command-runs-model'
+import { hostFailureReason, type SessionCommandRun } from './command-runs-model'
 import { Fold } from './row-parts'
 import { TaskDetail } from './task-detail'
 import { useTaskOutput } from './use-task-output'
@@ -74,12 +74,11 @@ export const EndedTask = memo(function EndedTask({
   const outputReadable = backgroundTaskOutputReadable(task)
   const output = useTaskOutput(sessionId, task.id, { enabled: open && outputReadable, live: false })
   const state = task.status === 'running' ? 'done' : TASK_STATE[task.status]
+  const reason = hostFailureReason(task)
   const took =
-    state === 'failed'
-      ? (endedNote(task, t) ?? t('status.failed'))
-      : state === 'stopped'
-        ? t('status.stopped')
-        : shortDuration((task.endedAt ?? task.startedAt) - task.startedAt)
+    state === 'done'
+      ? shortDuration((task.endedAt ?? task.startedAt) - task.startedAt)
+      : (reason ?? endedNote(task, t))
   return (
     <div className="kb-end-item" data-open={open || undefined}>
       <div className="kb-end-row">
@@ -101,7 +100,13 @@ export const EndedTask = memo(function EndedTask({
             />
           </span>
           <span className="kb-end__name">{task.title}</span>
-          <span className="kb-end__took">{took}</span>
+          <span
+            className="kb-end__took"
+            data-reason={reason !== null || undefined}
+            title={reason ?? undefined}
+          >
+            {took}
+          </span>
         </button>
         {onOpenLogs && (
           <button

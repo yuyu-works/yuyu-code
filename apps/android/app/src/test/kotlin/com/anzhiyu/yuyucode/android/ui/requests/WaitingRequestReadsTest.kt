@@ -33,6 +33,7 @@ import com.anzhiyu.yuyucode.android.testing.withComposition
 import com.anzhiyu.yuyucode.android.ui.common.ANSWER_PAUSE_MS
 import com.anzhiyu.yuyucode.android.ui.common.ANSWER_PAUSE_OPEN_MS
 import com.anzhiyu.yuyucode.android.ui.common.AnswerPause
+import com.anzhiyu.yuyucode.android.ui.overview.matchesInboxRequest
 import com.anzhiyu.yuyucode.android.ui.routines.cards.routineQuickPermission
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
@@ -371,6 +372,42 @@ class WaitingRequestReadsTest {
             assertTrue(store.waitUntilCurrent(host, session.id, epoch))
             assertEquals("B", routineQuickPermission(items.mapNotNull { it.request })?.answerKey)
             assertEquals(4, computer.asks)
+        }
+    }
+
+    @Test
+    fun `the second visible approval joins the refresh after answering the first`() = runTest {
+        for (remaining in listOf("B", "replacement", null)) {
+            val computer = Computer(1)
+            val host = computer.host
+            val store = RequestStore(storeScope, hostById = { host })
+            computer.channel.respondOk("permissions.respond")
+            computer.become(ConnectionState.Online)
+            computer.asks("A", "B")
+            computer.says(store, 2)
+            val epoch = host.state.value.connectionEpoch
+            fun waiting() = store.state.value.waitingRequestsFor(host.id, session.id)
+            val (first, second) = waiting()
+            val refresh = CompletableDeferred<JsonElement>()
+            computer.askReply = { refresh.await() }
+            assertTrue(host.answers.answer(session.id, first, "allow_once", onAnsweredSuspend = {
+                store.invalidateSession(host.id, session.id)
+            }))
+            assertEquals(listOf("B"), store.ids(computer))
+            assertFalse(store.isCurrent(host, session.id, epoch))
+            assertTrue(host.answers.answer(
+                session.id, second, "allow_once",
+                awaitCurrent = { store.waitUntilCurrent(host, session.id, epoch) },
+                beforeSend = { store.isCurrent(host, session.id, epoch) && matchesInboxRequest(second, waiting()) },
+            ))
+            assertTrue(host.answers.isSending(session.id, "B"))
+            assertEquals(1, computer.channel.recorded.count { it.method == "permissions.respond" })
+            if (remaining == null) refresh.completeExceptionally(HostRpcException("closed", "closed"))
+            else refresh.complete(requests(remaining))
+            assertFalse(host.answers.isSending(session.id, "B"))
+            assertEquals(2, computer.asks)
+            assertEquals(if (remaining == "B") 2 else 1, computer.channel.recorded.count { it.method == "permissions.respond" })
+            assertEquals(remaining == "B", host.answers.of(session.id).hides(second))
         }
     }
 

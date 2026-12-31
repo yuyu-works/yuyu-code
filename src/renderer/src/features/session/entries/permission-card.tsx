@@ -403,7 +403,7 @@ export function PermissionEntry({
     // after a denial the user says what to do instead in the composer.
     const focused = containsActiveElement(root.current)
     const sent = await send(option.id, () =>
-      respondToPermission(targetSessionId, permission.requestId, option.id),
+      respondToPermission(sessionId, permission, option.id, undefined, targetSessionId),
     )
     if (sent && (focused || !isAllow(option))) emitAppEvent({ kind: 'focus-composer' })
   }
@@ -413,8 +413,8 @@ export function PermissionEntry({
     [entry, permission],
   )
   // Clipped command arguments can be a short digest, even for a one-word command.
-  const inputTruncated =
-    isHostClippedText(entry.commandInput) || isHostTruncatedInput(approvalInput) || detailsClipped
+  const argsTruncated = isHostClippedText(entry.commandInput) || isHostTruncatedInput(approvalInput)
+  const inputTruncated = argsTruncated || detailsClipped
   const disallowAlways = risk === 'destructive' || inputTruncated
 
   const sessionAllowTarget = useMemo(() => {
@@ -657,7 +657,7 @@ export function PermissionEntry({
         </div>,
       )
     }
-    if (inputTruncated) more.push(<TruncatedInputNotice key="truncated" />)
+    if (inputTruncated) more.push(<TruncatedInputNotice key="truncated" args={argsTruncated} />)
     if (detailsClipped) {
       const loading =
         currentReview !== null && currentReview.error === undefined && !currentReview.full

@@ -115,7 +115,14 @@ internal fun rememberLeaveButton(
                                 ),
                             )
                             is TeamLeave.Blocked -> if (result.reason == TeamTrouble.UNREACHABLE) {
-                                app.showToast(t("Couldn’t confirm whether you left. Refresh to check your access."))
+                                val hidden = project == null && directory.state.value.teams.none { it.id == view.id }
+                                app.showToast(
+                                    if (hidden) {
+                                        YuyuStrings.t("Couldn’t confirm whether you left. Saved content is hidden until membership is verified.")
+                                    } else {
+                                        t("Couldn’t confirm whether you left. Refresh to check your access.")
+                                    },
+                                )
                             }
                             is TeamLeave.Confirmation -> Unit
                         }
@@ -146,8 +153,8 @@ internal fun rememberLeaveButton(
                             },
                         ),
                     )
-                    add(t("Your running tasks here will stop. Code on your computers, including undelivered changes, will be kept. You may lose access to it in the app."))
-                    if (project == null) add(result.projectList(view))
+                    add(YuyuStrings.t("Your running tasks here will stop. Code on your computers, including undelivered changes, will be kept, but you may lose access to it in the app. To review or deliver your work first, cancel and use your computer."))
+                    if (project == null) add(result.projectList(view, server.isOfficial))
                 }.joinToString("\n\n"),
                 confirm = StepAction(t("Leave and keep code"), isBusy = busy, isEnabled = !busy) { confirm(result) },
                 cancel = cancel,
@@ -155,9 +162,10 @@ internal fun rememberLeaveButton(
             is TeamLeave.Blocked -> StepDialog(
                 activity = activity,
                 title = action,
-                text = result.message(),
+                text = result.message(wholeTeam = project == null, hosted = server.isOfficial),
                 confirm = StepAction(
-                    t("Try again"),
+                    // A changed scope requires a fresh project review before another confirmation.
+                    if (project == null && result.reason == TeamTrouble.CHANGED) action else t("Try again"),
                     style = YuyuButtonStyle.Primary,
                     isBusy = busy,
                     isEnabled = project != null || result.reason !in setOf(
@@ -173,7 +181,7 @@ internal fun rememberLeaveButton(
     }
 }
 
-private fun TeamLeave.Confirmation.projectList(view: TeamView): String {
+private fun TeamLeave.Confirmation.projectList(view: TeamView, hosted: Boolean): String {
     val t = YuyuTeamStrings::t
     if (projects.isEmpty()) return t("You’re not in any projects in this team.")
     val names = view.projects.associate { it.id to it.name }
@@ -188,18 +196,33 @@ private fun TeamLeave.Confirmation.projectList(view: TeamView): String {
     val (empty, others) = projects.partition { it.willEmpty }
     return buildList {
         if (empty.isNotEmpty()) {
-            add(t("These projects will be empty. Only a project recovery code or the company’s recovery key can reopen them."))
+            add(t(if (hosted) YuyuTeamStrings.hostedEmpty else "These projects will be empty. Only a project recovery code or the company’s recovery key can reopen them."))
             add(empty.joinToString("\n", transform = ::line))
         }
         if (others.isNotEmpty()) {
-            add(t("Projects you’ll leave that will still have members"))
+            add(YuyuStrings.t("These projects will still have members. Counts include you."))
             add(others.joinToString("\n", transform = ::line))
         }
     }.joinToString("\n\n")
 }
 
-private fun TeamLeave.Blocked.message(): String {
+private fun TeamLeave.Blocked.message(wholeTeam: Boolean, hosted: Boolean): String {
     val t = YuyuTeamStrings::t
+    if (wholeTeam) {
+        when {
+            previewUnsupported && hosted -> return t("You can’t leave from this phone yet. Leave from a computer.")
+            previewUnsupported -> return YuyuStrings.t(
+                "This server doesn’t support leaving a team from your phone yet. Leave from your computer, or ask an admin to update the server.",
+            )
+            scopeUnavailable -> return YuyuStrings.t("The server can’t verify which projects you’d leave. You’re still in the team.")
+            reason == TeamTrouble.CHANGED -> return YuyuStrings.t(
+                "Membership changed or the preview expired. Tap Leave team to review the projects again.",
+            )
+            reason == TeamTrouble.TOO_OFTEN -> return YuyuStrings.t("Too many requests. Wait before reviewing the projects again.")
+            reason == TeamTrouble.SIGN_IN || reason == TeamTrouble.SIGN_IN_AGAIN || reason == TeamTrouble.NOT_ALLOWED ->
+                return YuyuStrings.t("Sign in again or use another approved device to leave.")
+        }
+    }
     return when (reason) {
         TeamTrouble.TEAM_OWNER -> t("You own this team. Transfer ownership to another member or dissolve the team first.")
         TeamTrouble.LAST_LEAD -> (listOf(t("You’re the only lead. Make another member a lead on each affected project first.")) + projects)
@@ -208,6 +231,6 @@ private fun TeamLeave.Blocked.message(): String {
         TeamTrouble.CHANGED, TeamTrouble.GONE -> t("Membership has changed. Refresh and check the affected projects again.")
         TeamTrouble.SIGN_IN, TeamTrouble.SIGN_IN_AGAIN -> YuyuInstanceStrings.t("Sign in again")
         TeamTrouble.UNREACHABLE -> t("Couldn’t reach the server. Check your connection and try again.")
-        else -> troubleText(reason)
+        else -> troubleText(reason, hosted)
     }
 }

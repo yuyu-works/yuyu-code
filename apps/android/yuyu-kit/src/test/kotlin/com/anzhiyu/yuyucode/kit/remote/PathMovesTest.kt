@@ -32,6 +32,8 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -70,6 +72,10 @@ class PathMovesTest {
         var pauseWriter = false
         var joins = 0
         var hellos = 0
+        var resuming = false
+        var observe: ((String?) -> Unit)? = null
+        var beforeWelcome: (suspend (String?) -> Unit)? = null
+        var acceptsResume = true
         var onHello: (suspend (MemoryTransport) -> Boolean)? = null
 
         /** The computer's end of its last connection. */
@@ -620,6 +626,209 @@ class PathMovesTest {
                 assertEquals(main.name, path())
             }
         }
+    }
+
+    @Test
+    fun `withdrawing a self hosted trial closes just that probe before hello`() = onTestClock {
+        trials = true
+        here.ms = 250
+        val own = Line("https://own.example.com", 30)
+        own.trialDelay = NEVER
+        relays = listOf(here, own)
+        var allowed = true
+        connect(
+            relay = HostRelay(relayId, listOf(here.name), own = OwnRelayEndpoint(own.name)),
+            access = RemoteChannel.RelayAccess(token = { "token" }, allowsOwnRelay = { allowed }),
+        )
+        val active = here.end
+        until { own.pads.isNotEmpty() }
+        val probe = own.end
+        allowed = false
+        channel.accountChanged()
+        runCurrent()
+        assertTrue(probe.isClosed)
+        assertEquals(0, own.hellos)
+        assertFalse(active.isClosed)
+        assertEquals(here.name, path())
+    }
+
+    @Test
+    fun `a relay withdrawn between hello and welcome cannot replace the current route`() = onTestClock {
+        val own = Line("https://own.example.com", 20)
+        relays = listOf(here, own)
+        var allowed = true
+        connect(
+            relay = HostRelay(relayId, listOf(here.name), own = OwnRelayEndpoint(own.name)),
+            access = RemoteChannel.RelayAccess(token = { "token" }, allowsOwnRelay = { allowed }),
+        )
+        val active = here.end
+        own.beforeWelcome = { allowed = false }
+        channel.setRelayRoutePreference(HostRelayPreference.OWN)
+        until { !allowed }
+        runCurrent()
+        assertTrue(own.end.isClosed)
+        assertFalse(active.isClosed)
+        assertEquals(here.name, path())
+        channel.request("sessions.list", JsonObject(emptyMap()))
+        assertTrue("request:sessions.list" in here.uploads.wireOrder)
+    }
+
+    @Test
+    fun `a standby withdrawn during promotion leaves the same LAN connection serving requests`() = onTestClock {
+        standby = true
+        lan.ms = 300
+        val own = Line("https://own.example.com", 15)
+        own.joinMs = 500
+        relays = listOf(own)
+        var allowed = true
+        connect(
+            ADDRESS, by = lan, relay = HostRelay(relayId, emptyList(), own = OwnRelayEndpoint(own.name)),
+            access = RemoteChannel.RelayAccess(token = { "token" }, allowsOwnRelay = { allowed }),
+        )
+        val active = lan.end
+        until { own.joins == 1 }
+        runCurrent()
+        own.beforeWelcome = { if (it == "standby.promote") allowed = false }
+        channel.comparePaths()
+        runCurrent()
+        assertFalse(allowed)
+        assertTrue(own.end.isClosed)
+        assertFalse(active.isClosed)
+        assertEquals(lan.name, path())
+        channel.request("sessions.list", JsonObject(emptyMap()))
+        assertTrue("request:sessions.list" in lan.uploads.wireOrder)
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = [true, false])
+    fun `a withdrawn move returns queued requests to the allowed relay`(resumed: Boolean) =
+        withdrawAfterTakeover(promote = false, resumed = resumed)
+
+    @ParameterizedTest
+    @ValueSource(booleans = [true, false])
+    fun `a withdrawn promotion returns queued requests to the LAN`(resumed: Boolean) =
+        withdrawAfterTakeover(promote = true, resumed = resumed)
+
+    private fun withdrawAfterTakeover(promote: Boolean, resumed: Boolean) = onTestClock {
+        standby = promote
+        val original = if (promote) lan else here
+        val own = Line("https://own.example.com", 15)
+        var allowed = true
+        val access = RemoteChannel.RelayAccess(token = { "token" }, allowsOwnRelay = { allowed })
+        if (promote) {
+            lan.ms = 300
+            own.joinMs = 500
+            relays = listOf(own)
+            connect(ADDRESS, by = lan, relay = HostRelay(relayId, emptyList(), own = OwnRelayEndpoint(own.name)), access = access)
+            until { own.joins == 1 }
+            runCurrent()
+        } else {
+            relays = listOf(here, own)
+            connect(relay = HostRelay(relayId, listOf(here.name), own = OwnRelayEndpoint(own.name)), access = access)
+        }
+        val old = original.end
+        val taken = CompletableDeferred<String?>()
+        val welcome = CompletableDeferred<Unit>()
+        own.beforeWelcome = { type ->
+            // The host drops its previous connection before it sends the new welcome.
+            old.close()
+            taken.complete(type)
+            welcome.await()
+        }
+        if (promote) launch { channel.comparePaths() } else channel.setRelayRoutePreference(HostRelayPreference.OWN)
+        assertEquals(if (promote) "standby.promote" else "hello", withTimeout(2_000) { taken.await() })
+        val methods = listOf("sessions.list", "projects.list")
+        val queued = methods.map { method -> async { channel.request(method, jsonObj()) } }
+        runCurrent()
+        assertTrue(old.isClosed)
+        assertTrue(queued.all { it.isActive })
+        val candidate = own.end
+        // The computer need not retain the old session. Neither call was posted on it.
+        original.acceptsResume = resumed
+        allowed = false
+        // The policy notification may close the candidate first, or the welcome can arrive first.
+        if (resumed) channel.relayPolicyChanged()
+        welcome.complete(Unit)
+        withTimeout(2_000) { for (call in queued) assertEquals(jsonObj(), call.await()) }
+        assertTrue(candidate.isClosed)
+        assertTrue(original.end !== old && !original.end.isClosed)
+        assertEquals(2, original.hellos)
+        assertEquals(original.name, path())
+        assertEquals(methods.map { "request:$it" }, original.uploads.wireOrder)
+        assertTrue(own.uploads.wireOrder.isEmpty())
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = [true, false])
+    fun `a personal relay drain after resume hello does not probe the original connection`(supportsStandby: Boolean) = onTestClock {
+        standby = supportsStandby
+        val own = Line("https://own.example.com", 20)
+        relays = listOf(here, own)
+        connect(relay = HostRelay(relayId, listOf(here.name), own = OwnRelayEndpoint(own.name)))
+        val old = here.end
+        val welcome = CompletableDeferred<Unit>()
+        own.beforeWelcome = { welcome.await() }
+        delay(500)
+        channel.setRelayRoutePreference(HostRelayPreference.OWN)
+        until { own.hellos == 1 }
+        assertTrue(own.resuming)
+        val queued = async { channel.request("sessions.list", jsonObj()) }
+        runCurrent()
+        assertTrue(queued.isActive)
+        val messages = mutableListOf<String?>()
+        here.observe = { if (it == "ping" || it == "standby.promote" || it == "request") messages.add(it) }
+        own.end.send(OUT_OF_SERVICE)
+        runCurrent()
+        val first = if (supportsStandby) "standby.promote" else "request"
+        assertEquals(listOf(first), messages)
+        if (supportsStandby) {
+            here.say(NoiseChannel.Message.Json(peer.welcomeJson(resumedRequest = 0, features = FEATURES + STANDBY_FEATURE)))
+        }
+        assertEquals(jsonObj(), withTimeout(4_000L) { queued.await() })
+        assertTrue(here.end === old)
+        assertEquals(listOf("request:sessions.list"), here.uploads.wireOrder)
+        assertTrue(own.uploads.wireOrder.isEmpty())
+        welcome.complete(Unit)
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = [true, false])
+    fun `only a fresh pong after withdrawal can release queued requests on the old connection`(answers: Boolean) = onTestClock {
+        val own = Line("https://own.example.com", 20)
+        relays = listOf(here, own)
+        var allowed = true
+        connect(
+            relay = HostRelay(relayId, listOf(here.name), own = OwnRelayEndpoint(own.name)),
+            access = RemoteChannel.RelayAccess(token = { "token" }, allowsOwnRelay = { allowed }),
+        )
+        val old = here.end
+        val welcome = CompletableDeferred<Unit>()
+        own.beforeWelcome = { welcome.await() }
+        // The regular keepalive will go out while the host holds the welcome.
+        delay(500)
+        val initialPings = here.pinged.size
+        channel.setRelayRoutePreference(HostRelayPreference.OWN)
+        until { own.hellos == 1 }
+        val queued = async { channel.request("sessions.list", jsonObj()) }
+        until { here.pinged.size > initialPings }
+        allowed = false
+        welcome.complete(Unit)
+        // The first pong was already on its way when the candidate was withdrawn.
+        delay(here.ms + 1)
+        assertEquals(initialPings + 2, here.pinged.size)
+        assertTrue(here.uploads.wireOrder.isEmpty())
+        assertTrue(queued.isActive)
+        if (!answers) {
+            // No close notification and no answer to the second ping. The next hello starts afresh.
+            here.hangs = true
+            here.acceptsResume = false
+            here.beforeWelcome = { here.hangs = false }
+        }
+        withTimeout(4_000) { assertEquals(jsonObj(), queued.await()) }
+        assertEquals(answers, old === here.end)
+        assertEquals(!answers, old.isClosed)
+        assertEquals(listOf("request:sessions.list"), here.uploads.wireOrder)
+        assertTrue(own.uploads.wireOrder.isEmpty())
     }
 
     @Test
@@ -1456,6 +1665,35 @@ class PathMovesTest {
         assertEquals(there.name, path())
     }
 
+    @Test
+    fun `does not compare again when a desktop closes after an early comparison settled on the current relay`() = onTestClock {
+        here.ms = 100
+        there.ms = 400
+        connect()
+        val desktop = openDesktop()
+        channel.comparePaths()
+        delay(1_000)
+        assertEquals(0, there.dials)
+
+        // Trigger an early comparison while the desktop is open, then let the current relay answer
+        // before the slower probe completes so the comparison settles on the current path.
+        here.hangs = true
+        backgroundScope.launch { runCatching { channel.request("sessions.list", JsonObject(emptyMap())) } }
+        until { there.dials == 1 }
+        here.hangs = false
+        here.say(NEWS)
+        runCurrent()
+        delay(2_000)
+        assertEquals(here.name, path())
+        assertEquals(1, there.dials)
+
+        // Closing the desktop must not run another comparison from a stale deferred `putOff`.
+        channel.cancelRdRelay(desktop)
+        delay(2_000)
+        assertEquals(1, there.dials)
+        assertEquals(here.name, path())
+    }
+
     /**
      * The most seconds until the session leaves [here] once a round trip there goes from [from] ms to
      * [to], whenever that is between two pings.
@@ -1615,12 +1853,15 @@ class PathMovesTest {
                 }
                 if (hello.str("type") == "hello") {
                     line.hellos++
+                    line.resuming = hello.obj("resume") != null
                     if (line.onHello?.invoke(end) == true) {
                         end.close()
                         return@runCatching
                     }
                 }
-                val resumed = if (hello.obj("resume") != null || hello.str("type") == "standby.promote") 0 else null
+                line.beforeWelcome?.invoke(hello.str("type"))
+                val moving = hello.obj("resume") != null || hello.str("type") == "standby.promote"
+                val resumed = if (moving && line.acceptsResume) 0 else null
                 val features = buildList {
                     addAll(FEATURES)
                     if (trials) add(PATH_TRIAL_FEATURE)
@@ -1659,6 +1900,7 @@ class PathMovesTest {
                         is NoiseChannel.Message.Json -> frame.value as? JsonObject ?: continue
                         null -> continue
                     }
+                    line.observe?.invoke(message.str("type"))
                     when (message.str("type")) {
                         "stream.open" -> uploads.open(message.long("stream")!!, message.int("size")!!)
                         "stream.end" -> uploads.end(message.long("stream")!!.toUInt())

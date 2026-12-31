@@ -72,7 +72,7 @@ class FakeUtilityHost {
 
   start(): void {
     this.state = 'ready'
-    this.init = this.config.initMessage()
+    this.init = this.config.initMessage(0, false)
     fakeHosts.onStart?.(this)
   }
 
@@ -166,6 +166,7 @@ function sampleRelayNodes(overrides?: Partial<ClientRelayNodes>): ClientRelayNod
 }
 
 function createRemoteHost(options?: {
+  relay?: RemoteHostDeps['relay']
   deviceKey?: RemoteHostDeps['deviceKey']
   resetDeviceKey?: RemoteHostDeps['resetDeviceKey']
   devicePlatform?: RemoteHostDeps['devicePlatform']
@@ -212,7 +213,7 @@ function createRemoteHost(options?: {
       })),
     direct: () => ({ enabled: false, mode: 'lan', port: 0 }) as never,
     terminal: () => true,
-    relay: () => ({ enabled: true, own: null }) as never,
+    relay: options?.relay ?? (() => ({ enabled: true, own: null })),
     useOwnRelay: vi.fn(),
     discoverable: () => false,
     ...(options?.account ? { account: options.account } : {}),
@@ -518,6 +519,24 @@ describe('two-way pairing with remote access off', () => {
   })
 })
 
+describe('RemoteHost relay credentials', () => {
+  it('does not hand a previous account to a restarted remote host', async () => {
+    let account = 'one'
+    const { host } = createRemoteHost({ account: () => account })
+    await host.setEnabled(true)
+    const child = fakeHosts.instances[0]!
+    host.setToken('access', 'relay', { a: { token: 'node', expiresAt: Date.now() + 60_000 } })
+    expect(child.config.initMessage(0, false)).toMatchObject({ relay: { relayToken: 'relay' } })
+    account = 'two'
+    host.accountChanged()
+    expect(child.config.initMessage(0, false)).toMatchObject({
+      account,
+      relay: { token: null, relayToken: null, nodeTokens: {} },
+    })
+    await host.stop()
+  })
+})
+
 describe('RemoteHost liveActivity lifecycle', () => {
   it('excludes offline quota pauses from the first report and count after a switch', async () => {
     let account = 'one'
@@ -547,7 +566,10 @@ describe('RemoteHost liveActivity lifecycle', () => {
       const child = fakeHosts.instances.at(-1)!
       host.setLiveActivity(activity)
       expect(child.posted.at(-1)).toMatchObject({ activity: { limit: null } })
-      expect(child.config.initMessage()).toMatchObject({ account, liveActivity: { limit: null } })
+      expect(child.config.initMessage(0, false)).toMatchObject({
+        account,
+        liveActivity: { limit: null },
+      })
 
       const limit = {
         ...activity.limit,
@@ -560,7 +582,7 @@ describe('RemoteHost liveActivity lifecycle', () => {
         ...activity,
         limit: { ...limit, pausedSessions: 3, pauseTimes: [900, 1100, 1300] },
       })
-      expect(child.config.initMessage()).toMatchObject({
+      expect(child.config.initMessage(0, false)).toMatchObject({
         account,
         liveActivity: { limit: { ...limit, pausedSessions: 2, pauseTimes: [1100, 1300] } },
       })
@@ -590,11 +612,11 @@ describe('RemoteHost liveActivity lifecycle', () => {
       },
     }
     host.setLiveActivity(activity)
-    expect(child.config.initMessage()).toMatchObject({ account, liveActivity: activity })
+    expect(child.config.initMessage(0, false)).toMatchObject({ account, liveActivity: activity })
     account = 'two'
     host.accountChanged()
     const safe = { ...activity, limit: null }
-    expect(child.config.initMessage()).toMatchObject({ account, liveActivity: safe })
+    expect(child.config.initMessage(0, false)).toMatchObject({ account, liveActivity: safe })
     // An unrelated host update can repeat the same pause after the restart.
     host.setLiveActivity(activity)
     expect(child.posted.at(-1)).toEqual({ type: 'remote-host:live-activity', activity: safe })
@@ -1317,6 +1339,31 @@ describe('RemoteHost relayNodes lifecycle (#6810)', () => {
     ])
   })
 
+  it('sends the current company relay list at startup and only when it changes', async () => {
+    let origins: string[] | undefined = ['https://relay.example.com']
+    const { host } = createRemoteHost({
+      relay: () => ({
+        enabled: false,
+        own: null,
+        ...(origins && { allowedRelayOrigins: origins }),
+      }),
+    })
+    await host.setEnabled(true)
+    await flushChanges(host)
+    const child = fakeHosts.instances[0]!
+    expect(child.init).toMatchObject({ relay: { allowedRelayOrigins: origins } })
+    origins = []
+    host.relayChanged()
+    host.relayChanged()
+    origins = undefined
+    host.relayChanged()
+    const changes = child.posted.filter((msg) => msg.type === 'remote-host:relay')
+    expect(changes).toHaveLength(2)
+    expect(changes[0]).toMatchObject({ allowedRelayOrigins: [] })
+    expect(changes[1]).not.toHaveProperty('allowedRelayOrigins')
+    await host.setEnabled(false)
+  })
+
   it('syncs relayPreferenceChanged() into retained relayNodes while idle', async () => {
     let preference = 'auto'
     const { host, hostsChanged } = createRemoteHost({
@@ -1746,7 +1793,11 @@ describe('RemoteHost openRemoteDesktopViewer error port handoff (#6929)', () => 
     expect(transferred1.received).toEqual([
       {
         type: 'error',
-        error: { code: 'unavailable', message: 'Remote host service is not running' },
+        error: {
+          code: 'unavailable',
+          message: 'Remote host service is not running',
+          errorReason: 'failed',
+        },
       },
     ])
 
@@ -1766,7 +1817,11 @@ describe('RemoteHost openRemoteDesktopViewer error port handoff (#6929)', () => 
     expect(transferred2.received).toEqual([
       {
         type: 'error',
-        error: { code: 'unavailable', message: 'Remote host service is not running' },
+        error: {
+          code: 'unavailable',
+          message: 'Remote host service is not running',
+          errorReason: 'failed',
+        },
       },
     ])
 

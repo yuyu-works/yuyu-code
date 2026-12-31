@@ -21,6 +21,7 @@ export class DesktopPermissions {
   private connecting = 0
   private pending = false
   private restarting?: Promise<void>
+  stoppingForGrant = false
 
   constructor(
     private readonly deps: RemoteDesktopHostServiceDeps,
@@ -66,7 +67,12 @@ export class DesktopPermissions {
   }
 
   private async restart(epoch: number): Promise<void> {
-    await this.host.bridge.stop()
+    this.stoppingForGrant = true
+    try {
+      await this.host.bridge.stop()
+    } finally {
+      this.stoppingForGrant = false
+    }
     if (this.host.epoch() === epoch) await this.probe(true)
   }
 
@@ -131,5 +137,49 @@ export class DesktopPermissions {
       await this.deps.guidePermission(permission, ask, enabled)
     } else await ask(permission)
     return host.status()
+  }
+}
+
+// Keep the cached status after a probe. A grant can restart the helper as a connection
+// finishes, so count that refresh too and serialize every start with an idle stop.
+export class HostPermissions extends DesktopPermissions {
+  private bridgeOps = 0
+  idleStopInFlight: Promise<void> | null = null
+
+  override async connect<T>(work: () => Promise<T>): Promise<T> {
+    this.bridgeOps++
+    try {
+      return await super.connect(work)
+    } finally {
+      this.bridgeOps--
+    }
+  }
+
+  override async start(program: string, restarting = false): Promise<RemoteDesktopPluginState> {
+    if (this.idleStopInFlight) await this.idleStopInFlight
+    return super.start(program, restarting)
+  }
+
+  override async screenPermissionGranted(): Promise<void> {
+    this.bridgeOps++
+    try {
+      if (this.idleStopInFlight) await this.idleStopInFlight
+      await super.screenPermissionGranted()
+    } finally {
+      this.bridgeOps--
+    }
+  }
+
+  async stopIfIdle(bridge: RemoteDesktopPluginBridge): Promise<void> {
+    if (this.bridgeOps || this.idleStopInFlight || bridge.runState.state !== 'running') return
+    // stop() can emit the empty snapshot and off synchronously. Mark the stop first.
+    const stopped = Promise.withResolvers<void>()
+    this.idleStopInFlight = stopped.promise
+    try {
+      await bridge.stop().catch(() => {})
+    } finally {
+      this.idleStopInFlight = null
+      stopped.resolve()
+    }
   }
 }

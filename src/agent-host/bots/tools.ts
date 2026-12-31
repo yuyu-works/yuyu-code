@@ -60,7 +60,6 @@ import {
   type BotMcpToolGrant,
   type BotProposerInfo,
   type BotRequest,
-  type BotRequestStatus,
   type BotTargetAccessOutcome,
   type BotView,
   type BotWorkPermissionAnswer,
@@ -85,6 +84,14 @@ import {
 } from '@shared/bot-grants'
 import type { BotReplyFile } from '@shared/bot-reply-files'
 import { roleSummary } from '@shared/bot-role-summary'
+import {
+  formatRemoteHandoffResult,
+  listBotsAcrossHosts,
+  parseHandoffCommonArgs,
+  resolveHandoffTarget,
+} from './cross-host-handoff-tools'
+import type { RemoteHostBots } from '@shared/bot-remote-handoff'
+import type { RemoteBotListOptions, RemoteHandoffCallParams } from './remote-handoffs'
 import { CONTROL_WAIT_MS } from '@shared/control'
 import { isTimeLimit, TIME_LIMITS } from '@shared/routines'
 import type { BotChangeEntry, QuestionAnswer } from '@shared/thread'
@@ -105,7 +112,7 @@ import type { ChannelPairedTarget, ChannelSendResult } from './channels/types'
 import { parseDeliveryReport, REPORT_DELIVERY, type BotDeliveryReport } from './delivery'
 import type { BotTargets } from './bot-targets'
 import { projectPermission } from './project-permission'
-import type { BotTargetAccessCardDraft } from './manager-deps'
+import type { BotHandoffParams, BotHandoffStarted, BotTargetAccessCardDraft } from './manager-deps'
 import {
   ATTACH_REPLY_FILES,
   ATTACH_REPLY_FILES_TOOL,
@@ -431,9 +438,20 @@ export const BOT_TOOLS: Tool[] = [
     name: LIST_BOTS,
     title: 'List Kettu Bots',
     description:
-      'Lists all Bots on this Home Host with their ids, @handles, avatars, agents, models, ' +
-      'efforts, status, managed targets and active work counts. Call this before creating or updating a Bot.',
-    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      'Lists all visible Bots on this Home Host and paired online hosts with their ids, ' +
+      '@handles, host, avatars, agents, models, efforts, status, managed targets and active ' +
+      'work counts. Pass optional host to filter to one computer. Call this before creating, ' +
+      'updating, or handing off to a Bot.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host: {
+          type: 'string',
+          description: 'Optional host id, host name, or "local" to list Bots on one computer.',
+        },
+      },
+      additionalProperties: false,
+    },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   },
   {
@@ -714,8 +732,9 @@ export const BOT_TOOLS: Tool[] = [
     name: HANDOFF_TO_BOT,
     title: 'Hand off work to a Bot',
     description:
-      'Hands one job from the current session or Bot chat to another Kettu Bot (by botId or ' +
-      '@handle), like a ticket: the Bot works with its own role, memory and space, and only this ' +
+      'Hands one job from the current session or Bot chat to another Kettu Bot on this computer ' +
+      'or a paired online host (by botId or @handle, with optional host to disambiguate matching ' +
+      'handles), like a ticket: the Bot works with its own role, memory and space, and only this ' +
       "job's answer and the files it hands back come back here, as a report that wakes this " +
       'session. The Bot works on each job in a session of its own; send follow-ups for a job ' +
       'with send_message to that session while it works, and hand a new job off again. ' +
@@ -731,6 +750,12 @@ export const BOT_TOOLS: Tool[] = [
       type: 'object',
       properties: {
         bot: { type: 'string', description: 'Target Bot id or @handle.' },
+        host: {
+          type: 'string',
+          description:
+            'Optional host id, host name, or "local" to target a Bot on a specific computer ' +
+            '(required when the same @handle exists on more than one host).',
+        },
         title: {
           type: 'string',
           maxLength: 80,
@@ -1107,23 +1132,7 @@ export interface BotToolsDeps {
     title?: string
     reason?: string
   }): Promise<{ entryId: string; title: string }>
-  handoff(params: {
-    botId: string
-    sessionId: string
-    text: string
-    contextSummary?: string
-    title?: string
-    mode?: string
-    routingReason?: string
-    turnOrigin?: TurnOrigin
-    turnCeiling?: BotGrantLevel
-    allowedByOwner?: true
-  }): Promise<{
-    botSessionId: string | null
-    entryId: string
-    requestId?: string
-    status?: BotRequestStatus
-  }>
+  handoff(params: BotHandoffParams): Promise<BotHandoffStarted>
   /**
    * Who set off the turn a session is in, which counts for a job it hands over and for work it
    * answers; undefined when unknown. Read it as the call comes in, as for the session tools.
@@ -1132,19 +1141,16 @@ export interface BotToolsDeps {
   /** The highest level what that turn sends out may get, when someone else set it off. */
   turnCeiling?(sessionId: string): BotGrantLevel | undefined
   /** The card the owner answers before a hand-off starts; null when it needs none. */
-  handoffAsk?(params: {
-    botId: string
-    sessionId: string
-    text: string
-    contextSummary?: string
-    title?: string
-    mode?: string
-    routingReason?: string
-    turnOrigin?: TurnOrigin
-    turnCeiling?: BotGrantLevel
-  }): Promise<BotTargetAccessAsk | null>
+  handoffAsk?(params: BotHandoffParams): Promise<BotTargetAccessAsk | null>
   /** Whether a session may find a Bot at all; a private Bot hides from all but a few. */
   canSeeBot?(sessionId: string, botId: string): boolean
+  listRemoteBots?(options?: RemoteBotListOptions): Promise<RemoteHostBots[]>
+  localHostRef?(): { hostId: string; hostName: string }
+  canSeeRemoteBot?(sessionId: string, bot: BotView): boolean
+  remoteHandoffAsk?(params: RemoteHandoffCallParams): Promise<BotTargetAccessAsk | null>
+  remoteHandoff?(
+    params: RemoteHandoffCallParams,
+  ): Promise<BotHandoffStarted & { hostId: string; hostName: string }>
   countSessions(botId: string): number | Promise<number>
   allowAgentHandoff(): boolean
   /**
@@ -1792,7 +1798,7 @@ export class BotTools {
       const o = parseToolArgs(name, input)
       switch (name) {
         case LIST_BOTS:
-          return await this.listBots(caller)
+          return await this.listBots(caller, o)
         case GET_BOT:
           return await this.getBot(caller, o)
         case REQUEST_BOT_TARGET_ACCESS:
@@ -1861,27 +1867,8 @@ export class BotTools {
     throw new Refusal('botId is required when calling outside a Bot main conversation.')
   }
 
-  private async listBots(caller: Caller): Promise<CallToolResult> {
-    const all = (await this.deps.list()).bots
-    const canSee = this.deps.canSeeBot
-    const bots = canSee ? all.filter((b) => canSee(caller.sessionId, b.id)) : all
-    if (bots.length === 0) return okResult('No Bots configured yet.', { bots: [] })
-    const lines = bots.map((b) => {
-      const fields = [
-        `@${b.handle}`,
-        `id=${b.id}`,
-        `agent=${b.agentId}`,
-        ...(b.model ? [`model=${b.model}`] : []),
-        ...(b.effort ? [`effort=${b.effort}`] : []),
-        `grants=${b.grants.length}`,
-        `status=${b.status}`,
-        `active=${b.activeCount}`,
-        `needsYou=${b.needsYouCount}`,
-        `pendingHost=${b.pendingHostCount}`,
-      ]
-      return `- ${b.name} (${fields.join(', ')})`
-    })
-    return okResult(lines.join('\n'), { bots })
+  private async listBots(caller: Caller, o: Record<string, unknown>): Promise<CallToolResult> {
+    return listBotsAcrossHosts(this.deps, caller.sessionId, o.host, okResult)
   }
 
   private async getBot(caller: Caller, o: Record<string, unknown>): Promise<CallToolResult> {
@@ -2978,27 +2965,16 @@ export class BotTools {
     }
     const turnOrigin = this.deps.turnOrigin?.(caller.sessionId)
     const turnCeiling = this.deps.turnCeiling?.(caller.sessionId)
-    const target = await this.resolveBot(o.bot, caller)
+    const resolved = await resolveHandoffTarget(this.deps, caller.sessionId, o.bot, o.host)
+    const target = resolved.kind === 'local' ? resolved.bot : resolved.target.bot
     const ownBotId = this.deps.botIdOfSession(caller.sessionId)
     if (ownBotId && ownBotId === target.id) {
       throw new Refusal('A Bot cannot hand off work to itself.')
     }
-    if (typeof o.text !== 'string' || !o.text.trim()) throw new Refusal('text is required.')
-    if (o.contextSummary !== undefined && typeof o.contextSummary !== 'string') {
-      throw new Refusal('contextSummary must be a string.')
-    }
-    if (o.title !== undefined && typeof o.title !== 'string') {
-      throw new Refusal('title must be a string.')
-    }
-    let mode: string | undefined
-    if (o.mode !== undefined) {
-      if (typeof o.mode !== 'string' || !o.mode.trim() || o.mode.trim().length > START_MODE_CHARS) {
-        throw new Refusal(
-          `mode must be a non-empty string (at most ${START_MODE_CHARS} characters).`,
-        )
-      }
-      mode = o.mode.trim()
-    }
+    const common = parseHandoffCommonArgs(
+      caller.external?.transport === 'plugin' ? caller.external.starterId : caller.sessionId,
+      o,
+    )
     if (o.reason !== undefined) {
       if (!(this.deps.personalAgentV1?.() ?? PERSONAL_AGENT_V1)) {
         throw new Refusal(PERSONAL_AGENT_V1_DISABLED_MESSAGE)
@@ -3008,27 +2984,44 @@ export class BotTools {
       }
     }
     const routingReason = cleanBotRoutingReason(o.reason)
-    const job = {
-      botId: target.id,
-      sessionId:
-        caller.external?.transport === 'plugin' ? caller.external.starterId : caller.sessionId,
-      text: o.text.trim(),
-      contextSummary: typeof o.contextSummary === 'string' ? o.contextSummary.trim() : undefined,
-      ...(typeof o.title === 'string' && o.title.trim() ? { title: o.title.trim() } : {}),
-      ...(mode ? { mode } : {}),
+    const context = {
+      ...common,
       ...(routingReason ? { routingReason } : {}),
       ...(turnOrigin ? { turnOrigin } : {}),
       ...(turnCeiling ? { turnCeiling } : {}),
     }
-    const key = `handoff:${JSON.stringify(job)}`
+    const job = { botId: target.id, ...context }
+    const remote = resolved.kind === 'remote' ? { target: resolved.target, ...context } : null
+    const key = remote
+      ? `handoff:remote:${remote.target.hostId}:${JSON.stringify(job)}`
+      : `handoff:${JSON.stringify(job)}`
     // The card this call already opened answers it, whatever has changed since.
     const open = this.targetJobs.get(caller.sessionId)
     if (open?.key === key && !open.ended) return this.followTargetJob(caller.sessionId, open)
-    const ask = (await this.deps.handoffAsk?.(job)) ?? null
-    if (!ask) return this.startHandoff(caller, target, job)
+    if (remote && turnCeiling) {
+      throw new Refusal('This work came from outside and cannot be handed to another Bot.')
+    }
+    if (remote && !this.deps.remoteHandoff) {
+      throw new Refusal('Cross-host Bot handoff is unavailable on this host.')
+    }
+    const ask = remote
+      ? await this.deps.remoteHandoffAsk?.(remote)
+      : await this.deps.handoffAsk?.(job)
+    const start = async (approved?: true) => {
+      const extra = approved ? { allowedByOwner: true as const } : {}
+      if (!remote) return this.startHandoff(caller, target, { ...job, ...extra })
+      return formatRemoteHandoffResult(
+        caller.external !== undefined,
+        remote.target,
+        await this.deps.remoteHandoff!({ ...remote, ...extra }),
+        READ_BOT_WORK,
+        okResult,
+      )
+    }
+    if (!ask) return start()
     const waitMs = this.deps.accessWaitMs?.(caller.sessionId) ?? BOT_CHANGE_WAIT_MS
     return this.runTargetAccessCard(caller, key, ask, waitMs, {
-      onApproved: () => this.startHandoff(caller, target, { ...job, allowedByOwner: true }),
+      onApproved: () => start(true),
       onRejected: (decision) =>
         errResult(
           decision === 'decline'
@@ -3052,10 +3045,9 @@ export class BotTools {
       ? `Read its answer with ${READ_BOT_WORK}.`
       : 'Its answer comes back here as a report that wakes this session. Send follow-ups for ' +
         'this job with send_message to that session while it works; a new job is a new hand-off.'
-    return okResult(
-      `Handed off to Bot "${target.name}" (@${target.handle}). ${where} ${answer}`,
-      res,
-    )
+    return okResult(`Handed off to Bot "${target.name}" (@${target.handle}). ${where} ${answer}`, {
+      ...res,
+    })
   }
 
   private async openBotChat(caller: Caller, o: Record<string, unknown>): Promise<CallToolResult> {

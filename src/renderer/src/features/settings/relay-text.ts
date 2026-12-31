@@ -2,22 +2,22 @@
 
 import { useTranslation } from 'react-i18next'
 import type { RelayStatus } from '@shared/remote/relay-host'
-import { relaySummary, type OwnRelayReport, type RemoteStatus } from '@shared/remote/status'
+import {
+  enabledOwnReports,
+  relaySummary,
+  type OwnRelayReport,
+  type RemoteStatus,
+} from '@shared/remote/status'
+import { RELAY_NOT_ALLOWED } from '@shared/yuyu/strings'
 import { useHostContext } from '@renderer/lib/host-features'
+import { currentLocale } from '@renderer/lib/i18n'
 import { useCloudOffHere } from './use-cloud-off-here'
 
-function enabledOwnReports(status: RemoteStatus | null): OwnRelayReport[] {
-  const relay = status?.relay
-  if (!relay) return []
-  if (relay.ownRelays && relay.ownRelays.length > 0) {
-    return relay.ownRelays.filter((entry) => entry.enabled !== false)
-  }
-  return relay.own ? [relay.own] : []
-}
+export const relayNotAllowed = (): string => RELAY_NOT_ALLOWED[currentLocale()]
 
 /** Whether devices may reach the host through at least one relay (cloud or self-hosted). */
 export function relayInUse(status: RemoteStatus | null): boolean {
-  return status?.relay?.state === 'on' || enabledOwnReports(status).length > 0
+  return status?.relay?.state === 'on' || enabledOwnReports(status?.relay).length > 0
 }
 
 /**
@@ -35,7 +35,7 @@ export function useRelayLine(status: RemoteStatus | null): {
   const onHost = useHostContext()
   const cloudOff = useCloudOffHere()
   const relay = status?.relay
-  const owns = enabledOwnReports(status)
+  const owns = enabledOwnReports(relay)
   const primaryOwn = owns[0] ?? null
   const connectedOwns = owns.filter((entry) =>
     entry.connection ? entry.connection.state === 'connected' : entry.rtt !== null,

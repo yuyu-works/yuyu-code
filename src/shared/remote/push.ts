@@ -666,6 +666,7 @@ export type PushEvent =
   | {
       kind: 'permission'
       sessionId: string
+      sideSessionId?: string
       agentId?: string
       requestId?: string
       actions?: PushActions
@@ -677,6 +678,7 @@ export type PushEvent =
   | {
       kind: 'turn-ended'
       sessionId: string
+      sideSessionId?: string
       agentId?: string
       workedMs?: number
       changedFiles?: number
@@ -687,6 +689,8 @@ export type PushEvent =
       deliverableCount?: number
       primaryDeliverable?: PushPrimaryDeliverable
       parts?: AttentionParts
+      /** Inbox summary item opened when tapping an auto-archive completion notification. */
+      inboxItemId?: string
       /** A Live Activity's, from v3: the reply is in, but what it left in the background runs on. */
       waitsOnBackground?: true
       /** How many such tasks run, without scheduled wake-ups; absent when they cannot be counted. */
@@ -697,11 +701,12 @@ export type PushEvent =
   | {
       kind: 'error'
       sessionId: string
+      sideSessionId?: string
       agentId?: string
       exitCode?: number
       project?: string
     }
-  | { kind: 'routine-ended'; sessionId: string; agentId?: string }
+  | { kind: 'routine-ended'; sessionId: string; sideSessionId?: string; agentId?: string }
   /** An agent's routines paused near a plan limit; it opens the Routines page. */
   | { kind: 'routine-paused'; agentId: string }
   /** 套餐额度预警（90%）、触顶或窗口重置通知，点击直达用量页。 */

@@ -48,7 +48,6 @@ export function SessionFamilyMenu({
     triggerSummary.tone === 'running' ||
     triggerSummary.tone === 'background' ||
     triggerSummary.tone === 'error'
-  // Only what asks for the user is written out; otherwise the dot says it beside the count.
   const asks = triggerSummary.tone === 'waiting' || triggerSummary.tone === 'error'
   const { running, primaryCount } = triggerSummary
   const count = !asks
@@ -61,14 +60,6 @@ export function SessionFamilyMenu({
   const chipIcon = (size = 14) => (
     <span aria-hidden className="ks-chip__icon">
       <Icon icon={SUBAGENTS_ICON} size={size} />
-      {hasActiveChipTone && (
-        <span
-          data-kettu-slot="status-dot"
-          data-status={triggerSummary.tone}
-          className="ks-chip__dot"
-          data-tone={triggerSummary.tone}
-        />
-      )}
     </span>
   )
   const triggerLabel = parent

@@ -58,6 +58,14 @@ export interface WorkflowStep {
   hint?: string;
   reviewOf: string[];
   tools: WorkflowStepTools;
+  role?: string;
+  host?: string;
+  project?: string;
+  permission?: string;
+  allowedPaths?: string[];
+  interactive?: boolean;
+  mode?: string;
+  output?: string;
 }
 
 export interface WorkflowLocale {
@@ -85,6 +93,7 @@ export interface WorkflowDefinition {
   description: string;
   locales: Record<string, WorkflowLocale>;
   sendBackLimit: number;
+  parallel?: number;
   maxRounds?: number;
   maxDurationMinutes?: number;
   steps: WorkflowStep[];
@@ -110,10 +119,100 @@ export interface WorkflowOrigin {
   slug?: string;
 }
 
+export type StepPickExtraValue = Object | null;
+export type StepPickExtra = Record<string, StepPickExtraValue>;
+
+export const STEP_PICK_EXTRA_KEYS: string[] = [
+  'fast',
+  'serviceTier',
+  'host',
+  'project',
+  'permissionMode',
+];
+
+const STEP_PICK_PLACE_KEYS: string[] = ['host', 'project', 'permissionMode'];
+const STEP_PICK_SPEED_KEYS: string[] = ['fast', 'serviceTier'];
+
 export interface StepPick {
   agentId: string;
   model: string | null;
   effort: string | null;
+  extra?: StepPickExtra;
+}
+
+export function readStepPickExtra(raw: Object | null | undefined): StepPickExtra | undefined {
+  if (raw === null || raw === undefined || typeof raw !== 'object' || Array.isArray(raw)) {
+    return undefined;
+  }
+  const obj = raw as Record<string, StepPickExtraValue | undefined>;
+  const keys = Object.keys(obj);
+  const extra: StepPickExtra = {};
+  let count = 0;
+  for (let i = 0; i < STEP_PICK_EXTRA_KEYS.length; i++) {
+    const key = STEP_PICK_EXTRA_KEYS[i];
+    if (keys.includes(key) && obj[key] !== undefined) {
+      extra[key] = obj[key] as StepPickExtraValue;
+      count++;
+    }
+  }
+  return count > 0 ? extra : undefined;
+}
+
+export function phoneStepPick(
+  pick: StepPick | null,
+  own: StepPick | null | undefined,
+  workflow?: StepPick | null,
+): StepPick | null {
+  if (pick === null) return null;
+  const extra: StepPickExtra = {};
+  let count = 0;
+  const put = (key: string, value: StepPickExtraValue): void => {
+    if (extra[key] === undefined) count++;
+    extra[key] = value;
+  };
+  const ownExtra = own !== null && own !== undefined ? own.extra : undefined;
+  if (ownExtra !== undefined) {
+    const ownKeys = Object.keys(ownExtra);
+    for (let i = 0; i < STEP_PICK_PLACE_KEYS.length; i++) {
+      const key = STEP_PICK_PLACE_KEYS[i];
+      if (ownKeys.includes(key) && ownExtra[key] !== undefined) {
+        put(key, ownExtra[key]);
+      }
+    }
+  }
+  const speed = own !== null && own !== undefined ? own : workflow;
+  const pickExtra = pick.extra;
+  const pickKeys = pickExtra !== undefined ? Object.keys(pickExtra) : [];
+  const pickHasFast = pickExtra !== undefined && pickKeys.includes('fast') && pickExtra['fast'] !== undefined;
+  const pickHasTier =
+    pickExtra !== undefined && pickKeys.includes('serviceTier') && pickExtra['serviceTier'] !== undefined;
+  const keepsSpeed =
+    speed !== null && speed !== undefined && speed.agentId === pick.agentId && !pickHasFast && !pickHasTier;
+  if (keepsSpeed && speed !== null && speed !== undefined && speed.extra !== undefined) {
+    const speedExtra = speed.extra;
+    const speedKeys = Object.keys(speedExtra);
+    for (let i = 0; i < STEP_PICK_SPEED_KEYS.length; i++) {
+      const key = STEP_PICK_SPEED_KEYS[i];
+      if (speedKeys.includes(key) && speedExtra[key] !== undefined) {
+        put(key, speedExtra[key]);
+      }
+    }
+  }
+  if (pickExtra !== undefined) {
+    for (let i = 0; i < STEP_PICK_EXTRA_KEYS.length; i++) {
+      const key = STEP_PICK_EXTRA_KEYS[i];
+      if (pickKeys.includes(key) && pickExtra[key] !== undefined) {
+        put(key, pickExtra[key]);
+      }
+    }
+  }
+  const result: StepPick = {
+    agentId: pick.agentId,
+    model: pick.model,
+    effort: pick.effort,
+  };
+  if (count > 0) result.extra = extra;
+  return result;
 }
 
 /** Kept out of the picker and detail routes. A damaged list record only permits a retry. */
@@ -123,8 +222,30 @@ export interface UnreadableWorkflow {
   name: string;
   source: WorkflowSource;
   id?: string;
+  filePath?: string;
+  hash?: string;
   fileProblems?: WorkflowProblem[];
   removable?: boolean;
+}
+
+export interface PendingWorkflowVersion {
+  hash: string;
+  version?: string;
+  at?: number;
+  edited?: boolean;
+  keepable?: boolean;
+}
+
+export interface PendingWorkflowRead {
+  hash: string;
+  version?: string;
+  at?: number;
+  edited?: boolean;
+  keepable?: boolean;
+  text: string;
+  workflow?: WorkflowDefinition;
+  problems: WorkflowProblem[];
+  unreadablePayload?: boolean;
 }
 
 export interface WorkflowEntry {
@@ -142,6 +263,9 @@ export interface WorkflowEntry {
   approvedAt?: number;
   changedAt?: number;
   enabled?: boolean;
+  edited?: boolean;
+  pending?: PendingWorkflowVersion;
+  replacedCopy?: string;
   pins: Record<string, StepPick>;
 }
 
@@ -157,6 +281,7 @@ export interface WorkflowFile {
   entry: WorkflowEntry;
   text?: string;
   approved?: ApprovedWorkflow;
+  pending?: PendingWorkflowRead;
 }
 
 export interface WorkflowRefresh {
@@ -176,6 +301,9 @@ export interface WorkflowSettings {
 }
 
 export interface TaskStepSummary {
+  displayName?: string;
+  mode?: string;
+  roundStartedAt?: number;
   id: string;
   name: string;
   state: StepState;
@@ -192,7 +320,45 @@ export interface TaskStepSummary {
   roundSessions?: string[];
 }
 
+export interface TaskSummaryEdge {
+  from: string;
+  outcome: string;
+  label?: string;
+  to: string[];
+  end?: TaskEnd;
+  back?: boolean;
+  taken?: number;
+  limit?: number;
+}
+
+/** An absent graph signals an older computer. Never infer dependencies from step order. */
+export function parseTaskSummaryEdges(raw: Object | null | undefined): TaskSummaryEdge[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const result: TaskSummaryEdge[] = [];
+  for (const value of raw) {
+    if (value === null || typeof value !== 'object') continue;
+    const row = value as Record<string, Object>;
+    if (typeof row.from !== 'string' || typeof row.outcome !== 'string' || !Array.isArray(row.to)) continue;
+    const to: string[] = [];
+    for (const id of row.to) {
+      if (typeof id === 'string' && id.length > 0) to.push(id);
+    }
+    const edge: TaskSummaryEdge = { from: row.from, outcome: row.outcome, to };
+    if (typeof row.label === 'string') edge.label = row.label;
+    if (row.end === 'done') edge.end = 'done';
+    if (row.end === 'dropped') edge.end = 'dropped';
+    if (typeof row.back === 'boolean') edge.back = row.back;
+    if (typeof row.taken === 'number' && Number.isFinite(row.taken)) edge.taken = row.taken;
+    if (typeof row.limit === 'number' && Number.isFinite(row.limit)) edge.limit = row.limit;
+    result.push(edge);
+  }
+  return result;
+}
+
 export interface TaskSummary {
+  workflowShortName?: string;
+  sendBackLimit?: number;
+  edges?: TaskSummaryEdge[];
   id: string;
   hostId: string;
   hostName: string;
@@ -251,6 +417,7 @@ export type StuckReason =
   | 'session_gone'
   | 'start_failed'
   | 'merge_failed'
+  | 'paths_outside'
   | 'unknown';
 
 export interface SentBack {
@@ -308,7 +475,25 @@ export function isNoteOnlyReview(round: RoundView | undefined): boolean {
   return round !== undefined && round.state === 'reviewing' && round.document === undefined;
 }
 
-export type BlockedReasonKind = 'limit' | 'unusable' | 'no_agent' | 'no_picker' | 'picking' | 'unknown';
+export type BlockedReasonKind =
+  | 'limit'
+  | 'unusable'
+  | 'tools'
+  | 'no_agent'
+  | 'no_picker'
+  | 'picking'
+  | 'host_offline'
+  | 'host_unknown'
+  | 'project_unknown'
+  | 'pool_unavailable'
+  | 'pool_conflict'
+  | 'unknown';
+
+export interface BlockedPoolIssue {
+  agentId: string;
+  model: string;
+  why: string;
+}
 
 export interface BlockedReason {
   kind: BlockedReasonKind;
@@ -316,6 +501,13 @@ export interface BlockedReason {
   resetsAt?: number;
   why?: string;
   roundId?: string;
+  missing?: string[];
+  host?: string;
+  project?: string;
+  empty?: boolean;
+  issues?: BlockedPoolIssue[];
+  conflict?: string;
+  model?: string;
 }
 
 export interface HeldPick {
@@ -331,7 +523,29 @@ export interface WaitingView {
   pick?: HeldPick;
 }
 
-export type TaskNeedKind = 'person' | 'review' | 'asking' | 'blocked' | 'stuck' | 'end_merge' | 'unknown';
+export type TaskNeedKind =
+  | 'person'
+  | 'review'
+  | 'asking'
+  | 'blocked'
+  | 'stuck'
+  | 'end_merge'
+  | 'circuit_breaker'
+  | 'unknown';
+
+export type TaskPauseKind = 'max_rounds' | 'max_duration';
+
+export interface TaskNeedPause {
+  kind: TaskPauseKind;
+  rounds: number;
+  elapsedMs: number;
+  limit: number;
+}
+
+export interface TaskExtendLimit {
+  rounds?: number;
+  minutes?: number;
+}
 
 export interface TaskNeedSummary {
   kind: TaskNeedKind;
@@ -344,6 +558,7 @@ export interface TaskNeedSummary {
   conflicts?: string[];
   error?: string;
   errorMessage?: HostMessage;
+  pause?: TaskNeedPause;
 }
 
 export interface ArrowView {
@@ -440,12 +655,13 @@ export interface TaskStartInput {
   workflowId: string;
   text: string;
   title?: string;
-  pace: WorkflowPace;
+  pace?: WorkflowPace;
   paceReason?: string;
   agentId: string;
   options: Record<string, string | boolean>;
   pins?: Record<string, StepPick>;
-  worktree?: TaskStartWorktree;
+  /** Absent: host creates a new worktree from HEAD. `false`: run in the project folder. Object: create from that base/branch. */
+  worktree?: TaskStartWorktree | false;
   fromSession?: string;
 }
 

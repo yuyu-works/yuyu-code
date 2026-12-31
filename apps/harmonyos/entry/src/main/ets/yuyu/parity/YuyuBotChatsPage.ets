@@ -9,13 +9,15 @@ import { scaledFont } from '../../theme/Typography';
 import type { SwarmSidebarMember } from '../../state/SwarmProtocol';
 import { partsWords } from '../YuyuParityText';
 import { botChatsView, botSwipeActions, chatActions, commonActions } from './YuyuBotChatsModel';
-import type { BotChatsInput, BotChatsView, BotTabCount, ChatAction } from './YuyuBotChatsModel';
+import type { BotChatsInput, BotChatsLoadPhase, BotChatsView, BotTabCount, ChatAction } from './YuyuBotChatsModel';
 import { BotAvatarView } from '../../components/BotAvatarView';
+import { homeOnline } from './YuyuHomeModel';
 import type { HomeTab } from './YuyuHomeModel';
-import { botListWords, listSearch, sessionListWords } from './YuyuHomeListText';
+import { botChatsListedText, botListWords, listSearch, sessionListWords } from './YuyuHomeListText';
 import { listArchiveCount, listCan, listRowAnchor } from './YuyuProjectListModel';
 import type { ListAction, ListRow } from './YuyuProjectListModel';
 import { listActionLabel, YuyuListCreate, YuyuSessionList } from './YuyuProjectListPage';
+import { minTouchRegion } from '../../theme/TouchRegion';
 
 @Component
 export struct YuyuBotChatsPage {
@@ -31,7 +33,10 @@ export struct YuyuBotChatsPage {
   @Prop bottomInset: number = 0;
   // Set only after the archive succeeds. The caller owns the undo receipt.
   @Prop undoLabel: string = '';
+  @Prop morePhase: BotChatsLoadPhase = 'idle';
   onBack: () => void = () => {};
+  onTabChange: (tab: HomeTab) => void = () => {};
+  onLoadMore: () => void = () => {};
   onRetry: (hostId: string, tab: HomeTab) => void = () => {};
   onOpenChat: (hostId: string, botId: string, chatId: string) => void = () => {};
   onOpenSession: (hostId: string, sessionId: string) => void = () => {};
@@ -76,6 +81,7 @@ export struct YuyuBotChatsPage {
     this.tab = tab;
     this.query = '';
     this.update();
+    this.onTabChange(this.tab);
   }
 
   private update(): void {
@@ -84,11 +90,13 @@ export struct YuyuBotChatsPage {
       return;
     }
     const next = botChatsView(this.input, this.tab, this.query, this.nowMs, this.language);
-    if (next.tab !== this.tab) {
+    const tabChanged = next.tab !== this.tab;
+    if (tabChanged) {
       this.clearSelection();
       this.tab = next.tab;
     }
     this.view = next;
+    if (tabChanged) this.onTabChange(this.tab);
     if (next.state !== 'ready') this.clearSelection();
     if (this.selecting) this.selected = this.chosen().map(row => row.id);
     if (this.menuOpen && !this.current(this.menuId)) this.menuOpen = false;
@@ -215,6 +223,27 @@ export struct YuyuBotChatsPage {
       group.rows.some(row => botSwipeActions(this.input, row).length > 0));
   }
 
+  private canLoadMore(): boolean {
+    if (this.input.botListCurrent === false) return false;
+    const host = this.input.home.hosts.find(h => h.id === this.input.hostId);
+    return this.input.phase === 'ready' && host !== undefined && homeOnline(host);
+  }
+
+  private moreLabel(): string {
+    if (this.view.hasMore !== true) return '';
+    return botChatsListedText(this.language, this.view.total, this.view.totalChats ?? this.view.total);
+  }
+
+  private moreStatus(): string {
+    if (this.view.hasMore !== true || this.morePhase !== 'loading') return '';
+    return botListWords(this.language).loadingMore;
+  }
+
+  private moreAction(): string {
+    if (this.view.hasMore !== true || this.morePhase === 'loading') return '';
+    return this.morePhase === 'failed' ? projectStrings(this.language).retry : botListWords(this.language).loadMore;
+  }
+
   @Builder
   private Top() {
     Row({ space: 8 }) {
@@ -276,8 +305,8 @@ export struct YuyuBotChatsPage {
               Text(String(item.count)).fontSize(scaledFont(14, this.textSizeIndex))
                 .fontColor(this.palette.ink3).fontWeight(FontWeight.Regular);
             }
-          }.justifyContent(FlexAlign.Center).layoutWeight(1).constraintSize({ minHeight: 32 })
-            .padding(4).borderRadius(10).backgroundColor(this.view.tab === item.tab ? this.palette.raised : Color.Transparent)
+          }.justifyContent(FlexAlign.Center).layoutWeight(1).constraintSize({ minHeight: 36 })
+            .padding({ left: 6, right: 6, top: 6, bottom: 6 }).responseRegion(minTouchRegion(36)).borderRadius(10).backgroundColor(this.view.tab === item.tab ? this.palette.raised : Color.Transparent)
             .accessibilityText(this.tabName(item.tab) + (item.count === undefined ? '' : ' ' + item.count))
             .accessibilitySelected(this.view.tab === item.tab).accessibilityRole(AccessibilityRoleType.BUTTON)
             .onClick((): void => {
@@ -316,7 +345,8 @@ export struct YuyuBotChatsPage {
   }
 
   build() {
-    Stack({ alignContent: Alignment.Top }) {
+    Column() {
+      Stack({ alignContent: Alignment.Top }) {
       Column() {
         this.Top();
         YuyuSessionList({
@@ -327,8 +357,13 @@ export struct YuyuBotChatsPage {
           leading: (): void => { this.Tabs(); }, selected: this.selected, selecting: this.selecting,
           archivedCount: this.input.workPath !== undefined ? listArchiveCount(this.input.workArchivedCount,
             this.input.workHostId && this.input.workHostId !== this.input.hostId ? this.input.workMissing : this.input.missing) : 0,
+          moreLabel: this.moreLabel(),
+          moreStatus: this.moreStatus(),
+          moreAction: this.moreAction(),
+          moreActionEnabled: this.view.hasMore === true && this.morePhase !== 'loading' && this.canLoadMore(),
           onOpenArchived: (): void => this.onOpenWorkArchive(this.input.workHostId ?? this.input.hostId,
             this.input.botId, this.input.workPath ?? ''),
+          onMoreAction: (): void => this.onLoadMore(),
           onQuery: (query: string): void => { this.query = query; this.update(); },
           onRetry: (): void => this.retry(),
           onOpenSession: this.onOpenSession, onOpenSwarm: this.onOpenSwarm,
@@ -341,7 +376,8 @@ export struct YuyuBotChatsPage {
       PopMenu({ bottomInset: this.bottomInset, anchor: this.anchor, open: this.menuOpen, palette: this.palette, isDark: this.isDark,
         textSizeIndex: this.textSizeIndex, reduceMotion: this.reduceMotion, entries: (): PopEntry[] => this.menu(),
         closeLabel: partsWords(this.language).closeMenu, onClose: (): void => { this.menuOpen = false; } });
-    }.id('bot-list-stage').constraintSize({ maxWidth: 680 }).width('100%').height('100%')
-      .backgroundColor(this.palette.desk).onSizeChange((): void => { this.menuOpen = false; });
+      }.id('bot-list-stage').constraintSize({ maxWidth: 680 }).width('100%').height('100%')
+      .onSizeChange((): void => { this.menuOpen = false; });
+    }.width('100%').height('100%').alignItems(HorizontalAlign.Center).backgroundColor(this.palette.desk);
   }
 }

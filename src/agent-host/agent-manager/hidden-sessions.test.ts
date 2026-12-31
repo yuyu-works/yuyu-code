@@ -25,6 +25,8 @@ import {
   type AgentInit,
   type ConnectionHooks,
 } from '../connection'
+import { CodexConnection } from '../codex/connection'
+import { FakeAppServer } from '../testing/fake-app-server'
 import { Diagnostics } from '../diagnostics'
 import type { ProcessDriver } from '../driver'
 import { glmCredentialsFile } from '../glm/credentials'
@@ -66,6 +68,7 @@ interface Launch {
 }
 
 interface SetUpOptions {
+  codex?: FakeAppServer
   def?: AgentDefinition
   version?: string
   addedAgents?: (root: string) => AddedAgent[]
@@ -103,6 +106,7 @@ async function setUp(options?: SetUpOptions) {
   const cancelledSessions: string[] = []
 
   const connect: ProcessDriver['connect'] = (_transport, ctx) => {
+    if (options?.codex) return new CodexConnection(options.codex.transport, ctx.hooks)
     const launch = launches.at(-1)!
     return {
       get isClosed() {
@@ -287,6 +291,23 @@ async function setUp(options?: SetUpOptions) {
 }
 
 describe('AgentManager hidden session activity', () => {
+  it('stops Codex five idle minutes after a limits-only read', async () => {
+    const codex = new FakeAppServer()
+    const { agents, launches } = await setUp({ codex, version: '0.180.0' })
+    const runtime = await agents.ensureReady('codex')
+    const release = runtime.beginHiddenSession!()
+    await runtime.connection.readLimits!()
+    expect(codex.sent('account/rateLimits/read')).not.toHaveLength(0)
+    expect(codex.sent('thread/start')).toHaveLength(0)
+    vi.useFakeTimers()
+    release()
+    await vi.advanceTimersByTimeAsync(IDLE_MS - 1)
+    expect(launches[0]?.stopped).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(launches[0]?.stopped).toBe(true)
+    expect(agents.runtime('codex')).toBeNull()
+  })
+
   it('does not idle-stop while a lightweight question runs and restarts the 5-minute timer afterwards', async () => {
     const { agents, launches, pendingCollects, root } = await setUp()
     vi.useFakeTimers()

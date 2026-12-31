@@ -490,6 +490,7 @@ export class RemoteServer {
   private directAddresses: DirectAddress[] = []
   private terminalAllowed: boolean
   private stopped = false
+  private stopping: Promise<void> | null = null
   private sweeper: ReturnType<typeof setInterval> | null = null
   private prober: ReturnType<typeof setInterval> | null = null
   private timedTimer: ReturnType<typeof setTimeout> | null = null
@@ -946,29 +947,27 @@ export class RemoteServer {
   }
 
   /** Tells every device why, ends every connection and writes the devices' last connections. */
-  async stop(reason: 'remote_off' | 'stopping'): Promise<void> {
+  stop(reason: 'remote_off' | 'stopping'): Promise<void> {
+    return (this.stopping ??= this.finishStop(reason))
+  }
+
+  private async finishStop(reason: 'remote_off' | 'stopping'): Promise<void> {
     this.stopped = true
-    this.resetRdRelay(undefined, `by this computer (${reason})`)
-    for (const timer of [this.refusedTimer, this.timedTimer]) if (timer) clearTimeout(timer)
-    for (const timer of [this.sweeper, this.prober]) if (timer) clearInterval(timer)
-    this.refusedTimer = this.timedTimer = this.sweeper = this.prober = null
-    this.options.pairing.stop()
-    this.options.discovery?.stop()
-    await Promise.all([
-      ...[...this.connections].map((connection) => connection.close(reason)),
-      ...[...this.sessions].map((session) => session.close(reason)),
-      ...[...this.dataLanes].map((lane) => lane.close(reason)),
-    ])
-    // Batch quick renames with terminal closures, but bound the wait for a slow device write.
-    if (this.renames.size) {
-      const deadline = Promise.withResolvers<void>()
-      const timer = setTimeout(() => deadline.resolve(), 500)
-      await Promise.race([Promise.allSettled(this.renames), deadline.promise])
-      clearTimeout(timer)
+    try {
+      await this.options.activity.flushAfter(async () => {
+        this.resetRdRelay(undefined, `by this computer (${reason})`)
+        for (const t of [this.refusedTimer, this.timedTimer]) if (t) clearTimeout(t)
+        for (const t of [this.sweeper, this.prober]) if (t) clearInterval(t)
+        this.refusedTimer = this.timedTimer = this.sweeper = this.prober = null
+        this.options.pairing.stop()
+        this.options.discovery?.stop()
+        const peers = [...this.connections, ...this.sessions, ...this.dataLanes]
+        await Promise.all(peers.map((peer) => peer.close(reason)))
+      }, this.renames)
+    } finally {
+      await Promise.allSettled(this.renames)
+      await Promise.all([this.options.devices.flush(), this.options.activity.release()])
     }
-    await this.options.activity.flush()
-    await Promise.allSettled(this.renames)
-    await Promise.all([this.options.devices.flush(), this.options.activity.release()])
   }
 
   note(id: string, event: NewActivity): void {

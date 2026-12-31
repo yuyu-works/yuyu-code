@@ -120,6 +120,12 @@ final class KeyboardInsetObserver {
       name: UITextField.textDidEndEditingNotification,
       object: nil
     )
+    center.addObserver(
+      bridge,
+      selector: #selector(NotificationBridge.inputModeDidChange(_:)),
+      name: UITextInputMode.currentInputModeDidChangeNotification,
+      object: nil
+    )
   }
 
   isolated deinit {
@@ -187,8 +193,14 @@ final class KeyboardInsetObserver {
     apply(update)
   }
 
-  /// 安排延迟对账；当 `retryIfStillHidden` 开启且首拍后仍未抬起时，会在转场结束后再复核一次。
-  func scheduleReconcile(delayMilliseconds: Int = 180, retryIfStillHidden: Bool = false) {
+  /// Schedules a deferred reconciliation; when `retryIfStillHidden` is enabled and the keyboard
+  /// still reads hidden after the first pass, or when `followUpDelayMilliseconds` is provided,
+  /// runs a second pass to catch delayed IME height and candidate-bar transitions.
+  func scheduleReconcile(
+    delayMilliseconds: Int = 180,
+    retryIfStillHidden: Bool = false,
+    followUpDelayMilliseconds: Int? = nil
+  ) {
     deferredReconcileTask?.cancel()
     deferredReconcileTask = Task { @MainActor [weak self] in
       if delayMilliseconds > 0 {
@@ -196,6 +208,12 @@ final class KeyboardInsetObserver {
       }
       guard !Task.isCancelled, let self else { return }
       self.reconcileNow()
+      if let followUp = followUpDelayMilliseconds, followUp > 0 {
+        try? await Task.sleep(for: .milliseconds(followUp))
+        guard !Task.isCancelled else { return }
+        self.reconcileNow()
+        return
+      }
       guard retryIfStillHidden, !self.state.isKeyboardVisible else { return }
       try? await Task.sleep(for: .milliseconds(240))
       guard !Task.isCancelled else { return }
@@ -248,15 +266,26 @@ final class KeyboardInsetObserver {
     let inset = additionalInset(fromGuideFrame: guideFrame, view: view, window: window)
     let hasResponder = UIResponder.hasActiveTextInputFirstResponder(in: window)
     let lockedBefore = state.isNotificationLocked(at: now)
+    let allowShrink = Self.hasTrackingScrollView(in: window)
     let update = state.guideDidUpdate(
       inset: inset,
       hasTextInputFirstResponder: hasResponder,
-      now: now
+      now: now,
+      allowShrinkBelowNotification: allowShrink
     )
     apply(update)
-    if lockedBefore && inset > 0 && !state.isKeyboardVisible {
-      // 若非零 guide 在锁定期被暂缓且仍未抬起，不写入去重缓存，锁期结束后自动复核。
-      scheduleReconcile(delayMilliseconds: 150, retryIfStillHidden: true)
+    // If a live guide update differed meaningfully while locked (such as switching to a taller
+    // 9-key keyboard or expanding its candidate bar during the notification animation), do not
+    // cache the suppressed frame and re-check as soon as the lock expires.
+    if lockedBefore
+      && (abs(inset - state.bottomInset) >= KeyboardInsetState.epsilon || (inset > 0 && !state.isKeyboardVisible))
+    {
+      let remainingMs = state.remainingNotificationLockMilliseconds(at: now)
+      scheduleReconcile(
+        delayMilliseconds: min(420, max(80, remainingMs + 40)),
+        retryIfStillHidden: !state.isKeyboardVisible,
+        followUpDelayMilliseconds: 180
+      )
       return false
     }
     return true
@@ -287,7 +316,19 @@ final class KeyboardInsetObserver {
     let animation = Self.animation(from: notification)
     let isLocal = (notification.userInfo?[UIResponder.keyboardIsLocalUserInfoKey] as? NSNumber)?.boolValue
     let hasResponder = UIResponder.hasActiveTextInputFirstResponder(in: window)
-    let inset = additionalInset(from: notification, view: view, window: window)
+    let reading = classifyInset(from: notification, view: view, window: window)
+    if case .undocked = reading {
+      // Compact phones do not have floating keyboards; an on-screen frame above the dock band
+      // (such as a split candidate/accessory notification) should reconcile instead of hiding.
+      anchorView?.invalidateReportedGuideFrame()
+      scheduleReconcile(delayMilliseconds: 120, retryIfStillHidden: true, followUpDelayMilliseconds: 200)
+      return
+    }
+    let inset: Double =
+      switch reading {
+      case .docked(let value): value
+      case .hidden, .undocked: 0
+      }
     let update = state.keyboardWillChange(
       inset: inset,
       animation: animation,
@@ -320,7 +361,17 @@ final class KeyboardInsetObserver {
     observeModalDismissalIfNeeded(from: view)
     let isLocal = (notification.userInfo?[UIResponder.keyboardIsLocalUserInfoKey] as? NSNumber)?.boolValue
     let hasResponder = UIResponder.hasActiveTextInputFirstResponder(in: window)
-    let inset = additionalInset(from: notification, view: view, window: window)
+    let reading = classifyInset(from: notification, view: view, window: window)
+    if case .undocked = reading {
+      anchorView?.invalidateReportedGuideFrame()
+      scheduleReconcile(delayMilliseconds: 100, retryIfStillHidden: true, followUpDelayMilliseconds: 180)
+      return
+    }
+    let inset: Double =
+      switch reading {
+      case .docked(let value): value
+      case .hidden, .undocked: 0
+      }
     let update = state.keyboardDidChange(
       inset: inset,
       isLocal: isLocal,
@@ -328,19 +379,40 @@ final class KeyboardInsetObserver {
     )
     apply(update, immediatePublish: true)
     if state.isKeyboardVisible {
+      // Some IMEs (including Chinese 9-key/T9 and candidate bars) expand UIKeyboardLayoutGuide
+      // above the notification frame or settle shortly after keyboardDidChangeFrame.
+      let guideInset = additionalInset(fromGuideFrame: view.currentGuideFrame, view: view, window: window)
+      if guideInset > state.bottomInset + KeyboardInsetState.epsilon {
+        reconcileNow()
+      }
+      anchorView?.invalidateReportedGuideFrame()
+      scheduleReconcile(delayMilliseconds: 120, followUpDelayMilliseconds: 200)
       scheduleScrollFocusedInputIntoView(delayMilliseconds: 40)
     } else if inset > 0 {
       scheduleReconcile(delayMilliseconds: 150, retryIfStillHidden: true)
     }
   }
 
+  fileprivate func handleInputModeDidChange() {
+    guard let view = anchorView, let window = view.window else { return }
+    view.invalidateReportedGuideFrame()
+    let hasResponder = UIResponder.hasActiveTextInputFirstResponder(in: window)
+    guard state.isKeyboardVisible || hasResponder else { return }
+    reconcileNow()
+    scheduleReconcile(delayMilliseconds: 90, retryIfStillHidden: true, followUpDelayMilliseconds: 220)
+  }
+
   fileprivate func handleKeyboardWillHide(_ notification: Notification) {
+    deferredReconcileTask?.cancel()
+    deferredReconcileTask = nil
     let animation = Self.animation(from: notification)
     let update = state.keyboardWillHide(animation: animation, now: ProcessInfo.processInfo.systemUptime)
     apply(update, immediatePublish: true)
   }
 
   fileprivate func handleKeyboardDidHide() {
+    deferredReconcileTask?.cancel()
+    deferredReconcileTask = nil
     let update = state.keyboardDidHide()
     apply(update, immediatePublish: true)
     // 第三方输入法切换内部面板时偶发瞬态 hide 通知而键盘并未真正收起；若仍有活跃输入焦点，稍后按真实 guide 复核。
@@ -447,24 +519,42 @@ final class KeyboardInsetObserver {
     OrientationLock.supportsFreeRotation(in: window)
   }
 
-  private func additionalInset(
+  private func classifyInset(
     from notification: Notification,
     view: KeyboardInsetAnchorView,
     window: UIWindow
-  ) -> Double {
+  ) -> KeyboardInsetState.KeyboardFrameReading {
     guard let screenFrame = (notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
     else {
-      return 0
+      return .hidden
     }
-    let keyboardInWindow = window.convert(screenFrame, from: nil)
+    let keyboardInWindow =
+      if let screenSpace = window.windowScene?.screen.coordinateSpace {
+        window.convert(screenFrame, from: screenSpace)
+      } else {
+        window.convert(screenFrame, from: nil)
+      }
     let containerInWindow = view.convert(view.bounds, to: window)
-    return KeyboardInsetState.additionalBottomInset(
+    return KeyboardInsetState.classifyKeyboardFrame(
       keyboardFrame: KeyboardRect(keyboardInWindow),
       containerFrame: KeyboardRect(containerInWindow),
       windowHeight: Double(window.bounds.height),
       windowBottomSafeArea: Double(window.safeAreaInsets.bottom),
       allowsFloatingKeyboard: Self.allowsFloatingKeyboard(in: window)
     )
+  }
+
+  private static func hasTrackingScrollView(in root: UIView) -> Bool {
+    guard !root.isHidden, root.alpha > 0.01 else { return false }
+    if let scrollView = root as? UIScrollView, !(scrollView is UITextView),
+      scrollView.isTracking || scrollView.isDragging
+    {
+      return true
+    }
+    for subview in root.subviews {
+      if hasTrackingScrollView(in: subview) { return true }
+    }
+    return false
   }
 
   private func additionalInset(
@@ -738,6 +828,10 @@ final class KeyboardInsetObserver {
 
     @objc func textDidEndEditing(_ notification: Notification) {
       owner?.handleTextDidEndEditing(notification)
+    }
+
+    @objc func inputModeDidChange(_ notification: Notification) {
+      owner?.handleInputModeDidChange()
     }
   }
 }
@@ -1087,6 +1181,27 @@ private enum FirstResponderProbe {
   static weak var current: UIResponder?
 }
 
+extension UIResponder {
+  /// Returns true when the current first responder inside `window` is an editable text input that
+  /// can legitimately host a software or hardware keyboard.
+  static func hasActiveTextInputFirstResponder(in window: UIWindow) -> Bool {
+    FirstResponderProbe.current = nil
+    UIApplication.shared.sendAction(
+      #selector(UIResponder.yuyu_reportFirstResponder(_:)),
+      to: nil,
+      from: nil,
+      for: nil
+    )
+    let probed = FirstResponderProbe.current
+    FirstResponderProbe.current = nil
+    if let probed, isEditableTextInput(probed, in: window) {
+      return true
+    }
+    guard let fallback = findFirstResponderView(in: window) else { return false }
+    return isEditableTextInput(fallback, in: window)
+  }
+}
+
 private extension UIResponder {
   /// 判断指定响应者是否归属于当前 `window`（非视图/控制器响应者视为可继续校验）。
   private static func belongsToWindow(_ responder: UIResponder, window: UIWindow) -> Bool {
@@ -1100,7 +1215,7 @@ private extension UIResponder {
   }
 
   /// 判断指定响应者是否为当前 `window` 内可编辑的文本输入控件（排除只读可选中 `UITextView`）。
-  private static func isEditableTextInput(_ responder: UIResponder, in window: UIWindow) -> Bool {
+  static func isEditableTextInput(_ responder: UIResponder, in window: UIWindow) -> Bool {
     guard belongsToWindow(responder, window: window) else { return false }
 
     // Read-only selectable UITextView overlays (such as reply text selection) become first
@@ -1116,7 +1231,7 @@ private extension UIResponder {
 
   /// 在当前 `window` 视图树中递归查找真实处于第一响应者状态的视图，作为 `sendAction` 在
   /// `keyWindow` 被系统菜单、通知横幅或第三方输入法临时借走时的兜底探针。
-  private static func findFirstResponderView(in root: UIView) -> UIView? {
+  static func findFirstResponderView(in root: UIView) -> UIView? {
     guard !root.isHidden, root.alpha > 0.01 else { return nil }
     if root.isFirstResponder {
       return root
@@ -1187,26 +1302,7 @@ private extension UIResponder {
     return true
   }
 
-  /// Returns true when the current first responder inside `window` is an editable text input that
-  /// can legitimately host a software or hardware keyboard.
-  static func hasActiveTextInputFirstResponder(in window: UIWindow) -> Bool {
-    FirstResponderProbe.current = nil
-    UIApplication.shared.sendAction(
-      #selector(UIResponder.yuyu_reportFirstResponder(_:)),
-      to: nil,
-      from: nil,
-      for: nil
-    )
-    let probed = FirstResponderProbe.current
-    FirstResponderProbe.current = nil
-    if let probed, isEditableTextInput(probed, in: window) {
-      return true
-    }
-    guard let fallback = findFirstResponderView(in: window) else { return false }
-    return isEditableTextInput(fallback, in: window)
-  }
-
-  @objc private func yuyu_reportFirstResponder(_ sender: Any?) {
+  @objc func yuyu_reportFirstResponder(_ sender: Any?) {
     FirstResponderProbe.current = self
   }
 }

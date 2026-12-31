@@ -359,7 +359,7 @@ export struct YuyuHomeCard {
           SplitCounts({ running: this.data.counts?.running, waiting: this.data.counts?.waiting,
             total: this.data.counts?.rest, palette: this.palette, textSizeIndex: this.textSizeIndex,
             batch: true, chevron: 'chevron-right' });
-        } else {
+        } else if (!this.separateWaitingAction() || !!this.data.detail) {
           Text() {
             if (this.data.counts) {
               if (this.data.counts.running) {

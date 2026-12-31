@@ -2,6 +2,7 @@
 // for an exported bundle, and the same written to the log files. Traffic reaches a file only while
 // detailed records are on, as it holds prompts, code and tool output.
 
+import { deflateRaw, inflateRawSync } from 'node:zlib'
 import type { AgentId } from '@shared/thread'
 import type { TrafficRecord } from '@shared/agent-host'
 import { sideLog, verboseRecords, writeLog, type SideLog } from '@shared/log/process-log'
@@ -9,6 +10,8 @@ import { Ring, TextRing } from './ring'
 
 export const TRAFFIC_MESSAGES = 2_000
 export const TRAFFIC_BYTES = 8 * 1024 * 1024
+/** Recent traffic retained after an agent process exits, for issue reports. */
+export const RELEASED_TRAFFIC_BYTES = 200 * 1024
 export const STDERR_CHARS = 64 * 1024
 export const MESSAGE_PREVIEW_CHARS = 256 * 1024
 const MAX_ESTIMATE_NODES = 10_000
@@ -30,8 +33,8 @@ interface StoredTraffic {
   direction: 'in' | 'out'
   method: string | null
   size: number
-  // Kept as JSON text: far smaller than the object graph, and parsed only on export.
-  json: string
+  // Large JSON previews can be packed after redaction. Only export needs the original text.
+  json: string | Buffer
 }
 
 interface PendingStreamDelta {
@@ -486,6 +489,7 @@ export interface DiagnosticsOptions {
 
 export class Diagnostics {
   private agents = new Map<AgentId, AgentBuffers>()
+  private packing = 0
   private ignoredKinds = new Map<AgentId, Map<string, IgnoredKind>>()
   private logRing = new Ring<LogEntry>(LOG_ENTRIES)
   private listeners = new Set<(entry: LogEntry) => void>()
@@ -566,6 +570,19 @@ export class Diagnostics {
       json: stored,
     }
     buffers.traffic.push(record, stored.length)
+    // Account for the original length even after packing so export covers exactly the same
+    // messages. Skip bursts instead of queuing more work or pinning evicted records.
+    if (stored.length >= 16 * 1024 && this.packing < 2) {
+      this.packing++
+      deflateRaw(stored, { level: 1 }, (error, packed) => {
+        this.packing--
+        if (error || packed.length >= stored.length) return
+        // Long-lived records should pin neither zlib's output slab nor Node's shared pool.
+        const bytes = Buffer.alloc(packed.length)
+        packed.copy(bytes)
+        record.json = bytes
+      })
+    }
     if (verbose) {
       buffers.trafficFile.write('traffic', record.method ?? 'message', {
         direction,
@@ -679,6 +696,19 @@ export class Diagnostics {
     return this.agents.get(agentId)?.events.toArray() ?? []
   }
 
+  /**
+   * Trims an agent's in-memory traffic buffer once its process exits, keeping only the trailing
+   * `maxTrafficBytes` for issue reports while releasing the rest for GC.
+   */
+  releaseAgent(agentId: AgentId, maxTrafficBytes = RELEASED_TRAFFIC_BYTES): void {
+    const buffers = this.agents.get(agentId)
+    if (!buffers) return
+    this.flushPendingDelta(buffers)
+    buffers.traffic.trimToSize(maxTrafficBytes)
+    buffers.partial = ''
+    this.ignoredKinds.delete(agentId)
+  }
+
   agentRecords(agentId: AgentId): {
     traffic: TrafficRecord[]
     stderr: string
@@ -692,7 +722,9 @@ export class Diagnostics {
         direction: record.direction,
         method: record.method,
         size: record.size,
-        message: JSON.parse(record.json) as unknown,
+        message: JSON.parse(
+          typeof record.json === 'string' ? record.json : inflateRawSync(record.json).toString(),
+        ) as unknown,
       })),
       stderr: buffers.stderr.toString(),
       events: buffers.events.toArray(),

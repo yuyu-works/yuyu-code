@@ -39,6 +39,7 @@ import { KeptCopies } from './copies'
 import { DeliveryCard, EarlierDeliveries, ReviewWord } from './delivery'
 import { DeclineDialog } from './dialogs'
 import { TaskHistory } from './history'
+import { LocalResult } from './local-result'
 import { isMine, isUnderWay, isViewOnly, lastAttempt, peopleOf, turnOf } from './model'
 import {
   Banner,
@@ -54,6 +55,7 @@ import {
 } from './parts'
 import { StartOver, TheirSide } from './redispatch'
 import { ResultPage } from './result'
+import { RecoveryCard } from './recovery-card'
 import { ReviewPage } from './review'
 import { RunPage } from './run'
 import {
@@ -65,7 +67,16 @@ import {
   taskTitle,
   whenText,
 } from './say'
-import { command, readTask, usePresence, useRuns, useSending, useTask, useTaskStore } from './store'
+import {
+  command,
+  readTask,
+  useLocalResult,
+  usePresence,
+  useRuns,
+  useSending,
+  useTask,
+  useTaskStore,
+} from './store'
 import { TaskForm } from './task-form'
 import { failureText, useTaskText } from './text'
 
@@ -81,10 +92,19 @@ function useShownRun(detail: TeamTaskDetail | null, taskId: string) {
   const runs = useRuns()
   const [watched, setWatched] = useState<string | null>(null)
   const [left, setLeft] = useState<string | null>(null)
-  const run = runs?.find((r) => r.taskId === taskId && r.attemptId !== left) ?? null
+  const task = detail?.task
+  const run =
+    runs?.find(
+      (r) =>
+        task &&
+        r.teamId === task.teamId &&
+        r.projectId === task.projectId &&
+        r.taskId === taskId &&
+        r.attemptId !== left &&
+        (r.endedAt === null || r.attemptId === task.attempt?.attemptId || r.attemptId === watched),
+    ) ?? null
   const goesOn = run?.endedAt === null
   if (run && goesOn && watched !== run.attemptId) setWatched(run.attemptId)
-  const task = detail?.task
   const isCurrent =
     run && task ? run.attemptId === task.attempt?.attemptId && isUnderWay(task) : false
   const endedHere =
@@ -93,6 +113,35 @@ function useShownRun(detail: TeamTaskDetail | null, taskId: string) {
     run: run && (goesOn || isCurrent || endedHere) ? run : null,
     leave: () => setLeft(run?.attemptId ?? null),
   }
+}
+
+function Recheck({ detail, offline }: { detail: TeamTaskDetail; offline: boolean }) {
+  const t = useTaskText()
+  const { sending, send, failure } = useSending()
+  const { teamId, projectId, taskId } = detail.task
+  return (
+    <>
+      {failure && (
+        <span role="alert">
+          {failure.code === 'task_locked' ? t('recover.locked') : failureText(t, failure)}
+        </span>
+      )}
+      <Button
+        size="sm"
+        variant="secondary"
+        disabled={offline || !!sending}
+        loading={!!sending}
+        onClick={async () => {
+          await send('recheck', () =>
+            ask((client) => client.recheck({ teamId, projectId, taskId })),
+          )
+          await readTask(detail.task)
+        }}
+      >
+        {t('task.recheck')}
+      </Button>
+    </>
+  )
 }
 
 export function TaskPage({
@@ -163,6 +212,38 @@ export function TaskPage({
   }
 
   const { task } = detail
+  if (!isWeb && task.lock?.reason === 'rollback' && !run) {
+    return (
+      <TaskSheet>
+        <div className="yy-task-page h-full">
+          <TeamPageLayout
+            glyph={Task01Icon}
+            title={taskTitle(t, task)}
+            backLabel={t('board.title')}
+            onBack={back}
+            notice={<ScopeNotices team={team} project={project} read={detail} />}
+          >
+            <RecoveryCard
+              key={task.lock.detectedAt}
+              detail={detail}
+              account={team.summary.myAccountId}
+              connection={team.summary.connection}
+              recheck={
+                <Recheck
+                  detail={detail}
+                  offline={team.summary.connection !== 'online' || detail.connection !== 'online'}
+                />
+              }
+            />
+            <TeamCard>
+              <TaskWords detail={detail} />
+            </TeamCard>
+            <TaskHistory detail={detail} names={names} now={now} />
+          </TeamPageLayout>
+        </div>
+      </TaskSheet>
+    )
+  }
   const props = { scope, detail }
   const elsewhere = isMine(task) && isUnderWay(task) && task.attempt?.place === 'my_other_computer'
   // A browser has none of a team's keys, so there is nothing to take, check or review in it.
@@ -241,6 +322,7 @@ function PlainPage({
 
   const turn = turnOf(task, lead, detail)
   const attempt = lastAttempt(detail)
+  const local = useLocalResult(team.summary, task, isWeb ? null : attempt)
   const mine = isMine(task)
   const viewOnly = isViewOnly(team.summary, project, detail)
   const can = (one: TeamTaskDetail['allowed'][number]) => !isWeb && allowed.includes(one)
@@ -461,6 +543,7 @@ function PlainPage({
               <DeliveryCard delivery={latest} />
             </>
           )}
+          <LocalResult {...local} />
           {!isWeb && <KeptCopies task={task} />}
           <Head title={t('task.history')} />
           <TaskHistory detail={detail} names={names} now={now} />

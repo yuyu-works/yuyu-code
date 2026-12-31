@@ -39,11 +39,13 @@ function discoveryFixture() {
     sessionGeneration: 1,
     async clients() { return []; },
     async relayToken() { return null; },
+    refuseRelayCredential() {},
   };
   const regions = {
     relayOn: true,
     supportsRelayTokens: null,
     discoveryEndpoints: () => [{ url: kit.RELAY_URL }],
+    relayCredentialCheck: token => ({ canSend: () => true, refused: () => account.refuseRelayCredential(token) }),
     officialPinOf: () => null,
     async mainCredential() { return 'fixture-main-credential'; },
   };
@@ -88,6 +90,21 @@ test('account discovery includes known keys, uses only the main origin and disab
   assert.equal(f.requests[0].url, kit.RELAY_URL + '/v1/hosts');
   assert.equal(f.requests[0].options.maxRedirects, 0);
   assert.equal(f.requests[0].options.maxLimit, 64 * 1024);
+});
+
+test('discovery retires a refused credential even when another relay lists hosts', async () => {
+  const f = discoveryFixture();
+  const refused = [];
+  f.account.refuseRelayCredential = value => refused.push(value);
+  f.account.relayToken = async () => ({ token: 'kr1.discovery' });
+  f.regions.discoveryEndpoints = () => [
+    { url: kit.RELAY_URL }, { url: 'https://hk.yuyu-code-relay.anzhiyu.com' },
+  ];
+  f.respond = async url => url === kit.RELAY_URL + '/v1/hosts'
+    ? { responseCode: 403, result: '' } : { responseCode: 200, result: '{"hosts":[]}' };
+  await f.refresh([]);
+  assert.equal(f.state().status, 'ready');
+  assert.deepEqual(refused, ['kr1.discovery']);
 });
 
 test('main discovery transport rejects every non-main origin before sending credentials', async () => {
@@ -184,7 +201,7 @@ test('main discovery bounds repeated refusal and never retries unchanged or miss
     await f.refresh([]);
     assert.equal(asked, 2);
     assert.equal(f.requests.length, renewed === 'new-credential' ? 2 : 1);
-    assert.deepEqual(refused, renewed === 'new-credential' ? [renewed] : []);
+    assert.deepEqual(refused, renewed === 'new-credential' ? ['same-credential', renewed] : ['same-credential']);
     assert.equal(f.state().status, 'unavailable');
   }
 });
@@ -349,7 +366,12 @@ function storeFixture(parity = kit.IOS_PARITY_UI) {
     themeStore: { refreshLanguage: () => {} },
     refreshAccount: async () => {},
     dialAccountHost: async (_target, _dialer, options) => { f.dialOptions = options; return null; },
-    dialOwnRelayHost: async (target, dialer) => { f.ownDialCalls = (f.ownDialCalls ?? []).concat([{ target, dialer }]); return null; },
+    dialOwnRelayHost: async (target, dialer, options) => {
+      f.ownDialCalls = (f.ownDialCalls ?? []).concat([{ target, dialer }]);
+      const origin = target.ownRelayOrigin;
+      const access = options?.ownRelayAccess;
+      return { origin, transport: { relayCurrent: access && (() => access.allows(origin)) } };
+    },
     ownRelayDiscoveryStore: {
       saveLink: async (raw) => { f.savedOwnLinks = (f.savedOwnLinks ?? []).concat([raw]); return { ok: true }; },
       clearLink: async () => { f.clearedOwnLinks = (f.clearedOwnLinks ?? 0) + 1; },
@@ -2426,7 +2448,8 @@ function pairedFixtureForUI(parity, ...records) {
   const f = storeFixture(parity);
   f.regions.onStateChange = () => {};
   const Tag = { ALIAS: 'alias', DATA_LABEL_NORMAL_1: 'group', DATA_LABEL_NORMAL_2: 'data', DATA_LABEL_NORMAL_3: 'version', SECRET: 'secret',
-    ACCESSIBILITY: 'accessibility', SYNC_TYPE: 'sync', CONFLICT_RESOLUTION: 'conflict', RETURN_TYPE: 'return' };
+    ACCESSIBILITY: 'accessibility', SYNC_TYPE: 'sync', CONFLICT_RESOLUTION: 'conflict', RETURN_TYPE: 'return',
+    RETURN_LIMIT: 'limit', RETURN_OFFSET: 'offset' };
   const NOT_FOUND = 24000002;
   const rows = new Map();
   const missing = () => Object.assign(new Error('not found'), { code: NOT_FOUND });
@@ -2435,6 +2458,16 @@ function pairedFixtureForUI(parity, ...records) {
     Tag, ReturnType: { ATTRIBUTES: 0, ALL: 1 }, ErrorCode: { NOT_FOUND }, Accessibility: {}, SyncType: {}, ConflictResolution: { THROW_ERROR: 1, OVERWRITE: 0 },
     async query(query) {
       if (f.locked) throw Object.assign(new Error('locked'), { code: 24000005 });
+      if (query.has(Tag.RETURN_LIMIT)) {
+        assert.equal(query.get(Tag.RETURN_TYPE), asset.ReturnType.ATTRIBUTES);
+        const offset = query.get(Tag.RETURN_OFFSET) ?? 0;
+        return [...rows.keys()].slice(offset, offset + query.get(Tag.RETURN_LIMIT)).map((alias) => ({
+          get(tag) {
+            assert.equal(tag, Tag.ALIAS);
+            return kit.utf8Encode(alias);
+          },
+        }));
+      }
       const group = kit.utf8Decode(query.get(Tag.DATA_LABEL_NORMAL_1));
       const found = [...rows.values()].filter(row => (!query.has(Tag.ALIAS) || alias(row) === alias(query)) && row.has(Tag.DATA_LABEL_NORMAL_1) && kit.utf8Decode(row.get(Tag.DATA_LABEL_NORMAL_1)) === group);
       if (found.length === 0) throw missing();
@@ -2455,7 +2488,7 @@ function pairedFixtureForUI(parity, ...records) {
       if (f.locked) throw Object.assign(new Error('locked'), { code: 24000005 });
       if (!query.has(Tag.ALIAS)) {
         const group = kit.utf8Decode(query.get(Tag.DATA_LABEL_NORMAL_1));
-        assert.equal(group, 'yuyu.pending-pairing.v1');
+        assert.ok(f.allowedRemovalGroups.has(group), group);
         for (const [key, row] of rows) {
           if (row.has(Tag.DATA_LABEL_NORMAL_1) && kit.utf8Decode(row.get(Tag.DATA_LABEL_NORMAL_1)) === group) rows.delete(key);
         }
@@ -2465,12 +2498,15 @@ function pairedFixtureForUI(parity, ...records) {
     },
     async update(query, attributes) { for (const [tag, value] of attributes) rows.get(alias(query)).set(tag, value); },
   };
-  const deps = { ...kit, IOS_PARITY_UI: parity, asset, registerHarmonyCrypto() {}, HarmonyTransportDialer: class {}, relayRegions: f.regions };
+  const { removeCompanyAliases } = load('state/CompanyAssets.ets', { asset, utf8Encode: kit.utf8Encode });
+  const deps = { ...kit, IOS_PARITY_UI: parity, asset, removeCompanyAliases, registerHarmonyCrypto() {}, HarmonyTransportDialer: class {}, relayRegions: f.regions };
   const code = source('state/LiveHost.ets').replace(/^\{ LiveHostCallbacks[^\n]*\n/m, '');
   const storage = new Function(...Object.keys(deps),
     code + '\nreturn { LiveHost, currentHostStorageScope, setHostStorageScope };')(...Object.values(deps));
   f.currentHostStorageScope = storage.currentHostStorageScope;
   f.setHostStorageScope = storage.setHostStorageScope;
+  f.purgeScopeHosts = storage.LiveHost.purgeScopeHosts;
+  f.allowedRemovalGroups = new Set(['yuyu.pending-pairing.v1']);
   for (const name of ['loadPairedHosts', 'savePairedHost', 'updatePairedHost', 'forgetHost', 'pairingKey', 'beginPairingReview', 'clearPairingReview']) f.LiveHost[name] = storage.LiveHost[name];
   f.connected = [];
   f.store.reconnect = async id => { f.connected.push(f.store.savedHosts.get(id).name); };
@@ -2500,6 +2536,28 @@ function pairedFixtureForUI(parity, ...records) {
   for (const record of records) f.put(record.id, JSON.stringify(record));
   return f;
 }
+
+test('a company host cleanup reports storage failures and also clears its isolated damaged copies', async () => {
+  const f = pairedFixture(desk);
+  const scope = kit.computeInstanceScopeKey('https://corp.example', '550e8400-e29b-41d4-a716-446655440010');
+  const alias = `yuyu.inst.${scope}.host.${desk.id}`;
+  f.allowedRemovalGroups.add(`yuyu.inst.${scope}.paired-host.v1`);
+  const other = `yuyu.inst.${scope}.damaged-host-other.${desk.id}`;
+  f.rows.set(other, new Map());
+  f.rows.set(`yuyu.inst.${scope}.damaged-host.${travel.id}`, new Map());
+  f.rows.set(alias, new Map([
+    ['alias', kit.utf8Encode(alias)], ['group', kit.utf8Encode(`yuyu.inst.${scope}.paired-host.v1`)],
+    ['data', kit.utf8Encode('{broken')],
+  ]));
+  f.setHostStorageScope(scope);
+  assert.deepEqual((await f.LiveHost.loadPairedHosts()).copied, [desk.id]);
+  f.setHostStorageScope('official');
+  f.locked = true;
+  await assert.rejects(f.purgeScopeHosts(scope));
+  f.locked = false;
+  await f.purgeScopeHosts(scope);
+  assert.deepEqual([...f.rows.keys()], [`kettu.host.${desk.id}`, other]);
+});
 
 test('wide computer choice survives two restores of the same two records at different times', async t => {
   let now = 10000;
@@ -2548,7 +2606,7 @@ test('the legacy interface also keeps its pairing identity across restarts', asy
   assert.equal(next.store.hostPairingKey(travel.id), identity);
 });
 
-const { buildUnifiedReviewItems, buildOverviewResolvedEntries } = load('components/OverviewReviewTypes.ets', kit);
+const { buildUnifiedReviewItems } = load('components/OverviewReviewTypes.ets', kit);
 
 async function handledRequests(...hosts) {
   const f = pairedFixture(...hosts);
@@ -2565,7 +2623,7 @@ async function handledRequests(...hosts) {
       title: 'Review change', projectName: 'Project', answerLabel: 'Allowed', declined: false, at: 2,
     };
   };
-  f.handled = (id = null) => buildOverviewResolvedEntries(store, id, 'en').map(row => row.hostName);
+  f.handled = (id = null) => store.overviewResolvedRecords.filter(row => !id || row.hostId === id).map(row => row.hostName);
   f.receipts = hosts.map(receipt);
   for (const row of f.receipts) store.recordOverviewResolved(row);
   assert.equal(f.handled().length, hosts.length);
@@ -2854,6 +2912,63 @@ test('after a crash reviewing devices cannot promote an unfinished pairing or re
   }
 });
 
+test('only a company denying every self-hosted route explains a connection failure as policy', async () => {
+  const origin = 'https://own.corp.test';
+  const backup = 'https://backup.corp.test';
+  for (const scenario of ['company', 'personal', 'fallback', 'withdrawn']) {
+    const f = pairedFixture();
+    let permitted = scenario === 'withdrawn';
+    if (scenario !== 'personal') f.regions.companyRelays = new kit.OwnRelayAccess(url => permitted || url === backup);
+    const relays = scenario === 'fallback' ? [origin, backup] : [origin];
+    const target = { ...computer.state.host, own: true, ownRelayOrigin: origin, relays,
+      relayEndpoints: relays.map(url => ({ url, own: true })) };
+    await f.store.pairWithComputer({ ...computer, state: { kind: 'connect', host: target } });
+    const pairing = f.pairings[0];
+    if (scenario === 'withdrawn') {
+      await pairing.connect();
+      permitted = false;
+    }
+    pairing.onStep({ kind: 'failed', failure: 'unreachable' });
+    const expected = ['company', 'withdrawn'].includes(scenario) ? 'company_relay' : 'unreachable';
+    assert.equal(f.store.pairing.failure, expected, scenario);
+    const host = { ...desk, addresses: [], relay: { id: target.relayId, urls: relays, owns: relays.map(url => ({ url })) } };
+    assert.equal(f.store.hostSummary(host, 'offline', 'unreachable').connectionReason,
+      expected === 'company_relay' ? expected : undefined);
+    assert.equal(f.store.hostSummary(host, 'offline', 'unreachable', 'removed').connectionReason, 'removed');
+    assert.equal(f.store.hostSummary(host, 'connected', 'connected').connectionReason, undefined);
+  }
+});
+
+test('withdrawing the pairing relay during a pending save keeps the review and leaves the sheet usable', async () => {
+  const f = pairedFixture();
+  const started = gate();
+  const finish = gate();
+  f.added = async () => { started.resolve(); await finish.promise; };
+  let allowed = true;
+  const origin = 'https://own.corp.test';
+  f.regions.companyRelays = new kit.OwnRelayAccess(url => allowed && url === origin);
+  const target = { ...computer.state.host, own: true, ownRelayOrigin: origin, relays: [origin],
+    relayEndpoints: [{ url: origin, own: true }] };
+  await f.store.pairWithComputer({ ...computer, state: { kind: 'connect', host: target } });
+  const pairing = f.pairings[0];
+  await pairing.connect();
+  readyMember(pairing);
+  await f.store.confirmPairing();
+  const id = target.publicKey;
+  pairing.onStep({ kind: 'added', host: { ...desk, id, hostKey: id } });
+  await started.promise;
+  allowed = false;
+  finish.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.stored(id), '');
+  assert.deepEqual(f.connected, []);
+  assert.equal(f.store.pairingReviews.length, 1);
+  assert.equal(f.store.pairing.failure, 'unconfirmed');
+  allowed = true;
+  await f.store.retryPairingMember(f.store.pairing.retryAttempt);
+  assert.equal(f.store.pairing.step, 'connecting');
+});
+
 test('a stale pairing generation and a locked or changed account cannot publish a pending save', async () => {
   for (const change of ['close', 'lock', 'switch', 'session']) {
     const f = pairedFixture();
@@ -2991,7 +3106,7 @@ test('legacy member codes require separate taps and late successes are ignored',
   assert.equal(f.store.pairingReviews.length, 1);
 });
 
-test('only an online connection publishes joined events, never a remove request', t => {
+test('only an online connection publishes joined events, keeps unseen notices until dwelled, and never sends remove', t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 5000 });
   const f = sessionFixture();
   const event = { type: 'event', event: { type: 'remote.deviceJoined', via: 'account',
@@ -3001,8 +3116,28 @@ test('only an online connection publishes joined events, never a remove request'
   f.store.setDesktopLocked(true);
   assert.deepEqual(f.store.deviceJoins, []);
   f.store.setDesktopLocked(false);
+  // Leaving the Computers page closed keeps the notice alive past 30 seconds.
   t.mock.timers.tick(30001);
+  assert.equal(f.store.deviceJoins.length, 1);
+  // A brief view shorter than the dwell threshold or while backgrounded does not start expiry.
+  f.store.setDeviceJoinsViewing(true);
+  t.mock.timers.tick(1000);
+  f.store.setDeviceJoinsViewing(false);
+  t.mock.timers.tick(40000);
+  assert.equal(f.store.deviceJoins.length, 1);
+  f.store.setDeviceJoinsViewing(true);
+  f.store.setForeground(false);
+  t.mock.timers.tick(40000);
+  assert.equal(f.store.deviceJoins.length, 1);
+  // Returning to foreground on the Computers page dwells, then expires 30s after dwell completes.
+  f.store.setForeground(true);
+  t.mock.timers.tick(2000);
+  assert.equal(f.store.deviceJoins.length, 1);
+  t.mock.timers.tick(29999);
+  assert.equal(f.store.deviceJoins.length, 1);
+  t.mock.timers.tick(1);
   assert.deepEqual(f.store.deviceJoins, []);
+  f.store.setDeviceJoinsViewing(false);
   f.store.connections.delete(f.host.id);
   f.send(event);
   assert.deepEqual(f.store.deviceJoins, []);

@@ -261,7 +261,17 @@ export function PlanWindows({
   onOpen?: (window: WindowChoice) => void
 }) {
   const { t } = useTranslation('usage')
-  const { card, groups } = model
+  const { card, groups, main, windows } = model
+  const mainWindows = new Set(main.map((item) => item.ring.limit.window))
+  const mainGroups =
+    main.length > 0 && main.length < windows.length
+      ? groups.filter(
+          (group) =>
+            group.kind !== 'overage' &&
+            group.items.some((item) => mainWindows.has(item.ring.limit.window)),
+        )
+      : []
+  const leadKey = mainGroups.length === 1 ? mainGroups[0]!.key : null
   const ordered = sortQuotaCards(
     groups.map((group) => ({
       key: group.key,
@@ -275,7 +285,11 @@ export function PlanWindows({
     now,
   )
     .map(({ group }) => group)
-    .sort((a, b) => Number(a.kind === 'overage') - Number(b.kind === 'overage'))
+    .sort(
+      (a, b) =>
+        Number(a.kind === 'overage') - Number(b.kind === 'overage') ||
+        (leadKey === null ? 0 : Number(a.key !== leadKey) - Number(b.key !== leadKey)),
+    )
   return (
     <GlideList
       className="k-u-qtbl k-plan-windows"

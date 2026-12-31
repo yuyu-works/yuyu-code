@@ -7,6 +7,7 @@ import {
   rm,
   stat,
   symlink,
+  truncate,
   utimes,
   writeFile,
 } from 'node:fs/promises'
@@ -53,6 +54,7 @@ async function setup(
     base?: string
     asked?: boolean[]
     text?: () => string
+    readLimit?: number
     unavailable?: number
     beforeWrite?: (relative: string) => Promise<void>
     now?: () => number
@@ -118,7 +120,7 @@ async function setup(
     },
     exportStamp: (root, relative, limit) => files.exportStamp(root, relative, limit),
     stamp: (root, relative) => files.fileStamp(root, relative),
-    bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
+    bytes: (root, relative) => files.fileBytes(root, relative, options.readLimit ?? 1_000_000),
     remove: (root, relative, stamp) => files.removeIfUnchanged(root, relative, stamp),
     lost: async (_file, _bytes, before) => {
       options.asked?.push(before)
@@ -2771,6 +2773,389 @@ describe('Office files', () => {
     await writeFile(file, 'User edit after stop')
     await store.flush()
     expect(await readFile(file, 'utf8')).toBe('User edit after stop')
+  })
+
+  it('writes a deliberately selected Office version without replaying the known head', async () => {
+    const { store, project, open, newVersion } = await setup({ type: 'sheet' })
+    const file = path.join(project, 'budget.xlsx')
+    await writeFile(file, 'original')
+    await open('budget.xlsx', true)
+    await newVersion('second')
+    await newVersion('third')
+    expect(await readFile(file, 'utf8')).toBe('xlsx v3')
+
+    // A dialog opened before v3 arrived is stale, even if it asks to replace the disk copy.
+    const selected = { id: ID, version: 2, sync: true, expectedHead: 3 }
+    await expect(
+      store.saveBack({ ...selected, expectedHead: 2, replace: true }),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(await readFile(file, 'utf8')).toBe('xlsx v3')
+    expect(await store.saveBack(selected)).toBe('budget.xlsx')
+    await store.versioned(ID, 3)
+    expect(await readFile(file, 'utf8')).toBe('xlsx v2')
+    await newVersion('fourth')
+    expect(await readFile(file, 'utf8')).toBe('xlsx v4')
+    await writeFile(file, 'changed outside')
+    await expect(store.saveBack({ ...selected, expectedHead: 4 })).rejects.toMatchObject({
+      code: 'conflict',
+    })
+    expect(await readFile(file, 'utf8')).toBe('changed outside')
+  })
+
+  it('keeps a historical Office selection when turning on sync for the first time', async () => {
+    const { store, project, open, newVersion } = await setup({ type: 'sheet' })
+    const file = path.join(project, 'budget.xlsx')
+    await writeFile(file, 'original')
+    await open('budget.xlsx', false)
+    await newVersion('second')
+    await store.saveBack({ id: ID, version: 1, expectedHead: 2, sync: true })
+    expect(await readFile(file, 'utf8')).toBe('xlsx v1')
+    await newVersion('third')
+    expect(await readFile(file, 'utf8')).toBe('xlsx v3')
+  })
+
+  it('supersedes a stale saveBack when a newer version is already synced', async () => {
+    const base = await realpath(await tempFolder('kettu-project-files-stale-saveback-'))
+    const project = path.join(base, 'project')
+    await mkdir(project)
+    const files = new FilesService({
+      exec: noGit,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+    })
+    const file = path.join(project, 'sheet.csv')
+    await writeFile(file, 'v1\n')
+    const snapshots = new Map<number, string>([
+      [1, workbookText(readCsvWorkbook('v1\n', 'sheet').book)],
+      [2, workbookText(readCsvWorkbook('v2\n', 'sheet').book)],
+      [3, workbookText(readCsvWorkbook('v3\n', 'sheet').book)],
+      [4, workbookText(readCsvWorkbook('v4\n', 'sheet').book)],
+    ])
+    let head = 1
+    const store = new ArtifactProjectFiles({
+      userDataPath: base,
+      log: () => {},
+      read: async (_id, version) =>
+        ({
+          artifact: { id: ID, project, title: 'Sheet', head },
+          version: { version: version ?? head },
+          files: [{ path: 'workbook.json' }],
+          type: { name: 'sheet', format: 1 },
+        }) as unknown as FoundVersion,
+      markdown: async () => [],
+      office: (found, format, disk) => {
+        const artifactStore = {
+          bytes: async () => Buffer.from(snapshots.get(found.version.version)!),
+        } as unknown as ArtifactStore
+        return savedVersion(artifactStore, found, format, disk)
+      },
+      write: (root, relative, bytes, replace, expectedStamp) =>
+        files.save(root, relative, bytes, replace, expectedStamp),
+      exportStamp: (root, relative, limit) => files.exportStamp(root, relative, limit),
+      stamp: (root, relative) => files.fileStamp(root, relative),
+      bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
+      lost: async () => [],
+      scratch: () => false,
+      changed: () => {},
+    })
+
+    await store.link(
+      ID,
+      'sheet.csv',
+      true,
+      await files.fileStamp(project, 'sheet.csv'),
+      csvShapeOf(Buffer.from('v1\n')),
+    )
+    head = 2
+    await store.versioned(ID, 2)
+    await store.flush()
+    expect(await readFile(file, 'utf8')).toBe('v2\n')
+
+    head = 3
+    await store.versioned(ID, 3)
+    await store.flush()
+    expect(await readFile(file, 'utf8')).toBe('v3\n')
+
+    // yuyu: Refuse an ambiguous old confirmation without claiming success or changing preferences.
+    await expect(
+      store.saveBack({ id: ID, version: 2, sync: true, ask: false }),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(await readFile(file, 'utf8')).toBe('v3\n')
+    expect(await store.office(ID)).toMatchObject({ path: 'sheet.csv', sync: true, ask: true })
+    await expect(store.saveBack({ id: ID, version: 2 })).rejects.toMatchObject({
+      code: 'invalid_params',
+    })
+    expect(await readFile(file, 'utf8')).toBe('v3\n')
+
+    // A deliberate choice after v3 is different. Only a subsequent version replaces it.
+    await store.saveBack({ id: ID, version: 2, expectedHead: 3, sync: true })
+    await store.versioned(ID, 3)
+    await store.flush()
+    expect(await readFile(file, 'utf8')).toBe('v2\n')
+    head = 4
+    await store.versioned(ID, 4)
+    await store.flush()
+    expect(await readFile(file, 'utf8')).toBe('v4\n')
+
+    // Explicitly saving an older version with sync disabled is still allowed.
+    expect(await store.saveBack({ id: ID, version: 2, sync: false })).toBe('sheet.csv')
+    expect(await readFile(file, 'utf8')).toBe('v2\n')
+    expect(await store.office(ID)).toMatchObject({ path: 'sheet.csv', sync: false })
+  })
+
+  it('stores the written file stamp from FilesService.save rather than re-statting afterward', async () => {
+    const base = await realpath(await tempFolder('kettu-project-files-written-stamp-'))
+    const project = path.join(base, 'project')
+    await mkdir(project)
+    const files = new FilesService({
+      exec: noGit,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+    })
+    const file = path.join(project, 'sheet.csv')
+    await writeFile(file, 'v1\n')
+    const savedStamp = await files.save(project, 'direct.csv', Buffer.from('hello\n'), false)
+    expect(savedStamp).toEqual({
+      ...(await files.fileStamp(project, 'direct.csv')),
+      parent: project,
+    })
+    const replacedStamp = await files.save(
+      project,
+      'direct.csv',
+      Buffer.from('hello world\n'),
+      true,
+      savedStamp,
+    )
+    expect(replacedStamp).toEqual({
+      ...(await files.fileStamp(project, 'direct.csv')),
+      parent: project,
+    })
+
+    const snapshots = new Map<number, string>([
+      [1, workbookText(readCsvWorkbook('v1\n', 'sheet').book)],
+      [2, workbookText(readCsvWorkbook('v2\n', 'sheet').book)],
+      [3, workbookText(readCsvWorkbook('v3\n', 'sheet').book)],
+    ])
+    let head = 1
+    let raced = false
+    const stopped: string[] = []
+    const store = new ArtifactProjectFiles({
+      userDataPath: base,
+      log: () => {},
+      read: async (_id, version) =>
+        ({
+          artifact: { id: ID, project, title: 'Sheet', head },
+          version: { version: version ?? head },
+          files: [{ path: 'workbook.json' }],
+          type: { name: 'sheet', format: 1 },
+        }) as unknown as FoundVersion,
+      markdown: async () => [],
+      office: (found, format, disk) => {
+        const artifactStore = {
+          bytes: async () => Buffer.from(snapshots.get(found.version.version)!),
+        } as unknown as ArtifactStore
+        return savedVersion(artifactStore, found, format, disk)
+      },
+      write: async (root, relative, bytes, replace, expectedStamp) => {
+        const stamp = await files.save(root, relative, bytes, replace, expectedStamp)
+        if (!raced) {
+          raced = true
+          // Simulate another program writing immediately after save before writeOffice resumes.
+          await writeFile(file, 'external edit\n')
+        }
+        return stamp
+      },
+      exportStamp: (root, relative, limit) => files.exportStamp(root, relative, limit),
+      stamp: (root, relative) => files.fileStamp(root, relative),
+      bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
+      lost: async () => [],
+      scratch: () => false,
+      changed: () => {},
+      syncStopped: (_id, _file, reason) => stopped.push(reason),
+    })
+
+    await store.link(
+      ID,
+      'sheet.csv',
+      true,
+      await files.fileStamp(project, 'sheet.csv'),
+      csvShapeOf(Buffer.from('v1\n')),
+    )
+    head = 2
+    await store.versioned(ID, 2)
+    await store.flush()
+    expect(await readFile(file, 'utf8')).toBe('external edit\n')
+
+    // Next version must see the external edit against v2's returned stamp and stop syncing.
+    head = 3
+    await store.versioned(ID, 3)
+    await store.flush()
+    expect(await readFile(file, 'utf8')).toBe('external edit\n')
+    expect(stopped).toEqual(['changed'])
+    expect(await store.office(ID)).toMatchObject({ sync: false, stopped: 'changed' })
+  })
+
+  it('rebuilds an oversized CSV only for the exact file confirmed for replacement', async () => {
+    const initial = '\uFEFFlabel,secret\r\nkeep,hidden\r\nend,shown\r\n'
+    const { book } = readCsvWorkbook(initial, 'data')
+    book.sheets[0]!.hiddenRows = ['2']
+    book.sheets[0]!.hiddenColumns = ['B']
+    let editDuringWrite = false
+    const { project, store, files, newVersion } = await setup({
+      type: 'sheet',
+      readLimit: DISK_FILE_BYTES,
+      text: () => workbookText(book),
+      beforeWrite: async () => {
+        if (editDuringWrite) await writeFile(file, 'changed during conversion')
+      },
+    })
+    const file = path.join(project, 'data.csv')
+    await writeFile(file, initial)
+    const stamp = () => files.fileStamp(project, 'data.csv')
+    await store.link(ID, 'data.csv', false, await stamp(), csvShapeOf(Buffer.from(initial)))
+    await newVersion('second')
+    await truncate(file, DISK_FILE_BYTES + 1)
+    const first = await stamp()
+    const save = { id: ID, version: 2, expectedHead: 2, sync: false }
+    await expect(store.saveBack(save)).rejects.toMatchObject({
+      code: 'conflict',
+      data: { currentStamp: first },
+    })
+
+    // A second edit invalidates the first replacement, including one from an older dialog.
+    await truncate(file, DISK_FILE_BYTES + 2)
+    const second = await stamp()
+    const replace = { ...save, replace: true }
+    await expect(store.saveBack({ ...replace, confirmedStamp: first })).rejects.toMatchObject({
+      code: 'conflict',
+      data: { currentStamp: second },
+    })
+    await expect(store.saveBack(replace)).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(await stamp()).toEqual(second)
+    editDuringWrite = true
+    await expect(store.saveBack({ ...replace, confirmedStamp: second })).rejects.toMatchObject({
+      code: 'conflict',
+      data: { currentStamp: { size: 'changed during conversion'.length } },
+    })
+    expect(await readFile(file, 'utf8')).toBe('changed during conversion')
+    editDuringWrite = false
+    await truncate(file, DISK_FILE_BYTES + 1)
+    await store.saveBack({ ...replace, confirmedStamp: await stamp() })
+    expect(await readFile(file, 'utf8')).toBe(initial)
+  })
+
+  it('preserves hidden rows and columns when rebuilding a missing CSV and propagates non-not_found read errors', async () => {
+    const base = await realpath(await tempFolder('kettu-project-files-csv-rebuild-'))
+    const project = path.join(base, 'project')
+    await mkdir(project)
+    const files = new FilesService({
+      exec: noGit,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+    })
+    const initial = 'label,secret,note\nkeep,hidden,a\nend,shown,b\n'
+    const file = path.join(project, 'data.csv')
+    await writeFile(file, initial)
+    const { book } = readCsvWorkbook(initial, 'data')
+    book.sheets[0]!.hiddenRows = ['2']
+    book.sheets[0]!.hiddenColumns = ['B']
+    let head = 1
+    let failRead: Error | null = null
+    const store = new ArtifactProjectFiles({
+      userDataPath: base,
+      log: () => {},
+      read: async (_id, version) =>
+        ({
+          artifact: { id: ID, project, title: 'Data', head },
+          version: { version: version ?? head },
+          files: [{ path: 'workbook.json' }],
+          type: { name: 'sheet', format: 1 },
+        }) as unknown as FoundVersion,
+      markdown: async () => [],
+      office: (found, format, disk) => {
+        const artifactStore = {
+          bytes: async () => Buffer.from(workbookText(book)),
+        } as unknown as ArtifactStore
+        return savedVersion(artifactStore, found, format, disk)
+      },
+      write: (root, relative, bytes, replace, expectedStamp) =>
+        files.save(root, relative, bytes, replace, expectedStamp),
+      exportStamp: (root, relative, limit) => files.exportStamp(root, relative, limit),
+      stamp: (root, relative) => files.fileStamp(root, relative),
+      bytes: async (root, relative) => {
+        if (failRead) throw failRead
+        return files.fileBytes(root, relative, 1_000_000)
+      },
+      lost: async () => [],
+      scratch: () => false,
+      changed: () => {},
+    })
+
+    await store.link(
+      ID,
+      'data.csv',
+      true,
+      await files.fileStamp(project, 'data.csv'),
+      csvShapeOf(Buffer.from(initial)),
+    )
+    // Normal write-back keeps hidden rows and columns.
+    head = 2
+    await store.versioned(ID, 2)
+    await store.flush()
+    expect(await readFile(file, 'utf8')).toBe(initial)
+
+    // Rebuilding after the file is deleted keeps hidden rows, hidden columns, and CSV shape.
+    await rm(file)
+    await expect(store.saveBack({ id: ID, version: 2 })).rejects.toMatchObject({ code: 'conflict' })
+    await store.saveBack({ id: ID, version: 2, replace: true })
+    expect(await readFile(file, 'utf8')).toBe(initial)
+
+    // Rebuilding also preserves a UTF-8 BOM + CRLF shape when the original CSV had one.
+    const bomCrlf = `\uFEFF${initial.replace(/\n/g, '\r\n')}`
+    await store.link(ID, 'bom.csv', false, null, csvShapeOf(Buffer.from(bomCrlf)))
+    await store.saveBack({ id: ID, version: 2, replace: true })
+    expect(await readFile(path.join(project, 'bom.csv'), 'utf8')).toBe(bomCrlf)
+    await store.link(
+      ID,
+      'data.csv',
+      true,
+      await files.fileStamp(project, 'data.csv'),
+      csvShapeOf(Buffer.from(initial)),
+    )
+
+    // A non-not_found read error (e.g. EIO) must propagate instead of rebuilding over the file.
+    const ioError = Object.assign(new Error('input/output error'), { code: 'EIO' })
+    failRead = ioError
+    await expect(store.saveBack({ id: ID, version: 2 })).rejects.toThrow('input/output error')
+    await expect(
+      store.saveBack({
+        id: ID,
+        version: 2,
+        replace: true,
+        confirmedStamp: await files.fileStamp(project, 'data.csv'),
+      }),
+    ).rejects.toThrow('input/output error')
+    expect(await readFile(file, 'utf8')).toBe(initial)
+
+    // Even when a sync write hits EIO, the file stays untouched and is not silently rewritten.
+    book.sheets[0]!.cells.A3 = 'changed'
+    head = 3
+    await store.versioned(ID, 3)
+    await store.flush()
+    expect(await readFile(file, 'utf8')).toBe(initial)
+
+    // HostError with a non-not_found code also propagates.
+    failRead = new HostError('invalid_params', 'too large')
+    await expect(store.saveBack({ id: ID, version: 3 })).rejects.toMatchObject({
+      code: 'invalid_params',
+    })
+    expect(await readFile(file, 'utf8')).toBe(initial)
   })
 })
 

@@ -90,7 +90,7 @@ export const TakeoverEntry = memo(function TakeoverEntry({ sessionId, entryId }:
           />
         </MarkerContent>
       </Marker>
-      <CollapsibleContent className={PANEL}>
+      <CollapsibleContent className={PANEL} keepMounted={false}>
         <div className="mt-2 rounded-xl bg-card px-3.5 py-2.5 shadow-card" data-selectable="">
           <p className="mb-1.5 text-xs text-tertiary">
             {entry.omitted > 0

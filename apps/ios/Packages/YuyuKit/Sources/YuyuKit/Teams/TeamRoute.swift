@@ -54,4 +54,15 @@ public struct TeamResourceRead: Sendable {
   public func text(in current: TeamDetail?) -> String? {
     route.resource(in: current) == nil ? nil : value
   }
+
+  public func copyableText(in current: TeamDetail?) -> String? {
+    guard let value, !value.isEmpty, let current, current.pause == nil,
+      let resource = route.resource(in: current), !resource.isWithdrawn,
+      case .resource(let id, let from) = route.page
+    else { return nil }
+    for project in [id.project, from].compactMap({ $0 }) {
+      guard let scope = current.projects.first(where: { $0.id == project }), scope.pause == nil else { return nil }
+    }
+    return value
+  }
 }

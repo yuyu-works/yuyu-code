@@ -24,6 +24,17 @@ class TeamInvitationTest {
     private val appLink = "yuyu://team/invite/$server"
 
     @Test
+    fun signedOutLinksReachOfficialSignInWithoutOfferingPasteOrCompanySetup() {
+        val official = ServerInstance.official()
+        assertTrue(HostedTeamGate.acceptsInvite(signedIn = false, isLink = true))
+        assertFalse(HostedTeamGate.acceptsInvite(signedIn = false, isLink = false))
+        for (text in listOf("$appLink#$code", "https://${YuyuBrand.HOST}/team/invite#$token")) {
+            assertEquals(official, HostedTeamGate.inviteServer(TeamInvitation.of(text)!!, official))
+        }
+        assertNull(HostedTeamGate.inviteServer(TeamInvitation.of("https://example.test/team/invite#$token")!!, official))
+    }
+
+    @Test
     fun `links and codes are read as they are pasted`() {
         val here = InvitedTo.Address("https://yuyu.example")
         val whole = mapOf("$appLink#$code" to InvitedTo.Server(server), code to InvitedTo.Unsaid)
@@ -85,6 +96,17 @@ class TeamInvitationTest {
         for (text in links) assertTrue(TeamInvitation.isOfLink(text), text)
         val codes = listOf("", "$token.", parts.take(2).joinToString("."), "$token=", token.dropLast(1), webSafe(secret), "join us")
         for (text in codes) assertFalse(TeamInvitation.isOfLink(text), text)
+    }
+
+    @Test
+    fun pastedFragmentsAreIncompleteLinks() {
+        for (fragment in listOf(token, parts.last(), "  #$token\n", "#${parts.last()}")) {
+            assertNull(TeamInvitation.of(fragment))
+            assertTrue(TeamInvitation.isOfLink(fragment))
+        }
+        for (text in listOf(code, "##$token", "#${token.dropLast(1)}", "#not a code")) {
+            assertFalse(TeamInvitation.isOfLink(text))
+        }
     }
 
     @Test

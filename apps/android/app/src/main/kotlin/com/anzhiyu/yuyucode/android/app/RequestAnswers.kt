@@ -336,6 +336,7 @@ class RequestAnswerer(
         onFailed: (String) -> Unit = {},
         onSettled: () -> Unit = {},
         onAnswered: (Any?) -> Unit = {},
+        awaitCurrent: (suspend () -> Boolean)? = null,
         beforeSend: (() -> Boolean)? = null,
         onAnsweredSuspend: suspend (Any?) -> Unit = {},
     ): Boolean {
@@ -350,6 +351,7 @@ class RequestAnswerer(
             allows = answerAllows(request, decision, payload),
             grantsFullAccess = answerGrantsFullAccess(request, decision, payload),
             call = call,
+            awaitCurrent = awaitCurrent,
             beforeSend = beforeSend,
             skipVerification = skipVerification,
             fallbackOnRestricted = fallbackOnRestricted,
@@ -384,15 +386,21 @@ class RequestAnswerer(
         onFailed: (String) -> Unit = {},
         onSettled: () -> Unit = {},
         onAnswered: (Any?) -> Unit = {},
+        awaitCurrent: (suspend () -> Boolean)? = null,
+        beforeSend: (() -> Boolean)? = null,
         onAnsweredSuspend: suspend (Any?) -> Unit = {},
     ): Boolean {
-        val primaryCall = answerCall(targetSessionId, request, decision, payload)
-            ?.let { wrapGenUiTerminal(targetSessionId, request, it) }
-            ?: return false
+        fun reply(receiver: HostClient, sessionId: String): (suspend () -> Any?)? {
+            val call = answerCall(sessionId, request, decision, payload)
+                ?.let { wrapGenUiTerminal(sessionId, request, it) } ?: return null
+            if (botWork == null || receiver === client) return { call(receiver) }
+            return {
+                botWork.submit(receiver, sessionId, request, decision, payload) { beforeSend?.invoke() != false }
+            }
+        }
+        val primaryCall = reply(targetClient, targetSessionId) ?: return false
         val fallbackCall = if (fallbackClient != null && !fallbackSessionId.isNullOrBlank()) {
-            answerCall(fallbackSessionId, request, decision, payload)
-                ?.let { wrapGenUiTerminal(fallbackSessionId, request, it) }
-                ?.let { fn -> suspend { fn(fallbackClient) } }
+            reply(fallbackClient, fallbackSessionId)
         } else {
             null
         }
@@ -403,7 +411,7 @@ class RequestAnswerer(
             payload = payload,
             allows = answerAllows(request, decision, payload),
             grantsFullAccess = answerGrantsFullAccess(request, decision, payload),
-            call = { primaryCall(targetClient) },
+            call = { primaryCall() },
             linkDecision = decision,
             linkTarget = LinkDestination(targetClient, targetSessionId, botWork),
             linkFallback = if (fallbackClient != null && !fallbackSessionId.isNullOrBlank()) {
@@ -412,6 +420,8 @@ class RequestAnswerer(
             skipVerification = skipVerification,
             fallbackOnRestricted = fallbackCall,
             onRestrictedFailure = onRestrictedFailure,
+            awaitCurrent = awaitCurrent,
+            beforeSend = beforeSend,
             onAccepted = onAccepted,
             onFailed = onFailed,
             onSettled = onSettled,
@@ -487,6 +497,7 @@ class RequestAnswerer(
         onGone: () -> Unit = { gone(sessionId) },
         onSettled: () -> Unit = {},
         onAnswered: (Any?) -> Unit = {},
+        awaitCurrent: (suspend () -> Boolean)? = null,
         beforeSend: (() -> Boolean)? = null,
         onAnsweredSuspend: suspend (Any?) -> Unit = {},
     ): Boolean {
@@ -496,12 +507,14 @@ class RequestAnswerer(
         val key = sessionId to requestId
         val checkAllow = allows && !skipVerification
         val batchAllow = skipVerification && request is ThreadRequest.Permission
-        val link = when (request) {
+        val linkRequest = when (request) {
             is ThreadRequest.Elicitation -> request.elicitation
             is ThreadRequest.BotWorkRequest -> request.entry.permission?.elicitation
             else -> null
         } as? PendingElicitation.Url
-        if (link != null && request != null && of(sessionId).hides(request)) return false
+        if (linkRequest != null && request != null && of(sessionId).hides(request)) return false
+        // A notification can decline a link without an open page. Forwarded cards still need routing.
+        val link = linkRequest?.takeIf { allows || linkTarget?.bot != null }
         if (!sending.add(key)) return false
         val subject = if (checkAllow || grantsFullAccess || batchAllow || link != null) request?.approvalSubject() else null
         val origin = if (link != null) linkOrigin(sessionId) else null
@@ -551,7 +564,8 @@ class RequestAnswerer(
                 if (link != null && request != null && of(sessionId).hides(request)) return@launch
                 // Routine cards must still represent the complete request after authentication.
                 // Other surfaces keep their existing comparison of the approval subject.
-                val changed = changedWhileWaiting()
+                // Keep the send reserved while an inbox refresh finishes, then compare the live card.
+                val changed = awaitCurrent?.invoke() == false || changedWhileWaiting()
                 if (beforeSend?.invoke() == false || changed) {
                     // A side chat can still show a card fetched outside the main session cache.
                     if (beforeSend != null || link != null || subject is ThreadRequest.BotTargetAccess || request is ThreadRequest.BotWorkRequest ||
@@ -707,6 +721,9 @@ internal fun waitingRequests(
     if (botRequests.isEmpty()) return entries.mapNotNull { it.toPendingRequest() }
     val liveById = botRequests.associateBy { it.id }
     return entries.mapNotNull { entry ->
+        if (entry is ThreadEntry.BotDelivery && liveById[entry.entry.requestId]?.blocksDeliveryActions == true) {
+            return@mapNotNull null
+        }
         entry.toPendingRequest { requestId -> liveById[requestId]?.delivery }
     }
 }
@@ -1052,6 +1069,7 @@ internal fun failureWords(error: Throwable, computer: String): String {
                 YuyuStrings.t("Computer declined pairing.")
             is PairingException.Handoff ->
                 YuyuStrings.t("Something went wrong on this phone. Try again.")
+            is PairingException.CompanyRelayDenied -> YuyuStrings.t("Your company hasn't allowed this relay.")
             is PairingException.NotAllowed ->
                 YuyuInstanceStrings.t("Connecting to computers is paused. Open Servers to see why.")
         }

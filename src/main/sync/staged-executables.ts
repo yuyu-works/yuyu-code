@@ -45,22 +45,24 @@ export function displayed(
   return { ...item, id: version }
 }
 
-export function matches(state: PersistedSyncState, item: PendingExecutableApproval): boolean {
-  if (item.domain !== 'mcp') return true
+function stagedCandidate(state: PersistedSyncState, item: PendingExecutableApproval) {
   const choice = state.conflicts.find((c) => !c.resolved && c.pendingChoice?.id === item.id)
   const staged = state.stagedExecutables[approvalIdFor(item.domain, item.itemId)]
   const value = choice ? choice.remoteValue : staged?.value
   // The gate can be on disk before the corresponding download has committed.
   try {
     const candidate = inspectExecutableCandidate(item.domain, item.itemId, value, item.sourceDevice)
-    return (
-      !!candidate &&
-      executableCandidateChecksum(candidate) === item.checksum &&
-      computeSyncChecksum(value) === (choice ? choice.remoteChecksum : staged?.record?.checksum)
-    )
+    const expected = choice ? choice.remoteChecksum : staged?.record?.checksum
+    return candidate && computeSyncChecksum(value) === expected ? { candidate, value } : null
   } catch {
-    return false
+    return null
   }
+}
+
+function matches(state: PersistedSyncState, item: PendingExecutableApproval): boolean {
+  if (item.domain !== 'mcp') return true
+  const staged = stagedCandidate(state, item)
+  return !!staged && executableCandidateChecksum(staged.candidate) === item.checksum
 }
 
 // approvals.json may be ahead of the state that retires the staged command.
@@ -71,11 +73,15 @@ export async function recover(
 ): Promise<void> {
   const ids: string[] = []
   for (const item of gate.listAll()) {
-    if (item.domain !== 'mcp' || item.status !== 'approved') continue
+    if (item.domain !== 'mcp' || item.status === 'rejected') continue
     const choice = state.conflicts.find(
       (c) => !c.resolved && c.domain === item.domain && c.itemId === item.itemId,
     )?.pendingChoice
-    if (matches(state, choice ? { ...item, id: choice.id } : item)) ids.push(item.id)
+    const staged = stagedCandidate(state, choice ? { ...item, id: choice.id } : item)
+    if (!staged) continue
+    if (executableCandidateChecksum(staged.candidate) !== item.checksum) {
+      await gate.refreshLegacyPrompt(staged.candidate, staged.value)
+    } else if (item.status === 'approved') ids.push(item.id)
   }
   await gate.reopen(ids)
 }

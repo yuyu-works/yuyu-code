@@ -19,6 +19,7 @@ import {
   type TeamTaskRepository,
   type TeamTaskSummary,
 } from '@shared/teams'
+import { toast } from '@renderer/components/ui/toast'
 import { Segmented } from '@renderer/features/settings/controls'
 import { openTeamProject, openTeamResources, openTeamTasks } from '@renderer/stores/view'
 import {
@@ -57,6 +58,7 @@ import {
   useTaskStore,
   type TaskDraft,
 } from './store'
+import { watchSubmission } from './submission'
 import { useTaskText } from './text'
 
 const NOBODY = ''
@@ -93,16 +95,29 @@ function startOf(
   return [{ repoId: repo.repoId, branch, baseCommit }]
 }
 
-export function TaskForm({ scope, detail }: { scope: TaskScope; detail: TeamTaskDetail | null }) {
+export function TaskForm({
+  scope,
+  detail,
+  recoverFrom,
+}: {
+  scope: TaskScope
+  detail: TeamTaskDetail | null
+  recoverFrom?: string
+}) {
   const t = useTaskText()
   const { team, project, lead, names } = scope
   const { teamId, projectId } = project
   const editing: Editing | null = detail?.content
     ? { task: detail.task, content: detail.content }
     : null
-  const draftId = editing ? editing.task.taskId : projectId
+  const draftId = editing
+    ? editing.task.taskId
+    : recoverFrom
+      ? 'recovery:' + recoverFrom
+      : projectId
   const saved = draftOf(editing)
-  const draft = useTaskStore((s) => s.taskDrafts[draftId]) ?? saved
+  const stored = useTaskStore((s) => s.taskDrafts[draftId])
+  const draft = stored ?? saved
   const set = (change: Partial<TaskDraft>) => keepTaskDraft(draftId, { ...draft, ...change })
   const presence = usePresence(teamId, projectId)
   // What there is no task to tell of yet: whether the project can be changed now.
@@ -128,7 +143,7 @@ export function TaskForm({ scope, detail }: { scope: TaskScope; detail: TeamTask
   const folder = useLinkedFolder(project, sending !== null || failure?.code === 'unconfirmed')
   // A task that was written before the folder was linked gets its repository with the next change.
   const from = editing?.content.repositories ?? []
-  const repositories = from.length > 0 ? from : startOf(project, folder)
+  const repositories = draft.repositories ?? (from.length > 0 ? from : startOf(project, folder))
 
   const tooLong = (
     [
@@ -174,25 +189,50 @@ export function TaskForm({ scope, detail }: { scope: TaskScope; detail: TeamTask
       resourcesVersion: editing?.content.resourcesVersion ?? null,
       relatedTaskId: editing?.content.relatedTaskId ?? null,
     }
-    const result = await send('save', () =>
-      editing
-        ? command(editing.task, 'updateContent', { content, priority: draft.priority })
-        : createTask({
-            teamId,
-            projectId,
-            content,
-            priority: draft.priority,
-            ...(lead
-              ? {
-                  assigneeId: assignee?.accountId ?? null,
-                  reviewerId: reviewer?.accountId ?? null,
-                }
-              : {}),
-          }),
-    )
-    if (!result.ok) return
-    keepTaskDraft(draftId, null)
-    openTeamTasks(teamId, { projectId, taskId: result.data.task.taskId })
+    const pending = watchSubmission(team.summary, {
+      page: editing ? 'edit' : 'new',
+      projectId,
+      taskId: editing?.task.taskId,
+      draft: stored,
+      draftId,
+    })
+    try {
+      if (!pending.isMine()) return
+      const result = await send('save', () =>
+        editing
+          ? command(editing.task, 'updateContent', { content, priority: draft.priority })
+          : createTask({
+              teamId,
+              projectId,
+              content,
+              priority: draft.priority,
+              ...(lead
+                ? {
+                    assigneeId: assignee?.accountId ?? null,
+                    reviewerId: reviewer?.accountId ?? null,
+                  }
+                : {}),
+            }),
+      )
+      if (!result.ok || !pending.isMine()) return
+      const taskId = result.data.task.taskId
+      const open = () => {
+        if (pending.isMine()) openTeamTasks(teamId, { projectId, taskId })
+      }
+      // A reopened form shares the sent draft, but the new visit owns its navigation.
+      const unchanged = pending.unchanged
+      if (unchanged) keepTaskDraft(draftId, null)
+      if (unchanged && pending.stayed) {
+        open()
+      } else {
+        toast(t(editing ? 'make.updated' : 'make.created'), {
+          label: t('make.viewTask'),
+          onClick: open,
+        })
+      }
+    } finally {
+      pending.stop()
+    }
   }
 
   const resources = team.resources.filter(

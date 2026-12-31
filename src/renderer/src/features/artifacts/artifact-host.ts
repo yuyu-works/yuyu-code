@@ -1,18 +1,24 @@
 // The host an artifact is kept on, for the parts that show it: its sharing, what it offers and
 // whether it is reached. An artifact of this computer's takes the window's own.
 
+import { useTranslation } from 'react-i18next'
 import type { ArtifactRecord } from '@shared/remote/host-admin'
 import { hostDisplayName } from '@shared/remote/hosts'
 import { artifactHost } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { olderHostMessage } from '@renderer/lib/older-host'
-import { useHostSupportsSince, useOlderHostMessage } from '@renderer/lib/older-host-state'
+import {
+  hostSupportsSince,
+  useHostSupportsSince,
+  useOlderHostMessage,
+} from '@renderer/lib/older-host-state'
 import { isWeb } from '@renderer/lib/platform'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useConnectionStore } from '@renderer/stores/connection'
 import { hostScope, LOCAL_SCOPE } from '@renderer/stores/host-scope'
 import { useHostsStore } from '@renderer/stores/hosts'
-import { localSharing, type Sharing } from '@renderer/stores/sharing'
+import { localSharing, useSharePanel, type Sharing } from '@renderer/stores/sharing'
+import { useWebHostStore } from '@renderer/stores/web-host'
 import type { ArtifactReadProxy } from './proxy'
 
 /** The sharing of the artifact's host, outside any component. */
@@ -27,7 +33,8 @@ export function useArtifactShares(id: string): boolean {
   const scope = hostId === null ? LOCAL_SCOPE : hostScope(hostId)
   const known = scope.useInfoStore((s) => (s.info ? s.info.sharing : null))
   const hosted = scope.sharing.useSharingStore((s) => s.hostedIds.has(id))
-  return !hosted && (isWeb || hostId !== null ? known : true) === true
+  const allowed = useSharePanel(scope.sharing, id)
+  return allowed && !hosted && (isWeb || hostId !== null ? known : true) === true
 }
 
 /**
@@ -152,6 +159,34 @@ export function useArtifactHostName(id: string | null): string | null {
     const host = s.status?.hosts?.find((h) => h.id === hostId)
     return host ? hostDisplayName(host) : null
   })
+}
+
+/**
+ * Whether the artifact's host keeps `point`, `area`, and `quote` on comment anchors (added in
+ * 0.2.18). Falls back to persisted `kept` before `status` loads; unknown / `0.0.0` versions count
+ * as supported until a live older version is known.
+ */
+export function artifactSupportsAnchorExtrasNow(id: string): boolean {
+  return hostSupportsSince(artifactHost(id))
+}
+
+/** Reactive counterpart of `artifactSupportsAnchorExtrasNow`. */
+export function useArtifactSupportsAnchorExtras(id: string): boolean {
+  return useHostSupportsSince(artifactHost(id))
+}
+
+/** Reactive notice explaining why coordinate/area comments fall back to the whole page. */
+export function useArtifactOlderSpotNote(id: string): string {
+  const { t } = useTranslation('artifacts')
+  const hostId = artifactHost(id)
+  const pairedName = useHostsStore((s) => {
+    if (hostId === null) return null
+    const found = (s.status?.hosts ?? s.kept)?.find((h) => h.id === hostId)
+    return found ? hostDisplayName(found) : null
+  })
+  const webName = useWebHostStore((s) => (isWeb ? s.host?.name?.trim() || null : null))
+  const name = (hostId !== null ? pairedName : webName)?.trim()
+  return name ? t('comments.olderHostSpot', { host: name }) : t('comments.olderHostSpotGeneric')
 }
 
 /** Why editing a diagram on an older host is unavailable, or null when editing is supported. */

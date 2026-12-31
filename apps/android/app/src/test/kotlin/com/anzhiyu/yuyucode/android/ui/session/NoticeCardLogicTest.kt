@@ -597,4 +597,89 @@ class NoticeCardLogicTest {
             ).isEmpty(),
         )
     }
+
+    @Test
+    fun `MCP notice cards map all why values and stay available while running or historical (#2456)`() {
+        val held = ThreadEntry.Notice(
+            NoticeEntry(
+                id = "n-held",
+                severity = NoticeEntry.Severity.WARNING,
+                title = "Context7 has 2 tools held",
+                mcpServer = NoticeEntry.McpServer("io.github.upstash/context7", NoticeEntry.McpServer.Why.HELD),
+            ),
+        )
+        val key = ThreadEntry.Notice(
+            NoticeEntry(
+                id = "n-key",
+                severity = NoticeEntry.Severity.WARNING,
+                title = "Linear needs a key",
+                mcpServer = NoticeEntry.McpServer("linear", NoticeEntry.McpServer.Why.KEY),
+            ),
+        )
+        val signIn = ThreadEntry.Notice(
+            NoticeEntry(
+                id = "n-sign-in",
+                severity = NoticeEntry.Severity.WARNING,
+                title = "GitHub needs sign-in",
+                mcpServer = NoticeEntry.McpServer("github", NoticeEntry.McpServer.Why.SIGN_IN),
+            ),
+        )
+        val failed = ThreadEntry.Notice(
+            NoticeEntry(
+                id = "n-failed",
+                severity = NoticeEntry.Severity.WARNING,
+                title = "Sentry failed",
+                mcpServer = NoticeEntry.McpServer("sentry", NoticeEntry.McpServer.Why.FAILED),
+            ),
+        )
+        val unknownWhy = ThreadEntry.Notice(
+            NoticeEntry(
+                id = "n-other",
+                severity = NoticeEntry.Severity.WARNING,
+                title = "Future reason",
+                mcpServer = NoticeEntry.McpServer("future", NoticeEntry.McpServer.Why.OTHER),
+            ),
+        )
+        val blankId = ThreadEntry.Notice(
+            NoticeEntry(
+                id = "n-blank",
+                severity = NoticeEntry.Severity.WARNING,
+                title = "Blank server id",
+                mcpServer = NoticeEntry.McpServer("   ", NoticeEntry.McpServer.Why.HELD),
+            ),
+        )
+        val plainOld = notice("n-plain", severity = NoticeEntry.Severity.WARNING, title = "Old host notice", cause = null)
+
+        val entries = listOf(held, key, signIn, failed, unknownWhy, blankId, plainOld, user("u-1"), agent("a-1"))
+        val runningActions = resolveNoticeCardActionsMap(
+            entries = entries,
+            hasOlder = false,
+            status = SessionStatus.RUNNING,
+            origin = SessionOrigin.USER,
+            isOnline = true,
+        )
+
+        assertEquals(setOf("n-held", "n-key", "n-sign-in", "n-failed", "n-other"), runningActions.keys)
+        assertEquals(NoticeMcpServerAction("io.github.upstash/context7", "Review changes"), runningActions["n-held"]?.mcpServerAction)
+        assertEquals(NoticeMcpServerAction("linear", "Fill in"), runningActions["n-key"]?.mcpServerAction)
+        assertEquals(NoticeMcpServerAction("github", "Sign in"), runningActions["n-sign-in"]?.mcpServerAction)
+        assertEquals(NoticeMcpServerAction("sentry", "Open server"), runningActions["n-failed"]?.mcpServerAction)
+        assertEquals(NoticeMcpServerAction("future", "Open server"), runningActions["n-other"]?.mcpServerAction)
+        assertTrue(runningActions.getValue("n-held").hasAnyAction)
+        assertEquals(null, runningActions.getValue("n-held").primaryAction)
+        assertFalse(runningActions.getValue("n-held").showCopyDetails)
+
+        // Existing recovery actions stay untouched alongside MCP notices.
+        val withFailure = resolveNoticeCardActionsMap(
+            entries = listOf(held, user("u-1"), notice("n-err", cause = NoticeCauses.TURN_FAILED)),
+            hasOlder = false,
+            status = SessionStatus.READY,
+            origin = SessionOrigin.USER,
+            isOnline = true,
+        )
+        assertEquals(setOf("n-held", "n-err"), withFailure.keys)
+        assertEquals(NoticePrimaryAction.RETRY, withFailure.getValue("n-err").primaryAction)
+        assertEquals(null, withFailure.getValue("n-err").mcpServerAction)
+        assertEquals(NoticeMcpServerAction("io.github.upstash/context7", "Review changes"), withFailure.getValue("n-held").mcpServerAction)
+    }
 }

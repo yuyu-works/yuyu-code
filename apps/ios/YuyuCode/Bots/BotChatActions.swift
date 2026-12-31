@@ -102,7 +102,7 @@ struct BotChatTarget {
   func remove(
     permanently: Bool, in app: AppModel, protecting main: BotFirstMessageTarget? = nil
   ) async throws -> (BotView, UndoArchive?)? {
-    guard host.app === app, let live = current,
+    guard app.sharesCore(with: host.app), let live = current,
       live.bot.mainSessionId != nil || !live.needsDefaultSession(toProtect: main),
       permanently ? live.choices.delete : live.choices.archive
     else { return nil }
@@ -201,13 +201,13 @@ enum UndoArchive {
       let changes = BotChatChanges.shared
       let botId = target.bot.id
       let creating = BotNewChatTarget(hostId: host.id, botId: botId)
-      guard host.app === app, target.context.live != nil, draft?.pending == nil, draft?.held.isEmpty != false,
+      guard app.sharesCore(with: host.app), target.context.live != nil, draft?.pending == nil, draft?.held.isEmpty != false,
         changes.creating.insert(creating).inserted
       else { return false }
       defer { changes.creating.remove(creating) }
 
       func hasOriginal() -> Bool {
-        host.app === app && store.draft(source, on: host.id) == draft
+        app.sharesCore(with: host.app) && store.draft(source, on: host.id) == draft
       }
       guard hasOriginal(), let before = try await target.confirmedBot(includingOpenChats: draft != nil),
         let live = target.context.live, hasOriginal()
@@ -645,7 +645,7 @@ extension BotChatActions {
   func perform(
     _ operation: Batch, targets: [BotChatTarget], in app: AppModel, finished: @escaping (Set<String>) -> Void
   ) {
-    guard !busy, let first = targets.first, first.host.app === app, first.context.live != nil else { return }
+    guard !busy, let first = targets.first, app.sharesCore(with: first.host.app), first.context.live != nil else { return }
     busy = true
     Task {
       defer { busy = false }

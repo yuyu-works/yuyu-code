@@ -4,6 +4,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { HostLink, LinkState } from '@shared/remote/link'
+import { makeFakeOpened } from '@shared/remote/testing-link'
 import { decodeRelayBytes, encodeRelayBytes, importRelayKey } from '@shared/remote/relay'
 import {
   REGIONS_CHANNEL_FEATURE,
@@ -170,7 +171,287 @@ function mockNetwork(
 describe('HostedRelay preference persistence, routing, and relay.own handling', () => {
   const fakeAccount = {
     accessToken: async () => 'account-access-token',
+    hasAccess: (token: string) => token === 'account-access-token',
   } as unknown as HostedAccount
+
+  it('leaves a delayed dial and a late renewal with no credentials after sign-out', async () => {
+    const at = exchangeClock()
+    const pending = Promise.withResolvers<Response>()
+    const exchange = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({
+          token: 'main',
+          expiresAt: Date.now() + 600_000,
+          validUntil: Date.now() + 7_200_000,
+        }),
+      )
+      .mockReturnValueOnce(pending.promise)
+    mockNetwork({ exchange })
+    let invalidate: () => void = () => {}
+    const account = {
+      accountId: 'first' as string | null,
+      accessToken: async () => account.accountId && 'access',
+      onRelayInvalidated: (listener: () => void) => {
+        invalidate = listener
+      },
+    }
+    const relay = new HostedRelay(
+      account as unknown as HostedAccount,
+      MAIN,
+      'https://account.test',
+      KEYS,
+      memoryStorage(),
+    )
+    const credential = await relay.token()
+    const dial = relay.credentials(() => credential)
+    expect(dial.tokenFor(MAIN)).toBe('main')
+    expect(dial.tokenFor(HK)).toBeNull()
+    at(1)
+    expect(await relay.token()).toBe('main')
+    await vi.waitFor(() => expect(exchange).toHaveBeenCalledTimes(2))
+    account.accountId = null
+    invalidate()
+    pending.resolve(Response.json({ token: 'late', expiresAt: Date.now() + 3_600_000 }))
+    await pending.promise
+    expect(dial.tokenFor(MAIN)).toBeNull()
+    expect(await relay.token()).toBeNull()
+  })
+
+  it('uses a valid grant while one background renewal waits for access', async () => {
+    const at = exchangeClock()
+    const pending = Promise.withResolvers<string | null>()
+    const accessToken = vi.fn().mockResolvedValueOnce('access').mockReturnValue(pending.promise)
+    mockNetwork({
+      exchange: async () =>
+        Response.json({
+          token: 'ready',
+          expiresAt: Date.now() + 600_000,
+          validUntil: Date.now() + 7_200_000,
+        }),
+    })
+    const relay = new HostedRelay(
+      { accountId: 'a', accessToken } as unknown as HostedAccount,
+      MAIN,
+      'https://account.test',
+      KEYS,
+      memoryStorage(),
+    )
+    expect(await relay.token()).toBe('ready')
+    at(1)
+    const fast = Promise.all([relay.token(), relay.token()])
+    await expect(fast).resolves.toEqual(['ready', 'ready'])
+    expect(accessToken).toHaveBeenCalledTimes(2)
+    pending.resolve(null)
+  })
+
+  it('clears a legacy grant immediately when access cannot be obtained', async () => {
+    const accessToken = vi.fn().mockResolvedValueOnce('access').mockResolvedValue(null)
+    mockNetwork()
+    const relay = new HostedRelay(
+      { accountId: 'a', accessToken } as unknown as HostedAccount,
+      MAIN,
+      'https://account.test',
+      KEYS,
+      memoryStorage(),
+    )
+    expect(await relay.token()).toBe('relay-token')
+    const dial = relay.credentials(() => 'relay-token')
+    expect(await relay.token()).toBeNull()
+    expect(dial.tokenFor(MAIN)).toBeNull()
+  })
+
+  it('restores trusted legacy regions after the main relay stops taking relay grants', async () => {
+    const at = exchangeClock()
+    mockNetwork({
+      exchange: async () =>
+        Response.json({
+          token: 'main',
+          expiresAt: Date.now() + 3_600_000,
+          nodeTokens: {},
+        }),
+    })
+    const relay = new HostedRelay(fakeAccount, MAIN, 'https://account.test', KEYS, memoryStorage())
+    expect(await relay.token()).toBe('main')
+    mockNetwork({ features: ['regions'] })
+    at(601_000)
+    const token = await relay.token()
+    expect(token).toBe('account-access-token')
+    expect(relay.credentials(() => token).tokenFor(HK)).toBe(token)
+  })
+
+  it('renews on schedule and uses each credential until its own cutoff while offline', async () => {
+    const at = exchangeClock()
+    const hour = 3_600_000
+    const expiresAt = Date.now() + hour
+    const node = 'kr2.' + encodeRelayBytes(new TextEncoder().encode('{"n":"hk-1"}')) + '.sig'
+    const exchange = vi
+      .fn(async () => Response.json({ token: 'renewed', expiresAt: Date.now() + hour }))
+      .mockResolvedValueOnce(
+        Response.json({
+          token: 'relay',
+          expiresAt,
+          validUntil: expiresAt + hour,
+          nodeTokens: { 'hk-1': { token: node, expiresAt, validUntil: expiresAt + 2 * hour } },
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({ error: 'rate_limited', retryAfter: 9000 }, { status: 429 }),
+      )
+    mockNetwork({ exchange })
+    const account = {
+      accountId: 'a',
+      accessToken: vi.fn(async (): Promise<string | null> => 'access'),
+    }
+    const relay = new HostedRelay(
+      account as unknown as HostedAccount,
+      MAIN,
+      'https://account.test',
+      KEYS,
+      memoryStorage(),
+    )
+    expect(await relay.token()).toBe('relay')
+    await relay.refreshSpeeds()
+    at(hour - 600_001)
+    expect(await relay.token()).toBe('relay')
+    expect(exchange).toHaveBeenCalledTimes(1)
+    at(hour - 599_999)
+    expect(await relay.token()).toBe('relay')
+    await vi.waitFor(() => expect(exchange).toHaveBeenCalledTimes(2))
+    await relay['exchanging']
+    at(hour + 1)
+    expect(await relay.token()).toBe('relay')
+    account.accessToken.mockResolvedValue(null)
+    at(2 * hour - 1)
+    expect(await relay.token()).toBe('relay')
+    at(2 * hour)
+    expect(await relay.token()).toBeNull()
+    const endpoints = () => relay.endpoints('host', [MAIN, HK])
+    expect(endpoints()).toContainEqual({ url: HK, token: node, node: true })
+    at(3 * hour)
+    expect(endpoints().some(({ url }) => url === HK)).toBe(false)
+    expect(exchange).toHaveBeenCalledTimes(2)
+    account.accessToken.mockResolvedValue('access')
+    at(4 * hour)
+    expect(await relay.token()).toBe('renewed')
+    expect(exchange).toHaveBeenCalledTimes(3)
+  })
+
+  it.each([401, 403])('drops the entire grant after a sign-in refusal (%i)', async (status) => {
+    const at = exchangeClock()
+    const exchange = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({
+          token: 'initial',
+          expiresAt: Date.now() + 600_000,
+          validUntil: Date.now() + 7_200_000,
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({ error: status === 401 ? 'invalid_token' : 'account_disabled' }, { status }),
+      )
+    mockNetwork({ exchange })
+    const relay = new HostedRelay(fakeAccount, MAIN, 'https://account.test', KEYS, memoryStorage())
+    expect(await relay.token()).toBe('initial')
+    const original = relay.credentials(() => 'initial')
+    at(1)
+    expect(await relay.token()).toBe('initial')
+    await vi.waitFor(() => expect(original.current()).toBe(false))
+    expect(original.tokenFor(MAIN)).toBeNull()
+    expect(relay.allowed([MAIN, HK])).toEqual([MAIN])
+  })
+
+  it.each(['profile', 'exchange'])('keeps node refusals after a 401 (%s)', async (source) => {
+    const at = exchangeClock()
+    const expiresAt = Date.now() + 3_600_000
+    const node = { token: 'kr2.eyJuIjoiaGstMSJ9.sig', expiresAt }
+    const grant = { token: 'main', expiresAt, nodeTokens: { 'hk-1': node } }
+    const exchange = vi.fn(async () => Response.json(grant))
+    mockNetwork({ exchange })
+    let invalidate: () => void = () => {}
+    const account = {
+      ...fakeAccount,
+      accountId: 'first' as string | null,
+      onRelayInvalidated: (listener: () => void) => {
+        invalidate = listener
+      },
+    }
+    const relay = new HostedRelay(
+      account as unknown as HostedAccount,
+      MAIN,
+      'https://account.test',
+      KEYS,
+      memoryStorage(),
+    )
+    expect(await relay.token()).toBe('main')
+    await relay.refreshSpeeds()
+    expect(relay.credentials(() => null).tokenFor(HK)).toBe(node.token)
+    relay.refused(HK, node.token)
+    if (source === 'profile') {
+      invalidate()
+    } else {
+      exchange.mockResolvedValueOnce(new Response(null, { status: 401 }))
+      expect(await relay.token()).toBeNull()
+      at(15_000)
+    }
+    expect(await relay.token()).toBe('main')
+    expect(relay.credentials(() => null).tokenFor(HK)).toBeNull()
+    account.accountId = null
+    invalidate()
+    account.accountId = 'first'
+    expect(await relay.token()).toBe('main')
+    expect(relay.credentials(() => null).tokenFor(HK)).toBe(node.token)
+  })
+
+  it('forgets only a refused node and ignores a late refusal after rotation', async () => {
+    const at = exchangeClock()
+    const grant = (version: number) => {
+      const token =
+        'kr2.' + encodeRelayBytes(new TextEncoder().encode('{"n":"hk-1"}')) + '.' + version
+      const expiresAt = Date.now() + 3_600_000
+      return {
+        token: 'main-' + version,
+        expiresAt,
+        validUntil: expiresAt + 3_600_000,
+        nodeTokens: { 'hk-1': { token, expiresAt, validUntil: expiresAt + 1_800_000 } },
+      }
+    }
+    const exchange = vi
+      .fn(async () => Response.json(grant(2)))
+      .mockResolvedValueOnce(Response.json(grant(1)))
+      .mockRejectedValueOnce(new Error('offline'))
+    mockNetwork({ exchange })
+    const relay = new HostedRelay(fakeAccount, MAIN, 'https://account.test', KEYS, memoryStorage())
+    expect(await relay.token()).toBe('main-1')
+    await relay.refreshSpeeds()
+    const endpoints = () => relay.endpoints('host', [MAIN, HK])
+    const previous = grant(1).nodeTokens['hk-1'].token
+    expect(endpoints()).toContainEqual({ url: HK, token: previous, node: true })
+    relay.refused(HK, previous)
+    expect(await relay.token()).toBe('main-1')
+    expect(endpoints().map(({ url }) => url)).toEqual([MAIN])
+    await vi.waitFor(() => expect(exchange).toHaveBeenCalledTimes(2))
+    await relay['exchanging']
+    at(15_000)
+    expect(await relay.token()).toBe('main-1')
+    await vi.waitFor(() => expect(relay.credentials(() => null).tokenFor(MAIN)).toBe('main-2'))
+    relay.refused(HK, previous)
+    relay.refused(MAIN, 'main-1')
+    expect(endpoints()).toContainEqual({
+      url: HK,
+      token: grant(2).nodeTokens['hk-1'].token,
+      node: true,
+    })
+    expect(await relay.token()).toBe('main-2')
+    expect(exchange).toHaveBeenCalledTimes(3)
+    exchange.mockResolvedValueOnce(Response.json(grant(1)))
+    at(3_100_000)
+    expect(await relay.token()).toBe('main-2')
+    await relay['exchanging']
+    expect(relay.credentials(() => null).tokenFor(MAIN)).toBe('main-2')
+    expect(relay.credentials(() => null).tokenFor(HK)).toBe(grant(2).nodeTokens['hk-1'].token)
+  })
 
   it('remembers rests across page loads while leaving manual and last-resort routes usable', async () => {
     const { pinged } = mockNetwork()
@@ -478,6 +759,44 @@ describe('HostedRelay preference persistence, routing, and relay.own handling', 
     ])
   })
 
+  it('counts only usable node grants towards the cold start limit', async () => {
+    const key = await importRelayKey(decodeRelayBytes(vectors.regions.key.seed)!)
+    const regions = ['c1', 'c2', 'c3', 'c4'].map((id) => ({
+      id,
+      name: id,
+      url: 'https://' + id + '.o.relay.kettu.sh:24443',
+      group: 'community',
+      state: 'active',
+    }))
+    const payload = encodeRelayBytes(
+      new TextEncoder().encode(
+        JSON.stringify({
+          v: 1,
+          serial: 3,
+          issuedAt: Date.now(),
+          place: { country: 'CN', asn: 4134 },
+          regions,
+          stun: [],
+        }),
+      ),
+    )
+    const signature = encodeRelayBytes(
+      await key.sign(new TextEncoder().encode(vectors.regions.context + payload)),
+    )
+    const token = 'kr2.' + encodeRelayBytes(new TextEncoder().encode('{"n":"c4"}')) + '.sig'
+    const expiresAt = Date.now() + 3_600_000
+    mockNetwork({
+      signedRegions: { key: vectors.regions.key.id, payload, signature },
+      exchange: async () =>
+        Response.json({ token: 'main', expiresAt, nodeTokens: { c4: { token, expiresAt } } }),
+    })
+    const relay = new HostedRelay(fakeAccount, MAIN, 'https://account.test', KEYS, memoryStorage())
+    await relay.token()
+    await relay.refreshSpeeds()
+    vi.spyOn(relay.times, 'rtt').mockReturnValue(5)
+    expect(relay.endpoints('host', [])).toContainEqual({ url: regions[3]!.url, token, node: true })
+  })
+
   it('scores named non-main relays with measured RTT instead of leaving them unmeasured on cold start', async () => {
     const C1 = 'https://c1.o.relay.kettu.sh:24443'
     const C2 = 'https://c2.o.relay.kettu.sh:24443'
@@ -667,18 +986,188 @@ describe('HostedRelay preference persistence, routing, and relay.own handling', 
     expect(racedUpdate).not.toHaveBeenCalled()
   })
 
+  it('loads signed regions on demand via ensureRegions() and scopes initial pairing endpoints to v5 groups respecting entitlement (#11361)', async () => {
+    const OFFICIAL_DOMAIN = 'https://sg-official.relay.kettu.sh'
+    const REMOTE_OFFICIAL = 'https://hz-2.cn.relay.kettu.sh:24443'
+    const OFFICIAL_IP = 'https://203.0.113.8:7443'
+    const key = await importRelayKey(decodeRelayBytes(vectors.regions.key.seed)!)
+    const payload = encodeRelayBytes(
+      new TextEncoder().encode(
+        JSON.stringify({
+          v: 1,
+          serial: vectors.regions.list.serial + 2,
+          issuedAt: 1763300000000,
+          place: { country: 'SG', asn: 13335 },
+          regions: [
+            {
+              id: 'sg-off',
+              name: 'Singapore Official',
+              url: OFFICIAL_DOMAIN,
+              group: 'official',
+              state: 'active',
+            },
+            {
+              id: 'sh-off-ip',
+              name: 'Shanghai Official IP',
+              url: OFFICIAL_IP,
+              pin: PIN,
+              group: 'official',
+              state: 'active',
+            },
+            { id: 'hk-1', name: 'Hong Kong', url: HK, group: 'community', state: 'active' },
+            { id: 'main', name: 'Global', url: MAIN, state: 'active' },
+          ],
+          stun: [],
+        }),
+      ),
+    )
+    const sig = encodeRelayBytes(
+      await key.sign(new TextEncoder().encode(`${vectors.regions.context}${payload}`)),
+    )
+    const signedRegions = { key: vectors.regions.key.id, payload, signature: sig }
+
+    const kr1ProPayload = encodeRelayBytes(
+      new TextEncoder().encode(
+        JSON.stringify({ k: 'k1', a: 'acct_pro', g: ['official', 'community'] }),
+      ),
+    )
+    const kr1ProToken = `kr1.${kr1ProPayload}.sig`
+    mockNetwork({ signedRegions, relayToken: kr1ProToken })
+
+    const proAccount = {
+      accountId: 'acct_pro',
+      accessToken: async () => 'access-pro',
+      status: () => ({ state: 'signed-in', relayGroups: ['official', 'community'] }),
+    } as unknown as HostedAccount
+    const proRelay = new HostedRelay(
+      proAccount,
+      MAIN,
+      'https://account.test',
+      KEYS,
+      memoryStorage(),
+    )
+    expect(proRelay.source.list).toBeNull()
+    expect(await proRelay.token()).toBe(kr1ProToken)
+    expect(proRelay.entitledGroups()).toEqual(['official', 'community'])
+
+    // ensureRegions loads the verified signed list on demand when not yet loaded.
+    const loaded = await proRelay.ensureRegions()
+    expect(loaded?.some((r) => r.url === OFFICIAL_DOMAIN)).toBe(true)
+
+    // Before attach(), pairingRegions applies v5 official-only groups: excludes main/community,
+    // keeps verified domain official nodes and trusted cross-region named official URLs, and
+    // rejects untrusted external URLs.
+    const officialPairing = proRelay.pairingRegions({ groups: ['official'] })
+    expect(
+      officialPairing.endpoints('unattached-host', [
+        REMOTE_OFFICIAL,
+        HK,
+        MAIN,
+        'https://evil.example.com',
+      ]),
+    ).toEqual([{ url: OFFICIAL_DOMAIN }, { url: REMOTE_OFFICIAL }])
+    const { transport } = makeFakeOpened().opened
+    transport.onClose = (close) => close()
+    officialPairing.track?.(REMOTE_OFFICIAL, transport)
+    expect(proRelay.relayFor(transport)).toBe(REMOTE_OFFICIAL)
+    expect(officialPairing.endpoints('unattached-host', [MAIN])).toEqual([{ url: OFFICIAL_DOMAIN }])
+    // Does not mutate attached host state for subsequent un-scoped queries.
+    expect(proRelay.endpoints('unattached-host', [MAIN]).map((e) => e.url)).toContain(MAIN)
+
+    // Confirmed community-only Free account never dials official nodes even for v5 official groups.
+    const kr1FreePayload = encodeRelayBytes(
+      new TextEncoder().encode(JSON.stringify({ k: 'k1', a: 'acct_free', g: ['community'] })),
+    )
+    const kr1FreeToken = `kr1.${kr1FreePayload}.sig`
+    mockNetwork({ signedRegions, relayToken: kr1FreeToken })
+    const freeAccount = {
+      accountId: 'acct_free',
+      accessToken: async () => 'access-free',
+      status: () => ({ state: 'signed-in', relayGroups: ['community'] }),
+    } as unknown as HostedAccount
+    const freeRelay = new HostedRelay(
+      freeAccount,
+      MAIN,
+      'https://account.test',
+      KEYS,
+      memoryStorage(),
+    )
+    expect(await freeRelay.token()).toBe(kr1FreeToken)
+    await freeRelay.ensureRegions()
+    expect(freeRelay.entitledGroups()).toEqual(['community'])
+    expect(
+      freeRelay
+        .pairingRegions({ groups: ['official'] })
+        .endpoints('unattached-host', [REMOTE_OFFICIAL, MAIN]),
+    ).toEqual([])
+  })
+
+  it.each([200, 429])(
+    'isolates a late %s exchange from the next account and its retry window',
+    async (status) => {
+      mockNetwork()
+      const network = globalThis.fetch
+      const started = Promise.withResolvers<void>()
+      const delayed = Promise.withResolvers<Response>()
+      let accountId = 'first'
+      let exchanges = 0
+      const account = {
+        get accountId() {
+          return accountId
+        },
+        accessToken: async () => `access-${accountId}`,
+      } as unknown as HostedAccount
+      globalThis.fetch = async (input, init) => {
+        if (new URL(String(input)).pathname !== '/api/v1/relay/token') return network(input, init)
+        if (accountId === 'first') {
+          started.resolve()
+          return delayed.promise
+        }
+        exchanges++
+        return Response.json({
+          token: `second-${exchanges}`,
+          expiresAt: Date.now() + 120_000,
+          relayGroups: ['community'],
+        })
+      }
+      const relay = new HostedRelay(account, MAIN, 'https://account.test', KEYS, memoryStorage())
+      const previous = relay.token()
+      await started.promise
+      accountId = 'second'
+      expect(await relay.token()).toBe('second-1')
+      delayed.resolve(
+        Response.json(
+          status === 429
+            ? { error: 'rate_limited', retryAfter: 120 }
+            : { token: 'first', expiresAt: Date.now() + 3_600_000 },
+          { status },
+        ),
+      )
+      expect(await previous).toBeNull()
+      expect(relay.entitledGroups()).toEqual(['community'])
+      expect(await relay.token()).toBe('second-2')
+    },
+  )
+
   it('deduplicates concurrent token() exchanges and honors 429 retryAfter backoff', async () => {
     const at = exchangeClock()
-    const exchange = vi.fn(async () =>
-      Response.json({
+    const exchangeStarted = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const exchange = vi.fn(async () => {
+      exchangeStarted.resolve()
+      await release.promise
+      return Response.json({
         token: 'relay-dedup',
         expiresAt: Date.now() + 12 * 3_600_000,
         expiresIn: 43_200,
-      }),
-    )
+      })
+    })
     mockNetwork({ exchange })
     const relay = new HostedRelay(fakeAccount, MAIN, 'https://account.test', KEYS, memoryStorage())
-    const [t1, t2, t3] = await Promise.all([relay.token(), relay.token(), relay.token()])
+    const pending = Promise.all([relay.token(), relay.token(), relay.token()])
+    await exchangeStarted.promise
+    release.resolve()
+    const [t1, t2, t3] = await pending
     expect([t1, t2, t3]).toEqual(['relay-dedup', 'relay-dedup', 'relay-dedup'])
     expect(exchange).toHaveBeenCalledTimes(1)
 
@@ -695,6 +1184,8 @@ describe('HostedRelay preference persistence, routing, and relay.own handling', 
       KEYS,
       memoryStorage(),
     )
+    expect(await limited.token()).toBe('account-access-token')
+    expect(exchange).toHaveBeenCalledTimes(2)
     expect(await limited.token()).toBe('account-access-token')
     expect(exchange).toHaveBeenCalledTimes(2)
     at(119_999)
@@ -746,6 +1237,30 @@ describe('HostedRelay preference persistence, routing, and relay.own handling', 
     expect(await relay.token()).toBe('relay-2')
     at(3_000_001, 3_000_001 - 2 * day + 12 * 3_600_000)
     expect(await relay.token()).toBe('relay-3')
+  })
+
+  it.each([false, true])('applies the legacy renewal margin to nodes (equal %s)', async (equal) => {
+    const at = exchangeClock()
+    const expiresAt = Date.now() + 40_000
+    const deadline = { expiresAt, ...(equal && { validUntil: expiresAt }) }
+    const node = { token: 'kr2.eyJuIjoiaGstMSJ9.sig', ...deadline }
+    const exchange = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({ token: 'short', ...deadline, nodeTokens: { 'hk-1': node } }),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    mockNetwork({ exchange })
+    const relay = new HostedRelay(fakeAccount, MAIN, 'https://account.test', KEYS, memoryStorage())
+    expect(await relay.token()).toBe('short')
+    await relay.refreshSpeeds()
+    const dial = relay.credentials(() => null)
+    expect(dial.tokenFor(HK)).toBe(node.token)
+    at(30_000)
+    await relay.token()
+    expect(exchange).toHaveBeenCalledTimes(2)
+    expect(dial.tokenFor(HK)).toBeNull()
+    expect(relay.allowed([MAIN, HK])).toEqual([MAIN])
   })
 
   it('waits 15 seconds after a network failure and drops an expiring token meanwhile', async () => {

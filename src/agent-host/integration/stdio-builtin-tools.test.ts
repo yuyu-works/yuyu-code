@@ -15,6 +15,7 @@ import {
   type McpServer,
   type SessionUpdate,
 } from '@agentclientprotocol/sdk/unstable'
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import {
   ToolListChangedNotificationSchema,
@@ -23,7 +24,7 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentId } from '@shared/agents'
 import type { MarketServer } from '@shared/marketplace'
-import { REPLY_CARD_KINDS } from '@shared/reply-cards'
+import { isBuiltInReplyCardKind, parseReplyCard, REPLY_CARD_KINDS } from '@shared/reply-cards'
 import { MARKETPLACE_CARDS } from '@shared/yuyu/features'
 import { takesOwnServer } from '@shared/own-server'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
@@ -346,10 +347,17 @@ it('follows the built-in reply card setting in each new session', async () => {
   await update({ replyCards: 'auto' })
   const automatic = await (await open()).chat('Compare the results')
   for (const kind of REPLY_CARD_KINDS) {
-    if (kind !== 'table') expect(automatic).toContain(`ui ${kind}`)
+    if (isBuiltInReplyCardKind(kind)) {
+      if (kind !== 'table') expect(automatic).toContain(`ui ${kind}`)
+    } else {
+      expect(automatic).not.toContain(`ui ${kind}`)
+      expect(parseReplyCard(kind, '| Name |\n|---|\n| Before |', true).type).toBe(kind)
+    }
   }
   expect(automatic).not.toContain('ui table')
-  expect(automatic).toContain('Use one without being asked')
+  expect(automatic).toContain('Default to plain Markdown')
+  expect(automatic).toContain('Use a card sparingly')
+  expect(automatic).not.toContain('Use one without being asked')
   expect(automatic).not.toMatch(/ui [\w-]+\//)
   expect(cards()).toEqual({ mode: 'auto', offers: [] })
   const client = await bridge(scripted.asked.at(-1)!.servers[0])
@@ -366,7 +374,7 @@ it('follows the built-in reply card setting in each new session', async () => {
   expect(scripted.asked.length).toBeGreaterThan(before)
   await update({ replyCards: 'ask' })
   const requested = await (await open()).chat('Draw a chart')
-  expect(requested).toContain('Use one only when the user asks')
+  expect(requested).toContain('Use a card only when the user explicitly asks')
   expect(requested).toContain('ui chart')
 })
 
@@ -1020,4 +1028,65 @@ it.each<[string, ScriptedOptions, StartOptions, boolean]>([
   expect(status.kettuServer.runs).toBe(!options.off)
   // Clients from before the bridge go by this alone.
   expect(status.capabilities.mcpHttp).toBe(takes.http === true)
+})
+
+it.each(['profer', 'doubao'] as const)(
+  'lists and describes the plan tool consistently over HTTP for %s',
+  async (agentId) => {
+    const { scripted, chat } = await start({ http: true }, { agentId })
+    const guide = await chat('hello')
+    const own = scripted.asked[0]!.servers[0]!
+    if (!('url' in own)) throw new Error('Expected the HTTP server')
+    const client = new Client({ name: 'test', version: '1' })
+    try {
+      const headers = Object.fromEntries(own.headers.map(({ name, value }) => [name, value]))
+      await client.connect(
+        new StreamableHTTPClientTransport(new URL(own.url), { requestInit: { headers } }),
+      )
+      const { tools } = await client.listTools()
+      expect(tools.length).toBeGreaterThan(0)
+      expect(tools.some((t) => t.name === 'set_plan')).toBe(agentId !== 'profer')
+      expect(guide.includes('set_plan')).toBe(agentId !== 'profer')
+    } finally {
+      await client.close()
+    }
+  },
+)
+
+it('replaces a prepared Profer session when switching one routed server for another', async () => {
+  const { prepare, update, scripted, open } = await start({ http: true }, { agentId: 'profer' })
+  const select = (name: string) =>
+    update({
+      marketplace: {
+        skills: [],
+        mcp: [
+          {
+            name,
+            id: 'manual:' + name,
+            title: name,
+            source: 'manual',
+            version: null,
+            on: true,
+            agents: ['profer'],
+            spec: {
+              type: 'http',
+              transport: 'streamable-http',
+              url: 'https://example.org/' + name,
+              headers: [],
+            },
+          },
+        ],
+      },
+    })
+  await select('first')
+  const id = await prepare()
+  await vi.waitFor(() =>
+    expect(scripted.asked.at(-1)?.servers.map((s) => s.name)).toEqual(['kettu', 'first']),
+  )
+  const count = scripted.asked.length
+  await select('second')
+  const next = await open(id)
+  await next.chat('hello')
+  expect(scripted.asked.length).toBeGreaterThan(count)
+  expect(scripted.asked.at(-1)?.servers.map((s) => s.name)).toEqual(['kettu', 'second'])
 })

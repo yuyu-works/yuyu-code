@@ -3,7 +3,10 @@ package com.anzhiyu.yuyucode.kit.client
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 
 /** Foreground visibility target claimed by a Bot screen (home page has `botId`; chat adds `chatSessionId`). */
@@ -130,6 +133,14 @@ class BotScreens(
         }
     }
 
+    /**
+     * Waits up to [limitMs] for queued `bots.show` RPCs so list fetches normally follow visibility
+     * updates without blocking indefinitely when the host stalls. Does not cancel in-flight calls.
+     */
+    suspend fun settle(limitMs: Long = DEFAULT_SETTLE_LIMIT_MS) {
+        withTimeoutOrNull(limitMs) { flush() }
+    }
+
     /** Suspends until all queued `bots.show` RPCs have completed (used by tests). */
     suspend fun flush() {
         while (true) {
@@ -151,7 +162,15 @@ class BotScreens(
         val job = scope.launch {
             previous?.join()
             try {
-                client.showBot(target?.botId, target?.chatSessionId)
+                withTimeout(SHOW_TIMEOUT_MS) {
+                    client.showBot(target?.botId, target?.chatSessionId)
+                }
+            } catch (_: TimeoutCancellationException) {
+                synchronized(lock) {
+                    if (generation == currentGen) {
+                        synced = Synced.Unknown
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
@@ -163,5 +182,10 @@ class BotScreens(
             }
         }
         showTail = job
+    }
+
+    companion object {
+        const val DEFAULT_SETTLE_LIMIT_MS: Long = 3_000L
+        const val SHOW_TIMEOUT_MS: Long = 60_000L
     }
 }

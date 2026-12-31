@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.app
 
+import com.anzhiyu.yuyucode.android.ui.home.isWaitingUser
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -147,8 +148,6 @@ import com.anzhiyu.yuyucode.kit.account.SignInBrowser
 import com.anzhiyu.yuyucode.kit.account.SignedOutReason
 import com.anzhiyu.yuyucode.kit.instance.CertificateProbeResult
 import com.anzhiyu.yuyucode.kit.instance.CertificateTrustRecord
-import com.anzhiyu.yuyucode.kit.instance.EgressCategory
-import com.anzhiyu.yuyucode.kit.instance.EgressDecision
 import com.anzhiyu.yuyucode.kit.instance.InstanceEgressGuard
 import com.anzhiyu.yuyucode.kit.instance.EffectiveInstancePolicy
 import com.anzhiyu.yuyucode.kit.instance.InstanceCertificateProbe
@@ -237,6 +236,8 @@ import com.anzhiyu.yuyucode.kit.remote.RelayRegions
 import com.anzhiyu.yuyucode.kit.remote.RemoteChannel
 import com.anzhiyu.yuyucode.kit.remote.SecretStore
 import com.anzhiyu.yuyucode.kit.remote.Welcome
+import com.anzhiyu.yuyucode.kit.teams.HostedTeamGate
+import com.anzhiyu.yuyucode.kit.teams.TeamInvitation
 import com.anzhiyu.yuyucode.kit.teams.ScannedDevice
 import com.anzhiyu.yuyucode.kit.teams.TeamStanding
 import com.anzhiyu.yuyucode.kit.voice.VoiceInputSecretStore
@@ -470,13 +471,20 @@ class AppModel(val context: Context) {
         initialOfficialOnlyProvider = { prefs.getBoolean("officialNodesOnly", false) },
         resetVoiceEngine = { prefs.edit(commit = true) { remove(KEY_VOICE_VOLCENGINE) } },
         onCertificateChanged = { change -> reportCertificateChange(change) },
+        onSignInPolicy = ::onSignInPolicy,
         log = { line -> crashReports.log("account", line) },
     )
 
     @Volatile
     private var activeScope: InstanceScope = instanceManager.createScope(instanceManager.initialActiveInstance())
 
-    internal val teams = AppTeams(scope = scope, prefs = prefs, inUse = { activeScope.teams })
+    internal val teams = AppTeams(scope = scope, prefs = prefs, inUse = { activeScope.teams ?: instanceManager.hostedTeams?.active })
+    internal val hostedTeams = HostedTeams(scope, prefs, instanceManager, teams).also { instanceManager.hostedTeams = it }
+    internal val teamsVisible get() = YuyuBrand.TEAM_INSTANCES || hostedTeams.visible
+    internal val acceptsTeamInvite get() = YuyuBrand.TEAM_INSTANCES ||
+        HostedTeamGate.acceptsInvite(account.status.value is AccountStatus.SignedIn, teams.invitation.isLink)
+
+    private val acceptsTeamLink get() = YuyuBrand.TEAM_INSTANCES || YuyuBrand.HOSTED_TEAMS
 
     val secureStore: AndroidSecureStore get() = activeScope.secureStore
     /** Device-only Volcengine credentials. This value is never part of AppUiState or sync. */
@@ -600,13 +608,19 @@ class AppModel(val context: Context) {
             if (hostById(host.id) === host) routineDrafts.remove(host.id, id)
         },
     )
+    internal val overviewPreferences
+        get() = context.getSharedPreferences(activeScope.layout.prefsName, Context.MODE_PRIVATE)
+
     val agentInbox = AgentInboxStore(scope)
+    internal val overviewWorkflowAnswers = com.anzhiyu.yuyucode.kit.model.DeferredWorkflowAnswerCoordinator(scope)
     val pairingRequests: PairingRequestsController = PairingRequestsController(
         scope = scope,
         hostsProvider = { hostModels.values.map { HostModelPairingHandle(it) } },
         onToast = { message -> showToast(message) },
         onNotifyDiscovery = { host, requestId, deviceName ->
-            if (!foregroundState.isInForeground()) {
+            if (!foregroundState.isInForeground() &&
+                hostModels[host.id]?.cachedNotificationChoices?.device != false
+            ) {
                 notifications.showDiscoveryRequestNotification(
                     hostId = host.id,
                     hostName = host.displayName,
@@ -656,8 +670,13 @@ class AppModel(val context: Context) {
                 ?.filter { it.isLetterOrDigit() || it in "@._+-" }?.take(100)
         },
         session = { account.sessionGeneration },
+        companyOwner = {
+            activeScope.instance.takeIf { it.isSelfHosted }?.let {
+                ExternalPairing.CompanyOwner(it.key, currentSignedInAccountId(), account.profileIdentities.value)
+            }
+        },
         redeem = ::redeemShortCode,
-        reviewDaemon = account::reviewDaemon,
+        reviewDaemon = { host, generation -> account.reviewDaemon(host, generation) },
         pair = { code, confirming, work ->
             pairComputer(code, confirming, work.session, work) { work.rollback.value = it }
         },
@@ -1258,7 +1277,34 @@ class AppModel(val context: Context) {
 
     // The session screen remembers its first host lookup, including a missing computer.
     fun openSessionNotice(hostId: String, sessionId: String) {
-        whenSessionReady { openExternalSession(hostId, sessionId) }
+        whenSessionReady {
+            val request = notifications.shownRequestId(hostId, sessionId)
+            when {
+                request != null -> openInbox(hostId, "request:$request", sessionId)
+                hostModels[hostId]?.sessionSummary(sessionId)?.isWaitingUser == true ->
+                    openInbox(hostId, "session:$sessionId")
+                else -> openExternalSession(hostId, sessionId)
+            }
+        }
+    }
+
+    /** Signed notices and deep links only select an item. The live request owns the answer. */
+    fun openInbox(hostId: String = "", target: String = "", sessionId: String? = null) {
+        whenSessionReady {
+            if (_state.value.phase == AppPhase.Welcome && hostModels.isNotEmpty()) finishWelcome()
+            if (hostId.isNotEmpty() && hostId !in hostModels) {
+                showToast(YuyuStrings.t("This item is no longer available."))
+            } else {
+                _externalNavQueue.value = ExternalNavCommand(
+                    section = AppSection.Overview,
+                    stack = listOf(AppRoute.OverviewDetail(hostId, target, sessionId)),
+                )
+            }
+        }
+    }
+
+    fun openRoutines() {
+        navigateTo(AppRoute.Routines())
     }
 
     fun openTypedAnswer(hostId: String, sessionId: String, requestId: String, token: String) {
@@ -1414,6 +1460,12 @@ class AppModel(val context: Context) {
                     }
                 }
             }
+            // Status alone can conflate a quick switch away from and back to the same profile.
+            if (targetScope.instance.isSelfHosted) launch {
+                targetScope.account.profileIdentities.collect {
+                    if (activeScope === targetScope) externalPairing.invalidateSession()
+                }
+            }
             val initialRegionsReady = CompletableDeferred<Unit>()
             launch {
                 var lastSettledAccountId: String? = (targetScope.account.status.value as? AccountStatus.SignedIn)?.account?.profile?.id
@@ -1493,6 +1545,9 @@ class AppModel(val context: Context) {
                     if (targetScope.instance.isOfficial) teams.reads.poll(TEAMS_PAUSE_MS)
                     else teams.reads.whileActive { directory.refresh() }
                 }
+            }
+            if (YuyuBrand.HOSTED_TEAMS && !YuyuBrand.TEAM_INSTANCES && targetScope.instance.isOfficial) {
+                launch { hostedTeams.observe(targetScope) }
             }
             targetScope.teams?.let { launch { teams.follow(it) } }
         }
@@ -1703,19 +1758,33 @@ class AppModel(val context: Context) {
     private fun applyCurrentPolicy() {
         val target = instanceManager.registry.activeInstance
         val inUse = activeScope.instance
-        val sameWays = target.endpoints == inUse.endpoints &&
-            target.discovery?.oidcProvider?.start == inUse.discovery?.oidcProvider?.start
-        if (target.key != inUse.key || !sameWays) {
+        if (target.key != inUse.key || !target.hasSameAccountRoutesAs(inUse)) {
             if (target.key != inUse.key) cancelCompanySignIn()
             activateInstance(target)
             return
         }
-        val isPolicyNew = _state.value.instancePolicy != currentInstancePolicy()
+        val previous = _state.value.instancePolicy
+        val current = currentInstancePolicy()
+        val isPolicyNew = previous != current
         syncInstanceRegistryState()
         if (isPolicyNew) {
+            if (previous.allowOfficialWebLinks && !current.allowOfficialWebLinks) {
+                activeScope.account.voiceSessions.value.recheckCloudVoicePolicy()
+            }
             rebuildVisibleHosts()
+            val relayChanged = previous.allowedRelayOrigins != current.allowedRelayOrigins ||
+                previous.hasServerRelayList != current.hasServerRelayList || previous.blocks != current.blocks
+            if (relayChanged && activeScope.instance.isSelfHosted) {
+                externalPairing.relayPolicyChanged()
+                pairingOwners.values.toList().forEach { it.recheckPairingRelay() }
+                hostModels.values.toList().forEach { it.remote?.relayPolicyChanged() }
+            }
             syncRegionsActive()
         }
+    }
+
+    private suspend fun onSignInPolicy(key: String) = withContext(Dispatchers.Main.immediate) {
+        if (activeScope.instance.key == key) applyCurrentPolicy()
     }
 
     private fun followActiveServer(hasJustAnswered: Boolean) {
@@ -1798,6 +1867,7 @@ class AppModel(val context: Context) {
             genUiDrafts.clearAll()
         }
         notifications.retainTypedAnswers(emptySet())
+        previousScope.account.endVoice()
         activeScope = nextScope
         typedAnswers = answerInbox(nextScope)
         botReplyCatchUp = replyTracker(nextScope)
@@ -1895,7 +1965,10 @@ class AppModel(val context: Context) {
     internal fun closeLeftInvitation() {
         val isOpen = teams.invitation.isOverWelcome || _navigationQueue.value == AppRoute.JoinTeam ||
             activeTabStacks.values.any { AppRoute.JoinTeam in it }
-        if (!isOpen && teams.invitation.pages == 0) teams.closeInvitation()
+        if (!isOpen && teams.invitation.pages == 0) {
+            teams.closeInvitation()
+            hostedTeams.closeInvitation()
+        }
     }
 
     /** Opens [team], which the user just joined, and goes on with getting this phone in. */
@@ -2418,14 +2491,20 @@ class AppModel(val context: Context) {
 
     /** Goes on with a code that any of the app's scanners read, when it is that of a device that waits in a team. */
     internal fun openApprovalCode(text: String): Boolean {
+        if (isInviteLink(text)) {
+            openInvitation(text)
+            return true
+        }
         val device = approvalCode(text) ?: return false
         openScanned(device)
         return true
     }
 
-    internal fun isApprovalCode(text: String): Boolean = approvalCode(text) != null
+    private fun isInviteLink(text: String) = "://" in text && acceptsTeamLink && TeamInvitation.of(text) != null
 
-    private fun approvalCode(text: String): ScannedDevice? = if (YuyuBrand.TEAM_INSTANCES) ScannedDevice.of(text) else null
+    internal fun isApprovalCode(text: String): Boolean = approvalCode(text) != null || isInviteLink(text)
+
+    private fun approvalCode(text: String): ScannedDevice? = if (teamsVisible) ScannedDevice.of(text) else null
 
     /** Reads the teams because the user asked for it, and looks whether their server answers again. */
     internal suspend fun readTeams() {
@@ -2685,31 +2764,23 @@ class AppModel(val context: Context) {
 
     /** Clears removed hosts and registers all active paired host own-relay endpoints with the region service. */
     fun syncOwnRelays(removedHostIds: Collection<String> = emptyList()) {
-        val policy = currentInstancePolicy()
-        val inst = activeScope.instance
-        val endpoints = hostModels.values
-            .flatMap { it.ownRelayEndpoints }
-            .filter { ep ->
-                InstanceEgressGuard.check(ep.url, EgressCategory.RELAY, inst, policy) is EgressDecision.Allowed
-            }
+        val server = activeScope
+        val endpoints = hostModels.values.flatMap { it.ownRelayEndpoints }
         val removed = removedHostIds.toList()
         scope.launch {
             for (id in removed) {
-                regions.removeHost(id)
+                server.regions.removeHost(id)
             }
-            regions.registerOwnRelays(endpoints)
+            server.regions.registerOwnRelays(endpoints.filter { server.allowsOwnRelay(it.url) })
         }
     }
 
     /** Refreshes latency measurements across all official regions and known own relays. */
     suspend fun refreshRelaySpeeds() {
         val policy = currentInstancePolicy()
-        val inst = activeScope.instance
         val endpoints = hostModels.values
             .flatMap { it.ownRelayEndpoints }
-            .filter { ep ->
-                InstanceEgressGuard.check(ep.url, EgressCategory.RELAY, inst, policy) is EgressDecision.Allowed
-            }
+            .filter { activeScope.allowsOwnRelay(it.url) }
         regions.registerOwnRelays(endpoints)
         syncRegionsActive()
         regions.setForeground(policy.allowOfficialRelay)
@@ -2942,6 +3013,18 @@ class AppModel(val context: Context) {
                 launchPersistentAction(onAction)
             },
         )
+    }
+
+    /** The workflow coordinator owns the undo window and commits on backgrounding. */
+    internal fun showOverviewUndo(message: String, onUndo: () -> Unit): Long {
+        val toast = YuyuToast(
+            message = message,
+            actionLabel = YuyuStrings.t("Undo"),
+            onAction = onUndo,
+            staysUp = true,
+        )
+        _state.update { it.copy(toast = toast) }
+        return toast.id
     }
 
     fun dismissToast() {
@@ -3194,7 +3277,7 @@ class AppModel(val context: Context) {
         if (!alerts.isCurrent(subscriptionLogin())) return
         val hostId = alerts.target(notice, subscriptionHosts()) ?: return
         val route = AppRoute.Usage(hostId, subscriptionTag = notice.tag)
-        _externalNavQueue.value = ExternalNavCommand(section = AppSection.Usage, stack = listOf(route))
+        _externalNavQueue.value = ExternalNavCommand(section = AppSection.Computers, stack = listOf(route))
     }
 
     // A tap can wait behind the app lock or come back in a restored navigation stack.
@@ -3210,9 +3293,10 @@ class AppModel(val context: Context) {
         if (_state.value.phase == AppPhase.Welcome && hostModels.isNotEmpty()) {
             finishWelcome()
         }
-        val pushScoped = ExternalNavigationPlanner.needsHostScopedPush(hostId, _state.value.hostFilter)
-        val stack = if (pushScoped && hostId != null) listOf(AppRoute.Usage(hostId)) else emptyList()
-        _externalNavQueue.value = ExternalNavCommand(section = AppSection.Usage, stack = stack)
+        _externalNavQueue.value = ExternalNavCommand(
+            section = AppSection.Computers,
+            stack = listOf(AppRoute.Usage(hostId)),
+        )
     }
 
     /** Opens Routines tab (pushing a host-scoped page when the active computer filter points elsewhere). */
@@ -3220,9 +3304,10 @@ class AppModel(val context: Context) {
         if (_state.value.phase == AppPhase.Welcome && hostModels.isNotEmpty()) {
             finishWelcome()
         }
-        val pushScoped = ExternalNavigationPlanner.needsHostScopedPush(hostId, _state.value.hostFilter)
-        val stack = if (pushScoped && hostId != null) listOf(AppRoute.Routines(hostId)) else emptyList()
-        _externalNavQueue.value = ExternalNavCommand(section = AppSection.Routines, stack = stack)
+        _externalNavQueue.value = ExternalNavCommand(
+            section = AppSection.Library,
+            stack = listOf(AppRoute.Routines(hostId)),
+        )
     }
 
     /**
@@ -3676,13 +3761,15 @@ class AppModel(val context: Context) {
                     stack = listOf(AppRoute.NewSession(NewSessionTarget(hostId = preferredHost))),
                 )
             }
-            ExternalShortcutDestination.Requests -> {
+            ExternalShortcutDestination.Requests -> openInbox()
+            is ExternalShortcutDestination.Inbox -> openInbox(dest.hostId, dest.target, dest.sessionId)
+            ExternalShortcutDestination.Overview -> {
                 if (_state.value.phase == AppPhase.Welcome && hostModels.isNotEmpty()) {
                     finishWelcome()
                 }
                 _externalNavQueue.value = ExternalNavCommand(
                     section = plan.tab.toAppSection(),
-                    stack = listOf(AppRoute.Overview),
+                    stack = emptyList(),
                 )
             }
             is ExternalShortcutDestination.Search -> {
@@ -3720,7 +3807,7 @@ class AppModel(val context: Context) {
         }
         val isInvitation = uri.scheme.equals(YuyuBrand.URL_SCHEME, ignoreCase = true) && uri.host == "team" &&
             uri.pathSegments.firstOrNull() == "invite"
-        if (YuyuBrand.TEAM_INSTANCES && isInvitation) {
+        if (acceptsTeamLink && ((isInvitation && YuyuBrand.TEAM_INSTANCES) || isInviteLink(uri.toString()))) {
             // Opened from the recent apps, the same link comes once more.
             if (!fromHistory) openInvitation(uri.toString())
             return
@@ -3895,6 +3982,7 @@ class AppModel(val context: Context) {
         keepAliveGraceTimerJob?.cancel()
         keepAliveGraceTimerJob = null
         foregroundState.onActivityResumed()
+        hostedTeams.setForeground(true)
         companyServerMonitor.setInFront(true)
         updateReadAheadEligibility()
         YuyuKeepAliveService.stop(context)
@@ -3928,6 +4016,7 @@ class AppModel(val context: Context) {
         linkForegroundEpoch++
         pausePairing()
         foregroundState.onActivityLeavingForeground()
+        hostedTeams.setForeground(false)
         companyServerMonitor.setInFront(false)
         genUiDrafts.flushAllScheduled()
         updateReadAheadEligibility()
@@ -4067,7 +4156,9 @@ class AppModel(val context: Context) {
 
     internal suspend fun saveDiscovered(request: ExternalPairing.Discovery, host: KnownHost): Boolean =
         account.commitIfCurrent(request.session) {
-            if (!externalPairing.isCurrent(request) || !request.includes(host)) return@commitIfCurrent false
+            if (!externalPairing.isCurrent(request) || !request.includes(host, activeScope::allowsOwnRelay)) {
+                return@commitIfCurrent false
+            }
             runCatching { knownHostStore.save(host) }.isSuccess
         } == true
 
@@ -4324,14 +4415,19 @@ class AppModel(val context: Context) {
      * [OfflineRelayAutoHeal].
      */
     suspend fun ownRelayDiscoveryHosts(): OwnRelayHosts? {
-        val policy = currentInstancePolicy()
-        val inst = activeScope.instance
-        val links = ownRelayDiscoveryStore.readAll().filter { link ->
-            InstanceEgressGuard.check(link.url, EgressCategory.RELAY, inst, policy) is EgressDecision.Allowed
-        }
-        if (links.isEmpty()) return null
+        val server = activeScope
+        val saved = ownRelayDiscoveryStore.readAll()
+        if (saved.isEmpty()) return null
+        val links = saved.filter { server.allowsOwnRelay(it.url) }
+        if (links.isEmpty()) return if (server.instance.isSelfHosted && server.policyProvider().canOperate) {
+            OwnRelayHosts.CompanyRelayDenied
+        } else null
         val pairedPublicKeys = knownHostStore.hosts.mapTo(HashSet()) { HexCodec.encode(it.publicKey) }
-        return Discovery.ownRelayHostsMany(links = links, pairedPublicKeys = pairedPublicKeys)
+        return Discovery.ownRelayHostsMany(
+            links = links,
+            pairedPublicKeys = pairedPublicKeys,
+            allowsOwnRelay = { activeScope === server && server.allowsOwnRelay(it) },
+        )
     }
 
     /** Triggers offline relay auto-heal when a host enters Offline or a recoverable Failed state. */
@@ -4439,6 +4535,7 @@ class AppModel(val context: Context) {
         YuyuKeepAliveService.stop(context)
         lock.onEnterForeground()
         refreshManagedPolicy()
+        hostedTeams.setForeground(true)
         companyServerMonitor.setInFront(true)
         knownHostStore.open()
         resumeSessionNotice()
@@ -4503,6 +4600,7 @@ class AppModel(val context: Context) {
         linkForegroundEpoch++
         foregroundState.onEnterBackground()
         account.setForeground(false)
+        hostedTeams.setForeground(false)
         companyServerMonitor.setInFront(false)
         lock.onEnterBackground()
         externalPairing.clear()
@@ -5357,6 +5455,9 @@ private fun AppSection.toExternalTab(): ExternalNavTab = when (this) {
     AppSection.Sessions -> ExternalNavTab.SESSIONS
     AppSection.Artifacts -> ExternalNavTab.ARTIFACTS
     AppSection.Routines -> ExternalNavTab.ROUTINES
+    AppSection.Overview -> ExternalNavTab.OVERVIEW
+    AppSection.Library -> ExternalNavTab.LIBRARY
+    AppSection.Computers -> ExternalNavTab.COMPUTERS
     AppSection.Usage -> ExternalNavTab.USAGE
 }
 
@@ -5364,6 +5465,9 @@ private fun ExternalNavTab.toAppSection(): AppSection = when (this) {
     ExternalNavTab.SESSIONS -> AppSection.Sessions
     ExternalNavTab.ARTIFACTS -> AppSection.Artifacts
     ExternalNavTab.ROUTINES -> AppSection.Routines
+    ExternalNavTab.OVERVIEW -> AppSection.Overview
+    ExternalNavTab.LIBRARY -> AppSection.Library
+    ExternalNavTab.COMPUTERS -> AppSection.Computers
     ExternalNavTab.USAGE -> AppSection.Usage
 }
 

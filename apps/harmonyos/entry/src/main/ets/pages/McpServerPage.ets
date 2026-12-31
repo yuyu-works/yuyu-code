@@ -13,6 +13,7 @@ import {
   formatTerminalNameList,
   isMcpServerAlsoInTerminal,
   isUnsupportedTerminalSettingError,
+  mcpCheckFailure,
   mcpCheckSteps,
   mcpToolChangesCount,
   mcpToolChangesHeld,
@@ -419,7 +420,10 @@ export struct McpServerPage {
     this.server = server;
     this.loadFailed = false;
     if (server) this.syncSettingsDraft(server, submitted);
-    else this.draftBase = null;
+    else {
+      this.keysSheetOpen = false;
+      this.draftBase = null;
+    }
   }
 
   private targetChanged(): void {
@@ -439,6 +443,7 @@ export struct McpServerPage {
     this.callsLoading = false;
     this.expandedCallKey = '';
     this.resetSignIn();
+    this.keysSheetOpen = false;
     this.server = null;
     this.check = undefined;
     this.connection = undefined;
@@ -997,13 +1002,14 @@ export struct McpServerPage {
 
   private checkStatusText(): string {
     const c = this.effectiveCheck();
+    if (c?.held === true) return yuyuUiCopy(this.strings.language).mcpKeysHeld;
+    if (this.connection?.state === 'error' && this.connection.message) return this.connection.message;
     if (c === undefined) return '—';
-    if (c.held === true) return yuyuUiCopy(this.strings.language).mcpKeysHeld;
     if (c.state === 'checking') return this.ms().checking;
     if (c.state === 'connected') return this.ms().connectedTools.replace('{n}', String(c.tools ?? 0));
     if (c.state === 'needs-sign-in') return this.ms().needsSignIn;
     if (c.state === 'project-only') return this.ms().projectOnly;
-    return c.detail ?? c.reason ?? this.ms().checkError;
+    return mcpCheckFailure(c, this.server?.spec.command, this.server?.spec.url, this.strings.language);
   }
 
   private checkStatusColor(): string {
@@ -2153,7 +2159,8 @@ export struct McpServerPage {
         .backgroundColor(this.palette.card)
         .border({ width: 0.5, color: this.palette.line })
         .borderRadius(10)
-        .height(38)
+        .constraintSize({ minHeight: 40 })
+        .padding({ left: 10, right: 10, top: 6, bottom: 6 })
         .onChange((v: string): void => { this.toolQuery = v; });
 
       Row({ space: 6 }) {
@@ -2258,7 +2265,8 @@ export struct McpServerPage {
         .backgroundColor(this.palette.card)
         .border({ width: 0.5, color: this.palette.line })
         .borderRadius(10)
-        .height(38)
+        .constraintSize({ minHeight: 40 })
+        .padding({ left: 10, right: 10, top: 6, bottom: 6 })
         .onChange((v: string): void => {
           this.callsQuery = v;
           void this.loadCalls();
@@ -2587,7 +2595,8 @@ export struct McpServerPage {
               .fontColor(this.palette.ink)
               .backgroundColor(this.palette.subtle)
               .borderRadius(9)
-              .height(38)
+              .constraintSize({ minHeight: 40 })
+              .padding({ left: 10, right: 10, top: 6, bottom: 6 })
               .onChange((v: string): void => { this.editIdleMinutes = v; });
           }
           .layoutWeight(1)
@@ -2603,7 +2612,8 @@ export struct McpServerPage {
               .fontColor(this.palette.ink)
               .backgroundColor(this.palette.subtle)
               .borderRadius(9)
-              .height(38)
+              .constraintSize({ minHeight: 40 })
+              .padding({ left: 10, right: 10, top: 6, bottom: 6 })
               .onChange((v: string): void => { this.editStartSeconds = v; });
           }
           .layoutWeight(1)
@@ -2692,6 +2702,10 @@ export struct McpServerPage {
         .width(40)
         .height(40)
         .backgroundColor(this.palette.card)
+        .responseRegion({ x: -4, y: -4, width: 48, height: 48 })
+        .accessibilityGroup(true)
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
+        .accessibilityText(this.strings.back)
         .onClick((): void => this.goBack());
 
         if (this.tab !== 'overview') {
@@ -2707,11 +2721,15 @@ export struct McpServerPage {
         }
 
         Button({ type: ButtonType.Circle }) {
-          YuyuIcon({ icon: 'more', iconSize: 18, tint: this.palette.ink });
+          YuyuIcon({ icon: 'more', iconSize: 18, tint: this.palette.ink })
+            .accessibilityLevel('no-hide-descendants');
         }
         .width(40)
         .height(40)
         .backgroundColor(this.palette.card)
+        .responseRegion({ x: -4, y: -4, width: 48, height: 48 })
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
+        .accessibilityText(this.strings.ovMore)
         .enabled(this.server !== null)
         .bindMenu(this.OverflowMenu);
       }

@@ -442,7 +442,7 @@ function Page() {
       <>
         {awayHost !== null && <WindowHostAway hostId={awayHost.id} read={quota.cards.length > 0} />}
         <AwayContent away={away}>
-          <QuotaView quota={quota} away={away} />
+          <QuotaView quota={quota} away={away} scrollRoot={scroller} />
         </AwayContent>
       </>
     )
@@ -516,6 +516,7 @@ function Page() {
         <div className="k-u-tiles" role="tablist" aria-label={t('tabs.label')}>
           <UsageSummaryTile
             tile={tile}
+            today={day}
             loading={!tile && !unavailable && !empty && !error && !away}
             selected={view === 'usage'}
             id={usageTabId}
@@ -605,10 +606,12 @@ const NO_TILE_DAYS: readonly number[] = Array.from({ length: TILE_SPARK_DAYS }, 
 
 /**
  * Usage summary tile: today's tokens, last-30-days total and est. cost, and a 30-day sparkline. The
- * day under the pointer takes the place of today and of the total.
+ * day under the pointer takes the place of today and of the total. Figures read on an earlier day
+ * give its date, until today's arrive.
  */
 function UsageSummaryTile({
   tile,
+  today,
   loading,
   selected,
   id,
@@ -618,6 +621,7 @@ function UsageSummaryTile({
   onKeyDown,
 }: {
   tile: UsageTileSnapshot | null
+  today: number
   loading: boolean
   selected: boolean
   id: string
@@ -655,6 +659,7 @@ function UsageSummaryTile({
     const last30Tokens = tile?.last30Tokens ?? 0
     const last30Cost = tile?.last30Cost ?? null
     const { num: digits, unit } = splitCompactCount(tokens(read?.tokens ?? todayCount, tokenUnit))
+    const shownDay = read?.day ?? tile?.today ?? today
 
     num = (
       <>
@@ -662,7 +667,7 @@ function UsageSummaryTile({
           {digits}
           {unit && <small>{unit}</small>}
         </span>
-        <em>{read && read.day !== tile?.today ? dayText(read.day) : t('tabs.todayTokens')}</em>
+        <em>{shownDay === today ? t('tabs.todayTokens') : dayText(shownDay)}</em>
       </>
     )
     if (read) {
@@ -2037,7 +2042,7 @@ function Body({
         rangeLabel={rangeText(shownDays.from, shownDays.to)}
       />
       <CardSlot slot="usage.card" card="k-u-card" />
-      <Footnote page={page} agent={agent} unpriced={unpricedTokensOf(everyFact.parts)} />
+      <Footnote page={page} agent={agent} parts={everyFact.parts} />
     </div>
   )
 }
@@ -2086,21 +2091,19 @@ function zoneName(language: string, at: number): string {
   return parts.find((part) => part.type === 'timeZoneName')?.value ?? ''
 }
 
-/**
- * What the numbers rest on: the price list and the tokens it has no price for, then where each
- * agent's usage is counted from and the time zone the days and hours are in.
- */
+/** Footnote naming the price list, excluded unpriced/unknown items, log sources, and time zone. */
 function Footnote({
   page,
   agent,
-  unpriced,
+  parts,
 }: {
   page: PageData
   agent: AgentFilter
-  unpriced: number
+  parts: TokenParts
 }) {
   const { t, i18n } = useTranslation('usage')
   const tokenUnit = useTokenUnit()
+  const unpriced = unpricedTokensOf(parts)
   const list = new Intl.ListFormat(i18n.language, { type: 'conjunction' })
   const bySource = new Map<UsageSource, AgentId[]>()
   for (const [id, source] of Object.entries(page.summary.sources) as [AgentId, UsageSource][]) {
@@ -2120,6 +2123,8 @@ function Footnote({
       <span>
         {t('foot.prices', { date: priceDate(page.summary.pricesAsOf, i18n.language) })}
         {unpriced > 0 && ` · ${t('foot.unpriced', { tokens: tokens(unpriced, tokenUnit) })}`}
+        {(parts.unknownRequests ?? 0) > 0 &&
+          ` · ${t('foot.unknown', { count: parts.unknownRequests })}`}
       </span>
       <span className="k-u-note__end" title={zone}>
         {[...sources, t('foot.zone', { zone: zoneName(i18n.language, page.today) })].join(' · ')}

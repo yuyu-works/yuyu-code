@@ -84,11 +84,14 @@ extension TeamSync {
     }
     guard pause.isDamagedKey, let theirs = project.map({ held.projects[$0] }) ?? record else { throw .paused }
     let draft: TeamDraft
+    let tasks = reasons(held, project)
     do {
       draft = try theirs.renewal(
-        reasons(held, project), team: project == nil ? nil : record.state, by: own, at: time.date())
+        tasks, team: project == nil ? nil : record.state, by: own, at: time.date())
     } catch { throw refused(error) }
-    do { try await api.append(draft, to: team, project: project) } catch { throw TeamObstacle(error) }
+    do {
+      try await api.append(draft, to: team, project: project, for: tasks.isEmpty ? .replaceKey : .fulfillTask)
+    } catch { throw TeamObstacle(error) }
     _ = await visit(team, account.api.forOneSync(), listed, isRecheck: true)
   }
 
@@ -151,7 +154,7 @@ extension TeamSync {
       await mistrust(held, api, code)
       return false
     }
-    do { try await api.append(draft, to: id, project: project) } catch {
+    do { try await api.append(draft, to: id, project: project, for: .fulfillTask) } catch {
       guard case .refused(let refusal) = error else { return false }
       // Somebody was faster, and what is left to do shows in the next look.
       if refusal.code != "chain_conflict" { refrain(held, project) }

@@ -1,5 +1,6 @@
-import { CLOUD_SHARING } from '@shared/yuyu/features'
+import { CLOUD_SHARING, TEAM_INSTANCES } from '@shared/yuyu/features'
 import { create, type StoreApi, type UseBoundStore } from 'zustand'
+import { allowsPagePublishing } from '@shared/instances'
 import type { YuyuApi } from '@shared/ipc'
 import type {
   PublishedArtifact,
@@ -11,10 +12,15 @@ import type {
   SharingTarget,
 } from '@shared/sharing'
 import { errorMessage } from '@renderer/lib/host'
+import { useInstancesStore, usePagePublishing } from './instances'
 
 export interface SharingStore {
   /** What main has: the accounts and every published page; null until the first read. */
   status: SharingStatus | null
+  /** Some paired hosts signal a policy only while they block publishing. */
+  checksPolicy: boolean
+  /** A previous connection's pages can still be stopped, but cannot authorize a publish. */
+  statusRead: 'waiting' | 'failed' | 'retrying' | 'ready'
   /** Older hosts update existing pages even when asked for a different target. */
   hostedIds: ReadonlySet<string>
 }
@@ -22,6 +28,9 @@ export interface SharingStore {
 /** A host's sharing: what it has, and the calls that change it. */
 export interface Sharing {
   setStatus(status: SharingStatus): void
+  invalidateStatus(): void
+  loadStatus(): Promise<void>
+  retryStatus(): void
   useSharingStore: UseBoundStore<StoreApi<SharingStore>>
   connect(token: string, accountId: string | null): Promise<SharingConnectResult>
   remove(): Promise<SharingResult>
@@ -54,17 +63,37 @@ function failure(error: unknown): SharingResult {
 }
 
 /** The sharing of the host `api` reaches: this computer's main, or another host's parent. */
-export function createSharing(api: () => YuyuApi['sharing']): Sharing {
+export function createSharing(api: () => YuyuApi['sharing'], paired = false): Sharing {
   const useSharingStore = create<SharingStore>()(() => ({
     status: null,
+    checksPolicy: false,
+    statusRead: 'ready',
     hostedIds: new Set<string>(),
   }))
+  let sequence = 0
+  let latest = 0
+  let firstOnConnection = 0
   // An older paired host can still advertise hosted pages, visitors and auto-publishing.
-  const setStatus = (status: SharingStatus): void => {
+  const setStatus = (status: SharingStatus, order = ++sequence): void => {
+    // Even a reply with the same policy may belong to a different account on the old link.
+    if (order < firstOnConnection) return
+    // A response sent before a company sign-in or sign-out can arrive after its event.
+    if (
+      order < latest &&
+      status.publishingBlocked !== useSharingStore.getState().status?.publishingBlocked
+    )
+      return
+    latest = Math.max(latest, order)
     const rest: SharingStatus = { ...status }
     delete rest.unanswered
     delete rest.unlinked
     useSharingStore.setState({
+      // Keep this per host, across an unblock. A missing field alone says nothing about support.
+      checksPolicy:
+        paired &&
+        TEAM_INSTANCES &&
+        (status.publishingBlocked === true || useSharingStore.getState().checksPolicy),
+      statusRead: 'ready',
       hostedIds: new Set(
         status.published
           .filter((page) => !CLOUD_SHARING && page.target === 'kettu')
@@ -80,17 +109,37 @@ export function createSharing(api: () => YuyuApi['sharing']): Sharing {
           },
     })
   }
-  const take = (result: SharingResult): SharingResult => {
-    if ('status' in result) setStatus(result.status)
+  const loadStatus = async (): Promise<void> => {
+    const order = ++sequence
+    try {
+      setStatus(await api().status(), order)
+    } catch (error) {
+      // A change event can already have answered this read, or another connection replaced it.
+      if (order > latest && useSharingStore.getState().statusRead !== 'ready') {
+        useSharingStore.setState({ statusRead: 'failed' })
+      }
+      throw error
+    }
+  }
+  const take = (result: SharingResult, order: number): SharingResult => {
+    if ('status' in result) setStatus(result.status, order)
     return result
   }
   const call = async (run: () => Promise<SharingResult>): Promise<SharingResult> => {
+    const order = ++sequence
     try {
-      return take(await run())
+      return take(await run(), order)
     } catch (error) {
       return failure(error)
     }
   }
+  // Check both computers after any pending save, even if the popover has since closed.
+  const publish = (run: () => Promise<SharingResult>): Promise<SharingResult> =>
+    useSharingStore.getState().statusRead !== 'ready' ||
+    useSharingStore.getState().status?.publishingBlocked ||
+    !allowsPagePublishing(useInstancesStore.getState().snapshot)
+      ? Promise.resolve<SharingResult>({ failed: 'sharing_disabled', message: null })
+      : call(run)
   const open = async (run: () => Promise<SharingOpenResult>): Promise<SharingOpenResult> => {
     try {
       return await run()
@@ -102,10 +151,23 @@ export function createSharing(api: () => YuyuApi['sharing']): Sharing {
   return {
     useSharingStore,
     setStatus,
+    invalidateStatus: () => {
+      firstOnConnection = ++sequence
+      latest = firstOnConnection
+      useSharingStore.setState({ statusRead: 'waiting' })
+    },
+    loadStatus,
+    retryStatus: () => {
+      if (useSharingStore.getState().statusRead !== 'failed') return
+      useSharingStore.setState({ statusRead: 'retrying' })
+      // The panel shows the failed state and lets the user try again.
+      void loadStatus().catch(() => {})
+    },
     connect: async (token, accountId) => {
+      const order = ++sequence
       try {
         const result = await api().connect(token, accountId)
-        return 'status' in result ? take(result) : result
+        return 'status' in result ? take(result, order) : result
       } catch (error) {
         return failure(error)
       }
@@ -115,9 +177,13 @@ export function createSharing(api: () => YuyuApi['sharing']): Sharing {
     publish: (id, version, target, access, code) =>
       (!CLOUD_SHARING && target === 'kettu') || useSharingStore.getState().hostedIds.has(id)
         ? Promise.resolve<SharingResult>({ failed: 'not_found', message: null })
-        : call(() => api().publish(id, version, target, access, code)),
-    update: (id, version) => call(() => api().update(id, version)),
-    setAccess: (id, access, code) => call(() => api().setAccess(id, access, code)),
+        : publish(() => api().publish(id, version, target, access, code)),
+    update: (id, version) => publish(() => api().update(id, version)),
+    setAccess: (id, access, code) => {
+      const page = useSharingStore.getState().status?.published.find((entry) => entry.id === id)
+      const widens = access === 'public' || (access === 'code' && page?.access === 'private')
+      return (widens ? publish : call)(() => api().setAccess(id, access, code))
+    },
     setCode: (id, code) => call(() => api().setCode(id, code)),
     newCode: (id) => call(() => api().newCode(id)),
     openLink: (id) => open(() => api().openLink(id)),
@@ -138,7 +204,7 @@ export function createSharing(api: () => YuyuApi['sharing']): Sharing {
       !CLOUD_SHARING
         ? Promise.resolve<SharingResult>({ failed: 'not_found', message: null })
         : call(() => api().stopPage(ref)),
-    setAuto: (enabled) => call(() => api().setAuto(enabled)),
+    setAuto: (enabled) => (enabled ? publish : call)(() => api().setAuto(enabled)),
   }
 }
 
@@ -147,11 +213,35 @@ export const localSharing = createSharing(() => window.kettu.sharing)
 
 export const useSharingStore = localSharing.useSharingStore
 
+/** Both the viewer's current space and the computer that owns the artifact must allow it. */
+export function useHostPublishing(sharing: Sharing): boolean {
+  const allowed = sharing.useSharingStore(
+    (s) => s.statusRead === 'ready' && !s.status?.publishingBlocked,
+  )
+  return usePagePublishing() && allowed
+}
+
+/** Leave a way to retry a failed read or stop a published page on a paired computer. */
+export function useSharePanel(sharing: Sharing, id: string): boolean {
+  const allowed = usePagePublishing()
+  return sharing.useSharingStore(({ statusRead, status }) => {
+    if (allowed) {
+      if (statusRead === 'ready' && !status?.publishingBlocked) return true
+      if (statusRead === 'failed' || statusRead === 'retrying') return true
+    }
+    if (sharing === localSharing || !status) return false
+    return (
+      status.published.some((page) => page.id === id && canChange(page, status)) ||
+      status.unanswered?.some((page) => page.id === id && !page.otherAccount) === true
+    )
+  })
+}
+
 /** Reads the status and follows main's changes; called once at bootstrap. */
 export async function initSharing(): Promise<void> {
   window.kettu.sharing.onChanged(localSharing.setStatus)
   try {
-    localSharing.setStatus(await window.kettu.sharing.status())
+    await localSharing.loadStatus()
   } catch (error) {
     console.error('Could not read the sharing status', error)
   }

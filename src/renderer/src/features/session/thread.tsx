@@ -37,7 +37,6 @@ import { cn } from '@renderer/lib/utils'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { isOptimisticSendingId } from '@shared/thread'
 import { useFindStore } from '@renderer/stores/find'
-import { REVEAL_TTL_MS, useRevealStore } from '@renderer/stores/reveal'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { pageIsKept } from '@renderer/stores/kept-page'
 import { registerThreadViewport } from '@renderer/stores/thread-refresh'
@@ -67,6 +66,8 @@ import { FindInSession } from './find/find-in-session'
 import { JumpToLatest } from './jump-to-latest'
 import { entryFrom, findRenderedItem, firstEntryOf, useKeptPageScroll } from './kept-page-scroll'
 import { LimitReachedNotice } from './limit-reached-part'
+import { hasPendingReveal, useHistoryViewport } from './live-history-guard'
+import { AutoArchivedThreadBar } from './session-states'
 import { useSideChat } from '@renderer/features/side-window/side-context'
 import { SideMarks } from '@renderer/features/side-window/side-marks'
 import { MessageOutline } from './outline/message-outline'
@@ -490,13 +491,6 @@ function computeReturnGap(
   if (at < 0 || tailAnchor <= at + FIRST_ITEMS) return null
   const start = windowEnd(items, at, tailAnchor, byId)
   return start < tailAnchor ? { start: items[start]!.key, end: items[tailAnchor]!.key } : null
-}
-
-function hasPendingReveal(sessionId: string): boolean {
-  const target = useRevealStore.getState().target
-  return (
-    target !== null && target.sessionId === sessionId && Date.now() - target.at <= REVEAL_TTL_MS
-  )
 }
 
 /** What a jump in the outline needs of the thread. */
@@ -2228,6 +2222,17 @@ export const Thread = memo(function Thread({
     [],
   )
   const isReturning = useCallback(() => returnToRef.current !== null, [])
+  const restingAtEnd = useCallback(
+    () =>
+      isFollowing() &&
+      !isReturning() &&
+      !heldRef.current &&
+      !gapOpenRef.current &&
+      !revealing.current &&
+      holdsRef.current.size === 0,
+    [isFollowing, isReturning],
+  )
+  useHistoryViewport(sessionId, viewport, content, restingAtEnd)
   const onViewportScroll = useCallback(() => {
     steady.current?.scrolled()
     if (scaleHold.current?.scrolled()) return
@@ -2422,6 +2427,7 @@ export const Thread = memo(function Thread({
               <SwarmThreadApprovals sessionId={sessionId} />
               <LimitReachedNotice sessionId={sessionId} agentName={agentName} locked={locked} />
               <BotLastSyncLine sessionId={sessionId} />
+              <AutoArchivedThreadBar sessionId={sessionId} />
               <ReplyMarks
                 sessionId={sessionId}
                 viewport={viewport}

@@ -23,36 +23,19 @@ import { currentLocale, i18n } from './i18n'
 
 type NoticeEntry = Extract<ThreadEntry, { kind: 'notice' }>
 
-function knownAcrossLocales(
-  read: (lng: Locale) => string,
-  extra: readonly string[] = [],
-): readonly string[] {
-  return [...LOCALES.map(read), ...extra]
-}
-
-// Match only the built-in headings, including ones saved in a previous language.
-const TURN_FAILURE_TITLES = knownAcrossLocales((lng) => i18n.t('yuyu:turnFailure.generic', { lng }))
-// Older auto-generated Overview failure items fell back to "Turn failed" before host localization.
-const AUTO_FAILURE_INBOX_TITLES = knownAcrossLocales(
-  (lng) => i18n.t('yuyu:turnFailure.generic', { lng }),
-  ['Turn failed'],
-)
-
-const AUTO_FAILURE_ERROR_LABELS = knownAcrossLocales((lng) =>
-  i18n.t('yuyu:turnFailure.inbox.errorLabel', { lng }),
-)
-const AUTO_FAILURE_EXIT_CODE_LABELS = knownAcrossLocales((lng) =>
-  i18n.t('yuyu:turnFailure.inbox.exitCodeLabel', { lng }),
-)
-const AUTO_FAILURE_BRANCH_LABELS = knownAcrossLocales((lng) =>
-  i18n.t('yuyu:turnFailure.inbox.branchLabel', { lng }),
-)
-const AUTO_FAILURE_RETRY_TITLES = knownAcrossLocales((lng) =>
-  i18n.t('yuyu:turnFailure.inbox.retryTitle', { lng }),
-)
-const AUTO_FAILURE_RETRY_SUMMARIES = knownAcrossLocales((lng) =>
-  i18n.t('yuyu:turnFailure.inbox.retrySummary', { lng }),
-)
+// These values identify built-in text persisted by hosts. Either catalog may still be
+// unloaded when this module is evaluated. Only use these for matching; the current
+// translation always comes from the active catalog when the item is displayed.
+const TURN_FAILURE_TITLES = ['The turn failed', '本轮对话失败']
+const AUTO_FAILURE_INBOX_TITLES = [...TURN_FAILURE_TITLES, 'Turn failed']
+const AUTO_FAILURE_ERROR_LABELS = ['Error', '错误']
+const AUTO_FAILURE_EXIT_CODE_LABELS = ['Exit code', '退出码']
+const AUTO_FAILURE_BRANCH_LABELS = ['Branch', '分支']
+const AUTO_FAILURE_RETRY_TITLES = ['Retry turn', '重试本轮']
+const AUTO_FAILURE_RETRY_SUMMARIES = [
+  'Ask the agent to retry the interrupted work.',
+  '让智能体重新尝试中断的工作。',
+]
 
 type StaticNoticeRender = (lng?: string) => string
 

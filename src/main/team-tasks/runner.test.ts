@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -114,6 +115,8 @@ function desk(
     standing: (account) => runner.standing(account),
   })
   const runner: TeamTaskRunner = new TeamTaskRunner({
+    userDataPath: dir,
+    listAccounts: () => [world.account(name)],
     ...{ ...shared, enabled: true, tasks, teams, connect: host.connect },
     ...{ clock: world.clock, wait: world.clock.wait, changed: (run) => shown.push(run) },
     takeTurn: async (turn) => {
@@ -123,7 +126,7 @@ function desk(
     },
     ...options,
   })
-  const made = { name, dir, host, tasks, runner, state, shown }
+  const made = { name, dir, host, tasks, runner, state, shown, teams }
   desks.push(made)
   return made
 }
@@ -212,6 +215,38 @@ const journal = ({ dir }: Desk) => {
 const asks = (part: string) => world.requests.filter((r) => r.endsWith(`/${part}`)).length
 
 describe('a preview', () => {
+  it('records the resource table in force when a task is created', async () => {
+    const lead = desk('lead')
+    const { teamId, projectId } = world
+    const content: TeamTaskContent = {
+      title: 'Review the copy',
+      description: '',
+      acceptance: '',
+      repositories: [],
+      permission: 'commands',
+      resourcesVersion: null,
+      relatedTaskId: null,
+    }
+    const create = () =>
+      lead.tasks.create({ teamId, projectId, requestId: generateUuidV4(), content })
+    const current = contentOf([])
+    // The project just checked has an older table in force. Do not sync it all over again.
+    const sync = vi.spyOn(lead.teams, 'runContent')
+    const opened = vi.spyOn(lead.teams, 'openProject')
+    const scope = world.scope('lead', lead.dir)
+    opened.mockResolvedValue({ ...scope, resourcesVersion: 2 })
+    lead.state.content = () => ({ ...current, table: 4 })
+    expect(done(await create()).content?.resourcesVersion).toBe(2)
+    expect(content.resourcesVersion).toBeNull()
+    opened.mockResolvedValue({ ...scope, resourcesVersion: null })
+    lead.state.content = () => ({ ...current, table: 0 })
+    expect(done(await create()).content?.resourcesVersion).toBeNull()
+    opened.mockResolvedValue(scope)
+    lead.state.content = () => null
+    expect(done(await create()).content?.resourcesVersion).toBeNull()
+    expect(sync).not.toHaveBeenCalled()
+  })
+
   it('shows what a run would be, and neither starts it nor tells the server', async () => {
     const task = await given()
     const ann = desk()
@@ -398,6 +433,24 @@ describe('a start', () => {
     })
     expect(JSON.stringify(params)).not.toContain('localApiKey')
     expect(ann.host.run.manifest).toEqual(preview.manifest)
+  })
+
+  it('keeps the run with the account that confirmed its preview', async () => {
+    const task = await given()
+    let member = 'ann'
+    const release = vi.fn()
+    const ann = desk('ann', undefined, {
+      listAccounts: () => [world.account(member)],
+      takeTurn: async () => {
+        member = 'bo'
+        return release
+      },
+    })
+    const preview = await looked(ann, task)
+    expect(await starting(ann, task, preview)).toMatchObject({ code: 'account_changed' })
+    expect(release).toHaveBeenCalledOnce()
+    expect(task.attempts).toEqual([])
+    expect(ann.host.did('startRun')).toEqual([])
   })
 
   it('begins nothing that differs from what was shown', async () => {
@@ -618,6 +671,105 @@ describe('a run that goes on', () => {
     },
   )
 
+  it('stops locally after sign-in expires and reports only when the owner returns', async () => {
+    const task = await given()
+    let account = world.account('ann')
+    const ann = desk('ann', undefined, { listAccounts: () => [account] })
+    const { attemptId } = await begun(ann, task)
+    const input = { ...refTo(task), attemptId }
+    const copy = { runId: attemptId }
+    account.access = 'signed-out'
+    ann.state.signedIn = false
+    world.renewSignIn('ann')
+    const stops = await Promise.all([ann.runner.stop(input), ann.runner.stop(input)])
+    expect(stops).toEqual([
+      { ok: true, data: undefined },
+      { ok: true, data: undefined },
+    ])
+    expect(ann.host.did('revoke')).toHaveLength(1)
+    expect(ann.host.run.processesGone).toBe(true)
+    expect(last(ann)).toMatchObject({ phase: 'stopped', stopConfirmed: false })
+    expect(failed(await ann.runner.removeWorktree(copy)).code).toBe('not_found')
+    expect(ann.host.did('cleanupWorktree')).toEqual([])
+    await world.clock.pass(5 * SECOND)
+    account = world.account('bo')
+    ann.state.signedIn = true
+    await world.clock.pass(10 * SECOND)
+    expect([asks('stop'), asks('stop-ack')]).toEqual([0, 0])
+    expect(task.status).toBe('running')
+    account = world.account('ann')
+    await world.clock.until(() => last(ann).stopConfirmed)
+    expect([asks('stop'), asks('stop-ack')]).toEqual([1, 1])
+    expect(attempt(task)).toMatchObject({ status: 'stopped', stopReason: 'user_stop' })
+  })
+
+  it('keeps only the local stop available to the same member after expiry', async () => {
+    const task = await given()
+    let account = world.account('ann')
+    const ann = desk('ann', undefined, { listAccounts: () => [account] })
+    const { attemptId } = await begun(ann, task)
+    const input = { ...refTo(task), attemptId }
+    account.access = 'signed-out'
+    const runs = done(await ann.runner.runs())
+    expect(runs).toMatchObject([{ attemptId, endedAt: null, run: null }])
+    const copy = { runId: attemptId }
+    const approve = { ...copy, confirmationId: 'one', decision: 'allow_once' as const }
+    expect(failed(await ann.runner.answerConfirmation(approve)).code).toBe('not_found')
+    expect(failed(await ann.runner.inspectWorktree(copy)).code).toBe('not_found')
+    expect(failed(await ann.runner.openWorktree(copy)).code).toBe('not_found')
+    for (const key of ['teamId', 'projectId', 'taskId']) {
+      expect(failed(await ann.runner.stop({ ...input, [key]: generateUuidV4() })).code).toBe(
+        'not_found',
+      )
+    }
+    ann.state.folders = []
+    expect(failed(await ann.runner.stop(input)).code).toBe('not_found')
+    ann.state.folders = [ann.dir]
+    account = world.account('bo')
+    expect(failed(await ann.runner.stop(input)).code).toBe('not_found')
+    expect(ann.host.did('revoke')).toEqual([])
+    account = world.account('ann')
+  })
+
+  it('keeps a local stop pending when the server notices expiry first', async () => {
+    const task = await given()
+    let login = world.scope('ann', '').ctx
+    const ann = desk('ann', undefined, { resolveTransport: async () => login })
+    const { attemptId } = await begun(ann, task)
+    // The server has moved on while the desktop still returns the expired sign-in.
+    world.renewSignIn('ann')
+    done(await ann.runner.stop({ ...refTo(task), attemptId }))
+    await world.clock.until(() => asks('stop') === 1)
+    await world.clock.pass(10 * SECOND)
+    expect([asks('stop'), asks('stop-ack')]).toEqual([1, 0])
+    expect(last(ann).stopConfirmed).toBe(false)
+    login = world.scope('ann', ann.dir).ctx
+    await world.clock.pass(20 * SECOND)
+    expect([asks('stop'), asks('stop-ack')]).toEqual([2, 1])
+    expect(last(ann).stopConfirmed).toBe(true)
+  })
+
+  it('waits for sign-in again if it expires between stop and acknowledgement', async () => {
+    const task = await given()
+    const account = world.account('ann')
+    const ann = desk('ann', undefined, { listAccounts: () => [account] })
+    const { attemptId } = await begun(ann, task)
+    world.after = async (request) => {
+      if (!request.endsWith('/stop')) return
+      account.access = 'signed-out'
+      ann.state.signedIn = false
+      world.renewSignIn('ann')
+    }
+    done(await ann.runner.stop({ ...refTo(task), attemptId }))
+    await world.clock.until(() => account.access === 'signed-out')
+    await world.clock.pass(5 * SECOND)
+    expect([asks('stop'), asks('stop-ack')]).toEqual([1, 0])
+    account.access = 'open'
+    ann.state.signedIn = true
+    await world.clock.until(() => last(ann).stopConfirmed)
+    expect([asks('stop'), asks('stop-ack')]).toEqual([1, 1])
+  })
+
   it('tells the server of a stop as soon as it is there again', async () => {
     const task = await given()
     const ann = desk()
@@ -777,6 +929,34 @@ describe('a run that goes on', () => {
 })
 
 describe('what a run asks of its member', () => {
+  it('remembers the description of a settled step for a reopened window', async () => {
+    const task = await given()
+    const ann = desk()
+    const { attemptId } = await begun(ann, task)
+    ann.host.want('tool-1')
+    await world.clock.until(() => task.status === 'awaiting_approval')
+    done(
+      await ann.runner.answerConfirmation({
+        runId: attemptId,
+        confirmationId: 'tool-1',
+        decision: 'allow_once',
+      }),
+    )
+    await world.clock.until(() => task.status === 'running')
+    const input = { ...refTo(task), attemptId, myAccountId: world.account('ann').accountId }
+    expect(done(await ann.runner.localResult(input))).toMatchObject({
+      steps: [
+        {
+          requestId: 'tool-1',
+          description: 'pnpm test',
+          at: 12,
+          action: 'tool_confirmation_allowed',
+        },
+      ],
+    })
+    expect(JSON.stringify(last(ann))).not.toContain('pnpm test')
+  })
+
   it('is shown to the others as waiting, and answered here', async () => {
     const task = await given()
     const ann = desk()
@@ -874,6 +1054,109 @@ describe('something that was withdrawn', () => {
 })
 
 describe('after a run', () => {
+  it('offers to save only while the host still holds the original answer', async () => {
+    const ann = desk()
+    const task = await given()
+    const { attemptId } = await begun(ann, task)
+    Object.assign(ann.host.run, { resultSaveFailed: true })
+    ann.host.end('completed')
+    await world.clock.until(() => last(ann).stopConfirmed)
+    const input = { ...refTo(task), attemptId, myAccountId: world.account('ann').accountId }
+    const read = async (owner: Desk) => done(await owner.runner.localResult(input))
+    const held = await read(ann)
+    ann.host.crash()
+    expect(last(ann).run?.resultSaveFailed).toBeUndefined()
+    expect(await read(ann)).toMatchObject({ saveFailed: true, canRetrySave: false })
+    expect(held).toMatchObject({ saveFailed: true, canRetrySave: true })
+    const restarted = desk('ann', ann.dir)
+    expect(await read(restarted)).toMatchObject({ saveFailed: true, canRetrySave: false })
+    expect(restarted.host.did('getRun')).toEqual([{ runId: attemptId }])
+    restarted.host.before = async () => {
+      throw new Error('Host unavailable')
+    }
+    const unknown = await read(restarted)
+    expect(unknown?.saveFailed).toBe(true)
+    expect(unknown?.canRetrySave).toBeUndefined()
+  })
+
+  it('distinguishes an unsaved result from an older run and only retries for its member', async () => {
+    const ann = desk()
+    const task = await given()
+    const { attemptId } = await begun(ann, task)
+    Object.assign(ann.host.run, { resultSaveFailed: true })
+    ann.host.end('completed')
+    await world.clock.until(() => last(ann).stopConfirmed)
+    const input = { ...refTo(task), attemptId, myAccountId: world.account('ann').accountId }
+    const folder = join(ann.dir, 'team-isolation', 'runs', attemptId)
+    mkdirSync(folder, { recursive: true })
+    expect(done(await ann.runner.localResult(input))).toMatchObject({ saveFailed: true })
+    expect(done(await desk('ann', ann.dir).runner.localResult(input))).toMatchObject({
+      saveFailed: true,
+    })
+    const retry = { ...input, retrySave: true }
+    const other = { ...retry, myAccountId: world.account('bo').accountId }
+    expect(failed(await ann.runner.localResult(other)).code).toBe('account_changed')
+    expect(ann.host.did('getRun')).toEqual([])
+    const saved = { reply: 'Private answer', changedFiles: [] }
+    ann.host.before = async (method) => {
+      if (method !== 'teamIsolation.getRun') return
+      const data = { version: 1, ...refTo(task), runId: attemptId, ...saved }
+      writeFileSync(join(folder, 'result.json'), JSON.stringify(data))
+    }
+    expect(done(await ann.runner.localResult(retry))).toEqual(saved)
+    expect(ann.host.did('getRun')).toEqual([{ runId: attemptId, retryResultSave: true }])
+    expect(JSON.stringify(ann.shown)).not.toContain(saved.reply)
+  })
+
+  it('reads a saved reply only for the member and attempt that ran here', async () => {
+    const ann = desk()
+    const task = await given()
+    const { attemptId } = await begun(ann, task)
+    ann.host.end('completed')
+    await world.clock.until(() => last(ann).stopConfirmed)
+    const input = { ...refTo(task), attemptId, myAccountId: world.account('ann').accountId }
+    const folder = join(ann.dir, 'team-isolation', 'runs', attemptId)
+    mkdirSync(folder, { recursive: true })
+    const file = join(folder, 'result.json')
+    const result = { reply: 'One local answer', changedFiles: ['notes.txt'] }
+    const saved = { version: 1, ...refTo(task), runId: attemptId, ...result }
+    const again = desk('ann', ann.dir)
+    world.requests.length = 0
+    expect(done(await again.runner.localResult(input))).toBeNull()
+    writeFileSync(file, JSON.stringify(saved))
+    expect(done(await again.runner.localResult(input))).toEqual(result)
+    const steps = [
+      { requestId: 't', description: 'check', at: 12, action: 'tool_confirmation_allowed' },
+    ]
+    const tests = [{ command: 'pnpm test', passed: false }]
+    writeFileSync(
+      file,
+      JSON.stringify({ ...saved, steps, tests: [{ ...tests[0], output: 'private' }] }),
+    )
+    expect(done(await again.runner.localResult(input))).toEqual({ ...result, steps, tests })
+    writeFileSync(
+      file,
+      JSON.stringify({ ...saved, steps, tests: [{ command: 'x', passed: 'false' }] }),
+    )
+    expect(await again.runner.localResult(input)).toEqual({ ok: false, code: 'service' })
+    expect(await again.runner.localResult({ ...input, taskId: generateUuidV4() })).toMatchObject({
+      code: 'not_found',
+    })
+    expect(
+      await again.runner.localResult({ ...input, myAccountId: world.account('bo').accountId }),
+    ).toMatchObject({ code: 'account_changed' })
+    again.state.folders = [desk('bo').dir]
+    expect(await again.runner.localResult(input)).toMatchObject({ code: 'not_found' })
+    again.state.folders = [ann.dir]
+    writeFileSync(file, JSON.stringify({ ...saved, runId: generateUuidV4() }))
+    expect(await again.runner.localResult(input)).toEqual({ ok: false, code: 'service' })
+    writeFileSync(file, '{"reply":"private')
+    expect(await again.runner.localResult(input)).toEqual({ ok: false, code: 'service' })
+    expect(readFileSync(file, 'utf8')).toBe('{"reply":"private')
+    expect(world.requests).toEqual([])
+    expect(JSON.stringify(ann.shown)).not.toContain(result.reply)
+  })
+
   it('does not recreate the run record if locking finishes after deletion', async () => {
     const ann = desk()
     const { attemptId } = await begun(ann, await given())
@@ -993,6 +1276,169 @@ describe('after a run', () => {
   })
 })
 
+describe('local copies after a server rollback', () => {
+  async function rolledBack() {
+    const ann = desk()
+    const task = await given()
+    const ref = refTo(task)
+    const { attemptId, attemptNo } = await begun(ann, task)
+    ann.host.end('completed')
+    await world.clock.until(() => last(ann).stopConfirmed)
+    const { revision } = done(await ann.tasks.get(ref)).task
+    const command = { ...ref, requestId: generateUuidV4(), revision }
+    done(await ann.tasks.deliver({ ...command, attemptId, draft: { summary: 'Both work' } }))
+    const lead = desk('lead')
+    const review = done(await lead.tasks.get(ref))
+    const { deliveryId } = review.deliveries[0]!
+    done(
+      await lead.tasks.review({
+        ...ref,
+        requestId: generateUuidV4(),
+        revision: review.task.revision,
+        deliveryId,
+        verdict: 'returned',
+        comment: 'Check once more.',
+      }),
+    )
+    // Starting and ending the run advanced the revision without adding signed steps.
+    const seen = done(await ann.tasks.get(ref))
+    expect(seen.steps).toHaveLength(3)
+    expect(seen.task.revision).toBeGreaterThan(seen.steps.length)
+    task.steps.length = 1
+    const locked = done(await ann.tasks.get(ref))
+    expect(locked.task.lock).toMatchObject({ reason: 'rollback', seq: 2 })
+    await world.clock.until(() => world.alarms.length === 1)
+    await ann.runner.quit()
+    ann.tasks.stop()
+    const { dir } = ann
+    const { teamId, projectId, taskId } = ref
+    const input = { teamId, projectId, myAccountId: world.account('ann').accountId }
+    const recordPath = join(dir, 'tasks', projectId, taskId + '.json')
+    const path = join(dir, 'team-isolation', 'runs', attemptId, 'workspace')
+    mkdirSync(path, { recursive: true })
+    world.requests.length = 0
+    const copy = { attemptId, attemptNo, path }
+    return { dir, ref, input, recordPath, copy, lock: locked.task.lock! }
+  }
+
+  it('keeps the local journal if a copy disappears while the recovery card is reading it', async () => {
+    const { dir, ref, input, copy } = await rolledBack()
+    const after = desk('ann', dir)
+    const runId = copy.attemptId
+    after.host.missingWorktrees.add(runId)
+    const recovery = { ...input, taskId: ref.taskId }
+    const wrong = { ...recovery, myAccountId: world.account('bo').accountId }
+    expect(failed(await after.runner.inspectWorktree({ runId, recovery: wrong })).code).toBe(
+      'account_changed',
+    )
+    expect(after.host.did('inspectWorktree')).toEqual([])
+    expect(done(await after.runner.inspectWorktree({ runId, recovery })).exists).toBe(false)
+    expect(journal(after)).toEqual([runId + '.json'])
+    expect(world.requests).toEqual([])
+  })
+
+  it('shows copies only to their owner after restart and keeps the task locked', async () => {
+    const { dir, ref, input, recordPath, copy, lock } = await rolledBack()
+    let member = 'ann'
+    const after = desk('ann', dir, { listAccounts: () => [world.account(member)] })
+    const { runner } = after
+    const other = { ...input, myAccountId: world.account('bo').accountId }
+    expect(failed(await runner.recoveryCopies(other)).code).toBe('account_changed')
+    expect(done(await desk('bo').runner.recoveryCopies(other))).toEqual({ rows: [], unreadable: 0 })
+    const reading = runner.recoveryCopies(input)
+    member = 'bo'
+    expect(failed(await reading).code).toBe('account_changed')
+    member = 'ann'
+    const record = readFileSync(recordPath, 'utf8')
+    const row = {
+      taskId: ref.taskId,
+      recordPath,
+      localSteps: 3,
+      serverSteps: 1,
+      missingSteps: 2,
+      detectedAt: lock.detectedAt,
+    }
+    world.clock.sleep(SECOND)
+    expect(done(await runner.recoveryCopies(input))).toEqual({
+      rows: [{ ...row, copies: [copy] }],
+      unreadable: 0,
+    })
+    rmSync(copy.path, { recursive: true })
+    expect(
+      done(await runner.recoveryCopies({ ...input, includeMissing: true })).rows[0]?.missingCopies,
+    ).toEqual([{ attemptId: copy.attemptId, attemptNo: copy.attemptNo }])
+    expect(done(await runner.recoveryCopies(input))).toEqual({
+      rows: [{ ...row, copies: [] }],
+      unreadable: 0,
+    })
+    expect(readFileSync(recordPath, 'utf8')).toBe(record)
+    expect(journal(after)).toEqual([copy.attemptId + '.json'])
+    expect(failed(await runner.preview(ref))).toMatchObject({ code: 'task_locked', lock })
+    expect([world.requests, after.host.asked]).toEqual([[], []])
+  })
+
+  it('does not settle unfinished runs, remove records or quarantine damaged files', async () => {
+    const { dir, input, recordPath, copy } = await rolledBack()
+    const after = desk('ann', dir)
+    const read = () => after.runner.recoveryCopies(input)
+    const file = join(dir, 'task-runs', copy.attemptId + '.json')
+    const run = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>
+    const unfinished = JSON.stringify({
+      ...run,
+      phase: 'running',
+      endedAt: null,
+      stopConfirmed: false,
+    })
+    writeFileSync(file, unfinished)
+    const attemptId = generateUuidV4()
+    const pendingFile = join(dir, 'task-runs', attemptId + '.json')
+    const pending = JSON.stringify({
+      ...run,
+      attemptId,
+      phase: 'starting',
+      launched: false,
+      endedAt: null,
+      stopConfirmed: false,
+    })
+    writeFileSync(pendingFile, pending)
+    expect(done(await read())).toMatchObject({ rows: [{ copies: [copy] }], unreadable: 0 })
+    expect(readFileSync(file, 'utf8')).toBe(unfinished)
+    expect(readFileSync(pendingFile, 'utf8')).toBe(pending)
+    // Damage to one record must not hide the other verifiable tasks or rewrite their locks.
+    const badTask = join(dir, 'tasks', input.projectId, generateUuidV4() + '.json')
+    const badRun = join(dir, 'task-runs', generateUuidV4() + '.json')
+    const intact = readFileSync(recordPath, 'utf8')
+    for (const damaged of [badTask, badRun]) writeFileSync(damaged, '{"version":')
+    expect(done(await read())).toMatchObject({ rows: [{ copies: [copy] }], unreadable: 2 })
+    expect(readFileSync(recordPath, 'utf8')).toBe(intact)
+    for (const damaged of [badTask, badRun]) {
+      expect(readFileSync(damaged, 'utf8')).toBe('{"version":')
+      rmSync(damaged)
+    }
+    for (const damaged of [file, recordPath]) {
+      const saved = readFileSync(damaged, 'utf8')
+      writeFileSync(damaged, '{"version":')
+      expect(done(await read())).toMatchObject({
+        rows: damaged === file ? [{ copies: [] }] : [],
+        unreadable: 1,
+      })
+      expect(readFileSync(damaged, 'utf8')).toBe('{"version":')
+      writeFileSync(damaged, saved)
+    }
+    expect([world.requests, after.host.asked, after.shown]).toEqual([[], [], []])
+  })
+
+  it('reports a directory that cannot be listed instead of returning an empty recovery', async () => {
+    const { dir, input } = await rolledBack()
+    const after = desk('ann', dir)
+    const runs = join(dir, 'task-runs')
+    rmSync(runs, { recursive: true })
+    writeFileSync(runs, 'unreadable directory')
+    expect(failed(await after.runner.recoveryCopies(input)).code).toBe('service')
+    expect(readFileSync(runs, 'utf8')).toBe('unreadable directory')
+  })
+})
+
 describe('after the app was gone', () => {
   it('forgets a trashed copy only when its absence is confirmed after restart', async () => {
     const before = desk()
@@ -1087,6 +1533,54 @@ describe('after the app was gone', () => {
     done(await ann.runner.openWorktree({ runId: attemptId }))
     // It is not known that there is none.
     expect(failed(await ann.runner.openWorktree({ runId: unread })).code).toBe('service')
+  })
+
+  it('keeps copies and notifications with their member across account changes', async () => {
+    let member = 'ann'
+    const ann = desk('ann', undefined, { listAccounts: () => [world.account(member)] })
+    const { runner, host, state, shown } = ann
+    const { attemptId: runId } = await begun(ann, await given())
+    const other = desk('bo').dir
+    const count = shown.length
+    const reading = runner.runs()
+    member = 'bo'
+    // Even before the team list catches up, a notification belongs to the original member.
+    host.want('other')
+    expect(shown).toHaveLength(count)
+    expect(done(await reading)).toEqual([])
+    state.folders = [other]
+    expect(done(await runner.runs())).toEqual([])
+    expect(failed(await runner.inspectWorktree({ runId })).code).toBe('not_found')
+    expect(failed(await runner.openWorktree({ runId })).code).toBe('not_found')
+    expect(host.did('inspectWorktree')).toEqual([])
+    expect(host.did('openWorktree')).toEqual([])
+
+    member = 'ann'
+    state.folders = [ann.dir]
+    expect(done(await runner.runs())).toMatchObject([
+      { attemptId: runId, run: { pendingConfirmations: [{ requestId: 'other' }] } },
+    ])
+    done(await runner.openWorktree({ runId }))
+    expect(host.did('openWorktree')).toEqual([{ runId }])
+  })
+
+  it('rechecks the member after loading a copy and after inspecting it', async () => {
+    const ann = desk()
+    const { runner, host, state } = ann
+    const { attemptId: runId } = await begun(ann, await given())
+    const other = desk('bo').dir
+    const opening = runner.openWorktree({ runId })
+    state.folders = [other]
+    expect(failed(await opening).code).toBe('not_found')
+    expect(host.did('openWorktree')).toEqual([])
+
+    state.folders = [ann.dir]
+    host.before = async (method) => {
+      if (method === 'teamIsolation.inspectWorktree') state.folders = [other]
+    }
+    expect(failed(await runner.inspectWorktree({ runId })).code).toBe('not_found')
+    state.folders = [ann.dir]
+    expect(done(await runner.runs())).toMatchObject([{ attemptId: runId }])
   })
 
   it('lists only runs of the departing project and account, and reports an unreadable folder', async () => {
@@ -1288,6 +1782,8 @@ describe('off', () => {
       runner.preview(ref),
       runner.start({ ...ref, requestId: id, revision: 1, previewId: id }),
       runner.runs(),
+      runner.recoveryCopies({ teamId: ref.teamId, projectId: ref.projectId, myAccountId: id }),
+      runner.localResult({ ...ref, attemptId: id, myAccountId: id }),
       runner.answerConfirmation({ runId: id, confirmationId: id, decision: 'allow_once' }),
       runner.stop({ ...ref, attemptId: id }),
       runner.inspectWorktree({ runId: id }),

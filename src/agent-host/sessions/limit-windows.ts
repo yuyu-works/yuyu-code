@@ -25,6 +25,21 @@ export function limitActivityOwner(
 
 export type ActivitySession = SessionSummary & Pick<SessionRecord, 'limitActivityOwner'>
 
+/** Store only the strongest available identity. Learning an id later also keeps an email match. */
+export function retryTargets(record: SessionRecord, status: AgentStatus): string[] {
+  const account = status.account?.kind === 'account' ? status.account : null
+  const email = account?.email?.trim().toLowerCase()
+  const targets = ['slot']
+  if (email) targets.unshift(`email:${email}`)
+  if (account?.id) targets.unshift(`id:${account.id}`)
+  const model = record.provider ? [record.provider.providerId, record.provider.model] : record.model
+  return targets.map((key) =>
+    createHash('sha256')
+      .update(JSON.stringify([record.id, record.agentId, model, key]))
+      .digest('hex'),
+  )
+}
+
 export function markPause(
   record: SessionRecord,
   account: string | null | undefined,

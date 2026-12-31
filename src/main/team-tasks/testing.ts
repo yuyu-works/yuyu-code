@@ -450,7 +450,9 @@ export class TaskWorld {
       snapshot: () => {
         const devices = [{ deviceId: this.who(name).deviceId, isCurrentDevice: true }]
         const detail = { summary: { name: 'Mobile team' }, projects: [state.project], devices }
-        return { teams: [{ teamId, instanceId }], byTeamId: { [teamId]: detail } } as never
+        const myAccountId = this.account(name).accountId
+        const teams = [{ teamId, instanceId, myAccountId }]
+        return { teams, byTeamId: { [teamId]: detail } } as never
       },
       act: (_team, run) => run(),
       syncTeam: async () => ({ ok: false, code: 'network' }),

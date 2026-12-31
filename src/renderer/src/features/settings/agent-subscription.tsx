@@ -275,7 +275,7 @@ export function SubscriptionRows({
                 {t('subscription.recheck')}
               </SetButton>
             )}
-            {detail.edit && (
+            {edit.editable && detail.edit && (
               <Popover
                 open={open && !offline}
                 onOpenChange={(next) => {

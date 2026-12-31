@@ -1,5 +1,5 @@
 // A paired device's terminals: a port of the device's own to the terminal host, opened at its first
-// `terminals.*` request while the owner allows devices the terminal, and closed once the owner does
+// terminal host request while the owner allows devices the terminal, and closed once the owner does
 // not. Requests, responses and events pass through unchanged; opening and closing a terminal is
 // noted in the device's activity with its project, never with what is typed or shown.
 
@@ -8,11 +8,12 @@ import type { PortChannel } from '@shared/port-channel'
 import type { PortError } from '@shared/port-rpc'
 import type { PortDevice } from '@shared/remote/device'
 import type { TerminalsRestarted } from '@shared/remote/protocol'
+import { TERMINAL_METHODS } from '@shared/terminal-host'
 import type { LogFn } from '../agent-host/storage'
 
-/** Whether a request's method is the terminal host's, which goes to the device's terminal port. */
+/** Only the terminal host's methods use this port. The agent host handles terminals.revokeAccess. */
 export function isTerminalMethod(method: unknown): method is string {
-  return typeof method === 'string' && method.startsWith('terminals.')
+  return typeof method === 'string' && (TERMINAL_METHODS as readonly string[]).includes(method)
 }
 
 // Built when used, so their words follow the language the host was last told.

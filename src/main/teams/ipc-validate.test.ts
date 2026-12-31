@@ -11,7 +11,10 @@ import {
   parseRecoverTeamInput,
   parseRegisterRepoInput,
   parseRemoveOrSuspendInput,
+  parseRestoredListArgs,
+  parseRestoreMemberInput,
   parseRolledBackItems,
+  parseUpdateProjectMetadataInput,
   parseWithdrawResourceInput,
 } from './ipc-validate'
 
@@ -26,6 +29,20 @@ const VALID_GROUPS = [
 ]
 
 describe('team IPC field-level validators', () => {
+  it('limits a member restoration to the two accounts and their team and server', () => {
+    const input = {
+      teamId: VALID_UUID,
+      instanceId: 'official',
+      myAccountId: VALID_UUID_2,
+      accountId: VALID_UUID,
+    }
+    expect(parseRestoreMemberInput({ ...input, role: 'admin', force: true })).toEqual(input)
+    for (const key of Object.keys(input)) {
+      expect(() => parseRestoreMemberInput({ ...input, [key]: '' })).toThrow(TypeError)
+    }
+    expect(() => parseRestoreMemberInput({ ...input, accountId: '../members' })).toThrow(TypeError)
+  })
+
   it('requires an explicit leave scope and a separate confirmation', () => {
     const input = {
       teamId: VALID_UUID,
@@ -94,6 +111,12 @@ describe('team IPC field-level validators', () => {
         ],
       }),
     ).toThrow(TypeError)
+  })
+
+  it('accepts only the staged device identifier for an owner recovery retry', () => {
+    const retry = { teamId: VALID_UUID, retryPending: VALID_UUID_2 }
+    expect(parseRecoverTeamInput({ ...retry, body: 'untrusted' })).toEqual(retry)
+    expect(() => parseRecoverTeamInput({ ...retry, retryPending: 'stale' })).toThrow(TypeError)
   })
 
   it('takes no request to recover a team without a new recovery code', () => {
@@ -166,6 +189,70 @@ describe('team IPC field-level validators', () => {
         force: 'yes',
       }),
     ).toThrow(TypeError)
+  })
+
+  it('bounds project metadata updates to a project and its UTF-8 fields', () => {
+    const input = { teamId: VALID_UUID, projectId: VALID_UUID_2, name: 'Editor' }
+    expect(parseUpdateProjectMetadataInput({ ...input, version: 8 })).toEqual(input)
+    const full = { ...input, name: 'a'.repeat(128), description: 'b'.repeat(2048) }
+    expect(parseUpdateProjectMetadataInput(full)).toEqual(full)
+    for (const change of [
+      { teamId: '../team' },
+      { projectId: undefined },
+      { projectId: '../project' },
+      { name: '   ' },
+      { name: '\u00e9'.repeat(65) },
+      { description: '\u00e9'.repeat(1025) },
+      { description: true },
+    ]) {
+      expect(() => parseUpdateProjectMetadataInput({ ...input, ...change })).toThrow(TypeError)
+    }
+  })
+
+  it('requires an explicit scope and a valid restored list for it', () => {
+    for (const [teamId, projectId, kind] of [
+      [VALID_UUID, VALID_UUID_2, 'activations'],
+      [VALID_UUID, VALID_UUID_2, 'withdrawals'],
+      [VALID_UUID, null, 'withdrawals'],
+    ]) {
+      expect(parseRestoredListArgs(teamId, projectId, kind)).toEqual([teamId, projectId, kind])
+    }
+    for (const [teamId, projectId, kind] of [
+      ['../team', VALID_UUID_2, 'withdrawals'],
+      [VALID_UUID, '../project', 'withdrawals'],
+      [VALID_UUID, undefined, 'withdrawals'],
+      [VALID_UUID, '', 'withdrawals'],
+      [VALID_UUID, null, 'activations'],
+      [VALID_UUID, VALID_UUID_2, 'repo'],
+    ]) {
+      expect(() => parseRestoredListArgs(teamId, projectId, kind)).toThrow(TypeError)
+    }
+  })
+
+  it('requires a valid scope, explicit action and published version to rebuild a list', () => {
+    const rebuild = { action: 'rebuild', kind: 'activations', publishedVersion: 3 }
+    expect(parseRestoredListArgs(VALID_UUID, VALID_UUID_2, rebuild)).toEqual([
+      VALID_UUID,
+      VALID_UUID_2,
+      'activations',
+      3,
+    ])
+    expect(parseRestoredListArgs(VALID_UUID, null, { ...rebuild, kind: 'withdrawals' })).toEqual([
+      VALID_UUID,
+      null,
+      'withdrawals',
+      3,
+    ])
+    expect(() => parseRestoredListArgs(VALID_UUID, null, rebuild)).toThrow(TypeError)
+    for (const publishedVersion of [0, -1, 0.5, 2 ** 53, '1', null, undefined]) {
+      const input = { ...rebuild, publishedVersion }
+      expect(() => parseRestoredListArgs(VALID_UUID, VALID_UUID_2, input)).toThrow(TypeError)
+    }
+    const invalid = [{ action: undefined }, { action: 'save' }, { kind: 'repo' }, { entries: [] }]
+    for (const extra of invalid) {
+      const input = { ...rebuild, ...extra }
+      expect(() => parseRestoredListArgs(VALID_UUID, VALID_UUID_2, input)).toThrow(TypeError)
+    }
   })
 
   it('validates project, repo, resource publish, activate entries, and withdrawal payloads', () => {

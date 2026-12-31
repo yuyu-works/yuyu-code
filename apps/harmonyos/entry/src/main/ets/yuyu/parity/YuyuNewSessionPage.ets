@@ -1,6 +1,6 @@
 // The route owns the draft, all pickers and the composer in both layouts.
 import { waitingOnBackgroundText } from '@yuyu/kit';
-import type { ArtifactSummary, PendingSystemShare, SessionSummary, StepPick, WorkflowEntry, WorkflowPace,
+import type { ArtifactSummary, PendingSystemShare, SessionSummary, StepPick, WorkflowEntry,
   WorkflowStep } from '@yuyu/kit';
 import { AgentGuide } from '../../components/AgentGuide';
 import { AgentBubble } from '../../components/AgentMark';
@@ -79,7 +79,6 @@ export struct YuyuNewSessionPage {
   @Prop hasWorkflowProject: boolean = false;
   @Prop workflowMode: boolean = false;
   @Prop @Watch('resume') workflow: WorkflowEntry | undefined = undefined;
-  @Prop pace: WorkflowPace = 'balanced';
   @Prop pins: Record<string, StepPick> = {};
   @Prop sharing: boolean = false;
   @Prop inbox: PendingSystemShare[] = [];
@@ -101,7 +100,6 @@ export struct YuyuNewSessionPage {
   onAgent: () => void = () => {};
   onAgentsChanged: () => void = () => {};
   onWorkflow: () => void = () => {};
-  onPace: (pace: WorkflowPace) => void = () => {};
   onStep: (step: WorkflowStep) => void = () => {};
   onClearWorkflow: () => void = () => {};
   onStar: () => void = () => {};
@@ -241,6 +239,22 @@ export struct YuyuNewSessionPage {
   }
 
   @Builder
+  private ChoiceFade() {
+    Column()
+      .width(28)
+      .height(HomeSize.row)
+      .linearGradient({
+        angle: 90,
+        colors: [
+          [this.palette.app ? '#00' + this.palette.app.slice(-6) : Color.Transparent, 0],
+          [this.palette.app, 0.72],
+          [this.palette.app, 1],
+        ],
+      })
+      .hitTestBehavior(HitTestMode.None);
+  }
+
+  @Builder
   private Choices() {
     Scroll(this.tray) {
       Row({ space: 6 }) {
@@ -261,7 +275,7 @@ export struct YuyuNewSessionPage {
           }
         }
       }
-      .padding({ left: HomeSize.edge, right: HomeSize.edge });
+      .padding({ left: HomeSize.edge, right: 28 });
     }
     .width('100%')
     .constraintSize({ maxWidth: 760 })
@@ -269,7 +283,8 @@ export struct YuyuNewSessionPage {
     .onDidScroll((): void => { this.sessionPosition.left = Math.max(0, this.tray.currentOffset().xOffset); })
     .scrollable(ScrollDirection.Horizontal)
     .align(Alignment.Start)
-    .scrollBar(BarState.Off);
+    .scrollBar(BarState.Off)
+    .overlay(this.ChoiceFade(), { align: Alignment.End });
   }
 
   @Builder
@@ -353,8 +368,7 @@ export struct YuyuNewSessionPage {
     if (this.workflow !== undefined) {
       TaskStepsCard({
         store: this.store, hostId: this.hostId, workflow: this.workflow!,
-        pace: this.pace, pins: this.pins, palette: this.palette, lang: this.strings.language,
-        onChangePace: (value: WorkflowPace): void => this.onPace(value),
+        pins: this.pins, palette: this.palette, lang: this.strings.language,
         onTapStep: (step: WorkflowStep): void => this.onStep(step),
         onClearWorkflow: (): void => this.onClearWorkflow(),
       });
@@ -569,7 +583,7 @@ export struct YuyuNewSessionPage {
           }
         }
         .width('100%')
-        .constraintSize({ maxWidth: this.workflowMode ? 720 : 402 })
+        .constraintSize({ maxWidth: 760 })
         .padding({ left: HomeSize.edge, right: HomeSize.edge, top: 8, bottom: 16 });
       }
       .layoutWeight(1)
@@ -596,7 +610,7 @@ export struct YuyuNewSessionPage {
             YuyuIcon({ icon: 'close', iconSize: 14, tint: this.palette.ink3 })
               .accessibilityLevel('no-hide-descendants');
           }
-          .width(BarSize.button).height(BarSize.button)
+          .width(BarSize.button).height(BarSize.button).responseRegion({ x: -2, y: -2, width: 48, height: 48 })
           .accessibilityGroup(true).accessibilityText(workflowCopy(this.strings.language).close)
           .accessibilityRole(AccessibilityRoleType.BUTTON).onClick((): void => this.store.dismissStarPrompt());
         }

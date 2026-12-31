@@ -1,7 +1,7 @@
 import SwiftUI
 import YuyuKit
 
-enum BotChatsPage: String, Identifiable {
+nonisolated enum BotChatsPage: String, Identifiable, Hashable, Sendable {
   case chats, dispatched, archived
   var id: String { rawValue }
 }
@@ -22,6 +22,19 @@ struct BotChatsDrawer: View {
   @State private var attempt = 0
   @State private var loading = false
   @State private var failed = false
+  @State private var expansion = SessionListExpansionState<ExpansionScope, BotListGroup>()
+
+  private nonisolated struct ExpansionScope: Hashable, Sendable {
+    let hostId: String
+    let botId: String
+    let page: BotChatsPage
+  }
+
+  private struct ExpansionSync: Equatable {
+    let scope: ExpansionScope
+    let slots: [SessionListGroupSlot<BotListGroup>]
+    let searching: Bool
+  }
 
   private struct Load: Equatable {
     let host: ObjectIdentifier
@@ -112,22 +125,50 @@ struct BotChatsDrawer: View {
     let matches = work.filter { $0.matches(words) }
     let ids = page == .dispatched ? matches.filter(\.selectable).map(\.id) : shown.map(\.id)
     let picked = shown.filter { chosen.contains($0.id) }
+    let offlineHosts = page == .dispatched ? offlineTargets(work) : []
+    let scope = ExpansionScope(hostId: host.id, botId: botId, page: page)
+    let allExpanded = !words.isEmpty || selecting
+    let workPlan: BotListPlan<BotDispatchSession>? =
+      page == .dispatched
+      ? BotListPlan(
+        matches,
+        status: { ($0.waiting, $0.running, $0.time) },
+        project: { .init(host: $0.host.id, path: $0.path, name: $0.project) })
+      : nil
+    let chatPlan: BotListPlan<BotChat>? =
+      page == .chats ? BotListPlan(shown, main: list.mainId, status: chatStatus) : nil
+    let slots = workPlan?.slots ?? chatPlan?.slots ?? []
+    let openGroups = expansion.visibleExpanded(for: slots, scope: scope, searching: allExpanded)
+    let beforeCard: Bool =
+      switch page {
+      case .dispatched:
+        offlineHosts.isEmpty && !matches.isEmpty
+          && (workPlan?.startsWithCard(open: openGroups, expanded: allExpanded) ?? false)
+      case .archived:
+        !emptyArchive && !shown.isEmpty
+      case .chats:
+        !shown.isEmpty && (chatPlan?.startsWithCard(open: openGroups, expanded: allExpanded) ?? false)
+      }
+    let sync = ExpansionSync(scope: scope, slots: slots, searching: allExpanded)
     return List {
       if !online { SessionListOffline(host: host) }
       if !selecting {
         tabs(item.bot.openChatCount, dispatched, item.bot.archivedChatCount)
         if !emptyArchive {
-          SessionListSearch(query: $query, prompt: prompt(chats: all.count, sessions: dispatched))
-            .padding(.bottom, page == .dispatched ? 0 : 10)
+          SessionListSearch(
+            query: $query, prompt: prompt(chats: all.count, sessions: dispatched), beforeCard: beforeCard)
         }
       }
       if page == .dispatched {
-        ForEach(offlineTargets(work), id: \.id) { SessionListOffline(host: $0) }
+        ForEach(offlineHosts, id: \.id) { SessionListOffline(host: $0) }
         if matches.isEmpty {
           empty
-        } else {
+        } else if let workPlan {
           BotWorkSessionList(
-            item: item, rows: matches, byProject: true, searching: !words.isEmpty, selecting: selecting, chosen: $chosen
+            item: item, rows: matches, plan: workPlan, byProject: true,
+            expanded: allExpanded, openGroups: openGroups,
+            toggle: { expansion.toggle($0, scope: scope, groups: slots, searching: allExpanded) },
+            selecting: selecting, chosen: $chosen
           )
         }
       } else if emptyArchive {
@@ -140,16 +181,17 @@ struct BotChatsDrawer: View {
         }
         FormFootnoteMark { Text("What was learned in them stays in the shared memory.") }
           .padding(.horizontal, 20).plainRow()
-      } else {
+      } else if let chatPlan {
         BotListSections(
-          shown, expanded: !words.isEmpty || selecting, main: list.mainId, status: chatStatus
+          plan: chatPlan, expanded: allExpanded, openGroups: openGroups,
+          toggle: { expansion.toggle($0, scope: scope, groups: slots, searching: allExpanded) }
         ) { chat in
           row(BotChatTarget(item: item, chat: chat), main: chat.id == list.mainId)
         }
       }
       if more {
         HStack {
-          Text("\(all.count) of \(total)")
+          Text("\(all.count) of \(total) chats listed", tableName: "Yuyu")
           if loading {
             ProgressView()
           } else if failed {
@@ -161,6 +203,9 @@ struct BotChatsDrawer: View {
       }
     }
     .sessionCardList()
+    .onChange(of: sync, initial: true) { _, next in
+      expansion.sync(scope: next.scope, groups: next.slots, searching: next.searching)
+    }
     .toolbar { bar(item, ids: ids) }
     .yuyuAnchoredBottomBar(extraBottomMargin: 24, ignoresKeyboardOnContent: false) {
       if selecting {

@@ -168,7 +168,7 @@ struct BotChatContext {
   /// A new selection in either column takes precedence over an outstanding creation.
   func newChat(in app: AppModel, isCurrent: (@MainActor () -> Bool)? = nil) async throws -> String? {
     let host = item.host
-    guard host.app === app, isCurrent?() != false, live != nil else { return nil }
+    guard app.sharesCore(with: host.app), isCurrent?() != false, live != nil else { return nil }
     let target = BotNewChatTarget(hostId: host.id, botId: item.bot.id)
     guard BotChatChanges.shared.creating.insert(target).inserted else { return nil }
     defer { BotChatChanges.shared.creating.remove(target) }

@@ -1,0 +1,55 @@
+package com.anzhiyu.yuyucode.kit.teams
+
+import com.anzhiyu.yuyucode.kit.account.AccountHttpFetcher
+import com.anzhiyu.yuyucode.kit.account.AccountHttpResponse
+import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
+import kotlinx.coroutines.test.runTest
+import org.junit.jupiter.api.Assertions.*
+import org.junit.jupiter.api.Test
+
+class HostedTeamGateTest {
+    @Test fun returningUsesTheRemainingMinuteOnlyForAccountsWithTeams() {
+        assertEquals(0L, HostedTeamGate.resumeDelay(null, 42, true))
+        assertEquals(15_000L, HostedTeamGate.resumeDelay(100_000, 145_000, true))
+        assertEquals(0L, HostedTeamGate.resumeDelay(100_000, 160_000, true))
+        assertEquals(0L, HostedTeamGate.resumeDelay(100_000, 200_000, true))
+        assertEquals(60_000L, HostedTeamGate.resumeDelay(100_000, 200_000, false))
+    }
+
+    @Test fun onlyAnAllowedAccountOpensStorage() = runTest {
+        var requests = 0
+        var reads = 0
+        var opened = 0
+        var status = 404
+        val gate = HostedTeamGate()
+        val fetch = AccountHttpFetcher {
+            requests++
+            assertEquals("https://example.test/api/v1/teams", it.url)
+            AccountHttpResponse(status, """{"teams":[]}""".toByteArray())
+        }
+        suspend fun ask(id: String?, at: Long, enabled: Boolean = true, saved: Boolean = false) {
+            if (!gate.begin(id, at, enabled)) return
+            val answer = gate.read("https://example.test", fetch) { reads++; "sample" }
+            if (answer ?: saved) opened++
+        }
+        assertTrue(YuyuBrand.HOSTED_TEAMS)
+        assertFalse(YuyuBrand.TEAM_INSTANCES)
+        ask(null, 0)
+        ask("a", 0, enabled = false)
+        assertEquals(0, reads)
+        ask("a", 1)
+        ask("a", 1_800_000)
+        assertEquals(1, reads)
+        assertEquals(1, requests)
+        assertEquals(0, opened)
+        status = 200
+        ask("a", 1_800_001)
+        status = 500
+        ask("a", 3_600_001, saved = true)
+        ask("b", 3_600_002)
+        status = 404
+        ask("a", 3_600_003, saved = true)
+        assertEquals(2, opened)
+        assertEquals(5, requests)
+    }
+}

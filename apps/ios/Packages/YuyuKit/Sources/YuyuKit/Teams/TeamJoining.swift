@@ -24,8 +24,13 @@ public struct TeamJoining: Equatable, Sendable {
     /// Whether one tap is enough for whoever sent the invite, on the computer they sent it from. Where neither of
     /// these holds, digits have to be compared.
     public var isByInvite: Bool
+    public var followsDecline: Bool
 
-    public init(id: String, fingerprint: String, expiresAt: Date?, isScannable: Bool, isByInvite: Bool) {
+    public init(
+      id: String, fingerprint: String, expiresAt: Date?, isScannable: Bool, isByInvite: Bool,
+      followsDecline: Bool = false
+    ) {
+      self.followsDecline = followsDecline
       (self.id, self.fingerprint, self.expiresAt) = (id, fingerprint, expiresAt)
       (self.isScannable, self.isByInvite) = (isScannable, isByInvite)
     }

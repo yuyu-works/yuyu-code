@@ -135,6 +135,7 @@ import com.anzhiyu.yuyucode.android.ui.session.sshAccessHeadline
 import com.anzhiyu.yuyucode.android.ui.session.sshExecHeadline
 import com.anzhiyu.yuyucode.android.ui.session.sshRolloutHeadline
 import com.anzhiyu.yuyucode.android.ui.settings.formatByteSize
+import com.anzhiyu.yuyucode.android.ui.workflow.paceName
 import com.anzhiyu.yuyucode.android.ui.workflow.startsText
 import com.anzhiyu.yuyucode.kit.model.AgentProviderRouting
 import com.anzhiyu.yuyucode.kit.model.BotChangeEntry
@@ -467,7 +468,16 @@ internal fun RequestDock(
                         }
                     }
 
-                    failure(current)?.let { HostBanner(text = it) }
+                    failure(current)?.let { message ->
+                        // The unweighted banner is measured before the request and its retry buttons.
+                        BoxWithConstraints {
+                            val errors = remember(current.answerKey, message) { ScrollState(0) }
+                            HostBanner(
+                                text = message,
+                                modifier = Modifier.heightIn(max = maxHeight * 0.3f).verticalScroll(errors),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -2506,11 +2516,13 @@ private fun WorkflowProposalRequestBody(
             )
             YuyuTag(text = YuyuStrings.tf("%lld steps", s.workflow.steps.size))
             if (!isSave) {
-                YuyuTag(
-                    text = s.pace.rawValue.replaceFirstChar { it.uppercase() },
-                    color = colors.info,
-                    background = colors.infoTint,
-                )
+                s.pace?.let { pace ->
+                    YuyuTag(
+                        text = paceName(pace),
+                        color = colors.info,
+                        background = colors.infoTint,
+                    )
+                }
             }
         }
         val descText = s.task.ifBlank { wfDesc }
@@ -4593,7 +4605,8 @@ internal fun BotDeliveryRequestBody(
     val colors = Palette.colors
     val entry = request.entry
     val delivery = entry.delivery
-    var confirmDiscard by remember(entry.id) { mutableStateOf(false) }
+    if (!delivery.waits) return
+    var confirmDiscard by remember(entry.id, delivery) { mutableStateOf(false) }
     if (confirmDiscard) {
         BotDiscardDialog(
             onDismiss = { confirmDiscard = false },
@@ -4663,22 +4676,25 @@ internal fun BotDeliveryRequestBody(
                 modifier = Modifier.weight(1f),
                 compact = compact,
             )
-            if (delivery.isUnfinished) {
+            val resume = delivery.isUnfinished
+            if (delivery.canPushPr) {
+                YuyuButton(
+                    text = YuyuStrings.t("Push PR"),
+                    onClick = { onAnswer("push_pr", emptyMap()) },
+                    style = if (resume) YuyuButtonStyle.Subtle else YuyuButtonStyle.Primary,
+                    modifier = if (resume) Modifier.weight(1f) else Modifier.mainAnswer().weight(1f),
+                    compact = compact,
+                )
+            }
+            if (resume) {
                 YuyuButton(
                     text = YuyuStrings.t("Continue"),
                     onClick = { onAnswer("continue", emptyMap()) },
                     style = YuyuButtonStyle.Primary,
-                    modifier = Modifier.weight(1.2f),
+                    modifier = Modifier.mainAnswer().weight(1.2f),
                     compact = compact,
                 )
             } else {
-                YuyuButton(
-                    text = YuyuStrings.t("Push PR"),
-                    onClick = { onAnswer("push_pr", emptyMap()) },
-                    style = YuyuButtonStyle.Primary,
-                    modifier = Modifier.mainAnswer().weight(1f),
-                    compact = compact,
-                )
                 YuyuButton(
                     text = YuyuStrings.t("Merge"),
                     onClick = { onAnswer("merge", emptyMap()) },

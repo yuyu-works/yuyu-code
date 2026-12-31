@@ -5,6 +5,7 @@
 // ever go to the configured own-relay origin.
 
 import type { BotWebhookRoute } from '@shared/bots'
+import { allowsOwnRelay } from '@shared/remote/own-relay'
 import { parseRelayInfo, relayInfoPath, WEBHOOKS_FEATURE } from '@shared/remote/relay'
 import type { HostWebhookRouteInfo } from '@shared/settings'
 import { readRelayInfo } from '../remote-host/relay-net'
@@ -41,6 +42,7 @@ export class OwnRelayCapabilities {
   constructor(
     private readonly fetchInfo: (url: string, pin?: string) => Promise<unknown> = readRelayInfo,
     private readonly now: () => number = () => Date.now(),
+    private readonly allowedRelayOrigins?: () => readonly string[] | undefined,
   ) {}
 
   private cacheKey(url: string, pin: string | null): string {
@@ -78,6 +80,7 @@ export class OwnRelayCapabilities {
 
   /** Ensures features for `(url, pin)` are fetched (reusing a 10-minute cache per relay). */
   async ensure(url: string, pin: string | null): Promise<string[] | null> {
+    if (this.allowedRelayOrigins && !allowsOwnRelay(this.allowedRelayOrigins(), url)) return null
     const origin = url.replace(/\/+$/, '')
     const key = this.cacheKey(origin, pin)
     const hit = this.cached.get(key)
@@ -154,6 +157,7 @@ export interface BotWebhookOwnRelayCandidate {
 }
 
 export interface ResolveBotWebhookRouteInput {
+  allowedRelayOrigins?: readonly string[]
   officialUrl?: string
   cloudEnabled: boolean
   signedIn: boolean
@@ -227,9 +231,13 @@ export function resolveBotWebhookRoute(
     }
   }
 
-  const scopedCandidates = input.webhookRelayId
-    ? activeCandidates.filter((entry) => entry.id === input.webhookRelayId)
+  // The list may have changed while waiting for the capability probes.
+  const permitted = input.allowedRelayOrigins
+    ? activeCandidates.filter(({ origin }) => allowsOwnRelay(input.allowedRelayOrigins, origin))
     : activeCandidates
+  const scopedCandidates = input.webhookRelayId
+    ? permitted.filter((entry) => entry.id === input.webhookRelayId)
+    : permitted
 
   if (scopedCandidates.length > 0) {
     const supported = scopedCandidates.find((entry) => entry.features?.includes(WEBHOOKS_FEATURE))

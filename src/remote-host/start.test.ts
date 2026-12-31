@@ -8,6 +8,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { RelayToken } from '../main/relay-token'
+import { RelayCredentials as ParentCredentials } from '../main/relay-credentials'
 import { blockFileWrites, clearBlockedFileWrites } from '../main/testing/block-write'
 import type { MainToRemoteHost, RemoteHostStatus, RemoteHostToMain } from '@shared/host-control'
 import type { ControlChannel } from '@shared/port-channel'
@@ -708,6 +710,61 @@ describe('startRemoteHost relay switch cold start and token transitions', () => 
     ])
   })
 
+  it('keeps the joined device and control during a recoverable access refusal', async () => {
+    const { harness } = await createHarness()
+    const parent = new ParentCredentials()
+    const next = Promise.withResolvers<void>()
+    const paused = Promise.withResolvers<void>()
+    let renewing = false
+    const tokens = new RelayToken({
+      current: async () => ({
+        token: renewing ? 'tok-4' : 'tok-1',
+        expiresAt: Date.now() + 3_600_000,
+      }),
+      exchange: async (_, _current, invalidate) => {
+        if (renewing) {
+          invalidate(true, 'tok-1')
+          await next.promise
+        }
+        return { token: renewing ? 'tok-3' : 'tok-2', expiresAt: Date.now() + 3_600_000 }
+      },
+      signedIn: () => 'acct-1',
+      needed: () => true,
+      send: (...args) => {
+        const message = parent.update(...args)
+        if (message) harness.send(message)
+        if (message?.suspended) paused.resolve()
+      },
+    })
+    cleanups.push(() => tokens.stop())
+    await tokens.ready()
+    const main = harness.relays.relay(MAIN)
+    await expect.poll(() => main.hosts.has(harness.relayId)).toBe(true)
+    const control = main.sockets[0]!
+    const device = harness.relays.openSocket(
+      `${MAIN.replace('https', 'wss')}/v1/hosts/${harness.relayId}/connect`,
+    )
+    device.addEventListener('open', () =>
+      device.send(JSON.stringify({ type: 'connect', protocol: 1, token: 'tok-1' })),
+    )
+    const accepted = () => main.sockets.find((s) => s.url.includes('/accept/'))
+    await expect.poll(() => accepted()?.readyState).toBe(1)
+    const closes = [vi.spyOn(control, 'close'), vi.spyOn(accepted()!, 'close')]
+    renewing = true
+    tokens.nodeTokensMissing()
+    await paused.promise
+    expect(parent.init().token).toBeNull()
+    expect(harness.latestStatus()?.communityRelays?.[0]?.connection.state).toBe('connected')
+    expect(device.readyState).toBe(1)
+    for (const close of closes) expect(close).not.toHaveBeenCalled()
+    next.resolve()
+    await tokens.ready()
+    await expect.poll(() => main.renewed).toContain('tok-3')
+    expect(device.readyState).toBe(1)
+    for (const close of closes) expect(close).not.toHaveBeenCalled()
+    device.close()
+  })
+
   it('waits for credentials on cold start and connects communitySwitch on the first token', async () => {
     const { harness } = await createHarness()
 
@@ -831,6 +888,47 @@ describe('startRemoteHost relay switch cold start and token transitions', () => 
     expect(harness.relays.relay(MAIN).sockets).toHaveLength(1)
   })
 
+  it('registers only permitted own relays and retires only the withdrawn registration', async () => {
+    const other = 'https://second.example.com:8443'
+    const owns = [OWN, other].map((url, i) => ({
+      id: `own-${i + 1}`,
+      url,
+      pin: null,
+      key: ACCESS_KEY,
+    }))
+    const { harness } = await createHarness({
+      setupRelays: (relays) => {
+        for (const { url } of owns) relays.relay(url).useAccessKey(ACCESS_KEY)
+      },
+      relayInit: { token: 'tok-1', own: owns[0]!, owns, allowedRelayOrigins: [other] },
+    })
+    const relay = (url: string) => harness.relays.relay(url)
+    const active = (url: string) => relay(url).hosts.has(harness.relayId)
+    const update = (allowedRelayOrigins?: string[]) =>
+      harness.send({
+        type: 'remote-host:relay',
+        enabled: true,
+        own: owns[0]!,
+        owns,
+        ...(allowedRelayOrigins ? { allowedRelayOrigins } : {}),
+      })
+    await expect.poll(() => active(other) && active(MAIN)).toBe(true)
+    expect(relay(OWN).sockets).toHaveLength(0)
+    expect(mockState.infoRequests.some((url) => url.startsWith(OWN))).toBe(false)
+    update([OWN, other])
+    await expect.poll(() => active(OWN)).toBe(true)
+    update([other])
+    await expect.poll(() => active(OWN)).toBe(false)
+    expect(active(other)).toBe(true)
+    expect(relay(other).sockets).toHaveLength(1)
+    update([])
+    await expect.poll(() => active(other)).toBe(false)
+    expect(active(MAIN)).toBe(true)
+    expect(relay(MAIN).sockets).toHaveLength(1)
+    update()
+    await expect.poll(() => active(OWN) && active(other)).toBe(true)
+  })
+
   it('keeps self-hosted own relays connected across cloud token transitions', async () => {
     const { harness } = await createHarness({
       setupRelays: (relays) => {
@@ -947,6 +1045,19 @@ describe('startRemoteHost relay switch cold start and token transitions', () => 
       .toBe(true)
     expect(harness.relays.relay(MAIN).hosts.has(harness.relayId)).toBe(false)
 
+    // The main grant lapsed, but a replacement for this node still belongs to the same pool.
+    const replacement = { ...nodeToken, token: nodeToken.token + '2' }
+    harness.relays.accounts.set(replacement.token, 'acct-1')
+    harness.send({
+      type: 'remote-host:token',
+      token: 'tok-1',
+      relay: null,
+      nodes: { 'off-1': replacement },
+    })
+    const official = harness.relays.relay(OFFICIAL_NODE)
+    await expect.poll(() => official.renewed).toEqual([replacement.token])
+    expect(official.sockets).toHaveLength(1)
+
     // Clearing token stops officialSwitch and clears reported status.
     harness.send({ type: 'remote-host:token', token: null, relay: null })
     await expect
@@ -1020,6 +1131,130 @@ describe('startRemoteHost relay switch cold start and token transitions', () => 
         { timeout: 10_000 },
       )
       .toBe(true)
+  })
+
+  it('keeps a node past renewal independently of the main relay and drops just its refused token', async () => {
+    vi.stubEnv(REGION_KEYS_ENV, `${vectors.regions.key.id}=${vectors.regions.key.publicKey}`)
+    mockState.signedList = signedRegionsList([
+      {
+        id: 'com-1',
+        url: COMMUNITY_NODE,
+        group: 'community',
+        name: 'Community 1',
+        country: 'US',
+        state: 'active',
+      },
+    ])
+    const expiresAt = Date.now() - 60_000
+    const relayToken = makeRelayToken(['community'])
+    const grant = { ...makeNodeToken('com-1'), expiresAt, validUntil: Date.now() + 60_000 }
+    const { harness } = await createHarness({
+      setupRelays: (relays) => {
+        relays.accounts.set(relayToken, 'acct-1')
+        relays.accounts.set(grant.token, 'acct-1')
+        relays.relay(MAIN).features = [HOSTS_FEATURE, REGIONS_FEATURE, RELAY_TOKENS_FEATURE]
+      },
+      relayInit: {
+        token: 'tok-1',
+        relayToken,
+        relayDeadline: { expiresAt, monotonicUntil: 0 },
+        accessRefused: true,
+        nodeTokens: { 'com-1': grant },
+      },
+    })
+    const main = harness.relays.relay(MAIN)
+    const node = harness.relays.relay(COMMUNITY_NODE)
+    const missing = () => harness.messages.find((m) => m.type === 'remote-host:node-tokens-missing')
+    await expect.poll(() => node.hosts.has(harness.relayId) || !!missing()).toBe(true)
+    expect(node.hosts.has(harness.relayId)).toBe(true)
+    expect(main.sockets.flatMap((s) => s.sent).join('')).not.toContain(relayToken)
+    expect(main.sockets.flatMap((s) => s.sent).join('')).not.toContain('tok-1')
+
+    const fresh = makeRelayToken(['community', 'official'])
+    harness.relays.accounts.set(fresh, 'acct-1')
+    harness.send({
+      type: 'remote-host:token',
+      token: 'tok-1',
+      relay: fresh,
+      nodes: { 'com-1': grant },
+    })
+    await expect.poll(() => main.hosts.has(harness.relayId)).toBe(true)
+    expect(node.sockets).toHaveLength(1)
+    node.drop(harness.relayId, RELAY_CLOSE.unauthorized)
+    await expect.poll(missing).toMatchObject({ refused: { id: 'com-1', token: grant.token } })
+    // A parent message already in flight cannot undo a refusal.
+    harness.send({
+      type: 'remote-host:token',
+      token: 'tok-1',
+      relay: fresh,
+      nodes: { 'com-1': grant, 'com-2': grant },
+    })
+    harness.send({ type: 'remote-host:relay-retry' })
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(node.sockets).toHaveLength(1)
+    expect(main.hosts.has(harness.relayId)).toBe(true)
+
+    const replacement = { ...grant, token: grant.token + '2' }
+    harness.relays.accounts.set(replacement.token, 'acct-1')
+    harness.send({
+      type: 'remote-host:token',
+      token: 'tok-1',
+      relay: fresh,
+      nodes: { 'com-1': replacement },
+    })
+    await expect.poll(() => node.sockets.length).toBe(2)
+    await expect.poll(() => node.sockets[1]?.sent.join('')).toContain(replacement.token)
+  })
+
+  it('renews the main socket in place and ignores a refused token replayed over IPC', async () => {
+    const { harness } = await createHarness()
+    const main = harness.relays.relay(MAIN)
+    const expiresAt = Date.now() - 60_000
+    const relayDeadline = {
+      expiresAt,
+      validUntil: expiresAt + 3_600_000,
+      monotonicUntil: Number(process.hrtime.bigint()) / 1e6 - 60_000,
+    }
+    const handOff = (relay: string) =>
+      harness.send({ type: 'remote-host:token', token: 'tok-1', relay, relayDeadline })
+    handOff('tok-2')
+    await expect.poll(() => main.hosts.has(harness.relayId)).toBe(true)
+    expect(main.sockets[0]?.sent.join('')).toContain('tok-2')
+    handOff('tok-3')
+    await expect.poll(() => main.renewed).toEqual(['tok-3'])
+    expect(main.sockets).toHaveLength(1)
+    main.drop(harness.relayId, RELAY_CLOSE.unauthorized)
+    await expect
+      .poll(() => harness.messages.find((m) => m.type === 'remote-host:relay-unauthorized'))
+      .toMatchObject({ token: 'tok-3' })
+    handOff('tok-3')
+    harness.send({ type: 'remote-host:relay-retry' })
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    handOff('tok-4')
+    const retries = () =>
+      main.sockets
+        .slice(1)
+        .flatMap((s) => s.sent)
+        .join('')
+    await expect.poll(retries).toContain('tok-4')
+    expect(retries()).not.toContain('tok-3')
+  })
+
+  it('forgets the previous login in the worker even before the next token message', async () => {
+    const { harness, initMessage } = await createHarness({
+      deferInit: true,
+      relayInit: { token: 'tok-1', relayToken: 'tok-2' },
+    })
+    harness.send({ ...initMessage, account: 'one' })
+    await harness.waitForReady()
+    const main = harness.relays.relay(MAIN)
+    await expect.poll(() => main.hosts.has(harness.relayId)).toBe(true)
+    harness.send({ type: 'remote-host:account', account: 'two' })
+    await expect.poll(() => main.hosts.has(harness.relayId)).toBe(false)
+    harness.send({ type: 'remote-host:token', token: 'tok-3', relay: 'tok-4' })
+    await expect.poll(() => main.hosts.has(harness.relayId)).toBe(true)
+    harness.send({ type: 'remote-host:account', account: null })
+    await expect.poll(() => main.hosts.has(harness.relayId)).toBe(false)
   })
 
   it('gives a sponsor node its own token and nothing else, and leaves it at once on request', async () => {

@@ -45,8 +45,13 @@ export function teamLeaveUnconfirmed(language: string): string {
       'Check your membership with a project lead.';
 }
 
-function why(problem: TeamObstacle, zh: boolean, team: boolean): string {
+function why(problem: TeamObstacle, zh: boolean, team: boolean, hosted: boolean): string {
   switch (problem.reason) {
+    case 'leave-unsupported':
+      if (hosted) return zh ? '暂时无法在手机上退出团队。请在电脑上退出。' : 'You can’t leave from this phone yet. Leave from a computer.';
+      return zh ? '这台服务器还不支持在手机上退出团队。请在电脑上退出，或请管理员更新服务器。' :
+        'This server doesn’t support leaving a team from your phone yet. ' +
+        'Leave from your computer, or ask an admin to update the server.';
     case 'team-owner':
       return zh ? '你是团队所有者。请先把团队转让给另一位成员，或解散团队。' :
         'You own this team. Transfer ownership to another member or dissolve the team first.';
@@ -87,13 +92,13 @@ function why(problem: TeamObstacle, zh: boolean, team: boolean): string {
 }
 
 export function teamLeaveText(
-  open: OpenTeam, projectId: string | null, step: TeamLeaveStep, language: string
+  open: OpenTeam, projectId: string | null, step: TeamLeaveStep, language: string, hosted: boolean = false
 ): TeamLeaveText {
   const zh = language.toLowerCase().startsWith('zh');
   const action = teamLeaveAction(projectId !== null, language);
   const cancel = zh ? '取消' : 'Cancel';
   if (step.problem !== null) {
-    return { title: action, message: why(step.problem, zh, projectId === null), action: '', cancel: zh ? '返回' : 'Back' };
+    return { title: action, message: why(step.problem, zh, projectId === null, hosted), action: '', cancel: zh ? '返回' : 'Back' };
   }
   if (step.stage === 'waiting') {
     const message = zh ? '请求较多，约一分钟后继续核对成员。' :
@@ -138,8 +143,13 @@ export function teamLeaveText(
         `Projects you’ll leave (${step.preview.projects.length}). Member counts include you.`);
     }
     if (empty.length > 0) {
-      lines.push(zh ? '以下项目将没有成员，之后只能用项目恢复码或公司的恢复密钥重新打开。' :
-        'These projects will have no members. Only a project recovery code or company recovery key can reopen them.');
+      if (hosted) {
+        lines.push(zh ? '以下项目将没有成员，之后只能用项目恢复码重新打开。' :
+          'These projects will have no members. Only a project recovery code can reopen them.');
+      } else {
+        lines.push(zh ? '以下项目将没有成员，之后只能用项目恢复码或公司的恢复密钥重新打开。' :
+          'These projects will have no members. Only a project recovery code or company recovery key can reopen them.');
+      }
       lines.push(empty.join('\n'));
     }
     if (others.length > 0) {

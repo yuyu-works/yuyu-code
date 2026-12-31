@@ -132,6 +132,26 @@ describe('messages over a connection that loses answers', () => {
     vi.unstubAllGlobals()
   })
 
+  it('shares repeated file sends only for the same method', async () => {
+    await open()
+    const { sendMessage } = await import('./sent-messages')
+    hostMock.mockClear()
+    hostMock.mockResolvedValueOnce({ itemId: 'one' }).mockResolvedValueOnce({ itemId: 'two' })
+    const params = {
+      place: 'preview-chat' as const,
+      sessionId: SESSION,
+      content: text('same'),
+      optimistic: false,
+    }
+    const replies = await Promise.all([
+      sendMessage(params),
+      sendMessage({ ...params, method: 'queue-file' }),
+      sendMessage({ ...params, method: 'queue-current' }),
+    ])
+    expect(replies.map((reply) => reply.itemId)).toEqual(['one', 'one', 'two'])
+    expect(hostMock).toHaveBeenCalledTimes(2)
+  })
+
   it('keeps a file note pending until its request receipt arrives', async () => {
     const session = await open()
     const { sendFileSelectionNote } = await import('../features/files/file-note-send')
@@ -650,6 +670,19 @@ describe('messages over a connection that loses answers', () => {
     await vi.advanceTimersByTimeAsync(2_000)
     expect(first.arrived).not.toHaveBeenCalled()
     expect(next.arrived).toHaveBeenCalledTimes(1)
+  })
+
+  it('notifies both original and retried onArrived callbacks when a retry also times out', async () => {
+    const session = await open()
+    const first = session.send(text('same'), false)
+    await first.fail()
+    const retry = session.send(text('same'), false)
+    expect(retry.requestId).toBe(first.requestId)
+    await retry.fail()
+    hostAtMock.mockResolvedValue({ sent: true })
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(first.arrived).toHaveBeenCalledTimes(1)
+    expect(retry.arrived).toHaveBeenCalledTimes(1)
   })
 
   it('puts back a message the host refused without checking for a receipt', async () => {

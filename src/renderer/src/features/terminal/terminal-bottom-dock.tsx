@@ -60,6 +60,7 @@ import { moveTerminalPlacement } from '@renderer/features/shell/open-surfaces'
 import { hostNoticeRoom } from '@renderer/features/shell/host-notice'
 import { PaneIcon, PaneSpinner, PanelButton } from '@renderer/features/shell/panel-button'
 import { SHEET, SHEET_BELOW } from '@renderer/features/shell/sheet'
+import { toast } from '@renderer/components/ui/toast'
 import { host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { formatShortcut } from '@renderer/lib/platform'
@@ -764,6 +765,8 @@ function BottomTerminalTab({
         data-control={item.control ?? undefined}
         data-dragging={isDragging || undefined}
         data-editing={editing || undefined}
+        data-closable={!editing && !readOnly && !themed ? '' : undefined}
+        data-has-dot={item.dot ? '' : undefined}
       >
         {themed ? (
           <ThemedControl
@@ -869,7 +872,9 @@ function BottomTerminalTab({
                 onClick={() => {
                   const sessionId = item.terminal.sessionId ?? panelSession(panel)
                   if (!sessionId) return
-                  void host('terminals.revokeAccess', { sessionId, terminalId: item.id })
+                  void host('terminals.revokeAccess', { sessionId, terminalId: item.id }).catch(
+                    () => toast(t('terminal:tab.revokeFailed'), undefined, { tone: 'warning' }),
+                  )
                 }}
               >
                 <PaneIcon icon={UnavailableIcon} size={16} />

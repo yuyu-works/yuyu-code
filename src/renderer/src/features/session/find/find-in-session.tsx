@@ -26,6 +26,7 @@ import { usePaneFocused } from '@renderer/features/split/pane-context'
 import { errorCode, errorMessage, host } from '@renderer/lib/host'
 import { clearFindReveal, revealFindEntry, showFind, useFindStore } from '@renderer/stores/find'
 import { useThreadsStore } from '@renderer/stores/threads'
+import { useHistoryHold } from '../live-history-guard'
 import { useJumpToMessage } from '../outline/use-jump'
 import type { ThreadJumps } from '../thread'
 import { drawsDiff, watchDiffs } from './find-diffs'
@@ -116,6 +117,7 @@ export function FindInSession({
   const focused = usePaneFocused()
   const { jumpTo } = useJumpToMessage(sessionId, viewport, content, jumps)
   const [open, setOpen] = useState(false)
+  useHistoryHold(sessionId, open)
   const [query, setQuery] = useState('')
   const [found, setFound] = useState<Found | null>(null)
   const [status, setStatus] = useState<Status>('idle')

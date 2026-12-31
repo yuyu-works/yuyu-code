@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ANTIGRAVITY_FULL_ACCESS } from './agents'
+import { ANTIGRAVITY_FULL_ACCESS, HARNESS_IDS, harnessOf } from './agents'
 import { botOpeningPrompt } from './bot-prompts'
 import {
   BOT_AVATAR_OUTFITS,
@@ -43,7 +43,9 @@ import {
 } from './bots'
 import { sortBotsByPriority, sortedBotsForHost, visibleBotsForHost } from './bot-sidebar-dedupe'
 import { outlineMessage } from './outline'
-import type { AgentId } from './thread'
+import { RANKED_HARNESSES } from './permission-modes'
+import { askingModeForScope } from './routines'
+import type { AgentId, HarnessId } from './thread'
 import botEmptyModeSamples from './yuyu/bot-empty-modes.json'
 
 const CLAUDE_CHOICES = [
@@ -567,6 +569,24 @@ describe('resolveBotEmptyPermissionMode', () => {
       expect(actual, row.name).toBe(row.expected)
     }
   })
+
+  it('covers every ranked harness and askingModeForScope harness in bot-empty-modes.json', () => {
+    const covered = new Set(
+      botEmptyModeSamples.cases.map((row) => harnessOf(row.agentId as AgentId)),
+    )
+    const required = new Set<HarnessId>(RANKED_HARNESSES)
+    for (const harness of HARNESS_IDS) {
+      if (
+        askingModeForScope(harness, 'read') !== null ||
+        askingModeForScope(harness, 'edit') !== null ||
+        askingModeForScope(harness, 'commands') !== null
+      ) {
+        required.add(harness)
+      }
+    }
+    const missing = [...required].filter((harness) => !covered.has(harness))
+    expect(missing, `Missing bot-empty-modes.json samples for: ${missing.join(', ')}`).toEqual([])
+  })
 })
 
 describe('canDeleteBotRequest and canUserDeleteBotWorkSession (#4936)', () => {
@@ -578,6 +598,7 @@ describe('canDeleteBotRequest and canUserDeleteBotWorkSession (#4936)', () => {
       'waiting_host',
       'running',
       'waiting_user',
+      'paused',
       'approval_timeout',
     ]
 

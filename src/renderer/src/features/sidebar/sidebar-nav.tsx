@@ -1,3 +1,4 @@
+import { useHostedTeams } from '@renderer/stores/hosted-teams'
 import {
   cloneElement,
   useMemo,
@@ -7,6 +8,7 @@ import {
 } from 'react'
 import type { IconSvgElement } from '@hugeicons/react'
 import {
+  CpuIcon,
   MoreHorizontalIcon,
   PencilEdit02Icon,
   SecurityCheckIcon,
@@ -23,7 +25,8 @@ import { newSession, resolveCurrentNewSessionDraft } from '@renderer/app/actions
 import { Icon, type AppShellProps, type ShellNavItem } from '@renderer/components/affect/app-shell'
 import { useLocalMarketplaceSummary } from '@renderer/features/marketplace/hooks'
 import { usePluginSidebarEntries } from '@renderer/features/plugin-pages/use-plugin-sidebar-entries'
-import { useOverviewBadge } from '@renderer/features/overview/use-overview'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { useOverviewUiStore } from '@renderer/features/overview/overview-store'
 import { useRemoteDesktopAvailability } from '@renderer/features/remote-desktop/remote-desktop-availability'
 import {
   runningRoutinesCount,
@@ -44,6 +47,7 @@ import {
   openMarketplace,
   openTeamDevices,
   openTeamMembers,
+  openTeamModels,
   openTeamResources,
   openTeamTasks,
   useViewStore,
@@ -85,6 +89,7 @@ export interface SidebarNavModel {
   /** Read with `useHasSessionDraft` by the row that marks it, so a draft renders that row alone. */
   newSessionDraftKey: string
   overviewWaiting: number
+  overviewUnread: number
   routineSignal: ReturnType<typeof strongestSignal>
   routineRunningCount: number
   routines: { end: ReactNode; name: string | undefined }
@@ -92,6 +97,12 @@ export interface SidebarNavModel {
   remoteDesktop: ReturnType<typeof useRemoteDesktopAvailability>
   openPage: (page: SidebarPageEntry) => void
 }
+
+export const OverviewBadgeSource = lazyPart(() =>
+  import('@renderer/features/overview/overview-model').then((m) => ({
+    default: m.OverviewBadgeSource,
+  })),
+)
 
 /**
  * Shared navigation state and live signals used by both the Classic sidebar list and the Activity
@@ -102,7 +113,7 @@ export function useSidebarNavModel(): SidebarNavModel {
   const labels = { newSession: t('nav.newSession'), more: t('nav.more') }
   const pages = useSidebarPages()
   const routines = useRoutinesRow()
-  const overviewBadge = useOverviewBadge()
+  const overviewBadge = useOverviewUiStore((s) => s.navBadge)
   const remoteDesktop = useRemoteDesktopAvailability()
   const marketplaceSummary = useLocalMarketplaceSummary()
   const marketplaceSignal = deriveSidebarMarketplaceSignal(marketplaceSummary)
@@ -164,6 +175,7 @@ export function useSidebarNavModel(): SidebarNavModel {
     moreActive,
     newSessionDraftKey,
     overviewWaiting: overviewBadge.waiting,
+    overviewUnread: overviewBadge.unread,
     routineSignal: routines.signal,
     routineRunningCount: routines.runningCount,
     routines: { end: routines.end, name: routines.name },
@@ -185,6 +197,7 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
   const { t } = useTranslation('sidebar')
   const { t: tw } = useTeamWorkspaceText()
   const activeTeam = useActiveTeamDetail()
+  const hostedTeams = useHostedTeams()
   const tasksNav = useTasksNav(activeTeam)
   const mainKind = useViewStore((s) =>
     s.settings.open ? null : shownMain(s.main, activeTeam).kind,
@@ -198,6 +211,7 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
     moreActive,
     newSessionDraftKey,
     overviewWaiting,
+    overviewUnread,
     routines,
     marketplaceSignal,
     remoteDesktop,
@@ -243,11 +257,16 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
   }
   const ends: Record<OwnSidebarPage, PageEnd> = {
     overview: {
-      end: overviewWaiting > 0 ? <OverviewBadge waiting={overviewWaiting} /> : undefined,
+      end:
+        overviewWaiting > 0 || overviewUnread > 0 ? (
+          <OverviewBadge waiting={overviewWaiting} unread={overviewUnread} />
+        ) : undefined,
       detail:
         overviewWaiting > 0
           ? t('activityBar.signals.overviewWaiting', { count: overviewWaiting })
-          : undefined,
+          : overviewUnread > 0
+            ? t('activityBar.signals.overviewUnread', { count: overviewUnread })
+            : undefined,
     },
     artifacts: {},
     routines: { end: routines.end, ariaLabel: routines.name, detail: routines.name },
@@ -320,16 +339,21 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
       ),
     },
     ...visiblePages.map((page) => {
-      const { key: id, label, icon } = page
+      const { key: id, icon } = page
+      const label = page.title ?? page.label
       const { end, ariaLabel, detail } = endOf(page)
       return {
         id,
         label,
         icon,
         end,
-        ariaLabel,
+        ariaLabel: ariaLabel ?? page.title,
         wrap: (row: ReactElement) => (
-          <NavMenu row={draw(row, { id, label, icon }, end, detail)} page={page} />
+          <NavMenu
+            row={draw(row, { id, label, icon }, end, detail)}
+            page={page}
+            tooltip={page.hostLabel ? label : undefined}
+          />
         ),
       }
     }),
@@ -362,10 +386,12 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
         ]
       : []),
   ]
-  if (TEAM_INSTANCES && activeTeam) {
+  if ((TEAM_INSTANCES || hostedTeams !== undefined) && activeTeam) {
     const teamId = activeTeam.summary.teamId
     const membersLabel = tw('teamWorkspace.nav.members')
     const resourcesLabel = tw('teamWorkspace.nav.resources')
+    const modelsLabel =
+      tasksNav && window.kettu?.teamTasks ? tw('teamWorkspace.models.title') : null
     const devicesLabel = tw('teamWorkspace.nav.devices')
     const pendingApprovals = activeTeam.summary.pendingApprovalsCount
     const deviceAttention = teamDevicesAttentionCount(activeTeam)
@@ -381,6 +407,7 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
               end: pendingApprovals > 0 ? <OverviewBadge waiting={pendingApprovals} /> : undefined,
             },
             { label: resourcesLabel, icon: StackStarIcon },
+            ...(modelsLabel ? [{ label: modelsLabel, icon: CpuIcon }] : []),
           ]),
       {
         label: devicesLabel,
@@ -393,11 +420,13 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
         ? membersLabel
         : mainKind === 'team-resources'
           ? resourcesLabel
-          : mainKind === 'team-devices'
-            ? devicesLabel
-            : mainKind === 'team-tasks'
-              ? tasksNav?.label
-              : undefined
+          : mainKind === 'team-models'
+            ? (modelsLabel ?? undefined)
+            : mainKind === 'team-devices'
+              ? devicesLabel
+              : mainKind === 'team-tasks'
+                ? tasksNav?.label
+                : undefined
     return {
       nav: teamNav,
       active: teamActive,
@@ -405,6 +434,7 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
         if (label === tasksNav?.label) return openTeamTasks(teamId)
         if (label === membersLabel) return openTeamMembers(teamId)
         if (label === resourcesLabel) return openTeamResources(teamId)
+        if (label === modelsLabel) return openTeamModels(teamId)
         if (label === devicesLabel) return openTeamDevices(teamId)
       },
     }

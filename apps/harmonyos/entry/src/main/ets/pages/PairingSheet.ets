@@ -2,6 +2,7 @@
 // account quick-connect, 6-digit verification code comparison (g13-system/confirm.html),
 // structured failure guidance (g13-system/failed.html), and responsive foldable/tablet sizing.
 
+import { scannedTeamInvite } from '../state/TeamState';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { COMPACT_SPLIT_MIN_VP } from '@yuyu/kit';
 import { WINDOW_WIDTH_KEY } from '../entryability/EntryAbility';
@@ -20,6 +21,7 @@ import {
   pairFailGenericTagText, pairingText,
 } from '../yuyu/YuyuPairingText';
 import { YuyuButton } from '../components/YuyuControls';
+import { yuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { OwnRelayDiscoveryCard } from '../components/OwnRelayDiscoveryCard';
 import { TurnDots } from '../components/TurnDots';
@@ -94,6 +96,10 @@ export struct PairingSheet {
       const outcome = await scanPairingQrDetailed(this.getUIContext().getHostContext());
       if (this.store.pairing !== sheet || accountSession.sessionGeneration !== session ||
         securityLock.isLocked || this.inputRevision !== revision) return;
+      if (outcome.status === 'invalid_payload' && scannedTeamInvite(outcome.rawValue)) {
+        this.store.closePairingSheet();
+        return;
+      }
       if (outcome.status === 'ok') {
         this.changeInput(outcome.rawValue);
         await this.submitInput();
@@ -154,6 +160,9 @@ export struct PairingSheet {
 
   /** Localized failure reason for discovery or link pairing errors. */
   private failureText(): string {
+    if (this.store.pairing.failure === 'company_relay' || this.store.pairing.errorMessage === 'company_relay') {
+      return yuyuInstanceCopy(this.strings.language).ownRelayDenied;
+    }
     if (this.store.pairing.failure === 'device_limit') {
       return this.st().onbDeviceLimitLead;
     }
@@ -443,6 +452,7 @@ export struct PairingSheet {
       case 'saving': return text.saving;
       case 'added': return text.added;
       case 'failed':
+        if (member.failure === 'company_relay') return yuyuInstanceCopy(this.strings.language).ownRelayDenied;
         if (member.failure === 'unconfirmed') return text.uncertain;
         if (member.failure === 'storage') return damagedPairingsStrings(this.strings.language).notStored;
         return member.failure === 'rejected' ? text.declined : text.interrupted;
@@ -549,6 +559,9 @@ export struct PairingSheet {
         .height(34)
         .borderRadius(17)
         .backgroundColor(this.palette.subtle)
+        .responseRegion({ x: -7, y: -7, width: 48, height: 48 })
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
+        .accessibilityText(this.strings.nsClose)
         .onClick((): void => {
           this.store.closePairingSheet();
         });

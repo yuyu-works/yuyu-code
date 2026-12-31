@@ -13,6 +13,7 @@ enum VoiceInputIssue: Equatable {
   case volcengineNotConfigured
   case volcengine(VolcengineAsrError)
   case sampleModeBlocked
+  case cloudVoiceBlocked
   case audioSessionFailed(String)
 
   /// Whether the UI should offer a one-tap "Use system recognition this time" fallback.
@@ -69,8 +70,12 @@ enum VoiceActiveBackend: Equatable {
 final class VoiceInputController {
   private(set) var phase: VoiceInputPhase = .idle
   private(set) var backend: VoiceActiveBackend = .onDeviceSystem
+  @ObservationIgnored private var pausedTranscript = PausedVoiceTranscript()
   private(set) var transcript = "" {
-    didSet { recording?.recognized(transcript) }
+    didSet {
+      pausedTranscript.observe(transcript)
+      recording?.recognized(transcript)
+    }
   }
   private(set) var elapsedSeconds = 0
   private(set) var levels: [CGFloat] = Array(repeating: 0.12, count: VoiceInputController.barCount)
@@ -79,6 +84,7 @@ final class VoiceInputController {
     let locale: Locale
     let generation: Int
     let owner: PairingAccount
+    let draft: DraftStore.VoiceDraft?
     let recording: VoiceDraftRecording?
 
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.generation == rhs.generation }
@@ -90,8 +96,10 @@ final class VoiceInputController {
 
   @ObservationIgnored var onAutoFinish: (@MainActor (String) -> Void)?
   @ObservationIgnored var isCoveredByModal: (() -> Bool)?
-  @ObservationIgnored weak var account: AccountModel?
+  @ObservationIgnored private weak var app: AppModel?
+  @ObservationIgnored private weak var account: AccountModel?
   @ObservationIgnored private var owner: PairingAccount?
+  @ObservationIgnored private var draft: DraftStore.VoiceDraft?
   @ObservationIgnored private(set) var recording: VoiceDraftRecording?
   private let accountObserver = UUID()
   @ObservationIgnored private var generation = 0
@@ -108,14 +116,45 @@ final class VoiceInputController {
   @ObservationIgnored private var cancelRecognition: (@MainActor () -> Void)?
   @ObservationIgnored private var observers: [NSObjectProtocol] = []
 
+  // A supplied New session prompt may have no safe draft slot. A desktop preview doesn't use one.
+  private let requiresDraft: Bool
+
+  init(requiresDraft: Bool = false) {
+    self.requiresDraft = requiresDraft
+  }
+
   isolated deinit {
-    cancel()
+    leavePage()
+  }
+
+  private var canContinue: Bool {
+    guard let owner, account === app?.account, owner === account?.pairingAccount else { return false }
+    return backend == .onDeviceSystem ? owner.isCurrent : owner.allowsCloudVoice
+  }
+
+  func bind(to app: AppModel) {
+    if phase.isActive && !canContinue { interrupt() }
+    if let pendingAppleServerConsent, pendingAppleServerConsent.owner !== app.account.pairingAccount {
+      dismissAppleServerConsent()
+    }
+    self.app = app
+    account = app.account
+  }
+
+  private func observe(_ owner: PairingAccount, cloudVoice: Bool, id: Int) -> Bool {
+    owner.observeEnd(accountObserver, cloudVoice: cloudVoice) { [weak self] in
+      Task { @MainActor [weak self] in
+        guard let self, self.generation == id else { return }
+        self.interrupt()
+      }
+    }
   }
 
   func start(
     appLanguage: AppLanguage,
     engineOverride: VoiceInputEngine? = nil,
     isSample: Bool = false,
+    draft: DraftStore.VoiceDraft? = nil,
     recording: VoiceDraftRecording? = nil
   ) {
     guard !phase.isActive, recording?.isCurrent != false else { return }
@@ -126,17 +165,14 @@ final class VoiceInputController {
     }
     generation += 1
     let id = generation
-    guard let owner = account?.pairingAccount,
-      owner.observeEnd(
-        accountObserver,
-        { [weak self] in
-          Task { @MainActor [weak self] in
-            guard let self, self.generation == id else { return }
-            self.cancel()
-          }
-        })
+    guard let app, account === app.account, let owner = account?.pairingAccount, owner.isCurrent,
+      draft?.belongs(to: owner) != false
     else { return cancel() }
+    if engine == .volcengine && !owner.allowsCloudVoice { return fail(.cloudVoiceBlocked) }
+    guard observe(owner, cloudVoice: engine == .volcengine, id: id) else { return cancel() }
     self.owner = owner
+    self.draft = draft
+    if app.teamInstancesEnabled { app.voiceInputs.add(self) }
     self.recording = recording
     pendingLanguage = appLanguage
     pendingAppleServerConsent = nil
@@ -157,8 +193,9 @@ final class VoiceInputController {
     guard request.generation == generation, request.owner === account?.pairingAccount, request.owner.isCurrent,
       request.recording?.isCurrent != false
     else { return }
+    guard request.owner.allowsCloudVoice else { return fail(.cloudVoiceBlocked) }
     VoiceInputPreferences.grantAppleServerConsent(for: request.locale.identifier)
-    start(appLanguage: pendingLanguage, engineOverride: .system, recording: request.recording)
+    start(appLanguage: pendingLanguage, engineOverride: .system, draft: request.draft, recording: request.recording)
   }
 
   func dismissAppleServerConsent() {
@@ -178,9 +215,14 @@ final class VoiceInputController {
   }
 
   /// Only the first caller can consume the final text. A cancelled attempt never returns a draft.
-  func finish(using action: (@MainActor (String) -> Void)? = nil) async -> String {
+  func finish(keepingPartial: Bool = false, using action: (@MainActor (String) -> Void)? = nil) async -> String {
     guard phase == .recording, let finishRecognition else { return "" }
+    guard canContinue else {
+      interrupt()
+      return ""
+    }
     let id = generation
+    if keepingPartial { pausedTranscript.begin(transcript) }
     phase = .finalizing
     stopCapture()
     timer = Task { [weak self] in
@@ -191,8 +233,8 @@ final class VoiceInputController {
     do {
       let result = try await finishRecognition()
       guard generation == id else { return "" }
-      if owner?.isCurrent != true {
-        cancel()
+      guard canContinue else {
+        interrupt()
         return ""
       }
       if isCoveredByModal?() == true {
@@ -205,10 +247,14 @@ final class VoiceInputController {
       timer = nil
       self.finishRecognition = nil
       cancelRecognition = nil
-      transcript = result.trimmingCharacters(in: .whitespacesAndNewlines)
+      let final = result.trimmingCharacters(in: .whitespacesAndNewlines)
+      let preview = pausedTranscript.take()
+      transcript = final.isEmpty ? (preview ?? "") : final
       phase = .idle
       if let recording {
         self.recording = nil
+        // The account-bound pause handler owns this result, including any fallback to the live editor.
+        if keepingPartial && !transcript.isEmpty { return transcript }
         recording.finish(transcript, using: action)
         return ""
       }
@@ -222,12 +268,79 @@ final class VoiceInputController {
   // Keep watching through finalization, even after the microphone stops.
   private func stopObservingAccount() {
     owner?.removeObserver(accountObserver)
+    app?.voiceInputs.remove(self)
     owner = nil
+    draft = nil
+  }
+
+  func interrupt(switching: Bool = false, discarding: Bool = false) {
+    let words = pausedTranscript.take() ?? transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+    let destination = draft
+    let interrupted = phase.isActive && !words.isEmpty
+    let speaker = interrupted && !switching && canContinue ? owner : nil
+    // Stop the recognizer without cancelling the original editor's one use of these words.
+    let attempt = speaker == nil ? nil : recording
+    if attempt != nil { recording = nil }
+    cancel()
+    guard interrupted, let app,
+      attempt != nil || destination != nil || app.teamInstancesEnabled || (requiresDraft && !app.isSample)
+    else { return }
+    keepInterrupted(
+      words, in: discarding ? nil : destination, switching: switching, attempt: attempt, speaker: speaker)
+  }
+
+  private func keepInterrupted(
+    _ words: String, in destination: DraftStore.VoiceDraft?, switching: Bool, attempt: VoiceDraftRecording?,
+    speaker: PairingAccount?
+  ) {
+    guard let app else { return }
+    func sameSpeaker(_ app: AppModel) -> Bool {
+      !switching && speaker === app.account.pairingAccount && app.account.pairingAccount.isCurrent
+    }
+    let editing = sameSpeaker(app) && onAutoFinish != nil && attempt?.isCurrent == true
+    let receipt = destination?.keep(words, editing: editing)
+    let displayed =
+      receipt != nil && editing && sameSpeaker(app) && destination?.belongs(to: app.account.pairingAccount) == true
+    if displayed {
+      // The editor already has the words even if the file write later fails. Never insert them twice.
+      attempt?.cancel()
+      onAutoFinish?(words)
+    }
+
+    let insert = editing ? onAutoFinish : nil
+    func resolve(_ app: AppModel, saved: Bool) {
+      if displayed && sameSpeaker(app) { return }
+      let route = VoiceInterruptionRoute.choose(
+        hasDraft: destination != nil, saved: saved, sameSpeaker: sameSpeaker(app) && attempt != nil,
+        editorIsCurrent: insert != nil && attempt?.isCurrent == true)
+      route.deliver(words, to: attempt, onAutoFinish: insert)
+      if route == .notKept {
+        Self.reportInterruptedText(in: app)
+      } else if route == .originalDraft {
+        if !switching && !editing { app.interruptedVoiceRevision += 1 }
+      }
+    }
+
+    guard let receipt else { return resolve(app, saved: false) }
+    Task { [weak app] in
+      let saved = await receipt.value
+      // A different account may have opened the same editor while the disk was busy.
+      if let app { resolve(app, saved: saved) }
+    }
+  }
+
+  static func reportInterruptedText(in app: AppModel) {
+    app.toast = Toast(
+      message: String(localized: "Voice input was interrupted, and the recognized text wasn’t kept."),
+      action: String(localized: "Close")
+    ) {}
   }
 
   /// Return the partial text before the editor changes, even during finalization.
   func leavePage() {
     guard phase != .idle || pendingAppleServerConsent != nil else { return }
+    // The account observer may still be queued when the outgoing editor disappears.
+    if phase.isActive && !canContinue { return interrupt() }
     let attempt = recording
     let words = transcript
     let canKeep = phase.isActive && owner?.isCurrent == true
@@ -242,6 +355,7 @@ final class VoiceInputController {
 
   func cancel() {
     generation += 1
+    pausedTranscript.cancel()
     recording?.cancel()
     recording = nil
     stopObservingAccount()
@@ -272,7 +386,7 @@ final class VoiceInputController {
   }
 
   private func failRecognition(_ error: Error) {
-    guard owner?.isCurrent == true else { return cancel() }
+    guard canContinue else { return interrupt() }
     if backend == .volcengine {
       let failure = error as? VolcengineAsrError ?? VolcengineAsrError(kind: .network, message: "Voice stream failed")
       fail(.volcengine(failure))
@@ -282,20 +396,44 @@ final class VoiceInputController {
   }
 
   private func fail(_ issue: VoiceInputIssue) {
-    // Network, timeout and system errors all retire the attempt without invoking Send.
-    leavePage()
+    // System, analyzer and streaming failures may all beat the pending finish callback.
+    let partial = pausedTranscript.take()
+    if let partial { transcript = partial }
+    if partial != nil
+      || (phase == .finalizing && recording != nil
+        && !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    {
+      // Interruption clears the owner, so check the speaker before returning the words.
+      let showError = canContinue
+      interrupt()
+      if showError { phase = .error(issue) }
+      return
+    }
+    // Keep words from an active editor, but clear preparation and consent state on early failures.
+    if phase.isActive { leavePage() } else { cancel() }
     phase = .error(issue)
   }
 
-  private func autoFinish(id: Int) async {
+  private func autoFinish(id: Int, pausing: Bool = false) async {
     guard id == generation else { return }
     if phase == .preparing {
       cancel()
       return
     }
     guard phase == .recording else { return }
-    let text = await finish(using: onAutoFinish)
-    if !text.isEmpty { onAutoFinish?(text) }
+    // The app can go to the background before it learns that the speaker has changed.
+    let speaker = owner
+    let destination = pausing ? draft : nil
+    let attempt = recording
+    // Preserve the speaker even when a separate prompt or a pending first send has no draft slot.
+    let keep = destination != nil || (pausing && requiresDraft && app?.isSample == false)
+    let text = await finish(keepingPartial: keep, using: onAutoFinish)
+    guard !text.isEmpty else { return }
+    if keep {
+      keepInterrupted(text, in: destination, switching: false, attempt: attempt, speaker: speaker)
+    } else {
+      onAutoFinish?(text)
+    }
   }
 
   #if DEBUG
@@ -335,7 +473,7 @@ final class VoiceInputController {
       do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
       guard generation == id else { return }
     }
-    guard owner?.isCurrent == true, UIApplication.shared.applicationState == .active,
+    guard canContinue, UIApplication.shared.applicationState == .active,
       isCoveredByModal?() != true
     else { return cancel() }
     observeResignActive(id: id)
@@ -399,12 +537,14 @@ final class VoiceInputController {
     case .installed:
       break
     case .supported, .downloading:
+      // Under an internal-only policy use an installed recognizer or try the local fallback.
+      guard owner?.allowsCloudVoice == true else { return false }
       statusNote = LocalizedStringResource("Downloading on-device speech model…", table: "Yuyu")
       do {
         _ = try await AssetInventory.reserve(locale: resolved)
-        guard generation == id else { return false }
+        guard generation == id, owner?.allowsCloudVoice == true else { return false }
         if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
-          guard generation == id else { return false }
+          guard generation == id, owner?.allowsCloudVoice == true else { return false }
           try await request.downloadAndInstall()
         }
       } catch {
@@ -449,12 +589,16 @@ final class VoiceInputController {
       do {
         for try await result in transcriber.results {
           guard let self, self.generation == id else { break }
+          guard self.canContinue else {
+            self.interrupt()
+            break
+          }
           let segment = String(result.text.characters)
           self.transcript = committed + segment
           if result.isFinal { committed += segment }
         }
       } catch {
-        if let self, self.generation == id { self.fail(.systemUnavailable) }
+        if let self, self.generation == id { self.failRecognition(error) }
       }
       return committed
     }
@@ -479,13 +623,19 @@ final class VoiceInputController {
       return fail(.systemUnavailable)
     }
     let local = recognizer.supportsOnDeviceRecognition
+    // Even a previously granted consent cannot authorize a cloud fallback for another server.
+    if !local {
+      guard let owner, owner.isCurrent else { return cancel() }
+      guard observe(owner, cloudVoice: true, id: id) else { return fail(.cloudVoiceBlocked) }
+    }
     if !local && !VoiceInputPreferences.hasAppleServerConsent(for: locale.identifier) {
       guard let owner else { return cancel() }
+      let destination = draft
       let attempt = recording
       recording = nil
       cancel()
       pendingAppleServerConsent = AppleConsent(
-        locale: locale, generation: generation, owner: owner, recording: attempt)
+        locale: locale, generation: generation, owner: owner, draft: destination, recording: attempt)
       return
     }
 
@@ -503,7 +653,7 @@ final class VoiceInputController {
       let final = result?.isFinal == true
       let failed = error != nil
       Task { @MainActor [weak self] in
-        guard let self, self.generation == id else { return }
+        guard let self, self.generation == id, self.canContinue else { return }
         if let text { self.transcript = text }
         if final {
           continuation.yield(text ?? "")
@@ -529,6 +679,7 @@ final class VoiceInputController {
   // MARK: - Volcengine
 
   private func startVolcengine(id: Int) async {
+    guard owner?.allowsCloudVoice == true else { return fail(.cloudVoiceBlocked) }
     guard let credentials = try? VoiceInputSecretStore().load(), credentials.isConfigured else {
       return fail(.volcengineNotConfigured)
     }
@@ -537,7 +688,7 @@ final class VoiceInputController {
     do {
       try await client.start(account: owner) { [weak self] event in
         Task { @MainActor [weak self] in
-          guard let self, self.generation == id, self.owner?.isCurrent == true else { return }
+          guard let self, self.generation == id, self.canContinue else { return }
           switch event {
           case .connected: break
           case .transcript(let text, _): self.transcript = text
@@ -550,7 +701,7 @@ final class VoiceInputController {
       return
     }
 
-    guard generation == id, owner?.isCurrent == true, let engine = prepareEngine() else { return }
+    guard generation == id, canContinue, let engine = prepareEngine() else { return }
     guard
       let format = AVAudioFormat(
         commonFormat: .pcmFormatInt16, sampleRate: Double(VolcengineAsrProtocol.sampleRate),
@@ -627,14 +778,15 @@ final class VoiceInputController {
     speechRequest: SFSpeechAudioBufferRecognitionRequest? = nil,
     consume: @escaping @Sendable (AVAudioPCMBuffer) -> Void = { _ in }
   ) {
-    guard owner?.isCurrent == true, UIApplication.shared.applicationState == .active,
+    guard canContinue, UIApplication.shared.applicationState == .active,
       isCoveredByModal?() != true
     else { return cancel() }
     let node = engine.inputNode
     let format = node.outputFormat(forBus: 0)
     guard format.sampleRate > 0, format.channelCount > 0,
       let tap = Self.makeTap(
-        format: format, target: target, request: speechRequest, consume: consume,
+        format: format, target: target, request: speechRequest,
+        cloudOwner: backend == .appleServerSystem ? owner : nil, consume: consume,
         level: { [weak self] rms in
           Task { @MainActor [weak self] in
             guard let self, self.generation == id else { return }
@@ -676,6 +828,7 @@ final class VoiceInputController {
   // runtime does not inherit its isolation. Each tap owns a single converter.
   private nonisolated static func makeTap(
     format: AVAudioFormat, target: AVAudioFormat?, request: SFSpeechAudioBufferRecognitionRequest?,
+    cloudOwner: PairingAccount?,
     consume: @escaping @Sendable (AVAudioPCMBuffer) -> Void, level: @escaping @Sendable (CGFloat) -> Void
   ) -> AVAudioNodeTapBlock? {
     let converter: AVAudioConverter?
@@ -688,6 +841,7 @@ final class VoiceInputController {
     return { buffer, _ in
       level(normalizedLevel(from: buffer))
       if let request {
+        guard cloudOwner?.allowsCloudVoice != false else { return }
         request.append(buffer)
       } else if let converter, let target {
         if let pcm = convert(buffer: buffer, using: converter, to: target) { consume(pcm) }
@@ -702,7 +856,7 @@ final class VoiceInputController {
     observers.append(
       center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) {
         [weak self] _ in
-        Task { @MainActor [weak self] in await self?.autoFinish(id: id) }
+        Task { @MainActor [weak self] in await self?.autoFinish(id: id, pausing: true) }
       })
     observers.append(
       center.addObserver(
@@ -712,7 +866,7 @@ final class VoiceInputController {
           (notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt)
             == AVAudioSession.InterruptionType.began.rawValue
         else { return }
-        Task { @MainActor [weak self] in await self?.autoFinish(id: id) }
+        Task { @MainActor [weak self] in await self?.autoFinish(id: id, pausing: true) }
       })
     observers.append(
       center.addObserver(
@@ -722,7 +876,7 @@ final class VoiceInputController {
           (notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt)
             == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue
         else { return }
-        Task { @MainActor [weak self] in await self?.autoFinish(id: id) }
+        Task { @MainActor [weak self] in await self?.autoFinish(id: id, pausing: true) }
       })
   }
 
@@ -731,7 +885,7 @@ final class VoiceInputController {
       NotificationCenter.default.addObserver(
         forName: UIApplication.willResignActiveNotification, object: nil, queue: .main
       ) { [weak self] _ in
-        Task { @MainActor [weak self] in await self?.autoFinish(id: id) }
+        Task { @MainActor [weak self] in await self?.autoFinish(id: id, pausing: true) }
       })
   }
 

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { HostAttention } from '@shared/remote/host-admin'
 import type { HostLink, LinkState } from '@shared/remote/link'
 import { DEFAULT_SETTINGS } from '@shared/settings'
-import { notifyAttention, type BrowserNotifications } from './notifications'
+import { commandOn, notifyAttention, type BrowserNotifications } from './notifications'
 import { WebPush } from './push'
 import * as webPush from '@shared/remote/web-push'
 import * as pushStore from './push-store'
@@ -142,9 +142,7 @@ describe('web notifyAttention', () => {
       onSettingsChanged: () => () => {},
       hostId: 'relay-own',
       others: (relayId, command) =>
-        relayId === 'relay-peer' && command.kind === 'open-session'
-          ? { ...command, hostId: 'peer-host-id' }
-          : null,
+        relayId === 'relay-peer' ? commandOn('peer-host-id', command) : null,
     })
     const opened = vi.fn()
     push.onOpen(opened)
@@ -201,6 +199,40 @@ describe('web notifyAttention', () => {
       sessionId: 'sess-1',
       hostId: 'peer-host-id',
     })
+
+    // An inbox notification carries the raw session and item ids through the worker.
+    await notifyAttention(
+      {
+        kind: 'turn-ended',
+        title: 'Done',
+        body: 'Session archived',
+        sessionId: 'sess-1',
+        inboxItemId: 'summary-1',
+      },
+      {
+        notifications: throwingNotifications(),
+        settings: () => DEFAULT_SETTINGS,
+        inFront: () => false,
+        hostId: 'peer-host-id',
+        clickHost: 'relay-peer',
+        open: vi.fn(),
+      },
+    )
+    postMessage.mockClear()
+    opened.mockClear()
+    const summary = await clickLastShown()
+    const command = { kind: 'open-inbox-item', itemId: 'summary-1', sessionId: 'sess-1' }
+    expect(summary?.data).toEqual({ type: 'kettu-notification-click', host: 'relay-peer', command })
+    // An already open older page only understands open-session. New pages prefer the item.
+    expect(postMessage).toHaveBeenCalledTimes(1)
+    expect(postMessage).toHaveBeenCalledWith({
+      type: 'kettu-notification-click',
+      host: 'relay-peer',
+      command: { kind: 'open-session', sessionId: 'sess-1' },
+      inboxItemId: 'summary-1',
+    })
+    expect(opened).toHaveBeenCalledTimes(1)
+    expect(opened).toHaveBeenLastCalledWith({ ...command, hostId: 'peer-host-id' })
 
     // 3. Known host belonging to neither this page nor `others` (another tab's host) -> ignored.
     opened.mockClear()
@@ -360,6 +392,12 @@ describe('web notifyAttention', () => {
         sessionId: 'sess-1',
         title: 'Demo',
       }
+
+      await dispatchPush({ ...base, kind: 'permission', sideSessionId: 'side' })
+      expect(showNotification.mock.calls[0]?.[1]?.data).toMatchObject({
+        host: 'h1',
+        command: { kind: 'open-session', sessionId: 'sess-1', sideSessionId: 'side' },
+      })
 
       // Legacy permission push without bodyTemplate runs permissionBody.
       expect(await dispatchPush({ ...base, kind: 'permission', body: legacyBody })).toBe(

@@ -3,7 +3,8 @@
 const INTERACTIVE_ACTIONS = new Set<string>([
   'account.attach',
   'agentInbox.answer', 'agentInbox.archive', 'agentInbox.archiveReports', 'agentInbox.later',
-  'agentInbox.markAllRead', 'agentInbox.markRead', 'agentInbox.reopen',
+  'agentInbox.markAllRead', 'agentInbox.markRead', 'agentInbox.mute', 'agentInbox.removeSender',
+  'agentInbox.reopen', 'agentInbox.restoreSender',
   'agentProviders.disconnect', 'agentProviders.setDefault', 'agentProviders.setOfficialDisabled',
   'agentProviders.setSelected',
   'agents.authenticate', 'agents.cancelSignIn', 'agents.cancelTask', 'agents.clearApiKey',
@@ -89,8 +90,8 @@ const INTERACTIVE_ACTIONS = new Set<string>([
   'sessions.delete', 'sessions.discard', 'sessions.fork', 'sessions.import', 'sessions.importBatch',
   'sessions.markUnread', 'sessions.mcpServer', 'sessions.moveQueued', 'sessions.pin', 'sessions.prepare',
   'sessions.prompt', 'sessions.putBack', 'sessions.queue', 'sessions.recordRemoteDelegation',
-  'sessions.removeAll', 'sessions.rename', 'sessions.resumeQueue', 'sessions.retry', 'sessions.retryEmpty',
-  'sessions.rewind', 'sessions.runCommand', 'sessions.sendNow', 'sessions.setConfigOption',
+  'sessions.removeAll', 'sessions.rename', 'sessions.resumeInterrupted', 'sessions.resumeQueue', 'sessions.retry', 'sessions.retryEmpty',
+  'sessions.rewind', 'sessions.runCommand', 'sessions.send', 'sessions.sendNow', 'sessions.setConfigOption',
   'sessions.setProvider', 'sessions.sideAsk', 'sessions.sideClear', 'sessions.sideStop', 'sessions.steer',
   'sessions.stopTask', 'sessions.switchAgent', 'sessions.switchBranch', 'sessions.unarchive',
   'sessions.undoMemory', 'sessions.unqueue',
@@ -108,16 +109,16 @@ const INTERACTIVE_ACTIONS = new Set<string>([
   'sync.approveKeyHandoff', 'sync.handoff', 'sync.now', 'sync.rejectKeyHandoff', 'sync.resolveGateItems',
   'sync.setAutoTrustHandoff', 'sync.setBackend', 'sync.setDomain', 'sync.setEnabled',
   'sync.setRequireExecutableGate',
-  'tasks.answer', 'tasks.cancel', 'tasks.delete', 'tasks.note', 'tasks.pin', 'tasks.publishWorkflow',
+  'tasks.answer', 'tasks.cancel', 'tasks.delete', 'tasks.extendCircuitBreaker', 'tasks.note', 'tasks.pin', 'tasks.publishWorkflow',
   'tasks.removeWorktree', 'tasks.retry', 'tasks.review', 'tasks.saveWorkflow', 'tasks.start',
   'tasks.update',
   'terminals.create', 'terminals.handBack', 'terminals.input', 'terminals.kill', 'terminals.rename',
   'terminals.resize', 'terminals.restart', 'terminals.revokeAccess', 'terminals.takeOver',
   'themes.add', 'themes.installMarketplace', 'themes.remove', 'themes.replace',
-  'updates.cancel', 'updates.confirm', 'updates.dismiss', 'updates.download', 'updates.restart',
+  'updates.cancel', 'updates.confirm', 'updates.dismiss', 'updates.download', 'updates.downloadOnly', 'updates.restart',
   'usage.clearRecord', 'usage.reimport', 'usage.sync',
-  'workflows.add', 'workflows.answerSuggestion', 'workflows.approve', 'workflows.pin', 'workflows.remove',
-  'workflows.setEnabled', 'workflows.setSettings', 'workflows.update',
+  'workflows.add', 'workflows.answerSuggestion', 'workflows.approve', 'workflows.keepMine', 'workflows.pin',
+  'workflows.remove', 'workflows.setEnabled', 'workflows.setSettings', 'workflows.undoApprove', 'workflows.update',
   'worktrees.remove', 'worktrees.retrySetup', 'worktrees.skipSetup',
 ]);
 
@@ -142,6 +143,7 @@ export function grantsApproval(method: string, params: Record<string, unknown> |
     case 'workflows.approve': return true;
     case 'tasks.review': return params.approve === true;
     case 'tasks.answer': return true;
+    case 'tasks.extendCircuitBreaker': return true;
     case 'decisions.answer': return params.kind === 'pick';
     case 'bots.channelReplyAnswer': return params.action === 'send';
     case 'bots.deliveryAction': return params.action === 'merge' || params.action === 'push_pr' || params.action === 'continue';

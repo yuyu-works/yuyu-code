@@ -434,6 +434,8 @@ data class SessionUiState(
     val puttingBack: Boolean = false,
     /** True while `sessions.retry` is in flight, preventing duplicate retry requests. */
     val retryingTurn: Boolean = false,
+    /** True while `sessions.retry { startOver: true }` is in flight. */
+    val startingOverTurn: Boolean = false,
     /** Turns that ended though the agent returned nothing, by their `turn_end` entry. */
     val emptyReplies: Map<String, EmptyReply> = thread?.emptyReplies().orEmpty(),
     /** The latest press of Retry under one of [emptyReplies]. */
@@ -671,10 +673,7 @@ data class SessionUiState(
      */
     fun pendingRequestsWith(botRequests: List<com.anzhiyu.yuyucode.kit.model.BotRequest>): List<ThreadRequest> {
         if (botRequests.isEmpty()) return pendingRequests
-        val liveById = botRequests.associateBy { it.id }
-        val fromEntries = entries.mapNotNull { entry ->
-            entry.toPendingRequest { requestId -> liveById[requestId]?.delivery }
-        }
+        val fromEntries = waitingRequests(entries, botRequests)
         val fromSuggestions = WorkflowSessionSync.activeWaitingSuggestions(
             suggestions = suggestions,
             entries = entries,
@@ -1606,7 +1605,9 @@ class SessionModel(
         persistDraft(_state.value)
     }
 
-    private fun persistDraft(now: SessionUiState) {
+    private fun persistDraft(now: SessionUiState) = host.saveDraft(ref.sessionId, toDraft(now))
+
+    private fun toDraft(now: SessionUiState): SessionDraft {
         val switchAgentId = now.pendingSwitchAgentId?.takeIf { it.isNotBlank() && !now.switched }
         val switchProvider = if (switchAgentId != null) {
             (now.pendingSwitchProvider as? SessionProviderArg.Provider)?.view
@@ -1614,26 +1615,23 @@ class SessionModel(
             null
         }
         val switchProviderOfficial = switchAgentId != null && now.pendingSwitchProvider is SessionProviderArg.Official
-        host.saveDraft(
-            ref.sessionId,
-            SessionDraft(
-                text = now.draft,
-                pasted = now.pasted,
-                annotations = now.annotations,
-                attachments = now.attachments,
-                files = now.pendingFiles,
-                pluginMentions = now.pendingPluginMentions,
-                pages = now.pendingPages.map { DraftPageRef.fromContentRef(it) },
-                unsent = now.sending.map { it.message.copy(send = it.message.send?.copy(unsure = true)) } +
-                    now.unsent +
-                    sendingNow.values.map { it.copy(send = it.send?.copy(unsure = true)) },
-                pending = now.pendingSend,
-                switchAgentId = switchAgentId,
-                switchOptions = if (switchAgentId != null) now.pendingSwitchOptions else emptyMap(),
-                switchProvider = switchProvider,
-                switchProviderOfficial = switchProviderOfficial,
-                summarize = now.summarizeBeforeSwitch,
-            ),
+        return SessionDraft(
+            text = now.draft,
+            pasted = now.pasted,
+            annotations = now.annotations,
+            attachments = now.attachments,
+            files = now.pendingFiles,
+            pluginMentions = now.pendingPluginMentions,
+            pages = now.pendingPages.map { DraftPageRef.fromContentRef(it) },
+            unsent = now.sending.map { it.message.copy(send = it.message.send?.copy(unsure = true)) } +
+                now.unsent +
+                sendingNow.values.map { it.copy(send = it.send?.copy(unsure = true)) },
+            pending = now.pendingSend,
+            switchAgentId = switchAgentId,
+            switchOptions = if (switchAgentId != null) now.pendingSwitchOptions else emptyMap(),
+            switchProvider = switchProvider,
+            switchProviderOfficial = switchProviderOfficial,
+            summarize = now.summarizeBeforeSwitch,
         )
     }
 
@@ -1651,6 +1649,15 @@ class SessionModel(
         if (!isScopeActive) return
         editDraft { it.copy(draft = text) }
         maybeAttachEarly(text)
+    }
+
+    /** Keep the words in the original store even after a server switch, without contacting the host. */
+    internal suspend fun saveInterruptedVoice(text: String): Boolean {
+        if (!scope.isActive && host.scopeJob?.isActive == true) return false
+        val before = _state.value
+        if (!host.confirmInterruptedVoice(ref.sessionId, toDraft(before.copy(draft = text)))) return false
+        if (scope.isActive) _state.update { if (it.draft == before.draft) it.copy(draft = text) else it }
+        return true
     }
 
     /** Puts [text] into a composer that holds nothing. False when it holds something, which stays as it is. */
@@ -2916,6 +2923,30 @@ class SessionModel(
         }
     }
 
+    /** Continues a failed session in a new agent conversation carrying the saved history. */
+    fun startOver() {
+        if (!host.isOnline) {
+            host.reportActionError(YuyuStrings.t("Host is offline"))
+            return
+        }
+        val cur = _state.value
+        if (cur.retryingTurn || cur.resumingTurn) return
+        _state.update { it.copy(retryingTurn = true, startingOverTurn = true) }
+        scope.launch {
+            try {
+                if (!host.client.retry(ref.sessionId, startOver = true)) {
+                    reloadSnapshot()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                host.reportActionError(e.message)
+            } finally {
+                _state.update { it.copy(retryingTurn = false, startingOverTurn = false) }
+            }
+        }
+    }
+
     private fun stagedHandover(cur: SessionUiState): RetrySwitchAgent? {
         val agentId = cur.pendingSwitchAgentId?.takeIf { cur.switchWaits && !cur.isRunning } ?: return null
         return RetrySwitchAgent(
@@ -3364,9 +3395,18 @@ class SessionModel(
             )
         }
 
-        val modelOpt = cur.sessionView?.config?.firstOrNull { it.category == ConfigOption.Category.MODEL }
+        val modelOpt = cur.sessionView?.config?.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
         val modelOptionId = modelOpt?.id
         val previousModelValue = (modelOpt?.value as? ConfigValue.Text)?.value.orEmpty()
+        if (nextView == null &&
+            currentBase == null &&
+            cur.sessionView?.pendingProvider == null &&
+            cur.providerSwitchNotice == null &&
+            modelOpt != null &&
+            modelOpt.matchesPending(ConfigValue.Text(selection.modelId))
+        ) {
+            return
+        }
 
         when (decision) {
             is ProviderSelectionDecision.BlockHandoff -> {

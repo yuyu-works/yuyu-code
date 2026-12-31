@@ -15,7 +15,19 @@ struct WorkflowPage: View {
   @State private var approving = false
   @State private var notice: String?
   @State private var failure: String?
-  @State private var viewingFile = false
+  private enum FileSheet: Identifiable, Hashable {
+    case current
+    case pendingVersion(hash: String)
+
+    var id: String {
+      switch self {
+      case .current: "current"
+      case .pendingVersion(let hash): "pending:\(hash)"
+      }
+    }
+  }
+
+  @State private var fileSheet: FileSheet?
   @State private var removing = false
   @State private var checking = false
   @State private var checked: String?
@@ -50,7 +62,8 @@ struct WorkflowPage: View {
       }
     }
     .formPage(Text(verbatim: entry?.shownName ?? ""), subtitle: Text("Workflow"))
-    .yuyuProtectedSurface(entry?.awaitsApproval == true)
+    .yuyuProtectedSurface(entry?.awaitsApproval == true || entry?.pending != nil)
+    .marketToasts(quiet: fileSheet != nil || picking != nil, bottom: 16)
     .toolbar {
       if let entry, !menu(entry).isEmpty {
         ToolbarItem(placement: .topBarTrailing) {
@@ -79,8 +92,26 @@ struct WorkflowPage: View {
     .drawer(item: $picking) { choice in
       if let entry { pinSheet(choice, entry: entry) }
     }
-    .sheet(isPresented: $viewingFile) {
-      if let entry { WorkflowFileSheet(host: host, entry: entry).popHost() }
+    .sheet(item: $fileSheet) { target in
+      if let entry {
+        switch target {
+        case .current:
+          WorkflowFileSheet(host: host, entry: entry).popHost()
+        case .pendingVersion(let hash):
+          WorkflowFileSheet(
+            host: host,
+            entry: entry,
+            reviewPendingHash: hash,
+            onApprovedPending: { receipt in
+              handleApprovedPending(receipt, name: entry.shownName)
+            },
+            onKeptMine: { updated in
+              handleKeptMine(updated, name: entry.shownName)
+            }
+          )
+          .popHost()
+        }
+      }
     }
     .confirmationDialog(
       Text("Delete \(entry?.shownName ?? "")?"), isPresented: $removing, titleVisibility: .visible
@@ -114,34 +145,112 @@ struct WorkflowPage: View {
 
   // MARK: Approval
 
-  private func pendingUpdateText(_ text: String.LocalizationValue) -> String {
-    String(
-      localized: text, table: "Yuyu",
-      bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale
-    ).cjkSpaced
-  }
-
   private func pendingUpdateBanner(_ entry: WorkflowEntry, pending: WorkflowEntry.PendingVersion) -> some View {
-    let version = pending.version?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-    let title =
-      version.isEmpty
-      ? pendingUpdateText("A new version is waiting for your approval")
-      : pendingUpdateText("Version \(version) is waiting for your approval")
-    let body =
-      entry.awaitsApproval
-      ? pendingUpdateText("Compare the two versions on your computer before you approve it.")
-      : pendingUpdateText(
-        "Compare the two versions on your computer before you approve it. Until then, tasks keep using the version you approved."
+    let title: String =
+      switch WorkflowVersionReviewPolicy.bannerKind(for: pending) {
+      case .edited:
+        yuyuVersionText("You edited this workflow, and its source has a new version")
+      case .mayEdited:
+        yuyuVersionText("You may have edited this workflow, and its source has a new version")
+      case .named(let version):
+        yuyuVersionText("Version \(version) is waiting for your approval")
+      case .unnamed:
+        yuyuVersionText("A new version is waiting for your approval")
+      }
+    let body: String
+    if pending.choosesVersion {
+      body =
+        entry.awaitsApproval
+        ? yuyuVersionText(
+          "Your file was left as it is. Compare the two, then use the new version or keep yours, which still needs your approval before tasks can use it."
+        )
+        : yuyuVersionText(
+          "Your file was left as it is, and tasks keep using it. Compare the two, then use the new version or keep yours."
+        )
+    } else if case .community(_, let from, _, _)? = entry.origin, !from.isEmpty {
+      body = yuyuVersionText(
+        "Compare the two flows before you approve. Until then, tasks keep using \(from), the version you approved."
       )
+    } else {
+      body = yuyuVersionText(
+        "Compare the two flows before you approve. Until then, tasks keep using the version you approved."
+      )
+    }
     return Section {
       Banner(tone: .fox, icon: .shield) {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 6) {
           Text(verbatim: title).fontWeight(.semibold)
           Text(verbatim: body)
+          Button(yuyuVersionText("Compare new version")) {
+            fileSheet = .pendingVersion(hash: pending.hash)
+          }
+          .buttonStyle(.secondary(.small))
+          .padding(.top, 2)
         }
       }
       .formBareRow()
     }
+  }
+
+  private func handleApprovedPending(_ receipt: ApprovedWorkflowReceipt, name: String) {
+    library.keep(receipt.entry)
+    let market = MarketplaceModel.of(host)
+    Task {
+      await library.load()
+      await market.loadCommunityInstalled(refresh: true)
+    }
+    let title = yuyuVersionText("Approved the new version of \(name)")
+    if let copyId = receipt.replacedCopy {
+      let gate = UndoOnceGate()
+      market.toast = MarketToast(
+        title: title,
+        subtitle: yuyuVersionText("Your version was kept as a copy first."),
+        text: title,
+        ok: true,
+        actionTitle: yuyuVersionText("Undo (workflow version)"),
+        action: {
+          guard !gate.ran else { return }
+          gate.ran = true
+          undoApprovedPending(workflowId: receipt.entry.id, copyId: copyId, name: name)
+        }
+      )
+    } else {
+      market.toast = MarketToast(text: title, ok: true)
+    }
+  }
+
+  private func undoApprovedPending(workflowId: String, copyId: String, name: String) {
+    let host = self.host
+    let library = self.library
+    let market = MarketplaceModel.of(host)
+    Task {
+      do {
+        let restored = try await host.client.undoWorkflowApprove(workflowId, copyId: copyId)
+        library.keep(restored)
+        market.toast = MarketToast(text: yuyuVersionText("Your version of \(name) is back"), ok: true)
+      } catch {
+        market.toast = MarketToast(
+          text: yuyuVersionText("Couldn’t undo: \(error.localizedDescription)"), ok: false)
+      }
+      await library.load()
+      await market.loadCommunityInstalled(refresh: true)
+    }
+  }
+
+  private func handleKeptMine(_ updated: WorkflowEntry, name: String) {
+    library.keep(updated)
+    let market = MarketplaceModel.of(host)
+    Task {
+      await library.load()
+      await market.loadCommunityInstalled(refresh: true)
+    }
+    let title = yuyuVersionText("Kept your version of \(name)")
+    market.toast = MarketToast(
+      title: title,
+      subtitle: yuyuVersionText("This new version won’t be offered again. A newer one will."),
+      text: title,
+      ok: true
+    )
   }
 
   private func approval(_ entry: WorkflowEntry) -> some View {
@@ -156,7 +265,7 @@ struct WorkflowPage: View {
           }
           if let notice { Text(verbatim: notice).fontWeight(.medium) }
           if entry.approval == .changed, entry.file != nil {
-            Button("View changes") { viewingFile = true }
+            Button("View changes") { fileSheet = .current }
               .buttonStyle(.secondary(.small))
               .padding(.top, 2)
           }
@@ -238,14 +347,19 @@ struct WorkflowPage: View {
   }
 
   private func approve(_ entry: WorkflowEntry) {
+    guard let targetHash = WorkflowVersionReviewPolicy.currentApprovalHash(for: entry) else { return }
     approving = true
     notice = nil
     Task {
       defer { approving = false }
       guard await AppLock.mayAllow() else { return }
-      guard let current = library.entry(entry.id), current.awaitsApproval, current.hash == entry.hash else { return }
+      guard let current = library.entry(entry.id),
+        current.awaitsApproval, current.hash == entry.hash,
+        let currentHash = WorkflowVersionReviewPolicy.currentApprovalHash(for: current),
+        currentHash == targetHash
+      else { return }
       do {
-        library.keep(try await host.client.approveWorkflow(entry.id, hash: entry.hash))
+        library.keep(try await host.client.approveWorkflow(entry.id, hash: targetHash))
       } catch let error as HostRequestError where error.code == "conflict" {
         // The file changed since it was shown: read it again, so what is approved is what is seen.
         notice = String(
@@ -485,7 +599,7 @@ struct WorkflowPage: View {
       }
       if let file = entry.file {
         Button {
-          viewingFile = true
+          fileSheet = .current
         } label: {
           LabeledContent {
             DeskChevron(
@@ -527,15 +641,16 @@ struct WorkflowPage: View {
 
   /// Pins a step for every task of the workflow, or sends it back to Auto with nil.
   private func pin(_ pick: StepPick?, step: WorkflowStep, entry: WorkflowEntry) {
-    if let pick, !StepAgents.canDoSteps(pick.agentId) {
-      failure = String(localized: "Only Claude Code and Codex agents can do a step.")
+    let sent = phoneStepPick(pick, own: (library.entry(entry.id) ?? entry).pins[step.id])
+    if let sent, !StepAgents.canDoSteps(sent.agentId) {
+      failure = String(localized: "\(host.agentName(sent.agentId)) can't run workflow steps.")
       return
     }
     pinning.insert(step.id)
     Task {
       defer { pinning.remove(step.id) }
       do {
-        library.keep(try await host.client.pinWorkflowStep(workflowId: entry.id, stepId: step.id, pick: pick))
+        library.keep(try await host.client.pinWorkflowStep(workflowId: entry.id, stepId: step.id, pick: sent))
       } catch {
         failure = error.localizedDescription
       }
@@ -560,7 +675,7 @@ struct WorkflowPage: View {
       items.append(
         .row(
           entry.approval == .changed ? String(localized: "View changes") : String(localized: "View file"), icon: .doc
-        ) { viewingFile = true })
+        ) { fileSheet = .current })
     }
     if !items.isEmpty { items.append(.line) }
     items.append(
@@ -660,40 +775,108 @@ struct WorkflowChangedTimes: View {
   }
 }
 
+@MainActor
+private final class UndoOnceGate {
+  var ran = false
+}
+
+fileprivate func yuyuVersionText(_ text: String.LocalizationValue) -> String {
+  String(
+    localized: text, table: "Yuyu",
+    bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale
+  ).cjkSpaced
+}
+
 /// A workflow's file as the host reads it, in a sheet. For a changed workflow whose approved copy
-/// is available, opens on the unified diff against what was approved and lets the user switch to
-/// the full file.
+/// is available, opens on the unified diff against what was approved. When `reviewPendingHash` is
+/// set, compares the in-use version against the waiting newer version with a structured change
+/// summary, step review, unified diff, full new YAML tab, and guarded approval actions.
 struct WorkflowFileSheet: View {
   private enum Mode: Hashable { case changes, file }
+  private enum BusyAction: Hashable { case approve, keep }
 
   private struct LoadKey: Hashable {
     var id: String
     var hash: String
     var approval: WorkflowApproval
+    var pendingHash: String?
     var attempt: Int
   }
 
   let host: HostModel
   let entry: WorkflowEntry
+  var reviewPendingHash: String? = nil
+  var onApprovedPending: ((ApprovedWorkflowReceipt) -> Void)? = nil
+  var onKeptMine: ((WorkflowEntry) -> Void)? = nil
+
+  @Environment(AppModel.self) private var app
+  @Environment(\.dismiss) private var dismiss
   @State private var file: WorkflowFile?
   @State private var code: CodeLines?
+  @State private var pendingCode: CodeLines?
   @State private var diff: DiffDocument?
+  @State private var versionDiff: WorkflowVersionDiff?
   @State private var mode: Mode = .changes
   @State private var revealed: Set<Int> = []
   @State private var read = false
   @State private var failure: String?
   @State private var attempt = 0
+  @State private var busy: BusyAction?
+  @State private var reviewNotice: String?
+  @State private var isPaused = true
+  @State private var pauseGeneration = 0
+  @State private var activeExpectedHash = ""
 
+  private var library: WorkflowLibrary { WorkflowLibrary.of(host) }
+  private var isVersionReview: Bool { reviewPendingHash != nil }
   private var currentEntry: WorkflowEntry { file?.entry ?? entry }
   private var isChanged: Bool { currentEntry.approval == .changed }
   private var approvedAt: Double? { file?.approved?.approvedAt ?? currentEntry.approvedAt }
   private var changedAt: Double? { file?.approved?.changedAt ?? currentEntry.changedAt }
-  private var hasTimes: Bool { isChanged && (approvedAt != nil || changedAt != nil) }
-  private var hasDiff: Bool { isChanged && file?.approved?.text != nil && file?.text != nil && diff != nil }
+  private var hasTimes: Bool { !isVersionReview && isChanged && (approvedAt != nil || changedAt != nil) }
+  private var hasDiff: Bool {
+    if isVersionReview {
+      return decision.matchedPending != nil && pendingCode != nil
+    }
+    return isChanged && file?.approved?.text != nil && file?.text != nil && diff != nil
+  }
   private var showingDiff: Bool { hasDiff && mode == .changes }
 
+  private var expectedPendingHash: String {
+    activeExpectedHash.isEmpty ? (reviewPendingHash ?? "") : activeExpectedHash
+  }
+
+  private var decision: WorkflowVersionReviewPolicy.Decision {
+    WorkflowVersionReviewPolicy.evaluate(
+      expectedHash: expectedPendingHash,
+      file: read ? file : nil,
+      isOnline: host.state.isConnected,
+      isBusy: busy != nil,
+      isPaused: isPaused,
+      readError: failure
+    )
+  }
+
   private var title: String {
-    currentEntry.file.map { ($0 as NSString).lastPathComponent } ?? currentEntry.shownName
+    if isVersionReview {
+      return currentEntry.shownName
+    }
+    return currentEntry.file.map { ($0 as NSString).lastPathComponent } ?? currentEntry.shownName
+  }
+
+  private var inUseVersionLabel: String {
+    if decision.choosesVersion {
+      return yuyuVersionText("Your version")
+    }
+    if case .community(_, let from, _, _)? = currentEntry.origin, !from.isEmpty {
+      return yuyuVersionText("In use · \(from)")
+    }
+    return yuyuVersionText("In use (workflow version)")
+  }
+
+  private var newVersionLabel: String {
+    let version = decision.matchedPending?.version?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    return version.isEmpty ? yuyuVersionText("New version") : yuyuVersionText("New version · \(version)")
   }
 
   var body: some View {
@@ -705,11 +888,27 @@ struct WorkflowFileSheet: View {
       .yuyuNavigationTitle(Text(verbatim: title), ground: Color(.systemBackground))
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
-        ToolbarItem(placement: .cancellationAction) { SheetCloseButton() }
+        ToolbarItem(placement: .cancellationAction) {
+          SheetCloseButton().disabled(busy != nil)
+        }
+      }
+      .safeAreaInset(edge: .bottom, spacing: 0) {
+        if isVersionReview { versionActionBar }
       }
     }
-    .task(id: LoadKey(id: entry.id, hash: entry.hash, approval: entry.approval, attempt: attempt)) {
+    .yuyuProtectedSurface(isVersionReview)
+    .interactiveDismissDisabled(busy != nil)
+    .task(
+      id: LoadKey(
+        id: entry.id, hash: entry.hash, approval: entry.approval, pendingHash: reviewPendingHash, attempt: attempt)
+    ) {
       await load()
+    }
+    .task(id: pauseGeneration) {
+      guard isVersionReview else { return }
+      try? await Task.sleep(for: AnswerPause.slide + AnswerPause.length)
+      guard !Task.isCancelled else { return }
+      withAnimation(.easeOut(duration: 0.15)) { isPaused = false }
     }
   }
 
@@ -718,23 +917,41 @@ struct WorkflowFileSheet: View {
       if hasDiff {
         Segmented(selection: $mode, options: [Mode.changes, .file], small: true) { tab in
           switch tab {
-          case .changes: Text("Changes")
-          case .file: Text("Full file")
+          case .changes:
+            Text("Changes")
+          case .file:
+            if isVersionReview {
+              Text(verbatim: yuyuVersionText("Full new file"))
+            } else {
+              Text("Full file")
+            }
           }
         }
         .accessibilityLabel(Text("File view"))
       }
-      let hasCounts = showingDiff && diff.map { $0.diff.insertions > 0 || $0.diff.deletions > 0 } == true
-      if hasTimes || hasCounts {
+      if isVersionReview, showingDiff {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-          if hasTimes {
-            WorkflowChangedTimes(approvedAt: approvedAt, changedAt: changedAt, clock: host.clock)
-              .font(Typography.scaled(12.5, relativeTo: .caption))
-              .foregroundStyle(Palette.ink3)
-          }
+          Text(verbatim: "\(inUseVersionLabel) → \(newVersionLabel)")
+            .font(Typography.scaled(12.5, relativeTo: .caption))
+            .foregroundStyle(Palette.ink3)
           Spacer(minLength: 0)
-          if hasCounts, let diff {
+          if let diff, diff.diff.insertions > 0 || diff.diff.deletions > 0 {
             DiffCounts(insertions: diff.diff.insertions, deletions: diff.diff.deletions)
+          }
+        }
+      } else {
+        let hasCounts = showingDiff && diff.map { $0.diff.insertions > 0 || $0.diff.deletions > 0 } == true
+        if hasTimes || hasCounts {
+          HStack(alignment: .firstTextBaseline, spacing: 8) {
+            if hasTimes {
+              WorkflowChangedTimes(approvedAt: approvedAt, changedAt: changedAt, clock: host.clock)
+                .font(Typography.scaled(12.5, relativeTo: .caption))
+                .foregroundStyle(Palette.ink3)
+            }
+            Spacer(minLength: 0)
+            if hasCounts, let diff {
+              DiffCounts(insertions: diff.diff.insertions, deletions: diff.diff.deletions)
+            }
           }
         }
       }
@@ -745,7 +962,9 @@ struct WorkflowFileSheet: View {
   }
 
   @ViewBuilder private var content: some View {
-    if showingDiff, let diff {
+    if isVersionReview {
+      versionReviewContent
+    } else if showingDiff, let diff {
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 0) {
           UnifiedDiffRows(document: diff, revealed: revealed) { revealed.insert($0) }
@@ -755,19 +974,7 @@ struct WorkflowFileSheet: View {
     } else if let code {
       CodeView(code: code)
     } else if let failure {
-      ContentUnavailableView {
-        Label("Couldn't read the file", image: .alert)
-      } description: {
-        Text(verbatim: failure)
-      } actions: {
-        Button("Try again") {
-          self.failure = nil
-          read = false
-          attempt += 1
-        }
-        .buttonStyle(.secondary)
-      }
-      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      unreadView(failure)
     } else if read {
       ContentUnavailableView("The file is gone.", image: .file)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -777,32 +984,567 @@ struct WorkflowFileSheet: View {
     }
   }
 
+  @ViewBuilder private var versionReviewContent: some View {
+    if let failure {
+      unreadView(failure)
+    } else if !read {
+      DotMatrix(phase: .chase, size: 22, tint: Palette.ink3)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    } else if mode == .file, let pendingCode {
+      CodeView(code: pendingCode)
+    } else {
+      ScrollView {
+        VStack(alignment: .leading, spacing: 14) {
+          versionLeadSection
+          if !decision.problems.isEmpty {
+            versionProblemsSection(decision.problems, workflow: decision.matchedPending?.workflow)
+          }
+          if decision.unreadable {
+            Banner(tone: .warn, icon: .alert) {
+              VStack(alignment: .leading, spacing: 6) {
+                Text(
+                  verbatim: decision.incomplete
+                    ? yuyuVersionText(
+                      "This change includes details that can’t be fully shown on this phone. Review it on your computer."
+                    )
+                    : yuyuVersionText("The new version can’t be read. Check for updates again to fetch it.")
+                )
+                Button("Try again") { retryLoad() }
+                  .buttonStyle(.secondary(.small))
+              }
+            }
+          } else if let pending = decision.matchedPending, let nextWorkflow = pending.workflow {
+            if let versionDiff {
+              versionSummarySection(versionDiff, workflow: nextWorkflow)
+            }
+            newVersionStepsSection(nextWorkflow)
+            if let diff {
+              VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                  Text(verbatim: yuyuVersionText("File changes"))
+                    .yuyuFont(.scaled(13, .semibold, relativeTo: .footnote))
+                    .foregroundStyle(Palette.ink3)
+                  Spacer(minLength: 0)
+                  if diff.diff.insertions > 0 || diff.diff.deletions > 0 {
+                    DiffCounts(insertions: diff.diff.insertions, deletions: diff.diff.deletions)
+                  }
+                }
+                if diff.diff.hunks.isEmpty {
+                  Text("No differences")
+                    .yuyuFont(.facts)
+                    .foregroundStyle(Palette.ink3)
+                } else {
+                  LazyVStack(alignment: .leading, spacing: 0) {
+                    UnifiedDiffRows(document: diff, revealed: revealed) { revealed.insert($0) }
+                  }
+                  .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                  .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                      .strokeBorder(Palette.line, lineWidth: 0.5)
+                  )
+                }
+              }
+            }
+          }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 14)
+        .padding(.bottom, 24)
+      }
+    }
+  }
+
+  private var versionLeadSection: some View {
+    let heading: String =
+      if let pending = decision.matchedPending {
+        switch WorkflowVersionReviewPolicy.bannerKind(for: pending) {
+        case .edited:
+          yuyuVersionText("You edited this workflow, and its source has a new version")
+        case .mayEdited:
+          yuyuVersionText("You may have edited this workflow, and its source has a new version")
+        case .named(let version):
+          yuyuVersionText("Version \(version) is waiting for your approval")
+        case .unnamed:
+          yuyuVersionText("A new version is waiting for your approval")
+        }
+      } else {
+        yuyuVersionText("A new version is waiting for your approval")
+      }
+    let detail: String
+    if decision.choosesVersion {
+      detail =
+        currentEntry.awaitsApproval
+        ? yuyuVersionText(
+          "Your file was left as it is. Compare the two, then use the new version or keep yours, which still needs your approval before tasks can use it."
+        )
+        : yuyuVersionText(
+          "Your file was left as it is, and tasks keep using it. Compare the two, then use the new version or keep yours."
+        )
+    } else if case .community(_, let from, _, _)? = currentEntry.origin, !from.isEmpty {
+      detail = yuyuVersionText(
+        "Compare the two flows before you approve. Until then, tasks keep using \(from), the version you approved."
+      )
+    } else {
+      detail = yuyuVersionText(
+        "Compare the two flows before you approve. Until then, tasks keep using the version you approved."
+      )
+    }
+    return VStack(alignment: .leading, spacing: 4) {
+      Text(verbatim: heading)
+        .yuyuFont(.scaled(16, .semibold, relativeTo: .headline))
+        .foregroundStyle(Palette.ink)
+      Text(verbatim: detail)
+        .yuyuFont(.scaled(14, relativeTo: .subheadline))
+        .foregroundStyle(Palette.ink2)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+  }
+
+  private func versionProblemsSection(_ problems: [WorkflowProblem], workflow: Workflow?) -> some View {
+    Banner(tone: .bad, icon: .alert) {
+      VStack(alignment: .leading, spacing: 6) {
+        if workflow == nil {
+          Text("The file doesn't read as a workflow").fontWeight(.semibold)
+        } else if problems.count == 1 {
+          Text("A problem keeps it from starting tasks").fontWeight(.semibold)
+        } else {
+          Text("\(problems.count) problems keep it from starting tasks").fontWeight(.semibold)
+        }
+        ForEach(Array(problems.enumerated()), id: \.offset) { _, problem in
+          VStack(alignment: .leading, spacing: 2) {
+            if !problem.at.isEmpty {
+              Text(verbatim: problem.at).yuyuFont(.mono(12)).foregroundStyle(Palette.ink3)
+            }
+            Text(verbatim: problem.shownMessage).fixedSize(horizontal: false, vertical: true)
+          }
+        }
+      }
+    }
+  }
+
+  private func versionSummarySection(_ diff: WorkflowVersionDiff, workflow: Workflow) -> some View {
+    let addedTools = diff.toolsAddedMcp.map { YuyuBrand.workflowServerUse(name: $0, installedTitle: nil).displayName }
+      + diff.toolsAddedSkills.map { MarketText.title(YuyuBrand.workflowSkillUse(name: $0, installedName: nil).displayName) }
+    let confirmNames = diff.confirmationStepIds.map { workflow.shownName($0) }
+    let separator = ShownLanguage.locale.identifier.hasPrefix("zh") ? "、" : ", "
+
+    return VStack(alignment: .leading, spacing: 10) {
+      Text(verbatim: yuyuVersionText("What changed"))
+        .yuyuFont(.scaled(13, .semibold, relativeTo: .footnote))
+        .foregroundStyle(Palette.ink3)
+
+      WrapLayout(spacing: 6, lineSpacing: 6) {
+        if diff.hasBaseline {
+          if !diff.stepsAdded.isEmpty {
+            let label =
+              diff.stepsAdded.count == 1
+              ? yuyuVersionText("+1 step added")
+              : yuyuVersionText("+\(diff.stepsAdded.count) steps added")
+            Pill(Text(verbatim: label), tone: .ok, fixed: false)
+          }
+          if !diff.stepsRemoved.isEmpty {
+            let label =
+              diff.stepsRemoved.count == 1
+              ? yuyuVersionText("-1 step removed")
+              : yuyuVersionText("-\(diff.stepsRemoved.count) steps removed")
+            Pill(Text(verbatim: label), tone: .bad, fixed: false)
+          }
+          if !diff.stepsModified.isEmpty {
+            let label =
+              diff.stepsModified.count == 1
+              ? yuyuVersionText("~1 step modified")
+              : yuyuVersionText("~\(diff.stepsModified.count) steps modified")
+            Pill(Text(verbatim: label), tone: .neutral, fixed: false)
+          }
+          if diff.promptChanged {
+            Pill(Text(verbatim: yuyuVersionText("Prompts changed")), tone: .warn, fixed: false)
+          }
+          if !diff.hasStepsDelta && !diff.metaChanged.isEmpty {
+            Pill(Text(verbatim: yuyuVersionText("Metadata changed")), tone: .neutral, fixed: false)
+          }
+          if !addedTools.isEmpty {
+            let list = addedTools.joined(separator: separator)
+            Pill(Text(verbatim: yuyuVersionText("New tools requested: \(list)")), tone: .warn, fixed: false)
+          } else {
+            Pill(Text(verbatim: yuyuVersionText("No new tool permissions")), tone: .ok, fixed: false)
+          }
+          if diff.reviewGateRemoved {
+            Pill(Text(verbatim: yuyuVersionText("Human review gate removed")), tone: .warn, fixed: false)
+          }
+          if diff.remoteHostChanged {
+            Pill(Text(verbatim: yuyuVersionText("Remote host target changed")), tone: .warn, fixed: false)
+          }
+        } else if !addedTools.isEmpty {
+          let list = addedTools.joined(separator: separator)
+          Pill(Text(verbatim: yuyuVersionText("New tools requested: \(list)")), tone: .warn, fixed: false)
+        }
+
+        if !diff.pinsKept.isEmpty {
+          let label =
+            diff.pinsKept.count == 1
+            ? yuyuVersionText("1 local pin kept")
+            : yuyuVersionText("\(diff.pinsKept.count) local pins kept")
+          Pill(Text(verbatim: label), tone: .ok, fixed: false)
+        }
+        if !diff.pinsDropped.isEmpty {
+          let list = diff.pinsDropped.joined(separator: separator)
+          let label =
+            diff.pinsDropped.count == 1
+            ? yuyuVersionText("1 pin dropped (\(list))")
+            : yuyuVersionText("\(diff.pinsDropped.count) pins dropped (\(list))")
+          Pill(Text(verbatim: label), tone: .warn, fixed: false)
+        }
+      }
+
+      Text(
+        verbatim: confirmNames.isEmpty
+          ? yuyuVersionText("No steps wait for your confirmation")
+          : yuyuVersionText("Steps waiting for you: \(confirmNames.joined(separator: separator))")
+      )
+      .yuyuFont(.facts)
+      .foregroundStyle(confirmNames.isEmpty ? Palette.warning : Palette.ink2)
+      .fixedSize(horizontal: false, vertical: true)
+
+      if diff.hasBaseline && diff.hasStepsDelta {
+        VStack(alignment: .leading, spacing: 4) {
+          ForEach(diff.stepsAdded) { step in
+            Text(verbatim: "+ \(workflow.shownName(step.id))")
+              .yuyuFont(.mono(12.5))
+              .foregroundStyle(Palette.success)
+          }
+          ForEach(diff.stepsRemoved) { step in
+            Text(verbatim: "- \(step.name)")
+              .yuyuFont(.mono(12.5))
+              .foregroundStyle(Palette.danger)
+          }
+          ForEach(diff.stepsModified) { step in
+            let summary = localizedStepChanges(step.changes).joined(separator: separator)
+            Text(verbatim: "~ \(workflow.shownName(step.id)) (\(summary))")
+              .yuyuFont(.mono(12.5))
+              .foregroundStyle(Palette.ink2)
+          }
+        }
+      }
+    }
+    .padding(12)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+  }
+
+  private func localizedStepChanges(_ changes: [WorkflowVersionDiff.StepChangeKind]) -> [String] {
+    var labels: [String] = []
+    func add(_ label: String) {
+      if !labels.contains(label) { labels.append(label) }
+    }
+    for change in changes {
+      switch change {
+      case .prompt: add(yuyuVersionText("Step change · prompt"))
+      case .tools: add(yuyuVersionText("Step change · tools"))
+      case .youReview, .reviewOf: add(yuyuVersionText("Step change · review"))
+      case .host, .project: add(yuyuVersionText("Step change · host"))
+      case .outcomes: add(yuyuVersionText("Step change · outcomes"))
+      case .permission, .allowedPaths: add(yuyuVersionText("Step change · permission"))
+      case .role: add(yuyuVersionText("Step change · role"))
+      case .by, .mode: add(yuyuVersionText("Step change · executor"))
+      case .name, .output, .handIn, .interactive, .hint: add(yuyuVersionText("Step change · details"))
+      }
+    }
+    return labels
+  }
+
+  private func nonLocalHost(_ host: String?) -> String? {
+    guard let raw = host?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+    return ["local", "self", "this"].contains(raw.lowercased()) ? nil : raw
+  }
+
+  private func newVersionStepsSection(_ workflow: Workflow) -> some View {
+    let separator = ShownLanguage.locale.identifier.hasPrefix("zh") ? "、" : ", "
+    return VStack(alignment: .leading, spacing: 8) {
+      Text(verbatim: yuyuVersionText("Steps in new version"))
+        .yuyuFont(.scaled(13, .semibold, relativeTo: .footnote))
+        .foregroundStyle(Palette.ink3)
+
+      VStack(alignment: .leading, spacing: 0) {
+        ForEach(Array(workflow.steps.enumerated()), id: \.offset) { index, step in
+          if index > 0 { Divider().padding(.leading, 34) }
+          let tools = step.tools.mcp.map { YuyuBrand.workflowServerUse(name: $0, installedTitle: nil).displayName }
+            + step.tools.skills.map { MarketText.title(YuyuBrand.workflowSkillUse(name: $0, installedName: nil).displayName) }
+          let shownHost = nonLocalHost(step.host)
+          HStack(alignment: .top, spacing: 10) {
+            Image(icon: step.by == .you ? .eye : .sparkles)
+              .font(Typography.icon(18))
+              .foregroundStyle(Palette.iconInk)
+              .frame(width: 22)
+              .padding(.top, 2)
+            VStack(alignment: .leading, spacing: 3) {
+              HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(verbatim: workflow.shownName(step.id))
+                  .yuyuFont(.scaled(14.5, .semibold, relativeTo: .subheadline))
+                  .foregroundStyle(Palette.ink)
+                  .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                if step.youReview || step.by == .you {
+                  Pill(Text("You approve"))
+                }
+              }
+              WorkflowStepReview(workflow: workflow, step: step)
+              if !tools.isEmpty {
+                let list = tools.joined(separator: separator)
+                Text(verbatim: yuyuVersionText("Uses \(list)"))
+                  .yuyuFont(.facts)
+                  .foregroundStyle(Palette.ink3)
+                  .fixedSize(horizontal: false, vertical: true)
+              }
+              if let shownHost {
+                Text(verbatim: yuyuVersionText("Runs on \(shownHost)"))
+                  .yuyuFont(.facts)
+                  .foregroundStyle(Palette.ink3)
+              }
+            }
+          }
+          .padding(.horizontal, 12)
+          .padding(.vertical, 10)
+        }
+      }
+      .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+  }
+
+  private var versionActionBar: some View {
+    let note: String? =
+      if let pending = decision.matchedPending {
+        switch WorkflowVersionReviewPolicy.editNoteKind(for: pending) {
+        case .copyKeptUndoable:
+          yuyuVersionText("A copy of yours is kept first, and you can undo.")
+        case .replacesEdits:
+          yuyuVersionText("You edited this workflow. Approving replaces your changes.")
+        case .mayReplaceEdits:
+          yuyuVersionText("If you edited this workflow, approving replaces your changes.")
+        case .none:
+          nil
+        }
+      } else {
+        nil
+      }
+
+    return VStack(spacing: 8) {
+      if let reviewNotice {
+        Banner(tone: .bad, icon: .alert) {
+          Text(verbatim: reviewNotice).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 16)
+      }
+      if let note {
+        Text(verbatim: note)
+          .yuyuFont(.facts)
+          .foregroundStyle(Palette.ink2)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.horizontal, 16)
+      }
+      MarketBar {
+        if decision.choosesVersion {
+          Button {
+            keepMine()
+          } label: {
+            if busy == .keep {
+              DotMatrix(phase: .chase, size: 14, tint: Palette.ink2)
+                .frame(maxWidth: .infinity)
+            } else {
+              Text(verbatim: yuyuVersionText("Keep mine"))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .frame(maxWidth: .infinity)
+            }
+          }
+          .buttonStyle(.secondary(.large, fill: true))
+          .disabled(!decision.canKeepMine)
+        }
+
+        Button {
+          dismiss()
+        } label: {
+          Text(verbatim: yuyuVersionText("Later"))
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.secondary(.large, fill: true))
+        .disabled(busy != nil)
+
+        Button {
+          approvePending()
+        } label: {
+          ZStack {
+            if busy == .approve {
+              DotMatrix(phase: .chase, size: 16, tint: Palette.success)
+            } else {
+              Text(
+                verbatim: decision.choosesVersion
+                  ? yuyuVersionText("Use the new version")
+                  : yuyuVersionText("Approve new version")
+              )
+              .lineLimit(1)
+              .minimumScaleFactor(0.8)
+            }
+          }
+          .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(ApproveButtonStyle())
+        .disabled(!decision.canApprove)
+      }
+    }
+    .padding(.top, 8)
+    .background(Color(.systemBackground))
+  }
+
+  private func unreadView(_ message: String) -> some View {
+    ContentUnavailableView {
+      Label("Couldn't read the file", image: .alert)
+    } description: {
+      Text(verbatim: message)
+    } actions: {
+      Button("Try again") { retryLoad() }
+        .buttonStyle(.secondary)
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+  }
+
+  private func retryLoad() {
+    failure = nil
+    read = false
+    isPaused = true
+    pauseGeneration += 1
+    attempt += 1
+  }
+
+  private func approvePending() {
+    let snapshot = decision
+    guard snapshot.canApprove, let shownHash = snapshot.approveHash, host.state.isConnected else { return }
+    let welcomeGen = host.welcomeGeneration
+    busy = .approve
+    reviewNotice = nil
+    Task {
+      defer { busy = nil }
+      guard await AppLock.mayAllow() else { return }
+      guard !Task.isCancelled, !app.lock.locked, host.welcomeGeneration == welcomeGen else { return }
+      guard
+        WorkflowVersionReviewPolicy.verifyBeforeApprovePending(
+          shownHash: shownHash,
+          latestEntry: library.entry(entry.id),
+          file: file,
+          isOnline: host.state.isConnected
+        )
+      else {
+        await handleConflictReload()
+        return
+      }
+      do {
+        let receipt = try await host.client.approveWorkflowReceipt(entry.id, hash: shownHash)
+        onApprovedPending?(receipt)
+        dismiss()
+      } catch let error as HostRequestError where error.code == "conflict" {
+        await handleConflictReload()
+      } catch {
+        reviewNotice = yuyuVersionText("Couldn’t approve it: \(error.localizedDescription)")
+      }
+    }
+  }
+
+  private func keepMine() {
+    let snapshot = decision
+    guard snapshot.canKeepMine, let shownHash = snapshot.keepMineHash, host.state.isConnected else { return }
+    busy = .keep
+    reviewNotice = nil
+    Task {
+      defer { busy = nil }
+      guard library.entry(entry.id)?.pending?.hash == shownHash, host.state.isConnected else {
+        await handleConflictReload()
+        return
+      }
+      do {
+        let updated = try await host.client.keepMyWorkflow(entry.id, hash: shownHash)
+        onKeptMine?(updated)
+        dismiss()
+      } catch let error as HostRequestError where error.code == "conflict" {
+        await handleConflictReload()
+      } catch {
+        reviewNotice = yuyuVersionText("Couldn’t keep your version: \(error.localizedDescription)")
+      }
+    }
+  }
+
+  private func handleConflictReload() async {
+    reviewNotice = yuyuVersionText(
+      "The file changed while you were looking at it. This is the new version; look at it again before you approve."
+    )
+    await library.load()
+    isPaused = true
+    pauseGeneration += 1
+    read = false
+    attempt += 1
+  }
+
   private func load() async {
     mode = .changes
     revealed = []
+    if isVersionReview {
+      isPaused = true
+      pauseGeneration += 1
+    }
     do {
       let loaded = try await host.client.workflow(entry.id)
       let path = loaded.entry.file ?? entry.file ?? "\(entry.id).yaml"
+      let reviewMode = isVersionReview
       let built = await Task.detached(priority: .userInitiated) {
-        let code = loaded.text.map { CodeLines($0, language: CodeLanguage(path: path)) }
+        let activeCode = loaded.text.map { CodeLines($0, language: CodeLanguage(path: path)) }
+        let stagedCode = loaded.pending.map { CodeLines($0.text, language: CodeLanguage(path: path)) }
         let diff: DiffDocument? =
-          if loaded.entry.approval == .changed, let oldText = loaded.approved?.text, let newText = loaded.text {
+          if reviewMode {
+            if let oldText = loaded.text, let newText = loaded.pending?.text {
+              DiffDocument(path: path, oldText: oldText, newText: newText)
+            } else {
+              nil
+            }
+          } else if loaded.entry.approval == .changed, let oldText = loaded.approved?.text,
+            let newText = loaded.text
+          {
             DiffDocument(path: path, oldText: oldText, newText: newText)
           } else {
             nil
           }
-        return (code, diff)
+        let summary: WorkflowVersionDiff? =
+          if reviewMode, let nextWorkflow = loaded.pending?.workflow {
+            WorkflowVersionDiff.compute(current: loaded.entry.workflow, next: nextWorkflow, pins: loaded.entry.pins)
+          } else {
+            nil
+          }
+        return (activeCode, stagedCode, diff, summary)
       }.value
       guard !Task.isCancelled else { return }
       file = loaded
       code = built.0
-      diff = built.1
+      pendingCode = built.1
+      diff = built.2
+      versionDiff = built.3
       failure = nil
+      if isVersionReview, let loadedPending = loaded.pending, loadedPending.hash == loaded.entry.pending?.hash {
+        let prior = expectedPendingHash
+        if !prior.isEmpty && prior != loadedPending.hash {
+          reviewNotice = yuyuVersionText(
+            "The file changed while you were looking at it. This is the new version; look at it again before you approve."
+          )
+        }
+        activeExpectedHash = loadedPending.hash
+        isPaused = true
+        pauseGeneration += 1
+      }
     } catch {
       guard !Task.isCancelled else { return }
       file = nil
       code = nil
+      pendingCode = nil
       diff = nil
+      versionDiff = nil
       failure = error.localizedDescription
     }
     read = true
