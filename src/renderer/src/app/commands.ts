@@ -501,6 +501,7 @@ export function useAppCommands(): void {
         }
         case 'open-usage':
           coordinator.cancel()
+          setUsageView('quota')
           openUsage()
           break
         case 'open-artifacts':

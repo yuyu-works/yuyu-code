@@ -1,6 +1,3 @@
-// Usage page: a single header, two summary tiles switching between usage statistics and plan
-// quota, a sticky view-specific toolbar, and the active view below.
-
 import {
   memo,
   useEffect,
@@ -12,12 +9,10 @@ import {
   type CSSProperties,
   type KeyboardEvent,
   type ReactNode,
-  type RefObject,
 } from 'react'
 import {
   Alert02Icon,
   ArrowDown01Icon,
-  ArrowRight01Icon,
   Cancel01Icon,
   ChartLineData01Icon,
   Clock01Icon,
@@ -56,7 +51,6 @@ import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { AgentMarkHost } from '@renderer/components/agents/agent-mark-host'
 import { useRefresh } from '@renderer/components/refresh'
 import { RefreshIcon as RefreshMark } from '@renderer/components/refresh-icon'
-import { Trans } from '@renderer/components/trans'
 import { Bar } from '@renderer/components/ui/bar'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
@@ -66,20 +60,12 @@ import { notifyOverlayGeometryChange } from '@renderer/features/browser/overlay-
 import { Notice } from '@renderer/features/routines/kit'
 import { openHostSettingsRow } from '@renderer/features/settings/host-sections'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
-import { PageHead } from '@renderer/features/shell/top-bar'
+import { TopBar } from '@renderer/features/shell/top-bar'
 import { useToolbarStore } from '@renderer/features/shell/toolbar-model'
 import { AwayContent, WindowHostAway } from '@renderer/features/shell/window-host-away'
 import { CardSlot } from '@renderer/features/slots/card-slot'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
-import {
-  basename,
-  bytes,
-  clockTime,
-  currencyName,
-  longAgo,
-  tokens,
-  usd,
-} from '@renderer/lib/format'
+import { basename, bytes, clockTime, currencyName, longAgo, tokens } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostContext } from '@renderer/lib/host-features'
 import { currentLocale } from '@renderer/lib/i18n'
@@ -114,7 +100,6 @@ import {
   useUsageStore,
   type UsageBreakdownGrouping,
   type UsagePage as PageData,
-  type UsageTileSnapshot,
   type UsageTrendLegendState,
   type UsageViewMode,
 } from '@renderer/stores/usage'
@@ -122,8 +107,6 @@ import { chooseUsageCurrency, useUsageCurrency } from '@renderer/stores/usage-cu
 import { returnedTo, THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
 import { useHostName, useNamesHosts } from '@renderer/stores/window-host'
 import { Activity } from './activity'
-import { useBarReading } from './bar-reading'
-import { Bars } from './bars'
 import { BreakdownCard } from './breakdown'
 import type { UsageExportFormat } from './export'
 import { FigureCards, type HourTotals } from './figures'
@@ -145,7 +128,6 @@ import {
   metricKind,
   presets,
   RANGE_KINDS,
-  TILE_SPARK_DAYS,
   trend,
   wholeDays,
   type AgentFilter,
@@ -157,7 +139,7 @@ import {
   type TrendUnit,
   type WindowChoice,
 } from './model'
-import { QuotaSummaryTile, QuotaToolbar, QuotaView } from './plan-limits'
+import { QuotaToolbar, QuotaView } from './plan-limits'
 import {
   quotaPool,
   quotaRangeName,
@@ -169,10 +151,11 @@ import {
 import { usePlanQuota, type PlanQuotaState } from './use-plan-quota'
 import { SubscriptionEdits } from './use-subscription-edit'
 import { usageAgentName } from './series'
-import { dayText, momentText, useRangeText } from './text'
+import { momentText, useRangeText } from './text'
 import { TimeOfDay } from './time-of-day'
 import { TrendCard } from './trend'
 import './usage.css'
+import './yuyu-usage.css'
 
 /** A scan with less than this to read is over before its progress is worth showing. */
 const IMPORT_SHOWN = 50_000_000
@@ -259,7 +242,6 @@ function Page() {
 
   const view = useUsageStore((s) => s.view)
   const page = useUsageStore((s) => s.page)
-  const tile = useUsageStore((s) => s.tile)
   const error = useUsageStore((s) => s.error)
   const rangeKind = useUsageStore((s) => s.filters.range.kind)
   const narrowed = useUsageStore(
@@ -290,7 +272,9 @@ function Page() {
   const panelId = `${idPrefix}-panel`
 
   const hasPage = page !== null
-  const quota = usePlanQuota(page?.used ?? NO_USED, view)
+  // Both tabs share a single read pass. Only the initial tab sets its starting priorities.
+  const [initialView] = useState(view)
+  const quota = usePlanQuota(page?.used ?? NO_USED, initialView)
   const account = useQuotaAccount(quota, page?.used ?? NO_USED)
   useFollowQuotaWindow(account)
   useFollowAccountPlaces(account)
@@ -311,7 +295,7 @@ function Page() {
     [allDays],
   )
 
-  // Track midnight rollover even while looking at the quota view so today's summary tile updates.
+  // Keep the day range current on both tabs.
   const day = useClock(dayOf)
   useEffect(() => usageDayTurned(day), [day])
 
@@ -409,6 +393,7 @@ function Page() {
 
   const switchView = (next: UsageViewMode, moveFocus = false) => {
     setUsageView(next)
+    scroller.current?.scrollTo({ top: 0 })
     if (moveFocus) {
       const target = next === 'usage' ? usageTabRef.current : quotaTabRef.current
       target?.focus()
@@ -476,6 +461,30 @@ function Page() {
     )
   }
 
+  const attention = quota.summary.kind === 'attention' ? quota.summary.count : 0
+  const title = (
+    <h1 className="y-usage-title app-region-no-drag">
+      <span role="tablist" aria-label={t('page.title')}>
+        {(['usage', 'quota'] as const).map((mode) => (
+          <button
+            key={mode}
+            type="button"
+            role="tab"
+            ref={mode === 'usage' ? usageTabRef : quotaTabRef}
+            id={mode === 'usage' ? usageTabId : quotaTabId}
+            aria-controls={panelId}
+            aria-selected={view === mode}
+            tabIndex={view === mode ? 0 : -1}
+            onClick={() => switchView(mode)}
+            onKeyDown={handleTabKeyDown}
+          >
+            {mode === 'usage' ? t('tabs.usage') : t('quota.title')}
+            {mode === 'quota' && attention > 0 && <span>{attention}</span>}
+          </button>
+        ))}
+      </span>
+    </h1>
+  )
   const waitingMark = view === 'usage' && waiting && <Spinner className="k-u__wait" />
   const headTools = (
     <div className="k-u__top-end">
@@ -490,10 +499,13 @@ function Page() {
 
   return (
     <div data-kettu-region="usage" className="flex h-full flex-col">
-      <PageHead page="usage" title={t('page.title')}>
-        {waitingMark}
-        {headTools}
-      </PageHead>
+      {!phone && (
+        <TopBar>
+          {title}
+          {waitingMark}
+          {headTools}
+        </TopBar>
+      )}
       <div
         ref={scroller}
         className="k-u"
@@ -506,35 +518,12 @@ function Page() {
         {phone && (
           <header className="k-u__top" data-cornered style={cornerStyle}>
             <div className="k-u__top-lead">
-              <h1 className="ui-as-page-title">{t('page.title')}</h1>
+              {title}
               {waitingMark}
             </div>
             {headTools}
           </header>
         )}
-
-        <div className="k-u-tiles" role="tablist" aria-label={t('tabs.label')}>
-          <UsageSummaryTile
-            tile={tile}
-            today={day}
-            loading={!tile && !unavailable && !empty && !error && !away}
-            selected={view === 'usage'}
-            id={usageTabId}
-            panelId={panelId}
-            buttonRef={usageTabRef}
-            onSelect={() => switchView('usage')}
-            onKeyDown={handleTabKeyDown}
-          />
-          <QuotaSummaryTile
-            quota={quota}
-            selected={view === 'quota'}
-            id={quotaTabId}
-            panelId={panelId}
-            buttonRef={quotaTabRef}
-            onSelect={() => switchView('quota')}
-            onKeyDown={handleTabKeyDown}
-          />
-        </div>
 
         <div ref={sentinelRef} aria-hidden className="k-u__sentinel" />
 
@@ -595,153 +584,6 @@ function Page() {
 
 const NO_HOURS: HourUsage[] = []
 const CURRENCY_SEGMENTS = 4
-/** Splits a formatted compact count like "1.9B" into its digits and unit suffix. */
-function splitCompactCount(value: string): { num: string; unit: string | null } {
-  const match = /^([0-9.,]+)\s*([^\d.,\s].*)$/.exec(value.trim())
-  if (!match) return { num: value, unit: null }
-  return { num: match[1]!, unit: match[2]! }
-}
-
-const NO_TILE_DAYS: readonly number[] = Array.from({ length: TILE_SPARK_DAYS }, () => 0)
-
-/**
- * Usage summary tile: today's tokens, last-30-days total and est. cost, and a 30-day sparkline. The
- * day under the pointer takes the place of today and of the total. Figures read on an earlier day
- * give its date, until today's arrive.
- */
-function UsageSummaryTile({
-  tile,
-  today,
-  loading,
-  selected,
-  id,
-  panelId,
-  buttonRef,
-  onSelect,
-  onKeyDown,
-}: {
-  tile: UsageTileSnapshot | null
-  today: number
-  loading: boolean
-  selected: boolean
-  id: string
-  panelId: string
-  buttonRef?: RefObject<HTMLButtonElement | null>
-  onSelect: () => void
-  onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => void
-}) {
-  const { t } = useTranslation('usage')
-  const tokenUnit = useTokenUnit()
-  const reading = useBarReading(TILE_SPARK_DAYS)
-  const read = tile && reading.at !== null ? tile.days[reading.at] : undefined
-
-  let num: ReactNode
-  let foot: ReactNode
-  let viz: ReactNode
-
-  if (loading) {
-    num = <span aria-hidden className="k-u-tile__sknum" />
-    foot = <span aria-hidden className="k-u-tile__skfoot" />
-    viz = (
-      <span
-        aria-hidden
-        className="k-u-spark"
-        data-skeleton=""
-        style={{ '--n': TILE_SPARK_DAYS, '--gap': '2px' } as CSSProperties}
-      >
-        {Array.from({ length: TILE_SPARK_DAYS }, (_, i) => (
-          <i key={i} style={{ height: `${24 + ((i * 19) % 52)}%` }} />
-        ))}
-      </span>
-    )
-  } else {
-    const todayCount = tile?.todayTokens ?? 0
-    const last30Tokens = tile?.last30Tokens ?? 0
-    const last30Cost = tile?.last30Cost ?? null
-    const { num: digits, unit } = splitCompactCount(tokens(read?.tokens ?? todayCount, tokenUnit))
-    const shownDay = read?.day ?? tile?.today ?? today
-
-    num = (
-      <>
-        <span>
-          {digits}
-          {unit && <small>{unit}</small>}
-        </span>
-        <em>{shownDay === today ? t('tabs.todayTokens') : dayText(shownDay)}</em>
-      </>
-    )
-    if (read) {
-      foot =
-        read.tokens === 0 ? (
-          t('figures.none')
-        ) : (
-          <Trans
-            t={t}
-            i18nKey={read.cost ? 'tabs.dayCost' : 'tabs.day'}
-            values={{
-              count: read.requests,
-              requests: tokens(read.requests, tokenUnit),
-              cost: usd(read.cost ?? 0),
-            }}
-            components={{ b: <b /> }}
-          />
-        )
-    } else if (last30Tokens === 0) {
-      foot = t('tabs.noRecentUsage')
-    } else if (last30Cost !== null && last30Cost > 0) {
-      foot = (
-        <Trans
-          t={t}
-          i18nKey="tabs.last30Cost"
-          values={{ tokens: tokens(last30Tokens, tokenUnit), cost: usd(last30Cost) }}
-          components={{ b: <b /> }}
-        />
-      )
-    } else {
-      foot = (
-        <Trans
-          t={t}
-          i18nKey="tabs.last30"
-          values={{ tokens: tokens(last30Tokens, tokenUnit) }}
-          components={{ b: <b /> }}
-        />
-      )
-    }
-    viz = (
-      <Bars values={tile ? tile.days.map((day) => day.tokens) : NO_TILE_DAYS} reading={reading} />
-    )
-  }
-
-  return (
-    <button
-      ref={buttonRef}
-      type="button"
-      role="tab"
-      id={id}
-      aria-selected={selected}
-      aria-controls={panelId}
-      tabIndex={selected ? 0 : -1}
-      className="k-u-tile"
-      onClick={onSelect}
-      onKeyDown={onKeyDown}
-    >
-      <span className="k-u-tile__txt">
-        <span className="k-u-tile__head">
-          <Icon icon={ChartLineData01Icon} size={15} />
-          <b>{t('tabs.usage')}</b>
-          {!selected && (
-            <span className="k-u-tile__go">
-              <Icon icon={ArrowRight01Icon} size={14} />
-            </span>
-          )}
-        </span>
-        <span className="k-u-tile__num k-num">{num}</span>
-        <span className="k-u-tile__foot">{foot}</span>
-      </span>
-      <span className="k-u-tile__viz">{viz}</span>
-    </button>
-  )
-}
 
 /** Quota freshness timestamp and refresh button in the page header. */
 function QuotaRefreshControl({ quota, away }: { quota: PlanQuotaState; away: boolean }) {
