@@ -4339,90 +4339,87 @@ describe('control lane file.read and file.archive', () => {
     'middle',
     'longer',
     'tail',
-  ])(
-    'checks each file.read frame before delivery: %s',
-    async (change) => {
-      const t = await setup()
-      const device = await t.connect()
-      await device.first
-      const dir = await tempFolder('file-read-')
-      const file = path.join(dir, 'sample.bin')
-      const original = Buffer.alloc(192 * 1024 + 9, 1)
-      const replacement = Buffer.alloc(original.length, 2)
-      const stamp = 1_700_000_000
-      await writeFile(file, original)
-      await utimes(file, stamp, stamp)
+  ])('checks each file.read frame before delivery: %s', async (change) => {
+    const t = await setup()
+    const device = await t.connect()
+    await device.first
+    const dir = await tempFolder('file-read-')
+    const file = path.join(dir, 'sample.bin')
+    const original = Buffer.alloc(192 * 1024 + 9, 1)
+    const replacement = Buffer.alloc(original.length, 2)
+    const stamp = 1_700_000_000
+    await writeFile(file, original)
+    await utimes(file, stamp, stamp)
 
-      // Split a read without relying on the speed of the disk or the transport.
-      let lastOffset = 0
-      const open = Downloads.prototype.open
-      const spy = vi.spyOn(Downloads.prototype, 'open').mockImplementationOnce(function (
-        this: Downloads,
-        source,
-        options,
-      ) {
-        if (source.size !== null) {
-          const read = source.read
-          source.read = async (offset, count) => {
-            const target = change === 'middle' ? offset > 0 : offset + count === original.length
-            if (!target || lastOffset) return read(offset, count)
-            lastOffset = offset
-            const first = await read(offset, 1)
-            if (change === 'replace') {
-              const other = path.join(dir, 'other')
-              await writeFile(other, replacement)
-              await utimes(other, stamp, stamp)
-              await rename(other, file)
-            } else if (change === 'truncate') await truncate(file, offset)
-            else if (change === 'append') await appendFile(file, 'log')
-            else {
-              if (change === 'rewrite') await writeFile(file, replacement)
-              if (change === 'same-size middle edit') {
-                const edited = Buffer.from(original)
-                edited[96 * 1024] = 2
-                await writeFile(file, edited)
-              }
-              if (change === 'middle' || change === 'longer' || change === 'tail') {
-                const grown = Buffer.concat([
-                  change === 'tail' ? original : replacement,
-                  Buffer.of(3),
-                ])
-                if (change === 'tail') grown[offset - 1] = 2
-                await writeFile(file, grown)
-              }
-              await utimes(file, stamp, stamp + 1)
+    // Split a read without relying on the speed of the disk or the transport.
+    let lastOffset = 0
+    const open = Downloads.prototype.open
+    const spy = vi.spyOn(Downloads.prototype, 'open').mockImplementationOnce(function (
+      this: Downloads,
+      source,
+      options,
+    ) {
+      if (source.size !== null) {
+        const read = source.read
+        source.read = async (offset, count) => {
+          const target = change === 'middle' ? offset > 0 : offset + count === original.length
+          if (!target || lastOffset) return read(offset, count)
+          lastOffset = offset
+          const first = await read(offset, 1)
+          if (change === 'replace') {
+            const other = path.join(dir, 'other')
+            await writeFile(other, replacement)
+            await utimes(other, stamp, stamp)
+            await rename(other, file)
+          } else if (change === 'truncate') await truncate(file, offset)
+          else if (change === 'append') await appendFile(file, 'log')
+          else {
+            if (change === 'rewrite') await writeFile(file, replacement)
+            if (change === 'same-size middle edit') {
+              const edited = Buffer.from(original)
+              edited[96 * 1024] = 2
+              await writeFile(file, edited)
             }
-            return Buffer.concat([first, await read(offset + 1, count - 1)])
+            if (change === 'middle' || change === 'longer' || change === 'tail') {
+              const grown = Buffer.concat([
+                change === 'tail' ? original : replacement,
+                Buffer.of(3),
+              ])
+              if (change === 'tail') grown[offset - 1] = 2
+              await writeFile(file, grown)
+            }
+            await utimes(file, stamp, stamp + 1)
           }
+          return Buffer.concat([first, await read(offset + 1, count - 1)])
         }
-        return open.call(this, source, options)
-      })
-      try {
-        const req = device.port.request.bind(device.port) as (
-          m: string,
-          p: unknown,
-        ) => Promise<unknown>
-        const result = (await req('file.read', { path: file })) as { bytes: { $stream: number } }
-        const stream = result.bytes.$stream
-        if (change === 'append') {
-          expect(Buffer.from(await device.download(stream)).equals(original)).toBe(true)
-        } else {
-          const received = device.download(stream).then((bytes) => bytes.length)
-          await expect(received).rejects.toMatchObject({
-            type: 'stream.cancel',
-            error: { code: 'conflict', message: 'The file changed during download. Try again.' },
-          })
-          expect(device.streams.get(stream)).toMatchObject({ received: lastOffset, ended: false })
-          const retry = (await req('file.read', { path: file, offset: 0 })) as typeof result
-          const bytes = await device.download(retry.bytes.$stream)
-          expect(Buffer.from(bytes).equals(await readFile(file))).toBe(true)
-        }
-        expect(lastOffset).toBeGreaterThan(0)
-      } finally {
-        spy.mockRestore()
       }
-    },
-  )
+      return open.call(this, source, options)
+    })
+    try {
+      const req = device.port.request.bind(device.port) as (
+        m: string,
+        p: unknown,
+      ) => Promise<unknown>
+      const result = (await req('file.read', { path: file })) as { bytes: { $stream: number } }
+      const stream = result.bytes.$stream
+      if (change === 'append') {
+        expect(Buffer.from(await device.download(stream)).equals(original)).toBe(true)
+      } else {
+        const received = device.download(stream).then((bytes) => bytes.length)
+        await expect(received).rejects.toMatchObject({
+          type: 'stream.cancel',
+          error: { code: 'conflict', message: 'The file changed during download. Try again.' },
+        })
+        expect(device.streams.get(stream)).toMatchObject({ received: lastOffset, ended: false })
+        const retry = (await req('file.read', { path: file, offset: 0 })) as typeof result
+        const bytes = await device.download(retry.bytes.$stream)
+        expect(Buffer.from(bytes).equals(await readFile(file))).toBe(true)
+      }
+      expect(lastOffset).toBeGreaterThan(0)
+    } finally {
+      spy.mockRestore()
+    }
+  })
 
   it('streams arbitrary files with byte ranges and directories as live ZIP archives', async () => {
     const t = await setup()
