@@ -485,7 +485,7 @@ struct RemoteDesktopPanel: View {
         .padding(.leading, 2)
         .accessibilityHidden(true)
       RemoteDesktopChoices(
-        selection: Binding(get: { stream.quality }, set: { stream.setQuality($0) }),
+        selection: Binding<RemoteDesktopQuality?>(get: { stream.quality }, set: { stream.setQuality($0) }),
         choices: [
           .init(value: .smooth, name: Text("Smooth")),
           .init(value: .auto, name: Text("Auto")),

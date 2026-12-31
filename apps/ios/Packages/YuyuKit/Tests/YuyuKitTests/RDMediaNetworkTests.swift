@@ -28,19 +28,25 @@ import Testing
   }
 
   @Test func eachNewMeteredAutoViewerCapsOnlyItsVideoStream() async throws {
-    for (expensive, constrained, quality, advertised, limited) in [
-      (false, false, RemoteDesktopQuality.auto, true, false), (true, false, .auto, true, true),
+    let cases: [(Bool, Bool, RemoteDesktopQuality?, Bool, Bool)] = [
+      (false, false, .auto, true, false), (true, false, .auto, true, true),
       (false, true, .auto, true, true),
+      (false, false, nil, true, false), (true, false, nil, true, true),
+      (false, true, nil, true, true), (true, true, nil, false, false),
       (true, true, .crisp, true, false), (true, true, .native, true, false), (true, false, .smooth, true, false),
       (true, true, .auto, false, false), (false, false, .auto, true, false),
-    ] {
+    ]
+    for (expensive, constrained, quality, advertised, limited) in cases {
       let host = try RDMediaDesktop(
         advertised: advertised,
         params: .init(quality: quality), expensive: expensive, constrained: constrained)
       defer { host.close() }
       try await host.ready()
       #expect(host.control?.meta?["maxBitrateBps"] == nil)
-      #expect(host.video?.meta?["maxBitrateBps"] == (limited ? JSONValue.int(4_000_000) : nil))
+      let expected: JSONValue? = limited ? .int(4_000_000) : .none
+      #expect(
+        host.video?.meta?["maxBitrateBps"] == expected,
+        "quality: \(String(describing: quality)), cost: \(expensive)/\(constrained)")
       #expect(host.channels == ["rd/control", "rd/video"])
     }
   }

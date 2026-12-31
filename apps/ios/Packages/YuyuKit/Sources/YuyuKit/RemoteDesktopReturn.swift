@@ -46,7 +46,7 @@ public struct RemoteDesktopPosition: Equatable, Sendable {
 
 /// Keep just the last view. Neither a sign-in nor a paired computer is retained by the viewer.
 @MainActor public final class RemoteDesktopReturn {
-  public typealias Picture = (display: RemoteDesktopDisplay, position: RemoteDesktopPosition, quality: RemoteDesktopQuality)
+  public typealias Picture = (display: RemoteDesktopDisplay, position: RemoteDesktopPosition)
   private weak var owner: AnyObject?
   private weak var pairing: AnyObject?
   private var account: String?
@@ -74,12 +74,12 @@ public struct RemoteDesktopPosition: Equatable, Sendable {
 
   public func leave(
     _ page: UUID, screen: RemoteDesktopDisplaySwitch, position: RemoteDesktopPosition,
-    quality: RemoteDesktopQuality, at now: ContinuousClock.Instant = .now
+    at now: ContinuousClock.Instant = .now
   ) {
     guard self.page == page else { return }
     self.page = nil
     guard screen.renderedOnPage else { return }
-    picture = screen.shown.map { ($0, position.saved, quality) }
+    picture = screen.shown.map { ($0, position.saved) }
     expires = now + .seconds(300)
   }
 

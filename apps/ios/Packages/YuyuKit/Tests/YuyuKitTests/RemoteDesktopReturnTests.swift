@@ -27,7 +27,7 @@ import Testing
   private func saved() -> RemoteDesktopReturn {
     let recent = RemoteDesktopReturn()
     _ = recent.enter(page, account: "me", owner: owner, pairing: host, host: "A", at: now - .seconds(600))
-    recent.leave(page, screen: displayed(side), position: position, quality: .crisp, at: now)
+    recent.leave(page, screen: displayed(side), position: position, at: now)
     return recent
   }
 
@@ -38,7 +38,7 @@ import Testing
       UUID(), account: "me", owner: owner, pairing: host, host: "A", at: now + .seconds(seconds))
     #expect((picture != nil) == (seconds < 300))
     if seconds == 299 {
-      #expect(picture?.display == side && picture?.quality == .crisp && picture?.position == position)
+      #expect(picture?.display == side && picture?.position == position)
       // A visit that never showed a picture cannot extend the original deadline.
       let retry = recent.enter(UUID(), account: "me", owner: owner, pairing: host, host: "A", at: now + .seconds(300))
       #expect(retry == nil)
@@ -52,7 +52,7 @@ import Testing
         UUID(), account: changed == "account" ? "you" : "me", owner: changed == "sign-in" ? NSObject() : owner,
         pairing: changed == "pairing" ? NSObject() : host, host: changed == "computer" ? "B" : "A", at: now)
       #expect(other == nil)
-      recent.leave(page, screen: displayed(side), position: position, quality: .crisp, at: now)
+      recent.leave(page, screen: displayed(side), position: position, at: now)
       let back = recent.enter(UUID(), account: "me", owner: owner, pairing: host, host: "A", at: now)
       #expect(back == nil)
     }
@@ -90,17 +90,75 @@ import Testing
       screen.rendered()
     }
     let left = now + .seconds(10)
-    recent.leave(otherPage, screen: screen, position: live, quality: .smooth, at: left)
+    recent.leave(otherPage, screen: screen, position: live, at: left)
     if stage == "never" {
       let original = recent.enter(UUID(), account: "me", owner: owner, pairing: host, host: "A", at: left)
-      #expect(original?.display == side && original?.position == position && original?.quality == .crisp)
+      #expect(original?.display == side && original?.position == position)
     }
     let next = recent.enter(UUID(), account: "me", owner: owner, pairing: host, host: "A", at: left + .seconds(seconds))
     if seconds == 299 && stage != "never" && stage != "noMetadata" {
-      #expect(next?.display == main && next?.position == live.saved && next?.quality == .smooth)
+      #expect(next?.display == main && next?.position == live.saved)
     } else {
       #expect(next == nil)
     }
+  }
+
+  @Test func qualityOutlivesThePictureAndStaysWithItsAccountAndComputer() throws {
+    let suite = "desktop-quality-\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    func page(_ target: HostInfo, account: String = "me", instance: String = "official") -> RemoteDesktopQualityChoice {
+      .init(instance: instance, account: account, host: target.id, defaults: UserDefaults(suiteName: suite))
+    }
+    let a = HostInfo(id: "A", name: "Office", kind: .desktop)
+    let b = HostInfo(id: "B", name: "Office", kind: .desktop)
+    let first = page(a)
+    #expect(first.value == nil && page(b).value == nil)
+    #expect(first.select(.crisp))
+    let recent = saved()
+    let second = page(a)
+    #expect(second.value == .crisp)
+    #expect(second.select(.auto))
+    #expect(!second.select(.auto))
+    let returning = UUID()
+    let picture = recent.enter(returning, account: "me", owner: owner, pairing: host, host: "A", at: now + .seconds(10))
+    #expect(picture?.display == side && first.value == .auto)
+    recent.leave(returning, screen: displayed(side), position: position, at: now + .seconds(20))
+    let expired = recent.enter(UUID(), account: "me", owner: owner, pairing: host, host: "A", at: now + .seconds(321))
+    #expect(expired == nil && page(a).value == .auto)
+    #expect(page(b).value == nil && page(a, account: "you").value == nil && page(a, instance: "work").value == nil)
+    let other = page(b)
+    #expect(other.select(.native))
+    #expect(page(a).value == .auto && page(b).value == .native)
+  }
+
+  @Test func invalidOrMissingQualityNeverOverridesTheComputer() throws {
+    let suite = "desktop-quality-\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    @MainActor final class Pairing { var current = true }
+    let pairing = Pairing()
+    let choice = RemoteDesktopQualityChoice(instance: "work", account: "me", host: "A", defaults: defaults) {
+      pairing.current
+    }
+    #expect(choice.select(.smooth))
+    let key = try #require(defaults.persistentDomain(forName: suite)?.keys.first)
+    pairing.current = false
+    #expect(choice.value == nil && !choice.select(.auto))
+    #expect(defaults.string(forKey: key) == "smooth")
+    defaults.set("unsupported", forKey: key)
+    let reopened = RemoteDesktopQualityChoice(instance: "work", account: "me", host: "A", defaults: defaults)
+    #expect(reopened.value == nil)
+    for (account, host) in [(String?.none, "A"), ("", "A"), ("me", "")] {
+      let local = RemoteDesktopQualityChoice(instance: "work", account: account, host: host, defaults: defaults)
+      #expect(local.value == nil)
+      #expect(local.select(.native))
+      #expect(local.value == .native)
+    }
+    #expect(defaults.persistentDomain(forName: suite)?.count == 1)
+    let local = RemoteDesktopQualityChoice(instance: "work", account: "me", host: "A", defaults: nil)
+    #expect(local.select(.auto))
+    #expect(local.value == .auto)
   }
 
   @Test func restoresTheUnliftedCenterWithinNewBounds() throws {

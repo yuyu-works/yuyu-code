@@ -1521,7 +1521,7 @@ public final class RemoteDesktopBinarySession: Sendable {
 
   private func binding(_ state: State) -> VideoBinding {
     let cost = networkCost()
-    let limited = state.viewer?.media != nil && state.quality == .auto && (cost.isExpensive || cost.isConstrained)
+    let limited = state.viewer?.media != nil && (state.quality ?? .auto) == .auto && (cost.isExpensive || cost.isConstrained)
     return VideoBinding(limited: limited, displayGeneration: state.viewer?.displayGeneration ?? 0)
   }
 
