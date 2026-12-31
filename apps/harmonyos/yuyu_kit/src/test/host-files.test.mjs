@@ -70,6 +70,7 @@ test('home, parent and crumbs retain Windows drives, UNC shares, macOS and Linux
     f.answer = (m, p) => m === 'fs.mkdir' ? null : base(m, p);
     await f.state.name(null, '新 #1');
     assert.equal(f.changes()[0].params.path, root + '新 #1');
+    assert.equal(f.changes()[0].params.parent, root);
   }
 });
 
