@@ -46,11 +46,6 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.AppModel
-import com.anzhiyu.yuyucode.android.app.runCatchingActive
-import com.anzhiyu.yuyucode.kit.client.WorkflowFolderFile
-import com.anzhiyu.yuyucode.kit.client.WorkflowImport
-import com.anzhiyu.yuyucode.kit.client.importWorkflowFile
-import com.anzhiyu.yuyucode.kit.client.workflowFiles
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.BrokenThemeNotice
@@ -1515,7 +1510,6 @@ internal fun AddFromFolderSheet(
     onSkillAdded: (MarketSettings, MarketSkill) -> Unit,
     onPluginPlanReady: (PluginPlan) -> Unit,
     onBundlePlanReady: (BundlePlan) -> Unit,
-    onWorkflowAdded: (WorkflowEntry) -> Unit,
     onOpenWorkflowManual: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1528,37 +1522,9 @@ internal fun AddFromFolderSheet(
     var kind by remember { mutableStateOf("skill") }
     var pathDraft by remember { mutableStateOf("") }
     var skillPreview by remember { mutableStateOf<LocalSkillPreview?>(null) }
-    var workflowPath by remember { mutableStateOf("") }
-    var workflowFiles by remember { mutableStateOf(emptyList<WorkflowFolderFile>()) }
-    var selectedFile by remember { mutableStateOf<WorkflowFolderFile?>(null) }
     var showFolderBrowser by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-
-    fun chooseWorkflowPath(path: String) {
-        workflowPath = path
-        workflowFiles = emptyList()
-        selectedFile = null
-        error = null
-    }
-    fun inspectWorkflow(path: String) {
-        if (busy || path.isBlank()) return
-        chooseWorkflowPath(path)
-        busy = true
-        scope.launch {
-            try {
-                runCatchingActive { host.client.workflowFiles(path.trim(), hostUi.platform) }
-                    .onSuccess { files ->
-                        workflowFiles = files
-                        selectedFile = files.firstOrNull()
-                        if (files.isEmpty()) error = YuyuStrings.t("No matching files")
-                    }
-                    .onFailure { error = it.message ?: YuyuStrings.t("Could not read folder") }
-            } finally {
-                busy = false
-            }
-        }
-    }
 
     ModalBottomSheet(onDismissRequest = { if (!busy) onDismiss() }, sheetState = sheetState) {
         Column(
@@ -1595,7 +1561,6 @@ internal fun AddFromFolderSheet(
                     MarketFilterChip(
                         label = label,
                         selected = kind == id,
-                        enabled = !busy,
                         onClick = {
                             kind = id
                             error = null
@@ -1606,76 +1571,6 @@ internal fun AddFromFolderSheet(
             }
 
             if (kind == "workflow") {
-                MarketTextField(
-                    value = workflowPath,
-                    onValueChange = ::chooseWorkflowPath,
-                    placeholder = "/path/to/workflow.yaml",
-                    mono = true,
-                    enabled = !busy,
-                )
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    MarketTonalSmallButton(
-                        text = YuyuStrings.t("Browse folder"),
-                        enabled = !busy,
-                        onClick = { showFolderBrowser = true },
-                    )
-                    MarketTonalSmallButton(
-                        text = YuyuStrings.t("Choose a workflow"),
-                        enabled = !busy && workflowPath.isNotBlank(),
-                        loading = busy && selectedFile == null,
-                        onClick = { inspectWorkflow(workflowPath) },
-                    )
-                }
-                if (workflowFiles.isNotEmpty()) {
-                    Row(
-                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        for (file in workflowFiles) {
-                            MarketFilterChip(
-                                label = file.name,
-                                selected = file == selectedFile,
-                                enabled = !busy,
-                                onClick = {
-                                    selectedFile = file
-                                    error = null
-                                },
-                            )
-                        }
-                    }
-                }
-                error?.let { MarketBanner(text = it) }
-                selectedFile?.let { file ->
-                    MarketPillButton(
-                        text = YuyuStrings.t("Add workflow"),
-                        modifier = Modifier.fillMaxWidth(),
-                        loading = busy,
-                        enabled = !busy,
-                        onClick = {
-                            if (busy) return@MarketPillButton
-                            busy = true
-                            error = null
-                            scope.launch {
-                                try {
-                                    val result = runCatchingActive {
-                                        host.client.importWorkflowFile(file) { host.state.value.marketRoutes === routes }
-                                    }
-                                    if (host.state.value.marketRoutes !== routes) return@launch
-                                    result.onSuccess { imported ->
-                                        when (imported) {
-                                            is WorkflowImport.Added -> onWorkflowAdded(imported.entry)
-                                            WorkflowImport.TooLarge -> error = YuyuStrings.t("File is too large")
-                                            WorkflowImport.Unreadable -> error = YuyuStrings.t("Couldn't read file")
-                                            WorkflowImport.Changed -> Unit
-                                        }
-                                    }.onFailure { error = it.message ?: YuyuStrings.t("Action failed") }
-                                } finally {
-                                    busy = false
-                                }
-                            }
-                        },
-                    )
-                }
                 MarketGroupedCard {
                     Column(
                         modifier = Modifier
@@ -1690,7 +1585,6 @@ internal fun AddFromFolderSheet(
                         )
                         MarketPillButton(
                             text = YuyuStrings.t("Continue"),
-                            enabled = !busy,
                             variant = MarketPillButtonVariant.Primary,
                             modifier = Modifier.fillMaxWidth(),
                             onClick = {
@@ -1829,14 +1723,10 @@ internal fun AddFromFolderSheet(
             verbLabel = YuyuStrings.t("Chooses"),
             onDismiss = { showFolderBrowser = false },
             onChoose = { picked ->
+                pathDraft = picked
                 showFolderBrowser = false
-                if (kind == "workflow") {
-                    inspectWorkflow(picked)
-                } else {
-                    pathDraft = picked
-                    if (kind == "skill") {
-                        runCatching { skillPreview = host.client.previewLocalSkill(picked) }
-                    }
+                if (kind == "skill") {
+                    runCatching { skillPreview = host.client.previewLocalSkill(picked) }
                 }
             },
         )

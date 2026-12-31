@@ -1577,12 +1577,6 @@ private fun MarketplaceModalHost(
             onSkillAdded = ::skillAdded,
             onPluginPlanReady = { plan -> modals.pluginPlan = plan },
             onBundlePlanReady = { plan -> modals.bundlePlan = plan },
-            onWorkflowAdded = { entry ->
-                modals.showFolderAddSheet = false
-                app.showToast(YuyuStrings.tf("Added %@. Approve it in Installed to start tasks.", entry.name))
-                onReloadCore()
-                onNavigate(AppRoute.WorkflowDetail(activeHost.id, entry.id))
-            },
             onOpenWorkflowManual = { modals.addSheetMode = "workflow" },
             onDismiss = { modals.showFolderAddSheet = false },
         )
