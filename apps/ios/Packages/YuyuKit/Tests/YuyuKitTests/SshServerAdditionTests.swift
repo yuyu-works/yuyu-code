@@ -23,6 +23,7 @@ struct SshServerAdditionTests {
     var result: JSONValue = ["status": "unreachable"]
     var lostReply = false
     var skipTrust = false
+    var changeTarget = false
     var rejected: Set<String> = []
     var server: JSONValue?
     var interrupt: (() -> Void)?
@@ -50,11 +51,13 @@ struct SshServerAdditionTests {
       case "sshVault.trustHostKeys":
         if !skipTrust, case .array(let entries)? = params["entries"], var row = server?.objectValue {
           row["hostKey"] = entries.first
+          if changeTarget { row["host"] = "other" }
           server = .object(row)
         }
         fallthrough
       case "sshVault.get":
-        return ["servers": .array([server].compactMap { $0 }), "credentials": [["id": "c"]]]
+        let id = server?["credentialId"] ?? .string("c")
+        return ["servers": .array([server].compactMap { $0 }), "credentials": [["id": id]]]
       default:
         Issue.record("Unexpected request")
         return .null
@@ -75,18 +78,19 @@ struct SshServerAdditionTests {
     vault.result = reply(status)
     await add.connect(server, credential: typed)?.value
     if status == .newFingerprint {
-      add.refuse()
-      #expect(add.phase == .form)
+      #expect(add.target != nil)
     } else {
       #expect(add.phase == .refused(status))
     }
     await add.cancel()?.value
+    #expect(add.phase == .form)
     #expect(vault.methods == [probe])
   }
 
-  @Test(arguments: [false, true])
-  func verifiedInOrder(saved: Bool) async {
+  @Test(arguments: [false, true], [false, true])
+  func verifiedInOrder(saved: Bool, lostReply: Bool) async {
     let vault = Vault()
+    vault.lostReply = lostReply
     vault.result = reply(.verified)
     let add = vault.start()
     var input = server
@@ -97,7 +101,9 @@ struct SshServerAdditionTests {
     await first?.value
     #expect(vault.server?["host"] == "target")
     #expect(vault.server?["port"] == 22)
-    #expect(vault.methods == (saved ? [probe, save, trust] : [probe, login, save, trust]))
+    var methods = saved ? [probe, save] : [probe, login, save]
+    if lostReply { methods.append("sshVault.get") }
+    #expect(vault.methods == methods + [trust])
     let params = vault.calls.first?.params
     let expected: JSONValue = saved
       ? ["kind": "saved", "credentialId": "existing"]
@@ -107,9 +113,10 @@ struct SshServerAdditionTests {
     #expect(params?["username"] == "user")
     #expect(params?["jumpServerId"] == "jump")
     #expect(vault.server?["credentialId"]?.stringValue == (saved ? "existing" : "c"))
-    #expect(vault.calls.last?.params["entries"] == [
+    let entries: JSONValue = [
       ["serverId": "s", "algorithm": "ssh-ed25519", "fingerprint": key["fingerprint"] ?? .null]
-    ])
+    ]
+    #expect(vault.calls.last?.params["entries"] == entries)
     #expect(add.phase == .saved)
   }
 
@@ -164,7 +171,8 @@ struct SshServerAdditionTests {
     var cancellation: Task<Void, Never>?
     vault.interrupt = { cancellation = add.cancel() }
     let first = add.connect(server, credential: typed)
-    await add.connect(server, credential: typed)?.value
+    let second = add.connect(server, credential: typed)
+    #expect(second == nil)
     await first?.value
     await cancellation?.value
     #expect(vault.methods == [probe, "ssh.cancelDraftProbe"])
@@ -209,11 +217,12 @@ struct SshServerAdditionTests {
   }
 
   @Test func unknownSaveAndFailedTrustNeverRemoveLogin() async {
-    for failure in ["sshVault.get", trust, "skipped"] {
+    for failure in ["sshVault.get", trust, "skipped", "changed"] {
       let vault = Vault()
       vault.result = reply(.verified)
       vault.lostReply = true
       vault.skipTrust = failure == "skipped"
+      vault.changeTarget = failure == "changed"
       vault.rejected = [failure]
       let add = vault.start()
       await add.connect(server, credential: typed)?.value
@@ -222,13 +231,17 @@ struct SshServerAdditionTests {
     }
   }
 
-  @Test func lostReplyAfterWrite() async {
+  @Test func declineThenTryGitOnly() async {
     let vault = Vault()
-    vault.result = reply(.verified)
-    vault.lostReply = true
     let add = vault.start()
+    vault.result = reply(.newFingerprint)
     await add.connect(server, credential: typed)?.value
-    #expect(vault.methods == [probe, login, save, "sshVault.get", trust])
+    add.refuse()
+    #expect(add.phase == .form)
+    vault.result = ["status": "git_only"]
+    await add.connect(server, credential: typed)?.value
+    #expect(vault.methods == [probe, probe, login, save])
+    #expect(vault.calls.last { $0.method == probe }?.params["trustedKey"] == nil)
     #expect(add.phase == .saved)
   }
 }

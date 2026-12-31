@@ -61,9 +61,7 @@ public final class SshServerAddition {
 
   public func refuse() {
     guard case .confirm = phase else { return }
-    trusted = nil
-    draft = nil
-    phase = .form
+    cancel()
   }
 
   @discardableResult
@@ -172,7 +170,7 @@ public final class SshServerAddition {
       guard let found = await recover(input, created: created, rejected: rejected(error)) else { return }
       server = found
     }
-    guard !server.id.isEmpty, !existing.contains(server.id) else {
+    guard matches(server, input) else {
       phase = .unconfirmed
       return
     }
@@ -182,7 +180,7 @@ public final class SshServerAddition {
       if stored == nil {
         let entry = SshTrustHostKeyEntry(serverId: server.id, algorithm: key.algorithm, fingerprint: key.fingerprint)
         let after = try? await client.trustSshHostKeys([entry])
-        stored = after?.activeServers.first { $0.id == server.id }?.hostKey
+        stored = after?.servers.first { $0.id == server.id && matches($0, input) }?.hostKey
       }
       guard stored?.algorithm == key.algorithm, stored?.fingerprint == key.fingerprint else {
         phase = .trustFailed
@@ -190,6 +188,12 @@ public final class SshServerAddition {
       }
     }
     phase = .saved
+  }
+
+  private func matches(_ server: SshVaultServer, _ input: SshServerUpsertInput) -> Bool {
+    !server.id.isEmpty && !existing.contains(server.id) && server.deletedAt == nil && server.alias == input.alias
+      && server.host == input.host && server.port == input.port && server.username == input.username
+      && server.jumpServerId == input.jumpServerId && server.credentialId == input.credentialId
   }
 
   private func rejected(_ error: any Error) -> Bool {
@@ -211,11 +215,7 @@ public final class SshServerAddition {
         phase = .unconfirmed
         return nil
       }
-      if let match = vault.servers.first(where: {
-        $0.deletedAt == nil && !existing.contains($0.id) && $0.alias == input.alias && $0.host == input.host
-          && $0.port == input.port && $0.username == input.username && $0.jumpServerId == input.jumpServerId
-          && $0.credentialId == input.credentialId
-      }) { return match }
+      if let match = vault.servers.first(where: { matches($0, input) }) { return match }
       if let created {
         guard vault.credentials.contains(where: { $0.id == created.id && $0.updatedAt == created.updatedAt }),
           !vault.servers.contains(where: { $0.credentialId == created.id })
