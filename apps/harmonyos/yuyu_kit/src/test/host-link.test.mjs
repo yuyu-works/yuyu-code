@@ -4069,8 +4069,8 @@ test('a project share import pauses between upload chunks on lock and resumes th
   assert.equal(store.sharedDraftForDiscard('share-pdf').attachments[0].id, 'up-pdf-1');
 });
 
-async function groupProbe(t) {
-  const f = await linkedApp(t);
+async function groupProbe(t, overrides = {}) {
+  const f = await linkedApp(t, overrides);
   const { store, link, connection, peer } = f;
   Object.defineProperties(connection, {
     connectionGeneration: { get: () => link.connectionGeneration },
@@ -4181,4 +4181,86 @@ test('a shared welcome number cannot carry Bot permissions or clock samples acro
   store.clients.set('h1', client);
   store.accountConnectionEpoch++;
   check();
+});
+
+async function retainedGroup(t) {
+  const accountSession = { state: { status: 'signedOut' }, sessionGeneration: 0 };
+  const f = await groupProbe(t, { accountSession, relayRegions: { accountChanged() {} } });
+  const { store, peer, link, connection, bot, reply } = f;
+  connection.accountChanged = () => link.accountChanged();
+  store.botShareQueue = () => ({ accountChanged() {} });
+  store.closePairingSheet = store.refreshDevices = () => {};
+  const calls = method => peer.requests.filter(req => req.method === method);
+  const change = id => {
+    accountSession.sessionGeneration++;
+    accountSession.state = id ? { status: 'signedIn', reading: { account: { id } } } : { status: 'signedOut' };
+    store.accountChanged();
+  };
+  const finish = async (n, name) => {
+    await until(() => calls('bots.list').length >= n);
+    await reply(calls('bots.list')[n - 1], { bots: [{ ...bot, name }], requests: [], channels: [] });
+    await until(() => store.homeListReads['h1/bots'] === 'ready');
+    assert.equal(store.hasCurrentBotList('h1'), true);
+    assert.equal(store.bots[0].name, name);
+  };
+  return { ...f, calls, change, finish };
+}
+
+test('retained direct groups reload once on sign-in, sign-out and a different account', async t => {
+  const { store, read, change, finish, calls, reply, link, probe } = await retainedGroup(t);
+  await read(false);
+  const welcome = link.welcomeGeneration;
+  let n = 1;
+  for (const account of ['A', undefined, 'B']) {
+    change(account);
+    n++;
+    assert.equal(store.homeListReads['h1/bots'], 'reading');
+    assert.equal(store.canSend('h1/s'), false);
+    store.accountChanged();
+    await finish(n, account ?? 'signed out');
+    assert.equal(store.canSend('h1/s'), true);
+    const first = store.sendBotChat('h1', 'b1', 'empty', 'Check');
+    await until(() => calls('bots.sendChat').length === n - 1);
+    await reply(calls('bots.sendChat').at(-1), { sessionId: 'created', bot: store.bots[0] });
+    assert.equal((await first).sessionId, 'created');
+    assert.equal(link.welcomeGeneration, welcome);
+    assert.equal(calls('bots.list').length, n);
+  }
+  await probe();
+  assert.equal(calls('bots.list').length, 4);
+  assert.equal(store.canSend('h1/s'), true);
+});
+
+test('retained direct groups replace an unfinished first list when signing in', async t => {
+  const { store, calls, change, finish, reply, bot } = await retainedGroup(t);
+  const original = store.refreshBots('h1');
+  await until(() => calls('bots.list').length === 1);
+  change('A');
+  await until(() => calls('bots.list').length === 2);
+  await reply(calls('bots.list')[0], { bots: [bot], requests: [], channels: [] });
+  await original;
+  assert.equal(store.hasCurrentBotList('h1'), false);
+  assert.equal(store.homeListReads['h1/bots'], 'reading');
+  assert.equal(calls('bots.list').length, 2);
+  await finish(2, 'current');
+  assert.equal(store.canSend('h1/s'), true);
+});
+
+test('retained direct groups expose a failed reload and skip another account’s computer', async t => {
+  const { store, read, change, calls, peer, finish } = await retainedGroup(t);
+  await read(false);
+  change('A');
+  assert.equal(store.homeListReads['h1/bots'], 'reading');
+  await until(() => calls('bots.list').length === 2);
+  await peer.send({ type: 'error', id: calls('bots.list')[1].id, error: { code: 'busy', message: 'Retry' } });
+  await until(() => store.homeListReads['h1/bots'] === 'failed');
+  assert.equal(store.canSend('h1/s'), false);
+  const retry = store.refreshBots('h1');
+  await finish(3, 'retry');
+  await retry;
+  assert.equal(store.canSend('h1/s'), true);
+  store.savedHosts.get('h1').account = 'A';
+  change('B');
+  await delay(5);
+  assert.equal(calls('bots.list').length, 3);
 });

@@ -2947,14 +2947,15 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   // Observe the existing reads only. An older completion must not clear a failure
   // or capability result from a different connection or a newer request.
-  private trackHomeList(id: string, client: HostSessions, list: HomeListName): (state: HomeListState) => void {
+  private trackHomeList(id: string, client: HostSessions, list: HomeListName,
+    reset: boolean = false): (state: HomeListState) => void {
     if (!IOS_PARITY_UI) return () => {};
     const key = id + '/' + list;
     const request = ++this.listReadSequence;
     const current = (): number => list === 'bots' ? this.hostWelcomeGeneration(id) : this.hostConnectionGeneration(id);
     const generation = current();
     this.homeListRequests.set(key, request);
-    if (!this.homeListReads[key] || this.homeListReads[key] === 'failed' ||
+    if (reset || !this.homeListReads[key] || this.homeListReads[key] === 'failed' ||
       (list === 'bots' && this.homeListReads[key] === 'unsupported')) {
       this.homeListReads = recordSet(this.homeListReads, key, 'reading');
     }
@@ -8805,16 +8806,16 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return this.clients.get(id) === client && this.hostOnline(id) && generation === this.hostWelcomeGeneration(id);
   }
 
-  async refreshBots(hostId?: string): Promise<void> {
+  async refreshBots(hostId?: string, listOnly: boolean = false): Promise<void> {
     const targetIds: string[] = hostId !== undefined
       ? [hostId]
       : this.hosts.filter((h: HostSummary): boolean => this.signal(h) === 'connected').map((h: HostSummary): string => h.id);
     await Promise.all(targetIds.map(async (id: string): Promise<void> => {
       const client = this.clients.get(id);
       if (!client || !this.hostOnline(id)) return;
-      await Promise.all([
+      const reads: Promise<void>[] = [
         (async (): Promise<void> => {
-          const report = this.trackHomeList(id, client, 'bots');
+          const report = this.trackHomeList(id, client, 'bots', listOnly);
           const generation = this.hostWelcomeGeneration(id);
           try {
             const owner = this.cardOwner?.();
@@ -8891,10 +8892,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
           // After the list, so that nothing is uploaded for a Bot that is gone.
           void this.flushOfflineBotShares(id);
         })(),
-        this.refreshBotTargets(id),
-        this.refreshBotGroups(id),
-        this.refreshHostBotMeta(id),
-      ]);
+      ];
+      if (!listOnly) reads.push(this.refreshBotTargets(id), this.refreshBotGroups(id), this.refreshHostBotMeta(id));
+      await Promise.all(reads);
     }));
   }
 
@@ -14362,7 +14362,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (this.usagePageOpen) this.openUsage(this.usageHostId);
     this.syncNotificationsNow();
     this.clients.forEach((client: HostSessions, id: string): void => {
-      if ((this.subscriptionInbox || this.retainedNotificationClients.has(client)) && this.hostOnline(id)) {
+      // A direct connection can keep its welcome across an account change.
+      if (!this.hostOnline(id)) return;
+      if (this.hostWriteOwner(id)()) void this.refreshBots(id, true);
+      if (this.subscriptionInbox || this.retainedNotificationClients.has(client)) {
         void this.refreshHostNotifications(id);
       }
     });
