@@ -37,7 +37,7 @@ import { isWeb, platform } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { openBotBrowser, openBotColumn } from '@renderer/stores/bot-panel'
 import { useBrowserStore } from '@renderer/stores/browser'
-import { handBackComputer } from '@renderer/stores/remote-desktop-sessions'
+import { handBackComputer, takeOverComputer } from '@renderer/stores/remote-desktop-sessions'
 import { controlDevice, useDevicesStore } from '@renderer/stores/devices'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -1005,13 +1005,15 @@ export const SessionLiveDock = memo(function SessionLiveDock({
   const onComputerControl = useCallback(
     (method: 'computer.takeOver' | 'computer.handBack') => {
       onError(null)
+      const computer = hostId === null ? computerView?.remoteHost?.hostId : undefined
+      const turn = useThreadsStore.getState().replicas[sessionId]?.state?.session.turnStartedAt
       const result =
         method === 'computer.handBack'
-          ? handBackComputer(sessionId, computerView?.remoteHost?.hostId)
-          : host(method, { sessionId })
+          ? handBackComputer(sessionId, computer)
+          : takeOverComputer(sessionId, computer, turn)
       result.catch((caught: unknown) => onError(errorMessage(caught)))
     },
-    [onError, sessionId, computerView?.remoteHost?.hostId],
+    [onError, sessionId, hostId, computerView?.remoteHost?.hostId],
   )
 
   const onOpenRemoteScreen = useCallback(

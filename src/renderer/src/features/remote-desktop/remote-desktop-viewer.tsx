@@ -955,6 +955,7 @@ export function RemoteDesktopViewer({
       !lockedDark &&
       !screenSaver)
 
+  const confirmingPrivacy = !!confirmCover && confirmCover === privacy && !privacyControl?.disabled
   const showReadOnlyTag =
     mode === 'view' &&
     phase === 'live' &&
@@ -1394,7 +1395,7 @@ export function RemoteDesktopViewer({
           {!fullscreen.active && barEnd}
         </header>
 
-        {confirmCover && confirmCover === privacy && !privacyControl?.disabled && (
+        {confirmingPrivacy && (
           <AlertDialog open onOpenChange={(open) => !open && setConfirmCover(null)}>
             <AlertDialogContent initialFocus={cancelCover}>
               <AlertDialogHeader>
@@ -1536,17 +1537,16 @@ export function RemoteDesktopViewer({
               }}
               onContextMenu={(e) => e.preventDefault()}
             />
-            {mode === 'view' && (
-              <ReadOnlyTag
-                key={sessionKey}
-                canvas={canvasRef}
-                visible={showReadOnlyTag}
-                blocked={anyMenuOpen || !!confirmCover || !!consent}
-                occupied={!!otherController}
-                switching={switching}
-                onControl={handleToggleReadOnly}
-              />
-            )}
+            <ReadOnlyTag
+              key={sessionKey}
+              canvas={canvasRef}
+              watching={mode === 'view'}
+              visible={showReadOnlyTag}
+              blocked={anyMenuOpen || confirmingPrivacy || !!consent}
+              unavailable={!!otherController || notice?.code === 'permission_lost'}
+              switching={switching}
+              onControl={handleToggleReadOnly}
+            />
             <textarea
               ref={imeRef}
               className="k-rd-ime-sink"

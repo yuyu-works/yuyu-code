@@ -54,6 +54,7 @@ export class ScreenWindows {
       hostName: target.hostName,
       taken,
       watchOnly: target.watchOnly,
+      choiceAt: target.choiceAt,
     }))
   }
 
@@ -116,10 +117,18 @@ export class ScreenWindows {
   }
 
   /** The page of `contents` is connected, so the main window lets go of the computer. */
-  setTaken(contents: WebContents, watchOnly?: ScreenHandover['watchOnly']): void {
+  setTaken(
+    contents: WebContents,
+    watchOnly?: ScreenHandover['watchOnly'],
+    choiceAt?: number,
+  ): void {
     const entry = this.entryOf(contents)
-    if (!entry || (entry.taken && entry.target.watchOnly === watchOnly)) return
-    entry.target = { ...entry.target, watchOnly }
+    if (
+      !entry ||
+      (entry.taken && entry.target.watchOnly === watchOnly && entry.target.choiceAt === choiceAt)
+    )
+      return
+    entry.target = { ...entry.target, watchOnly, choiceAt }
     entry.taken = true
     this.reveal(contents)
     this.changed()
@@ -307,9 +316,11 @@ export function registerScreenWindowIpc(
     if (hostId) screenWindows.close(hostId, requestId as string | undefined)
   })
   on('screen-window:needs-consent', (event) => screenWindows.reveal(event.sender))
-  on('screen-window:taken', (event, value) => {
+  on('screen-window:taken', (event, value, choiceAt) => {
+    if (choiceAt !== undefined && (typeof choiceAt !== 'number' || !Number.isFinite(choiceAt)))
+      return
     if (value === undefined || value === 'user' || value === 'owner')
-      screenWindows.setTaken(event.sender, value)
+      screenWindows.setTaken(event.sender, value, choiceAt)
   })
   on('screen-window:failed', (event, value) => {
     const error = parseScreenWindowError(value)

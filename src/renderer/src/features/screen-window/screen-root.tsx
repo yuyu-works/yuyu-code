@@ -18,7 +18,8 @@ export function ScreenRoot({ target }: { target: ScreenHandover }) {
   const key = remoteDesktopSessionKey(hostId)
   const phase = useRemoteDesktopSessionsStore((s) => s.byKey[key]?.phase ?? null)
   const watchOnly = useRemoteDesktopSessionsStore((s) => s.byKey[key]?.watchOnly)
-  const reported = useRef(watchOnly)
+  const choiceAt = useRemoteDesktopSessionsStore((s) => s.byKey[key]?.choiceAt)
+  const reported = useRef({ watchOnly, choiceAt })
   const viewerError = useRemoteDesktopSessionsStore((s) => s.byKey[key]?.viewerError ?? null)
   const takenRef = useRef(false)
   const failedRef = useRef(false)
@@ -37,10 +38,14 @@ export function ScreenRoot({ target }: { target: ScreenHandover }) {
       return
     }
     if (phase === 'live') {
-      if (!takenRef.current || reported.current !== watchOnly) {
+      if (
+        !takenRef.current ||
+        reported.current.watchOnly !== watchOnly ||
+        reported.current.choiceAt !== choiceAt
+      ) {
         takenRef.current = true
-        reported.current = watchOnly
-        screenApi.screen.taken(watchOnly)
+        reported.current = { watchOnly, choiceAt }
+        screenApi.screen.taken(watchOnly, choiceAt)
       }
       return
     }
@@ -52,7 +57,7 @@ export function ScreenRoot({ target }: { target: ScreenHandover }) {
         )
       }
     }
-  }, [phase, viewerError, watchOnly, t])
+  }, [phase, viewerError, watchOnly, choiceAt, t])
 
   const sendLastFrame = useCallback((dataUrl: string) => {
     screenApi.screen.saveLastFrame(dataUrl)
@@ -66,7 +71,7 @@ export function ScreenRoot({ target }: { target: ScreenHandover }) {
       hostName,
       ...(session
         ? remoteDesktopHandover(session)
-        : { mode: target.mode, watchOnly: target.watchOnly }),
+        : { mode: target.mode, watchOnly: target.watchOnly, choiceAt: target.choiceAt }),
       quality: session?.quality ?? target.quality,
       routeKind: session?.routeKind ?? target.routeKind,
     })
@@ -80,6 +85,7 @@ export function ScreenRoot({ target }: { target: ScreenHandover }) {
       quality: target.quality,
       handover: true,
       watchOnly: target.watchOnly,
+      choiceAt: target.choiceAt,
       replaces: target.replaces,
     }),
     [target],

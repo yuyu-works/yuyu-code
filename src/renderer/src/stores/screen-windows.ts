@@ -2,6 +2,7 @@
 // main window. Whichever gets it connects and takes the control over first, and only then does the
 // other let go, so the computer never sees its last viewer leave, which may lock it.
 
+import { latestChoice } from './remote-desktop-control'
 import { randomId } from '@shared/random-id'
 import type { RemoteDesktopRouteKind } from '@shared/remote-desktop'
 import type { ScreenHandover, ScreenWindowError, ScreenWindowState } from '@shared/screen-window'
@@ -14,6 +15,7 @@ import {
   recordRemoteDesktopWindowClosed,
   remoteDesktopHandover,
   prepareCardWindow,
+  mergeWindowChoice,
   remoteDesktopSessionKey,
   setRemoteDesktopLastFrame,
   useRemoteDesktopSessionsStore,
@@ -152,11 +154,13 @@ function receive(list: readonly ScreenWindowState[]): void {
   const taken = (list: readonly ScreenWindowState[], hostId: string): boolean =>
     list.some((w) => w.hostId === hostId && w.taken)
   for (const w of windows) {
+    if (w.taken) mergeWindowChoice(w.hostId, w)
     const returningScreen = returning[w.hostId]
     if (returningScreen) {
       const prev = before.find((other) => other.hostId === w.hostId)
       if (!w.taken || prev?.requestId !== w.requestId) endReturn(w.hostId)
-      else if (prev?.watchOnly !== w.watchOnly) returningScreen.choose(w.watchOnly)
+      else if (prev?.watchOnly !== w.watchOnly || prev?.choiceAt !== w.choiceAt)
+        returningScreen.choose(w)
     }
     if (taken(windows, w.hostId) && !taken(before, w.hostId)) {
       const prevSession = sessionOf(w.hostId)
@@ -184,7 +188,7 @@ function receive(list: readonly ScreenWindowState[]): void {
         meta?.hostName ?? prev.hostName,
         meta?.startedAt ?? null,
         meta?.routeKind ?? null,
-        prev.watchOnly,
+        prev,
       )
     } else {
       // Closed before taking over (e.g. cancelled or failed).
@@ -287,6 +291,13 @@ export function openScreenInOwnWindow(
         return
       }
       pending.requestId = windowRequestId()
+      if (fromPage && !upgrade && session.mode === 'view') {
+        // An occupancy broadcast can precede our actual grant. Keep that grant on the page.
+        pending.stopSub = useRemoteDesktopSessionsStore.subscribe(() => {
+          const page = sessionOf(hostId)
+          if (page?.viewerId === session.viewerId && page?.mode === 'control') cancelMove(hostId)
+        })
+      }
       api.open({
         requestId: pending.requestId,
         hostId,
@@ -369,15 +380,20 @@ export function takeScreenBack(handover: ScreenHandover): void {
   guardViewChange(() => {
     const win = source()
     if (!win || win.requestId !== original.requestId) return
-    startReturn(handover, win, win.watchOnly !== original.watchOnly)
+    startReturn(
+      handover,
+      win,
+      win.watchOnly !== original.watchOnly || win.choiceAt !== original.choiceAt,
+    )
     runWithoutUnsavedGuard(() => openRemoteDesktop(hostId, handover.hostName))
   })
 }
 
 function startReturn(handover: ScreenHandover, win: ScreenWindowState, changed: boolean): void {
   const { hostId, quality } = handover
-  let choice = changed ? win.watchOnly : (win.watchOnly ?? handover.watchOnly)
-  let mode = choice || changed ? ('view' as const) : handover.mode
+  const source = changed ? win : latestChoice(handover, win)
+  let choice = latestChoice(sessionOf(hostId), source)
+  let mode = choice.watchOnly || changed ? ('view' as const) : handover.mode
   let unsubscribe: (() => void) | undefined
   let watch: ScreenReturn['choose'] | undefined
   const active = () => useScreenWindowsStore.getState().returning[hostId] === attach
@@ -386,7 +402,10 @@ function startReturn(handover: ScreenHandover, win: ScreenWindowState, changed: 
       return mode
     },
     get watchOnly() {
-      return choice
+      return choice.watchOnly
+    },
+    get choiceAt() {
+      return choice.choiceAt
     },
     get replaces() {
       return mode === 'control' ? handover.replaces : undefined
@@ -399,8 +418,8 @@ function startReturn(handover: ScreenHandover, win: ScreenWindowState, changed: 
     choose(next) {
       // A change invalidates the original grant, even if the source has since cleared read-only.
       mode = 'view'
-      choice = next
-      watch?.(next)
+      choice = latestChoice(sessionOf(hostId), next)
+      watch?.(choice)
     },
     onAttach(current, granted, update) {
       if (!active()) return
