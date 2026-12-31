@@ -23,7 +23,11 @@ import {
 } from '@renderer/features/inbox/use-requests'
 import { SwarmPane } from '@renderer/features/swarm/swarm-pane'
 import { SwarmThreadApprovals } from '@renderer/features/swarm/swarm-thread-approval'
-import { pickAllowOption, useSwarmApprovals } from '@renderer/features/swarm/use-swarm-approvals'
+import {
+  answerSwarmApproval,
+  pickAllowOption,
+  useSwarmApprovals,
+} from '@renderer/features/swarm/use-swarm-approvals'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { getProtectedOverlayRoots } from '@renderer/lib/protected-surface'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -781,7 +785,11 @@ describe('Overview and Swarm share the current requests for a member', () => {
 
   function setup() {
     const reads: ReturnType<typeof read>[] = []
-    const request = (method: string, params: { sessionId?: string }) => {
+    const request = (method: string, params: RespondParams) => {
+      if (method === 'permissions.respond') {
+        answers.push(params)
+        return Promise.reject(Object.assign(new Error('Request expired'), { code: 'not_found' }))
+      }
       if (method !== 'sessions.requests' || params.sessionId !== id) return new Promise(() => {})
       const next = read()
       reads.push(next)
@@ -849,9 +857,47 @@ describe('Overview and Swarm share the current requests for a member', () => {
     vi.useRealTimers()
   })
 
+  const member = () => renderHook(() => useSwarmApprovals(COORD_ID, null))
+
+  it.each(['overview', 'expired request'])('shares a fresh member read after %s', async (from) => {
+    const { reads } = setup()
+    const first = from === 'overview' ? null : member()
+    const cards = renderHook(() => useInboxRequests('en'))
+    const tool = makeTool({})
+    const replace = async (index: number, requestId: string, rawInput: string) => {
+      const permission = { ...tool.permission!, requestId }
+      reads[index]!.resolve({ entries: [{ ...tool, permission, rawInput }] })
+      await settle()
+    }
+    await settle()
+    expect(reads).toHaveLength(1)
+    await replace(0, 'A', 'git status')
+    const left = first ?? member()
+    const stale = left.result.current.approvals[0]!
+    expect(stale.requestId).toBe('A')
+    if (first) {
+      await act(() => answerSwarmApproval(stale, false, vi.fn()))
+      await settle()
+      expect(reads).toHaveLength(2)
+    }
+    const right = member()
+    await settle()
+    expect(reads).toHaveLength(2)
+    await replace(1, 'B', 'git diff')
+    for (const page of [left, right, member()]) {
+      expect(page.result.current.approvals[0]?.requestId).toBe('B')
+    }
+    expect(cards.result.current).toMatchObject([
+      { entry: { permission: { requestId: 'B' }, rawInput: 'git diff' } },
+    ])
+    await settle()
+    expect(reads).toHaveLength(2)
+    expect(answers.map((a) => a.requestId)).toEqual(first ? ['A'] : [])
+  })
+
   it('shares a pending read across both pages at the same version', async () => {
     const { reads } = setup()
-    const swarm = renderHook(() => useSwarmApprovals(COORD_ID, null))
+    const swarm = member()
     await settle()
     swarm.unmount()
     const { result } = overview()
@@ -865,7 +911,7 @@ describe('Overview and Swarm share the current requests for a member', () => {
 
   it.each(['success', 'error'])('keeps a replacement after a same-version %s', async (result) => {
     const { reads } = setup()
-    const swarm = renderHook(() => useSwarmApprovals(COORD_ID, null))
+    const swarm = member()
     await settle()
     swarm.unmount()
     state().invalidateSession(id, { bumpVersion: false })
@@ -886,7 +932,7 @@ describe('Overview and Swarm share the current requests for a member', () => {
 
   it('retries after an older failure at the same version', async () => {
     const { reads } = setup()
-    const swarm = renderHook(() => useSwarmApprovals(COORD_ID, null))
+    const swarm = member()
     await settle()
     swarm.unmount()
     state().invalidateSession(id, { bumpVersion: false })
@@ -908,7 +954,7 @@ describe('Overview and Swarm share the current requests for a member', () => {
 
   it.each(['success', 'error'])('ignores a late Swarm %s after leaving', async (result) => {
     const { initial, reads } = setup()
-    const swarm = renderHook(() => useSwarmApprovals(COORD_ID, null))
+    const swarm = member()
     await settle()
     expect(reads).toHaveLength(1)
     swarm.unmount()
@@ -931,7 +977,7 @@ describe('Overview and Swarm share the current requests for a member', () => {
   it('keeps the latest of three reversed reads and hides the answer until confirmed', async () => {
     const { initial, reads } = setup()
     observeInboxSessionSummary(initial)
-    const swarm = renderHook(() => useSwarmApprovals(COORD_ID, null))
+    const swarm = member()
     await settle()
     swarm.unmount()
     markRequestAnsweredOptimistic(id, id + ':a', 'a')
@@ -956,7 +1002,7 @@ describe('Overview and Swarm share the current requests for a member', () => {
 
   it.each(['archive', 'zero'])('invalidates a Swarm-only read on %s', async (reason) => {
     const { initial, reads } = setup()
-    const swarm = renderHook(() => useSwarmApprovals(COORD_ID, null))
+    const swarm = member()
     await settle()
     swarm.unmount()
     if (reason === 'archive') change(initial, 1, 300)
@@ -969,7 +1015,7 @@ describe('Overview and Swarm share the current requests for a member', () => {
 
   it('does not start another read while a cleared summary awaits its frame', async () => {
     const { initial, reads } = setup()
-    renderHook(() => useSwarmApprovals(COORD_ID, null))
+    member()
     await settle()
     const cleared = { ...initial, permissionCount: 0 }
     act(() => observeInboxSessionSummary(cleared))

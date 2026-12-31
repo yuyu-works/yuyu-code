@@ -36,12 +36,11 @@ import {
   useInboxRequestsStore,
 } from '@renderer/features/inbox/use-requests'
 import {
-  answeredBy,
   labelText,
   respondToPermission,
   toolLabel,
 } from '@renderer/features/session/entries/helpers'
-import { errorMessage } from '@renderer/lib/host'
+import { errorCode, errorMessage } from '@renderer/lib/host'
 import { toolTitle } from '@renderer/lib/host-words'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
@@ -417,7 +416,7 @@ export async function answerSwarmApproval(
     )
     refreshSessionRequests(approval.sessionId)
   } catch (caught: unknown) {
-    if (answeredBy(caught) !== undefined) {
+    if (errorCode(caught) === 'not_found') {
       refreshSessionRequests(approval.sessionId)
       return
     }

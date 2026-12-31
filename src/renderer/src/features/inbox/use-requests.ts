@@ -302,9 +302,11 @@ export function fetchMemberRequests(summary: SessionSummary, version: number): v
   const hostKey = hostKeyFor(summary, useHostsStore.getState().status)
   if (hostKey === 'away') return
   const revision = requestRevision(summary, hostKey, version)
+  const signature = `${revision}:swarm`
   const bucket = useInboxRequestsStore.getState().bySession[summary.id]
-  if (bucket?.signature.startsWith(`${revision}:`)) return
-  fetchSessionRequests(summary.id, `${revision}:swarm`, revision, version)
+  // The overview may have finished before a member's request changed in place.
+  if (bucket?.loaded && bucket.signature === signature) return
+  fetchSessionRequests(summary.id, signature, revision, version)
 }
 
 function fetchSessionRequests(
