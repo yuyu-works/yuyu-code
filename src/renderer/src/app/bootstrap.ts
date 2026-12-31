@@ -1,6 +1,7 @@
 import { CLOUD_SYNC, HOSTED_TEAMS, TEAM_INSTANCES, TEAM_TASKS } from '@shared/yuyu/features'
 import type { HostEvent, SessionSummary } from '@shared/agent-host'
 import { hasValidAgentId, type AgentId } from '@shared/agents'
+import { botChatCount } from '@shared/bot-paging'
 import {
   FrontBotTracker,
   FrontSessionsTracker,
@@ -221,7 +222,7 @@ import {
   followBotHosts,
   followBotOrders,
   relinkSentWork,
-  resolveShownBotChatSession,
+  shownBotChatSession,
   useBotsStore,
 } from '@renderer/stores/bots'
 import { receiveBotOrder } from '@renderer/stores/bot-order'
@@ -1079,10 +1080,7 @@ function unreadByItself(summary: SessionSummary | undefined): boolean {
 function visibleFrontSessionIds(): string[] {
   if (windowHidden) return []
   const state = useViewStore.getState()
-  const activeBotId = shownBotId(state)
-  const botsState = useBotsStore.getState()
-  const activeBot = activeBotId ? botsState.byId[activeBotId] : undefined
-  const botMainSessionId = resolveShownBotChatSession(activeBot, botsState.chatShown)
+  const botMainSessionId = shownBotChatSession(shownBotId(state))
   const layoutShown = shownLayoutSessions(state)
   return withSides(
     botMainSessionId && !layoutShown.includes(botMainSessionId)
@@ -1110,8 +1108,7 @@ function noteOpened(): string[] {
     if (taskId !== null && !automatic) noteTaskOpened(taskId)
   }
   const botId = shownBotId(state)
-  const { byId, chatShown } = useBotsStore.getState()
-  const chat = resolveShownBotChatSession(botId ? byId[botId] : undefined, chatShown) ?? null
+  const chat = shownBotChatSession(botId)
   // The chat of a Bot that was in view before its chats were read.
   const chatRead = botId !== null && lastShownBot.botId === botId && lastShownBot.chat === null
   lastShownBot = { botId, chat }
@@ -1137,7 +1134,7 @@ function showFront(again = false): void {
   const botsState = useBotsStore.getState()
   const activeBot = activeBotId ? botsState.byId[activeBotId] : undefined
   // The Bot's page shows one of its chats, matching BotWorkbench's open-chat fallback.
-  const botMainSessionId = resolveShownBotChatSession(activeBot, botsState.chatShown)
+  const botMainSessionId = shownBotChatSession(activeBotId)
   const botHome =
     activeBotId === null ? null : (botsState.homes?.[activeBotId] ?? botHost(activeBotId))
   if (
@@ -1198,7 +1195,9 @@ function showFront(again = false): void {
       }
     },
   })
-  const botUnreadWhileShown = activeBotId !== null && activeBot?.unread === true
+  // A sibling, even one outside the loaded page, may own the Bot's unread badge.
+  const onlyChat = activeBot !== undefined && botChatCount(activeBot, 'open') <= 1
+  const botUnreadWhileShown = onlyChat && activeBot.unread === true
   frontBot.sync({
     hostId: botHome,
     botId: activeBotId,
@@ -1208,7 +1207,7 @@ function showFront(again = false): void {
     // `sessions.show` tells which chat was opened.
     send: (targetHost, params) => hostAt(targetHost, 'bots.show', { ...params, opened: false }),
     onClearUnread: () => {
-      if (activeBotId !== null) {
+      if (activeBotId !== null && onlyChat) {
         botsState.clearUnreadLocal(activeBotId)
       }
       if (activeBotId !== null && botMainSessionId !== null) {
@@ -1390,6 +1389,7 @@ export function bootstrap(): Promise<unknown> {
       nextBot?.defaultChatId !== prevBot?.defaultChatId ||
       nextBot?.chats !== prevBot?.chats ||
       state.chatShown?.[activeBotId] !== prev.chatShown?.[activeBotId] ||
+      state.startingChat?.[activeBotId] !== prev.startingChat?.[activeBotId] ||
       state.homes?.[activeBotId] !== prev.homes?.[activeBotId] ||
       (nextBot?.unread === true && prevBot?.unread !== true)
     ) {

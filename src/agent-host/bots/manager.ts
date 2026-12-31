@@ -453,7 +453,6 @@ import {
   workWaitingTitle,
 } from './work-permissions'
 import type {
-  BotSessionBridge,
   BotManagerDeps,
   BotTargetAccessCardDraft,
   BotHandoffParams,
@@ -661,18 +660,7 @@ export {
   DEFAULT_WORK_STALL_NOTICE_MS,
   DEFAULT_STARTUP_AUTO_RESUME_CONCURRENCY,
 }
-export type {
-  BotSessionBridge,
-  BotManagerDeps,
-  BotTargetAccessCardDraft,
-  BotHandoffParams,
-  BotHandoffStarted,
-  DispatchParams,
-  BotReworkRearmHandle,
-  BotWebhookDeps,
-  BotTurnEndedPushMeta,
-  PersonalRouteMatch,
-}
+export type * from './manager-deps'
 
 /**
  * The level of the mode that approving a plan carries it out in, by the id of the option. Codex
@@ -801,7 +789,7 @@ export class BotManager {
   private readonly pausedCalls = new WatchedMap<string, BotPausedCall[]>(() =>
     this.saveRuntimeSoon(),
   )
-  /** Chats other than the main one with a turn running, which marks the Bot unread at its end. */
+  /** Turn-end fallback for bridges without per-chat unread state. */
   private readonly chatUnreadArmed = new Set<string>()
   /** Bot IDs currently shown in front per connected client port (`portId -> botId`). */
   private readonly shownBots = new Map<string, string>()
@@ -2210,9 +2198,7 @@ export class BotManager {
     if (previous && previous !== shown) this.deps.sessions.shownChanged?.(previous)
     const bot = this.bots.get(botId)
     if (!bot) return
-    if (bot.unread) {
-      await this.setBotUnread(botId, false)
-    }
+    if (bot.unread) await this.setBotUnread(botId, false)
     await this.failures.botSeen(botId)
     if (shown) {
       if (opened ?? previous !== shown) this.deps.sessions.opened?.(shown)
@@ -2302,15 +2288,13 @@ export class BotManager {
     await (botId ? this.failures.botSeen(botId) : this.failures.sessionSeen(null, sessionId))
   }
 
-  /** Clears a Bot's unread flag when a client views one of its chats directly. */
+  /** A direct visit clears Bot-wide notices. Other chats keep their own unread state. */
   async onSessionSeen(sessionId: string): Promise<void> {
     if (!this.loaded) return
     const botId = this.botIdOfChat(sessionId)
     if (!botId) return
     void this.reconcileLocalActiveWork({ botId, treatMissingAsFailed: false }).catch(() => {})
     void this.remoteReconciler.reconcileRemoteActiveWork({ botId })?.catch(() => {})
-    const bot = this.bots.get(botId)
-    if (!bot?.unread) return
     await this.setBotUnread(botId, false)
   }
 
@@ -5054,7 +5038,11 @@ export class BotManager {
       roleMarkdown: roleSnapshot?.markdown ?? '',
       roleHash: roleSnapshot?.hash ?? hashRoleMarkdown(''),
       status: computeBotStatus(latestBot, { needsYouCount, activeCount, mainRunning }),
-      unread: latestBot.unread === true || workFailed,
+      // Count every open chat, even those outside the page sent to this client.
+      unread:
+        latestBot.unread === true ||
+        workFailed ||
+        this.openChatSessions(latestBot).some((id) => this.deps.sessions.isChatUnread?.(id)),
       workFailed,
       activeCount,
       needsYouCount,
@@ -5139,6 +5127,16 @@ export class BotManager {
       const bot = this.bots.get(id)
       if (bot) await this.emitBotChanged(bot).catch(() => {})
     }
+  }
+
+  /** Only a chat that owns the last dot can change the badge without changing its summary. */
+  async chatUnreadChanged(botId: string, sessionId: string): Promise<void> {
+    const bot = this.bots.get(botId)
+    if (!bot || this.disposed || bot.unread || this.failures.has(botId)) return
+    const chats = this.openChatSessions(bot)
+    if (!chats.includes(sessionId)) return
+    if (chats.some((id) => id !== sessionId && this.deps.sessions.isChatUnread?.(id))) return
+    await this.emitBotChanged(bot)
   }
 
   /** Sends a Bot's view again after something it shows changed elsewhere, such as a grant card. */
@@ -18175,7 +18173,7 @@ export class BotManager {
             update.lastTurnId ?? update.lastTurnEndedAt,
           )
         }
-        if (wasArmed && !this.isBotInFront(bot)) {
+        if (wasArmed && !this.deps.sessions.isChatUnread && !this.isBotInFront(bot)) {
           await this.setBotUnread(mainBotId, true, { emit: false })
         }
         await this.emitBotChanged(this.bots.get(mainBotId) ?? bot)
@@ -18283,7 +18281,7 @@ export class BotManager {
       update.status === 'starting' ||
       update.status === 'awaiting_permission'
     ) {
-      this.chatUnreadArmed.add(update.sessionId)
+      if (!this.deps.sessions.isChatUnread) this.chatUnreadArmed.add(update.sessionId)
       if (this.mainTurns.has(update.sessionId)) this.mainTurns.arm(update.sessionId)
       this.deliveryTriage.onChatActive(update.sessionId)
     }

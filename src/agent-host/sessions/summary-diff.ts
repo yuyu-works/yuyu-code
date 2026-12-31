@@ -3,6 +3,33 @@
 import type { SessionSummary, StillRunning } from '@shared/agent-host'
 import { cloneSessionGoal } from '@shared/session-goal'
 import type { SessionUsage } from '@shared/thread'
+import type { SessionEvents } from './deps'
+
+export interface CachedSummary {
+  summary: SessionSummary
+  chatUnread: boolean
+}
+
+/** A waiting decision can hide a change to ordinary unread in the public summary. */
+export function updateSummary(
+  cache: Map<string, CachedSummary>,
+  summary: SessionSummary,
+  sessions: { isSessionUnread(id: string): boolean },
+  events: SessionEvents,
+): boolean {
+  const previous = cache.get(summary.id)
+  const chat = summary.origin === 'bot_main' && !summary.prepared && !summary.side && summary.bot
+  const chatUnread = !!chat && sessions.isSessionUnread(summary.id)
+  if (!previous || !sameSummaryValue(previous.summary, summary)) {
+    cache.set(summary.id, { summary: snapshotSummaryForDiff(summary), chatUnread })
+    return true
+  }
+  if (chat && previous.chatUnread !== chatUnread) {
+    previous.chatUnread = chatUnread
+    events.chatUnreadChanged?.(chat.botId, summary.id)
+  }
+  return false
+}
 
 export function sameStillRunning(a: StillRunning | null, b: StillRunning | null): boolean {
   if (a === b) return true

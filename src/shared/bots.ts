@@ -1988,8 +1988,9 @@ export function botRequestSourceChat(
 export function resolveShownBotChatSession(
   bot: Pick<Bot, 'id' | 'chats' | 'mainSessionId' | 'defaultChatId' | 'createdAt'> | undefined,
   chatShown: Readonly<Record<string, string>> | undefined,
+  startingChat?: Readonly<Record<string, true>>,
 ): string | null {
-  if (!bot) return null
+  if (!bot || startingChat?.[bot.id]) return null
   const openChats = botChats(bot).filter((item) => !item.archived)
   const shownId = chatShown?.[bot.id]
   if (shownId) {

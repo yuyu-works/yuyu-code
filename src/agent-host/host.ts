@@ -4872,6 +4872,8 @@ export class AgentHost {
         patches: (counted, portIds, legacy, withImageRefs) => {
           sendSessionPatches(this.hub, this.epoch, counted, portIds, legacy, withImageRefs)
         },
+        chatUnreadChanged: (botId, sessionId) =>
+          void this.bots.chatUnreadChanged(botId, sessionId).catch(() => {}),
         summary: (summary, portIds, rev) => {
           if (summary.side) {
             const aside: HostEvent = { type: 'session.side', summary }
@@ -5386,6 +5388,7 @@ export class AgentHost {
         },
         isSessionRunning: (sessionId) => this.sessions.isSessionWorking(sessionId),
         isMarkedUnread: (sessionId) => this.sessions.isMarkedUnread(sessionId),
+        isChatUnread: (sessionId) => this.sessions.isSessionUnread(sessionId),
         workActivity: (sessionId) => this.sessions.workActivity(sessionId),
         sessionHoldReason: (sessionId) => this.sessions.sessionHoldReason(sessionId),
         isSessionWaiting: (sessionId) => this.sessions.isSessionWaiting(sessionId),
