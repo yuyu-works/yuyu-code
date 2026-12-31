@@ -121,6 +121,7 @@ export interface RemoteDesktopSink {
   withdraw?: () => void;
   onPaired?: (session: RemoteDesktopBinarySession) => void;
   waitingForDisplay?: () => boolean;
+  waitingForDraw?: () => boolean;
   onControl: (message: DesktopEvent) => void;
   onVideo: (packet: RemoteDesktopVideoPacket) => void;
   afterSeq?: () => number;
@@ -640,9 +641,9 @@ export class RemoteDesktopBinarySession {
     }
   }
 
-  // An early picture can only qualify once the viewer replays it for the confirmed screen.
+  // Wait for the confirmed screen's first draw without delaying video credit.
   pictureAccepted(): void {
-    if (!this.sink.waitingForDisplay?.()) this.media?.presented();
+    if (!this.sink.waitingForDisplay?.() && !this.sink.waitingForDraw?.()) this.media?.presented();
   }
 
   requestRecovery(): void {

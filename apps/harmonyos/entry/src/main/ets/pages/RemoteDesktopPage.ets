@@ -1013,8 +1013,7 @@ struct DesktopStage {
   }
 
   private route(): string {
-    if (this.info.media) return 'RTP';
-    if (this.info.route === 'p2p') return 'P2P';
+    if (this.info.media || this.info.route === 'p2p') return 'P2P';
     if (this.info.route === 'direct') return this.copy().direct;
     if (this.info.route === 'rdRelay') return this.copy().rdVia.replace('%s', () => this.info.nodeName);
     if (this.info.route === 'ownRelay') return this.copy().own;

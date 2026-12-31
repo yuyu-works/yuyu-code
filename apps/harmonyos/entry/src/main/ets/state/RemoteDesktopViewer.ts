@@ -480,6 +480,7 @@ export class RemoteDesktopViewer {
           afterSeq: () => this.afterSeq,
           waitingForDisplay: () => !this.ready || this.missingDisplay || this.selecting !== undefined ||
             (this.interruption !== undefined && !this.interruption.awaitingDraw),
+          waitingForDraw: () => this.presentation !== undefined,
           media: this.output.media,
           discardPictures: () => this.output.discardPictures?.(),
           quality,
@@ -746,7 +747,6 @@ export class RemoteDesktopViewer {
         const before = this.interruption?.queuedBefore ?? 0;
         pending.forEach((packet, index) => this.video(packet, index >= before));
         if (this.closed) return;
-        if (pending.length && this.pictureQueued) this.binary?.pictureAccepted();
         this.allowWake();
       } else this.correctScreen(screens);
     }
@@ -1709,6 +1709,7 @@ export class RemoteDesktopViewer {
       }
       this.clearDecodeRetry();
       this.presentation = undefined;
+      if (this.pictureQueued) this.binary?.pictureAccepted();
       const id = this.selectedId ?? displayId(this.displays.get(this.state.screen));
       const unique = Array.from(this.displays.values()).filter(row => displayId(row) === id).length > 1 ?
         undefined : id;

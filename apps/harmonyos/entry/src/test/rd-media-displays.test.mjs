@@ -142,6 +142,7 @@ async function desktop(t, initialDisplays = [original, beside], mode = 'control'
   f.old = f.videos[0];
   assert.equal(f.old.meta.media, true);
   f.old.picture(1, active.index);
+  assert.ok(!f.messages.some(m => m.type === 'session.ping' && m.id < 0), 'wait for the first draw before probing');
   f.draws[0]();
   assert.equal(f.state.phase, 'live');
   f.viewer.input(click);
@@ -244,6 +245,7 @@ test('blocked reliable frames release the host window exactly once without start
   f.depth = 0;
   f.viewer.drained();
   current.picture(11, 1);
+  assert.equal(probes(), before, 'the new display has not drawn yet');
   f.draws.at(-1)();
   assert.deepEqual(acks(), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
   assert.deepEqual(f.frames, [1, 2, 11, 12]);

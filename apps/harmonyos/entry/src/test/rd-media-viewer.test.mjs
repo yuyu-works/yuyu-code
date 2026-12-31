@@ -130,11 +130,11 @@ function desktop(t, cost = 'free', { beforeActivate, videoController, createMedi
   };
 }
 
-test('the route reports RTP only while media supplies pictures, then returns to the existing route', async t => {
+test('the media route uses the existing P2P label and restores the direct route on fallback', async t => {
   const f = desktop(t);
   await f.picture();
   const direct = f.stage.route();
-  assert.ok(direct && direct !== 'RTP');
+  assert.ok(direct && direct !== 'P2P');
   const sink = f.sink();
   assert.equal(typeof sink.media.create, 'function');
   assert.equal(sink.media.metered(), false);
@@ -142,7 +142,7 @@ test('the route reports RTP only while media supplies pictures, then returns to 
   assert.equal(sink.media.metered(), true);
   sink.onMedia(true);
   assert.equal(f.stage.info.media, true);
-  assert.equal(f.stage.route(), 'RTP');
+  assert.equal(f.stage.route(), 'P2P');
   const samples = t.mock.method(kit.RemoteDesktopBinarySession.prototype, 'decoded');
   f.stage.video.onDecoded(15, 6);
   assert.deepEqual(samples.mock.calls[0].arguments, [15, 6]);
@@ -195,9 +195,9 @@ test('background closes the viewer, foreground opens video first and rechecks th
   assert.equal(next.meta.maxBitrateBps, 4000000);
   old.onMedia(true);
   assert.equal(f.stage.info.media, false);
-  assert.notEqual(f.stage.route(), 'RTP');
+  assert.notEqual(f.stage.route(), 'P2P');
   f.sink().onMedia(true);
-  assert.equal(f.stage.route(), 'RTP');
+  assert.equal(f.stage.route(), 'P2P');
 });
 
 for (const early of [0, 1]) {
