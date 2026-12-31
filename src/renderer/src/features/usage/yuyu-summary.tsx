@@ -5,6 +5,7 @@ import { LimitViewSwitch } from '@renderer/components/plan-limit-view'
 import { useLimitView } from '@renderer/hooks/use-limit-view'
 import { shownPercent } from '@renderer/lib/plan-limit'
 import { limitLength, monthDay } from '@renderer/lib/format'
+import { AGENT_NAMES } from '@renderer/stores/agents'
 import { AccountMark } from './plan-window-rows'
 import { countdown } from '@renderer/features/sidebar/plan-usage'
 import { useLabels, ordinal, type Account } from './yuyu-board'
@@ -129,31 +130,43 @@ export function Side({ items, now, onSlot, stats = false }: Props & { stats?: bo
         {!grouped ? (
           <Soon items={items} now={now} stats={stats} />
         ) : (
-          <div className="y-timeline">
-            {totals.map((row, i) => (
-              <button
-                type="button"
-                key={i}
-                className="y-slot"
-                disabled={!row.total}
-                onClick={() => onSlot(i)}
-              >
-                <span>
-                  <Slot slot={i} />
-                </span>
-                <span className="y-kinds">
-                  {Object.entries(row.by).map(([agent, n]) => (
-                    <span key={agent} className="y-usage-number" title={agent}>
-                      <AccountMark card={marks.get(agent)!} size={14} />
-                      {n}
-                    </span>
-                  ))}
-                </span>
-                <b className="y-usage-number">
-                  {row.total ? y('usagePage.groupCount', { count: row.total }) : '—'}
-                </b>
-              </button>
-            ))}
+          <div className="y-timeline y-reset-slots">
+            {totals.map((row, i) => {
+              const kinds = Object.entries(row.by)
+                .map(([agent, n]) => {
+                  const card = marks.get(agent)!
+                  return { agent, n, card, name: AGENT_NAMES[card.harnessId] ?? agent }
+                })
+                .sort((a, b) => b.n - a.n || a.name.localeCompare(b.name))
+              const more = kinds.slice(3).reduce((sum, kind) => sum + kind.n, 0)
+              const detail = kinds.map(({ name, n }) => name + ' ' + n).join(' · ')
+              return (
+                <button
+                  type="button"
+                  key={i}
+                  className="y-slot"
+                  title={detail || undefined}
+                  disabled={!row.total}
+                  onClick={() => onSlot(i)}
+                >
+                  <span>
+                    <Slot slot={i} />
+                  </span>
+                  <span className="y-kinds">
+                    {kinds.slice(0, 3).map(({ agent, n, card }) => (
+                      <span key={agent} className="y-usage-number">
+                        <AccountMark card={card} size={14} />
+                        {n}
+                      </span>
+                    ))}
+                    {more > 0 && <span className="y-usage-number">+{more}</span>}
+                  </span>
+                  <b className="y-usage-number">
+                    {row.total ? y('usagePage.groupCount', { count: row.total }) : '—'}
+                  </b>
+                </button>
+              )
+            })}
           </div>
         )}
       </section>

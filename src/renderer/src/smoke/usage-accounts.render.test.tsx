@@ -2,6 +2,7 @@ import { useRef } from 'react'
 import { act, cleanup, fireEvent, render, renderHook } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { summarizeQuotaCards } from '@shared/plan-quota'
+import { TrendCard } from '@renderer/features/usage/trend'
 import { usageTrend } from '@renderer/features/usage/series'
 import { NO_USAGE, type DayUsage } from '@shared/usage'
 import { useAgentsStore } from '@renderer/stores/agents'
@@ -448,4 +449,86 @@ it('shows six individual resets, then groups exhausted accounts and subscription
   rerender(<Side {...props} items={items} />)
   expect(container.querySelectorAll('.y-slot')).toHaveLength(12)
   expect(container.querySelector('.y-slot[data-level="bad"]')).toBeTruthy()
+})
+
+it('ranks reset counts identically on both tabs and sums the accounts outside the top three', () => {
+  seedStores()
+  const now = Date.now()
+  const kinds = { kimi: 2, opencode: 1, antigravity: 2, codex: 10, 'claude-code': 13 }
+  const items = Object.entries(kinds).flatMap(([key, n]) => {
+    const agent = key as keyof typeof kinds
+    return Array.from({ length: n }, (_, i) => {
+      const card = account(i)
+      card.key = agent + i
+      card.agentId = agent
+      card.harnessId = agent
+      card.rings = cardRings(
+        [
+          {
+            window: 'seven_day',
+            label: '7d',
+            usedPercent: 100,
+            observedAt: now,
+            resetsAt: now + 5 * 86400000,
+            state: 'reached',
+          },
+        ],
+        now,
+      )
+      return accountOf(analyzeCardModel(card, now), now)
+    })
+  })
+  const { container, rerender } = render(<Side items={items} now={now} onSlot={vi.fn()} />)
+  for (const stats of [false, true]) {
+    if (stats) rerender(<Side items={[...items].reverse()} stats now={now} onSlot={vi.fn()} />)
+    const row = container.querySelectorAll('.y-slot')[5]!
+    const counts = row.querySelectorAll('.y-kinds > span')
+    expect(Array.from(counts, (el) => el.textContent)).toEqual(['13', '10', '2', '+3'])
+    expect(row.getAttribute('title')).toBe(
+      'Claude Code 13 · Codex 10 · Google Antigravity 2 · Kimi Code 2 · OpenCode 1',
+    )
+  }
+})
+
+it('moves the daily average sample to the per-day value only above four legend items', () => {
+  seedStores()
+  const today = new Date(2026, 0, 2).getTime()
+  const draw = (five: boolean) => {
+    const byAgent = {
+      codex: 4,
+      'claude-code': 3,
+      antigravity: 2,
+      kimi: 1,
+      ...(five ? { opencode: 1 } : {}),
+    }
+    const chart = usageTrend(
+      [{ from: today - 86400000, to: today, total: five ? 11 : 10, byAgent }],
+      [],
+      false,
+    )
+    return (
+      <TrendCard
+        unit="day"
+        chart={chart}
+        begun={null}
+        zoned={false}
+        kind="tokens"
+        currency={{ code: 'USD', name: null }}
+        hourAverage={null}
+        tokensUsed
+        today={today}
+        firstDay={1}
+      />
+    )
+  }
+  const { container, rerender } = render(draw(true))
+  expect(container.querySelectorAll('.k-u-legend__item')).toHaveLength(5)
+  expect(container.querySelector('.k-u-legend__avg')).toBeNull()
+  expect(
+    container.querySelector('.k-u-foot span > i.k-u-average-line:first-child + b'),
+  ).toBeTruthy()
+  rerender(draw(false))
+  expect(container.querySelectorAll('.k-u-legend__item')).toHaveLength(4)
+  expect(container.querySelector('.k-u-legend__avg i')).toBeTruthy()
+  expect(container.querySelector('.k-u-foot .k-u-average-line')).toBeNull()
 })

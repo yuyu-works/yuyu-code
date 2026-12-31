@@ -1748,7 +1748,8 @@ button.k-u-legend__item:hover {
   white-space: nowrap;
   color: var(--text);
 }
-.k-u-legend__avg > i {
+.k-u-average-line {
+  flex: none;
   width: 12px;
   border-top: 1.6px dashed var(--ink);
   opacity: 0.55;

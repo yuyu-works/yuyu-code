@@ -305,6 +305,7 @@ function TrendDrawing({
       ? null
       : (placed?.peak ?? placePeakLabel({ centerX: peakX, labelWidth: peakWidth, ...plotRange }))
   const title = [t(TITLE[kind][unit]), kind === 'cost' && currency.name].filter(Boolean).join(' · ')
+  const averageBelow = unit === 'day' && series.length > 4
   const chosenBar = chosen === null ? null : seen[chosen]
 
   return (
@@ -352,9 +353,9 @@ function TrendDrawing({
               </span>
             )
           })}
-          {!empty && (
+          {!empty && !averageBelow && (
             <span className="k-u-legend__avg" data-step={hourAverage ? '' : undefined}>
-              <i />
+              <i className="k-u-average-line" aria-hidden />
               {t(`trend.average.${unit}`)}
             </span>
           )}
@@ -590,6 +591,7 @@ function TrendDrawing({
           </span>
           {perPeriod !== null && (
             <span>
+              {averageBelow && <i className="k-u-average-line" aria-hidden />}
               <Trans
                 t={t}
                 i18nKey={`trend.per.${unit}`}

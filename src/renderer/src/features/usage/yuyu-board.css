@@ -8,7 +8,7 @@
 .y-end,
 .y-section,
 .y-kinds,
-.y-kinds span,
+.y-kinds > span,
 .y-enough button {
   display: flex;
   align-items: center;
@@ -242,13 +242,28 @@
 .y-dial .k-u-qrow:hover {
   background: var(--bg-hover);
 }
-.y-kinds {
-  gap: 11px;
-  overflow: auto;
-  scrollbar-width: none;
+.y-reset-slots {
+  display: grid;
+  grid-template-columns: 13px max-content minmax(0, 1fr) max-content;
+  column-gap: 5px;
+  padding-inline: 10px;
 }
-.y-kinds span {
-  gap: 4px;
+.y-reset-slots .y-slot {
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  column-gap: inherit;
+  width: 100%;
+  margin: 0;
+  height: auto;
+  min-height: calc(27px * var(--ui-scale));
+}
+.y-kinds {
+  flex-wrap: wrap;
+  gap: 2px 5px;
+}
+.y-kinds > span {
+  flex: none;
+  gap: 2px;
 }
 .y-track,
 .y-track i {
