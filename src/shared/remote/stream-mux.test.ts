@@ -1462,9 +1462,14 @@ describe('desktop sound on a rate-limited link', () => {
     })
   }
 
-  it.each([2, 10])(
-    'keeps a key frame and sound moving during a %i Mbps clipboard download',
-    async (mbps) => {
+  it.each(
+    [2, 10].flatMap((mbps) => [
+      { mbps, kib: 4096, immediate: true },
+      ...[16, 32, 64, 4096].map((kib) => ({ mbps, kib, immediate: false })),
+    ]),
+  )(
+    'keeps a key frame and sound moving during a $mbps Mbps clipboard download ($kib KiB, immediate WANT: $immediate)',
+    async ({ mbps, kib, immediate }) => {
       vi.useFakeTimers()
       const { initiator, responder } = createLinkedMuxes({
         responderOnIncoming: (request) => void request.accept(),
@@ -1493,6 +1498,10 @@ describe('desktop sound on a rate-limited link', () => {
         copied = 0
       let first = Infinity,
         complete = Infinity
+      let previous = 0,
+        gap = 0,
+        keyGap = 0,
+        imageAt = Infinity
       const pictures = new PictureWrites(responder.transport.buffered!, (_, stalled) => {
         if (stalled) stalls++
       })
@@ -1503,6 +1512,12 @@ describe('desktop sound on a rate-limited link', () => {
           await new Promise((done) => setTimeout(done, 1))
         },
       })
+      const receiver = new ClipTransfer({
+        write: (data) => writeClipFrame(clip, data),
+        image: async () => {
+          imageAt = performance.now()
+        },
+      })
       try {
         video.onData((part) => {
           if (!received) first = performance.now()
@@ -1511,17 +1526,28 @@ describe('desktop sound on a rate-limited link', () => {
           video.consume(part.length)
         })
         audio.onData((packet) => {
+          const now = performance.now()
+          if (heard) {
+            gap = Math.max(gap, now - previous)
+            if (now >= 320) keyGap = Math.max(keyGap, now - previous)
+          }
+          previous = now
           heard++
           audio.consume(packet.length)
+        })
+        source.onData((data) => {
+          source.consume(data.length)
+          download.read(data)
         })
         clip.onData((part) => {
           copied += part.length
           clip.consume(part.length)
+          if (!immediate) receiver.read(part)
         })
-        const image = new Uint8Array(4 * 1024 * 1024)
+        const image = new Uint8Array(kib * 1024)
         image.set(Buffer.from('89504e470d0a1a0a0000000d494844520000000100000001', 'hex'))
         download.offer(image)
-        download.read(clipFrame(2, 1))
+        if (immediate) download.read(clipFrame(2, 1))
         const key = encodeRemoteDesktopVideoFrame({
           kind: 'key',
           seq: 1,
@@ -1538,13 +1564,25 @@ describe('desktop sound on a rate-limited link', () => {
           if (tick === 16) pictures.push(key, (data, start) => picture.write(data, { start }))
           await vi.advanceTimersByTimeAsync(20)
         }
-        expect(copied).toBeGreaterThan(512 * 1024)
-        expect.soft(first).toBeLessThan(mbps === 2 ? 750 : 400)
-        expect.soft(complete).toBeLessThan(mbps === 2 ? 1000 : 500)
+        if (kib === 4096) {
+          expect(copied).toBeGreaterThan(512 * 1024)
+          expect.soft(first).toBeLessThan(mbps === 2 ? 750 : 400)
+          expect.soft(complete).toBeLessThan(mbps === 2 ? 1000 : 500)
+          // The image is still in flight at 320 ms. Keep the original busy-link bounds.
+          expect.soft(gap).toBeLessThanOrEqual(mbps === 2 ? 526 : 132)
+        } else {
+          expect(imageAt).toBeLessThan(320)
+          expect.soft(first).toBeLessThan(mbps === 2 ? 375 : 340)
+          expect.soft(complete).toBeLessThan(mbps === 2 ? 820 : 430)
+          // A full 32 KiB clipboard window itself occupies 131 ms at 2 Mbps.
+          expect.soft(gap).toBeLessThanOrEqual(mbps === 2 && kib >= 32 ? 136 : 100)
+          expect.soft(keyGap).toBeLessThanOrEqual(100)
+        }
         expect.soft(received).toBe(key.length)
         expect.soft(heard).toBeGreaterThanOrEqual(mbps === 2 ? 187 : 200)
         expect(stalls).toBe(0)
       } finally {
+        receiver.close()
         download.close()
         pictures.close()
         responder.close()
@@ -1576,12 +1614,14 @@ describe('desktop sound on a rate-limited link', () => {
         }
         if (!start || start()) await send(id, data)
       }
-      const before = sender.sendCredit
       const stop = clipFrame(4, 1)
-      await bulk.write(new Uint8Array(16384 - stop.length - 1))
+      await bulk.write(new Uint8Array(16383))
+      await sender.write(new Uint8Array(16384 - 8080))
+      const before = sender.sendCredit
       const content = writeClipFrame(sender, clipFrame(3, 1, 0, new Uint8Array(8064)))
       await queued.promise
       expect(sender.sendCredit).toBe(before - 8080)
+      expect(responder.recentBulk).toBe(false)
       const cancel = writeClipFrame(sender, stop)
       release.resolve()
       await Promise.all([content, cancel])
@@ -1593,6 +1633,35 @@ describe('desktop sound on a rate-limited link', () => {
       initiator.close()
       responder.close()
       vi.useRealTimers()
+    }
+  })
+
+  it('counts only uncredited bytes on the same clipboard stream', async () => {
+    const { initiator, responder } = createLinkedMuxes({
+      responderOnIncoming: (request) => void request.accept(),
+    })
+    try {
+      const open = () =>
+        initiator.openStream(
+          { kind: 'plugin', pluginId: REMOTE_DESKTOP_ID, channel: 'rd/clip' },
+          { initWindow: CLIP_WINDOW },
+        )
+      const a = await open()
+      const b = await open()
+      const sender = responder.getStream(a.id)!
+      await sender.write(new Uint8Array(16383))
+      await responder.getStream(b.id)!.write(Uint8Array.of(1))
+      expect(responder.recentBulk).toBe(false)
+      await sender.write(Uint8Array.of(1))
+      expect(responder.recentBulk).toBe(true)
+      a.onData((data) => a.consume(data.length))
+      await Promise.resolve()
+      expect(responder.recentBulk).toBe(false)
+      await sender.write(new Uint8Array(16384))
+      expect(responder.recentBulk).toBe(false)
+    } finally {
+      initiator.close()
+      responder.close()
     }
   })
 

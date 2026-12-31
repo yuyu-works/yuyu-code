@@ -323,6 +323,7 @@ class MuxStreamImpl implements MuxStream {
   readonly meta?: Record<string, unknown>
 
   private audioGap = false
+  clipInFlight?: number
   private _sendCredit: number
   private _receiveWindow: number
   private _localEnded = false
@@ -494,6 +495,8 @@ class MuxStreamImpl implements MuxStream {
         }
         const sendLen = Math.min(chunkLen, this._sendCredit)
         const slice = data.subarray(offset, offset + sendLen)
+        // Credit can arrive before sendBytes resolves. Discard excess credit only between writes.
+        if (desktop === 'rd/clip') this.clipInFlight = Math.max(0, this.clipInFlight ?? 0)
         this._sendCredit -= sendLen
         const dequeue = !offset && options?.dequeue
         offset += sendLen
@@ -510,7 +513,8 @@ class MuxStreamImpl implements MuxStream {
         } else await this.mux.transport.sendBytes(this.id, slice)
         options?.picture?.(streamFrameBytes(slice.byteLength))
         if (splitVideo) this.mux.videoSent()
-        if (desktop === undefined || desktop === 'rd/clip') this.mux.ordinarySent(sendLen)
+        if (desktop === undefined) this.mux.ordinarySent(sendLen)
+        else if (this.clipInFlight !== undefined) this.clipInFlight += sendLen
       }
     }
 
@@ -661,6 +665,7 @@ class MuxStreamImpl implements MuxStream {
       return
     }
     this._sendCredit += addBytes
+    if (this.clipInFlight !== undefined) this.clipInFlight -= addBytes
     for (const waiter of [...this.creditWaiters]) {
       waiter.cleanup()
       waiter.resolve()
@@ -886,6 +891,8 @@ export class StreamMux {
   }
 
   get recentBulk(): boolean {
+    for (const stream of this.streams.values())
+      if ((stream.clipInFlight ?? 0) >= BULK_BYTES) return true
     return performance.now() - this.lastBulkAt < BULK_WINDOW_MS
   }
 
