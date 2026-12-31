@@ -47,24 +47,6 @@ extension View {
   }
 }
 
-/// A control of the row over the lists: its icon, what is chosen and a chevron.
-struct UsagePick: View {
-  let icon: ImageResource
-  let text: Text
-
-  var body: some View {
-    HStack(spacing: 6) {
-      Image(icon: icon).font(Typography.icon(16)).foregroundStyle(Palette.iconInk)
-      text.font(Typography.scaled(14.5, relativeTo: .subheadline)).tracking(-0.15).lineLimit(1)
-        .minimumScaleFactor(0.85).foregroundStyle(Palette.ink)
-      Image(icon: .chevronDown).font(Typography.icon(13, .medium)).foregroundStyle(Palette.faint)
-        .padding(.leading, -2)
-    }
-    .frame(minHeight: 44)
-    .contentShape(Rectangle())
-  }
-}
-
 /// A filter that is on, with a cross that takes it off.
 struct UsageChip<Label: View>: View {
   let off: () -> Void

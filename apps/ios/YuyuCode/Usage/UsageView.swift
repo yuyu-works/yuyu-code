@@ -24,7 +24,7 @@ struct UsageView: View {
   @State private var now = Date.now
   /// The window whose details show.
   @State private var opened: String?
-  @State private var spending: QuotaCard?
+  @State private var cardCache = QuotaCardCache()
   @State private var datesShown = false
   @State private var toast: String?
   @State private var position = ScrollPosition(edge: .top)
@@ -73,7 +73,7 @@ struct UsageView: View {
     let quota = QuotaBoard(
       hosts: hosts, readings: readings, aliases: names.aliases, used: model.used, reads: model.limitReads, sort: sort,
       saved: order,
-      now: now.timeIntervalSince1970 * 1000)
+      now: now.timeIntervalSince1970 * 1000, cache: cardCache)
     ScrollView {
       LazyVStack(alignment: .leading, spacing: 0, pinnedViews: .sectionHeaders) {
         if app.hosts.isEmpty {
@@ -92,7 +92,7 @@ struct UsageView: View {
               board: quota, hosts: hosts, oneHost: hosts.count == 1,
               sort: Binding(get: { sort }, set: { storedSort = $0 }), opened: $opened,
               open: { card in open(card) }, retry: { card in Task { await model.retry(card.card) } },
-              spend: { spending = $0 }, reorder: { savedOrder = $0.joined(separator: "\t") })
+              reorder: { savedOrder = $0.joined(separator: "\t") })
           }
         }
       }
@@ -175,7 +175,6 @@ struct UsageView: View {
       model.load()
     }
     .drawer(isPresented: $datesShown) { dates }
-    .drawer(item: $spending) { card in UsageResetDrawer(card: card) { say($0) } }
   }
 
   private struct Visit: Equatable {
@@ -299,14 +298,7 @@ struct UsageView: View {
     else { return }
     wanted = nil
     model.choose(focus: .account(card.card))
-    if YuyuBrand.SUBSCRIPTION_DATES {
-      opened = card.id
-      return
-    }
-    let first = card.windows.filter { $0.tone != .idle }.max { a, b in
-      a.reached == b.reached ? a.percent < b.percent : !a.reached
-    }
-    if let first { opened = "\(card.id)/\(first.id)" }
+    opened = card.id
   }
 
   private struct ExpiredRead: Hashable {

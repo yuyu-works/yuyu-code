@@ -235,7 +235,7 @@ nonisolated enum UsageFormat {
   /// A figure to three digits at most, as the overview's large numbers read: "1.95M", "840K".
   static func figure(_ value: Double) -> String {
     let safe = GeometrySafety.finite(value)
-    if Locale.current.language.languageCode?.identifier == "zh" {
+    if ShownLanguage.locale.language.languageCode?.identifier == "zh" {
       if safe < 10_000 { return whole(safe) }
       let unit = safe >= 100_000_000 ? 100_000_000.0 : 10_000.0
       let digits = safe / unit >= 100 ? 0 : 1

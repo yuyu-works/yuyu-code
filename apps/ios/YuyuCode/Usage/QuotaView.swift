@@ -12,8 +12,9 @@ struct QuotaView: View {
   @Binding var opened: String?
   let open: (QuotaCard) -> Void
   let retry: (QuotaCard) -> Void
-  let spend: (QuotaCard) -> Void
   let reorder: ([String]) -> Void
+  @State private var width: CGFloat = 360
+  @Environment(\.dynamicTypeSize) private var type
   @Environment(AppModel.self) private var app
   @AppStorage(PlanLimitDisplayMode.storageKey) private var displayMode = PlanLimitDisplayMode.used
 
@@ -28,7 +29,7 @@ struct QuotaView: View {
             .font(Typography.scaled(14, relativeTo: .subheadline)).foregroundStyle(Palette.ink3)
             .padding(.bottom, 4)
         } else {
-          if YuyuBrand.SUBSCRIPTION_DATES { accountList } else { accounts }
+          accountList
         }
         if !board.sources.isEmpty || !board.money.isEmpty { others }
         note
@@ -39,34 +40,37 @@ struct QuotaView: View {
 
   // MARK: Tools
 
-  private var tools: some View {
-    ViewThatFits(in: .horizontal) {
-      HStack(spacing: 8) {
-        shares.frame(width: 148)
+  @ViewBuilder private var tools: some View {
+    if !board.cards.isEmpty {
+      let layout =
+        type.isAccessibilitySize
+        ? AnyLayout(VStackLayout(alignment: .leading))
+        : AnyLayout(HStackLayout(alignment: .top, spacing: 4))
+      layout {
+        QuotaHeadline(
+          title: UsagePageRules.title(board.accounts, left: displayMode.showsRemaining),
+          now: board.now, left: displayMode.showsRemaining)
         Spacer(minLength: 0)
         order
-      }
-      .usageRoom(280)
-      VStack(alignment: .leading, spacing: 4) {
-        shares
-        order
-      }
+      }.padding(.vertical, 12)
     }
-    .padding(.bottom, YuyuBrand.SUBSCRIPTION_DATES ? 7 : 12)
-  }
-
-  private var shares: some View {
-    Segmented(selection: $displayMode, options: PlanLimitDisplayMode.allCases, height: 34) { Text($0.shortLabel.shown) }
-      .accessibilityLabel(Text("Plan limit display"))
   }
 
   private var order: some View {
     PopButton {
-      QuotaSort.allCases.filter { YuyuBrand.SUBSCRIPTION_DATES || $0 != .expiry }.map { each in
+      let choices: [PopItem] = QuotaSort.allCases.filter { YuyuBrand.SUBSCRIPTION_DATES || $0 != .expiry }.map { each in
         .row(Self.name(each), icon: Self.icon(each), on: each == sort) { sort = each }
       }
+      return choices + [.line]
+        + PlanLimitDisplayMode.allCases.map { mode in
+          .row(String(shown: mode.shortLabel), on: mode == displayMode) { displayMode = mode }
+        }
     } label: {
-      UsagePick(icon: .sort, text: Text(verbatim: Self.name(sort)))
+      HStack(spacing: 4) {
+        Text(verbatim: Self.name(sort))
+        Image(icon: .chevronDown)
+      }.font(Typography.scaled(13, relativeTo: .footnote)).foregroundStyle(Palette.ink2)
+        .lineLimit(1).minimumScaleFactor(0.75).frame(minHeight: 36)
     }
     .buttonStyle(.plain)
     .accessibilityLabel(Text("Order"))
@@ -97,15 +101,25 @@ struct QuotaView: View {
   // MARK: Accounts
 
   private var accountList: some View {
-    let attention = board.cards.filter { $0.risk != .other }
     let detail = board.cards.first { $0.id == opened }
-    return VStack(alignment: .leading, spacing: 20) {
-      if sort == .risk, !attention.isEmpty {
-        rows(attention, heading: Text("Needs attention", tableName: "Yuyu"))
-        rows(board.cards.filter { $0.risk == .other }, heading: Text("Others", tableName: "Yuyu"))
-      } else {
-        rows(board.cards)
+    let large = board.cards.count <= 3 || type.isAccessibilitySize
+    let columns = large ? 1 : max(2, Int((width + 10) / 190))
+    let ids = board.cards.map(\.id)
+    return LazyVGrid(
+      columns: Array(repeating: GridItem(.flexible(), spacing: 10, alignment: .top), count: columns), spacing: 10
+    ) {
+      ForEach(board.cards) { card in
+        QuotaAccountRow(
+          card: card, now: board.now, displayMode: displayMode, custom: sort == .custom,
+          show: { opened = card.id }, retry: { retry(card) }, large: large, width: width
+        )
+        .modifier(QuotaReorder(id: card.id, ids: ids, on: sort == .custom, move: reorder))
       }
+    }
+    .onGeometryChange(for: CGFloat.self) {
+      $0.size.width
+    } action: {
+      width = $0
     }
     .coordinateSpace(.named(QuotaReorder.space))
     .onChange(of: detail?.id) { previous, id in
@@ -127,52 +141,6 @@ struct QuotaView: View {
         .id(detail.id)
       }
     }
-  }
-
-  @ViewBuilder private func rows(_ cards: [QuotaCard], heading: Text? = nil) -> some View {
-    if !cards.isEmpty {
-      VStack(alignment: .leading, spacing: 8) {
-        if let heading {
-          HStack(spacing: 6) {
-            heading.fontWeight(.medium)
-            Text(verbatim: "\(cards.count)").monospacedDigit().foregroundStyle(Palette.faint)
-          }
-          .font(Typography.scaled(13.5, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
-          .padding(.horizontal, 2)
-          .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
-        }
-        VStack(spacing: 0) {
-          ForEach(cards) { card in
-            if card.id != cards.first?.id { Divider() }
-            QuotaAccountRow(
-              card: card, now: board.now, displayMode: displayMode, custom: sort == .custom,
-              show: { opened = card.id }, retry: { retry(card) }
-            )
-            .modifier(QuotaReorder(id: card.id, ids: board.cards.map(\.id), on: sort == .custom, move: reorder))
-          }
-        }.modifier(QuotaGround(bottom: 0))
-      }
-    }
-  }
-
-  private var accounts: some View {
-    QuotaColumns {
-      ForEach(board.cards) { card in
-        QuotaCardView(
-          card: card, now: board.now, displayMode: displayMode, place: place(card), custom: sort == .custom,
-          opened: $opened, open: { open(card) }, retry: { retry(card) }, spend: { spend(card) }
-        )
-        .modifier(QuotaReorder(id: card.id, ids: board.cards.map(\.id), on: sort == .custom, move: reorder))
-      }
-    }
-    .coordinateSpace(.named(QuotaReorder.space))
-  }
-
-  private func place(_ card: QuotaCard) -> String {
-    if card.card.state == .reading { return String(localized: "Reading…") }
-    let names = card.card.hostNames
-    if names.count > 1, !oneHost { return String(localized: "\(names.count) computers") }
-    return names.first ?? ""
   }
 
   // MARK: Other sources
@@ -359,8 +327,12 @@ private struct QuotaReorder: ViewModifier {
       guard let index = ids.firstIndex(of: id) else { return }
       for (other, key) in ids.enumerated() where key != id {
         guard let theirs = frames.all[key], theirs.minX < at.x, theirs.maxX > at.x else { continue }
+        let sameRow = abs(theirs.minY - frame.minY) < 2
         let passed =
-          other > index ? at.y > theirs.midY && at.y < theirs.maxY : at.y < theirs.midY && at.y > theirs.minY
+          theirs.contains(at)
+          && (sameRow
+            ? (other > index ? at.x > theirs.midX : at.x < theirs.midX)
+            : (other > index ? at.y > theirs.midY : at.y < theirs.midY))
         if passed {
           step(from: index, to: other)
           break
@@ -527,28 +499,14 @@ struct QuotaCardView: View {
   let card: QuotaCard
   let now: Double
   let displayMode: PlanLimitDisplayMode
-  let place: String
-  let custom: Bool
-  @Binding var opened: String?
-  let open: () -> Void
   let retry: () -> Void
   let spend: () -> Void
-  var detailed = false
 
   private var failed: Bool { card.card.state == .failed }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      if !detailed {
-        Button(action: open) {
-          QuotaHead(name: card.heading, tier: card.card.tier, trail: place, icon: custom ? .drag : .chevronRight) {
-            AgentMark(card.card.agentId, size: 22)
-          }
-        }
-        .buttonStyle(.plain)
-        .accessibilityHint(Text("Shows this account’s statistics"))
-      }
-      if detailed && card.blocked {
+      if card.blocked {
         if let last = card.card.lastRead(in: app, now: now) {
           let readings = card.windows.map { window in
             let percent = displayMode.shownPercent(usedPercent: window.percent)
@@ -564,7 +522,7 @@ struct QuotaCardView: View {
       if let resets = card.card.resets { resetsRow(resets) }
       ForEach(Array(card.shownBalances(now: now).enumerated()), id: \.offset) { _, credits in creditsRow(credits) }
     }
-    .padding(.top, detailed ? 14 : 0)
+    .padding(.top, 14)
     .modifier(QuotaGround())
   }
 
@@ -579,7 +537,7 @@ struct QuotaCardView: View {
     default: windows
     }
     if let failure = card.card.failure, failed {
-      QuotaFailureRow(failure: failure, card: card, now: now, retry: retry, inDrawer: detailed)
+      QuotaFailureRow(failure: failure, card: card, now: now, retry: retry, inDrawer: true)
     }
   }
 
@@ -597,18 +555,13 @@ struct QuotaCardView: View {
         ForEach(group.windows) { window in
           QuotaWindowRow(
             window: window, scope: headed ? Self.name(group.kind) : nil, now: now, displayMode: displayMode,
-            open: detailed ? .constant(true) : binding(window), detailed: detailed
+            open: .constant(true), detailed: true
           )
           .opacity(failed ? 0.42 : 1)
         }
       }
     }
     .padding(.top, headed ? 0 : -5)
-  }
-
-  private func binding(_ window: QuotaWindow) -> Binding<Bool> {
-    let key = "\(card.id)/\(window.id)"
-    return Binding(get: { opened == key }, set: { opened = $0 ? key : nil })
   }
 
   static func name(_ kind: QuotaGroup.Kind) -> String {
@@ -666,6 +619,7 @@ struct QuotaFailureRow: View {
   let retry: () -> Void
   @Environment(AppModel.self) private var app
   @Environment(\.putAway) private var putAway
+  var compact = false
   var inDrawer = false
 
   private func manage(_ host: String, _ agent: String) {
@@ -674,17 +628,28 @@ struct QuotaFailureRow: View {
   }
 
   var body: some View {
-    QuotaLine(
-      title: Text(failure.text).foregroundStyle(Palette.usageBad),
-      note: card.card.lastRead(in: app, now: now).map { Text(verbatim: $0) }
-    ) {
-      switch failure {
-      case .signIn(let hostId, let agentId):
-        QuotaButton("Sign in") { manage(hostId, agentId) }
-      case .verify:
-        QuotaButton("Open agent") { manage(card.card.hostId, card.card.agentId) }
-      case .network, .other: QuotaButton("Retry", action: retry)
-      }
+    let note = card.card.lastRead(in: app, now: now)
+    if compact {
+      VStack(alignment: .leading, spacing: 4) {
+        Text(failure.text).foregroundStyle(Palette.usageBad)
+        if let note { Text(verbatim: note).foregroundStyle(Palette.ink3) }
+        action
+      }.fixedSize(horizontal: false, vertical: true)
+    } else {
+      QuotaLine(
+        title: Text(failure.text).foregroundStyle(Palette.usageBad),
+        note: note.map { Text(verbatim: $0) }
+      ) { action }
+    }
+  }
+
+  @ViewBuilder private var action: some View {
+    switch failure {
+    case .signIn(let hostId, let agentId):
+      QuotaButton("Sign in") { manage(hostId, agentId) }
+    case .verify:
+      QuotaButton("Open agent") { manage(card.card.hostId, card.card.agentId) }
+    case .network, .other: QuotaButton("Retry", action: retry)
     }
   }
 }
