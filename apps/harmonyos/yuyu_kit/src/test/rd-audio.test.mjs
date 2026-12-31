@@ -97,13 +97,24 @@ test('rd/audio grows on jitter, waits for at most 200 ms of audio and relaxes on
   assert.equal(buffer.targetMs, 60);
 });
 
+test('rd/audio coalescing pairs costs one extra packet, not an extra packet every pair', () => {
+  const buffer = new RemoteDesktopAudioBuffer();
+  for (let i = 0; i < 50; i++) {
+    buffer.push(i, 0, stereo(2000), Math.floor(i / 2) * 40);
+    pull(buffer);
+  }
+  assert.equal(buffer.targetMs, 80);
+});
+
 test('rd/audio builds extra delay in a quiet passage without cutting the preceding speech', () => {
   const buffer = new RemoteDesktopAudioBuffer();
   for (let i = 0; i < 3; i++) buffer.push(i, 0, stereo(4000 + i), i * 20);
   pull(buffer);
   buffer.push(3, 0, stereo(40), 80);
   assert.equal(buffer.targetMs, 80);
-  assert.deepEqual(levels(pull(buffer, 3 * samples)), [4001, 4002, 0]);
+  const out = pull(buffer, 3 * samples);
+  assert.deepEqual(levels(out), [4001, 4002, 0]);
+  assert.equal(out[2 * samples - 2], 0);
   for (let i = 4; i <= 6; i++) buffer.push(i, 0, stereo(8000 + i), 20 + i * 20);
   assert.deepEqual(levels(pull(buffer, 2 * samples)), [40, 8004]);
 });

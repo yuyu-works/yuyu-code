@@ -96,6 +96,7 @@ export class RemoteDesktopAudioBuffer {
   private expected?: number;
   private previousMs = 0;
   private target = MIN_FRAMES;
+  private delayMs = 0;
   private grow = false;
   private stable = 0;
   private cooldown = 0;
@@ -114,6 +115,7 @@ export class RemoteDesktopAudioBuffer {
     this.fadeOut = false;
     this.expected = undefined;
     this.target = MIN_FRAMES;
+    this.delayMs = 0;
     this.grow = false;
     this.stable = 0;
     this.cooldown = 0;
@@ -137,15 +139,21 @@ export class RemoteDesktopAudioBuffer {
     this.append(pcm);
   }
 
-  // Use arrival times, not decoder completion times. Grow quickly, then
-  // give back one packet per second of steady delivery.
+  // Early arrivals pay back delay so regular bursts do not ratchet the
+  // target up. Give back one packet per second of steady delivery.
   private jitter(lateMs: number): void {
+    this.delayMs = Math.min((MAX_FRAMES - MIN_FRAMES) * FRAME_MS, Math.max(0, this.delayMs + lateMs));
     if (lateMs > FRAME_MS / 2) {
-      this.target = Math.min(MAX_FRAMES, this.target + Math.ceil(lateMs / FRAME_MS));
+      const target = MIN_FRAMES + Math.round(this.delayMs / FRAME_MS);
+      if (target > this.target) {
+        this.target = target;
+        this.grow = true;
+      }
       this.stable = 0;
-      this.grow = true;
-    } else if (this.target > MIN_FRAMES && ++this.stable >= 1000 / FRAME_MS) {
-      this.target--;
+    } else if (++this.stable >= 1000 / FRAME_MS) {
+      this.target = Math.max(MIN_FRAMES, this.target - 1);
+      if (this.target === MIN_FRAMES) this.grow = false;
+      this.delayMs = 0;
       this.stable = 0;
     }
   }
@@ -192,8 +200,9 @@ export class RemoteDesktopAudioBuffer {
       if (frame.cut) this.fadeIn = true;
       const end = Math.min(SAMPLES, this.offset + out.length - written);
       // Latch the fade once started, even if a packet arrives halfway through.
+      const next = this.frames[1];
       if (end > SAMPLES - FADE_PAIRS * 2 &&
-          (this.size === 1 || this.frames[1].missing || this.frames[1].cut)) this.fadeOut = true;
+          (this.size === 1 || next.missing || next.cut || (this.grow && next.quiet))) this.fadeOut = true;
       for (let i = this.offset; i < end; i++) {
         let value = frame.pcm[i];
         if (this.fadeIn && i < FADE_PAIRS * 2) value *= (i >> 1) / (FADE_PAIRS - 1);
