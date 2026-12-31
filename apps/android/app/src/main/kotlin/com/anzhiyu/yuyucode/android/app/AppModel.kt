@@ -415,6 +415,10 @@ class AppModel(val context: Context) {
         saveState = { key, state -> saveGenUiDraftState(key, state) },
     )
     private val prefs = context.getSharedPreferences("kettu_app_prefs", Context.MODE_PRIVATE)
+    internal val newSessionWorkspaces = NewSessionWorkspaces(
+        read = { prefs.getStringSet(KEY_NEW_SESSION_WORKSPACES, emptySet())?.toSet() ?: emptySet() },
+        write = { keys -> prefs.edit().putStringSet(KEY_NEW_SESSION_WORKSPACES, HashSet(keys)).apply() },
+    )
     private val botPrefsStore = BotPreferencesStore(
         object : BotPreferencesBackend {
             override fun readPinnedBots(): Set<String> =
@@ -4476,6 +4480,7 @@ class AppModel(val context: Context) {
         agentInbox.removeHost(hostId)
         pendingBotShareDispatcher.removeHost(hostId)
         genUiDrafts.removeHost(hostId)
+        newSessionWorkspaces.removeHost(hostId)
         clearLiveUpdateStateForHost(hostId)
         hostModels.remove(hostId)?.let {
             it.stopSavingCache()
@@ -5423,6 +5428,7 @@ class AppModel(val context: Context) {
         private const val KEY_HOME_BOT_ORDER_UNSENT = "homeBotOrderUnsent"
         private const val KEY_HOME_FOLDS = "homeFolds"
         private const val KEY_PINNED_BOTS = "pinnedBots"
+        private const val KEY_NEW_SESSION_WORKSPACES = "newSessionWorkspaces"
         private const val KEY_BOT_SORT_MODE = "botSortMode"
         private const val KEY_SHOW_TAB_BAR_LABELS = "showTabBarLabelsV2"
         private const val KEY_TASK_DEFAULT_VIEW_MODE = "taskDefaultViewMode"

@@ -17,6 +17,7 @@ export interface DraftWorktree {
   mode: 'local' | 'worktree';
   base: string;
   branch: string;
+  picked?: boolean;
 }
 
 /** What was chosen next to the text: where it goes and how it runs. */
@@ -239,7 +240,9 @@ function savedString(value: unknown): string | undefined {
 function savedWorktree(value: unknown): DraftWorktree | undefined {
   if (isObject(value) && (value.mode === 'local' || value.mode === 'worktree') &&
     typeof value.base === 'string' && typeof value.branch === 'string') {
-    return { mode: value.mode, base: value.base, branch: value.branch };
+    const out: DraftWorktree = { mode: value.mode, base: value.base, branch: value.branch };
+    if (value.picked === true) out.picked = true;
+    return out;
   }
   return undefined;
 }

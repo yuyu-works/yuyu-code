@@ -332,6 +332,7 @@ export function parseHostSettings(raw: unknown): HostSettings | undefined {
       worktreeRoot: str(git.worktreeRoot),
       backgroundFetch: optBool(git.backgroundFetch),
       autoFixMaxFailures: validAutoFixLimit(limit) ? limit : undefined,
+      newSessionWorkspace: optStr(git.newSessionWorkspace),
     },
     mcp: {
       enabled: bool(mcp.enabled, true),

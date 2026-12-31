@@ -70,6 +70,7 @@ export * from './protocol/AccountClient';
 export * from './protocol/SessionRenewal';
 export * from './protocol/AccountDevices';
 export * from './model/NewSessionDraft';
+export * from './model/NewSessionWorkspace';
 export * from './model/AccountPresentation';
 export * from './protocol/RelayRegions';
 export * from './protocol/RelayRest';
