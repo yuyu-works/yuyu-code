@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { setImmediate as settle } from 'node:timers/promises';
+import * as recoveryText from '../main/ets/yuyu/YuyuSessionRecoveryText.ts';
+import { localizeTurnFailedTitle } from '../main/ets/yuyu/YuyuServerCopy.ts';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, mountedComponent, mountedComponents, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { hasUpdatableAgents, tabComputers } from '../main/ets/yuyu/parity/YuyuComputersModel.ts';
@@ -1918,6 +1920,31 @@ function routedChat(width, enabled = true) {
   }
   return { page, store, show, link };
 }
+
+test('MCP notices in Bot chats open the server on the session computer and return to the chat', () => {
+  const { NoticeCard } = load('components/NoticeCard.ets', { ...parts, ...recoveryText, localizeTurnFailedTitle });
+  for (const host of ['a', 'b']) {
+    const { page, show } = routedChat(390);
+    page.openBotChat(host, 'helper', 'side');
+    const source = page.topRoute();
+    const chat = show();
+    const before = page.navStack.length;
+    const notice = Object.assign(new NoticeCard.struct(), {
+      entry: { id: 'n', kind: 'notice', text: 'MCP', severity: 'error', mcpServer: { id: 'calendar' } },
+      palette: {}, lang: 'en',
+      onOpenMcpServer: chat.onOpenMcpServer && (id => chat.onOpenMcpServer(host, id)),
+    });
+    const open = controls(notice).find(button => button.label.includes('Open server'));
+    assert.ok(open);
+    open.press();
+    const target = page.topRoute();
+    assert.equal(page.navStack.length, before + 1);
+    assert.deepEqual([target.kind, target.hostId, target.mcpServerId], ['mcp_server', host, 'calendar']);
+    page.onBackPress();
+    assert.equal(page.topRoute(), source);
+    assert.equal(show().resolvedFullSessionId(), host + '/sess-side');
+  }
+});
 
 test('opening a routine in a Bot chat returns to that chat on Back', () => {
   for (const width of [390, 1366]) {

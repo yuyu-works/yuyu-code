@@ -209,6 +209,7 @@ export struct BotChatPage {
   onWaiting: () => void = () => {};
   onBack: () => void = () => {};
   onOpenSession: (fullSessionId: string) => void = () => {};
+  onOpenMcpServer?: (hostId: string, serverId: string) => void;
   onOpenRoutine?: (hostId: string, routineId: string) => void;
   onOpenTask?: (hostId: string, taskId: string) => void;
   onOpenTaskDocument?: (hostId: string, artifactId: string, version: number, title: string) => void;
@@ -2511,6 +2512,7 @@ export struct BotChatPage {
                     this.onOpenPanel(hId, bId, 'tasks', reqId),
                   onOpenNewBot: (hId: string, prefill: NewBotPrefill): void => this.onOpenNewBot(hId, prefill),
                   onOpenSession: (fid: string): void => this.onOpenSession(fid),
+                  onOpenMcpServer: this.onOpenMcpServer,
                   onOpenRoutine: this.onOpenRoutine,
                   onOpenTask: this.onOpenTask,
                   onOpenTaskDocument: this.onOpenTaskDocument,

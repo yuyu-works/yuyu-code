@@ -334,7 +334,9 @@ test('BotChatPage opens Find in session from the chat switcher menu, searches th
   };
 
   // 1. Open BotChatPage on main chat, open switcher sheet, click "Find in session".
+  const openServer = () => {};
   const chatPage = open(parts.BotChatPage, {
+    onOpenMcpServer: openServer,
     store,
     hostId: 'h1',
     botId: 'bot-1',
@@ -346,6 +348,7 @@ test('BotChatPage opens Find in session from the chat switcher menu, searches th
   textOn(chatPage);
   assert.equal(getLastSessionProps()?.sessionId, 'h1/sess-main');
   assert.equal(getLastSessionProps()?.hideHeader, true);
+  assert.equal(getLastSessionProps()?.onOpenMcpServer, openServer);
 
   chatPage.switcherOpen = true;
   const switcherRendered = textOn(chatPage);

@@ -4980,6 +4980,7 @@ struct Index {
         topInset: 0,
         onBack: (): void => { this.closePage(route); },
         onOpenSession: (fullSessionId: string): void => this.openSessionInStack(fullSessionId),
+        onOpenMcpServer: (hId: string, srvId: string): void => this.openMcpServer(hId, srvId),
         onOpenRoutine: (hId: string, rId: string): void => this.openRoutine(hId, rId),
         onOpenTask: (hId: string, tId: string): void => this.openTask(hId, tId),
         onOpenTaskDocument: (hId: string, artId: string, ver: number, title: string): void =>
