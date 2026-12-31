@@ -1136,7 +1136,9 @@ export struct FilePreviewPage {
     this.loading = !quiet;
     this.errorText = '';
     try {
-      const content = await this.store.readProjectFile(this.hostId, this.projectPath, this.relativePath, canSend);
+      const read = this.store.readProjectFile(this.hostId, this.projectPath, this.relativePath, canSend);
+      const diff = this.previewDiff(canSend).catch((): GitFileDiffResult | null => null);
+      const content = await read;
       if (!current() || this.content !== previous) return;
       if (protectedText()) {
         if (changed) this.changedOnHost = true;
@@ -1151,8 +1153,6 @@ export struct FilePreviewPage {
       this.loading = false;
       this.readingDiff = true;
       const baseline = this.content;
-      const diff = this.previewDiff(current)
-        .catch((): GitFileDiffResult | null => null);
       if ((this.editOnOpen || this.draft?.snapshot() !== undefined) && !this.autoEditTriggered && this.canEdit()) {
         this.autoEditTriggered = true;
         this.editing = true;
