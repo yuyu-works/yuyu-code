@@ -1393,8 +1393,8 @@ export function usageDayTurned(day: number): void {
 }
 
 function discardPreviousDay(day: number): boolean {
-  const { page, preview } = useUsageStore.getState()
-  const shown = page ?? preview
+  const { page, preview, tile } = useUsageStore.getState()
+  const shown = page ?? preview ?? tile
   if (!shown || shown.today === day) return false
   keptPages.clear()
   keptTiles.clear()

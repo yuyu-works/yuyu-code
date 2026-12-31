@@ -81,6 +81,7 @@ import {
   setUsageFilters,
   syncUsage,
   usageChanged,
+  usageDayTurned,
   usagePageShown,
   useUsageStore,
 } from './usage'
@@ -902,6 +903,31 @@ describe('usage changes across computers', () => {
     setUsageFilters({ range: { kind: '7' } })
     await vi.advanceTimersByTimeAsync(0)
     expect(useUsageStore.getState().tile?.todayTokens).toBe(17)
+  })
+
+  it('clears a tile without an offline project page at midnight', async () => {
+    used.set('remote', [{ at: Date.now(), agentId: 'codex', tokens: 71 }])
+    await loadUsagePage()
+    setOffline(true)
+    await vi.advanceTimersByTimeAsync(0)
+    setUsageFilters({ project: '/unread' })
+    await vi.advanceTimersByTimeAsync(0)
+    useUsageStore.setState({ hostFilter: 'remote' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(useUsageStore.getState()).toMatchObject({
+      page: null,
+      preview: null,
+      tile: { todayTokens: 71 },
+    })
+    clockAt('UTC', '2026-12-22T00:01:00Z')
+    usageDayTurned(dayOf(Date.now()))
+    expect(useUsageStore.getState().tile?.todayTokens).toBeUndefined()
+    expect(useUsageStore.getState()).toMatchObject({
+      page: null,
+      preview: null,
+      tile: null,
+      loading: false,
+    })
   })
 
   it('never labels yesterday’s offline reading as today', async () => {
