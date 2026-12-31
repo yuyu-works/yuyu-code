@@ -699,6 +699,37 @@ private let png = Data(
     #expect(host.offers.count == 1)
   }
 
+  @Test func consecutivePastesRespectClipboardRevisions() async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    try await host.open()
+    for text in ["first", "second"] {
+      host.board.changeCount += 1
+      host.board.text = text
+      host.pasteFromPanel()
+    }
+    try await host.flushInput()
+    let texts = host.messages.filter { $0["type"] == "clipboard" }.compactMap { $0["text"]?.stringValue }
+    #expect(texts == ["first", "second"])
+    host.board.text = nil
+    host.board.changeCount += 1
+    host.board.holdRead = true
+    host.pasteFromPanel()
+    host.pasteFromPanel()
+    try await eventually { host.board.imageReads == 1 }
+    host.board.changeCount += 1
+    host.pasteFromPanel()
+    host.pasteFromPanel()
+    try await eventually { host.board.imageReads == 2 }
+    host.board.holdRead = false
+    try await eventually { host.offers.count == 1 }
+    let first = host.offers[0].id
+    host.board.changeCount += 1
+    host.pasteFromPanel()
+    try await eventually { host.cancels == [first] && host.offers.count == 2 }
+    #expect(host.offers.last?.id != first && host.board.imageReads == 3)
+  }
+
   @Test func recognizesImageReceipts() throws {
     let message = try #require(
       RemoteDesktopHostToViewerControl(json: [
