@@ -666,8 +666,8 @@ struct DesktopStage {
 
   private input(event: RemoteDesktopInputEvent, canvas: boolean, releaseOnly = false): void {
     if (this.voiceStep || !this.canSendInput()) return;
-    // Typing ends a glide. The system keyboard does not tell of its touches.
-    if (!canvas) this.gestures?.stopGlide();
+    // Typing ends a glide and follows the last tap. The system keyboard does not tell of its touches.
+    if (!canvas) this.gestures?.finishClicks();
     if (canvas && this.sticky.attach(event)) this.stickyRevision++;
     this.viewer?.input(event, releaseOnly);
   }
@@ -1447,7 +1447,7 @@ struct DesktopStage {
         palette: this.dark, language: this.language, platform: this.platform(), canControl: this.canSendInput(),
         wide: this.areaWidth, side: this.side, bottom: this.fullHeight > this.areaHeight ? 0 : this.bottom,
         sticky: this.sticky, stickyRevision: $stickyRevision,
-        onBeforeModifier: (): void => this.gestures?.finishClicks(),
+        onBeforeKey: (): void => this.gestures?.finishClicks(),
         onPasteKey: (event: KeyEvent): boolean => this.pasteKey(event),
         onInput: (event: RemoteDesktopInputEvent): void => this.input(event, false),
         onClose: (): void => { this.ime = false; },

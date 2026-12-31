@@ -736,7 +736,7 @@ export class RemoteDesktopGestures {
     this.keyboard.clear();
   }
 
-  // Establish the destination before a paste or its shortcut modifiers reach the host.
+  // Establish the destination before a key or a paste reaches the host.
   finishClicks(): void {
     this.stopGlide();
     this.mouseClick = undefined;
@@ -756,9 +756,9 @@ export class RemoteDesktopGestures {
   key(code: number, down: boolean, ctrl: boolean, alt: boolean, shift: boolean, meta: boolean): boolean {
     const mapped = harmonyKeyCodeToW3C(code);
     if (!this.control || this.ime || !mapped) return false;
-    // With Ctrl or Command held, what is left of it would zoom the page.
-    if (down && (mapped.startsWith('Control') || mapped.startsWith('Meta') ||
-        (mapped === 'KeyV' && (ctrl || meta)))) this.finishClicks();
+    // With Ctrl or Command held, what is left of a glide would zoom the page. A key that is only held
+    // can accompany a double tap.
+    if (down && !this.keys.has(mapped)) this.finishClicks();
     else if (down) this.stopGlide();
     const plan = this.keys.plan(down ? 'down' : 'up', {
       code: mapped, ctrlKey: ctrl, altKey: alt, shiftKey: shift, metaKey: meta,

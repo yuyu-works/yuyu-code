@@ -205,7 +205,8 @@ test('a video that gets smaller does not interrupt fingers that slide', () => {
 test('a touch beside the picture and typed text end a glide', () => {
   const { stage, see, sent } = desktop();
   let ended = 0;
-  see().canvas.onGestures({ stopGlide: () => ++ended });
+  const gestures = { stopGlide: () => ++ended, finishClicks: () => gestures.stopGlide() };
+  see().canvas.onGestures(gestures);
   const [{ onTouch }] = all(stage, 'Stack');
   onTouch[0]({ type: 'TouchType.Down' });
   assert.equal(ended, 1);
