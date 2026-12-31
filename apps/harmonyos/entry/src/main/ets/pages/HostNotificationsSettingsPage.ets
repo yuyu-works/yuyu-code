@@ -10,6 +10,7 @@ import {
   setNotificationKind,
 } from '@yuyu/kit';
 import type {
+  HostNotificationChoices,
   HostNotificationsPatch,
   HostSummary,
   HostNotificationsState,
@@ -84,12 +85,17 @@ export struct HostNotificationsSettingsPage {
     }
   }
 
+  private settingsKinds(choices: HostNotificationChoices): NotificationKindKey[] {
+    const version = this.store.hostById(this.hostId)?.version?.trim() || this.store.hostDetailsByHost[this.hostId]?.version;
+    return offeredNotificationKinds(choices, SUBSCRIPTION_DATES, version);
+  }
+
   private notifState(): HostNotificationsState | undefined {
     const _rev = this.store.hostAdminRevision;
     void _rev;
     if (!this.visibleHost()) return undefined;
     const state = this.store.hostNotificationsByHost[this.hostId];
-    return state && offeredNotificationKinds(state.choices, SUBSCRIPTION_DATES).length > 0 ? state : undefined;
+    return state && this.settingsKinds(state.choices).length > 0 ? state : undefined;
   }
 
   private kindLabel(kind: NotificationKindKey): string {
@@ -111,7 +117,7 @@ export struct HostNotificationsSettingsPage {
   private async toggleKind(kind: NotificationKindKey, value: boolean): Promise<void> {
     const patch: HostNotificationsPatch = {};
     const choices = this.notifState()?.choices;
-    if (!choices || !offeredNotificationKinds(choices, SUBSCRIPTION_DATES).includes(kind) ||
+    if (!choices || !this.settingsKinds(choices).includes(kind) ||
       isNotificationKindEnabled(choices, kind) === value) return;
     setNotificationKind(patch, kind, value);
     await this.store.updateHostNotifications(this.hostId, patch);
@@ -237,7 +243,7 @@ export struct HostNotificationsSettingsPage {
                 .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontWeight(600)
                 .fontColor(this.palette.ink3).padding({ left: 4 });
               Column() {
-                ForEach(offeredNotificationKinds(this.notifState()!.choices, SUBSCRIPTION_DATES),
+                ForEach(this.settingsKinds(this.notifState()!.choices),
                   (kind: NotificationKindKey, idx: number) => {
                   Column() {
                     if (idx > 0) Divider().color(this.palette.lineSubtle).margin({ left: 14 });

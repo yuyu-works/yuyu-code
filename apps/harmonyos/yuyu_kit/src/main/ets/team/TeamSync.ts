@@ -51,6 +51,7 @@ export interface TeamPause {
 /** A team the way pages show it. */
 export interface TeamSnapshot {
   teamId: string;
+  updateRequired?: boolean;
   name: string;
   connection: TeamConnection;
   /** Why nothing of the team is left on this device, or null. */
@@ -290,6 +291,9 @@ export class TeamSync {
             this.recentRequests.shift();
           }
           return sender(ready);
+        }, (scope: string): void => {
+          // A leave publishes after rolling back its temporary departure marker.
+          if (!this.entries.get(scope)?.departure) this.show();
         });
       }), MOST_REQUESTS);
     this.signer = new TeamSigner((): Promise<ServerSigner> => this.untilClosed(signer));
@@ -310,10 +314,17 @@ export class TeamSync {
       isGuest: false, asking: null, checks: new Map<string, TeamCheck>(), isRestoring: false, isChecking: false,
       pauses: new Map<string, TeamPause>(), content: null,
     }));
-    return [...this.entries.values()].filter(hasNews)
-      .map((entry: Entry): TeamSnapshot => this.snapshot(entry)).concat(unread)
-      .sort((a: TeamSnapshot, b: TeamSnapshot): number =>
-        a.name.localeCompare(b.name) || a.teamId.localeCompare(b.teamId));
+    const teams = [...this.entries.values()].filter(hasNews)
+      .map((entry: Entry): TeamSnapshot => this.snapshot(entry)).concat(unread);
+    for (const team of teams) {
+      if (this.retry.needsUpdate(team.teamId)) team.updateRequired = true;
+    }
+    return teams.sort((a: TeamSnapshot, b: TeamSnapshot): number =>
+      a.name.localeCompare(b.name) || a.teamId.localeCompare(b.teamId));
+  }
+
+  needsUpdate(teamId: string = ''): boolean {
+    return this.retry.needsUpdate(teamId);
   }
 
   /** Keep a status for storage retries, but exclude it from navigation and automatic selection. */
@@ -362,6 +373,7 @@ export class TeamSync {
 
   /** Checks a team again from its first commit on, however long that takes. A pause ends when all of it passes. */
   resync(teamId: string): Promise<void> {
+    if (this.retry.needsUpdate(teamId)) return Promise.resolve();
     const entry = this.entries.get(teamId);
     if (entry === undefined) {
       if (!this.unreadable.has(teamId)) return Promise.resolve();
@@ -377,7 +389,7 @@ export class TeamSync {
         if (!(listings instanceof TeamRequestError)) {
           await this.bring(teamId, api, listings, { ...READ_ALL, isChecking: true });
         }
-        if (entry.connection === 'online') {
+        if (!this.retry.needsUpdate(teamId) && entry.connection === 'online') {
           entry.checked = new Map([...entry.work.saved.keys.scopes]
             .map(([scope, { faultAt }]): [string, number] => [scope, faultAt]));
         }
@@ -521,8 +533,8 @@ export class TeamSync {
           // The session may have changed after dispatch. Only a future refresh can settle this.
           throw new TeamObstacle('changed');
         }
-        const refused = (failure.isRefusal && failure.status !== 404) || failure.status === 401 ||
-          (projectId === null && failure.code === 'leave_scope_unavailable');
+        const refused = failure.trouble === 'update-required' || (failure.isRefusal && failure.status !== 404) ||
+          failure.status === 401 || (projectId === null && failure.code === 'leave_scope_unavailable');
         const left = refused ? false : await hasLeft(new TeamApi(this.sender), entry.work, projectId);
         if (left === null) {
           await this.save(entry);
@@ -643,6 +655,7 @@ export class TeamSync {
       if (device !== null || request !== null || invite?.isTaken === true) {
         // It may be out of that team since the last look, and is on its way into it otherwise.
         await this.bring(teamId, api, listings, READ_ALL);
+        if (this.retry.needsUpdate(teamId)) throw new TeamObstacle('update-required');
         if (entry.connection !== 'online') {
           throw new TeamObstacle(entry.connection === 'signed-out' ? 'sign-in' : 'unreached');
         }
@@ -729,7 +742,8 @@ export class TeamSync {
 
   /** Page polls can trigger a full read too. Let the scheduled refresh retry a paused record first. */
   private canPoll(entry: Entry): boolean {
-    return !this.isClosed && entry.work.restore.retryAt === 0 && teamFaultOf(entry.work, '').length === 0;
+    return !this.isClosed && !this.retry.needsUpdate(entry.work.teamId) &&
+      entry.work.restore.retryAt === 0 && teamFaultOf(entry.work, '').length === 0;
   }
 
   /** Looks how this device's request stands. That is little to ask for, so a page can do it every few seconds. */
@@ -752,6 +766,7 @@ export class TeamSync {
         entry.connection = 'online';
       } catch (error) {
         const { trouble } = asTeamRequestError(error);
+        if (trouble === 'update-required') return;
         entry.connection = trouble === 'signed-out' ? 'signed-out' : 'offline';
       }
       this.show();
@@ -814,6 +829,7 @@ export class TeamSync {
         waiting = rows.map(({ requestId }: TeamRequestRow): string => requestId).sort().join(' ');
       } catch (error) {
         const { isRefusal, trouble } = asTeamRequestError(error);
+        if (trouble === 'update-required') return;
         if (!isRefusal) {
           entry.connection = trouble === 'signed-out' ? 'signed-out' : 'offline';
           this.show();
@@ -997,6 +1013,7 @@ export class TeamSync {
     name: string | null = null
   ): Promise<void> {
     return this.inTurn(teamId, async (): Promise<void> => {
+      if (this.retry.needsUpdate(teamId)) throw new TeamObstacle('update-required');
       const api = new TeamApi(this.sender, true);
       const listings = await this.list(api);
       if (listings instanceof TeamRequestError) {
@@ -1068,6 +1085,7 @@ export class TeamSync {
   /** Runs something that goes by the record of a team as it is right then. */
   private inTeam<T>(teamId: string, run: (entry: Entry, api: TeamApi) => Promise<T>): Promise<T> {
     return this.inTurn(teamId, async (): Promise<T> => {
+      if (this.retry.needsUpdate(teamId)) throw new TeamObstacle('update-required');
       const entry = this.entries.get(teamId);
       if (this.isClosed || entry === undefined) {
         throw new TeamObstacle('gone');
@@ -1195,7 +1213,7 @@ export class TeamSync {
   /** Makes the keys that a team waits for a little later. By then a computer has mostly done so. */
   private renewLater(teamId: string, current: () => boolean = (): boolean => true): void {
     const entry = this.entries.get(teamId);
-    if (this.isClosed || entry === undefined || this.renewing.has(teamId) ||
+    if (this.isClosed || entry === undefined || this.retry.needsUpdate(teamId) || this.renewing.has(teamId) ||
       nextTeamRenewal(entry.work, this.place.accountId, this.now()) === null) {
       return;
     }
@@ -1222,7 +1240,7 @@ export class TeamSync {
   /** Makes the next one, and says whether to go on. */
   private async makeKey(teamId: string, current: () => boolean): Promise<boolean> {
     const entry = this.entries.get(teamId);
-    if (!current() || this.isClosed || entry === undefined) {
+    if (!current() || this.isClosed || entry === undefined || this.retry.needsUpdate(teamId)) {
       return false;
     }
     if (entry.departure !== null || entry.pendingFarewell) {
@@ -1236,6 +1254,7 @@ export class TeamSync {
 
   /** What the user says about a request goes to that very one. */
   private asking(teamId: string, requestId: string): TeamAsker {
+    if (this.retry.needsUpdate(teamId)) throw new TeamObstacle('update-required');
     const entry = this.entries.get(teamId);
     const request = entry?.work.saved.keys.request ?? null;
     if (this.isClosed || entry === undefined || request === null || request.declinedBy !== undefined ||
@@ -1247,6 +1266,7 @@ export class TeamSync {
 
   /** Fails unless the server knows the account in a team, or on its way into it, and takes requests for it now. */
   private async checkPlace(entry: Entry, api: TeamApi): Promise<void> {
+    if (this.retry.needsUpdate(entry.work.teamId)) throw new TeamObstacle('update-required');
     let isRestoring = this.isRestoring(entry);
     if (!isRestoring && (entry.listing !== null || isTeamGuest(entry.work, null))) {
       return;
@@ -1417,6 +1437,7 @@ export class TeamSync {
 
   /** Looks at one team, after the list of all of them. */
   private async look(teamId: string, api: TeamApi): Promise<void> {
+    if (this.retry.needsUpdate(teamId)) return;
     const listings = await this.list(api);
     if (!(listings instanceof TeamRequestError)) {
       await this.tend(teamId, api, listings);
@@ -1430,6 +1451,7 @@ export class TeamSync {
       throw teamObstacleOf(listings);
     }
     const end = await this.bring(entry.work.teamId, api, listings, { isChecking: false, isBrief, projectId });
+    if (this.retry.needsUpdate(entry.work.teamId)) throw new TeamObstacle('update-required');
     const { work } = entry;
     if (end === null || end.leaves !== null) {
       throw new TeamObstacle('gone');
@@ -1457,6 +1479,7 @@ export class TeamSync {
     } catch (error) {
       const failure = asTeamRequestError(error);
       const { trouble } = failure;
+      if (trouble === 'update-required') return failure;
       if (trouble === 'refused') {
         // A server that has no teams refuses the list itself.
         this.listed = 'told';
@@ -1536,7 +1559,8 @@ export class TeamSync {
       }
       try {
         await this.inTurn(teamId, async (): Promise<void> => {
-          if (!current() || (timed && (this.entries.get(teamId)?.work.restore.retryAt ?? 0) > this.uptime())) {
+          if (!current() || this.retry.needsUpdate(teamId) ||
+            (timed && (this.entries.get(teamId)?.work.restore.retryAt ?? 0) > this.uptime())) {
             return;
           }
           await this.tend(teamId, api, listings, current);
@@ -1645,6 +1669,12 @@ export class TeamSync {
         keep: (): Promise<boolean> => this.keep(entry),
       });
       const end = await pass.run();
+      // Keep completed checks and pending work, but never publish a partial replacement view.
+      if (end.leaves === null && this.retry.needsUpdate(teamId)) {
+        this.show();
+        await this.save(entry);
+        return null;
+      }
       await this.take(entry, end);
       if (look === MOST_LOOKS || !end.isBehind || end.leaves !== null || this.isClosed) {
         await this.sweep(entry);
@@ -1929,7 +1959,7 @@ export class TeamSync {
   private mayRemove(entry: Entry): boolean {
     const { work } = entry;
     return work.saved.farewell !== null || isOver(entry) ||
-      (teamFaultOf(work, '') === TEAM_MISSING && !this.isRestoring(entry));
+      (teamFaultOf(work, '') === TEAM_MISSING && !this.isRestoring(entry) && !this.retry.needsUpdate(work.teamId));
   }
 
   /**

@@ -76,6 +76,9 @@ export async function notifyAttention(
   const settings = deps.settings()
   if (!settings.notifications[attentionSetting(attention)]) return false
   if (deps.inFront() || deps.pushed?.(attention)) return false
+  // Even a limit that interrupted a session opens Usage, just like a closed-page push.
+  const command: AppCommand =
+    attention.kind === 'plan-limit' ? { kind: 'open-usage' } : target.command
   const { title, body } = attentionText(attention)
   const background = attentionBackgroundTasks(attention)
   // The tag makes a newer notice for the same session replace the older one.
@@ -91,7 +94,10 @@ export async function notifyAttention(
     const click: PushClick = {
       type: 'kettu-notification-click',
       ...(clickHost ? { host: clickHost } : {}),
-      command: clickHost ? (attentionTarget(attention)?.command ?? target.command) : target.command,
+      command:
+        clickHost && attention.kind !== 'plan-limit'
+          ? (attentionTarget(attention)?.command ?? command)
+          : command,
     }
     try {
       await registration.showNotification(title, { ...options, data: click })
@@ -104,7 +110,7 @@ export async function notifyAttention(
     const shown = new notifications(title, options)
     shown.onclick = () => {
       shown.close()
-      deps.open(target.command)
+      deps.open(command)
     }
     return true
   } catch {

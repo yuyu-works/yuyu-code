@@ -34,6 +34,74 @@ public enum OverviewLink: Equatable, Sendable {
   }
 }
 
+/// Only a list selection carries its sender. Notifications and review links stay single-message.
+public enum InboxDetailRoute: Hashable, Sendable {
+  case sender(hostId: String, sender: AgentInboxSender)
+  case message(hostId: String, itemId: String, sessionId: String? = nil, fromSender: AgentInboxSender? = nil)
+}
+
+extension InboxSenderThread {
+  /// A nil route opens the Bot chat. A waiting card takes priority over a more recent report.
+  public func inboxRoute(nowMs: Double = Date.now.timeIntervalSince1970 * 1000) -> InboxDetailRoute? {
+    if latest.autoArchiveSummary == true {
+      return .message(hostId: hostId, itemId: latest.id, sessionId: latest.sessionId)
+    }
+    if let waiting = waitingMessage(nowMs: nowMs) { return messageRoute(for: waiting) }
+    if opensBotPage { return nil }
+    if sender.kind == .bot { return messageRoute(for: latest) }
+    return .sender(hostId: hostId, sender: sender)
+  }
+
+  public func messageRoute(for item: AgentInboxItem) -> InboxDetailRoute {
+    .message(hostId: hostId, itemId: item.id, sessionId: item.sessionId, fromSender: sender)
+  }
+}
+
+/// The read target is independent of the visible sender snapshot used by Mute and Remove.
+/// Keep the latter in its original order so Remove can still validate exactly what was shown.
+public struct InboxDetail: Sendable {
+  public let thread: InboxSenderThread
+  public let source: InboxSenderThread?
+  public let pinnedRoute: InboxDetailRoute
+
+  public var otherMessages: [AgentInboxItem] {
+    source?.allItems.filter { $0.id != thread.latest.id } ?? []
+  }
+
+  public var draftKey: InboxDetailRoute {
+    .message(hostId: thread.hostId, itemId: thread.latest.id)
+  }
+
+  public func error(in errors: [String: String]) -> String? {
+    errors["\(thread.hostId)/\(thread.latest.id)"] ?? errors[thread.id]
+  }
+}
+
+extension AgentInboxReducerState {
+  public func detail(
+    for route: InboxDetailRoute,
+    isSessionArchived: (String, String) -> Bool = { _, _ in false },
+    isTaskArchived: (String, String) -> Bool = { _, _ in false },
+    taskIdForSession: (String, String) -> String? = { _, _ in nil }
+  ) -> InboxDetail? {
+    func source(_ hostId: String, _ sender: AgentInboxSender) -> InboxSenderThread? {
+      senderThread(
+        hostId: hostId, sender: sender, isSessionArchived: isSessionArchived, isTaskArchived: isTaskArchived,
+        taskIdForSession: taskIdForSession)
+    }
+    switch route {
+    case .sender(let hostId, let sender):
+      guard let row = source(hostId, sender) else { return nil }
+      return InboxDetail(thread: row, source: row, pinnedRoute: row.messageRoute(for: row.latest))
+    case .message(let hostId, let itemId, let sessionId, let sender):
+      guard let thread = messageThread(hostId: hostId, itemId: itemId, sessionId: sessionId),
+        sender == nil || sender == thread.sender
+      else { return nil }
+      return InboxDetail(thread: thread, source: sender.flatMap { source(hostId, $0) }, pinnedRoute: route)
+    }
+  }
+}
+
 extension SessionSummary {
   /// The Overview field must not bypass a read-only composer on the full session page.
   public var acceptsOverviewReply: Bool {

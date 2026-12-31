@@ -8,6 +8,8 @@ import { append } from '@shared/append'
 import type { Project, ProjectGroup } from '@shared/agent-host'
 import {
   disambiguatedPortableProjectKey,
+  memoryItemId,
+  memorySyncFingerprint,
   normalizePortableProjectLabel,
   normalizePortableRepoId,
   portableProjectKeyForLabel,
@@ -27,7 +29,7 @@ import {
   type SyncUnavailableScope,
 } from '@shared/config-sync-bridge'
 import { INSTALL_BY_HAND, PLUGIN_DOWNLOAD_FAILED } from '@shared/config-sync'
-import type { MemoryLayer, MemoryScope } from '@shared/memory'
+import type { MemoryEntry, MemoryLayer, MemoryScope } from '@shared/memory'
 import { pluginProvider } from '@shared/plugin-additions'
 import { matchPortableProject, matchPortableProjectByName } from '@shared/portable-project-match'
 import type { ProjectIcon } from '@shared/project-icon'
@@ -779,6 +781,18 @@ export class AgentHostSyncBridge {
       return exists
     }
 
+    // Run inside the layer's write turn so a save queued ahead of this pull wins.
+    const changedHere = new Error('Memory changed during sync')
+    // Two project names may write the same target, in order, in a single pull.
+    const written = new Map<string, string>()
+    const checkMemory = (key: string) => {
+      const expected = request.expectedMemoryFingerprints?.[key]
+      if (expected === undefined) return undefined
+      const before = written.get(key) ?? expected
+      return (current: MemoryEntry | null): void => {
+        if ((current ? memorySyncFingerprint(current) : null) !== before) throw changedHere
+      }
+    }
     const writeMemories = async (
       entries: readonly HostSyncMemoryEntry[],
       write: (
@@ -813,6 +827,10 @@ export class AgentHostSyncBridge {
           await write(this.deps.memory, scope, entry)
           memoryOutcomes.push({ status: 'applied' })
         } catch (error) {
+          if (error === changedHere) {
+            memoryOutcomes.push({ status: 'deferred', reason: 'local_change' })
+            continue
+          }
           const msg = `Failed to apply synced memory "${entry.id}": ${errorMessage(error)}`
           warnings.push(msg)
           this.deps.log?.('warn', `Failed to apply synced memory: ${errorKind(error)}`)
@@ -825,8 +843,16 @@ export class AgentHostSyncBridge {
     if (request.memoryUpserts && request.memoryUpserts.length > 0) {
       outcomes.memoryUpserts = await writeMemories(
         request.memoryUpserts,
-        (memory, scope, { id, title, description, body, source, updatedAt }) =>
-          memory.syncUpsert(scope, { id, title, description, body, source, updatedAt }),
+        async (memory, scope, entry) => {
+          const { id, title, description, body, source, updatedAt } = entry
+          const key = memoryItemId(entry)
+          await memory.syncUpsert(
+            scope,
+            { id, title, description, body, source, updatedAt },
+            checkMemory(key),
+          )
+          written.set(key, memorySyncFingerprint(entry))
+        },
       )
     }
     if (request.memoryCopies && request.memoryCopies.length > 0) {
@@ -866,9 +892,14 @@ export class AgentHostSyncBridge {
               })
               continue
             }
-            await this.deps.memory.syncDelete(scope, del.id)
+            const check = checkMemory(memoryItemId(del))
+            await this.deps.memory.syncDelete(scope, del.id, check)
             memoryDeleteOutcomes.push({ status: 'applied' })
           } catch (error) {
+            if (error === changedHere) {
+              memoryDeleteOutcomes.push({ status: 'deferred', reason: 'local_change' })
+              continue
+            }
             const reason = errorMessage(error)
             const msg = `Failed to delete synced memory "${del.id}": ${reason}`
             warnings.push(msg)
