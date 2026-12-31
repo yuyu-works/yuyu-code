@@ -182,7 +182,7 @@ export struct UsagePlot {
     } else if (this.mini >= 0) {
       const values = (data.unit === 'hour' ? data.bars.map(bar => bar.parts) : data.daily).map(p => data.value(p, this.mini));
       if (this.mini === 3) this.line(values, c.width, c.height, Math.max(0, values.reduce<number>((min: number, v) => Math.min(min, v ?? 1), 1) - 0.05));
-      else this.simple(values.map(v => v ?? 0), values.length - 1);
+      else this.simple(values.map(v => v ?? 0), data.endsToday ? values.length - 1 : -1);
     } else if (data.bars.length > 0 && c.width > 52) this.chart(data);
   }
 

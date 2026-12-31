@@ -40,6 +40,46 @@ function recent(page: UsagePage | null, days: number, codes: string[], average: 
   return amounts.map(c => balanceAmount((c.cost ?? 0) / (average ? days : 1), c.currency, language)).join(' + ');
 }
 
+interface Copy {
+  id: string;
+  host: UsageHost;
+  provider: HostModelProvider;
+  agents: string[];
+  service: string;
+  currency: string;
+}
+
+function serviceKey(provider: HostModelProvider, id: string): string {
+  const suffix = provider.last4?.trim();
+  if (suffix) {
+    const preset = provider.presetId?.trim();
+    if (preset) return JSON.stringify(['preset', preset, suffix]);
+    const urls = provider.endpoints;
+    for (const url of [urls.anthropic, urls.openaiChat, urls.openaiResponses, urls.gemini]) {
+      const match = /^https?:\/\/(\[[\da-f:.]+\]|[^\s:/?#@\\]+)(?::\d+)?(?:[/?#]|$)/i.exec(url?.trim() ?? '');
+      if (match) return JSON.stringify(['host', match[1].toLowerCase(), suffix]);
+    }
+  }
+  return JSON.stringify(['single', id]);
+}
+
+function newer(a: Copy, b: Copy): Copy {
+  const left = a.provider.balance;
+  const right = b.provider.balance;
+  if (!!left !== !!right) return left ? a : b;
+  if (!!left?.error !== !!right?.error) return left?.error ? b : a;
+  const at = left?.fetchedAt ?? left?.updatedAt ?? 0;
+  const bt = right?.fetchedAt ?? right?.updatedAt ?? 0;
+  if (at !== bt) return at > bt ? a : b;
+  return !a.host.online && b.host.online ? b : a;
+}
+
+function reading(copy: Copy, id: string): UsageProvider {
+  const b = copy.provider.balance;
+  const balance = b && copy.currency ? { ...b, currency: copy.currency } : b;
+  return { id, reader: copy.provider.balanceReader, balance };
+}
+
 export class ProviderBoard {
   cards: ProviderRow[] = [];
   none: ProviderRow[] = [];
@@ -54,6 +94,8 @@ export class ProviderBoard {
     language: string = 'en') {
     const rows = new Map<string, ProviderRow>();
     const sources: UsageProvider[] = [];
+    const copies: Copy[] = [];
+    const currencies = new Map<string, string>();
     const t = (en: string, zh: string): string => usageText(language, en, zh);
     this.loaded = hosts.length > 0 && hosts.every(h => providers[h.id] !== undefined);
     for (const host of hosts) {
@@ -69,31 +111,69 @@ export class ProviderBoard {
       for (const item of providers[host.id] ?? []) {
         if (item.isLocal || item.category === 'local' || !item.enabled) continue;
         const id = JSON.stringify([host.id, item.id]);
-        const source: UsageProvider = { id, reader: item.balanceReader, balance: item.balance };
-        rows.set(id, { id, host: host.id, hostName: hosts.length > 1 ? host.name : '', key: item.id, name: item.name,
-          online: host.online, preset: item.presetId ?? '', read: money(source), reader: item.balanceReader ?? '',
-          agents: bindings.get(item.id) ?? [], toppedUp: item.balance?.toppedUp, granted: item.balance?.granted });
-        sources.push(source);
+        const service = serviceKey(item, id);
+        const currency = (item.balance?.currency ?? item.currency ?? '').trim().toUpperCase();
+        if (currency) {
+          const known = currencies.get(service);
+          // A loading copy can inherit one known currency, never guess between two.
+          currencies.set(service, known === undefined || known === currency ? currency : '');
+        }
+        copies.push({ id, host, provider: item, agents: bindings.get(item.id) ?? [], service, currency });
       }
     }
-    this.page = balancePage(sources);
+
+    // Billing identity and card labels are independent. Only opaque source IDs reach the UI.
+    const accounts = new Map<string, Copy>();
+    const groups = new Map<string, Copy[]>();
+    const names = new Map<string, number>();
+    for (const copy of copies) {
+      if (!copy.currency) copy.currency = currencies.get(copy.service) ?? '';
+      const account = JSON.stringify([copy.service, copy.currency]);
+      const previous = accounts.get(account);
+      accounts.set(account, previous ? newer(previous, copy) : copy);
+      const name = copy.provider.name;
+      const label = JSON.stringify([account, name]);
+      const group = groups.get(label);
+      if (group) group.push(copy);
+      else {
+        groups.set(label, [copy]);
+        names.set(name, (names.get(name) ?? 0) + 1);
+      }
+    }
+    for (const group of Array.from(groups.values())) {
+      const id = group[0].id;
+      const source = group.reduce(newer);
+      const online = group.filter(c => c.host.online);
+      const target = source.host.online || !online.length ? source : online.reduce(newer);
+      const item = target.provider;
+      const agents = new Set<string>();
+      for (const copy of group) for (const agent of copy.agents) agents.add(agent);
+      const value = reading(source, id);
+      sources.push(value);
+      rows.set(id, { id, host: target.host.id, hostName: names.get(item.name)! > 1 ? target.host.name : '',
+        key: item.id, name: item.name, online: target.host.online, preset: item.presetId ?? '',
+        read: money(value), reader: item.balanceReader ?? '', agents: Array.from(agents),
+        toppedUp: value.balance?.toppedUp, granted: value.balance?.granted });
+    }
+    const totals = Array.from(accounts.values()).map(copy => money(reading(copy, copy.id)));
+    this.page = balancePage(sources, totals);
     this.cards = this.page.order.cards.map(id => rows.get(id)!);
     this.none = this.page.order.none.map(id => rows.get(id)!);
     const title = this.page.title;
     const notes: string[] = [];
     switch (title.kind) {
       case 'need':
-        this.heading = t(title.count + ' need attention', title.count + ' 家要你处理');
+        this.heading = t(title.count === 1 ? '1 needs attention' : title.count + ' need attention', title.count + ' 家要你处理');
         if (title.out) notes.push(t(title.out + ' used up', title.out + ' 家用完了'));
-        if (title.key) notes.push(t(title.key + ' invalid keys', title.key + ' 家密钥失效'));
+        if (title.key) notes.push(t(title.key === 1 ? '1 invalid key' : title.key + ' invalid keys', title.key + ' 家密钥失效'));
         break;
       case 'keys':
       case 'sum':
         if (title.sums) {
           this.heading = title.sums.map(s => balanceAmount(s.amount, s.currency, language)).join(' + ');
-          const n = this.cards.filter(row => title.kind === 'keys' ? (row.read.left ?? 0) > 0 :
-            (row.read.amount ?? row.read.old ?? 0) > 0).length;
-          notes.push(title.kind === 'keys' ? t('Remaining quota', '密钥剩余额度') : t(n + ' accounts', n + ' 个账户加起来'));
+          const n = totals.filter(r => title.kind === 'keys' ? (r.left ?? 0) > 0 :
+            (r.amount ?? r.old ?? 0) > 0).length;
+          notes.push(title.kind === 'keys' ? t('Remaining quota', '密钥剩余额度') : t(n === 1 ? '1 account' : n + ' accounts', n + ' 个账户加起来'));
           const avg = recent(stats, 7, title.sums.map(c => c.currency), true, language);
           if (avg) notes.push(t('7-day daily average ' + avg, '最近 7 天平均每天花 ' + avg));
         }

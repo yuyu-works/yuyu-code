@@ -266,6 +266,7 @@ export function parseProviderBalance(raw: unknown): ProviderBalance | undefined 
   }
   return {
     amount: remaining,
+    fetchedAt: optNum(o.fetchedAt),
     currency: optStr(o.currency),
     total,
     limit: optNum(o.limit),
@@ -294,6 +295,8 @@ export function parseHostModelProvider(raw: unknown): HostModelProvider | undefi
     category: parseCategory(o.category ?? (o.isLocal === true ? 'local' : o.kind)),
     enabled: o.disabled !== true && bool(o.enabled, true),
     hasKey: bool(key?.set, bool(o.hasKey, bool(o.apiKeySet, false))) || key?.unconfirmed === true,
+    last4,
+    currency: optStr(o.currency),
     keyHint: keyHint(last4) ?? optStr(o.keyHint) ?? optStr(o.apiKeyHint) ?? optStr(o.maskedKey),
     keyUnconfirmed: key?.unconfirmed === true,
     keyHeld: key?.held === true ? true : undefined,

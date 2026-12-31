@@ -325,9 +325,15 @@ export struct UsageStatistics {
         }.accessibilityRole(AccessibilityRoleType.BUTTON).onClick((): void => this.detail(row));
       }, (r: ChartRow): string => JSON.stringify(r));
       if (this.data.rows.length > 5) {
-        Text(this.expanded ? this.t('Show less', '收起') : this.t('Show ' + (this.data.rows.length - 5) + ' more',
-          '另外 ' + (this.data.rows.length - 5) + ' 个' + this.breakdownLabels()[this.group]) + ' ⌄')
-          .fontSize(this.points(14)).fontColor(this.palette.ink2).padding(6).onClick((): void => { this.expanded = !this.expanded; });
+        Row({ space: 4 }) {
+          Text(this.expanded ? this.t('Show less', '收起') : this.t('Show ' + (this.data.rows.length - 5) + ' more',
+            '另外 ' + (this.data.rows.length - 5) + ' 个' + this.breakdownLabels()[this.group]))
+            .fontSize(this.points(14)).fontColor(this.palette.ink2);
+          if (!this.expanded) {
+            YuyuIcon({ icon: 'chevron-down', iconSize: 14, tint: this.palette.ink2 });
+          }
+        }.padding(6).accessibilityRole(AccessibilityRoleType.BUTTON)
+          .onClick((): void => { this.expanded = !this.expanded; });
       }
     }.padding(16).width('100%').backgroundColor(usageStyle(this.dark).card).borderRadius(22)
       .border({ width: 0.5, color: usageStyle(this.dark).border });

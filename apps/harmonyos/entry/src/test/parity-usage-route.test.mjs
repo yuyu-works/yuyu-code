@@ -1590,3 +1590,104 @@ test('explicit balance reads are deduplicated and a stale provider cannot trigge
   await settle();
   assert.deepEqual(calls, [['a', 'p1'], 'a']);
 });
+
+test('balance refresh uses four slots, publishes finished hosts and reports failures once', async t => {
+  const items = Array.from({ length: 7 }, (_, i) => ({
+    host: i === 0 ? 'a' : 'b', key: 'p' + i, preset: 'test', reader: 'custom', online: true,
+  }));
+  const published = [];
+  const f = route(t, '', new Map(), {
+    providersForHost: host => items.filter(row => row.host === host).map(row => ({
+      id: row.key, enabled: true, presetId: row.preset, balanceReader: row.reader,
+    })),
+    refreshHostProviders: host => published.push(host),
+  });
+  await settle();
+  const pending = items.map(() => Promise.withResolvers());
+  const calls = [];
+  let active = 0, peak = 0;
+  f.store.requestHost = async (_host, method, params) => {
+    assert.equal(method, 'providers.refreshBalance');
+    calls.push(params.providerId);
+    peak = Math.max(peak, ++active);
+    try {
+      return await pending[Number(params.providerId.slice(1))].promise;
+    } finally {
+      active--;
+    }
+  };
+  const done = f.page.readBalances(items);
+  await settle();
+  assert.deepEqual(calls, ['p0', 'p1', 'p2', 'p3']);
+  for (let i = 1; i < items.length; i++) {
+    if (i === 2 || i === 5) pending[i].reject(new Error('offline'));
+    else pending[i].resolve({ total: 10, currency: 'USD' });
+    await settle();
+  }
+  assert.deepEqual(published, ['b']);
+  assert.equal(f.props().balanceBusy, true);
+  pending[0].resolve({ total: 8, currency: 'USD' });
+  await done;
+  assert.equal(peak, 4);
+  assert.deepEqual(calls, items.map(row => row.key));
+  assert.deepEqual(published, ['b', 'a']);
+  assert.equal(f.toast.length, 1);
+  assert.equal(f.props().balanceBusy, false);
+  f.store.requestHost = async () => { throw new Error('offline'); };
+  await f.page.readBalances(items);
+  assert.deepEqual(published, ['b', 'a'], 'no extra provider list when every request failed');
+  assert.equal(f.toast.length, 2);
+});
+
+for (const change of ['leave', 'account']) {
+  test('queued balance reads and late results are discarded after ' + change, async t => {
+    const items = Array.from({ length: 6 }, (_, i) => ({
+      host: 'a', key: 'p' + i, preset: 'test', reader: 'custom', online: true,
+    }));
+    const published = [];
+    const f = route(t, 'a', new Map(), {
+      providersForHost: () => items.map(row => ({
+        id: row.key, enabled: true, presetId: row.preset, balanceReader: row.reader,
+      })),
+      refreshHostProviders: host => published.push(host),
+    });
+    await settle();
+    const pending = Promise.withResolvers();
+    let calls = 0;
+    f.store.requestHost = () => { calls++; return pending.promise; };
+    const done = f.page.readBalances(items);
+    await settle();
+    if (change === 'leave') f.page.aboutToDisappear();
+    else f.accountSession.sessionGeneration++;
+    pending.resolve({ total: 10, currency: 'USD' });
+    await done;
+    assert.equal(calls, 4);
+    assert.deepEqual(published, []);
+    assert.deepEqual(f.toast, []);
+  });
+}
+
+test('a late provider list cannot publish after the balance page changes owner', async t => {
+  const gate = Promise.withResolvers();
+  let requested = false;
+  const { store } = openApp(new Map(), {
+    listModelProviders: () => { requested = true; return gate.promise; },
+  });
+  store.hostOnline = () => true;
+  const item = { host: 'a', key: 'p1', preset: 'test', reader: 'custom', online: true };
+  const f = route(t, 'a', new Map(), {
+    providersForHost: () => [{ id: 'p1', enabled: true, presetId: 'test', balanceReader: 'custom' }],
+    refreshHostProviders: store.refreshHostProviders.bind(store),
+  });
+  await settle();
+  f.store.requestHost = async () => ({ total: 10, currency: 'USD' });
+  const before = store.providersRevision;
+  const done = f.page.readBalances([item]);
+  await settle();
+  assert.equal(requested, true);
+  f.accountSession.sessionGeneration++;
+  gate.resolve([{ id: 'p1' }]);
+  await done;
+  assert.equal(store.providersRevision, before);
+  assert.deepEqual(store.providersForHost('a'), []);
+});

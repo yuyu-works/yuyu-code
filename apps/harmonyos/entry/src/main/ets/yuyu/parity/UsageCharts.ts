@@ -75,6 +75,7 @@ export class UsageCharts {
   unit: UsageTrendUnit = 'day';
   bars: ChartBar[] = [];
   daily: TokenParts[] = [];
+  endsToday: boolean = false;
   legends: UsageSeries[] = [];
   all: Map<string, TokenParts> = new Map();
   rows: ChartRow[] = [];
@@ -234,6 +235,7 @@ export class UsageCharts {
         if (d.day >= before) addUsageParts(prior, d.parts);
         continue;
       }
+      this.endsToday = page.calendar.day(d.day) === page.today;
       this.daily.push(d.parts);
       addUsageParts(this.total, d.parts);
       days[i].agents.forEach((p, id) => collect(this.all, id, p));

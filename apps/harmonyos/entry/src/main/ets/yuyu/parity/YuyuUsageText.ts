@@ -68,10 +68,10 @@ export class UsageWords {
   account(): string { return this === zh ? '账号' : 'Account'; }
   source(): string { return this === zh ? '来源' : 'Source'; }
   allAccounts(): string { return this === zh ? '所有账号' : 'All accounts'; }
-  search(n: number): string { return this === zh ? '搜 ' + n + ' 个账号' : 'Search ' + n + ' accounts'; }
+  search(n: number): string { return this === zh ? '搜 ' + n + ' 个账号' : 'Search ' + n + (n === 1 ? ' account' : ' accounts'); }
   recent(): string { return this === zh ? '刚刚' : 'Just now'; }
 
-  requests(count: number): string { return count + (this === zh ? ' 次请求' : ' requests'); }
+  requests(count: number): string { return count + (this === zh ? ' 次请求' : count === 1 ? ' request' : ' requests'); }
 
   confirmClear(name: string): string {
     return this === zh ?

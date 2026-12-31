@@ -13609,10 +13609,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return resolveEffectiveSessionProvider(hasOpt, opt, pending, base);
   }
 
-  async refreshHostProviders(hostId: string): Promise<void> {
+  async refreshHostProviders(hostId: string, current?: () => boolean): Promise<void> {
     if (!this.hostOnline(hostId)) return;
     try {
       const list = await listModelProviders(this.providersRpcFor(hostId));
+      if (current && !current()) return;
       this.hostProvidersByHost = recordSet(this.hostProvidersByHost, hostId, list);
       this.providersRevision++;
     } catch {

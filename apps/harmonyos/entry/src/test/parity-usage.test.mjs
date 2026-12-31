@@ -680,6 +680,7 @@ test('API-only, mixed and unavailable balances use provider bindings, not agent 
   assert.match(textOn(page), /Balance.*¥20.00 \+ \$12.00.*Alpha.*Beta.*Balance unavailable.*Gamma/);
   assert.doesNotMatch(textOn(page), /Local|No plan accounts/);
   assert.deepEqual(page.providers.cards[0].agents, ['codex']);
+  assert.match(textOn(page), /1 agent(?!s)/);
   store.hostProvidersByHost.a = [provider('Fail', 7, 'CNY', 'offline'), provider('Out', 0),
     provider('Key', null, 'USD', 'API (HTTP 401)')];
   page.update();
@@ -697,4 +698,25 @@ test('API-only, mixed and unavailable balances use provider bindings, not agent 
   store.hostProvidersByHost.a = [];
   page.update();
   assert.equal(page.second(), 'Plan quota');
+});
+
+test('the mini chart highlights its final bar only when it represents today', async () => {
+  const page = (await reading([a])).page;
+  const colors = [];
+  const { UsagePlot } = load('yuyu/parity/UsagePlot.ets', {
+    ...charts, ...style, usageNumberFont: () => 'sans-serif',
+    RenderingContextSettings: class {}, CanvasRenderingContext2D: class {},
+  });
+  const plot = open(UsagePlot, { mini: 0, reduceMotion: true });
+  plot.ready = true;
+  plot.ctx = { width: 76, height: 28, clearRect() {}, fillRect() { colors.push(this.fillStyle); } };
+  const { gray, chart } = style.usageStyle(false);
+  for (const offset of [0, -1, 1]) {
+    const end = page.calendar.add(offset + 1, page.today);
+    page.starts = [page.calendar.add(-2, end), page.calendar.add(-1, end), end];
+    page.range = { from: page.starts[0], to: end };
+    plot.current = new charts.UsageCharts(page);
+    plot.paint();
+    assert.deepEqual(colors.splice(0), [gray, offset === 0 ? chart[0] : gray]);
+  }
 });

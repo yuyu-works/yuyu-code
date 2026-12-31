@@ -74,14 +74,14 @@ function sums(readings: Reading[], keys: boolean): BalanceSum[] {
     .map((currency: string): BalanceSum => ({ currency, amount: Math.round(totals.get(currency)! * 100) / 100 }));
 }
 
-export function balancePage(list: UsageProvider[]): BalancePage {
-  const readings: Reading[] = [];
+export function balancePage(list: UsageProvider[], totals?: Reading[]): BalancePage {
+  const readings: Reading[] = totals ?? [];
   const order: BalanceOrder = { cards: [], none: [] };
   const ranks = new Map<string, number>();
   for (const provider of list) {
     const r = money(provider);
     if (r.kind === 'local') continue;
-    readings.push(r);
+    if (!totals) readings.push(r);
     if (r.kind === 'unsupported' || r.kind === 'unknown') order.none.push(provider.id);
     else order.cards.push(provider.id);
     ranks.set(provider.id, rank(r));

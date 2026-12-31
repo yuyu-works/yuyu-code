@@ -55,16 +55,16 @@ export function quotaHeading(h: Heading | null, now: number, lang: string, left:
   const rows: string[] = [];
   switch (h.kind) {
     case 'need':
-      if (n) return t(n + ' need attention', n + ' 个要你处理');
+      if (n) return t(n === 1 ? '1 needs attention' : n + ' need attention', n + ' 个要你处理');
       if (h.stopped) rows.push(t(h.stopped + ' stopped', h.stopped + ' 个停了'));
-      if (h.login) rows.push(t(h.login + ' need sign-in', h.login + ' 个要重新登录'));
+      if (h.login) rows.push(t(h.login === 1 ? '1 needs sign-in' : h.login + ' need sign-in', h.login + ' 个要重新登录'));
       if (h.soon) rows.push(t(h.soon + ' expiring soon', h.soon + ' 个快到期'));
       break;
     case 'unread':
       if (h.failed) rows.push(t(h.failed + ' failed', h.failed + ' 个没读到'));
       if (h.reading) rows.push(t(h.reading + ' loading', h.reading + ' 个正在读'));
       break;
-    case 'accounts': return t(n + ' accounts', n + ' 个账号');
+    case 'accounts': return t(n === 1 ? '1 account' : n + ' accounts', n + ' 个账号');
     case 'failed': return t('Could not read', '没读到');
     case 'reading': return t('Reading…', '正在读');
     case 'allUsed': return t('All used up', '都用完了');

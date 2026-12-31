@@ -138,6 +138,7 @@ export struct YuyuUsageRoute {
     clearTimeout(this.paint);
     this.paint = -1;
     this.epoch++;
+    this.balanceBusy = false;
     this.dismiss();
     this.exporting = false;
     this.feed?.close();
@@ -397,29 +398,50 @@ export struct YuyuUsageRoute {
   }
 
   private async readBalances(rows: ProviderRow[]): Promise<void> {
-    if (this.balanceBusy || !rows.length) return;
+    if (this.balanceBusy || !rows.length || !this.active()) return;
     const epoch = this.epoch;
-    this.balanceBusy = true;
-    const hosts = new Set<string>();
+    const selected = this.selected;
+    const active = (): boolean => this.epoch === epoch && this.selected === selected && this.active();
+    const queue = rows.filter(item => item.reader && item.online && this.availableProvider(item));
+    const remaining = new Map<string, number>();
+    const received = new Set<string>();
+    const generations = new Map<string, number>();
+    for (const row of queue) {
+      remaining.set(row.host, (remaining.get(row.host) ?? 0) + 1);
+      generations.set(row.host, this.store.hostConnectionGeneration(row.host));
+    }
+    let next = 0;
     let failed = false;
-    try {
-      for (const item of rows) {
-        if (!item.reader || !item.online || !this.current(item.host, epoch) || !this.availableProvider(item)) continue;
+    const worker = async (): Promise<void> => {
+      while (active() && next < queue.length) {
+        const item = queue[next++];
+        const id = item.host;
+        const current = (): boolean => active() && this.current(id, epoch) &&
+          this.store.hostConnectionGeneration(id) === generations.get(id);
         try {
-          const result = await refreshModelProviderBalance((method: string, params: Object | null) =>
-            this.read(item.host, method, params, epoch), item.key);
-          if (!result) failed = true;
-          hosts.add(item.host);
+          if (current() && this.availableProvider(item)) {
+            const result = await refreshModelProviderBalance((method: string, params: Object | null) =>
+              this.read(id, method, params, epoch), item.key);
+            received.add(id);
+            if (!result || result.error) failed = true;
+          }
         } catch {
           failed = true;
         }
+        // Publish each computer once, as soon as its last balance settles.
+        const left = remaining.get(id)! - 1;
+        remaining.set(id, left);
+        if (!left && received.has(id) && current()) await this.store.refreshHostProviders(id, current);
       }
-      for (const id of Array.from(hosts)) {
-        if (this.current(id, epoch)) await this.store.refreshHostProviders(id);
-      }
-      if (failed && this.active() && this.epoch === epoch) showAppToast(usageWords(this.language).failed);
+    };
+    this.balanceBusy = true;
+    try {
+      const workers: Promise<void>[] = [];
+      for (let i = 0; i < Math.min(4, queue.length); i++) workers.push(worker());
+      await Promise.all(workers);
+      if (failed && active()) showAppToast(usageWords(this.language).failed);
     } finally {
-      this.balanceBusy = false;
+      if (this.epoch === epoch && this.active()) this.balanceBusy = false;
     }
   }
 

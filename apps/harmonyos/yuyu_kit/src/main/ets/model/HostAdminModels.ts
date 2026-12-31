@@ -1883,6 +1883,9 @@ export interface ProviderPreset {
 }
 
 export interface HostModelProvider {
+  /** Only for matching synchronized copies in memory. */
+  last4?: string;
+  currency?: string;
   balanceReader?: string;
   isLocal?: boolean;
   id: string;

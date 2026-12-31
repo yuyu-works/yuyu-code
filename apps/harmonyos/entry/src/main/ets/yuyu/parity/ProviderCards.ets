@@ -73,9 +73,14 @@ export struct ProviderCards {
     } else {
       YuyuIcon({ icon: 'plug', iconSize: 18, tint: this.palette.ink2 });
     }
-    Text(item.name + (item.hostName ? ' · ' + item.hostName : '')).fontSize(this.font(14))
-      .fontWeight(FontWeight.Medium).fontColor(this.palette.ink).maxLines(1)
-      .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
+    Column({ space: 2 }) {
+      Text(item.name).fontSize(this.font(14)).fontWeight(FontWeight.Medium)
+        .fontColor(this.palette.ink).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
+      if (item.hostName) {
+        Text(item.hostName).fontSize(this.font(12)).fontColor(this.palette.ink2)
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
+      }
+    }.alignItems(HorizontalAlign.Start).layoutWeight(1);
   }
 
   @Builder
@@ -146,7 +151,7 @@ export struct ProviderCards {
         .fontColor(usageStyle(this.dark).blue).padding(6).enabled(!this.reading).onClick((): void => this.onRead(item));
     } else if (item.agents.length) {
       Row({ space: 3 }) {
-        Text(this.t(item.agents.length + ' agents', item.agents.length + ' 个智能体在用'))
+        Text(this.t(item.agents.length === 1 ? '1 agent' : item.agents.length + ' agents', item.agents.length + ' 个智能体在用'))
           .fontSize(this.font(12)).fontColor(this.palette.ink2).flexShrink(1);
         ForEach(item.agents.slice(0, 3), (id: string) => {
           AgentMark({ agentId: id, agentName: '', markSize: 14, ink: this.palette.ink, isDark: this.dark });
