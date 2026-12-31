@@ -379,7 +379,7 @@ const SHOWN_FIRST = {
   workflow: ['safe-refactor'],
   dark: ['rose-pine'],
   light: ['paper'],
-  pack: ['origami'],
+  pack: ['kawaii-buddies', 'linecraft', 'pixel-bots'],
 } as const
 
 /**
@@ -406,6 +406,9 @@ function ahead<T>(
   const fresh = picked.filter((item) => !looks.has(look(item)) && looks.add(look(item)))
   return [...fresh, ...picked.filter((item) => !fresh.includes(item))].slice(0, count)
 }
+
+export const homeFace = (pack: CommunityItem | null) =>
+  pack?.avatarPack?.sample.find(({ id }) => id !== 'fox')
 
 export function buildHomeModel(
   src: DiscoverSources,
@@ -496,7 +499,7 @@ export function buildHomeModel(
       themes: {
         dark: dark ?? null,
         light: light ?? null,
-        pack: ahead(of('avatar-pack'), SHOWN_FIRST.pack, slug, 1)[0] ?? null,
+        pack: ahead(of('avatar-pack').filter(homeFace), SHOWN_FIRST.pack, slug, 1)[0] ?? null,
       },
     },
     popular,

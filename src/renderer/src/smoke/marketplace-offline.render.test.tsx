@@ -355,6 +355,59 @@ function setupMarketMocks(options: MockOptions) {
   return { catalogCalls, communityCalls, skillsCalls, skillRepoCalls, workflowsCalls }
 }
 
+describe('Marketplace home Appearance card', () => {
+  function pack(slug: string, name: string, ...ids: string[]) {
+    const item = sampleCommunityItem('avatar-pack', slug, name)
+    item.avatarPack!.sample = ids.map((id) => ({ id, name: id, mode: 'tinted', states: {} }))
+    item.avatarPackPreviews = Object.fromEntries(ids.map((id) => [id, { idle: `/${id}.png` }]))
+    return item
+  }
+
+  async function renderCard(packs: CommunityItem[]) {
+    const dark = sampleCommunityItem('theme', 'rose-pine', 'Rose Pine')
+    dark.theme!.preview.dark = dark.theme!.preview.light
+    const items = [dark, sampleCommunityItem('theme', 'paper', 'Paper'), ...packs]
+    setupMarketMocks({
+      locale: 'en',
+      catalog: { sections: [], fetchedAt: Date.now(), error: null },
+      community: { signedIn: true, items, yours: [], next: null, error: null },
+    })
+    const { container } = render(<MarketplacePage item={null} tab="all" />)
+    await settle()
+    return container.querySelector('.mkt-kind[data-k="look"]')!
+  }
+
+  const origami = pack('origami', 'Origami Animals', 'fox', 'owl')
+  const pixel = pack('pixel-bots', 'Pixel Bots', 'terminal-cat')
+  const linecraft = pack('linecraft', 'Linecraft Crew', 'architect')
+  const kawaii = pack('kawaii-buddies', 'Kawaii Buddies', 'ghost')
+  const empty = pack('kawaii-buddies', 'Kawaii Buddies')
+
+  it.each([
+    { packs: [origami, pixel, linecraft, kawaii], face: 'ghost', target: kawaii },
+    { packs: [origami, pixel, linecraft], face: 'architect', target: linecraft },
+    { packs: [origami, pixel, empty], face: 'terminal-cat', target: pixel },
+    { packs: [origami], face: 'owl', target: origami },
+  ])('shows $face and opens its pack', async ({ packs, face, target }) => {
+    const card = await renderCard(packs)
+    const button = card.querySelector('.mkt-art-item--f')!
+    expect(button.querySelector('img')?.getAttribute('src')).toBe(`/${face}.png`)
+    expect(button.getAttribute('aria-label')).toBe(target.name)
+    fireEvent.click(button)
+    expect(useViewStore.getState().main).toMatchObject({
+      kind: 'marketplace',
+      tab: 'themes',
+      item: `community:${target.id}`,
+    })
+  })
+
+  it('shows only the two theme windows without avatar packs', async () => {
+    const card = await renderCard([])
+    expect(card.querySelectorAll('.mkt-win')).toHaveLength(2)
+    expect(card.querySelector('.mkt-art-item--f')).toBeNull()
+  })
+})
+
 describe.each(['en', 'zh-CN'] as const)(
   'Marketplace offline and installed states (%s)',
   (locale) => {
