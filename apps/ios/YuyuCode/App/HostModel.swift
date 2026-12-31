@@ -172,6 +172,7 @@ final class HostModel: Identifiable {
   private(set) var providers: [HostModelProvider] = []
   /// Per-agent model provider bindings and defaults (`agentProviders.listAll`).
   private(set) var agentProviders: [String: AgentProvidersConfig] = [:]
+  @ObservationIgnored private var agentProviderWrites = 0
   /// This connection's prepared session, which New session shows the options of.
   private(set) var prepared: SessionSummary?
   /// The lists read at least once, from the host or from what this device saved of it.
@@ -292,8 +293,8 @@ final class HostModel: Identifiable {
   @ObservationIgnored private var readAhead: ThreadReadAhead?
   /// The channel of `client`, which knows what the user waits for.
   @ObservationIgnored private let asking: AskingChannel
-  /// The sessions the host deleted, which a screen may still show but no longer saves.
-  @ObservationIgnored private var deletedSessions: Set<String> = []
+  /// A missing summary alone cannot tell a pending alert whether its session was deleted.
+  private(set) var deletedSessions: Set<String> = []
   /// Where its sessions' drafts are kept; nil once the host is removed, like the cache.
   @ObservationIgnored private var drafts: DraftStore?
   /// The editor's unsaved files, which outlive the pages that edit them.
@@ -719,9 +720,8 @@ final class HostModel: Identifiable {
     }
   }
 
-  /// Deletes what this device saved of the threads of sessions the host deleted.
   private func deleteSavedThreads(of sessionIds: Set<String>) {
-    deletedSessions.formUnion(sessionIds)
+    if !sessionIds.isEmpty { deletedSessions.formUnion(sessionIds) }
     deviceCache?.remove(sessionIds, on: id)
   }
 
@@ -766,10 +766,8 @@ final class HostModel: Identifiable {
   }
 
   /// Deletes the pictures that only sessions the computer deleted since it was heard used.
-  private func forgetPictures(
-    ofSessionsDeletedSince before: [String: SessionSummary], explicitlyRemoved: Set<String> = []
-  ) {
-    let missingFromList = cache.deletedSessions(since: before).subtracting(explicitlyRemoved)
+  private func forgetPictures(of deleted: Set<String>, explicitlyRemoved: Set<String>) {
+    let missingFromList = deleted.subtracting(explicitlyRemoved)
     genUiDrafts.removeSessions(missingFromList, hostId: id)
     client.pictures.forget(sessions: missingFromList)
     client.pictures.forget(sessions: explicitlyRemoved)
@@ -3130,8 +3128,19 @@ final class HostModel: Identifiable {
 
   /// Refreshes cached agent-provider bindings from `agentProviders.listAll`.
   func refreshAgentProviders() async {
+    let writes = agentProviderWrites
     guard state.isConnected, let loaded = try? await client.listAllAgentProviders() else { return }
-    agentProviders = loaded
+    acceptAgentProviders(loaded, since: writes)
+  }
+
+  private func acceptAgentProviders(_ loaded: [String: AgentProvidersConfig], since writes: Int) {
+    // A list requested before Undo can still contain the switched default. Read again
+    // so other agents' binding changes in that list are not lost either.
+    if writes == agentProviderWrites {
+      agentProviders = loaded
+    } else {
+      Task { await refreshAgentProviders() }
+    }
   }
 
   /// Returns a cached model provider by ID.
@@ -3270,12 +3279,17 @@ final class HostModel: Identifiable {
   }
 
   /// Persists the agent's default model/provider selection on the host (best-effort).
-  func rememberAgentModelSelection(agentId: String, choice: AgentDefaultProviderChoice) {
-    if choice.kind == .official, isOfficialDisabled(for: agentId) { return }
-    Task {
-      if let updated = try? await client.setAgentDefaultProvider(agentId, choice: choice) {
-        agentProviders[agentId] = updated
-      }
+  @discardableResult
+  func rememberAgentModelSelection(
+    agentId: String, choice: AgentDefaultProviderChoice, replacing prior: ProviderDefaultChange? = nil
+  ) -> ProviderDefaultChange? {
+    if choice.kind == .official, isOfficialDisabled(for: agentId) { return nil }
+    return ProviderDefaultChange(
+      client: client, agentId: agentId, previous: agentProviders[agentId]?.defaultSelection, choice: choice,
+      replacing: prior
+    ) { [weak self] in
+      self?.agentProviderWrites += 1
+      self?.agentProviders[agentId] = $0
     }
   }
 
@@ -3403,8 +3417,10 @@ final class HostModel: Identifiable {
       note([.sessions: sync.failure == nil ? .whole : .part], of: [.sessions])
     }
     let removed = sync.explicitlyRemovedSessionIds
+    let deleted = removed.union(cache.deletedSessions(since: before))
+    if !deleted.isEmpty { deletedSessions.formUnion(deleted) }
     discardDrafts(of: removed)
-    forgetPictures(ofSessionsDeletedSince: before, explicitlyRemoved: removed)
+    forgetPictures(of: deleted, explicitlyRemoved: removed)
     if sync.runState {
       reportsRunState = true
     } else if sync.delta?.full != false {
@@ -3444,6 +3460,7 @@ final class HostModel: Identifiable {
     reloadTask?.cancel()
     readingLists = true
     // Now, not in the task: the connection's first events may be right behind it.
+    app?.agentInbox.beginFullReload(on: self)
     cache.sessionsAsked()
     reloadTask = Task { [weak self] in
       guard let self else { return }
@@ -3535,6 +3552,7 @@ final class HostModel: Identifiable {
     async let noProjectRead = try? client.noProject()
     async let inboxList: Void = refreshOverviewMessages()
     async let providersList = try? client.listProviders()
+    let providerWrites = agentProviderWrites
     async let agentProvidersMap = try? client.listAllAgentProviders()
     async let remoteStatusRead = try? client.remoteStatus()
     async let rdStatusTask: Void = refreshRemoteDesktopStatus()
@@ -3576,7 +3594,7 @@ final class HostModel: Identifiable {
       if let botGroups, groupsRevision == connectionRecovery.pinRevision { cache.load(botPins: botGroups.pins) }
     }
     if let loadedProviders { providers = loadedProviders }
-    if let loadedAgentProviders { agentProviders = loadedAgentProviders }
+    if let loadedAgentProviders { acceptAgentProviders(loadedAgentProviders, since: providerWrites) }
     if let remoteStatus { applyRemoteStatus(remoteStatus) }
     // A welcome can also arrive while waiting for Bot pins. End the old event buffer
     // before asking again, without dropping events for any overlapping refresh.

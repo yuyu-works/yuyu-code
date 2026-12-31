@@ -50,8 +50,6 @@ final class AgentInboxStore {
 
   /// yuyu: Answering can dismiss the detail page. Keep any unsent note with its original message.
   private var drafts: [InboxDetailRoute: InboxReplyDraft] = [:]
-  /// Single-item status actions (`later`, `archive`, `reopen`) currently in flight.
-  private var pendingItemActions: [String: UUID] = [:]
 
   subscript(draft route: InboxDetailRoute) -> InboxReplyDraft {
     get { drafts[route] ?? InboxReplyDraft() }
@@ -160,12 +158,8 @@ final class AgentInboxStore {
   // MARK: - Sync & Live Events
 
   func applyEvent(hostId: String, event: AgentInboxChangedEvent) {
-    let batch = event.allRead == true ? state.notificationsForMarkAllRead(hostId: hostId, through: .now) : nil
-    let readWholeHost = state.applyEvent(hostId: hostId, event: event)
-    if let item = event.item, !item.unread {
-      Task { await NotificationsModel.shared.clearMessageNotifications(hostId: hostId, sessionId: item.sessionId) }
-    } else if readWholeHost, let batch {
-      Task { await NotificationsModel.shared.clearMessageNotifications(hostId: hostId, matching: batch) }
+    if let read = state.applyHostEvent(hostId: hostId, event: event) {
+      Task { await NotificationsModel.shared.clearMessageNotifications(hostId: hostId, matching: read) }
     }
     // Sender removal emits removedId for each message. Keep drafts through Undo until unpairing.
     if let itemId = event.removedId {
@@ -182,13 +176,25 @@ final class AgentInboxStore {
     loadingHosts.removeValue(forKey: hostId)?.task.cancel()
     lastRemovals = lastRemovals.filter { !$0.key.hasPrefix("\(hostId)/") }
     state.removeHost(hostId)
-    pendingItemActions = pendingItemActions.filter { !$0.key.hasPrefix("\(hostId)/") }
     errors = errors.filter { !$0.key.hasPrefix("\(hostId)/") }
     sentReplies = sentReplies.filter { !$0.key.hasPrefix("\(hostId)/") }
     drafts = drafts.filter { route, _ in
       guard case .message(let owner, _, _, _) = route else { return false }
       return owner != hostId
     }
+  }
+
+  /// Invalidate an older request even when retrying on the same connection.
+  func beginFullReload(on host: HostModel) {
+    guard owns(host) else { return }
+    loadingHosts.removeValue(forKey: host.id)?.task.cancel()
+    state.beginFullReload(hostId: host.id)
+  }
+
+  /// A full reload can start while Notification Center is reading delivered alerts.
+  func deferRoutinesUntilListed(_ read: InboxReadNotifications, hostId: String) -> InboxReadNotifications {
+    if state.loadedHosts.contains(hostId) { return read }
+    return state.deferRoutinesUntilListed(read, hostId: hostId)
   }
 
   /// A quiet resume can reconnect without a full reload.
@@ -230,7 +236,12 @@ final class AgentInboxStore {
       guard !Task.isCancelled, loadingHosts[id]?.request == request, owns(host), host.state.isConnected else { return }
       if host.welcomeGeneration != generation { continue }
       guard let response else { return }
+      let previous = state
       state.applyRefresh(hostId: id, response: response, since: start)
+      let read = state.confirmedNotifications(hostId: id, since: previous)
+      if !read.isEmpty {
+        Task { await NotificationsModel.shared.clearMessageNotifications(hostId: id, matching: read) }
+      }
       // Never replay a batch. Only the original unread versions confirmed by this list qualify.
       for item in state.takeDeferredReads(hostId: id) { sendRead(host: host, item: item, unread: false) }
       return
@@ -265,8 +276,7 @@ final class AgentInboxStore {
     for host in markAllReadHosts(in: senderThreads()) {
       let id = host.id
       let generation = host.welcomeGeneration
-      let batch = state.notificationsForMarkAllRead(hostId: id, through: through)
-      guard let token = state.beginMarkAllRead(hostId: id) else { continue }
+      guard let token = state.beginMarkAllRead(hostId: id, through: through) else { continue }
       Task { @MainActor in
         @MainActor func current() -> Bool {
           owner.isCurrent && app.account.pairingAccount === owner && owns(host) && host.state.isConnected
@@ -278,7 +288,9 @@ final class AgentInboxStore {
           if state.pendingMarkAllRead(hostId: id) == token { state.cancelMarkAllRead(hostId: id) }
           return
         }
-        if state.finishMarkAllRead(hostId: id, token: token, count: result?.count, marked: result?.marked == true) {
+        if let batch = state.finishMarkAllRead(
+          hostId: id, token: token, count: result?.count, marked: result?.marked == true)
+        {
           await NotificationsModel.shared.clearMessageNotifications(hostId: id, matching: batch)
         }
       }
@@ -290,10 +302,10 @@ final class AgentInboxStore {
     return failure.isConnectionLost || failure.code == "timeout"
   }
 
-  func markRead(host: HostModel, item: AgentInboxItem, unread: Bool = false) {
+  func markRead(host: HostModel, item: AgentInboxItem, unread: Bool = false, senderReadThrough: Date? = nil) {
     let snapshot = ScopedAgentInboxItem(hostId: host.id, item: item)
     guard owns(host), item.unread != unread, state.items[snapshot.id] == snapshot,
-      !unread || pendingItemActions[snapshot.id] == nil
+      !unread || !isSending(hostId: host.id, itemId: item.id)
     else { return }
     errors[snapshot.id] = nil
     if unread {
@@ -306,7 +318,7 @@ final class AgentInboxStore {
       state.finishRead(ScopedAgentInboxItem(hostId: host.id, item: changed))
       state.applyEvent(hostId: host.id, event: AgentInboxChangedEvent(item: changed))
     } else {
-      state.markRead(snapshot)
+      state.markRead(snapshot, senderReadThrough: senderReadThrough)
     }
     sendRead(host: host, item: item, unread: unread)
   }
@@ -330,16 +342,13 @@ final class AgentInboxStore {
       do {
         guard host.state.isConnected, host.welcomeGeneration == generation else { throw CancellationError() }
         let updated = try await host.client.agentInboxMarkRead(id: item.id, unread: unread)
-        guard current(), updated.id == item.id else { return }
+        guard current(), updated.id == item.id, updated.sessionId == item.sessionId else { return }
         guard host.welcomeGeneration == generation else { throw CancellationError() }
-        state.applyEvent(hostId: host.id, event: AgentInboxChangedEvent(item: updated))
-        if !unread {
-          await NotificationsModel.shared.clearMessageNotifications(hostId: host.id, sessionId: item.sessionId)
-        }
+        applyEvent(hostId: host.id, event: AgentInboxChangedEvent(item: updated))
       } catch {
         guard current() else { return }
         if let err = error as? HostRequestError, err.isUnsupportedMethod || err.code == "not_found" {
-          state.finishRead(snapshot)
+          state.deferRead(snapshot, retry: false)
           return
         }
         if unread {
@@ -363,8 +372,9 @@ final class AgentInboxStore {
       markRead(host: host, item: thread.latest, unread: true)
       return
     }
+    let through = Date.now
     for item in thread.allItems where item.unread {
-      markRead(host: host, item: item, unread: false)
+      markRead(host: host, item: item, senderReadThrough: through)
     }
   }
 
@@ -462,10 +472,10 @@ final class AgentInboxStore {
   // MARK: - Reply & Message Actions
 
   func isSending(hostId: String, itemId: String) -> Bool {
-    state.isSending(hostId: hostId, itemId: itemId) || pendingItemActions["\(hostId)/\(itemId)"] != nil
+    state.isSending(hostId: hostId, itemId: itemId)
   }
 
-  func updateSingleItem(_ action: InboxItemAction, host: HostModel, item: AgentInboxItem) async -> Bool {
+  func updateSingleItem(_ action: InboxItemAction, host: HostModel, item: AgentInboxItem, through: Date) async -> Bool {
     let key = "\(host.id)/\(item.id)"
     guard owns(host), app?.lock.locked == false, !isSending(hostId: host.id, itemId: item.id),
       let previous = state.items[key]?.item, previous.id == item.id, previous.answerTarget == item.answerTarget,
@@ -477,17 +487,17 @@ final class AgentInboxStore {
         ?? String(localized: "Computer is offline")
       return false
     }
-    let token = UUID()
-    pendingItemActions[key] = token
-    defer {
-      if pendingItemActions[key] == token { pendingItemActions[key] = nil }
+    guard let token = state.stageItemAction(hostId: host.id, item: optimistic, through: through) else { return false }
+    defer { state.finishItemAction(hostId: host.id, itemId: item.id, token: token) }
+    @MainActor func rollback() {
+      state.rollbackItemAction(hostId: host.id, expected: optimistic, previous: previous)
+      refreshDeferredReads(on: host)
     }
-    state.applyEvent(hostId: host.id, event: AgentInboxChangedEvent(item: optimistic))
     do {
       let updated = try await action.request(client: host.client, itemId: item.id)
       guard owns(host) else { return false }
-      guard updated.id == item.id else {
-        _ = state.replaceItem(hostId: host.id, expected: optimistic, with: previous)
+      guard updated.id == item.id, updated.sessionId == item.sessionId else {
+        rollback()
         return false
       }
       if !state.replaceItem(hostId: host.id, expected: optimistic, with: updated) {
@@ -496,13 +506,13 @@ final class AgentInboxStore {
       if action == .archive, updated.status != .done || (updated.done != nil && !updated.isArchivedInInbox) {
         return false
       }
-      if action != .reopen {
-        await NotificationsModel.shared.clearMessageNotifications(hostId: host.id, sessionId: item.sessionId)
+      if action != .reopen, let read = state.notificationsForRead(hostId: host.id, item: updated, through: through) {
+        await NotificationsModel.shared.clearMessageNotifications(hostId: host.id, matching: read)
       }
       return true
     } catch {
       guard owns(host) else { return false }
-      _ = state.replaceItem(hostId: host.id, expected: optimistic, with: previous)
+      rollback()
       errors[key] = host.words(for: error)
       if let err = error as? HostRequestError, err.answeredAlready || err.code == "not_found" {
         await refresh(hosts: [host])
@@ -596,11 +606,14 @@ final class AgentInboxStore {
     // Keep the review drawer on this question until a host event or the RPC confirms completion.
     do {
       let updated = try await host.client.agentInboxAnswer(id: item.id, answer: answer, label: label)
+      let through = state.notificationCutoff(hostId: host.id, item: updated)
       guard owns(host),
         state.settleAnswer(hostId: host.id, token: token, submitted: previous, answer: answer, result: updated)
       else { return false }
       self[draft: .message(hostId: host.id, itemId: item.id)].didSend(answer, snapshot: draft)
-      await NotificationsModel.shared.clearMessageNotifications(hostId: host.id, sessionId: item.sessionId)
+      if let read = state.notificationsForRead(hostId: host.id, item: updated, through: through) {
+        await NotificationsModel.shared.clearMessageNotifications(hostId: host.id, matching: read)
+      }
       return true
     } catch {
       guard owns(host), state.isCurrentReply(hostId: host.id, itemId: item.id, token: token),
