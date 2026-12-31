@@ -89,7 +89,7 @@ export struct TeamHomePage {
   }
 
   private words(): YuyuTeamCopy {
-    return yuyuTeamCopy(this.lang());
+    return yuyuTeamCopy(this.lang(), this.server().isHosted);
   }
 
   private serverWords(): YuyuInstanceCopy {
@@ -170,7 +170,7 @@ export struct TeamHomePage {
 
   private cards(): TeamCard[] {
     const team = this.team();
-    return team === null ? [] : teamCards(team, this.lang()).filter((card: TeamCard): boolean => card.kind !== 'approve');
+    return team === null ? [] : teamCards(team, this.lang(), this.server().isHosted).filter((card: TeamCard): boolean => card.kind !== 'approve');
   }
 
   private joinCards(): TeamJoinCard[] {
@@ -188,7 +188,7 @@ export struct TeamHomePage {
 
   private projects(): TeamProjectRow[] {
     const team = this.team();
-    return team === null ? [] : teamProjectRows(team, this.me(), this.lang());
+    return team === null ? [] : teamProjectRows(team, this.me(), this.lang(), this.server().isHosted);
   }
 
   private lines(): TeamLine[] {
@@ -389,6 +389,7 @@ export struct TeamHomePage {
     if (this.team()?.pauses.has('') === true) {
       ListItem() {
         TeamPauseNote({
+          hosted: this.server().isHosted,
           teamId: this.team()?.teamId ?? '',
           scope: '',
           palette: this.palette,

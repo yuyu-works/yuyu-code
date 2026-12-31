@@ -2,6 +2,7 @@
 // account quick-connect, 6-digit verification code comparison (g13-system/confirm.html),
 // structured failure guidance (g13-system/failed.html), and responsive foldable/tablet sizing.
 
+import { scannedTeamInvite } from '../state/TeamState';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { COMPACT_SPLIT_MIN_VP } from '@yuyu/kit';
 import { WINDOW_WIDTH_KEY } from '../entryability/EntryAbility';
@@ -95,6 +96,10 @@ export struct PairingSheet {
       const outcome = await scanPairingQrDetailed(this.getUIContext().getHostContext());
       if (this.store.pairing !== sheet || accountSession.sessionGeneration !== session ||
         securityLock.isLocked || this.inputRevision !== revision) return;
+      if (outcome.status === 'invalid_payload' && scannedTeamInvite(outcome.rawValue)) {
+        this.store.closePairingSheet();
+        return;
+      }
       if (outcome.status === 'ok') {
         this.changeInput(outcome.rawValue);
         await this.submitInput();

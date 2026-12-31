@@ -302,6 +302,10 @@ export const ISOLATED_UNIT_TESTS = [
   'src/renderer/src/web/sandbox-html.test.ts',
   'src/renderer/src/web/sandbox-shim.test.ts',
   'src/shared/artifact-runtime/runtime.test.ts',
+  // These count or fast-forward every timer in the process, so one another file left behind fails
+  // them or keeps them running until they time out.
+  'src/shared/deep-link-navigation.test.ts',
+  'src/shared/remote/relay-regions.test.ts',
   'src/shared/log/debug-inspector.test.ts',
   'src/shared/log/process-log.test.ts',
   'src/shared/log/requests.test.ts',

@@ -20,6 +20,7 @@ export const YUYU_RELAY: string = 'https://yuyu-code-relay.anzhiyu.com';
 // The free official relay uses the community slot on the wire.
 export const PRO_RELAY: boolean = false;
 /** Team Edition company servers and multi-instance switcher; stays off until team backend rollout. */
+export const HOSTED_TEAMS: boolean = true;
 export const TEAM_INSTANCES: boolean = false;
 /** Use the four-tab layout by default. Set to false at build time to restore the classic layout. */
 export const IOS_PARITY_UI: boolean = true;

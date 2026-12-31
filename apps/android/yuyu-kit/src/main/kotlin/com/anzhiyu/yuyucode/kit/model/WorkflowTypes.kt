@@ -39,14 +39,14 @@ enum class Pace(val rawValue: String) {
     THOROUGH("thorough");
 
     companion object {
-        fun fromRaw(raw: String?): Pace = entries.firstOrNull { it.rawValue == raw } ?: BALANCED
+        fun fromRaw(raw: String?): Pace? = entries.firstOrNull { it.rawValue == raw }
     }
 }
 
 private object PaceSerializer : KSerializer<Pace> {
     override val descriptor = PrimitiveSerialDescriptor("Pace", PrimitiveKind.STRING)
     override fun serialize(encoder: Encoder, value: Pace) = encoder.encodeString(value.rawValue)
-    override fun deserialize(decoder: Decoder): Pace = Pace.fromRaw(decoder.decodeString())
+    override fun deserialize(decoder: Decoder): Pace = Pace.fromRaw(decoder.decodeString()) ?: Pace.BALANCED
 }
 
 /** 步骤执行者类型。 */
@@ -1192,12 +1192,48 @@ typealias TaskRound = RoundView
 
 @Serializable(with = BlockedReasonSerializer::class)
 sealed class BlockedReason {
+    @Serializable
+    data class PoolIssue(
+        val agentId: String,
+        val model: String,
+        val why: String,
+    )
+
     data class Limit(val agentId: String, val resetsAt: Double? = null) : BlockedReason()
     data class Unusable(val agentId: String, val why: String) : BlockedReason()
+    data class Tools(val missing: List<String>) : BlockedReason()
     data object NoAgent : BlockedReason()
     data object NoPicker : BlockedReason()
     data class Picking(val roundId: String) : BlockedReason()
+    data class HostOffline(val host: String) : BlockedReason()
+    data class HostUnknown(val host: String) : BlockedReason()
+    data class ProjectUnknown(val host: String, val project: String) : BlockedReason()
+    data class PoolUnavailable(val empty: Boolean, val issues: List<PoolIssue>) : BlockedReason()
+    data class PoolConflict(
+        val conflict: String,
+        val agentId: String? = null,
+        val model: String? = null,
+    ) : BlockedReason()
     data object Unknown : BlockedReason()
+
+    /** Whether Retry helps: what blocks it can be fixed elsewhere and tried again. */
+    val canRetry: Boolean
+        get() = when (this) {
+            is Unusable,
+            NoAgent,
+            is Tools,
+            is ProjectUnknown,
+            -> true
+            is Limit,
+            NoPicker,
+            is Picking,
+            is HostOffline,
+            is HostUnknown,
+            is PoolUnavailable,
+            is PoolConflict,
+            Unknown,
+            -> false
+        }
 }
 
 private object BlockedReasonSerializer : KSerializer<BlockedReason> {
@@ -1211,9 +1247,44 @@ private object BlockedReasonSerializer : KSerializer<BlockedReason> {
             is BlockedReason.Unusable -> buildJsonObject {
                 put("kind", "unusable"); put("agentId", value.agentId); put("why", value.why)
             }
+            is BlockedReason.Tools -> buildJsonObject {
+                put("kind", "tools")
+                put("missing", JsonArray(value.missing.map { JsonPrimitive(it) }))
+            }
             BlockedReason.NoAgent -> buildJsonObject { put("kind", "no_agent") }
             BlockedReason.NoPicker -> buildJsonObject { put("kind", "no_picker") }
             is BlockedReason.Picking -> buildJsonObject { put("kind", "picking"); put("roundId", value.roundId) }
+            is BlockedReason.HostOffline -> buildJsonObject {
+                put("kind", "host_offline"); put("host", value.host)
+            }
+            is BlockedReason.HostUnknown -> buildJsonObject {
+                put("kind", "host_unknown"); put("host", value.host)
+            }
+            is BlockedReason.ProjectUnknown -> buildJsonObject {
+                put("kind", "project_unknown"); put("host", value.host); put("project", value.project)
+            }
+            is BlockedReason.PoolUnavailable -> buildJsonObject {
+                put("kind", "pool_unavailable")
+                put("empty", value.empty)
+                put(
+                    "issues",
+                    JsonArray(
+                        value.issues.map { issue ->
+                            buildJsonObject {
+                                put("agentId", issue.agentId)
+                                put("model", issue.model)
+                                put("why", issue.why)
+                            }
+                        },
+                    ),
+                )
+            }
+            is BlockedReason.PoolConflict -> buildJsonObject {
+                put("kind", "pool_conflict")
+                put("conflict", value.conflict)
+                value.agentId?.let { put("agentId", it) }
+                value.model?.let { put("model", it) }
+            }
             BlockedReason.Unknown -> buildJsonObject { put("kind", "unknown") }
         }
         jsonEncoder.encodeJsonElement(obj)
@@ -1225,9 +1296,63 @@ private object BlockedReasonSerializer : KSerializer<BlockedReason> {
         return when (obj.str("kind")) {
             "limit" -> BlockedReason.Limit(obj.str("agentId") ?: "", obj.double("resetsAt"))
             "unusable" -> BlockedReason.Unusable(obj.str("agentId") ?: "", obj.str("why") ?: "")
+            "tools" -> {
+                val missing = (obj["missing"] as? JsonArray)
+                    ?.mapNotNull { elem ->
+                        (elem as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotEmpty() }
+                    }
+                    ?: emptyList()
+                if (missing.isEmpty()) BlockedReason.Unknown else BlockedReason.Tools(missing)
+            }
             "no_agent" -> BlockedReason.NoAgent
             "no_picker" -> BlockedReason.NoPicker
             "picking" -> BlockedReason.Picking(obj.str("roundId") ?: "")
+            "host_offline" -> {
+                val host = obj.str("host")?.takeIf { it.isNotEmpty() }
+                if (host != null) BlockedReason.HostOffline(host) else BlockedReason.Unknown
+            }
+            "host_unknown" -> {
+                val host = obj.str("host")?.takeIf { it.isNotEmpty() }
+                if (host != null) BlockedReason.HostUnknown(host) else BlockedReason.Unknown
+            }
+            "project_unknown" -> {
+                val host = obj.str("host")?.takeIf { it.isNotEmpty() }
+                val project = obj.str("project")?.takeIf { it.isNotEmpty() }
+                if (host != null && project != null) {
+                    BlockedReason.ProjectUnknown(host, project)
+                } else {
+                    BlockedReason.Unknown
+                }
+            }
+            "pool_unavailable" -> {
+                val empty = obj.bool("empty") ?: false
+                val issues = (obj["issues"] as? JsonArray)
+                    ?.mapNotNull { elem ->
+                        val item = elem as? JsonObject ?: return@mapNotNull null
+                        val agentId = item.str("agentId") ?: return@mapNotNull null
+                        val model = item.str("model") ?: return@mapNotNull null
+                        val why = item.str("why") ?: return@mapNotNull null
+                        BlockedReason.PoolIssue(agentId = agentId, model = model, why = why)
+                    }
+                    ?: emptyList()
+                if (empty || issues.isNotEmpty()) {
+                    BlockedReason.PoolUnavailable(empty = empty, issues = issues)
+                } else {
+                    BlockedReason.Unknown
+                }
+            }
+            "pool_conflict" -> {
+                val conflict = obj.str("conflict")?.takeIf { it.isNotEmpty() }
+                if (conflict != null) {
+                    BlockedReason.PoolConflict(
+                        conflict = conflict,
+                        agentId = obj.str("agentId")?.takeIf { it.isNotEmpty() },
+                        model = obj.str("model")?.takeIf { it.isNotEmpty() },
+                    )
+                } else {
+                    BlockedReason.Unknown
+                }
+            }
             else -> BlockedReason.Unknown
         }
     }
@@ -1566,7 +1691,7 @@ fun formatWorkflowQuestionPreview(question: String): String =
 data class TaskView(
     val summary: TaskSummary,
     val text: String,
-    val pace: Pace,
+    val pace: Pace?,
     val paceReason: String? = null,
     val workflow: Workflow,
     val workflowHash: String,
@@ -1602,7 +1727,7 @@ private object TaskViewSerializer : KSerializer<TaskView> {
         val base = ModelJson.encodeToJsonElement(value.summary) as JsonObject
         val merged = LinkedHashMap(base)
         merged["text"] = kotlinx.serialization.json.JsonPrimitive(value.text)
-        merged["pace"] = kotlinx.serialization.json.JsonPrimitive(value.pace.rawValue)
+        value.pace?.let { merged["pace"] = kotlinx.serialization.json.JsonPrimitive(it.rawValue) }
         value.paceReason?.let { merged["paceReason"] = kotlinx.serialization.json.JsonPrimitive(it) }
         merged["workflow"] = ModelJson.encodeToJsonElement(value.workflow)
         merged["workflowHash"] = kotlinx.serialization.json.JsonPrimitive(value.workflowHash)
@@ -1668,7 +1793,7 @@ data class TaskStart(
     val workflowId: String,
     val text: String,
     val title: String? = null,
-    val pace: Pace = Pace.BALANCED,
+    val pace: Pace? = null,
     val paceReason: String? = null,
     val agentId: String,
     val options: Map<String, ConfigValue> = emptyMap(),
@@ -1687,7 +1812,7 @@ data class TaskStart(
         put("workflowId", workflowId)
         put("text", text)
         title?.let { put("title", it) }
-        put("pace", pace.rawValue)
+        pace?.let { put("pace", it.rawValue) }
         paceReason?.let { put("paceReason", it) }
         put("agentId", agentId)
         put("options", JsonObject(options.mapValues { it.value.toJsonElement() }))
@@ -1760,7 +1885,7 @@ data class WorkflowSuggestion(
     val approves: Boolean = false,
     val task: String = "",
     val title: String? = null,
-    val pace: Pace = Pace.BALANCED,
+    val pace: Pace? = null,
     val paceReason: String? = null,
     val agentId: String = "",
     val tools: List<Tool> = emptyList(),

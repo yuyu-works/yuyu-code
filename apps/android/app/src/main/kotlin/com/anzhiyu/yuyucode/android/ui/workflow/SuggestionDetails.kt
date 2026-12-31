@@ -98,10 +98,12 @@ private fun Facts(suggestion: WorkflowSuggestion, agent: String, viewFile: () ->
     FactRow(YuyuStrings.t("Lets agents"), suggestion.allowsText)
     FactRow(YuyuStrings.t("Usage"), suggestion.usageText)
     if (!suggestion.saves) {
-        FactRow(YuyuStrings.t("Pace")) {
-            Text(paceName(suggestion.pace), style = cardText(14.5, 21.0), color = colors.ink)
-            suggestion.paceReason?.takeIf { it.isNotBlank() }?.let {
-                Text(it, style = cardText(13.5, 19.0), color = colors.ink3)
+        suggestion.pace?.let { pace ->
+            FactRow(YuyuStrings.t("Pace")) {
+                Text(paceName(pace), style = cardText(14.5, 21.0), color = colors.ink)
+                suggestion.paceReason?.takeIf { it.isNotBlank() }?.let {
+                    Text(it, style = cardText(13.5, 19.0), color = colors.ink3)
+                }
             }
         }
         HorizontalDivider(thickness = 0.5.dp, color = colors.line)

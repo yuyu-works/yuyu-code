@@ -206,7 +206,7 @@ extension AppModel {
   }
 
   /// Whether the company manages this device, and so its updates.
-  var companyManagesDevice: Bool { teamInstancesEnabled && instanceStore.managedConfig != nil }
+  var companyManagesDevice: Bool { companyServersEnabled && instanceStore.managedConfig != nil }
 
   /// Whether the user may go back to their own computers.
   var canUseOwnComputers: Bool {
@@ -260,7 +260,7 @@ extension AppModel {
 
   /// Whether the server in use can be asked now.
   var watchesCompanyServer: Bool {
-    isInFront && teamInstancesEnabled && !isSample && phase == .main && activeInstance.isPrivate
+    isInFront && companyServersEnabled && !isSample && phase == .main && activeInstance.isPrivate
       && activeInstance.instanceId != nil
   }
 

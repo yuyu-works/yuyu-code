@@ -2,7 +2,7 @@ import YuyuKit
 import SwiftUI
 
 /// Who does a step, as a bottom sheet: Auto first unless the caller leaves it out, then the
-/// models of each Claude Code and Codex agent on the host under the agent's name and the window
+/// models of each agent on the host that can do steps under the agent's name and the window
 /// that holds it back, and the effort, dimmed until a model is chosen. A model that did a step
 /// this one reviews, or whose window is used up, is grayed with why. A choice applies at once and
 /// the sheet stays open for the effort; the caller's footer goes last.
@@ -74,7 +74,7 @@ struct StepPickSheet<Footer: View>: View {
         }
         ForEach(agents, id: \.id) { agent in group(agent) }
         if agents.isEmpty {
-          Text("No Claude Code or Codex agent on \(host.displayName) can do steps.")
+          Text("No agent on \(host.displayName) can do steps.")
             .font(.system(size: 13))
             .foregroundStyle(Palette.ink3)
             .padding(.horizontal, 4)
@@ -82,11 +82,6 @@ struct StepPickSheet<Footer: View>: View {
         }
         efforts
         footer()
-        Text("Only Claude Code and Codex agents can do steps.")
-          .font(.system(size: 13))
-          .foregroundStyle(Palette.ink3)
-          .padding(.horizontal, 4)
-          .padding(.top, 10)
       }
       .padding(.horizontal, 16)
       .padding(.bottom, 16)
@@ -96,8 +91,8 @@ struct StepPickSheet<Footer: View>: View {
     .task { settings = try? await host.client.workflowSettings() }
   }
 
-  /// The agents that can do steps: those the host's Workflow settings list, else its Claude Code
-  /// and Codex agents that are on.
+  /// The agents that can do steps: those the host's Workflow settings list, else its enabled
+  /// agents that can run steps.
   private var agents: [AgentStatus] {
     if let settings {
       return settings.agents.compactMap { entry in host.agents.first { $0.id == entry.agentId } }

@@ -70,8 +70,8 @@ import {
 } from '@renderer/stores/projects'
 import { sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
-import { setUsageHostFilter, useUsageStore } from '@renderer/stores/usage'
-import { openUsage, THIS_COMPUTER } from '@renderer/stores/view'
+import { openPlanQuota, setUsageHostFilter, useUsageStore } from '@renderer/stores/usage'
+import { THIS_COMPUTER } from '@renderer/stores/view'
 import { carriedProvider } from './composer/carried-provider'
 import { setDraftDelegateTarget } from './composer/delegation'
 import { ButtonAgentMark, HoldMark } from './limit-marks'
@@ -325,7 +325,7 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
       const target = hostId ?? THIS_COMPUTER
       if (currentFilter !== target) setUsageHostFilter(target)
     }
-    openUsage()
+    openPlanQuota()
   }
 
   const viewUsageButton = (

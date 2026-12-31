@@ -455,7 +455,7 @@ fun SecondaryRouteHost(
             HostMissingFallback(onBack = onBack)
         }
 
-        is AppRoute.JoinTeam -> if (YuyuBrand.TEAM_INSTANCES) {
+        is AppRoute.JoinTeam -> if (app.acceptsTeamInvite) {
             JoinTeamScreen(app = app, activity = activity, onBack = onBack, onNavigate = onNavigate)
         } else {
             HostMissingFallback(onBack = onBack)
@@ -472,7 +472,7 @@ fun SecondaryRouteHost(
         is AppRoute.TeamResources,
         is AppRoute.TeamResource,
         is AppRoute.TeamDevices,
-        -> if (YuyuBrand.TEAM_INSTANCES) {
+        -> if (app.teamsVisible) {
             TeamRoute(app = app, activity = activity, route = route, onBack = onBack, onNavigate = onNavigate)
         } else {
             HostMissingFallback(onBack = onBack)

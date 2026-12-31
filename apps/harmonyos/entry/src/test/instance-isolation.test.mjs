@@ -580,7 +580,7 @@ test('AppUpdateStore, SiteIconStore, RelayRegionStore, and AccountState emit ZER
   const acctMod = new Function(
     ...Object.keys(acctBindings),
     stripTypeScriptTypes(accountSrc) +
-      '\nreturn { applyAccountInstanceBinding, accountTransport, openAccountDevices, openAccountManage, accountMessage };',
+      '\nreturn { applyAccountInstanceBinding, accountTransport, openAccountDevices, openAccountTeams, openAccountManage, accountMessage };',
   )(...Object.values(acctBindings));
 
   acctMod.applyAccountInstanceBinding({
@@ -610,6 +610,7 @@ test('AppUpdateStore, SiteIconStore, RelayRegionStore, and AccountState emit ZER
   assert.deepEqual(officialHttpCalls, []);
   assert.deepEqual(pinnedCalls, []);
   await assert.rejects(acctMod.openAccountDevices({ openLink: async () => {} }, true), (e) => e.code === 'policy_blocked');
+  await assert.rejects(acctMod.openAccountTeams({ openLink: async () => {} }, false), (e) => e.code === 'policy_blocked');
   await assert.rejects(acctMod.openAccountManage({ openLink: async () => {} }, true), (e) => e.code === 'policy_blocked');
   assert.equal(acctMod.accountMessage({ status: 'signedOut', busy: false, reading: null, error: 'account_disabled', reason: '', mode: 'self-hosted' }, true).includes('anzhiyu.com'), false);
 });
@@ -1808,7 +1809,7 @@ function restart(wired, dir, managed = null) {
 /** The teams of the app: what pages are told of them, and what the device keeps. */
 function wireTeams(wired, store, parts = {}, { files, safe } = { files: new MemoryFiles(), safe: new MemorySafe() }, demo = false) {
   const told = new Map();
-  const { initializeTeams, TEAM_STATE_KEY, teamDesk, openTeam, showComputers, backToMyComputers } = load('state/TeamState.ets', {
+  const { initializeTeams, setTeamsInFront, TEAM_STATE_KEY, teamDesk, openTeam, showComputers, backToMyComputers } = load('state/TeamState.ets', {
     ...kit, ...wired.account, TEAM_INSTANCES: true, instanceStore: store,
     systemDateTime: { TimeType: { STARTUP: 0 }, getUptime: () => performance.now() },
     AppTeamFiles: function () { return files; }, SystemTeamSafe: function () { return safe; },
@@ -1817,9 +1818,9 @@ function wireTeams(wired, store, parts = {}, { files, safe } = { files: new Memo
     setTimeout: (run, delayMs) => setTimeout(run, delayMs).unref(), clearTimeout, ...parts,
   });
   initializeTeams('/data', demo);
-  void teamDesk()?.setInFront(true);
+  setTeamsInFront(true);
   return {
-    files, safe, told, desk: teamDesk(), openTeam, showComputers, backToMyComputers,
+    files, safe, told, desk: teamDesk(), teamDesk, setTeamsInFront, openTeam, showComputers, backToMyComputers,
     /** Every team as `server name connection`, with a star when the server is in use. */
     get list() {
       return (told.get(TEAM_STATE_KEY)?.servers ?? []).flatMap(({ serverId, isInUse, teams }) =>
@@ -2345,6 +2346,60 @@ test('a team opens on whatever server it is on, and the way back ends at the com
   assert.equal(store.activeInstance().id, company.id);
 });
 
+test('hosted eligibility opens only this account’s official teams and keeps them on withdrawal', async (t) => {
+  const dir = fs.mkdtempSync(join(tmpdir(), 'yuyu-hosted-teams-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const wired = createWiredInstances(false);
+  const store = new wired.InstanceStore();
+  store.initialize({ preferencesDir: dir }, dir, null);
+  wired.account.initializeAccount(dir);
+  const session = wired.account.accountSession;
+  const books = await TeamWorld.start(person('Reader'), { mode: 'hosted' });
+  books.name = 'Books';
+  let allowed = false, now = 0;
+  wired.official = async request => {
+    if (aboutTeams(request)) return allowed ? books.sender(books.owner)(request) : { status: 404, body: '' };
+    if (request.path === kit.INSTANCE_DISCOVERY_PATH) {
+      return { status: 200, body: discoveryBody(kit.ACCOUNT_ORIGIN, books.instanceId, {
+        mode: 'hosted', egress: 'hosted', recovery: 'members-only', identityProviders: [{ type: 'email' }],
+        receiptPk: Buffer.from(books.receiptKey).toString('base64'),
+      }) };
+    }
+    return request.path === '/api/v1/me'
+      ? { status: 200, body: officialMe.body.replace('user-1', books.owner.id) } : officialTokens(1);
+  };
+  const teams = wireTeams(wired, store, {
+    TEAM_INSTANCES: false, HOSTED_TEAMS: true,
+    systemDateTime: { TimeType: { STARTUP: 0 }, getUptime: () => now },
+    loadStoredBooleanPref: (key, otherwise) => wired.prefs.get(key) ?? otherwise,
+    writeAppearancePref: (key, value) => wired.prefs.set(key, value),
+    deleteAppearancePref: key => wired.prefs.delete(key),
+  });
+  const reads = [];
+  teams.files.fails = step => { reads.push(step); return false; };
+  const count = () => wired.hostedRequests.filter(r => r.path === '/api/v1/teams').length;
+  assert.equal(await session.completeSignIn(await openSignIn(session)), true);
+  await until(() => count() === 1);
+  await settle();
+  assert.deepEqual([teams.teamDesk(), reads, teams.safe.keys.size, teams.list], [null, [], 0, []]);
+  allowed = true;
+  now += 30 * MINUTE;
+  teams.setTeamsInFront(false);
+  teams.setTeamsInFront(true);
+  await until(() => teams.list[0] === 'official* Books online');
+  assert.equal(count(), 2);
+  const paths = [...teams.files.all.keys()];
+  assert.ok(paths.length > 0);
+  allowed = false;
+  now += 30 * MINUTE;
+  teams.setTeamsInFront(false);
+  teams.setTeamsInFront(true);
+  await until(() => teams.teamDesk() === null);
+  assert.equal(count(), 3);
+  assert.deepEqual(teams.list, []);
+  assert.ok(paths.every(path => teams.files.all.has(path)));
+});
+
 test('with teams switched off nothing about them is asked, read, kept or shown', async (t) => {
   const dir = fs.mkdtempSync(join(tmpdir(), 'yuyu-teams-off-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -2355,7 +2410,7 @@ test('with teams switched off nothing about them is asked, read, kept or shown',
   store.initialize({ preferencesDir: dir }, dir, null);
   wired.account.initializeAccount(dir);
   wired.official = async (request) => (request.path === '/api/v1/me' ? officialMe : officialTokens(1));
-  const teams = wireTeams(wired, store, { TEAM_INSTANCES: false });
+  const teams = wireTeams(wired, store, { TEAM_INSTANCES: false, HOSTED_TEAMS: false });
   const steps = [];
   teams.files.fails = (step) => { steps.push(step); return false; };
   const { accountSession: session } = wired.account;

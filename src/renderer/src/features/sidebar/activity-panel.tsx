@@ -1,3 +1,4 @@
+import { useHostedTeams } from '@renderer/stores/hosted-teams'
 import {
   useCallback,
   useLayoutEffect,
@@ -438,6 +439,7 @@ function useProjectsFoldedSignals({
  * draggable sashes with independent scroll regions, and notices plus the computer bar at the foot.
  */
 export function ActivityPanel() {
+  const hostedTeams = useHostedTeams()
   const { t } = useTranslation(['sidebar', 'bots', 'common'])
   const panelRef = useRef<HTMLDivElement>(null)
   useShownRows(panelRef)
@@ -871,7 +873,7 @@ export function ActivityPanel() {
           flat={flat}
         />
       )}
-      {(isHosted || TEAM_INSTANCES) && (
+      {(isHosted || TEAM_INSTANCES || hostedTeams !== undefined) && (
         <div className="ui-as-side__ws">
           <HostSwitcher />
         </div>

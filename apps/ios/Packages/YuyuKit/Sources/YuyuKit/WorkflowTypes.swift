@@ -1021,7 +1021,7 @@ public struct WorkflowSettings: Decodable, Hashable, Sendable {
 
   /// Agents of ordinary sessions see list_workflows and suggest_workflow.
   public var suggest: Bool
-  /// The Claude Code and Codex agents and whether Auto may pick them; disabled ones are left out.
+  /// The agents that can run workflow steps and whether Auto may pick them; disabled ones are left out.
   public var agents: [Agent]
 }
 
@@ -1740,7 +1740,7 @@ public struct TaskStart: Encodable, Hashable, Sendable {
   public var workflowId: String
   public var text: String
   public var title: String?
-  public var pace: Pace
+  public var pace: Pace?
   public var paceReason: String?
   /// The first step's agent and its option values, as New session's tray chose them.
   public var agentId: String
@@ -1753,7 +1753,7 @@ public struct TaskStart: Encodable, Hashable, Sendable {
   public var from: From?
 
   public init(
-    projectPath: String, workflowId: String, text: String, title: String? = nil, pace: Pace,
+    projectPath: String, workflowId: String, text: String, title: String? = nil, pace: Pace? = nil,
     paceReason: String? = nil, agentId: String, options: [String: ConfigValue] = [:],
     pins: [String: StepPick]? = nil, worktree: Worktree? = nil, fromSession: String? = nil
   ) {

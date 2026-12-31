@@ -91,7 +91,7 @@ final class AppModel {
     var pairingLinks: PairingLinks
     let lock = AppLock()
     @ObservationIgnored let instanceStore: InstanceStore
-    var teamInstancesEnabled = YuyuBrand.TEAM_INSTANCES
+    var companyServersEnabled = YuyuBrand.TEAM_INSTANCES
     var activeInstance: ServerInstance
     var instances: [ServerInstance]
     var instancePolicy: InstancePolicy
@@ -182,7 +182,7 @@ final class AppModel {
       if !sample, teamEnabled { AppModel.forgetSignIns(butTo: active, in: store) }
 
       self.instanceStore = store
-      self.teamInstancesEnabled = teamEnabled
+      self.companyServersEnabled = teamEnabled
       self.activeInstance = active
       self.instances = visibleInstances
       self.instancePolicy = policy()
@@ -586,9 +586,13 @@ final class AppModel {
     companyReads.begin(origin: origin, owner: activeInstance.origin == origin ? account.pairingAccount : nil)
   }
   /// Feature gate keeping team/company server entry points hidden until enabled.
-  private(set) var teamInstancesEnabled: Bool {
-    get { core.teamInstancesEnabled }
-    set { core.teamInstancesEnabled = newValue }
+  var teamInstancesEnabled: Bool {
+    companyServersEnabled || teams.hostedVisible
+  }
+
+  private(set) var companyServersEnabled: Bool {
+    get { core.companyServersEnabled }
+    set { core.companyServersEnabled = newValue }
   }
   private(set) var activeInstance: ServerInstance {
     get { core.activeInstance }
@@ -1082,7 +1086,7 @@ final class AppModel {
 
   /// Reads the rules of the server in use again: back in front, or once one of them has run out.
   func refreshInstancePolicy() {
-    guard teamInstancesEnabled, !isSample else { return }
+    guard companyServersEnabled, !isSample else { return }
     if instanceStore.reloadManagedConfig() {
       // Device management may have closed the server in use, or changed what its account runs with.
       activateInstance(instanceStore.activeInstance)
@@ -1112,7 +1116,7 @@ final class AppModel {
   private func followPolicyExpiry() {
     policyExpiry?.cancel()
     policyExpiry = nil
-    guard teamInstancesEnabled, !isSample else { return }
+    guard companyServersEnabled, !isSample else { return }
     let ends = [activeInstance.policyExpiresAt, instanceStore.managedConfig?.expiresAt].compactMap(\.self)
     guard let next = ends.filter({ $0 > .now }).min() else { return }
     policyExpiry = Task { [weak self = core.rootApp ?? self] in
@@ -1162,7 +1166,7 @@ final class AppModel {
     discovery: InstanceDiscovery, origin: String, pinnedCertificate: PinnedCertificate?,
     request: CompanyDiscoveryOrder.Request
   ) throws -> ServerInstance {
-    guard teamInstancesEnabled, !isSample else { throw InstanceStoreError.notFound }
+    guard companyServersEnabled, !isSample else { throw InstanceStoreError.notFound }
     instanceStore.retryCompanyRemovals()
     guard
       let saved = try companyReads.accept(
@@ -1253,7 +1257,7 @@ final class AppModel {
 
   /// Removes a saved company server and purges its isolated Keychain credentials and disk caches.
   func removeCompanyServer(_ confirmed: CompanyRemoval) throws {
-    guard teamInstancesEnabled, !isSample else { throw InstanceStoreError.notFound }
+    guard companyServersEnabled, !isSample else { throw InstanceStoreError.notFound }
     let id = confirmed.server.id
     let wasActive = activeInstance.id == id
     let activeHostIds: Set<String> = wasActive ? Set(allHosts.map(\.id)) : []
@@ -1291,7 +1295,7 @@ final class AppModel {
     let previousInstance = activeInstance
     let previousAccount = account
     // A background notification may share the personal sign-in. Only switching servers ends its cloud speech.
-    if teamInstancesEnabled && (previousInstance.isPrivate || next.isPrivate) {
+    if companyServersEnabled && (previousInstance.isPrivate || next.isPrivate) {
       // Hand back the visible words before the old hosts stop or their drafts are flushed.
       for input in voiceInputs.allObjects { input.interrupt(switching: true, discarding: discardingCurrent) }
       previousAccount.pairingAccount.endCloudVoice()
@@ -1390,7 +1394,7 @@ final class AppModel {
     draftStore = DraftStore(
       folder: folder, voiceAccount: nextAccount.signedInId.read,
       resumingVoiceFrom: outgoingDrafts.object(forKey: folder as NSURL))
-    if teamInstancesEnabled { instanceStore.trackWrites(for: next, cache: deviceCache, drafts: draftStore) }
+    if companyServersEnabled { instanceStore.trackWrites(for: next, cache: deviceCache, drafts: draftStore) }
     nextAccount.setForeground(foreground)
     pairingLinks = PairingLinks(
       isLocked: { [lock] in lock.locked }, account: { [nextAccount] in nextAccount.pairingAccount },
@@ -1428,7 +1432,7 @@ final class AppModel {
     /// Stages example server instances for preview galleries and simulator screenshots.
     func stageGalleryInstances(_ list: [ServerInstance], activeId: String, ownComputers: [KnownHost] = []) {
       self.ownComputers = ownComputers
-      teamInstancesEnabled = true
+      companyServersEnabled = true
       instances = list
       if let active = list.first(where: { $0.id == activeId }) ?? list.first {
         activeInstance = active
@@ -1764,7 +1768,7 @@ final class AppModel {
     #if DEBUG
       if WelcomeGallery.isOn { return }
     #endif
-    guard !isSample, sample == nil, !teamInstancesEnabled || instanceStore.knowsActiveInstance else { return }
+    guard !isSample, sample == nil, !companyServersEnabled || instanceStore.knowsActiveInstance else { return }
     if !localMode && !account.isSignedIn && defaults.bool(forKey: "localMode") { localMode = true }
     if phase == .welcome && defaults.bool(forKey: "welcomeFinished") {
       phase = .main
@@ -2205,7 +2209,7 @@ final class AppModel {
     do {
       try instanceStore.markInitialSelection()
     } catch {
-      if teamInstancesEnabled && instanceStore.isRecoveryBlocked {
+      if companyServersEnabled && instanceStore.isRecoveryBlocked {
         toast = Toast(message: yuyuText("Couldn’t switch. Try again."), action: String(localized: "OK")) {}
         return
       }
@@ -2280,7 +2284,7 @@ final class AppModel {
     if foreground {
       refreshInstancePolicy()
       companyWatch.restart(refreshingTeams: true)
-      teams.restart()
+      teams.foregrounded()
     } else {
       companyWatch.stop()
       teams.pause()

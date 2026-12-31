@@ -9,7 +9,7 @@ import { DEVICE_METHODS, type DeviceEvent } from '@shared/device-host'
 import { REMOTE_DESKTOP_METHODS, type RemoteDesktopEvent } from '@shared/remote-desktop'
 import { hostRequestLimit } from '@shared/host-request-limits'
 import type { TeamTasksApi } from '@shared/teams'
-import { TEAM_INSTANCES, TEAM_TASKS } from '@shared/yuyu/features'
+import { HOSTED_TEAMS, TEAM_INSTANCES, TEAM_TASKS } from '@shared/yuyu/features'
 import { filePaths } from './attachments'
 import { HostsClient } from './hosts-client'
 import { followSilentHost, hostTransport, invoke, send, subscribe } from './ipc'
@@ -492,6 +492,17 @@ const api: YuyuApi = {
           onChanged: onInstancesChanged,
           onSignInFailed: onInstanceSignInFailed,
         },
+      }
+    : {}),
+  ...(HOSTED_TEAMS && !TEAM_INSTANCES
+    ? {
+        hostedInvites: {
+          declineInvite: (link: string) => invoke('instances:invite-decline', link),
+        },
+      }
+    : {}),
+  ...(TEAM_INSTANCES || HOSTED_TEAMS
+    ? {
         teams: {
           snapshot: () => invoke('teams:snapshot'),
           syncAll: () => invoke('teams:sync-all'),

@@ -1,7 +1,9 @@
 // The keys of an MCP server are for the address their user gave them for. A server that arrives
 // with another address, or with another command, keeps them here and waits for its user.
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ConfigSyncDomain } from '@shared/config-sync'
 import type { MarketServer, McpSpec, McpValue } from '@shared/marketplace'
 import { heldKeys, type KeyTargets } from '@shared/yuyu/mcp-key-targets'
@@ -11,8 +13,12 @@ import {
   serverCommand,
   serverHeaders,
 } from '../../agent-host/marketplace/servers'
+import { NO_SYSTEM_ENCRYPTION } from '../../daemon/key'
+import { createLogger } from '../log'
+import { MarketKeys, marketKeysFile } from '../market-keys'
 import { decryptSyncJson } from './crypto'
 import { FakeSyncGateway } from './fake-gateway'
+import { DesktopLocalSyncAdapter } from './local-adapter'
 import type { ConfigSyncManager } from './manager'
 import { manager, removeDevices } from './test-devices'
 import { host, type TestHost } from './test-hosts'
@@ -717,6 +723,154 @@ describe('a server that was changed on another computer', () => {
 })
 
 describe('the values of a server that is not here yet', () => {
+  const other = {
+    ...server(at(ONE)),
+    id: 'manual:22222222-3c1e-4d7a-9b52-0d7f6f0a4c22',
+    name: 'other',
+  }
+  const save = (on: TestHost, value: string) =>
+    on.keys.set({ serverId: other.id, values: { Authorization: value } }, 'phone')
+
+  /** Start with neither the vault's installed server list nor the sync manager in memory. */
+  async function restart(on: TestHost, gateway: FakeSyncGateway) {
+    const { dir, settings } = on.device
+    await on.keys.flush()
+    const keys = await MarketKeys.load({
+      file: marketKeysFile(dir),
+      cipher: NO_SYSTEM_ENCRYPTION,
+      plainTextAllowed: true,
+      servers: () => settings.get().marketplace.mcp,
+      changed: () => {},
+      log: createLogger('mcp-key-targets'),
+    })
+    await keys.flush()
+    on.keys = keys
+    settings.onChange((_, changed, removed) => {
+      if (changed.has('marketplace')) keys.prune(removed)
+    })
+    on.adapter = new DesktopLocalSyncAdapter({ userDataPath: dir, settings, marketKeys: keys })
+    return { ...on, ...approving(on, gateway, 'dev-b') }
+  }
+
+  it.each(['backup', 'apply', 'partial', 'exit'])(
+    'can retry a command approval after an interruption (%s)',
+    async (when) => {
+      const { gateway, a, b, settle } = await computers()
+      const { sync, approve } = approving(b, gateway, 'dev-b')
+      put(a, command(['first']))
+      await settle(a.sync, sync)
+      await approve()
+      put(a, command(['next']))
+      await settle(a.sync, sync)
+      const [card] = await sync.listPendingApprovals()
+      const ids = [card!.id]
+      if (when === 'exit') {
+        const file = join(b.device.dir, 'sync', 'acc', 'approvals.json')
+        const gate = JSON.parse(await readFile(file, 'utf8'))
+        gate.entries[0].status = 'approved'
+        gate.entries[0].decidedAt = Date.now()
+        await writeFile(file, JSON.stringify(gate))
+      } else {
+        if (when === 'backup') {
+          const store = (sync as unknown as { backupStore: { readIndex(): Promise<unknown> } })
+            .backupStore
+          vi.spyOn(store, 'readIndex').mockRejectedValueOnce(Error('busy'))
+        } else {
+          const write = b.adapter.applyRemoteChanges.bind(b.adapter)
+          vi.spyOn(b.adapter, 'applyRemoteChanges').mockImplementationOnce(async (batch) => {
+            if (when === 'partial') await write(batch)
+            throw Error('busy')
+          })
+        }
+        await expect(sync.approveExecutables(ids)).rejects.toThrow()
+        expect((await sync.listPendingApprovals()).map((item) => item.id)).toEqual(ids)
+      }
+      const again = await restart(b, gateway)
+      expect((await again.sync.listPendingApprovals()).map((item) => item.id)).toEqual(ids)
+      expect(await again.sync.approveExecutables(ids)).toHaveLength(1)
+      await settle(again.sync, a.sync)
+      expect(argsOf(again)).toEqual(['next'])
+      expect(await again.sync.listPendingApprovals()).toEqual([])
+    },
+  )
+
+  it.each(['withdraw', 'replace'])('retires a displayed approval on %s', async (change) => {
+    const { gateway, a, b, settle } = await computers()
+    const { sync, approve } = approving(b, gateway, 'dev-b')
+    put(a, command(['initial']))
+    await settle(a.sync, sync)
+    await approve()
+    put(a, command(['first']))
+    await settle(a.sync, sync)
+    const [old] = await sync.listPendingApprovals()
+    if (change === 'withdraw') put(b, serverOf(b).spec, { on: false })
+    put(a, command([change === 'withdraw' ? 'initial' : 'second']))
+    await settle(a.sync, sync)
+    expect(await sync.approveExecutables([old!.id])).toEqual([])
+    expect(argsOf(b)).toEqual(['initial'])
+    if (change === 'withdraw') {
+      expect(await sync.listPendingApprovals()).toEqual([])
+      expect(serverOf(b).on).toBe(false)
+    } else {
+      const [next] = await sync.listPendingApprovals()
+      expect(next?.id).not.toEqual(old!.id)
+      await approve()
+      expect(argsOf(b)).toEqual(['second'])
+    }
+  })
+
+  function approvedCommand(on: TestHost) {
+    const current = on.device.settings.get().marketplace.mcp.find((item) => item.id === ID)!
+    const run = serverCommand(current, keysOf(on), {}, undefined)
+    return typeof run === 'string' ? null : [run.args.join(' '), run.env.NOTES_KEY]
+  }
+
+  it.each(['new', 'update', 'restart', 'reject'])(
+    'retains a key before the command is approved (%s)',
+    async (mode) => {
+      const { gateway, a, b, settle } = await computers()
+      let client = { ...b, ...approving(b, gateway, 'dev-b') }
+      const install = (spec?: McpSpec) =>
+        a.device.settings.update({ marketplace: { mcp: spec ? [other, server(spec)] : [other] } })
+      install(
+        mode === 'update' ? { type: 'stdio', command: 'notes', args: ['old'], env: [] } : undefined,
+      )
+      await settle(a.sync, client.sync)
+      await client.approve()
+      install(command(['new']))
+      await type(a, KEY, 'NOTES_KEY')
+      await settle(a.sync, client.sync)
+      const [card] = await client.sync.listPendingApprovals()
+      expect(card).toBeDefined()
+      const target = a.keys.contentsForHost().keyTargets?.[ID]
+      gateway.requests.length = 0
+      if (mode === 'new' || mode === 'update') await save(client, OTHER_KEY)
+      if (mode === 'reject') await client.sync.rejectExecutables([card!.id])
+      if (mode === 'restart' || mode === 'reject') client = await restart(b, gateway)
+      await settle(client.sync, a.sync, client.sync, a.sync)
+      expect(approvedCommand(a)).toEqual(['new', KEY])
+      expect(client.keys.values()[ID]?.NOTES_KEY).toBe(KEY)
+      expect(client.keys.contentsForHost().keyTargets?.[ID]).toEqual(target)
+      expect(gateway.writes('acc', 'secrets')).toHaveLength(
+        mode === 'new' || mode === 'update' ? 1 : 0,
+      )
+      if (mode === 'reject') {
+        expect(await client.sync.listPendingApprovals()).toEqual([])
+        // Offer the original target again after a different revision supersedes the rejection.
+        install(command(['revised']))
+        await settle(a.sync, client.sync)
+        install(command(['new']))
+        await settle(a.sync, client.sync)
+      }
+      await client.approve()
+      await settle(a.sync, client.sync)
+      expect(approvedCommand(client)).toEqual(['new', KEY])
+      expect(gateway.writes('acc', 'secrets')).toHaveLength(
+        mode === 'new' || mode === 'update' ? 1 : 0,
+      )
+    },
+  )
+
   it('stay in the cloud and arrive with it once it is approved', async () => {
     const { gateway, a, b } = await computers()
     put(b, command(['serve']))

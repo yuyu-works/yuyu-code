@@ -32,6 +32,7 @@ const reachable = {
   isHostConnected: () => true, isHostCutOff: () => false, hostById: () => ({ id: 'mac', name: 'Mac' }),
   hostSignal: () => 'connected', findSession: () => undefined, agentDisplayName: (_, id) => id,
   gitStatusByKey: {}, textSizeIndex: 2, activeThread: { entries: [] }, workflowNoteRevision: 0,
+  inboxNotes: new Map(), overviewResolutionScope: () => 'scope',
   workflowNote: () => untouched,
 };
 

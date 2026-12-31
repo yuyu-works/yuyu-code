@@ -120399,6 +120399,146 @@
           }
         }
       }
+    },
+    "Environment & system": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跟随环境与系统"
+          }
+        }
+      }
+    },
+    "Uses the proxy %@’s environment or system sets, if any": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用 %@ 的环境变量或系统里设的代理，没设就直接连"
+          }
+        }
+      }
+    },
+    "No proxy": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不使用代理"
+          }
+        }
+      }
+    },
+    "Agents, npx and updates connect directly": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "智能体、npx 和更新都直接连"
+          }
+        }
+      }
+    },
+    "Last used": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上次使用的"
+          }
+        }
+      }
+    },
+    "Runs at the higher of the chat level and the project’s grant.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按对话权限和项目授权中较高的一个执行。"
+          }
+        }
+      }
+    },
+    "In a Git project, its changes go on a branch of their own, away from your checkout.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 Git 项目里，它的改动放在单独的分支上，不影响你的工作目录。"
+          }
+        }
+      }
+    },
+    "%@ is private: it only takes your private chats, not groups, comments or webhooks.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 是私密的：只接你的私聊，群、评论和 Webhook 不接。"
+          }
+        }
+      }
+    },
+    "You, and people you set to “Act without asking” on the computer, are answered right away.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你问的，和你在电脑上设成「直接做」的人问的，答完就直接发回去。"
+          }
+        }
+      }
+    },
+    "%@ can't run workflow steps.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 不能执行工作流步骤。"
+          }
+        }
+      }
+    },
+    "Choose an enabled agent to run workflow steps.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请选择一个已启用的智能体来执行工作流步骤。"
+          }
+        }
+      }
+    },
+    "No agent on %@ can do steps.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 上没有能做步骤的智能体。"
+          }
+        }
+      }
+    },
+    "No enabled agent available": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有可用的智能体"
+          }
+        }
+      }
+    },
+    "Turn on or add an agent to let Auto pick it.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启用或添加一个智能体，自动才会选到它。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

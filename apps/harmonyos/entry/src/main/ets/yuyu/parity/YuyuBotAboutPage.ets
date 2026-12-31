@@ -196,7 +196,9 @@ export struct YuyuBotAboutPage {
       case 'projects': return f.projects ? String(f.projects) : '';
       case 'servers': return f.servers ? String(f.servers) : '';
       case 'workspace': return this.profile.bytes === undefined ? '' : byteSizeText(this.profile.bytes);
-      case 'channels': return f.privateBot ? w.offPrivate : f.channels;
+      case 'channels': return f.privateBot
+        ? (f.channels.length > 0 ? f.channels + ' · ' + w.onlyYou : w.offPrivate)
+        : f.channels;
       case 'webhooks': return f.webhooks ? String(f.webhooks) : '';
       case 'routines': return f.routines === undefined ? '' : w.on.replace('{n}', String(f.routines));
       case 'others': return f.privateBot ? w.privateBot : (f.accepts ? s.allowedLabel : s.offBadge);

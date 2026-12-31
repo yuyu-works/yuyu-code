@@ -33,6 +33,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { STALE_OVERVIEW_COUNTS, STALE_OVERVIEW_KEYS } from './android-overview-strings.mjs'
 import { BOT_EXTRA_TEXT } from './android-bot-strings.mjs'
+import { SETTINGS_EXTRA_TEXT } from './android-settings-strings.mjs'
 import { TEAM_EXTRA_TEXT, TEAM_OVERRIDES } from './android-team-strings.mjs'
 import { WORKFLOW_TEXT } from './android-workflow-strings.mjs'
 import {
@@ -1677,6 +1678,7 @@ function brandTable(source) {
       '未能确认项目已添加。Bot 仍可访问“%1$@”（%2$@），请重试添加项目。',
     ],
     ...BOT_EXTRA_TEXT,
+    ...SETTINGS_EXTRA_TEXT,
     ["Doesn't support download only", "Doesn't support download only", '不支持仅下载'],
     [
       '%@ could not continue this session.',

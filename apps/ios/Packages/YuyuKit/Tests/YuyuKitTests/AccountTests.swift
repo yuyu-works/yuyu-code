@@ -560,6 +560,13 @@ private final class LockedSecrets: SecretStore {
 }
 
 @Suite struct AccountSignIns {
+  @Test func teamPageUsesTheAppLanguage() {
+    let setup = AccountSetup()
+    let path = "/account/teams/"
+    #expect(setup.account().page(path).absoluteString == "https://www.kettu.test/en/account/teams/")
+    #expect(setup.service.service.page(path, language: "zh-CN").absoluteString == "https://www.kettu.test/account/teams/")
+  }
+
   /// The website may still be an older one, which does not say that it is the one that answered.
   @Test(arguments: ["", "&iss=https%3A%2F%2Fwww.kettu.test"])
   func opensTheWebsitesSignInWithPKCEAndKeepsTheSignIn(server: String) async throws {

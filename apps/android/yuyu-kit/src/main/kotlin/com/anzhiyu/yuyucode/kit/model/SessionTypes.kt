@@ -474,6 +474,8 @@ data class Project(
     val sessionOrder: List<String>? = null,
     /** The project folder, discovered repositories, and added folders; null on older hosts or before scan. */
     val repositories: List<ProjectRepository>? = null,
+    /** Where its new sessions work, `"local"` or `"worktree"`; null follows the computer's setting. */
+    val worktreeDefault: String? = null,
 ) {
     val id: String get() = path
 
@@ -518,6 +520,7 @@ private object ProjectSerializer : KSerializer<Project> {
             value.sessionSort?.let { put("sessionSort", it.rawValue) }
             value.sessionOrder?.let { put("sessionOrder", JsonArray(it.map { id -> JsonPrimitive(id) })) }
             value.repositories?.let { put("repositories", ModelJson.encodeToJsonElement(it)) }
+            value.worktreeDefault?.let { put("worktreeDefault", it) }
         }
         jsonEncoder.encodeJsonElement(obj)
     }
@@ -561,6 +564,7 @@ private object ProjectSerializer : KSerializer<Project> {
             sessionSort = sessionSort,
             sessionOrder = sessionOrder,
             repositories = repositories,
+            worktreeDefault = obj.str("worktreeDefault"),
         )
     }
 }

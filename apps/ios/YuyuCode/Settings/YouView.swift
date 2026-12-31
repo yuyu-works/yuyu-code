@@ -212,7 +212,7 @@ struct YouView: View {
       row(.you(.lock), Text("App lock"), AppLock.biometryIcon, faceID ? Text(AppLock.biometryTitle) : Text("Off"))
       row(
         .you(.storage), Text("Storage"), .database, stored.map { Text(verbatim: StoredPart.bytes($0)) })
-      if app.teamInstancesEnabled {
+      if app.companyServersEnabled {
         row(
           .you(.servers), Text("Server", tableName: "Yuyu"),
           app.activeInstance.isPrivate ? .serverStack : .cloud,

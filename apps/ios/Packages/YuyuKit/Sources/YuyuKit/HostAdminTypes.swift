@@ -4,6 +4,14 @@ import Foundation
 // settings, remote access and its devices, the host's facts, its updates and problem reports. The
 // host's parent checks every call with the rules of its own Settings page.
 
+/// What the computer's Default agent setting currently holds, independent of whether that agent
+/// is enabled or listed right now.
+public enum DefaultAgentSetting: Equatable, Hashable, Sendable {
+  case agent(String)
+  case lastUsed
+  case ask
+}
+
 /// The host's part of its settings: what takes effect on the host for every device.
 public struct HostSettings: Codable, Hashable, Sendable {
   public struct General: Codable, Hashable, Sendable {
@@ -14,8 +22,10 @@ public struct HostSettings: Codable, Hashable, Sendable {
     /// The model Kettu's own requests ask: titles, branch names, outline titles, commit messages
     /// and report drafts; nil from hosts before 0.1.13.
     public var lightModel: LightModel?
-    /// The agent new sessions start with by default; nil asks each time.
+    /// The agent new sessions start with by default; nil follows `defaultAgentUnset` or asks each time.
     public var defaultAgent: String?
+    /// Behavior when `defaultAgent` is nil: `"last"` or `"ask"`; nil on older hosts or unreadable values.
+    public var defaultAgentUnset: String?
     /// The use of a plan limit, in percent, that pauses an agent's routines, changed on the
     /// computer; nil from older hosts, where it is 90.
     public var routinePausePercent: Double?
@@ -28,9 +38,20 @@ public struct HostSettings: Codable, Hashable, Sendable {
     public var agentPasswords: Bool?
     public private(set) var supportsDefaultAgent: Bool
 
+    /// Whether this computer reports `defaultAgentUnset` and therefore supports "Last used".
+    public var supportsLastUsedDefaultAgent: Bool { defaultAgentUnset != nil }
+
+    /// What the Default agent setting currently holds, even if the agent is disabled or unlisted.
+    public var defaultAgentSetting: DefaultAgentSetting {
+      if let id = defaultAgent?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty {
+        return .agent(id)
+      }
+      return defaultAgentUnset == "last" ? .lastUsed : .ask
+    }
+
     private enum CodingKeys: CodingKey {
-      case sessionTitles, promptSuggestions, lightModel, defaultAgent, routinePausePercent, continueAfterLimit,
-        strictPermissions, agentPasswords
+      case sessionTitles, promptSuggestions, lightModel, defaultAgent, defaultAgentUnset, routinePausePercent,
+        continueAfterLimit, strictPermissions, agentPasswords
     }
 
     public init(from decoder: Decoder) throws {
@@ -40,6 +61,9 @@ public struct HostSettings: Codable, Hashable, Sendable {
       promptSuggestions = try values.decodeIfPresent(Bool.self, forKey: .promptSuggestions)
       lightModel = try values.decodeIfPresent(LightModel.self, forKey: .lightModel)
       defaultAgent = try values.decodeIfPresent(String.self, forKey: .defaultAgent)
+      let rawUnset = (try? values.decodeIfPresent(String.self, forKey: .defaultAgentUnset)) ?? nil
+      let trimmedUnset = rawUnset?.trimmingCharacters(in: .whitespacesAndNewlines)
+      defaultAgentUnset = (trimmedUnset == "last" || trimmedUnset == "ask") ? trimmedUnset : nil
       routinePausePercent = try values.decodeIfPresent(Double.self, forKey: .routinePausePercent)
       continueAfterLimit = try values.decodeIfPresent(Bool.self, forKey: .continueAfterLimit)
       strictPermissions = try values.decodeIfPresent(Bool.self, forKey: .strictPermissions)
@@ -52,6 +76,7 @@ public struct HostSettings: Codable, Hashable, Sendable {
       try values.encodeIfPresent(promptSuggestions, forKey: .promptSuggestions)
       try values.encodeIfPresent(lightModel, forKey: .lightModel)
       if supportsDefaultAgent { try values.encode(defaultAgent, forKey: .defaultAgent) }
+      try values.encodeIfPresent(defaultAgentUnset, forKey: .defaultAgentUnset)
       try values.encodeIfPresent(routinePausePercent, forKey: .routinePausePercent)
       try values.encodeIfPresent(continueAfterLimit, forKey: .continueAfterLimit)
       try values.encodeIfPresent(strictPermissions, forKey: .strictPermissions)
@@ -269,9 +294,11 @@ public struct HostSettings: Codable, Hashable, Sendable {
   }
 
   public enum Proxy: Hashable, Sendable {
-    /// The proxy the environment names, if any.
+    /// The proxy the environment or system names, if any.
     case environment
-    case custom(url: String, noProxy: String)
+    /// Agents, npx and updates connect directly, ignoring environment and system proxies.
+    case off
+    case custom(url: String, noProxy: String, applyToBrowser: Bool = false)
   }
 
   public struct Terminal: Codable, Hashable, Sendable {
@@ -306,6 +333,16 @@ public struct HostSettings: Codable, Hashable, Sendable {
     public var automatic: String
     /// `stable` or `beta`; nil from hosts with one channel.
     public var channel: String?
+
+    /// Returns the `updates.automatic` value to send for one computer when the fleet
+    /// "Update by itself" switch is toggled to `on`, or nil when this computer already matches.
+    public static func automaticMode(from current: String, enabling on: Bool) -> String? {
+      let alreadyOn = current == "download" || current == "restart"
+      if on {
+        return alreadyOn ? nil : "download"
+      }
+      return alreadyOn ? "notify" : nil
+    }
   }
 
   public struct Usage: Codable, Hashable, Sendable {
@@ -737,15 +774,19 @@ extension HostSettings.LightModel: Codable {
 }
 
 extension HostSettings.Proxy: Codable {
-  private enum Keys: String, CodingKey { case mode, url, noProxy }
+  private enum Keys: String, CodingKey { case mode, url, noProxy, applyToBrowser }
 
   public init(from decoder: any Decoder) throws {
     let container = try decoder.container(keyedBy: Keys.self)
-    if try container.decode(String.self, forKey: .mode) == "custom" {
+    switch try container.decode(String.self, forKey: .mode) {
+    case "off":
+      self = .off
+    case "custom":
       self = .custom(
         url: try container.decode(String.self, forKey: .url),
-        noProxy: try container.decodeIfPresent(String.self, forKey: .noProxy) ?? "")
-    } else {
+        noProxy: try container.decodeIfPresent(String.self, forKey: .noProxy) ?? "",
+        applyToBrowser: (try? container.decodeIfPresent(Bool.self, forKey: .applyToBrowser)) ?? false)
+    default:
       self = .environment
     }
   }
@@ -754,10 +795,12 @@ extension HostSettings.Proxy: Codable {
     var container = encoder.container(keyedBy: Keys.self)
     switch self {
     case .environment: try container.encode("environment", forKey: .mode)
-    case .custom(let url, let noProxy):
+    case .off: try container.encode("off", forKey: .mode)
+    case .custom(let url, let noProxy, let applyToBrowser):
       try container.encode("custom", forKey: .mode)
       try container.encode(url, forKey: .url)
       try container.encode(noProxy, forKey: .noProxy)
+      if applyToBrowser { try container.encode(true, forKey: .applyToBrowser) }
     }
   }
 }
@@ -816,9 +859,11 @@ public struct HostSettingsPatch: Hashable, Sendable {
   public func lightModel(_ model: HostSettings.LightModel) -> Self {
     setting("general", ["lightModel": (try? JSONValue(encoding: model)) ?? .null])
   }
-  /// The default agent for new sessions; nil asks each time.
-  public func defaultAgent(_ agentId: String?) -> Self {
-    setting("general", ["defaultAgent": agentId.map(JSONValue.string) ?? .null])
+  /// The default agent for new sessions; nil with `unset` sets `defaultAgentUnset` (`"last"` or `"ask"`).
+  public func defaultAgent(_ agentId: String?, unset: String? = nil) -> Self {
+    var fields: JSONObject = ["defaultAgent": agentId.map(JSONValue.string) ?? .null]
+    if let unset { fields["defaultAgentUnset"] = .string(unset) }
+    return setting("general", fields)
   }
   /// Whether Kettu's own install of the harness updates by itself; from 0.1.9.
   public func autoUpdate(_ harnessId: String, _ on: Bool) -> Self {
@@ -907,9 +952,14 @@ public struct HostSettingsPatch: Hashable, Sendable {
 
   public func proxy(_ proxy: HostSettings.Proxy) -> Self {
     switch proxy {
-    case .environment: replacing("proxy", ["mode": "environment"])
-    case .custom(let url, let noProxy):
-      replacing("proxy", ["mode": "custom", "url": .string(url), "noProxy": .string(noProxy)])
+    case .environment:
+      return replacing("proxy", ["mode": "environment"])
+    case .off:
+      return replacing("proxy", ["mode": "off"])
+    case .custom(let url, let noProxy, let applyToBrowser):
+      var fields: JSONObject = ["mode": "custom", "url": .string(url), "noProxy": .string(noProxy)]
+      if applyToBrowser { fields["applyToBrowser"] = .bool(true) }
+      return replacing("proxy", .object(fields))
     }
   }
 

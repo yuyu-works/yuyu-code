@@ -26,6 +26,22 @@ import java.util.UUID
 
 /** What a phone knows about the teams of one account, against a service with real records and keys. */
 class TeamDirectoryTest {
+    @Test
+    fun copyingRequiresTheSameLiveVersionAndActiveScope() {
+        val resource = TeamResourceView("r", 1, TeamResourceKind.SKILL, "Guide")
+        val project = TeamProjectView("p", resources = listOf(resource))
+        val view = TeamView("team", "Team", standing = TeamStanding.APPROVED, resources = listOf(resource), projects = listOf(project))
+        val stop = TeamStop("paused", atMs = 1)
+        assertTrue(view.canCopy(resource))
+        assertTrue(view.canCopy(resource, "p"))
+        assertFalse(view.copy(stop = stop).canCopy(resource))
+        assertFalse(view.copy(ending = TeamEnding.LEFT).canCopy(resource))
+        assertFalse(view.copy(projects = emptyList()).canCopy(resource, "p"))
+        assertFalse(view.copy(projects = listOf(project.copy(stop = stop))).canCopy(resource, "p"))
+        assertFalse(view.copy(projects = emptyList(), resources = listOf(resource.copy(version = 2))).canCopy(resource))
+        assertFalse(view.copy(projects = listOf(project.copy(resources = emptyList()))).canCopy(resource, "p"))
+    }
+
     @TempDir
     lateinit var folder: File
 

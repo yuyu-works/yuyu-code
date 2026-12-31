@@ -395,15 +395,17 @@ final class TeamRemoval {
   }
 
   /// What to say of it on the page that it was asked for on.
-  func note(server: String) -> String? {
+  func note(server: String, hosted: Bool) -> String? {
     obstacle?.note(
-      server: server, whileUpdating: yuyuText("The team’s keys are updating. This continues when that’s done."))
+      server: server,
+      whileUpdating: yuyuText("The team’s keys are updating. This continues when that’s done."),
+      hosted: hosted)
   }
 }
 
 extension TeamObstacle {
   /// A line over the buttons, for what the user can wait for or try once more.
-  func note(server: String, whileUpdating: String) -> String {
+  func note(server: String, whileUpdating: String, hosted: Bool) -> String {
     switch self {
     case .unreached: yuyuText("Can’t reach \(server). This picks up once you’re back.")
     case .updating: whileUpdating
@@ -414,7 +416,7 @@ extension TeamObstacle {
       )
     default:
       {
-        let trouble = trouble(in: "")
+        let trouble = trouble(in: "", hosted: hosted)
         return [trouble.title, trouble.text].compactMap(\.self).joined(separator: "\n")
       }()
     }

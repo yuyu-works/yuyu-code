@@ -416,6 +416,7 @@
     "failure": {
       "networkHost": "Network or proxy error reaching {{host}}",
       "network": "Network or proxy error",
+      "proxyLink": "<a>Settings › Agents</a>",
       "proxyHint": "Set a per-agent proxy in <a>Settings › Agents</a>",
       "verifyAccount": "Account verification required",
       "verifyAction": "Verify account",

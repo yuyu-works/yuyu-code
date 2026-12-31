@@ -32,6 +32,8 @@ tasks.processTestResources {
     from(rootProject.file("../../src/shared/yuyu/bot-empty-modes.json"))
     from(rootProject.file("../../src/shared/yuyu/workflow-pending-samples.json"))
     from(rootProject.file("../../src/shared/yuyu/step-pick-samples.json"))
+    from(rootProject.file("../../src/shared/yuyu/routine-agent-samples.json"))
+    from(rootProject.file("../../src/shared/yuyu/new-session-workspace-samples.json"))
     for (name in listOf("suite1.json", "scan.json")) {
         from(rootProject.file("../../src/shared/team-crypto/testdata/$name")) { into("team-crypto") }
     }

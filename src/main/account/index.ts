@@ -24,12 +24,15 @@ import type { BetaVerificationStatus, BetaVoteInput } from '@shared/updates'
 import type { Logger } from '../log'
 import type { IdentityCipher } from '../remote-identity'
 import { listenLoopback, type Loopback } from './loopback'
+import { NotSignedIn, RelayAccess } from './relay-access'
+export { NotSignedIn } from './relay-access'
 import {
   AccountNetworkError,
   AccountServiceError,
   DESKTOP_CLIENT,
   DEVICE_LIMIT,
   ACCOUNT_URL,
+  isRelaySignInError,
   isReportRefused,
   isReportTokenRefused,
   isRevokedRefreshError,
@@ -107,6 +110,7 @@ export interface AccountOptions {
   cloud: () => boolean
   changed: (status: AccountStatus) => void
   daemonLoginChanged?: () => void
+  relayAccessRejected?: (access: string) => void
   credentialsRestored?: () => void
   log: Logger
   timeoutMs?: number
@@ -213,14 +217,6 @@ interface PendingTokenPersist {
   retryAttempts: number
 }
 
-/** A call that needs the Kettu account found the client signed out, or the service ended it. */
-export class NotSignedIn extends Error {
-  constructor() {
-    super('Not signed in to a Yuyu Code account')
-    this.name = 'NotSignedIn'
-  }
-}
-
 interface AvatarState {
   source: number
   id: string
@@ -272,6 +268,12 @@ export class Account {
   private checkSequence = 0
   /** Changes whenever the stored sign-in is replaced or forgotten, so late answers are dropped. */
   private generation = 0
+  private readonly relayAccess = new RelayAccess(() => this.access?.token)
+
+  relayLogin(): string | null {
+    const login = this.generation + this.daemonInvalidations
+    return this.stored ? `${this.stored.profile.id}:${login}` : null
+  }
   private daemonInvalidations = 0
   /** Sign-ins ended here; a request sent before the last one gets no token of a later sign-in. */
   private endedSignIns = 0
@@ -359,6 +361,13 @@ export class Account {
       ...(this.relayGroupsCache ? { relayGroups: [...this.relayGroupsCache] } : {}),
       ...(this.refreshProblem ? { refreshProblem: this.refreshProblem } : {}),
     }
+  }
+
+  /** A background eligibility check must never initiate a credential read or refresh. */
+  cachedToken(): string | null {
+    return this.options.cloud() && this.access && this.access.expiresAt > this.now()
+      ? this.access.token
+      : null
   }
 
   /** Effective cloud relay groups for the signed-in account, or empty when signed out. */
@@ -506,7 +515,12 @@ export class Account {
     const check = ++this.checkSequence
     let forceAvatar = false
     try {
-      const me = await this.withToken((token) => this.options.api.me(token))
+      const me = await this.relayAccess.check(
+        (refused) => this.accessToken(refused),
+        (token) => this.options.api.me(token),
+        () => generation === this.generation && check === this.checkSequence,
+        this.options.relayAccessRejected,
+      )
       if (generation === this.generation && check === this.checkSequence) {
         const recovered = this.lastCheckFailed || this.refreshProblem !== null
         const avatarChanged = this.stored?.profile.avatarUrl !== me.account.avatarUrl
@@ -741,43 +755,46 @@ export class Account {
     )
   }
 
-  /**
-   * An access token to send to Kettu's services and when to stop using it, refreshed when needed
-   * (or when `refused` matches the cached access token); null while signed out, or when none can
-   * be had now, as without the network. A sign-in the service ended signs out here, which
-   * `changed` reports.
-   */
+  /** Refresh a refused or expiring token. Relay renewal distinguishes refusal from being offline. */
   async currentToken(
     refused?: string | null,
+    consumer?: 'relay',
   ): Promise<{ token: string; expiresAt: number } | null> {
     if (!this.stored || this.signingIn || !this.options.cloud()) return null
     const generation = this.generation
     try {
-      const token = await this.accessToken(refused ?? null)
+      const blocked = consumer === 'relay' ? this.relayAccess.blocked : undefined
+      const token = await this.accessToken(
+        blocked && blocked === this.access?.token ? blocked : (refused ?? null),
+      )
+      if (consumer === 'relay' && token === this.relayAccess.blocked) return null
       const access = this.access
       return access?.token === token ? { token, expiresAt: access.expiresAt } : null
     } catch (error) {
       await this.failed(error, generation)
+      if (consumer === 'relay' && error instanceof SignedOut) throw new NotSignedIn()
+      if (consumer === 'relay' && isRelaySignInError(error)) throw error
       return null
     }
   }
 
-  /**
-   * A relay token of the signed-in account, which only the relays take, for about an hour.
-   * Rejects when none can be had now; throws `NotSignedIn` when signed out.
-   */
-  async relayToken(): ReturnType<AccountApi['relayToken']> {
+  /** A relay token of the signed-in account. Throws `NotSignedIn` when signed out. */
+  async relayToken(
+    invalidate?: (recovering?: boolean, access?: string) => void,
+    rd = SPONSOR_NODES,
+  ): ReturnType<AccountApi['relayToken']> {
     const generation = this.generation
-    const result = await this.withAccessToken(
-      (token) => this.options.api.relayToken(token, SPONSOR_NODES),
-      (error) => error instanceof AccountServiceError && error.code === 'invalid_token',
+    type Grant = Awaited<ReturnType<AccountApi['relayToken']>>
+    const result = await this.relayAccess.exchange<Grant>(
+      (call, retry) => this.withAccessToken(call, retry),
+      (token) => this.options.api.relayToken(token, rd),
+      () => generation === this.generation,
+      invalidate,
     )
     if (generation === this.generation && this.stored) {
       const nextGroups =
         parseAccountRelayGroups(result.relayGroups) ?? relayTokenGroups(result.token)
-      if (nextGroups && this.setRelayGroups(nextGroups)) {
-        this.emit()
-      }
+      if (nextGroups && this.setRelayGroups(nextGroups)) this.emit()
     }
     return result
   }
@@ -952,6 +969,7 @@ export class Account {
           return
         }
         this.generation++
+        this.relayAccess.blocked = undefined
         this.stored = stored
         this.lastPersistedToken = stored?.token ?? null
         this.clearPendingPersist()
@@ -1183,6 +1201,7 @@ export class Account {
         return null
       }
       this.generation++
+      this.relayAccess.blocked = undefined
       this.stored = stored
       this.lastPersistedToken = stored.token
       this.clearPendingPersist()
@@ -1397,17 +1416,6 @@ export class Account {
     )
   }
 
-  /** Runs `call` with an access token, refreshing it once more if the service refused it. */
-  private async withToken<T>(call: (token: string) => Promise<T>): Promise<T> {
-    const token = await this.accessToken(null)
-    try {
-      return await call(token)
-    } catch (error) {
-      if (!(error instanceof AccountServiceError) || error.code !== 'invalid_token') throw error
-      return call(await this.accessToken(token))
-    }
-  }
-
   /** The access token, refreshed when it expired or is the one the service just refused. */
   private accessToken(refused: string | null): Promise<string> {
     // Not even a token held from before: it is sent only to Kettu's services.
@@ -1509,6 +1517,7 @@ export class Account {
         this.lastPersistedToken = disk.token
         // A different process may have logged in again as the same user.
         this.daemonInvalidations++
+        this.relayAccess.blocked = undefined
         this.options.daemonLoginChanged?.()
         this.clearPendingPersist()
       } else if (
@@ -1931,6 +1940,7 @@ export class Account {
     this.resetClientNameSync()
     if (!this.stored && this.signedOut.reason === reason && this.signedOut.failure === null) return
     this.generation++
+    this.relayAccess.blocked = undefined
     this.endedSignIns++
     this.stored = null
     // The next sign-in must not join a refresh of this one.

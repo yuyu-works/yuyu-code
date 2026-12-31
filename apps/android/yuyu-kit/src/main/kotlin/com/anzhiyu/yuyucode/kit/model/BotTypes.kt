@@ -14,6 +14,7 @@ import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonEncoder
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -515,7 +516,10 @@ class BotChannelBinding(
     val maxLevel: BotGrantLevel? = null,
     val start: BotChatStart? = null,
     val project: BotChannelProject? = null,
+    val access: JsonElement? = null,
 ) {
+    /** Whether this binding carries a structured role-based `access` map from the host. */
+    val choosesWhoAsks: Boolean get() = access is JsonObject
 
     fun copy(
         enabled: Boolean = this.enabled,
@@ -525,6 +529,7 @@ class BotChannelBinding(
         maxLevel: BotGrantLevel? = this.maxLevel,
         start: BotChatStart? = this.start,
         project: BotChannelProject? = this.project,
+        access: JsonElement? = this.access,
     ): BotChannelBinding = BotChannelBinding(
         enabled = enabled,
         replyMode = replyMode,
@@ -533,6 +538,7 @@ class BotChannelBinding(
         maxLevel = maxLevel,
         start = start,
         project = project,
+        access = access,
     )
 
     override fun equals(other: Any?): Boolean {
@@ -544,7 +550,8 @@ class BotChannelBinding(
             scope == other.scope &&
             maxLevel == other.maxLevel &&
             start == other.start &&
-            project == other.project
+            project == other.project &&
+            access == other.access
     }
 
     override fun hashCode(): Int {
@@ -555,12 +562,13 @@ class BotChannelBinding(
         result = 31 * result + (maxLevel?.hashCode() ?: 0)
         result = 31 * result + (start?.hashCode() ?: 0)
         result = 31 * result + (project?.hashCode() ?: 0)
+        result = 31 * result + (access?.hashCode() ?: 0)
         return result
     }
 
     override fun toString(): String =
         "BotChannelBinding(enabled=$enabled, replyMode=$replyMode, replyLength=$replyLength, " +
-            "scope=$scope, maxLevel=$maxLevel, start=$start, project=$project)"
+            "scope=$scope, maxLevel=$maxLevel, start=$start, project=$project, access=$access)"
 }
 
 private object BotChannelBindingSerializer : KSerializer<BotChannelBinding> {
@@ -573,6 +581,7 @@ private object BotChannelBindingSerializer : KSerializer<BotChannelBinding> {
         val maxLevel: BotGrantLevel? = null,
         val start: BotChatStart? = null,
         val project: BotChannelProject? = null,
+        val access: JsonElement? = null,
     )
 
     override val descriptor: SerialDescriptor = Surrogate.serializer().descriptor
@@ -588,6 +597,7 @@ private object BotChannelBindingSerializer : KSerializer<BotChannelBinding> {
                 maxLevel = value.maxLevel,
                 start = value.start,
                 project = value.project,
+                access = value.access,
             ),
         )
     }
@@ -602,6 +612,7 @@ private object BotChannelBindingSerializer : KSerializer<BotChannelBinding> {
             maxLevel = raw.maxLevel,
             start = raw.start,
             project = raw.project,
+            access = raw.access,
         )
     }
 }
@@ -704,6 +715,10 @@ data class BotChannelView(
     /** Returns the dedicated 1:1 connection snapshot for [botId], if present. */
     fun connection(botId: String): BotChannelConnectionView? =
         connections?.firstOrNull { it.botId == botId }
+
+    /** Whether this channel still takes the owner's private chats for [botId] when the Bot is private. */
+    fun takesPrivateChats(botId: String): Boolean =
+        effectiveMode == BotChannelMode.CONNECTIONS && capabilities.direct == true && connection(botId) != null
 
     /** Resolves the localized channel title for the active locale with English and ID fallback. */
     fun localizedTitle(locale: String): String =

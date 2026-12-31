@@ -806,6 +806,11 @@ public struct BotChannelView: Codable, Hashable, Sendable, Identifiable {
     connections?.first { $0.botId == botId }
   }
 
+  /// Whether this channel still takes the owner's private chats for `botId` when the Bot is private.
+  public func takesPrivateChats(for botId: String) -> Bool {
+    effectiveMode == .connections && capabilities.direct == true && connection(for: botId) != nil
+  }
+
   public init(
     channelKey: String, pluginId: String, pluginName: String = "", pluginTitle: String = "",
     pluginIcon: String? = nil, channelId: String, title: [String: String] = [:],

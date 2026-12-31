@@ -62,7 +62,17 @@ export function mapDeviceError(err: TeamHttpError): TeamFailure {
 
 /** The server says only that something is full. What was asked for tells what that is. */
 export function mapQuotaError(err: TeamHttpError, full: TeamErrorCode): TeamFailure {
-  return err.errorCode === 'quota_exceeded' ? { ok: false, code: full } : mapHttpError(err)
+  if (err.errorCode !== 'quota_exceeded') return mapHttpError(err)
+  const limit = err.body?.limit
+  if (
+    full === 'team_limit' &&
+    typeof limit === 'number' &&
+    Number.isSafeInteger(limit) &&
+    limit > 0
+  ) {
+    return { ok: false, code: full, limit }
+  }
+  return { ok: false, code: full }
 }
 
 /** The enrollment limit has its own device-specific message. */

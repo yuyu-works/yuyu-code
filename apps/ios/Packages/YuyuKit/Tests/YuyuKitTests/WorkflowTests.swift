@@ -758,12 +758,12 @@ private func suggestionFields(answer: JSONValue = ["kind": "waiting"]) -> JSONOb
     _ = try await client.startTask(
       TaskStart(
         projectPath: "/Users/me/habit-tracker", workflowId: "feature-development", text: "Add an export shortcut",
-        pace: .quick, agentId: "claude-code", options: ["model": .string("opus"), "fast": .bool(true)],
+        agentId: "claude-code", options: ["model": .string("opus"), "fast": .bool(true)],
         pins: ["ship": StepPick(agentId: "claude-code", model: "sonnet", effort: nil)],
         worktree: .init(base: "main", branch: nil), fromSession: "s-parent"))
     let params = try #require(channel.requests.first?.params)
     #expect(channel.requests.first?.method == "tasks.start")
-    #expect(params["pace"] == "quick" && params["title"] == nil && params["paceReason"] == nil)
+    #expect(params["pace"] == nil && params["title"] == nil && params["paceReason"] == nil)
     #expect(params["options"] == ["model": "opus", "fast": true])
     // A pick names the agent's own model or effort with null, which the host requires.
     #expect(params["pins"] == ["ship": ["agentId": "claude-code", "model": "sonnet", "effort": nil]])

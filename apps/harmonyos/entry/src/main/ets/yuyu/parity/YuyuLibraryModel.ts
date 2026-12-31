@@ -154,7 +154,9 @@ function rowKey(hostId: string, id: string): string {
 }
 
 export function stoppedNeed(view?: TaskViewSummary): TaskNeedSummary | undefined {
-  return view?.needs.find(n => n.kind === 'stuck' || n.kind === 'blocked' || n.kind === 'end_merge');
+  return view?.needs.find(
+    n => n.kind === 'stuck' || n.kind === 'blocked' || n.kind === 'end_merge' || n.kind === 'circuit_breaker',
+  );
 }
 
 export function canRetryNeed(stop: TaskNeedSummary | undefined, now: number): boolean {

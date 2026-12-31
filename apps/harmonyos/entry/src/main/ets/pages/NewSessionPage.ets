@@ -20,6 +20,7 @@ import { openGuardedExternalLink } from '../state/ExternalLinkGuard';
 import type {
   ArtifactSummary,
   BoundModelProvider,
+  CheckoutStatus,
   HostSummary,
   ModelWords,
   NewWorktree,
@@ -31,13 +32,15 @@ import type {
   TaskStartInput,
   UnreadableWorkflow,
   WorkflowEntry,
-  WorkflowPace,
   WorkflowStep,
   YuyuRole,
 } from '@yuyu/kit';
 import {
   IOS_PARITY_UI,
   insertMentionSign,
+  keepsWorkspacePick,
+  newSessionWorkspace,
+  newWorktreeBase,
   orderPinnedProjects,
   optionTakes,
   phoneStepPick,
@@ -61,6 +64,7 @@ import { HostCallError } from '../state/HostSessions';
 import { ATTACHMENT_COUNT, attachmentsReady } from '../state/AttachmentDraft';
 import { buildGitProjectPathParams } from '../state/GitFilesProtocol';
 import { newSessionCommands } from '../state/ComposerInput';
+import { keepProjectWorkspace, projectWorkspace } from '../state/ProjectWorkspaces';
 import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
 import type { DraftOptions } from '../state/ComposerDrafts';
 import type { VoiceDraft } from '../state/VoiceInputController';
@@ -110,7 +114,7 @@ import { StepPickSheet } from '../components/StepPickSheet';
 import { showAppToast, toastFailure } from '../components/ToastOverlay';
 import { TurnDots } from '../components/TurnDots';
 import { TaskStepsCard, WorkflowSheet } from '../components/WorkflowSheet';
-import { resolveNewWorktree } from '../components/WorktreeSheet';
+import { resolveNewWorktree, resolveTaskWorktree } from '../components/WorktreeSheet';
 import type { WorktreeDraftChoice } from '../components/WorktreeSheet';
 import { WorktreeSettingsPage } from './WorktreeSettingsPage';
 import { BackArrow, PanelCover } from '../components/BackStep';
@@ -129,12 +133,9 @@ interface RawGitStatusChanges {
   changed?: number;
 }
 
-interface RawGitStatusHead {
-  branch?: string | null;
-}
+const GIT_STATUS_WAIT_MS = 5000;
 
-interface RawGitStatusPayload {
-  head?: RawGitStatusHead;
+interface RawGitStatusPayload extends CheckoutStatus {
   changes?: RawGitStatusChanges;
 }
 
@@ -212,10 +213,10 @@ export struct NewSessionPage {
   @State showImportSheet: boolean = false;
   @State showWorktreeSheet: boolean = false;
   @State worktreeSettingsOpen: boolean = false;
-  @State @Watch('keepOptions') worktreeChoice: WorktreeDraftChoice = { mode: 'local', base: '', branch: '' };
+  @State @Watch('keepOptions') worktreeChoice: WorktreeDraftChoice | undefined = undefined;
+  @State @Watch('keepOptions') taskWorktreeChoice: WorktreeDraftChoice | undefined = undefined;
   @State showWorkflowSheet: boolean = false;
   @State @Watch('keepOptions') selectedWorkflowId: string = '';
-  @State @Watch('keepOptions') taskPace: WorkflowPace = 'balanced';
   @State @Watch('keepOptions') taskPins: Record<string, StepPick> = {};
   @State pickingStep: WorkflowStep | undefined = undefined;
   @State previewArtifact: ArtifactSummary | null = null;
@@ -231,6 +232,7 @@ export struct NewSessionPage {
   @State agentSwitchNote: string = '';
   @State gitBranch: string = '';
   @State gitChangeCount: number = 0;
+  @State checkout: CheckoutStatus | undefined = undefined;
   @State @Watch('keepOptions') picks: Map<string, string | boolean> = new Map();
   @State preparedId: string = '';
   @State @Watch('keepOptions') private draftEffortId: string = '';
@@ -471,12 +473,17 @@ export struct NewSessionPage {
       noProject: this.noProject,
       picks,
       provider: this.draftProviderSet ? this.draftProvider : undefined,
-      worktree: {
-        mode: this.worktreeChoice.mode, base: this.worktreeChoice.base, branch: this.worktreeChoice.branch,
-      },
+      worktree: this.worktreeChoice !== undefined ? {
+        mode: this.worktreeChoice.mode,
+        base: this.worktreeChoice.base,
+        branch: this.worktreeChoice.branch,
+        picked: true,
+      } : undefined,
+      taskWorktree: this.taskWorktreeChoice !== undefined ? {
+        mode: this.taskWorktreeChoice.mode, base: this.taskWorktreeChoice.base, branch: this.taskWorktreeChoice.branch,
+      } : undefined,
       workflowOwner: this.workflowOwner,
       workflowId: this.modeTab === 'workflow' ? this.selectedWorkflowId : undefined,
-      pace: this.taskPace,
       pins: this.taskPins,
     };
     if (draft) {
@@ -513,8 +520,21 @@ export struct NewSessionPage {
         this.projectPath = saved.projectPath ?? null;
       }
     }
-    if (saved.worktree !== undefined && saved.projectPath !== undefined && saved.projectPath === this.project()?.path) {
-      this.worktreeChoice = { mode: saved.worktree.mode, base: saved.worktree.base, branch: saved.worktree.branch };
+    if (saved.projectPath !== undefined && saved.projectPath === this.project()?.path) {
+      if (saved.worktree !== undefined && (saved.worktree.picked === true || saved.worktree.mode === 'worktree')) {
+        this.worktreeChoice = { mode: saved.worktree.mode, base: saved.worktree.base, branch: saved.worktree.branch };
+      }
+      if (saved.taskWorktree !== undefined) {
+        this.taskWorktreeChoice = {
+          mode: saved.taskWorktree.mode, base: saved.taskWorktree.base, branch: saved.taskWorktree.branch,
+        };
+      } else if (saved.workflowId !== undefined && saved.workflowId.length > 0 && saved.worktree?.mode === 'worktree') {
+        this.taskWorktreeChoice = {
+          mode: saved.worktree.mode, base: saved.worktree.base, branch: saved.worktree.branch,
+        };
+      } else {
+        this.taskWorktreeChoice = undefined;
+      }
     }
     // A new choice on the share sheet supersedes the previous agent and its provider and options.
     if (this.shareId && !(saved.automaticAgent && !shareAgentId) &&
@@ -955,12 +975,14 @@ export struct NewSessionPage {
     this.agentSwitchNote = '';
     this.gitBranch = '';
     this.gitChangeCount = 0;
+    this.checkout = undefined;
     this.cachedProjectFilePaths = [];
     this.cachedProjectFileKey = '';
     this.discardCurrentPrepared(previousHost);
     this.draftEffortId = '';
     this.picks = new Map();
-    this.worktreeChoice = { mode: 'local', base: '', branch: '' };
+    this.worktreeChoice = undefined;
+    this.taskWorktreeChoice = undefined;
     // A connection change can arrive just after the send failed.
     if (userInitiated && previousHost !== id) this.clearStartFailure();
     else if (!this.shareFailure && !this.startFailure) this.failed = false;
@@ -1074,7 +1096,6 @@ export struct NewSessionPage {
         saved.workflowOwner === this.workflowOwner) {
         this.applyWorkflow(saved.workflowId ?? '');
         if (route?.options && saved.workflowId === '') this.modeTab = 'workflow';
-        this.taskPace = saved.pace ?? this.taskPace;
         this.taskPins = saved.pins ?? {};
       } else {
         this.restoreWorkflow();
@@ -1098,18 +1119,24 @@ export struct NewSessionPage {
     void this.refreshGitSummary();
   }
 
+  private async readGitStatus(hostId: string, projectPath: string): Promise<RawGitStatusPayload | undefined> {
+    const raw = await this.store.requestHost(hostId, 'git.status', buildGitProjectPathParams(projectPath));
+    return raw !== null && typeof raw === 'object' ? raw as RawGitStatusPayload : undefined;
+  }
+
   private async refreshGitSummary(): Promise<void> {
     this.gitBranch = '';
     this.gitChangeCount = 0;
+    this.checkout = undefined;
     const proj = this.project();
     if (this.host() === undefined || proj === undefined || !this.canPickWorktree()) return;
     const currentHost = this.hostId;
     const currentPath = proj.path;
     try {
-      const raw = await this.store.requestHost(currentHost, 'git.status', buildGitProjectPathParams(currentPath));
+      const data = await this.readGitStatus(currentHost, currentPath);
       if (!this.visible || this.hostId !== currentHost || this.project()?.path !== currentPath) return;
-      if (raw !== null && typeof raw === 'object') {
-        const data = raw as RawGitStatusPayload;
+      if (data !== undefined) {
+        this.checkout = data;
         this.gitBranch = data.head?.branch ?? '';
         if (data.changes !== undefined) {
           const c = data.changes;
@@ -1406,7 +1433,9 @@ export struct NewSessionPage {
     this.projectMissingOnSwitch = false;
     this.projectSwitchNote = '';
     this.restoreWorkflow();
-    this.worktreeChoice = { mode: 'local', base: '', branch: '' };
+    this.checkout = undefined;
+    this.worktreeChoice = undefined;
+    this.taskWorktreeChoice = undefined;
     this.cachedProjectFilePaths = [];
     this.cachedProjectFileKey = '';
     void this.prepare();
@@ -1418,6 +1447,37 @@ export struct NewSessionPage {
     const proj = this.project();
     if (proj === undefined) return false;
     return proj.isRepository === true || (proj.repositories !== undefined && proj.repositories.length > 0);
+  }
+
+  private canPickWhere(): boolean {
+    if (!this.canPickWorktree()) return false;
+    return this.modeTab !== 'workflow' || this.project()?.isRepository === true;
+  }
+
+  private startsInWorktree(): boolean {
+    const proj = this.project();
+    if (proj === undefined || !this.canPickWorktree()) return false;
+    const computer = this.store.hostSettingsByHost[this.hostId]?.git?.newSessionWorkspace;
+    const remembered = computer === 'remember'
+      ? projectWorkspace(this.store.workflowOwner(), this.hostId, proj.path)
+      : undefined;
+    return newSessionWorkspace(undefined, proj.worktreeDefault, computer, remembered) === 'worktree';
+  }
+
+  private openWorktreeSheet(): void {
+    // A session being started keeps the place it was sent with.
+    if (!this.starting) this.showWorktreeSheet = true;
+  }
+
+  private where(): WorktreeDraftChoice {
+    if (this.modeTab !== 'workflow') {
+      if (this.worktreeChoice !== undefined) return this.worktreeChoice;
+      if (this.startsInWorktree() && newWorktreeBase(this.checkout) !== undefined) {
+        return { mode: 'worktree', base: this.gitBranch, branch: '' };
+      }
+      return { mode: 'local', base: '', branch: '' };
+    }
+    return this.taskWorktreeChoice ?? { mode: 'worktree', base: '', branch: '' };
   }
 
   private applyWorkflow(id: string): void {
@@ -1443,7 +1503,6 @@ export struct NewSessionPage {
     const owner = this.store.workflowOwner();
     if (owner === this.workflowOwner) return false;
     this.workflowOwner = owner;
-    this.taskPace = 'balanced';
     return true;
   }
 
@@ -1670,6 +1729,7 @@ export struct NewSessionPage {
     role: string | undefined,
     worktree: NewWorktree | undefined,
     carried?: CarriedWork,
+    defaultWorktree: boolean = false,
   ): string[] {
     const attachmentIds: string[] = [];
     const tiles = this.tiles();
@@ -1697,7 +1757,7 @@ export struct NewSessionPage {
           : JSON.stringify([pickedProvider.providerId, pickedProvider.model, pickedProvider.protocol ?? '']))
       : '';
     const worktreeKey = worktree !== undefined
-      ? JSON.stringify([worktree.base, worktree.branch ?? ''])
+      ? JSON.stringify(defaultWorktree ? ['', ''] : [worktree.base, worktree.branch ?? ''])
       : '';
     return [
       agent,
@@ -1753,8 +1813,16 @@ export struct NewSessionPage {
     const text = this.prompt.trim();
     const generation = this.generation;
     const projectPath = this.noProject || this.projectMissingOnSwitch ? null : (this.project()?.path ?? null);
-    const worktree = this.canPickWorktree() ? resolveNewWorktree(this.worktreeChoice) : undefined;
+    const pickedWorktree = this.worktreeChoice;
+    const canPick = this.canPickWorktree();
     const wf = this.modeTab === 'workflow' ? this.selectedWorkflow() : undefined;
+    const defaultWorktree = wf === undefined && pickedWorktree === undefined && projectPath !== null &&
+      canPick && this.startsInWorktree();
+    let worktree: NewWorktree | undefined = canPick && pickedWorktree !== undefined
+      ? resolveNewWorktree(pickedWorktree) : undefined;
+    const knownCheckout = this.checkout;
+    const taskWorktree = wf !== undefined && this.canPickWhere()
+      ? resolveTaskWorktree(this.taskWorktreeChoice) : undefined;
     const readOnlySession = wf === undefined && this.picks.get('mode') === 'read-only';
     const revision = this.removalRevision();
     // Automatic choices follow the default between attempts, but each queued write owns one login.
@@ -1793,11 +1861,10 @@ export struct NewSessionPage {
           projectPath: projectPath ?? '',
           workflowId: wf.id,
           text,
-          pace: this.taskPace,
           agentId: agent,
           options,
           pins: ovKeys.length > 0 ? taskPins : undefined,
-          worktree,
+          worktree: taskWorktree,
         };
         const started = await this.store.startTask(host.id, input, trial ? undefined : this.draftId(), current);
         if (trial && trial.text.trim() === text) trial.text = '';
@@ -1811,6 +1878,28 @@ export struct NewSessionPage {
         return;
       }
       const role = this.modeTab === 'session' && this.selectedRole?.hostId === host.id ? sessionRoleRef(this.selectedRole.role) : undefined;
+      if (defaultWorktree && projectPath !== null) {
+        let status: CheckoutStatus | undefined = knownCheckout;
+        if (status === undefined) {
+          let timer: number = -1;
+          try {
+            const read = this.readGitStatus(host.id, projectPath).catch((): undefined => undefined);
+            const limit = new Promise<undefined>((resolve): void => {
+              timer = setTimeout((): void => resolve(undefined), GIT_STATUS_WAIT_MS);
+            });
+            status = await Promise.race([read, limit]);
+          } catch {
+            status = undefined;
+          } finally {
+            if (timer !== -1) clearTimeout(timer);
+          }
+          if (generation !== this.generation || host.id !== this.hostId || !this.shareCurrent()) return;
+        }
+        const defaultBase = newWorktreeBase(status);
+        if (defaultBase !== undefined) {
+          worktree = { base: defaultBase };
+        }
+      }
       // When the role goes away the host adopts the prepared session as-is, ignoring create options.
       const effort = this.draftEffortId;
       const picked = this.picks.get(effort);
@@ -1828,7 +1917,7 @@ export struct NewSessionPage {
         ? await this.store.createSession(host.id, agent, projectPath, options,
             promptText, prepId, worktree, provider, role, this.shareId, trial, current)
         : await this.store.sendOnce(host.id, 'new-session', 'sessions.create',
-            this.sessionStartAsked(host.id, agent, projectPath, text, role, worktree, trial?.carried),
+            this.sessionStartAsked(host.id, agent, projectPath, text, role, worktree, trial?.carried, defaultWorktree),
             (requestId: string): Promise<string> => this.store.createSession(host.id, agent, projectPath, options,
               promptText, prepId, worktree, provider, role, '', trial, current, requestId));
       if (trial && trial.text.trim() === text) trial.text = '';
@@ -2036,14 +2125,14 @@ export struct NewSessionPage {
             connected: this.host() !== undefined, computerCount: this.hosts.length,
             hostId: this.hostId, hostName: this.selectedHostSummary()?.name ?? '',
             projectName: this.project()?.name ?? '', noProject: this.noProject, projectNote: this.projectSwitchNote,
-            canPickWorktree: this.canPickWorktree(), worktree: this.worktreeChoice,
+            canPickWorktree: this.canPickWhere(), worktree: this.where(),
             branch: this.gitBranch, changes: this.gitChangeCount,
             loading: this.loading, hasAgents: this.agents.length > 0,
             agentId: this.accountUnavailable() ? '' : this.agentId,
             agentName: this.accountUnavailable() ? '' : this.agents.find((agent: LiveAgent): boolean => agent.id === this.agentId)?.name ?? '',
             roleLabel: this.roleLabel(), agentNote: this.agentSwitchNote,
             workflowMode: this.modeTab === 'workflow', hasWorkflowProject: !!this.workflowPath(), workflow: this.selectedWorkflow(),
-            pace: this.taskPace, pins: this.taskPins,
+            pins: this.taskPins,
             sharing: !!this.shareId, inbox: this.inbox, retryableFiles: this.retryableFiles,
             canRetry: this.retryableFiles.length > 0 && !this.reuploading && this.store.canUpload(this.initialHostId),
             failure: this.failureWords(),
@@ -2056,11 +2145,10 @@ export struct NewSessionPage {
             onViewAll: this.onOpenArtifactsTab, onAddComputer: this.onAddComputer,
             onComputer: (): void => { this.showComputerSheet = true; },
             onProject: (): void => { this.showProjectSheet = true; },
-            onWorktree: (): void => { this.showWorktreeSheet = true; },
+            onWorktree: (): void => this.openWorktreeSheet(),
             onAgent: (): void => { this.showAgentSheet = true; },
             onAgentsChanged: (): void => this.syncAgentsFromStore(),
             onWorkflow: (): void => { this.showWorkflowSheet = true; },
-            onPace: (pace: WorkflowPace): void => { this.taskPace = pace; },
             onStep: (step: WorkflowStep): void => { this.pickingStep = step; },
             onClearWorkflow: (): void => { this.chooseWorkflow(''); },
             onStar: (): void => { void this.handleStarLineTap(); },
@@ -2161,8 +2249,8 @@ export struct NewSessionPage {
                   projectMissing: this.projectMissingOnSwitch,
                   hostName: this.host()?.name ?? '',
                   hostOnline: true,
-                  canPickWorktree: this.canPickWorktree(),
-                  worktreeChoice: this.worktreeChoice,
+                  canPickWorktree: this.canPickWhere(),
+                  worktreeChoice: this.where(),
                   gitBranch: this.gitBranch,
                   gitChangeCount: this.gitChangeCount,
                   switchNote: this.projectSwitchNote,
@@ -2171,7 +2259,7 @@ export struct NewSessionPage {
                   textSizeIndex: this.store.textSizeIndex,
                   reduceMotion: this.store.reduceMotion,
                   onTapProject: (): void => { this.showProjectSheet = true; },
-                  onTapWorktree: (): void => { this.showWorktreeSheet = true; },
+                  onTapWorktree: (): void => this.openWorktreeSheet(),
                 });
 
                 if (this.selectedWorkflow() !== undefined) {
@@ -2179,11 +2267,9 @@ export struct NewSessionPage {
                     store: this.store,
                     hostId: this.hostId,
                     workflow: this.selectedWorkflow()!,
-                    pace: this.taskPace,
                     pins: this.taskPins,
                     palette: this.palette,
                     lang: this.strings.language,
-                    onChangePace: (p: WorkflowPace): void => { this.taskPace = p; },
                     onTapStep: (step: WorkflowStep): void => { this.pickingStep = step; },
                     onClearWorkflow: (): void => {
                       this.chooseWorkflow('');
@@ -2247,8 +2333,8 @@ export struct NewSessionPage {
                   projectMissing: this.projectMissingOnSwitch,
                   hostName: this.host()?.name ?? '',
                   hostOnline: true,
-                  canPickWorktree: this.canPickWorktree(),
-                  worktreeChoice: this.worktreeChoice,
+                  canPickWorktree: this.canPickWhere(),
+                  worktreeChoice: this.where(),
                   gitBranch: this.gitBranch,
                   gitChangeCount: this.gitChangeCount,
                   switchNote: this.projectSwitchNote,
@@ -2257,7 +2343,7 @@ export struct NewSessionPage {
                   textSizeIndex: this.store.textSizeIndex,
                   reduceMotion: this.store.reduceMotion,
                   onTapProject: (): void => { this.showProjectSheet = true; },
-                  onTapWorktree: (): void => { this.showWorktreeSheet = true; },
+                  onTapWorktree: (): void => this.openWorktreeSheet(),
                 });
 
                 if (this.loading) {
@@ -2427,7 +2513,7 @@ export struct NewSessionPage {
           onTapWorktree: (): void => {
             this.getUIContext().getFocusController().clearFocus();
             this.closeCard();
-            this.showWorktreeSheet = true;
+            this.openWorktreeSheet();
           },
           onTapWorkflow: (): void => {
             if (this.shareId || (IOS_PARITY_UI && !this.workflowPath())) return;
@@ -2547,14 +2633,23 @@ export struct NewSessionPage {
           hostId: this.hostId,
           projectPath: this.project()!.path,
           projectName: this.project()!.name,
-          initialChoice: this.worktreeChoice,
+          initialChoice: this.where(),
           bottomInset: this.bottomInset,
           palette: this.palette,
           lang: this.lang(),
           textSizeIndex: this.store.textSizeIndex,
           onClose: (): void => { this.showWorktreeSheet = false; },
           onConfirm: (choice: WorktreeDraftChoice): void => {
-            this.worktreeChoice = choice;
+            if (this.modeTab === 'workflow') {
+              this.taskWorktreeChoice = choice;
+            } else {
+              this.worktreeChoice = choice;
+              const proj = this.project();
+              const computer = this.store.hostSettingsByHost[this.hostId]?.git?.newSessionWorkspace;
+              if (proj !== undefined && keepsWorkspacePick(proj.worktreeDefault, computer)) {
+                keepProjectWorkspace(this.store.workflowOwner(), this.hostId, proj.path, choice.mode);
+              }
+            }
             this.showWorktreeSheet = false;
           },
           onOpenWorktreeSettings: (): void => this.openWorktreeSettings(),

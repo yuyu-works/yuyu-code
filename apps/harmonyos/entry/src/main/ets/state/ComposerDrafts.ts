@@ -5,7 +5,7 @@ import { attachmentFingerprintOf, pruneHostShareSends, readStepPickExtra, SHARE_
 import type { AttachmentRecord, ContentRefItem } from '../../../../../yuyu_kit/src/main/ets/model/DomainModels';
 import type { ProviderProtocol, SessionProviderView } from '../../../../../yuyu_kit/src/main/ets/model/HostAdminModels';
 import { NEW_SESSION_DRAFT_PREFIX, newSessionDraftKey } from '../../../../../yuyu_kit/src/main/ets/model/NewSessionDraft';
-import type { StepPick, WorkflowPace } from '../../../../../yuyu_kit/src/main/ets/model/WorkflowModels';
+import type { StepPick } from '../../../../../yuyu_kit/src/main/ets/model/WorkflowModels';
 import type { HeldMessage, SessionSwitchPick } from './DraftTypes';
 import { savedSend, sentMessage } from './PendingSend';
 import type { PendingSend } from './PendingSend';
@@ -17,6 +17,7 @@ export interface DraftWorktree {
   mode: 'local' | 'worktree';
   base: string;
   branch: string;
+  picked?: boolean;
 }
 
 /** What was chosen next to the text: where it goes and how it runs. */
@@ -34,13 +35,13 @@ export interface DraftOptions {
   /** Absent: not chosen. Null: the agent's own account. */
   provider?: SessionProviderView | null;
   worktree?: DraftWorktree;
+  taskWorktree?: DraftWorktree;
   model?: string;
   effort?: string;
   mode?: string;
-  /** Server and sign-in that chose the workflow, pace and step overrides. */
+  /** Server and sign-in that chose the workflow and step overrides. */
   workflowOwner?: string;
   workflowId?: string;
-  pace?: WorkflowPace;
   /** The workflow's steps that run with another agent than it says. */
   pins?: Record<string, StepPick>;
   /** Summarize the thread for the agent the session is switched to. */
@@ -236,6 +237,16 @@ function savedString(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
+function savedWorktree(value: unknown): DraftWorktree | undefined {
+  if (isObject(value) && (value.mode === 'local' || value.mode === 'worktree') &&
+    typeof value.base === 'string' && typeof value.branch === 'string') {
+    const out: DraftWorktree = { mode: value.mode, base: value.base, branch: value.branch };
+    if (value.picked === true) out.picked = true;
+    return out;
+  }
+  return undefined;
+}
+
 // An option that cannot be read is left out: it must not take the text with it.
 function savedOptions(value: unknown): DraftOptions | undefined {
   if (!isObject(value)) return undefined;
@@ -250,7 +261,6 @@ function savedOptions(value: unknown): DraftOptions | undefined {
     workflowOwner: savedString(value.workflowOwner),
     workflowId: savedString(value.workflowId),
   };
-  if (value.pace === 'quick' || value.pace === 'balanced' || value.pace === 'thorough') options.pace = value.pace;
   if (value.automaticAgent === true) options.automaticAgent = true;
   if (value.noProject === true) options.noProject = true;
   if (value.summarize === true) options.summarize = true;
@@ -289,11 +299,10 @@ function savedOptions(value: unknown): DraftOptions | undefined {
       protocol: savedString(provider.protocol) as ProviderProtocol | undefined,
     };
   }
-  const worktree = value.worktree;
-  if (isObject(worktree) && (worktree.mode === 'local' || worktree.mode === 'worktree') &&
-    typeof worktree.base === 'string' && typeof worktree.branch === 'string') {
-    options.worktree = { mode: worktree.mode, base: worktree.base, branch: worktree.branch };
-  }
+  const worktree = savedWorktree(value.worktree);
+  if (worktree !== undefined) options.worktree = worktree;
+  const taskWorktree = savedWorktree(value.taskWorktree);
+  if (taskWorktree !== undefined) options.taskWorktree = taskWorktree;
   return options;
 }
 

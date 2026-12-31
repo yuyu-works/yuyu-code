@@ -49,6 +49,11 @@ class TeamDirectory internal constructor(
     /** How many things the user did are still to be dealt with, ahead of what is only read. */
     private val acting = MutableStateFlow(0)
 
+    @Volatile private var lastReadMs: Long? = null
+
+    fun hostedResumeDelay(): Long =
+        HostedTeamGate.resumeDelay(lastReadMs, elapsedMs(), state.value.teams.isNotEmpty())
+
     /** The number of the last reading of all teams that began, and of the last one that came to its end. */
     private val begun = AtomicLong()
     private var completed = 0L
@@ -70,6 +75,7 @@ class TeamDirectory internal constructor(
         reading {
             if ((if (timed) completed else completedOnDemand) > asked) return@reading
             val number = begun.incrementAndGet()
+            lastReadMs = elapsedMs()
             if (readKept()) {
                 // A receipt already on disk needs no network to finish the work.
                 sessions.values.forEach { finishClearing(it) }

@@ -100,7 +100,7 @@ class WorkflowSessionSyncTest {
         val cards = YuyuJson.decodeFromJsonElement<List<WorkflowSuggestion>>(fixtures.getValue("suggestions"))
         assertEquals(WorkflowSuggestion.Source.Library("plan"), cards[0].source)
         assertEquals(WorkflowSuggestion.Answer.Waiting, cards[0].answer)
-        assertEquals(Pace.BALANCED, cards[0].pace)
+        assertNull(cards[0].pace)
         assertNull(cards[0].paceReason)
         assertEquals(WorkflowSuggestion.Source.Draft("d-1"), cards[1].source)
         assertEquals(WorkflowSuggestion.Answer.Revoked(by = "agent", at = 1500.0), cards[1].answer)
@@ -109,7 +109,7 @@ class WorkflowSessionSyncTest {
         assertEquals(listOf(cards[0]), WorkflowSessionSync.activeWaitingSuggestions(cards, entries))
 
         val task = YuyuJson.decodeFromJsonElement<TaskView>(fixtures.getValue("task"))
-        assertEquals(Pace.BALANCED, task.pace)
+        assertNull(task.pace)
         assertNull(task.paceReason)
         assertEquals("plan", task.workflow.steps.single().id)
     }

@@ -32,6 +32,7 @@ import type {
   SessionTokenTotals,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import {
+  parseRoutineWaitReason,
   ROUTINE_KEPT_RUN_CHOICES,
   STANDARD_PERMISSION_SCOPE,
   standardRoutineSchedule,
@@ -484,12 +485,22 @@ export function parseRoutine(value: unknown, hostId: string): Routine | undefine
       routine.hold = { outside: true, level: 'read', unreadable: true };
     }
   }
+  const waiting = parseRoutineWaitReason(optStr(asObj(raw.waiting)?.for));
   if (nextRunAt !== undefined) routine.nextRunAt = nextRunAt;
   if (pause !== undefined) routine.pause = pause;
   if (pausePercent !== undefined) routine.pausePercent = pausePercent;
+  if (waiting !== undefined) routine.waiting = waiting;
   if (activeRun !== undefined) routine.activeRun = activeRun;
   if (lastRun !== undefined) routine.lastRun = lastRun;
   return routine;
+}
+
+export function withRoutineRuns(
+  routine: Routine,
+  activeRun: RoutineRun | undefined,
+  lastRun: RoutineRun | undefined,
+): Routine {
+  return { ...routine, activeRun, lastRun };
 }
 
 export function parseRoutineList(value: unknown, hostId: string): RoutineListResult {

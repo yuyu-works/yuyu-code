@@ -188,6 +188,15 @@ export function tellsRunEnd(active: RoutineRun | undefined, run: RoutineRun): bo
 
 export type RoutineState = 'on' | 'off' | 'done' | 'paused' | string;
 
+export type RoutineWaitReason = 'plan_limit' | 'overlap' | 'bot_slots' | 'bot_daily';
+
+export function parseRoutineWaitReason(value: string | undefined): RoutineWaitReason | undefined {
+  if (value === 'plan_limit' || value === 'overlap' || value === 'bot_slots' || value === 'bot_daily') {
+    return value;
+  }
+  return undefined;
+}
+
 export interface RoutinePause {
   agentId: string;
   window: string;
@@ -237,10 +246,16 @@ export interface Routine {
   pause?: RoutinePause;
   /** The use of a plan limit, in percent, that pauses its host's routines; older hosts send none. */
   pausePercent?: number;
+  waiting?: RoutineWaitReason;
   activeRun?: RoutineRun;
   lastRun?: RoutineRun;
   unseen: RoutineUnseen;
   sessions: number;
+}
+
+export function routineOwedWait(routine: Routine): RoutineWaitReason | undefined {
+  if (!routine.enabled) return undefined;
+  return parseRoutineWaitReason(routine.waiting);
 }
 
 export const ROUTINE_NAME_CHARS: number = 120;

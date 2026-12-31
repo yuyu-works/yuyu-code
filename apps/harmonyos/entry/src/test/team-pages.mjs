@@ -60,7 +60,10 @@ export class Pages {
       botStrings: (language) => ({ copy: language === 'zh-CN' ? '复制' : 'Copy' }),
       homeGreeting: (name) => ['早上好', name].filter(Boolean).join('，'),
       openTeam: note('open the team', 'opened'), showComputers: note('show the computers'),
-      backToMyComputers: note('back to my computers', true), copyPlainText: note('copy'),
+      backToMyComputers: note('back to my computers', true), copyPlainText: (text, toast, copied) => {
+        note('copy')(text, ...(toast ? [toast] : []));
+        copied?.();
+      },
       refreshAccount: note('refresh the account', Promise.resolve()), signInAccount: () => note('sign in')(),
       securityLock: { isLocked: false, lockCount: 0 },
       accountSession: { sessionGeneration: 1, state: this.account, cancel: note('cancel the sign-in') },

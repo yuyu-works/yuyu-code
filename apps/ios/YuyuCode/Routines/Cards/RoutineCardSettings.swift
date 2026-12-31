@@ -14,6 +14,22 @@ struct RoutineCardSettings: View {
   private var live: Bool { host.state.isConnected }
   private var bot: BotView? { routine.botId.flatMap(host.bot) }
   private var full: Bool? { routine.displayedBotFullAccess(connected: live, features: host.features) }
+  private var runAgent: RoutineRunAgent? {
+    guard let bot else { return nil }
+    let targetAgent = routine.inheritBotAgent == true ? bot.agentId : routine.agentId
+    let options = host.agentOptions.first { $0.agentId == targetAgent }
+    return routineRunAgent(
+      botAgentId: bot.agentId,
+      botModel: bot.model,
+      botEffort: bot.effort,
+      routineAgentId: routine.agentId,
+      routineOptions: routine.options,
+      inheritBotAgent: routine.inheritBotAgent,
+      agentOptions: options)
+  }
+  private var ownRunner: Bool { runAgent?.followsBot == false }
+  private var effectiveAgentId: String { runAgent?.agentId ?? routine.agentId }
+  private var effectiveOptions: [RoutineOption] { runAgent?.options ?? routine.options }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
@@ -79,25 +95,20 @@ struct RoutineCardSettings: View {
         } label: {
           row(Text("Bot"), value: bot?.name ?? botId, icon: .bot, avatar: true)
         }
-        Button {
-          openBot(botId)
-        } label: {
-          let name = bot.map { BotDisplay.modelDisplayName(for: $0, on: host) }
-          let effort = bot.flatMap { BotDisplay.effortDisplayName(for: $0, on: host) }
-          row(
-            Text("Model"), value: [name ?? modelTitle, effort].compactMap(\.self).joined(separator: " · "), icon: .cpu)
+        if ownRunner {
+          agentAndModelRows
+        } else {
+          Button {
+            openBot(botId)
+          } label: {
+            let name = bot.map { BotDisplay.modelDisplayName(for: $0, on: host) }
+            let effort = bot.flatMap { BotDisplay.effortDisplayName(for: $0, on: host) }
+            row(
+              Text("Model"), value: [name ?? modelTitle, effort].compactMap(\.self).joined(separator: " · "), icon: .cpu)
+          }
         }
       } else {
-        PopButton(items: { agentItems }) {
-          row(Text("Agent"), value: host.agentName(routine.agentId), icon: .bot, agent: true)
-        }
-        if let model {
-          PopButton(items: { modelItems(model) }) {
-            row(Text("Model"), value: modelTitle, icon: .cpu)
-          }
-        } else {
-          row(Text("Model"), value: modelTitle, icon: .cpu, fixed: true)
-        }
+        agentAndModelRows
       }
       if routine.botId == nil || routine.projectPath != nil {
         let project = routine.projectPath.map(host.projectName) ?? String(localized: "No project")
@@ -110,6 +121,19 @@ struct RoutineCardSettings: View {
       row(Text("Computer"), value: host.displayName, icon: .computer, fixed: true)
     }
     .modifier(RoutineCardSurface(radius: 22))
+  }
+
+  @ViewBuilder private var agentAndModelRows: some View {
+    PopButton(items: { agentItems }) {
+      row(Text("Agent"), value: host.agentName(effectiveAgentId), icon: .bot, agent: true)
+    }
+    if let model {
+      PopButton(items: { modelItems(model) }) {
+        row(Text("Model"), value: modelTitle, icon: .cpu)
+      }
+    } else {
+      row(Text("Model"), value: modelTitle, icon: .cpu, fixed: true)
+    }
   }
 
   private var permissions: some View {
@@ -191,7 +215,7 @@ struct RoutineCardSettings: View {
     return HStack(spacing: 12) {
       Group {
         if agent {
-          AgentMark(routine.agentId, size: 20)
+          AgentMark(effectiveAgentId, size: 20)
         } else {
           Image(icon: icon).font(Typography.icon(20)).foregroundStyle(Palette.iconInk)
         }
@@ -229,7 +253,8 @@ struct RoutineCardSettings: View {
   // The original form keeps its PopButton menus private. Use the same host choices and
   // provider routing here, including unlisted selections and model-dependent effort.
   private var agentItems: [PopItem] {
-    let all = Routine.selectableAgents(from: host.agents, selectedAgentId: routine.agentId)
+    let current = effectiveAgentId
+    let all = Routine.selectableAgents(from: host.agents, selectedAgentId: current)
     var seen = Set<String>()
     var items: [PopItem] = []
     let groups = Dictionary(grouping: all) { AgentMark.harness($0.id) }
@@ -241,8 +266,8 @@ struct RoutineCardSettings: View {
       }
       for item in group {
         items.append(
-          .row(item.name, art: AgentMark(item.id, size: 19), on: item.id == routine.agentId) {
-            guard item.id != routine.agentId else { return }
+          .row(item.name, art: AgentMark(item.id, size: 19), on: item.id == current) {
+            guard item.id != current else { return }
             save(.agent(item.id, options: RoutineDefaults.options(host, agentId: item.id)))
           })
       }
@@ -270,25 +295,25 @@ struct RoutineCardSettings: View {
   }
 
   private var model: ConfigOption? {
-    host.agentOptions.first { $0.agentId == routine.agentId }?.config.first { $0.category == .model && !$0.isBoolean }
+    host.agentOptions.first { $0.agentId == effectiveAgentId }?.config.first { $0.category == .model && !$0.isBoolean }
   }
 
   private func chosen(_ option: ConfigOption) -> String {
-    let value = routine.options.first { $0.id == option.id }?.value ?? option.value
+    let value = effectiveOptions.first { $0.id == option.id }?.value ?? option.value
     return value.json.stringValue ?? ""
   }
 
   private var modelTitle: String {
-    let raw = model.map(chosen) ?? routine.options.first { $0.id == "model" }?.value.json.stringValue
-    let name = host.formatModelChoiceLabel(agentId: routine.agentId, model: raw) ?? raw
-    let effort = host.selectableEffortOption(agentId: routine.agentId, model: raw)
+    let raw = model.map(chosen) ?? effectiveOptions.first { $0.id == "model" }?.value.json.stringValue
+    let name = host.formatModelChoiceLabel(agentId: effectiveAgentId, model: raw) ?? raw
+    let effort = host.selectableEffortOption(agentId: effectiveAgentId, model: raw)
     let label = effort.flatMap { $0.shownEffortName(for: chosen($0)) }
     let parts = [name, label].compactMap(\.self).filter { !$0.isEmpty }
     return parts.isEmpty ? String(localized: "Default") : parts.joined(separator: " · ")
   }
 
   private func modelItems(_ model: ConfigOption) -> [PopItem] {
-    let id = routine.agentId
+    let id = effectiveAgentId
     let current = chosen(model)
     let effort = host.selectableEffortOption(agentId: id, model: current.isEmpty ? nil : current)
     var items = host.modelPickerChoices(for: id, currentModel: current).map { choice in
@@ -312,14 +337,14 @@ struct RoutineCardSettings: View {
   }
 
   private func select(_ option: ConfigOption, value: String) {
-    let id = routine.agentId
+    let id = effectiveAgentId
     var thoughtIds = host.agentOptions.first { $0.agentId == id }?.thoughtLevelIds ?? []
     if let key = AgentProviderRouting.effortOptionId(for: id) { thoughtIds.insert(key) }
     let nextEffort =
       option.category == .model
       ? host.selectableEffortOption(agentId: id, model: value.isEmpty ? nil : value) : nil
     if let nextEffort { thoughtIds.insert(nextEffort.id) }
-    var next = routine.options.filter { existing in
+    var next = effectiveOptions.filter { existing in
       if existing.id == option.id { return false }
       guard thoughtIds.contains(existing.id) else { return true }
       guard let nextEffort else { return false }

@@ -338,21 +338,26 @@ class InstanceManager(
         }.getOrDefault(emptyList())
     }
 
+    internal var hostedTeams: HostedTeams? = null
+
     /** The teams on [server], in use or not. Null without teams, and while the saved servers are lost. */
     fun teamsOf(server: ServerInstance): ServerTeams? {
-        if (!hasTeams || server.isRecoveryBlocked) return null
-        return teamsByServer.getOrPut(server.key) {
-            val layout = layoutFor(server.key)
-            ServerTeams(
-                server = server,
-                directory = layout.teamsDir,
-                secrets = vaultFactory.teamStoreFor(layout),
-                model = Build.MODEL?.trim()?.takeIf { it.isNotEmpty() },
-                nowMs = nowMs,
-                elapsedMs = SystemClock::elapsedRealtime,
-                log = log,
-            )
-        }
+        if (server.isRecoveryBlocked) return null
+        if (!hasTeams) return hostedTeams?.takeIf { server.isOfficial && it.visible }?.active
+        return teamsByServer.getOrPut(server.key) { newHostedTeams(server) }
+    }
+
+    internal fun newHostedTeams(server: ServerInstance): ServerTeams {
+        val layout = layoutFor(server.key)
+        return ServerTeams(
+            server = server,
+            directory = layout.teamsDir,
+            secrets = vaultFactory.teamStoreFor(layout),
+            model = Build.MODEL?.trim()?.takeIf { it.isNotEmpty() },
+            nowMs = nowMs,
+            elapsedMs = SystemClock::elapsedRealtime,
+            log = log,
+        )
     }
 
     /** Builds a fully isolated [InstanceScope] bound strictly to [instance]. */
@@ -612,7 +617,7 @@ class InstanceManager(
             accountService = accountService,
             account = account,
             regions = regions,
-            teams = teamsOf(instance),
+            teams = if (hasTeams) teamsOf(instance) else null,
             pinnedClient = pinnedOkHttp,
         )
     }

@@ -80,6 +80,19 @@ class ServerTeams(
         }
     }
 
+    /** The caller owns this one login. Never look up a previous owner on sign-out. */
+    suspend fun followHosted(line: Line, id: String, ready: suspend () -> Unit) {
+        this.line = line
+        try {
+            showing.withLock { show(id) }
+            if (shown.value != null) ready()
+        } finally {
+            this.line = null
+            shown.value?.discardTeamPreview()
+            shown.value = null
+        }
+    }
+
     /** Shows what is kept, for a server that is not in use. */
     suspend fun load() = showing.withLock {
         if (line == null && shown.value == null) show(null)

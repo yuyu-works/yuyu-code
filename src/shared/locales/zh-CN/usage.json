@@ -386,6 +386,7 @@
     "failure": {
       "networkHost": "网络或代理异常，无法连接 {{host}}",
       "network": "网络或代理连接异常",
+      "proxyLink": "<a>设置 › 智能体</a>",
       "proxyHint": "可在<a>设置 › 智能体</a>为该账号单独配置代理",
       "verifyAccount": "需要验证账号",
       "verifyAction": "前往验证",

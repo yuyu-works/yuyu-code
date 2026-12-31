@@ -80,6 +80,29 @@ test('leaving a team checks for an owner, a last lead and projects that would be
   assert.equal(posts.length, 1);
 });
 
+test('owners see the website only for a hosted team and suspended members still count', async () => {
+  const { prepare, current, posts } = await example('lin');
+  const problem = await prepare(null);
+  const open = current();
+  const text = (hosted, language = 'zh', project = null) =>
+    teamLeaveText(open, project, { problem }, language, hosted);
+  const self = open.team.content.people.find((p) => p.accountId === open.server.accountId);
+  const other = open.team.content.people.find((p) => p.accountId !== open.server.accountId);
+  open.team.content.people = [self, { ...other, status: 'suspended' }];
+  assert.match(text(true).message, /先移出其他成员/);
+  assert.equal(text(true).dissolve, '去官网解散');
+  assert.equal(text(true).action, '');
+  assert.equal(text(false).dissolve, undefined);
+  assert.equal(text(true, 'en', 'project').dissolve, undefined);
+  open.team.content.people = [self];
+  assert.match(text(true).message, /只有你一个人，不用转让/);
+  assert.match(text(true, 'en').message, /only member/);
+  assert.equal(text(true, 'en').dissolve, 'Dissolve on the website');
+  open.team.content.people = [];
+  assert.doesNotMatch(text(true).message, /只有你一个人/);
+  assert.equal(posts.length, 0);
+});
+
 function projects(count) {
   return Array.from({ length: count }, (_, i) => ({
     id: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`, code: `P-${i}`,

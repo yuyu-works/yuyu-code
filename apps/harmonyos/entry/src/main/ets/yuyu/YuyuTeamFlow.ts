@@ -331,11 +331,11 @@ export abstract class TeamFlow {
   }
 
   protected say(word: TeamStepWord, fills: Record<string, string> = {}): string {
-    return teamStepText(word, this.host.language(), fills);
+    return teamStepText(word, this.host.language(), fills, this.host.server().isHosted);
   }
 
   protected get words(): YuyuTeamCopy {
-    return yuyuTeamCopy(this.host.language());
+    return yuyuTeamCopy(this.host.language(), this.host.server().isHosted);
   }
 
   /** A team on the server in use. */
