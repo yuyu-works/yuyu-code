@@ -62,7 +62,7 @@ class RemoteDesktopSoundTest {
 
     private fun output(): RemoteDesktopAudioOutput = object : RemoteDesktopAudioOutput {
         init { check(outputCount.incrementAndGet() == 1) }
-        override fun decode(payload: ByteArray) = ShortArray(1920) { 800 }
+        override fun decode(payload: ByteArray) = ShortArray(1920) { (payload.single() * 800).toShort() }
         override fun play(samples: ShortArray) { played.trySend(samples) }
         override fun reset() = Unit
         override fun close() {
@@ -339,6 +339,20 @@ class RemoteDesktopSoundTest {
         } finally {
             host.cancel()
         }
+    }
+
+    @Test
+    fun oneMuxWriteKeepsTheFirstWordWhenTheBufferOverflows() = exercise(enabled = true) {
+        open()
+        val audio = audioRequest().accept()
+        val frames = ByteBuffer.allocate(11 * 17)
+        (listOf(1, 0) + (2..10)).forEachIndexed { index, level ->
+            frames.put(1).put(0).putShort(1).putInt(index).putLong(index * 20_000L).put(level.toByte())
+        }
+        audio.write(frames.array())
+        for (level in 1..10) assertEquals(level * 800, played.receive()[960].toInt())
+        sound.toggle()
+        assertPair()
     }
 
     @Test

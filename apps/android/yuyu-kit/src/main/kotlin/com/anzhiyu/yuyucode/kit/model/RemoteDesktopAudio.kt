@@ -67,10 +67,14 @@ interface RemoteDesktopAudioOutput : AutoCloseable {
     fun play(samples: ShortArray)
 }
 
-/** Owned by the sound reader. Only decode packets that still fit in the playout window. */
+/** Owned by the sound reader. Decode in stream order so dropping a frame never skips Opus state. */
 internal class RemoteDesktopAudioBuffer(private val output: RemoteDesktopAudioOutput) {
     private val decoder = RemoteDesktopAudioStreamDecoder()
-    private val queue = ArrayDeque<ByteArray?>()
+    private class Frame(val samples: ShortArray?) {
+        val quiet = samples == null || samples.all { abs(it.toInt()) < 164 }
+        var afterDrop = false
+    }
+    private val queue = ArrayDeque<Frame>()
     private var next: UInt? = null
     private var lastMs = 0L
     private var stable = 0
@@ -111,11 +115,16 @@ internal class RemoteDesktopAudioBuffer(private val output: RemoteDesktopAudioOu
     }
 
     private fun append(payload: ByteArray?) {
+        val frame = Frame(payload?.let { output.decode(it).also { samples -> require(samples.size == 1920) } })
         if (queue.size == LIMIT) {
-            queue.removeFirst()
-            fadeIn = true
+            // Include both gap padding and the arriving frame in the choice at the hard limit.
+            val quiet = queue.indexOfFirst { it.quiet }
+            if (quiet < 0 && frame.quiet) return
+            val drop = quiet.coerceAtLeast(0)
+            queue.removeAt(drop)
+            (queue.getOrNull(drop) ?: frame).afterDrop = true
         }
-        queue.addLast(payload)
+        queue.addLast(frame)
     }
 
     private fun restart() {
@@ -135,30 +144,25 @@ internal class RemoteDesktopAudioBuffer(private val output: RemoteDesktopAudioOu
         // Fade out one frame before refilling, unless a burst has already filled the gap.
         val refill = growing && queue.size < target
         growing = false
-        var payload = queue.removeFirst()
-        var samples = decode(payload)
+        var frame = queue.removeFirst()
         if (cooldown > 0) {
             cooldown--
-        } else if (queue.size >= target && payload != null && samples.all { abs(it.toInt()) < 164 }) {
-            // Skip at most one quiet frame per 200 ms. Never change playback speed.
+        } else if (queue.size >= target && frame.samples != null && frame.quiet) {
+            // Ordinary catch-up skips at most one quiet frame per 200 ms.
             cooldown = 9
-            payload = queue.removeFirst()
-            samples = decode(payload)
+            frame = queue.removeFirst()
             fadeIn = true
         }
         playing = !refill && queue.isNotEmpty()
-        val fadeOut = !playing || queue.firstOrNull() == null
-        if (payload != null) {
-            if (fadeIn) fade(samples, true)
+        val following = queue.firstOrNull()
+        val fadeOut = !playing || following?.samples == null || following.afterDrop
+        val samples = frame.samples
+        if (samples != null) {
+            if (fadeIn || frame.afterDrop) fade(samples, true)
             if (fadeOut) fade(samples, false)
         }
-        fadeIn = fadeOut || payload == null
-        output.play(samples)
-    }
-
-    private fun decode(payload: ByteArray?): ShortArray {
-        if (payload == null) return ShortArray(1920)
-        return output.decode(payload).also { require(it.size == 1920) }
+        fadeIn = fadeOut || samples == null
+        output.play(samples ?: ShortArray(1920))
     }
 
     // Ramp both channels together for 2 ms at silence boundaries.

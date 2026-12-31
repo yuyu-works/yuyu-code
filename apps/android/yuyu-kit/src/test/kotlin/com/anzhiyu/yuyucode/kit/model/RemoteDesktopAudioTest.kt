@@ -65,8 +65,13 @@ class RemoteDesktopAudioTest {
 
     private val played = mutableListOf<ShortArray>()
     private var resets = 0
+    private val decoded = mutableListOf<Int>()
     private val buffer = RemoteDesktopAudioBuffer(object : RemoteDesktopAudioOutput {
-        override fun decode(payload: ByteArray) = ShortArray(1920) { (payload.single() * 100).toShort() }
+        override fun decode(payload: ByteArray): ShortArray {
+            val level = payload.single().toInt()
+            decoded += level
+            return ShortArray(1920) { (level * 100).toShort() }
+        }
         override fun reset() { resets++ }
         override fun play(samples: ShortArray) { played.add(samples) }
         override fun close() = Unit
@@ -124,6 +129,52 @@ class RemoteDesktopAudioTest {
         buffer.tick()
         assertEquals(0, played.last().first().toInt())
         assertTrue(buffer.canPlay)
+    }
+
+    private fun expectSpeech(levels: List<Int>) {
+        repeat(12) { buffer.tick() }
+        assertEquals(levels.map { it * 100 }, played.map { it[960].toInt() })
+        assertFalse(buffer.canPlay)
+    }
+
+    @Test
+    fun joinedBurstDropsQuietSecondFrameAndKeepsAllTenVoicedFrames() {
+        val levels = listOf(8, 0) + (9..17)
+        buffer.receive(levels.mapIndexed { index, level -> frame(index, level) }.reduce { a, b -> a + b }, 0)
+        expectSpeech((8..17).toList())
+        assertEquals(levels, decoded)
+    }
+
+    @Test
+    fun separatePacketsPreferQuietEvenWhenJitterTargetIsFull() {
+        val levels = listOf(8, 1) + (9..17)
+        levels.forEachIndexed { index, level -> buffer.receive(frame(index, level), if (index == 0) 0L else 500L) }
+        assertEquals(200, buffer.targetMs)
+        expectSpeech((8..17).toList())
+        assertEquals(levels, decoded)
+    }
+
+    @Test
+    fun separateBurstDropsMissingPacketPaddingBeforeSpeech() {
+        buffer.receive(frame(0, 8), 0)
+        for (seq in 2..10) buffer.receive(frame(seq, seq + 7), 0)
+        expectSpeech((8..17).toList())
+        assertEquals((8..17).toList(), decoded)
+    }
+
+    @Test
+    fun newestQuietPacketCannotDisplaceOlderSpeech() {
+        for (seq in 0..9) buffer.receive(frame(seq, seq + 8), 0)
+        buffer.receive(frame(10, 0), 0)
+        expectSpeech((8..17).toList())
+        assertEquals((8..17).toList() + 0, decoded)
+    }
+
+    @Test
+    fun onlySpeechDropsOldestAndAdvancesDecoderInOrder() {
+        for (seq in 0..10) buffer.receive(frame(seq, seq + 8), 0)
+        expectSpeech((9..18).toList())
+        assertEquals((8..18).toList(), decoded)
     }
 
     @Test
