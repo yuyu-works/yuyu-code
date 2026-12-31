@@ -62,6 +62,7 @@ import com.anzhiyu.yuyucode.android.theme.DarkYuyuColors
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
+import com.anzhiyu.yuyucode.android.ui.common.rememberImeVisibleState
 import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHaptics
 import com.anzhiyu.yuyucode.android.ui.terminal.TerminalHiddenImeField
 import com.anzhiyu.yuyucode.android.ui.terminal.TerminalImeInputController
@@ -109,6 +110,19 @@ private fun plainKeys(): List<PlainKey> = listOf(
     PlainKey("ArrowRight", KeyFace(YuyuStrings.t("Right arrow"), icon = YuyuIcon.ArrowRight), repeats = true),
 )
 
+/** An overlay can hide the IME and finish composition without the user dismissing the keyboard. */
+internal class DesktopIme(private val access: RemoteDesktopClipboardAccess) {
+    val field = TerminalImeInputController(acceptsEdits = { access.acceptsInput })
+    private var visibleWithFocus = false
+
+    fun dismissed(visible: Boolean): Boolean {
+        val focused = access.acceptsInput
+        val dismissed = focused && visibleWithFocus && !visible
+        visibleWithFocus = focused && visible
+        return dismissed
+    }
+}
+
 /**
  * Types on the computer through this device's keyboard. Its text goes straight over, and the keys it
  * lacks sit in a row right above it: modifiers, which a tap arms for one key and two taps lock, then
@@ -119,6 +133,7 @@ private fun plainKeys(): List<PlainKey> = listOf(
  */
 @Composable
 internal fun RemoteDesktopKeyboard(
+    access: RemoteDesktopClipboardAccess,
     bottom: Float,
     width: Float,
     height: Float,
@@ -126,13 +141,19 @@ internal fun RemoteDesktopKeyboard(
     insetRight: Float,
     mac: Boolean,
     modifiers: StickyModifierState,
+    beforeModifier: () -> StickyModifierState,
     onModifiersChange: (StickyModifierState) -> Unit,
     onKey: (String, List<RemoteDesktopModifier>) -> Unit,
     onText: (String) -> Unit,
+    onFocusChanged: (Boolean) -> Unit,
     onHide: () -> Unit,
 ) {
     val haptics = rememberYuyuHaptics()
-    val field = remember { TerminalImeInputController() }
+    val ime = remember(access) { DesktopIme(access) }
+    val field = ime.field
+    val active = access.acceptsInput
+    val visible by rememberImeVisibleState()
+    LaunchedEffect(active, visible) { if (ime.dismissed(visible)) onHide() }
     var timesEmptied by remember { mutableIntStateOf(0) }
     val focus = remember { FocusRequester() }
     val softKeyboard = LocalSoftwareKeyboardController.current
@@ -141,7 +162,7 @@ internal fun RemoteDesktopKeyboard(
     val currentOnText by rememberUpdatedState(onText)
     val currentOnKey by rememberUpdatedState(onKey)
     val view = LocalView.current
-    val typing = remember(window, context, view) {
+    val typing = remember(window, context, view, field) {
         RemoteDesktopTyping(
             collects = context::inputMethodCollectsLetters,
             offer = { keyCode, leftAlone -> window?.offerToInputMethod(keyCode, leftAlone) ?: leftAlone() },
@@ -156,7 +177,8 @@ internal fun RemoteDesktopKeyboard(
     }
     val lastTapMs = remember { mutableStateMapOf<RemoteDesktopModifier, Long>() }
 
-    LaunchedEffect(focus) {
+    LaunchedEffect(focus, active) {
+        if (!active) return@LaunchedEffect
         runCatching { focus.requestFocus() }
         softKeyboard?.show()
     }
@@ -171,6 +193,7 @@ internal fun RemoteDesktopKeyboard(
         modifier = Modifier.takeOfferedKeys(),
         suggestions = false,
         onComposingChange = { typing.letters = it },
+        onFocusChanged = onFocusChanged,
     )
 
     // A key that is held goes on with the modifiers it began with, though its first press uses them up.
@@ -227,7 +250,7 @@ internal fun RemoteDesktopKeyboard(
                 for ((modifier, face) in modifierKeys) {
                     ModifierKey(face, keyWidth, mode = modifiers.modeOf(modifier)) {
                         val now = SystemClock.uptimeMillis()
-                        val (next, locked) = modifiers.onTimedTap(modifier, now, lastTapMs[modifier])
+                        val (next, locked) = beforeModifier().onTimedTap(modifier, now, lastTapMs[modifier])
                         lastTapMs[modifier] = if (locked) 0L else now
                         haptics.toggle(next.isActive(modifier))
                         onModifiersChange(next)
@@ -398,11 +421,14 @@ private fun KeyCap(face: KeyFace, width: Float, active: Boolean, locked: Boolean
  * The computer's key for a press on an external keyboard, or null when it came from the keyboard on
  * screen or stays with this device.
  */
-internal fun externalKey(event: KeyEvent, mac: Boolean): RemoteKey? {
+internal fun externalKey(event: KeyEvent, mac: Boolean, modifierDown: () -> Unit = {}): RemoteKey? {
     val external = event.deviceId != KeyCharacterMap.VIRTUAL_KEYBOARD &&
         event.flags and KeyEvent.FLAG_SOFT_KEYBOARD == 0 &&
         event.source and InputDevice.SOURCE_KEYBOARD == InputDevice.SOURCE_KEYBOARD
     if (!external) return null
+    if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && KeyEvent.isModifierKey(event.keyCode)) {
+        modifierDown()
+    }
     val code = externalKeyCode(event.keyCode) ?: return null
     return RemoteKey(
         code = code,

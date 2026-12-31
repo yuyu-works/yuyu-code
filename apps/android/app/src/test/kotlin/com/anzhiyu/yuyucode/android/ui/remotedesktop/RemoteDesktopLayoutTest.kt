@@ -2,6 +2,11 @@ package com.anzhiyu.yuyucode.android.ui.remotedesktop
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent.MouseButton
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent.MouseMove
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouse
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseAction
 import com.anzhiyu.yuyucode.kit.model.TrackpadViewportState
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -280,6 +285,77 @@ class RemoteDesktopLayoutTest {
         // Half on the black bar beside the picture is not on the picture.
         val turned = remoteDesktopLayout(input(914f, 411f))
         assertEquals(all - RemoteDesktopControl.WHEEL, turned.floating(turned.picture))
+    }
+
+    @Test
+    fun tabletMousePansToTheToolbarOnlyDirectlyAboveIt() {
+        val window = RemoteDesktopLayoutInput(
+            1000f, 700f, Rect(0f, 0f, 1000f, 700f), insetBottom = 16f, tablet = true,
+        )
+        val layout = remoteDesktopLayout(window)
+        val area = layout.mouseArea(window, toolbarVisible = true, covered = 0f, video = window.picture)
+        val bar = layout.toolbar
+        val safe = window.height - window.insetBottom
+        for (x in listOf(bar.center.x, bar.left - 10f, bar.right + 10f)) {
+            val middle = x == bar.center.x
+            val mouse = RemoteDesktopMouse {}
+            var view = TrackpadViewportState(zoom = 2f)
+            fun aim(y: Float) {
+                view = mouse.handle(RemoteDesktopMouse.Kind.MOVE, 0, x, y, 0, view, area, true, true)
+                view = mouse.step(view, area, 0.016f)
+            }
+            assertEquals(!middle, area.contains(x, bar.top + 3f, view))
+            assertFalse(area.contains(x, safe + 1f, view))
+            aim(bar.top - 4f)
+            assertEquals(middle, view.panY > 0.5f)
+            if (!middle) {
+                aim(safe - 4f)
+                assertTrue(view.panY > 0.5f)
+            }
+        }
+    }
+
+    @Test
+    fun draggingFromAboveTheTabletToolbarToEitherEdgeStaysOnTheSameRow() {
+        val window = RemoteDesktopLayoutInput(
+            1000f, 700f, Rect(0f, 0f, 1000f, 700f), insetBottom = 16f, tablet = true,
+        )
+        val layout = remoteDesktopLayout(window)
+        val area = layout.mouseArea(window, toolbarVisible = true, covered = 0f, video = window.picture)
+        val bar = layout.toolbar
+        val sent = mutableListOf<RemoteDesktopInputEvent>()
+        val mouse = RemoteDesktopMouse { sent += it }
+        var view = TrackpadViewportState(zoom = 2f)
+        fun point(kind: RemoteDesktopMouse.Kind, keys: Int, x: Float, y: Float = bar.top - 4f) {
+            view = mouse.handle(kind, keys, x, y, 0, view, area, true, true)
+        }
+        point(RemoteDesktopMouse.Kind.BUTTON, 1, bar.center.x, bar.center.y)
+        point(RemoteDesktopMouse.Kind.BUTTON, 0, bar.center.x, bar.center.y)
+        assertTrue(sent.isEmpty())
+        point(RemoteDesktopMouse.Kind.MOVE, 0, bar.center.x)
+        repeat(120) { view = mouse.step(view, area, 0.016f) }
+        assertEquals(bar.top, view.desktopToViewportNormalized(0.5f, 1f).second * window.height, 0.001f)
+        val panY = view.panY
+        val row = view.cursorY.toDouble()
+        point(RemoteDesktopMouse.Kind.BUTTON, 1, bar.center.x)
+        for (edge in listOf(4f, window.width - 4f)) {
+            point(RemoteDesktopMouse.Kind.MOVE, 1, edge)
+            assertEquals(row, (sent.last() as MouseMove).y)
+            repeat(24) {
+                val before = view.panX
+                val count = sent.size
+                view = mouse.step(view, area, 0.016f)
+                assertTrue(if (edge < bar.left) view.panX < before else view.panX > before)
+                assertEquals(panY, view.panY)
+                assertEquals(count + 1, sent.size)
+                assertEquals(row, (sent.last() as MouseMove).y)
+            }
+        }
+        point(RemoteDesktopMouse.Kind.BUTTON, 0, window.width - 4f)
+        assertEquals(row, view.cursorY.toDouble())
+        assertEquals(listOf(RemoteDesktopMouseAction.DOWN, RemoteDesktopMouseAction.UP),
+            sent.filterIsInstance<MouseButton>().map { it.action })
+        assertEquals(row, sent.filterIsInstance<MouseMove>().last().y)
     }
 
     @Test

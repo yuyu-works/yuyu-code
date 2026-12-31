@@ -1,16 +1,9 @@
 package com.anzhiyu.yuyucode.android.ui.remotedesktop
 
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.channels.ReceiveChannel
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -30,17 +23,12 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
-import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.ui.live.ComputerWindowStream
 import com.anzhiyu.yuyucode.android.ui.live.WindowState
 import com.anzhiyu.yuyucode.android.ui.live.message
-import com.anzhiyu.yuyucode.kit.core.HostChannel
-import com.anzhiyu.yuyucode.kit.core.HostEvent
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
-import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryOpenParams
-import com.anzhiyu.yuyucode.kit.model.RemoteDesktopCodec
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopControllerInfo
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopDisplay
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopFrameKind
@@ -57,255 +45,11 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopViewerToHostControl
 import com.anzhiyu.yuyucode.kit.remote.ClientDataLane
 import com.anzhiyu.yuyucode.kit.remote.ConnectionState
 import com.anzhiyu.yuyucode.kit.remote.DataLaneAttempts
-import com.anzhiyu.yuyucode.kit.remote.HostReach
 import com.anzhiyu.yuyucode.kit.remote.RemoteChannel
-import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import com.anzhiyu.yuyucode.kit.remote.P2pFailureReason
-import java.util.ArrayDeque
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.atomic.AtomicInteger
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RemoteDesktopSessionControllerTest {
-
-    // ==================== Test Doubles ====================
-
-    private class InlineDecoderExecutor : DecoderExecutor {
-        private val queue = ArrayDeque<Runnable>()
-        private var running = false
-        private var quit = false
-
-        override val isCurrentThread: Boolean
-            get() = running
-
-        override fun post(task: Runnable): Boolean {
-            if (quit) return false
-            queue.addLast(task)
-            drain()
-            return true
-        }
-
-        override fun postAtFrontOfQueue(task: Runnable): Boolean {
-            if (quit) return false
-            queue.addFirst(task)
-            drain()
-            return true
-        }
-
-        override fun removeCallbacks(task: Runnable) {
-            queue.remove(task)
-        }
-
-        override fun quitSafely() {
-            quit = true
-            queue.clear()
-        }
-
-        private fun drain() {
-            if (running) return
-            running = true
-            try {
-                while (queue.isNotEmpty()) {
-                    queue.removeFirst().run()
-                }
-            } finally {
-                running = false
-            }
-        }
-    }
-
-    private class FakeBinarySession(
-        override val viewerId: String,
-        val openParams: RemoteDesktopBinaryOpenParams,
-    ) : RemoteDesktopBinarySessionHandle {
-        private val eventChannel = Channel<RemoteDesktopBinaryInbound>(Channel.UNLIMITED)
-        override val events: ReceiveChannel<RemoteDesktopBinaryInbound> get() = eventChannel
-
-        val sentMessages = CopyOnWriteArrayList<RemoteDesktopViewerToHostControl>()
-
-        @Volatile
-        private var closed: Boolean = false
-        override val isClosed: Boolean get() = closed
-        var deciding = false
-        override val canSwitchNode: Boolean get() = !closed && !deciding
-
-        override var pendingMode: RemoteDesktopMode? = null
-        override var closeReason: String? = null
-
-        fun emit(event: RemoteDesktopBinaryInbound) {
-            if (closed) return
-            when (val message = (event as? RemoteDesktopBinaryInbound.Control)?.message) {
-                is RemoteDesktopHostToViewerControl.ModeChanged -> pendingMode = message.mode
-                is RemoteDesktopHostToViewerControl.SessionClosed -> closeReason = message.reason
-                else -> if (event is RemoteDesktopBinaryInbound.Closed) closeReason = event.reason
-            }
-            eventChannel.trySend(event)
-            if (closeReason != null) close()
-        }
-
-        override val viewerToReplace: String get() = openParams.replaces ?: viewerId
-
-        override fun send(message: RemoteDesktopViewerToHostControl) {
-            if (!closed) {
-                sentMessages.add(message)
-            }
-        }
-
-        override fun close() {
-            if (!closed) {
-                closed = true
-                eventChannel.close()
-            }
-        }
-    }
-
-    private class FakeRemoteTransport(
-        var blockedRdRelay: Boolean = false,
-    ) : RemoteDesktopRemoteTransport {
-        override val connectionState = MutableStateFlow<ConnectionState>(ConnectionState.Online)
-        val reachFlow = MutableStateFlow<HostReach?>(null)
-        override val reachState: Flow<HostReach?> get() = reachFlow
-
-        override val sessions = MutableStateFlow<Int?>(null)
-        var readiness = RemoteChannel.DesktopReadiness.READY
-        override suspend fun readiness() = readiness
-        val openedSessions = CopyOnWriteArrayList<FakeBinarySession>()
-        val closeP2pCount = AtomicInteger(0)
-        private val nextSessionIndex = AtomicInteger(1)
-
-        override fun isOnBlockedRdRelay(): Boolean = blockedRdRelay
-
-        override fun closeP2pConnections() {
-            closeP2pCount.incrementAndGet()
-        }
-
-        override fun openBinarySession(params: RemoteDesktopBinaryOpenParams): RemoteDesktopBinarySessionHandle {
-            val idx = nextSessionIndex.getAndIncrement()
-            return FakeBinarySession(viewerId = "rd_test_$idx", openParams = params).also {
-                openedSessions.add(it)
-            }
-        }
-    }
-
-    private class FakeHostChannel : HostChannel {
-        private val _events = MutableSharedFlow<HostEvent>(replay = 0, extraBufferCapacity = 64)
-        override val events: Flow<HostEvent> = _events
-
-        private val callCounts = ConcurrentHashMap<String, AtomicInteger>()
-        private val handlers = ConcurrentHashMap<String, suspend (Int, JsonObject) -> JsonElement?>()
-        val pauseCalls = CopyOnWriteArrayList<Pair<String, Boolean>>()
-
-        fun handle(method: String, handler: suspend (Int, JsonObject) -> JsonElement?): FakeHostChannel {
-            handlers[method] = handler
-            return this
-        }
-
-        fun count(method: String): Int = callCounts[method]?.get() ?: 0
-
-        fun emit(payload: JsonObject) {
-            _events.tryEmit(HostEvent(name = "event", payload = payload))
-        }
-
-        override suspend fun request(method: String, params: JsonObject): JsonElement? {
-            val call = callCounts.computeIfAbsent(method) { AtomicInteger(0) }.incrementAndGet()
-            if (method == "remoteDesktop.pause") {
-                val vid = params["viewerId"]?.toString()?.trim('"') ?: ""
-                val paused = params["paused"]?.toString() == "true"
-                pauseCalls.add(vid to paused)
-                return buildJsonObject { put("paused", paused) }
-            }
-            handlers[method]?.let { return it(call, params) }
-            return when (method) {
-                "sessions.list", "projects.list", "agents.list", "agents.options", "tasks.list", "providers.list" ->
-                    buildJsonArray {}
-                "projects.noProject", "agentProviders.listAll", "sessions.show" -> buildJsonObject {}
-                "bots.list" -> buildJsonObject { put("bots", buildJsonArray {}) }
-                else -> JsonNull
-            }
-        }
-    }
-
-    private class ControllerHarness(
-        val host: HostModel,
-        val transport: FakeRemoteTransport?,
-        val channel: FakeHostChannel,
-        val controllerScope: CoroutineScope,
-        val controller: RemoteDesktopSessionController,
-    ) {
-        fun tearDown() {
-            controller.closeAndRelease()
-            controllerScope.cancel()
-            host.stop()
-        }
-    }
-
-    private fun TestScope.createHarness(
-        useBinaryTransport: Boolean = true,
-        blockedRdRelay: Boolean = false,
-        channel: FakeHostChannel = FakeHostChannel(),
-        mainExecutor: (() -> Unit) -> Unit = { it() },
-        confirm: suspend (String) -> Boolean = { false },
-    ): ControllerHarness {
-        val dispatcher = StandardTestDispatcher(testScheduler)
-        val host = HostModel(
-            knownHost = KnownHost(name = "Studio", publicKey = ByteArray(32) { 0x11 }),
-            channel = channel,
-            deviceCache = null,
-            dispatcher = dispatcher,
-        )
-        val transport = if (useBinaryTransport) FakeRemoteTransport(blockedRdRelay = blockedRdRelay) else null
-        val controllerScope = CoroutineScope(SupervisorJob() + dispatcher)
-        val controller = RemoteDesktopSessionController(
-            host = host,
-            scope = controllerScope,
-            onRemoteCursorUpdate = {},
-            onToast = {},
-            confirmRdRelay = confirm,
-            remoteTransport = transport,
-            mainExecutor = mainExecutor,
-            elapsedRealtimeMs = { testScheduler.currentTime },
-            elapsedRealtimeNanos = { testScheduler.currentTime * 1_000_000L },
-            decoderExecutor = InlineDecoderExecutor(),
-        )
-        return ControllerHarness(
-            host = host,
-            transport = transport,
-            channel = channel,
-            controllerScope = controllerScope,
-            controller = controller,
-        )
-    }
-
-    private fun sampleSessionReady(
-        viewerId: String = "rd_ready_1",
-        mode: RemoteDesktopMode = RemoteDesktopMode.CONTROL,
-        capabilities: List<String> = emptyList(),
-    ) =
-        RemoteDesktopHostToViewerControl.SessionReady(
-            viewerId = viewerId,
-            mode = mode,
-            displays = listOf(RemoteDesktopDisplay(id = 1, index = 0, name = "Main", width = 1920, height = 1080, primary = true)),
-            activeDisplayIndex = 0,
-            codec = RemoteDesktopCodec.H264,
-            hardware = true,
-            width = 1920,
-            height = 1080,
-            activeController = null,
-            agentOperator = null,
-            capabilities = capabilities,
-        )
-
-    private fun TestScope.bringToLive(
-        session: FakeBinarySession,
-        routeKind: RemoteDesktopRouteKind,
-        viewerId: String = session.viewerId,
-        ready: RemoteDesktopHostToViewerControl.SessionReady = sampleSessionReady(viewerId),
-    ) {
-        session.emit(RemoteDesktopBinaryInbound.Control(ready))
-        session.emit(RemoteDesktopBinaryInbound.PhaseChanged(RemoteDesktopBinaryInbound.Phase.LIVE, routeKind))
-        runCurrent()
-    }
 
     @Test
     fun `a pending node choice ends with the control connection or the live picture`() = runTest {
@@ -327,7 +71,7 @@ class RemoteDesktopSessionControllerTest {
                 runCurrent()
                 val viewer = transport.openedSessions.single()
                 bringToLive(viewer, RemoteDesktopRouteKind.RD_RELAY)
-                h.controller.pictureCame()
+                renderVideo(viewer)
                 var saved = false
                 var switched = false
                 h.controller.requestNodeSwitch(returning = false, confirm = { current, ask ->
@@ -516,7 +260,7 @@ class RemoteDesktopSessionControllerTest {
             repeat(3) {
                 val current = sessions.last()
                 bringToLive(current, RemoteDesktopRouteKind.DIRECT)
-                h.controller.pictureCame()
+                renderVideo(current)
                 current.emit(RemoteDesktopBinaryInbound.Closed(null, true, RemoteDesktopRouteKind.DIRECT))
                 runCurrent()
                 advanceTimeBy(10_000)
@@ -543,7 +287,7 @@ class RemoteDesktopSessionControllerTest {
             runCurrent()
             val sessions = requireNotNull(h.transport).openedSessions
             bringToLive(sessions.single(), RemoteDesktopRouteKind.DIRECT)
-            h.controller.pictureCame()
+            renderVideo(sessions.single())
             sessions.single().emit(RemoteDesktopBinaryInbound.Closed(null, true, RemoteDesktopRouteKind.DIRECT))
             runCurrent()
             assertEquals(2, sessions.size)
@@ -571,7 +315,7 @@ class RemoteDesktopSessionControllerTest {
             val sessions = requireNotNull(h.transport).openedSessions
             val first = sessions.single()
             bringToLive(first, RemoteDesktopRouteKind.DIRECT)
-            h.controller.pictureCame()
+            renderVideo(first)
             first.emit(RemoteDesktopBinaryInbound.Control(
                 RemoteDesktopHostToViewerControl.ModeChanged(first.viewerId, RemoteDesktopMode.VIEW, null),
             ))
@@ -670,7 +414,7 @@ class RemoteDesktopSessionControllerTest {
             runCurrent()
             val session = requireNotNull(h.transport).openedSessions.single()
             bringToLive(session, RemoteDesktopRouteKind.DIRECT, ready = session.privacyReady())
-            h.controller.pictureCame()
+            renderVideo(session)
             val off = state.value.privacy
             assertTrue(off.enabled && !off.selected)
             h.controller.togglePrivacy()
@@ -718,7 +462,7 @@ class RemoteDesktopSessionControllerTest {
             val sessions = requireNotNull(h.transport).openedSessions
             val first = sessions.single()
             bringToLive(first, RemoteDesktopRouteKind.DIRECT, ready = first.privacyReady())
-            h.controller.pictureCame()
+            renderVideo(first)
             h.controller.togglePrivacy()
             advanceTimeBy(1_000)
             assertTrue(state.value.privacy.selected && !state.value.privacy.enabled)
@@ -741,7 +485,7 @@ class RemoteDesktopSessionControllerTest {
                 RemoteDesktopBinaryInbound.PhaseChanged(RemoteDesktopBinaryInbound.Phase.LIVE, RemoteDesktopRouteKind.P2P),
             )
             runCurrent()
-            h.controller.pictureCame()
+            renderVideo(second)
             assertEquals(RemoteDesktopRouteKind.P2P, state.value.routeKind)
             assertFalse(state.value.reconnecting)
             assertTrue(state.value.privacy.warns)
@@ -799,7 +543,7 @@ class RemoteDesktopSessionControllerTest {
     @Test
     fun `the display in the picture is the one the computer or this device last chose`() = runTest {
         fun display(index: Int, width: Int) =
-            RemoteDesktopDisplay(id = index + 7, index = index, name = "", width = width, height = 1080, scaleFactor = 2.0)
+            RemoteDesktopDisplay(id = index + 7L, index = index, name = "", width = width, height = 1080, scaleFactor = 2.0)
         val h = createHarness()
         fun shown() = h.controller.uiState.value.activeDisplay?.width
         try {
@@ -874,6 +618,7 @@ class RemoteDesktopSessionControllerTest {
             fun inputs() = session.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.Input>().map { it.event }
 
             bringToLive(session, RemoteDesktopRouteKind.DIRECT, ready = ready(RemoteDesktopMode.VIEW))
+            renderVideo(session)
             sendAll()
             assertEquals(emptyList<RemoteDesktopInputEvent>(), inputs())
 
@@ -1249,7 +994,7 @@ class RemoteDesktopSessionControllerTest {
                 val sessions = requireNotNull(h.transport).openedSessions
                 val first = sessions.single()
                 bringToLive(first, route, ready = sampleSessionReady(first.viewerId, RemoteDesktopMode.VIEW))
-                h.controller.pictureCame()
+                renderVideo(first)
                 first.emit(RemoteDesktopBinaryInbound.Closed(null, true, route))
                 runCurrent()
                 assertEquals(2, sessions.size)
@@ -1274,7 +1019,7 @@ class RemoteDesktopSessionControllerTest {
                 }
                 bringToLive(sessions.last(), route)
                 assertTrue(h.controller.uiState.value.reconnecting)
-                h.controller.pictureCame()
+                renderVideo(sessions.last())
                 assertFalse(h.controller.uiState.value.reconnecting)
                 assertEquals(RemoteDesktopSessionUiState.Phase.Live, h.controller.uiState.value.phase)
             } finally {
@@ -1292,7 +1037,7 @@ class RemoteDesktopSessionControllerTest {
             val sessions = requireNotNull(h.transport).openedSessions
             val first = sessions.single()
             bringToLive(first, RemoteDesktopRouteKind.RD_RELAY)
-            h.controller.pictureCame()
+            renderVideo(first)
             first.emit(RemoteDesktopBinaryInbound.Asking)
             runCurrent()
             assertTrue(h.controller.uiState.value.reconnecting)
@@ -1380,7 +1125,7 @@ class RemoteDesktopSessionControllerTest {
                 val session = sessions.single()
                 if (live) {
                     bringToLive(session, RemoteDesktopRouteKind.P2P)
-                    h.controller.pictureCame()
+                    renderVideo(session)
                 }
                 session.emit(RemoteDesktopBinaryInbound.Control(
                     RemoteDesktopHostToViewerControl.SessionClosed(session.viewerId, "rd_owner_disconnected"),
@@ -1408,7 +1153,7 @@ class RemoteDesktopSessionControllerTest {
             runCurrent()
             bringToLive(h.transport!!.openedSessions[0], RemoteDesktopRouteKind.P2P)
 
-            h.controller.pictureCame()
+            renderVideo(h.transport.openedSessions[0])
             h.transport.openedSessions[0].emit(
                 RemoteDesktopBinaryInbound.Closed(
                     reason = null,
@@ -1447,6 +1192,51 @@ class RemoteDesktopSessionControllerTest {
     }
 
     @Test
+    fun onlineGenerationWakesOnlyAnInterruptedViewerEvenAfterFiveMinutes() = runTest {
+        for (seconds in listOf(59L, 61L, 120L, 301L)) for (mainFirst in listOf(true, false)) {
+            val h = createHarness()
+            try {
+                val transport = requireNotNull(h.transport)
+                val sessions = transport.openedSessions
+                transport.sessions.value = 1
+                h.controller.start()
+                runCurrent()
+                val first = sessions.single()
+                bringToLive(first, RemoteDesktopRouteKind.DIRECT)
+                renderVideo(first)
+                transport.sessions.value = 2 // A resumed main connection can skip the offline event.
+                runCurrent()
+                assertEquals(1, sessions.size)
+                transport.readiness = RemoteChannel.DesktopReadiness.WAITING
+                if (mainFirst) transport.sessions.value = null
+                runCurrent()
+                first.emit(RemoteDesktopBinaryInbound.Closed(null, true, RemoteDesktopRouteKind.DIRECT))
+                runCurrent()
+                if (!mainFirst) transport.sessions.value = null
+                advanceTimeBy(seconds * 1_000)
+                assertEquals(1, sessions.size)
+                transport.readiness = RemoteChannel.DesktopReadiness.READY
+                transport.sessions.value = 3
+                runCurrent()
+                assertEquals(2, sessions.size)
+                transport.sessions.value = 4
+                runCurrent()
+                bringToLive(sessions[1], RemoteDesktopRouteKind.DIRECT)
+                renderVideo(sessions[1])
+                advanceTimeBy(2_000)
+                assertEquals(2, sessions.size)
+                assertTrue(h.controller.uiState.value.hasCurrentPicture)
+                h.controller.closeAndRelease()
+                transport.sessions.value = 5
+                advanceTimeBy(10_001)
+                assertEquals(2, sessions.size)
+            } finally {
+                h.tearDown()
+            }
+        }
+    }
+
+    @Test
     fun `a cut before the first picture waits for the session and retries only once when it returns`() = runTest {
         val h = createHarness(blockedRdRelay = true)
         try {
@@ -1464,7 +1254,7 @@ class RemoteDesktopSessionControllerTest {
             runCurrent()
             assertEquals(2, transport.openedSessions.size)
             bringToLive(transport.openedSessions.last(), RemoteDesktopRouteKind.DIRECT)
-            h.controller.pictureCame()
+            renderVideo(transport.openedSessions.last())
             advanceTimeBy(5_000)
             assertEquals(2, transport.openedSessions.size)
             assertEquals(RemoteDesktopSessionUiState.Phase.Live, h.controller.uiState.value.phase)
@@ -1558,56 +1348,6 @@ class RemoteDesktopSessionControllerTest {
 
     // ==================== Host Notices ====================
 
-    private fun TestScope.notify(h: ControllerHarness, code: String, message: String = "") {
-        h.transport!!.openedSessions[0].emit(
-            RemoteDesktopBinaryInbound.Control(RemoteDesktopHostToViewerControl.Notice(code = code, message = message)),
-        )
-        runCurrent()
-    }
-
-    @Test
-    fun `a lock covers the picture through late render and unlock until a fresh picture arrives`() = runTest {
-        val pending = ArrayDeque<() -> Unit>()
-        var defer = false
-        val h = createHarness(mainExecutor = { if (defer) pending.addLast(it) else it() })
-        try {
-            h.controller.start()
-            runCurrent()
-            val session = h.transport!!.openedSessions.single()
-            bringToLive(session, RemoteDesktopRouteKind.DIRECT)
-            h.controller.pictureCame()
-            assertTrue(h.controller.uiState.value.hasRenderedVideo)
-
-            defer = true
-            h.controller.pictureCame()
-            notify(h, "screen_locked")
-            assertFalse(h.controller.uiState.value.hasRenderedVideo)
-            assertFalse(h.controller.uiState.value.noticeMessage.isNullOrBlank())
-            assertTrue(RemoteDesktopViewerToHostControl.VideoRequestKeyframe in session.sentMessages)
-            pending.removeFirst().invoke()
-            assertFalse(h.controller.uiState.value.hasRenderedVideo)
-
-            session.sentMessages.clear()
-            advanceTimeBy(1_501L)
-            runCurrent()
-            assertTrue(RemoteDesktopViewerToHostControl.VideoRequestKeyframe in session.sentMessages)
-            assertFalse(h.controller.uiState.value.hasRenderedVideo)
-            h.controller.pictureCame()
-            pending.removeFirst().invoke()
-            assertTrue(h.controller.uiState.value.hasRenderedVideo)
-            assertEquals("screen_locked", h.controller.uiState.value.noticeCode)
-
-            notify(h, "screen_locked")
-            notify(h, "screen_unlocked")
-            assertFalse(h.controller.uiState.value.hasRenderedVideo)
-            h.controller.pictureCame()
-            pending.removeFirst().invoke()
-            assertTrue(h.controller.uiState.value.hasRenderedVideo)
-        } finally {
-            h.tearDown()
-        }
-    }
-
     @Test
     fun `an unknown notice shows none of the sent text and leaves by itself`() = runTest {
         val h = createHarness()
@@ -1641,16 +1381,17 @@ class RemoteDesktopSessionControllerTest {
             runCurrent()
             bringToLive(h.transport!!.openedSessions[0], RemoteDesktopRouteKind.DIRECT)
 
-            // A known one takes its place and stays until it is ended.
+            // A known one takes its place and outlives the 10 s unknown-notice timer until ended.
             notify(h, "from_a_newer_host", "Sent by the program.")
             notify(h, "display_waiting", "Sent by the program.")
-            advanceTimeBy(30_000L)
+            advanceTimeBy(11_000L)
             runCurrent()
             assertEquals("display_waiting", h.controller.uiState.value.noticeCode)
             notify(h, "from_a_newer_host", "Sent by the program.")
             assertEquals("display_waiting", h.controller.uiState.value.noticeCode)
             notify(h, "display_ready")
             assertNull(h.controller.uiState.value.noticeCode)
+            renderVideo(h.transport.openedSessions[0])
 
             // Closed by hand and sent again, it has its whole time.
             notify(h, "from_a_newer_host", "Sent by the program.")
@@ -1666,6 +1407,126 @@ class RemoteDesktopSessionControllerTest {
     }
 
     @Test
+    fun aLockWaitsForResumeAndAFreshPictureFromTheCurrentViewer() = runTest {
+        val h = createHarness()
+        val c = h.controller
+        val page = RemoteDesktopFocusTest.Page(c)
+        try {
+            page.resume()
+            runCurrent()
+            val sessions = requireNotNull(h.transport).openedSessions
+            repeat(2) { attempt ->
+                val stream = sessions.last()
+                bringToLive(stream, RemoteDesktopRouteKind.DIRECT)
+                renderVideo(stream)
+                assertTrue(c.uiState.value.canControl)
+                page.pause()
+                val cutoff = if (attempt == 0) 200L else 3L
+                stream.emit(RemoteDesktopBinaryInbound.Control(
+                    RemoteDesktopHostToViewerControl.Notice("screen_locked", "", cutoff)))
+                runCurrent()
+                assertFalse(c.uiState.value.canControl)
+                advanceTimeBy(2_000)
+                fun requests() = stream.sentMessages.count { it === RemoteDesktopViewerToHostControl.VideoRequestKeyframe }
+                assertEquals(0, requests())
+                page.resume()
+                runCurrent()
+                assertEquals(1, requests())
+                sendVideoPacket(stream, RemoteDesktopFrameKind.CONFIG, cutoff.toUInt() + 1u)
+                sendVideoPacket(stream, RemoteDesktopFrameKind.KEY, cutoff.toUInt() + 2u)
+                assertTrue(c.uiState.value.canControl)
+                if (attempt == 0) {
+                    c.reconnect()
+                    runCurrent()
+                    assertEquals(2, sessions.size)
+                }
+            }
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    @Test
+    fun legacyLockKeepsTheUnsignedCaptureBoundaryThroughUnlock() = runTest {
+        val receipts = mutableListOf<String>()
+        val channel = FakeHostChannel()
+            .handle("remoteDesktop.open") { _, _ -> legacyOpen("rpc") }
+            .handle("remoteDesktop.ack") { _, params -> receipts.add(params["seq"].toString()); JsonNull }
+        val h = createHarness(useBinaryTransport = false, channel = channel)
+        try {
+            val c = h.controller
+            c.start()
+            runCurrent()
+            legacyPacket(channel, RemoteDesktopFrameKind.CONFIG, 1, 0)
+            legacyPacket(channel, RemoteDesktopFrameKind.KEY, 2, 0)
+            assertTrue(c.uiState.value.canControl)
+            for (code in listOf("screen_locked", "screen_unlocked")) {
+                channel.emit(buildJsonObject {
+                    put("type", "remoteDesktop.notice")
+                    put("viewerId", "rpc")
+                    put("code", code)
+                    if (code == "screen_locked") put("afterSeq", 2147483648L)
+                })
+                runCurrent()
+            }
+            legacyPacket(channel, RemoteDesktopFrameKind.CONFIG, Int.MAX_VALUE, 0)
+            legacyPacket(channel, RemoteDesktopFrameKind.KEY, Int.MIN_VALUE, 0)
+            assertFalse(c.uiState.value.canControl)
+            assertTrue("2147483648" in receipts)
+            legacyPacket(channel, RemoteDesktopFrameKind.CONFIG, Int.MIN_VALUE + 1, 0)
+            legacyPacket(channel, RemoteDesktopFrameKind.KEY, Int.MIN_VALUE + 2, 0)
+            assertTrue(c.uiState.value.canControl)
+            assertNull(c.uiState.value.noticeCode)
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    @Test
+    fun aLockCoversLateDrawsAndUnlockStillNeedsAFreshPicture() = runTest {
+        val pending = ArrayDeque<() -> Unit>()
+        var defer = false
+        val h = createHarness(mainExecutor = { if (defer) pending.addLast(it) else it() })
+        try {
+            val c = h.controller
+            c.start()
+            runCurrent()
+            val session = requireNotNull(h.transport).openedSessions.single()
+            bringToLive(session, RemoteDesktopRouteKind.DIRECT)
+            renderVideo(session)
+            assertTrue(c.uiState.value.canControl)
+            defer = true
+            sendVideoPacket(session, RemoteDesktopFrameKind.DELTA, 3u)
+            notify(h, "screen_locked")
+            assertFalse(c.uiState.value.hasRenderedVideo)
+            assertFalse(c.uiState.value.noticeMessage.isNullOrBlank())
+            fun requests() = session.sentMessages.count { it === RemoteDesktopViewerToHostControl.VideoRequestKeyframe }
+            assertEquals(1, requests())
+            assertTrue(pending.isNotEmpty())
+            while (pending.isNotEmpty()) pending.removeFirst().invoke()
+            assertFalse(c.uiState.value.canControl)
+            advanceTimeBy(1_501)
+            assertEquals(2, requests())
+            defer = false
+            sendVideoPacket(session, RemoteDesktopFrameKind.DELTA, 4u)
+            assertFalse(c.uiState.value.hasRenderedVideo)
+            sendVideoPacket(session, RemoteDesktopFrameKind.KEY, 5u)
+            assertTrue(c.uiState.value.canControl)
+            assertNull(c.uiState.value.noticeCode)
+            assertTrue(c.uiState.value.hostWait.locked)
+            notify(h, "screen_locked")
+            assertFalse(c.uiState.value.canControl)
+            notify(h, "screen_unlocked")
+            assertFalse(c.uiState.value.hasRenderedVideo)
+            sendVideoPacket(session, RemoteDesktopFrameKind.KEY, 6u)
+            assertTrue(c.uiState.value.canControl)
+            assertFalse(c.uiState.value.hostWait.locked)
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    @Test
     fun `a picture takes away the wait for it and nothing else`() {
         val live = RemoteDesktopSessionUiState(hasRenderedVideo = true)
         // The computer says no end of the wait, and the picture was there before it.
@@ -1673,7 +1534,7 @@ class RemoteDesktopSessionControllerTest {
         assertNull(shown.noticeCode)
         assertNull(shown.noticeMessage)
         val locked = live.copy(noticeCode = "screen_locked", noticeMessage = "Locked")
-        assertEquals(locked, locked.withPicture())
+        assertEquals(live, locked.withPicture())
         // A computer that sends no notices: a picture changes nothing.
         assertEquals(live, live.withPicture())
         assertEquals(live, RemoteDesktopSessionUiState().withPicture())
@@ -1696,17 +1557,6 @@ class RemoteDesktopSessionControllerTest {
     }
 
     // ==================== Legacy RPC Lifecycle Parity ====================
-
-    private fun legacyOpen(id: String) = buildJsonObject {
-        put("viewerId", id)
-        put("mode", "control")
-        put("displays", buildJsonArray {})
-        put("activeDisplayIndex", 0)
-        put("codec", "h264")
-        put("hardwareEncoder", true)
-        put("width", 1920)
-        put("height", 1080)
-    }
 
     @Test
     fun `closing before the channel is online skips legacy open and closing after send releases it once`() = runTest {
@@ -1946,6 +1796,54 @@ class RemoteDesktopSessionControllerTest {
             assertEquals(2, h.transport.openedSessions.size)
             assertTrue(h.transport.openedSessions.last().openParams.bypassP2pBackoff)
         } finally {
+            h.tearDown()
+        }
+    }
+
+    @Test
+    fun `connection summary omits latency instead of substituting decode time when round trip is unmeasured`() = runTest {
+        val previousLocale = YuyuStrings.currentLocale
+        val h = createHarness()
+        try {
+            YuyuStrings.currentLocale = "en"
+            h.controller.start()
+            runCurrent()
+            val session = requireNotNull(h.transport).openedSessions.single()
+            bringToLive(session, RemoteDesktopRouteKind.DIRECT)
+            val ping = session.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.SessionPing>().single()
+
+            // Host reports decode time and frame rate without a round-trip measurement.
+            session.emit(
+                RemoteDesktopBinaryInbound.Control(
+                    RemoteDesktopHostToViewerControl.SessionStats(
+                        RemoteDesktopSessionStats(fps = 60.0, decodeMs = 6.0),
+                    ),
+                ),
+            )
+            runCurrent()
+            assertNull(h.controller.uiState.value.displayRttMs)
+            assertEquals(6.0, h.controller.uiState.value.displayDecodeMs)
+            assertEquals("Direct · 60 fps", connectionSummary(h.controller.uiState.value))
+
+            // Local decodeMs alone also must not appear as connection latency.
+            assertEquals(
+                "Direct · 60 fps",
+                connectionSummary(h.controller.uiState.value.copy(decodeMs = 6.0, sessionStats = null, localFps = 60.0)),
+            )
+
+            // Once a real round-trip reply arrives, connectionSummary shows the measured RTT.
+            advanceTimeBy(42L)
+            session.emit(
+                RemoteDesktopBinaryInbound.Control(
+                    RemoteDesktopHostToViewerControl.SessionPong(ping.id, sentAtMs = 0L, hostTimeMs = 0L),
+                ),
+            )
+            runCurrent()
+            assertEquals(42.0, h.controller.uiState.value.displayRttMs)
+            assertEquals(6.0, h.controller.uiState.value.displayDecodeMs)
+            assertEquals("Direct · 42 ms · 60 fps", connectionSummary(h.controller.uiState.value))
+        } finally {
+            YuyuStrings.currentLocale = previousLocale
             h.tearDown()
         }
     }
