@@ -20,6 +20,9 @@ import com.anzhiyu.yuyucode.kit.remote.ClosingReason
 import com.anzhiyu.yuyucode.kit.remote.ConnectionState
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopDisplay
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopOpenResult
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopQuality
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopRouteKind
 import com.anzhiyu.yuyucode.kit.model.TrackpadViewportArea
@@ -227,6 +230,40 @@ class RemoteDesktopReturnTest {
                 back.show()
                 back.layout()
                 assertEquals(zoom, back.viewport.value)
+            }
+        }
+    }
+
+    @Test
+    fun displayIdentitySurvivesUnsignedMacIdsAcrossBothOpenFormatsAndRenumbering() {
+        for (binary in listOf(true, false)) for (id in listOf(0L, 2147483647L, 2147483648L, 4294967295L, null)) {
+            fun parse(index: Int, duplicate: Boolean): List<RemoteDesktopDisplay> {
+                val identity = id?.let { """"id":$it,""" }.orEmpty()
+                val extra = if (duplicate) """, {${identity}"index":4}""" else ""
+                val json = Json.parseToJsonElement("""
+                    {"type":"session.ready","viewerId":"test","displays":[
+                    {"id":10,"index":1,"primary":true},{${identity}"index":$index}$extra]}
+                """).jsonObject
+                return if (binary) (RemoteDesktopHostToViewerControl.fromJson(json) as
+                    RemoteDesktopHostToViewerControl.SessionReady).displays
+                else requireNotNull(RemoteDesktopOpenResult.fromJson(json)).displays
+            }
+            for (index in 2..3) for (duplicate in listOf(false, true)) {
+                val first = enter()
+                val screen = parse(index, false)[1]
+                assertEquals(id ?: -1L, screen.id)
+                first.show(screen)
+                first.layout()
+                first.viewport.value = zoom
+                first.leave(RemoteDesktopQuality.AUTO)
+                val next = enter()
+                val displays = parse(5 - index, duplicate)
+                val (target, _) = next.resolve(displays, 1, true)
+                val same = id != null && !duplicate
+                assertEquals(if (same) 5 - index else 1, target)
+                next.displayed(RemoteDesktopSessionUiState(displays = displays, activeDisplayIndex = target))
+                next.layout()
+                assertEquals(if (same) zoom else TrackpadViewportState(), next.viewport.value)
             }
         }
     }

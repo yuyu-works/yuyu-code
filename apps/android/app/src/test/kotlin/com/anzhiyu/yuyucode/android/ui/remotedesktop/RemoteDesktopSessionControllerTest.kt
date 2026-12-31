@@ -543,7 +543,7 @@ class RemoteDesktopSessionControllerTest {
     @Test
     fun `the display in the picture is the one the computer or this device last chose`() = runTest {
         fun display(index: Int, width: Int) =
-            RemoteDesktopDisplay(id = index + 7, index = index, name = "", width = width, height = 1080, scaleFactor = 2.0)
+            RemoteDesktopDisplay(id = index + 7L, index = index, name = "", width = width, height = 1080, scaleFactor = 2.0)
         val h = createHarness()
         fun shown() = h.controller.uiState.value.activeDisplay?.width
         try {

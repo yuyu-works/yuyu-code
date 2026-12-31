@@ -181,7 +181,7 @@ data class RemoteDesktopPermissions(
 
 /** Metadata describing one physical or virtual display on the host computer. */
 data class RemoteDesktopDisplay(
-    val id: Int,
+    val id: Long,
     val index: Int,
     val name: String,
     val width: Int,
@@ -191,7 +191,7 @@ data class RemoteDesktopDisplay(
 ) {
     companion object {
         fun fromJson(obj: JsonObject): RemoteDesktopDisplay = RemoteDesktopDisplay(
-            id = obj.int("id") ?: -1,
+            id = obj.long("id") ?: -1L,
             index = obj.int("index") ?: -1,
             name = obj.str("name") ?: "",
             width = obj.int("width") ?: 0,

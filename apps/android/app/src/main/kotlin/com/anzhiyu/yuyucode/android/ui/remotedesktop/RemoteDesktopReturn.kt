@@ -10,7 +10,7 @@ import com.anzhiyu.yuyucode.kit.model.TrackpadViewportState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 
-private fun List<RemoteDesktopDisplay>.matching(id: Int?) = singleOrNull { it.id >= 0 && it.id == id }
+private fun List<RemoteDesktopDisplay>.matching(id: Long?) = singleOrNull { it.id >= 0 && it.id == id }
 
 internal val accountChanged = RemoteDesktopSessionUiState.Phase.Closed("account_changed")
 internal data class DesktopOwner(val account: String?, val pairing: Any, val host: String)
@@ -25,7 +25,7 @@ internal class RemoteDesktopReturn(
     private val now: () -> Long = SystemClock::elapsedRealtime,
 ) {
     val sameAccount get() = owner?.account == currentAccount()
-    data class Screen(val id: Int, val index: Int)
+    data class Screen(val id: Long, val index: Int)
     private val page = if (owner == null) 0L else ++visit
     private val saved = last?.takeIf { it.owner == owner && now() - it.left in 0L until 300_000L }
         .also { if (owner != null) last = it }
@@ -67,7 +67,7 @@ internal class RemoteDesktopReturn(
     }
 
     fun displayed(state: RemoteDesktopSessionUiState) {
-        val next = state.activeDisplay?.let { Screen(state.displays.matching(it.id)?.id ?: -1, it.index) }
+        val next = state.activeDisplay?.let { Screen(state.displays.matching(it.id)?.id ?: -1L, it.index) }
         follow = manual != null || next == null || next.id < 0 || next.id != shown?.id
         if (follow) fit() else pending = pending ?: viewport.value
         manual = null

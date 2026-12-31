@@ -604,7 +604,7 @@ class RemoteDesktopClipEntryTest {
                 assertTrue(controller.screenInput.finishPictureTap == null)
                 assertTrue(taps?.last == null)
                 change(JsonArray(listOf(jsonObj("index" to 0, "id" to 42, "width" to 1920, "height" to 1080))))
-                until { controller.uiState.value.activeDisplay?.id == 42 && !controller.uiState.value.hostWait.active }
+                until { controller.uiState.value.activeDisplay?.id == 42L && !controller.uiState.value.hostWait.active }
                 for (kind in listOf(RemoteDesktopFrameKind.CONFIG, RemoteDesktopFrameKind.KEY)) {
                     val payload = if (kind == RemoteDesktopFrameKind.CONFIG) buildValidAvcC() else buildAvccAccessUnit(64)
                     seq++

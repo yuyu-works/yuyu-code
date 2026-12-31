@@ -395,7 +395,7 @@ class RemoteDesktopPictureTest {
                 controller.start()
                 ready()
                 frame(2)
-                assertEquals(20, controller.place.shown?.id)
+                assertEquals(20L, controller.place.shown?.id)
                 val zoom = TrackpadViewportState(zoom = 3f, panX = 0.65f, panY = 0.72f)
                 controller.place.viewport.value = zoom
                 controller.selectDisplay(1)
@@ -412,7 +412,7 @@ class RemoteDesktopPictureTest {
                 assertEquals(listOf(expected), selected)
                 frame(0)
                 assertFalse(controller.uiState.value.canControl)
-                assertEquals(20, controller.place.shown?.id)
+                assertEquals(20L, controller.place.shown?.id)
                 frame(expected)
                 assertTrue(controller.uiState.value.canControl)
                 controller.place.layout(DesktopKeyboardPlacement(0f, false, false), TrackpadViewportArea(), true)
@@ -444,7 +444,7 @@ class RemoteDesktopPictureTest {
             runCurrent()
             displayList(null, channel, 0, 0)
             show()
-            assertEquals(0, controller.place.shown?.id)
+            assertEquals(0L, controller.place.shown?.id)
             controller.reconnect()
             runCurrent()
             show()
@@ -458,7 +458,7 @@ class RemoteDesktopPictureTest {
             show()
             assertTrue(controller.uiState.value.canControl)
             assertNull(controller.place.shown)
-            assertEquals(-1, RemoteDesktopDisplay.fromJson(buildJsonObject { put("index", 0) }).id)
+            assertEquals(-1L, RemoteDesktopDisplay.fromJson(buildJsonObject { put("index", 0) }).id)
         } finally {
             h.tearDown()
         }
@@ -502,7 +502,7 @@ class RemoteDesktopPictureTest {
             renderVideo(second, display = 3)
             assertFalse(controller.uiState.value.canControl)
             renderVideo(second, display = 1)
-            assertEquals(10, controller.place.shown?.id)
+            assertEquals(10L, controller.place.shown?.id)
             assertEquals(listOf(3, 1), second.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.SessionSelectDisplay>()
                 .map { it.displayIndex })
         } finally {
@@ -515,7 +515,7 @@ class RemoteDesktopPictureTest {
     ) {
         if (session != null) {
             val displays = if (id == null) emptyList() else listOf(
-                sampleSessionReady().displays.single().copy(index = index, id = id),
+                sampleSessionReady().displays.single().copy(index = index, id = id.toLong()),
             )
             val update = if (ready) {
                 sampleSessionReady(session.viewerId).copy(displays = displays, activeDisplayIndex = index)
