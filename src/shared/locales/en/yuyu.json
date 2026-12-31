@@ -1,4 +1,8 @@
 {
+  "usagePage": {
+    "cacheRate": "Cache rate",
+    "cacheSummary": "Cache rate <b>{{share}}</b>"
+  },
   "macControl": "Click and type in apps. In that Mac’s System Settings: {{names}}.",
   "overview": {
     "detail": {

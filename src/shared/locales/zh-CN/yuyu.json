@@ -1,4 +1,8 @@
 {
+  "usagePage": {
+    "cacheRate": "缓存率",
+    "cacheSummary": "缓存率 <b>{{share}}</b>"
+  },
   "macControl": "在应用中点击与输入。那台 Mac 的系统设置里的名称：{{names}}。",
   "overview": {
     "detail": {

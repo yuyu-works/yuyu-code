@@ -72,6 +72,7 @@ const CSV_HEADERS = [
   'currency',
   'estimated_cost',
   'cache_saved',
+  'cache_rate_percent',
 ] as const
 
 const FORMULA_PREFIX = /^[=+\-@\t\r]/
@@ -262,6 +263,7 @@ export function formatUsageCsv(input: UsageExportInput): string {
   ) => {
     for (const row of rows) {
       const dollars = row.currency === DOLLARS
+      const rate = fromCache(row).share
       lines.push(
         [
           csvTextCell(section),
@@ -283,6 +285,7 @@ export function formatUsageCsv(input: UsageExportInput): string {
           csvTextCell(row.cost === null ? '' : row.currency),
           csvNumberCell(row.cost, 6),
           csvNumberCell(row.cacheSaved, 6),
+          csvNumberCell(rate === null ? null : rate * 100, 2),
         ].join(','),
       )
     }
@@ -381,7 +384,8 @@ export function formatUsageJson(input: UsageExportInput): string {
 
   const [rangeFrom, rangeTo] = rangeEnds(page)
   const { range } = page.filters
-  const cacheOfTotal = fromCache(data.facts.parts).share
+  const rate = data.facts.cacheShare
+  const cacheRate = rate === null ? null : roundNumber(rate, 4)
 
   const payload = {
     schemaVersion: 1,
@@ -414,8 +418,9 @@ export function formatUsageJson(input: UsageExportInput): string {
     totals: {
       tokens: data.facts.tokens,
       ...formatParts(data.facts.parts, data.lines),
-      cacheShare: data.facts.cacheShare === null ? null : roundNumber(data.facts.cacheShare, 4),
-      cacheShareOfTotal: cacheOfTotal === null ? null : roundNumber(cacheOfTotal, 4),
+      cacheShare: cacheRate,
+      // Keep the original field available to readers of version 1.
+      cacheShareOfTotal: cacheRate,
       activeDays: data.facts.activeDays,
       days: data.facts.days,
     },

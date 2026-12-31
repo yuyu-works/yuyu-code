@@ -384,7 +384,6 @@ export function figures(
     if (value > 0 && (!peak || value > peak.total)) peak = { day: day.day, total: value }
   }
   const activeDays = activeDates.size
-  const inputSide = parts.input + parts.cacheRead + parts.cacheWrite
   return {
     total,
     tokens,
@@ -395,7 +394,7 @@ export function figures(
     activePeriods,
     average: activeDays > 0 ? total / activeDays : null,
     peak,
-    cacheShare: inputSide > 0 ? parts.cacheRead / inputSide : null,
+    cacheShare: fromCache(parts).share,
     priced,
   }
 }
@@ -422,17 +421,17 @@ export function tokenParts(
 export interface FromCache {
   /** Tokens read from the prompt cache. */
   read: number
-  /** Every other token. */
+  /** Other input tokens, including cache writes. */
   other: number
-  /** The cache reads' share of all tokens; null without tokens. */
+  /** The cache reads' share of all input tokens; null without input. */
   share: number | null
-  /** How many of every 100 tokens came from the cache; null without tokens. */
+  /** How many of every 100 input tokens came from the cache; null without tokens. */
   perHundred: number | null
 }
 
-/** How much of the tokens the prompt cache served. */
+/** How much of the input the prompt cache served. */
 export function fromCache(parts: Pick<TokenParts, TokenPart>): FromCache {
-  const total = TOKEN_PARTS.reduce((sum, part) => sum + parts[part], 0)
+  const total = parts.input + parts.cacheRead + parts.cacheWrite
   if (total <= 0) return { read: 0, other: 0, share: null, perHundred: null }
   const share = parts.cacheRead / total
   // Never 0 while some tokens came from the cache, nor 100 while some did not.

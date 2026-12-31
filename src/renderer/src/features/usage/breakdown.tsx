@@ -117,6 +117,7 @@ export function BreakdownCard({
   className?: string
 }) {
   const { t } = useTranslation('usage')
+  const { t: pageText } = useTranslation('yuyu')
   const tokenUnit = useTokenUnit()
   const color = useAgentColor()
   const groupings: Grouping[] =
@@ -364,8 +365,8 @@ export function BreakdownCard({
                 {grouping === 'type' ? (
                   cache.share !== null && (
                     <Trans
-                      t={t}
-                      i18nKey="breakdown.fromCache"
+                      t={pageText}
+                      i18nKey="usagePage.cacheSummary"
                       values={{ share: percent(cache.share) }}
                       components={{ b: <b /> }}
                     />

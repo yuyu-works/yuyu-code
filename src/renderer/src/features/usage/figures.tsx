@@ -94,6 +94,7 @@ export function FigureCards({
   onMetricChange: (next: Metric) => void
 }) {
   const { t } = useTranslation('usage')
+  const { t: pageText } = useTranslation('yuyu')
   const tokenUnit = useTokenUnit()
   const formatCount = (value: number) => tokens(value, tokenUnit)
   const rangeText = useRangeText()
@@ -344,7 +345,7 @@ export function FigureCards({
           ),
           {
             id: 'cache',
-            label: t('figures.cache'),
+            label: pageText('usagePage.cacheRate'),
             ...known({
               value: cache.share === null ? null : percent(cache.share),
               against: cacheText,
@@ -561,7 +562,7 @@ export function FigureCards({
         <CompositionFigure
           icon={DatabaseIcon}
           wide={pair}
-          label={t('figures.cache')}
+          label={pageText('usagePage.cacheRate')}
           value={cache.share === null ? null : percent(cache.share)}
           parts={facts.parts}
           versus={
