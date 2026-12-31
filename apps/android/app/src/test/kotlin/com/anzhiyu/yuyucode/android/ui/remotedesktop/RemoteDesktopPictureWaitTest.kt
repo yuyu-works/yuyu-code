@@ -523,25 +523,162 @@ class RemoteDesktopPictureWaitTest {
     }
 
     @Test
-    fun switchingDisplaysDropsThePreviousPermissionWarningAndTimesOutNormally() = runTest {
-        live(sideDisplay = true) { h, session ->
+    fun switchingDisplaysDropsThePermissionBannerButKeepsItsReasonUntilANewerPicture() = runTest {
+        for (fresh in listOf(false, true)) live(sideDisplay = true) { h, session ->
             val state = h.controller.uiState
             renderVideo(session)
             notify(h, "permission_lost")
+            // Only accessibility is missing when the picture goes on.
+            if (fresh) sendVideoPacket(session, RemoteDesktopFrameKind.DELTA, 3u)
             assertEquals("permission_lost", state.value.noticeCode)
             val before = session.requests()
             h.controller.selectDisplay(1)
             assertEquals(1, state.value.activeDisplayIndex)
             assertNull(state.value.noticeCode)
             assertNull(state.value.noticeMessage)
-            assertNull(state.value.pictureNotice)
+            assertEquals(if (fresh) null else "permission_lost", state.value.pictureNotice)
+            assertTrue(state.value.showPictureRetry)
             assertTrue(state.value.needsFirstFrame)
             advanceTimeBy(4_000)
             runCurrent()
             assertEquals(before + 2, session.requests())
             advanceTimeBy(11_000)
             runCurrent()
-            assertEquals(RemoteDesktopSessionUiState.Phase.Failed(RemoteDesktopFailure.FirstFrameTimeout), state.value.phase)
+            val reason = if (fresh) RemoteDesktopFailure.FirstFrameTimeout else RemoteDesktopFailure.PermissionsMissing
+            assertEquals(RemoteDesktopSessionUiState.Phase.Failed(reason), state.value.phase)
+        }
+    }
+
+    @Test
+    fun aMissingPermissionReleasesKeysAndHoldsInputUntilANewerPictureIsDrawn() = runTest {
+        for (dismissed in listOf(false, true)) live { h, session ->
+            val c = h.controller
+            val state = c.uiState
+            fun inputs() = session.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.Input>().map { it.event }
+            renderVideo(session)
+            c.sendInput(RemoteDesktopInputEvent.Key("KeyA", RemoteDesktopKeyAction.DOWN))
+            // Still waiting for the next frame when the notice arrives.
+            c.sendInput(RemoteDesktopInputEvent.MouseMove(0.25, 0.5))
+            val before = session.requests()
+            notify(h, "permission_lost")
+            assertEquals(before + 1, session.requests())
+            assertTrue(state.value.hasCurrentPicture)
+            assertFalse(state.value.showPictureCard)
+            assertEquals(localizedNoticeMessage("permission_lost", "Studio"), state.value.bannerMessage)
+            if (dismissed) {
+                c.dismissNotice()
+                assertNull(state.value.bannerMessage)
+            }
+            // Captured before the notice, whenever it arrives.
+            sendVideoPacket(session, RemoteDesktopFrameKind.DELTA, 3u, capturedUs = testScheduler.currentTime * 1_000 + 2)
+            assertFalse(state.value.canControl)
+            assertFalse(c.acceptsPointer)
+            c.sendInput(RemoteDesktopInputEvent.Text("blocked"))
+            c.sendInput(RemoteDesktopInputEvent.Wheel(deltaX = 0.0, deltaY = 1.0))
+            c.sendInput(RemoteDesktopInputEvent.MouseMove(0.5, 0.5))
+            advanceTimeBy(1_000)
+            runCurrent()
+            assertEquals(
+                listOf(RemoteDesktopKeyAction.DOWN, RemoteDesktopKeyAction.UP),
+                inputs().map { (it as RemoteDesktopInputEvent.Key).action },
+            )
+            sendVideoPacket(session, RemoteDesktopFrameKind.DELTA, 4u)
+            assertTrue(state.value.canControl)
+            assertEquals(if (dismissed) null else "permission_lost", state.value.noticeCode)
+            c.sendInput(RemoteDesktopInputEvent.Text("sent"))
+            assertEquals(RemoteDesktopInputEvent.Text("sent"), inputs().last())
+            advanceTimeBy(20_000)
+            runCurrent()
+            assertEquals(RemoteDesktopSessionUiState.Phase.Live, state.value.phase)
+            assertEquals(before + 1, session.requests())
+        }
+    }
+
+    @Test
+    fun anOlderHostWithoutCaptureTimesTakesInputAgainWithItsNextPicture() = runTest {
+        val channel = FakeHostChannel().handle("remoteDesktop.open") { _, _ -> buildJsonObject {
+            legacyOpen("rpc").forEach { (key, value) -> put(key, value) }
+            put("displays", displayTable(sampleSessionReady().displays))
+        } }
+        val h = createHarness(useBinaryTransport = false, channel = channel)
+        try {
+            val state = h.controller.uiState
+            h.controller.start()
+            runCurrent()
+            legacyPacket(channel, RemoteDesktopFrameKind.CONFIG, 1, 0)
+            legacyPacket(channel, RemoteDesktopFrameKind.KEY, 2, 0)
+            assertTrue(state.value.canControl)
+            channel.emit(buildJsonObject {
+                put("type", "remoteDesktop.notice")
+                put("viewerId", "rpc")
+                put("code", "permission_lost")
+            })
+            runCurrent()
+            assertFalse(state.value.canControl)
+            assertEquals(1, channel.count("remoteDesktop.requestKeyframe"))
+            h.controller.sendInput(RemoteDesktopInputEvent.Text("blocked"))
+            runCurrent()
+            assertEquals(0, channel.count("remoteDesktop.input"))
+            legacyPacket(channel, RemoteDesktopFrameKind.DELTA, 3, 0)
+            assertTrue(state.value.canControl)
+            assertEquals("permission_lost", state.value.noticeCode)
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    private enum class AfterPermission { NOTHING, LOCK, EMPTY_LIST, SLEEP }
+
+    @Test
+    fun aMissingPermissionStaysTheReasonThroughLocksAndMissingDisplaysWithRetryAtHand() = runTest {
+        for (next in AfterPermission.entries) for (boundary in listOf(null, 2L)) live { h, session ->
+            val c = h.controller
+            val state = c.uiState
+            renderVideo(session)
+            val displays = state.value.displays
+            notify(h, "permission_lost")
+            c.dismissNotice()
+            fun list(present: Boolean) {
+                session.emit(RemoteDesktopBinaryInbound.Control(
+                    RemoteDesktopHostToViewerControl.DisplaysChanged(if (present) displays else emptyList(), 0),
+                ))
+                runCurrent()
+            }
+            when (next) {
+                AfterPermission.NOTHING -> Unit
+                AfterPermission.LOCK -> notify(h, "screen_locked", afterSeq = boundary)
+                AfterPermission.EMPTY_LIST -> list(false)
+                AfterPermission.SLEEP -> notify(h, "display_asleep")
+            }
+            if (next != AfterPermission.NOTHING) {
+                // These waits have no end of their own, so the card stays.
+                advanceTimeBy(20_000)
+                runCurrent()
+                assertEquals(RemoteDesktopSessionUiState.Phase.Live, state.value.phase)
+                assertTrue(state.value.showPictureCard)
+                assertTrue(state.value.showPictureRetry)
+                assertNull(state.value.lockPictureHint)
+                assertFalse(state.value.canWake(false))
+                assertEquals(
+                    if (next == AfterPermission.SLEEP) "display_asleep" else "permission_lost",
+                    state.value.pictureNotice,
+                )
+            }
+            when (next) {
+                AfterPermission.NOTHING -> Unit
+                AfterPermission.LOCK -> notify(h, "screen_unlocked")
+                AfterPermission.EMPTY_LIST -> list(true)
+                AfterPermission.SLEEP -> notify(h, "display_ready")
+            }
+            advanceTimeBy(14_999)
+            runCurrent()
+            assertEquals(RemoteDesktopSessionUiState.Phase.Live, state.value.phase)
+            advanceTimeBy(1)
+            runCurrent()
+            assertEquals(RemoteDesktopSessionUiState.Phase.Failed(RemoteDesktopFailure.PermissionsMissing), state.value.phase)
+            c.reconnect()
+            runCurrent()
+            assertFalse(state.value.permissionLost)
         }
     }
 

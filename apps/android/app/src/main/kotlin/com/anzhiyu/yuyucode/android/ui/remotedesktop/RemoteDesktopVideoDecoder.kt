@@ -114,6 +114,8 @@ internal class DecodedPicture(
     val width: Int? = null,
     val height: Int? = null,
     private val current: (() -> Boolean)? = null,
+    val seq: Int = 0,
+    val capturedUs: Long = 0L,
 ) {
     val valid get() = current?.invoke() != false
 }
@@ -486,7 +488,9 @@ internal class RemoteDesktopVideoDecoder internal constructor(
                             outputHeight = h
                             onVideoSizeChanged(w, h, submitResetGen)
                         }
-                        onPicture(DecodedPicture(submitResetGen, frame.cursorIncluded, bitmap, w, h, current))
+                        onPicture(DecodedPicture(
+                            submitResetGen, frame.cursorIncluded, bitmap, w, h, current, frame.seq, frame.timestampUs,
+                        ))
                         onProcessed(frame.seq, elapsedMs, true)
                     } else {
                         onProcessed(frame.seq, elapsedMs, false)
@@ -506,7 +510,10 @@ internal class RemoteDesktopVideoDecoder internal constructor(
                         timestampUs = frame.timestampUs,
                         frameWidth = frame.width,
                         frameHeight = frame.height,
-                        picture = DecodedPicture(submitResetGen, frame.cursorIncluded, current = current),
+                        picture = DecodedPicture(
+                            submitResetGen, frame.cursorIncluded, current = current,
+                            seq = frame.seq, capturedUs = frame.timestampUs,
+                        ),
                     )
                     if (!outcome.inputQueued && !outcome.recoveryTriggered && resetGeneration.get() == submitResetGen) {
                         frameGate.onSurfaceOrCodecReset(preserveConfig = avccConfig != null)

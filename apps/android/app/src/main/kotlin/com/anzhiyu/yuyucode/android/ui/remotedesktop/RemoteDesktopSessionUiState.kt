@@ -78,6 +78,8 @@ internal data class RemoteDesktopSessionUiState(
     val agentOperator: RemoteDesktopAgentOperator? = null,
     val hostWait: RemoteDesktopHostWait = RemoteDesktopHostWait(),
     val wake: DisplayWake = DisplayWake.IDLE,
+    /** A missing permission was reported, and no picture captured since then has been drawn. */
+    val permissionLost: Boolean = false,
     val noticeCode: String? = null,
     val noticeMessage: String? = null,
     val cursorShape: String = "arrow",
@@ -148,21 +150,27 @@ internal data class RemoteDesktopSessionUiState(
         displays = emptyList(),
         hostWait = RemoteDesktopHostWait(),
         wake = DisplayWake.IDLE,
+        permissionLost = false,
         noticeCode = null,
         noticeMessage = null,
     )
 
     /** With a picture on screen, which ends a notice whose own end may never come. */
-    fun withPicture(jpeg: Bitmap? = null, included: Boolean = cursorIncluded): RemoteDesktopSessionUiState {
+    fun withPicture(
+        jpeg: Bitmap? = null,
+        included: Boolean = cursorIncluded,
+        fresh: Boolean = true,
+    ): RemoteDesktopSessionUiState {
         val ends = remoteDesktopNoticeEndsWithPicture(noticeCode) || noticeCode == "no_active_display"
         if (hasRenderedVideo && fallbackBitmap === jpeg && cursorIncluded == included &&
-            !ends && hostWait.display == null
+            !ends && hostWait.display == null && !(permissionLost && fresh)
         ) return this
         return copy(
             hasRenderedVideo = true,
             cursorIncluded = included,
             hostWait = if (hostWait.display == null) hostWait else hostWait.copy(display = null),
             wake = DisplayWake.IDLE,
+            permissionLost = permissionLost && !fresh,
             fallbackBitmap = jpeg,
             noticeCode = noticeCode.takeUnless { ends },
             noticeMessage = noticeMessage.takeUnless { ends },
@@ -181,8 +189,9 @@ internal data class RemoteDesktopSessionUiState(
         afterSeq: Long? = null,
     ): RemoteDesktopSessionUiState {
         val wait = hostWait.after(code, afterSeq)
-        val next = if (wait == hostWait && code != "display_ready") this else copy(
+        val next = if (wait == hostWait && code != "display_ready" && code != "permission_lost") this else copy(
             hostWait = wait,
+            permissionLost = permissionLost || code == "permission_lost",
             wake = if (code == "screen_locked" || wait.display == "display_asleep") wake else DisplayWake.IDLE,
         )
         return when (effect) {
@@ -241,13 +250,13 @@ internal data class RemoteDesktopSessionUiState(
         get() = phase is Phase.Live && !hasCurrentPicture
 
     val pictureNotice: String?
-        get() = if (waitingForPicture && noticeCode == "permission_lost") noticeCode else hostWait.display
+        get() = hostWait.display ?: "permission_lost".takeIf { waitingForPicture && permissionLost }
 
     val bannerMessage: String?
         get() = noticeMessage?.takeIf { it.isNotBlank() && isActiveSession && noticeCode != pictureNotice }
 
     val lockPictureHint: String?
-        get() = if (coverPicture && waitingForLockPicture && hostWait.showsLockScreen) {
+        get() = if (coverPicture && waitingForLockPicture && !permissionLost && hostWait.showsLockScreen) {
             YuyuStrings.t("Waiting for the lock screen…")
         } else null
 
@@ -255,10 +264,14 @@ internal data class RemoteDesktopSessionUiState(
         get() = waitingForPicture && (noticeCode != "screen_locked" || pictureNotice != null)
 
     val showPictureRetry: Boolean
-        get() = showPictureCard && (pictureNotice != "display_asleep" || wake.showRetry)
+        get() = showPictureCard && (pictureNotice != "display_asleep" || wake.showRetry || permissionLost)
 
     val waitingForLockPicture: Boolean
-        get() = waitingForPicture && hostWait.locked && pictureNotice == null && activeDisplayIndex >= 0
+        get() = waitingForPicture && hostWait.locked && hostWait.display == null && activeDisplayIndex >= 0
+
+    /** The old picture stays in view, but only a newer one shows that the computer still captures. */
+    val checkingPermission: Boolean
+        get() = phase is Phase.Live && hasCurrentPicture && permissionLost
 
     /** Whether controller timers or transitions may ask the host for a keyframe. */
     val canRequestPicture: Boolean
@@ -269,23 +282,27 @@ internal data class RemoteDesktopSessionUiState(
         get() = phase is Phase.Live && viewerId != null
 
     val needsFirstFrame: Boolean
-        get() = waitingForPicture && noticeCode != "permission_lost" && if (activeDisplayIndex < 0) {
+        get() = waitingForPicture && !(permissionLost && noticeCode == "permission_lost") && if (activeDisplayIndex < 0) {
             // The host can report a lock even while the selected display is absent.
             displays.isNotEmpty() && hostWait.display == null
         } else !hostWait.active
+
+    /** Whether the wait for a picture ends with a reason. A locked computer may never send one. */
+    val pictureHasDeadline: Boolean
+        get() = needsFirstFrame || (checkingPermission && !hostWait.active)
 
     private val controlsSession: Boolean
         get() = viewerId != null && phase is Phase.Live && mode == RemoteDesktopMode.CONTROL
 
     /** A retained image or a host notice never grants ordinary input. */
     val canControl: Boolean
-        get() = controlsSession && hasCurrentPicture
+        get() = controlsSession && hasCurrentPicture && !permissionLost
 
     // Control and the sleep notice can both precede the live video phase.
     fun canWake(localTouchLocked: Boolean): Boolean =
         viewerId != null && mode == RemoteDesktopMode.CONTROL && !localTouchLocked &&
             (activeController == null || activeController.viewerId == viewerId) &&
-            hostWait.display == "display_asleep" && !wake.pending
+            hostWait.display == "display_asleep" && !wake.pending && !permissionLost
 
     val hasOtherDisplay: Boolean get() = displays.any { it.index != activeDisplayIndex }
     val singleOtherDisplay: RemoteDesktopDisplay? get() = displays.singleOrNull { it.index != activeDisplayIndex }

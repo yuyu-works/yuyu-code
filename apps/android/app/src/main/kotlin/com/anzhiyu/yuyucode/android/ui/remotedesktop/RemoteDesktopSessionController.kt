@@ -253,7 +253,8 @@ internal class RemoteDesktopSessionController(
         if (stopped || _uiState.value.phase !is RemoteDesktopSessionUiState.Phase.Live) return
         if (watching) binarySession?.pictureShown()
         pictureGeneration++
-        if (!_uiState.value.hasCurrentPicture) {
+        val first = !_uiState.value.hasCurrentPicture
+        if (first) {
             place.displayed(_uiState.value)
             nodeChange?.let { change ->
                 nodeChange = null
@@ -263,8 +264,9 @@ internal class RemoteDesktopSessionController(
             retry.pictureCame()
             cancelFirstFrameWatchdog()
         }
+        val fresh = captures.answers(frame.seq.toUInt(), frame.capturedUs)
         _uiState.update { current ->
-            val picture = current.withPicture(frame.jpeg, frame.cursorIncluded)
+            val picture = current.withPicture(frame.jpeg, frame.cursorIncluded, fresh)
             if (frame.width == null && frame.height == null && !picture.reconnecting) picture
             else picture.copy(
                 reconnecting = false,
@@ -272,6 +274,7 @@ internal class RemoteDesktopSessionController(
                 videoHeight = frame.height ?: picture.videoHeight,
             )
         }
+        if (first && _uiState.value.checkingPermission) startFirstFrameWatchdog(generation, immediate = true)
     }
 
     fun visibilityChanged(blocked: Boolean, hidden: Boolean = blocked, current: () -> Boolean) {
@@ -802,7 +805,11 @@ internal class RemoteDesktopSessionController(
     private fun takeNotice(code: String, message: String, afterSeq: Long? = null) {
         val before = _uiState.value
         if (code == "display_asleep" && before.hostWait.display == code) return
-        if (code == "capture_failed") releaseHeldInputs()
+        if (code == "permission_lost" && !before.permissionLost) {
+            captures.check(lastVideoSeq)
+            clipboard?.interrupt()
+        }
+        if (code == "capture_failed" || code == "permission_lost") releaseHeldInputs()
         val effect = before.noticeEffect(code, message)
         _uiState.update { it.withNotice(code, effect, host.state.value.name, afterSeq) }
         val after = _uiState.value
@@ -813,7 +820,7 @@ internal class RemoteDesktopSessionController(
             startFirstFrameWatchdog(generation, immediate = true)
         } else if (captures.interrupted(code)) {
             beginDisplaySwitch(before.activeDisplayIndex)
-        } else if (before.needsFirstFrame != after.needsFirstFrame ||
+        } else if (before.pictureHasDeadline != after.pictureHasDeadline ||
             before.waitingForLockPicture != after.waitingForLockPicture
         ) {
             startFirstFrameWatchdog(generation, immediate = true)
@@ -1592,20 +1599,23 @@ internal class RemoteDesktopSessionController(
             if (!awaitingFirstFrame(gen)) return@launch
             requestFreshKeyframe()
             // A locked computer gets the two follow-ups but no terminal first-picture timeout.
-            if (!_uiState.value.needsFirstFrame) return@launch
+            if (!_uiState.value.pictureHasDeadline) return@launch
             delay(FIRST_FRAME_TIMEOUT_MS - 4_000L)
             resumed.first { it }
-            if (!awaitingFirstFrame(gen) || !_uiState.value.needsFirstFrame) return@launch
+            if (!awaitingFirstFrame(gen) || !_uiState.value.pictureHasDeadline) return@launch
             // The keyframe requests brought no picture: end with a reason rather than wait on.
             watchdogJob = null
             trace?.finish(RdDesktopTrace.Result.TIMEOUT)
-            if (_uiState.value.activeDisplayIndex >= 0 && follow(Ending.MISSED)) return@launch
+            val denied = _uiState.value.permissionLost
+            if (!denied && _uiState.value.activeDisplayIndex >= 0 && follow(Ending.MISSED)) return@launch
             generation++
             clearLifecycleAndReconnectState()
             if (!tearDownSession(closeRemoteViewer = true, resetPhase = false)) return@launch
             _uiState.update {
                 it.copy(
-                    phase = RemoteDesktopSessionUiState.Phase.Failed(RemoteDesktopFailure.FirstFrameTimeout),
+                    phase = RemoteDesktopSessionUiState.Phase.Failed(
+                        if (denied) RemoteDesktopFailure.PermissionsMissing else RemoteDesktopFailure.FirstFrameTimeout,
+                    ),
                     viewerId = null,
                     takingOver = false,
                     rdNodeName = null,
@@ -1616,7 +1626,7 @@ internal class RemoteDesktopSessionController(
 
     private fun awaitingFirstFrame(gen: Int): Boolean =
         !stopped && generation == gen && !pausedByLifecycle &&
-            (_uiState.value.needsFirstFrame || _uiState.value.waitingForLockPicture)
+            _uiState.value.let { it.pictureHasDeadline || it.waitingForLockPicture || it.checkingPermission }
 
     private fun requestFreshKeyframe(force: Boolean = false, fromDecoder: Boolean = false, recovery: Boolean = false) {
         val state = _uiState.value

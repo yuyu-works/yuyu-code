@@ -345,7 +345,7 @@ fun RemoteDesktopScreen(
                     session.phase is RemoteDesktopSessionUiState.Phase.Restricted -> connectionSummary(session)
                 session.phase !is RemoteDesktopSessionUiState.Phase.Live || session.reconnecting ->
                     YuyuStrings.t("Wait until the computer is connected.")
-                !session.hasCurrentPicture ->
+                !session.hasCurrentPicture || session.checkingPermission ->
                     YuyuStrings.t("Waiting for video stream…")
                 localTouchLocked -> YuyuStrings.t("View only is on. Turn it off in Controls.")
                 otherController != null ->
