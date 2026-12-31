@@ -198,6 +198,38 @@ class RemoteDesktopPictureWaitTest {
         }
     }
 
+    @Test
+    fun aSleepOfThePreviousViewerCannotWakeTheOneTheLineAlreadyBelongsTo() = runTest {
+        val h = createHarness()
+        try {
+            val c = h.controller
+            c.start()
+            runCurrent()
+            val session = requireNotNull(h.transport).openedSessions.single()
+            fun inputs() = session.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.Input>().map { it.event }
+            session.emit(RemoteDesktopBinaryInbound.Control(sampleSessionReady(session.viewerId)))
+            notify(h, "display_asleep")
+            assertTrue(c.uiState.value.canWake(false))
+            // The transport has moved on, but its first message is still on the way to the page.
+            session.viewerId = "second"
+            val move = RemoteDesktopInputEvent.MouseMove(0.25, 0.5)
+            c.wakeDisplay(false, move)
+            c.wakeDisplay(false)
+            assertTrue(inputs().isEmpty())
+            assertEquals(DisplayWake.IDLE, c.uiState.value.wake)
+
+            session.emit(RemoteDesktopBinaryInbound.Control(sampleSessionReady("second")))
+            runCurrent()
+            c.wakeDisplay(false, move)
+            assertTrue(inputs().isEmpty())
+            notify(h, "display_asleep")
+            c.wakeDisplay(false, move)
+            assertEquals(listOf(move), inputs())
+        } finally {
+            h.tearDown()
+        }
+    }
+
     private enum class SleepOrder { EMPTY_FIRST, SLEEP_FIRST, LOCK_BEFORE_SLEEP }
 
     @Test

@@ -52,6 +52,7 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopKeyAction
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopLatency
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopModeResult
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseAction
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopNoticeEffect
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopOpenEventBuffer
@@ -535,6 +536,8 @@ internal class RemoteDesktopSessionController(
     fun wakeDisplay(localTouchLocked: Boolean, movement: RemoteDesktopInputEvent.MouseMove? = null) {
         if (stopped || pausedByLifecycle || !clipboardAccess.acceptsInput || binarySession?.pendingMode == RemoteDesktopMode.VIEW) return
         if (!_uiState.value.canWake(localTouchLocked)) return
+        // The line may already belong to the next viewer while the sleep shown here is the last one's.
+        if (binarySession?.let { it.viewerId != _uiState.value.viewerId } == true) return
         val again = _uiState.value.wake == DisplayWake.TIMED_OUT
         _uiState.update { it.copy(wake = if (again) DisplayWake.REQUESTED_AGAIN else DisplayWake.REQUESTED) }
         dispatchSingleInput(movement ?: RemoteDesktopInputEvent.Key("ShiftLeft"))
@@ -713,49 +716,26 @@ internal class RemoteDesktopSessionController(
         }
     }
 
-    fun takeOver() {
-        if (stopped || _uiState.value.takingOver) return
-        claim.asked()
-        val bin = binarySession
-        if (bin != null && !bin.isClosed) {
-            _uiState.update { it.copy(takingOver = true) }
-            bin.send(RemoteDesktopViewerToHostControl.SessionTakeOver)
-            scope.launch {
-                delay(1_500L)
-                _uiState.update { it.copy(takingOver = false) }
-            }
-            return
-        }
-        val vid = _uiState.value.viewerId ?: return
-        if (usingLegacyRpc) {
-            _uiState.update { it.copy(takingOver = true) }
-            scope.launch {
-                runCatching { host.remoteDesktop.takeOver(vid) }
-                    .onSuccess { res ->
-                        claim.granted(res.mode, null, false)
-                        _uiState.update {
-                            it.copy(
-                                mode = res.mode,
-                                activeController = res.activeController,
-                                takingOver = false,
-                            )
-                        }
-                    }
-                    .onFailure { err ->
-                        _uiState.update { it.copy(takingOver = false) }
-                        onToast(err.message ?: YuyuStrings.t("Couldn't take over control"))
-                    }
-            }
-        }
-    }
+    fun takeOver() = claimControl(
+        RemoteDesktopViewerToHostControl.SessionTakeOver, YuyuStrings.t("Couldn't take over control"),
+    ) { host.remoteDesktop.takeOver(it) }
 
-    fun requestControl() {
+    fun requestControl() = claimControl(
+        RemoteDesktopViewerToHostControl.SessionSetMode(RemoteDesktopMode.CONTROL),
+        YuyuStrings.t("Couldn't switch to control mode"),
+    ) { host.remoteDesktop.setMode(it, RemoteDesktopMode.CONTROL) }
+
+    private fun claimControl(
+        message: RemoteDesktopViewerToHostControl,
+        failure: String,
+        ask: suspend (String) -> RemoteDesktopModeResult,
+    ) {
         if (stopped || _uiState.value.takingOver) return
         claim.asked()
         val bin = binarySession
         if (bin != null && !bin.isClosed) {
             _uiState.update { it.copy(takingOver = true) }
-            bin.send(RemoteDesktopViewerToHostControl.SessionSetMode(RemoteDesktopMode.CONTROL))
+            bin.send(message)
             scope.launch {
                 delay(1_500L)
                 _uiState.update { it.copy(takingOver = false) }
@@ -763,24 +743,21 @@ internal class RemoteDesktopSessionController(
             return
         }
         val vid = _uiState.value.viewerId ?: return
-        if (usingLegacyRpc) {
-            _uiState.update { it.copy(takingOver = true) }
-            scope.launch {
-                runCatching { host.remoteDesktop.setMode(vid, RemoteDesktopMode.CONTROL) }
-                    .onSuccess { res ->
-                        claim.granted(res.mode, null, false)
-                        _uiState.update {
-                            it.copy(
-                                mode = res.mode,
-                                activeController = res.activeController,
-                                takingOver = false,
-                            )
-                        }
-                    }
-                    .onFailure { err ->
-                        _uiState.update { it.copy(takingOver = false) }
-                        onToast(err.message ?: YuyuStrings.t("Couldn't switch to control mode"))
-                    }
+        if (!usingLegacyRpc) return
+        val gen = generation
+        _uiState.update { it.copy(takingOver = true) }
+        scope.launch {
+            val result = runCatching { ask(vid) }
+            // The answer is for the viewer that asked. A newer one has its own mode and controller.
+            if (stopped || generation != gen || _uiState.value.viewerId != vid) return@launch
+            result.onSuccess { res ->
+                claim.granted(res.mode, null, false)
+                _uiState.update {
+                    it.copy(mode = res.mode, activeController = res.activeController, takingOver = false)
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(takingOver = false) }
+                onToast(err.message ?: failure)
             }
         }
     }

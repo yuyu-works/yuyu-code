@@ -99,6 +99,60 @@ class RemoteDesktopSessionControllerTest {
     }
 
     @Test
+    fun aLateAnswerToAnEarlierViewersClaimLeavesTheNewOneViewing() = runTest {
+        for (granted in listOf(true, false)) for (takeOver in listOf(true, false)) {
+            val answer = CompletableDeferred<Unit>()
+            val modes = mutableListOf<JsonElement?>()
+            val toasts = mutableListOf<String>()
+            suspend fun reply(): JsonElement {
+                answer.await()
+                if (!granted) throw HostRpcException("internal", "late")
+                return buildJsonObject { put("mode", "control") }
+            }
+            val channel = FakeHostChannel()
+                .handle("remoteDesktop.open") { count, params ->
+                    modes.add(params["mode"])
+                    buildJsonObject {
+                        legacyOpen("rpc$count").forEach { (key, value) -> put(key, value) }
+                        put("mode", "view")
+                        put("displays", displayTable(sampleSessionReady().displays))
+                    }
+                }
+                .handle("remoteDesktop.takeOver") { _, _ -> reply() }
+                .handle("remoteDesktop.setMode") { _, _ -> reply() }
+            val h = createHarness(useBinaryTransport = false, channel = channel, onToast = { toasts += it })
+            try {
+                val c = h.controller
+                c.start()
+                runCurrent()
+                if (takeOver) c.takeOver() else c.requestControl()
+                runCurrent()
+                assertTrue(c.uiState.value.takingOver)
+                c.reconnect()
+                runCurrent()
+                assertEquals("rpc2", c.uiState.value.viewerId)
+                answer.complete(Unit)
+                runCurrent()
+                assertEquals(RemoteDesktopMode.VIEW, c.uiState.value.mode)
+                assertTrue(toasts.isEmpty())
+                legacyPacket(channel, RemoteDesktopFrameKind.CONFIG, 1, 0, viewer = "rpc2")
+                legacyPacket(channel, RemoteDesktopFrameKind.KEY, 2, 0, viewer = "rpc2")
+                assertTrue(c.uiState.value.hasCurrentPicture)
+                assertFalse(c.uiState.value.canControl)
+                c.sendInput(RemoteDesktopInputEvent.Text("blocked"))
+                runCurrent()
+                assertEquals(0, channel.count("remoteDesktop.input"))
+                c.reconnect()
+                runCurrent()
+                assertEquals(JsonPrimitive("view"), modes[2])
+            } finally {
+                answer.complete(Unit)
+                h.tearDown()
+            }
+        }
+    }
+
+    @Test
     fun `a pending node choice ends with the control connection or the live picture`() = runTest {
         for (change in listOf("offline", "resumed", "queued", "asking", "ending", "unchanged")) {
             val answer = CompletableDeferred<Boolean>()
