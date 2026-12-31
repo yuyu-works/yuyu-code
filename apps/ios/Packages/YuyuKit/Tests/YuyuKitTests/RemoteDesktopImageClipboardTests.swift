@@ -1096,6 +1096,32 @@ private let png = Data(
     #expect(host.offers.isEmpty)
   }
 
+  @Test func restoringTheViewportLeavesTheImageTargetAlone() async throws {
+    let host = try ClipDesktop()
+    defer { host.board.holdRead = false; host.close() }
+    try await host.open()
+    let displays: JSONValue = [
+      "type": "displays.changed", "displays": [["id": 7, "index": 0, "width": 1920, "height": 1080]],
+      "activeDisplayIndex": 0,
+    ]
+    try await host.say(displays)
+    try await host.exchange()
+    let inputs = host.messages.compactMap { $0["event"] }
+    host.board.holdRead = true
+    host.pasteFromPanel()
+    try await eventually { host.board.imageReads == 1 }
+    let focus = host.session.clipboardFocus
+    let video = RemoteDesktopViewport.Size(width: 1920, height: 1080)
+    let saved = RemoteDesktopPosition(
+      .init(scale: 2, panX: -180, panY: 20), video: video, container: .init(width: 800, height: 400))
+    try await host.say(displays)
+    let viewport = saved.viewport(video: video, container: .init(width: 600, height: 420), covers: .init())
+    #expect(viewport.scale == 2 && !host.screen.needsPicture && host.session.clipboardFocus == focus)
+    host.board.holdRead = false
+    try await eventually { host.offers.count == 1 }
+    #expect(host.offers[0].paste && host.messages.compactMap { $0["event"] } == inputs)
+  }
+
   @Test func pasteLeavesTheSecondButtonPressUndecided() async throws {
     let host = try ClipDesktop()
     defer { host.board.holdRead = false; host.close() }

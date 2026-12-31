@@ -233,7 +233,7 @@ private final class RemoteDesktopStubChannel: HostChannel {
     #expect(viewMode.mode == .view && viewMode.activeController == nil)
 
     let switched = try await client.selectDisplay(viewerId: "v-1", displayIndex: 1)
-    #expect(switched.activeDisplayIndex == 1 && switched.display.name == "Studio Display")
+    #expect(switched.activeDisplayIndex == 1 && switched.display?.name == "Studio Display")
 
     let quality = try await client.setQuality(viewerId: "v-1", quality: .crisp)
     #expect(quality == .crisp)

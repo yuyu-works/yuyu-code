@@ -77,6 +77,37 @@ import Testing
 }
 
 @MainActor @Suite struct RemoteDesktopReconnectTests {
+  @Test func quietWelcomeWakesOnlyAWaitingPicture() async throws {
+    let desk = Desk()
+    desk.pictureCame()
+    await desk.rule.quietWelcome()
+    #expect(desk.opened == 0)
+    #expect(try await desk.ended(.cut))
+    await desk.rule.quietWelcome()
+    await desk.rule.quietWelcome()
+    try await desk.sessionConnected()
+    try await desk.wait(.seconds(2))
+    #expect(desk.opened == 1)
+    #expect(try await desk.ended(.full))
+    await desk.rule.quietWelcome()
+    #expect(desk.opened == 1)
+    desk.rule.stop()
+    await desk.rule.quietWelcome()
+    try await desk.wait(.seconds(5))
+    #expect(desk.opened == 1)
+  }
+
+  @Test func earlyWelcomeDoesNotPostponeTheNextCheck() async throws {
+    let desk = Desk()
+    desk.readiness = .waiting
+    #expect(try await desk.ended(.cut))
+    try await desk.wait(.milliseconds(1400))
+    await desk.rule.quietWelcome()
+    desk.readiness = .ready
+    try await desk.wait(.milliseconds(100))
+    #expect(desk.opened == 1)
+  }
+
   @Test func waitsForTheComputerThenOpensAtOnce() async throws {
     let desk = Desk()
     desk.readiness = .waiting

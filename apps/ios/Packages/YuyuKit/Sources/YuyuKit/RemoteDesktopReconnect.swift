@@ -125,6 +125,12 @@ public final class RemoteDesktopReconnect {
     look(after: .zero)
   }
 
+  /// A quiet resume has no connected event. Leave the timer in place unless the picture can open.
+  public func quietWelcome() async {
+    guard waiting != nil, clock.now() >= fullUntil else { return }
+    _ = await look(early: true)
+  }
+
   /// This device is on another network, where a way may do that did not before. A try that is under
   /// way began on the one before, and is not waited for.
   public func networkChanged() {
@@ -161,15 +167,17 @@ public final class RemoteDesktopReconnect {
   }
 
   /// Opens the picture if the computer is there. Returns when to look again, if it does.
-  private func look() async -> Duration? {
+  private func look(early: Bool = false) async -> Duration? {
+    let pending = waiting
     let readiness = await readiness()
-    guard !Task.isCancelled, isActive else { return nil }
+    guard !Task.isCancelled, isActive, waiting == pending else { return nil }
     guard readiness != .over, isAllowed() else {
       stop()
       giveUp()
       return nil
     }
     guard readiness == .ready else { return Self.step }
+    if early { pending?.cancel() }
     waiting = nil
     open()
     return nil

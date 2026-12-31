@@ -198,6 +198,9 @@ final class RemoteDesktopStream {
   @ObservationIgnored private var resumingConnection = false
   @ObservationIgnored private var generation = 0
   private var displaySwitch = RemoteDesktopDisplaySwitch()
+  private static let recent = RemoteDesktopReturn()
+  private let page = UUID()
+  var position = RemoteDesktopPosition()
   private var displayGeneration: Int { displaySwitch.generation }
   /// The way the last picture came by, which the next one tries first.
   @ObservationIgnored private var lastRoute: RemoteDesktopBinarySession.Route?
@@ -292,7 +295,8 @@ final class RemoteDesktopStream {
       && (!usingLegacyRpc || connectionState.isConnected)
   }
 
-  var canControl: Bool { hasControl && !displaySwitch.needsPicture }
+  var hasCurrentPicture: Bool { !displaySwitch.needsPicture }
+  var canControl: Bool { hasControl && hasCurrentPicture }
   var waitingWithControl: Bool { hasControl && displaySwitch.needsPicture }
 
   var canWake: Bool {
@@ -423,6 +427,13 @@ final class RemoteDesktopStream {
       }
     #endif
     connectionState = host.state
+    if let account = host.app?.account {
+      let saved = Self.recent.enter(
+        page, account: account.signedInId.value, owner: account.pairingAccount, pairing: host, host: host.id)
+      displaySwitch.shown = saved?.display
+      position = saved?.position ?? .init()
+      quality = saved?.quality ?? .auto
+    }
     let messages = host.remoteDesktopMessages()
     messagesTask = Task { [weak self] in
       for await message in messages {
@@ -481,6 +492,9 @@ final class RemoteDesktopStream {
   func stop() {
     stopScrollGlide()
     guard started || viewerId != nil || binarySession != nil else { return }
+    if hasRenderedFrame, let display = displaySwitch.shown {
+      Self.recent.leave(page, (display, position, quality))
+    }
     started = false
     stopSound()
     privacy.end()
@@ -1423,7 +1437,7 @@ final class RemoteDesktopStream {
 
     let desiredMode = claim.mode
     let desiredQuality = quality
-    let desiredDisplay: Int? = displays.isEmpty ? nil : activeDisplayIndex
+    let desiredDisplay = displaySwitch.preferred(in: host.currentDesktopDisplays)
 
     // Prefer the binary Data Lane (`rd/control` + `rd/video`) with strict `.noCommunity` QoS policy.
     if let remote = host.remote {
@@ -1747,7 +1761,7 @@ final class RemoteDesktopStream {
 
     let desiredMode = claim.mode
     let desiredQuality = quality
-    let desiredDisplay: Int? = displays.isEmpty ? nil : activeDisplayIndex
+    let desiredDisplay = displaySwitch.preferred(in: host.currentDesktopDisplays)
     let replaces = host.features.contains(desktopReplacesFeature) ? claim.replaces : nil
 
     openTask = Task { [weak self] in
@@ -1861,7 +1875,8 @@ final class RemoteDesktopStream {
       }
       if let event = openBuffer.push(event) { apply(event) }
 
-    case .closing, .deviceName, .host, .features, .terminal, .terminalsRestarted, .answered, .resync, .waiting:
+    case .features: await reconnection.quietWelcome()
+    case .closing, .deviceName, .host, .terminal, .terminalsRestarted, .answered, .resync, .waiting:
       break
     }
   }
@@ -1924,6 +1939,7 @@ final class RemoteDesktopStream {
 
   private func receiveFrame(_ frame: RemoteDesktopFrame, generation gen: Int, binaryMode: Bool, atUs: Int64) {
     guard let job = gate.receive(frame, display: displaySwitch, showingJPEG: usingJpegFallback, atUs: atUs) else {
+      if displaySwitch.needsPicture && displaySwitch.accepts(frame) { requestKeyframeRecovery() }
       // Binary receipt was already recorded. A stale picture still needs its legacy acknowledgement.
       if !binaryMode {
         recordLegacyAck(seq: frame.seq, decodeMs: nil)
@@ -2047,7 +2063,9 @@ final class RemoteDesktopStream {
   private func pictureCame() {
     guard displaySwitch.needsPicture else { return }
     let first = !displaySwitch.gotPicture
+    let fit = displaySwitch.fitGeneration
     displaySwitch.rendered()
+    if fit != displaySwitch.fitGeneration { position = .init() }
     firstFrameWatchdog.markFirstFrameReceived()
     guard first else { return }
     hasRenderedFrame = true
@@ -2139,7 +2157,7 @@ final class RemoteDesktopStream {
   }
 
   private func scheduleFirstFrameWatchdog(for targetViewerId: String, generation gen: Int) {
-    guard sceneActive, !pausedByScene, displaySwitch.needsPicture, !firstFrameWatchdog.isArmed,
+    guard sceneActive, !pausedByScene, displaySwitch.needsPicture, !displaySwitch.missing, !firstFrameWatchdog.isArmed,
       displaySwitch.unavailable == nil || displaySwitch.wakeSent
     else { return }
     firstFrameWatchdog.arm(
@@ -2377,9 +2395,11 @@ final class RemoteDesktopStream {
   }
 
   private func applyDisplaysUpdate(_ update: RemoteDesktopDisplaySwitch.Change, readyViewer: String? = nil) {
-    if update.releaseInput { resetDisplayInput() }
     if let readyViewer { viewerId = readyViewer }
-    if update.clearPicture { clearDisplayPicture() }
+    // Correcting a restored display already clears input and the old picture in selectDisplay.
+    let selecting = viewerId != nil && update.select != nil
+    if update.releaseInput && !selecting { resetDisplayInput() }
+    if update.clearPicture && !selecting { clearDisplayPicture() }
     if update.lostPicture {
       // Repeated notices invalidate pending frames without extending a wake already in progress.
       if update.releaseInput { firstFrameWatchdog.close() }
@@ -2394,6 +2414,7 @@ final class RemoteDesktopStream {
     if let active = activeDisplay, active.width > 0, active.height > 0 {
       pictureSize = CGSize(width: active.width, height: active.height)
     }
+    if let target = update.select, viewerId != nil { return selectDisplay(target) }
     // A display list can arrive before ready supplies the viewer needed to start the clock.
     if update.armWatchdog || readyViewer != nil, let viewerId {
       scheduleFirstFrameWatchdog(for: viewerId, generation: generation)

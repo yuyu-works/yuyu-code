@@ -197,7 +197,7 @@ public struct RemoteDesktopSessionStats: Codable, Hashable, Sendable {
 
 /// A physical or virtual monitor attached to the host computer.
 public struct RemoteDesktopDisplay: Codable, Hashable, Sendable, Identifiable {
-  public var id: Int
+  public var id: Int?
   public var index: Int
   public var name: String
   public var width: Int
@@ -223,7 +223,7 @@ public struct RemoteDesktopDisplay: Codable, Hashable, Sendable, Identifiable {
 
   public init(from decoder: any Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
-    id = try container.decode(Int.self, forKey: .id)
+    id = try container.decodeIfPresent(Int.self, forKey: .id)
     index = try container.decodeIfPresent(Int.self, forKey: .index) ?? 0
     name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
     width = try container.decodeIfPresent(Int.self, forKey: .width) ?? 0
@@ -407,6 +407,7 @@ public struct RemoteDesktopCapabilities: Codable, Hashable, Sendable {
 public struct RemoteDesktopOpenResult: Codable, Hashable, Sendable {
   public var viewerId: String
   public var mode: RemoteDesktopMode
+  var hasDisplayList = true
   public var displays: [RemoteDesktopDisplay]
   public var activeDisplayIndex: Int
   public var codec: RemoteDesktopCodec
@@ -449,7 +450,9 @@ public struct RemoteDesktopOpenResult: Codable, Hashable, Sendable {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     viewerId = try container.decode(String.self, forKey: .viewerId)
     mode = try container.decodeIfPresent(RemoteDesktopMode.self, forKey: .mode) ?? .view
-    displays = try container.decodeIfPresent([RemoteDesktopDisplay].self, forKey: .displays) ?? []
+    let list = try container.decodeIfPresent([RemoteDesktopDisplay].self, forKey: .displays)
+    hasDisplayList = list != nil
+    displays = list ?? []
     activeDisplayIndex = try container.decodeIfPresent(Int.self, forKey: .activeDisplayIndex) ?? 0
     codec = try container.decodeIfPresent(RemoteDesktopCodec.self, forKey: .codec) ?? .h264
     hardwareEncoder = try container.decodeIfPresent(Bool.self, forKey: .hardwareEncoder) ?? false
@@ -476,7 +479,7 @@ public struct RemoteDesktopModeResult: Codable, Hashable, Sendable {
 /// Result returned by `remoteDesktop.selectDisplay`.
 public struct RemoteDesktopSelectDisplayResult: Codable, Hashable, Sendable {
   public var activeDisplayIndex: Int
-  public var display: RemoteDesktopDisplay
+  public var display: RemoteDesktopDisplay?
 
   public init(activeDisplayIndex: Int, display: RemoteDesktopDisplay) {
     self.activeDisplayIndex = activeDisplayIndex
@@ -1020,7 +1023,6 @@ public struct RemoteDesktopFrameGate: Sendable {
   public private(set) var earlyIndices: Set<Int> = []
   private var lastCaptureUs: Int64 = 0
   private var captureOffsetUs: Int64?
-  private var freshGeneration: Int?
 
   public init() {}
 
@@ -1048,23 +1050,18 @@ public struct RemoteDesktopFrameGate: Sendable {
   /// Only a display loss sets a cutoff. A restarted capture clock starts a new estimate.
   private mutating func fresh(_ capture: Int64, received: Int64, display: RemoteDesktopDisplaySwitch) -> Bool {
     let offset = captureOffsetUs
-    let restarted = capture > 0 && capture < lastCaptureUs
+    let previous = lastCaptureUs
+    let restarted = capture > 0 && capture < previous
     if capture > 0 {
       lastCaptureUs = capture
       let gap = received - capture
       captureOffsetUs = restarted ? gap : min(offset ?? gap, gap)
     }
-    guard let loss = display.lostAtUs, freshGeneration != display.generation else { return true }
-    if let offset, !restarted {
-      // Subtract two nonnegative timestamps to avoid overflowing on a distant host clock.
-      if capture > 0 {
-        guard capture - loss > -offset else { return false }
-      } else if received - loss <= 3_000_000 {
-        return false
-      }
-    }
-    freshGeneration = display.generation
-    return true
+    guard let loss = display.lostAtUs, loss > 0 else { return true }
+    // A first or restarted clock supplies a baseline, not evidence about that same frame.
+    // Keep checking through skipped deltas and failed decodes until rendered() clears the cutoff.
+    guard let offset, capture > previous else { return false }
+    return capture - loss > -offset
   }
 
   public mutating func admit(_ kind: RemoteDesktopFrame.Kind) -> Step {
