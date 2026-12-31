@@ -217,6 +217,14 @@ public struct NotificationsState: Hashable, Sendable {
     return result
   }
 
+  /// Consume this computer's saved plan choice once the host confirms its restoration.
+  public func consumeRestoredPlanLimit(on hostId: String, defaults: UserDefaults = .standard) {
+    let key = "notifications.from.\(hostId)"
+    guard choices.planLimits == true, let saved = defaults.stringArray(forKey: key), saved.contains("planLimits")
+    else { return }
+    defaults.set(saved.filter { $0 != "planLimits" }, forKey: key)
+  }
+
   /// Whether the host's recorded push target (including Live Activity tokens, version, and key) matches `target`.
   public func matches(_ target: NotificationsUpdate.Target) -> Bool {
     switch target {

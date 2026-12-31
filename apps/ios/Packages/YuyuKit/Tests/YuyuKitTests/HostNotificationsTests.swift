@@ -44,6 +44,31 @@ import Testing
         #expect(restored.permission == true)
       }
     }
+    let suite = "notification-choices-\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let mac = "notifications.from.mac"
+    let pc = "notifications.from.pc"
+    defaults.set(["planLimits"], forKey: mac)
+    defaults.set(["permission", "planLimits"], forKey: pc)
+    func turnOn(_ host: String, state: NotificationsState) -> NotificationsUpdate {
+      let kinds = defaults.stringArray(forKey: "notifications.from.\(host)") ?? []
+      return state.masterSwitchUpdate(NotificationsUpdate(planLimits: kinds.contains("planLimits")))
+    }
+    let off = try read("0.2.18", false)
+    let update = turnOn("mac", state: off)
+    #expect(update.planLimits == true)
+    off.consumeRestoredPlanLimit(on: "mac", defaults: defaults)
+    #expect(turnOn("mac", state: off).planLimits == true)
+    let restored = try read("0.2.18", update.planLimits)
+    restored.consumeRestoredPlanLimit(on: "mac", defaults: defaults)
+    #expect(restored.choices.planLimits == true)
+    let manuallyDisabled = try read("0.2.18", false)
+    #expect(turnOn("mac", state: manuallyDisabled).planLimits == false)
+    #expect(turnOn("pc", state: off).planLimits == true)
+    restored.consumeRestoredPlanLimit(on: "pc", defaults: defaults)
+    #expect(defaults.stringArray(forKey: pc) == ["permission"])
+    #expect(try turnOn("other", state: read("0.2.18", nil)).planLimits == nil)
   }
 
   @Test func subscriptionAlertsRespectTheHostOfferExceptOnDisabledRelease() throws {
