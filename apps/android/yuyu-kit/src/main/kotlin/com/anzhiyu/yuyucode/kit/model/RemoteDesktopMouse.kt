@@ -302,7 +302,7 @@ class RemoteDesktopMouse(
     }
 
     companion object {
-        private const val DRAG_SLOP_DP = 2f
+        private const val DRAG_SLOP_DP = 4f
         const val LEFT = 1
         const val RIGHT = 2
         const val MIDDLE = 4

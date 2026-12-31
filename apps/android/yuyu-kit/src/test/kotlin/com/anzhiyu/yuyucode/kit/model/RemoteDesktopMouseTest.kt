@@ -153,6 +153,31 @@ class RemoteDesktopMouseTest {
     }
 
     @Test
+    fun legacyMacAllowsFourDpOnEitherPressButNeverRejoinsADrag() {
+        area = area.copy(mac = true)
+        fun click(time: Long, dx: Float, duration: Long) {
+            point(Kind.BUTTON, 1, time = time, clicks = false)
+            point(Kind.MOVE, 1, x = 300f + dx, time = time + 20, clicks = false)
+            if (dx > 4f) point(Kind.MOVE, 1, time = time + 40, clicks = false)
+            point(Kind.BUTTON, x = if (dx > 4f) 300f else 300f + dx, time = time + duration, clicks = false)
+        }
+        for (first in listOf(true, false)) {
+            for ((dx, duration) in listOf(3f to 420L, 4f to 420L, 5f to 80L, 3f to 421L)) {
+                mouse.reset()
+                sent.clear()
+                if (first) click(0, dx, duration) else click(0, 0f, 80)
+                if (first) click(duration + 100, 0f, 80) else click(180, dx, duration)
+                val expected = if (dx <= 4f && duration <= 420) listOf(DOUBLE_CLICK) else emptyList()
+                assertEquals(listOf(DOWN, UP, DOWN, UP) + expected, buttons.map { it.action })
+                assertTrue(buttons.all { it.clicks == null })
+                click(1500, 0f, 80)
+                click(1680, 0f, 80)
+                assertEquals(DOUBLE_CLICK, buttons.last().action)
+            }
+        }
+    }
+
+    @Test
     fun legacyPairsRestartAfterAWheelAnotherButtonOrACancel() {
         fun click(mask: Int = 1) {
             point(Kind.BUTTON, mask, clicks = false)
