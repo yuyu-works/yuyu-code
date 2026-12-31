@@ -277,7 +277,6 @@ export function RemoteDesktopViewer({
   const [shortcutOpen, setShortcutOpen] = useState(false)
   const [editing, setEditing] = useState(false)
   const shortcutFocus = useRef<'screen' | 'editor' | null>(null)
-  const localKeys = shortcutOpen || editing || moreOpen || displayMenuOpen || qualityMenuOpen
   const shortcuts = useShortcutSettings(
     shortcutOpen || editing || moreOpen,
     hostId,
@@ -315,6 +314,13 @@ export function RemoteDesktopViewer({
   const quality = session?.quality ?? 'auto'
   const codec = session?.codec ?? (webCodecsAvailable ? 'h264' : 'jpeg')
   const displays = session?.displays ?? []
+  const showEditor = editing && !!shortcuts.items
+  const localKeys =
+    shortcutOpen ||
+    showEditor ||
+    moreOpen ||
+    (displayMenuOpen && displays.length > 1) ||
+    qualityMenuOpen
   const activeDisplayIndex = session?.activeDisplayIndex ?? 0
   const activeController = session?.activeController ?? null
   const agentOperator = session?.agentOperator ?? null
@@ -913,17 +919,15 @@ export function RemoteDesktopViewer({
     setShortcutOpen(false)
     setEditing(false)
   }, [sessionKey, phase])
-  useEffect(() => {
-    if (!hasMoreItems) setMoreOpen(false)
-    if (shortcutsFolded) setShortcutOpen(false)
-  }, [shortcutsFolded, hasMoreItems])
-  const anyMenuOpen =
-    shortcutOpen ||
-    editing ||
-    hudOpen ||
-    displayMenuOpen ||
-    qualityMenuOpen ||
-    (moreOpen && hasMoreItems)
+  useLayoutEffect(() => {
+    if (moreOpen && !hasMoreItems) setMoreOpen(false)
+    if (shortcutOpen && shortcutsFolded) setShortcutOpen(false)
+    if (displayMenuOpen && (displays.length < 2 || folded.includes('display')))
+      setDisplayMenuOpen(false)
+    if (qualityMenuOpen && folded.includes('quality')) setQualityMenuOpen(false)
+    if (editing && (!shortcuts.scope || (shortcuts.error && !shortcuts.items))) setEditing(false)
+  })
+  const anyMenuOpen = localKeys || hudOpen
   const barHidden = fullscreen.active && !fullscreen.barShown && !anyMenuOpen
   const moving = useRef(false)
   const latestMove = useRef({ sessionKey, move })
@@ -1065,7 +1069,7 @@ export function RemoteDesktopViewer({
       className="k-rd-page"
     >
       <ProtectedPortalContext value={fullscreen.active ? pageNode : null}>
-        {editing && (
+        {showEditor && (
           <ShortcutEditor
             key={shortcuts.scope}
             settings={shortcuts}

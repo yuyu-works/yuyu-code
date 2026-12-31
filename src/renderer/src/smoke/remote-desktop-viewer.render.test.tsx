@@ -1012,6 +1012,59 @@ it('keeps a named failed edit after closing the editor and retries despite unrel
   expect(screen.queryByRole('alert')).toBeNull()
 })
 
+function typeOnScreen() {
+  const input = document.querySelector('textarea')!
+  input.focus()
+  expect(document.activeElement).toBe(input)
+  fireEvent.keyDown(input, { key: 'a', code: 'KeyA' })
+  fireEvent.keyUp(input, { key: 'a', code: 'KeyA' })
+}
+
+it('releases the keyboard when the second display disappears with its menu open', async () => {
+  const keyboard = vi.spyOn(sessions, 'sendRemoteDesktopKeyEvent').mockReturnValue(true)
+  const displays = [0, 1].map((index) => ({
+    index,
+    id: index,
+    primary: index === 0,
+    name: String(index),
+    width: 640,
+    height: 480,
+    scaleFactor: 1,
+  }))
+  mount({ displays })
+  typeOnScreen()
+  expect(keyboard).toHaveBeenCalledTimes(2)
+  keyboard.mockClear()
+  fireEvent.keyDown(button('Display'), { key: 'ArrowDown' })
+  await settle()
+  expect(screen.getByRole('menu')).toBeTruthy()
+  patch({ displays: displays.slice(0, 1) })
+  await settle()
+  expect(screen.queryByRole('menu')).toBeNull()
+  typeOnScreen()
+  expect(keyboard.mock.calls.map(([, action]) => action)).toEqual(['down', 'up'])
+  patch({ displays })
+  expect(screen.queryByRole('menu')).toBeNull()
+})
+
+it('releases the keyboard when the standalone editor loses its account', async () => {
+  standalone.shortcuts.mockReset().mockResolvedValue(undefined)
+  standalone.shortcutAccount.mockResolvedValue('owner')
+  mountScreen()
+  await editList()
+  expect(button('Remove Copy')).toBeTruthy()
+  standalone.shortcutAccount.mockRejectedValueOnce(new Error('Offline'))
+  fireEvent.focus(window)
+  await settle()
+  expect(screen.queryByRole('dialog')).toBeNull()
+  const keyboard = vi.spyOn(sessions, 'sendRemoteDesktopKeyEvent').mockReturnValue(true)
+  typeOnScreen()
+  expect(keyboard.mock.calls.map(([, action]) => action)).toEqual(['down', 'up'])
+  fireEvent.focus(window)
+  await settle()
+  expect(screen.queryByRole('dialog')).toBeNull()
+})
+
 it('uses the toolbar icon size for the shortcut permission button', () => {
   vi.spyOn(systemKeys, 'useSystemKeys').mockReturnValue(true)
   mount({})
