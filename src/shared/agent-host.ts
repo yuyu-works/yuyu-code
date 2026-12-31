@@ -2556,7 +2556,7 @@ export interface HostContract
     AvatarPackContract,
     CardContract,
     BotRemoteHandoffContract {
-  'agents.list': { params: void | { verifyLogin: AgentId }; result: AgentStatus[] }
+  'agents.list': { params: void; result: AgentStatus[] }
   'agents.check': { params: { agentId?: AgentId }; result: AgentStatus[] }
   'agents.reloadEnvironment': { params: void; result: AgentStatus[] }
   // Detects again, then names the harnesses whose user program is found, in the order to add them.

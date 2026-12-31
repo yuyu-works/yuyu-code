@@ -849,7 +849,6 @@
     "noProviders": "这个智能体没有服务商账号",
     "disabled": "{{agent}} 已停用。到设置 › 智能体里启用后才能使用。",
     "uninstall": {
-      "addedCodex": "请先逐个核实并移除附加的 Codex 账号，再卸载 Codex。",
       "busy": "{{agent}} 正在安装或更新，等它完成后才能卸载。"
     },
     "unknown": "未知的智能体 {{agent}}",

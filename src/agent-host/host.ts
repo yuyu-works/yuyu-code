@@ -12067,8 +12067,7 @@ export class AgentHost {
       noteAgentUsed: (agentId) => this.noteAgentUsed(agentId),
     }
     return {
-      'agents.list': (params, { device }) => {
-        if (params?.verifyLogin) return device ? [] : agents.list(params.verifyLogin)
+      'agents.list': () => {
         void this.gateways.syncAll()
         return agents.list()
       },
@@ -12132,16 +12131,8 @@ export class AgentHost {
       'agents.setApiKey': ({ agentId, ...input }) => agents.setApiKey(agentId, input),
       'agents.clearApiKey': ({ agentId }) => agents.clearApiKey(agentId),
       'agents.install': ({ agentId, method }) => agents.install(agentId, method),
-      'agents.uninstall': ({ agentId, removeProgram }, { device }) => {
-        if (
-          fromPhone(device) &&
-          harnessOf(agentId) === 'codex' &&
-          this.settings.addedAgents.some(({ id }) => harnessOf(id) === 'codex')
-        ) {
-          throw invalidParams(t('agent.uninstall.addedCodex'))
-        }
-        return agents.uninstall(agentId, removeProgram === true)
-      },
+      'agents.uninstall': ({ agentId, removeProgram }) =>
+        agents.uninstall(agentId, removeProgram === true),
       'agents.installOffer': ({ agentId }) => agents.installOffer(agentId),
       'agents.cancelTask': ({ agentId }) => agents.cancelTask(agentId),
       'agents.readOptions': async ({ agentId, projectPath }) => {

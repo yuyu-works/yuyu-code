@@ -224,12 +224,11 @@ export async function startDaemonAdmin({
   admin = new HostAdmin({
     settings,
     agentFolders,
-    agentStatuses: async (verifyLogin) => {
+    agentStatuses: async () => {
       const local = new DaemonHostPool()
       try {
         local.opened('local', await connectPort(await hosts.socket('agent')))
-        const params = verifyLogin ? { verifyLogin } : undefined
-        const list = await local.call('local', 'agents.list', params)
+        const list = await local.call('local', 'agents.list', undefined)
         return filterValidAgentStatuses<AgentStatus>(list)
       } finally {
         await local.stop()

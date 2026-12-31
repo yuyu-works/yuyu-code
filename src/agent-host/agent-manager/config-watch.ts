@@ -77,8 +77,8 @@ export interface ConfigWatchHost {
   refreshProviders(slot: Slot, force: boolean): Promise<void>
   chosenFolder(slot: Slot): string | null
   readZCodeSignIn(slot: Slot): Promise<void>
-  /** What to do with a pending login or verification when the process is idle. */
-  codexHandoff(slot: Slot): { signedIn: boolean; publish: (() => Promise<void>) | undefined }
+  /** Whether the running process goes on without the last sign-in. */
+  signInWaits(slot: Slot): boolean
   emit(slot: Slot): void
 }
 
@@ -1024,7 +1024,7 @@ export class ConfigWatch {
       try {
         if (this.host.stopped() || !slot.codexRestartPending) return
         if (busySessionCount(slot, this.host.hooks()) > 0) return
-        const { signedIn, publish } = this.host.codexHandoff(slot)
+        const signedIn = this.host.signInWaits(slot)
         if (this.host.hooks().liveSessions(slot.id) > 0) {
           await this.host.hooks().accountChanged(slot.id)
         }
@@ -1035,10 +1035,6 @@ export class ConfigWatch {
         slot.codexOptionsDirty = true
         if (slot.runtime) await this.host.stopProcess(slot)
         if (this.host.stopped() || this.host.isDisabled(slot.id)) return
-        if (publish) {
-          await publish()
-          return
-        }
         // What that process refused goes on in the next one, which has the new account.
         if (signedIn) this.host.hooks().signedIn(slot.id)
         const wasRequired = slot.signIn === 'required'

@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { HOST_METHODS, type AgentStatus } from '@shared/agent-host'
 import { createHash } from 'node:crypto'
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { MarketServer } from '@shared/marketplace'
@@ -745,8 +745,7 @@ describe('host-admin-remote', () => {
     const { admin } = createAdmin(settings, {}, { agentFolders, agentStatuses })
     const remove = (login: string) => {
       const hash = createHash('sha256').update(`${agentId}\n${login}`).digest(encoding)
-      const phone = encoding === 'hex' ? ANDROID_ID : OTHER_ID
-      return admin.answer(phone, 'settings.removeAgent', {
+      return admin.answer(CALLER_ID, 'settings.removeAgent', {
         agentId,
         trash: false,
         expectedLoginId: `legacy:${hash}`,
@@ -760,99 +759,6 @@ describe('host-admin-remote', () => {
     await settings.flush()
   })
 
-  it('keeps added Codex folders in place for all phone removal options', async () => {
-    const settings = await SettingsStore.load(dir)
-    const trash = vi.fn(async () => {})
-    const permanentDelete = vi.fn(async () => {})
-    const beforeRemove = vi.fn(async () => {})
-    const agentFolders = new AgentFolders(settings, join(dir, 'agents'), trash, vi.fn(), dir, {
-      beforeRemove,
-      permanentDelete,
-    })
-    const agentId = await agentFolders.add('codex', 'Work', null)
-    const folder = settings.get().addedAgents[0]!
-    expect(folder.created).toBe(true)
-    const marker = join(folder.configDir, 'marker')
-    await writeFile(marker, 'kept')
-    const agentStatuses = vi.fn(async () => [] as AgentStatus[])
-    const { admin } = createAdmin(settings, {}, { agentFolders, agentStatuses })
-    for (const phone of [ANDROID_ID, OTHER_ID, HARMONY_ID]) {
-      for (const login of [{}, { expectedLoginId: 'current' }]) {
-        for (const option of [{}, { permanent: true }]) {
-          const params = { agentId, trash: true, ...login, ...option }
-          const remove = () => admin.answer(phone, 'settings.removeAgent', params)
-          for (const reply of await Promise.all([remove(), remove()])) {
-            expect(reply).toHaveProperty('error.code', 'invalid_params')
-          }
-        }
-      }
-    }
-    expect(settings.get().addedAgents).toEqual([folder])
-    expect(await readFile(marker, 'utf8')).toBe('kept')
-    for (const action of [agentStatuses, beforeRemove, trash, permanentDelete]) {
-      expect(action).not.toHaveBeenCalled()
-    }
-    const web = await admin.answer(CALLER_ID, 'settings.removeAgent', { agentId, trash: true })
-    expect(web).toEqual({ result: null })
-    expect(beforeRemove).toHaveBeenCalledWith(agentId)
-    expect(trash).toHaveBeenCalledWith(folder.configDir)
-    expect(settings.get().addedAgents).toEqual([])
-    await settings.flush()
-  })
-
-  it.each(['Work', 'Signed out'])('matches a signed-out phone label (%s)', async (label) => {
-    const settings = await SettingsStore.load(dir)
-    const agentFolders = new AgentFolders(settings, join(dir, 'agents'), vi.fn())
-    const agentId = await agentFolders.add('codex', 'Work', null)
-    const current = {
-      id: agentId,
-      name: 'Work',
-      registered: true,
-      signIn: 'required',
-      account: { kind: 'none', label: 'Signed out', email: null },
-    } as AgentStatus
-    const agentStatuses = vi.fn(async () => [current])
-    const { admin } = createAdmin(settings, {}, { agentFolders, agentStatuses })
-    const remove = (name: string) => {
-      const hash = createHash('sha256').update(agentId + '\nname:' + name).digest('base64')
-      return admin.answer(OTHER_ID, 'settings.removeAgent', {
-        agentId,
-        trash: false,
-        expectedLoginId: 'legacy:' + hash,
-      })
-    }
-    expect(await remove('Other')).toHaveProperty('error.code', 'invalid_params')
-    current.signInPending = true
-    expect(await remove(label)).toHaveProperty('error.code', 'invalid_params')
-    delete current.signInPending
-    current.signIn = 'unknown'
-    expect(await remove(label)).toHaveProperty('error.code', 'invalid_params')
-    current.signIn = 'required'
-    expect(await remove(label)).toEqual({ result: null })
-    expect(agentStatuses).toHaveBeenLastCalledWith(agentId)
-    expect(settings.get().addedAgents).toEqual([])
-    await settings.flush()
-  })
-
-  it('checks older phones separately from web registration management', async () => {
-    const settings = await SettingsStore.load(dir)
-    const agentFolders = new AgentFolders(settings, join(dir, 'agents'), vi.fn())
-    const agentId = await agentFolders.add('codex', 'Work', null)
-    const current = { id: agentId, registered: true, account: { id: 'current' } } as AgentStatus
-    const agentStatuses = vi.fn(async () => [current])
-    const { admin } = createAdmin(settings, {}, { agentFolders, agentStatuses })
-    const remove = (device: string) =>
-      admin.answer(device, 'settings.removeAgent', { agentId, trash: false })
-    for (const phone of [OTHER_ID, ANDROID_ID, HARMONY_ID]) {
-      expect(await remove(phone)).toHaveProperty('error.code', 'invalid_params')
-    }
-    expect(settings.get().addedAgents).toMatchObject([{ id: agentId }])
-    expect(agentStatuses).not.toHaveBeenCalled()
-    expect(await remove(CALLER_ID)).toEqual({ result: null })
-    expect(agentStatuses).not.toHaveBeenCalled()
-    await settings.flush()
-  })
-
   it('refuses to remove a registration whose login changed after confirmation', async () => {
     const settings = await SettingsStore.load(dir)
     const agentFolders = new AgentFolders(settings, join(dir, 'agents'), vi.fn())
@@ -861,15 +767,8 @@ describe('host-admin-remote', () => {
     const agentStatuses = async (): Promise<AgentStatus[]> => [current]
     const { admin } = createAdmin(settings, {}, { agentFolders, agentStatuses })
     const remove = (expectedLoginId: string) =>
-      admin.answer(OTHER_ID, 'settings.removeAgent', { agentId, trash: false, expectedLoginId })
+      admin.answer(CALLER_ID, 'settings.removeAgent', { agentId, trash: false, expectedLoginId })
 
-    expect(
-      await admin.answer(OTHER_ID, 'settings.removeAgent', {
-        agentId,
-        trash: true,
-        expectedLoginId: 'new',
-      }),
-    ).toHaveProperty('error.code', 'invalid_params')
     expect(await remove('old')).toMatchObject({ error: { code: 'invalid_params' } })
     current.signInWaits = true
     expect(await remove('new')).toMatchObject({ error: { code: 'invalid_params' } })

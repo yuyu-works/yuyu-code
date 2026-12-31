@@ -338,7 +338,7 @@ export class AgentFolders {
     trash: unknown,
     options?: unknown,
     expectedLoginId?: unknown,
-    statuses?: (verifyLogin?: AgentId) => Promise<AgentStatus[]>,
+    statuses?: () => Promise<AgentStatus[]>,
   ): Promise<void> {
     if (!isAgentId(agentId)) throw new SettingsError(`Unknown agent "${String(agentId)}"`)
     if (typeof trash !== 'boolean') throw new SettingsError('"trash" must be a boolean')
@@ -356,22 +356,10 @@ export class AgentFolders {
     const before = this.settings.get()
     const agent = before.addedAgents.find((candidate) => candidate.id === agentId)
     if (!agent && !isHarnessId(agentId)) throw new SettingsError(`No added agent "${agentId}"`)
-    const codex = agent && harnessOf(agentId) === 'codex'
-    const confirmed = expectedLoginId !== undefined
-    if (confirmed || (codex && statuses)) {
-      const changed = new SettingsError('The account changed. Refresh and confirm again.')
-      if (codex && (trash || permanent || typeof expectedLoginId !== 'string' || !expectedLoginId)) {
-        throw changed
-      }
-      const list = codex ? await statuses?.(agentId).catch(() => []) : await statuses?.()
-      const status = list?.find((item) => item.id === agentId)
-      if (!status || this.settings.get() !== before) throw changed
-      if (codex && status.configDir && status.configDir.runs !== agent.configDir) throw changed
-      // After logout a phone can still show the registration name until the first account read.
-      const byName = codex && !status.account?.id && !status.account?.email?.trim()
-      if (byName && (status.signIn !== 'required' || status.account?.kind !== 'none')) throw changed
-      if (!matchesLogin(status, expectedLoginId)) {
-        if (!byName || !matchesLogin({ ...status, account: null }, expectedLoginId)) throw changed
+    if (expectedLoginId !== undefined) {
+      const status = (await statuses?.())?.find((item) => item.id === agentId)
+      if (!status || !matchesLogin(status, expectedLoginId) || this.settings.get() !== before) {
+        throw new SettingsError('The account changed. Refresh and confirm again.')
       }
     }
     if (!trash || !agent?.created || !this.inRoot(agent.configDir)) {

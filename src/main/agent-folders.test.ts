@@ -2,8 +2,6 @@ import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AgentStatus } from '@shared/agent-host'
-import type { AgentId } from '@shared/thread'
 import { isSharedAgyConfigLinked } from '@shared/antigravity-config-link'
 import { AgentFolders } from './agent-folders'
 import { HostAckRequests } from './host-ack-requests'
@@ -81,33 +79,6 @@ describe('AgentFolders.add', () => {
 })
 
 describe('AgentFolders.remove', () => {
-  it.each(['read failed', 'new login', 'settings changed', 'confirmed'])(
-    'checks a phone confirmation against the completed Codex read: %s',
-    async (scenario) => {
-      const store = await SettingsStore.load(dataDir)
-      const trash = vi.fn()
-      const folders = new AgentFolders(store, agentsRoot, trash, () => {}, homeDir)
-      const id = await folders.add('codex', 'Work', null)
-      const current = { id, registered: true, account: { id: 'confirmed' } } as AgentStatus
-      const read = Promise.withResolvers<AgentStatus[]>()
-      const statuses = vi.fn((verifyLogin?: AgentId) =>
-        verifyLogin === id ? read.promise : Promise.resolve([current]),
-      )
-      const result = folders.remove(id, false, undefined, 'confirmed', statuses)
-      expect(statuses).toHaveBeenCalledWith(id)
-      if (scenario === 'settings changed') folders.rename(id, 'Renamed')
-      if (scenario === 'read failed') read.reject(new Error('unavailable'))
-      else if (scenario === 'new login') read.resolve([{ ...current, signInPending: true }])
-      else read.resolve([current])
-      if (scenario === 'confirmed') await expect(result).resolves.toBeUndefined()
-      else await expect(result).rejects.toThrow('confirm again')
-      expect(store.get().addedAgents).toHaveLength(scenario === 'confirmed' ? 0 : 1)
-      expect(await readdir(join(agentsRoot, id))).toEqual([])
-      expect(trash).not.toHaveBeenCalled()
-      await store.flush()
-    },
-  )
-
   it('keeps the agent registered and retryable when trashing its folder fails', async () => {
     const store = await SettingsStore.load(dataDir)
     const trash = vi.fn<(folder: string) => Promise<void>>()

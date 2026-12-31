@@ -16,7 +16,6 @@ import {
   DEVICE_ID,
   isDesktopPairingDevice,
   isDiscoveryApprovalDevice,
-  isMobileApprovalDevice,
   isWebAdminDevice,
   type PairedDevice,
 } from '@shared/remote/device'
@@ -94,7 +93,7 @@ import {
   type ThemeMarketplaceInstallResult,
 } from '@shared/themes'
 import { isRetiredHarness } from '@shared/agents'
-import { isHarnessId, type AgentId } from '@shared/thread'
+import { isHarnessId } from '@shared/thread'
 import type {
   SshAuditQuery,
   SshBatchImportOptions,
@@ -350,7 +349,7 @@ export interface AdminStorage {
 export interface HostAdminDeps {
   settings: SettingsStore
   agentFolders: AgentFolders
-  agentStatuses?(verifyLogin?: AgentId): Promise<AgentStatus[]>
+  agentStatuses?(): Promise<AgentStatus[]>
   platform: Platform
   remote: AdminRemote
   remoteStatus(): RemoteStatus
@@ -864,11 +863,13 @@ export class HostAdmin {
       }
       case 'settings.removeAgent': {
         const { agentId, trash, permanent, expectedLoginId } = fields(params)
-        const mobile = isMobileApprovalDevice(this.deviceOf(deviceId))
-        const options = permanent === undefined ? undefined : { permanent }
-        const statuses = this.deps.agentStatuses ?? (async () => [])
-        const check = mobile || expectedLoginId !== undefined ? statuses : undefined
-        await agentFolders.remove(agentId, trash, options, expectedLoginId, check)
+        await agentFolders.remove(
+          agentId,
+          trash,
+          permanent === undefined ? undefined : { permanent },
+          expectedLoginId,
+          this.deps.agentStatuses,
+        )
         return null
       }
       case 'settings.setAgentBinary': {
