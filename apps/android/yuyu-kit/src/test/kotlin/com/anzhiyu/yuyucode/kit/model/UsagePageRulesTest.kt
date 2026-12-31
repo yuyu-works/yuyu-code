@@ -1,0 +1,94 @@
+package com.anzhiyu.yuyucode.kit.model
+
+import java.time.ZoneOffset
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.*
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Test
+
+class UsagePageRulesTest {
+    private val json = Json { ignoreUnknownKeys = true }
+    private val fixture = json.parseToJsonElement(
+        checkNotNull(javaClass.classLoader.getResource("usage-page-cases.json")).readText(),
+    ).jsonObject
+    private val now = fixture.getValue("now").jsonPrimitive.double
+    private val zone = ZoneOffset.ofTotalSeconds(fixture.getValue("offset").jsonPrimitive.int * 60)
+
+    private inline fun <reified T> JsonObject.read(key: String): T = json.decodeFromJsonElement(getValue(key))
+    private fun cases(key: String) = fixture.getValue(key).jsonArray.map { it.jsonObject }
+    private fun JsonObject.accounts() = read<List<PageAccount>>("accounts")
+
+    @Test
+    fun accountStatesAndWindows() {
+        for (c in cases("accounts")) {
+            val a = c.read<PageAccount>("account")
+            val want = c.getValue("want").jsonObject
+            val label = c["name"].toString()
+            assertEquals(want.read<String>("kind"), a.kind, label)
+            assertEquals(want["cell"], a.shade?.let { JsonPrimitive(it) } ?: JsonPrimitive(a.kind), label)
+            val rings = a.rings()
+            assertEquals(want.read<PageRings>("rings"), rings.copy(show = rings.show.map { it.copy(source = null) }), label)
+            assertEquals(want.read<PageLine>("line"), a.line, label)
+            assertEquals(want.read<Double?>("back"), a.backAt.takeIf { a.kind == "used" }, label)
+        }
+    }
+
+    @Test
+    fun titlesAndOrder() {
+        for (c in cases("titles")) {
+            assertEquals(c.read<PageTitle>("want"), pageTitle(c.accounts(), c.read("left")), c["name"].toString())
+        }
+        for (c in cases("orders")) {
+            val want = c.getValue("want").jsonObject
+            assertEquals(want.read<List<String>>("ids"), pageOrder(c.accounts()).map { it.id })
+            assertEquals(want.read<Map<String, Int>>("count"), pageCounts(c.accounts()))
+        }
+        for (c in cases("agents")) {
+            assertEquals(c.read<List<PageAgent>>("want"), pageAgents(c.accounts(), c.read("max")))
+        }
+    }
+
+    @Test
+    fun gridAndCalendar() {
+        for (c in cases("steps")) assertEquals(c.read<Int>("want"), usageStep(c.read("percent")))
+        for (c in cases("fits")) {
+            assertEquals(c.read<PageFit?>("want"), fitCells(c.read("counts"), c.read("width"),
+                c.read("height"), c.read("from"), c.read("min"), c.read("between")))
+        }
+        for (c in cases("resetSlots")) {
+            assertEquals(c.read<Int>("want"), resetSlot(c.read("at"), c.read("now"), zone))
+        }
+        for (c in cases("resetRows")) {
+            assertEquals(c.read<List<ResetRow>>("want"), resetRows(c.accounts(), now, zone))
+        }
+        for (c in cases("dueSlots")) {
+            assertEquals(c.read<Int>("want"), dueSlot(c.read("attention"), c.read("days")))
+        }
+    }
+
+    @Serializable
+    private data class Provider(val id: String, val local: Boolean = false, val reader: String? = null, val balance: HostProviderBalance? = null) {
+        fun reading() = usageMoney(local, reader, balance)
+    }
+
+    @Test
+    fun providerReadings() {
+        for (c in cases("balances")) {
+            assertEquals(c.read<UsageMoney>("want"), c.read<Provider>("provider").reading(), c["name"].toString())
+        }
+        for (c in cases("balancePages")) {
+            val providers = c.read<List<Provider>>("providers")
+            assertEquals(c.read<BalancePage>("want"), balancePage(providers.associate { it.id to it.reading() }))
+        }
+    }
+
+    @Test
+    fun pagesAndColors() {
+        for (c in cases("secondTab")) {
+            assertEquals(c.read<String>("want"), secondUsageTab(c.read("plans"), c.read("providers"), c.read("last")))
+        }
+        for (c in cases("colors")) {
+            assertEquals(c.read<List<UsageSeries>>("want"), usageSeries(c.read("seen")))
+        }
+    }
+}
