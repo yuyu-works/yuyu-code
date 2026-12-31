@@ -20,7 +20,7 @@ import {
   ArrowUpRight01Icon,
   Cancel01Icon,
   DragDropVerticalIcon,
-  Undo03Icon,
+  Edit02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
@@ -889,7 +889,7 @@ export function QueueStack({
                   )}
                   {canEdit && (
                     <QueueAction label={t('queue.edit')} onClick={() => edit(item)}>
-                      <Glyph icon={Undo03Icon} size={14} />
+                      <Glyph icon={Edit02Icon} size={14} />
                     </QueueAction>
                   )}
                   {canReorder && (
