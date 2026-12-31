@@ -6,6 +6,7 @@
 // - Uses native 3x3 TurnDots (zero circular spinners), Kettu blue switches (#3C85E9 / #4D8DFF),
 //   and Liquid Glass floating corner buttons.
 
+import { scannedTeamInvite } from '../state/TeamState';
 import { common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
@@ -292,6 +293,9 @@ export struct WelcomeView {
     this.scanBannerError = '';
     const outcome = await scanPairingQrDetailed(this.getUIContext().getHostContext());
     if (!current()) return;
+    if (outcome.status === 'invalid_payload' && scannedTeamInvite(outcome.rawValue)) {
+      return;
+    }
     if (outcome.status === 'ok') {
       this.pairingInput = outcome.rawValue;
       this.submitPairing(outcome.rawValue);

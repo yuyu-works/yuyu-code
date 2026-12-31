@@ -91,8 +91,8 @@ internal fun LetInPages(place: ErrandPlace, request: String) {
 /** Why nothing can be signed in the team for now, or null when it can. */
 internal val ErrandPlace.blocker: String?
     get() = when {
-        view.stop != null -> troubleText(TeamTrouble.STOPPED)
-        view.isRestoring -> troubleText(TeamTrouble.RESTORING)
+        view.stop != null -> troubleText(TeamTrouble.STOPPED, server.isOfficial)
+        view.isRestoring -> troubleText(TeamTrouble.RESTORING, server.isOfficial)
         else -> null
     }
 
@@ -100,7 +100,7 @@ internal val ErrandPlace.blocker: String?
 internal fun ErrandPlace.noteOn(progress: TeamProgress?): String? = when {
     (progress as? TeamProgress.Running)?.waitsFor == TeamWait.KEYS ->
         YuyuTeamStrings.t("The team’s keys are updating. Approval continues when that’s done.")
-    progress is TeamProgress.Stuck -> troubleText(progress.trouble)
+    progress is TeamProgress.Stuck -> troubleText(progress.trouble, server.isOfficial)
     else -> offlineNote(progress)
 }
 
@@ -177,7 +177,7 @@ internal fun DeviceFacts(place: ErrandPlace, device: WaitingDevice) {
     StepFacts(
         listOfNotNull(
             StepFact(t("Kind"), device.kind.label),
-            StepFact(t("Account"), YuyuTeamStrings.tf("%@ (%@)", personName(me), t("You"))).takeIf { device.isMine },
+            StepFact(t("Account"), YuyuTeamStrings.tf("%@ (%@)", personName(me, place.server.isOfficial), t("You"))).takeIf { device.isMine },
             device.joinedBy?.let { StepFact(t("Joined with"), it.label) },
             place.view.projectName(device)?.let { StepFact(YuyuTeamStrings.invitedProject, it) },
             StepFact(t("Requested"), momentText(device.askedAtMs)),
@@ -420,7 +420,9 @@ private fun OldPhonePage(place: ErrandPlace, old: TeamDeviceView) {
 /** The digits are not the same on both sides. */
 @Composable
 private fun OtherDigitsPage(place: ErrandPlace, device: WaitingDevice) {
-    val text = if (device.isMine) {
+    val text = if (place.server.isOfficial) {
+        YuyuTeamStrings.t(YuyuTeamStrings.hostedMismatch)
+    } else if (device.isMine) {
         YuyuTeamStrings.tf(
             "That %@ got nothing. Choose “They don’t match” on it, then request again and check once more. If they still don’t match, tell your company’s IT.",
             device.kind.inText,
@@ -484,7 +486,7 @@ internal fun NotMinePage(place: ErrandPlace) = EndedPage(
     device = null,
     title = YuyuTeamStrings.t("Not approved"),
     text = YuyuTeamStrings.t(
-        "Someone used your company account to add a device. Change your company password, then tell your IT.",
+        if (place.server.isOfficial) YuyuTeamStrings.hostedNotMine else "Someone used your company account to add a device. Change your company password, then tell your IT.",
     ),
     button = YuyuTeamStrings.t("Got it"),
 )

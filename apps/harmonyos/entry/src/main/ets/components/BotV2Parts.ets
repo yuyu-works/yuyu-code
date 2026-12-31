@@ -48,12 +48,13 @@ import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { Scrim } from './Scrim';
 
 /** Copies plain text to the HarmonyOS pasteboard and optionally shows a toast. */
-export function copyPlainText(text: string, toastMessage: string = ''): void {
+export function copyPlainText(text: string, toastMessage: string = '', onCopied?: () => void): void {
   if (text.length === 0) return;
   try {
     const board = pasteboard.getSystemPasteboard();
     const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
     void board.setData(data).then((): void => {
+      onCopied?.();
       if (toastMessage.length > 0) {
         showAppToast(toastMessage, '', undefined, 'copy', 2.5);
       }

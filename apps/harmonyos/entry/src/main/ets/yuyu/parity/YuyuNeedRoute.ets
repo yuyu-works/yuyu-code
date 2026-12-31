@@ -450,7 +450,7 @@ export struct YuyuNeedRoute {
   }
 
   private openTeam(teamId: string, requestId: string): void {
-    if (!TEAM_INSTANCES || !this.stop || !this.pageVisible || securityLock.snapshot().locked) return;
+    if ((!TEAM_INSTANCES && !this.teamState?.hosted) || !this.stop || !this.pageVisible || securityLock.snapshot().locked) return;
     if (teamOverviewRows(this.teamState, this.language).some(row => row.teamId === teamId && row.requestId === requestId)) {
       this.onOpenWaitingDevice(teamId, requestId);
     } else this.store.showToast(needWords(this.language).gone);

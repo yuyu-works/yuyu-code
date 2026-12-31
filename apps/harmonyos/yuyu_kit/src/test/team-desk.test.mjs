@@ -801,3 +801,27 @@ for (const listed of [false, true]) {
     assert.equal(app.desk.state().openTeam, world.teamId);
   });
 }
+
+test('hosted foreground waits only the rest of a minute and keeps the empty account cadence', async () => {
+  const { app, tang } = await chensApp(OFFICIAL);
+  const lists = () => app.asked.filter(line => line.endsWith('/api/v1/teams')).length;
+  app.asked = [];
+  await app.desk.setInFront(false);
+  await app.pass(45000);
+  app.desk.resumeHosted();
+  await app.pass(14999);
+  assert.equal(lists(), 0);
+  await app.pass(1);
+  await until(() => lists() === 1 && [...app.timers].some(t => t.at === app.now + MINUTE));
+  await app.desk.setInFront(false);
+  await app.pass(61000);
+  app.desk.resumeHosted();
+  await until(() => lists() === 2);
+  await app.use(OFFICIAL, tang);
+  await app.desk.setInFront(false);
+  await app.pass(61000);
+  app.asked = [];
+  app.desk.resumeHosted();
+  await app.pass(59999);
+  assert.equal(lists(), 0);
+});

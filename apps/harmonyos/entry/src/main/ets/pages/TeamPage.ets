@@ -26,7 +26,7 @@ import { scaledFont } from '../theme/Typography';
 import { formatInstanceTemplate, yuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
 import {
   TeamKeyNote, teamForPage, TeamPageGroup, TeamPageKind, TeamPagePlace, TeamPageRow, teamPageSize, TeamPageView,
-  teamPageView, TeamResourceView, teamResourceView, teamTextParts,
+  teamCopyBody, teamPageView, TeamResourceView, teamResourceView, teamTextParts,
 } from '../yuyu/YuyuTeamPageText';
 import { TeamLine, teamServerLook, teamSpokenDigits, yuyuTeamCopy } from '../yuyu/YuyuTeamViewText';
 
@@ -49,6 +49,7 @@ export struct TeamPage {
   @Prop @Watch('resetLeave') teamId: string = '';
   /** The project, or the skill or prompt, or ''. */
   @Prop @Watch('resetLeave') itemId: string = '';
+  @Prop sourceProject: string = '';
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
   @Prop isDark: boolean = false;
@@ -65,6 +66,9 @@ export struct TeamPage {
   /** The row with its digits below it. */
   @State private openRow: string = '';
   private clock: number = -1;
+  @State private copied: boolean = false;
+  private copyTimer: number = -1;
+  private copyAttempt: number = 0;
   @State private leaving: TeamLeaveStep | null = null;
   private cancelWait: (() => void) | null = null;
   private attempt: number = 0;
@@ -92,6 +96,10 @@ export struct TeamPage {
   private place(): TeamPagePlace {
     const place: TeamPagePlace = { kind: this.kind, id: this.itemId };
     return place;
+  }
+
+  private hosted(): boolean {
+    return this.instanceState.activeInstance.mode === 'hosted';
   }
 
   private view(): TeamPageView | null {
@@ -123,6 +131,9 @@ export struct TeamPage {
   }
 
   resetLeave(): void {
+    this.copyAttempt++;
+    clearTimeout(this.copyTimer);
+    this.copied = false;
     this.attempt++;
     this.leaving?.preview?.cancel();
     this.cancelWait?.();
@@ -152,7 +163,7 @@ export struct TeamPage {
 
   private leaveScope(): string {
     const open = this.open();
-    if (!TEAM_INSTANCES || open === null || this.security.locked || this.instanceState.certAlert !== null ||
+    if ((!TEAM_INSTANCES && !this.teamState?.hosted) || open === null || this.security.locked || this.instanceState.certAlert !== null ||
       this.instanceState.activeId !== open.server.serverId || this.account.status !== 'signedIn' ||
       this.account.reading?.account.id !== open.server.accountId || (this.kind !== 'members' && this.kind !== 'project') ||
       (this.kind === 'project' && !this.itemId)) {
@@ -166,7 +177,7 @@ export struct TeamPage {
     if (!open || this.leaving === null || this.leaving.scope !== this.leaveScope()) {
       return { title: '', message: '', action: '', cancel: '' };
     }
-    return teamLeaveText(open, this.kind === 'project' ? this.itemId : null, this.leaving, this.lang());
+    return teamLeaveText(open, this.kind === 'project' ? this.itemId : null, this.leaving, this.lang(), this.hosted());
   }
 
   private async askToLeave(): Promise<void> {
@@ -296,8 +307,24 @@ export struct TeamPage {
       device.id === id && device.standing === 'active') === true;
   }
 
+  private copyBody(): string {
+    const open = this.open();
+    if (this.kind !== 'resource' || open === null || this.security.locked ||
+      this.instanceState.activeId !== open.server.serverId || this.account.status !== 'signedIn' ||
+      this.account.reading?.account.id !== open.server.accountId) return '';
+    return teamCopyBody(open.team, this.itemId, this.sourceProject);
+  }
+
   private copyText(): void {
-    copyPlainText(this.text()?.body ?? '', yuyuInstanceCopy(this.lang()).actionCopied);
+    const body = this.copyBody();
+    if (body.length === 0) return;
+    const attempt = ++this.copyAttempt;
+    copyPlainText(body, '', (): void => {
+      if (attempt !== this.copyAttempt || body !== this.copyBody()) return;
+      clearTimeout(this.copyTimer);
+      this.copied = true;
+      this.copyTimer = setTimeout((): void => { this.copied = false; }, 2000);
+    });
   }
 
   private hasNothing(group: TeamPageGroup): boolean {
@@ -360,6 +387,7 @@ export struct TeamPage {
   private Groups() {
     if (this.pausedScope() !== null) {
       TeamPauseNote({
+        hosted: this.hosted(),
         teamId: this.teamId,
         scope: this.pausedScope() ?? '',
         palette: this.palette,
@@ -484,16 +512,6 @@ export struct TeamPage {
         textSizeIndex: this.store.textSizeIndex,
       });
     }
-    if ((this.text()?.body ?? '').length > 0) {
-      YuyuButton({
-        text: botStrings(this.strings.language).copy,
-        icon: 'copy',
-        buttonStyle: 'subtle',
-        palette: this.palette,
-        textSizeIndex: this.store.textSizeIndex,
-        onTap: (): void => this.copyText(),
-      });
-    }
     Column() {
       ForEach(this.parts().slice(0, this.shownParts), (part: string) => {
         Text(part)
@@ -513,16 +531,32 @@ export struct TeamPage {
 
   build() {
     Column() {
-      PageTitleBar({
-        title: this.title(),
-        subtitle: this.subtitle(),
-        backLabel: this.strings.back,
-        palette: this.palette,
-        isDark: this.isDark,
-        textStep: this.store.textSizeIndex,
-        ground: this.palette.desk,
-        onBack: (): void => this.onBack(),
-      });
+      Row() {
+        PageTitleBar({
+          title: this.title(),
+          subtitle: this.subtitle(),
+          backLabel: this.strings.back,
+          palette: this.palette,
+          isDark: this.isDark,
+          textStep: this.store.textSizeIndex,
+          ground: this.palette.desk,
+          onBack: (): void => this.onBack(),
+        })
+          .layoutWeight(1);
+        if (this.copyBody().length > 0) {
+          YuyuButton({
+            text: this.copied ? yuyuInstanceCopy(this.lang()).actionCopied : botStrings(this.strings.language).copy,
+            buttonStyle: 'ghost',
+            compact: true,
+            palette: this.palette,
+            textSizeIndex: this.store.textSizeIndex,
+            onTap: (): void => this.copyText(),
+          })
+            .width(28 + scaledFont(4 * 14, this.store.textSizeIndex))
+            .margin({ right: 12 });
+        }
+      }
+      .width('100%');
       if (this.kind === 'project' && this.open()?.team.departure?.projectId === this.itemId) {
         TeamFullNote({
           icon: 'lock',

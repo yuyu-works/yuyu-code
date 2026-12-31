@@ -657,7 +657,7 @@ fun WelcomeScreen(
         }
 
         // Full-screen company server setup flow (only reachable when TEAM_INSTANCES is enabled)
-        if (YuyuBrand.TEAM_INSTANCES && app.teams.invitation.isOverWelcome) {
+        if (app.acceptsTeamInvite && app.teams.invitation.isOverWelcome) {
             OpenedInvitation(app, activity)
         } else if (YuyuBrand.TEAM_INSTANCES && (addCompanyServerVisible || companySignIn != null)) {
             AddCompanyServerScreen(app = app, onBack = { addCompanyServerVisible = false })

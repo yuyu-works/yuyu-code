@@ -83,6 +83,7 @@ export interface TeamServerTeams {
 }
 
 export interface TeamDeskState {
+  hosted?: boolean;
   /** The servers with teams. */
   servers: TeamServerTeams[];
   /** The team on the server in use whose pages are open, or ''. */
@@ -146,6 +147,7 @@ export class TeamDesk {
   private isInFront = false;
   private isOnline = true;
   private refreshGeneration = 0;
+  private lastRead: number | null = null;
   private stopTimer: (() => void) | null = null;
   private isTelling = false;
   /** Whether what was saved for the server in use is open by now, or could not be opened. */
@@ -183,6 +185,7 @@ export class TeamDesk {
       before.sessionGeneration === seat.sessionGeneration;
     if (!sameSession) {
       this.cancelTeamLeave?.();
+      this.lastRead = null;
       this.stopRefreshing();
     }
     this.seat = seat;
@@ -201,6 +204,36 @@ export class TeamDesk {
         return active && generation === this.refreshGeneration && (!sameSession || pending)
           ? this.update(true) : Promise.resolve();
       });
+  }
+
+  /** Stop a login without removing any saved team or device. */
+  close(): Promise<void> {
+    this.isInFront = false;
+    this.stopRefreshing();
+    return this.inOrder('closing', async (): Promise<void> => {
+      for (const scope of [...this.held.keys()]) this.letGo(scope);
+      await Promise.all([...this.ending.values()]);
+    });
+  }
+
+  hasHostedTeams(): boolean {
+    return (this.shown(this.seat?.scope ?? '')?.sync.selectableTeams().length ?? 0) > 0;
+  }
+
+  /** Waiting devices should be visible immediately once a minute has passed since the last read. */
+  resumeHosted(): void {
+    this.isInFront = true;
+    if (this.stopTimer !== null || !this.isOnline) return;
+    const wait = !this.hasHostedTeams() ? REFRESH_MS :
+      this.lastRead === null ? 0 : REFRESH_MS - (this.options.uptime() - this.lastRead);
+    if (wait <= 0) {
+      void this.update(true);
+      return;
+    }
+    this.stopTimer = this.options.after(wait, (): void => {
+      this.stopTimer = null;
+      void this.update(true);
+    });
   }
 
   setInFront(isInFront: boolean): Promise<void> {
@@ -698,6 +731,7 @@ export class TeamDesk {
     }
     const held = this.held.get(this.seat.scope);
     if (held !== undefined) {
+      this.lastRead = this.options.uptime();
       await this.attempt('a refresh', held.sync.refresh(isQuiet, timed, current));
     }
     if (!current()) {

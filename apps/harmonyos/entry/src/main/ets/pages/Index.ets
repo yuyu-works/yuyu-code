@@ -133,6 +133,7 @@ import { hasPhoneScreen } from '../state/MainWindow';
 import { notificationPermissionOption } from '../state/NotificationActions';
 import { notificationController } from '../state/NotificationController';
 import type { NeedItem } from '../state/RequestStore';
+import { canOpenTeamInvite, finishTeamInvite, prepareTeamInvite, takeScannedDevice } from '../state/TeamState';
 import { backToMyComputers, openTeam, showComputers, takeTeamInvite, teamDesk, TEAM_INVITE_ARRIVAL_KEY, TEAM_STATE_KEY } from '../state/TeamState';
 import { NoticeSubjects, noticedRequest, noticeQuestionChoiceAnswer, resolvePendingPressEnvelope } from '../state/NotificationAnswers';
 import type { NoticePress } from '../state/NotificationAnswers';
@@ -472,6 +473,7 @@ interface NavRoute extends ReportRoute {
   teamPage?: TeamPageKind;
   /** The project, or the skill or prompt. */
   teamItemId?: string;
+  teamSourceProject?: string;
 }
 
 // Floating dock geometry (capsule + round compose button).
@@ -981,7 +983,8 @@ struct Index {
         return a.taskId === b.taskId && a.artifactId === b.artifactId && a.docVersion === b.docVersion &&
           a.reviewRoundId === b.reviewRoundId;
       case 'workflow_detail': return a.workflowId === b.workflowId;
-      case 'team_page': return a.teamId === b.teamId && a.teamPage === b.teamPage && a.teamItemId === b.teamItemId;
+      case 'team_page': return a.teamId === b.teamId && a.teamPage === b.teamPage && a.teamItemId === b.teamItemId &&
+        a.teamSourceProject === b.teamSourceProject;
       case 'routine_detail': return a.routineId === b.routineId;
       case 'artifact_viewer':
         return a.artifact?.id === b.artifact?.id && a.artifact?.version === b.artifact?.version &&
@@ -1174,7 +1177,7 @@ struct Index {
       const read = (): PickerTeamState | null => {
         if (!current() || (routeId && this.topRoute()?.id !== routeId) || this.instanceState.leavingId ||
           this.instanceState.activeId !== instanceStore.activeInstance().id) return null;
-        return { teams: teamDesk()?.state() ?? null, certId: instanceStore.currentCertAlert()?.recordId ?? '' };
+        return { teams: TEAM_INSTANCES ? teamDesk()?.state() ?? null : this.teamState, certId: instanceStore.currentCertAlert()?.recordId ?? '' };
       };
       const opened = selectPickerTeam(server, team, read,
         (origin: string): void => this.openCertVerifyOverlay(origin, true, true), this.store, this.strings().language);
@@ -1880,6 +1883,7 @@ struct Index {
           this.teamStep = view;
           if (view === null ? !this.teamFlows?.isOpen : view.id !== 'invite-entry') this.teamInviteDraft = '';
           if (view === null && this.teamFlows?.isOpen === false) {
+            if (!TEAM_INSTANCES) finishTeamInvite(false);
             this.teamFlowServerId = '';
             this.teamFlowAccountId = '';
           }
@@ -1910,7 +1914,7 @@ struct Index {
   }
 
   private openWaitingDevice(teamId: string, requestId: string): void {
-    if (!TEAM_INSTANCES || this.teamBlocked()) return;
+    if ((!TEAM_INSTANCES && !this.teamState?.hosted) || this.teamBlocked()) return;
     const open = teamInUse(teamDesk()?.state() ?? null, teamId);
     if (open === null) return;
     const stage = this.flowsForTeams();
@@ -1920,7 +1924,7 @@ struct Index {
   }
 
   private openDeviceRevoke(teamId: string, deviceId: string): void {
-    if (!TEAM_INSTANCES || this.teamBlocked()) return;
+    if ((!TEAM_INSTANCES && !this.teamState?.hosted) || this.teamBlocked()) return;
     const open = teamInUse(teamDesk()?.state() ?? null, teamId);
     if (open === null) return;
     const stage = this.flowsForTeams();
@@ -1930,7 +1934,7 @@ struct Index {
   }
 
   private teamJoinAction(teamId: string, act: string): void {
-    if (!TEAM_INSTANCES || this.teamBlocked()) return;
+    if ((!TEAM_INSTANCES && !this.teamState?.hosted) || this.teamBlocked()) return;
     const desk = teamDesk();
     const open = teamInUse(desk?.state() ?? null, teamId);
     if (open === null) return;
@@ -1954,12 +1958,18 @@ struct Index {
   }
 
   private openTeamInvite(invite: TeamInvitation | null): void {
-    if (!TEAM_INSTANCES) return;
+    if (!TEAM_INSTANCES && (invite === null ? !this.teamState?.hosted : !canOpenTeamInvite())) return;
     const stage = this.flowsForTeams();
     stage.openAfter((): TeamInviteFlow => {
       this.teamFlowServerId = '';
-      this.teamFlowAccountId = '';
+      this.teamFlowAccountId = TEAM_INSTANCES ? '' : accountSession.state.reading?.account.id ?? '';
       return new TeamInviteFlow(stage, {
+        hostedOnly: !TEAM_INSTANCES,
+        prepare: (): Promise<void> => {
+          // A link opened on the welcome page belongs to the first account that reads it.
+          this.teamFlowAccountId = accountSession.state.reading?.account.id ?? '';
+          return prepareTeamInvite();
+        },
         activeId: (): string => instanceStore.activeInstance().id,
         accountId: (): string => accountSession.state.status === 'signedIn' ?
           accountSession.state.reading?.account.id ?? '' : '',
@@ -1968,6 +1978,7 @@ struct Index {
         switchTo: (id: string): boolean => instanceStore.switchInstance(id).ok,
         checkServer: (origin: string): void => this.openCertVerifyOverlay(origin, false, false),
         joined: (teamId: string): void => {
+          if (!TEAM_INSTANCES) finishTeamInvite(true);
           this.openFlowTeam(teamId);
           this.teamJoinAction(teamId, 'open');
         },
@@ -1976,7 +1987,17 @@ struct Index {
   }
 
   consumeTeamInvite(): void {
-    if (!TEAM_INSTANCES || this.teamInviteArrival === 0 || this.teamBlocked()) return;
+    if (!this.teamInviteArrival || this.teamBlocked() || (!TEAM_INSTANCES && !canOpenTeamInvite())) return;
+    if (!TEAM_INSTANCES && this.teamState?.hosted) {
+      const device = takeScannedDevice();
+      if (device) {
+        const stage = this.flowsForTeams();
+        this.teamFlowAccountId = accountSession.state.reading?.account.id ?? '';
+        this.teamFlowServerId = this.instanceState.activeId;
+        stage.open(new TeamLetInFlow(stage, '', '', device));
+        return;
+      }
+    }
     const invite = takeTeamInvite();
     if (invite !== null) this.openTeamInvite(invite);
   }
@@ -1986,8 +2007,8 @@ struct Index {
     return this.store.globalNeedItems().length + teamOverviewRows(this.teamState, this.strings().language).length;
   }
 
-  private openTeamPage(teamId: string, teamPage: TeamPageKind, teamItemId: string = ''): void {
-    this.pushRoute({ id: this.nextRouteId(), kind: 'team_page', teamId, teamPage, teamItemId });
+  private openTeamPage(teamId: string, teamPage: TeamPageKind, teamItemId: string = '', teamSourceProject: string = ''): void {
+    this.pushRoute({ id: this.nextRouteId(), kind: 'team_page', teamId, teamPage, teamItemId, teamSourceProject });
   }
 
   private openWorkflowLibrary(hostId: string = ''): void {
@@ -2950,7 +2971,7 @@ struct Index {
     this.consumeSystemShare();
     if (this.linkHostsReady) this.consumeDeepLink();
     const accountId = accountSession.state.reading?.account.id ?? '';
-    if (this.teamFlowAccountId.length > 0 && accountId.length > 0 && this.teamFlowAccountId !== accountId) {
+    if (this.teamFlowAccountId.length > 0 && (!TEAM_INSTANCES || accountId.length > 0) && this.teamFlowAccountId !== accountId) {
       this.teamFlows?.close();
     }
   }
@@ -3028,6 +3049,7 @@ struct Index {
   }
 
   onTeamsChanged(): void {
+    if (!TEAM_INSTANCES && this.teamFlowServerId && !this.teamState?.hosted) this.teamFlows?.close();
     this.teamFlows?.update();
     if (this.teamInFrontId().length > 0 && this.store.showsOnboarding) {
       // Whoever is in a team is not new here, also without a computer.
@@ -4858,6 +4880,7 @@ struct Index {
         kind: route.teamPage ?? 'members',
         teamId: route.teamId ?? '',
         itemId: route.teamItemId ?? '',
+        sourceProject: route.teamSourceProject ?? '',
         palette: this.palette(),
         strings: this.strings(),
         isDark: this.isDark(),
@@ -4866,7 +4889,8 @@ struct Index {
           this.clearRoutes();
           openTeam(this.instanceState.activeId, route.teamId ?? '');
         },
-        onOpenPage: (page: TeamPageKind, id: string): void => this.openTeamPage(route.teamId ?? '', page, id),
+        onOpenPage: (page: TeamPageKind, id: string): void => this.openTeamPage(
+          route.teamId ?? '', page, id, route.teamPage === 'project' ? route.teamItemId ?? '' : ''),
         onOpenWaiting: (id: string): void => this.openWaitingDevice(route.teamId ?? '', id),
         onRevoke: (id: string): void => this.openDeviceRevoke(route.teamId ?? '', id),
       });

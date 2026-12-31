@@ -601,7 +601,7 @@ test('an offline foreground check cannot confirm the old profile or discard its 
       accountSession: session, voiceVault: vault, securityLock: { onForeground() {} },
       notificationController: { refreshPermission() {} }, instanceStore: { refreshPolicy() {} },
       inlineMathStore: { retryRetainedFailures() {} },
-      teamDesk: () => null, relayRegions: { setForeground() {} },
+      setTeamsInFront() {}, relayRegions: { setForeground() {} },
       refreshAccount: async () => {
         // A failed check republishes the cached reading even when its error is hidden.
         session.state = online ? account('alice') : { ...session.state, busy: false };

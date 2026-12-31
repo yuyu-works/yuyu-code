@@ -218,7 +218,12 @@ sealed interface AppRoute {
     @SerialName(LEGACY_ROUTE_PREFIX + "TeamResources")
     @Serializable data class TeamResources(val team: String) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "TeamResource")
-    @Serializable data class TeamResource(val team: String, val resource: String, val version: Long) : AppRoute
+    @Serializable data class TeamResource(
+        val team: String,
+        val resource: String,
+        val version: Long,
+        val fromProject: String? = null,
+    ) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "TeamDevices")
     @Serializable data class TeamDevices(val team: String) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "AddComputer")

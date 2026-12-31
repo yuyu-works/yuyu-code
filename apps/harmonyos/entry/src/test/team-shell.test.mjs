@@ -62,7 +62,7 @@ async function mainPage({ server = OFFICIAL, name = 'chen', screen = PHONE, befo
   pages.load('components/AdaptiveShellLayout.ets', 'AdaptiveShellLayout', 'dispatchHardwareKeyShortcut');
   pages.load('pages/TeamMainView.ets');
   pages.load('pages/Index.ets', 'Index');
-  const getUIContext = () => ({ setKeyboardAvoidMode() {}, getFont: () => ({ registerFont() {} }) });
+  const getUIContext = () => ({ getHostContext: () => ({}), setKeyboardAvoidMode() {}, getFont: () => ({ registerFont() {} }) });
   const page = pages.open('Index', { ...screen, getUIContext });
   pages.pass(100);
   const says = () => look(pages, page).replace(/\s+/g, ' ');
@@ -558,4 +558,45 @@ test('phone and tablet workbenches open this session’s plugin settings and plu
     assert.equal(page.phoneWorkbenchOpen, false);
     assert.deepEqual([market.hostId, market.initialSpace, market.initialCategory], ['macbook', 'discover', 'plugin']);
   }
+});
+
+test('onboarding waits for sign-in, allows another attempt and resumes only the opened link', async () => {
+  let pending, attempts = 0, previews = 0;
+  const { app, page, pages, store, says, who } = await mainPage({
+    before: async ({ pages, store, app }) => {
+      store.hosts = [];
+      await app.desk.choose(OFFICIAL.id, '');
+      const session = pages.parts.accountSession;
+      session.state = { status: 'signedOut', reading: null };
+      Object.assign(pages.parts, {
+        TEAM_INSTANCES: false, canOpenTeamInvite: () => true, prepareTeamInvite: async () => {},
+        finishTeamInvite() {}, takeTeamInvite() { const link = pending; pending = null; return link; },
+        signInAccount: async () => {
+          if (++attempts === 2) session.state = { status: 'signedIn', reading: { account: { id: who.id } } };
+        },
+      });
+    },
+  });
+  assert.ok(store.showsOnboarding);
+  page.openTeamInvite(null);
+  assert.equal(page.teamStep, null);
+  pending = readTeamInvitation(pages.official.activeInstance.origin + '/team/invite#' + 'A'.repeat(43));
+  app.desk.preview = async () => {
+    previews++;
+    return { teamId: 'team', name: '预览', inviterName: '林晓', projectCode: '', isChecked: true,
+      recovery: { isByCompany: false, fingerprint: '' }, expiresAt: app.now + 60000 };
+  };
+  page.teamInviteArrival = 1;
+  page.consumeTeamInvite();
+  assert.equal(page.teamStep?.id, 'sign-in');
+  has(says(), '登录鱼鱼 Code 账号');
+  for (let i = 0; i < 2; i++) {
+    app.now += 600;
+    page.teamFlows.press('sign-in', '');
+    await calm();
+    if (i === 0) assert.deepEqual([page.teamStep?.id, previews], ['sign-in', 0]);
+  }
+  await until(() => page.teamStep?.id === 'invite-preview');
+  assert.equal(previews, 1);
+  assert.equal(page.teamFlowAccountId, who.id);
 });
