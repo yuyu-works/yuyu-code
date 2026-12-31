@@ -7,6 +7,7 @@ import { ComposerDrafts } from '../main/ets/state/ComposerDrafts.ts';
 import { newSessionCommands } from '../main/ets/state/ComposerInput.ts';
 import { buildGitProjectPathParams } from '../main/ets/state/GitFilesProtocol.ts';
 import { HostCallError } from '../main/ets/state/HostSessions.ts';
+import { sessionRoleRef } from '../main/ets/state/SessionRoles.ts';
 import { openApp } from './app-store.mjs';
 import { workflowParts } from './workflow-parts.mjs';
 
@@ -26,7 +27,7 @@ function loadNewSessionPage({ workspaceDisk = new Map(), timers } = {}) {
     loadStoredStringPref: (key, fallback) => workspaceDisk.get(key) ?? fallback,
     writeAppearancePref: (key, value) => workspaceDisk.set(key, value),
   });
-  const captured = { worktreeSheet: null };
+  const captured = { worktreeSheet: null, body: null };
   const deps = {
     ...workflowParts(),
     attachmentsReady,
@@ -35,9 +36,13 @@ function loadNewSessionPage({ workspaceDisk = new Map(), timers } = {}) {
     resolveNewWorktree,
     resolveTaskWorktree,
     newSessionCommands,
+    sessionRoleRef,
     projectWorkspace,
     keepProjectWorkspace,
-    YuyuNewSessionPage: () => ({ layoutWeight() {} }),
+    YuyuNewSessionPage: props => {
+      captured.body = props;
+      return { layoutWeight() {} };
+    },
     NewSessionProjectBlock: () => {},
     NewSessionWorktreeBlockSheet: props => {
       captured.worktreeSheet = props;
@@ -61,7 +66,7 @@ function sessionFixture({
   statusAnswer,
   modeTab = 'session',
 } = {}) {
-  const { NewSessionPage, projectWorkspace, keepProjectWorkspace } = loadNewSessionPage({ workspaceDisk, timers });
+  const { NewSessionPage, projectWorkspace, keepProjectWorkspace, captured } = loadNewSessionPage({ workspaceDisk, timers });
   const { store, calls, answers } = openApp(new Map(), { writeAppearancePref() {} });
   if (statusAnswer !== undefined) answers['git.status'] = statusAnswer;
   store.hostAgentsByHost = { h1: [{ id: 'pi' }] };
@@ -99,7 +104,7 @@ function sessionFixture({
     effectiveConfig: () => [],
     currentPreparedConfig: () => undefined,
   });
-  return { page, store, calls, answers, created, workspaceDisk, projectWorkspace, keepProjectWorkspace };
+  return { page, store, calls, answers, created, captured, workspaceDisk, projectWorkspace, keepProjectWorkspace };
 }
 
 test('project and computer default workspace settings drive where() and sessions.create', async () => {
@@ -289,6 +294,33 @@ test('missing git.status reads once on send, falls back to HEAD on error or 5s t
     assert.equal(calls.filter(c => c.method === 'git.status').length, 1);
     assert.deepEqual(created[0][6], { base: 'already' });
   }
+});
+
+test('while a send waits for git.status, its place cannot be changed and its role still goes along', async () => {
+  const { page, store, created, captured } = sessionFixture({ computerWorkspace: 'worktree' });
+  let answer;
+  const request = store.requestHost.bind(store);
+  store.requestHost = (hostId, method, params) => method === 'git.status'
+    ? new Promise(resolve => { answer = resolve; })
+    : request(hostId, method, params);
+  page.selectedRole = {
+    hostId: 'h1',
+    role: { ref: 'reviewer', name: 'Reviewer', origin: { kind: 'user' }, suggests: {} },
+    hints: {},
+  };
+  textOn(page);
+
+  const sending = page.start();
+  captured.body.onWorktree();
+  assert.equal(page.showWorktreeSheet, false);
+  page.modeTab = 'workflow';
+  answer(repoStatus('topic'));
+  await sending;
+  assert.deepEqual(created[0][6], { base: 'topic' });
+  assert.equal(created[0][8], 'user:reviewer');
+
+  captured.body.onWorktree();
+  assert.equal(page.showWorktreeSheet, true);
 });
 
 test('non-repo and unborn repo open in folder and show local; empty stale status sends HEAD', async () => {

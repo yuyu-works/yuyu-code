@@ -1464,6 +1464,11 @@ export struct NewSessionPage {
     return newSessionWorkspace(undefined, proj.worktreeDefault, computer, remembered) === 'worktree';
   }
 
+  private openWorktreeSheet(): void {
+    // A session being started keeps the place it was sent with.
+    if (!this.starting) this.showWorktreeSheet = true;
+  }
+
   private where(): WorktreeDraftChoice {
     if (this.modeTab !== 'workflow') {
       if (this.worktreeChoice !== undefined) return this.worktreeChoice;
@@ -1872,6 +1877,7 @@ export struct NewSessionPage {
         }
         return;
       }
+      const role = this.modeTab === 'session' && this.selectedRole?.hostId === host.id ? sessionRoleRef(this.selectedRole.role) : undefined;
       if (defaultWorktree && projectPath !== null) {
         let status: CheckoutStatus | undefined = knownCheckout;
         if (status === undefined) {
@@ -1894,7 +1900,6 @@ export struct NewSessionPage {
           worktree = { base: defaultBase };
         }
       }
-      const role = this.modeTab === 'session' && this.selectedRole?.hostId === host.id ? sessionRoleRef(this.selectedRole.role) : undefined;
       // When the role goes away the host adopts the prepared session as-is, ignoring create options.
       const effort = this.draftEffortId;
       const picked = this.picks.get(effort);
@@ -2140,7 +2145,7 @@ export struct NewSessionPage {
             onViewAll: this.onOpenArtifactsTab, onAddComputer: this.onAddComputer,
             onComputer: (): void => { this.showComputerSheet = true; },
             onProject: (): void => { this.showProjectSheet = true; },
-            onWorktree: (): void => { this.showWorktreeSheet = true; },
+            onWorktree: (): void => this.openWorktreeSheet(),
             onAgent: (): void => { this.showAgentSheet = true; },
             onAgentsChanged: (): void => this.syncAgentsFromStore(),
             onWorkflow: (): void => { this.showWorkflowSheet = true; },
@@ -2254,7 +2259,7 @@ export struct NewSessionPage {
                   textSizeIndex: this.store.textSizeIndex,
                   reduceMotion: this.store.reduceMotion,
                   onTapProject: (): void => { this.showProjectSheet = true; },
-                  onTapWorktree: (): void => { this.showWorktreeSheet = true; },
+                  onTapWorktree: (): void => this.openWorktreeSheet(),
                 });
 
                 if (this.selectedWorkflow() !== undefined) {
@@ -2338,7 +2343,7 @@ export struct NewSessionPage {
                   textSizeIndex: this.store.textSizeIndex,
                   reduceMotion: this.store.reduceMotion,
                   onTapProject: (): void => { this.showProjectSheet = true; },
-                  onTapWorktree: (): void => { this.showWorktreeSheet = true; },
+                  onTapWorktree: (): void => this.openWorktreeSheet(),
                 });
 
                 if (this.loading) {
@@ -2508,7 +2513,7 @@ export struct NewSessionPage {
           onTapWorktree: (): void => {
             this.getUIContext().getFocusController().clearFocus();
             this.closeCard();
-            this.showWorktreeSheet = true;
+            this.openWorktreeSheet();
           },
           onTapWorkflow: (): void => {
             if (this.shareId || (IOS_PARITY_UI && !this.workflowPath())) return;

@@ -980,15 +980,17 @@ fun NewSessionScreen(
         selectedHostState?.newSessionWorkspace,
         selectedHost?.id,
         form.effectiveProjectPath,
+        form.gitStatus,
     ) {
         val path = form.effectiveProjectPath ?: return@remember false
         val hostId = selectedHost?.id ?: return@remember false
-        NewSessionWorkspace.inWorktree(
+        val wanted = NewSessionWorkspace.inWorktree(
             picked = form.worktree.picked,
             project = selectedProject?.worktreeDefault,
             computer = selectedHostState?.newSessionWorkspace,
             remembered = app.newSessionWorkspaces.remembered(hostId, path),
         )
+        startsInWorktree(wanted, form.gitStatus?.takeIf { it.projectPath == path })
     }
     val customFullBranch = remember(form.worktree.customSlug, form.worktreeSettings.branchTemplate) {
         BranchName.named(form.worktree.customSlug.trim().ifEmpty { null }, form.worktreeSettings.branchTemplate)
@@ -1240,6 +1242,13 @@ private fun stagePickedUris(
 }
 
 private const val GIT_STATUS_WAIT_MS = 5_000L
+
+/**
+ * What the page says and the send does. Until the folder's status is read, the choice stands. A
+ * folder known to have no repository or no commit is worked in as it is.
+ */
+internal fun startsInWorktree(wanted: Boolean, status: GitStatus?): Boolean =
+    wanted && NewSessionWorkspace.base(status) != null
 
 internal suspend fun newSessionWorktree(
     inWorktree: Boolean,
@@ -1753,7 +1762,8 @@ private fun NewSessionBodyList(
                     branchError = branchError,
                     switchNote = form.projectSwitchNote,
                     onOpenProject = { form.activeSheet = NewSessionSheetKind.Project },
-                    onOpenWorktree = { form.activeSheet = NewSessionSheetKind.Worktree },
+                    // A session being started keeps the place it was sent with.
+                    onOpenWorktree = { if (!form.submitting) form.activeSheet = NewSessionSheetKind.Worktree },
                 )
             }
 

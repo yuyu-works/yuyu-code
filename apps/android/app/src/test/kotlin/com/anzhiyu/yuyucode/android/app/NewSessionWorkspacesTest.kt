@@ -2,6 +2,7 @@ package com.anzhiyu.yuyucode.android.app
 
 import com.anzhiyu.yuyucode.android.ui.newsession.WorktreeChoice
 import com.anzhiyu.yuyucode.android.ui.newsession.newSessionWorktree
+import com.anzhiyu.yuyucode.android.ui.newsession.startsInWorktree
 import com.anzhiyu.yuyucode.kit.model.GitStatus
 import com.anzhiyu.yuyucode.kit.model.NewWorktree
 import kotlinx.coroutines.CancellationException
@@ -60,6 +61,21 @@ class NewSessionWorkspacesTest {
         reloaded.removeHost("h1")
         assertFalse(reloaded.remembered("h1", "/b"))
         assertTrue(reloaded.remembered("h2", "/a"))
+    }
+
+    @Test
+    fun `the page says a new worktree until the folder is known to have no repository or commit`() {
+        val empty = repoStatus(branch = null, oid = null, hasRepo = false)
+        // Not read yet, or read as an empty stale answer: the send opens a worktree, so the page says so.
+        assertTrue(startsInWorktree(wanted = true, status = null))
+        assertTrue(startsInWorktree(wanted = true, status = empty.copy(stale = true)))
+        assertTrue(startsInWorktree(wanted = true, status = repoStatus()))
+        // Known to have no repository, or no commit yet: the send works in the folder.
+        assertFalse(startsInWorktree(wanted = true, status = empty))
+        assertFalse(startsInWorktree(wanted = true, status = repoStatus(oid = null)))
+        // Local stays local, read or not.
+        assertFalse(startsInWorktree(wanted = false, status = null))
+        assertFalse(startsInWorktree(wanted = false, status = repoStatus()))
     }
 
     @Test

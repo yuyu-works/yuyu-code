@@ -100,17 +100,6 @@ final class WorktreeChoice {
     }
   }
 
-  /// What New session asks for: nil to work in the project's folder. Before the project's status is
-  /// read, its checked-out commit, so a chosen worktree never quietly becomes the folder.
-  func request(host: HostModel, project: String, current: String?) -> NewWorktree? {
-    guard inWorktree(host: host, project: project) else { return nil }
-    let from = base(host: host.id, project: project) ?? current ?? "HEAD"
-    if case .named(let name) = namedBranch(host: host.id, project: project) {
-      return NewWorktree(base: from, branch: name)
-    }
-    return NewWorktree(base: from, branch: nil)
-  }
-
   enum NamedBranch: Equatable {
     case auto, unread
     case named(String)

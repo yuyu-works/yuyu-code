@@ -271,6 +271,8 @@ struct NewSessionView: View {
   /// The project's next session starts in a new worktree.
   private var inWorktree: Bool {
     guard workflow == nil, let place, let project else { return false }
+    // A folder without a repository or a commit works in place, so no branch name holds its send.
+    if let gitStatus, gitStatus.projectPath == project, NewSessionWorkspace.base(gitStatus) == nil { return false }
     return WorktreeChoice.shared.inWorktree(host: place, project: project)
   }
 
@@ -1077,7 +1079,8 @@ struct NewSessionView: View {
         if gitBase != nil { workingCopy(worktree: true, picks: false) }
       } else if let host, let worktreePlace {
         Button {
-          choosingWorktree = true
+          // A session being started keeps the place it was sent with.
+          if !starting { choosingWorktree = true }
         } label: {
           workingCopy(worktree: inWorktree, picks: true)
         }
