@@ -1750,6 +1750,39 @@ describe('RemoteHost host names in sync', () => {
     await host.stop()
   })
 
+  it('only identifies previously visible computers folded by an account change', async () => {
+    const { host } = createRemoteHost({ hostsKnown: async () => true })
+    await host.setEnabled(false)
+    const child = fakeHosts.instances[0]!
+    const paired: HostStatus = {
+      ...PAIRED,
+      id: 'a'.repeat(32),
+      addedAt: Date.UTC(2026, 0, 1),
+      lastOnlineAt: null,
+      removed: false,
+      connection: { state: 'offline' },
+    }
+    const hidden: HostStatus = {
+      ...paired,
+      id: 'b'.repeat(32),
+      connection: { state: 'stopped', reason: 'other_account' },
+    }
+    child.emit({ type: 'remote-host:hosts', hosts: [paired, hidden] })
+    const previous = new Map(host.hosts!.map((h) => [h.id, h.name]))
+    expect(host.listStatus()).toEqual({ hosts: [paired], otherAccount: 1 })
+    child.emit({
+      type: 'remote-host:hosts',
+      hosts: [{ ...paired, connection: hidden.connection }, hidden],
+    })
+    expect(host.listStatus(previous)).toEqual({
+      hosts: [],
+      otherAccount: 2,
+      newlyFolded: [paired.id],
+    })
+    expect(host.listStatus()).toEqual({ hosts: [], otherAccount: 2 })
+    await host.stop()
+  })
+
   it('lets an outbound-only process report a read failure after a successful probe', async () => {
     const { host, hostsChanged } = createRemoteHost({ hostsKnown: async () => true })
     await host.setEnabled(false)

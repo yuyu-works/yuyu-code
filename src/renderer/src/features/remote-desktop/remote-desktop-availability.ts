@@ -90,7 +90,7 @@ export function useRemoteDesktopAvailability(): RemoteDesktopAvailability {
     (s) => !isWeb && remoteDesktopSwitch(s.loaded ? s.settings : undefined) === true,
   )
   const otherHosts = useOtherHosts()
-  const hostsReported = useHostsStore((s) => s.status !== null)
+  const hostsReported = useHostsStore((s) => s.status?.hosts != null && !s.status.hostsReadFailed)
   const webHost = useWebHostStore((s) => (isWeb ? s.host : null))
   const webOnline = isWeb && webHost?.connection.state === 'online'
   const { status: webStatus } = useRemoteDesktopHostStatus(null, webOnline)

@@ -3373,7 +3373,7 @@ class HostLink {
       this.sshActiveReconnect = true
       this.sshActiveReconnectUntil = kept ? this.keptUntil : performance.now() + resumeMs
     }
-    if (!welcomed && !taking) return this.failed()
+    if (!welcomed && !taking) return this.failed(undefined, undefined, reason)
     // Reconnecting in place: the host shows as offline only once a try fails.
     this.failures = 0
     this.set(
@@ -3615,7 +3615,11 @@ class HostLink {
     }
   }
 
-  private failed(relay?: RelayProblem, sshFailure?: SshConnectionFailure): void {
+  private failed(
+    relay?: RelayProblem,
+    sshFailure?: SshConnectionFailure,
+    reason?: ClosingReason | null,
+  ): void {
     this.failures++
     this.expireKept()
     if (this.sshPaused) return
@@ -3642,7 +3646,7 @@ class HostLink {
     }
     if (this.sshManualOnly) {
       if (this.sshActiveReconnect && performance.now() < this.sshActiveReconnectUntil) {
-        this.set(relay ? { state: 'offline', relay } : { state: 'offline' })
+        this.set({ ...offlineConnection(this.connection, reason), ...(relay ? { relay } : {}) })
         this.schedule(this.client.retryDelay(this.failures))
         return
       }
@@ -3652,7 +3656,7 @@ class HostLink {
     const explicitFailure = this.sshExplicitWake ? failure : undefined
     this.sshExplicitWake = false
     this.set({
-      ...offlineConnection(this.connection),
+      ...offlineConnection(this.connection, reason),
       ...(relay ? { relay } : {}),
       ...(explicitFailure ? { sshFailure: explicitFailure } : {}),
     })

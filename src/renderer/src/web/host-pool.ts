@@ -96,6 +96,8 @@ interface Entry {
   link: HostLink
   dataLane: WebDataLane
   connection: HostConnection
+  /** The page has seen this computer since the last time it was folded away. */
+  listed: boolean
   /** What the relay last said of a route that did not reach it. */
   problem: RelayProblem | null
   /** The session's lists were announced as open, and its end not yet. */
@@ -220,9 +222,12 @@ export class HostPool {
 
   status(): HostsStatus {
     const home = useWebHostStore.getState().host
-    const hosts = [...this.entries.values()]
-      .filter((entry) => !isOtherAccount(entry.connection))
-      .map((entry) => this.statusOf(entry))
+    const hosts: HostStatus[] = []
+    for (const entry of this.entries.values()) {
+      if (isOtherAccount(entry.connection)) continue
+      entry.listed = true
+      hosts.push(this.statusOf(entry))
+    }
     const relayNodes = this.options.relayNodes?.()
     return {
       self: {
@@ -386,6 +391,7 @@ export class HostPool {
       link,
       dataLane: new WebDataLane({ link, direct: this.options.direct?.(host) ?? null }),
       connection: { state: 'connecting' },
+      listed: false,
       problem: null,
       open: false,
       terminal: false,
@@ -478,7 +484,8 @@ export class HostPool {
         // While the host keeps the session nothing is lost yet, and its requests wait in the link:
         // it shows as offline only once a try fails.
         if (state.kept) {
-          if (entry.connection.state === 'online') this.set(entry, { state: 'connecting' })
+          if (state.reason) this.set(entry, offlineConnection(entry.connection, state.reason))
+          else if (entry.connection.state === 'online') this.set(entry, { state: 'connecting' })
           return
         }
         return this.close(entry, offlineConnection(entry.connection, state.reason))
@@ -609,8 +616,17 @@ export class HostPool {
 
   private announce(): void {
     this.announced = false
-    if (this.stopped || this.changeListeners.size === 0) return
+    if (this.stopped) return
+    // Only the change notification consumes a disappearance, never an intervening status read.
+    const newlyFolded: string[] = []
+    for (const entry of this.entries.values()) {
+      if (!entry.listed || !isOtherAccount(entry.connection)) continue
+      entry.listed = false
+      newlyFolded.push(entry.id)
+    }
+    if (this.changeListeners.size === 0) return
     const status = this.status()
+    if (newlyFolded.length) status.newlyFolded = newlyFolded
     for (const listener of [...this.changeListeners]) listener(status)
   }
 

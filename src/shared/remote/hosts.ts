@@ -573,6 +573,8 @@ export interface HostsStatus {
    * out; absent from a main before accounts were kept.
    */
   otherAccount?: number
+  /** Local window notification only. Previously visible hosts just hidden by an account change. */
+  newlyFolded?: string[]
   /** Client-side relay nodes, measured RTTs, live usage flags, and active preference. */
   relayNodes?: ClientRelayNodes
 }
