@@ -1659,8 +1659,12 @@ final class HostModel: Identifiable {
     cache.deleteTaskNow(id, at: token)
   }
 
-  func settleDeleteTask(_ id: String, at token: Double, deleted: Bool) {
-    cache.deleteTaskSettled(id, at: token, deleted: deleted)
+  func settleDeleteTask(_ taskId: String, at token: Double, deleted: Bool) {
+    let deletedStepIds = genUiDrafts.settleDeleteTask(
+      taskId, at: token, deleted: deleted, in: &cache, hostId: self.id)
+    if deleted {
+      client.pictures.forget(sessions: deletedStepIds)
+    }
   }
 
   /// Archived itself or below a parent that is, as the host decides: a sub-session leaves with its tree.
@@ -1766,10 +1770,12 @@ final class HostModel: Identifiable {
   }
 
   /// Refreshes cached start options for every agent on this host.
-  func refreshAgentOptions() async {
-    guard state.isConnected, let options = try? await client.agentOptions() else { return }
+  @discardableResult
+  func refreshAgentOptions() async -> Bool {
+    guard state.isConnected, let options = try? await client.agentOptions() else { return false }
     for item in options { cache.apply(.agentOptions(item)) }
     saveLists()
+    return true
   }
 
   /// 主动拉取主机最新智能体列表并写入缓存，作为重命名等管理操作后事件广播的兜底同步。
@@ -2860,12 +2866,16 @@ final class HostModel: Identifiable {
         } else {
           normalizedEvent = event
         }
+        let beforeEvent = cache.summaries
         cache.apply(normalizedEvent)
         saveLists()
         // A task's page reads its whole view from the event, of which the list keeps the summary.
         switch event {
         case .taskChanged: listeners.values.forEach { $0.yield(json) }
         case .taskRemoved(let taskId):
+          let deletedByTask = genUiDrafts.removeTaskStepSessionsDeleted(
+            in: cache, since: beforeEvent, hostId: id)
+          client.pictures.forget(sessions: deletedByTask)
           discardWorkflowNote(taskId)
           discardWorkflowNote("overview/task/\(taskId)")
           listeners.values.forEach { $0.yield(json) }
@@ -3469,7 +3479,8 @@ final class HostModel: Identifiable {
       tasksAnswered = true
       let beforeTasks = cache.summaries
       cache.load(tasks: tasks)
-      let deletedByTasks = cache.deletedSessions(since: beforeTasks)
+      let deletedByTasks = genUiDrafts.removeTaskStepSessionsDeleted(
+        in: cache, since: beforeTasks, hostId: id)
       client.pictures.forget(sessions: deletedByTasks)
       deletedSessions.formUnion(deletedByTasks)
     }

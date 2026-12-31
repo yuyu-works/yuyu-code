@@ -68,6 +68,7 @@ import com.anzhiyu.yuyucode.kit.client.SessionWatchCoordinator
 import com.anzhiyu.yuyucode.kit.client.TerminalClient
 import com.anzhiyu.yuyucode.kit.client.WorkflowNote
 import com.anzhiyu.yuyucode.kit.client.remoteStatus
+import com.anzhiyu.yuyucode.kit.client.removeAttachment
 import com.anzhiyu.yuyucode.kit.client.answerBotChannelGroup
 import com.anzhiyu.yuyucode.kit.client.answerBotChannelReply
 import com.anzhiyu.yuyucode.kit.client.answerBotMemoryProposal
@@ -111,6 +112,7 @@ import com.anzhiyu.yuyucode.kit.client.dismissIdleBots
 import com.anzhiyu.yuyucode.kit.client.dismissUpdate
 import com.anzhiyu.yuyucode.kit.client.dispatchBot
 import com.anzhiyu.yuyucode.kit.client.downloadUpdate
+import com.anzhiyu.yuyucode.kit.client.downloadUpdateOnly
 import com.anzhiyu.yuyucode.kit.client.exportBot
 import com.anzhiyu.yuyucode.kit.client.genUiSaveState
 import com.anzhiyu.yuyucode.kit.client.gitStatus as rpcGitStatus
@@ -481,6 +483,8 @@ data class HostUiState(
     // Cached project data can outlive the connection that advertised pin support.
     val sidebarPinsEpoch: Long? = null,
     val agents: List<AgentStatus> = emptyList(),
+    /** Enabled agents including hidden ones, so existing sessions keep recognizing hidden agents. */
+    val enabledAgents: List<AgentStatus> = agents,
     /** Connection that supplied the last complete agent list. Cached rows alone cannot establish a sole account. */
     val agentsEpoch: Long? = null,
     val agentOptions: List<AgentOptions> = emptyList(),
@@ -943,6 +947,10 @@ data class HostUiState(
     /** 主机是否支持新版远程更新生命周期与时机确认协议（旧版主机回退本地兼容逻辑）。 */
     val supportsRemoteUpdateFlow: Boolean
         get() = hostDetails?.remoteUpdateFlow == true || updateStatus?.phase != null
+
+    /** 仅当主机 `host.info.remoteDownloadOnly` 显式为真时，才允许调用 `updates.downloadOnly`。 */
+    val supportsRemoteDownloadOnly: Boolean
+        get() = hostDetails?.remoteDownloadOnly == true
 
     /** 主机当前展示版本号（优先取最新 `host.info` 或 `updates.status` 返回值）。 */
     val effectiveVersion: String?
@@ -3749,7 +3757,8 @@ class HostModel(
 
     private fun publishCache(agentsEpoch: Long? = null) {
         syncCacheGuardSnapshot()
-        val visibleAgents = hostCache.agents.filter { it.disabled != true && it.hidden != true }
+        val enabledAgents = hostCache.agents.filter { it.disabled != true }
+        val visibleAgents = enabledAgents.filter { it.hidden != true }
         val limits = visibleAgents.flatMap { it.limits }
         val orderedBots = BotView.homeOrdered(hostCache.bots.values.toList())
         for (bot in orderedBots) {
@@ -3773,6 +3782,7 @@ class HostModel(
                 projects = hostCache.projects,
                 noProject = hostCache.noProject,
                 agents = visibleAgents,
+                enabledAgents = enabledAgents,
                 agentsEpoch = agentsEpoch ?: it.agentsEpoch,
                 agentOptions = hostCache.agentOptions,
                 prepared = hostCache.prepared,
@@ -5535,6 +5545,45 @@ class HostModel(
         }
     }
 
+    /** 仅预下载更新包、不自动重启；若另一端已开始下载导致冲突，同步主机当前状态展示。 */
+    suspend fun downloadUpdateOnly(): Result<HostUpdateStatus?> {
+        updateTrackerState { it.beginAction(HostUpdateTracker.PendingAction.Downloading) }
+        return try {
+            val returned = client.downloadUpdateOnly()
+            updateTrackerState { it.finishAction(returnedStatus = returned, nowMs = nowMs()) }
+            Result.success(returned)
+        } catch (e: CancellationException) {
+            updateTrackerState { it.failAction() }
+            throw e
+        } catch (e: HostRpcException) {
+            updateTrackerState { it.failAction() }
+            if (e.code == "conflict") {
+                val latest = runCatching { client.updateStatus() }.getOrNull()
+                if (latest != null) {
+                    applyUpdateStatus(latest)
+                    val phase = latest.effectivePhase
+                    if (latest.state is HostUpdateStatus.State.Downloading ||
+                        latest.state is HostUpdateStatus.State.Ready ||
+                        phase == HostUpdateStatus.Phase.Downloading ||
+                        phase == HostUpdateStatus.Phase.Moving ||
+                        phase == HostUpdateStatus.Phase.Accepted ||
+                        phase == HostUpdateStatus.Phase.Ready ||
+                        phase == HostUpdateStatus.Phase.WaitingForIdle ||
+                        phase == HostUpdateStatus.Phase.AwaitingConfirmation ||
+                        phase == HostUpdateStatus.Phase.AwaitingHostConfirmation ||
+                        phase == HostUpdateStatus.Phase.Restarting
+                    ) {
+                        return Result.success(latest)
+                    }
+                }
+            }
+            Result.failure(e)
+        } catch (e: Throwable) {
+            updateTrackerState { it.failAction() }
+            Result.failure(e)
+        }
+    }
+
     /** 触发重启以安装已就绪更新；若主机在应答前退出安装，自动进入重启重连等待而非报错。 */
     suspend fun restartToUpdate(): Result<HostUpdateStatus?> {
         val expectLegacyRestart = !_state.value.supportsRemoteUpdateFlow
@@ -6989,6 +7038,11 @@ class HostModel(
         PendingSend.mayHaveArrived(error) ->
             YuyuStrings.tf("%@ didn't answer, so the message may have arrived.", state.value.name)
         else -> error.message
+    }
+
+    /** Removes an abandoned staged attachment on this host's scope so screen disposal does not cancel it. */
+    internal fun discardAttachment(attachmentId: String) {
+        scope.launch { runCatching { client.removeAttachment(attachmentId) } }
     }
 
     fun reportActionError(message: String?) {

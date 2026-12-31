@@ -713,8 +713,8 @@ test('the relay picker and route badges use one official relay in both languages
 });
 
 test('relay copy including release history omits paid and community relay offers', () => {
-  const settings = readFileSync(new URL('../main/ets/pages/SettingsPage.ets', import.meta.url), 'utf8');
-  const history = settings.match(/const HARMONY_RELEASES[^=]*= (\[[\s\S]*?\n\]);/);
+  const releaseData = readFileSync(new URL('../../../yuyu_kit/src/main/ets/yuyu/ReleaseNotesData.ts', import.meta.url), 'utf8');
+  const history = releaseData.match(/export const HARMONY_RELEASE_NOTES[^=]*= (\[[\s\S]*?\n\]);/);
   assert.ok(history);
   const stale = /Community (?:Sponsored )?(?:Pool|relay|nodes)|Upgrade to Pro|Official Relay \(Pro\)|社区(?:赞助|公益)|公益节点|三层中继|升级\s*Pro|官方中继（Pro）/i;
   for (const line of history[1].split('\n')) assert.doesNotMatch(line, stale);

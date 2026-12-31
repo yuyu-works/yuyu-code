@@ -1463,6 +1463,7 @@ struct BotChatView: View {
             .drawer(isPresented: $choosingFirstModel) {
               AgentPanel(
                 host: host, agentId: agentId, options: options,
+                loading: host.readingLists && !host.known.contains(.agentOptions),
                 set: { setFirstModelOption($0, value: $1, for: bot) },
                 choose: { picked, values, _ in
                   switchFirstAgent(picked, for: bot)

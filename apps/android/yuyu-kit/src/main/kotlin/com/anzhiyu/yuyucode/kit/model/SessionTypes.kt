@@ -3125,6 +3125,7 @@ data class SubagentInfo(
 data class SessionError(
     val message: String,
     val detail: String? = null,
+    val canStartOver: Boolean? = null,
 )
 
 /** Agent 在轮次旁运行的后台命令或监控任务。 */

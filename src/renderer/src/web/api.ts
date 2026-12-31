@@ -63,6 +63,7 @@ import { normalizeDeviceName } from '@shared/remote/device'
 import type { HostAttention } from '@shared/remote/host-admin'
 import type { RemoteStatus } from '@shared/remote/status'
 import { parseHostRenamed, type DirectAddress } from '@shared/remote/protocol'
+import { limited } from '@shared/remote/request-limit'
 import {
   parseJoined,
   type DiagnosticsStatus,
@@ -306,6 +307,12 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     ): Promise<HostAdminResult<M>> =>
       at.request(method, params[0]) as Promise<HostAdminResult<M>>
   const admin = adminAt(link)
+  const requestAgent = (method: string, params: unknown): Promise<unknown> =>
+    limited(
+      method,
+      (progress) =>
+        mediaRequest(link, method, params) ?? link.request(method, params, undefined, progress),
+    )
   const { pool } = context
   const others: OtherLink | undefined = pool && ((hostId) => pool.linkOf(hostId))
   const keeps = (ref: string): { link: HostLink; id: string } => artifactAt(link, others, ref)
@@ -1476,9 +1483,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       fromClipboard: () => null,
     },
     agents: {
-      request: ((method: string, params: unknown) =>
-        mediaRequest(link, method, params) ??
-        link.request(method, params)) as YuyuApi['agents']['request'],
+      request: requestAgent as YuyuApi['agents']['request'],
       onEvent: (listener) => link.onHostEvent((event) => listener(event as HostEvent)),
       onConnection: connectionListener,
       // Only the computer's own windows are told: to a browser a host that hangs is one that is away.
@@ -1494,55 +1499,55 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     },
     providers: {
       list: () =>
-        link.request('providers.list', undefined) as ReturnType<YuyuApi['providers']['list']>,
+        requestAgent('providers.list', undefined) as ReturnType<YuyuApi['providers']['list']>,
       get: (providerId) =>
-        link.request('providers.get', { providerId }) as ReturnType<YuyuApi['providers']['get']>,
+        requestAgent('providers.get', { providerId }) as ReturnType<YuyuApi['providers']['get']>,
       presets: (options) =>
-        link.request('providers.presets', options) as ReturnType<YuyuApi['providers']['presets']>,
+        requestAgent('providers.presets', options) as ReturnType<YuyuApi['providers']['presets']>,
       create: (input) =>
-        link.request('providers.create', input) as ReturnType<YuyuApi['providers']['create']>,
+        requestAgent('providers.create', input) as ReturnType<YuyuApi['providers']['create']>,
       update: (providerId, patch) =>
-        link.request('providers.update', { providerId, patch }) as ReturnType<
+        requestAgent('providers.update', { providerId, patch }) as ReturnType<
           YuyuApi['providers']['update']
         >,
       setKey: (providerId, apiKey) =>
-        link.request('providers.setKey', { providerId, apiKey }) as ReturnType<
+        requestAgent('providers.setKey', { providerId, apiKey }) as ReturnType<
           YuyuApi['providers']['setKey']
         >,
       confirmKey: (providerId, endpoints) =>
-        link.request('providers.confirmKey', { providerId, endpoints }) as ReturnType<
+        requestAgent('providers.confirmKey', { providerId, endpoints }) as ReturnType<
           YuyuApi['providers']['confirmKey']
         >,
       clearKey: (providerId) =>
-        link.request('providers.clearKey', { providerId }) as ReturnType<
+        requestAgent('providers.clearKey', { providerId }) as ReturnType<
           YuyuApi['providers']['clearKey']
         >,
       remove: (providerId) =>
-        link.request('providers.remove', { providerId }) as ReturnType<
+        requestAgent('providers.remove', { providerId }) as ReturnType<
           YuyuApi['providers']['remove']
         >,
       test: (input) =>
-        link.request('providers.test', input) as ReturnType<YuyuApi['providers']['test']>,
+        requestAgent('providers.test', input) as ReturnType<YuyuApi['providers']['test']>,
       refreshBalance: (providerId) =>
-        link.request('providers.refreshBalance', { providerId }) as ReturnType<
+        requestAgent('providers.refreshBalance', { providerId }) as ReturnType<
           YuyuApi['providers']['refreshBalance']
         >,
       syncModels: (providerId) =>
-        link.request('providers.syncModels', { providerId }) as ReturnType<
+        requestAgent('providers.syncModels', { providerId }) as ReturnType<
           YuyuApi['providers']['syncModels']
         >,
       applyModelSync: (input) =>
-        link.request('providers.applyModelSync', input) as ReturnType<
+        requestAgent('providers.applyModelSync', input) as ReturnType<
           YuyuApi['providers']['applyModelSync']
         >,
       refreshModels: (input) =>
-        link.request('providers.refreshModels', input) as ReturnType<
+        requestAgent('providers.refreshModels', input) as ReturnType<
           YuyuApi['providers']['refreshModels']
         >,
       discover: (input) =>
-        link.request('providers.discover', input) as ReturnType<YuyuApi['providers']['discover']>,
+        requestAgent('providers.discover', input) as ReturnType<YuyuApi['providers']['discover']>,
       import: (input) =>
-        link.request('providers.import', input) as ReturnType<YuyuApi['providers']['import']>,
+        requestAgent('providers.import', input) as ReturnType<YuyuApi['providers']['import']>,
       onChanged: (listener) =>
         link.onHostEvent((event) => {
           if ((event as HostEvent).type === 'providers.changed') listener()
@@ -1550,39 +1555,39 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     },
     agentProviders: {
       listAll: () =>
-        link.request('agentProviders.listAll', undefined) as ReturnType<
+        requestAgent('agentProviders.listAll', undefined) as ReturnType<
           YuyuApi['agentProviders']['listAll']
         >,
       get: (agentId) =>
-        link.request('agentProviders.get', { agentId }) as ReturnType<
+        requestAgent('agentProviders.get', { agentId }) as ReturnType<
           YuyuApi['agentProviders']['get']
         >,
       setSelected: (agentId, selections) =>
-        link.request('agentProviders.setSelected', { agentId, selections }) as ReturnType<
+        requestAgent('agentProviders.setSelected', { agentId, selections }) as ReturnType<
           YuyuApi['agentProviders']['setSelected']
         >,
       updateBinding: (agentId, binding) =>
-        link.request('agentProviders.updateBinding', { agentId, binding }) as ReturnType<
+        requestAgent('agentProviders.updateBinding', { agentId, binding }) as ReturnType<
           YuyuApi['agentProviders']['updateBinding']
         >,
       disconnect: (agentId, providerId) =>
-        link.request('agentProviders.disconnect', { agentId, providerId }) as ReturnType<
+        requestAgent('agentProviders.disconnect', { agentId, providerId }) as ReturnType<
           YuyuApi['agentProviders']['disconnect']
         >,
       setDefault: (agentId, choice) =>
-        link.request('agentProviders.setDefault', { agentId, choice }) as ReturnType<
+        requestAgent('agentProviders.setDefault', { agentId, choice }) as ReturnType<
           YuyuApi['agentProviders']['setDefault']
         >,
       setOfficialDisabled: (agentId, disabled) =>
-        link.request('agentProviders.setOfficialDisabled', { agentId, disabled }) as ReturnType<
+        requestAgent('agentProviders.setOfficialDisabled', { agentId, disabled }) as ReturnType<
           YuyuApi['agentProviders']['setOfficialDisabled']
         >,
       discover: (agentId) =>
-        link.request('agentProviders.discover', { agentId }) as ReturnType<
+        requestAgent('agentProviders.discover', { agentId }) as ReturnType<
           YuyuApi['agentProviders']['discover']
         >,
       importDiscovered: (input) =>
-        link.request('agentProviders.import', input) as ReturnType<
+        requestAgent('agentProviders.import', input) as ReturnType<
           YuyuApi['agentProviders']['importDiscovered']
         >,
       onChanged: (listener) =>

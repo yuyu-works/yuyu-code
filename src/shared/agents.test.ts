@@ -1,6 +1,48 @@
 import { describe, expect, it } from 'vitest'
 import { sortAgentsForSettingsList } from './agent-availability'
-import { reorderAgentOrder, sortAgentIds, type AgentId } from './agents'
+import { addedAgentId, isAgentId, reorderAgentOrder, sortAgentIds, type AgentId } from './agents'
+
+describe('addedAgentId', () => {
+  it('distinguishes names even when no other agents remain', () => {
+    const id = addedAgentId('codex', '公司', [])
+    expect(id).not.toBe(addedAgentId('codex', '个人', []))
+    expect(id).toMatch(/^codex~agent-[a-f0-9]{6}$/)
+    expect(addedAgentId('codex', '公司', [])).toBe(id)
+  })
+
+  it('keeps a name digest alongside surviving digits', () => {
+    for (const name of ['公司2', 'あ2', 'Дом2', '🚀2', '٢2']) {
+      expect(addedAgentId('codex', name, [])).toMatch(/^codex~2-[a-f0-9]{6}$/)
+    }
+  })
+
+  it('distinguishes emoji that decompose into ASCII punctuation', () => {
+    const plain = addedAgentId('codex', '2', [])
+    const double = addedAgentId('codex', '‼️2', [])
+    const mixed = addedAgentId('codex', '⁉️2', [])
+    expect(plain).toBe('codex~2')
+    expect(double).toMatch(/^codex~2-[a-f0-9]{6}$/)
+    expect(mixed).toMatch(/^codex~2-[a-f0-9]{6}$/)
+    expect(new Set([plain, double, mixed]).size).toBe(3)
+  })
+
+  it('preserves familiar slugs and collision numbers', () => {
+    expect(addedAgentId('codex', 'Work 42', [])).toBe('codex~work-42')
+    expect(addedAgentId('codex', 'Work 42', ['codex~work-42'])).toBe('codex~work-42-2')
+    expect(addedAgentId('codex', 'José', [])).toBe('codex~jose')
+    expect(addedAgentId('codex', 'A'.repeat(45), [])).toBe('codex~' + 'a'.repeat(32))
+  })
+
+  it('fits the digest and a two-digit suffix into a valid agent id', () => {
+    const name = 'a'.repeat(35) + '公司'
+    const ids: AgentId[] = []
+    for (let i = 0; i < 10; i++) ids.push(addedAgentId('codex', name, ids))
+    expect(ids.every(isAgentId)).toBe(true)
+    expect(ids[0]).toMatch(/-[a-f0-9]{6}$/)
+    expect(ids[9]).toMatch(/-[a-f0-9]{6}-10$/)
+    expect(ids[9]!.endsWith(ids[0]!.slice(-7) + '-10')).toBe(true)
+  })
+})
 
 describe('sortAgentIds', () => {
   it('keeps default catalog order (default agent before added profiles) when no custom order is set', () => {

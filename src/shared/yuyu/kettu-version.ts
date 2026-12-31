@@ -28,6 +28,9 @@ export const SINCE_KETTU_0_1_112 = '0.2.19'
 /** The first Yuyu Code release with the host capabilities added in Kettu 0.2.0. */
 export const SINCE_KETTU_0_2_0 = '0.2.19'
 
+/** The first Yuyu Code release with host capabilities added in 0.2.19 (dismissing failed Bot handoffs). */
+export const SINCE_YUYU_0_2_19 = '0.2.19'
+
 /**
  * Whether a host reporting `version` is known to be at `since` or later. Missing versions,
  * dev/test `0.0.0` placeholders, and non-semver strings count as old (fail-closed), unlike

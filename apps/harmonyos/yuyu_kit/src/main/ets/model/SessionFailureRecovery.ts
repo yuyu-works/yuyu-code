@@ -7,6 +7,8 @@
 import type {
   BotWorkBackup,
   LastTurnInfo,
+  NoticeMcpServer,
+  NoticeMcpServerWhy,
   RetrySwitchAgentParams,
   SessionConfig,
   SessionOrigin,
@@ -52,6 +54,39 @@ export interface NoticePresentation {
 export interface RetryTarget {
   noticeId: string;
   turnId: string;
+}
+
+export type NoticeMcpServerActionKind = 'review-changes' | 'fill-in' | 'sign-in' | 'open-server';
+
+export interface NoticeMcpServerAction {
+  serverId: string;
+  kind: NoticeMcpServerActionKind;
+}
+
+export function parseNoticeMcpServer(raw: unknown): NoticeMcpServer | undefined {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.id !== 'string') return undefined;
+  const id = obj.id.trim();
+  if (id.length === 0) return undefined;
+  let why: NoticeMcpServerWhy = 'other';
+  if (obj.why === 'held' || obj.why === 'key' || obj.why === 'sign-in' || obj.why === 'failed') {
+    why = obj.why;
+  }
+  return { id, why };
+}
+
+export function resolveNoticeMcpServerAction(entry: ThreadEntry): NoticeMcpServerAction | undefined {
+  if (entry.kind !== 'notice' || entry.dismissed === true || entry.mcpServer === undefined) {
+    return undefined;
+  }
+  const serverId = entry.mcpServer.id.trim();
+  if (serverId.length === 0) return undefined;
+  let kind: NoticeMcpServerActionKind = 'open-server';
+  if (entry.mcpServer.why === 'held') kind = 'review-changes';
+  else if (entry.mcpServer.why === 'key') kind = 'fill-in';
+  else if (entry.mcpServer.why === 'sign-in') kind = 'sign-in';
+  return { serverId, kind };
 }
 
 export interface NoticeCardActions {

@@ -85,7 +85,8 @@ import {
   parallelTargets,
   retainedBranches,
 } from './retained-branches'
-import { gitError, ok, type ListedWorktree } from './stale-entries'
+import { LocalFiles, type LocalInspection } from './local-files'
+import { gitError, goneCheck, ok, type ListedWorktree } from './stale-entries'
 export type { ListedWorktree }
 import { sameWorktreeState, worktreeHeld, worktreeUnsettled } from './held-work'
 import {
@@ -152,6 +153,7 @@ export interface WorktreeGitDeps {
   exec: Exec
   platform: Platform
   homeDir: string
+  userDataPath?: string
   control?: ProcessControl
   now?: () => number
   /** Hex for a branch without a usable slug. */
@@ -181,6 +183,8 @@ function messageOf(error: unknown): string {
 export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
   const { exec, platform, homeDir } = deps
   const p = platform === 'win32' ? path.win32 : path.posix
+  const local = new LocalFiles(deps, commonDirOf)
+  const isGoneForSure = goneCheck(platform)
   const control = deps.control ?? processControl(platform)
   const now = deps.now ?? Date.now
   const random = deps.random ?? (() => randomBytes(3).toString('hex'))
@@ -287,6 +291,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     state?: object,
   ): Promise<ExecResult> {
     return inTurn([repoPath], async () => {
+      await local.recheck(state)
       const expected = laneOf(state)
       if (expected) {
         const now = await entryOf(repoPath, worktreePath)
@@ -321,6 +326,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         await dropEntry(repoPath, worktreePath, undefined, state)
         if (await dropEmptiedLink(worktreePath)) return
         if (await isSafeLeftoverDir(repoPath, worktreePath, containerRoot)) {
+          await local.recheck(state, true)
           await removeContainerSafely(worktreePath, platform, {
             retryDelaysMs: removeRetryDelaysMs,
           })
@@ -442,31 +448,6 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       return true
     }
     return false
-  }
-
-  /**
-   * Whether a folder is gone for sure: the one it was in can be read and does not have it. Failing
-   * to see it says nothing, as on a drive that is not connected or without the permission. What was
-   * in `container` may be gone along with it.
-   */
-  async function isGoneForSure(target: string, container?: string): Promise<boolean> {
-    const parent = p.dirname(target)
-    try {
-      await lstat(target)
-      return false
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false
-    }
-    try {
-      if ((await readdir(parent)).includes(p.basename(target))) return false
-      // Nobody deleted it from a folder closed to the user, as a mount point without its drive is.
-      await access(parent, constants.W_OK)
-      return true
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || container === undefined)
-        return false
-      return isInside(target, container, platform) && isGoneForSure(parent, container)
-    }
   }
 
   /**
@@ -2513,12 +2494,9 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
   async function assertNothingHidden(
     projectPath: string,
     folder: string,
-    state?: {
-      exists: boolean
-      unlisted?: boolean
-      repositories?: { repo: string; path: string; exists: boolean; unlisted?: boolean }[]
-    },
+    state?: LocalInspection,
     options?: RemoveWorktreeOptions,
+    record?: WorktreeRecord,
   ): Promise<void> {
     const review =
       options?.confirmed && !options.onlySettled
@@ -2535,7 +2513,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       if (!gitDir) throw new HostError('conflict', t('worktree.filesUnknown', { path: target }))
       missing.push(gitDir)
     }
-    const found = await findHiddenWork({
+    let found = await findHiddenWork({
       ...(review ? { review } : {}),
       exec,
       platform,
@@ -2551,6 +2529,10 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       ),
       resolve: (folder, named) => canonicalOrResolved(resolveGitPath(folder, named, platform)),
     })
+    if (state && (record || !options) && (!found || (review && found.reason !== 'unknown'))) {
+      await local.prepare(projectPath, folder, state, record, review)
+      found ??= review?.first ?? null
+    }
     if (found === null) return
     const token = found.reason === 'unknown' ? undefined : review?.token()
     if (token && token === options?.expected.hiddenWork) return
@@ -2604,7 +2586,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     }
 
     if (options.onlySettled || !options.confirmed || options.checkHiddenWork) {
-      await assertNothingHidden(projectPath, record.path, state, options)
+      await assertNothingHidden(projectPath, record.path, state, options, record)
     }
     if (record.repositories && record.repositories.length > 0) {
       return removeTaskFolder(record, state, options)
@@ -2640,6 +2622,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         }
       } else if (await isSafeLeftoverDir(projectPath, record.path)) {
         // 半完成态恢复：Git 登记此前已被移除，但工作树目录仍残留在磁盘，带重试安全清理。
+        await local.recheck(state)
         await removeContainerSafely(record.path, platform, {
           retryDelaysMs: removeRetryDelaysMs,
         })
@@ -2764,6 +2747,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         if (own && !samePath(own.path, await canonicalOrResolved(entry.repo), platform)) {
           await removeWorktreeWithRetry(entry.repo, entry.path, [], repoState, record.path)
         } else if (await isSafeLeftoverDir(entry.repo, entry.path, record.path)) {
+          await local.recheck(repoState)
           await removeContainerSafely(entry.path, platform, {
             retryDelaysMs: removeRetryDelaysMs,
           })
@@ -3216,6 +3200,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         if (!ok(result)) throw gitError('git worktree add', result)
         const verified = await verifyWorktreeDotGit(targetPath, platform)
         if (!verified.ok) throw new HostError('git_error', verified.reason)
+        options?.onCreated?.(targetPath)
       })
     if (!record.repositories || record.repositories.length === 0) {
       await addAt(projectPath, record.path)
@@ -3381,7 +3366,13 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     rootFor,
     defaultBase,
     resolveLinkedWorktree,
-    create,
+    create: async (request) => ({
+      ...(await create(request)),
+      localFilesId: randomBytes(16).toString('hex'),
+    }),
+    restoreLocalFiles: (project, previous, next, created) =>
+      local.restore(project, previous, next, created),
+    sweepLocalFiles: () => local.sweep(isGoneForSure),
     renameBranch,
     copyLocalFiles: (projectPath, worktreePath, extra) =>
       copyLocalFiles(exec, platform, projectPath, worktreePath, extra),

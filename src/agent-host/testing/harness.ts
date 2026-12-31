@@ -508,14 +508,15 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
               })
               return
             }
+            const name = call.name.trim()
             const id = addedAgentId(
               call.harnessId,
-              call.name,
+              name,
               testSettings.addedAgents.map((a) => a.id),
             )
             const added: AddedAgent = {
               id,
-              name: call.name,
+              name,
               configDir: call.configDir,
               created: false,
             }

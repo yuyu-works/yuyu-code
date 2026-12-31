@@ -401,8 +401,8 @@ fun SessionScreen(
             host.refreshSshLeases(sessionRef.sessionId)
         }
     }
-    val currentAgent = remember(hostState.agents, agentId) {
-        hostState.agents.firstOrNull { it.id == agentId }
+    val currentAgent = remember(hostState.enabledAgents, agentId) {
+        hostState.enabledAgents.firstOrNull { it.id == agentId }
     }
     val editableEntryIds = remember(sessionState.entries, view, currentAgent, isArchived, isOnline) {
         if (!isOnline) emptySet()
@@ -425,6 +425,16 @@ fun SessionScreen(
     val displayEntries = remember(sessionState.entries, workRetry != null, view?.status, view?.error, YuyuStrings.currentLocale) {
         if (workRetry == null) sessionState.entries else botWorkFailureEntries(sessionState.entries, view)
     }
+    val startFailure = com.anzhiyu.yuyucode.kit.model.resolveSessionStartFailure(
+        status = sessionStatus,
+        origin = sessionOrigin,
+        isBotWork = summary?.isBotWork == true,
+        error = view?.error,
+        isOnline = isOnline,
+        isArchived = isArchived,
+        worktreeUnreadable = summary?.worktree?.isUnreadable == true,
+        agentRemoved = currentAgent?.let { it.registered == false } ?: (hostState.agentsEpoch != null),
+    )
     // Active plan-limit reached check for bottom RateLimitThreadCard.
     val sessionModelOption = remember(sessionState.configOptions) {
         sessionState.configOptions.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
@@ -1700,7 +1710,7 @@ fun SessionScreen(
                     }
                 } else if (openFailure != null) {
                     SessionOpenFailure(message = openFailure, onRetry = { sessionModel.open() })
-                } else if (timelineItems.isEmpty()) {
+                } else if (timelineItems.isEmpty() && startFailure == com.anzhiyu.yuyucode.kit.model.SessionStartFailure.None) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -1940,6 +1950,7 @@ fun SessionScreen(
                                         onResume = { sessionModel.resumeTurn() },
                                         onOpenUsage = { onNavigate(AppRoute.Usage(host.id)) },
                                         onLinkClick = { url -> handleMarkdownLink(url) },
+                                        onOpenMcpServer = { serverId -> onNavigate(AppRoute.McpServerDetail(host.id, serverId)) },
                                     )
 
                                     is ThreadEntry.ControlNote -> ControlNoteRow(
@@ -2413,6 +2424,21 @@ fun SessionScreen(
                                 }
                             }
                         }
+                        }
+                    }
+
+                    if (startFailure != com.anzhiyu.yuyucode.kit.model.SessionStartFailure.None) {
+                        item(key = "session_start_failure", contentType = "session_start_failure") {
+                            SessionStartFailureRow(
+                                state = startFailure,
+                                sessionId = sessionRef.sessionId,
+                                agentName = currentAgent?.name ?: agentId,
+                                hostName = hostState.name,
+                                retrying = sessionState.retryingTurn,
+                                startingOver = sessionState.startingOverTurn,
+                                onRetry = { sessionModel.retryTurn() },
+                                onStartOver = { sessionModel.startOver() },
+                            )
                         }
                     }
 

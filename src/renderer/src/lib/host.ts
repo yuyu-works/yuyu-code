@@ -1294,6 +1294,7 @@ function learnBots(hostId: string, value: unknown): void {
     botId?: unknown
     personalBotId?: unknown
     handoff?: unknown
+    handoffs?: unknown
     channels?: unknown
     chats?: unknown
     displayPath?: unknown
@@ -1354,6 +1355,9 @@ function learnBots(hostId: string, value: unknown): void {
   }
   if (record.handoff && typeof record.handoff === 'object') {
     qualifyBotHandoffRecord(hostId, record.handoff)
+  }
+  if (Array.isArray(record.handoffs)) {
+    for (const handoff of record.handoffs) qualifyBotHandoffRecord(hostId, handoff)
   }
   const requests = Array.isArray(record.requests) ? record.requests : [record.request ?? value]
   for (const request of requests) {

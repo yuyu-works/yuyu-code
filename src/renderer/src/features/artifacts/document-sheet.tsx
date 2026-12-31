@@ -538,7 +538,11 @@ export function DocumentSheet({
     () => (walk && marking ? Object.fromEntries(walk.marks) : undefined),
     [walk, marking],
   )
-  const quote = draft ? draft.quote : (open?.thread.anchor.quote ?? null)
+  const quote = draft
+    ? surface.supportsAnchorExtras
+      ? draft.quote
+      : null
+    : (open?.thread.anchor.quote ?? null)
   const bylineKey = byline.join('\n')
   useEffect(() => {
     const state: DocState = {

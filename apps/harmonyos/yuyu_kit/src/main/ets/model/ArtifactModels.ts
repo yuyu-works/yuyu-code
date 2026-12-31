@@ -2,6 +2,11 @@
 // ArtifactPaths.swift, ArtifactSource.swift, and CanvasDocument.swift.
 
 import type { SessionSummary } from './DomainModels';
+import type { BotView } from './BotModels';
+import { allBotChats, isBotDefaultChat } from './BotModels';
+import type { BotChat } from './BotModelsV2';
+import { isBotChatDefaultCandidate } from './BotModelsV2';
+import { rawSessionIdOf } from './SessionMenuModel';
 
 export const ARTIFACT_TITLE_MAX_CHARS: number = 120;
 export const ARTIFACT_COMMENT_MAX_CHARS: number = 4000;
@@ -1441,30 +1446,62 @@ export function buildArtifactCommentsPrompt(
   ].join('\n');
 }
 
-/** Ranks eligible user sessions in the same project for sending artifact comments. */
+// Never let a stale mainSessionId reopen an archived chat or replace a live main session.
+function commentChats(bot: BotView): BotChat[] {
+  const raw: BotChat[] = bot.chats ?? [];
+  const hasMain = raw.some((chat: BotChat): boolean => chat.sessionId === bot.mainSessionId ||
+    (chat.kind === 'main' && !chat.archived && !!chat.sessionId));
+  const chats = hasMain ? raw : allBotChats(bot);
+  return chats.filter((chat: BotChat): boolean => isBotChatDefaultCandidate(chat));
+}
+
+export function artifactCommentTargetTitle(session: SessionSummary, bots: BotView[], newChat: string): string {
+  if (session.origin !== 'bot_main') return session.title;
+  const id = rawSessionIdOf(session.id, session.hostId);
+  for (const bot of bots) {
+    if (bot.hostId !== session.hostId) continue;
+    const chat = commentChats(bot).find((item: BotChat): boolean => item.sessionId === id);
+    if (!chat) continue;
+    if (isBotDefaultChat(bot, chat) && !chat.titleManuallySet) return bot.name;
+    return chat.title.trim() || session.title.trim() || newChat;
+  }
+  return session.title;
+}
+
+/** Only offer this project's user sessions and open Bot chats. External channels have other readers. */
 export function rankArtifactCommentSendTargets(
   sessions: SessionSummary[],
   hostId: string,
   projectPath: string,
   authorSessionId: string,
   editingSessionIds: string[],
+  bots: BotView[] = [],
 ): SessionSummary[] {
-  const editingSet = new Set<string>(editingSessionIds);
+  const chats = new Set<string>();
+  for (const bot of bots) {
+    if (bot.hostId !== hostId) continue;
+    for (const chat of commentChats(bot)) {
+      if (chat.sessionId) chats.add(chat.sessionId);
+    }
+  }
   const eligible = sessions.filter((s: SessionSummary): boolean =>
     s.hostId === hostId &&
     s.projectPath === projectPath &&
-    (s.origin === undefined || s.origin === 'user') &&
+    (s.origin === undefined || s.origin === 'user' ||
+      (s.origin === 'bot_main' && chats.has(rawSessionIdOf(s.id, hostId)))) &&
     (s.parentId === undefined || s.parentId.length === 0) &&
     s.archivedAt === undefined,
   );
+  // The host names editors and the author by raw ID. Keep full IDs in the picker.
+  const preferred = editingSessionIds.concat([authorSessionId]).map((id: string): string =>
+    id.startsWith(hostId + '/') ? rawSessionIdOf(id, hostId) : id);
+  const rank = (session: SessionSummary): number => {
+    const index = preferred.indexOf(rawSessionIdOf(session.id, hostId));
+    return index < 0 ? preferred.length : index;
+  };
   return eligible.sort((a: SessionSummary, b: SessionSummary): number => {
-    const aEdit = editingSet.has(a.id) ? 1 : 0;
-    const bEdit = editingSet.has(b.id) ? 1 : 0;
-    if (aEdit !== bEdit) return bEdit - aEdit;
-    const aAuth = a.id === authorSessionId ? 1 : 0;
-    const bAuth = b.id === authorSessionId ? 1 : 0;
-    if (aAuth !== bAuth) return bAuth - aAuth;
-    return b.updatedAt - a.updatedAt;
+    const priority = rank(a) - rank(b);
+    return priority !== 0 ? priority : b.updatedAt - a.updatedAt;
   });
 }
 

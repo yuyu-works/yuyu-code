@@ -1184,6 +1184,7 @@ export function allBotChats(bot: BotView): BotChat[] {
       kind: c.kind,
       sessionId: c.sessionId,
       title: c.title,
+      titleManuallySet: c.titleManuallySet,
       archived: c.archived,
       createdAt: c.createdAt,
       updatedAt: c.updatedAt,
@@ -1309,7 +1310,7 @@ export function shouldBotChatInheritAgentStartMode(
  */
 export function resolveBotEmptyPermissionMode(
   agentId: string,
-  bot: BotView,
+  bot: BotView | undefined,
   chat: BotChat | undefined,
   choices: ConfigChoice[],
   explicitMode: string | undefined,
@@ -1319,6 +1320,7 @@ export function resolveBotEmptyPermissionMode(
   const harnessId = botPermissionHarness(agentId);
   const ranked = hasRankedPermissionHarness(harnessId);
   const outside = chat !== undefined && isBotChatOutsideGroup(chat);
+  if (bot === undefined || choices.length === 0 || agentId.trim().length === 0) return '';
   const ceiling = botChatCeiling(bot, chat);
   const choiceSet: Set<string> = new Set();
   let offersFullAccess = false;
@@ -1360,7 +1362,12 @@ export function resolveBotEmptyPermissionMode(
   }
 
   // 4. Fall back to chat level -> Bot level -> commands, capped at entry ceiling.
-  return defaultBotPermissionMode(choices, effectiveBotChatLevel(bot, chat), agentId) ?? fallbackValue;
+  const level = effectiveBotChatLevel(bot, chat);
+  const mapped = defaultBotPermissionMode(choices, level, agentId);
+  if (mapped !== undefined) return mapped;
+  // An unknown full-access mode must not be labelled as asking for permission.
+  if (level === 'full' && choices.length > 1 && /^(default|ask|read[-_]?only|plan)$/i.test(fallbackValue)) return '';
+  return choiceSet.has(fallbackValue) ? fallbackValue : '';
 }
 
 export function botLastWorkTimestamp(bot: BotView): number | undefined {
@@ -1998,6 +2005,31 @@ export function slugifyBotHandle(input: string): string {
   while (result.endsWith('-')) result = result.slice(0, -1);
   while (result.startsWith('-') || result.startsWith('_')) result = result.slice(1);
   return result.length === 0 ? 'bot' : result;
+}
+
+const BOT_HANDLE_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+
+export function isValidBotHandle(handle: string): boolean {
+  return BOT_HANDLE_RE.test(handle);
+}
+
+export function uniqueBotHandle(wanted: string, existing: ReadonlyArray<string>): string {
+  const normalizedWanted = wanted.trim().toLowerCase();
+  const base = isValidBotHandle(normalizedWanted) ? normalizedWanted : slugifyBotHandle(wanted);
+  const taken = new Set<string>();
+  for (let i = 0; i < existing.length; i++) {
+    const h = existing[i].trim().toLowerCase();
+    if (h.length > 0) taken.add(h);
+  }
+  if (!taken.has(base)) return base;
+  for (let n = 2; n <= 99; n++) {
+    const suffix = `-${n}`;
+    let stem = base.length + suffix.length <= 32 ? base : base.slice(0, 32 - suffix.length);
+    while (stem.endsWith('-')) stem = stem.slice(0, -1);
+    const candidate = `${stem.length > 0 ? stem : 'bot'}${suffix}`;
+    if (!taken.has(candidate)) return candidate;
+  }
+  return base;
 }
 
 export function sanitizeBotHandleInput(input: string): string {
