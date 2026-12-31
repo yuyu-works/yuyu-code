@@ -124,7 +124,8 @@ final class RemoteDesktopStream {
   @ObservationIgnored private var requiresManualRetry = false
   private(set) var viewerId: String?
   private(set) var mode: RemoteDesktopMode = .view
-  private(set) var quality: RemoteDesktopQuality = .auto
+  private var qualityChoice: RemoteDesktopQualityChoice?
+  var quality: RemoteDesktopQuality? { qualityChoice?.value }
   private(set) var codec: RemoteDesktopCodec = .h264
   var displays: [RemoteDesktopDisplay] { displaySwitch.displays }
   var canSwitchDisplay: Bool { displaySwitch.canSwitchDisplay }
@@ -448,7 +449,11 @@ final class RemoteDesktopStream {
         page, account: account.signedInId.value, owner: account.pairingAccount, pairing: host, host: host.id)
       displaySwitch.shown = saved?.display
       position = saved?.position ?? .init()
-      quality = saved?.quality ?? .auto
+      qualityChoice = .init(instance: account.scope.instanceKey, account: account.signedInId.value, host: host.id) {
+        [weak host, id = host.id, weak owner = account.pairingAccount] in
+        guard let host, let app = host.app, !host.wasRemoved, host.id == id, app.host(id) === host else { return false }
+        return owner?.isCurrent == true && app.account.pairingAccount === owner
+      }
     }
     let messages = host.remoteDesktopMessages()
     messagesTask = Task { [weak self] in
@@ -508,7 +513,7 @@ final class RemoteDesktopStream {
   func stop() {
     stopScrollGlide()
     guard started || viewerId != nil || binarySession != nil else { return }
-    Self.recent.leave(page, screen: displaySwitch, position: position, quality: quality)
+    Self.recent.leave(page, screen: displaySwitch, position: position)
     started = false
     stopSound()
     privacy.end()
@@ -780,22 +785,17 @@ final class RemoteDesktopStream {
     }
   }
 
-  /// Updates the stream quality preset (`smooth`, `auto`, `crisp`, `native`).
-  func setQuality(_ next: RemoteDesktopQuality) {
-    guard quality != next else { return }
-    quality = next
-    if let session = binarySession {
-      session.send(.sessionSetQuality(next))
-      return
-    }
-    guard let currentViewerId = viewerId else { return }
+  func setQuality(_ next: RemoteDesktopQuality?) {
+    guard let next, started, canResume, !phase.isEnded, qualityChoice?.select(next) == true else { return }
+    if let binarySession { return binarySession.send(.sessionSetQuality(next)) }
+    sendLegacyQuality(next)
+  }
+
+  private func sendLegacyQuality(_ next: RemoteDesktopQuality) {
+    guard let viewerId else { return }
     Task { [weak self] in
-      guard let self else { return }
-      if let confirmed = try? await self.client.setQuality(viewerId: currentViewerId, quality: next),
-        self.viewerId == currentViewerId
-      {
-        self.quality = confirmed
-      }
+      guard let self, self.viewerId == viewerId else { return }
+      await self.qualityChoice?.send(next, to: self.client, viewerId: viewerId)
     }
   }
 
@@ -1467,7 +1467,6 @@ final class RemoteDesktopStream {
     clearNumbers()
 
     let desiredMode = claim.mode
-    let desiredQuality = quality
     let desiredDisplay = displaySwitch.preferred(in: host.currentDesktopDisplays)
 
     // Prefer the binary Data Lane (`rd/control` + `rd/video`) with strict `.noCommunity` QoS policy.
@@ -1477,7 +1476,7 @@ final class RemoteDesktopStream {
         mode: desiredMode,
         takeOver: false,
         replaces: claim.replaces,
-        quality: desiredQuality,
+        quality: quality,
         codec: .h264,
         displayIndex: desiredDisplay,
         mapPrimaryModifier: false,
@@ -1812,7 +1811,6 @@ final class RemoteDesktopStream {
     openBuffer.reset()
 
     let desiredMode = claim.mode
-    let desiredQuality = quality
     let desiredDisplay = displaySwitch.preferred(in: host.currentDesktopDisplays)
     let replaces = host.features.contains(desktopReplacesFeature) ? claim.replaces : nil
 
@@ -1823,6 +1821,7 @@ final class RemoteDesktopStream {
       guard self.scene.open(.legacy(routeKind), generation: gen, unlocked: self.unlocked,
         legacyDisplay: self.displaySwitch) else { return }
       do {
+        let desiredQuality = self.quality
         let result = try await self.client.open(
           mode: desiredMode,
           takeOver: false,
@@ -1840,6 +1839,7 @@ final class RemoteDesktopStream {
           return
         }
         self.viewerId = result.viewerId
+        if let next = self.quality, next != desiredQuality { self.sendLegacyQuality(next) }
         self.ownViewerIds.insert(result.viewerId)
         self.mode = result.mode
         let update = self.displaySwitch.open(
