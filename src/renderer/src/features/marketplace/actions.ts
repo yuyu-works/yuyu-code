@@ -33,6 +33,7 @@ import {
 } from '@shared/marketplace'
 import { withProjects } from '@shared/project-scope'
 import { toggleSkillForProject } from '@shared/project-skill-view'
+import type { HostSettingsPart } from '@shared/remote/host-admin'
 import type { AgentId } from '@shared/thread'
 import { listingIdOf } from '@shared/market-community'
 import { isLocalBundleId } from '@shared/market-server-id'
@@ -100,6 +101,15 @@ function nameOf(server: CatalogServer, kept: MarketServer[]): string {
 
 export function keptServers(scope: HostScope): MarketServer[] {
   return scope.useSettingsStore.getState().settings.marketplace.mcp
+}
+
+async function readBundleServers(scope: HostScope): Promise<MarketServer[]> {
+  const id = scope.hostId
+  const latest =
+    id === null
+      ? await window.kettu.settings.get()
+      : ((await window.kettu.hosts.request(id, 'settings.get', undefined)) as HostSettingsPart)
+  return latest.marketplace.mcp
 }
 
 // What a host that takes only whole lists answers to an edit.
@@ -186,8 +196,8 @@ export async function installServer(
   setBusy(market, busy, true)
   try {
     const kept = keptServers(scope).filter((s) => s.id !== server.id)
-    const had = keptServers(scope).find((s) => s.id === server.id)
-    const entry: MarketServer = {
+    let had = keptServers(scope).find((s) => s.id === server.id)
+    let entry: MarketServer = {
       id: server.id,
       name: had?.name ?? nameOf(server, kept),
       ...(had?.projects && { projects: had.projects }),
@@ -200,11 +210,18 @@ export async function installServer(
       agents: scope.forBot ? [] : agents,
       on: true,
     }
-    const own = botToolOf('mcp', had ?? entry)
+    const local = isLocalBundleId(server.id)
     try {
-      // One the computer has stays as it is for everyone else.
-      if (!scope.forBot || !had) await editServers(scope, { put: [entry] })
-      await giveToBot(scope, [own])
+      if (local) {
+        const servers = await readBundleServers(scope)
+        had = servers.find((s) => s.id === server.id)
+        const { title, version, spec } = server
+        entry = had ? { ...had, title, version, spec } : { ...entry, name: nameOf(server, servers) }
+      }
+      // A same-version reinstall need not write a snapshot over a concurrent settings change.
+      const unchanged = local && had && JSON.stringify(had) === JSON.stringify(entry)
+      if (!unchanged && (!scope.forBot || !had)) await editServers(scope, { put: [entry] })
+      await giveToBot(scope, [botToolOf('mcp', had ?? entry)])
     } catch (e) {
       const reason = errorMessage(e)
       const error =
@@ -223,10 +240,16 @@ export async function installServer(
     const stored = await storeValues(scope, entry, values)
     if (scope.forBot) {
       if (stored) {
+        const own = botToolOf('mcp', had ?? entry)
         readyForBot(scope, { ...own, title: serverTitle(scope, entry) }, async () => {
           if (!had) await uninstallServer(scope, server.id, { quiet: true })
         })
       }
+    } else if (stored && !options?.silentToast && local && had) {
+      const name = serverTitle(scope, entry)
+      toast(t('toast.updated', { name, version: server.version }), undefined, {
+        tone: 'success',
+      })
     } else if (stored && !options?.silentToast) {
       agentItemReady(
         scope,
@@ -237,7 +260,7 @@ export async function installServer(
         server.spec.type === 'http',
       )
     }
-    void scope.request('market.checkMcp', { serverId: server.id }).catch(() => {})
+    if (entry.on) void scope.request('market.checkMcp', { serverId: server.id }).catch(() => {})
     return true
   } finally {
     setBusy(scope.useMarketplaceStore, busy, false)

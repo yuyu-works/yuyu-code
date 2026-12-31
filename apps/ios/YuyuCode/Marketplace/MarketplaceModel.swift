@@ -831,12 +831,24 @@ final class MarketplaceModel {
   }
 
   func editServersByID(
+    localBundle: Bool = false,
     put: @escaping @MainActor ([MarketServer]) -> [MarketServer], remove: [String] = []
   ) async throws {
     let revision = accountRevision
     try await host.saves.run("market/servers") { [self] in
-      let current = try await settingsForEdit()
+      let current: MarketSettings
+      if localBundle {
+        guard canEditMarketplace else { throw CancellationError() }
+        current = try await host.client.marketplace()
+      } else {
+        current = try await settingsForEdit()
+      }
+      guard canEditMarketplace && accountRevision == revision else { throw CancellationError() }
       let changed = put(current.mcp)
+      if localBundle, let entry = changed.first, current.mcp.contains(entry) {
+        kept = current
+        return
+      }
       guard !changed.isEmpty || !remove.isEmpty else { throw CancellationError() }
       kept = try await host.client.editMarketServers(put: changed, remove: remove) {
         self.canEditMarketplace && self.accountRevision == revision
@@ -904,26 +916,25 @@ final class MarketplaceModel {
   @discardableResult
   func installServer(
     _ server: CatalogServer, agents: MarketAgents, values: [String: String], announce: Bool = true,
+    onFailure: ((String, Bool) -> Void)? = nil,
     onChange: (@MainActor () -> Void)? = nil
   ) async -> Bool {
     guard !busy.contains(server.id) else { return false }
     busy.insert(server.id)
     defer { busy.remove(server.id) }
+    var replacing = false
     do {
-      try await editServersByID { list in
-        let others = list.filter { $0.id != server.id }
-        return [
-          MarketServer(
-            id: server.id, name: MarketServer.name(for: server.id, kept: others), title: server.title,
-            source: server.source, version: server.version, spec: server.spec, agents: agents, on: true)
-        ]
+      try await editServersByID(localBundle: server.source == "manual") { list in
+        replacing = server.source == "manual" && list.contains { $0.id == server.id }
+        return [server.installEntry(in: list, agents: agents)]
       }
-    } catch let error as HostRequestError
-      where server.source == "manual" && error.message.contains("must be manual: and a UUID") {
-      show(String(localized: "Update Kettu on \(host.displayName) to use this."), ok: false)
-      return false
     } catch {
-      show(String(localized: "Couldn't install \(server.title): \(error.localizedDescription)"), ok: false)
+      let unsupported = server.source == "manual"
+        && (error as? HostRequestError)?.message.contains("must be manual: and a UUID") == true
+      let message = unsupported
+        ? String(localized: "Update Kettu on \(host.displayName) to use this.")
+        : String(localized: "Couldn't install \(server.title): \(error.localizedDescription)")
+      if let onFailure { onFailure(message, unsupported) } else { show(message, ok: false) }
       return false
     }
     let filled = values.filter { !$0.value.isEmpty }
@@ -937,7 +948,13 @@ final class MarketplaceModel {
         return true
       }
     }
-    if announce { ready(server.title, agents, onChange: onChange) }
+    if announce {
+      if replacing {
+        show(String(localized: "\(server.title) updated to \(server.version)."))
+      } else {
+        ready(server.title, agents, onChange: onChange)
+      }
+    }
     return true
   }
 

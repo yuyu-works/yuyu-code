@@ -250,7 +250,7 @@ import {
   withConfirmedKeys,
   type KeyTargets,
 } from '@shared/yuyu/mcp-key-targets'
-import { canRestoreServer, checkedRestore, restoreId, type RestoreOptions } from './market-restore'
+import * as marketEdits from './market-restore'
 import { reservedMcpEdit } from './yuyu/mcp-undo'
 import { isAbsolutePath } from '../agent-host/paths'
 import { isAgentInstallLocation } from './agent-install-location'
@@ -2121,7 +2121,7 @@ function checkMarketplace(
     if (typeof disabled === 'string') return disabled
     checked.disabledBuiltinSkills = disabled
   }
-  return checkedRestore(checked, value.mcpExpectedRevision)
+  return marketEdits.checkedRestore(checked, value.mcpExpectedRevision)
 }
 
 /** The start modes a patch sets: each for an agent that takes one, or null to clear it. */
@@ -2881,7 +2881,7 @@ export function withConfirmedServer(
   return next
 }
 
-export interface MergeOptions extends RestoreOptions {
+export interface MergeOptions extends marketEdits.RestoreOptions {
   /** The plugin service's own patch, which alone may add or drop what a plugin brought. */
   plugins?: boolean
   /** The skill service's own patch, which alone may change which copy a kept skill's files are in. */
@@ -3057,12 +3057,12 @@ export function mergeSettings(
   }
   if (patch.marketplace?.mcpEdit) {
     const marketplace = edit('marketplace')
-    if (!canRestoreServer(marketplace.mcp, patch.marketplace, options)) {
+    if (!marketEdits.canRestoreServer(marketplace.mcp, patch.marketplace, options)) {
       throw new SettingsError(t('settings.mcpRestoreChanged'))
     }
     marketplace.mcp = editedList(
       marketplace.mcp,
-      structuredClone(patch.marketplace.mcpEdit),
+      marketEdits.serverEdit(marketplace.mcp, patch.marketplace.mcpEdit),
       MAX_MARKET_SERVERS,
       'server',
       own,
@@ -3071,7 +3071,7 @@ export function mergeSettings(
   if ((patch.marketplace?.mcp || patch.marketplace?.mcpEdit) && !options.synced) {
     const marketplace = edit('marketplace')
     marketplace.mcp = marketplace.mcp.map((item) => editedServer(item, current))
-    options.restoreTargets?.(marketplace.mcp, restoreId(patch.marketplace))
+    options.restoreTargets?.(marketplace.mcp, marketEdits.restoreId(patch.marketplace))
   }
   if (patch.marketplace?.skillsEdit) {
     const marketplace = edit('marketplace')

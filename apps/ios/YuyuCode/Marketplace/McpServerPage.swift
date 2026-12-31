@@ -545,10 +545,12 @@ struct McpServerPage: View {
           Task { await model.changeServer(server.id) { $0.on = !server.on } }
         },
         .row(String(localized: "Check connection"), icon: .refresh) { Task { await recheck(server) } },
-        .row(String(localized: "Check for updates"), icon: .download) {
-          Task { await model.checkSingleServerUpdate(server) }
-        },
       ]
+      if server.canCheckForUpdates {
+        items.append(.row(String(localized: "Check for updates"), icon: .download) {
+          Task { await model.checkSingleServerUpdate(server) }
+        })
+      }
       if !server.spec.inputs.isEmpty {
         items.append(.row(String(localized: "Change keys…"), icon: .key) { sheet = model.keysSheet(server) })
       }

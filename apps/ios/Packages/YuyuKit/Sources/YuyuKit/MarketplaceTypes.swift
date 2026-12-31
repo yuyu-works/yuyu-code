@@ -274,6 +274,8 @@ public enum MarketOAuthBrowserState {
 
 /// A server Kettu keeps, in the host settings' `marketplace.mcp`.
 public struct MarketServer: Hashable, Sendable, Codable, Identifiable {
+  public var canCheckForUpdates: Bool { !id.hasPrefix("local-mcpb:") }
+
   /// The registry's name, or `manual:<uuid>`.
   public var id: String
   /// What agents call it.
@@ -375,6 +377,18 @@ public struct CatalogServer: Hashable, Sendable, Codable, Identifiable {
   public var source: String {
     if id.hasPrefix("local-mcpb:") { return "manual" }
     return CommunityIds.listing(of: id) != nil ? "kettu" : "registry"
+  }
+
+  public func installEntry(in current: [MarketServer], agents: MarketAgents) -> MarketServer {
+    if source == "manual", var previous = current.first(where: { $0.id == id }) {
+      previous.title = title
+      previous.version = version
+      previous.spec = spec
+      return previous
+    }
+    return MarketServer(
+      id: id, name: MarketServer.name(for: id, kept: current.filter { $0.id != id }), title: title,
+      source: source, version: version, spec: spec, agents: agents, on: true)
   }
 
   public var title: String

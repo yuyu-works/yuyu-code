@@ -167,6 +167,72 @@ private func makeSkill(id: String, name: String) -> MarketSkill {
   #expect(channel.recorded.map(\.method) == ["settings.get", "settings.update", "marketplace.setKeys"])
 }
 
+@Test @MainActor func bundleFormRetainsReceiptAndRestrictionsAcrossRegistrationRetry() async throws {
+  let previous: JSONValue = [
+    "id": "local-mcpb:echo-1234abcd", "title": "Old", "name": "private", "source": "manual",
+    "version": "1", "on": false, "terminal": false, "agents": ["codex"], "toolsOff": ["erase"],
+    "run": ["idleMinutes": 42], "projects": ["mode": "only", "paths": ["/mine"]],
+    "spec": ["type": "stdio", "command": "node", "args": ["old.js"], "env": []],
+  ]
+  let first = Mutex(true)
+  let channel = MarketplaceEditChannel { method, params in
+    switch method {
+    case "market.bundleCommit":
+      #expect(params["values"] == ["room": "home"])
+      return [
+        "id": "local-mcpb:echo-1234abcd", "title": "New", "publisher": "Demo",
+        "official": false, "description": "Echo.", "version": "2",
+        "spec": ["type": "stdio", "command": "node", "args": ["new.js"],
+          "env": [["name": "KEY", "input": true, "required": true, "secret": true]]],
+      ]
+    case "settings.get":
+      return ["marketplace": ["mcp": [previous], "skills": []]]
+    case "settings.update":
+      if first.withLock({ let fail = $0; $0 = false; return fail }) {
+        throw HostRequestError(code: "invalid_params", message: "Registration refused")
+      }
+      let put = try #require(params["patch"]?["marketplace"]?["mcpEdit"]?["put"])
+      return ["marketplace": ["mcp": put, "skills": []]]
+    case "marketplace.setKeys":
+      return [:]
+    default:
+      throw HostRequestError(code: "unknown_method", message: method)
+    }
+  }
+  let client = HostClient(channel: channel)
+  let attempt = BundleSubmission()
+  for n in 1...2 {
+    do {
+      let server = try await attempt.commit(client, token: "once", args: ["room": "home"])
+      let latest = try await client.marketplace()
+      let entry = server.installEntry(in: latest.mcp, agents: .all)
+      let saved = try await client.editMarketServers(put: [entry])
+      let result = try JSONValue(encoding: #require(saved.mcp.first))
+      for key in ["id", "name", "on", "agents", "terminal", "projects", "toolsOff", "run"] {
+        #expect(result[key] == previous[key])
+      }
+      #expect(result["title"] == "New")
+      #expect(result["version"] == "2")
+      _ = try await client.setMarketKeys(serverId: server.id, values: ["KEY": "sample"])
+    } catch let error as HostRequestError {
+      #expect(n == 1 && error.message == "Registration refused")
+      #expect(attempt.committed != nil)
+    }
+  }
+  #expect(channel.recorded.map(\.method) == [
+    "market.bundleCommit", "settings.get", "settings.update", "settings.get", "settings.update", "marketplace.setKeys",
+  ])
+}
+
+@Test func localFileHasNoSingleOrMultiHostUpdateAction() async throws {
+  let local = makeServer(id: "local-mcpb:echo-1234abcd", name: "echo")
+  let registry = makeServer(id: "io.example/echo", name: "echo")
+  let listed = makeServer(id: "kettu:abcdefghij", name: "echo")
+  #expect(!local.canCheckForUpdates)
+  #expect([local, local].filter(\.canCheckForUpdates).isEmpty)
+  #expect([registry, local, listed].filter(\.canCheckForUpdates) == [registry, listed])
+}
+
 @Test func localBundleCommitRegistersTheReturnedServerAsManual() async throws {
   let channel = MarketplaceEditChannel { method, params in
     switch method {

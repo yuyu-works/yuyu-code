@@ -22305,13 +22305,14 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (!current()) return null;
     const previous = same?.raw ?? null;
     const name = same?.name ?? computeUniqueMcpServerName(id, existing.map((s: McpLibraryServer): string => s.name));
-    const entry = buildNewMcpServerEntry(id, name, title, source, version, specRaw, agents);
+    const entry = buildNewMcpServerEntry(id, name, title, source, version, specRaw, agents, undefined, previous);
     // Retain the original before sending, including when the computer applies a write but never replies.
     const change: McpInstallChange = { hostId, id, previous, written: entry, verified: false, restorePending: false };
     installs.set(id, change);
     onWriting(change);
     const canWrite = (): boolean => inSheet() && this.hasMcpInstall(change) && !change.restorePending;
-    const updated = await this.editDiscoverServer(hostId, id, previous, entry, canWrite, change);
+    const unchanged = id.startsWith('local-mcpb:') && previous && matchesMcpInstall(previous, entry);
+    const updated = unchanged ? null : await this.editDiscoverServer(hostId, id, previous, entry, canWrite, change);
     if (!this.hasMcpInstall(change)) throw new Error(error);
     // A settings.changed event can leave only the acknowledgement in the update reply.
     const settings = updated ?? await this.requestHost(hostId, 'settings.get');

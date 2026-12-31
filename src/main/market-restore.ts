@@ -1,6 +1,8 @@
+import { isDeepStrictEqual } from 'node:util'
+import { isLocalBundleId } from '@shared/market-server-id'
 import type { MarketServer } from '@shared/marketplace'
 import { mcpProjectRevision } from '@shared/mcp-server-edit'
-import type { SettingsPatch } from '@shared/settings'
+import type { ListEdit, SettingsPatch } from '@shared/settings'
 import type { MarketKeyVersions } from './market-key-version'
 
 export interface RestoreOptions {
@@ -38,4 +40,28 @@ export function canRestoreServer(
   if (!server) return false
   const revision = versions ? versions.revision(server) : mcpProjectRevision(server)
   return revision === patch.mcpExpectedRevision
+}
+
+/** Merge new bundle contents at write time. A put of the same contents can be a normal switch edit. */
+export function serverEdit(
+  current: readonly MarketServer[],
+  edit: ListEdit<MarketServer>,
+): ListEdit<MarketServer> {
+  const next = structuredClone(edit)
+  if (!next.put) return next
+  next.put = next.put.map((entry) => {
+    if (!isLocalBundleId(entry.id)) return entry
+    const previous = current.find((item) => item.id === entry.id)
+    if (!previous) return entry
+    const { title, version, spec } = entry
+    if (
+      previous.title === title &&
+      previous.version === version &&
+      isDeepStrictEqual(previous.spec, spec)
+    ) {
+      return entry
+    }
+    return { ...previous, title, version, spec }
+  })
+  return next
 }

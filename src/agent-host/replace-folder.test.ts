@@ -243,6 +243,47 @@ describe('what replaces its folders this way', () => {
     },
   )
 
+  it('merges a bundle upgrade with the latest restrictions without freezing ordinary edits', async () => {
+    const { install, service } = localBundle()
+    const { id, spec, version, title } = await install('one')
+    if (spec.type !== 'stdio') throw new Error('Missing local program')
+    const put = (server: MarketServer) =>
+      validateSettingsPatch({ marketplace: { mcpEdit: { put: [server] } } })
+    const first: MarketServer = {
+      id,
+      spec,
+      version,
+      title,
+      name: 'echo',
+      source: 'manual',
+      agents: 'all',
+      on: true,
+    }
+    const installed = mergeSettings(DEFAULT_SETTINGS, put(first))
+    const restricted: MarketServer = {
+      ...first,
+      name: 'private-echo',
+      on: false,
+      agents: ['codex'],
+      projects: { mode: 'only', paths: [root] },
+      toolsOff: ['erase'],
+      terminal: false,
+      run: { mode: 'folder', idleMinutes: 42 },
+    }
+    const changedElsewhere = mergeSettings(installed, put(restricted))
+    const upgrade = {
+      title: 'New Echo',
+      version: '2.0.0',
+      spec: { ...spec, args: ['new.js'] },
+    }
+    const result = mergeSettings(changedElsewhere, put({ ...first, ...upgrade }))
+    expect(result.marketplace.mcp).toEqual([{ ...restricted, ...upgrade }])
+    const enabled = mergeSettings(result, put({ ...restricted, ...upgrade, on: true }))
+    expect(enabled.marketplace.mcp).toEqual([{ ...restricted, ...upgrade, on: true }])
+    await service.sweep()
+    await service.flush()
+  })
+
   it('accepts leading punctuation in names but rejects bad ids and sources', async () => {
     const { install, service } = localBundle()
     const { id, title, version, spec } = await install('one', '._echo')

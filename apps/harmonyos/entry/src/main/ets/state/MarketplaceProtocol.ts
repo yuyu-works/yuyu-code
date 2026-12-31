@@ -322,7 +322,11 @@ export function buildNewMcpServerEntry(
   specRaw: Object,
   agents: 'all' | string[],
   terminal?: boolean,
+  previous?: Object | null,
 ): Object {
+  if (previous && id.startsWith('local-mcpb:')) {
+    return { ...(previous as WireObject), title, version, spec: specRaw };
+  }
   const out: WireObject = {
     id,
     name,

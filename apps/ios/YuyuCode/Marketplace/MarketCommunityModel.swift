@@ -370,6 +370,7 @@ extension MarketplaceModel {
 
   /// Bypasses cache to check whether an installed MCP server has an update.
   func checkSingleServerUpdate(_ kept: MarketServer) async {
+    guard kept.canCheckForUpdates else { return }
     let key = "check:server:\(kept.id)"
     guard !busy.contains(key) else { return }
     busy.insert(key)
@@ -532,24 +533,28 @@ extension MarketplaceModel {
   /// Installs a staged bundle with the values filled in: the host moves it into place and gives
   /// the server to keep, whose environment values go to the key store.
   @discardableResult
-  func commitBundle(_ plan: BundlePlan, values: [String: String], updating kept: MarketServer?) async -> Bool {
+  func commitBundle(
+    _ plan: BundlePlan, values: [String: String], updating kept: MarketServer?,
+    submission: BundleSubmission? = nil, onFailure: ((String, Bool) -> Void)? = nil
+  ) async -> Bool {
     guard let token = plan.token else { return false }
     let (args, env) = plan.split(values)
     let server: CatalogServer
     do {
-      server = try await host.client.bundleCommit(token: token, values: args)
+      let attempt = submission ?? BundleSubmission()
+      server = try await attempt.commit(host.client, token: token, args: args)
     } catch {
-      show(
-        kept == nil
-          ? String(localized: "Couldn't install \(plan.name): \(error.localizedDescription)")
-          : String(localized: "Couldn't update \(plan.name): \(error.localizedDescription)"), ok: false)
+      let message = kept == nil
+        ? String(localized: "Couldn't install \(plan.name): \(error.localizedDescription)")
+        : String(localized: "Couldn't update \(plan.name): \(error.localizedDescription)")
+      if let onFailure { onFailure(message, false) } else { show(message, ok: false) }
       return false
     }
     if let kept {
       await updateCommunityServer(kept, to: server, values: env)
       return true
     }
-    let done = await installServer(server, agents: .all, values: env)
+    let done = await installServer(server, agents: .all, values: env, onFailure: onFailure)
     if done { await loadCommunityInstalled(refresh: true) }
     return done
   }

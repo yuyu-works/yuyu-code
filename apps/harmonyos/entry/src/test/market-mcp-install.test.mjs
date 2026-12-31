@@ -1086,6 +1086,7 @@ async function localBundle() {
   const sheet = Object.assign(new MarketplaceAddFolderSheet.struct(), {
     store, hostId: 'B', hostName: 'Computer B', kind: 'bundle', folderPath: '/echo.mcpb',
     strings: { language: 'en' }, onAdded: () => s.done.push('added'),
+    getUIContext: () => ({ showAlertDialog: options => { s.dialog = options; } }),
     onClose: () => sheet.aboutToDisappear(),
   });
   const server = {
@@ -1197,4 +1198,17 @@ test('a required local bundle key must be filled before consuming the token', as
   assert.deepEqual(calls, []);
   assert.deepEqual(s.done, []);
   assert.ok(sheet.errorText);
+});
+
+test('a local reinstall preserves the latest restrictions and unknown settings on its computer', async () => {
+  const { s, sheet, server } = await localBundle();
+  const previous = { ...old, id: server.id, source: 'manual', terminal: false,
+    projects: { mode: 'only', paths: ['/mine'] }, run: { idleMinutes: 12 } };
+  s.B = [previous];
+  const installing = sheet.confirmInstall();
+  await settle();
+  s.dialog.secondaryButton.action();
+  await installing;
+  assert.deepEqual(s.done, ['added'], sheet.errorText);
+  assert.deepEqual(s.B, [{ ...previous, ...server }]);
 });

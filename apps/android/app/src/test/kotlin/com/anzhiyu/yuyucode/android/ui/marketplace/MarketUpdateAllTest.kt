@@ -57,6 +57,25 @@ class MarketUpdateAllTest {
         }
     }
 
+    @Test
+    fun `local bundle update action cannot launch a connection check or claim a version`() = runTest {
+        val channel = RecordingChannel { _, _ -> error("No request for a local file") }
+        var reported = false
+        val id = "local-mcpb:echo-1234abcd"
+        assertFalse(canCheckMcpUpdate(id))
+        runMcpUpdateCheck(id) {
+            channel.request("market.checkMcp", JsonObject(emptyMap()))
+            reported = true
+        }
+        assertTrue(channel.calls.isEmpty())
+        assertFalse(reported)
+        for (other in listOf("io.example/echo", "kettu:abcdefghij")) {
+            assertTrue(canCheckMcpUpdate(other))
+            runMcpUpdateCheck(other) { reported = true }
+            assertTrue(reported)
+        }
+    }
+
     private fun samplePlugin(
         id: String = "p1",
         listingId: String = "aaaaaaaaaa",

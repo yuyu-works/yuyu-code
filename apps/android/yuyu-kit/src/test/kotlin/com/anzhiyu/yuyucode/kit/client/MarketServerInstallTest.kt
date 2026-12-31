@@ -28,6 +28,48 @@ class MarketServerInstallTest {
     private val registered = """{"marketplace":{},"mcpKeyTargetVersions":{"demo/github":"v2"}}"""
 
     @Test
+    fun `same local bundle metadata does not rewrite settings or lose the key target`() = runTest {
+        val id = "local-mcpb:echo-1234abcd"
+        val channel = FixtureChannel()
+            .respondJson("market.bundleCommit", """{"id":"$id","title":"New","publisher":"Demo","version":"2","spec":{"command":"new"}}""")
+            .respondJson("settings.get", """{"marketplace":{"mcp":[{
+                "id":"$id","title":"New","name":"private","source":"manual","spec":{"command":"new"},
+                "version":"2","on":false,"agents":[]
+            }]},"mcpKeyTargetVersions":{"$id":"same"}}""")
+        val install = MarketBundleInstall(HostClient(channel), BundlePlan(token = "once", name = "New"))
+        var latest: MarketServer? = null
+        assertTrue(install.install(emptyMap(), emptyList(), { latest = it.mcp.single() }))
+        assertEquals(false, latest?.on)
+        assertEquals(listOf("market.bundleCommit", "settings.get"), channel.recorded.map { it.method })
+    }
+
+    @Test
+    fun `local reinstall reads the latest access settings before writing`() = runTest {
+        val id = "local-mcpb:echo-1234abcd"
+        val channel = FixtureChannel()
+            .respondJson("market.bundleCommit", """{"id":"$id","title":"New","publisher":"Demo","version":"2","spec":{"command":"new"}}""")
+            .respondJson("settings.get", """{"marketplace":{"mcp":[{
+                "id":"$id","title":"Old","name":"private","source":"manual","spec":{"command":"old"},
+                "version":"1","on":false,"terminal":false,"agents":["codex"],"toolsOff":["erase"],
+                "projects":{"mode":"only","paths":["/mine"]},"run":{"idleMinutes":42}
+            }]}}""")
+            .respondJson("settings.update", """{"marketplace":{}}""")
+        val install = MarketBundleInstall(HostClient(channel), BundlePlan(token = "once", name = "New"))
+        assertTrue(install.install(emptyMap(), emptyList(), {}))
+        val edit = channel.recorded.last().params["patch"]!!.jsonObject["marketplace"]!!.jsonObject
+        val added = edit["mcpEdit"]!!.jsonObject["put"]!!.jsonArray.single().jsonObject
+        assertEquals("private", added.str("name"))
+        assertEquals("New", added.str("title"))
+        assertEquals("new", added["spec"]!!.jsonObject.str("command"))
+        assertEquals("false", added["on"].toString())
+        assertEquals("false", added["terminal"].toString())
+        assertEquals("""["codex"]""", added["agents"].toString())
+        assertEquals("""["erase"]""", added["toolsOff"].toString())
+        assertEquals("only", added["projects"]!!.jsonObject.str("mode"))
+        assertEquals("42", added["run"]!!.jsonObject["idleMinutes"].toString())
+    }
+
+    @Test
     fun `bundle registration retries use the committed id and save only environment values afterwards`() = runTest {
         for ((id, source) in listOf("local-mcpb:echo-1234abcd" to "manual", "kettu:abcdefghij" to "kettu")) {
             val plan = BundlePlan(
@@ -41,6 +83,7 @@ class MarketServerInstallTest {
                 "market.bundleCommit",
                 """{"id":"$id","title":"Echo","version":"1.0.0","publisher":"Demo","spec":{"type":"stdio","command":"node","args":["echo.js"],"env":[]}}""",
             ).fail("settings.update", "invalid_params", "must be manual: and a UUID")
+            channel.respondJson("settings.get", """{"marketplace":{"mcp":[]}}""")
             val install = MarketBundleInstall(HostClient(channel), plan)
             var installed: List<MarketServer> = emptyList()
             suspend fun submit() = install.install(
@@ -50,7 +93,8 @@ class MarketServerInstallTest {
             assertTrue(failure is HostRpcException)
             assertEquals(source == "manual", install.needsHostUpdate(requireNotNull(failure)))
             assertTrue(installed.isEmpty())
-            assertEquals(listOf("market.bundleCommit", "settings.update"), channel.recorded.map { it.method })
+            val reads = if (source == "manual") listOf("settings.get") else emptyList()
+            assertEquals(listOf("market.bundleCommit") + reads + "settings.update", channel.recorded.map { it.method })
             assertEquals(buildJsonObject { put("room", "home") }, channel.recorded.first().params["values"])
             val patch = channel.recorded.last().params["patch"]!!.jsonObject["marketplace"]!!.jsonObject
             val added = patch["mcpEdit"]!!.jsonObject["put"]!!.jsonArray.single().jsonObject
@@ -65,7 +109,8 @@ class MarketServerInstallTest {
             assertEquals(id, installed.single().id)
             assertEquals(source, installed.single().source)
             assertEquals(
-                listOf("market.bundleCommit", "settings.update", "settings.update", "marketplace.setKeys"),
+                listOf("market.bundleCommit") + reads + "settings.update" + reads +
+                    listOf("settings.update", "marketplace.setKeys"),
                 channel.recorded.map { it.method },
             )
             val keys = channel.recorded.last().params

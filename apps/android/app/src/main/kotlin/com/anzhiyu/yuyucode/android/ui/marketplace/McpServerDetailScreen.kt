@@ -124,6 +124,11 @@ import kotlin.math.roundToInt
 // toggles, account card, and overflow menu sheets for Activity/Logs/Settings/Keys.
 // ============================================================================
 
+internal fun canCheckMcpUpdate(id: String): Boolean = !id.startsWith("local-mcpb:")
+
+internal suspend fun runMcpUpdateCheck(id: String, check: suspend () -> Unit): Result<Unit> =
+    runCatching { if (canCheckMcpUpdate(id)) check() }
+
 @Composable
 fun McpServerDetailScreen(
     app: AppModel,
@@ -273,50 +278,52 @@ fun McpServerDetailScreen(
                         onDismissRequest = { showOverflowMenu = false },
                         containerColor = colors.card,
                     ) {
-                        DropdownMenuItem(
-                            text = { Text(YuyuStrings.t("Check for updates"), color = colors.ink) },
-                            onClick = {
-                                showOverflowMenu = false
-                                scope.launch {
-                                    busy = true
-                                    error = null
-                                    runCatching {
-                                        val srv = server
-                                        val listingId = CommunityIds.listingOf(serverId)
-                                        var foundUpdate: String? = null
-                                        when {
-                                            listingId != null -> {
-                                                val ci = host.client.communityInstalled(refresh = true)
-                                                host.marketplaceState.update { it.copy(communityInstalledState = ci) }
-                                                foundUpdate = ci.standings[listingId]?.updateFrom(srv?.version)
-                                            }
-                                            srv?.source == "registry" -> {
-                                                val catalog = host.client.marketCatalog(refresh = true)
-                                                val remote = catalog.sections.asSequence()
-                                                    .flatMap { it.items.asSequence() }
-                                                    .firstOrNull { it.id == srv.id }
-                                                val remoteVer = remote?.version?.takeIf { it.isNotBlank() }
-                                                if (remoteVer != null &&
-                                                    (srv.version.isNullOrBlank() || MarketVersion.compare(remoteVer, srv.version!!) > 0)
-                                                ) {
-                                                    foundUpdate = remoteVer
+                        if (canCheckMcpUpdate(serverId)) {
+                            DropdownMenuItem(
+                                text = { Text(YuyuStrings.t("Check for updates"), color = colors.ink) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    scope.launch {
+                                        busy = true
+                                        error = null
+                                        runMcpUpdateCheck(serverId) {
+                                            val srv = server
+                                            val listingId = CommunityIds.listingOf(serverId)
+                                            var foundUpdate: String? = null
+                                            when {
+                                                listingId != null -> {
+                                                    val ci = host.client.communityInstalled(refresh = true)
+                                                    host.marketplaceState.update { it.copy(communityInstalledState = ci) }
+                                                    foundUpdate = ci.standings[listingId]?.updateFrom(srv?.version)
+                                                }
+                                                srv?.source == "registry" -> {
+                                                    val catalog = host.client.marketCatalog(refresh = true)
+                                                    val remote = catalog.sections.asSequence()
+                                                        .flatMap { it.items.asSequence() }
+                                                        .firstOrNull { it.id == srv.id }
+                                                    val remoteVer = remote?.version?.takeIf { it.isNotBlank() }
+                                                    if (remoteVer != null &&
+                                                        (srv.version.isNullOrBlank() || MarketVersion.compare(remoteVer, srv.version!!) > 0)
+                                                    ) {
+                                                        foundUpdate = remoteVer
+                                                    }
+                                                }
+                                                else -> {
+                                                    host.client.checkMcp(serverId)
                                                 }
                                             }
-                                            else -> {
-                                                host.client.checkMcp(serverId)
-                                            }
-                                        }
-                                        reloadDetail()
-                                        availableUpdateVersion = foundUpdate
-                                        app.showToast(
-                                            if (foundUpdate != null) YuyuStrings.tf("Update v%@ available", foundUpdate)
-                                            else YuyuStrings.t("Up to date"),
-                                        )
-                                    }.onFailure { error = it.message }
-                                    busy = false
-                                }
-                            },
-                        )
+                                            reloadDetail()
+                                            availableUpdateVersion = foundUpdate
+                                            app.showToast(
+                                                if (foundUpdate != null) YuyuStrings.tf("Update v%@ available", foundUpdate)
+                                                else YuyuStrings.t("Up to date"),
+                                            )
+                                        }.onFailure { error = it.message }
+                                        busy = false
+                                    }
+                                },
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text(YuyuStrings.t("Re-check"), color = colors.ink) },
                             onClick = {

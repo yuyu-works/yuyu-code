@@ -204,6 +204,8 @@ it('registers a local bundle as manual and never looks it up in the registry', a
     spec: { type: 'stdio', command: 'node', args: ['notes.js'], env: [] },
   }
   const settings = useSettingsStore.getState()
+  const read = vi.fn().mockResolvedValue(settings.settings)
+  vi.stubGlobal('kettu', { ...window.kettu, settings: { ...window.kettu?.settings, get: read } })
   const update = vi.spyOn(settings, 'update').mockResolvedValue(undefined)
   const market = useMarketplaceStore.getState()
   const catalog = vi.spyOn(market, 'loadCatalog').mockResolvedValue(undefined)
@@ -215,12 +217,34 @@ it('registers a local bundle as manual and never looks it up in the registry', a
     const outcome = await checkInstalledMcpUpdate({ scope, server: entry, cloudOff: false })
     expect(outcome).toBe('not-marketplace')
     expect(catalog).not.toHaveBeenCalled()
+    const existing = {
+      ...entry,
+      name: 'private-notes',
+      on: false,
+      agents: [],
+      toolsOff: ['remove'],
+      run: { idleMinutes: 20 },
+      terminal: false,
+    }
+    read.mockResolvedValue({
+      ...settings.settings,
+      marketplace: { ...settings.settings.marketplace, mcp: [existing] },
+    })
+    const newer = { ...server, version: '2.0.0' }
+    expect(await installServer(scope, newer, 'all', {}, { silentToast: true })).toBe(true)
+    expect(update.mock.calls[1]![0].marketplace!.mcpEdit!.put).toEqual([
+      { ...existing, version: '2.0.0' },
+    ])
+    expect(await installServer(scope, server, 'all', {}, { silentToast: true })).toBe(true)
+    expect(update).toHaveBeenCalledTimes(2)
+    read.mockResolvedValue(settings.settings)
     const refusal = '"marketplace.mcpEdit.put[0].id" must be manual: and a UUID'
     update.mockRejectedValueOnce(new Error(refusal))
     const options = { silentError: true, onError: vi.fn() }
     expect(await installServer(scope, server, 'all', {}, options)).toBe(false)
     expect(options.onError).toHaveBeenCalledWith(expect.stringMatching(/update/i))
   } finally {
+    vi.unstubAllGlobals()
     update.mockRestore()
     catalog.mockRestore()
   }

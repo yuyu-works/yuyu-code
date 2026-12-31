@@ -585,6 +585,21 @@ public struct BundlePlan: Hashable, Sendable, Codable {
   }
 }
 
+/// One form owns the receipt. A retry can register it without consuming the token again.
+@MainActor
+public final class BundleSubmission {
+  public private(set) var committed: CatalogServer?
+
+  public init() {}
+
+  public func commit(_ client: HostClient, token: String, args: [String: String]) async throws -> CatalogServer {
+    if let committed { return committed }
+    let result = try await client.bundleCommit(token: token, values: args)
+    committed = result
+    return result
+  }
+}
+
 /// Semantic versions, ordered as the host orders them.
 public enum MarketVersion {
   private static func parts(_ version: String) -> (Int, Int, Int, String?)? {

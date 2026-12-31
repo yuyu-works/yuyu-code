@@ -41,9 +41,14 @@ class MarketServerInstall(
         current: () -> Boolean,
         onRegistered: (MarketSettings) -> Unit,
     ): Boolean {
+        val latest = if (id.startsWith("local-mcpb:")) client.marketplace() else null
+        if (!current()) throw CancellationException()
+        val previous = latest?.mcp?.firstOrNull { it.id == id }
+        val entry = previous?.copy(title = added.title, version = added.version, spec = added.spec)
+            ?: if (latest != null) added.copy(name = nameFor(latest.mcp)) else added
         var uncertain: Exception? = null
-        val updated = try {
-            client.editMarketServers(put = listOf(added), isCurrent = current)
+        val updated = if (latest != null && entry == previous) latest else try {
+            client.editMarketServers(put = listOf(entry), isCurrent = current)
         } catch (error: Exception) {
             checkPage()
             if (error is CancellationException && error !is TimeoutCancellationException) throw error
