@@ -234,6 +234,9 @@ describe('completing one of two parallel steps (#9813)', () => {
     'reruns the selected step of a %s workflow once with text and an image',
     async (status, hostId) => {
       const view = openTask(status, hostId)
+      if (status === 'cancelled') {
+        expect(document.querySelector('.k-wfp__foot')).toBeNull()
+      }
       fireEvent.click(screen.getByRole('button', { name: /Backend/ }))
       fireEvent.click(screen.getByRole('button', { name: /Run this step again/ }))
       const input = screen.getByRole('textbox', { name: /retrigger.*Backend/ })
