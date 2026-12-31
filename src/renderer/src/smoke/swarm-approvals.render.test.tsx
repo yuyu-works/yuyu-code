@@ -1421,6 +1421,70 @@ describe('Swarm approvals reconcile host requests with local replicas in both ar
     },
   )
 
+  it.each([
+    ['overview', 'another entry'],
+    ['overview', 'the same entry'],
+    ['session', 'another entry'],
+    ['session', 'the same entry'],
+  ])('keeps the current approval in %s on %s when the waiting count falls', async (view, entry) => {
+    const old = makeTool({})
+    const same = entry === 'the same entry'
+    const fresh = makeTool({
+      id: same ? old.id : 'other',
+      permission: { ...old.permission!, requestId: 'req-2' },
+    })
+    seedSwarm({ [WORKER_ID]: [old] })
+    const sessions = useSessionsStore.getState()
+    const one = sessions.byId[WORKER_ID]!
+    const two = { ...one, permissionCount: 2 }
+    useSessionsStore.setState({ byId: { [WORKER_ID]: one } })
+    const waiting = workflowRequest()
+    const slow = Promise.withResolvers<unknown>()
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce({ entries: [old] })
+      .mockResolvedValueOnce({ entries: [fresh], suggestions: [waiting] })
+      .mockReturnValue(slow.promise)
+    mockInboxReads(read, vi.fn())
+    const { result, rerender } = renderHook(
+      (summary) => useInboxRequests('en', view === 'session' ? [summary] : undefined),
+      { initialProps: one },
+    )
+    await settle()
+    const prior = result.current[0]!
+    if (prior.source !== 'entry') throw new Error('Missing original request')
+    act(() => {
+      Object.assign(useThreadsStore.getState().replicas[WORKER_ID]!, {
+        status: 'error',
+        error: 'refresh failed',
+        stale: true,
+      })
+      if (same) dismissStaleRequest(WORKER_ID, old.id, old.permission!.requestId)
+      observeInboxSessionSummary(two)
+      sessions.upsert(two)
+      rerender(two)
+    })
+    await settle()
+    expect(result.current).toHaveLength(2)
+    expect(result.current).toContainEqual(expect.objectContaining({ entry: fresh }))
+    expect(result.current).toContainEqual(expect.objectContaining({ suggestion: waiting }))
+    expect(isCurrentRequest(prior)).toBe(false)
+    progress(waiting, { kind: 'starting', items: [] })
+    act(() => {
+      observeInboxSessionSummary(one)
+      sessions.upsert(one)
+      rerender(one)
+    })
+    await settle()
+    expect(read).toHaveBeenCalledTimes(3)
+    expect.soft(isCurrentRequest(prior)).toBe(false)
+    expect.soft(result.current).toMatchObject([{ entry: fresh }])
+    slow.resolve({ entries: [fresh] })
+    await settle()
+    expect(isCurrentRequest(prior)).toBe(false)
+    expect(result.current).toMatchObject([{ entry: fresh }])
+  })
+
   it.each([1, 7])(
     'keeps the other host reading during seven progress events for %i suggestions',
     async (count) => {
@@ -1579,39 +1643,51 @@ describe('Swarm approvals reconcile host requests with local replicas in both ar
       await settle()
       expect(receive).not.toHaveBeenCalled()
       expect(store().bySession[WORKER_ID]?.signature).toBe(gone ? undefined : 'overview')
-      expect(store().versions[WORKER_ID]).toBe(version + 1)
+      expect(store().versions[WORKER_ID]).toBe(gone ? version + 1 : version)
     },
   )
 
-  it('keeps the latest 1-2-1 snapshot and outstanding optimistic answers', () => {
+  it('keeps the latest 1-2-1 snapshot and outstanding optimistic answers', async () => {
     const old = makeTool({ id: 'old' })
     seedSwarm({ [WORKER_ID]: [old] })
-    const summary = useSessionsStore.getState().byId[WORKER_ID]!
+    const sessions = useSessionsStore.getState()
+    const one = sessions.byId[WORKER_ID]!
+    const two = { ...one, permissionCount: 2 }
     const store = useInboxRequestsStore.getState
-    const snapshot = (permissionCount: number) => {
-      observeInboxSessionSummary({ ...summary, permissionCount })
-      const version = store().versions[WORKER_ID] ?? 0
-      return {
-        signature: String(version),
-        version,
-        entries: [old],
-        askedAt: {},
-        suggestions: [],
-        loaded: true,
-        error: null,
-      }
-    }
-    const first = snapshot(1)
+    const first = Promise.withResolvers<unknown>()
+    const second = Promise.withResolvers<unknown>()
+    const last = Promise.withResolvers<unknown>()
+    const read = vi
+      .fn()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise)
+      .mockReturnValueOnce(last.promise)
+    mockInboxReads(read, vi.fn())
+    observeInboxSessionSummary(one)
+    const { rerender } = renderHook((summary) => useInboxRequests('en', [summary]), {
+      initialProps: one,
+    })
+    await settle()
     const key = WORKER_ID + ':old'
-    markRequestAnsweredOptimistic(WORKER_ID, key, 'old')
-    const second = snapshot(2)
-    const last = snapshot(1)
-    expect(last.version).toBe(first.version + 2)
+    act(() => markRequestAnsweredOptimistic(WORKER_ID, key, 'old'))
+    for (const summary of [two, one]) {
+      act(() => {
+        observeInboxSessionSummary(summary)
+        sessions.upsert(summary)
+        rerender(summary)
+      })
+      await settle()
+    }
+    expect(read).toHaveBeenCalledTimes(3)
     expect(store().answeredOptimistic[key]).toBeDefined()
-    store().setBucket(WORKER_ID, last)
-    store().setBucket(WORKER_ID, { ...second, entries: [] })
-    store().setBucket(WORKER_ID, { ...first, error: 'stale' })
-    expect(store().bySession[WORKER_ID]).toMatchObject(last)
+    last.resolve({ entries: [old] })
+    await settle()
+    const latest = store().bySession[WORKER_ID]
+    expect(latest).toMatchObject({ entries: [old], loaded: true, error: null })
+    second.resolve({ entries: [] })
+    first.reject(new Error('stale'))
+    await settle()
+    expect(store().bySession[WORKER_ID]).toBe(latest)
     expect(store().answeredOptimistic[key]).toBeDefined()
   })
 

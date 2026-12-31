@@ -384,7 +384,7 @@ export function observeInboxSessionSummary(summary: SessionSummary): void {
   if (newTurn || becameWaiting) {
     store.invalidateSession(summary.id, { clearBucket: true, bumpVersion: true })
   } else if (prev.permissionCount !== permissionCount) {
-    store.invalidateSession(summary.id)
+    inFlight.delete(summary.id)
   }
 }
 
