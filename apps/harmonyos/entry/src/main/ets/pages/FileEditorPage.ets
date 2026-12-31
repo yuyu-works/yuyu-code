@@ -1063,6 +1063,7 @@ export struct FilePreviewPage {
   @State private errorText: string = '';
   @State private content: HostFileContent | null = null;
   @State private diffResult: GitFileDiffResult | null = null;
+  @State private readingDiff: boolean = false;
   @State private diffView: GitFileDiffView | null = null;
   @State private markdownReading: boolean = true;
   @State private showingDiff: boolean = false;
@@ -1118,6 +1119,7 @@ export struct FilePreviewPage {
       this.loading = false;
       return;
     }
+    this.readingDiff = false;
     const previous = this.content;
     const quiet = active !== undefined && previous !== null;
     const current = (): boolean => version === this.readVersion && !!this.draft?.current() &&
@@ -1132,31 +1134,38 @@ export struct FilePreviewPage {
     this.loading = !quiet;
     this.errorText = '';
     try {
-      const results = await Promise.all([
-        this.store.readProjectFile(this.hostId, this.projectPath, this.relativePath, canSend),
-        this.store.gitFileDiff(this.hostId, this.projectPath, this.relativePath, null, null, canSend)
-          .catch((): GitFileDiffResult | null => null),
-      ]);
+      const content = await this.store.readProjectFile(this.hostId, this.projectPath, this.relativePath, canSend);
       if (!current() || this.content !== previous) return;
       if (protectedText()) {
         if (changed) this.changedOnHost = true;
         return;
       }
-      if (results[0].path !== this.relativePath) throw new Error(hostFilesCopy(this.language).hostReadOnly);
+      if (content.path !== this.relativePath) throw new Error(hostFilesCopy(this.language).hostReadOnly);
       this.changedOnHost = false;
-      if (quiet && previous?.version && previous.version === results[0].version) return;
-      this.content = results[0];
-      this.setDiffResult(results[1]);
+      if (!quiet || !previous?.version || previous.version !== content.version) {
+        this.content = content;
+        this.setDiffResult(null);
+      }
+      this.loading = false;
+      this.readingDiff = true;
+      const baseline = this.content;
+      const diff = this.store.gitFileDiff(this.hostId, this.projectPath, this.relativePath, null, null, current)
+        .catch((): GitFileDiffResult | null => null);
       if ((this.editOnOpen || this.draft?.snapshot() !== undefined) && !this.autoEditTriggered && this.canEdit()) {
         this.autoEditTriggered = true;
         this.editing = true;
       }
+      const result = await diff;
+      if (current() && this.content === baseline) this.setDiffResult(result);
     } catch (err) {
       if (!current()) return;
       if (changed && protectedText()) this.changedOnHost = true;
       if (!quiet) this.errorText = friendlyErrorWords(err, this.language);
     } finally {
-      if (version === this.readVersion) this.loading = false;
+      if (version === this.readVersion) {
+        this.loading = false;
+        this.readingDiff = false;
+      }
     }
   }
 
@@ -1274,6 +1283,7 @@ export struct FilePreviewPage {
   }
 
   private hasUncommittedDiff(): boolean {
+    if (this.readingDiff && this.diffResult === null) return false;
     if (this.gitStatus.length > 0) return true;
     if (this.diffResult === null || this.diffResult.binary) return false;
     if (this.diffView !== null && this.diffView.kind === 'patch') return true;

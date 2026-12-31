@@ -30,7 +30,7 @@ const save = editor => controls(editor).find(b => b.label === editor.copy().save
 const press = (editor, label) => controls(editor).findLast(b => b.label === label).press();
 const note = 'sub/note.txt';
 
-async function project() {
+async function project(edit = true) {
   const accountSession = { state: { status: 'signedOut' } };
   let instance = 'official';
   const { store, disk } = openApp(new Map(), {
@@ -116,8 +116,10 @@ async function project() {
     return { result: {} };
   };
   await f.mount();
-  await f.edit();
-  f.editor.applyTextChange('B', true);
+  if (edit) {
+    await f.edit();
+    f.editor.applyTextChange('B', true);
+  }
   return f;
 }
 
@@ -750,6 +752,42 @@ async function watchedFiles(t, legacy = false) {
   reads.length = 0;
   return Object.assign(f, { page, preview, change, tick });
 }
+
+test('file preview shows text before Git and ignores a late baseline from a previous read', async () => {
+  const f = await project(false);
+  const pending = Promise.withResolvers();
+  f.store.gitFileDiff = () => pending.promise;
+  const preview = open(FilePreviewPage, {
+    store: f.store, hostId: 'h1', projectPath: '/p', relativePath: note, palette: {},
+  });
+  await settle();
+  assert.equal(preview.loading, false);
+  assert.equal(preview.content.text, 'A');
+  assert.equal(preview.diffResult, null);
+  f.content = { ...f.content, text: 'B', version: 'v2' };
+  f.store.gitFileDiff = async () => ({ path: note, oldText: 'new baseline', newText: 'B' });
+  await preview.reload();
+  pending.resolve({ path: note, oldText: 'late', newText: 'A' });
+  await settle();
+  assert.equal(preview.content.text, 'B');
+  assert.equal(preview.diffResult.oldText, 'new baseline');
+  preview.aboutToDisappear();
+});
+
+test('a delayed diff cannot replace an edit saved while the file preview is open', async () => {
+  const f = await project(false);
+  const pending = Promise.withResolvers();
+  f.store.gitFileDiff = () => pending.promise;
+  await f.mount();
+  const editor = await f.edit();
+  editor.onSaved('saved', 'v2', 5);
+  pending.resolve({ path: note, oldText: 'old', newText: 'A' });
+  await settle();
+  assert.equal(f.preview.content.text, 'saved');
+  assert.notEqual(f.preview.diffResult?.newText, 'A');
+  f.preview.aboutToDisappear();
+  f.page.aboutToDisappear();
+});
 
 test('project file events debounce by host and project and keep the mounted tree and preview', async t => {
   const f = await watchedFiles(t);
