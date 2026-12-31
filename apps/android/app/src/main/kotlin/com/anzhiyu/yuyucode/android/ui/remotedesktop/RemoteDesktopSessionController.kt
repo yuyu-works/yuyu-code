@@ -255,20 +255,30 @@ internal class RemoteDesktopSessionController(
 
     val decoder: RemoteDesktopVideoDecoder = createDecoder(decoderExecutor, codecFactory)
 
-    private fun createDecoder(decoderExecutor: DecoderExecutor?, codecFactory: VideoCodecFactory): RemoteDesktopVideoDecoder {
-        val onVideoSizeChanged: (Int, Int, Long) -> Unit = { w, h, resetGen ->
+    private fun createDecoder(decoderExecutor: DecoderExecutor?, codecFactory: VideoCodecFactory) = RemoteDesktopVideoDecoder(
+        executor = decoderExecutor,
+        codecFactory = codecFactory,
+        onVideoSizeChanged = { w, h, resetGen ->
             postToMain {
                 if (stopped || decoder.currentResetGeneration != resetGen) return@postToMain
                 _uiState.update { it.copy(videoWidth = w, videoHeight = h) }
             }
-        }
-        val onPicture: (DecodedPicture) -> Unit = { picture ->
+        },
+        onPicture = { picture ->
             postToMain {
-                if (stopped || decoder.currentResetGeneration != picture.generation) return@postToMain
+                if (stopped || !decoder.isCurrent(picture.generation, picture.target)) return@postToMain
                 pictureCame(picture)
             }
-        }
-        val onHardwareDecoderUnavailable: () -> Unit = {
+        },
+        onSurfaceInvalidated = { _uiState.update { it.copy(hasSurfaceFrame = false) } },
+        onSurfaceRendered = { generation, target ->
+            postToMain {
+                if (!stopped && decoder.isCurrent(generation, target)) {
+                    _uiState.update { it.copy(hasSurfaceFrame = true) }
+                }
+            }
+        },
+        onHardwareDecoderUnavailable = {
             postToMain {
                 if (stopped) return@postToMain
                 if (preferredCodec == RemoteDesktopCodec.H264 && _uiState.value.viewerId != null) {
@@ -277,34 +287,16 @@ internal class RemoteDesktopSessionController(
                     retry.resume()
                 }
             }
-        }
-        val onKeyframeNeeded: () -> Unit = {
+        },
+        onKeyframeNeeded = {
             val resetGen = decoder.currentResetGeneration
             postToMain {
                 if (!stopped && decoder.hasSurface && decoder.currentResetGeneration == resetGen) {
                     requestFreshKeyframe(fromDecoder = true)
                 }
             }
-        }
-        return if (decoderExecutor != null) {
-            RemoteDesktopVideoDecoder(
-                codecFactory = codecFactory,
-                onVideoSizeChanged = onVideoSizeChanged,
-                onPicture = onPicture,
-                onHardwareDecoderUnavailable = onHardwareDecoderUnavailable,
-                onKeyframeNeeded = onKeyframeNeeded,
-                executor = decoderExecutor,
-            )
-        } else {
-            RemoteDesktopVideoDecoder(
-                codecFactory = codecFactory,
-                onVideoSizeChanged = onVideoSizeChanged,
-                onPicture = onPicture,
-                onHardwareDecoderUnavailable = onHardwareDecoderUnavailable,
-                onKeyframeNeeded = onKeyframeNeeded,
-            )
-        }
-    }
+        },
+    )
 
     private fun pictureCame(frame: DecodedPicture) {
         if (stopped || _uiState.value.phase !is RemoteDesktopSessionUiState.Phase.Live) return
@@ -346,13 +338,9 @@ internal class RemoteDesktopSessionController(
         }
     }
 
-    fun attachSurface(surface: Surface, width: Int, height: Int) {
-        decoder.attachSurface(surface, width, height)
-    }
+    fun attachSurface(surface: Surface, width: Int, height: Int) = decoder.attachSurface(surface, width, height)
 
-    fun detachSurfaceBlocking() {
-        decoder.detachSurfaceBlocking()
-    }
+    fun detachSurfaceBlocking() = decoder.detachSurfaceBlocking()
 
     /** Keep the old picture until consent. A preference alone never authorizes a video route. */
     fun selectNode(regions: RelayRegionService, target: RdNodeRef, save: () -> Unit) {

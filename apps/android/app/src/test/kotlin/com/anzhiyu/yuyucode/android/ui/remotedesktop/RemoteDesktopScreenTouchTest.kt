@@ -27,6 +27,7 @@ import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.ui.requests.LargeTextAndNarrowLayoutTest
 import com.anzhiyu.yuyucode.android.ui.requests.LargeTextAndNarrowLayoutTest.Scene
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
+import com.anzhiyu.yuyucode.kit.model.RemoteShortcut
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import java.io.ByteArrayOutputStream
 import java.util.Base64
@@ -52,6 +53,17 @@ class RemoteDesktopScreenTouchTest {
     @Test fun compactPhone() = clickPicture(320, 568, true, 28f)
     @Test fun splitScreen() = clickPicture(360, 400, false, 22f)
     @Test fun tabletWindow() = clickPicture(800, 820, true, 32f)
+
+    @Test
+    fun jpegShortcutsWorkWithoutASurface() = withDesktop(360, 640, true) {
+        val label = YuyuStrings.tf("Shortcut, %@", YuyuStrings.t("Copy"))
+        val button = scene.allNodes().single {
+            it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(label) == true
+        }
+        tap(button.boundsInRoot.center)
+        val copy = RemoteShortcut.defaults.single { it.id == "copy" }
+        assertEquals(copy.resolve(false).events().map { it.toJson() }, inputs())
+    }
 
     @Test
     fun shortcutsOffKeepsTheReadingTappableAcrossRotation() =
@@ -189,8 +201,7 @@ class RemoteDesktopScreenTouchTest {
         val open = mutableStateOf(false)
         lateinit var layout: RemoteDesktopLayout
         LargeTextAndNarrowLayoutTest().withScene(874, 402, 1f, content = {
-            val input = if (open.value) screen.value.copy(showShortcuts = false, latencyHeight = 0f) else screen.value
-            layout = rememberRemoteDesktopLayout(input, open.value)
+            layout = rememberRemoteDesktopLayout(screen.value, open.value)
         }) {
             for ((height, reading) in listOf(402f to 48f, 402f to 88f, 402f to 0f, 320f to 88f)) {
                 screen.value = window(874f, height, reading)
@@ -213,7 +224,11 @@ class RemoteDesktopScreenTouchTest {
             settle()
             open.value = true
             settle()
-            screen.value = window(820f, 402f, 48f)
+            screen.value = window(834f, 402f, 48f)
+            settle()
+            assertEquals(62f, layout.toolbar.top, 0f)
+            assertTrue(layout.latency == null && layout.shortcuts == null)
+            screen.value = window(820f, 402f, 0f)
             settle()
             assertEquals(820f, layout.toolbar.right, 0f)
             assertEquals(0f, layout.toolbar.top, 0f)

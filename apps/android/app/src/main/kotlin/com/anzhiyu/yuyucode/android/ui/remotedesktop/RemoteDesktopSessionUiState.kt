@@ -56,6 +56,8 @@ internal data class RemoteDesktopSessionUiState(
     val videoHeight: Int = 1080,
     val reconnecting: Boolean = false,
     val hasRenderedVideo: Boolean = false,
+    /** MediaCodec confirmed presentation on the currently attached Surface. */
+    val hasSurfaceFrame: Boolean = false,
     val fallbackBitmap: Bitmap? = null,
     val activeController: RemoteDesktopControllerInfo? = null,
     val agentOperator: RemoteDesktopAgentOperator? = null,

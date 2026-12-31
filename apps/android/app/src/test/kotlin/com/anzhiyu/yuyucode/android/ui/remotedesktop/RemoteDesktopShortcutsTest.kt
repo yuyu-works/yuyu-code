@@ -415,6 +415,131 @@ class RemoteDesktopShortcutsTest {
     }
 
     @Test
+    fun shortcutsWaitForTheReplacementSurfaceToPresentAFrame() = runTest {
+        val posted = mutableListOf<() -> Unit>()
+        fun deliver() {
+            val callbacks = posted.toList()
+            posted.clear()
+            callbacks.forEach { it() }
+        }
+        val phone = object : RemoteDesktopPhoneClipboard {
+            override var stamp = 1L
+            var reads = 0
+            override fun read() = RemoteDesktopPhoneClipboard.Held("words", false).also { reads++ }
+            override fun write(text: String) = true
+        }
+        lateinit var codec: RemoteDesktopVideoDecoderTest.FakeCodecInstance
+        val h = createHarness(
+            mainExecutor = { posted.add(it) },
+            phoneClipboard = phone,
+            codecFactory = VideoCodecFactory { _, config ->
+                RemoteDesktopVideoDecoderTest.FakeCodecInstance(config, inputCapacity = 1024).also { codec = it }
+            },
+        )
+        try {
+            val controller = h.controller
+            controller.start()
+            runCurrent()
+            val transport = requireNotNull(h.transport)
+            val session = transport.openedSessions.single()
+            bringToLive(session, RemoteDesktopRouteKind.LAN_DIRECT, ready = sampleSessionReady(session.viewerId).copy(clipboard = true))
+            val input = RemoteDesktopInput(h.controllerScope, { false }, controller::sendInput)
+            val copy = RemoteShortcut.defaults.single { it.id == "copy" }
+            val trial = checkNotNull(ShortcutDraft().type("k").item())
+            val paste = RemoteShortcut.defaults.single { it.id == "paste" }
+            fun press(item: RemoteShortcut) = controller.sendShortcut(input, item, mac = true, locked = false)
+            fun visible() = controller.uiState.value.showShortcutStrip(false, false, false, false)
+            fun blocked() {
+                assertFalse(visible())
+                assertFalse(press(copy))
+                assertFalse(press(trial))
+                assertFalse(press(paste))
+                runCurrent()
+                assertEquals(0, phone.reads)
+                assertTrue(session.sentMessages.none {
+                    it is RemoteDesktopViewerToHostControl.Input || it is RemoteDesktopViewerToHostControl.Clipboard
+                })
+            }
+            renderVideo(session)
+            deliver()
+            assertTrue(visible())
+            // Leave both the output metadata and a render confirmation queued on the old surface.
+            sendVideoPacket(session, RemoteDesktopFrameKind.CONFIG, 3u)
+            sendVideoPacket(session, RemoteDesktopFrameKind.KEY, 4u, included = true)
+            assertTrue(posted.isNotEmpty())
+            controller.detachSurfaceBlocking()
+            blocked()
+            controller.setLifecyclePaused(true)
+            controller.setLifecyclePaused(false)
+            assertEquals(session, transport.openedSessions.single())
+            assertTrue(session.sentMessages.contains(RemoteDesktopViewerToHostControl.VideoRequestKeyframe))
+            blocked()
+            val surface = RemoteDesktopVideoDecoderTest.FakeSurface()
+            controller.decoder.attachDecoderSurface(surface, 1920, 1080)
+            blocked()
+            deliver()
+            assertFalse(controller.uiState.value.cursorIncluded)
+            blocked()
+            sendVideoPacket(session, RemoteDesktopFrameKind.CONFIG, 5u)
+            deliver()
+            blocked()
+            codec.emitOutputOnQueue = false
+            codec.deferRendering = true
+            sendVideoPacket(session, RemoteDesktopFrameKind.KEY, 6u)
+            deliver()
+            blocked()
+            codec.outputFor(0)
+            sendVideoPacket(session, RemoteDesktopFrameKind.DELTA, 7u)
+            deliver()
+            assertEquals(1, codec.renderedOutputCount.get())
+            blocked()
+            codec.confirmRendering()
+            deliver()
+            assertTrue(visible())
+            // A size notification for the same live surface must not discard its picture.
+            controller.decoder.attachDecoderSurface(surface, 1080, 1920)
+            assertTrue(visible())
+            assertTrue(press(copy))
+            assertTrue(press(trial))
+            phone.stamp++
+            assertTrue(press(paste))
+            assertEquals(copy.resolve(true).events() + trial.resolve(true).events(),
+                session.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.Input>().map { it.event })
+            assertEquals(1, session.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.Clipboard>().size)
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    @Test
+    fun replacingASurfaceWithoutPausingRejectsLateRenderConfirmation() = runTest {
+        lateinit var codec: RemoteDesktopVideoDecoderTest.FakeCodecInstance
+        val h = createHarness(codecFactory = VideoCodecFactory { _, config ->
+            RemoteDesktopVideoDecoderTest.FakeCodecInstance(config, inputCapacity = 1024).also { codec = it }
+        })
+        try {
+            val session = connect(h)
+            val controller = h.controller
+            renderVideo(session)
+            assertTrue(controller.canSendShortcut())
+            fun replace() = controller.decoder.attachDecoderSurface(RemoteDesktopVideoDecoderTest.FakeSurface(), 1920, 1080)
+            replace()
+            assertFalse(controller.canSendShortcut())
+            val previous = codec
+            previous.deferRendering = true
+            sendVideoPacket(session, RemoteDesktopFrameKind.KEY, 3u)
+            assertFalse(controller.canSendShortcut())
+            replace()
+            previous.confirmRendering()
+            assertFalse(controller.canSendShortcut())
+            sendVideoPacket(session, RemoteDesktopFrameKind.KEY, 4u)
+            assertTrue(controller.canSendShortcut())
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    @Test
     fun shortcutAndTrialRequireControlAndAPictureOnTheCurrentConnection() = runTest {
         val channel = FakeHostChannel().handle("settings.get") { _, _ -> hostSettings(buildJsonObject {}) }
         val h = createHarness(channel = channel)
