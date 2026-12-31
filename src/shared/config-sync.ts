@@ -283,7 +283,7 @@ export interface PendingExecutableApproval {
   decidedAt?: number | null
 }
 
-type KeepReason = 'existing_folder' | 'local_change' | 'unknown'
+type KeepReason = 'local_change' | 'unknown'
 type KeptCommands = { reason: KeepReason; names: string[]; total: number }
 
 /** 应用远端同步变更前落盘的本地增量备份快照摘要。 */

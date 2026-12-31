@@ -467,10 +467,9 @@ describe('Settings › Sync action error placement', () => {
         {
           snapshotId: 'snap-1',
           token: 'attempt',
-          count: 6,
+          count: 5,
           kept: [
-            { reason: 'existing_folder', names: ['one', 'two', 'three'], total: 4 },
-            { reason: 'local_change', names: ['ship'], total: 1 },
+            { reason: 'local_change', names: ['ship', 'one', 'two'], total: 4 },
             { reason: 'unknown', names: ['publish'], total: 1 },
           ],
         },
@@ -483,8 +482,7 @@ describe('Settings › Sync action error placement', () => {
     await settle()
     const text = () => queryProtectedOverlayLayers('[role="dialog"]')[0]?.textContent
     expect(text()).toContain(
-      'The commands folder already existed, so we kept one, two, three (4 commands in all). ' +
-        'You made changes, so we kept ship. ' +
+      'You made changes, so we kept ship, one, two (4 commands in all). ' +
         'We couldn’t confirm safe removal, so we kept publish.',
     )
     act(() =>
@@ -493,7 +491,7 @@ describe('Settings › Sync action error placement', () => {
         actionErrorFor: 'snapshot:retry:snap-1',
       }),
     )
-    expect(dialogAlert()?.textContent).toContain('6 items could not be restored')
+    expect(dialogAlert()?.textContent).toContain('5 items could not be restored')
     expect(dialogAlert()?.textContent).toContain('ship')
     expect(dialogAlert()?.textContent).not.toContain('disk space')
     act(() => useSyncDialogStore.getState().close())
@@ -502,8 +500,7 @@ describe('Settings › Sync action error placement', () => {
     act(() => useSyncDialogStore.getState().openConflict())
     await settle()
     expect(text()).toContain(
-      '有 6 项没还原。命令文件夹原来就有，已保留 one、two、three 等 4 个命令。' +
-        '你改过这些命令，已保留 ship。' +
+      '有 5 项没还原。你改过这些命令，已保留 ship、one、two 等 4 个命令。' +
         '这次没法确认能否移除，已保留 publish。',
     )
   })

@@ -1,5 +1,5 @@
-// Local evidence for undoing command additions. Only the writer knows whether it created the
-// directory and which files actually landed. A missing folder in a snapshot alone proves neither.
+// Local evidence for undoing command additions. Only the writer knows which files were not there
+// before and actually landed. A file missing in a snapshot alone proves neither.
 import { randomUUID } from 'node:crypto'
 import { lstat, mkdir, readFile, rename } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -9,7 +9,7 @@ import { computeSyncChecksum } from './merge'
 import type { SyncApplyBatch, SyncApplyItemOutcome, SyncRollbackItemRef } from './manager'
 import type { ExportedSyncItems } from './provider'
 
-/** Null counts a write without allowing removal, including writes to an existing directory. */
+/** Null counts a write without allowing removal, including one over a file that was there. */
 export type CommandAdditions = Record<string, { content: string; file: string } | null>
 
 export interface CommandUndo {
@@ -19,7 +19,6 @@ export interface CommandUndo {
 }
 
 const domain = 'commands-roles'
-const scope = 'commandsRoles.commands'
 
 /** A different file can have the same name and contents, even after a restart. */
 async function fileIdentity(path: string): Promise<string> {
@@ -30,13 +29,27 @@ async function fileIdentity(path: string): Promise<string> {
 
 export async function recordCommand(
   writes: CommandAdditions,
-  dir: string,
+  path: string,
   stem: string,
   content: string,
-  createdDir: boolean,
+  isNew: boolean,
 ): Promise<void> {
-  const file = createdDir ? await fileIdentity(join(dir, `${stem}.md`)).catch(() => null) : null
+  const file = isNew ? await fileIdentity(path).catch(() => null) : null
   writes[`command:${stem}`] = file ? { file, content: computeSyncChecksum(content) } : null
+}
+
+/** What the sync of this snapshot and every later one added, by the newest receipt of each. */
+export function additionsSince(
+  receipts: Readonly<Record<string, CommandAdditions>> | undefined,
+  snapshotId: string,
+): CommandAdditions | undefined {
+  // Without receipts of its own, nobody can tell what that sync brought.
+  if (!receipts?.[snapshotId]) return undefined
+  const added: CommandAdditions = {}
+  // Each sync adds its receipts last, so the keys are in the order of the snapshots.
+  const ids = Object.keys(receipts)
+  for (const id of ids.slice(ids.indexOf(snapshotId))) Object.assign(added, receipts[id])
+  return added
 }
 
 export function planCommandUndo(
@@ -69,9 +82,7 @@ export function planCommandUndo(
     if (now.has(domain, itemId) || before.has(domain, itemId)) {
       keep('not_readable')
     } else if (file) {
-      if (receipt === undefined) keep('not_readable')
-      else if (!snapshot.missingScopes?.includes(scope)) keep('existing_folder')
-      else if (!receipt) keep('not_readable')
+      if (!receipt) keep('not_readable')
       else if (computeSyncChecksum(file.content) !== receipt.content) keep('local_change')
       else batch.deletes.push({ domain, itemId })
     }
