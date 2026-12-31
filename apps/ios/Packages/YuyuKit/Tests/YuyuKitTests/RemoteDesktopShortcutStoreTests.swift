@@ -215,6 +215,32 @@ import Testing
     #expect(phone.items == [copy] && host.writes.isEmpty)
   }
 
+  @Test func reconnectCannotSendADeletedShortcutWhileSettingsArePending() async throws {
+    let host = ShortcutComputer(["mac": [save.json]])
+    let phone = viewer(host)
+    defer {
+      host.resume()
+      phone.stop()
+    }
+    #expect(phone.activeItems.isEmpty)
+    try await wait { phone.isReady }
+    #expect(phone.activeItems == [save])
+    phone.setConnected(false)
+    host.shortcuts = ["mac": []]
+    host.hold = "settings.get"
+    phone.setConnected(true)
+    try await wait { host.waiting }
+    #expect(phone.activeItems.isEmpty)
+    host.resume()
+    try await wait { phone.isReady }
+    #expect(!phone.activeItems.contains(save))
+    host.shortcuts = ["mac": [copy.json]]
+    host.broadcast()
+    try await wait { phone.activeItems == [copy] }
+    phone.stop()
+    #expect(phone.activeItems.isEmpty)
+  }
+
   @Test func disconnectDoesNotReplayAnUnsentEditOverANewerOrder() async throws {
     let host = ShortcutComputer()
     let phone = viewer(host)
@@ -244,7 +270,7 @@ import Testing
     phone.onFailure = { _ in failures += 1 }
     try await wait { failures == 1 }
     phone.replace([])
-    #expect(!phone.isReady && host.writes.isEmpty)
+    #expect(!phone.isReady && host.writes.isEmpty && phone.activeItems.isEmpty)
     host.refuse = "settings.update"
     phone.reload()
     try await wait { phone.isReady }

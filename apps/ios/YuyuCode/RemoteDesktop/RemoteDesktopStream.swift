@@ -452,6 +452,7 @@ final class RemoteDesktopStream {
   #if DEBUG
     /// A painted screen under control, with no computer behind it.
     private func startGallery() {
+      shortcuts.startGallery()
       let size = RemoteDesktopGallery.size
       connectionState = .connected
       viewerId = "gallery"
@@ -1065,7 +1066,7 @@ final class RemoteDesktopStream {
   /// The paste preset first offers the phone's clipboard. A custom chord always sends literal keys.
   @discardableResult
   func sendShortcut(_ item: RemoteDesktopShortcut) -> Bool {
-    guard shortcutInput.enabled else { return false }
+    guard shortcutInput.enabled, shortcuts.activeItems.contains(item) else { return false }
     if item.id == "paste", pasteFromHere() { return true }
     return tryShortcut(item.key(isMac: hostIsMacOS))
   }

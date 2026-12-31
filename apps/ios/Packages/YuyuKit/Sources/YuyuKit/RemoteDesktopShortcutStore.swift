@@ -18,6 +18,8 @@ private extension HostClient {
 @MainActor @Observable public final class RemoteDesktopShortcutStore {
   public private(set) var items = RemoteDesktopShortcut.defaults
   public private(set) var isReady = false
+  /// An unconfirmed order must not dispatch a shortcut another viewer may have removed.
+  public var activeItems: [RemoteDesktopShortcut] { isReady ? items : [] }
   public var isSaving: Bool { writer != nil }
   @ObservationIgnored public var onFailure: ((any Error) -> Void)?
 
@@ -105,10 +107,21 @@ private extension HostClient {
     }
   }
 
+  #if DEBUG
+    /// The gallery edits a painted computer in memory only.
+    public func startGallery() {
+      stop()
+      accept(RemoteDesktopShortcut.defaults, local: true)
+    }
+  #endif
+
   public func replace(_ items: [RemoteDesktopShortcut]) {
     guard isReady, let next = RemoteDesktopShortcut.read(.array(items.map(\.json))), next != self.items else { return }
     reader?.cancel()
     if local {
+      #if DEBUG
+        if !connected { return accept(next, local: true) }
+      #endif
       do {
         let data = try JSONEncoder().encode(JSONValue.array(next.map(\.json)))
         defaults.set(data, forKey: localKey)

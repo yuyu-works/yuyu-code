@@ -25,7 +25,9 @@ struct RemoteDesktopShortcutEditor: View {
     VStack(spacing: 0) {
       header
       if !store.isReady {
-        Button("Retry") { store.reload() }.frame(minHeight: 44)
+        Button { store.reload() } label: {
+          Text("Retry").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        }
         Spacer()
       } else if making {
         composer
@@ -213,6 +215,7 @@ struct RemoteDesktopShortcutEditor: View {
         HStack(spacing: 14) {
           Text("Name (shortcut)", tableName: "Yuyu").foregroundStyle(.secondary)
           TextField("", text: $name)
+            .frame(minWidth: 44, minHeight: 44)
             .accessibilityLabel(Text("Name (shortcut)", tableName: "Yuyu"))
             .focused($focus, equals: .name)
             .submitLabel(.done)
@@ -223,6 +226,8 @@ struct RemoteDesktopShortcutEditor: View {
             }
         }
         .font(.desktop(16))
+        .contentShape(Rectangle())
+        .onTapGesture { focus = .name }
         .padding(.horizontal, 14)
         .frame(minHeight: 50)
         .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 14))

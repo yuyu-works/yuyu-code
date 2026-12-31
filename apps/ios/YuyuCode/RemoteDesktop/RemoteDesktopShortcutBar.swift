@@ -23,7 +23,7 @@ struct RemoteDesktopShortcutBar: View {
     let stack = sideways ? AnyLayout(VStackLayout(spacing: 6)) : AnyLayout(HStackLayout(spacing: 6))
     ScrollView(sideways ? .vertical : .horizontal) {
       stack {
-        ForEach(stream.shortcuts.items) { item in
+        ForEach(stream.shortcuts.activeItems) { item in
           let title = item.title(mac: stream.hostIsMacOS)
           Button {
             guard !editing, stream.sendShortcut(item) else { return }
