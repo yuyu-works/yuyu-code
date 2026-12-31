@@ -2053,6 +2053,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   // Inbox messages and drafts remain scoped to the pairing that supplied them.
   agentInboxState: AgentInboxStoreState = createEmptyAgentInboxState();
   agentInboxRevision: number = 0;
+  private inboxTimer: number = -1;
   // Each edit gets its own identity, including typing the same words again.
   readonly inboxNotes: Map<string, HomeMessageDraft> = new Map<string, HomeMessageDraft>();
   overviewDeferredAt: Record<string, number> = {};
@@ -3012,12 +3013,12 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       const res = await client.call(client.wire.listAgentInbox('all'));
       if (!current() || res.agentInboxItems === undefined) return;
       this.agentInboxState = applyAgentInboxList(this.agentInboxState, hid, res.agentInboxItems, res.agentInboxMuted);
-      this.agentInboxRevision++;
+      this.agentInboxChanged();
     } catch (err) {
       if (current() && this.isAgentInboxMethodUnsupported(err as Object)) {
         this.agentInboxUnsupportedHosts.add(hid);
         this.agentInboxState = applyAgentInboxList(this.agentInboxState, hid, []);
-        this.agentInboxRevision++;
+        this.agentInboxChanged();
       }
     }
   }
@@ -3057,6 +3058,34 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const _rev = this.agentInboxRevision;
     void _rev;
     return countUnreadOpenAgentInbox(this.agentInboxState, hostId);
+  }
+
+  private cancelInboxTimer(): void {
+    if (this.inboxTimer !== -1) clearTimeout(this.inboxTimer);
+    this.inboxTimer = -1;
+  }
+
+  agentInboxChanged(): void {
+    this.agentInboxRevision++;
+    this.cancelInboxTimer();
+    const now = Date.now();
+    let next = Infinity;
+    for (const row of Object.values(this.agentInboxState.byKey)) {
+      const at = row.item.laterAt;
+      if (row.item.status === 'open' && at !== undefined && at > now && at < next) next = at;
+    }
+    if (next === Infinity) return;
+    const timer = setTimeout((): void => {
+      if (this.inboxTimer === timer) this.refreshInboxTime();
+    }, Math.min(next - now, 2147483647));
+    this.inboxTimer = timer;
+  }
+
+  private refreshInboxTime(): void {
+    // Keep the row identities that pending reads and replies compare.
+    const state = this.agentInboxState;
+    this.agentInboxState = { byKey: state.byKey, loadedHosts: state.loadedHosts, mutedByHost: state.mutedByHost };
+    this.agentInboxChanged();
   }
 
   inboxThreads(): InboxSenderThread[] {
@@ -3105,7 +3134,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       const muted = parseAgentInboxListResponse(raw).muted;
       if (!muted) return false;
       this.agentInboxState = applyAgentInboxEvent(this.agentInboxState, id, { muted });
-      this.agentInboxRevision++;
+      this.agentInboxChanged();
       return true;
     } catch {
       return false;
@@ -3132,7 +3161,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
           this.agentInboxState = applyAgentInboxEvent(this.agentInboxState, id, { removedId: item.id });
         }
       }
-      this.agentInboxRevision++;
+      this.agentInboxChanged();
       let used = false;
       return async (): Promise<boolean> => {
         const valid = (): boolean => active() && this.hostClockNow(id) < until;
@@ -3152,7 +3181,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
               this.agentInboxState = applyAgentInboxEvent(this.agentInboxState, id, { item });
             }
           }
-          this.agentInboxRevision++;
+          this.agentInboxChanged();
           return true;
         } catch {
           return false;
@@ -3169,7 +3198,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   private putInboxItem(hostId: string, item: AgentInboxItem): void {
     this.agentInboxState = applyAgentInboxEvent(this.agentInboxState, hostId, { item });
-    this.agentInboxRevision++;
+    this.agentInboxChanged();
   }
 
   /** A receipt or rollback can replace only the item this write left on the original pairing. */
@@ -3344,11 +3373,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         byKey[key] = row === before.byKey[key] ? outcome.state.byKey[key] : row;
       }
       this.agentInboxState = { byKey, loadedHosts: latest.loadedHosts, mutedByHost: latest.mutedByHost };
-      this.agentInboxRevision++;
+      this.agentInboxChanged();
       return 'read';
     }
     this.agentInboxState = outcome.state;
-    this.agentInboxRevision++;
+    this.agentInboxChanged();
     const failedHosts: string[] = [];
     for (let i = 0; i < outcome.affectedHosts.length; i++) {
       const hid = outcome.affectedHosts[i];
@@ -14134,6 +14163,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.foreground = foreground;
     this.publishDeviceJoins();
     if (returning) {
+      if (this.inboxTimer !== -1) this.refreshInboxTime();
       this.hostUpdatesRevision++;
       this.boardMissedHosts = [];
     }
@@ -14257,6 +14287,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
     this.draftImageReads.clear();
     this.recentJoins.clear();
+    this.cancelInboxTimer();
     this.publishDeviceJoins();
     this.accountConnectionEpoch++;
     this.usageFeed?.close();
@@ -14297,6 +14328,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   closeConnections(): void {
+    this.cancelInboxTimer();
     this.subscriptionInbox?.disconnect();
     this.hostGeneration++;
     this.forgetRequestScope();
@@ -14476,7 +14508,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.shareArtifactTitles();
     this.agentInboxState = createEmptyAgentInboxState();
     this.agentInboxUnsupportedHosts.clear();
-    this.agentInboxRevision++;
+    this.agentInboxChanged();
     this.selectedHostId = null;
     this.signedInAccount = accountSession.state.status === 'signedIn'
       ? accountSession.state.reading?.account.id
@@ -15083,7 +15115,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
     if (update.agentInboxEvent !== undefined) {
       this.agentInboxState = applyAgentInboxEvent(this.agentInboxState, hostId, update.agentInboxEvent);
-      this.agentInboxRevision++;
+      this.agentInboxChanged();
     }
     if (update.agentSignInLink !== undefined) {
       const linkEvent = update.agentSignInLink;
@@ -19091,7 +19123,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.sessionOutputsByKey = recordDropPrefix(this.sessionOutputsByKey, hostId + '/');
     this.agentInboxState = removeAgentInboxHost(this.agentInboxState, hostId);
     this.agentInboxUnsupportedHosts.delete(hostId);
-    this.agentInboxRevision++;
+    this.agentInboxChanged();
     this.listRequests.delete(hostId);
     this.sessionArchives.forEach((archive: PendingSessionArchive): void => {
       if (archive.hostId === hostId) this.finishSessionArchive(archive);
@@ -19616,7 +19648,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.routines = [];
     this.agentInboxState = createEmptyAgentInboxState();
     this.agentInboxUnsupportedHosts.clear();
-    this.agentInboxRevision++;
+    this.agentInboxChanged();
     this.overviewDeferredAt = {};
     this.forgetRequestScope();
     this.onboardingFinished = false;

@@ -20,6 +20,52 @@ function inbox(legacy = false) {
   return app;
 }
 
+test('Later refreshes the inbox at each deadline without a new event and catches up on return', async t => {
+  const now = Date.UTC(2027, 0, 1);
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now });
+  const { store, answers } = inbox();
+  const a = item('a', { kind: 'hand_off' });
+  const b = item('b', { kind: 'hand_off', sessionId: 's2' });
+  answers['agentInbox.list'] = { agentInboxItems: [a, kit.cloneAgentInboxItemLater(b, now + 60000, now)] };
+  await store.refreshAgentInbox('h1');
+  answers['agentInbox.later'] = { agentInboxItem: kit.cloneAgentInboxItemLater(a, now + 30000, now) };
+  await store.laterAgentInbox('h1', 'a', now + 30000);
+  assert.equal(kit.inboxTabDot(store.inboxThreads()), 'none');
+  const deferred = store.agentInboxState;
+  t.mock.timers.tick(29999);
+  assert.equal(store.agentInboxState, deferred);
+  t.mock.timers.tick(1);
+  assert.notEqual(store.agentInboxState, deferred);
+  assert.equal(kit.inboxTabDot(store.inboxThreads()), 'waiting');
+  assert.deepEqual(store.inboxThreads().filter(row => row.hasWaitingHandOff).map(row => row.latest.id), ['a']);
+  store.connections.get('h1').setForeground = () => {};
+  Object.assign(store, { refreshDevices() {}, readChangingLists() {}, connectDeferredPairs() {} });
+  store.setForeground(false);
+  const sleeping = store.agentInboxState;
+  t.mock.timers.setTime(now + 60001);
+  store.setForeground(true);
+  assert.notEqual(store.agentInboxState, sleeping);
+  assert.equal(store.inboxThreads().filter(row => row.hasWaitingHandOff).length, 2);
+});
+
+test('switching accounts cancels a pending inbox deadline', async t => {
+  const now = Date.UTC(2027, 0, 1);
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now });
+  const accountSession = { state: { status: 'signedIn', reading: { account: { id: 'next' } } } };
+  const { store, answers } = openApp(new Map(), { accountSession, relayRegions: { accountChanged() {} } });
+  store.signedInAccount = 'first';
+  store.botShareQueue = () => ({ accountChanged() {} });
+  store.closePairingSheet = store.refreshDevices = () => {};
+  store.connections.get('h1').accountChanged = () => {};
+  answers['agentInbox.list'] = { agentInboxItems: [item('a', { kind: 'hand_off', laterAt: now + 1000 })] };
+  await store.refreshAgentInbox('h1');
+  assert.equal(store.inboxThreads().length, 1);
+  store.accountChanged();
+  const afterSwitch = store.agentInboxState;
+  t.mock.timers.tick(1000);
+  assert.equal(store.agentInboxState, afterSwitch);
+});
+
 test('the current host event wins over an older startup list and a late mark-read rollback', async () => {
   for (const method of ['list', 'read']) {
     const { store } = inbox();

@@ -102,9 +102,9 @@ export function inboxSenderThreads(
     let waiting: AgentInboxItem | undefined = undefined;
     if (!isMuted) {
       for (const item of allItems) {
-        if (item.kind !== 'hand_off' || item.status !== 'open') continue;
-        if (!waiting || deferredUntil(item) < deferredUntil(waiting)) waiting = item;
-        if (!deferredUntil(item)) break;
+        if (item.kind !== 'hand_off' || item.status !== 'open' || deferredUntil(item)) continue;
+        waiting = item;
+        break;
       }
     }
     threads.push({

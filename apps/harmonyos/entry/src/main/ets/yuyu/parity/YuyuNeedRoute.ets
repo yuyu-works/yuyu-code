@@ -227,7 +227,7 @@ export struct YuyuNeedRoute {
         source.phase = 'ready';
         // Publish only a validated read. No inbox action or optimistic answer is issued here.
         store.agentInboxState = applyAgentInboxList(store.agentInboxState, id, list.items, list.muted);
-        store.agentInboxRevision++;
+        store.agentInboxChanged();
       }
     }
     this.publish();
