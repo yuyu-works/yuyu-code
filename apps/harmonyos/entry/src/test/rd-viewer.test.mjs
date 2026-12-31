@@ -485,12 +485,39 @@ test('a display-list update takes priority over an older selection reply', async
   assert.equal(f.state.screen, 0);
 });
 
-test('permission loss and disconnect release the binding exactly once and drop further input and video', async t => {
-  for (const reason of ['permission', 'disconnected']) {
+test('live permission loss keeps video running and can be dismissed even when status arrives first', async t => {
+  for (const statusFirst of [false, true]) {
     const f = fixture(t);
     await f.start();
     f.frame(1);
     f.presented();
+    if (statusFirst) f.emit('status', { status: { ...ready, permissionsReady: false } });
+    f.emit('notice', { code: 'permission_lost' });
+    assert.equal(f.state.notice, 'permission_lost');
+    assert.equal(f.state.phase, 'live');
+    assert.equal(f.state.hasPicture, true);
+    f.frame(2);
+    assert.deepEqual(f.packets.map(p => p.seq), [1, 2]);
+    f.viewer.dismissPermission();
+    assert.equal(f.state.notice, '');
+    assert.equal(f.disposed, 0);
+    f.emit('notice', { code: 'permission_lost' });
+    assert.equal(f.state.notice, 'permission_lost');
+    f.emit('notice', { code: 'display_asleep' });
+    f.viewer.dismissPermission();
+    assert.equal(f.state.notice, 'display_asleep');
+    f.emit('notice', { code: 'permission_lost' });
+    assert.equal(f.state.issue, 'permission');
+    assert.equal(f.state.phase, 'stopped');
+  }
+});
+
+test('permission loss before a draw and disconnect release the binding once and drop further input and video', async t => {
+  for (const reason of ['permission', 'disconnected']) {
+    const f = fixture(t);
+    await f.start();
+    f.frame(1);
+    if (reason !== 'permission') f.presented();
     if (reason === 'permission') f.emit('notice', { code: 'permission_lost' });
     else f.emit('closed');
     const sent = f.calls.length;

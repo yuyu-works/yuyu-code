@@ -1,3 +1,13 @@
+import type { DesktopEvent } from '../../../../../yuyu_kit/src/main/ets/index';
+
+export function desktopSetup(status: DesktopEvent): 'unsupported' | 'install' | 'enable' | 'permission' | undefined {
+  if (status.supported !== true) return 'unsupported';
+  if (status.installed !== true) return 'install';
+  if (status.enabled !== true) return 'enable';
+  if (status.permissionsReady !== true) return 'permission';
+  return undefined;
+}
+
 // Only a matching recovery can dismiss a notice. An older host may send an unfamiliar code.
 export function desktopNoticeAfter(shown: string, code: string, opening: boolean): string {
   switch (code) {

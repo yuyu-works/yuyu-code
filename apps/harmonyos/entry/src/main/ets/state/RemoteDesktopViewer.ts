@@ -13,7 +13,7 @@ import { DesktopClipboardImage } from './DesktopClipboardImage';
 import type { DesktopImageRead } from './DesktopClipboardImage';
 import { DesktopListening } from './DesktopListening';
 import { DesktopCaptureClock, DisplayInterruption } from './DesktopCaptureClock';
-import { desktopNoticeAfter } from './RemoteDesktopNoPicture';
+import { desktopNoticeAfter, desktopSetup } from './RemoteDesktopNoPicture';
 import type { DesktopAudioOutput } from './DesktopListening';
 import { desktopCursorShape } from './RemoteDesktopPointer';
 import type { DesktopView } from './RemoteDesktopGestures';
@@ -64,6 +64,7 @@ export class RemoteDesktopLatency {
 
 export type DesktopIssue = 'offline' | 'unsupported' | 'install' | 'enable' | 'permission' | 'restricted' |
   'owner' | 'disconnected' | 'timeout' | 'resolution' | 'paused';
+export { desktopSetup };
 export type DesktopPhase = 'checking' | 'opening' | 'live' | 'stopped';
 
 export class DesktopViewState {
@@ -224,14 +225,6 @@ function pointsWide(row: DesktopEvent | undefined): number {
   if (typeof pixels !== 'number') return 0;
   const points = pixels / (typeof scale === 'number' && scale > 0 ? scale : 1);
   return points >= 100 && points <= 32768 ? points : 0;
-}
-
-export function desktopSetup(status: DesktopEvent): DesktopIssue | undefined {
-  if (status.supported !== true) return 'unsupported';
-  if (status.installed !== true) return 'install';
-  if (status.enabled !== true) return 'enable';
-  if (status.permissionsReady !== true) return 'permission';
-  return undefined;
 }
 
 function legacyFrame(e: DesktopEvent): RemoteDesktopVideoPacket | undefined {
@@ -708,7 +701,9 @@ export class RemoteDesktopViewer {
       if (status) {
         const issue = desktopSetup(status);
         const controller = record(status.activeController);
-        if (issue) { this.close(issue); return; }
+        // A permission probe can publish status before the notice reaches the video viewer.
+        if (issue === 'permission' && this.state.hasPicture) this.control({ type: 'notice', code: 'permission_lost' });
+        else if (issue) { this.close(issue); return; }
         if (this.ready && Array.isArray(status.displays)) this.displayStatus(status.displays);
         // Without a controller, the owner shown here has left.
         if (this.ready && (controller ? controller.viewerId !== this.id : this.state.owner)) {
@@ -886,7 +881,7 @@ export class RemoteDesktopViewer {
         this.recoverPicture(this.pendingRecovery);
       }
       if (e.code === 'no_active_display') this.loseDisplay();
-      if (e.code === 'permission_lost') { this.close('permission'); return; }
+      if (e.code === 'permission_lost' && !this.state.hasPicture) { this.close('permission'); return; }
     }
     this.publish();
   }
@@ -904,6 +899,12 @@ export class RemoteDesktopViewer {
     if (this.missingDisplay || (!this.state.hasPicture && this.lockAfter < 0)) return;
     this.interruptDisplay(false);
     if (this.lockAfter < 0) this.legacyLock = this.interruption;
+  }
+
+  dismissPermission(): void {
+    if (this.closed || this.state.notice !== 'permission_lost') return;
+    this.state.notice = '';
+    this.publish();
   }
 
   private updateNotice(code: unknown): void {
@@ -1107,10 +1108,8 @@ export class RemoteDesktopViewer {
   }
 
   private canRecover(): boolean {
-    const notice = this.state.notice;
     return !this.closed && this.selecting === undefined &&
-      (!this.interruption?.asleep || this.interruption.awaitingDraw) && !this.missingDisplay &&
-      notice !== 'permission_lost';
+      (!this.interruption?.asleep || this.interruption.awaitingDraw) && !this.missingDisplay;
   }
 
   private clearDecodeRetry(): void {

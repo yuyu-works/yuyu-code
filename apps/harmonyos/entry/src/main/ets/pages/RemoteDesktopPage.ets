@@ -320,6 +320,7 @@ struct DesktopStage {
   private paused: boolean = false;
   private resumeTimer: number = -1;
   @State private wakeTimer: number = -1;
+  @State private retryWake: boolean = false;
   private unwatch?: () => void;
   // Always over the black stage, whatever the theme.
   private dark: ThemePalette = resolveProtectedPalette(true);
@@ -436,6 +437,7 @@ struct DesktopStage {
         }
         // Edge pan and tap timers can fire before the canvas receives its new props.
         if (this.info.hasPicture && !state.hasPicture) this.gestures?.displayLost();
+        if (this.info.notice === 'display_asleep' && (state.notice !== 'display_asleep' || state.hasPicture)) this.resetWake();
         if (!this.info.hasPicture && state.hasPicture) this.viewId++;
         this.info = state;
         if (state.phase === 'live' && !this.streamed) {
@@ -505,7 +507,7 @@ struct DesktopStage {
 
   aboutToDisappear(): void {
     this.visible = false;
-    clearTimeout(this.wakeTimer);
+    this.resetWake();
     this.mouseDevices.stop();
     this.imageProgress();
     this.closeVoice();
@@ -1101,14 +1103,24 @@ struct DesktopStage {
     return this.store.hostById(this.hostId)?.name || this.copy().title;
   }
 
+  private resetWake(): void {
+    clearTimeout(this.wakeTimer);
+    this.wakeTimer = -1;
+    this.retryWake = false;
+  }
+
   private wakeDisplay(): void {
     if (this.wakeTimer !== -1 || this.info.notice !== 'display_asleep' || !this.mouseAvailable(true)) return;
-    this.wakeTimer = setTimeout((): void => { this.wakeTimer = -1; }, 5000);
+    this.wakeTimer = setTimeout((): void => {
+      this.wakeTimer = -1;
+      this.retryWake = true;
+    }, 5000);
     this.viewer?.input({ kind: 'key', action: 'press', code: 'ShiftLeft' });
   }
 
   private retryPicture(): boolean {
-    return this.info.notice === 'capture_failed' || this.info.notice === 'no_active_display';
+    return this.info.notice === 'capture_failed' || this.info.notice === 'no_active_display' ||
+      (this.info.notice === 'display_asleep' && this.info.control && this.retryWake);
   }
 
   private notice(): string {
@@ -1271,14 +1283,24 @@ struct DesktopStage {
             }
           }.backgroundColor('#B3000000').padding(11).borderRadius(15).hitTestBehavior(HitTestMode.None);
         }
+      } else if (this.info.notice === 'permission_lost') {
+        Row({ space: 8 }) {
+          Text(this.copy().permission).fontColor(this.dark.ink).fontSize(13).maxFontScale(1.3).layoutWeight(1);
+          Button(this.copy().leave).height(44).onClick((): void => this.viewer?.dismissPermission());
+        }.padding(11).borderRadius(15).backgroundColor(this.dark.warningTint);
       } else if (this.notice()) {
         Column({ space: 8 }) {
           Text(this.notice()).fontColor(Color.White).fontSize(13).maxFontScale(1.3).textAlign(TextAlign.Center);
-          if (this.info.notice === 'display_asleep' && this.info.control && this.info.awaitingWake) {
-            Button(this.copy().wake).height(44).enabled(this.wakeTimer === -1)
-              .onClick((): void => this.wakeDisplay());
-          } else if (this.retryPicture()) {
-            Button(this.copy().retry).height(44).onClick((): void => { if (this.retryPicture()) this.onRetry(); });
+          if (this.info.awaitingWake || this.retryPicture()) {
+            Row({ space: 8 }) {
+              if (this.info.notice === 'display_asleep' && this.info.control && this.info.awaitingWake) {
+                Button(this.copy().wake).height(44).enabled(this.wakeTimer === -1)
+                  .onClick((): void => this.wakeDisplay());
+              }
+              if (this.retryPicture()) {
+                Button(this.copy().retry).height(44).onClick((): void => { if (this.retryPicture()) this.onRetry(); });
+              }
+            }
           }
         }.backgroundColor('#B3000000').padding(11).borderRadius(15);
       }

@@ -1631,6 +1631,56 @@ test('only the controller can tap Wake, once per five seconds, including over a 
   f.stage.aboutToDisappear();
 });
 
+test('a live permission banner closes without leaving the desktop or offering a retry card', () => {
+  const f = desktop();
+  let dismissed = 0;
+  f.stage.viewer.dismissPermission = () => { dismissed++; f.live({ hasPicture: true }); };
+  for (const [language, close, message] of [['en', 'Close', 'That computer hasn’t allowed'],
+    ['zh-CN', '关闭', '那台电脑没有给录屏或辅助功能权限']]) {
+    f.stage.language = language;
+    f.live({ notice: 'permission_lost', hasPicture: true });
+    assert.ok(textOn(f.stage).includes(message));
+    assert.equal(controls(f.stage).some(c => ['Retry', '重试'].includes(c.label)), false);
+    controls(f.stage).find(c => c.label === close).press();
+    assert.ok(!textOn(f.stage).includes(message));
+    assert.equal(f.stage.info.phase, 'live');
+  }
+  assert.equal(dismissed, 2);
+  f.stage.aboutToDisappear();
+});
+
+test('an unanswered wake offers Retry after five seconds only for the current sleep', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = desktop();
+  const asleep = { notice: 'display_asleep', awaitingWake: true };
+  let retries = 0;
+  f.stage.onRetry = () => { retries++; };
+  const button = label => controls(f.stage).find(c => c.label === label);
+  f.live(asleep);
+  t.mock.timers.tick(6000);
+  assert.equal(button('Retry'), undefined);
+  button('Wake').press();
+  t.mock.timers.tick(4999);
+  assert.equal(button('Retry'), undefined);
+  t.mock.timers.tick(1);
+  assert.ok(button('Wake'));
+  const retry = button('Retry').press;
+  retry();
+  assert.equal(retries, 1);
+  f.live({ hasPicture: true });
+  retry();
+  assert.equal(retries, 1);
+  f.live(asleep);
+  assert.equal(button('Retry'), undefined);
+  button('Wake').press();
+  t.mock.timers.tick(3000);
+  f.live({ hasPicture: true });
+  f.live(asleep);
+  t.mock.timers.tick(2000);
+  assert.equal(button('Retry'), undefined, 'the previous timer must not enable Retry');
+  f.stage.aboutToDisappear();
+});
+
 test('retry is available for capture failure, missing displays and permissions, without Wake', () => {
   const f = desktop();
   let retries = 0;
