@@ -60,6 +60,8 @@ function compareDirentNames(a: Dirent, b: Dirent): number {
 export interface OfflineBotSource {
   botId: string
   path: string
+  /** Preview items that continue the preceding file. Only the host remembers the boundaries. */
+  continuations?: ReadonlySet<number>
 }
 
 export interface OfflineImportInspectResult {
@@ -304,6 +306,36 @@ function finalizeOfflineBotPlan(
   sourcePath: string,
 ): OfflineImportInspectResult {
   const sanitized = sanitizeMigrationPlanSecrets(rawPlan)
+  // Scan whole files first. Keep each item within the original wire limit, including for
+  // earlier readers, and reserve one slot for every remaining file in the package.
+  const continuations = new Set<number>()
+  const first = sanitized.bots[0]
+  if (first) {
+    const parts: MigratedBotMemory[] = []
+    let spare = MIGRATION_MAX_BOT_MEMORIES - first.memories.length
+    for (const { filename, content } of first.memories) {
+      let start = 0
+      do {
+        let end = Math.min(content.length, start + MIGRATION_MAX_TEXT_CHARS)
+        if (end < content.length && /[\ud800-\udbff]/.test(content[end - 1]!)) end--
+        parts.push({ filename, content: content.slice(start, end) })
+        if (end === content.length) break
+        if (spare === 0) {
+          sanitized.warnings.push({
+            source: first.source,
+            code: 'bot_memory_skipped',
+            label: filename,
+            message: t('migration.botTooManyMemories', { max: MIGRATION_MAX_BOT_MEMORIES }),
+          })
+          break
+        }
+        spare--
+        continuations.add(parts.length)
+        start = end
+      } while (start < content.length)
+    }
+    first.memories = parts
+  }
   const validated = validateMigrationPlanV1(sanitized)
   if (!validated.ok) {
     throw new Error(`Invalid offline Bot package: ${validated.error}`)
@@ -312,7 +344,7 @@ function finalizeOfflineBotPlan(
   return {
     plan: validated.plan,
     sourceLabel,
-    botSource: bot ? { botId: bot.id, path: sourcePath } : null,
+    botSource: bot ? { botId: bot.id, path: sourcePath, continuations } : null,
   }
 }
 
@@ -454,10 +486,7 @@ async function inspectBotFolder(targetFolder: string): Promise<OfflineImportInsp
   const memories: MigratedBotMemory[] = []
 
   if (files.memory !== null) {
-    memories.push({
-      filename: 'MEMORY.md',
-      content: files.memory.slice(0, MIGRATION_MAX_TEXT_CHARS),
-    })
+    memories.push({ filename: 'MEMORY.md', content: files.memory })
   }
 
   const memoryDir = files.memoryFolder && path.join(targetFolder, files.memoryFolder)
@@ -492,10 +521,7 @@ async function inspectBotFolder(targetFolder: string): Promise<OfflineImportInsp
       if (content === null || isGeneratedMemoryIndex(entry.name, content)) continue
       if (content.trim().length > 0) {
         assertOfflineBotLimits({ memories: memories.length + 1 })
-        memories.push({
-          filename: `memory/${entry.name}`,
-          content: content.slice(0, MIGRATION_MAX_TEXT_CHARS),
-        })
+        memories.push({ filename: `memory/${entry.name}`, content })
       }
     }
   }
@@ -628,10 +654,7 @@ async function inspectZipArchive(zipPath: string): Promise<OfflineImportInspectR
 
   const memories: MigratedBotMemory[] = []
   if (files.memory !== null) {
-    memories.push({
-      filename: 'MEMORY.md',
-      content: files.memory.slice(0, MIGRATION_MAX_TEXT_CHARS),
-    })
+    memories.push({ filename: 'MEMORY.md', content: files.memory })
   }
   for (const file of readable) {
     const inMemory = files.memoryFolder ? pathInside(file.parts, files.memoryFolder) : null
@@ -640,10 +663,7 @@ async function inspectZipArchive(zipPath: string): Promise<OfflineImportInspectR
     const content = (await read(file.entry)).toString('utf8')
     if (content.trim().length === 0 || isGeneratedMemoryIndex(base, content)) continue
     assertOfflineBotLimits({ memories: memories.length + 1 })
-    memories.push({
-      filename: `memory/${base}`,
-      content: content.slice(0, MIGRATION_MAX_TEXT_CHARS),
-    })
+    memories.push({ filename: `memory/${base}`, content })
   }
 
   let workspaceFileCount = 0

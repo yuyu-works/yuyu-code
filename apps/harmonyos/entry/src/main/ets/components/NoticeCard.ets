@@ -257,7 +257,7 @@ export struct NoticeCard {
                 }
                 .alignItems(VerticalAlign.Center);
               }
-              .constraintSize({ minHeight: 32 })
+              .constraintSize({ minHeight: 48 })
               .padding({ left: 10, right: 10, top: 4, bottom: 4 })
               .margin({ right: 6, top: 6 })
               .backgroundColor(this.palette.card)
@@ -278,7 +278,7 @@ export struct NoticeCard {
                 }
                 .alignItems(VerticalAlign.Center);
               }
-              .constraintSize({ minHeight: 32 })
+              .constraintSize({ minHeight: 48 })
               .padding({ left: 10, right: 10, top: 4, bottom: 4 })
               .margin({ right: 6, top: 6 })
               .backgroundColor(this.palette.card)
@@ -303,7 +303,7 @@ export struct NoticeCard {
                 }
                 .alignItems(VerticalAlign.Center);
               }
-              .constraintSize({ minHeight: 32 })
+              .constraintSize({ minHeight: 48 })
               .padding({ left: 10, right: 10, top: 4, bottom: 4 })
               .margin({ right: 6, top: 6 })
               .backgroundColor(this.palette.card)
@@ -326,7 +326,7 @@ export struct NoticeCard {
                 }
                 .alignItems(VerticalAlign.Center);
               }
-              .constraintSize({ minHeight: 32 })
+              .constraintSize({ minHeight: 48 })
               .padding({ left: 10, right: 10, top: 4, bottom: 4 })
               .margin({ right: 6, top: 6 })
               .backgroundColor(this.palette.card)
@@ -349,7 +349,7 @@ export struct NoticeCard {
                 }
                 .alignItems(VerticalAlign.Center);
               }
-              .constraintSize({ minHeight: 32 })
+              .constraintSize({ minHeight: 48 })
               .padding({ left: 10, right: 10, top: 4, bottom: 4 })
               .margin({ right: 6, top: 6 })
               .borderRadius(9)
@@ -371,7 +371,7 @@ export struct NoticeCard {
                 }
                 .alignItems(VerticalAlign.Center);
               }
-              .constraintSize({ minHeight: 32 })
+              .constraintSize({ minHeight: 48 })
               .padding({ left: 10, right: 10, top: 4, bottom: 4 })
               .margin({ right: 6, top: 6 })
               .backgroundColor(this.palette.card)
@@ -392,9 +392,9 @@ export struct NoticeCard {
                 }
                 .alignItems(VerticalAlign.Center);
               }
-              .constraintSize({ minHeight: 32 })
+              .constraintSize({ minHeight: 48 })
               .padding({ left: 10, right: 10, top: 4, bottom: 4 })
-              .margin({ top: 6 })
+              .margin({ right: 6, top: 6 })
               .borderRadius(9)
               .backgroundColor(Color.Transparent)
               .onClick((): void => this.copyDetails());
@@ -412,7 +412,7 @@ export struct NoticeCard {
                 }
                 .alignItems(VerticalAlign.Center);
               }
-              .constraintSize({ minHeight: 32 })
+              .constraintSize({ minHeight: 48 })
               .padding({ left: 10, right: 10, top: 4, bottom: 4 })
               .margin({ right: 6, top: 6 })
               .backgroundColor(this.palette.card)
