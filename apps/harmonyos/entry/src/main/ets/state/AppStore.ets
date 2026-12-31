@@ -624,7 +624,7 @@ import { ownRelayDiscoveryStore, SaveOwnRelayDiscoveryResult } from './OwnRelayD
 import { relayRegions } from './RelayRegionStore';
 import type { RelayRegionRow } from './RelayRegionStore';
 import { util } from '@kit.ArkTS';
-import { deviceInfo } from '@kit.BasicServicesKit';
+import { deviceInfo, systemDateTime } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
 import { openGuardedExternalLink } from './ExternalLinkGuard';
 import { ATTACHMENT_COUNT, AttachmentDraft, restoredTile } from './AttachmentDraft';
@@ -996,9 +996,10 @@ type HomeListState = 'reading' | 'ready' | 'failed' | 'unsupported';
 type HomeListName = 'projects' | 'tasks' | 'bots' | 'routines';
 type HostSwitchGroup = 'settings' | 'notifications' | 'memory';
 
-interface HostClockOffset {
+interface HostClockSample {
   generation: number;
-  offset: number;
+  hostNow: number;
+  uptime: number;
 }
 
 interface BotShareClaim {
@@ -1594,8 +1595,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private botRetryPending: Map<string, Promise<BotRequest>> = new Map();
   private legacyBotAvatarHosts: Map<string, string> = new Map();
   private botScreensByHost: Map<string, BotScreens> = new Map();
-  /** What to add to each computer's times to get this phone's; a computer not in here has told no clock. */
-  clockOffsetByHost: Record<string, HostClockOffset> = {};
+  private clockByHost: Record<string, HostClockSample> = {};
   /** The computers whose clock was measured, or asked for, over the connection they have now. */
   private clockAsked: Set<string> = new Set();
   private deviceListWatchersByHost: Map<string, MobileDeviceListWatcher> = new Map();
@@ -3056,6 +3056,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       const res = await client.call(client.wire.listAgentInbox('all'));
       if (!current() || res.agentInboxItems === undefined) return;
       this.agentInboxState = applyAgentInboxList(this.agentInboxState, hid, res.agentInboxItems, res.agentInboxMuted);
+      this.measureHostClock(hid);
       this.agentInboxRevision++;
     } catch (err) {
       if (current() && this.isAgentInboxMethodUnsupported(err as Object)) {
@@ -3089,7 +3090,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const _rev = this.agentInboxRevision;
     void _rev;
     return selectOpenAgentInboxItems(this.agentInboxState, nowMs, hostId,
-      (id: string): number => this.onPhoneClock(id, 0));
+      this.inboxOffsets(nowMs));
   }
 
   doneAgentInboxItems(hostId?: string | null): ScopedAgentInboxItem[] {
@@ -3114,12 +3115,13 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         for (const sid of taskStepSessions(step)) bySession.set(task.hostId + '/' + sid, task.id);
       }
     }
+    const now = Date.now();
     return inboxSenderThreads(Object.values(state.byKey), state.mutedByHost,
       (hostId, sessionId) => this.isSessionArchived(hostId + '/' + sessionId),
       (hostId, taskId) => archivedTasks.has(hostId + '/' + taskId),
       (hostId, sessionId) => this.findSession(hostId + '/' + sessionId)?.task?.taskId ??
         bySession.get(hostId + '/' + sessionId),
-      (id: string): number => this.onPhoneClock(id, 0));
+      this.inboxOffsets(now), now);
   }
 
   async markInboxThread(thread: InboxSenderThread, unread: boolean): Promise<boolean> {
@@ -14232,7 +14234,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       }
       // A computer that is not connected now is read when it connects.
       for (const id of Array.from(this.clients.keys())) {
-        if (this.hostOnline(id)) this.readChangingLists(id);
+        if (this.hostOnline(id)) {
+          this.clockAsked.delete(id);
+          this.measureHostClock(id);
+          this.readChangingLists(id);
+        }
       }
       if (this.activeSessionId !== null) void this.refreshBrowserTabs(this.activeSessionId);
       this.requestsCameUp();
@@ -15261,7 +15267,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       this.swarmRevision++;
     }
     if (update.hostNow !== undefined) this.takeHostClock(hostId, update.hostNow);
-    else if (listsDirty) this.measureHostClock(hostId);
+    else if (listsDirty || update.agentInboxEvent !== undefined) this.measureHostClock(hostId);
     const thread = update.thread;
     if (thread) {
       const id = hostId + '/' + thread.sessionId;
@@ -16958,36 +16964,50 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   /** A computer's time by this phone's clock, for a time that runs on from it. */
   onPhoneClock(hostId: string, at: number): number {
-    const sample = this.clockOffsetByHost[hostId];
-    return sample !== undefined && sample.generation === this.hostConnectionGeneration(hostId) ? at + sample.offset : at;
+    const now = Date.now();
+    return at + clockOffsetOf(this.hostClockNow(hostId, now), now);
   }
 
-  /** What a computer's clock says now. */
-  hostClockNow(hostId: string): number {
-    return Date.now() - this.onPhoneClock(hostId, 0);
+  /** Advance the sample through sleep and wall-clock corrections. */
+  hostClockNow(hostId: string, now: number = Date.now(), uptime?: number): number {
+    const sample = this.clockByHost[hostId];
+    if (!sample || sample.generation !== this.hostConnectionGeneration(hostId)) return now;
+    const elapsed = (uptime ?? systemDateTime.getUptime(systemDateTime.TimeType.STARTUP)) - sample.uptime;
+    return sample.hostNow + elapsed;
+  }
+
+  private inboxOffsets(now: number): (id: string) => number {
+    const uptime = systemDateTime.getUptime(systemDateTime.TimeType.STARTUP);
+    return (id: string): number => now - this.hostClockNow(id, now, uptime);
   }
 
   private takeHostClock(hostId: string, hostNow: number): void {
     this.clockAsked.add(hostId);
-    const offset = clockOffsetOf(hostNow, Date.now());
-    const generation = this.hostConnectionGeneration(hostId);
-    const previous = this.clockOffsetByHost[hostId];
-    if (previous?.generation === generation && previous.offset === offset) return;
-    const sample: HostClockOffset = { generation, offset };
-    this.clockOffsetByHost = recordSet(this.clockOffsetByHost, hostId, sample);
+    const sample: HostClockSample = {
+      generation: this.hostConnectionGeneration(hostId), hostNow,
+      uptime: systemDateTime.getUptime(systemDateTime.TimeType.STARTUP),
+    };
+    this.clockByHost = recordSet(this.clockByHost, hostId, sample);
   }
 
-  /** Lists show how long a session runs before any was opened: asks one that runs for the clock, once a connection. */
+  /** A state-only snapshot also works for an idle session or an inbox sender. */
   private measureHostClock(hostId: string): void {
     const client = this.clients.get(hostId);
     if (client === undefined || this.clockAsked.has(hostId) || !this.hostOnline(hostId)) return;
-    const running = [this.sessions, this.subSessions, this.taskSessions, this.botSessions]
-      .map((list: SessionSummary[]): SessionSummary | undefined =>
-        list.find((s: SessionSummary): boolean => s.hostId === hostId && s.phase === 'running'))
-      .find((s: SessionSummary | undefined): boolean => s !== undefined);
-    if (running === undefined) return;
+    let session: SessionSummary | undefined = undefined;
+    for (const list of [this.sessions, this.subSessions, this.taskSessions, this.botSessions]) {
+      for (const entry of list) {
+        if (entry.hostId !== hostId) continue;
+        if (!session || entry.phase === 'running') session = entry;
+        if (entry.phase === 'running') break;
+      }
+      if (session?.phase === 'running') break;
+    }
+    const sessionId = session ? rawSessionIdOf(session.id) :
+      Object.values(this.agentInboxState.byKey).find(row => row.hostId === hostId)?.item.sessionId;
+    if (!sessionId) return;
     this.clockAsked.add(hostId);
-    void client.call(client.wire.readClock(rawSessionIdOf(running.id))).catch((): void => {});
+    void client.call(client.wire.readClock(sessionId)).catch((): void => {});
   }
 
   hostOnline(id: string): boolean {
@@ -19186,7 +19206,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.forgetRequestScope(hostId);
     this.clockAsked.delete(hostId);
     this.subagentReads?.clearHost(hostId);
-    this.clockOffsetByHost = recordDropKey(this.clockOffsetByHost, hostId);
+    this.clockByHost = recordDropKey(this.clockByHost, hostId);
     if (!this.demoOnly && !this.demoHosts.has(hostId)) {
       relayRegions.setHostRoutePreference(hostId, 'auto');
     }

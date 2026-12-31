@@ -46,6 +46,7 @@ export function uniqueOverviewWaitingKeys(blocking: string[], handOffs: string[]
 
 export interface InboxSenderThread {
   id: string;
+  hostNow?: number;
   hostId: string;
   sender: AgentInboxSender;
   latest: AgentInboxItem;
@@ -73,6 +74,7 @@ export function inboxSenderThreads(
   archivedTask?: (hostId: string, id: string) => boolean,
   taskIdForSession?: (hostId: string, id: string) => string | undefined,
   phoneOffset?: (hostId: string) => number,
+  now: number = Date.now(),
 ): InboxSenderThread[] {
   const groups = new Map<string, SenderGroup>();
   for (const scoped of items) {
@@ -91,7 +93,6 @@ export function inboxSenderThreads(
   }
 
   const threads: InboxSenderThread[] = [];
-  const now = Date.now();
   const deferredUntil = (id: string, item: AgentInboxItem): number => {
     if (item.status !== 'open' || item.laterAt === undefined) return 0;
     const offset = phoneOffset?.(id) ?? 0;
@@ -112,6 +113,7 @@ export function inboxSenderThreads(
       }
     }
     threads.push({
+      hostNow: now - (phoneOffset?.(group.hostId) ?? 0),
       id, hostId: group.hostId, sender: group.sender, allItems, latest, earlier: allItems.slice(1), isMuted,
       supportsSenderActions: muted !== undefined,
       hasWaitingHandOff: !!waiting, waitingHandOff: waiting,

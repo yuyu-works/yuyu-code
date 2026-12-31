@@ -11,8 +11,8 @@ const item = (id, extra = {}) => ({
   status: 'open', createdAt: 1, updatedAt: 1, unread: true, ...extra,
 });
 
-function inbox(legacy = false) {
-  const app = openApp();
+function inbox(legacy = false, system = {}) {
+  const app = openApp(new Map(), system);
   const { store } = app;
   store.hostOnline = () => true;
   store.workflowOwner = () => 'one';
@@ -215,3 +215,29 @@ test('Later orders two computers by the actual time remaining', t => {
   assert.deepEqual(store.inboxThreads().map(row => row.hostId), ['h1', 'h2']);
   assert.deepEqual(store.openAgentInboxItems().map(row => row.hostId), ['h1', 'h2']);
 });
+
+for (const skew of [-7200000, 7200000]) {
+  test('Later follows elapsed time when correcting phone skew ' + skew, t => {
+    const now = 1_800_000_000_000;
+    t.mock.timers.enable({ apis: ['Date'], now: now + skew });
+    const { inboxReviewItem } = load('components/OverviewReviewTypes.ets', kit);
+    let uptime = 9000;
+    const { store } = inbox(false, { systemDateTime: { TimeType: { STARTUP: 0 }, getUptime: () => uptime } });
+    const later = item('later', { kind: 'hand_off', laterAt: now + 60000, createdAt: 4 });
+    const ready = item('ready', { kind: 'hand_off', createdAt: 1 });
+    store.agentInboxState = kit.applyAgentInboxList(store.agentInboxState, 'h1', [later, ready], []);
+    const check = deferred => {
+      assert.equal(store.inboxThreads()[0].waitingHandOff.id, deferred ? 'ready' : 'later');
+      assert.equal(store.openAgentInboxItems()[0].item.id, deferred ? 'ready' : 'later');
+      assert.equal(inboxReviewItem(store, 'h1', later).deferred, deferred);
+    };
+    check(skew < 0);
+    store.takeHostClock('h1', now);
+    check(true);
+    t.mock.timers.setTime(now);
+    check(true);
+    uptime += 61000;
+    t.mock.timers.tick(61000);
+    check(false);
+  });
+}

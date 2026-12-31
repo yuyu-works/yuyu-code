@@ -135,11 +135,12 @@ export function buildUnifiedReviewItems(
   return out;
 }
 
-export function inboxReviewItem(store: AppStore, hostId: string, msg: AgentInboxItem): UnifiedReviewItem {
+export function inboxReviewItem(store: AppStore, hostId: string, msg: AgentInboxItem,
+  hostNow?: number): UnifiedReviewItem {
   return {
     key: inboxMessageReviewKey(hostId, msg.id), kind: 'message', hostId,
     resolutionScope: store.overviewResolutionScope(hostId), hostName: hostDisplayNameOf(store, hostId),
-    askedAt: msg.createdAt, deferred: msg.laterAt !== undefined && isAgentInboxDeferred(msg, store.hostClockNow(hostId)),
+    askedAt: msg.createdAt, deferred: msg.laterAt !== undefined && isAgentInboxDeferred(msg, hostNow ?? store.hostClockNow(hostId)),
     unread: msg.unread, inboxItem: msg,
   };
 }

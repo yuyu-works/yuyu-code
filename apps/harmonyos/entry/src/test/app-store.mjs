@@ -54,6 +54,7 @@ export function openApp(disk = new Map(), system = {}) {
     }
   }
   const deps = {
+    systemDateTime: { getUptime: () => Date.now(), TimeType: { STARTUP: 0 } },
     cryptoFramework: { createMd(algorithm) {
       const hash = createHash(algorithm);
       return { updateSync: ({ data }) => hash.update(data), digestSync: () => ({ data: hash.digest() }) };
