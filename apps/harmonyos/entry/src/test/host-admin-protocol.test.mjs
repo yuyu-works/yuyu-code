@@ -42,12 +42,14 @@ test('custom proxy exceptions can be cleared and untouched fields follow the lat
   assert.match(textOn(page), /Not through the proxy/);
   const inputs = () => all(page, 'TextInput');
   assert.equal(page.proxyExceptions(), 'localhost');
+  inputs()[1].onChange[0](page.proxyExceptions());
   inputs()[0].onChange[0](' http://next ');
   proxy.noProxy = 'changed';
   await page.saveProxyUrl();
   assert.deepEqual(writes[0], ['a', { ...proxy, url: 'http://next' }]);
   page.strings = { language: 'zh-CN' };
   assert.match(textOn(page), /不经过代理/);
+  inputs()[0].onChange[0](page.proxyAddress());
   inputs()[1].onChange[0]('   ');
   proxy.url = 'http://latest';
   await page.saveProxyUrl();

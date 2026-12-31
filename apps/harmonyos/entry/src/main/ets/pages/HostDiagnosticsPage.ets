@@ -171,7 +171,9 @@ export struct HostDiagnosticsPage {
                       .fontFamily(MONO_FONT_FAMILY).fontSize(scaledFont(13, this.store.textSizeIndex))
                       .fontColor(this.palette.ink).layoutWeight(1)
                       .enabled(!this.saving)
-                      .onChange((val: string): void => { this.proxyUrlDraft = val; });
+                      .onChange((val: string): void => {
+                        if (val !== this.proxyAddress()) this.proxyUrlDraft = val;
+                      });
 
                     Button(hostAdminStrings(this.strings.language).save)
                       .height(40).padding({ left: 14, right: 14 }).borderRadius(10)
@@ -188,7 +190,9 @@ export struct HostDiagnosticsPage {
                     .height(40).borderRadius(10).backgroundColor(this.palette.subtle)
                     .fontFamily(MONO_FONT_FAMILY).fontSize(scaledFont(13, this.store.textSizeIndex))
                     .fontColor(this.palette.ink).width('100%').enabled(!this.saving)
-                    .onChange((val: string): void => { this.noProxyDraft = val; });
+                    .onChange((val: string): void => {
+                      if (val !== this.proxyExceptions()) this.noProxyDraft = val;
+                    });
                 }
               }
               .padding(14)
