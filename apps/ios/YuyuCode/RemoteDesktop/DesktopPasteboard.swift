@@ -16,6 +16,26 @@ import YuyuKit
     set { board.string = newValue }
   }
 
+  func alternateText(change: Int) -> Task<String?, Never>? {
+    let types = [UTType.plainText, .utf8PlainText, .utf16PlainText].map { $0.identifier }
+    guard changeCount == change, !isPrivate, board.contains(pasteboardTypes: types, inItemSet: nil) else { return nil }
+    let providers = board.itemProviders.filter { $0.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) }
+    guard !providers.isEmpty, changeCount == change, !isPrivate else { return nil }
+    return Task {
+      for provider in providers {
+        guard !Task.isCancelled else { return nil }
+        let (values, reply) = AsyncStream.makeStream(of: String.self)
+        let load = provider.loadObject(ofClass: String.self) { string, _ in
+          if let string, !string.isEmpty { reply.yield(string) }
+          reply.finish()
+        }
+        for await value in values { return value }
+        if Task.isCancelled { load.cancel(); return nil }
+      }
+      return nil
+    }
+  }
+
   func readImage(change: Int) async -> Data? { await images.read(board, change: change) }
 
   func writeImage(
@@ -32,7 +52,7 @@ import YuyuKit
     }
 
     func read(_ board: UIPasteboard, change: Int) -> Data? {
-      guard !Task.isCancelled, board.changeCount == change, !board.hasStrings, !Self.isPrivate(board) else {
+      guard !Task.isCancelled, board.changeCount == change, !Self.isPrivate(board) else {
         return nil
       }
       let types = board.types.filter { UTType($0)?.conforms(to: .image) == true }
