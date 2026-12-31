@@ -668,7 +668,7 @@ fun RemoteDesktopScreen(
                     hostUi = hostUi,
                     onClose = ::closeSessionAndExit,
                     onReconnect = { controller.reconnect(bypassBackoff = true) },
-                    onWake = if (session.canWake(localTouchLocked)) {
+                    onWake = if (session.offersWake(localTouchLocked)) {
                         { controller.wakeDisplay(localTouchLocked) }
                     } else null,
                     switchFailure = {
@@ -1248,21 +1248,7 @@ private fun PhaseOverlay(
                             ?: YuyuStrings.t("Waiting for video stream…"),
                         showProgress = reason == null,
                     ) {
-                        if (onWake != null || session.showPictureRetry) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                if (onWake != null) {
-                                    YuyuButton(text = YuyuStrings.t("Wake"), icon = YuyuIcon.Sun, onClick = onWake)
-                                }
-                                if (session.showPictureRetry) {
-                                    YuyuButton(
-                                        text = YuyuStrings.t("Retry"),
-                                        style = YuyuButtonStyle.Subtle,
-                                        icon = YuyuIcon.Refresh,
-                                        onClick = onReconnect,
-                                    )
-                                }
-                            }
-                        }
+                        DesktopPictureActions(session, onWake, onReconnect)
                     }
                 }
 
@@ -1321,6 +1307,33 @@ private fun PhaseOverlay(
                     onReconnect = onReconnect,
                     switchFailure = switchFailure,
                 )
+        }
+    }
+}
+
+@Composable
+internal fun DesktopPictureActions(
+    session: RemoteDesktopSessionUiState,
+    onWake: (() -> Unit)?,
+    onReconnect: () -> Unit,
+) {
+    if (onWake == null && !session.showPictureRetry) return
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (onWake != null) {
+            YuyuButton(
+                text = YuyuStrings.t("Wake"),
+                icon = YuyuIcon.Sun,
+                enabled = !session.wake.pending,
+                onClick = onWake,
+            )
+        }
+        if (session.showPictureRetry) {
+            YuyuButton(
+                text = YuyuStrings.t("Retry"),
+                style = YuyuButtonStyle.Subtle,
+                icon = YuyuIcon.Refresh,
+                onClick = onReconnect,
+            )
         }
     }
 }

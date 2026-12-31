@@ -535,8 +535,8 @@ internal class RemoteDesktopSessionController(
     fun wakeDisplay(localTouchLocked: Boolean, movement: RemoteDesktopInputEvent.MouseMove? = null) {
         if (stopped || pausedByLifecycle || !clipboardAccess.acceptsInput || binarySession?.pendingMode == RemoteDesktopMode.VIEW) return
         if (!_uiState.value.canWake(localTouchLocked)) return
-        val mouseRetry = movement != null && _uiState.value.wake == DisplayWake.TIMED_OUT
-        _uiState.update { it.copy(wake = if (mouseRetry) DisplayWake.MOUSE_RETRY else DisplayWake.REQUESTED) }
+        val again = _uiState.value.wake == DisplayWake.TIMED_OUT
+        _uiState.update { it.copy(wake = if (again) DisplayWake.REQUESTED_AGAIN else DisplayWake.REQUESTED) }
         dispatchSingleInput(movement ?: RemoteDesktopInputEvent.Key("ShiftLeft"))
         wakeJob?.cancel()
         wakeJob = scope.launch {

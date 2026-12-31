@@ -695,14 +695,18 @@ class RemoteDesktopPictureWaitTest {
             h.controller.wakeDisplay(false, move)
             h.controller.wakeDisplay(false, move)
             assertTrue(state.value.showPictureRetry)
+            assertTrue(state.value.offersWake(false))
             assertFalse(state.value.canWake(false))
             val inputs = session.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.Input>()
             assertEquals(listOf(RemoteDesktopInputEvent.Key("ShiftLeft"), move), inputs.map { it.event })
             advanceTimeBy(5_000)
             runCurrent()
             assertTrue(state.value.canWake(false))
+            // Both buttons stay where they are for a repeated tap too.
             h.controller.wakeDisplay(false)
-            assertFalse(state.value.showPictureRetry)
+            assertTrue(state.value.offersWake(false))
+            assertFalse(state.value.canWake(false))
+            assertTrue(state.value.showPictureRetry)
         }
     }
 

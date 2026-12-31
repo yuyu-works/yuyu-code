@@ -48,9 +48,9 @@ internal data class RemoteDesktopHostWait(
 }
 
 internal enum class DisplayWake {
-    IDLE, REQUESTED, TIMED_OUT, MOUSE_RETRY;
-    val pending: Boolean get() = this == REQUESTED || this == MOUSE_RETRY
-    val showRetry: Boolean get() = this == TIMED_OUT || this == MOUSE_RETRY
+    IDLE, REQUESTED, TIMED_OUT, REQUESTED_AGAIN;
+    val pending: Boolean get() = this == REQUESTED || this == REQUESTED_AGAIN
+    val showRetry: Boolean get() = this == TIMED_OUT || this == REQUESTED_AGAIN
 }
 
 /**
@@ -299,10 +299,13 @@ internal data class RemoteDesktopSessionUiState(
         get() = controlsSession && hasCurrentPicture && !permissionLost
 
     // Control and the sleep notice can both precede the live video phase.
-    fun canWake(localTouchLocked: Boolean): Boolean =
+    fun canWake(localTouchLocked: Boolean): Boolean = offersWake(localTouchLocked) && !wake.pending
+
+    /** Wake keeps its place while one just sent is given time, and only takes no tap. */
+    fun offersWake(localTouchLocked: Boolean): Boolean =
         viewerId != null && mode == RemoteDesktopMode.CONTROL && !localTouchLocked &&
             (activeController == null || activeController.viewerId == viewerId) &&
-            hostWait.display == "display_asleep" && !wake.pending && !permissionLost
+            hostWait.display == "display_asleep" && !permissionLost
 
     val hasOtherDisplay: Boolean get() = displays.any { it.index != activeDisplayIndex }
     val singleOtherDisplay: RemoteDesktopDisplay? get() = displays.singleOrNull { it.index != activeDisplayIndex }
