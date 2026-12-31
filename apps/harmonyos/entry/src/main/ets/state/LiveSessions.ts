@@ -7335,6 +7335,7 @@ function mapLastTurn(value: unknown): LastTurnInfo | undefined {
   if (exitCode !== undefined) out.exitCode = Math.round(exitCode);
   const err = text(obj.error);
   if (err.length > 0) out.error = err;
+  if (typeof obj.cancelledByUser === 'boolean') out.cancelledByUser = obj.cancelledByUser;
   if (obj.rateLimited === true) out.rateLimited = true;
   const switchAgentNoticeId = text(obj.switchAgentNoticeId).trim();
   if (reason === 'failed' && switchAgentNoticeId.length > 0) {

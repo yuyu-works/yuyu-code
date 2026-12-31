@@ -237,7 +237,7 @@ class WorkflowTaskRecoveryTest {
     }
 
     @Test
-    fun `cancelled workflow never raises an interruption card or primary continue recovery`() {
+    fun `cancelled workflow has no active needs or automatic recovery`() {
         val summary = sampleSummary(status = TaskStatus.CANCELLED)
         val view = sampleView(
             summary = summary,
@@ -247,8 +247,7 @@ class WorkflowTaskRecoveryTest {
             ),
         )
 
-        // No automatic interruption card or polling for a stopped workflow,
-        // even when the task detail page can offer manual continuation.
+        // Only explicit recovery surfaces opt in to stopped tasks.
         assertNull(resolveWorkflowTaskInterruption(summary, view, hostVersion = "0.0.99"))
         assertFalse(WorkflowHostCapabilities.supportsRetriggerRequestId("0.2.13"))
         assertTrue(WorkflowHostCapabilities.supportsRetriggerRequestId("0.2.14"))
@@ -263,7 +262,7 @@ class WorkflowTaskRecoveryTest {
         assertNull(resolveWorkflowTaskInterruption(summary, view, hostVersion = null))
         assertNull(resolveWorkflowTaskInterruption(summary, view, hostVersion = "0.1.104"))
         assertNull(resolveWorkflowTaskInterruption(summary, view, hostVersion = "0.0.0"))
-        assertFalse(shouldFetchOwningWorkflowTaskView(summary, isOnline = true, isArchived = false))
+        assertFalse(shouldFetchOwningWorkflowTaskView(summary, isOnline = true, isArchived = false, stoppedDismissed = true))
         assertTrue(activeWorkflowNeeds(view).isEmpty())
         val stale = sampleView(summary = summary.copy(status = TaskStatus.RUNNING), rounds = view.rounds)
         assertNull(resolveWorkflowTaskInterruption(summary, stale, hostVersion = "0.2.18"))
@@ -752,6 +751,66 @@ class WorkflowTaskRecoveryTest {
         assertNull(tracker.sync(reviewWaiting, isOnline = true, isArchived = false))
         assertNull(resolveWorkflowTaskInterruption(reviewWaiting, tracker.view, hostVersion = "0.1.104"))
         assertEquals(2, reads)
+    }
+
+    @Test
+    fun `continue cannot retry a replacement blocked request with the same round`() = runTest {
+        fun blocked(tool: String, since: Int) = taskViewJson(
+            "running", "stopped",
+            """[{"kind":"blocked","stepId":"backend","reason":{"kind":"tools","missing":["$tool"]}}]""",
+            needsYou = true,
+        ).replace("\"needs\":", """ "waiting":[{"stepId":"backend","since":$since}],"needs":""")
+        val shown = HostClient(FixtureChannel().respondJson("tasks.get", blocked("git", 1))).task("task-1")
+        val card = resolveWorkflowTaskInterruption(shown.summary, shown, hostVersion = "0.2.18")!!
+        assertEquals(BlockedReason.Tools(listOf("git")), card.blockedReason)
+        val replaced = blocked("git", 1).replace(
+            """{"kind":"blocked","stepId":"backend","reason":{"kind":"tools","missing":["git"]}}""",
+            """{"kind":"stuck","stepId":"backend","roundId":"r2","reason":"no_report"}""",
+        )
+        for (live in listOf(blocked("files", 1), blocked("git", 2), replaced, blocked("git", 1))) {
+            val channel = FixtureChannel().respondJson("tasks.get", live)
+                .respondJson("tasks.retry", taskViewJson("running", "working"))
+            HostClient(channel).continueInterruptedWorkflow(card, hostVersion = "0.2.18")
+            assertEquals(if (live == blocked("git", 1)) 1 else 0, channel.recorded.count { it.method == "tasks.retry" })
+        }
+        fun beforeFirstRound(tool: String): String {
+            val json = YuyuJson.parseToJsonElement(blocked(tool, 1)) as JsonObject
+            return JsonObject(json + ("rounds" to kotlinx.serialization.json.JsonArray(emptyList()))).toString()
+        }
+        val first = HostClient(FixtureChannel().respondJson("tasks.get", beforeFirstRound("git"))).task("task-1")
+        val waiting = resolveWorkflowTaskInterruption(first.summary, first, hostVersion = "0.2.18")!!
+        assertNull(waiting.roundId)
+        val changed = FixtureChannel().respondJson("tasks.get", beforeFirstRound("files"))
+        HostClient(changed).continueInterruptedWorkflow(waiting, hostVersion = "0.2.18")
+        assertEquals(listOf("tasks.get"), changed.recorded.map { it.method })
+
+        val reconnect = FixtureChannel().respondJson("tasks.get", blocked("git", 1))
+        HostClient(reconnect).continueInterruptedWorkflow(
+            card, hostVersion = "0.2.18", canSend = { reconnect.recorded.isEmpty() },
+        )
+        assertEquals(listOf("tasks.get"), reconnect.recorded.map { it.method })
+    }
+
+    @Test
+    fun `step session reads a stopped workflow for manual recovery until dismissed`() = runTest {
+        val summary = sampleSummary(status = TaskStatus.CANCELLED)
+        val view = sampleView(summary, rounds = listOf(
+            RoundView(id = "r2", stepId = "backend", n = 2, state = RoundState.STOPPED, sessionId = "sess-backend-r2"),
+        ))
+        var reads = 0
+        val tracker = OwningWorkflowTaskViewTracker { reads++; view }
+        val loaded = tracker.sync(summary, isOnline = true, isArchived = false)
+        assertNotNull(loaded)
+        val card = resolveWorkflowTaskInterruption(summary, loaded, hostVersion = "0.2.18", allowStopped = true)!!
+        assertEquals(WorkflowContinueAction.RETRIGGER_STEP, card.continueAction)
+        assertEquals("sess-backend-r2", card.stepSessionId)
+        assertTrue(activeWorkflowNeeds(view).isEmpty())
+        assertEquals(view, tracker.sync(summary, isOnline = true, isArchived = false))
+        assertNull(tracker.sync(summary, isOnline = true, isArchived = false, stoppedDismissed = true))
+        assertNull(tracker.view)
+        assertNull(tracker.sync(summary, isOnline = false, isArchived = false))
+        assertNull(tracker.sync(summary, isOnline = true, isArchived = true))
+        assertEquals(1, reads)
     }
 
     private fun taskViewJson(

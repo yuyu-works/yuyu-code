@@ -2,7 +2,7 @@
 // cards or as a chart, and over them what waits for the user or a line to the step at work.
 
 import {
-  actionableTaskNeeds, archivedRoot, currentWorkflowStep, phoneStepPick, saveStepNote, stepNoteKey, stepNoteSent, workflowLocaleName,
+  actionableTaskNeeds, taskRetryIdentity, archivedRoot, currentWorkflowStep, phoneStepPick, saveStepNote, stepNoteKey, stepNoteSent, workflowLocaleName,
   workflowNoteSession, workflowSourceId, workflowStepDisplayName, DockPlace, effectiveSessionPinScope,
 } from '@yuyu/kit';
 import type {
@@ -403,7 +403,7 @@ export struct TaskScreen {
     return '';
   }
 
-  private guardNeed(stepId?: string): () => boolean {
+  private guardNeed(stepId?: string, retry?: string): () => boolean {
     const host = this.hostId;
     const task = this.taskId;
     const key = this.dockNeed;
@@ -416,12 +416,16 @@ export struct TaskScreen {
       return need.stepId === stepId && (need.kind === 'blocked' || need.kind === 'stuck');
     });
     const stamp = JSON.stringify(target);
+    if (retry !== undefined && (target === undefined || shown.summary.archivedAt !== undefined ||
+      taskRetryIdentity(shown, target) !== retry)) return (): boolean => false;
     return (): boolean => {
       if (target === undefined || this.hostId !== host || this.taskId !== task || !this.actionBusy ||
         (this.dockNeed.length > 0 && this.dockNeed !== taskNeedKey(target))) return false;
       const live = this.taskView();
       return live !== undefined && live.summary.id === task && live.summary.hostId === host &&
         live.summary.createdAt === shown.summary.createdAt && live.workflowHash === shown.workflowHash &&
+        (retry === undefined || (live.summary.archivedAt === undefined && live.summary.status === 'running' &&
+          taskRetryIdentity(live, target) === retry)) &&
         this.needs().some((need: TaskNeedSummary): boolean => JSON.stringify(need) === stamp);
     };
   }
@@ -1070,9 +1074,9 @@ export struct TaskScreen {
                 await this.store.answerTaskStep(this.hostId, this.taskId, roundId, outcome, note);
               });
             },
-            onRetryStep: (stepId: string, note?: string): Promise<boolean> => {
+            onRetryStep: (stepId: string, identity: string, note?: string): Promise<boolean> => {
               return this.runAction(async (): Promise<void> => {
-                await this.store.retryTaskStep(this.hostId, this.taskId, stepId, note, this.guardNeed(stepId));
+                await this.store.retryTaskStep(this.hostId, this.taskId, stepId, note, this.guardNeed(stepId, identity));
               });
             },
             onExtend: (by: TaskExtendLimit, note?: string): Promise<boolean> => {

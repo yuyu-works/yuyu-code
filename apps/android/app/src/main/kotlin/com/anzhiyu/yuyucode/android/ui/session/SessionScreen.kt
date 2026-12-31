@@ -281,6 +281,7 @@ import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
 import com.anzhiyu.yuyucode.kit.model.botPrompt
 import com.anzhiyu.yuyucode.kit.model.WorkflowHostCapabilities
+import com.anzhiyu.yuyucode.kit.model.WorkflowInterruptionKind
 import com.anzhiyu.yuyucode.kit.model.workflowForStepSession
 import com.anzhiyu.yuyucode.kit.model.resolveSessionInterruptedBanner
 import com.anzhiyu.yuyucode.kit.model.resolveWorkflowTaskInterruption
@@ -480,19 +481,24 @@ fun SessionScreen(
             ref = summary?.task,
         )
     }
-    val owningTaskTracker = remember(host.id, owningWorkflowTask?.id) {
+    val workflowEpoch = hostState.onlineEpoch
+    val owningTaskTracker = remember(host, workflowEpoch, owningWorkflowTask?.id) {
         OwningWorkflowTaskViewTracker(fetchTask = { id -> host.client.task(id) })
     }
-    var owningTaskView by remember(host.id, owningWorkflowTask?.id) { mutableStateOf<TaskView?>(null) }
-    var workflowContinueBusy by remember(host.id, owningWorkflowTask?.id) { mutableStateOf(false) }
-    var workflowContinueError by remember(host.id, owningWorkflowTask?.id) { mutableStateOf<String?>(null) }
+    var owningTaskView by remember(owningTaskTracker) { mutableStateOf<TaskView?>(null) }
+    var workflowContinueBusy by remember(owningTaskTracker) { mutableStateOf(false) }
+    var workflowContinueError by remember(owningTaskTracker) { mutableStateOf<String?>(null) }
+    val dismissedStoppedWorkflows by app.stoppedWorkflowBanners.dismissedKeys.collectAsState()
+    val stoppedDismissed = owningWorkflowTask != null &&
+        com.anzhiyu.yuyucode.android.app.StoppedWorkflowBannerStore.key(host.id, owningWorkflowTask.id) in dismissedStoppedWorkflows
     val shouldLoadOwningTaskView = shouldFetchOwningWorkflowTaskView(
         task = owningWorkflowTask,
         isOnline = isOnline,
         isArchived = isArchived,
+        stoppedDismissed = stoppedDismissed,
     )
     LaunchedEffect(
-        host.id,
+        owningTaskTracker,
         owningWorkflowTask?.id,
         owningWorkflowTask?.status,
         owningWorkflowTask?.error,
@@ -510,6 +516,7 @@ fun SessionScreen(
             task = owningWorkflowTask,
             isOnline = isOnline,
             isArchived = isArchived,
+            stoppedDismissed = stoppedDismissed,
         )
         owningTaskView = synced
         if (synced != null) workflowContinueError = null
@@ -534,6 +541,7 @@ fun SessionScreen(
                 hostVersion = hostState.effectiveVersion,
                 localeKey = localeKey,
                 unsupportedMethods = hostState.unsupportedTaskMethods,
+                allowStopped = taskSummary.status == TaskStatus.CANCELLED,
             )
         }
     }
@@ -2680,6 +2688,10 @@ fun SessionScreen(
                                             hostVersion = hostState.effectiveVersion,
                                             localeKey = localeKey,
                                             unsupportedMethods = hostState.unsupportedTaskMethods,
+                                            canSend = {
+                                                workflowEpoch != null && host.state.value.onlineEpoch == workflowEpoch &&
+                                                    app.hostById(host.id) === host && host.isOnline && !app.lock.locked.value
+                                            },
                                         )
                                     ) {
                                         WorkflowContinueResult.Cancelled -> Unit
@@ -2696,7 +2708,6 @@ fun SessionScreen(
                                             if (res.view != null) {
                                                 app.stoppedWorkflowBanners.onTaskChanged(host.id, res.view.summary)
                                             }
-                                            app.showToast(YuyuStrings.t("Already continued"))
                                         }
                                         is WorkflowContinueResult.Failed -> {
                                             workflowContinueError = res.message
@@ -2714,6 +2725,9 @@ fun SessionScreen(
                             onOpenTask = {
                                 onNavigate(AppRoute.Task(TaskRef(host.id, wfInterruption.taskId)))
                             },
+                            onDismiss = if (wfInterruption.kind == WorkflowInterruptionKind.CANCELLED) {
+                                { app.stoppedWorkflowBanners.dismiss(host.id, wfInterruption.taskId) }
+                            } else null,
                         )
                     }
 

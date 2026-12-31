@@ -1125,6 +1125,24 @@ export function heldTaskStepIds(view: TaskViewSummary, heldRounds?: Set<string>)
   return ids;
 }
 
+/** A retry names only a step on the wire. Keep the displayed attempt until the write. */
+export function taskRetryIdentity(view: TaskViewSummary, need: TaskNeedSummary): string {
+  const task = view.summary;
+  const step = task.steps.find((s: TaskStepSummary): boolean => s.id === need.stepId);
+  const rounds = view.rounds;
+  let latest: TaskRoundSummary | undefined;
+  for (let i = rounds.length - 1; i >= 0; i--) {
+    if (rounds[i].stepId === need.stepId) {
+      latest = rounds[i];
+      break;
+    }
+  }
+  const waiting = view.waiting?.find((w: WaitingView): boolean => w.stepId === need.stepId);
+  const fallback = latest === undefined && !waiting?.since ? task.updatedAt : undefined;
+  return JSON.stringify([task.hostId, task.id, task.createdAt, view.workflowHash, need,
+    step?.rounds, step?.sessionId, latest?.id, latest?.sessionId, waiting, fallback]);
+}
+
 /**
  * Needs that a workflow dock should act on: none once the workflow has ended, unknown only for display,
  * and none belonging to a step or round currently held by the user.

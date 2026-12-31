@@ -1026,3 +1026,41 @@ test('TaskDock and TaskDocumentScreen share review notes, survive failure, sync 
   await settle();
   assert.equal(mountedComponent(screen, TaskDock).noteText, '');
 });
+
+test('retry keeps the note when the same limit returns in another round or waiting item', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const needs = [{ kind: 'blocked', stepId: 'build', reason: { kind: 'limit', agentId: 'codex' } }];
+  const view = (n, since = 1, extra = {}) => parseTaskView(rawTask(needs, {
+    steps: [{ id: 'build', name: 'Build', state: 'needs_you', rounds: n, sessionId: n ? 's' + n : undefined }],
+    rounds: n ? [{ id: 'r' + n, n, stepId: 'build', sessionId: 's' + n, state: 'stopped' }] : [],
+    waiting: [{ stepId: 'build', since }],
+    ...extra,
+  }), 'h1', 'Mac');
+  for (const [shown, live] of [
+    [view(1), view(2)],
+    [view(1), view(1, 1, { rounds: [{ ...view(1).rounds[0], id: 'replacement' }] })],
+    [view(1), view(1, 1, { steps: [{ ...view(1).summary.steps[0], sessionId: 'replacement' }] })],
+    [view(0), view(0, 2)],
+    [view(1), view(1, 1, { archivedAt: 3 })],
+    [view(1), view(1, 1, { steps: [{ id: 'build', name: 'Build', heldByUser: 'talking' }] })],
+  ]) {
+    const { store, screen, dock, sent } = await screenWithNeeds(needs);
+    store.taskViews['h1/t1'] = screen.displayedView = dock.taskView = shown;
+    t.mock.timers.tick(kit.OPEN_PAUSE_MS + 10);
+    all(dock, 'TextInput')[0].onChange[0]('only for r1');
+    const retry = controls(dock).find(c => c.label.includes('Retry step'));
+    store.taskViews['h1/t1'] = live;
+    retry.press();
+    await settle();
+    assert.equal(sent.length, 0);
+    assert.equal(dock.noteText, 'only for r1');
+    screen.displayedView = dock.taskView = live;
+    retry.press();
+    await settle();
+    assert.equal(sent.length, 0);
+    store.taskViews['h1/t1'] = screen.displayedView = dock.taskView = shown;
+    retry.press();
+    await settle();
+    assert.deepEqual(sent.map(req => req.params), [{ taskId: 't1', stepId: 'build', note: 'only for r1' }]);
+  }
+});

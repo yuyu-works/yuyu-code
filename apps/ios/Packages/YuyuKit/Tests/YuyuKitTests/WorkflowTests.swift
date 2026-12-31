@@ -1483,3 +1483,24 @@ private func suggestionFields(answer: JSONValue = ["kind": "waiting"]) -> JSONOb
     #expect(!dropped.isHiddenByStartedSuggestion(suggestions: [startedCard], hasTaskInHost: true))
   }
 }
+
+@Test func retryOnlyMatchesTheDisplayedWaitAndRound() throws {
+  let need = TaskNeed.blocked(stepId: "build", reason: .tools(missing: ["git"]))
+  var shown = try taskView().decode(as: TaskView.self)
+  shown.needs = [need]
+  shown.waiting[0].stepId = "build"
+  shown.waiting[0].blocked = .tools(missing: ["git"])
+  var current = shown
+  #expect(current.matchesRetry(shown, need))
+  current.waiting[0].since += 1
+  #expect(!current.matchesRetry(shown, need))
+  current = shown
+  current.rounds[1].id = "another"
+  #expect(!current.matchesRetry(shown, need))
+  current = shown
+  current.summary.createdAt += 1
+  #expect(!current.matchesRetry(shown, need))
+  current = shown
+  current.summary.steps[1].sessionId = "another"
+  #expect(!current.matchesRetry(shown, need))
+}

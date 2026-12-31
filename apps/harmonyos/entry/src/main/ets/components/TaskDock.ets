@@ -3,7 +3,7 @@
 // Handles review, person, asking, blocked, stuck, and end_merge TaskNeedSummary
 // items with multi-item paging.
 
-import { actionableTaskNeeds, AnswerPause, isNoteOnlyReview, wordedText, workflowOutcomeName, workflowStepDisplayName } from '@yuyu/kit';
+import { actionableTaskNeeds, taskRetryIdentity, AnswerPause, isNoteOnlyReview, wordedText, workflowOutcomeName, workflowStepDisplayName } from '@yuyu/kit';
 import type {
   AskedRequest,
   DockEntry,
@@ -66,7 +66,7 @@ export struct TaskDock {
   onReview?: (roundId: string, approve: boolean, note?: string) => Promise<boolean>;
   onAnswer?: (roundId: string, outcome: string, note?: string) => Promise<boolean>;
   agentNameOf?: (id: string) => string;
-  onRetryStep?: (stepId: string, note?: string) => Promise<boolean>;
+  onRetryStep?: (stepId: string, identity: string, note?: string) => Promise<boolean>;
   onExtend?: (by: TaskExtendLimit, note?: string) => Promise<boolean>;
   /** Someone else takes over a step that is stuck. */
   onPickAgent?: (stepId: string) => void;
@@ -292,6 +292,7 @@ export struct TaskDock {
   }
 
   private needIdentity(item: TaskNeedSummary): string {
+    if (item.kind === 'blocked' || item.kind === 'stuck') return taskRetryIdentity(this.snapshot(), item);
     return JSON.stringify([this.hostId, this.snapshot().summary.id, item]);
   }
 
@@ -330,9 +331,9 @@ export struct TaskDock {
     if (sent) went();
   }
 
-  private async retryStep(stepId: string): Promise<void> {
+  private async retryStep(stepId: string, identity: string): Promise<void> {
     const went = this.noteGoes();
-    if (await this.onRetryStep?.(stepId, this.noteText.trim() || undefined)) went();
+    if (await this.onRetryStep?.(stepId, identity, this.noteText.trim() || undefined)) went();
   }
 
   private async extendLimit(by: TaskExtendLimit): Promise<void> {
@@ -686,7 +687,7 @@ export struct TaskDock {
         .onAreaChange((): void => this.pause.buttonsMoved())
         .onClick((): void => {
           if (!this.canAnswer(identity)) return;
-          if (item.stepId !== undefined) void this.retryStep(item.stepId);
+          if (item.stepId !== undefined) void this.retryStep(item.stepId, identity);
         });
       } else if (item.kind === 'stuck') {
         Text(this.stuckSummary(item))
@@ -730,7 +731,7 @@ export struct TaskDock {
           .enabled(this.hostOnline && !this.busy && !this.answersWait && item.stepId !== undefined)
           .onClick((): void => {
             if (!this.canAnswer(identity)) return;
-            if (item.stepId !== undefined) void this.retryStep(item.stepId);
+            if (item.stepId !== undefined) void this.retryStep(item.stepId, identity);
           });
         }
         .width('100%')
