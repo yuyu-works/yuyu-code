@@ -1331,6 +1331,10 @@ export class RemoteDesktopViewer {
     this.choices.quality = quality;
     this.state.quality = quality;
     this.publish();
+    if (this.binary?.needsNewVideo(quality)) {
+      this.choices.reopen?.();
+      if (this.closed) return;
+    }
     if (this.binary) this.send(this.binary.setQuality(quality));
     else if (this.legacy) this.send(this.client!.setQuality(this.id, quality));
   }

@@ -154,12 +154,30 @@ test('background closes the viewer, foreground opens video first and rechecks th
   assert.equal(f.stage.route(), 'RTP');
 });
 
+test('a metered quality switch replaces video only when its bitrate ceiling changes', async t => {
+  const f = desktop(t, 'metered');
+  const automatic = await f.picture();
+  f.stage.viewer.setQuality('native');
+  assert.equal(automatic.phone.activeCount, 0);
+  const manual = await f.picture();
+  assert.ok(!('maxBitrateBps' in manual.meta));
+  f.stage.viewer.setQuality('crisp');
+  assert.equal(f.lines.length, 2);
+  assert.equal(manual.phone.activeCount, 2);
+  f.stage.viewer.setQuality('auto');
+  assert.equal(manual.phone.activeCount, 0);
+  const next = await f.picture();
+  assert.equal(next.meta.maxBitrateBps, 4000000);
+  assert.equal(f.lines.length, 3);
+});
+
 test('app lock closes both streams and requires explicit reopening, manual qualities remain uncapped', async t => {
   const f = desktop(t, 'metered');
   let line = await f.picture();
   assert.equal(line.meta.maxBitrateBps, 4000000);
   for (const quality of ['crisp', 'native']) {
     f.stage.viewer.setQuality(quality);
+    if (line.phone.closed) line = await f.picture();
     f.sink().onMedia(true);
     const count = f.lines.length;
     f.visibility(true, true);

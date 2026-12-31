@@ -263,6 +263,7 @@ export class RemoteDesktopBinarySession {
   private readonly videoDecoder = new RemoteDesktopVideoStreamDecoder();
   private readonly audio: RemoteDesktopAudioLane;
   private readonly media?: RemoteDesktopMedia;
+  private capped = false;
   private offersAudio = false;
   private gate = new RemoteDesktopFrameGate();
   private readonly acks = new RemoteDesktopReceiveAckScheduler();
@@ -383,7 +384,8 @@ export class RemoteDesktopBinarySession {
       const videoMeta: DesktopEvent = { viewerId };
       if (this.media) {
         videoMeta.media = true;
-        if ((params.quality ?? 'auto') === 'auto' && this.sink.media?.metered?.()) videoMeta.maxBitrateBps = 4000000;
+        this.capped = (params.quality ?? 'auto') === 'auto' && this.sink.media?.metered?.() === true;
+        if (this.capped) videoMeta.maxBitrateBps = 4000000;
       }
       const video = await this.lane.openStream({ kind: 'plugin', pluginId, channel: 'rd/video' },
         { initWindow: 1024 * 1024, meta: videoMeta });
@@ -592,6 +594,11 @@ export class RemoteDesktopBinarySession {
     this.media?.reset();
     return this.send({ type: 'session.takeOver' });
   }
+  // The host binds the ceiling to rd/video for the lifetime of the viewer.
+  needsNewVideo(quality: RemoteDesktopQuality): boolean {
+    return !!this.media && this.capped !== (quality === 'auto' && this.sink.media?.metered?.() === true);
+  }
+
   setQuality(quality: RemoteDesktopQuality): Promise<void> {
     this.media?.reset();
     return this.send({ type: 'session.setQuality', quality });
