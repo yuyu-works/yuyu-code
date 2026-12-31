@@ -5,6 +5,7 @@ import { useViewStore } from '@renderer/stores/view'
 
 export interface LoginItemState {
   status: LoginItemStatus | null
+  phase: 'checking' | 'read' | 'failed'
   refresh(): Promise<LoginItemStatus | null>
 }
 
@@ -18,31 +19,39 @@ export function useLoginItemStatus(
     (s) => s.settings.open && (s.settings.section ?? 'general') === section,
   )
   const [status, setStatus] = useState<LoginItemStatus | null>(null)
+  const [phase, setPhase] = useState<LoginItemState['phase']>('checking')
   const seq = useRef(0)
 
-  const refresh = useCallback(async (): Promise<LoginItemStatus | null> => {
+  const read = useCallback(async (): Promise<LoginItemStatus | null> => {
     const id = ++seq.current
     let next: LoginItemStatus | null = null
     try {
       next = await window.kettu.loginItem.getStatus()
     } catch {
-      // A failed read must not leave an earlier approval on screen.
+      // General keeps the last known value while the summary reports this read's failure.
     }
-    if (seq.current === id) setStatus(next)
+    if (seq.current === id) {
+      if (next) setStatus(next)
+      setPhase(next ? 'read' : 'failed')
+    }
     return next
   }, [])
 
+  const refresh = useCallback(() => {
+    setPhase('checking')
+    return read()
+  }, [read])
+
   useEffect(() => {
     if (!active) return
-    const read = () => void refresh()
-    read()
-    window.addEventListener('focus', read)
+    void read()
+    window.addEventListener('focus', refresh)
     return () => {
       seq.current++
-      window.removeEventListener('focus', read)
-      setStatus(null)
+      window.removeEventListener('focus', refresh)
+      setPhase('checking')
     }
-  }, [active, openAtLogin, language, refresh])
+  }, [active, openAtLogin, language, read, refresh])
 
-  return { status, refresh }
+  return { status, refresh, phase }
 }

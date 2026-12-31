@@ -104,7 +104,11 @@ export function useRemoteSection(): SectionDef {
   const { rows: remoteDesktopRows, status: desktopStatus } = useRemoteDesktopRows(
     isLocalDesktop && systemHas('remote.remote-desktop'),
   )
-  const readinessRows = useReadinessRows(isLocalDesktop && enabled, desktopStatus)
+  const readinessRows = useReadinessRows(
+    isLocalDesktop && enabled,
+    desktopStatus,
+    status?.state === 'on',
+  )
   useEffect(() => {
     if (!active || !isLocalDesktop) return
     void loadHosts()

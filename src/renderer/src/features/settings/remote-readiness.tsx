@@ -56,16 +56,22 @@ function ManualChecks() {
 }
 
 /** The desktop rows already read permissions. This summary only consumes their snapshot. */
-export function useReadinessRows(show: boolean, desktop: RemoteDesktopHostStatus | null): RowDef[] {
+export function useReadinessRows(
+  show: boolean,
+  desktop: RemoteDesktopHostStatus | null | undefined,
+  running: boolean,
+): RowDef[] {
   const { t } = useTranslation('settings')
   const { t: rd } = useTranslation('remoteDesktop')
-  const { status: login, refresh } = useLoginItemStatus(show ? 'remote' : null)
+  const { status, phase, refresh } = useLoginItemStatus(show ? 'remote' : null)
+  const login = phase === 'read' ? status : null
   const sleep = useSettingsStore((s) =>
     s.loaded && !s.settings.unread ? s.settings.remote.preventSleep : undefined,
   )
   const enabled = useSettingsStore((s) => (s.loaded ? remoteDesktopSwitch(s.settings) : undefined))
   if (!show) return []
 
+  const checking = t('remote.readiness.checking')
   const unknown = t('remote.readiness.unknown')
   const on = t('remote.status.on')
   const off = t('remote.status.offLine')
@@ -74,14 +80,15 @@ export function useReadinessRows(show: boolean, desktop: RemoteDesktopHostStatus
   const available = systemHas('remote.remote-desktop') && desktop?.installed !== false
   const desktopOn = available && enabled && desktop?.permissionsReady
   const checks = group('readiness', t('remote.readiness.group'), {
-    description: loginOn && awake && desktopOn ? t('remote.readiness.connected') : undefined,
+    description:
+      running && loginOn && awake && desktopOn ? t('remote.readiness.connected') : undefined,
     note: <ManualChecks />,
   })
   function row(
     id: string,
     setting: RowDef['setting'],
     name: string,
-    text: string,
+    text: string | undefined,
     ok: boolean | undefined,
     action?: ReactNode,
   ): RowDef {
@@ -92,13 +99,18 @@ export function useReadinessRows(show: boolean, desktop: RemoteDesktopHostStatus
       here: true,
       unsearched: true,
       item: { name },
-      rich: ok ? text : <span className="text-warning">{text}</span>,
+      rich:
+        text === undefined || ok ? (
+          (text ?? checking)
+        ) : (
+          <span className="text-warning">{text}</span>
+        ),
       render: () => action,
     }
   }
 
   const update = useSettingsStore.getState().update
-  let loginText = unknown
+  let loginText = phase === 'checking' ? undefined : unknown
   let loginAction: ReactNode
   if (login?.available && login.requiresApproval) {
     loginText = t('remote.readiness.pending')
@@ -120,7 +132,7 @@ export function useReadinessRows(show: boolean, desktop: RemoteDesktopHostStatus
     }
   }
 
-  let desktopText = unknown
+  let desktopText = enabled && desktop === undefined ? undefined : unknown
   let target: string | undefined
   if (!available) desktopText = t('remote.remoteDesktop.noProgram')
   else if (enabled === false) {

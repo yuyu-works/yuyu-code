@@ -1,7 +1,7 @@
 // Shared local host status polling and settings update helpers for Settings › Remote access and
 // the Remote Desktop hub's This Computer popover.
 
-import { useEffect, useState } from 'react'
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import type {
   RemoteDesktopHostStatus,
   RemoteDesktopPermissionKind,
@@ -17,39 +17,52 @@ const PERMISSION_POLL_MS = 1_500
  * Tracks this computer's own Remote Desktop status while `active` is true, polling macOS system
  * permissions while Remote Desktop is on and still waiting for Screen Recording or Accessibility.
  */
-export function useOwnRemoteDesktopStatus(
-  active: boolean,
-): [RemoteDesktopHostStatus | null, (status: RemoteDesktopHostStatus | null) => void] {
+export function useOwnRemoteDesktopStatus(active: boolean) {
   const on = useSettingsStore((s) => s.settings.remoteDesktop.enabled)
   const [status, setStatus] = useState<RemoteDesktopHostStatus | null>(null)
+  const [phase, setPhase] = useState<'checking' | 'read' | 'failed'>('checking')
+  const seq = useRef(0)
   const waiting = on && isMac && status !== null && status.installed && !status.permissionsReady
 
-  useEffect(() => {
+  // A plugin can publish status before failing to start. Only a probe can confirm this read.
+  const read = useEffectEvent((poll = false) => {
+    if (poll && phase === 'checking') return
+    if (poll) setPhase('checking')
+    const id = ++seq.current
+    window.kettu.remoteDesktop.request('remoteDesktop.probePermissions', {}).then(
+      (next) => {
+        if (id !== seq.current) return
+        setStatus(next)
+        setPhase('read')
+      },
+      () => {
+        if (id === seq.current) setPhase('failed')
+      },
+    )
+  })
+
+  useLayoutEffect(() => {
     if (!active) return
     let live = true
-    const read = (): void => {
-      window.kettu.remoteDesktop.request('remoteDesktop.probePermissions', {}).then(
-        (next) => {
-          if (live) setStatus(next)
-        },
-        () => {
-          // Its program may be starting; the next state comes as an event.
-        },
-      )
-    }
     read()
-    const timer = waiting ? setInterval(read, PERMISSION_POLL_MS) : null
     const off = window.kettu.remoteDesktop.onEvent((event) => {
-      if (event.type === 'remoteDesktop.status' && live) setStatus(event.status)
+      if (live && event.type === 'remoteDesktop.status') setStatus(event.status)
     })
     return () => {
       live = false
-      if (timer) clearInterval(timer)
+      seq.current++
+      setPhase('checking')
       off()
     }
-  }, [active, on, waiting])
+  }, [active, on])
 
-  return [status, setStatus]
+  useEffect(() => {
+    if (!active || !waiting) return
+    const timer = setInterval(() => read(true), PERMISSION_POLL_MS)
+    return () => clearInterval(timer)
+  }, [active, waiting])
+
+  return [status, setStatus, phase] as const
 }
 
 /** Updates one or more `remoteDesktop` settings keys on this computer. */

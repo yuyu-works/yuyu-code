@@ -4251,6 +4251,7 @@
     "readiness": {
       "group": "没人在旁边时",
       "connected": "电脑开着、有人登录过，就能连上。",
+      "checking": "正在看…",
       "unknown": "没查到",
       "login": "开机后自动打开鱼鱼 Code",
       "pending": "还要在系统设置里批准。",

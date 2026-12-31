@@ -21,7 +21,9 @@ export function useRemoteDesktopRows(here: boolean) {
   const shown = useViewStore((s) => here && s.settings.open && s.settings.section === 'remote')
   const on = useSettingsStore((s) => s.loaded && remoteDesktopSwitch(s.settings) === true)
   const reachable = useSettingsStore((s) => s.settings.remote.enabled)
-  const [status, setStatus] = useOwnRemoteDesktopStatus(shown)
+  const [status, setStatus, phase] = useOwnRemoteDesktopStatus(shown)
+  // Keep live events for the controls. The summary distinguishes pending from failed reads.
+  const checked = phase === 'checking' ? undefined : phase === 'read' ? status : null
   const privacyEnabled = offersPrivacyScreen(platform)
   const privacy = usePrivacyInfo(privacyEnabled && shown && on)
   if (!here) return { rows: [], status: null }
@@ -46,7 +48,7 @@ export function useRemoteDesktopRows(here: boolean) {
       <Toggle setting="enabled" label={t('remote.remoteDesktop.name')} disabled={noProgram} />
     ),
   }
-  if (!on || noProgram) return { rows: [allow], status }
+  if (!on || noProgram) return { rows: [allow], status: checked }
   const permissions: RowDef[] = [
     {
       id: 'remote-desktop-screen-recording',
@@ -120,5 +122,5 @@ export function useRemoteDesktopRows(here: boolean) {
       ),
     },
   ]
-  return { rows, status }
+  return { rows, status: checked }
 }

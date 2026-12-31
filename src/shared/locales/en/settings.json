@@ -4293,6 +4293,7 @@
     "readiness": {
       "group": "When you’re away",
       "connected": "You can connect while this computer is on and someone has signed in.",
+      "checking": "Checking…",
       "unknown": "Couldn’t check",
       "login": "Open Yuyu Code automatically at login",
       "pending": "Waiting for approval in System Settings.",
