@@ -79,7 +79,13 @@ internal class DesktopMouseSurface(
         private set
     var overPicture by mutableStateOf(false)
         private set
+    private var windowPoint: Offset? = null
     var origin = Offset.Zero
+        set(value) {
+            if (field == value) return
+            field = value
+            reproject()
+        }
     private var density = 1f
     private var horizontalDp = 0f
     private var verticalDp = 0f
@@ -93,15 +99,27 @@ internal class DesktopMouseSurface(
     private var swipeStart: Offset? = null
 
     fun layout(next: DesktopMouseArea, scale: Float, config: ViewConfiguration) {
-        if (area != next || density != scale) {
-            mouse.leave()
-            overPicture = false
-            pan?.cancel()
-        }
+        val changed = area != next || density != scale
         area = next
         density = scale
         horizontalDp = config.scaledHorizontalScrollFactor / scale
         verticalDp = config.scaledVerticalScrollFactor / scale
+        if (changed) reproject()
+    }
+
+    private fun reproject() {
+        val point = windowPoint ?: return
+        if (!allowed()) return stop()
+        val at = (point - origin) / density
+        val view = viewport()
+        val next = mouse.relayout(at.x, at.y, view, area)
+        overPicture = mouse.overPicture
+        if (!mouse.pointing) {
+            pan?.cancel()
+            return
+        }
+        if (next != view) show(next)
+        startPan(next)
     }
 
     fun devices(ids: Set<Int>) {
@@ -125,6 +143,7 @@ internal class DesktopMouseSurface(
     fun stop(keepPosition: Boolean = false) {
         pan?.cancel()
         swipeStart = null
+        if (!keepPosition) windowPoint = null
         if (keepPosition) mouse.cancel() else mouse.reset()
         overPicture = false
     }
@@ -252,14 +271,23 @@ internal class DesktopMouseSurface(
     ) {
         val before = mouse.revision
         val view = viewport()
-        val next = mouse.handle(kind, buttons, x, y, time, view, area, allowed(), input.takesClicks(),
+        if (!allowed()) return stop()
+        val next = mouse.handle(kind, buttons, x, y, time, view, area, true, input.takesClicks(),
             (modifiers + armed()).distinct(), wheel, onWheel = consume)
         overPicture = mouse.overPicture
-        if (!overPicture) pan?.cancel()
+        if (!overPicture) {
+            pan?.cancel()
+            if (kind == Kind.EXIT) windowPoint = null
+        }
         if (before == mouse.revision) return
+        windowPoint = origin + Offset(x, y) * density
         scroll.stop()
         if (kind == Kind.BUTTON) consume()
         if (next != view) show(next)
+        startPan(next)
+    }
+
+    private fun startPan(next: TrackpadViewportState) {
         if (next.zoom <= 1f || pan?.isActive == true) return
         pan = scope.launch {
             var previous = withFrameNanos { it }
@@ -312,7 +340,7 @@ internal fun rememberDesktopMouse(
         }, viewport, show, armed, consume)
     }
     SideEffect { surface.layout(area, scale, ViewConfiguration.get(context)) }
-    DisposableEffect(surface, enabled, viewerId, display) {
+    DisposableEffect(surface, enabled, viewerId, display, area.display?.id) {
         onDispose { surface.stop() }
     }
     DisposableEffect(surface, activity, view) {

@@ -160,6 +160,17 @@ class RemoteDesktopMouse(private val send: (RemoteDesktopInputEvent) -> Unit) {
         return view
     }
 
+    /** Reproject the same window point without fabricating a new input or a button snapshot. */
+    fun relayout(atX: Float, atY: Float, view: TrackpadViewportState, area: DesktopMouseArea): TrackpadViewportState {
+        x = atX
+        y = atY
+        if (!area.contains(x, y, view)) leave()
+        if (!pointing) return view
+        val aimed = area.aim(x, y, view)
+        if (aimed != view) send(MouseMove(aimed.cursorX.toDouble(), aimed.cursorY.toDouble()))
+        return aimed
+    }
+
     /** One animation frame, keeping the desktop point under the stationary mouse as the video pans. */
     fun step(view: TrackpadViewportState, area: DesktopMouseArea, seconds: Float): TrackpadViewportState {
         if (!pointing || view.zoom <= 1f || !area.contains(x, y, view)) return view

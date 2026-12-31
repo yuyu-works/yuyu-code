@@ -179,6 +179,26 @@ class RemoteDesktopMouseTest {
     }
 
     @Test
+    fun relayoutReaimsThePointerWithoutChangingButtonOwnershipOrWakingAnOldMouse() {
+        point(Kind.BUTTON, 2)
+        val active = mouse.revision
+        area = area.copy(top = 30f, clearBottom = 355f)
+        viewport = mouse.relayout(300f, 350f, viewport, area)
+        assertEquals(0.8f, viewport.cursorY, 0.0001f)
+        assertEquals(MouseMove(0.25, viewport.cursorY.toDouble()), sent.last())
+        assertEquals(active, mouse.revision)
+        assertTrue(mouse.pressing)
+        mouse.cancel()
+        viewport = viewport.withRemoteCursor(0.625f, 0.5f, false)
+        val count = sent.size
+        viewport = mouse.relayout(220f, 300f, viewport, area)
+        point(Kind.ENTER, x = 220f, y = 300f)
+        assertEquals(count, sent.size)
+        assertEquals(0.625f, viewport.cursorX)
+        assertFalse(mouse.pointing)
+    }
+
+    @Test
     fun fingerWinsOverMouseReleaseEvenAtAPanningEdge() {
         viewport = viewport.copy(zoom = 2f)
         point(Kind.BUTTON, 2, x = 1f)

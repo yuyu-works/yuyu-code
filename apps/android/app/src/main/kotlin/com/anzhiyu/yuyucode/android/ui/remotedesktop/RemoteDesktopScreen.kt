@@ -481,7 +481,9 @@ fun RemoteDesktopScreen(
                     viewport.desktopToViewportNormalized(viewport.cursorX, viewport.cursorY).second,
                 visibleTop = insetTop.dp.toPx(),
                 visibleBottom = containerH - covered.dp.toPx(),
-                margin = 28.dp.toPx(),
+                // Re-aiming a stationary mouse already puts it at the visible edge. Adding a
+                // finger margin on each re-layout would push the picture up again every frame.
+                margin = if (input.mouse.pointing) 0f else 28.dp.toPx(),
             )
         }
         SideEffect { lastShift[0] = shift }

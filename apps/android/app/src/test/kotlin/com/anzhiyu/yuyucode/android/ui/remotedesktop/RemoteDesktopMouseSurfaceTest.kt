@@ -67,6 +67,8 @@ class RemoteDesktopMouseSurfaceTest {
     private var view = TrackpadViewportState()
     private var origin = Offset.Zero
     private val allowed = mutableStateOf(true)
+    private val area = mutableStateOf(DesktopMouseArea(0f, 0f, 400f, 400f, 0f, 0f, 400f, 400f))
+    private val display = mutableStateOf(0)
     private lateinit var surface: DesktopMouseSurface
     private lateinit var activity: FragmentActivity
     private fun idle(ms: Long = 64) = shadowOf(Looper.getMainLooper()).idleFor(ms, TimeUnit.MILLISECONDS)
@@ -80,8 +82,8 @@ class RemoteDesktopMouseSurfaceTest {
                 val input = remember { RemoteDesktopInput(scope, { true }) { sent += it } }
                 val scroll = remember { RemoteDesktopScroll(FloatExponentialDecaySpec()) }
                 surface = rememberDesktopMouse(
-                    input, scroll, DesktopMouseArea(0f, 0f, 400f, 400f, 0f, 0f, 400f, 400f),
-                    allowed.value, "viewer", 0, { allowed.value }, { view }, { view = it }, { armed }, { armed = emptyList() },
+                    input, scroll, area.value, allowed.value, "viewer", display.value,
+                    { allowed.value }, { view }, { view = it }, { armed }, { armed = emptyList() },
                 )
                 Box(Modifier.fillMaxSize().onGloballyPositioned { origin = it.positionInWindow() }
                     .desktopMouse(surface)
@@ -232,6 +234,75 @@ class RemoteDesktopMouseSurfaceTest {
         val edges = sent.filterIsInstance<MouseButton>()
         assertEquals(listOf(DOWN, UP), edges.map { it.action })
         assertTrue(edges.last().x == null && edges.last().y == null)
+        assertEquals(0.75f, view.cursorX, 0.0001f)
+    }
+
+    @Test
+    fun theKeyboardMayShiftThePictureWhileTheStationaryMouseKeepsPanning() = scene {
+        view = view.copy(zoom = 2f)
+        area.value = area.value.copy(clearBottom = 300f)
+        idle()
+        dispatch(MotionEvent.ACTION_HOVER_ENTER, 200f, y = 295f)
+        val before = view.panY
+        area.value = area.value.copy(top = -23f)
+        idle(1000)
+        assertTrue(surface.overPicture)
+        assertTrue(view.panY > before)
+        assertEquals(0.75f, view.panY, 0.0001f)
+        val y = view.desktopToViewportNormalized(view.cursorX, view.cursorY).second
+        assertEquals(295f, area.value.top + area.value.height * y, 0.001f)
+        val count = sent.size
+        idle(100)
+        assertEquals(count, sent.size)
+    }
+
+    @Test
+    fun resizingUnderAStationaryDragCanStartAndStopPanningWithoutReleasingIt() = scene {
+        view = view.copy(zoom = 2f)
+        dispatch(MotionEvent.ACTION_DOWN, 295f, MotionEvent.BUTTON_SECONDARY)
+        area.value = area.value.copy(width = 300f, clearRight = 300f)
+        idle(100)
+        assertTrue(view.panX > 0.5f)
+        area.value = area.value.copy(width = 400f, clearRight = 400f)
+        idle()
+        val stopped = view.panX
+        idle(250)
+        assertEquals(stopped, view.panX, 0f)
+        assertTrue(surface.overPicture)
+        area.value = area.value.copy(left = 350f, width = 40f)
+        idle()
+        assertFalse(surface.overPicture)
+        assertEquals(listOf(DOWN), sent.filterIsInstance<MouseButton>().map { it.action })
+        dispatch(MotionEvent.ACTION_UP, 295f)
+        assertEquals(listOf(DOWN, UP), sent.filterIsInstance<MouseButton>().map { it.action })
+    }
+
+    @Test
+    fun changingDisplaysDropsTheStationaryMouseAndItsPan() = scene {
+        view = view.copy(zoom = 2f)
+        dispatch(MotionEvent.ACTION_DOWN, 395f, MotionEvent.BUTTON_SECONDARY)
+        display.value = 1
+        idle()
+        assertFalse(surface.overPicture)
+        assertEquals(listOf(DOWN, UP), sent.filterIsInstance<MouseButton>().map { it.action })
+        val after = sent.size
+        area.value = area.value.copy(top = -10f)
+        idle(300)
+        assertEquals(after, sent.size)
+    }
+
+    @Test
+    fun aMovingCanvasReprojectsTheWindowPointButCannotTakeItBackFromTouch() = scene {
+        dispatch(MotionEvent.ACTION_HOVER_ENTER, 200f)
+        surface.origin = origin + Offset(40f, 0f)
+        assertEquals(0.4f, view.cursorX, 0.0001f)
+        surface.origin = origin
+        dispatch(MotionEvent.ACTION_DOWN, 200f, MotionEvent.BUTTON_SECONDARY)
+        dispatch(MotionEvent.ACTION_CANCEL, 200f)
+        dispatch(MotionEvent.ACTION_DOWN, 300f, tool = MotionEvent.TOOL_TYPE_FINGER, device = 3)
+        dispatch(MotionEvent.ACTION_UP, 300f, tool = MotionEvent.TOOL_TYPE_FINGER, device = 3)
+        surface.origin = origin + Offset(40f, 0f)
+        surface.point(Kind.ENTER, 0, 160f, 200f, SystemClock.uptimeMillis())
         assertEquals(0.75f, view.cursorX, 0.0001f)
     }
 
