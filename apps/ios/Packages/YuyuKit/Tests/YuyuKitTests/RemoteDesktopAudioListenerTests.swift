@@ -90,7 +90,7 @@ import Testing
     case "rd/video":
       videoRequest = request
     case "rd/audio":
-      #expect(audio.allSatisfy(\.isClosed))
+      #expect(audio.allSatisfy { $0.isClosed })
       #expect(request.meta == ["viewerId": viewer ?? .null, "v": 1])
       if let refusal { return request.reject(HostRequestError(code: refusal, message: "Unavailable")) }
       if holdAudio {
