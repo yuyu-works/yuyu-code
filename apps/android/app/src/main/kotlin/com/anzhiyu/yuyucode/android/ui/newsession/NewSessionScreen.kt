@@ -243,10 +243,10 @@ import com.anzhiyu.yuyucode.kit.remote.RelayRegionService
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 
 /** Top-level creation mode: single agent Session vs multi-step Workflow task. */
-private enum class ComposeKind { Session, Workflow }
+internal enum class ComposeKind { Session, Workflow }
 
 /** Modal sheets opened from New Session. */
-private enum class NewSessionSheetKind {
+internal enum class NewSessionSheetKind {
     None,
     Computer,
     Project,
@@ -265,7 +265,7 @@ private enum class NewSessionSheetKind {
  * single `@Composable` body and simplifies cross-computer state transitions.
  */
 @Stable
-private class NewSessionFormState(
+internal class NewSessionFormState(
     initialHostId: String?,
     initialProjectPath: String?,
     initialNoProject: Boolean,
@@ -1267,7 +1267,7 @@ internal suspend fun newSessionWorktree(
     return NewWorktree(base = choice.base ?: defaultBase, branch = branch)
 }
 
-private fun submitNewSession(
+internal fun submitNewSession(
     scope: CoroutineScope,
     host: HostModel?,
     selectedAgent: AgentStatus?,
@@ -1289,7 +1289,7 @@ private fun submitNewSession(
     val documents = form.documents
     if ((promptText.isEmpty() && stagedSnapshot.isEmpty && documents.isEmpty()) || stagedSnapshot.isBusy || form.submitting) return
     if (form.composeKind == ComposeKind.Workflow && (stagedSnapshot.isNotEmpty || documents.isNotEmpty())) return
-    if (!isOnline) {
+    if (!isOnline || !h.isOnline) {
         form.errorText = YuyuStrings.t("This computer is offline.")
         return
     }
@@ -1317,13 +1317,21 @@ private fun submitNewSession(
     val choice = form.accountChoice
     val submission = SessionSubmission(selectedAgent, choice)
     val epoch = h.state.value.connectionEpoch
-    fun stillSelected(): Boolean {
-        val state = h.state.value
-        return h.isOnline && state.connectionEpoch == epoch &&
-            form.selectedHostId == submittingHost && (!form.agentUserSelected || submittingHost == h.id) &&
-            form.accountChoice === choice && form.effectiveAgentId == agentId && submission.matches(state)
-    }
-    if (!stillSelected()) return
+    fun submitStop(): NewSessionSubmitStop? = newSessionSubmitStop(
+        isOnline = h.isOnline,
+        state = h.state.value,
+        expectedEpoch = epoch,
+        hostId = h.id,
+        selectedHostId = form.selectedHostId,
+        expectedHostId = submittingHost,
+        agentUserSelected = form.agentUserSelected,
+        accountChoice = form.accountChoice,
+        expectedChoice = choice,
+        effectiveAgentId = form.effectiveAgentId,
+        expectedAgentId = agentId,
+        submission = submission,
+    )
+    if (submitStop() != null) return
     val effectiveProjectPath = form.effectiveProjectPath
     val composeKind = form.composeKind
     val worktreeSnapshot = form.worktree
@@ -1360,9 +1368,9 @@ private fun submitNewSession(
                 readStatus = { h.client.gitStatus(effectiveProjectPath) },
             )
         } else null
-        if (!stillSelected()) {
+        submitStop()?.let { stop ->
             form.submitting = false
-            form.errorText = YuyuStrings.t("Choose an agent first.")
+            form.errorText = stop.message()
             return@launch
         }
         val preparedId = candidateId?.takeIf { id ->
@@ -1401,7 +1409,7 @@ private fun submitNewSession(
             // Once asked for, its answer is waited for though the page is closed, so what was sent is not kept.
             runCatching {
                 withContext(NonCancellable) {
-                    check(stillSelected()) { YuyuStrings.t("Choose an agent first.") }
+                    submitStop()?.let { error(it.message()) }
                     h.client.startTask(req).also { finishSubmission() }
                 }
             }
@@ -1442,7 +1450,7 @@ private fun submitNewSession(
                     pendingAttachments = pendingItems,
                     attachmentsController = attachmentsController,
                     uploadedAttachments = form.uploadedAttachments,
-                    stillSelected = ::stillSelected,
+                    submitStop = ::submitStop,
                     onCreateAttempt = { createAttempted = true },
                     onCreated = { finishSubmission() },
                 )
@@ -1555,7 +1563,7 @@ internal suspend fun createNewSessionOnce(
     pendingAttachments: List<NewSessionPendingAttachment> = emptyList(),
     attachmentsController: NewSessionAttachmentsController? = null,
     uploadedAttachments: NewSessionUploadedAttachments = NewSessionUploadedAttachments(),
-    stillSelected: () -> Boolean = { true },
+    submitStop: () -> NewSessionSubmitStop? = { null },
     onCreateAttempt: () -> Unit = {},
     onCreated: suspend (SessionSummary) -> Unit = {},
 ): SessionSummary {
@@ -1576,7 +1584,7 @@ internal suspend fun createNewSessionOnce(
                     controller.uploadAll(
                         items = missing,
                         upload = { bytes, mimeType, name, thumb ->
-                            check(stillSelected()) { YuyuStrings.t("Choose an agent first.") }
+                            submitStop()?.let { error(it.message()) }
                             host.client.addAttachment(bytes = bytes, mimeType = mimeType, name = name, thumb = thumb)
                         },
                         rollback = { attId -> host.client.removeAttachment(attId) },
@@ -1601,7 +1609,7 @@ internal suspend fun createNewSessionOnce(
             pickedWorktreeBase = pickedWorktreeBase,
         )
         return withContext(NonCancellable) {
-            check(stillSelected()) { YuyuStrings.t("Choose an agent first.") }
+            submitStop()?.let { error(it.message()) }
             sentForCreate = sent
             createAttempted = true
             onCreateAttempt()
