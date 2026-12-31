@@ -189,11 +189,14 @@ export class ViewerAccess {
       if (!activeController) this.action.state = 'ready'
       else if (activeController.callerKind !== 'agent') this.finishAction()
     }
-    if (this.display && this.display.requested !== activeController?.viewerId)
-      this.display.requested = undefined
     this.granted = mode
     this.waiting?.finish(true)
     const patch: Partial<Snapshot> = { mode, activeController }
+    const from = this.display?.requested
+    if (this.display) this.display.requested = undefined
+    // A refusal can name a viewer we mistook for a sibling. Offer ordinary takeover.
+    if (from && activeController?.viewerId === from && mode === 'view')
+      patch.displayPeers = snapshot.displayPeers?.filter((id) => id !== from)
     if (mode === 'control') {
       if (this.intent !== 'pane-watch') {
         if (this.action?.state === 'sent') this.action.state = 'granted'

@@ -9283,6 +9283,10 @@ describe('controller-state change notifications across transports', () => {
     move(c)
     await settle()
     expect(a.modeChanges()).toHaveLength(0)
+    expect(c.modeChanges().at(-1)).toMatchObject({
+      mode: 'view',
+      activeController: { viewerId: 'rd_a' },
+    })
     c.sendControl({ type: 'session.takeOver' })
     move()
     await settle()

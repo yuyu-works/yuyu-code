@@ -2849,10 +2849,14 @@ export class RemoteDesktopHostService {
       return this.promoteToController(viewer)
     }
 
-    return {
-      mode: viewer.mode,
-      activeController: this.activeControllerInfo(),
-    }
+    const result = { mode: viewer.mode, activeController: this.activeControllerInfo() }
+    if (from)
+      this.emitToViewer(viewer, {
+        type: 'remoteDesktop.modeChanged',
+        viewerId: viewer.viewerId,
+        ...result,
+      })
+    return result
   }
 
   private invalidateCachedConfig(viewer: ViewerRecord): void {

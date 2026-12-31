@@ -1565,7 +1565,7 @@ const twoDisplays = ['Built-in Display', 'Studio Display'].map((name, index) => 
 
 const sharedControl = ['session.controlFrom']
 
-it.each(['clicks', 'old host', 'small', 'paused'])(
+it.each(['clicks', 'old host', 'declined', 'small', 'paused'])(
   'follows clicks between two real viewers: %s',
   async (kind) => {
     windowBridge(true)
@@ -1678,9 +1678,11 @@ it.each(['clicks', 'old host', 'small', 'paused'])(
       )
       click(second)
       expect(t.modes()).toEqual([])
-      if (kind === 'old host') {
+      if (kind === 'declined') changed('view', myself)
+      if (kind === 'old host' || kind === 'declined') {
         expect(view.getByRole('button', { name: 'Take over' })).toBeTruthy()
-        expect(modes()).toEqual([])
+        click(second)
+        expect(modes()).toEqual(kind === 'old host' ? [] : [request('v')])
         return
       }
       noWarning()
