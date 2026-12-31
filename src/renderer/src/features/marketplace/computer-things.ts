@@ -23,10 +23,9 @@ import {
   type InstalledYuyuPlugin,
   type PluginSource,
 } from '@shared/plugins'
-import { LEGACY_OFFICIAL } from '@shared/workflow'
+import { LEGACY_OFFICIAL, type WireWorkflowEntry } from '@shared/workflow'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
-import { workflowRemoval, type WorkflowRemoval } from '@renderer/lib/workflow-removal'
 import { LOCAL_SCOPE } from '@renderer/stores/host-scope'
 import { openMarketplace } from '@renderer/stores/view'
 import { useWorkflowsStore, workflowsKey } from '@renderer/stores/workflows'
@@ -55,7 +54,7 @@ export type ThingSource =
       listingId: string | null
       entryId: string
       removable: boolean
-      removal: WorkflowRemoval
+      workflowSource: WireWorkflowEntry['source']
     }
   | { kind: 'plugin'; plugin: InstalledYuyuPlugin; source: PluginSource }
   | { kind: 'native'; id: NativePluginId }
@@ -299,7 +298,7 @@ function readHost(
         kind: 'workflow',
         listingId: origin?.listingId ?? null,
         entryId: entry.id,
-        removal: workflowRemoval(entry),
+        workflowSource: entry.source,
         removable: entry.source !== LEGACY_OFFICIAL && entry.origin?.kind !== 'plugin',
       },
       page: origin
