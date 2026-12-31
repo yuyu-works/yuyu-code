@@ -1003,12 +1003,12 @@ class RemoteDesktopBinarySession internal constructor(
         get() = synchronized(lock) { if (_closed || deciding || !imagesAllowed) null else clip }
 
     private fun openClipLocked() {
-        if (_closed || deciding || clip != null || !imagesAllowed ||
-            controlStream?.isClosed != false || videoStream?.isClosed != false
-        ) return
+        if (_closed || deciding || clip != null || !imagesAllowed) return
+        val control = controlStream?.takeUnless { it.isClosed || it.isRemoteEnded } ?: return
+        val video = videoStream?.takeUnless { it.isClosed } ?: return
         val path = lane ?: return
         val queue = outbound ?: return
-        clip = RemoteDesktopClipPath(rdBinaryScope, path, viewerId) { marker ->
+        clip = RemoteDesktopClipPath(rdBinaryScope, path, viewerId, control, video) { marker ->
             synchronized(lock) {
                 !_closed && !deciding && imagesAllowed && outbound === queue && queue.trySend(marker).isSuccess
             }
@@ -1420,7 +1420,7 @@ class RemoteDesktopBinarySession internal constructor(
                         }
                     }
                 }
-                MuxStreamEvent.End -> continue
+                MuxStreamEvent.End -> clip?.retire()
                 is MuxStreamEvent.Closed -> {
                     val live = synchronized(lock) {
                         if (_closed || controlStream !== stream) return

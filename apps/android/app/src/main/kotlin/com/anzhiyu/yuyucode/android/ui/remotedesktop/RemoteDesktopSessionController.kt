@@ -39,6 +39,7 @@ import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopAckCoalescer
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryConstants
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopAudioPath
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopClipPath
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopSound
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryOpenParams
@@ -87,6 +88,7 @@ internal interface RemoteDesktopBinarySessionHandle {
     val events: ReceiveChannel<RemoteDesktopBinaryInbound>
     val isClosed: Boolean
     val audioPath: RemoteDesktopAudioPath?
+    val clipPath: RemoteDesktopClipPath?
     val canSwitchNode: Boolean get() = !isClosed
     fun send(message: RemoteDesktopViewerToHostControl)
     fun close()
@@ -105,6 +107,7 @@ private class RealRemoteDesktopBinarySessionHandle(
     override val events: ReceiveChannel<RemoteDesktopBinaryInbound> get() = delegate.events
     override val isClosed: Boolean get() = delegate.isClosed
     override val audioPath get() = delegate.audioPath
+    override val clipPath get() = delegate.clipPath
     override val canSwitchNode: Boolean get() = delegate.canSwitchNode
     override fun send(message: RemoteDesktopViewerToHostControl) = delegate.send(message)
     override fun close() = delegate.close()
@@ -223,10 +226,17 @@ internal class RemoteDesktopSessionController(
             phone = phone,
             send = { binarySession?.send(RemoteDesktopViewerToHostControl.Clipboard(it)) },
             input = ::sendInput,
+            scope = scope,
+            active = ::canShareClipboard,
+            progress = { percent -> _uiState.update { it.copy(imageProgress = percent) } },
             say = { notice ->
                 onToast(
                     when (notice) {
                         RemoteDesktopClipboardShare.Notice.TOO_LONG -> longClipboardText()
+                        RemoteDesktopClipboardShare.Notice.IMAGE_STORED ->
+                            YuyuStrings.t("The image is on the other computer’s clipboard.")
+                        RemoteDesktopClipboardShare.Notice.IMAGE_LARGE ->
+                            YuyuStrings.t("This image is too large to transfer.")
                         RemoteDesktopClipboardShare.Notice.NOT_TAKEN ->
                             YuyuStrings.t("The text you copied there is too long for this phone’s clipboard.")
                     },
@@ -418,6 +428,7 @@ internal class RemoteDesktopSessionController(
     fun setLifecyclePaused(paused: Boolean) {
         if (stopped || pausedByLifecycle == paused) return
         pausedByLifecycle = paused
+        if (paused) clipboard?.interrupt()
         sound?.setActive(!paused)
         if (paused) {
             nodePrompt?.job?.cancel()
@@ -550,10 +561,19 @@ internal class RemoteDesktopSessionController(
     }
 
     /** The user pasted. Gives false when the computer is to paste what its own clipboard holds. */
-    fun pasteFromPhone(): Boolean {
+    fun pasteFromPhone(): Boolean = clipboard?.paste() == true
+
+    fun pasteShortcut(key: RemoteKey, mac: Boolean): Boolean =
+        key == shortcutKey(RemoteDesktopShortcut.PASTE, mac) && pasteFromPhone()
+
+    fun cancelImage() { clipboard?.cancelImage() }
+
+    private fun canShareClipboard(): Boolean {
         val state = _uiState.value
-        if (stopped || !state.sharesClipboard || !state.canControl) return false
-        return clipboard?.paste() == true
+        val session = binarySession ?: return false
+        return !stopped && !pausedByLifecycle && !session.isClosed && state.viewerId == session.viewerId &&
+            state.sharesClipboard && state.canControl && !state.hostWait.locked &&
+            (state.activeController == null || state.activeController.viewerId == state.viewerId)
     }
 
     private fun longClipboardText(): String =
@@ -594,6 +614,7 @@ internal class RemoteDesktopSessionController(
         displays: List<RemoteDesktopDisplay> = _uiState.value.displays,
         immediate: Boolean = false,
     ) {
+        clipboard?.interrupt()
         releaseHeldInputs()
         displayGeneration++
         lastVideoSeq = null
@@ -933,6 +954,7 @@ internal class RemoteDesktopSessionController(
                             }
                             RemoteDesktopBinaryInbound.Phase.LIVE -> {
                                 sound?.attach(session.audioPath)
+                                clipboard?.attach(session.clipPath)
                                 val liveRoute = event.routeKind ?: _uiState.value.routeKind
                                 trace?.route(liveRoute)
                                 lastRoute = liveRoute
@@ -1007,6 +1029,7 @@ internal class RemoteDesktopSessionController(
 
                     RemoteDesktopBinaryInbound.Asking -> {
                         sound?.attach(null)
+                        clipboard?.reset()
                         releaseHeldInputs()
                         decoder.reset()
                         pausePrivacy()
@@ -1053,6 +1076,7 @@ internal class RemoteDesktopSessionController(
                 agentOperator = status.agentOperator,
             )
         }
+        if (!canShareClipboard()) clipboard?.interrupt()
     }
 
     private fun handleBinaryControl(message: RemoteDesktopHostToViewerControl, gen: Int) {
@@ -1085,6 +1109,8 @@ internal class RemoteDesktopSessionController(
                         sharesClipboard = message.clipboard,
                     )
                 }
+                clipboard?.attach(binarySession?.clipPath)
+                if (!canShareClipboard()) clipboard?.interrupt()
             }
 
             is RemoteDesktopHostToViewerControl.DisplaysChanged -> {
@@ -1113,6 +1139,7 @@ internal class RemoteDesktopSessionController(
                         takingOver = false,
                     )
                 }
+                if (!canShareClipboard()) clipboard?.interrupt()
             }
 
             is RemoteDesktopHostToViewerControl.PrivacyChanged -> {
@@ -1147,7 +1174,7 @@ internal class RemoteDesktopSessionController(
             is RemoteDesktopHostToViewerControl.Clipboard -> clipboard?.receive(message.part)
 
             is RemoteDesktopHostToViewerControl.ClipboardLong -> onToast(longClipboardText())
-            is RemoteDesktopHostToViewerControl.ClipboardImage -> Unit
+            is RemoteDesktopHostToViewerControl.ClipboardImage -> clipboard?.imageStatus(message)
 
             is RemoteDesktopHostToViewerControl.Unknown -> Unit
         }
@@ -1656,6 +1683,7 @@ internal class RemoteDesktopSessionController(
         val bin = binarySession
         if (bin != null && !bin.isClosed) {
             trackHeldInput(event)
+            clipboard?.noteInput(event)
             bin.send(RemoteDesktopViewerToHostControl.Input(event))
             return
         }
@@ -1817,6 +1845,7 @@ internal class RemoteDesktopSessionController(
     private fun releaseBinarySession(): String? {
         val session = binarySession ?: return null
         sound?.attach(null)
+        clipboard?.reset()
         session.close()
         claim.left(session.viewerToReplace)
         if (session.pendingMode == RemoteDesktopMode.VIEW) claim.granted(RemoteDesktopMode.VIEW, null, false)

@@ -27,6 +27,7 @@ import com.anzhiyu.yuyucode.kit.core.HostChannel
 import com.anzhiyu.yuyucode.kit.core.HostEvent
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopAudioPath
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopClipPath
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryOpenParams
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopHostToViewerControl
@@ -505,6 +506,7 @@ class RemoteDesktopSessionControllerWatchdogTest {
         override val routeKind: RemoteDesktopRouteKind?,
     ) : RemoteDesktopBinarySessionHandle {
         override val audioPath: RemoteDesktopAudioPath? = null
+        override val clipPath: RemoteDesktopClipPath? = null
         private val channel = Channel<RemoteDesktopBinaryInbound>(Channel.UNLIMITED)
         private var closedFlag = false
         val sent = mutableListOf<RemoteDesktopViewerToHostControl>()

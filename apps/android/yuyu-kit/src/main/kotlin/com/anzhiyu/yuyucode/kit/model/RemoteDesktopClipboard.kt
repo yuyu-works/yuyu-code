@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.kit.model
 
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -75,20 +76,26 @@ private fun piecesOf(text: String, size: Int): List<String> = buildList {
 
 /** This phone's clipboard. */
 interface RemoteDesktopPhoneClipboard {
-    /** Changes with every new thing copied; null without a text. Looking at it does not read the text. */
+    /** Changes with every new thing copied; null without text or an image. No access to the content. */
     val stamp: Long?
+
+    /** A text-only host should not cause a system clipboard read for an image. */
+    fun pasteStamp(images: Boolean): Long? = stamp
 
     fun read(): Held?
 
     /** False when it does not take the text. */
     fun write(text: String): Boolean
 
-    /** [sensitive] is a text the app that copied it does not want to be kept anywhere. */
-    data class Held(val text: String, val sensitive: Boolean)
+    /** Check [current] immediately before publishing. Return the stamp from that write, before cleanup. */
+    suspend fun writeImage(image: ClipImage, bytes: ByteArray, current: () -> Boolean): Long? = null
+
+    /** The image is opened only for a user paste, after checking text, sensitivity and the viewer. */
+    data class Held(val text: String, val sensitive: Boolean, val image: (suspend () -> ByteArray?)? = null)
 }
 
 /**
- * Shares the clipboard's text with the computer this phone controls. The phone's is read only when
+ * Shares the clipboard with the computer this phone controls. The phone's is read only when
  * the user pastes, since the system tells them about it each time.
  */
 class RemoteDesktopClipboardShare(
@@ -96,8 +103,28 @@ class RemoteDesktopClipboardShare(
     private val send: (RemoteDesktopClipboardPart) -> Unit,
     private val input: (RemoteDesktopInputEvent) -> Unit,
     private val say: (Notice) -> Unit,
+    scope: CoroutineScope? = null,
+    private val active: () -> Boolean = { true },
+    progress: (Int?) -> Unit = {},
 ) {
-    enum class Notice { TOO_LONG, NOT_TAKEN }
+    enum class Notice { TOO_LONG, NOT_TAKEN, IMAGE_LARGE, IMAGE_STORED }
+
+    private val images = scope?.let {
+        RemoteDesktopClipTransfer(it, phone, { !screenLocked && active() }, say, progress) { stamp ->
+            clearComing()
+            both = stamp
+        }
+    }
+
+    fun attach(path: RemoteDesktopClipPath?) { images?.attach(path) }
+    fun imageStatus(message: RemoteDesktopHostToViewerControl.ClipboardImage) { images?.status(message) }
+    fun noteInput(event: RemoteDesktopInputEvent) { images?.noteInput(event) }
+    fun cancelImage() { images?.cancel() }
+
+    fun interrupt() {
+        cancelImage()
+        clearComing()
+    }
 
     private var nextId = 0L
     private var screenLocked = false
@@ -122,6 +149,7 @@ class RemoteDesktopClipboardShare(
 
     /** A new connection, whose computer may hold something else by now. */
     fun reset() {
+        attach(null)
         screenLocked = false
         forgetCopies()
     }
@@ -139,14 +167,21 @@ class RemoteDesktopClipboardShare(
 
     private fun forgetCopies() {
         both = null
-        clearComing()
+        interrupt()
     }
 
     /** The user pasted. Gives false when the computer is to paste what it has itself. */
     fun paste(): Boolean {
-        val stamp = phone.stamp
+        if (!active()) return false
+        val stamp = phone.pasteStamp(images?.available == true && !screenLocked)
         if (stamp == null || stamp == both) return false
-        val held = phone.read()?.takeIf { it.text.isNotEmpty() } ?: return false
+        if (images?.pending(stamp) == true) return true
+        val held = phone.read() ?: return false
+        if (held.text.isEmpty()) {
+            if (held.sensitive || screenLocked) return false
+            return images?.paste(stamp, held.image ?: return false) == true
+        }
+        cancelImage()
         if (held.text.length > REMOTE_DESKTOP_CLIPBOARD_CHARS) {
             say(Notice.TOO_LONG)
         } else if (screenLocked || held.sensitive) {
@@ -160,11 +195,12 @@ class RemoteDesktopClipboardShare(
 
     /** A part came of what was copied there. They come in order, and a new text ends one that is not complete. */
     fun receive(part: RemoteDesktopClipboardPart) {
-        if (screenLocked) return
+        if (screenLocked || !active()) return
         if (part.part == 0) {
             clearComing()
             if (part.parts !in 1..REMOTE_DESKTOP_CLIPBOARD_MAX_PARTS) return
             if (part.text.isEmpty() || part.text.length > PART_CHARS) return
+            cancelImage()
             comingId = part.id
             comingParts = part.parts
         }

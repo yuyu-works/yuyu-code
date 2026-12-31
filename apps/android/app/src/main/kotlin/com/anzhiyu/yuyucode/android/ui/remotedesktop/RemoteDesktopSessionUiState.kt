@@ -86,6 +86,7 @@ internal data class RemoteDesktopSessionUiState(
     val capabilities: List<String> = emptyList(),
     val privacy: RemoteDesktopPrivacy = RemoteDesktopPrivacy(),
     val sharesClipboard: Boolean = false,
+    val imageProgress: Int? = null,
 ) {
     sealed interface Phase {
         data object Connecting : Phase

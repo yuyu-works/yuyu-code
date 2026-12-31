@@ -17,6 +17,8 @@ class RemoteDesktopClipPath internal constructor(
     scope: CoroutineScope,
     private val lane: ClientDataLane,
     val viewerId: String,
+    private val control: MuxStream,
+    private val video: MuxStream,
     private val aim: (RemoteDesktopViewerToHostControl.ClipboardTarget) -> Boolean,
 ) {
     private class Write(val bytes: ByteArray, val done: CompletableDeferred<Unit>?)
@@ -24,9 +26,12 @@ class RemoteDesktopClipPath internal constructor(
     private val received = Channel<ClipFrame>(2)
     internal val frames: ReceiveChannel<ClipFrame> get() = received
     internal val pace = ClipPace()
+    internal val ready = CompletableDeferred<Boolean>()
     @Volatile private var stream: MuxStream? = null
     @Volatile private var retired = false
-    internal val connected: Boolean get() = !retired && !lane.isClosed && stream?.isClosed == false
+    internal val connected: Boolean
+        get() = !retired && !lane.isClosed && !control.isClosed && !control.isRemoteEnded && !video.isClosed &&
+            stream?.let { !it.isClosed && !it.isRemoteEnded } == true
 
     private val job = scope.launch {
         try {
@@ -35,6 +40,7 @@ class RemoteDesktopClipPath internal constructor(
                 initWindow = CLIP_WINDOW, meta = jsonObj("viewerId" to viewerId, "v" to 1),
             )
             stream = clip
+            ready.complete(connected)
             if (!retired) run(clip)
         } catch (_: Exception) {
             // Unsupported, declined, interrupted and malformed streams all leave text available.
@@ -50,6 +56,7 @@ class RemoteDesktopClipPath internal constructor(
 
     private fun finish() {
         retired = true
+        ready.complete(false)
         received.cancel()
         writes.cancel()
         stream?.cancel()

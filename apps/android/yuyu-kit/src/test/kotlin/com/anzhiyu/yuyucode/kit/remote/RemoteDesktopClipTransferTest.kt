@@ -1,0 +1,356 @@
+package com.anzhiyu.yuyucode.kit.remote
+
+import com.anzhiyu.yuyucode.kit.core.jsonObj
+import com.anzhiyu.yuyucode.kit.model.CLIP_MAX_BYTES
+import com.anzhiyu.yuyucode.kit.model.CLIP_PART
+import com.anzhiyu.yuyucode.kit.model.CLIP_WINDOW
+import com.anzhiyu.yuyucode.kit.model.ClipDecoder
+import com.anzhiyu.yuyucode.kit.model.ClipFrame
+import com.anzhiyu.yuyucode.kit.model.ClipImage
+import com.anzhiyu.yuyucode.kit.model.ClipImageTooLarge
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryCodec
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryOpenParams
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinarySession
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopClipboardShare
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopControlDecoder
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopHostToViewerControl
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseAction
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseButton
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopPhoneClipboard
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopViewerToHostControl
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.jupiter.api.Assertions.assertArrayEquals
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotEquals
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.io.File
+import java.util.Base64
+
+class RemoteDesktopClipTransferTest {
+    private val png = Base64.getDecoder().decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    )
+    private val image = ClipImage("image/png", 1, 1)
+    private val incoming = Channel<MuxIncomingRequest>(Channel.UNLIMITED)
+    private lateinit var session: RemoteDesktopBinarySession
+    private lateinit var control: MuxStream
+    private lateinit var clip: MuxStream
+    private lateinit var share: RemoteDesktopClipboardShare
+    private lateinit var host: CoroutineScope
+    private val lanes = mutableListOf<InMemoryDataLaneHarness>()
+    private val decoder = ClipDecoder()
+    private val frames = ArrayDeque<ClipFrame>()
+    private val notices = mutableListOf<RemoteDesktopClipboardShare.Notice>()
+    private var progress: Int? = null
+    private var active = true
+    private var writes = 0
+    private var reads = 0
+    private var received: ByteArray? = null
+    private var storing: CompletableDeferred<Unit>? = null
+    private var stored = false
+    private var load: suspend () -> ByteArray? = { png }
+    private var text = ""
+    private var sensitive = false
+    private val phone = object : RemoteDesktopPhoneClipboard {
+        override var stamp = 1L
+        override fun read() = RemoteDesktopPhoneClipboard.Held(text, sensitive) { reads++; load() }
+        override fun write(text: String) = true
+        override suspend fun writeImage(image: ClipImage, bytes: ByteArray, current: () -> Boolean): Long? {
+            writes++
+            withContext(NonCancellable) { storing?.await() }
+            stored = true
+            if (!current()) return null
+            received = bytes
+            stamp++
+            return stamp
+        }
+    }
+
+    private suspend fun connect(window: Int = CLIP_WINDOW, controlWindow: Int = 262144) {
+        val connection = createInMemoryDataLaneHarness(host) { incoming.trySend(it) }
+        lanes += connection
+        session = RemoteDesktopBinarySession.attach(connection.lane, RemoteDesktopBinaryOpenParams(clipboard = true))
+        control = incoming.receive().accept(controlWindow)
+        incoming.receive().accept()
+        assertTrue(session.events.receive() is RemoteDesktopBinaryInbound.PhaseChanged)
+        control.write(RemoteDesktopBinaryCodec.encodeControlMessage(jsonObj(
+            "type" to "session.ready", "viewerId" to session.viewerId, "mode" to "control", "clipboard" to true,
+            "capabilities" to JsonArray(listOf(JsonPrimitive("clipboard.image"))),
+        )))
+        assertTrue(session.events.receive() is RemoteDesktopBinaryInbound.Control)
+        val request = incoming.receive()
+        assertEquals(jsonObj("viewerId" to session.viewerId, "v" to 1), request.meta)
+        clip = request.accept(window)
+        val path = checkNotNull(session.clipPath)
+        share.attach(path)
+        while (!path.connected) delay(1)
+    }
+
+    private fun exercise(window: Int = CLIP_WINDOW, controlWindow: Int = 262144, block: suspend () -> Unit): Unit =
+        runBlocking {
+            host = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            share = RemoteDesktopClipboardShare(
+                phone, { session.send(RemoteDesktopViewerToHostControl.Clipboard(it)) },
+                { error("Unexpected typing") }, { notices.add(it) }, this, { active }, { progress = it },
+            )
+            try {
+                withTimeout(10000) {
+                    connect(window, controlWindow)
+                    block()
+                }
+            } finally {
+                share.reset()
+                if (::session.isInitialized) session.close()
+                lanes.forEach { it.close() }
+                host.cancel()
+            }
+        }
+
+    private suspend fun next(kind: Int, id: Long): ClipFrame {
+        while (frames.isEmpty()) {
+            val bytes = (clip.events.receive() as MuxStreamEvent.Data).data
+            frames.addAll(decoder.push(bytes))
+            clip.consume(bytes.size)
+        }
+        return frames.removeFirst().also {
+            assertEquals(kind, it.kind)
+            assertEquals(id, it.id)
+        }
+    }
+
+    private suspend fun controlMessage() = RemoteDesktopControlDecoder().push(
+        (control.events.receive() as MuxStreamEvent.Data).data,
+    ).single()
+
+    private suspend fun offer(id: Long, data: ByteArray = png) {
+        clip.write(ClipFrame.offer(id, image, data.size, false).encode())
+        next(ClipFrame.WANT, id)
+    }
+
+    private suspend fun receipt(id: Long?, status: String) {
+        control.write(RemoteDesktopBinaryCodec.encodeControlMessage(jsonObj(
+            "type" to "clipboard.image", "id" to id, "status" to status,
+        )))
+        val event = session.events.receive() as RemoteDesktopBinaryInbound.Control
+        share.imageStatus(event.message as RemoteDesktopHostToViewerControl.ClipboardImage)
+    }
+
+    @Test
+    fun targetBeforeOfferDoublePasteAndMatchingReceipt() = exercise(controlWindow = 8) {
+        assertTrue(share.paste())
+        assertTrue(share.paste())
+        val decoder = RemoteDesktopControlDecoder()
+        val first = (control.events.receive() as MuxStreamEvent.Data).data
+        assertTrue(decoder.push(first).isEmpty())
+        delay(25)
+        assertTrue(clip.events.tryReceive().isFailure)
+        control.grantCredit(4096)
+        val rest = (control.events.receive() as MuxStreamEvent.Data).data
+        assertEquals(jsonObj("type" to "clipboard.target", "id" to 1), decoder.push(rest).single())
+        val frame = next(ClipFrame.OFFER, 1)
+        assertEquals(image, frame.image())
+        assertTrue(frame.paste)
+        clip.write(ClipFrame(ClipFrame.WANT, 1).encode() + ClipFrame(ClipFrame.WANT, 1).encode())
+        assertArrayEquals(png, next(ClipFrame.CONTENT, 1).data)
+        receipt(2, "stored")
+        receipt(null, "pasted")
+        assertTrue(share.paste())
+        assertEquals(1, reads)
+        assertTrue(notices.isEmpty())
+        receipt(1, "pasted")
+        assertFalse(share.paste())
+        assertTrue(clip.events.tryReceive().isFailure)
+        assertTrue(control.events.tryReceive().isFailure)
+    }
+
+    @Test
+    fun textWinsOverAnImageAndSensitiveImagesAreNeverOpened() = exercise {
+        text = "words"
+        assertTrue(share.paste())
+        assertEquals(JsonPrimitive("words"), controlMessage()["text"])
+        text = ""
+        phone.stamp++
+        sensitive = true
+        assertFalse(share.paste())
+        assertEquals(0, reads)
+        assertTrue(clip.events.tryReceive().isFailure)
+    }
+
+    @Test
+    fun changedFocusStoresInsteadOfPastingButMovesAreHarmless() = exercise {
+        val events = listOf(
+            RemoteDesktopInputEvent.MouseButton(RemoteDesktopMouseButton.LEFT, RemoteDesktopMouseAction.CLICK),
+            RemoteDesktopInputEvent.Key("KeyA"), RemoteDesktopInputEvent.Text("input"),
+            RemoteDesktopInputEvent.MouseMove(0.5, 0.5),
+        )
+        for ((index, event) in events.withIndex()) {
+            val gate = CompletableDeferred<ByteArray>()
+            load = { gate.await() }
+            phone.stamp++
+            val id = index + 1L
+            assertTrue(share.paste())
+            share.noteInput(event)
+            session.send(RemoteDesktopViewerToHostControl.Input(event))
+            assertEquals(JsonPrimitive("input"), controlMessage()["type"])
+            gate.complete(png)
+            val frame = next(ClipFrame.OFFER, id)
+            assertEquals(JsonPrimitive("clipboard.target"), controlMessage()["type"])
+            assertEquals(event is RemoteDesktopInputEvent.MouseMove, frame.paste)
+            clip.write(ClipFrame(ClipFrame.WANT, id).encode())
+            next(ClipFrame.CONTENT, id)
+            receipt(id, if (frame.paste) "pasted" else "stored")
+        }
+        assertEquals(List(3) { RemoteDesktopClipboardShare.Notice.IMAGE_STORED }, notices)
+    }
+
+    @Test
+    fun realStreamReplacesOffersAndVerifiesBytesBeforePublishingWithoutEcho() = exercise {
+        offer(7)
+        clip.write(ClipFrame.offer(8, image, png.size, false).encode())
+        next(ClipFrame.CANCEL, 7)
+        next(ClipFrame.WANT, 8)
+        clip.write(ClipFrame(ClipFrame.CONTENT, 7, 0, png).encode())
+        clip.write(ClipFrame(ClipFrame.CONTENT, 8, 0, png.copyOf().also { it[19] = 2 }).encode())
+        next(ClipFrame.CANCEL, 8)
+        assertEquals(0, writes)
+        offer(9)
+        clip.write(ClipFrame(ClipFrame.CONTENT, 9, 0, png).encode())
+        while (received == null) delay(1)
+        assertArrayEquals(png, received)
+        assertFalse(share.paste())
+        assertEquals(0, reads)
+        assertTrue(notices.isEmpty())
+    }
+
+    @Test
+    fun sharedCancellationVectorsOverMux() = exercise {
+        val file = File("../../../src/shared/remote/rd-clip-vectors.json")
+        for (row in Json.parseToJsonElement(file.readText()).jsonArray.map { it.jsonObject }) {
+            val offers = row["offers"]?.jsonArray ?: continue
+            val cancelled = row.getValue("cancelled").jsonArray.map { it.jsonPrimitive.content.toLong() }
+            val observed = mutableListOf<Long>()
+            for ((index, item) in offers.withIndex()) {
+                val id = item.jsonPrimitive.content.toLong()
+                clip.write(ClipFrame.offer(id, image, png.size, false).encode())
+                if (index > 0) observed += next(ClipFrame.CANCEL, cancelled[index - 1]).id
+                next(ClipFrame.WANT, id)
+            }
+            for (chunk in row.getValue("chunks").jsonArray) {
+                clip.write(checkNotNull(HexCodec.decodeOrNull(chunk.jsonPrimitive.content)))
+            }
+            for (id in cancelled.drop(observed.size)) observed += next(ClipFrame.CANCEL, id).id
+            assertEquals(cancelled, observed)
+            assertEquals(0, writes)
+        }
+    }
+
+    @Test
+    fun halfSecondProgressCancellationMidFrameAndRetry() = exercise(window = 256) {
+        load = { png.copyOf(CLIP_PART * 2) }
+        assertTrue(share.paste())
+        next(ClipFrame.OFFER, 1)
+        assertNull(progress)
+        clip.write(ClipFrame(ClipFrame.WANT, 1).encode())
+        while (progress == null) delay(5)
+        assertEquals(0, progress)
+        share.cancelImage()
+        assertNull(progress)
+        assertEquals(CLIP_PART, next(ClipFrame.CONTENT, 1).data.size)
+        next(ClipFrame.CANCEL, 1)
+        assertTrue(share.paste())
+        next(ClipFrame.OFFER, 2)
+        clip.write(ClipFrame(ClipFrame.WANT, 2).encode())
+        repeat(2) { assertEquals(CLIP_PART, next(ClipFrame.CONTENT, 2).data.size) }
+        receipt(2, "pasted")
+        assertFalse(share.paste())
+    }
+
+    @Test
+    fun oversizeUnavailableAndHostLimitKeepTheNextPasteAvailable() = exercise {
+        load = { throw ClipImageTooLarge() }
+        assertTrue(share.paste())
+        while (notices.isEmpty()) delay(1)
+        load = { throw SecurityException() }
+        assertTrue(share.paste())
+        while (reads < 2) delay(1)
+        assertTrue(control.events.tryReceive().isFailure)
+        load = { png }
+        assertTrue(share.paste())
+        val frame = next(ClipFrame.OFFER, 3)
+        receipt(frame.id, "large")
+        assertEquals(List(2) { RemoteDesktopClipboardShare.Notice.IMAGE_LARGE }, notices)
+        clip.write(ClipFrame.offer(12, image, CLIP_MAX_BYTES + 1, false).encode())
+        next(ClipFrame.CANCEL, 12)
+        assertEquals(0, writes)
+    }
+
+    @Test
+    fun lockedInactiveAndInterruptedTransfersDoNotResume() = exercise {
+        for (locked in listOf(true, false)) {
+            assertTrue(share.paste())
+            val id = if (locked) 1L else 2L
+            next(ClipFrame.OFFER, id)
+            if (locked) share.notice("screen_locked") else {
+                active = false
+                share.interrupt()
+            }
+            next(ClipFrame.CANCEL, id)
+            assertFalse(share.paste())
+            clip.write(ClipFrame.offer(8, image, png.size, false).encode())
+            next(ClipFrame.CANCEL, 8)
+            active = true
+            share.notice("screen_unlocked")
+            clip.write(ClipFrame(ClipFrame.CONTENT, 8, 0, png).encode())
+            receipt(id, "stored")
+        }
+        assertEquals(0, writes)
+        assertTrue(notices.isEmpty())
+    }
+
+    @Test
+    fun reconnectAndRouteSwitchCannotCommitAnOldWrite() = exercise {
+        repeat(2) { index ->
+            val gate = CompletableDeferred<Unit>()
+            storing = gate
+            stored = false
+            val old = session.viewerId
+            offer(4)
+            clip.write(ClipFrame(ClipFrame.CONTENT, 4, 0, png).encode())
+            while (writes <= index) delay(1)
+            val previous = session
+            if (index == 0) previous.close()
+            share.reset()
+            connect()
+            assertNotEquals(old, session.viewerId)
+            gate.complete(Unit)
+            while (!stored) delay(1)
+            assertNull(received)
+            previous.close()
+        }
+        offer(5)
+        clip.write(ClipFrame(ClipFrame.CONTENT, 5, 0, png).encode())
+        while (received == null) delay(1)
+        assertEquals(3, writes)
+    }
+}

@@ -383,7 +383,11 @@ fun RemoteDesktopScreen(
                 // Text dictated for the computer is still being edited here.
                 if (!canControl || voiceShown) return@onPreviewKeyEvent false
                 val key = externalKey(event.nativeKeyEvent, isMacHost) ?: return@onPreviewKeyEvent false
-                if (event.type == KeyEventType.KeyDown) sendKey(key)
+                if (event.type == KeyEventType.KeyDown) {
+                    val paste = key == shortcutKey(RemoteDesktopShortcut.PASTE, isMacHost)
+                    if (paste && event.nativeKeyEvent.repeatCount > 0) return@onPreviewKeyEvent true
+                    if (!controller.pasteShortcut(key, isMacHost)) sendKey(key)
+                }
                 true
             }
             .focusRequester(screenFocus)
@@ -602,6 +606,7 @@ fun RemoteDesktopScreen(
                     },
                 ),
                 onDismissNotice = { controller.dismissNotice() },
+                onCancelImage = controller::cancelImage,
                 modifier = Modifier
                     .align(AbsoluteAlignment.TopLeft)
                     .absoluteOffset(x = banners.left.dp)
@@ -1015,6 +1020,7 @@ private fun Banners(
     hintsShown: Boolean,
     hints: List<String>,
     onDismissNotice: () -> Unit,
+    onCancelImage: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -1024,6 +1030,19 @@ private fun Banners(
         verticalArrangement = Arrangement.spacedBy(8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        session.imageProgress?.let { percent ->
+            Text(
+                text = YuyuStrings.tf("Transferring image · %lld%%", percent),
+                style = YuyuType.buttonSmall,
+                color = HudInk,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(HudGlassBg)
+                    .border(0.75.dp, SkyBannerBorder, RoundedCornerShape(12.dp))
+                    .clickable(role = Role.Button, onClickLabel = YuyuStrings.t("Cancel"), onClick = onCancelImage)
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+            )
+        }
         for (hint in hints) {
             key(hint) {
                 var shown by remember { mutableStateOf(true) }
