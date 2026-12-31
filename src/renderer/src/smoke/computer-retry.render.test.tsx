@@ -16,6 +16,7 @@ import {
   disconnectRemoteDesktopSession,
   reconnectRemoteDesktopSession,
   resetRemoteDesktopSessionsForTest,
+  setRemoteDesktopLastFrame,
   useRemoteDesktopSessionsStore,
 } from '@renderer/stores/remote-desktop-sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
@@ -116,9 +117,10 @@ function mountPane(
   })
   vi.stubGlobal('createImageBitmap', async () => ({ width: 300, height: 150, close() {} }))
   const drawImage = vi.fn()
+  const clearRect = vi.fn()
   const getContext = vi
     .spyOn(HTMLCanvasElement.prototype, 'getContext')
-    .mockReturnValue({ drawImage } as never)
+    .mockReturnValue({ drawImage, clearRect } as never)
   vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/jpeg;base64,AA==')
   const view = render(initial)
   const screen = { viewerId: 'v', displays: [], activeDisplayIndex: 0, width: 300, height: 150 }
@@ -169,7 +171,7 @@ function mountPane(
       </TooltipProvider>,
     )
   const canvas = () => view.container.querySelector('canvas')!
-  const live = () =>
+  const live = (timestampUs = 1) =>
     act(async () => {
       const packet = {
         kind: 'jpeg' as const,
@@ -177,7 +179,7 @@ function mountPane(
         cursorIncluded: false,
         hardwareEncoded: false,
         seq: 1,
-        timestampUs: 1,
+        timestampUs,
         width: 300,
         height: 150,
         payload: new Uint8Array([255, 216, 255, 217]),
@@ -232,6 +234,7 @@ function mountPane(
     live,
     send,
     emit: (message: RemoteDesktopViewerInbound) => emit(message),
+    clearRect,
     drawImage,
     getContext,
   }
@@ -306,6 +309,52 @@ it('moves the Computer pointer and thumbnail to the new canvas after retry', asy
   view.unmount()
   expect(drawImage.mock.calls.at(-1)?.[0]).toBe(current)
 })
+
+it('clears the Computer canvas immediately and keeps its lock cover until a fresh draw', async () => {
+  const t = await controlledPane(true)
+  const canvas = t.canvas()
+  const cover = () => t.view.container.querySelector('.k-rd-overlay[data-locked]')
+  expect(t.drawImage).toHaveBeenCalledOnce()
+  act(() => {
+    t.emit({ type: 'control', message: { type: 'notice', code: 'screen_locked', message: '' } })
+    expect(t.clearRect).toHaveBeenCalledWith(0, 0, canvas.width, canvas.height)
+    expect(t.getContext.mock.contexts.at(-1)).toBe(canvas)
+  })
+  expect(cover()?.textContent).toContain('The other computer is locked')
+  expect(t.view.queryByText(/Connecting live view/)).toBeNull()
+  act(() =>
+    t.emit({ type: 'control', message: { type: 'notice', code: 'screen_unlocked', message: '' } }),
+  )
+  expect(cover()).not.toBeNull()
+  await t.live(1_000_000)
+  expect(t.drawImage).toHaveBeenCalledTimes(2)
+  expect(cover()).toBeNull()
+})
+
+it.each(['current', 'locked', 'unlocked', 'replaced'])(
+  'rechecks the Computer preview when its image loads (%s)',
+  async (state) => {
+    const t = await controlledPane(true)
+    t.view.rerender(<></>)
+    const preview = { onload: null as (() => void) | null, naturalWidth: 300, naturalHeight: 150 }
+    vi.stubGlobal('Image', function Image() {
+      return preview
+    })
+    t.view.rerender(pane)
+    expect(preview.onload).toBeTypeOf('function')
+    t.drawImage.mockClear()
+    act(() => {
+      const notice = (code: 'screen_locked' | 'screen_unlocked') =>
+        t.emit({ type: 'control', message: { type: 'notice', code, message: '' } })
+      if (state === 'locked' || state === 'unlocked') notice('screen_locked')
+      if (state === 'unlocked') notice('screen_unlocked')
+      if (state === 'replaced')
+        setRemoteDesktopLastFrame('host', 'Remote', 'data:image/jpeg;base64,AQ==')
+      preview.onload!()
+    })
+    expect(t.drawImage).toHaveBeenCalledTimes(state === 'current' ? 1 : 0)
+  },
+)
 
 it('keeps a grant behind the first frame on the new page canvas', async () => {
   const t = mountPane('agent')

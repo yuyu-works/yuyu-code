@@ -369,6 +369,8 @@ function RemoteScreenWatch({
     const img = new Image()
     img.onload = () => {
       if (cancelled || drawnCanvasRef.current) return
+      const current = useRemoteDesktopSessionsStore.getState().byKey[sessionKey]
+      if (current?.locked || current?.lastFrameDataUrl !== dataUrl) return
       const canvas = canvasRef.current
       if (!canvas) return
       const width = existing.resolution?.width || img.naturalWidth
@@ -395,6 +397,13 @@ function RemoteScreenWatch({
       // Retry replaces the canvas without remounting this pane.
       get canvas() {
         return canvasRef.current
+      },
+      cover() {
+        drawnCanvasRef.current = null
+        const canvas = canvasRef.current
+        if (!canvas) return
+        const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true })
+        ctx?.clearRect(0, 0, canvas.width, canvas.height)
       },
       interactive: interactiveRef.current,
       drawFrame: drawFrameToCanvas,
@@ -551,7 +560,8 @@ function RemoteScreenWatch({
 
   const phase = session?.phase ?? 'connecting'
   const showErrorState = phase === 'error' || phase === 'closed'
-  const awaitsFrame = !showErrorState && !session?.hasFirstFrame
+  const lockedDark = session?.locked === 'dark'
+  const awaitsFrame = !showErrorState && !lockedDark && !session?.hasFirstFrame
   const waitingMessage =
     phase === 'live' && !session?.locked && session?.notice?.code === 'display_waiting'
       ? trd('yuyu:remoteDesktop.displayWaiting')
@@ -631,6 +641,14 @@ function RemoteScreenWatch({
               if (interactiveRef.current) event.preventDefault()
             }}
           />
+          {lockedDark && (
+            <div className="k-rd-overlay" data-locked role="status">
+              <div className="k-rd-empty">
+                <h2>{trd('viewer.locked.title')}</h2>
+                <p>{trd('viewer.locked.summary')}</p>
+              </div>
+            </div>
+          )}
           {showStatus && (
             <p className="kp-cwin-line" role="status">
               {waitingMessage ?? trd('viewer.reconnecting')}
@@ -655,7 +673,7 @@ function RemoteScreenWatch({
               />
             )}
           </AnimatePresence>
-          {!showConnecting && control.kind === 'agent' && at && (
+          {!lockedDark && !showConnecting && control.kind === 'agent' && at && (
             <ControlPointer
               id={pointer.id}
               name={pointer.name}
