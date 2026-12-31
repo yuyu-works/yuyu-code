@@ -6,7 +6,7 @@ extension Animation {
 }
 
 /// The tail is on screen when tapped, even if List has recycled the heading above it.
-/// Each preview item occupies one list cell, including a whole family or a pile of Bot work.
+/// Count the transparent space below each Bot stack as a cell when locating the heading.
 @MainActor
 final class HomeFoldMotion {
   weak var anchor: UIView?
