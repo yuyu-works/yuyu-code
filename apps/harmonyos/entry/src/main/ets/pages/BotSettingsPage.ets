@@ -1020,6 +1020,8 @@ export struct BotSettingsPage {
     if (this.store.hostRichAgent(this.hostId, agentId)) {
       const listed = this.store.listedAgentOptions(this.hostId, agentId);
       if (!listed || botChatDefault(agentId, listed.startMode, listed.config)?.key !== target?.key) return undefined;
+    } else if (this.store.hostRichAgentsByHost?.[this.hostId] !== undefined) {
+      return undefined;
     }
     return target;
   }

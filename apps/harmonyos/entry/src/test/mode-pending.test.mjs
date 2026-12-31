@@ -2237,6 +2237,34 @@ test('Follow agent default cannot overtake a later selection of the current fixe
   assert.ok(f.follow());
 });
 
+test('Follow agent default cannot use removed options across a new login with the same ID', async () => {
+  for (const mode of ['dangerously-skip-permissions', 'default']) {
+    const f = await followFixture(mode);
+    f.lock.verified = true;
+    const press = f.follow().press;
+    f.store.receiveUpdate('h1', { removedAgentId: f.entry.agentId });
+    const afterRemoval = f.follow();
+    assert.equal(f.picker().disabled, false);
+    (afterRemoval?.press ?? press)();
+    await setImmediate();
+    f.store.receiveUpdate('h1', { richAgents: [{ ...f.login.agent, account: { id: 'B' } }] });
+    await f.store.refreshAgentOptions('h1');
+    f.dialogs[0]?.secondaryButton.action();
+    await setImmediate();
+    assert.equal(f.sent.length, 0);
+    assert.equal(afterRemoval, undefined);
+    assert.equal(f.dialogs.length, 0);
+    assert.ok(f.follow());
+  }
+});
+
+test('Follow agent default remains available on hosts without registration information', async () => {
+  const f = followSettings('default');
+  f.follow().press();
+  await setImmediate();
+  assert.deepEqual(f.sent, [{ chatLevel: null }]);
+});
+
 test('Follow agent default checks the same Bot, agent, default, lock and connection at every wait', async () => {
   for (const change of [
     f => { f.page.botId = 'other'; }, f => { f.bot.createdAt++; }, f => { f.bot.agentId = 'other'; },
