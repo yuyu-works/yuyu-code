@@ -1,7 +1,8 @@
+import { orderedGroups } from './yuyu-board'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { PlanLimit } from '@shared/agent-host'
-import { projectedAtResetDisplay, sortQuotaCards } from '@shared/plan-quota'
+import { projectedAtResetDisplay } from '@shared/plan-quota'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { ProviderMark } from '@renderer/components/providers/provider-mark'
 import { GlideList } from '@renderer/components/glide-list'
@@ -41,6 +42,7 @@ export function QuotaBarRow({
   now,
   dragging,
   inline = false,
+  label,
   onOpen,
 }: {
   card: UsageCard
@@ -49,6 +51,7 @@ export function QuotaBarRow({
   now: number
   dragging: boolean
   inline?: boolean
+  label?: string
   onOpen: ((window: WindowChoice) => void) | undefined
 }) {
   const { t } = useTranslation('usage')
@@ -153,7 +156,7 @@ export function QuotaBarRow({
         }
       >
         <span aria-hidden className="k-u-qrow__n">
-          {winName}
+          {label ?? winName}
         </span>
         <span
           aria-hidden
@@ -261,35 +264,8 @@ export function PlanWindows({
   onOpen?: (window: WindowChoice) => void
 }) {
   const { t } = useTranslation('usage')
-  const { card, groups, main, windows } = model
-  const mainWindows = new Set(main.map((item) => item.ring.limit.window))
-  const mainGroups =
-    main.length > 0 && main.length < windows.length
-      ? groups.filter(
-          (group) =>
-            group.kind !== 'overage' &&
-            group.items.some((item) => mainWindows.has(item.ring.limit.window)),
-        )
-      : []
-  const leadKey = mainGroups.length === 1 ? mainGroups[0]!.key : null
-  const ordered = sortQuotaCards(
-    groups.map((group) => ({
-      key: group.key,
-      name: '',
-      tier: null,
-      state: card.state,
-      windows: group.items,
-      group,
-    })),
-    'risk',
-    now,
-  )
-    .map(({ group }) => group)
-    .sort(
-      (a, b) =>
-        Number(a.kind === 'overage') - Number(b.kind === 'overage') ||
-        (leadKey === null ? 0 : Number(a.key !== leadKey) - Number(b.key !== leadKey)),
-    )
+  const { card } = model
+  const ordered = orderedGroups(model, now)
   return (
     <GlideList
       className="k-u-qtbl k-plan-windows"

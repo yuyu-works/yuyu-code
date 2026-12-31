@@ -136,6 +136,9 @@ import {
   type TrendUnit,
   type WindowChoice,
 } from './model'
+import { useBoard } from './yuyu-board'
+import { StatisticsPlans } from './yuyu-summary'
+import './yuyu-board.css'
 import { QuotaToolbar, QuotaView } from './plan-limits'
 import {
   quotaPool,
@@ -276,6 +279,7 @@ function Page() {
   const source = usePlanQuota(page?.used ?? NO_USED, initialView)
   const agents = page?.summary.agents ?? NO_AGENTS
   const { quota, hidden, toggleNames, name } = useUsageNames(source, agents)
+  const board = useBoard(quota)
   const account = useQuotaAccount(quota, page?.used ?? NO_USED)
   useFollowQuotaWindow(account)
   useFollowAccountPlaces(account)
@@ -428,7 +432,7 @@ function Page() {
       <>
         {awayHost !== null && <WindowHostAway hostId={awayHost.id} read={quota.cards.length > 0} />}
         <AwayContent away={away}>
-          <QuotaView quota={quota} away={away} scrollRoot={scroller} />
+          <QuotaView board={board} quota={quota} away={away} scrollRoot={scroller} />
         </AwayContent>
       </>
     )
@@ -447,6 +451,14 @@ function Page() {
         {page && <ExternalLogsBanner />}
         <AwayContent away={away}>
           {shownPage && <MissingHosts page={shownPage} />}
+          <StatisticsPlans
+            items={board.top}
+            now={quota.now}
+            onSlot={(slot) => {
+              board.showSlot(slot)
+              switchView('quota')
+            }}
+          />
           {shownPage?.unread ? null : shownPage ? (
             <Body
               page={shownPage}
@@ -562,7 +574,13 @@ function Page() {
                   <DrillFilterBar away={away} />
                 </>
               ) : (
-                <QuotaToolbar quota={quota} away={away} hidden={hidden} toggleNames={toggleNames} />
+                <QuotaToolbar
+                  board={board}
+                  quota={quota}
+                  away={away}
+                  hidden={hidden}
+                  toggleNames={toggleNames}
+                />
               )}
             </div>
           )}

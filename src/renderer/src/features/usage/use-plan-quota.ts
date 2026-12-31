@@ -309,6 +309,40 @@ function cardUsesCreditsCoverage(card: UsageCard): boolean {
   return (card.balances ?? []).some((b) => b.currency === 'credits' && b.amount > 0)
 }
 
+// Account collection recreates containers even for untouched readings. Reuse
+// their analyses until a field changes or the clock advances.
+function sameReading(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true
+  if (
+    !a ||
+    !b ||
+    typeof a !== 'object' ||
+    typeof b !== 'object' ||
+    Array.isArray(a) !== Array.isArray(b)
+  )
+    return false
+  const x = a as Record<string, unknown>,
+    y = b as Record<string, unknown>
+  const keys = Object.keys(x)
+  return (
+    keys.length === Object.keys(y).length &&
+    keys.every((k) => Object.hasOwn(y, k) && sameReading(x[k], y[k]))
+  )
+}
+
+function analysisCache(now: number) {
+  let previous = new Map<string, QuotaCardModel>()
+  return (inputs: UsageCard[]) => {
+    const next = new Map<string, QuotaCardModel>()
+    for (const input of inputs) {
+      const old = previous.get(input.key)
+      next.set(input.key, old && sameReading(old.card, input) ? old : analyzeCardModel(input, now))
+    }
+    previous = next
+    return [...next.values()]
+  }
+}
+
 export function analyzeCardModel(card: UsageCard, now: number): QuotaCardModel {
   const coveredByResourcePack = cardUsesResourcePackCoverage(card)
   const coveredByCredits = cardUsesCreditsCoverage(card)
@@ -569,10 +603,11 @@ export function usePlanQuota(
     })
   }, [rawCards, shownHostIds, externalByHost])
 
+  const analyze = useMemo(() => analysisCache(now), [now])
   const cards = useMemo(() => {
-    const analyzed: QuotaCardModel[] = rawCards.map((card) => {
+    const inputs = rawCards.map((card) => {
       const overlay = reconciled.nativeOverlays.get(card.key)
-      if (!overlay) return analyzeCardModel(card, now)
+      if (!overlay) return card
       const rings = cardRings(overlay.limits, now)
       const unmeasured = overlay.limits.filter(
         (l) => l.usedPercent === null && l.amount !== undefined,
@@ -593,10 +628,10 @@ export function usePlanQuota(
         provenance: overlay.provenance,
         mergedExternalCount: overlay.mergedExternalCount,
       }
-      return analyzeCardModel(mergedCard, now)
+      return mergedCard
     })
-    return sortQuotaCards(analyzed, sort, now, customOrder)
-  }, [rawCards, reconciled.nativeOverlays, now, sort, customOrder])
+    return sortQuotaCards(analyze(inputs), sort, now, customOrder)
+  }, [rawCards, reconciled.nativeOverlays, now, sort, customOrder, analyze])
 
   const nextReads = away
     ? EMPTY_LIMIT_WAYS

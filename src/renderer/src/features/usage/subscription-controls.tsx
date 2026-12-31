@@ -338,6 +338,8 @@ export function SubscriptionControls({
   name,
   now,
   away,
+  direct,
+  onSpend,
   onUsage,
   onSettings,
   onRecheck,
@@ -349,6 +351,8 @@ export function SubscriptionControls({
   name: string
   now: number
   away: boolean
+  direct?: boolean
+  onSpend?: () => void
   onUsage?: () => void
   onSettings: () => void
   onRecheck?: () => void
@@ -387,9 +391,9 @@ export function SubscriptionControls({
   return (
     <Popover
       open={open}
-      onOpenChange={(value) => {
+      onOpenChange={(value, details) => {
         setOpen(value)
-        setEditing(false)
+        setEditing(Boolean(value && direct && canEdit && details.trigger?.id === dateId))
       }}
     >
       {showDate ? (
@@ -509,6 +513,18 @@ export function SubscriptionControls({
                 )}
                 <hr />
               </>
+            )}
+            {onSpend && (
+              <button
+                type="button"
+                className="k-sub-item"
+                onClick={() => {
+                  setOpen(false)
+                  onSpend()
+                }}
+              >
+                {t('resets.use')}
+              </button>
             )}
             {onUsage && (
               <button
