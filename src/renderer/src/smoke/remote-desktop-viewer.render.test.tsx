@@ -340,6 +340,51 @@ it.each(['confirmFiles', 'files'] as const)('keeps confirmation keys local for %
   expect(document.activeElement).toBe(input)
 })
 
+it('returns focus before a click replaces Send with progress', () => {
+  vi.spyOn(sessions, 'ownsClipboard').mockReturnValue(true)
+  const send = vi.spyOn(sessions, 'sendRemoteDesktopKeyEvent').mockReturnValue(true)
+  const { container } = mount()
+  const input = container.querySelector('textarea')!
+  const accept = vi.fn(() => {
+    expect.soft(document.activeElement).toBe(input)
+    patch({ clipboardNotice: { kind: 'fileProgress' } })
+  })
+  input.focus()
+  patch({ clipboardNotice: { kind: 'confirmFiles', count: 1, total: 1, accept, cancel: vi.fn() } })
+  fireEvent.keyDown(input, { key: 'Tab', code: 'Tab' })
+  const submit = button('Send')
+  fireEvent.keyUp(submit, { key: 'Tab', code: 'Tab' })
+  expect(document.activeElement).toBe(submit)
+  fireEvent.mouseDown(submit)
+  fireEvent.click(submit)
+  expect(accept).toHaveBeenCalledOnce()
+  expect(document.activeElement).toBe(input)
+  fireEvent.keyDown(document.activeElement!, { key: 'a', code: 'KeyA' })
+  fireEvent.keyUp(document.activeElement!, { key: 'a', code: 'KeyA' })
+  expect(send.mock.calls.map(([, action]) => action)).toEqual(['down', 'up'])
+})
+
+it('leaves composing keys to the input method while confirming a send', () => {
+  vi.spyOn(sessions, 'ownsClipboard').mockReturnValue(true)
+  const { container } = mount()
+  const input = container.querySelector('textarea')!
+  const cancel = vi.fn()
+  input.focus()
+  patch({ clipboardNotice: { kind: 'confirmFiles', count: 1, total: 1, accept: vi.fn(), cancel } })
+  fireEvent.compositionStart(input)
+  for (const key of ['Escape', 'Tab']) {
+    const event = { key, code: key, isComposing: true }
+    expect.soft(fireEvent.keyDown(input, event)).toBe(true)
+    fireEvent.keyUp(input, event)
+  }
+  expect(document.activeElement).toBe(input)
+  expect(cancel).not.toHaveBeenCalled()
+  fireEvent.compositionEnd(input, { data: '' })
+  fireEvent.keyDown(input, { key: 'Escape', code: 'Escape' })
+  fireEvent.keyUp(input, { key: 'Escape', code: 'Escape' })
+  expect(cancel).toHaveBeenCalledOnce()
+})
+
 it('keeps shortcut capture while tabbing into a confirmation, then releases it at the toolbar', () => {
   vi.spyOn(sessions, 'ownsClipboard').mockReturnValue(true)
   vi.spyOn(document, 'hasFocus').mockReturnValue(true)
@@ -441,6 +486,7 @@ it.each(['page', 'standalone'] as const)(
     try {
       const container = await mount(surface)
       const stage = container.querySelector('.k-rd-stage')!
+      renderViewerStyles()
       const dataTransfer = { files: [new File(['x'], 'a')], types: ['Files'], dropEffect: 'none' }
       const drop = () => {
         const event = new Event('drop', { bubbles: true, cancelable: true })
@@ -458,7 +504,10 @@ it.each(['page', 'standalone'] as const)(
       lane(true, true)
       const over = () => fireEvent.dragOver(stage, { dataTransfer })
       expect(over()).toBe(false)
-      expect(screen.getByText(hint)).toBeTruthy()
+      const overlay = screen.getByText(hint)
+      expect.soft(stage.contains(overlay)).toBe(true)
+      expect.soft(getComputedStyle(overlay).position).toBe('absolute')
+      expect.soft(getComputedStyle(overlay).pointerEvents).toBe('none')
       fireEvent.dragLeave(stage)
       expect(screen.queryByText(hint)).toBeNull()
       over()
@@ -508,6 +557,89 @@ it.each(['page', 'standalone'] as const)(
   },
 )
 
+function setPaneOwner(owner: 'you' | 'agent') {
+  const computer = {
+    app: null,
+    ask: null,
+    control: owner,
+    remoteHost: { hostId: 'studio', hostName: 'Studio' },
+  }
+  useThreadsStore.setState({
+    replicas: {
+      running: { state: { session: { computer, turnStartedAt: 1 }, order: [], byId: {} } },
+    } as never,
+  })
+}
+
+it('keeps Space on the pane retry and cancel buttons local', async () => {
+  const replicas = useThreadsStore.getState().replicas
+  setPaneOwner('you')
+  vi.spyOn(sessions, 'canControlPane').mockReturnValue(true)
+  vi.spyOn(sessions, 'ownsClipboard').mockReturnValue(true)
+  const send = vi.spyOn(sessions, 'sendRemoteDesktopKeyEvent').mockReturnValue(true)
+  const { mount, close } = fileSession(async () => null)
+  try {
+    const container = await mount('pane')
+    patch({
+      mode: 'control',
+      clipboardNotice: {
+        kind: 'fileRetry',
+        failure: 'unreachable',
+        retry: vi.fn(),
+        cancel: vi.fn(),
+      },
+    })
+    const space = (target: Element) => {
+      fireEvent.keyDown(target, { key: ' ', code: 'Space' })
+      fireEvent.keyUp(target, { key: ' ', code: 'Space' })
+    }
+    for (const name of ['Try again', 'Cancel']) {
+      const action = within(container).getByRole('button', { name })
+      action.focus()
+      space(action)
+    }
+    expect(send).not.toHaveBeenCalled()
+    const input = container.querySelector('textarea')!
+    input.focus()
+    space(input)
+    space(container.querySelector('canvas')!)
+    expect(send.mock.calls.map(([, action]) => action)).toEqual(['down', 'up', 'down', 'up'])
+  } finally {
+    close()
+    useThreadsStore.setState({ replicas })
+  }
+})
+
+it.each(['page', 'standalone', 'pane'] as const)(
+  'waits for a fresh picture without claiming the computer is still locked in the %s',
+  async (surface) => {
+    const replicas = useThreadsStore.getState().replicas
+    if (surface === 'pane') setPaneOwner('agent')
+    const { mount, lock, emit, close } = fileSession(async () => null)
+    try {
+      const container = await mount(surface)
+      act(lock)
+      expect(screen.getByText('Waiting for the lock screen')).toBeTruthy()
+      act(() =>
+        emit({
+          type: 'control',
+          message: { type: 'notice', code: 'screen_unlocked', message: '' },
+        }),
+      )
+      expect(container.querySelector('[data-locked]')).toBeTruthy()
+      expect(
+        screen.queryByText(/the other computer is locked|waiting for the lock screen/i),
+      ).toBeNull()
+      expect(screen.getByText('Waiting for first video frame…')).toBeTruthy()
+      act(lock)
+      expect(screen.getByText('Waiting for the lock screen')).toBeTruthy()
+    } finally {
+      close()
+      useThreadsStore.setState({ replicas })
+    }
+  },
+)
+
 it.each([
   ['page', 'pane'],
   ['standalone', 'pane'],
@@ -519,20 +651,7 @@ it.each([
     const skip = MotionGlobalConfig.skipAnimations
     MotionGlobalConfig.skipAnimations = true
     const replicas = useThreadsStore.getState().replicas
-    const control = (owner: 'you' | 'agent') => {
-      const computer = {
-        app: null,
-        ask: null,
-        control: owner,
-        remoteHost: { hostId: 'studio', hostName: 'Studio' },
-      }
-      useThreadsStore.setState({
-        replicas: {
-          running: { state: { session: { computer, turnStartedAt: 1 }, order: [], byId: {} } },
-        } as never,
-      })
-    }
-    control('agent')
+    setPaneOwner('agent')
     vi.spyOn(hostApi, 'host').mockResolvedValue(undefined)
     const { mount, emit, offer, writeClip, close, clearRect, lock } = fileSession(async () => null)
     const wants = () =>
@@ -551,7 +670,7 @@ it.each([
         )
         offer(8)
         expect(take(container)).toBeNull()
-        act(() => control('you'))
+        act(() => setPaneOwner('you'))
         if (store.getState().byKey[key]?.mode !== 'control')
           act(() =>
             emit({
