@@ -163,7 +163,7 @@ function paired(agent, error) {
     hostSettingsByHost: {}, noProjectByHost: {},
     sessions: [], artifacts: [], newTiles: [], threads: {}, commandsByHost: {}, draftImageUnsupported: {}, allAgentsByHost: {}, agentProvidersByHost: {},
     agentOptionsByHost: {}, newSessionText: () => '', newSessionDraftHost() {}, shouldShowStarPrompt: () => false,
-    canUpload: () => false, startableWorkflows: () => [], defaultStartAgentForHost() {}, configuredStartAgentId: () => '', providersForHost: () => [],
+    canUpload: () => false, startableWorkflows: () => [], defaultStartAgentForHost() {}, newSessionStartAgent() {}, startingAgentId: () => '', configuredStartAgentId: () => '', providersForHost: () => [],
   }.report(agent);
 }
 

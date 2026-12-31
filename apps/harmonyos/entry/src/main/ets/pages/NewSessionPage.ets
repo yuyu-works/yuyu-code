@@ -594,7 +594,7 @@ export struct NewSessionPage {
   }
 
   private defaultAgentIdFor(hostId: string): string {
-    return this.store.defaultStartAgentForHost(hostId)?.id ?? '';
+    return this.store.newSessionStartAgent(hostId)?.id ?? '';
   }
 
   private syncAgentsFromStore(): void {
@@ -1063,7 +1063,7 @@ export struct NewSessionPage {
         if (wasExplicit && preserved.agentId === prevAgentId && !this.needsAccountChoice) {
           this.selectAccount(preserved.agentId);
         }
-        this.agentId = this.explicitAgent ? preserved.agentId : (this.store.configuredStartAgentId(id) || preserved.agentId);
+        this.agentId = this.explicitAgent ? preserved.agentId : (this.store.startingAgentId(id) || preserved.agentId);
         if (this.needsAccountChoice) {
           this.agentId = '';
           this.explicitAgent = false;

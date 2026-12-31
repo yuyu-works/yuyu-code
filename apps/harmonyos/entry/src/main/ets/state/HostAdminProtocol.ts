@@ -108,6 +108,12 @@ function optStr(v: unknown): string | undefined {
   return typeof v === 'string' && v.length > 0 ? v : undefined;
 }
 
+function optTrimmedStr(v: unknown): string | undefined {
+  if (typeof v !== 'string') return undefined;
+  const trimmed = v.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
 function num(v: unknown, fallback: number = 0): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
 }
@@ -289,6 +295,7 @@ export function parseHostSettings(raw: unknown): HostSettings | undefined {
       themeId: str(gen.themeId),
       defaultAgent: gen.defaultAgent === null ? '' : optStr(gen.defaultAgent),
       defaultAgentUnset: optStr(gen.defaultAgentUnset),
+      lastUsedAgent: optTrimmedStr(gen.lastUsedAgent),
       sessionSort: str(gen.sessionSort),
       showAgentInList: bool(gen.showAgentInList, true),
       lightModel: lightModel(obj(gen.lightModel)),
