@@ -46,6 +46,16 @@ private final class RemoteDesktopStubChannel: HostChannel {
     }
   }
 
+  @Test func decodeTimeNeverStandsInForRoundTripTime() {
+    let stats = RemoteDesktopSessionStats(fps: 18, decodeMs: 7)
+    #expect(RemoteDesktopMetricsLine.text(ended: false, rttMs: nil, decodeMs: stats.decodeMs, fps: nil) == nil)
+    #expect(
+      RemoteDesktopMetricsLine.text(ended: false, rttMs: nil, decodeMs: stats.decodeMs, fps: stats.fps) == "18 fps")
+    #expect(
+      RemoteDesktopMetricsLine.text(ended: false, rttMs: 0.2, decodeMs: stats.decodeMs, fps: stats.fps)
+        == "1 ms · 18 fps")
+  }
+
   @Test func saysNothingOfTheSpeedOnceTheScreenEnded() {
     func line(ended: Bool) -> String? {
       RemoteDesktopMetricsLine.text(ended: ended, rttMs: 12, decodeMs: 3, fps: 18)
@@ -55,7 +65,7 @@ private final class RemoteDesktopStubChannel: HostChannel {
     #expect(
       RemoteDesktopMetricsLine.text(
         ended: false, rttMs: nil, decodeMs: 0.2, fps: nil, connecting: "Connecting…", jpeg: true)
-        == "1 ms · Connecting… · JPEG")
+        == "Connecting… · JPEG")
     #expect(RemoteDesktopMetricsLine.text(ended: false, rttMs: nil, decodeMs: nil, fps: 0) == nil)
     // Nor that the computer is locked; only what can be why it ended stays.
     #expect(!RemoteDesktopNoticeCode.screenLocked.staysAfterEnd)

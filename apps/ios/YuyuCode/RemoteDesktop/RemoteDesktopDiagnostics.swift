@@ -162,8 +162,9 @@ struct RemoteDesktopDiagnostics: View {
     } else if let route = shortRoute(stream.routeKind) {
       parts.append(route)
     }
-    if let delay = stream.displayRttMs ?? stream.displayDecodeMs { parts.append(milliseconds(max(1, delay))) }
-    if let rate = stream.displayFps, rate > 0 { parts.append(frames(rate)) }
+    if let metrics = RemoteDesktopMetricsLine.text(ended: false, rttMs: stream.displayRttMs, fps: stream.displayFps) {
+      parts.append(metrics)
+    }
     return parts.isEmpty ? host.displayName : parts.joined(separator: " · ")
   }
 

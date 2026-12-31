@@ -785,16 +785,16 @@ public enum RemoteDesktopPointerPreference {
 /// The line under the computer's name: how fast its screen comes.
 public enum RemoteDesktopMetricsLine {
   /// Nil when there is nothing to say of the speed, as once the screen has ended. `connecting`
-  /// stands in for the frame rate until there is one.
+  /// stands in for the frame rate until there is one. Decode time belongs only in the details.
   public static func text(
-    ended: Bool, rttMs: Double?, decodeMs: Double?, fps: Double?, connecting: String? = nil, jpeg: Bool = false
+    ended: Bool, rttMs: Double?, decodeMs _: Double? = nil, fps: Double?, connecting: String? = nil, jpeg: Bool = false
   ) -> String? {
     guard !ended else { return nil }
     var parts: [String] = []
-    if let ms = rttMs ?? decodeMs {
+    if let ms = rttMs, ms.isFinite, ms >= 0 {
       parts.append(String(format: "%.0f ms", max(1, ms.rounded())))
     }
-    if let fps, fps > 0 {
+    if let fps, fps.isFinite, fps > 0 {
       parts.append(String(format: "%.0f fps", fps.rounded()))
     } else if let connecting {
       parts.append(connecting)
