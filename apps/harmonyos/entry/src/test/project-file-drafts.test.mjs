@@ -103,6 +103,7 @@ async function project(edit = true) {
   store.showToast = () => {};
   store.hostOnline = () => !f.offline;
   store.clients.get('h1').call = async ({ method, params }) => {
+    if (method === 'bots.list') return { result: { bots: [] } };
     if (method === 'files.watch' || method === 'files.unwatch') return {};
     if (method === 'files.write') {
       f.writes.push(params);
@@ -523,7 +524,7 @@ test('two prop updates never request the previous project on the next computer',
 test('drafts and browser locations follow the instance and account, including signed out', async () => {
   const f = await project();
   const store = f.store;
-  store.requireHostClient = () => { throw new Error('offline'); };
+  f.failure = new Error('offline');
   const browser = async (hostId = 'h1') => {
     const files = new HostFilesState(store, hostId, () => {});
     await files.start();
