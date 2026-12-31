@@ -251,11 +251,27 @@ export function parseProviderBalance(raw: unknown): ProviderBalance | undefined 
   // The computer gives what is left as `total`.
   const remaining = optNum(o.remaining) ?? amount ?? total;
   const error = optStr(o.error);
-  if (remaining === undefined && used === undefined && error === undefined) return undefined;
+  const unlimited = optBool(o.unlimited);
+  if (remaining === undefined && used === undefined && error === undefined && unlimited !== true &&
+    o.total !== null) return undefined;
+  let toppedUp: number | undefined;
+  let granted: number | undefined;
+  if (Array.isArray(o.parts)) {
+    for (let i = 0; i < o.parts.length; i++) {
+      const part = obj(o.parts[i]);
+      if (!part || part.currency !== o.currency) continue;
+      if (part.kind === 'topped_up') toppedUp = optNum(part.amount);
+      if (part.kind === 'granted') granted = optNum(part.amount);
+    }
+  }
   return {
     amount: remaining,
     currency: optStr(o.currency),
-    total: optNum(o.limit) ?? total,
+    total,
+    limit: optNum(o.limit),
+    unlimited,
+    toppedUp,
+    granted,
     used,
     remaining,
     updatedAt: optNum(o.updatedAt) ?? optNum(o.fetchedAt) ?? optNum(o.checkedAt),
@@ -285,6 +301,8 @@ export function parseHostModelProvider(raw: unknown): HostModelProvider | undefi
     models: parseProviderModels(o.models),
     modelsPicked: optBool(o.modelsPicked),
     followPresetUpdates: optBool(o.followPresetUpdates),
+    balanceReader: optStr(obj(o.balanceSpec)?.reader),
+    isLocal: optBool(o.isLocal),
     balance: parseProviderBalance(o.balance),
     status: parseProviderStatus(o.status),
     createdAt: optNum(o.createdAt),

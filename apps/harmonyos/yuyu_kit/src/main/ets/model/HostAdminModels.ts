@@ -1849,6 +1849,11 @@ export interface ProviderModel {
 }
 
 export interface ProviderBalance {
+  fetchedAt?: number;
+  limit?: number;
+  unlimited?: boolean;
+  toppedUp?: number;
+  granted?: number;
   amount?: number;
   currency?: string;
   total?: number;
@@ -1878,6 +1883,8 @@ export interface ProviderPreset {
 }
 
 export interface HostModelProvider {
+  balanceReader?: string;
+  isLocal?: boolean;
   id: string;
   name: string;
   presetId?: string;
