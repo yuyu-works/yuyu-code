@@ -476,8 +476,30 @@ class HostRemoteFilesTest {
     }
 
     @Test
+    fun `a longer rewrite with unchanged time fails on old and new hosts`(@TempDir tempDir: Path) = runTest {
+        for (hasId in listOf(false, true)) {
+            val root = tempDir.resolve(hasId.toString()).toFile()
+            val offsets = mutableListOf<Long>()
+            val client = HostClient(RecordingHostChannel { _, params ->
+                val offset = params.long("offset")!!
+                val bytes = (if (offsets.isEmpty()) "abcdef" else "ABCDEFG").toByteArray()
+                offsets.add(offset)
+                val length = params.int("length")!!
+                if (hasId) fileReadResponse("sent.txt", bytes, offset, length, mtimeMs = 100.0, fileId = "original")
+                else fileReadResponse("sent.txt", bytes, offset, length, mtimeMs = 100.0)
+            })
+            suspend fun download() = client.downloadFileToDir(root, "/sent.txt", chunkSize = 2, hostId = "host")
+            assertTrue(runCatching { download() }.exceptionOrNull() is RemoteFileChangedException)
+            assertEquals(listOf(0L, 2L, 0L), offsets)
+            assertFalse(root.walkTopDown().any { it.isFile })
+            assertEquals("ABCDEFG", download().first.readText())
+            assertEquals(0L, offsets[3])
+        }
+    }
+
+    @Test
     fun `a change between chunks aborts the export and retry starts at zero`(@TempDir tempDir: Path) = runTest {
-        for (mode in listOf("mtime", "replace", "rewrite", "legacyRewrite", "append", "legacyAppend", "touch")) {
+        for (mode in listOf("mtime", "replace", "rewrite", "append", "legacyAppend", "touch")) {
             val root = tempDir.resolve(mode).toFile()
             val old = "abcdef".toByteArray()
             val updated = when (mode) {
@@ -496,7 +518,7 @@ class HostRemoteFilesTest {
                     fullBytes = if (firstRead) old else updated,
                     offset = offset,
                     length = params.int("length")!!,
-                    mtimeMs = if (firstRead || mode == "legacyRewrite") 100.0 else 200.0,
+                    mtimeMs = if (firstRead) 100.0 else 200.0,
                     fileId = when {
                         mode.startsWith("legacy") -> null
                         mode == "replace" && !firstRead -> "replacement"
@@ -513,7 +535,7 @@ class HostRemoteFilesTest {
                 continue
             }
             assertTrue(runCatching { download() }.exceptionOrNull() is RemoteFileChangedException)
-            val probes = if (mode == "rewrite" || mode == "legacyRewrite") listOf(0L) else emptyList()
+            val probes = if (mode == "rewrite") listOf(0L) else emptyList()
             assertEquals(listOf(0L, 2L) + probes, offsets)
             assertFalse(root.walkTopDown().any { it.isFile })
             if (hostId == null) assertTrue(root.listFiles().orEmpty().isEmpty())
