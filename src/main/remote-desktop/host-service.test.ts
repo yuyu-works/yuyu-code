@@ -592,7 +592,7 @@ describe('what the owner did to a viewer whose line broke', () => {
     const a = await open({ mode: 'view' })
     const b = await open({ mode: 'view' })
     expect((await attach(a.viewerId)).ack).toMatchObject({ ok: false })
-    await attach(a.viewerId, 'rd/video')
+    expect((await attach(a.viewerId, 'rd/video')).ack).toEqual({ type: 'lane.ack', ok: true })
     await attach(b.viewerId, 'rd/video')
     expect((await attach(a.viewerId, 'rd/audio', 2)).ack).toMatchObject({ ok: false })
     expect(bridge.openAudio).not.toHaveBeenCalled()

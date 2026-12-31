@@ -34,7 +34,7 @@ const MAX_STREAM_ID = 0xffffffff
 const DEFAULT_OPEN_TIMEOUT_MS = 15_000
 /** 底层传输缓冲超过该字节数时等待 drain，避免写满内存缓冲区。 */
 const TRANSPORT_HIGH_WATER = BYTES_PER_FRAME * 4
-// Bound video ahead of the first packet, even when listening starts mid-frame.
+// Keep video fragments short while a listener shares an otherwise quiet connection.
 const VIDEO_WATER = 8192
 const VIDEO_FRAGMENT = streamBytesWithin(VIDEO_WATER)
 
@@ -155,8 +155,6 @@ export class TokenBucketRateLimiter implements StreamRateLimiter {
 }
 
 interface StreamWriteOptions {
-  /** Keep room for someone turning on sound while this picture is in flight. */
-  audioCapable?: boolean | undefined
   signal?: AbortSignal
   /** After waiting for credit, a producer may withdraw a write before its first byte only. */
   start?(): boolean
@@ -403,8 +401,6 @@ class MuxStreamImpl implements MuxStream {
       this.target.kind === 'plugin' && this.target.pluginId === REMOTE_DESKTOP_ID
         ? this.target.channel
         : undefined
-    const splitVideo =
-      desktop === 'rd/video' && (options?.audioCapable || this.mux.hasDesktopAudio())
     // The host writes one complete encoded packet at a time. Never skip a
     // fragment or abandon a packet after its first byte has been committed.
     const packet =
@@ -412,6 +408,8 @@ class MuxStreamImpl implements MuxStream {
       data.length > AUDIO_HEADER_BYTES &&
       data.length === AUDIO_HEADER_BYTES + (data[2]! << 8) + data[3]!
     const task = async (): Promise<void> => {
+      // A listener joining mid-write gets small fragments from the next picture.
+      let listening = desktop === 'rd/video'
       let offset = 0
       while (offset < data.length) {
         if (this._closed) {
@@ -432,18 +430,16 @@ class MuxStreamImpl implements MuxStream {
           continue
         }
 
+        listening &&= this.mux.hasDesktopAudio()
+        const splitVideo = listening && !this.mux.recentBulk
         if (splitVideo && (this.mux.transport.buffered?.() ?? 0) > VIDEO_WATER) {
           // Transport drain can resolve at 64 KiB or wait for zero. Neither
           // watermark lets the picture progress alongside continuous sound.
           await new Promise((resolve) => setTimeout(resolve, 3))
           continue
         }
-        let chunkLen = Math.min(
-          data.length - offset,
-          this._sendCredit,
-          this.mux.maxFrameBytes,
-          splitVideo ? VIDEO_FRAGMENT : Infinity,
-        )
+        let chunkLen = Math.min(data.length - offset, this._sendCredit, this.mux.maxFrameBytes)
+        if (splitVideo) chunkLen = Math.min(chunkLen, VIDEO_FRAGMENT)
         if (this.mux.rateLimiter) {
           const allowed = await this.mux.rateLimiter.acquire(chunkLen, signal, this.target)
           if (allowed) chunkLen = Math.min(chunkLen, allowed)
@@ -491,6 +487,7 @@ class MuxStreamImpl implements MuxStream {
         offset += sendLen
         await this.mux.transport.sendBytes(this.id, slice)
         if (splitVideo) this.mux.videoSent()
+        if (desktop === undefined && sendLen >= 16 * 1024) this.mux.bulkSent()
       }
     }
 
@@ -842,9 +839,18 @@ export class StreamMux {
     return this.streams.size + this.pendingOpens.size + this.incomingPending.size
   }
 
-  // Allow a few packets to pass each video fragment. On slower links
-  // exhaust that allowance, then drain below the video's watermark first.
+  // Large transfers refill the socket at 64 KiB. During a transfer, let video
+  // wait on that same drain and accept audio despite the shared backlog.
+  private lastBulkAt = -Infinity
   private audioAllowance = 0
+
+  bulkSent(): void {
+    this.lastBulkAt = performance.now()
+  }
+
+  get recentBulk(): boolean {
+    return performance.now() - this.lastBulkAt < 500
+  }
 
   hasDesktopAudio(): boolean {
     for (const { target } of this.streams.values()) {
@@ -863,6 +869,7 @@ export class StreamMux {
   }
 
   admitAudio(): boolean {
+    if (this.recentBulk) return true
     const queued = this.transport.buffered?.() ?? 0
     if (queued <= VIDEO_WATER / 2) return true
     if (!this.audioAllowance || queued > 20 * 1024) return false
