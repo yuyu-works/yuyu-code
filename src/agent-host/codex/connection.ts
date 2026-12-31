@@ -77,6 +77,7 @@ import {
 import { forkPrompt, sidePromptBlocks } from '../side-chat'
 import { readCodexAccountId } from '../vendor-usage/codex'
 import { projectRoots } from '../project-settings'
+import { raceAbort } from '../race-abort'
 import { paced, ReplayGate } from '../replay-pace'
 import {
   chatGptPlanLabel,
@@ -512,6 +513,12 @@ export class CodexConnection implements AgentConnection {
   private readonly collectors = new Map<string, (delivery: Delivery) => void>()
   /** Subagent threads, to the thread each runs under. */
   private readonly parents = new Map<string, string>()
+  /** Routing only, until thread/started reaches its place in the replay queue. */
+  private readonly announcements = new Map<
+    string,
+    { root: string; parent: string; applied: boolean }
+  >()
+  private readonly restoring = new Set<{ ids: string[]; stop: AbortController }>()
   /** Subagent threads whose parent was settled by thread metadata, `spawnAgent`, or `started`. */
   private readonly settledParents = new Set<string>()
   private readonly gate = new ReplayGate((error) =>
@@ -645,6 +652,7 @@ export class CodexConnection implements AgentConnection {
       this.turnClosers.clear()
       this.suggestions.clear()
       this.pending.clear()
+      this.announcements.clear()
       this.startup.close()
       this.windows.dispose()
     })
@@ -2035,10 +2043,15 @@ export class CodexConnection implements AgentConnection {
     options: SessionOptions = {},
   ): Promise<SessionSetup> {
     const { record, thread } = await this.resume(sessionId, cwd, options)
-    await this.gate.run(record.id, () =>
-      this.replayTree(record, Boolean(thread.preview), options.signal),
-    )
-    options.signal?.throwIfAborted()
+    try {
+      await this.gate.run(record.id, () =>
+        this.replayTree(record, Boolean(thread.preview), options.signal),
+      )
+      options.signal?.throwIfAborted()
+    } catch (error) {
+      this.cancelChildWaits(record.id)
+      throw error
+    }
     this.scheduleContextSync(record.id)
     return this.setup(record, record.customProvider ? null : record.settings.serviceTier)
   }
@@ -3013,6 +3026,7 @@ export class CodexConnection implements AgentConnection {
 
   unregister(sessionId: string, target?: SessionTarget, options?: { unload?: boolean }): void {
     if (target && this.targets.get(sessionId) !== target) return
+    this.cancelChildWaits(sessionId)
     this.targets.delete(sessionId)
     this.subscriptions.flush(sessionId)
     if (options?.unload) return
@@ -3732,22 +3746,48 @@ export class CodexConnection implements AgentConnection {
     }
   }
 
-  private onNotification(method: string, params: unknown): void {
-    const root = this.replayRoot(method, (params ?? {}) as Record<string, unknown>)
-    const handle = (): void => this.handleNotification(method, params)
-    if (root && this.gate.keep(root, handle, CONVERSATION.test(method))) return
-    handle()
+  private cancelChildWaits(id: string): void {
+    for (const [child, route] of this.announcements) {
+      if (id === route.root || id === route.parent || id === child) this.announcements.delete(child)
+    }
+    for (const wait of this.restoring) if (wait.ids.includes(id)) wait.stop.abort()
   }
 
-  /** The session whose replay a notification waits for; null for one that never waits. */
-  private replayRoot(method: string, p: Record<string, unknown>): string | null {
-    // The withdrawal of a request reaches it wherever it waits, and an account is no session's.
-    if (method === 'serverRequest/resolved' || method.startsWith('account/')) return null
-    if (method === 'thread/started') {
-      const parent = p.thread ? subagentParentId(p.thread as Thread) : null
-      return parent ? this.topOf(parent) : null
+  private onNotification(method: string, params: unknown): void {
+    const p = params as { thread?: Thread; threadId?: string }
+    const thread = method === 'thread/started' ? p?.thread : undefined
+    const parent = thread && subagentParentId(thread)
+    const id = thread ? parent : p?.threadId
+    if (
+      typeof id === 'string' &&
+      method !== 'serverRequest/resolved' &&
+      !method.startsWith('account/')
+    ) {
+      if (method === 'thread/closed') this.cancelChildWaits(id)
+      const queued = this.announcements.get(id)
+      const root = queued?.root ?? this.topOf(id)
+      const owner = this.targets.get(root)
+      const prior = thread && this.announcements.get(thread.id)
+      const start =
+        parent &&
+        (prior?.parent === parent && prior.root === root ? prior : { root, parent, applied: false })
+      if (thread && prior && prior !== start) this.cancelChildWaits(thread.id)
+      const handle = (): void => {
+        if (thread && start && !start.applied) {
+          if (this.announcements.get(thread.id) !== start) return
+          this.announcements.delete(thread.id)
+        }
+        if (this.isClosed || this.targets.get(root) !== owner || this.topOf(id) !== root) return
+        if (queued && (!queued.applied || this.parents.get(id) !== queued.parent)) return
+        this.handleNotification(method, params)
+        if (thread && start) start.applied = this.parents.get(thread.id) === parent
+      }
+      if (this.gate.keep(root, handle, CONVERSATION.test(method))) {
+        if (thread && start) this.announcements.set(thread.id, start)
+        return
+      }
     }
-    return typeof p.threadId === 'string' ? this.topOf(p.threadId) : null
+    this.handleNotification(method, params)
   }
 
   /** The thread at the top of the subagents a thread belongs to, or itself. */
@@ -4594,20 +4634,50 @@ export class CodexConnection implements AgentConnection {
   ): Promise<unknown> {
     const p = params as { threadId?: string; itemId?: string }
     const threadId = typeof p?.threadId === 'string' ? p.threadId : null
-    const replayed = threadId ? this.gate.released(this.topOf(threadId)) : null
+    if (refusal(method) === null) throw methodNotFound(method)
+    if (!threadId) return refusal(method)
+    const queued = this.announcements.get(threadId)
+    const root = queued?.root ?? this.topOf(threadId)
+    const owner = this.targets.get(root)
+    const replayed = this.gate.released(root)
     if (replayed) {
       await replayed
       signal.throwIfAborted()
+      if (this.targets.get(root) !== owner || this.topOf(threadId) !== root) return refusal(method)
+      if (queued && (!owner || !queued.applied || this.parents.get(threadId) !== queued.parent))
+        return refusal(method)
     }
-    const target = threadId ? this.targets.get(threadId) : undefined
-    if (refusal(method) === null) throw methodNotFound(method)
-    if (!target || !threadId) {
+    let target = this.targets.get(threadId)
+    const parentId = this.parents.get(threadId)
+    const parent = parentId && this.targets.get(parentId)
+    const restoring = !target && parent && parent.pendingSubagent?.(threadId)
+    if (parentId && restoring) {
+      const wait = { ids: [root, parentId, threadId], stop: new AbortController() }
+      this.restoring.add(wait)
+      const until = AbortSignal.any([signal, wait.stop.signal, AbortSignal.timeout(2500)])
+      target = await raceAbort(restoring, until).catch(() => undefined)
+      this.restoring.delete(wait)
+      if (until.aborted || this.targets.get(threadId) !== target) return refusal(method)
+    }
+    if (!target) {
       // Never approve without the user: a request for an unknown session is declined.
       this.hooks.log('warn', `Codex request ${method} for unknown session ${threadId ?? ''}`)
       return refusal(method)
     }
-    const record = this.thread(threadId)
     const original = target.context()
+    if (queued || restoring) {
+      const { session } = original.thread
+      if (
+        !parentId ||
+        !parent ||
+        this.parents.get(threadId) !== parentId ||
+        this.targets.get(parentId) !== parent ||
+        session.origin !== 'subagent' ||
+        session.parentId !== parent.context().thread.session.id
+      )
+        return refusal(method)
+    }
+    const record = this.thread(threadId)
     const ctx = approvalContext(original, p.itemId, this.openApprovals.get(threadId))
     let approval: Approval | null
     switch (method) {

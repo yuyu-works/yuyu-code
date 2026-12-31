@@ -209,6 +209,8 @@ export interface SessionTarget {
    * 确保增量更新接续既有历史位置且不重复回放旧消息。
    */
   prepareSubagent?(acpSessionId: string): Promise<void>
+  /** Only a child already being restored by this parent. Never starts a load. */
+  pendingSubagent?(acpSessionId: string): Promise<SessionTarget | undefined> | undefined
 }
 
 export function isOwnerDirectTarget(target: SessionTarget | undefined | null): boolean {

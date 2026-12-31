@@ -12129,6 +12129,249 @@ it('keeps one actionable approval per live Codex subagent request across replays
   }
 })
 
+describe('Codex subagent requests on reopen', () => {
+  const method = 'item/commandExecution/requestApproval'
+  const ask = (threadId: string, itemId = 'one') => ({
+    threadId,
+    turnId: threadId,
+    itemId,
+    command: 'echo test',
+  })
+
+  async function fixture(threads?: Partial<ThreadStore>) {
+    const server = new FakeAppServer()
+    const connection = new CodexConnection(server.transport, {
+      log,
+      traffic: log,
+      ignored: log,
+      account: log,
+    })
+    cleanups.push(() => connection.close())
+    const init = await connection.initialize('1.0.0')
+    const notices: string[] = []
+    const { sessions } = manager(
+      {},
+      {
+        threads,
+        timings: { unloadSubagentMs: 1 },
+        agents: {
+          name: () => 'Codex',
+          signedIn: log,
+          status: () => ({ capabilities: init.capabilities, limits: [] }),
+          ensureReady: async () => ({ init, connection }),
+        },
+        events: {
+          attention: (_id, kind, _title, _body, request) => {
+            if (kind === 'permission' && request) notices.push(request.id)
+          },
+        },
+      },
+    )
+    await sessions.load()
+    const { id } = await sessions.create({
+      agentId: 'codex',
+      projectPath: dir,
+      options: { mode: 'agent-full-access' },
+    })
+    const root = (await sessions.open(id)).session.acpSessionId
+    function announce(threadId: string, parentThreadId = root) {
+      server.notify('thread/started', {
+        thread: { ...threadResponse(threadId).thread, parentThreadId },
+      })
+      server.notify('turn/started', { threadId, turn: codexTurn(threadId) })
+    }
+    const child = () =>
+      sessions
+        .list()
+        .find((s) => s.parentId === id && s.origin === 'subagent' && s.status !== 'ready')
+    const unknown = async () => {
+      expect(await server.request(method, ask('unknown')).answer).toEqual({ decision: 'decline' })
+    }
+    return { sessions, id, root, server, connection, notices, announce, child, unknown }
+  }
+
+  it('asks the native child separately after a Full access upgrade', async () => {
+    const { sessions, id, root, server, notices, announce, child } = await fixture()
+    await sessions.setConfigOption(id, 'mode', 'read-only')
+    announce('worker')
+    await vi.waitFor(() => expect(child()?.status).toBe('running'))
+    await sessions.setConfigOption(id, 'mode', 'agent-full-access')
+    expect(await server.request(method, ask(root)).answer).toEqual({ decision: 'accept' })
+    const request = server.request(method, ask('worker'))
+    await vi.waitFor(() => expect(notices).toHaveLength(1))
+    expect(sessions.summary(id).permissionCount).toBe(0)
+    expect(child()?.permissionCount).toBe(1)
+    await sessions.respond(child()!.id, notices[0]!, { optionId: 'decline' })
+    expect(await request.answer).toEqual({ decision: 'decline' })
+  })
+
+  it.each(['deliver', 'repeat', 'reassigned', 'withdraw', 'close', 'thread closed', 'abort'])(
+    'orders the first request behind a queued announcement: %s',
+    async (action) => {
+      const { sessions, id, root, server, connection, notices, announce, child, unknown } =
+        await fixture()
+      const reading = Promise.withResolvers<void>()
+      const resume = Promise.withResolvers<void>()
+      const stop = new AbortController()
+      server.on('thread/items/list', async ({ threadId }) => {
+        if (threadId === root)
+          return {
+            data: [
+              {
+                turnId: 'old',
+                item: {
+                  type: 'collabAgentToolCall',
+                  id: 'earlier',
+                  tool: 'spawnAgent',
+                  status: 'completed',
+                  senderThreadId: root,
+                  receiverThreadIds: ['earlier'],
+                  prompt: 'Read',
+                  agentsStates: {},
+                },
+              },
+            ],
+            nextCursor: null,
+          }
+        reading.resolve()
+        await resume.promise
+        return { data: [], nextCursor: null }
+      })
+      const replay = connection.loadSession(root, dir, { signal: stop.signal })
+      await reading.promise
+      expect(await server.request(method, ask('worker', 'before')).answer).toEqual({
+        decision: 'decline',
+      })
+      announce('worker')
+      const req = server.request(method, ask('worker'))
+      server.sendRequest(req.id, method, ask('worker'))
+      if (action === 'repeat') announce('worker')
+      if (action === 'reassigned') announce('worker', 'other-parent')
+      if (action === 'thread closed') server.notify('thread/closed', { threadId: 'worker' })
+      if (action === 'withdraw')
+        server.notify('serverRequest/resolved', { threadId: 'worker', requestId: req.id })
+      await unknown()
+      expect(notices).toEqual([])
+      if (action === 'close') await sessions.close(id)
+      if (action === 'abort') stop.abort()
+      resume.resolve()
+      if (action === 'abort') await expect(replay).rejects.toThrow()
+      else await replay
+      if (action === 'deliver' || action === 'repeat') {
+        await vi.waitFor(() => expect(notices).toHaveLength(1))
+        expect(child()?.status).toBe('awaiting_permission')
+        expect((await sessions.requests(child()!.id)).entries).toMatchObject([
+          { permission: { requestId: notices[0] } },
+        ])
+        await sessions.respond(child()!.id, notices[0]!, { optionId: 'decline' })
+        expect(await req.answer).toEqual({ decision: 'decline' })
+        expect(child()?.status).toBe('running')
+      } else {
+        if (action === 'withdraw') await vi.waitFor(() => expect(child()?.status).toBe('running'))
+        else expect(await req.answer).toEqual({ decision: 'decline' })
+        expect(notices).toEqual([])
+      }
+    },
+  )
+
+  it.each([
+    'deliver',
+    'withdraw',
+    'close',
+    'thread closed',
+    'replace',
+    'fail',
+    'stale',
+    'attach',
+    'timeout',
+  ])('waits for a stored child to reattach: %s', async (action) => {
+    const read = Promise.withResolvers<StoredThread | null>()
+    const load = vi.fn(() => read.promise)
+    const { sessions, id, root, server, connection, notices, announce, child, unknown } =
+      await fixture({
+        load,
+        write: async () => {},
+        putOrigin: async () => {},
+      })
+    const unregister = vi.spyOn(connection, 'unregister')
+    await sessions.prompt(id, [{ type: 'text', text: 'go' }])
+    await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(1))
+    announce('worker')
+    await vi.waitFor(() => expect(child()?.status).toBe('running'))
+    const sid = child()!.id
+    server.notify('turn/completed', {
+      threadId: 'worker',
+      turn: codexTurn('worker', 'completed'),
+    })
+    await vi.waitFor(() =>
+      expect(unregister).toHaveBeenCalledWith('worker', expect.anything(), { unload: true }),
+    )
+    expect(await server.request(method, ask('worker', 'early')).answer).toEqual({
+      decision: 'decline',
+    })
+    expect(load).not.toHaveBeenCalled()
+    announce('worker')
+    await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(1))
+    const req = server.request(method, ask('worker'))
+    const replied = vi.fn()
+    void req.answer.then(replied)
+    server.sendRequest(req.id, method, ask('worker'))
+    if (action === 'withdraw')
+      server.notify('serverRequest/resolved', { threadId: 'worker', requestId: req.id })
+    await unknown()
+    expect(notices).toEqual([])
+    expect(replied).not.toHaveBeenCalled()
+    if (action === 'close') await sessions.close(id)
+    if (action === 'thread closed') server.notify('thread/closed', { threadId: 'worker' })
+    if (action === 'replace') {
+      const replacement = new CodexConnection(new FakeAppServer().transport, {
+        log,
+        traffic: log,
+        ignored: log,
+        account: log,
+      })
+      cleanups.push(() => replacement.close())
+      const host = sessions as unknown as {
+        live: Map<string, unknown>
+        attach(live: unknown, next: AgentConnection): void
+      }
+      host.attach(host.live.get(id), replacement)
+      expect(unregister).toHaveBeenCalledWith(root, expect.anything())
+    }
+    if (['timeout', 'replace', 'close', 'thread closed'].includes(action))
+      expect(await req.answer).toEqual({ decision: 'decline' })
+    if (action === 'attach')
+      vi.spyOn(connection, 'register').mockImplementationOnce(() => {
+        throw new Error('Attach failed')
+      })
+    if (action === 'fail') read.reject(new Error('Storage unavailable'))
+    else
+      read.resolve({
+        head: { agentId: 'codex', acpSessionId: action === 'stale' ? 'old' : 'worker' },
+        session: EMPTY_SESSION,
+        entries: [],
+        setAside: [],
+      })
+    if (action === 'deliver') {
+      await vi.waitFor(() => expect(notices).toHaveLength(1))
+      const later = server.request(method, ask('worker', 'two'))
+      await vi.waitFor(() => expect(sessions.summary(sid).permissionCount).toBe(2))
+      expect((await sessions.requests(sid)).entries).toMatchObject(
+        notices.map((requestId) => ({ permission: { requestId } })),
+      )
+      for (const requestId of notices)
+        await sessions.respond(sid, requestId, { optionId: 'decline' })
+      expect(await req.answer).toEqual({ decision: 'decline' })
+      expect(await later.answer).toEqual({ decision: 'decline' })
+    } else {
+      if (action !== 'withdraw') expect(await req.answer).toEqual({ decision: 'decline' })
+      if (action === 'withdraw' || action === 'timeout')
+        await vi.waitFor(() => expect(child()?.status).toBe('running'))
+      expect(notices).toEqual([])
+    }
+  })
+})
+
 describe('SessionManager mid-turn full-access upgrade (#3095)', () => {
   it('keeps child and native subagent approvals pending when a child or its parent switches to Full access', async () => {
     const server = new FakeAppServer()
