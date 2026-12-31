@@ -38,6 +38,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -1235,7 +1236,8 @@ internal fun ServerKeysSheet(
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
     val hostName by host.state.collectSliceAsState { it.name }
-    val form = remember(host, server.id) { ServerKeyForm(server, expectedTargetVersion) }
+    val form = remember(host, server, expectedTargetVersion) { ServerKeyForm(server, expectedTargetVersion) }
+    val currentForm by rememberUpdatedState(form)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1276,15 +1278,12 @@ internal fun ServerKeysSheet(
                     placeholder = inp.description ?: inp.name,
                     mono = true,
                     secret = inp.secret,
+                    enabled = !form.busy && form.review == null,
                 )
             }
             form.error?.let { MarketBanner(text = it, tone = "danger") }
             form.review?.let { review ->
-                val notice = YuyuStrings.t("The key destination changed. Check it before saving again.")
-                val instructions = if (review.checkOnComputer || review.nextVersion == null) {
-                    YuyuStrings.t("Check the destination on your computer.")
-                } else null
-                MarketBanner(text = listOfNotNull(notice, review.origin, instructions).joinToString("\n"), tone = "warn")
+                MarketBanner(text = review.message(), tone = "warn")
                 if (review.nextVersion != null) {
                     YuyuButton(
                         text = YuyuStrings.t("I've checked"),
@@ -1298,10 +1297,16 @@ internal fun ServerKeysSheet(
                 enabled = form.canSave,
                 modifier = Modifier.fillMaxWidth(),
                 onClick = {
+                    val routes = host.state.value.marketRoutes
                     scope.launch {
                         form.save(
                             send = { values, version -> host.client.setMarketKeys(server.id, values, version) },
-                            refresh = { host.client.marketplace().also(onTargetChanged) },
+                            refresh = { host.client.marketplace() },
+                            isCurrent = {
+                                currentForm === form && host.app?.hostById(host.id) === host &&
+                                    host.state.value.marketRoutes === routes
+                            },
+                            onTargetChanged = onTargetChanged,
                         )?.let(onSaved)
                     }
                 },

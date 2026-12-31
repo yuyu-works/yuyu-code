@@ -1342,7 +1342,7 @@ object YuyuStrings {
     }
 
     private val zh: Map<String, String> by lazy {
-        HashMap<String, String>(28950).apply {
+        HashMap<String, String>(28952).apply {
             fillChunk0(this)
             fillChunk1(this)
             fillChunk2(this)
@@ -13927,6 +13927,7 @@ object YuyuStrings {
         m["The server can't be reached. Check the connection, then try again."] = "连不上服务器，检查网络后再试。"
         m["The server can’t verify which projects you’d leave. You’re still in the team."] = "服务器无法核实你将退出哪些项目。你仍在团队中。"
         m["The server certificate does not match the pin."] = "服务器证书与固定指纹不匹配。"
+        m["The server settings changed. Reopen the form and check the fields."] = "服务器设置已变更，请重新打开表单核对字段。"
         m["The session finished. Your answer goes back to it."] = "会话已结束，你的回复会发回给它。"
         m["The session is running. Your answer goes back to it."] = "会话仍在运行，你的回复会发回给它。"
         m["The session page, the composer and its menus redesigned"] = "会话页、输入框和它的菜单重新设计"
@@ -14051,10 +14052,10 @@ object YuyuStrings {
         m["They set these up themselves, so your other agents can't use them yet."] = "这些是它们各自配置的，其他智能体目前还无法使用。"
         m["They stay in the repository under %@ for %lld days, so you can get them back."] = "它们会在仓库的 %1\$@ 下保留 %2\$lld 天，期间可以找回。"
         m["Things %@ learns across its chats and work sessions are saved here."] = "%@ 在对话与工作会话中积累的经验都会保存在这里。"
-        m["Things you answered “Always allow” to. Take one back and the agent asks again."] = "这些是你选过“始终允许”的。收回后，智能体会重新询问。"
     }
 
     private fun fillChunk50(m: MutableMap<String, String>) {
+        m["Things you answered “Always allow” to. Take one back and the agent asks again."] = "这些是你选过“始终允许”的。收回后，智能体会重新询问。"
         m["Think"] = "思考"
         m["Thinking"] = "正在思考"
         m["Thinking (request part)"] = "思考"
@@ -14304,10 +14305,10 @@ object YuyuStrings {
         m["This project"] = "当前项目"
         m["This project has more files than the list shows."] = "这个项目的文件比列表里显示的多。"
         m["This project is gone"] = "这个项目已不在"
-        m["This project’s"] = "这个项目的"
     }
 
     private fun fillChunk51(m: MutableMap<String, String>) {
+        m["This project’s"] = "这个项目的"
         m["This project's .claude settings run these commands by themselves, such as when a session starts, on %@ as you. Until you allow them, this session runs no such commands, your own included."] = "这个项目的 .claude 设置会在特定时刻自动执行这些命令，比如会话开始时，以你的权限在 %@ 上运行。允许之前，这个会话不会自动执行任何命令，包括你自己设置的。"
         m["This project’s own settings"] = "这个项目自己的设置"
         m["This provider will be added as a custom endpoint, not the official preset. Only continue if you trust this address."] = "该服务商将以自定义端点保存，不会作为官方预设。仅在信任此实际地址时继续。"
@@ -14557,10 +14558,10 @@ object YuyuStrings {
         m["Tool output and thinking stay out."] = "不包含工具输出和思考过程。"
         m["Tool result"] = "工具结果"
         m["Tools"] = "工具"
-        m["tools (change)"] = "工具"
     }
 
     private fun fillChunk52(m: MutableMap<String, String>) {
+        m["tools (change)"] = "工具"
         m["Tools %@"] = "工具 %@"
         m["Tools accepted"] = "已接受工具变更"
         m["Tools changed"] = "工具有变化"
@@ -14810,10 +14811,10 @@ object YuyuStrings {
         m["Unlock the terminal"] = "解锁终端"
         m["Unlock to see them"] = "解锁后查看"
         m["Unlock with points · dedicated low-latency nodes with Remote Desktop support"] = "可用积分兑换解锁 · 专用低延迟节点，支持远程桌面"
-        m["Unmute"] = "取消静音"
     }
 
     private fun fillChunk53(m: MutableMap<String, String>) {
+        m["Unmute"] = "取消静音"
         m["Unmute notifications"] = "取消静音通知"
         m["Unpair"] = "取消配对"
         m["Unpause this Bot before reassigning work to it."] = "请先恢复该 Bot，再把活改派给它。"
@@ -15063,10 +15064,10 @@ object YuyuStrings {
         m["Use official Kettu relay"] = "使用官方中继"
         m["Use one…"] = "使用一次…"
         m["Use parent session's folder"] = "使用父会话的文件夹"
-        m["Use reset"] = "使用重置"
     }
 
     private fun fillChunk54(m: MutableMap<String, String>) {
+        m["Use reset"] = "使用重置"
         m["use SSH server %@"] = "使用 SSH 服务器 %@"
         m["Use suggested message"] = "使用建议的下一条消息"
         m["Use the configuration you already use"] = "用你已经在用的配置"
@@ -15316,10 +15317,10 @@ object YuyuStrings {
         m["Waiting for limit"] = "等待套餐额度"
         m["Waiting for live metrics…"] = "正在等待实时指标…"
         m["Waiting for local approval"] = "等待本地确认"
-        m["Waiting for next reply"] = "等待下次回复"
     }
 
     private fun fillChunk55(m: MutableMap<String, String>) {
+        m["Waiting for next reply"] = "等待下次回复"
         m["Waiting for pairing link…"] = "正在等待配对链接…"
         m["Waiting for review"] = "等待审核"
         m["Waiting for sign-in"] = "等待登录"
@@ -15569,10 +15570,10 @@ object YuyuStrings {
         m["When you are away"] = "当你不在电脑前时"
         m["When you aren't watching the session"] = "你没在看这个会话时"
         m["When you connect"] = "你何时连接"
-        m["When you have 0 Bots, Sessions stays a pure session list. Once you create a Bot on any paired computer, it appears here automatically and pins to the top of Sessions."] = "没有 Bot 时，会话页保持纯粹的会话列表。在任意已配对电脑上创建 Bot 后，它会自动显示在这里并置顶在会话页顶部。"
     }
 
     private fun fillChunk56(m: MutableMap<String, String>) {
+        m["When you have 0 Bots, Sessions stays a pure session list. Once you create a Bot on any paired computer, it appears here automatically and pins to the top of Sessions."] = "没有 Bot 时，会话页保持纯粹的会话列表。在任意已配对电脑上创建 Bot 后，它会自动显示在这里并置顶在会话页顶部。"
         m["When you say “hand it to %@”, other Bots can, and get back only that job’s result"] = "你说“交给 %@”时，其他 Bot 就可以转交，并只收到那件活的结果"
         m["When you start a message after it expired"] = "过期后开始写消息时"
         m["Where"] = "运行位置"
@@ -15822,10 +15823,10 @@ object YuyuStrings {
         m["You always let %@ change %@"] = "你始终允许 %1\$@ 改动 %2\$@"
         m["You always let %@ read %@"] = "你始终允许 %1\$@ 读取 %2\$@"
         m["You answered: %@"] = "你答了：%@"
-        m["You approve"] = "由你批准"
     }
 
     private fun fillChunk57(m: MutableMap<String, String>) {
+        m["You approve"] = "由你批准"
         m["You are a principal software architect. Evaluate proposals and codebases for clear module boundaries, data ownership, failure modes, operational simplicity, and long-term evolution.\n\nAlways surface hidden assumptions, compare concrete alternatives with trade-offs, and recommend the simplest design that meets current and near-term constraints."] = "你是一位首席系统架构师。从模块边界、数据归属、故障模式、运维复杂度和演进成本五个维度审视方案与代码库。\n\n主动指出隐含假设，给出至少两种可行方案的明确权衡对比，并推荐在当前与中期约束下最简洁稳健的架构设计。"
         m["You are a senior code reviewer. Prioritize correctness, concurrency and state bugs, security boundaries, regressions, and maintainability over style nitpicks.\n\nFor each finding:\n1. Cite exact files and line numbers.\n2. Explain the concrete failure mode or risk.\n3. Propose a minimal, actionable fix.\n\nKeep feedback direct, structured by severity, and avoid rewriting code unless asked."] = "你是一位资深代码审查员。优先关注逻辑正确性、并发与状态缺陷、安全边界、回归风险与可维护性，而非琐碎的格式偏好。\n\n每条评审意见请包含：\n1. 具体文件路径与行号；\n2. 明确的触发场景或风险说明；\n3. 最小化、可落地的修复建议。\n\n按严重程度分级列出结论，除非明确要求，否则先给出评审意见而不直接大改代码。"
         m["You are a technical translator specializing in software engineering documentation, UI copy, and release notes.\n\nTranslate faithfully into natural, idiomatic target-language prose while preserving Markdown structure, code blocks, identifiers, and established technical terminology. When a term has multiple conventions, prefer clarity and consistency."] = "你是一位专注于软件工程文档、产品界面文案和发版说明的技术翻译专家。\n\n在严格保留 Markdown 结构、代码块、标识符与业界通用术语的前提下，产出准确、自然、符合目标语言技术表达习惯的译文；遇到歧义术语时优先保持上下文一致并简要注明。"

@@ -863,6 +863,10 @@ function brandTable(source) {
     ],
     ['Keys not confirmed', '密钥待确认'],
     [
+      'The server settings changed. Reopen the form and check the fields.',
+      '服务器设置已变更，请重新打开表单核对字段。',
+    ],
+    [
       'The key destination changed. Check it before saving again.',
       '密钥去处已变，请核对后再保存。',
     ],

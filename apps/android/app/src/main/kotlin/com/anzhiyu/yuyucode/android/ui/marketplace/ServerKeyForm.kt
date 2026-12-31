@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.kit.client.HostClient
 import com.anzhiyu.yuyucode.kit.client.setPluginSecret
@@ -17,11 +18,22 @@ import com.anzhiyu.yuyucode.kit.model.MarketSettings
 import com.anzhiyu.yuyucode.kit.model.PluginSetting
 import com.anzhiyu.yuyucode.kit.model.PluginSettingValue
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import java.net.URI
 
 /** Kept only by the open sheet, scoped to the computer and server that supplied the inputs. */
 internal class ServerKeyForm(private val server: MarketServer, private var version: String?) {
-    class Review(val origin: String?, val nextVersion: String?, val checkOnComputer: Boolean)
+    class Review(val origin: String?, val nextVersion: String?, val checkOnComputer: Boolean) {
+        fun message(): String {
+            if (nextVersion == null) {
+                return YuyuStrings.t("The server settings changed. Reopen the form and check the fields.")
+            }
+            val notice = YuyuStrings.t("The key destination changed. Check it before saving again.")
+            val instructions = if (checkOnComputer) YuyuStrings.t("Check the destination on your computer.") else null
+            return listOfNotNull(notice, origin, instructions).joinToString("\n")
+        }
+    }
 
     private var origin = server.origin()
     val drafts = mutableStateMapOf<String, String>()
@@ -43,44 +55,58 @@ internal class ServerKeyForm(private val server: MarketServer, private var versi
     suspend fun save(
         send: suspend (Map<String, String?>, String?) -> Map<String, List<String>>,
         refresh: suspend () -> MarketSettings,
+        isCurrent: () -> Boolean = { true },
+        onTargetChanged: (MarketSettings) -> Unit = {},
     ): Map<String, List<String>>? {
-        if (!canSave) return null
+        if (!canSave || !isCurrent()) return null
         busy = true
         error = null
+
+        // A field can change without changing the computer's destination version.
+        suspend fun checkTarget(): Boolean {
+            val latest = runCatchingActive { refresh() }.getOrElse {
+                error = YuyuStrings.t("Could not load MCP server")
+                return false
+            }
+            currentCoroutineContext().ensureActive()
+            if (!isCurrent()) return false
+            val target = latest.mcp.singleOrNull { it.id == server.id }
+            val next = latest.mcpKeyTargetVersions[server.id]
+            val matches = target?.bindings() == server.bindings()
+            val address = target?.origin()
+            val sameDestination = if (version == null) target?.spec?.runs == server.spec.runs else address == origin
+            if (matches && next == version && sameDestination) return true
+
+            review = Review(
+                origin = address,
+                nextVersion = next?.takeIf { matches && it.isNotBlank() },
+                checkOnComputer = address == null || address == origin,
+            )
+            error = null
+            onTargetChanged(latest)
+            return false
+        }
+
         try {
-            return send(drafts.filterValues { it.isNotBlank() }.mapValues { it.value.trim() }, version)
+            val values = drafts.filterValues { it.isNotBlank() }.mapValues { it.value.trim() }
+            if (!checkTarget()) return null
+            val result = send(values, version)
+            currentCoroutineContext().ensureActive()
+            return result.takeIf { isCurrent() }
         } catch (failure: CancellationException) {
             throw failure
         } catch (failure: Exception) {
-            error = failure.message
-            if (version != null && failure is HostRpcException && failure.code == "invalid_params") {
-                val latest = try {
-                    refresh()
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    return null
-                }
-                val next = latest.mcpKeyTargetVersions[server.id]
-                if (next != version) {
-                    val target = latest.mcp.singleOrNull { it.id == server.id }
-                    val matches = target?.bindings() == server.bindings()
-                    val address = target?.origin()
-                    review = Review(
-                        origin = address,
-                        nextVersion = next?.takeIf { matches && it.isNotBlank() },
-                        checkOnComputer = address == null || address == origin,
-                    )
-                    error = null
-                }
-            }
+            if (!isCurrent()) return null
+            error = YuyuStrings.t("Could not save settings")
+            // The destination may have changed between the read and the write. Never resend here.
+            if (failure is HostRpcException && failure.code == "invalid_params") checkTarget()
             return null
         } finally {
             busy = false
         }
     }
 
-    private fun MarketServer.bindings() = spec.inputs.map { it.copy(description = null) }
+    private fun MarketServer.bindings() = spec.isRemote to spec.inputs.map { it.copy(description = null) }
 
     // Never show URL credentials, paths, query strings or command arguments.
     private fun MarketServer.origin(): String? {
