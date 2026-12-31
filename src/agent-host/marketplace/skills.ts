@@ -121,7 +121,7 @@ import {
   type RepositoryCopy,
   type SkillsCatalogFile,
 } from './skill-catalog-file'
-import { recoverSkillFolders, writeSyncedFiles } from './skill-folders'
+import { checkingName, recoverSkillFolders, skillSwap, writeSyncedFiles } from './skill-folders'
 import { matchesSyncedSource, readText, saveSourceDigest, sourceState } from './skill-source'
 import {
   SkillDownloads,
@@ -192,6 +192,7 @@ interface KeepOptions {
 interface FolderMove {
   from: string
   to: string
+  after?: () => Promise<void>
 }
 
 /** A failed change whose folders still have to go back. */
@@ -843,9 +844,8 @@ export class MarketSkillsService {
     if (expectedSkillDigest && !current) throw new Error('local_change')
     const folderName = keptFolder(current ?? { id })
     await mkdir(this.store, { recursive: true })
-    const partial = path.join(await realpath(this.store), `${PARTIAL}${randomUUID()}`)
     const target = path.join(this.store, folderName)
-    const aside = replacedPath(target)
+    const { pending, partial, aside } = await skillSwap(target, Boolean(expectedSkillDigest))
     try {
       await writeSyncedFiles(path.join(partial, name), files)
       const previous =
@@ -858,21 +858,29 @@ export class MarketSkillsService {
           await saveSourceDigest(partial, source?.digest ?? 'pending')
         }
       }
-      const there = await lstat(target).catch(() => null)
-      const moves = [...(there ? [{ from: target, to: aside }] : []), { from: partial, to: target }]
-      // Copying local attachments and reading a slow source can both outlast an editor save.
-      if (expectedSkillDigest) {
-        const latest = await this.readCustomSkillFiles(previous)
-        if (!Array.isArray(latest) || customSkillFilesDigest(latest) !== expectedSkillDigest) {
-          throw new Error('local_change')
-        }
+      const moves: FolderMove[] = []
+      if (expectedSkillDigest && current) {
+        // A rename can itself be waiting for a file handle. Check the copy it actually moved.
+        moves.push({
+          from: target,
+          to: aside,
+          after: async () => {
+            const latest = await this.readCustomSkillFiles(path.join(aside, current.name))
+            if (!Array.isArray(latest) || customSkillFilesDigest(latest) !== expectedSkillDigest)
+              throw new Error('local_change')
+          },
+        })
+      } else if (await lstat(target).catch(() => null)) {
+        moves.push({ from: target, to: aside })
       }
+      moves.push({ from: partial, to: target })
       await this.moveFolders(id, name, moves, async () => {})
     } catch (error) {
-      await rm(partial, { recursive: true, force: true }).catch(() => {})
+      if (!pending || !this.unrestored.has(id))
+        await rm(pending ?? partial, RM_ASIDE).catch(() => {})
       throw error
     }
-    await rm(aside, RM_ASIDE).catch(() => {})
+    await rm(pending ?? aside, RM_ASIDE).catch(() => {})
     return folderName
   }
 
@@ -886,7 +894,7 @@ export class MarketSkillsService {
       const own = (name: string) => name === folderName || name.startsWith(`${folderName}-`)
       // The old copies go first, so that none is put back for a skill that is gone.
       const folders = [
-        ...entries.filter((name) => own(replacedName(name) ?? '')),
+        ...entries.filter((name) => own(checkingName(name) ?? replacedName(name) ?? '')),
         ...entries.filter(own),
       ]
       for (const name of folders) {
@@ -2063,6 +2071,7 @@ export class MarketSkillsService {
       for (const move of moves) {
         await renameWithRetry(move.from, move.to)
         done.push(move)
+        await move.after?.()
       }
       await commit()
     } catch (error) {
@@ -2139,6 +2148,11 @@ export class MarketSkillsService {
       }
       for (const name of prunable(folders, kept, now)) {
         if (held.has(name) || this.held.has(path.join(this.store, name))) continue
+        if (checkingName(name)) {
+          const previous = path.join(this.store, name, 'previous')
+          if (await lstat(previous).catch((e: NodeJS.ErrnoException) => e.code !== 'ENOENT'))
+            continue
+        }
         // The copy before of a skill that is still there, which the next start settles.
         const of = replacedName(name)
         if (of !== null && (kept.has(of) || held.has(of))) continue

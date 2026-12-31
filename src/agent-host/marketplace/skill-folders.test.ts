@@ -6,23 +6,27 @@ import {
   realpath,
   rename,
   rm,
+  utimes,
   writeFile,
 } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { customSkillFilesDigest } from '@shared/config-sync-bridge'
 import type { MarketSkill } from '@shared/marketplace'
 import { MarketSkillsService, skillsCatalogFile } from './skills'
 
 /** Whether a rename is refused, as Windows does while something holds the folder open. */
-const refuse = vi.hoisted((): { when: (from: string, to: string) => boolean } => ({
-  when: () => false,
-}))
+const refuse = vi.hoisted(
+  (): { when: (from: string, to: string) => boolean | Promise<boolean> } => ({
+    when: () => false,
+  }),
+)
 
 vi.mock('node:fs/promises', async (original) => {
   const fs = await original<typeof import('node:fs/promises')>()
   const refusing = async (from: string, to: string): Promise<void> => {
-    if (refuse.when(String(from), String(to))) {
+    if (await refuse.when(String(from), String(to))) {
       throw Object.assign(new Error(`EPERM: operation not permitted, rename '${from}'`), {
         code: 'EPERM',
       })
@@ -70,7 +74,11 @@ function makeService(): MarketSkillsService {
 }
 
 /** Applies a synced custom skill as the sync does, its settings entry after its files. */
-async function sync(service: MarketSkillsService, body: string): Promise<string> {
+async function sync(
+  service: MarketSkillsService,
+  body: string,
+  expectedSkillDigest?: string,
+): Promise<string> {
   const applied = await service.syncUpsertCustomSkill({
     kind: 'custom',
     id: 'local:alpha',
@@ -79,6 +87,7 @@ async function sync(service: MarketSkillsService, body: string): Promise<string>
     agents: 'all',
     on: true,
     files: [{ relativePath: 'SKILL.md', content: text(body) }],
+    expectedSkillDigest,
   })
   const { id, name, description, agents, on } = applied
   kept = [{ id, name, description, agents, on, source: 'local', origin: '', version: null }]
@@ -90,6 +99,63 @@ const intoPlace = (folder: string) => (from: string, to: string) =>
   to === folder && path.basename(from).startsWith('.partial-')
 
 describe('replacing a synced custom skill', () => {
+  const original = customSkillFilesDigest([{ relativePath: 'SKILL.md', content: text('One.') }])
+
+  it('checks the displaced folder after a save during a rename retry', async () => {
+    const service = makeService()
+    const dir = await sync(service, 'One.')
+    let saved = false
+    refuse.when = async (from) => {
+      if (from !== path.dirname(dir) || saved) return false
+      saved = true
+      const temp = path.join(root, 'saved.md')
+      await writeFile(temp, text('Edited.'))
+      await rename(temp, path.join(dir, 'SKILL.md'))
+      return true
+    }
+    await expect(sync(service, 'Peer.', original)).rejects.toThrow('local_change')
+    expect(saved).toBe(true)
+    expect(await skillText(dir)).toBe(text('Edited.'))
+    expect(await readdir(market('skills'))).toEqual([path.basename(path.dirname(dir))])
+  })
+
+  it.each(['blocked', 'recreated'])(
+    'keeps both copies when rollback is %s after a concurrent edit',
+    async (failure) => {
+      const service = makeService()
+      const dir = await sync(service, 'One.')
+      const target = path.dirname(dir)
+      let moved = ''
+      refuse.when = async (from, to) => {
+        if (from === target) {
+          moved = to
+          await writeFile(path.join(dir, 'SKILL.md'), text('My draft.'))
+        }
+        if (to !== target) return false
+        if (failure === 'recreated') {
+          await mkdir(dir, { recursive: true })
+          await writeFile(path.join(dir, 'SKILL.md'), text('More edits.'))
+        }
+        return true
+      }
+      await expect(sync(service, 'Peer.', original)).rejects.toThrow()
+      expect(await skillText(path.join(moved, 'alpha'))).toBe(text('My draft.'))
+      const pending = path.dirname(moved)
+      await utimes(pending, 1, 1)
+      expect(await skillText(path.join(pending, 'incoming', 'alpha'))).toBe(text('Peer.'))
+      await service.sync()
+      refuse.when = () => false
+      await makeService().sync()
+      if (failure === 'blocked') {
+        expect(await skillText(dir)).toBe(text('My draft.'))
+      } else {
+        expect(await skillText(dir)).toBe(text('More edits.'))
+        expect(await skillText(path.join(moved, 'alpha'))).toBe(text('My draft.'))
+        expect(await skillText(path.join(pending, 'incoming', 'alpha'))).toBe(text('Peer.'))
+      }
+    },
+  )
+
   it('keeps the skill when the new files cannot be put in place', async () => {
     const service = makeService()
     const dir = await sync(service, 'One.')

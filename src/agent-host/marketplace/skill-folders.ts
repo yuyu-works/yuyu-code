@@ -1,11 +1,53 @@
 // The folders of the skills Kettu keeps, on disk: writing the files of one that came with a sync, and
 // settling what a crash left of a change that was moving them.
 
+import { randomUUID } from 'node:crypto'
 import { mkdir, readdir, realpath, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { HostError } from '../errors'
 import { t } from '../i18n'
-import { moveIntoEmpty, placeState, recoverFolders, replacedName } from '../replace-folder'
+import {
+  moveIntoEmpty,
+  placeState,
+  recoverFolders,
+  replacedName,
+  replacedPath,
+} from '../replace-folder'
+
+// A failed rollback can leave the only local edit here, even when an editor has
+// already recreated the target. Ordinary replacement recovery would discard it.
+export function checkingName(name: string): string | null {
+  return /^\.checking-[0-9a-f-]{36}-([a-z0-9-]+)$/.exec(name)?.[1] ?? null
+}
+
+export async function skillSwap(
+  target: string,
+  guarded: boolean,
+): Promise<{ pending?: string; partial: string; aside: string }> {
+  const store = await realpath(path.dirname(target))
+  const id = randomUUID()
+  if (!guarded) {
+    return { partial: path.join(store, `.partial-${id}`), aside: replacedPath(target) }
+  }
+  const pending = path.join(store, `.checking-${id}-${path.basename(target)}`)
+  await mkdir(pending)
+  return { pending, partial: path.join(pending, 'incoming'), aside: path.join(pending, 'previous') }
+}
+
+async function recoverCheckedSkills(store: string, kept: Set<string>): Promise<void> {
+  if (!kept.size) return
+  const entries = await readdir(store, { withFileTypes: true }).catch(() => [])
+  for (const entry of entries) {
+    const name = checkingName(entry.name)
+    if (!name || !kept.has(name) || !entry.isDirectory()) continue
+    const previous = path.join(store, entry.name, 'previous')
+    const target = path.join(store, name)
+    if ((await placeState(previous)) !== 'folder' || (await placeState(target)) !== 'empty')
+      continue
+    // Never clean up a competing save. A failed restore can be tried again on restart.
+    await moveIntoEmpty(previous, target).catch(() => {})
+  }
+}
 
 /** Writes a synced skill's files as the new folder `dir`, and nothing outside it. */
 export async function writeSyncedFiles(
@@ -37,6 +79,7 @@ export async function recoverSkillFolders(
   rollbacks: Readonly<Record<string, { previous: { version: string | null } }>>,
 ): Promise<void> {
   const kept = new Set(skills.map((skill) => skill.dir))
+  await recoverCheckedSkills(store, kept)
   await recoverFolders(store, (name) => kept.has(name))
   const backups = await readdir(rollbackStore).catch((): string[] => [])
   for (const { id, dir, version } of skills) {
