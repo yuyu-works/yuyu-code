@@ -178,7 +178,12 @@ internal data class RemoteDesktopSessionUiState(
     fun withNotice(code: String, effect: RemoteDesktopNoticeEffect, hostName: String): RemoteDesktopSessionUiState =
         when (effect) {
             RemoteDesktopNoticeEffect.SHOW, RemoteDesktopNoticeEffect.SHOW_BRIEFLY ->
-                copy(noticeCode = code, noticeMessage = localizedNoticeMessage(code, hostName))
+                copy(
+                    noticeCode = code,
+                    noticeMessage = localizedNoticeMessage(code, hostName),
+                    hasRenderedVideo = hasRenderedVideo && code != "screen_locked",
+                    fallbackBitmap = fallbackBitmap.takeUnless { code == "screen_locked" },
+                )
             RemoteDesktopNoticeEffect.CLEAR -> copy(noticeCode = null, noticeMessage = null)
             RemoteDesktopNoticeEffect.KEEP -> this
         }
@@ -329,6 +334,8 @@ internal class RemoteDesktopSessionController(
     private var stopped: Boolean = false
     private var trace: RdDesktopTrace? = null
     private var currentPicture = false
+    private var pictureGeneration = 0L
+    private var decoderGeneration = 0L
     private val claim = RemoteDesktopControlClaim()
     private var nodeDeclined = false
     private var changes: Job? = null
@@ -393,18 +400,8 @@ internal class RemoteDesktopSessionController(
                 _uiState.update { it.copy(videoWidth = w, videoHeight = h) }
             }
         }
-        val onHardwareFrameRendered: () -> Unit = {
-            postToMain {
-                if (stopped) return@postToMain
-                pictureCame()
-            }
-        }
-        val onJpegFrameDecoded: (Bitmap, Int, Int) -> Unit = { bitmap, w, h ->
-            postToMain {
-                if (stopped) return@postToMain
-                pictureCame(bitmap, w, h)
-            }
-        }
+        val onHardwareFrameRendered: () -> Unit = { pictureCame() }
+        val onJpegFrameDecoded: (Bitmap, Int, Int) -> Unit = ::pictureCame
         val onHardwareDecoderUnavailable: () -> Unit = {
             postToMain {
                 if (stopped) return@postToMain
@@ -440,7 +437,20 @@ internal class RemoteDesktopSessionController(
         }
     }
 
+    /** Advance the UI immediately and the serial decoder when it reaches the same boundary. */
+    private fun resetPictures(preserveConfig: Boolean = false) {
+        val next = ++pictureGeneration
+        decoder.reset(preserveConfig) { decoderGeneration = next }
+    }
+
     internal fun pictureCame(bitmap: Bitmap? = null, width: Int? = null, height: Int? = null) {
+        val rendered = decoderGeneration
+        postToMain {
+            if (rendered == pictureGeneration) presentPicture(bitmap, width, height)
+        }
+    }
+
+    private fun presentPicture(bitmap: Bitmap?, width: Int?, height: Int?) {
         if (stopped || _uiState.value.phase !is RemoteDesktopSessionUiState.Phase.Live) return
         if (!currentPicture) {
             currentPicture = true
@@ -843,6 +853,12 @@ internal class RemoteDesktopSessionController(
         if (effect == RemoteDesktopNoticeEffect.KEEP) return
         briefNoticeJob?.cancel()
         _uiState.update { it.withNotice(code, effect, host.state.value.name) }
+        if (code == "screen_locked") {
+            currentPicture = false
+            resetPictures(preserveConfig = true)
+            requestFreshKeyframe(force = true)
+            startFirstFrameWatchdog(generation)
+        }
         if (effect == RemoteDesktopNoticeEffect.SHOW_BRIEFLY) {
             briefNoticeJob = scope.launch {
                 delay(UNKNOWN_REMOTE_DESKTOP_NOTICE_MS)
@@ -1556,11 +1572,12 @@ internal class RemoteDesktopSessionController(
         cancelFirstFrameWatchdog()
         watchdogJob = scope.launch {
             delay(1_500L)
-            if (!awaitingFirstFrame(gen)) return@launch
+            if (!awaitingFirstFrame(gen, allowLocked = true)) return@launch
             requestFreshKeyframe()
             delay(2_500L)
-            if (!awaitingFirstFrame(gen)) return@launch
+            if (!awaitingFirstFrame(gen, allowLocked = true)) return@launch
             requestFreshKeyframe()
+            if (!awaitingFirstFrame(gen)) return@launch
             delay(FIRST_FRAME_TIMEOUT_MS - 4_000L)
             if (!awaitingFirstFrame(gen)) return@launch
             // The keyframe requests brought no picture: end with a reason rather than wait on.
@@ -1581,13 +1598,14 @@ internal class RemoteDesktopSessionController(
         }
     }
 
-    private fun awaitingFirstFrame(gen: Int): Boolean =
+    private fun awaitingFirstFrame(gen: Int, allowLocked: Boolean = false): Boolean =
         !stopped &&
             generation == gen &&
             !pausedByLifecycle &&
             _uiState.value.phase is RemoteDesktopSessionUiState.Phase.Live &&
             !currentPicture &&
-            _uiState.value.noticeCode !in FIRST_FRAME_WAIT_NOTICES
+            (_uiState.value.noticeCode !in FIRST_FRAME_WAIT_NOTICES ||
+                (allowLocked && _uiState.value.noticeCode == "screen_locked"))
 
     private fun requestFreshKeyframe(force: Boolean = false) {
         if (stopped || pausedByLifecycle) return
@@ -1847,7 +1865,7 @@ internal class RemoteDesktopSessionController(
         recentByteSamples.clear()
         recentIdrTimesMs.clear()
         localDroppedFrames = 0
-        decoder.reset()
+        resetPictures()
 
         if (closeRemoteViewer && wasLegacy && closingViewerId != null) {
             scope.launch(start = CoroutineStart.UNDISPATCHED) {

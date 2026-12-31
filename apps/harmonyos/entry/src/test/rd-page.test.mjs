@@ -34,7 +34,11 @@ function desktop(kept = {}, firstFrame = true, system = {}) {
     ...parts, ...prefs, ...system, ...load('yuyu/RemoteDesktopStrings.ets'), DesktopChoices, DesktopViewState,
     emptySecuritySnapshot: () => ({ locked: false }), resolveProtectedPalette: () => ({}),
     TransitionEffect: { translate: () => ({ animation() {} }) },
-    RemoteDesktopVideoController: class { close() { this.closed = true; } holdPicture() { this.held = true; } },
+    RemoteDesktopVideoController: class {
+      close() { this.closed = true; }
+      holdPicture() { this.held = true; }
+      resetDisplay(draw, waking) { this.draw = draw; this.waking = waking; }
+    },
     RemoteDesktopViewer: class {
       constructor(to) { output = this.output = to; }
       start(binding, choices, retry) { starts.push(retry); }
@@ -173,6 +177,31 @@ test('a touch beside the picture and typed text end a glide', () => {
   see().panel.onInput(key);
   assert.equal(ended, 2);
   assert.deepEqual(sent, [wheel, key]);
+});
+
+test('a screen lock covers the canvas until the next draw, including across a quick unlock', () => {
+  const { stage, live, output } = desktop();
+  let presented = 0;
+  output.resetDisplay(() => presented++);
+  const stale = stage.video.draw;
+  live({ screenLocked: true });
+  assert.match(textOn(stage), /Locked/);
+  assert.ok(all(stage, 'Column').some(t => t.backgroundColor?.[0] === 'Color.Black' &&
+    t.width?.[0] === '100%' && t.height?.[0] === '100%'));
+  assert.equal(stage.video.waking, true, 'accept a delta from an older host');
+  const fresh = stage.video.draw;
+  live({ screenLocked: true });
+  stale();
+  assert.equal(presented, 0);
+  live({ screenLocked: false });
+  assert.match(textOn(stage), /Locked/);
+  fresh();
+  assert.equal(presented, 1);
+  assert.doesNotMatch(textOn(stage), /Locked/);
+  live({ screenLocked: true });
+  stage.video.draw();
+  live({ screenLocked: true });
+  assert.doesNotMatch(textOn(stage), /Locked/);
 });
 
 test('an automatic retry keeps the canvas, zoom and video surface', () => {

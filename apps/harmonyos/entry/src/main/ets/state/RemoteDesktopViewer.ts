@@ -775,6 +775,11 @@ export class RemoteDesktopViewer {
       this.updateNotice(e.code);
       if (e.code === 'screen_locked' && !this.state.screenLocked) {
         this.state.screenLocked = true;
+        if (!this.ready) {
+          this.earlyVideo = this.earlyVideo.filter(packet => packet.kind === 'config');
+          this.earlyBytes = this.earlyVideo.reduce((bytes, packet) => bytes + packet.payload.length, 0);
+          if (this.sleep) this.sleep.queuedBeforeSleep = this.earlyVideo.length;
+        }
         this.cancelPaste();
         this.resetClipboard();
       } else if (e.code === 'screen_unlocked') this.state.screenLocked = false;

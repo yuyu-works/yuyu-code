@@ -179,6 +179,7 @@ struct DesktopStage {
   @StorageProp(RELAY_REGION_STATE_KEY) regions: RelayRegionSnapshot = emptyRelaySnapshot();
   @StorageProp(VOLCENGINE_SELECTED) @Watch('closeVoice') cloudVoice: boolean = false;
   @State private info: DesktopViewState = new DesktopViewState();
+  @State private lockCover: boolean = false;
   @State private switchPrompt: string = '';
   private askingSwitch: boolean = false;
   private answerSwitch?: (accept: boolean, timeout?: boolean) => void;
@@ -270,6 +271,8 @@ struct DesktopStage {
 
   private openViewer(retry: boolean): void {
     this.streamed = false;
+    let nextDraw: () => void = () => {};
+    let drawRevision = 0;
     const output: DesktopOutput = {
       network: desktopNetwork(),
       writeClipboard: (text: string): Promise<void> => {
@@ -285,6 +288,11 @@ struct DesktopStage {
       language: this.language,
       update: (state: DesktopViewState): void => {
         if (!this.visible || this.desktopOutput !== output) return;
+        if (state.screenLocked && !this.info.screenLocked) {
+          this.lockCover = true;
+          // As on wake, exclude queued output but keep references for a delta from an older host.
+          output.resetDisplay(nextDraw, true);
+        }
         if (!state.control || state.phase !== 'live' || state.screenLocked || state.askingHost || state.approval ||
           this.info.screen !== state.screen || this.info.route !== state.route || this.info.nodeName !== state.nodeName) {
           this.closeVoice();
@@ -315,7 +323,16 @@ struct DesktopStage {
         this.cursorVisible = visible;
       },
       video: (packet: RemoteDesktopVideoPacket): void => this.video.submit(packet),
-      resetDisplay: (presented: () => void, waking?: boolean): void => this.video.resetDisplay(presented, waking),
+      resetDisplay: (presented: () => void, waking?: boolean): void => {
+        const revision = ++drawRevision;
+        nextDraw = presented;
+        this.video.resetDisplay((): void => {
+          if (this.desktopOutput !== output || revision !== drawRevision) return;
+          nextDraw = () => {};
+          this.lockCover = false;
+          presented();
+        }, waking);
+      },
       depth: (): number => this.video.decoderQueueDepth(),
       nowMs: (): number => systemDateTime.getUptime(systemDateTime.TimeType.STARTUP),
     };
@@ -822,6 +839,7 @@ struct DesktopStage {
   }
 
   private notice(): string {
+    if (this.lockCover) return desktopControlsStrings(this.language).locked;
     if (this.info.notice === 'display_waiting') {
       return this.reconnecting || this.info.askingHost ? '' : this.copy().displayWaiting;
     }
@@ -1179,6 +1197,9 @@ struct DesktopStage {
           },
           onGestures: (gestures: RemoteDesktopGestures): void => { this.gestures = gestures; },
         });
+        if (this.lockCover) {
+          Column().width('100%').height('100%').backgroundColor(Color.Black).hitTestBehavior(HitTestMode.None);
+        }
         if (this.info.approval || this.switchPrompt) {
           this.RelayNotice();
         } else {
