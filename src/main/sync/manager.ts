@@ -216,7 +216,12 @@ import {
   updateKeptBookmarks,
 } from './ssh-bookmarks'
 import { writeForSync, type FolderIssue, type SyncedFilesLoss } from './synced-files'
-import { itemKey, rollbackOutcomeLookupKeys, resolveRollbackSettings } from './rollback-keys'
+import {
+  formatSyncRollbackErrorMessage,
+  itemKey,
+  rollbackOutcomeLookupKeys,
+  resolveRollbackSettings,
+} from './rollback-keys'
 
 const STATE_FILE_VERSION = 1
 const STATE_FILE_MODE = 0o600
@@ -427,34 +432,6 @@ const ROLLBACK_OUTCOME_PRIORITY: Record<SyncApplyItemStatus, number> = {
   applied: 0,
   deferred: 1,
   failed: 2,
-}
-
-function formatSyncRollbackErrorMessage(params: {
-  status: SyncRollbackFailureStatus
-  appliedCount: number
-  failed: readonly SyncRollbackItemOutcome[]
-  deferred: readonly SyncRollbackItemOutcome[]
-}): string {
-  const counts: string[] = []
-  if (params.appliedCount > 0) counts.push(`${params.appliedCount} applied`)
-  if (params.failed.length > 0) counts.push(`${params.failed.length} failed`)
-  if (params.deferred.length > 0) counts.push(`${params.deferred.length} deferred`)
-  const retryItems = [...params.failed, ...params.deferred]
-  const preview = retryItems
-    .slice(0, 5)
-    .map((item) => {
-      const detail = item.reason ? `${item.status}: ${item.reason}` : item.status
-      return `${item.domain}/${item.itemId} (${item.operation}, ${detail})`
-    })
-    .join(', ')
-  const suffix = retryItems.length > 5 ? `, and ${retryItems.length - 5} more` : ''
-  const heading =
-    params.status === 'partial'
-      ? 'Sync rollback partially completed'
-      : params.status === 'deferred'
-        ? 'Sync rollback deferred'
-        : 'Sync rollback failed'
-  return `${heading} (${counts.join(', ')}): ${preview}${suffix}`
 }
 
 function resolveRollbackOperationOutcomes(

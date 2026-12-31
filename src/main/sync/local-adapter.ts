@@ -11,10 +11,8 @@ import { isDeepStrictEqual } from 'node:util'
 import { botSyncMode, isBlankBotClone } from '@shared/bots'
 import {
   CONFIG_SYNC_COLLECTION_DOMAINS,
-  CONFIG_SYNC_DOMAINS,
   decodeSyncItemId,
   type ConfigSyncDomain,
-  type SyncOptionalDomains,
 } from '@shared/config-sync'
 import {
   isPortableAgent,
@@ -77,6 +75,7 @@ import type { ThemeStore } from '../themes'
 import { folderScope, optionalDomainKeyOf, SyncGaps } from './availability'
 import { canCopyConflictValue } from './conflict-copy'
 import { planCommandUndo } from './command-rollback'
+import { rollbackDomains } from './rollback-keys'
 import { canonicalJson, computeSyncChecksum } from './merge'
 import { matchesSecretSource } from './plugin-ids'
 import { hasPlaces, placeNameOf, SyncRanges } from './read-ranges'
@@ -2803,23 +2802,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     snapshotState: ExportedSyncItems,
     context?: SyncRestoreContext,
   ): Promise<void> {
-    const restoreDomains = new Set<ConfigSyncDomain>(
-      context?.domains && context.domains.length > 0 ? context.domains : CONFIG_SYNC_DOMAINS,
-    )
-    const effectiveOptional: SyncOptionalDomains = context?.optionalDomains
-      ? {
-          botPersonas: context.optionalDomains.botPersonas === true,
-          routines: context.optionalDomains.routines === true,
-          sshBookmarks: context.optionalDomains.sshBookmarks === true,
-          modelProviders: context.optionalDomains.modelProviders === true,
-        }
-      : {
-          botPersonas: restoreDomains.has('optional'),
-          routines: restoreDomains.has('optional'),
-          sshBookmarks: restoreDomains.has('optional'),
-          modelProviders: restoreDomains.has('optional'),
-        }
-
+    const { restoreDomains, effectiveOptional } = rollbackDomains(context)
     const currentExported = exportPortableWorkspace(await this.readLocalInput(), {
       optionalDomains: effectiveOptional,
     })
