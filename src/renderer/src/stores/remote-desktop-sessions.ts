@@ -522,12 +522,12 @@ function applyNotice(entry: ManagedSession, event: Omit<ViewerNotice, 'type'>): 
   const asleep = entry.snapshot.notice?.code === 'display_asleep'
   if (code === 'screen_locked') {
     entry.afterSeq = afterSeq
+    clearWatchdogs(entry)
     if (afterSeq === undefined) {
       entry.lockedAt = transport.monotonicMs()
       entry.clipboard.cancelInput(true)
       return commitSnapshot(entry, { locked: 'dark' })
     }
-    clearWatchdogs(entry)
     releaseEntryInputs(entry, true)
     // Only a numbered host reports sleep again if the display is still off.
     if (asleep) entry.sleep.clear()
