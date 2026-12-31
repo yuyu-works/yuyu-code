@@ -126,8 +126,7 @@ final class PairingModel {
       app.teams.flow = .approve(TeamApproval(code: text, teams: app.teams))
       return
     }
-    if !app.isSample, HostedTeamGate.acceptsInvite(signedIn: app.account.isSignedIn),
-      text.contains("/invite"), TeamInvitation(text) != nil {
+    if !app.isSample, HostedTeamGate.acceptsInvite(text) {
       app.openInvite(text)
       return
     }

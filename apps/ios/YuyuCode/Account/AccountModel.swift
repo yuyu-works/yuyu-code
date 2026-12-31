@@ -372,14 +372,14 @@ final class AccountModel {
   /// Renews a company sign-in now if that is due or did not work before, as once the network is back.
   func wake() async { await core.wake() }
 
-  /// An account on this server, for its teams, which are asked for only while it is the one signed in here. Nil while
-  /// teams are switched off.
   func hostedListing(_ id: String) async -> HostedTeamListing {
     await TeamServer(base: instance.originURL, fetch: fetch) { [core] refused in
       await core.teamAccess(of: id, refused: refused)
     }.hostedListing()
   }
 
+  /// An account on this server, for its teams, which are asked for only while it is the one signed in here. Nil while
+  /// teams are switched off.
   func teamAccount(_ id: String, hosted: Bool = false, first: HostedTeamListing? = nil) -> TeamAccount? {
     let (core, discover, instance, account) = (core, discover, instance, id.lowercased())
     let api = TeamServer(base: instance.originURL, fetch: fetch) { refused in

@@ -12,13 +12,38 @@ public final class HostedTeamGate {
     owner.isCurrent && owner.id?.lowercased() == id
   }
 
-  public static func acceptsInvite(signedIn: Bool) -> Bool { YuyuBrand.HOSTED_TEAMS && signedIn }
+  /// Only a link can open the invitation flow before sign-in. No team store is opened by this check.
+  public static func acceptsInvite(_ text: String) -> Bool {
+    YuyuBrand.HOSTED_TEAMS && text.contains("://") && TeamInvitation(text) != nil
+  }
+
+  public enum InviteStep: Equatable { case signIn, load, unsupported }
+
+  /// A native link names a server by ID. Only the official service may resolve it in hosted mode.
+  public static func inviteStep(signedIn: Bool, needsSignIn: Bool, official: Bool?) -> InviteStep {
+    if official == false { return .unsupported }
+    return signedIn && !needsSignIn ? .load : .signIn
+  }
+
+  public static func wasSignedIn(_ owner: PairingAccount) -> Bool { owner.id != nil }
+
+  private var lastRead: TimeInterval?
+
+  public func didRead(now: TimeInterval = ProcessInfo.processInfo.systemUptime) { lastRead = now }
+
+  public func resumeDelay(
+    hasTeams: Bool, now: TimeInterval = ProcessInfo.processInfo.systemUptime
+  ) -> TimeInterval {
+    guard hasTeams else { return 600 }
+    guard let lastRead else { return 0 }
+    return max(0, 60 - (now - lastRead))
+  }
 
   public func begin(
     _ id: String?, enabled: Bool = YuyuBrand.HOSTED_TEAMS,
     now: TimeInterval = ProcessInfo.processInfo.systemUptime
   ) -> Bool {
-    if account != id { account = id; last = nil }
+    if account != id { account = id; last = nil; lastRead = nil }
     guard enabled, id != nil, last.map({ now - $0 >= 1800 }) ?? true else { return false }
     last = now
     return true

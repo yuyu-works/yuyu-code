@@ -159,7 +159,6 @@ final class TeamsModel {
     replace(with: nil)
   }
 
-  /// Follows whoever is signed in to the server in use, or was last: what is saved of their teams stays readable.
   private var allowedID: String?
   @ObservationIgnored private var owner: PairingAccount?
   @ObservationIgnored private var probe: Task<Void, Never>?
@@ -177,6 +176,7 @@ final class TeamsModel {
     else { follow(app.account.status, foreground: true) }
   }
 
+  /// Follows whoever is signed in to the server in use, or was last: what is saved of their teams stays readable.
   func follow(_ status: AccountStatus, foreground: Bool = false) {
     guard let app, !app.isSample else { return }
     if app.companyServersEnabled {
@@ -192,7 +192,8 @@ final class TeamsModel {
       probe?.cancel()
       probe = nil
       _ = gate.begin(nil)
-      if owner != nil {
+      // Keep an invite across first sign-in and cancelled retries, never across a previous user's session.
+      if let owner, HostedTeamGate.wasSignedIn(owner) {
         nextInvite = nil
         hideHosted()
         flow = nil
@@ -201,11 +202,14 @@ final class TeamsModel {
     } else if !foreground { return }
     guard app.isInFront else { return }
     guard let id, probe == nil, gate.begin(id) else {
-      if foreground && hostedVisible && probe == nil { go(after: all.isEmpty ? 600 : 60) }
+      if foreground && hostedVisible && probe == nil { go(after: gate.resumeDelay(hasTeams: !all.isEmpty)) }
       return
     }
     // Once allowed, the normal list refresh itself checks for withdrawal.
-    if hostedVisible && isFollowing { restart(); return }
+    if hostedVisible && isFollowing {
+      go(after: all.isEmpty ? 0 : gate.resumeDelay(hasTeams: true))
+      return
+    }
     probe = Task { [weak self] in
       let answer = await account.hostedListing(id)
       guard let self, !Task.isCancelled, self.owner === current, current.isCurrent else { return }
@@ -422,6 +426,7 @@ final class TeamsModel {
     late = Task { [weak self] in
       if (try? await Task.sleep(for: .seconds(10))) != nil { self?.isSlow = true }
     }
+    gate.didRead()
     let listing = await sync.refresh(open: shown?.id, timed: timed)
     guard !Task.isCancelled, canRead, sync === self.sync else { return nil }
     if case .refused = listing, let id = allowedID, await sync.listUnavailable,

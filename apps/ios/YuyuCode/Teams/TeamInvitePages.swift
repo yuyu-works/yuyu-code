@@ -72,6 +72,9 @@ final class TeamInvite {
     guard let invitation else { return .paste }
     if let declined { return .declined(team: declined) }
     guard let server = server(of: invitation) else { return pageWithoutServer(of: invitation) }
+    if !app.companyServersEnabled && (!server.isOfficial || server.id != app.activeInstance.id) {
+      return .unsupported
+    }
     guard server.id == app.activeInstance.id else {
       return !server.isOfficial ? .signIn(server) : app.canUseOwnComputers ? .elsewhere : .blocked
     }
@@ -92,10 +95,22 @@ final class TeamInvite {
   }
 
   private func pageWithoutServer(of invitation: TeamInvitation) -> Page {
+    // No server chooser, setup, switching or company policy pages in a hosted-only build.
+    if !app.companyServersEnabled {
+      guard app.activeInstance.isOfficial, case .server = invitation.place else { return .unsupported }
+      switch HostedTeamGate.inviteStep(
+        signedIn: app.account.isSignedIn, needsSignIn: obstacle == .signInNeeded, official: isOfficials
+      ) {
+      case .signIn: return .signIn(app.activeInstance)
+      case .unsupported: return .unsupported
+      case .load:
+        if let obstacle { return .stopped(obstacle) }
+        return .loading
+      }
+    }
     switch invitation.place {
     case .unsaid: return .whichServer
     case .site(let origin):
-      guard app.companyServersEnabled else { return .unsupported }
       // It would be among the servers if it could be used on this phone.
       let isOfficial = CanonicalOrigin.host(of: origin).map(InstanceEgressGuard.isOfficialHost) == true
       return isOfficial ? .blocked : .newServer(origin: origin, official: nil)
@@ -107,7 +122,6 @@ final class TeamInvite {
         return .newServer(origin: nil, official: .signIn)
       }
       if let obstacle { return .stopped(obstacle) }
-      if isOfficials == false && !app.companyServersEnabled { return .unsupported }
       return isOfficials == nil ? .loading : .newServer(origin: nil, official: nil)
     }
   }
@@ -115,8 +129,8 @@ final class TeamInvite {
   /// A code is short of the server, and so of what a link says.
   var isCode: Bool { invitation?.place == .unsaid }
 
-  /// The server in use can be asked now, for something that is not known yet.
   var needsSync: Bool { if case .loading = page { true } else { false } }
+  /// The server in use can be asked now, for something that is not known yet.
   var isDue: Bool { if case .loading = page { app.teams.isReady } else { false } }
 
   // MARK: - What the user does
