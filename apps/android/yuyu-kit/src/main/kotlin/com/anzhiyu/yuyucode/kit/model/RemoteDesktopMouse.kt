@@ -145,12 +145,13 @@ class RemoteDesktopMouse(private val send: (RemoteDesktopInputEvent) -> Unit) {
         if (!pointing && atX == x && atY == y) {
             if (kind == Kind.ENTER || kind == Kind.MOVE && (!pressing || added == 0)) return viewport
         }
+        // Sending the pending tap can shift the picture to avoid the keyboard.
+        val view = area.aim(atX, atY, viewport)
         if (!pointing) beforeTakeover?.invoke()
         x = atX
         y = atY
         pointing = true
         revision++
-        val view = area.aim(x, y, viewport)
         val cx = view.cursorX.toDouble()
         val cy = view.cursorY.toDouble()
         if (press?.let { hypot(it.x - x, it.y - y) > 16f } == true) press = null

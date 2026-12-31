@@ -68,6 +68,7 @@ class RemoteDesktopMouseSurfaceTest {
     private val sent = mutableListOf<RemoteDesktopInputEvent>()
     private var armed = emptyList<RemoteDesktopModifier>()
     private var takesClicks = true
+    private var onClick: () -> Unit = {}
     private var view = TrackpadViewportState()
     private var origin = Offset.Zero
     private val allowed = mutableStateOf(true)
@@ -84,7 +85,12 @@ class RemoteDesktopMouseSurfaceTest {
         try {
             activity.setContent {
                 val scope = rememberCoroutineScope()
-                val input = remember { RemoteDesktopInput(scope, { takesClicks }) { sent += it } }
+                val input = remember {
+                    RemoteDesktopInput(scope, { takesClicks }) {
+                        sent += it
+                        if (it is MouseButton && it.action == RemoteDesktopMouseAction.CLICK) onClick()
+                    }
+                }
                 val scroll = remember { RemoteDesktopScroll(FloatExponentialDecaySpec()) }
                 surface = rememberDesktopMouse(
                     input, scroll, area.value, allowed.value, "viewer", display.value,
@@ -246,6 +252,24 @@ class RemoteDesktopMouseSurfaceTest {
         assertEquals(RemoteDesktopMouseAction.CLICK, tap.action)
         assertNull(tap.clicks)
         assertEquals(0.25, requireNotNull(tap.x), 0.0001)
+        assertEquals(0.5, requireNotNull(tap.y), 0.0001)
+        assertTrue(sent.indexOf(tap) < sent.indexOf(MouseMove(0.75, 0.5)))
+        assertEquals(0.75f, view.cursorX, 0.0001f)
+    }
+
+    @Test
+    fun takeoverUsesTheLiftAndHoverPicturesEvenIfTheClickShiftsTheDesktop() = scene {
+        takesClicks = false
+        view = view.copy(zoom = 2f)
+        dispatch(MotionEvent.ACTION_DOWN, 100f, tool = MotionEvent.TOOL_TYPE_FINGER)
+        dispatch(MotionEvent.ACTION_UP, 100f, tool = MotionEvent.TOOL_TYPE_FINGER)
+        assertTrue(sent.isEmpty())
+        view = view.copy(panX = 0.625f)
+        onClick = { view = view.copy(panX = 0.375f) }
+        dispatch(MotionEvent.ACTION_HOVER_MOVE, 300f)
+        idle(400)
+        val tap = sent.filterIsInstance<MouseButton>().single()
+        assertEquals(0.375, requireNotNull(tap.x), 0.0001)
         assertEquals(0.5, requireNotNull(tap.y), 0.0001)
         assertTrue(sent.indexOf(tap) < sent.indexOf(MouseMove(0.75, 0.5)))
         assertEquals(0.75f, view.cursorX, 0.0001f)
