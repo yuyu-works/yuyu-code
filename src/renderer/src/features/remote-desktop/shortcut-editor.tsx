@@ -1,4 +1,4 @@
-import { useId, useState, type KeyboardEvent, type RefObject } from 'react'
+import { useEffect, useId, useState, type KeyboardEvent, type RefObject } from 'react'
 import { DragDropProvider } from '@dnd-kit/react'
 import { isSortable, useSortable } from '@dnd-kit/react/sortable'
 import {
@@ -47,12 +47,19 @@ const special = [
   ...Array.from({ length: 12 }, (_, i) => 'F' + (i + 1)),
 ]
 
+type CustomShortcut = { name: string; key: ShortcutKey; submittedId?: string }
+const emptyShortcut: CustomShortcut = { name: '', key: { code: '', modifiers: [] } }
+
 function CreateShortcut({
+  form: { name, key },
+  change,
   os,
   literal,
   send,
   add,
 }: {
+  form: CustomShortcut
+  change: (value: CustomShortcut) => void
   os: ShortcutOS
   literal: boolean
   send?: (key: ShortcutKey) => void
@@ -60,13 +67,10 @@ function CreateShortcut({
 }) {
   const { t } = useTranslation('remoteDesktop')
   const { t: settings } = useTranslation('settings')
-  const [name, setName] = useState('')
   const description = useId()
   const [draft, setDraft] = useState<RemoteDesktopModifier[] | null>(null)
   const recording = draft !== null
-  const [code, setCode] = useState('')
-  const [held, setHeld] = useState<RemoteDesktopModifier[]>([])
-  const key = { code, modifiers: held }
+  const { code, modifiers: held } = key
   const symbol = (value: ShortcutKey) => shortcutSymbol(value, os, t('shortcuts.space'))
   const blocked = !literal && needsLiteralControl(os, key)
   const spoken = {
@@ -89,8 +93,7 @@ function CreateShortcut({
     if (event.key === 'Escape') return setDraft(null)
     const next = modifiers.filter((m) => event[`${m}Key`] || (!code && held.includes(m)))
     if (!isShortcutCode(event.code)) return setDraft(next)
-    setHeld(next)
-    setCode(event.code)
+    change({ name, key: { code: event.code, modifiers: next } })
     setDraft(null)
   }
   return (
@@ -130,7 +133,10 @@ function CreateShortcut({
             variant={held.includes(mod) ? 'default' : 'outline'}
             size="sm"
             aria-pressed={held.includes(mod)}
-            onClick={() => setHeld(modifiers.filter((m) => held.includes(m) !== (m === mod)))}
+            onClick={() => {
+              const next = modifiers.filter((m) => held.includes(m) !== (m === mod))
+              change({ name, key: { code, modifiers: next } })
+            }}
           >
             {faces[os][i]}
           </Button>
@@ -144,7 +150,7 @@ function CreateShortcut({
             size="sm"
             className="grow"
             aria-pressed={code === value}
-            onClick={() => setCode(value)}
+            onClick={() => change({ name, key: { code: value, modifiers: held } })}
           >
             {symbol({ code: value, modifiers: [] })}
           </Button>
@@ -154,7 +160,9 @@ function CreateShortcut({
         placeholder={t('shortcuts.name')}
         aria-label={t('shortcuts.name')}
         value={name}
-        onChange={(event) => setName([...event.target.value].slice(0, MAX_SHORTCUT_NAME).join(''))}
+        onChange={(event) =>
+          change({ key, name: [...event.target.value].slice(0, MAX_SHORTCUT_NAME).join('') })
+        }
       />
       {blocked && !recording && (
         <p className="text-small text-muted-foreground">{t('shortcuts.oldControl')}</p>
@@ -255,6 +263,11 @@ export function ShortcutEditor({
   const { t } = useTranslation('remoteDesktop')
   const { t: common } = useTranslation('common')
   const [creating, setCreating] = useState(false)
+  const [form, setForm] = useState(emptyShortcut)
+  useEffect(() => {
+    if (form.submittedId && settings.items?.some((item) => item.id === form.submittedId))
+      setForm(emptyShortcut)
+  }, [form.submittedId, settings.items])
   const { os, items = [], update, local, saving } = settings
   if (!os) return null
   const available = SHORTCUT_IDS.filter((id) => !items.some((item) => item.id === id))
@@ -308,6 +321,8 @@ export function ShortcutEditor({
         ) : null}
         {creating ? (
           <CreateShortcut
+            form={form}
+            change={setForm}
             os={os}
             literal={literal}
             send={settings.items && send}
@@ -315,6 +330,7 @@ export function ShortcutEditor({
               !canAdd
                 ? undefined
                 : (item) => {
+                    setForm({ ...form, submittedId: item.id })
                     update({ kind: 'add', item })
                     setCreating(false)
                   }

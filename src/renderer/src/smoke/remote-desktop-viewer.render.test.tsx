@@ -1279,6 +1279,75 @@ async function startCustom() {
   return check
 }
 
+async function resumeCustom() {
+  await click('Create shortcut')
+  expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('Commit')
+  expect(button('Record shortcut').textContent).toBe('⇧⌘K')
+  for (const mod of ['⇧', '⌘']) expect(button(mod).getAttribute('aria-pressed')).toBe('true')
+  expect(button('Add').hasAttribute('disabled')).toBe(false)
+}
+
+it.each(['idle', 'reading', 'read failed'])(
+  'keeps the custom shortcut after Back while %s',
+  async (mode) => {
+    const { request } = await editMac('copy')
+    await startCustom()
+    const gate = Promise.withResolvers<object>()
+    if (mode !== 'idle') {
+      request.mockReturnValueOnce(gate.promise)
+      await focusScreen()
+      if (mode === 'read failed') await act(async () => gate.reject(new Error('Offline')))
+      expect(button('Add').hasAttribute('disabled')).toBe(true)
+    }
+    await click('Back')
+    if (mode === 'reading') await act(async () => gate.resolve(macFile('copy')))
+    if (mode === 'read failed') await click(button(/Retry/))
+    await resumeCustom()
+    expect(writes(request)).toEqual([])
+  },
+)
+
+it('keeps the custom shortcut after Back to make room in a full list and adds it once', async () => {
+  const rows = Array.from({ length: 22 }, (_, i) => ({
+    id: 'u-' + String(i).padStart(8, '0'),
+    key: { code: 'F' + (i + 1), modifiers: [] },
+  }))
+  const mac = [{ id: 'copy' }, ...rows]
+  const request = mockShortcutHost({ mac })
+  mount({}, { hostPlatform: 'darwin' })
+  await editList()
+  await startCustom()
+  const full = [...mac, { id: 'search' }]
+  request.mockResolvedValueOnce({ remoteDesktop: { shortcuts: { mac: full } } })
+  publishShortcuts(full.map(({ id }) => id))
+  await settle()
+  expect(button('Add').hasAttribute('disabled')).toBe(true)
+  await click('Back')
+  expect(button('Create shortcut').hasAttribute('disabled')).toBe(true)
+  request.mockImplementation(async (_host, _method, params) => params.patch)
+  await click('Remove Copy')
+  const kept = full.slice(1).map(({ id }) => id)
+  expect(writes(request)).toEqual([kept])
+  await resumeCustom()
+  await click('Add')
+  expect(writes(request)).toEqual([kept, [...kept, expect.stringMatching(/^u-/)]])
+  expect(button('Remove Commit')).toBeTruthy()
+  await click('Remove Search')
+  await click('Create shortcut')
+  expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('')
+  expect(button('Add').hasAttribute('disabled')).toBe(true)
+})
+
+it('keeps the custom shortcut after a refused addition without resubmitting it', async () => {
+  const { request } = await editMac('copy')
+  await startCustom()
+  request.mockRejectedValueOnce(new Error('Rejected'))
+  await click('Add')
+  expect(screen.getByRole('alert')).toBeTruthy()
+  await resumeCustom()
+  expect(writes(request)).toHaveLength(1)
+})
+
 it.each([
   'main focus',
   'web focus',
