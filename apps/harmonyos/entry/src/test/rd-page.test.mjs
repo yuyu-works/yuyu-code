@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { computerLiveDiagnosticsLines, computerLiveUiStrings } from '../main/ets/yuyu/YuyuComputerLiveText.ts';
 import * as gestures from '../main/ets/state/RemoteDesktopGestures.ts';
 import * as pointer from '../main/ets/state/RemoteDesktopPointer.ts';
@@ -216,7 +216,7 @@ test('latency opens controls, can stay hidden and uses the same words in both la
   next.stage.language = 'zh';
   assert.match(textOn(next.stage), /网络较差，320 毫秒/);
   next.live({ rtt: 45, askingHost: true });
-  assert.match(textOn(next.stage), /正在重连…/);
+  assert.match(textOn(next.stage), /正在重新连接/);
   assert.doesNotMatch(textOn(next.stage), /45 毫秒/);
   next.stage.windowWidth = 844;
   next.stage.areaWidth = 844;
@@ -261,14 +261,14 @@ function returning(t, firstFrame = true) {
 
 function desktopPage() {
   const { RemoteDesktopPage } = load('pages/RemoteDesktopPage.ets', {
-    DesktopChoices, DesktopReconnect, DesktopViewState, hasPhoneScreen: () => false,
+    ...kit, DesktopChoices, DesktopReconnect, DesktopViewState, hasPhoneScreen: () => false,
     window: { Orientation: {} }, readOrientation() {}, writeOrientation() {}, RemoteDesktopOrientation: class { leave() {} },
     RemoteDesktopStatusBar: class { hide() {} }, emptySecuritySnapshot: () => ({ locked: false }),
     systemDateTime: { getUptime: Date.now, TimeType: {} },
   });
   const listeners = new Set();
   const store = {
-    host: { name: 'Studio', signal: 'offline' }, account: 'a', pairing: 'pair',
+    host: { name: 'Studio', signal: 'offline' }, account: 'a', pairing: 'pair', hostUpdateTrackersByHost: {},
     desktopReachable() { return this.hostOnline(); },
     hostOnline() { return this.host?.signal === 'connected'; },
     hostById() { return this.host; },
@@ -277,6 +277,76 @@ function desktopPage() {
   };
   return { store, listeners, enter: (hostId = 'h1') => open(RemoteDesktopPage, { store, hostId }),
     notify: (id = 'h1') => listeners.forEach(fn => fn(id)) };
+}
+
+for (const language of ['zh', 'en']) for (const desktopLatency of [true, false]) {
+  test('desktop reconnect explains the wait in ' + language + ', latency ' + desktopLatency, t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+    const f = desktopPage();
+    const name = f.store.host.name = 'Home $& ' + '工作室'.repeat(12);
+    const [title, offline, updating, stopping] = language === 'zh' ? [
+      '正在重新连接', name + ' 离线了，上线后会自动接上', name + ' 正在更新鱼鱼 Code，装好后会自动接上',
+      name + ' 上的鱼鱼 Code 正在退出或重启，回来后会自动接上',
+    ] : [
+      'Reconnecting…', name + ' is offline. Remote Desktop will reconnect automatically when it’s back online.',
+      name + ' is updating Yuyu Code. Remote Desktop will reconnect automatically when the update finishes.',
+      'Yuyu Code is quitting or restarting on ' + name + '. Remote Desktop will reconnect automatically when it’s back.',
+    ];
+    const page = f.enter();
+    const { stage, live, ended } = desktop({ desktopLatency }, false);
+    Object.assign(stage, { language, areaWidth: 280, windowWidth: 280, areaHeight: 550 });
+    stage.arrange();
+    stage.store.hostById = () => f.store.host;
+    const check = (detail, active = true) => {
+      stage.reconnecting = page.reconnecting;
+      stage.waitReason = page.waitReason;
+      const words = textNodes(stage);
+      const titles = words.filter(node => node.text === title);
+      assert.equal(titles.length, Number(active));
+      if (active) assert.equal(!!titles[0].set.onClick, desktopLatency);
+      const reasons = words.filter(node => node.text.includes(name) && node.text !== name);
+      assert.deepEqual(reasons.map(node => node.text), detail ? [detail] : []);
+      if (detail) {
+        assert.equal(reasons[0].set.onClick, undefined);
+        assert.equal(reasons[0].set.maxLines, undefined);
+        assert.ok(reasons[0].set.fontSize[0] < titles[0].set.fontSize[0]);
+      }
+    };
+    page.reconnect.stopped({ cut: true }, true);
+    check(offline);
+    f.store.hostUpdateTrackersByHost.h1 = { restartSession: { startedAt: Date.now() } };
+    f.notify();
+    check(updating);
+    t.mock.timers.tick(kit.DEFAULT_RESTART_TIMEOUT_MS - 1);
+    check(updating);
+    t.mock.timers.tick(1);
+    check(offline);
+    f.store.hostUpdateTrackersByHost.h1 = { restartSession: { startedAt: Date.now() } };
+    Object.assign(f.store.host, { signal: 'reconnecting', connectionReason: 'stopping' });
+    f.notify('h2');
+    check(offline);
+    f.notify();
+    check(stopping);
+    Object.assign(f.store.host, { signal: 'connecting', connectionReason: undefined });
+    f.notify();
+    check(stopping);
+    f.store.host.signal = 'connected';
+    f.notify();
+    check('');
+    page.reconnect.pictureCame();
+    live({ hasPicture: true });
+    check('', false);
+    f.store.host.signal = 'offline';
+    f.notify();
+    live({ askingHost: true });
+    check(updating);
+    ended('owner');
+    check('', false);
+    page.aboutToDisappear();
+    t.mock.timers.tick(kit.DEFAULT_RESTART_TIMEOUT_MS);
+    assert.equal(f.listeners.size, 0);
+    assert.equal(page.waitReason, 'updating', 'no late update after leaving');
+  });
 }
 
 const corner = { zoom: 3, x: 0.72, y: 0.61 };

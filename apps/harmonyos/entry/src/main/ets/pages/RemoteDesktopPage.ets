@@ -2,7 +2,7 @@ import { connection } from '@kit.NetworkKit';
 import { call, observer } from '@kit.TelephonyKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
-import { harmonyKeyCodeToW3C } from '@yuyu/kit';
+import { DEFAULT_RESTART_TIMEOUT_MS, harmonyKeyCodeToW3C, trackerIsRestartTimedOut } from '@yuyu/kit';
 import { pasteboard, systemDateTime } from '@kit.BasicServicesKit';
 import { localizedRegionName, sameRdNode, hostMessage, hostMessageText, REMOTE_DESKTOP_PLUGIN_ID, RemoteDesktopStickyModifiers, yuyuShownName } from '@yuyu/kit';
 import type {
@@ -111,6 +111,8 @@ export struct RemoteDesktopPage {
   @State private attempt: number = 0;
   @State private phone: boolean = false;
   @State private reconnecting: boolean = false;
+  @State private waitReason: string = '';
+  private updateTimer = -1;
   // Only an explicit restart replaces the canvas.
   private choices: DesktopChoices = new DesktopChoices();
   private visit = 0;
@@ -152,12 +154,34 @@ export struct RemoteDesktopPage {
       this.choices.view = saved.view;
     } else lastDesktop = undefined;
     this.unwatchHost = this.store.onHostConnectionChange((id: string): void => {
-      if ((!id || id === this.hostId) && !this.choices.allowed) this.reconnect.sessionConnected();
+      if (id && id !== this.hostId) return;
+      this.syncReason();
+      if (!this.choices.allowed) this.reconnect.sessionConnected();
     });
+    this.syncReason();
+  }
+
+  private syncReason(): void {
+    clearTimeout(this.updateTimer);
+    if (this.store.hostOnline(this.hostId)) {
+      this.waitReason = '';
+    } else if (this.waitReason === 'stopping' || this.store.hostById(this.hostId)?.connectionReason === 'stopping') {
+      // The next dial has no reason. Keep the shutdown notice until this host comes back.
+      this.waitReason = 'stopping';
+    } else {
+      const tracker = this.store.hostUpdateTrackersByHost[this.hostId];
+      const now = Date.now();
+      if (tracker?.restartSession && !trackerIsRestartTimedOut(tracker, now)) {
+        this.waitReason = 'updating';
+        this.updateTimer = setTimeout((): void => this.syncReason(),
+          tracker.restartSession.startedAt + DEFAULT_RESTART_TIMEOUT_MS - now);
+      } else this.waitReason = 'offline';
+    }
   }
 
   aboutToDisappear(): void {
     this.unwatchHost?.();
+    clearTimeout(this.updateTimer);
     const shown = this.choices;
     if (this.visit === latestVisit && shown.lastRoute && shown.scope && shown.screen !== undefined &&
       shown.scope === this.store.overviewResolutionScope(this.hostId)) {
@@ -184,7 +208,7 @@ export struct RemoteDesktopPage {
       ForEach([this.attempt], (attempt: number) => {
         DesktopStage({
           store: this.store, hostId: this.hostId, language: this.language, palette: this.palette,
-          reconnecting: this.reconnecting, reconnect: this.reconnect, choices: this.choices,
+          reconnecting: this.reconnecting, waitReason: this.waitReason, reconnect: this.reconnect, choices: this.choices,
           phone: this.phone, retry: attempt > 0, onBack: this.onBack,
           setupOnly: this.setupOnly && attempt === 0,
           onRotate: (): void => this.orientation.turn(this.windowWidth < this.windowHeight),
@@ -207,6 +231,7 @@ struct DesktopStage {
   @Prop palette: ThemePalette;
   @Prop phone: boolean;
   @Prop reconnecting: boolean;
+  @Prop waitReason: string = '';
   reconnect?: DesktopReconnect;
   choices: DesktopChoices = new DesktopChoices();
   retry: boolean = false;
@@ -929,6 +954,13 @@ struct DesktopStage {
     return this.info.phase === 'checking' ? this.copy().checking : this.copy().opening;
   }
 
+  private waitDetail(): string {
+    const copy = this.copy();
+    const text = this.waitReason === 'stopping' ? copy.waitRestart :
+      this.waitReason === 'updating' ? copy.waitUpdate : copy.waitOnline;
+    return text.replace('%s', () => this.computerName());
+  }
+
   private route(): string {
     if (this.info.route === 'p2p') return 'P2P';
     if (this.info.route === 'direct') return this.copy().direct;
@@ -1177,9 +1209,17 @@ struct DesktopStage {
             .fontColor(this.dark.ink).fontSize(13).maxFontScale(1.3).layoutWeight(1);
         }.padding(11).borderRadius(15).backgroundColor(this.dark.warningTint).hitTestBehavior(HitTestMode.None);
       }
-      if (!this.showsLatency && (this.reconnecting || this.info.askingHost)) {
-        Text(this.copy().reconnecting).fontColor(Color.White).fontSize(13).maxFontScale(1.3)
-          .backgroundColor('#B3000000').padding(11).borderRadius(15);
+      if (this.reconnecting || this.info.askingHost) {
+        if (!this.showsLatency || this.waitReason) {
+          Column({ space: 4 }) {
+            if (!this.showsLatency) {
+              Text(this.copy().reconnecting).fontColor(Color.White).fontSize(13).maxFontScale(1.3);
+            }
+            if (this.waitReason) {
+              Text(this.waitDetail()).fontColor(Color.White).fontSize(12).maxFontScale(1.3).textAlign(TextAlign.Center);
+            }
+          }.backgroundColor('#B3000000').padding(11).borderRadius(15).hitTestBehavior(HitTestMode.None);
+        }
       } else if (this.notice()) {
         Text(this.notice()).fontColor(Color.White).fontSize(13).maxFontScale(1.3)
           .backgroundColor('#B3000000').padding(11).borderRadius(15).hitTestBehavior(HitTestMode.None);
