@@ -1088,6 +1088,92 @@ test('the actual panel hides Sound without the capability, then plays the select
   assert.equal(system.listeners.size, 0);
 });
 
+test('a real viewer mixes once after STOP and RESUME despite a retained microphone', async t => {
+  const system = soundSystem();
+  const f = await desktop(t, { system });
+  await f.tap();
+  const renderer = system.renderers[0];
+  system.music = true;
+  system.recording = true;
+  renderer.audioInterrupt({ hintType: 3 });
+  system.emit('audioRendererChange', []);
+  await setImmediate();
+  assert.ok(f.sound.closed);
+  system.recording = false;
+  system.retained = true;
+  system.emit('audioCapturerChange', []);
+  await setImmediate();
+  assert.ok(f.sound.closed);
+  renderer.audioInterrupt({ hintType: 1 });
+  system.emit('audioRendererChange', []);
+  await setImmediate();
+  assert.equal(renderer.state, 2);
+  assert.equal(system.calls.filter(c => c[0] === 'mix').length, 2);
+  assert.deepEqual(f.channels(), [...pair, 'rd/audio', 'rd/audio']);
+  assert.ok(!f.sound.closed);
+  await f.draw();
+  await f.checkInput();
+});
+
+test('manual sound requests try mixed focus despite a retained capturer but wait for an alarm', async t => {
+  const system = soundSystem();
+  const f = await desktop(t, { system });
+  system.retained = true;
+  await f.tap();
+  assert.equal(system.renderers[0].state, 2);
+  system.renderers[0].audioInterrupt({ hintType: 3 });
+  system.emit('audioCapturerChange', []);
+  await setImmediate();
+  assert.ok(f.sound.closed);
+  await f.tap();
+  system.busy = 4;
+  await f.tap();
+  assert.equal(system.calls.filter(c => c === 'start').length, 1);
+  system.busy = 0;
+  system.emit('audioRendererChange', []);
+  await setImmediate();
+  assert.equal(system.calls.filter(c => c === 'start').length, 2);
+  assert.equal(system.renderers.at(-1).state, 2);
+  assert.ok(!f.sound.closed);
+  await f.checkInput();
+});
+
+for (const failure of ['pause', 'flush']) {
+  for (const action of ['resume', 'off', 'unplug']) {
+    test(`external PAUSE with failed ${failure} releases the renderer then handles ${action}`, async t => {
+      const system = soundSystem();
+      const f = await desktop(t, { system });
+      await f.tap();
+      const old = system.renderers[0];
+      system.rejectPause = failure === 'pause';
+      system.rejectFlush = failure === 'flush';
+      system.recording = true;
+      old.audioInterrupt({ hintType: 2 });
+      await setImmediate();
+      assert.equal(old.state, 5);
+      assert.ok(f.sound.closed);
+      if (action === 'off') await f.tap();
+      if (action === 'unplug') system.emit('deviceChange', { type: 1, deviceDescriptors: [{ deviceType: 8 }] });
+      system.emit('audioRendererChange', []);
+      await setImmediate();
+      assert.equal(system.renderers.length, 1);
+      system.recording = false;
+      system.emit('audioCapturerChange', []);
+      system.emit('audioRendererChange', []);
+      await setImmediate();
+      const resumes = action === 'resume';
+      assert.equal(f.state.listening, resumes);
+      assert.equal(system.output().load('one'), resumes);
+      assert.equal(system.calls.filter(c => c === 'start').length, resumes ? 2 : 1);
+      assert.equal(f.channels().length, resumes ? 4 : 3);
+      assert.equal(f.sound.closed, !resumes);
+      assert.deepEqual(f.notices, []);
+      await f.draw();
+      await f.checkInput();
+    });
+  }
+}
+
 test('unplugging during a retry cannot send desktop audio to the speaker', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const system = soundSystem();

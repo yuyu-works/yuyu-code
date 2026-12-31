@@ -19,10 +19,16 @@ export function soundSystem() {
   const manager = {
     getRoutingManager: () => manager, getSessionManager: () => manager, getStreamManager: () => manager,
     getPreferredOutputDeviceForRendererInfoSync: () => [{ deviceType: f.device }],
-    async activateAudioSession(policy) { f.calls.push(['mix', policy.concurrencyMode]); },
+    async activateAudioSession(policy) {
+      f.calls.push(['mix', policy.concurrencyMode]);
+      if (f.exclusive) throw new Error('Busy');
+    },
     async deactivateAudioSession() { f.calls.push('deactivate'); },
     isStreamActive: usage => usage === f.busy || (usage === 1 && f.music),
-    getCurrentAudioCapturerInfoArraySync: () => f.recording ? [{ capturerInfo: { source: 0 } }] : [],
+    getCurrentAudioCapturerInfoArraySync() {
+      f.queries = (f.queries ?? 0) + 1;
+      return f.recording || f.retained ? [{ capturerInfo: { source: 0 } }] : [];
+    },
     on(type, ...args) {
       if (type === 'deviceChange' && f.routeFailed) throw new Error('route');
       on(type, ...args);

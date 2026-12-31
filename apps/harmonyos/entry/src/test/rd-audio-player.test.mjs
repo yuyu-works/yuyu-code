@@ -116,6 +116,45 @@ test('STOP supersedes PAUSE, waits for calls, alarms and recording, then mixes o
   }
 });
 
+for (const block of ['none', 'call', 'alarm', 'local recording', 'exclusive']) {
+  test(`RESUME bypasses retained capturers but respects ${block} and the system mix result`, async t => {
+    const f = system(t);
+    const renderer = await f.start();
+    f.music = true;
+    f.recording = true;
+    renderer.audioInterrupt({ hintType: 3 });
+    f.emit('audioCapturerChange', []);
+    await setImmediate();
+    assert.equal(renderer.state, 3);
+    f.recording = false;
+    f.retained = true;
+    f.emit('audioRendererChange', []);
+    await setImmediate();
+    assert.equal(renderer.state, 3);
+    const queries = f.queries;
+    if (block === 'call') f.emit('callStateChangeEx', 1);
+    if (block === 'alarm') f.busy = 4;
+    if (block === 'exclusive') f.exclusive = true;
+    const hold = block === 'local recording' ? f.holdDesktopPlayback() : undefined;
+    if (hold) await hold.ready;
+    renderer.audioInterrupt({ hintType: 1 });
+    if (['call', 'alarm', 'local recording'].includes(block)) {
+      await setImmediate();
+      assert.equal(f.calls.filter(c => c[0] === 'mix').length, 1);
+      if (block === 'call') f.emit('callStateChangeEx', 0);
+      if (block === 'alarm') f.busy = 0;
+      hold?.release();
+    }
+    f.emit('audioRendererChange', []);
+    f.emit('audioCapturerChange', []);
+    renderer.audioInterrupt({ hintType: 1 });
+    await setImmediate();
+    assert.equal(f.queries, queries);
+    assert.equal(f.calls.filter(c => c[0] === 'mix').length, 2);
+    assert.equal(f.calls.filter(c => c === 'start').length, f.exclusive ? 1 : 2);
+  });
+}
+
 test('a microphone hold also waits for a closed player and rejects an unconfirmed release', async t => {
   for (const failure of ['pause', 'flush', 'close', 'release']) {
     const f = system(t);

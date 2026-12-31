@@ -186,8 +186,7 @@ class DesktopPlayer implements DesktopAudioPlayer {
   private playing: boolean = false;
   private closed: boolean = false;
   private calling: boolean = false;
-  private interrupted: boolean = false;
-  private stopped: boolean = false;
+  private interruption: 'none' | 'pause' | 'stop' | 'resume' = 'none';
   private external: boolean = false;
   private watchesCalls: boolean = false;
 
@@ -234,7 +233,6 @@ class DesktopPlayer implements DesktopAudioPlayer {
   private callChanged = (state: call.TelCallState): void => {
     if (this.closed) return;
     this.calling = state > call.TelCallState.TEL_CALL_STATE_IDLE;
-    if (!this.calling && this.stopped) { this.streamsChanged(); return; }
     this.focusChanged();
   };
 
@@ -242,17 +240,17 @@ class DesktopPlayer implements DesktopAudioPlayer {
     if (this.closed) return;
     switch (event.hintType) {
       case audio.InterruptHint.INTERRUPT_HINT_STOP:
-        this.interrupted = false;
-        this.stopped = true;
-        break;
+        this.interruption = 'stop';
+        this.events.interrupt(true);
+        return;
       case audio.InterruptHint.INTERRUPT_HINT_PAUSE:
       case audio.InterruptHint.INTERRUPT_HINT_MUTE:
-        this.interrupted = true;
+        this.interruption = 'pause';
         break;
       case audio.InterruptHint.INTERRUPT_HINT_RESUME:
       case audio.InterruptHint.INTERRUPT_HINT_UNMUTE:
-        this.interrupted = false;
-        if (this.stopped) { this.streamsChanged(); return; }
+        if (this.interruption === 'none') return;
+        this.interruption = 'resume';
         break;
       default:
         return;
@@ -260,37 +258,49 @@ class DesktopPlayer implements DesktopAudioPlayer {
     this.focusChanged();
   };
 
-  // STOP, unlike PAUSE, does not promise a RESUME notification.
+  private priorityStream(): boolean {
+    return [audio.StreamUsage.STREAM_USAGE_VOICE_COMMUNICATION, audio.StreamUsage.STREAM_USAGE_VIDEO_COMMUNICATION,
+      audio.StreamUsage.STREAM_USAGE_RINGTONE, audio.StreamUsage.STREAM_USAGE_ALARM]
+      .some((usage: audio.StreamUsage): boolean => this.streams.isStreamActive(usage));
+  }
+
+  // STOP does not promise a RESUME. Only this fallback waits for capturers
+  // to disappear: a stopped recorder can keep its descriptor after RESUME.
   private streamsChanged = (): void => {
-    if (this.closed || !this.stopped || this.calling) return;
+    if (this.closed || this.calling || recordings > 0 ||
+      (this.interruption !== 'stop' && this.interruption !== 'resume')) return;
     try {
-      // Music may already have resumed. Request mixed focus again once the
-      // call, alarm or recorder has finished, even without a RESUME hint.
-      if ([audio.StreamUsage.STREAM_USAGE_VOICE_COMMUNICATION, audio.StreamUsage.STREAM_USAGE_VIDEO_COMMUNICATION,
-        audio.StreamUsage.STREAM_USAGE_RINGTONE, audio.StreamUsage.STREAM_USAGE_ALARM]
-        .some((usage: audio.StreamUsage): boolean => this.streams.isStreamActive(usage))) return;
-      if (canIUse('SystemCapability.Multimedia.Audio.Capturer') &&
+      if (this.priorityStream()) return;
+      if (this.interruption === 'stop' && canIUse('SystemCapability.Multimedia.Audio.Capturer') &&
         this.streams.getCurrentAudioCapturerInfoArraySync().some((item: audio.AudioCapturerChangeInfo): boolean =>
           item.capturerInfo.source !== audio.SourceType.SOURCE_TYPE_PLAYBACK_CAPTURE &&
           item.capturerInfo.source !== audio.SourceType.SOURCE_TYPE_INVALID)) return;
-      this.stopped = false;
-      this.focusChanged();
+      this.interruption = 'none';
+      this.events.interrupt(false);
     } catch { /* Wait for a focus notification. */ }
   };
 
   focusChanged(): void {
-    this.events.interrupt(recordings > 0 || this.calling || this.interrupted || this.stopped);
+    if (this.closed) return;
+    if (recordings > 0 || this.calling || this.interruption === 'pause') this.events.interrupt(true);
+    else if (this.interruption === 'none') this.events.interrupt(false);
+    else this.streamsChanged();
+  }
+
+  private canPlay(): boolean {
+    if (this.closed) return false;
+    if (this.external && !usingHeadphones()) { this.events.unplug(); return false; }
+    if (this.watchesCalls && canIUse('SystemCapability.Telephony.CallManager') && call.hasCallSync()) {
+      this.calling = true;
+    }
+    if (this.priorityStream() && this.interruption === 'none') this.interruption = 'resume';
+    if (recordings === 0 && !this.calling && this.interruption === 'none') return true;
+    this.events.interrupt(true);
+    return false;
   }
 
   start(): void {
-    if (this.closed) return;
-    if (recordings > 0) { this.focusChanged(); return; }
-    if (this.external && !usingHeadphones()) { this.events.unplug(); return; }
-    if (this.watchesCalls && canIUse('SystemCapability.Telephony.CallManager') && call.hasCallSync()) {
-      this.calling = true;
-      this.focusChanged();
-      return;
-    }
+    if (!this.canPlay()) return;
     const id = ++this.epoch;
     this.segment = this.openSegment();
     transition = transition.then((): Promise<void> => this.play(id)).catch((): void => {
@@ -322,11 +332,10 @@ class DesktopPlayer implements DesktopAudioPlayer {
         else out.fill(0);
       });
     }
-    if (id !== this.epoch) return;
+    if (id !== this.epoch || !this.canPlay()) return;
     await this.focus.activateAudioSession({ concurrencyMode: audio.AudioConcurrencyMode.CONCURRENCY_MIX_WITH_OTHERS });
     mixOwner = this;
-    if (id !== this.epoch) return;
-    if (this.external && !usingHeadphones()) { this.events.unplug(); return; }
+    if (id !== this.epoch || !this.canPlay()) return;
     await this.renderer.start();
     if (id === this.epoch) this.playing = true;
   }
@@ -392,6 +401,8 @@ class DesktopPlayer implements DesktopAudioPlayer {
         }
         if (renderer.state === audio.AudioState.STATE_PREPARED) return;
       } catch { /* Await release below before admitting a microphone. */ }
+      // A released renderer cannot deliver the RESUME paired with PAUSE.
+      if (this.interruption === 'pause') this.interruption = 'stop';
       await this.releaseRenderer();
     });
     return transition;
