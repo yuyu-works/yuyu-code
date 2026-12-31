@@ -14,13 +14,19 @@ async function plainText(data: pasteboard.PasteData, active: () => boolean): Pro
   const type = pasteboard.MIMETYPE_TEXT_PLAIN;
   const primary = data.hasType(type) ? data.getPrimaryText() : '';
   if (primary) return primary;
+  let unavailable = false;
   const count = data.getRecordCount();
   for (let i = 0; i < count && active(); i++) {
     const record = data.getRecord(i);
     if (!record.getValidTypes([type]).length) continue;
-    const text = await record.getData(type);
-    if (typeof text === 'string' && text.length > 0) return text;
+    try {
+      const text = await record.getData(type);
+      if (typeof text === 'string' && text.length > 0) return text;
+    } catch {
+      unavailable = true;
+    }
   }
+  if (unavailable) throw new Error('Paste unavailable');
   return '';
 }
 

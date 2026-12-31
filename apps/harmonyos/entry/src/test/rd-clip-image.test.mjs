@@ -324,3 +324,20 @@ test('cancel and repaste keep only the newest photo until native processing rele
     assert.equal(f.releases.filter(r => r === 'pixels').length, 2);
   }
 });
+
+test('a broken alternate text does not hide a later text or authorize a fallback image', async () => {
+  const data = clipboard();
+  const records = [null, 'still text'];
+  data.getRecordCount = () => records.length;
+  data.getRecord = i => ({
+    getValidTypes: () => ['text/plain'],
+    async getData() { if (!records[i]) throw Error('unavailable'); return records[i]; },
+  });
+  const { desktopPaste } = load('state/DesktopPasteboard.ets', {
+    pasteboard: { MIMETYPE_TEXT_PLAIN: 'text/plain', ShareOption: { CROSSDEVICE: 2 },
+      getSystemPasteboard: () => ({ getData: async () => data, getChangeCount: () => 1 }) },
+  });
+  assert.deepEqual(await desktopPaste(active, false), { text: 'still text', shareable: true });
+  records.pop();
+  await assert.rejects(desktopPaste(active, false));
+});

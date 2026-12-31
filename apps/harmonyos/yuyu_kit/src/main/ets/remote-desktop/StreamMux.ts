@@ -16,6 +16,7 @@ export interface StreamMuxTransport {
 export interface StreamFrameGuard {
   current(): boolean;
   partial(): void;
+  committing?(): void;
 }
 
 export interface StreamMuxOptions {
@@ -159,16 +160,18 @@ class LaneStream implements MuxStream {
           const guard = next.guard;
           const remaining = next.data.length - next.offset;
           let skipped = false;
-          const current = (): boolean => {
+          const dequeue = (): boolean => {
             if (this.finished || (guard && !guard.current())) skipped = true;
+            if (!skipped) guard?.committing?.();
             return !skipped;
           };
-          if (!guard || current()) {
+          if (guard && !guard.current()) skipped = true;
+          if (!skipped) {
             if (this.credit === 0 || (guard && this.credit < remaining)) break;
             const n = Math.min(this.credit, MAX_CHANNEL_BYTES, remaining);
             this.credit -= n;
             const data = next.data.subarray(next.offset, next.offset + n);
-            await this.send({ kind: 'bytes', stream: this.id, data }, guard ? current : undefined);
+            await this.send({ kind: 'bytes', stream: this.id, data }, guard ? dequeue : undefined);
             if (this.finished) return;
             if (skipped) this.credit += n;
             else {

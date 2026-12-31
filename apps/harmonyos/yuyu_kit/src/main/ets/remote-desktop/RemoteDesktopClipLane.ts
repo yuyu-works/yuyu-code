@@ -82,8 +82,9 @@ export class RemoteDesktopClipLane {
     void sent.then(clear, clear);
   }
 
-  private async write(stream: MuxStream, bytes: Uint8Array, current?: () => boolean, last = false): Promise<void> {
-    const ordered = last || bytes[1] === OFFER;
+  private async write(stream: MuxStream, bytes: Uint8Array, current?: () => boolean,
+    committingLast?: () => void): Promise<void> {
+    const ordered = !!committingLast || bytes[1] === OFFER;
     let yieldToInput = false;
     do {
       while (ordered && this.pendingInput) await this.pendingInput;
@@ -94,6 +95,7 @@ export class RemoteDesktopClipLane {
           yieldToInput = ordered && !!this.pendingInput;
           return !yieldToInput;
         },
+        committing: committingLast,
         partial: (): void => this.reopen(stream),
       });
     } while (yieldToInput && !this.closed && this.stream === stream && (!current || current()));

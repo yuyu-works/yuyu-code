@@ -198,7 +198,7 @@ export struct RemoteDesktopPanel {
   private async readPaste(active: () => boolean): Promise<DesktopPaste | undefined> {
     try {
       if (this.canPasteImage) {
-        return await desktopPaste((): boolean => active() && this.open && this.control && this.live, false);
+        return await desktopPaste((): boolean => active() && this.open && this.control, false);
       }
       const data = await pasteboard.getSystemPasteboard().getData();
       if (!active() || !this.open || !this.control || !this.live) return undefined;

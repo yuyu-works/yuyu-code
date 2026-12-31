@@ -833,3 +833,27 @@ test('switch control precedes the replacement of an armed offer even with a held
   const [selection] = f.messages('session.selectDisplay');
   assert.ok(selection && f.log.indexOf(selection) < f.log.indexOf(replacement));
 });
+
+test('a last fragment waiting for credit can still become store-only on a screen change', async t => {
+  clock(t);
+  const f = await desktop(t);
+  const bytes = new Uint8Array(35000);
+  bytes.set(png);
+  f.blockCredit = true;
+  await f.paste(local(1, bytes));
+  const [first] = f.frames(OFFER);
+  await f.write(clipFrame(WANT, first.id));
+  for (let i = 0; i < 6; i++) await tick(t, 310);
+  assert.equal(f.frames(CONTENT).length, 4);
+  await f.send({ type: 'notice', code: 'no_active_display' });
+  f.blockCredit = false;
+  f.clip.consume(f.debt);
+  await setImmediate();
+  const next = f.frames(OFFER)[1];
+  assert.equal(next?.paste, false);
+  await f.write(clipFrame(WANT, next.id));
+  for (let i = 0; i < 6; i++) await tick(t, 310);
+  const parts = f.frames(CONTENT);
+  assert.equal(parts.filter(x => x.id === first.id).length, 4);
+  assert.deepEqual(Buffer.concat(parts.filter(x => x.id === next.id).map(x => x.data)), Buffer.from(bytes));
+});

@@ -1369,3 +1369,12 @@ test('a stale cancel callback cannot cancel the next transfer at the same percen
   actions[1]();
   assert.deepEqual(calls, [2]);
 });
+
+test('a panel image read can finish during a screen switch while its viewer still allows sharing', async () => {
+  const { panel, phone, pastes, tap } = pastePanel(true);
+  phone.text = '';
+  textOn(panel);
+  tap(1);
+  panel.live = false;
+  assert.equal((await pastes[0].held)?.change, 12);
+});

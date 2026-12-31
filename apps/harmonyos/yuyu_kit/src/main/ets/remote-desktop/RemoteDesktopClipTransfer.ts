@@ -11,7 +11,7 @@ export interface IncomingClip {
 }
 
 export interface ClipOptions {
-  write(bytes: Uint8Array, current?: () => boolean, last?: boolean): Promise<void>;
+  write(bytes: Uint8Array, current?: () => boolean, committingLast?: () => void): Promise<void>;
   maxPart?: number;
   image(bytes: Uint8Array, offer: IncomingClip): Promise<void>;
   offered?(id: number): void;
@@ -115,8 +115,8 @@ export class ClipTransfer {
   // preserving the copy and progress for a new, store-only offer.
   disarm(): void {
     const item = this.outgoing;
-    if (!item?.armed) return;
-    if (!item.bytes || !this.active()) { this.cancel(); return; }
+    if (!item?.armed || !item.bytes) return;
+    if (!this.active()) { this.cancel(); return; }
     const bytes = item.bytes;
     item.bytes = undefined;
     this.outgoing = undefined;
@@ -207,10 +207,12 @@ export class ClipTransfer {
       const end = Math.min(offset + limit, total);
       await this.pace.wait(HEADER + end - offset, current);
       if (!current() || !item.bytes) return;
-      // Only this fragment is retained by a write waiting for mux credit.
       const part = clipFrame(CONTENT, item.id, offset, item.bytes.subarray(offset, end));
-      if (end === total) item.bytes = undefined;
-      await this.options.write(part, () => this.outgoing === item && this.active(), end === total);
+      // Keep the original available for a store-only replacement until the
+      // final frame is committed. A receipt can arrive during that write.
+      const release = (): void => { item.bytes = undefined; };
+      await this.options.write(part, () => this.outgoing === item && this.active(), end === total ? release : undefined);
+      if (end === total) release();
       if (!current()) return;
       offset = end;
       this.options.progress?.(end / total);
