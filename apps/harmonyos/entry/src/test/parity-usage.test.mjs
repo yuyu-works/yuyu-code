@@ -691,6 +691,23 @@ test('hidden quota cards omit the sign-in label from the list and drawer', () =>
   assert.equal(item.tier, '');
 });
 
+test('narrow quota cards fit short window and login labels beside the ring', async () => {
+  const store = storeFor([a], await reading([a]));
+  const cards = fakeAccounts(4);
+  cards[0].loginRequired = true;
+  cards[1].limits = [{ ...plan, usedPercent: 100, observedAt: Date.now(), resetsAt: Date.now() + 3600000 }];
+  store.usageLimits.cards = cards;
+  const page = open(usagePage(), { store, language: 'zh-CN', openQuota: true, widthVp: 360, palette: {} });
+  const labels = textNodes(page);
+  for (const label of ['登录过期了', '5 小时']) {
+    const attrs = labels.find(node => node.text === label)?.set;
+    assert.ok(attrs, label);
+    assert.equal(attrs.maxLines?.[0], 1, label);
+    assert.ok(attrs.minFontSize[0] < attrs.maxFontSize[0]);
+  }
+  assert.match(textOn(page), /已用完/);
+});
+
 test('the quota tile groups each nonzero reason with its count', async () => {
   const store = storeFor([a], await reading([a]));
   const cards = fakeAccounts(4);

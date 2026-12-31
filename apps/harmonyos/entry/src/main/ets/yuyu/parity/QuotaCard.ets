@@ -82,7 +82,9 @@ export struct QuotaCard {
   private t(en: string, zh: string): string { return usageLimitsText(this.language, en, zh); }
   private font(n: number): number { return scaledFont(n, this.step); }
   private diameter(): number { return this.large ? 104 : this.narrow ? 54 : 62; }
-  private below(): boolean { return !this.large && !this.wide; }
+  private below(): boolean {
+    return !this.large && !this.wide && (this.step > 2 || this.item.tier.length > 4);
+  }
   private bottom(): string { return this.below() ? this.item.subtitle : this.item.date; }
   private failed(): boolean {
     return !this.item.blocked && (this.item.card.state === 'failed' || !!this.item.card.limitsError);
@@ -129,6 +131,7 @@ export struct QuotaCard {
         .grayscale(this.item.blocked ? 1 : 0).opacity(this.item.blocked ? 0.45 : 1);
       Text(this.item.name).fontColor(this.palette.ink).fontSize(this.font(this.large ? 17 : this.narrow ? 13.5 : 14.5))
         .fontWeight(600).letterSpacing(this.large ? -0.35 : this.narrow ? -0.4 : -0.25)
+        .minFontSize(this.font(this.large ? 15 : 11.5)).maxFontSize(this.font(this.large ? 17 : this.narrow ? 13.5 : 14.5))
         .maxLines(this.step >= 5 ? 2 : 1).textOverflow({ overflow: TextOverflow.Ellipsis })
         .ellipsisMode(EllipsisMode.CENTER).layoutWeight(1);
       if (!this.below() && this.item.tier) {
@@ -143,6 +146,8 @@ export struct QuotaCard {
     Column() {
       Row({ space: 2 }) {
         Text(arc.name).fontColor(this.large ? this.palette.ink : this.palette.ink3).fontSize(this.readingSize())
+          .minFontSize(this.font(10.5)).maxFontSize(this.readingSize())
+          .maxLines(arc.name.length <= 4 ? 1 : undefined)
           .letterSpacing(this.narrow ? -0.2 : -0.1).layoutWeight(1);
         Text(this.figure(arc)).fontSize(this.readingSize()).fontFamily(arc.usedUp ? 'sans-serif' : usageNumberFont())
           .fontWeight(600).letterSpacing(arc.usedUp ? 0 : usageTracking(this.readingSize()))
@@ -157,12 +162,14 @@ export struct QuotaCard {
 
   @Builder
   private Reading() {
-    Row({ space: this.large ? 20 : this.narrow ? 10 : 13 }) {
+    Row({ space: this.large ? 20 : this.narrow ? 6 : 10 }) {
       QuotaRings({ arcs: this.item.arcs, dark: this.dark, diameter: this.diameter(),
         empty: this.item.card.state !== 'reading', faint: this.palette.faint });
       Column({ space: this.large ? 9 : 0 }) {
         if (this.item.blocked || this.item.card.state === 'notYet') {
           Text(this.item.note).fontSize(this.font(this.item.blocked ? 15 : 12.5))
+            .minFontSize(this.font(11)).maxFontSize(this.font(this.item.blocked ? 15 : 12.5))
+            .maxLines(this.item.blocked && this.language.startsWith('zh') ? 1 : undefined)
             .fontWeight(this.item.blocked ? 600 : 400).fontColor(this.noteColor(this.palette.ink3));
         } else if (!this.item.arcs.length && this.item.card.state === 'reading') {
           Row().width(30).height(9).borderRadius(5).backgroundColor(usageStyle(this.dark).rail);
