@@ -140,7 +140,7 @@ it.each([
           ? local + '\nbad entry'
           : mode + '://server/share/c.txt'
     for (let n = 0; n < 4; n++) await poll()
-    link.read(clipFrame(2, 1))
+    link.read(clipFrame(2, 2))
     expect.soft(frames).toEqual([1, 4])
     expect.soft(status).toHaveBeenCalledTimes(1)
     expect.soft(status).toHaveBeenCalledWith(expect.objectContaining({ id: 0, status: 'failed' }))
@@ -150,7 +150,7 @@ it.each([
   list = '# smb://ignored\r\n\r\n' + local + '\r\n'
   await poll()
   expect(frames).toEqual([1, 4, 1])
-  link.read(clipFrame(2, 2))
+  link.read(clipFrame(2, 4))
   expect(grant).toHaveBeenCalledWith(expect.objectContaining({ paths: [b] }))
 })
 

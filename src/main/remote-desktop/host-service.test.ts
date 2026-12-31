@@ -9051,7 +9051,7 @@ describe('input and cursor copies across the desktop bridge', () => {
     }
     await paste()
     await vi.waitFor(() =>
-      expect(s.shown).toContainEqual({ type: 'clipboard.image', status: 'stored', id: 2 }),
+      expect(s.shown).toContainEqual({ type: 'clipboard.image', status: 'stored', id: 3 }),
     )
     expect(s.images).toHaveLength(2)
     expect(pasteKeys(s)).toHaveLength(1)
@@ -9090,7 +9090,7 @@ describe('input and cursor copies across the desktop bridge', () => {
       expect(await s.viewer.readUp(1000)).toBe(true)
       hold.resume()
       await vi.waitFor(() => expect(pasteKeys(s)).toHaveLength(1))
-      expect(s.shown).toContainEqual({ type: 'clipboard.image', status: 'pasted', id: 2 })
+      expect(s.shown).toContainEqual({ type: 'clipboard.image', status: 'pasted', id: 3 })
     },
   )
   it('orders a paste marker before click copies on the media link', async () => {

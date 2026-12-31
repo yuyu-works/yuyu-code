@@ -37,22 +37,35 @@ const offer = (id: number, change = {}) =>
     ),
   )
 describe('rd/clip', () => {
-  it.each([
-    [0xfffffffe, 0xffffffff, 1],
-    [0xffffffff, 1, 2],
-    [4, 7, 5],
-  ])('keeps a reverse offer distinct after file number %i', (previous, incoming, expected) => {
-    const files = { offered: vi.fn(), want: vi.fn(), cancel: vi.fn() }
-    const host = new ClipTransfer({ files, write: async () => {}, image: async () => {} })
-    const file = { kind: 'files' as const, total: 1, count: 1, names: ['a'] }
-    host['next'] = previous
-    host.read(clipFrame(1, incoming, 1, new TextEncoder().encode(JSON.stringify(file))))
-    expect(files.offered).toHaveBeenCalledOnce()
-    host.offerFiles(file, false, (id) => expect(id).toBe(expected))
-    host.read(clipFrame(4, incoming))
-    host.read(clipFrame(2, expected))
-    expect(files.want).toHaveBeenCalledExactlyOnceWith(expected)
-    host.close()
+  it('wraps host offers from the last even number to two', () => {
+    const host = new ClipTransfer({ write: async () => {}, image: async () => {} })
+    try {
+      host['next'] = 0xfffffffc
+      expect([host.offer(png), host.offer(png), host.offer(png)]).toEqual([0xfffffffe, 2, 4])
+    } finally {
+      host.close()
+    }
+  })
+  it('wraps viewer offers from the last odd number to one across lanes', async () => {
+    const ids: number[] = []
+    const viewer = new ViewerClipboard({
+      own: { read: async () => ({ kind: 'none' }), write: async () => {} },
+      send() {},
+      say() {},
+      type() {},
+    })
+    try {
+      viewer['nextOfferId'] = 0xfffffffd
+      for (const viewerId of ['v', 'next', 'v']) {
+        viewer.lane({ type: 'clip', viewerId, open: true }, async (_, data) => {
+          if (data[1] === 1) ids.push(new DataView(data.buffer, data.byteOffset).getUint32(4))
+        })
+        await viewer.pasteImage(new Blob([png]))
+      }
+      expect(ids).toEqual([0xffffffff, 1, 3])
+    } finally {
+      viewer.reset()
+    }
   })
   it.each(['drain', 'credit', 'partial', 'queue'])(
     'withdraws a pending last frame at %s',
@@ -166,12 +179,12 @@ describe('rd/clip', () => {
     })
     try {
       host.offer(png)
-      host.read(clipFrame(2, 1))
+      host.read(clipFrame(2, 2))
       await vi.waitFor(() => expect(chunks).toEqual([1, 3]))
       active = false
-      host.read(clipFrame(4, 1))
+      host.read(clipFrame(4, 2))
       active = true
-      host.read(offer(1))
+      host.read(offer(2))
       expect(chunks).toEqual([1, 3, 2])
     } finally {
       gate.resolve()
@@ -303,7 +316,7 @@ describe('rd/clip', () => {
         try {
           if (side === 'host') {
             link.offer(image)
-            link.read(clipFrame(2, 1))
+            link.read(clipFrame(2, 2))
           } else {
             viewer.lane({ ...lane, open: true }, send)
             await viewer.pasteImage(new Blob([image]))

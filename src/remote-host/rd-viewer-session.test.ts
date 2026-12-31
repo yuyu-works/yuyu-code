@@ -1373,6 +1373,41 @@ describe('moving a picture from a relay to a better way', () => {
     },
   )
 
+  it('keeps image and file IDs apart across late cancellations in both directions', async () => {
+    const link = await limitedClip()
+    const t = await movingImages(1, link)
+    t.line('p2p')!.drop()
+    await passed(RTT)
+
+    await t.paste()
+    await passed(3 * RTT)
+    expect(t.pasted).toEqual([t.old.id])
+    t.relay.offerFiles(note, false, (id) => expect(id).toBe(2))
+    await writeClipFrame(link.viewer, clipFrame(4, 1))
+    await passed(RTT)
+    const prompt = t.panel.say.mock.calls.at(-1)![0]
+    expect(prompt.kind).toBe('files')
+    prompt.accept()
+    await passed(4 * RTT)
+
+    expect(t.relay.offer(t.png)).toBe(4)
+    await passed(2 * RTT)
+    expect(t.received).toEqual([t.png])
+    expect(await t.viewer.pasteFiles()).toBe(true)
+    await writeClipFrame(link.sender, clipFrame(4, 4))
+    await passed(4 * RTT)
+    expect(t.old.read.filter((m) => m.type === 'clipboard.target')).toEqual([
+      { type: 'clipboard.target', id: 1 },
+      { type: 'clipboard.target', id: 3 },
+    ])
+    expect(t.old.read.filter((m) => m.type === 'clipboard.files')).toEqual([
+      { type: 'clipboard.files', id: 2, action: 'done' },
+      { type: 'clipboard.files', id: 3, action: 'done' },
+    ])
+    expect(t.cancelled).not.toHaveBeenCalled()
+    expect(t.panel.say).toHaveBeenLastCalledWith(null)
+  })
+
   it.each(['click', 'continuous clicks', 'rollback'])(
     'keeps images on the input route while a better picture is visible (%s)',
     async (way) => {
@@ -1501,7 +1536,7 @@ describe('moving a picture from a relay to a better way', () => {
     await until(() => !!tail)
     await passed(1)
     expect(t.of('clip').at(-1)?.message.data).toEqual(
-      clipFrame(3, 1, 0, t.png).slice(0, tail!.length),
+      clipFrame(3, 2, 0, t.png).slice(0, tail!.length),
     )
     return () => send(tail!, 0)
   }
@@ -1551,7 +1586,7 @@ describe('moving a picture from a relay to a better way', () => {
       const resume = interrupt(t, change)
       finish()
       await passed(RTT)
-      expect(write.mock.calls.map(([bytes]) => bytes)).toEqual([clipFrame(4, 1)])
+      expect(write.mock.calls.map(([bytes]) => bytes)).toEqual([clipFrame(4, 2)])
       await resume()
       await checkBothWays(t, t.relay, t.old.id)
       expect(t.notices()).toEqual([[t.old.id, true]])
@@ -1571,11 +1606,11 @@ describe('moving a picture from a relay to a better way', () => {
       const sent = vi.spyOn(t.old.clip!, 'write')
       t.relay.offer(t.png)
       await until(() => pending.mock.calls.length > 0)
-      expect(pending.mock.calls[0]).toEqual([t.old.id, clipFrame(2, 1)])
+      expect(pending.mock.calls[0]).toEqual([t.old.id, clipFrame(2, 2)])
       const resume = interrupt(t, change)
       gate.resolve()
       await passed(2 * RTT)
-      expect(sent.mock.calls[0]?.[0]).toEqual(clipFrame(2, 1))
+      expect(sent.mock.calls[0]?.[0]).toEqual(clipFrame(2, 2))
       expect(t.viewer.connected).toBe(true)
       await resume()
       await checkBothWays(t, t.relay, t.old.id)
@@ -1671,7 +1706,7 @@ describe('moving a picture from a relay to a better way', () => {
       await passed(400)
       expect(t.panel.say).toHaveBeenLastCalledWith(null)
       expect(t.next.read.some((m) => m.type === 'clipboard.target')).toBe(false)
-      await checkBothWays(t, t.direct, t.next.id, 2)
+      await checkBothWays(t, t.direct, t.next.id, 3)
     },
   )
 

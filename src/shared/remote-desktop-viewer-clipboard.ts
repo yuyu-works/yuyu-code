@@ -55,7 +55,7 @@ export class ViewerClipboard {
   private link?: ClipTransfer
   private laneId?: string
   private pace = new ClipPace()
-  private nextOfferId = 0
+  private nextOfferId = -1
   private focus = 0
   private offeredFocus?: number
   private away?: { stamp: number | null }
@@ -116,7 +116,7 @@ export class ViewerClipboard {
       this.link = new ClipTransfer({
         files: this.files,
         pace: this.pace,
-        nextId: () => (this.nextOfferId = (this.nextOfferId + 1) >>> 0 || 1),
+        nextId: () => (this.nextOfferId = (this.nextOfferId + 2) >>> 0),
         aim: (id) => {
           if (this.offeredFocus === this.focus) this.deps.aim?.(id)
         },

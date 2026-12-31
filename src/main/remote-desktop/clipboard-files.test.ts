@@ -6,8 +6,21 @@ import { tmpdir } from 'node:os'
 import { ClipboardShare } from './clipboard'
 import { FileShelf, HostClipboardFiles, PageFiles } from './clipboard-files'
 import { ViewerClipboard, type ClipboardNotice } from '@shared/remote-desktop-viewer-clipboard'
-import { ClipTransfer } from '@shared/remote-desktop-clip'
-import { parseFileOffer, type FileStatus, type FileGrant } from '@shared/remote-desktop-files'
+import { CLIP_CHANNEL, CLIP_WINDOW, ClipTransfer } from '@shared/remote-desktop-clip'
+import { writeClipFrame } from '@shared/remote-desktop-clip-lane'
+import {
+  parseFileOffer,
+  type FileAction,
+  type FileStatus,
+  type FileGrant,
+} from '@shared/remote-desktop-files'
+import {
+  encodeRemoteDesktopControlMessage,
+  RemoteDesktopControlDecoder,
+  REMOTE_DESKTOP_CONTROL_CHANNEL,
+  REMOTE_DESKTOP_ID,
+} from '@shared/remote-desktop'
+import { StreamMux, type MuxStream, type StreamMuxTransport } from '@shared/remote/stream-mux'
 import { grantFiles, resolveFiles, fileStillSelected } from '../../remote-host/clipboard-files'
 import type { RemoteHost } from '../remote-host'
 import type { RemoteTransferItem } from '@shared/remote/transfers'
@@ -68,6 +81,91 @@ async function fixture() {
   const shelf = new FileShelf(system)
   return { root, download, marks, written, opened, shelf, system }
 }
+
+async function clipboardLanes() {
+  const transport = (peer: () => StreamMux): StreamMuxTransport => ({
+    async sendJson(message) {
+      peer().handleJson(message)
+    },
+    async sendBytes(id, data, start) {
+      if (!start || start()) peer().handleBytes(id, data)
+    },
+  })
+  const client: StreamMux = new StreamMux({ role: 'initiator', transport: transport(() => server) })
+  const server = new StreamMux({
+    role: 'responder',
+    transport: transport(() => client),
+    onIncoming(request) {
+      request.accept({ initWindow: request.initWindow })
+    },
+  })
+  onTestFinished(() => {
+    client.close()
+    server.close()
+  })
+  const open = async (channel: string, initWindow: number) => {
+    const stream = await client.openStream(
+      { kind: 'plugin', pluginId: REMOTE_DESKTOP_ID, channel },
+      { initWindow },
+    )
+    return [stream, server.getStream(stream.id)!] as const
+  }
+  const [viewer, host] = await open(REMOTE_DESKTOP_CONTROL_CHANNEL, 262_144)
+  const [out, back] = await open(CLIP_CHANNEL, CLIP_WINDOW)
+  function direction<T>(sender: MuxStream, receiver: MuxStream, clip: MuxStream, peer: MuxStream) {
+    let withheld = 0
+    const delayed: T[] = []
+    const received: T[] = []
+    return {
+      delayed,
+      received,
+      async stall() {
+        // Previous traffic fills just this direction of rd/control.
+        withheld = sender.sendCredit
+        await sender.write(new Uint8Array(withheld))
+        expect(sender.sendCredit).toBe(0)
+      },
+      control(message: T) {
+        if (withheld) delayed.push(message)
+        void sender.write(encodeRemoteDesktopControlMessage(message))
+      },
+      write: (bytes: Uint8Array) => writeClipFrame(clip, bytes),
+      listen(control: (message: T) => void, receive: (bytes: Uint8Array) => void) {
+        const decoder = new RemoteDesktopControlDecoder()
+        receiver.onData((bytes) => {
+          if (withheld) return
+          receiver.consume(bytes.length)
+          const result = decoder.push(bytes)
+          if (!result.ok) throw Error(result.message)
+          for (const message of result.messages) {
+            control(message as T)
+            received.push(message as T)
+          }
+        })
+        peer.onData((bytes) => {
+          peer.consume(bytes.length)
+          receive(bytes)
+          // Only the new OFFER on rd/clip lets the earlier receipt catch up.
+          if (withheld && bytes[1] === 1) {
+            const credit = withheld
+            withheld = 0
+            receiver.consume(credit)
+          }
+        })
+      },
+    }
+  }
+  return {
+    fromViewer: direction<FileAction>(viewer, host, out, back),
+    fromHost: direction<FileStatus | { type: 'clipboard.image'; id: number; status: 'pasted' }>(
+      host,
+      viewer,
+      back,
+      out,
+    ),
+  }
+}
+
 describe('desktop clipboard files', () => {
   it.each(['missing', 'mark', 'disk', 'cancel'] as const)(
     'publishes a complete download batch without overwriting on %s',
@@ -248,7 +346,7 @@ describe('desktop clipboard files', () => {
     expect(notice?.kind).toBe('files')
     notice.accept()
     stamp++
-    client.fileStatus({ type: 'clipboard.files', status: 'ready', id: 1, token: 'a'.repeat(32) })
+    client.fileStatus({ type: 'clipboard.files', status: 'ready', id: 2, token: 'a'.repeat(32) })
     await vi.waitFor(() => expect(say).toHaveBeenLastCalledWith({ kind: 'downloaded' }))
     expect(files).toHaveBeenCalledWith(
       expect.objectContaining({ expected: 1 }),
@@ -735,7 +833,7 @@ describe('desktop clipboard files', () => {
       }
       await poll()
       await poll()
-      files.want(1)
+      files.want(2)
       if (mode === 'transient') {
         expect(grant).toHaveBeenCalledWith(expect.objectContaining({ paths: [a] }))
         expect(frames).toEqual([1])
@@ -920,6 +1018,11 @@ describe('desktop clipboard files', () => {
     'pasteThenTake',
     'takeThenDrop',
     'takeThenPaste',
+    'takeThenImageStalled',
+    'takeThenDropStalled',
+    'takeThenPasteStalled',
+    'dropImageThenTakeStalled',
+    'imageThenTakeStalled',
     'dropLate',
     'dropLateFailure',
     'dropCancel',
@@ -1023,6 +1126,9 @@ describe('desktop clipboard files', () => {
       }
       const page = new PageFiles(f.shelf, remote)
       const text = vi.fn(async () => {})
+      const images: Uint8Array[] = []
+      let lanes: Awaited<ReturnType<typeof clipboardLanes>> | undefined
+      let copyingImage = false
       let stamp = 1
       const share = new ClipboardShare(
         { read: async () => ({ kind: 'none' }), write: text, sequence: async () => stamp },
@@ -1035,7 +1141,7 @@ describe('desktop clipboard files', () => {
       })
       const client = new ViewerClipboard({
         own: {
-          read: async () => ({ kind: 'text', text: 'A' }),
+          read: async () => (copyingImage ? { kind: 'none' } : { kind: 'text', text: 'A' }),
           write: async () => {},
           files: async (request, drop) => page.request(1, request, drop as string[]),
         },
@@ -1043,7 +1149,7 @@ describe('desktop clipboard files', () => {
         send: sendText,
         type() {},
         say: (n) => notices.push(n),
-        fileAction: (m) => host.action(m),
+        fileAction: (m) => (lanes ? lanes.fromViewer.control(m) : host.action(m)),
       })
       const host = new HostClipboardFiles(f.shelf, {
         active: () => active,
@@ -1053,6 +1159,7 @@ describe('desktop clipboard files', () => {
         },
         status: (s) => {
           statuses.push(s)
+          if (lanes) return lanes.fromHost.control(s)
           if (mode === 'dropLostReply' && s.status === 'dropped') return
           if (!mode.startsWith('dropLate') || s.status === 'ready') client.fileStatus(s)
         },
@@ -1067,20 +1174,29 @@ describe('desktop clipboard files', () => {
         },
       })
       const frames: number[] = []
+      const offers: number[] = []
       const record = (data: Uint8Array) => {
         frames.push(data[1]!)
-        if (data[1] === 1) packets.push(new TextDecoder().decode(data.subarray(16)))
+        if (data[1] === 1) {
+          offers.push(new DataView(data.buffer, data.byteOffset).getUint32(4))
+          packets.push(new TextDecoder().decode(data.subarray(16)))
+        }
       }
       const wire = new ClipTransfer({
         write: async (data) => {
           record(data)
+          if (lanes) return lanes.fromHost.write(data)
           client.lane({ type: 'clip', viewerId: 'v', data }, send)
         },
-        image: async () => {},
+        image: async (bytes, { id }) => {
+          images.push(bytes)
+          lanes!.fromHost.control({ type: 'clipboard.image', id, status: 'pasted' })
+        },
         files: host,
       })
       const send = async (_: string, data: Uint8Array) => {
         record(data)
+        if (lanes) return lanes.fromViewer.write(data)
         wire.read(data)
       }
       const clip = {
@@ -1106,13 +1222,26 @@ describe('desktop clipboard files', () => {
       expect(sendText).toHaveBeenCalledOnce()
       if (mode.includes('Then')) {
         barrier.resolve()
+        lanes = await clipboardLanes()
+        lanes.fromViewer.listen(
+          (m) => host.action(m),
+          (bytes) => wire.read(bytes),
+        )
+        lanes.fromHost.listen(
+          (m) =>
+            m.type === 'clipboard.image'
+              ? client.imageStatus(m.status, m.id)
+              : client.fileStatus(m),
+          (data) => client.lane({ type: 'clip', viewerId: 'v', data }, send),
+        )
         const b = join(f.root, 'B')
         await writeFile(b, 'return')
-        const drag = drop || mode === 'takeThenDrop'
+        const drag = drop || mode.startsWith('takeThenDrop')
         const upload = async () => {
           f.system.read = async () => [file]
           await client.pasteFiles(drag ? [file] : undefined)
           await vi.waitFor(() => expect(statuses.at(-1)?.status).toBe(drag ? 'dropped' : 'done'))
+          await vi.waitFor(() => expect(notices.at(-1)?.kind).toBe(drag ? 'dropped' : undefined))
           const path = drag ? join(f.download, 'photo #1 (1).png') : f.written.at(-1)![0]!
           expect(await readFile(path, 'utf8')).toBe('data')
         }
@@ -1120,22 +1249,52 @@ describe('desktop clipboard files', () => {
           f.system.read = async () => [b]
           stamp++
           await share['look'](peer, true)
+          await vi.waitFor(() => expect(notices.at(-1)?.kind).toBe('files'))
           const notice = notices.at(-1)
           if (notice?.kind !== 'files') throw Error('Missing reverse offer')
           notice.accept()
-          expect(statuses.at(-1)?.status).toBe('ready')
+          await vi.waitFor(() => expect(statuses.at(-1)?.status).toBe('ready'))
           await vi.waitFor(() => expect(notices.at(-1)).toBeNull())
           expect(await readFile(join(f.download, 'B'), 'utf8')).toBe('return')
         }
         const firstTake = mode.startsWith('take')
-        await (firstTake ? take() : upload())
-        await (firstTake ? upload() : take())
-        expect(jobs).toHaveLength(2)
-        expect(statuses.filter((s) => s.status === 'ready').map((s) => s.id)).toEqual(
-          firstTake ? [1, 1] : [1, 2],
+        const image = mode.toLowerCase().includes('image')
+        const stalled = mode.endsWith('Stalled')
+        const lane = firstTake ? lanes.fromViewer : lanes.fromHost
+        if (mode === 'dropImageThenTakeStalled') await upload()
+        if (stalled) await lane.stall()
+        if (firstTake) await take()
+        if (image) {
+          const png = Uint8Array.from(
+            Buffer.from(
+              'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+              'base64',
+            ),
+          )
+          copyingImage = true
+          await client.pasteImage(new Blob([png]))
+          await vi.waitFor(() => expect(images).toEqual([png]))
+        } else await upload()
+        if (!firstTake) await take()
+        const count = image && !drop ? 1 : 2
+        expect(jobs).toHaveLength(count)
+        const ready = statuses.filter((s) => s.status === 'ready')
+        expect(ready).toHaveLength(count)
+        expect(offers).toHaveLength(count + Number(image))
+        expect(new Set(offers).size).toBe(offers.length)
+        expect(ready.map((s) => s.id)).toEqual(
+          offers.filter((_, i) => JSON.parse(packets[i]!).kind === 'files'),
         )
-        expect(frames).not.toContain(4)
-        expect(notices.at(-1)?.kind).not.toBe('fileProgress')
+        if (stalled) {
+          expect(lane.delayed).toMatchObject([
+            firstTake ? { action: 'done' } : { type: 'clipboard.image' },
+          ])
+          expect(lane.received).toContainEqual(lane.delayed[0])
+          expect(frames).toContain(4)
+        } else expect(frames).not.toContain(4)
+        await vi.waitFor(() => expect(client['link']?.sending).toBeUndefined())
+        expect(images).toHaveLength(image ? 1 : 0)
+        expect(['fileProgress', 'progress']).not.toContain(notices.at(-1)?.kind)
         return
       }
       if (mode === 'take' || mode === 'changed') {

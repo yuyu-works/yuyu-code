@@ -1561,7 +1561,7 @@ describe('desktop sound on a rate-limited link', () => {
         const image = new Uint8Array(kib * 1024)
         image.set(Buffer.from('89504e470d0a1a0a0000000d494844520000000100000001', 'hex'))
         download.offer(image)
-        if (immediate) download.read(clipFrame(2, 1))
+        if (immediate) download.read(clipFrame(2, 2))
         const key = keyFrame()
         for (let tick = 0; tick < 200; tick++) {
           void sound.write(soundPacket(tick))

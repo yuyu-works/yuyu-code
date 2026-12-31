@@ -152,6 +152,7 @@ interface ClipOptions {
   files?: ClipFileHandler
   write(bytes: Uint8Array): Promise<void>
   image(bytes: Uint8Array, offer: IncomingClip): Promise<void>
+  /** The viewer supplies odd IDs across lanes. The host uses even IDs. */
   nextId?(): number
   offered?(id: number): void
   sequence?(): Promise<number | null>
@@ -163,8 +164,6 @@ interface ClipOptions {
   pace?: ClipPace
   failed?(): void
 }
-
-const nextNumber = (id: number) => (id + 1) >>> 0 || 1
 
 export class ClipTransfer {
   private readonly decoder = new ClipDecoder()
@@ -204,7 +203,7 @@ export class ClipTransfer {
     if (this.files?.id === id) this.files = undefined
   }
   private nextId(): number {
-    return this.options.nextId?.() ?? (this.next = nextNumber(this.next))
+    return this.options.nextId?.() ?? (this.next = (this.next + 2) >>> 0 || 2)
   }
   get sending(): Uint8Array | undefined {
     return this.outgoing?.bytes
@@ -254,8 +253,6 @@ export class ClipTransfer {
       if (image?.kind !== 'image') {
         const offer = parseFileOffer(image)
         if (offer && this.options.files && Math.min(offer.total, 0xffffffff) === value) {
-          // The viewer can still cancel this offer as the host starts a reverse transfer.
-          if (!this.options.nextId && nextNumber(this.next) === id) this.next = id
           this.options.offered?.(id)
           this.files = { id, incoming: true }
           this.options.files.offered(offer, id, paste)
