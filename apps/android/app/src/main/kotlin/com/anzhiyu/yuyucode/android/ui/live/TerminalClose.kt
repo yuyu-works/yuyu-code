@@ -10,8 +10,6 @@ import com.anzhiyu.yuyucode.kit.terminal.TerminalSurfaceTracker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
 
 internal fun CoroutineScope.launchTerminalAction(pending: MutableSet<String>, id: String, action: suspend () -> Unit) {
     if (!pending.add(id)) return
@@ -39,11 +37,9 @@ internal suspend fun TerminalClient.closeSessionTerminal(
         val killed = runCatchingActive { kill(term.id) }.onFailure(onError)
         if (!sameConnection() || !sameTab()) return false
         if (killed.isFailure) {
-            // The normal list decoder skips malformed entries. A partial list cannot prove absence.
-            val params = buildJsonObject {
-                if (term.projectPath.isNotEmpty()) put("projectPath", term.projectPath)
-            }
-            val list = runCatchingActive { channel.request("terminals.list", params) }
+            // Project lookup can fail silently, and the normal decoder skips malformed entries.
+            // Only a complete, unfiltered list can confirm that this ID is gone.
+            val list = runCatchingActive { channel.request("terminals.list") }
                 .onFailure(onError).getOrNull() as? JsonArray ?: return false
             if (!sameConnection() || !sameTab()) return false
             for (item in list) {
