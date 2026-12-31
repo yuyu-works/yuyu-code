@@ -10,6 +10,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -76,7 +77,7 @@ internal fun UsageSummaryCards(
                 if (providers == null) visible else 0, 40.dp,
                 { if (!quota) { haptics.segmentTick(); onSelect(true) } }) { selected ->
                 if (providers != null) BalanceSummary(providers, width - 28.dp)
-                else QuotaSummary(title, preview.take(visible), count, selected, now, left)
+                else QuotaSummary(title, preview.take(visible), count, selected, now, left, width - 28.dp)
             }
         }
         if (stack) {
@@ -218,7 +219,7 @@ private fun AccountRow.ringLabel(left: Boolean): String {
 @Composable
 private fun ColumnScope.QuotaSummary(
     data: QuotaSummaryData, visible: List<AccountRow>, total: Int,
-    selected: Int?, now: Double, left: Boolean,
+    selected: Int?, now: Double, left: Boolean, contentWidth: Dp,
 ) {
     val colors = usageColors
     val held = selected?.let { visible.getOrNull(it) }
@@ -227,6 +228,7 @@ private fun ColumnScope.QuotaSummary(
     val need = counts.getValue("need")
     val used = counts.getValue("used")
     val detail = title.small
+    val noteStyle = LocalTextStyle.current.copy(fontSize = 12.5.sp, lineHeight = 16.sp)
     val note = when {
         held != null -> {
             SummaryFigure(held.ringLabel(left), held.name, colors.status(held, Palette.colors.ink))
@@ -236,8 +238,22 @@ private fun ColumnScope.QuotaSummary(
         need > 0 && detail != null -> {
             SummaryFigure(need.toString(), words(if (need == 1) "account needs attention" else "accounts need attention",
                 "个账号要你处理"), colors.warn)
-            usageFigures(words("Ended ${detail.stopped} · Sign in ${detail.login} · Soon ${detail.soon}",
-                "已停 ${detail.stopped} · 要登录 ${detail.login} · 快到期 ${detail.soon}"))
+            val items = listOfNotNull(
+                if (detail.stopped > 0) words("Ended ${detail.stopped}", "已停 ${detail.stopped}") else null,
+                if (detail.login > 0) words("Sign in ${detail.login}", "要登录 ${detail.login}") else null,
+                if (detail.soon > 0) words("Soon ${detail.soon}", "快到期 ${detail.soon}") else null,
+            )
+            // Measure whole labels with the displayed digits. Keep separators inside each line.
+            val measurer = rememberTextMeasurer()
+            val available = with(LocalDensity.current) { contentWidth.toPx().toInt() }
+            val lines = mutableListOf<String>()
+            for (item in items) {
+                val next = lines.lastOrNull()?.let { "$it · $item" }
+                if (next != null && measurer.measure(usageFigures(next), noteStyle, softWrap = false).size.width < available) {
+                    lines[lines.lastIndex] = next
+                } else lines.add(item)
+            }
+            usageFigures(lines.joinToString("\n"))
         }
         used > 0 -> {
             SummaryFigure(used.toString(), words(if (used == 1) "account used up" else "accounts used up",
@@ -269,7 +285,7 @@ private fun ColumnScope.QuotaSummary(
         }
     }
     if (note.isNotEmpty()) {
-        Text(note, Modifier.padding(top = 4.dp), color = Palette.colors.ink3, fontSize = 12.5.sp, lineHeight = 16.sp)
+        Text(note, Modifier.padding(top = 4.dp), color = Palette.colors.ink3, style = noteStyle)
     }
     Spacer(Modifier.weight(1f))
     Row(Modifier.fillMaxWidth().padding(top = 7.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
