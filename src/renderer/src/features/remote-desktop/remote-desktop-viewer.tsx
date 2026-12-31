@@ -843,7 +843,7 @@ export function RemoteDesktopViewer({
     (hostStats && hostStats.decodeMs > 0 ? Math.max(1, Math.round(hostStats.decodeMs)) : null)
   const effectiveFps =
     (session?.fps ?? 0) > 0 ? (session?.fps ?? 0) : hostStats ? Math.round(hostStats.fps) : 0
-  const headlineLatency = effectiveRttMs ?? effectiveDecodeMs
+  const headlineLatency = effectiveRttMs
   const hasBlankOverlay =
     noActiveDisplay ||
     displayAsleep ||

@@ -922,6 +922,54 @@ it('keeps a web home computer’s stopping notice through failed dials', () => {
   ).toBeTruthy()
 })
 
+it('shows only measured round trips in the visible and accessible stream summary', () => {
+  mount({ rttMs: null, hostStats: null, decodeMs: 6, fps: 30 })
+  const stats = button('Stream diagnostics')
+  const check = (ms?: number) => {
+    const parts = ['P2P Direct', ...(ms === undefined ? [] : [`${ms} ms`]), '30 fps']
+    expect.soft(stats.textContent).toBe(parts.join(''))
+    expect.soft(stats.getAttribute('aria-description')).toBe(parts.join(' · '))
+  }
+  check()
+  fireEvent.click(stats)
+  const hud = within(screen.getByRole('dialog'))
+  expect(hud.getByText('E2E RTT').nextElementSibling?.textContent).toBe('—')
+  expect(hud.getByText('Decode').nextElementSibling?.textContent).toBe('6 ms')
+  fireEvent.click(stats)
+  const hostStats = {
+    rttMs: 0,
+    decodeMs: 6,
+    timing: { encodeMs: 2 },
+  } as NonNullable<Snapshot['hostStats']>
+  patch({ decodeMs: null, hostStats })
+  check()
+  patch({ hostStats: { ...hostStats, rttMs: 12.6 } })
+  check(13)
+  patch({ rttMs: 47 })
+  check(47)
+  patch({ phase: 'reconnecting', hasFirstFrame: false, rttMs: null, hostStats: null })
+  expect(stats.textContent).toBe('')
+  expect(stats.hasAttribute('aria-description')).toBe(false)
+  patch({ phase: 'live', hasFirstFrame: true, decodeMs: 6 })
+  check()
+})
+
+it('omits unmeasured latency in the Chinese web viewer', () => {
+  applyLanguage('zh-CN')
+  useWebHostStore.setState({ host: home })
+  waitingPage(null, {
+    phase: 'live',
+    heldFrame: false,
+    hasFirstFrame: true,
+    routeKind: 'p2p',
+    fps: 30,
+    decodeMs: 6,
+  })
+  const stats = button('画面与传输诊断')
+  expect.soft(stats.textContent).toBe('P2P 直连30 fps')
+  expect.soft(stats.getAttribute('aria-description')).toBe('P2P 直连 · 30 fps')
+})
+
 it('distinguishes the session from the video path and opens routing and measurement tools', async () => {
   const settings = vi.spyOn(view, 'openSettingsRow').mockReturnValue(undefined)
   const measure = vi.spyOn(topology, 'openTopology').mockReturnValue(undefined)
