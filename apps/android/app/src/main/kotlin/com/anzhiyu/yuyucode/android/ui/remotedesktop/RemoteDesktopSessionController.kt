@@ -1147,6 +1147,7 @@ internal class RemoteDesktopSessionController(
             is RemoteDesktopHostToViewerControl.Clipboard -> clipboard?.receive(message.part)
 
             is RemoteDesktopHostToViewerControl.ClipboardLong -> onToast(longClipboardText())
+            is RemoteDesktopHostToViewerControl.ClipboardImage -> Unit
 
             is RemoteDesktopHostToViewerControl.Unknown -> Unit
         }
