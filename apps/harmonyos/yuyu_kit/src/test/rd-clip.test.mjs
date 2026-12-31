@@ -338,3 +338,15 @@ test('rd/clip shares at most 30 percent of moving traffic with a one-window burs
   assert.equal(pace.allow(CLIP_WINDOW + 1), false);
   assert.equal(pace.allow(CLIP_WINDOW), true);
 });
+
+test('rd/clip checks the selected screen again after awaiting the target', async t => {
+  const state = await pair(t);
+  state.holdTarget = Promise.withResolvers();
+  let same = true;
+  const id = state.link.offer(png, true, () => same);
+  await settle();
+  same = false;
+  state.holdTarget.resolve();
+  await settle();
+  assert.deepEqual(state.frames.map(f => [f.kind, f.id, f.paste]), [[OFFER, id, false]]);
+});

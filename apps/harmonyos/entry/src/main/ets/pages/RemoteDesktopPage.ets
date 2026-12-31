@@ -15,7 +15,7 @@ import { RemoteDesktopKeyRow } from '../components/RemoteDesktopKeyRow';
 import { DesktopFact, DesktopNodeRow, RemoteDesktopPanel } from '../components/RemoteDesktopPanel';
 import { RemoteDesktopVideoController } from '../components/RemoteDesktopVideoSurface';
 import { dismissAppToast, showAppToast } from '../components/ToastOverlay';
-import { desktopPaste, desktopWriteImage } from '../state/DesktopPasteboard';
+import { desktopChange, desktopPaste, desktopWriteImage } from '../state/DesktopPasteboard';
 import { TurnDots } from '../components/TurnDots';
 import { VoiceRecordingBar } from '../components/VoiceRecordingBar';
 import { YuyuIcon } from '../components/YuyuIcon';
@@ -292,6 +292,7 @@ struct DesktopStage {
         const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
         return pasteboard.getSystemPasteboard().setData(data);
       },
+      clipboardChange: (): number | undefined => desktopChange(),
       writeImage: (bytes: Uint8Array, current: () => boolean): Promise<number | undefined> =>
         desktopWriteImage(bytes, current),
       clipboardNotice: (notice: DesktopClipboardNotice): void => {

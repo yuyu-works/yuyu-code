@@ -163,6 +163,7 @@ interface DisplaySleep {
 export interface DesktopOutput {
   audio?: DesktopAudioOutput;
   writeClipboard(text: string): Promise<void>;
+  clipboardChange?(): number | undefined;
   writeImage?(bytes: Uint8Array, current: () => boolean): Promise<number | undefined>;
   clipboardNotice(notice: DesktopClipboardNotice): void;
   network?: ViewerNetwork;
@@ -825,7 +826,7 @@ export class RemoteDesktopViewer {
       }
       if (e.code === 'no_active_display') {
         this.pendingRecovery = undefined;
-        this.cancelPaste();
+        this.leaveDisplay();
         this.release();
       }
       if (e.code === 'permission_lost') { this.close('permission'); return; }
@@ -859,7 +860,7 @@ export class RemoteDesktopViewer {
       case 'display_asleep': {
         const receivedUs = this.output.nowMs() * 1000;
         this.clearDecodeRetry();
-        this.cancelPaste();
+        this.leaveDisplay();
         if (this.streaming()) {
           this.displayRevision++;
           this.release();
@@ -1109,6 +1110,11 @@ export class RemoteDesktopViewer {
     void work.catch((): void => { if (!this.state.askingHost) this.lose(); });
   }
 
+  private leaveDisplay(): void {
+    this.images.blur();
+    this.cancelPaste();
+  }
+
   private cancelPaste(): void {
     this.pasting?.clear();
     this.pasting = undefined;
@@ -1191,7 +1197,9 @@ export class RemoteDesktopViewer {
 
   // Start the read in the button tap, even if another paste still has parts to send.
   paste(platform: string, read: DesktopPasteReader): void {
+    // A second system read must not hold later input behind the last fragment.
     if (!this.canInput()) return;
+    if (this.images.enabled && (this.pasting?.reading || this.images.repeat(this.output.clipboardChange?.()))) return;
     const queue = this.pasting ?? new RemoteDesktopPasteQueue();
     // An unlock during the system read must not put a login paste on the computer's clipboard.
     const share = this.canShareClipboard();
@@ -1476,7 +1484,7 @@ export class RemoteDesktopViewer {
     if (live) {
       this.displayRevision++;
       this.release();
-      this.cancelPaste();
+      this.leaveDisplay();
       this.state.phase = 'opening';
       this.deadline(15000);
     }
@@ -1490,7 +1498,7 @@ export class RemoteDesktopViewer {
 
   // A packet is not proof of presentation. Only the new decoder or JPEG surface can resume input.
   private changeDisplay(index: number, receiptId?: number): void {
-    this.cancelPaste();
+    this.leaveDisplay();
     this.initialPicture = false;
     // A pending selection already started its deadline, even if the confirmation arrived late.
     if (this.streaming()) this.deadline(15000);
@@ -1540,7 +1548,7 @@ export class RemoteDesktopViewer {
   selectDisplay(index: number): void {
     if (this.closed || !this.ready || !this.streaming() || index === this.state.screen ||
         !this.state.screens.includes(index)) return;
-    this.cancelPaste();
+    this.leaveDisplay();
     if (this.binary) this.releaseButtons();
     this.selecting = index;
     this.rollingBack = false;

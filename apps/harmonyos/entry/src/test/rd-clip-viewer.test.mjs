@@ -86,6 +86,7 @@ async function desktop(t, {
     video(frame) { f.pictures.push(frame.seq); },
     resetDisplay(presented) { f.presented = presented; },
     nowMs: () => Date.now(), depth: () => 0, cursor() {},
+    clipboardChange: () => f.change,
     clipboardNotice(code) { f.notices.push(code); },
     async writeClipboard(text) { f.texts.push(text); },
     async writeImage(bytes, current) {
@@ -556,4 +557,73 @@ test('reconnection, a route change and background retirement drop old writes, fr
   }
   await old();
   assert.equal(ids.size, 3);
+});
+
+test('switching, replacing, losing or sleeping the screen disarms a pending image immediately', async t => {
+  clock(t);
+  for (const when of ['select', 'confirm', 'replace', 'no_active_display', 'display_asleep']) {
+    const f = await desktop(t);
+    const displays = [{ index: 0, id: 11 }, { index: 1, id: 12 }];
+    const report = (index, list) => f.send({ type: 'displays.changed', activeDisplayIndex: index, displays: list });
+    await report(0, displays);
+    const gate = Promise.withResolvers();
+    await f.paste({ ...local(), image: () => gate.promise });
+    if (when === 'select' || when === 'confirm') {
+      f.viewer.selectDisplay(1);
+      if (when === 'confirm') await report(1, displays);
+    } else if (when === 'replace') await report(0, [{ index: 0, id: 13 }]);
+    else await f.send({ type: 'notice', code: when });
+    gate.resolve(await local().image(() => true));
+    await setImmediate();
+    const [frame] = f.frames(OFFER);
+    assert.equal(frame.paste, false, when);
+    await f.write(clipFrame(WANT, frame.id));
+    await tick(t, 350);
+    await f.receipt(frame.id, 'stored');
+    await f.receipt(frame.id, 'stored');
+    assert.deepEqual(f.notices, ['stored']);
+    f.viewer.close('paused');
+  }
+});
+
+test('a repeated paste never holds a click, key or text behind the last image fragment', async t => {
+  clock(t);
+  for (const event of [click, key, typing]) {
+    const f = await desktop(t);
+    await f.paste();
+    const [frame] = f.frames(OFFER);
+    let reads = 0;
+    f.viewer.paste('darwin', () => { reads++; return new Promise(() => {}); });
+    f.viewer.input(event);
+    await f.write(clipFrame(WANT, frame.id));
+    await tick(t, 350);
+    const [input] = f.messages('input');
+    const [last] = f.frames(CONTENT);
+    assert.ok(input && last && f.log.indexOf(input) < f.log.indexOf(last));
+    assert.equal(reads, 0);
+    assert.deepEqual(input.event, event);
+    assert.equal(f.frames(OFFER).length, 1);
+    f.viewer.close('paused');
+  }
+});
+
+test('one outstanding board read for a repeated image, a newer copy can replace it', async t => {
+  const f = await desktop(t);
+  let reads = 0, version = 12;
+  f.change = version;
+  const gate = Promise.withResolvers();
+  const repeat = () => f.viewer.paste('darwin', async () => { reads++; await gate.promise; return local(version); });
+  repeat();
+  repeat();
+  assert.equal(reads, 1);
+  gate.resolve();
+  await setImmediate();
+  repeat();
+  assert.equal(reads, 1);
+  f.change = ++version;
+  repeat();
+  await setImmediate();
+  assert.equal(reads, 2);
+  assert.equal(f.frames(OFFER).length, 2);
+  assert.equal(f.frames(CANCEL)[0].id, f.frames(OFFER)[0].id);
 });

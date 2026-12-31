@@ -28,6 +28,8 @@ export class RemoteDesktopPasteQueue {
   // Each unsent down reserves a slot for its up, even if other input fills the queue.
   private readonly downs = new Map<string, RemoteDesktopInputEvent>();
 
+  get reading(): boolean { return this.reads.size > 0; }
+
   private room(): number {
     return MAX_WAITING - this.waiting.length - this.downs.size;
   }

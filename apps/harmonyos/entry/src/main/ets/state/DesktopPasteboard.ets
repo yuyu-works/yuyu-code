@@ -6,6 +6,10 @@ function changeCount(board: pasteboard.SystemPasteboard): number | undefined {
   try { return board.getChangeCount() || undefined; } catch { return undefined; }
 }
 
+export function desktopChange(): number | undefined {
+  return changeCount(pasteboard.getSystemPasteboard());
+}
+
 // Start the system read inside the user gesture. Leave photo decoding to the
 // viewer so it can deduplicate, invalidate and cancel it independently of input.
 export async function desktopPaste(active: () => boolean, fallback: boolean): Promise<DesktopPaste | undefined> {

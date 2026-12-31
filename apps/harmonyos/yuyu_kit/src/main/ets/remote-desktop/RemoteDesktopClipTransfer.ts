@@ -60,7 +60,7 @@ export class ClipTransfer {
     return !this.closed && (this.options.active?.() ?? true);
   }
 
-  offer(bytes: Uint8Array, paste = false): number | undefined {
+  offer(bytes: Uint8Array, paste = false, targeted?: () => boolean): number | undefined {
     if (!this.active()) return undefined;
     const image = imageInfo(bytes);
     if (!image || image === 'large') {
@@ -72,7 +72,7 @@ export class ClipTransfer {
     const item: Outgoing = { id: this.next, bytes, announced: false, requested: false };
     this.outgoing = item;
     this.options.progress?.(0);
-    void this.announce(item, image, paste).catch(() => {
+    void this.announce(item, image, paste, targeted).catch(() => {
       if (this.outgoing === item) this.fail();
     });
     return item.id;
@@ -85,14 +85,15 @@ export class ClipTransfer {
     return false;
   }
 
-  private async announce(item: Outgoing, image: ClipImage, paste: boolean): Promise<void> {
+  private async announce(item: Outgoing, image: ClipImage, paste: boolean, targeted?: () => boolean): Promise<void> {
     if (!this.current(item)) return;
     // Place the target on the input stream before offering over rd/clip.
     // A newer clipboard or a loss of control can supersede a waiting write.
     if (this.options.aim) await this.options.aim(item.id);
     if (!this.current(item) || !item.bytes) return;
     item.announced = true;
-    await this.options.write(clipFrame(OFFER, item.id, item.bytes.length, utf8Encode(JSON.stringify(image)), paste));
+    await this.options.write(clipFrame(OFFER, item.id, item.bytes.length, utf8Encode(JSON.stringify(image)),
+      paste && (!targeted || targeted())));
   }
 
   read(chunk: Uint8Array): void {

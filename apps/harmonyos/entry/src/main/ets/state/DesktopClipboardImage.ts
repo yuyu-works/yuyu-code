@@ -48,6 +48,15 @@ export class DesktopClipboardImage implements DesktopClipSink {
   get target(): number { return this.focus; }
   get revision(): number { return this.generation; }
 
+  repeat(change?: number): boolean {
+    if (!this.reading && !this.link?.sending) return false;
+    if (!change || !this.offeredChange || change === this.offeredChange) return true;
+    this.cancel();
+    return false;
+  }
+
+  blur(): void { this.focus++; }
+
   note(event: RemoteDesktopInputEvent): void {
     if (event.kind === 'text' ||
       ((event.kind === 'key' || event.kind === 'mouseButton') && event.action !== 'up')) this.focus++;
@@ -119,6 +128,7 @@ export class DesktopClipboardImage implements DesktopClipSink {
     this.both = undefined;
     const id = this.generation;
     const current = (): boolean => id === this.generation && this.active();
+    this.offeredChange = change;
     this.reading = true;
     this.progress(0);
     const failed = (): void => {
@@ -131,8 +141,7 @@ export class DesktopClipboardImage implements DesktopClipSink {
       this.reading = false;
       if (image === 'large') { this.cancel(); this.large(); return; }
       if (!image) { this.cancel(); return; }
-      this.offeredChange = change;
-      if (link.offer(image.bytes, target === this.focus) === undefined) this.cancel();
+      if (link.offer(image.bytes, true, () => target === this.focus) === undefined) this.cancel();
     }).catch(failed);
   }
 
