@@ -180,6 +180,10 @@ export function needsOf(task: TaskRecord): TaskNeed[] {
   return needs
 }
 
+/** Whether the user is told of these needs. A step's session that asks tells of that by itself. */
+export const needsTold = (needs: readonly TaskNeed[]): boolean =>
+  needs.some((need) => need.kind !== 'asking' || Boolean(need.question))
+
 export function summaryOf(task: TaskRecord): TaskSummary {
   const locale = currentLocale()
   const steps: TaskStepSummary[] = task.workflow.steps.map((step) => {
@@ -427,6 +431,7 @@ export function deliverablesOf(
 
 export function viewOf(task: TaskRecord, pullRequests: readonly string[] = []): TaskView {
   const pins = structuredClone(task.pins)
+  const cleanupNotices = task.lanes.flatMap((lane) => lane.cleanupNotices ?? [])
   const kept = keptWorktrees(task)
   return {
     ...summaryOf(task),
@@ -458,6 +463,7 @@ export function viewOf(task: TaskRecord, pullRequests: readonly string[] = []): 
       ? { circuitBreaker: task.circuitBreaker ? structuredClone(task.circuitBreaker) : null }
       : {}),
     deliverables: deliverablesOf(task, pullRequests),
+    ...(cleanupNotices.length ? { cleanupNotices } : {}),
     ...(kept.length > 0 ? { keptWorktrees: kept } : {}),
     ...(task.pendingRemoteStops?.length
       ? { pendingRemoteStops: task.pendingRemoteStops.map((s) => ({ ...s })) }

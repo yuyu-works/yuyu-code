@@ -452,7 +452,7 @@ internal class NewSessionFormState(
             targetProjects = nextHostState.projects,
             targetUsableAgents = nextHostState.agents.menuAgents(),
             prevAgentExplicit = agentUserSelected,
-            targetDefaultAgentId = nextHostState.defaultAgentId,
+            targetDefaultAgentId = nextHostState.newSessionStartingAgentId(),
             targetDisabledAgentIds = nextHostState.disabledAgentIds,
             requireAccountChoice = agentNeedsChoice || (agentUserSelected &&
                 (prevHostState == null || sessionStartAgent(prevHostState, prevAid, accountChoice) == null)),
@@ -531,7 +531,7 @@ fun NewSessionScreen(
             agentNeedsChoice = false,
             agentUserSelected = false,
             usableAgents = initAgents,
-            configuredDefaultAgentId = initHostState?.defaultAgentId,
+            configuredDefaultAgentId = initHostState?.newSessionStartingAgentId(),
             disabledAgentIds = initHostState?.disabledAgentIds.orEmpty(),
             explicitTargetAgentId = explicitTargetAgent,
         )
@@ -609,6 +609,8 @@ fun NewSessionScreen(
         form.submitting,
         usableAgents,
         selectedHostState?.defaultAgentId,
+        selectedHostState?.defaultAgentUnset,
+        selectedHostState?.lastUsedAgentId,
         selectedHostState?.disabledAgentIds,
         form.agentNeedsChoice,
     ) {
@@ -618,7 +620,7 @@ fun NewSessionScreen(
             agentNeedsChoice = form.agentNeedsChoice,
             agentUserSelected = form.agentUserSelected,
             usableAgents = usableAgents,
-            configuredDefaultAgentId = selectedHostState?.defaultAgentId,
+            configuredDefaultAgentId = selectedHostState?.newSessionStartingAgentId(),
             disabledAgentIds = selectedHostState?.disabledAgentIds.orEmpty(),
         )
         if (reconciled.agentChanged || reconciled.agentUserSelected != form.agentUserSelected) {
@@ -1289,7 +1291,7 @@ internal fun submitNewSession(
     val documents = form.documents
     if ((promptText.isEmpty() && stagedSnapshot.isEmpty && documents.isEmpty()) || stagedSnapshot.isBusy || form.submitting) return
     if (form.composeKind == ComposeKind.Workflow && (stagedSnapshot.isNotEmpty || documents.isNotEmpty())) return
-    if (!isOnline) {
+    if (!isOnline || !h.isOnline) {
         form.errorText = YuyuStrings.t("This computer is offline.")
         return
     }
@@ -1317,20 +1319,21 @@ internal fun submitNewSession(
     val choice = form.accountChoice
     val submission = SessionSubmission(selectedAgent, choice)
     val epoch = h.state.value.connectionEpoch
-    fun submissionError(): String? {
-        val state = h.state.value
-        if (state.onlineEpoch == null) return YuyuStrings.t("This computer is offline.")
-        if (state.connectionEpoch != epoch) {
-            return YuyuStrings.t("The connection to the computer dropped. Try again once it's back.")
-        }
-        val selected = form.selectedHostId == submittingHost && (!form.agentUserSelected || submittingHost == h.id) &&
-            form.accountChoice === choice && form.effectiveAgentId == agentId && submission.matches(state)
-        return if (selected) null else YuyuStrings.t("Choose an agent first.")
-    }
-    submissionError()?.let {
-        form.errorText = it
-        return
-    }
+    fun submitStop(): NewSessionSubmitStop? = newSessionSubmitStop(
+        isOnline = h.isOnline,
+        state = h.state.value,
+        expectedEpoch = epoch,
+        hostId = h.id,
+        selectedHostId = form.selectedHostId,
+        expectedHostId = submittingHost,
+        agentUserSelected = form.agentUserSelected,
+        accountChoice = form.accountChoice,
+        expectedChoice = choice,
+        effectiveAgentId = form.effectiveAgentId,
+        expectedAgentId = agentId,
+        submission = submission,
+    )
+    if (submitStop() != null) return
     val effectiveProjectPath = form.effectiveProjectPath
     val composeKind = form.composeKind
     val worktreeSnapshot = form.worktree
@@ -1367,9 +1370,9 @@ internal fun submitNewSession(
                 readStatus = { h.client.gitStatus(effectiveProjectPath) },
             )
         } else null
-        submissionError()?.let {
+        submitStop()?.let { stop ->
             form.submitting = false
-            form.errorText = it
+            form.errorText = stop.message()
             return@launch
         }
         val preparedId = candidateId?.takeIf { id ->
@@ -1408,7 +1411,7 @@ internal fun submitNewSession(
             // Once asked for, its answer is waited for though the page is closed, so what was sent is not kept.
             runCatching {
                 withContext(NonCancellable) {
-                    submissionError()?.let { error(it) }
+                    submitStop()?.let { error(it.message()) }
                     h.client.startTask(req).also { finishSubmission() }
                 }
             }
@@ -1449,7 +1452,7 @@ internal fun submitNewSession(
                     pendingAttachments = pendingItems,
                     attachmentsController = attachmentsController,
                     uploadedAttachments = form.uploadedAttachments,
-                    submissionError = ::submissionError,
+                    submitStop = ::submitStop,
                     onCreateAttempt = { createAttempted = true },
                     onCreated = { finishSubmission() },
                 )
@@ -1562,7 +1565,7 @@ internal suspend fun createNewSessionOnce(
     pendingAttachments: List<NewSessionPendingAttachment> = emptyList(),
     attachmentsController: NewSessionAttachmentsController? = null,
     uploadedAttachments: NewSessionUploadedAttachments = NewSessionUploadedAttachments(),
-    submissionError: () -> String? = { null },
+    submitStop: () -> NewSessionSubmitStop? = { null },
     onCreateAttempt: () -> Unit = {},
     onCreated: suspend (SessionSummary) -> Unit = {},
 ): SessionSummary {
@@ -1583,7 +1586,7 @@ internal suspend fun createNewSessionOnce(
                     controller.uploadAll(
                         items = missing,
                         upload = { bytes, mimeType, name, thumb ->
-                            submissionError()?.let { error(it) }
+                            submitStop()?.let { error(it.message()) }
                             host.client.addAttachment(bytes = bytes, mimeType = mimeType, name = name, thumb = thumb)
                         },
                         rollback = { attId -> host.client.removeAttachment(attId) },
@@ -1608,7 +1611,7 @@ internal suspend fun createNewSessionOnce(
             pickedWorktreeBase = pickedWorktreeBase,
         )
         return withContext(NonCancellable) {
-            submissionError()?.let { error(it) }
+            submitStop()?.let { error(it.message()) }
             sentForCreate = sent
             createAttempted = true
             onCreateAttempt()

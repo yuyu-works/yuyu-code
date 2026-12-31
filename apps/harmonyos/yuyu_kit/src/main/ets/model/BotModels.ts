@@ -346,6 +346,7 @@ export interface BotChannelBinding {
   start?: BotChatStart;
   project?: BotChannelProject;
   choosesWhoAsks?: boolean;
+  access?: Record<string, string>;
 }
 
 export type BotChannelsConfig = Record<string, BotChannelBinding>;
@@ -500,6 +501,11 @@ export { standardBotLimits } from './BotLimits';
 export const BOT_IDLE_THRESHOLD_MS: number = 30 * 24 * 60 * 60 * 1000;
 export const BOT_DEFAULT_CHAT_LEVEL: BotGrantLevel = 'commands';
 
+export interface BotChannelHold {
+  kind: 'channel';
+  channelKey: string;
+}
+
 export interface BotView {
   showWorkInProjects?: boolean;
   id: string;
@@ -520,6 +526,7 @@ export interface BotView {
   ownerPermissionMode?: string;
   limits: BotLimits;
   channels?: BotChannelsConfig;
+  grantHolds?: BotChannelHold[];
   webhooks?: BotWebhook[];
   paused: boolean;
   mainSessionId?: string;
@@ -599,7 +606,7 @@ export interface BotChanges {
   channels?: BotChannelsConfig;
   roleMarkdown?: string;
   paused?: boolean;
-  chatLevel?: BotGrantLevel;
+  chatLevel?: BotGrantLevel | null;
   notify?: BotNotify;
   collab?: BotCollab;
   routing?: BotRoutingProfile | null;
@@ -1284,7 +1291,11 @@ export function botChatForSessionId(bot: BotView, sessionId: string | undefined)
 
 export function botChatCeiling(bot: BotView, chat: BotChat | undefined): BotGrantLevel {
   if (chat === undefined || !isBotChatOutsideGroup(chat) || chat.channel === undefined) return 'full';
-  const binding = botBindingFor(bot, chat.channel.channelKey);
+  const key = chat.channel.channelKey;
+  const binding = botBindingFor(bot, key);
+  const owner = binding?.access?.['owner'];
+  if (owner === 'ask' || owner === 'ignore' ||
+    bot.grantHolds?.some((hold: BotChannelHold): boolean => hold.kind === 'channel' && hold.channelKey === key)) return 'read';
   return binding?.maxLevel ?? 'read';
 }
 
@@ -1443,6 +1454,7 @@ export function copyOfBot(bot: BotView): BotView {
     ownerPermissionMode: bot.ownerPermissionMode,
     limits: bot.limits,
     channels: bot.channels,
+    grantHolds: bot.grantHolds,
     webhooks: bot.webhooks,
     paused: bot.paused,
     mainSessionId: bot.mainSessionId,

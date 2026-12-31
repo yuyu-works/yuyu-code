@@ -34,6 +34,7 @@ import {
 import { basename, mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
+import { workflowRemoval } from '@renderer/lib/workflow-removal'
 import { agentName } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { usePluginNames } from '@renderer/stores/plugin-names'
@@ -66,6 +67,7 @@ import { useBackLabel } from './use-item-back'
 import { useInstalledText } from './use-item-text'
 import {
   duplicateWorkflow,
+  removeWorkflow,
   retryWorkflows,
   reviewWorkflowVersion,
   setWorkflowEnabled,
@@ -442,7 +444,9 @@ function useWorkflowMenu(
   const cloudOff = useCloudOffHere()
   const publishing = useCanPublishNow()
   const catalogOff = useMarketplaceCatalogOffHere()
-  const [removing, setRemoving] = useState(false)
+  const removal = () => ({ target: workflowRemoval(entry), scope, entry, name, onRemoved })
+  const [removing, setRemoving] = useState<ReturnType<typeof removal> | null>(null)
+  const askRemove = () => setRemoving(removal())
   const [reporting, setReporting] = useState(false)
   const [checking, setChecking] = useState(false)
   const [duplicating, setDuplicating] = useState(false)
@@ -542,13 +546,14 @@ function useWorkflowMenu(
       danger: true,
       divider: true,
       disabled: offline,
-      onSelect: () => setRemoving(true),
+      onSelect: askRemove,
     },
   ]
-  const listed = origin?.kind === 'community'
+  const broken = removing?.target.broken
+  const listed = !broken && removing?.entry.origin?.kind === 'community'
   return {
     edit,
-    remove: removable ? () => setRemoving(true) : null,
+    remove: removable ? askRemove : null,
     actions,
     dialogs: (
       <>
@@ -561,31 +566,47 @@ function useWorkflowMenu(
             onOpenChange={setReporting}
           />
         )}
-        <LeaveDialog
-          open={removing}
-          onOpenChange={setRemoving}
-          tile={<ItemTile subject={workflowSubject(entry)} />}
-          name={name}
-          kindLabel={t('market.one.workflow')}
-          title={listed ? undefined : t('workflow.remove.title', { name })}
-          rows={[
-            {
-              key: 'file',
-              icon: File02Icon,
-              title: t('market.leave.flowFiles'),
-              note: t('market.leave.flowLine'),
-            },
-          ]}
-          note={null}
-          confirm={listed ? undefined : t('workflow.remove.confirm')}
-          action={async () => {
-            await scope.request('workflows.remove', { workflowId: entry.id })
-            onRemoved()
-            await retryWorkflows(scope)
-            void scope.useMarketplaceStore.getState().loadCommunityInstalled(true)
-            toast(t('market.get.gone', { name }), undefined, { tone: 'success' })
-          }}
-        />
+        {removing && (
+          <LeaveDialog
+            open
+            onOpenChange={(open) => {
+              if (!open) setRemoving(null)
+            }}
+            tile={<ItemTile subject={workflowSubject(removing.entry)} />}
+            name={removing.name}
+            kindLabel={t('market.one.workflow')}
+            title={listed ? undefined : t('workflow.remove.title', { name: removing.name })}
+            rows={
+              broken
+                ? []
+                : [
+                    {
+                      key: 'file',
+                      icon: File02Icon,
+                      title: t('market.leave.flowFiles'),
+                      note: t('market.leave.flowLine'),
+                    },
+                  ]
+            }
+            note={
+              broken
+                ? t('workflow.remove.brokenFile', { file: broken.file ?? removing.name })
+                : null
+            }
+            confirm={listed ? undefined : t('workflow.remove.confirm')}
+            action={async () => {
+              const result = await removeWorkflow(removing.scope, removing.target)
+              if (result === 'removed') removing.onRemoved()
+              toast(
+                result === 'remaining'
+                  ? t('workflow.remove.remaining')
+                  : t('market.get.gone', { name: removing.name }),
+                undefined,
+                { tone: 'success' },
+              )
+            }}
+          />
+        )}
       </>
     ),
   }

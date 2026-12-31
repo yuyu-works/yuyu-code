@@ -915,3 +915,15 @@ test('a pending project check does not postpone a verified removal from the whol
   assert.equal(await store.departure(teamId), null);
   assert.equal(posts.length, 1);
 });
+
+test('a team update required on confirmation does not clear membership or hide the saved team', async () => {
+  const { prepare, current, store, teamId, world } = await example();
+  const before = current().team.content;
+  const preview = await prepare(null);
+  world.answer = async () => reply(426, { error: 'client_upgrade_required' });
+  assert.equal((await preview.confirm()).reason, 'update-required');
+  assert.equal(await store.departure(teamId), null);
+  assert.deepEqual(current().team.content, before);
+  assert.equal(current().team.updateRequired, true);
+  assert.deepEqual(world.alarms, []);
+});

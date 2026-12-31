@@ -18,6 +18,7 @@ import {
 } from '@shared/config-sync'
 import {
   isPortableAgent,
+  memorySyncFingerprint,
   normalizeLocalCustomSkillId,
   withLocalAgentIds,
   withLocalAgents,
@@ -26,7 +27,6 @@ import {
   type HostSyncBotPersonaItem,
   type HostSyncBotPersonaSnapshot,
   type HostSyncCustomSkillItem,
-  type HostSyncMemoryEntry,
   type HostSyncModelProviderItem,
   type HostSyncPluginItem,
   type HostSyncProjectMetaItem,
@@ -98,6 +98,7 @@ import {
   type SyncRestoreContext,
   type SyncRollbackOperation,
 } from './manager'
+import { isLocalBundleItem, portableVault } from './local-bundles'
 import {
   applySyncedCustomSkillUpserts,
   mergeMarketChanges,
@@ -111,6 +112,7 @@ import {
   exportPortableWorkspace,
   isAddedAgentEnv,
   isClearedSetting,
+  memoryItemId,
   sanitizeSshBookmark,
   THEME_TWEAK_SYNC_PREFIX,
   type ExportedSyncItems,
@@ -825,7 +827,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           unavailableScopes.push('secrets.cloudflare')
         }
       }
-      secretsVault = vault
+      secretsVault = portableVault(vault, (item) => unavailableItems.push(item))
     }
 
     // 主机/网络/中继偏好输入（无私钥元数据）
@@ -1119,14 +1121,9 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     const modelProviderUpsertIds: string[] = []
     const modelProviderDeletes: string[] = []
     const modelProviderDeleteIds: string[] = []
-    const memoryUpserts: HostSyncMemoryEntry[] = []
+    const memoryUpserts: NonNullable<HostSyncApplyRequest['memoryUpserts']> = []
     const memoryUpsertIds: string[] = []
-    const memoryDeletes: Array<{
-      layer: 'global' | 'project' | 'bot'
-      id: string
-      projectKey?: string | null
-      botId?: string | null
-    }> = []
+    const memoryDeletes: NonNullable<HostSyncApplyRequest['memoryDeletes']> = []
     const memoryDeleteIds: string[] = []
     const projectMetaUpserts: HostSyncProjectMetaItem[] = []
     const projectMetaUpsertIds: string[] = []
@@ -1232,6 +1229,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     }
 
     for (const upsert of batch.upserts) {
+      if (isLocalBundleItem(upsert.domain, upsert.itemId, upsert.value)) continue
       if (upsert.domain === 'themes') {
         const themeItem = upsert.value as PortableThemeItem
         if (themeItem && themeItem.kind === 'tweak' && THEME_ID.test(themeItem.themeId)) {
@@ -1311,6 +1309,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           customSkillUpserts.push({
             kind: 'custom',
             id: skillItem.id,
+            ...(upsert.expectedSkillDigest && { expectedSkillDigest: upsert.expectedSkillDigest }),
             name: skillItem.name,
             description: skillItem.description,
             agents: skillItem.agents === 'all' ? 'all' : [...skillItem.agents],
@@ -1633,6 +1632,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     }
 
     for (const del of batch.deletes) {
+      if (isLocalBundleItem(del.domain, del.itemId)) continue
       const itemId = decodeSyncItemId(del.itemId) ?? del.itemId
       if (del.domain === 'themes') {
         if (itemId.startsWith(THEME_TWEAK_SYNC_PREFIX)) {
@@ -2631,6 +2631,15 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       ...(workflowDeletes.length > 0 ? { workflowDeletes } : {}),
     }
 
+    // Project aliases may have been remapped to a different local key.
+    if (batch.expectedMemories) {
+      for (const item of [...memoryUpserts, ...memoryDeletes]) {
+        const key = memoryItemId(item)
+        const expected = batch.expectedMemories[key]
+        const guards = (stage2Request.expectedMemoryFingerprints ??= {})
+        guards[key] = expected ? memorySyncFingerprint(expected) : null
+      }
+    }
     if (Object.keys(stage2Request).length > 0) {
       const hostDeletes = [
         ['skills', customSkillDeleteIds, 'customSkillDeletes'],

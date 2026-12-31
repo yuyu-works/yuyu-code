@@ -352,6 +352,7 @@ function parseFollowData(value: unknown): HostActivityFollowData | undefined {
         status: t.status,
         ...(t.needsYou === true ? { needsYou: true as const } : {}),
         ...(t.error === true ? { error: true as const } : {}),
+        ...(t.told === true ? { told: true as const } : {}),
         ...(steps ? { steps } : {}),
         ...(typeof t.done === 'number' && Number.isSafeInteger(t.done) && t.done >= 0
           ? { done: t.done }
@@ -484,6 +485,7 @@ export function parseAttention(value: unknown): Attention | null {
   const {
     kind,
     sessionId,
+    ofTask,
     sideSessionId,
     agentId,
     changedFiles,
@@ -530,6 +532,7 @@ export function parseAttention(value: unknown): Attention | null {
   } else {
     if (!isId(sessionId)) return null
     attention.sessionId = sessionId
+    if ((kind === 'permission' || kind === 'turn-ended') && isId(ofTask)) attention.taskId = ofTask
     if (sideSessionId !== undefined) {
       if (!isId(sideSessionId) || sideSessionId === sessionId) return null
       attention.sideSessionId = sideSessionId

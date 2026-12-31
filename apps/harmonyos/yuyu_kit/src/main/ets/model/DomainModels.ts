@@ -556,6 +556,8 @@ export interface PermissionRequest {
   /** The agent's own words about the call, never what it does. */
   description?: string;
   questionText?: string;
+  /** Prompt details that the compact permission model would otherwise discard. */
+  hasPromptDetails?: boolean;
   summary: string;
   risk?: PermissionRisk;
   risky?: boolean;

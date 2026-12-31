@@ -12,6 +12,7 @@ import { readdir, realpath, rename, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { longer } from '@shared/artifacts'
 import type { AgentId } from '@shared/agents'
+import { memorySyncFingerprint } from '@shared/config-sync-bridge'
 import { noteStamp, stamped } from '@shared/file-stamp'
 import {
   isMemoryEntryId,
@@ -211,6 +212,18 @@ function entryFingerprint(entry: Pick<MemoryEntry, 'title' | 'description' | 'bo
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+// Run by save() under the same writer lock as sync. Older clients omit the baseline.
+export function verifyMemoryEdit(
+  expected?: string,
+): ((current: MemoryEntry | null) => void) | undefined {
+  if (expected === undefined) return undefined
+  return (current) => {
+    if (!current || memorySyncFingerprint(current) !== expected) {
+      throw new MemoryError('stale', 'The memory changed while it was being edited.')
+    }
+  }
 }
 
 export class MemoryService {
@@ -1309,6 +1322,7 @@ export class MemoryService {
       source: MemorySource
       updatedAt: number
     },
+    check?: (current: MemoryEntry | null) => void,
   ): Promise<void> {
     if (!isValidBuiltinMemoryId(input.id)) {
       throw new MemoryError('invalid', 'Invalid memory ID.')
@@ -1324,6 +1338,7 @@ export class MemoryService {
       await inLayerTurn(layer, async () => {
         const entries = await this.builtin.readLayer(layer)
         const existing = await this.builtin.readEntryWithRaw(layer, input.id)
+        check?.(existing?.entry ?? null)
         if (!existing && entries.length >= MEMORY_ENTRIES_PER_LAYER) {
           throw new MemoryError(
             'full',
@@ -1368,11 +1383,15 @@ export class MemoryService {
   }
 
   /** Removes a synced memory entry from builtin Markdown storage (idempotent on missing files). */
-  async syncDelete(scope: MemoryScope, id: string): Promise<void> {
+  async syncDelete(
+    scope: MemoryScope,
+    id: string,
+    check?: (current: MemoryEntry) => void,
+  ): Promise<void> {
     if (!isValidBuiltinMemoryId(id)) return
     const driverScope = await this.toDriverScope(scope, false)
     await this.exclusive(async () => {
-      const deleted = await this.builtin.delete(driverScope, id)
+      const deleted = await this.builtin.delete(driverScope, id, check)
       if (!deleted) return
       this.changed(scope)
     })

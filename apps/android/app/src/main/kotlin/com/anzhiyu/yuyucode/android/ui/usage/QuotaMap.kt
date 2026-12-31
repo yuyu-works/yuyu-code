@@ -18,6 +18,8 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
@@ -39,35 +41,38 @@ private data class Band(val agent: PageAgent, val y: Int, val height: Int, val c
 
 // Reading the held key here keeps pointer motion out of the grid's composition.
 @Composable
-private fun MapHeading(
-    hold: State<String?>, byId: Map<String, AccountRow>, available: Int, summary: String, left: Boolean,
-) {
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        // Reserve the same space for the summary and the reading, even as the finger crosses groups.
-        val scale = LocalDensity.current.fontScale
-        val lines = when {
-            maxWidth.value / scale < 230 -> 3
-            maxWidth.value / scale < 320 || !YuyuStrings.isChinese() -> 2
-            else -> 1
-        }
-        Box(Modifier.fillMaxWidth().height(((34 + 20 * lines) * scale).dp)) {
-            val held = hold.value?.let(byId::get)
-            if (held == null) UsageHeadline(words("$available ready", "$available 个能用"), summary)
-            else Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                AccountName(held, Modifier.fillMaxWidth(), 23, 24.dp)
-                val reading = held.account.statusWindow?.takeUnless { held.unavailable }?.let {
-                    if (it.displayPercent(left) == null) "${it.name} ${it.quotaText(left)}"
-                    else YuyuStrings.tf(if (left) "Plan: %@ left %@" else "Plan: %@ used %@", it.name, it.quotaText(left))
-                }
-                val detail = listOfNotNull(held.card.planTier, reading).joinToString(" · ")
-                val status = usageColors.status(held, Palette.colors.ink)
-                Text(buildAnnotatedString {
-                    append(detail)
-                    if (detail.isNotEmpty() && held.message.isNotEmpty()) append(words(", ", "，"))
-                    withStyle(SpanStyle(color = status, fontWeight = FontWeight.SemiBold)) { append(held.message) }
-                }, color = Palette.colors.ink3, fontSize = 14.sp, lineHeight = 20.sp,
-                    maxLines = lines, overflow = TextOverflow.Ellipsis)
+private fun MapHeading(hold: State<String?>, byId: Map<String, AccountRow>, left: Boolean, width: Dp) {
+    val held = hold.value?.let(byId::get) ?: return
+    val density = LocalDensity.current
+    val lines = when {
+        width.value / density.fontScale < 230 -> 3
+        width.value / density.fontScale < 320 || !YuyuStrings.isChinese() -> 2
+        else -> 1
+    }
+    val height = ((34 + 20 * lines) * density.fontScale + 24).dp
+    val y = with(density) { -(height + 14.dp).roundToPx() }
+    Popup(alignment = Alignment.TopCenter, offset = IntOffset(0, y)) {
+        Column(Modifier.width(width + 24.dp).height(height).background(usageColors.card, RoundedCornerShape(20.dp))
+            .padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            AccountName(held, Modifier.fillMaxWidth(), 23, 24.dp)
+            val window = held.account.statusWindow?.takeUnless { held.unavailable }
+            val reading = window?.let {
+                if (it.displayPercent(left) == null) "${it.name} ${it.quotaText(left)}"
+                else YuyuStrings.tf(if (left) "Plan: %@ left %@" else "Plan: %@ used %@", it.name, it.quotaText(left))
             }
+            val detail = listOfNotNull(held.card.planTier, reading).joinToString(" · ")
+            val status = usageColors.status(held, Palette.colors.ink)
+            Text(buildAnnotatedString {
+                append(detail)
+                window?.displayPercent(left)?.let { percent ->
+                    val value = "$percent%"
+                    val start = detail.lastIndexOf(value)
+                    if (start >= 0) addStyle(usageNumberStyle.toSpanStyle(), start, start + value.length)
+                }
+                if (detail.isNotEmpty() && held.message.isNotEmpty()) append(words(", ", "，"))
+                withStyle(SpanStyle(color = status, fontWeight = FontWeight.SemiBold)) { append(held.message) }
+            }, color = Palette.colors.ink3, fontSize = 14.sp, lineHeight = 20.sp,
+                maxLines = lines, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -76,7 +81,6 @@ private fun MapHeading(
 internal fun QuotaMap(rows: List<AccountRow>, filter: String, left: Boolean, open: (AccountRow) -> Unit) {
     val accounts = remember(rows) { rows.map { it.account } }
     val groups = remember(accounts) { pageAgents(accounts) }
-    val counts = remember(accounts) { pageCounts(accounts) }
     val byId = remember(rows) { rows.associateBy { it.id } }
     val colors = usageColors
     val blue = listOf(.14f, .29f, .47f, .69f, 1f).map { colors.ring.copy(alpha = it) }
@@ -84,14 +88,9 @@ internal fun QuotaMap(rows: List<AccountRow>, filter: String, left: Boolean, ope
     val hold = remember { mutableStateOf<String?>(null) }
     val selected = rememberUpdatedState(filter)
     val current by rememberUpdatedState(byId)
-    val available = counts.getValue("ok") + counts.getValue("early")
-    val summary = listOf("used", "need", "blank").mapNotNull { kind ->
-        counts[kind]?.takeIf { it > 0 }?.let { words("$it ${kindLabel(kind)}", "$it 个${kindLabel(kind)}") }
-    }.joinToString(words(", ", "，"))
-    UsageSurface(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-        MapHeading(hold, byId, available, summary, left)
-        Spacer(Modifier.height(8.dp))
+    UsageSurface(Modifier.padding(horizontal = 16.dp).padding(top = 10.dp, bottom = 4.dp)) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
+            MapHeading(hold, byId, left, maxWidth)
             val width = maxWidth.value.toInt()
             val heading = (30 * LocalDensity.current.fontScale).roundToInt().coerceAtLeast(30)
             val fit = remember(groups, width) { fitCells(groups.map { it.count }, width) }
@@ -115,7 +114,7 @@ internal fun QuotaMap(rows: List<AccountRow>, filter: String, left: Boolean, ope
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                         UsageValue(agent.count.toString(), 14, color = Palette.colors.ink3)
                     }
-                    agent.average?.let { UsageCaption(words("Avg $it% used", "平均用了 $it%"), size = 12) }
+                    agent.average?.let { UsageCaption(usageFigures(words("Avg $it% used", "平均用了 $it%")), size = 12) }
                 }
             }
             val height = bands.lastOrNull()?.let { it.y + it.height } ?: 0
@@ -196,22 +195,6 @@ internal fun QuotaMap(rows: List<AccountRow>, filter: String, left: Boolean, ope
                 }
             }
         }
-        UsageRow(Modifier.fillMaxWidth().padding(top = 14.dp), horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically, largeItemsPerRow = 2) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                UsageCaption(words("Less", "用得少"), size = 11)
-                blue.forEach { Box(Modifier.size(9.dp).background(it, RoundedCornerShape(2.dp))) }
-                UsageCaption(words("More", "多"), size = 11)
-            }
-            for (kind in listOf("early", "used", "need")) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                    val shape = RoundedCornerShape(2.dp)
-                    Box(Modifier.size(9.dp).then(if (kind == "need") Modifier.border(1.dp, colors.red, shape)
-                        else Modifier.background(if (kind == "early") colors.orange else colors.red, shape)))
-                    UsageCaption(kindLabel(kind), size = 11)
-                }
-            }
-        }
     }
 }
 
@@ -223,8 +206,8 @@ internal fun SixPeriods(values: List<Int>, due: Boolean) {
         words("Tomorrow", "明天"), words("In 2 days", "后天"), words("Later", "更晚"))
     val peak = maxOf(1, values.maxOrNull() ?: 0)
     val panel = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
-    val frame = if (due) panel.padding(vertical = 10.dp).background(usageColors.card, RoundedCornerShape(22.dp))
-        else panel.background(usageColors.card, RoundedCornerShape(topStart = 21.dp, topEnd = 21.dp))
+    val frame = if (due) panel.padding(vertical = 10.dp).background(usageColors.card, RoundedCornerShape(20.dp))
+        else panel.background(usageColors.card, RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
     Column(frame.padding(horizontal = 16.dp).padding(top = 15.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             UsageHeading(if (due) words("Subscription dates", "订阅日期") else words("When quota resets", "什么时候恢复"),

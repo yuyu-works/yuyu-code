@@ -1,7 +1,7 @@
 [
   {
     "version": "1.0.1",
-    "build": "2554",
+    "build": "2555",
     "date": "2027-01-01",
     "en": [
       "You can join a team on your phone, see shared skills and prompts, and approve new devices",
@@ -15,6 +15,13 @@
       "账号多时，看一眼格子图就知道哪些账号的额度快用完了",
       "添加模型服务商时，每家都显示自己的图标和中文名"
     ]
+  },
+  {
+    "version": "1.0.1",
+    "build": "2554",
+    "date": "2026-12-31",
+    "en": ["Looking at sub-sessions no longer freezes the screen"],
+    "zh": ["查看子会话时，画面不会再突然卡死"]
   },
   {
     "version": "1.0.1",

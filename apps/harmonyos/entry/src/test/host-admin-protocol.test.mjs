@@ -989,6 +989,39 @@ function notifications(disk, computers, account = 'a', subscriptionDates = false
   return { store, sent, read: () => Promise.all(store.hosts.map(h => store.refreshHostNotificationState(h.id))) };
 }
 
+test('plan limits remain absent or retain their opt-in when switching a computer off and on', async () => {
+  for (const optIn of [{}, { planLimits: true }]) {
+    const phone = notifications(new Map(), { h1: { permission: true, ...optIn }, peer: { planLimits: true } });
+    phone.store.hosts[0].version = '0.2.14';
+    await phone.read();
+    await phone.store.setHostNotificationsEnabled('h1', false);
+    await phone.store.setHostNotificationsEnabled('h1', true);
+    assert.deepEqual(phone.sent.map(request => request.params.choices), [
+      optIn.planLimits ? { permission: false, planLimits: false } : { permission: false },
+      { permission: true, ...optIn },
+    ]);
+  }
+});
+
+test('plan limits cannot be enabled by another computer when there is no saved switch list', async () => {
+  const phone = notifications(new Map(), {
+    h1: { permission: false, planLimits: false }, peer: { permission: true, planLimits: true },
+  });
+  await phone.read();
+  await phone.store.setHostNotificationsEnabled('h1', true);
+  assert.deepEqual(phone.sent, [{ hostId: 'h1', params: { choices: { permission: true, planLimits: false } } }]);
+});
+
+test('plan limits stay off after an explicit opt-out overrides an earlier master switch restore', async () => {
+  const phone = notifications(new Map(), { h1: { permission: false, planLimits: true } });
+  await phone.read();
+  await phone.store.setHostNotificationsEnabled('h1', false);
+  await phone.store.setHostNotificationsEnabled('h1', true);
+  await phone.store.updateHostNotifications('h1', { planLimits: false });
+  await phone.store.setHostNotificationsEnabled('h1', true);
+  assert.deepEqual(phone.sent.at(-1).params.choices, { permission: true, planLimits: false });
+});
+
 test('notification choices survive off and restart without touching another computer or delivery preferences', async () => {
   const disk = new Map();
   const off = { permission: false, turnEnded: false, errors: false, routines: false };
@@ -1498,21 +1531,30 @@ test('a lost notification receipt blocks both the source switch and category wri
 
 test("a computer's settings are read where it keeps them", () => {
   const settings = parseHostSettings({
-    general: { defaultAgent: null, defaultAgentUnset: 'last', sessionTitles: true },
+    general: { defaultAgent: null, defaultAgentUnset: 'last', lastUsedAgent: '  codex~b  ', sessionTitles: true },
     proxy: { mode: 'custom', url: 'http://127.0.0.1:7890', noProxy: 'localhost', applyToBrowser: true },
     terminal: { shellPath: '/bin/zsh' },
     git: { worktreeRoot: '/work/trees' },
     updates: { automatic: 'notify', channel: 'stable' },
     idleSessions: { release: 'never', outOfView: 5, inView: 15, limit: null },
   });
-  assert.deepEqual([settings.general.defaultAgent, settings.general.defaultAgentUnset], ['', 'last']);
+  assert.deepEqual(
+    [settings.general.defaultAgent, settings.general.defaultAgentUnset, settings.general.lastUsedAgent],
+    ['', 'last', 'codex~b'],
+  );
   assert.deepEqual(settings.proxy, { mode: 'custom', url: 'http://127.0.0.1:7890', noProxy: 'localhost', applyToBrowser: true });
   assert.deepEqual(
     [settings.terminal.shellPath, settings.git.worktreeRoot, settings.updates.automatic, settings.idleSessions.release],
     ['/bin/zsh', '/work/trees', 'notify', 'never'],
   );
   const bare = parseHostSettings({});
-  assert.deepEqual([bare.proxy.mode, bare.general.defaultAgentUnset, bare.git.worktreeRoot], ['environment', undefined, '']);
+  assert.deepEqual(
+    [bare.proxy.mode, bare.general.defaultAgentUnset, bare.general.lastUsedAgent, bare.git.worktreeRoot],
+    ['environment', undefined, undefined, ''],
+  );
+  for (const bad of ['', '   ', null, 123, false]) {
+    assert.equal(parseHostSettings({ general: { lastUsedAgent: bad } }).general.lastUsedAgent, undefined);
+  }
 
   const rule = { outOfView: 5, inView: 15, limit: null, now: false };
   assert.deepEqual(parseIdleReleaseState({ memory: 'plenty', rule, fallback: [] }).rule, { outOfView: 5, inView: 15, limit: null });

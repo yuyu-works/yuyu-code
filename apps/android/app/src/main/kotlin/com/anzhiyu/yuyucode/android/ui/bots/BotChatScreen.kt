@@ -1891,11 +1891,11 @@ fun BotChatScreen(
                                 isOnline = host.isOnline,
                                 sending = preSessionState.sending,
                                 onPickSuggestion = { promptText ->
-                                    botComposer.updateDraft(promptText)
                                     botComposer.sendFirstChatMessage(
                                         bot = bot,
                                         chatId = activeChatId,
                                         agentOptions = hostState.agentOptions,
+                                        suggestion = promptText,
                                         onSuccess = { haptics.confirm() },
                                         onFailure = { msg ->
                                             haptics.reject()
@@ -1946,9 +1946,8 @@ fun BotChatScreen(
                                 isOnline = host.isOnline,
                                 sending = isMainRunning,
                                 onPickSuggestion = { promptText ->
-                                    sessionModel.updateDraft(promptText)
                                     haptics.confirm()
-                                    sessionModel.send(steerNow = false)
+                                    sessionModel.sendSuggestion(promptText)
                                 },
                                 onAttachPhotos = { attachmentPickers.pickImages() },
                                 onAttachFiles = { attachmentPickers.pickFiles() },

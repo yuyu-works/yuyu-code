@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { tabComputers } from '../main/ets/yuyu/parity/YuyuComputersModel.ts';
-import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, mountedComponents, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as artifactsProtocol from '../main/ets/state/ArtifactsProtocol.ts';
 import { HostRequestNotStarted, HostSessions, isUnsentHostRequest } from '../main/ets/state/HostSessions.ts';
 import * as mobileDeviceProblems from '../main/ets/state/MobileDeviceProblems.ts';
@@ -2041,6 +2041,41 @@ test('post-pairing notification failures restore the choices and allow retry', a
   store.updateHostNotifications = async () => ({ choices });
   await page.finish();
   assert.equal(dismissed, true);
+});
+
+test('plan limits appear off on compatible computers and only the selected switch is sent', async () => {
+  for (const [version, detail, reported, visible] of [
+    ['0.2.13', '0.2.18', undefined, false], [undefined, undefined, undefined, false],
+    ['nightly', undefined, undefined, false], ['0.0.0', undefined, undefined, false],
+    ['0.2.14', undefined, undefined, true], ['v0.2.18+2500', undefined, undefined, true],
+    ['', '0.2.15', undefined, true], [undefined, '0.2.16', undefined, true],
+    ['0.2.12', undefined, false, true], [undefined, undefined, true, true],
+  ]) {
+    const choices = { ...NOTIF_STATE.choices, planLimits: reported };
+    const writes = [];
+    const mac = paired({
+      'notifications.get': { ...NOTIF_STATE, choices },
+      'notifications.set': params => {
+        writes.push(params.choices);
+        return { ...NOTIF_STATE, choices: { ...choices, ...params.choices } };
+      },
+    });
+    mac.store.hosts[0].version = version;
+    mac.store.hostDetailsByHost = { h1: { version: detail } };
+    const page = await openPage(HostNotificationsSettingsPage, mac);
+    const toggle = all(page, 'Toggle').find(row => row.accessibilityText[0] === 'Plan limits');
+    assert.equal(!!toggle, visible, String(version));
+    if (visible) {
+      const control = mountedComponents(page, parts.HostSwitch).find(row => row.label === 'Plan limits');
+      assert.equal(control.shown, reported === true);
+      toggle.onChange[0](true);
+      await settled();
+    } else {
+      await page.toggleKind('planLimits', true);
+    }
+    assert.deepEqual(writes, visible && !reported ? [{ planLimits: true }] : []);
+    page.aboutToDisappear();
+  }
 });
 
 test('subscription expiry is gated, follows the host and rolls back on disconnect before a retry', async () => {

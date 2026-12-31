@@ -2295,25 +2295,55 @@ describe('usage pricing, incremental import, and aggregation accuracy', () => {
 })
 
 describe('UsageDb.buckets', () => {
+  const usage = (key: string, quarter: number, extra: Partial<UsageRow> = {}): UsageRow => ({
+    key,
+    source: 'kettu',
+    agentId: 'claude-code',
+    sessionId: 's',
+    project: '/work/alpha',
+    model: 'claude-opus-4-6',
+    at: quarter * QUARTER_MS + 60_000,
+    input: 100,
+    output: 10,
+    reasoning: null,
+    cacheRead: 0,
+    cacheWrite: 0,
+    cacheWrite1h: 0,
+    turn: 1,
+    ...extra,
+  })
+
+  it('refreshes the shared year on backfills and clears, and never narrows large counts', () => {
+    const now = 96 * 365
+    const db = UsageDb.open(
+      tempFile(),
+      () => {},
+      () => now * QUARTER_MS,
+    )
+    const starts = [0, now * QUARTER_MS, (now + 96) * QUARTER_MS]
+    const read = (from = 0) => db.summary(starts, from, starts[2]!, { 'claude-code': 'kettu' })
+    try {
+      db.write([usage('old', 4), usage('billed', 6, { cost: 0.25, currency: 'CNY' })])
+      const first = read()
+      expect(read()).toEqual(first)
+      db.write([usage('live', now)])
+      const current = read(starts[1])
+      expect(current.days.map((d) => d.input)).toEqual([200, 100])
+      expect(current.projects[0]?.input).toBe(100)
+      db.write([usage('backfill', 4)])
+      expect(read().days[0]?.input).toBe(300)
+      db.write([usage('large', 5, { input: 2 ** 32 + 1 })])
+      expect(read().days[0]?.input).toBe(2 ** 32 + 301)
+      expect(read().days[0]?.input).toBe(2 ** 32 + 301)
+      db.clearRecord()
+      expect(read().days).toEqual([])
+    } finally {
+      db.close()
+    }
+  })
+
   it('pages whole quarter hours, each row once, by agent, source and folder', () => {
     const db = UsageDb.open(tempFile(), () => {})
-    const usage = (key: string, quarter: number, extra: Partial<UsageRow> = {}): UsageRow => ({
-      key,
-      source: 'kettu',
-      agentId: 'claude-code',
-      sessionId: 's',
-      project: '/work/alpha',
-      model: 'claude-opus-4-6',
-      at: quarter * QUARTER_MS + 60_000,
-      input: 100,
-      output: 10,
-      reasoning: null,
-      cacheRead: 0,
-      cacheWrite: 0,
-      cacheWrite1h: 0,
-      turn: 1,
-      ...extra,
-    })
     try {
       db.write([
         usage('a', 10),

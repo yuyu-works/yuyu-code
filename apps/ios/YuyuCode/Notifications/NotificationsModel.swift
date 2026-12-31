@@ -652,6 +652,9 @@ final class NotificationsModel {
 
   // MARK: What is on screen
 
+  /// A session can arrive or become read without changing the host's total badge.
+  private var pendingSessionAlerts: [String: Set<String>] = [:]
+
   /// Clears the notifications that no longer apply and ends Live Activities with nothing waiting,
   /// whenever a host's live lists change.
   private func keepTidy() async {
@@ -663,7 +666,10 @@ final class NotificationsModel {
         for host in app.hosts {
           _ = host.cachedNeedsYouCount
           _ = host.cachedOverviewBadge
-          _ = host.state
+          _ = host.isLive
+          for id in pendingSessionAlerts[host.id] ?? [] where host.summary(id) == nil {
+            _ = host.deletedSessions.contains(id)
+          }
         }
       }
       let currentNeedsYou = app.hosts.reduce(0) { $0 + $1.cachedNeedsYouCount }
@@ -672,6 +678,12 @@ final class NotificationsModel {
       if currentNeedsYou < previousNeedsYou { continue }
       try? await Task.sleep(for: .seconds(2))
     }
+  }
+
+  /// Whether the workflow a notice is about is the page in front, which shows it already.
+  func isInFront(_ notice: PushNotice) -> Bool {
+    guard let app, let taskId = notice.taskId, let host = host(signedAs: notice.host) else { return false }
+    return app.selection == nil && app.paths[.home]?.last == .task(TaskRef(hostId: host.id, taskId: taskId))
   }
 
   /// Resolves the local session origin and parent-session hint for a push notice so foreground
@@ -705,6 +717,7 @@ final class NotificationsModel {
     guard app != nil else { return }
     let center = UNUserNotificationCenter.current()
     let delivered = await center.deliveredNotifications()
+    var pending: [String: Set<String>] = [:]
     if !delivered.isEmpty {
       var stale: [String] = []
       let opener = PushOpener.shared()
@@ -722,25 +735,32 @@ final class NotificationsModel {
           }
           continue
         }
-        guard !notice.keepsAnswerFeedback, host.isLive, let sessionId = notice.sessionId else { continue }
-        let summary = host.summaries[sessionId]
-        let applies: Bool =
-          switch notice.kind {
-          case .permission: (summary?.permissionCount ?? 0) > 0
-          case .turnEnded:
-            if let inboxItemId = notice.inboxItemId {
-              notice.inboxSummary(app?.agentInbox.item(hostId: host.id, itemId: inboxItemId), on: host.id)?.unread
-                ?? true
-            } else {
-              summary?.attention == .unread
-            }
-          case .error: summary?.attention == .error
-          case .routineEnded, .routinePaused, .planLimit, .subscriptionExpiry, .deviceRequest, .deviceJoined: true
+        if let taskId = notice.taskId {
+          if host.isLive, host.missing(of: [.tasks]) == nil, !notice.applies(to: host.tasks[taskId]) {
+            stale.append(request.identifier)
           }
-        if !applies { stale.append(request.identifier) }
+          continue
+        }
+        guard !notice.keepsAnswerFeedback, host.isLive, let sessionId = notice.sessionId else { continue }
+        let summary = host.summary(sessionId)
+        switch notice.kind {
+        case .turnEnded, .error:
+          if app?.agentInbox.state.canClearNotification(
+            notice, hostId: host.id, attention: summary?.attention, deletedSessions: host.deletedSessions) == true
+          {
+            stale.append(request.identifier)
+          } else if notice.inboxItemId == nil {
+            pending[host.id, default: []].insert(sessionId)
+          }
+        case .permission:
+          if (summary?.permissionCount ?? 0) == 0 { stale.append(request.identifier) }
+        case .routineEnded, .routinePaused, .planLimit, .subscriptionExpiry, .deviceRequest, .deviceJoined:
+          break
+        }
       }
       if !stale.isEmpty { center.removeDeliveredNotifications(withIdentifiers: stale) }
     }
+    if pendingSessionAlerts != pending { pendingSessionAlerts = pending }
     if activities.hasActive {
       activities.followAgain()
       syncLiveActivitiesNow()
@@ -802,7 +822,7 @@ final class NotificationsModel {
     guard let sealed = userInfo["sealed"] as? String, let opener = PushOpener.shared(), let push = opener.open(sealed)
     else { return false }
     guard case .withdraw(let sessionId) = push.kind else { return false }
-    let removedNotice = await removeDelivered(tag: push.tag)
+    let removedNotice = await withdrawDelivered(tag: push.tag, signingId: push.host)
     guard opener.withdrawsWaitingActivity(push) else { return removedNotice }
     var clearedActivity = false
     if let host = host(signedAs: push.host), app?.foreground == true, host.isLive {
@@ -817,37 +837,53 @@ final class NotificationsModel {
     return removedNotice || clearedActivity
   }
 
-  /// Removes the notification of a tag: APNs gives it the tag as its identifier, and the extension
-  /// leaves the tag in the notice too. Keep local drafts and final answer feedback.
+  private func withdrawDelivered(tag: String, signingId: String) async -> Bool {
+    let center = UNUserNotificationCenter.current()
+    let opener = PushOpener.shared()
+    let delivered = await center.deliveredNotifications().map {
+      (identifier: $0.request.identifier, notice: Self.notice(of: $0.request.content, opener: opener))
+    }
+    let known = host(signedAs: signingId).flatMap { app?.agentInbox.state.confirmedNotifications(hostId: $0.id) }
+    let ids = InboxReadNotifications.withdrawnIdentifiers(
+      tag: tag, signingId: signingId, delivered: delivered, known: known)
+    if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
+    return !ids.isEmpty
+  }
+
+  /// A quick reply belongs to the notification that presented it, even when the tag is shared.
   @discardableResult
-  func removeDelivered(tag: String) async -> Bool {
+  func removeDelivered(tag: String, inboxItemId: String? = nil) async -> Bool {
     let center = UNUserNotificationCenter.current()
     let opener = PushOpener.shared()
     let ids = await center.deliveredNotifications().map(\.request)
       .filter { request in
-        let notice = Self.notice(of: request.content, opener: opener)
-        return notice?.keepsAnswerFeedback != true && (request.identifier == tag || notice?.tag == tag)
+        guard let notice = Self.notice(of: request.content, opener: opener) else {
+          return inboxItemId == nil && request.identifier == tag
+        }
+        return notice.shouldRemove(tag: tag, identifier: request.identifier, inboxItemId: inboxItemId)
       }
       .map(\.identifier)
     center.removeDeliveredNotifications(withIdentifiers: ids)
     return !ids.isEmpty
   }
 
-  func clearMessageNotifications(hostId: String, sessionId: String) async {
-    await clearMessageNotifications(hostId: hostId, matching: .session(sessionId))
-  }
-
-  /// A batch is limited to the messages in the inbox when the read started.
+  /// Match the paired computer as well as the message or batch confirmed by the host.
   func clearMessageNotifications(hostId: String, matching read: InboxReadNotifications) async {
-    guard let signingId = app?.knownHosts.hosts.first(where: { $0.id == hostId })?.signingId else { return }
+    guard let signingId = app?.knownHosts.hosts.first(where: { $0.id == hostId })?.signingId,
+      let paired = host(signedAs: signingId)
+    else { return }
     let center = UNUserNotificationCenter.current()
     let opener = PushOpener.shared()
-    let ids = await center.deliveredNotifications()
-      .filter { notification in
-        guard let notice = Self.notice(of: notification.request.content, opener: opener) else { return false }
-        return read.includes(notice, signingId: signingId, deliveredAt: notification.date)
-      }
-      .map(\.request.identifier)
+    let delivered = await center.deliveredNotifications()
+    guard let app, paired.id == hostId, host(signedAs: signingId) === paired else { return }
+    let read = app.agentInbox.deferRoutinesUntilListed(read, hostId: hostId)
+    let ids = delivered.compactMap { notification -> String? in
+      guard let notice = Self.notice(of: notification.request.content, opener: opener),
+        read.includes(notice, signingId: signingId, deliveredAt: notification.date),
+        app.agentInbox.state.canClearNotification(notice, hostId: hostId)
+      else { return nil }
+      return notification.request.identifier
+    }
     if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
   }
 

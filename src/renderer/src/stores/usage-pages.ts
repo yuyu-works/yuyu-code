@@ -1,0 +1,249 @@
+// An entry owns the host replies and the merged page, never a separate copy per metric.
+import type { UsageSummary } from '@shared/usage'
+import { comparison, rangeOf } from '@renderer/features/usage/model'
+import type { UsageFilters, UsagePage } from './usage'
+import { useUsageCurrency } from './usage-currency'
+
+const MAX_PAGES = 8
+// In addition to the page on screen. The worker reserves up to another 4 MiB.
+const MAX_BYTES = 5 * 1024 * 1024
+type Host = string | null
+
+export function pageKey(
+  hosts: readonly Host[],
+  filters: UsageFilters,
+  today: number,
+  firstDay: number,
+  now: number,
+): string {
+  const { scope, model, project, range, agent } = filters
+  const compare = comparison(range, rangeOf(range, today, null), today, now)
+  return JSON.stringify([
+    hosts,
+    scope,
+    model,
+    project,
+    range,
+    agent,
+    useUsageCurrency.getState().chosen,
+    today,
+    firstDay,
+    compare.kind === 'sameTime' ? compare.range.to : null,
+  ])
+}
+
+function textBytes(value: string | null | undefined): number {
+  return value ? 32 + 2 * value.length : 0
+}
+
+// Charge for row objects, boxed numbers, strings, currency splits and array slots. A merged
+// project usually points at its host row. Don't charge twice for that same reference.
+function weight(page: UsagePage): number {
+  let bytes = 4096 + (page.starts.length + (page.hours?.starts.length ?? 0)) * 16
+  const seen = new Set<object>()
+  const count = (s: UsageSummary) => {
+    if (seen.has(s)) return
+    seen.add(s)
+    bytes += 1024 + textBytes(s.pricesAsOf)
+    for (const id of s.agents) bytes += textBytes(id) + 64
+    for (const rows of [s.days, s.clock ?? [], s.models, s.projects]) {
+      bytes += rows.length * 16
+      for (const row of rows) {
+        if (seen.has(row)) continue
+        seen.add(row)
+        bytes += 208 + textBytes(row.agentId)
+        if ('project' in row) bytes += textBytes(row.project) + textBytes(row.plugin)
+        if ('model' in row) bytes += textBytes(row.model)
+        if (row.currencies)
+          for (const split of row.currencies) bytes += 320 + textBytes(split.currency)
+        if (bytes > MAX_BYTES) return
+      }
+    }
+  }
+  for (const group of [page.byHost.summaries, page.byHost.hours, page.byHost.sameTime]) {
+    for (const answer of group.values()) count(answer)
+  }
+  count(page.summary)
+  if (page.hours) count(page.hours.summary)
+  if (page.sameTime) count(page.sameTime)
+  return bytes
+}
+
+// Compare the wire values, including optional counts, currency splits and host ownership.
+// Comparing only merged totals would miss a transfer between two accounts.
+function equal(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false
+  if (Array.isArray(a))
+    return Array.isArray(b) && a.length === b.length && a.every((item, i) => equal(item, b[i]))
+  const left = a as Record<string, unknown>
+  const right = b as Record<string, unknown>
+  for (const k in left) if (!equal(left[k], right[k])) return false
+  for (const k in right) if (!Object.hasOwn(left, k)) return false
+  return true
+}
+
+export function unchanged(a: UsagePage, b: UsagePage): boolean {
+  return (
+    equal(a.starts, b.starts) &&
+    equal(a.range, b.range) &&
+    equal(a.compare, b.compare) &&
+    equal(a.clock, b.clock) &&
+    equal(a.missing, b.missing) &&
+    equal(a.hours?.starts, b.hours?.starts) &&
+    (['summaries', 'hours', 'sameTime'] as const).every((k) => {
+      const left = a.byHost[k],
+        right = b.byHost[k]
+      if (left.size !== right.size) return false
+      for (const [host, value] of left) if (!equal(value, right.get(host))) return false
+      return true
+    })
+  )
+}
+
+export class UsagePages {
+  private entries = new Map<
+    string,
+    { page: UsagePage; bytes: number; idle: boolean; stale: boolean }
+  >()
+  private day: number | null = null
+  private active: string | null = null
+  private idleFull = false
+
+  clear(host?: Host): void {
+    this.idleFull = false
+    for (const [key, { page }] of this.entries) {
+      if (host === undefined || page.byHost.summaries.has(host)) this.entries.delete(key)
+    }
+  }
+
+  // A write invalidates the combined result, but other computers may now be offline.
+  invalidate(host: Host): void {
+    for (const entry of this.entries.values()) {
+      if (entry.page.byHost.summaries.has(host)) entry.stale = true
+    }
+  }
+
+  // Never re-read a range on every visit just to evict it immediately. Keep the last
+  // answers of disconnected hosts even when a different computer invalidated the page.
+  canWarm(online: (host: Host) => boolean): boolean {
+    for (const [key, entry] of this.entries) {
+      if (
+        key !== this.active &&
+        entry.stale &&
+        [...entry.page.byHost.summaries.keys()].every(online)
+      ) {
+        this.entries.delete(key)
+        this.idleFull = false
+      }
+    }
+    return !this.idleFull && this.entries.size < MAX_PAGES
+  }
+
+  has(key: string): boolean {
+    return this.entries.get(key)?.stale === false
+  }
+
+  // Visiting a cached page or merging a different computer cannot refresh this answer.
+  private sequence = 0
+  private received = new WeakMap<UsageSummary, number>()
+
+  noteAnswers(page: UsagePage, hosts: readonly Host[]): void {
+    const order = ++this.sequence
+    for (const host of hosts) {
+      const answer = page.byHost.summaries.get(host)
+      if (answer) this.received.set(answer, order)
+    }
+  }
+
+  lastFor(
+    host: Host,
+    filters: UsageFilters,
+    today: number,
+    firstDay: number,
+    current: UsagePage | null,
+  ): UsagePage | null {
+    let latest: UsagePage | null = null
+    let newest = -1
+    for (const page of [current, ...Array.from(this.entries.values(), (entry) => entry.page)]) {
+      if (
+        !page ||
+        page.today !== today ||
+        page.firstDay !== firstDay ||
+        page.filters.scope !== filters.scope ||
+        page.filters.model !== filters.model ||
+        page.filters.project !== filters.project ||
+        !equal(page.filters.range, filters.range)
+      )
+        continue
+      const answer = page.byHost.summaries.get(host)
+      if (!answer) continue
+      const order = this.received.get(answer) ?? 0
+      if (order > newest) {
+        latest = page
+        newest = order
+      }
+    }
+    return latest
+  }
+
+  private trim(): void {
+    const inactive = [...this.entries].filter(([key]) => key !== this.active)
+    let bytes = inactive.reduce((sum, [, entry]) => sum + entry.bytes, 0)
+    // Idle work never pushes a visited range out.
+    for (const [key, entry] of inactive.sort((a, b) => Number(b[1].idle) - Number(a[1].idle))) {
+      if (this.entries.size <= MAX_PAGES && bytes <= MAX_BYTES) break
+      this.entries.delete(key)
+      bytes -= entry.bytes
+    }
+  }
+
+  get(key: string, filters: UsageFilters, generation: number): UsagePage | null {
+    const entry = this.has(key) ? this.entries.get(key) : undefined
+    this.active = entry ? key : null
+    if (!entry) {
+      this.trim()
+      return null
+    }
+    this.entries.delete(key)
+    this.entries.set(key, entry)
+    entry.idle = false
+    this.trim()
+    const page = entry.page
+    if (page.filters.range !== filters.range || page.generation !== generation) {
+      entry.page = { ...page, generation, filters: { ...page.filters, range: filters.range } }
+    }
+    return entry.page
+  }
+
+  put(key: string, page: UsagePage, idle = false): void {
+    if (this.day !== page.today) this.clear()
+    this.day = page.today
+    for (const [host, value] of page.byHost.summaries) {
+      for (const entry of this.entries.values()) {
+        const last = entry.page.byHost.summaries.get(host)
+        if (last && last.pricesAsOf !== value.pricesAsOf) {
+          this.clear(host)
+          break
+        }
+      }
+    }
+    if (this.entries.get(key)?.page === page && this.has(key)) return
+    this.entries.delete(key)
+    const bytes = weight(page) + textBytes(key)
+    if (!idle) {
+      this.active = key
+      this.idleFull = false
+    } else {
+      let required = bytes
+      for (const [other, entry] of this.entries) if (other !== this.active) required += entry.bytes
+      if (required > MAX_BYTES || this.entries.size >= MAX_PAGES) {
+        this.idleFull = true
+        return
+      }
+    }
+    if (bytes <= MAX_BYTES)
+      this.entries.set(key, { page, bytes, idle, stale: page.missing.length > 0 })
+    this.trim()
+  }
+}

@@ -35,7 +35,7 @@ import { WebDataLane, type WebDataLaneOptions } from '@shared/remote/web-data-la
 import { useWebHostStore } from '@renderer/stores/web-host'
 import type { HostedHost } from './hosted/hosts'
 import { mediaRequest } from './media'
-import { closeNotifications, forgetPushHost } from './push'
+import { clearPlanLimitNotices, closeNotifications, forgetPushHost } from './push'
 import { refused } from './refused-hosts'
 
 /** How long a request waits for a host whose first connection is under way, as main holds one. */
@@ -112,7 +112,11 @@ function failure(code: PortErrorCode, message: string): LinkError {
   return { name: 'PortRequestError', code, message }
 }
 
-const offline = (): LinkError => failure('host_offline', 'The host is not connected')
+// These failures happen before the request reaches the link.
+const offline = (): LinkError => ({
+  ...failure('host_offline', 'The host is not connected'),
+  data: 'not_sent',
+})
 
 function base64(bytes: Uint8Array): string {
   return btoa(String.fromCharCode(...bytes))
@@ -211,6 +215,7 @@ export class HostPool {
     window.removeEventListener('online', this.onOnline)
     for (const entry of this.entries.values()) {
       entry.dataLane.close()
+      clearPlanLimitNotices(entry.link)
       entry.link.stop()
     }
     this.entries.clear()
@@ -294,6 +299,7 @@ export class HostPool {
       if (!entry) return 'unknown_host'
       entry.disconnected = true
       entry.dataLane.close()
+      clearPlanLimitNotices(entry.link)
       entry.link.stop()
       this.close(entry, { state: 'offline', disconnected: true })
       return null
@@ -547,6 +553,7 @@ export class HostPool {
 
   private drop(entry: Entry): void {
     entry.dataLane.close()
+    clearPlanLimitNotices(entry.link)
     entry.link.stop()
     const { open } = entry
     entry.open = false

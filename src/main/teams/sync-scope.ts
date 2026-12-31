@@ -102,6 +102,11 @@ export function currentSync(): boolean {
   return reading.getStore()?.current() ?? true
 }
 
+/** Direct manager calls have no captured scope. Always check the team's live account too. */
+export function canSignFor(account: TeamAccount | undefined, ctx: TeamAccountContext): boolean {
+  return currentSync() && account?.access === 'open' && sameAccount(account, ctx)
+}
+
 /**
  * A sync can also change files while reading them, for instance to finish an interrupted leave.
  * Bind the entire local operation to its starting directory, including mkdir and encryption.

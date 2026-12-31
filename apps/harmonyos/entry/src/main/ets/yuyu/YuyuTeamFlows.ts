@@ -44,7 +44,7 @@ export class TeamFlows implements TeamStage {
     this.flow = flow;
     this.stepId = '';
     this.update();
-    if (this.flow === flow && !this.host.isBlocked()) flow.begin();
+    if (this.flow === flow && !this.host.isBlocked() && !flow.needsUpdate()) flow.begin();
     this.follow();
   }
 
@@ -78,7 +78,7 @@ export class TeamFlows implements TeamStage {
       }
       return;
     }
-    flow?.settle();
+    if (flow !== null && !flow.needsUpdate()) flow.settle();
     if (flow === null || flow !== this.flow) {
       return;
     }
@@ -87,7 +87,7 @@ export class TeamFlows implements TeamStage {
       this.close();
       return;
     }
-    const stepId = `${view.id} ${view.question?.title ?? ''}`;
+    const stepId = flow.needsUpdate() ? 'update-required' : `${view.id} ${view.question?.title ?? ''}`;
     if (stepId !== this.stepId) {
       this.stepId = stepId;
       this.stepSince = this.host.now();
@@ -166,7 +166,7 @@ export class TeamFlows implements TeamStage {
   }
 
   private async look(flow: TeamFlow, round: number): Promise<void> {
-    while (round === this.round) {
+    while (round === this.round && !flow.needsUpdate()) {
       const pause = this.host.isBlocked() ? TICK_MS : await flow.look();
       this.update();
       await new Promise<void>((resolve: () => void): void => this.host.after(pause, resolve));

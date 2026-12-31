@@ -22,7 +22,7 @@ import { scaledFont } from '../../theme/Typography';
 import { teamOverviewRows } from '../YuyuTeamViewText';
 import type { TeamOverviewRow } from '../YuyuTeamViewText';
 import { homeWaitingCount } from '../YuyuWaitingText';
-import { needKey, needView } from './YuyuNeedModel';
+import { inboxRowDetail, needKey, needView } from './YuyuNeedModel';
 import type { NeedHost, NeedNotice, NeedRead, NeedReview, NeedView } from './YuyuNeedModel';
 import { needWords } from './YuyuNeedText';
 
@@ -77,7 +77,7 @@ export struct YuyuNeedPage {
   }
 
   private message(thread: InboxSenderThread): NeedReview {
-    const latest = thread.waitingHandOff ?? thread.latest;
+    const latest = inboxRowDetail(thread) ?? thread.latest;
     const w = needWords(this.language);
     const unread = thread.allItems.some(m => m.unread);
     const sender = latest.taskTitle || latest.agentName || latest.agentId || '';

@@ -11,6 +11,60 @@ import Testing
     return try String(contentsOf: root.appending(path: "YuyuCode/" + path), encoding: .utf8)
   }
 
+  @Test func workflowApprovalAndMenuShareRemovalConfirmation() throws {
+    let page = try appSource("Marketplace/WorkflowPage.swift")
+    for name in ["approvalBar", "menu"] {
+      let start = try #require(page.range(of: "private func " + name + "("))
+      let action = page[start.upperBound...].components(separatedBy: "private func ").first ?? ""
+      #expect(action.contains("openRemoval(entry)"))
+      #expect(action.contains("removalDisabled"))
+      #expect(action.contains("canOfferRemoval(entry)"))
+    }
+    #expect(page.contains("guard !removalDisabled"))
+    #expect(page.contains("WorkflowRemoval.canRemove(entry"))
+    let hint = try #require(page.range(of: "lead(yuyuVersionText(\"Remove this workflow file on that computer.\"))"))
+    let condition = page[..<hint.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "\n").last
+    #expect(condition?.trimmingCharacters(in: .whitespaces) ==
+      "if WorkflowRemoval.availability(entry, supportsBrokenRemoval: unsupportedRemovalHost != host.id) == .onComputer {")
+    #expect(page.contains("if target.entry.workflow == nil"))
+    #expect(page.contains("Only this damaged workflow file will be removed."))
+    #expect(page.contains("Its file and its pins are removed."))
+    #expect(page.contains("removing = WorkflowRemoval(hostID: host.id, entry: entry)"))
+    #expect(!page.contains("removing = true"))
+    #expect(page.contains("presenting: removing"))
+    #expect(page.contains("target.confirm(on: host.client"))
+  }
+
+  @Test func failedRefreshWithRetainedBrokenRowCanRetry() async throws {
+    // The event read succeeds after the receipt has already started a newer read.
+    let library = try appSource("Workflows/WorkflowLibrary.swift")
+    let load = try #require(library.range(of: "func load() async"))
+    let body = library[load.upperBound...].components(separatedBy: "func keep(")[0]
+    #expect(body.contains("requested == revision"))
+    #expect(body.contains("guard current() else { return }"))
+    #expect(body.contains("self.error = host.words(for: error)"))
+    #expect(!body.contains("rows = []"))
+
+    let row: JSONValue = [
+      "id": "ship", "name": "Ship", "source": "user", "approval": "approved", "hash": "copy", "problems": [],
+      "workflow": ["format": 2, "name": "Ship", "description": "", "locales": [:], "sendBackLimit": 3, "steps": []],
+    ]
+    let working = CallRecorder(["workflows.list": [row]])
+    let lost = CallRecorder(errors: ["workflows.list": HostRequestError(code: "offline", message: "Lost reply")])
+    let first = try await HostClient(channel: working).workflowRows()
+    #expect(first.first?.entry?.id == "ship")
+    await #expect(throws: HostRequestError.self) { try await HostClient(channel: lost).workflowRows() }
+
+    let page = try appSource("Marketplace/WorkflowPage.swift")
+    let retry = try #require(page.range(of: "if entry.workflow == nil, let error = library.error"))
+    let action = page[retry.upperBound...].components(separatedBy: "if let workflow =")[0]
+    #expect(action.contains("await library.load()"))
+    #expect(!action.contains("remove("))
+    let retried = try await HostClient(channel: working).workflowRows()
+    #expect(retried.first?.entry?.workflow?.name == "Ship")
+    #expect(working.requests.map(\.method) == ["workflows.list", "workflows.list"])
+  }
+
   @Test func sidebarRefreshCachesOnlyTheCurrentRoute() throws {
     var connection = HostConnectionRecovery()
     connection.channelStateChanged(.connected, resuming: false)

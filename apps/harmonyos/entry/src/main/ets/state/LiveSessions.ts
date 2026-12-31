@@ -23,7 +23,7 @@ import type {
   DeviceJoin, DiscoveryRequestEvent, ElicitationFormValue, ExtensionChangeDecision, FromBotInfo, GenUiStateMap, GitHubStarState,
   GitPanelChanges, GitPanelStatus, HostDetails, HostDiagnosticsStatus, HostEnvironmentInfo,
   HostInboxStatus, HostLoad, HostNotificationsPatch, HostNotificationsState,
-  ContainerPinScope, HarnessUninstallPlan, HostAttentionNotice,
+  ContainerPinScope, HarnessUninstallPlan, HostAttentionNotice, TaskEndedNotice,
   HostSettings, HostSettingsPatch, HostUpdateStatus, IdleReleaseState, ImageBlobRef, ImportableSession,
   ImportableSessions, InstalledYuyuPlugin, LastRequest, LastTurnInfo, LastTurnLimit, LightAgentChoice,
   MarketPublishDecision, MarketPublishVisibility, McpChangeDecision, MemoryBackendStatusResponse, MemoryDraft, MemoryEntry,
@@ -58,7 +58,7 @@ import {
   parseDeviceJoin, parseMcpToolRef, parsePendingConfig, parsePermissionRisk, parsePermissionRuleMeta, parseProjectIcon, parseQuestionEnd, hasOtherRequestContent, parseRequestTexts,
   parseSessionBrowserTabs, parseSessionComputerUseState, parseSshBuiltInTool, parseSummarySavedCommits, parseWorktreeHolds,
   parseWorktreeInspection, parseWorktreeKept, parseWorktreeSaved, permissionCommandOf, questionFirstLine, registerDecisionEntry,
-  parseBotGroupsState, parseContainerPinScope, parseHostAttentionEvent, parseSessionPinScope,
+  parseBotGroupsState, parseContainerPinScope, parseHostAttentionEvent, parseSessionPinScope, parseTaskEndedEvent,
   registerKettuEvent, registerSessionContinuesAt,
   registerSessionSwarm, registerStepCheckData, registerSwarmReceiptEntry, registerUnknownEntryKind,
   safeReportText, sanitizeOutlineEntries, sessionSwarmOf, sessionWork, sessionWorkPhase, shownLanguage, stepCheckKindOfTitle, unknownEntryMarker, utf8Decode, worktreeExpected,
@@ -577,6 +577,7 @@ export interface LiveSessionUpdate {
   workflowRefresh?: WorkflowRefresh;
   workflowSettings?: WorkflowSettings;
   workflowsChanged?: boolean;
+  workflowRemaining?: boolean;
   branchList?: BranchList;
   sessionOutputs?: SessionOutputs;
   artifactComments?: ArtifactCommentThread[];
@@ -710,6 +711,7 @@ export interface LiveSessionUpdate {
   mediaReadResult?: MediaReadResult;
   agentUninstallError?: string;
   hostAttention?: HostAttentionNotice;
+  taskEnded?: TaskEndedNotice;
   hostEvent?: HostWireEvent;
   hostDetails?: HostDetails;
   hostSettings?: HostSettings;
@@ -2153,6 +2155,8 @@ function mapEntry(raw: WireObject, sessionId: string, registerSideEffects: boole
           rawInputDigest: input.length === 0 ? rawInputDigest : undefined,
           description: text(raw.description) || undefined,
           questionText: text(raw.question) || undefined,
+          hasPromptDetails: text(raw.label).length > 0 || permission?.questions != null || raw.question != null ||
+            raw.commandInput != null || permission?.commandPreview != null || array(raw.content ?? []).length > 0 || undefined,
           diff: detail[0],
           diffs: detail.length > 0 ? detail : undefined,
           toolOutput: output || undefined,
@@ -2622,7 +2626,10 @@ function planIsOfLatestTurn(entries: WireObject[]): boolean {
 function attentionUpdate(event: WireObject): LiveSessionUpdate | null {
   const nested = event.type === 'attention';
   const notice = nested ? optionalObject(event.attention) : event;
-  if (!notice || (nested && notice.kind !== 'subscription-expiry')) return null;
+  if (!notice) return null;
+  if (notice.kind === 'plan-limit' || notice.kind === 'routine-paused') {
+    if (typeof notice.agentId !== 'string' || !notice.agentId.trim()) return null;
+  } else if (nested && notice.kind !== 'subscription-expiry') return null;
   // An empty snapshot withdraws pending alerts. Older flat events can omit the snapshot.
   if (notice.kind === 'subscription-expiry' && notice.items !== undefined &&
     (!Array.isArray(notice.items) || (notice.items.length === 0 && !subscriptionWithdrawal(notice)))) return null;
@@ -2946,6 +2953,9 @@ export class LiveSessions {
   removeWorkflow(workflowId: string): LiveSessionRequest {
     return this.request('workflows.remove', { workflowId: identifier(workflowId) });
   }
+  removeBrokenWorkflow(workflowId: string, file: string, hash: string): LiveSessionRequest {
+    return this.request('workflows.removeBroken', { workflowId: identifier(workflowId), file, hash });
+  }
   pinWorkflowStep(workflowId: string, stepId: string, pick: StepPick | null): LiveSessionRequest {
     return this.request('workflows.pin', {
       workflowId: identifier(workflowId),
@@ -3190,11 +3200,13 @@ export class LiveSessions {
     level?: BotGrantLevel,
     registerProject?: boolean,
     shown?: string[],
+    grantRevision?: number,
   ): LiveSessionRequest {
     const params: WireObject = { sessionId: identifier(sessionId), entryId: identifier(entryId), decision };
     if (projectMode !== undefined) params.projectMode = projectMode;
     if (projectPaths !== undefined) params.projectPaths = projectPaths;
     if (level !== undefined) params.level = level;
+    if (decision !== 'decline' && grantRevision !== undefined) params.grantRevision = grantRevision;
     if (registerProject === true) params.registerProject = true;
     if (decision !== 'decline' && shown !== undefined && shown.length > 0) params.shown = shown;
     return this.request('sessions.answerBotTargetAccess', params);
@@ -5389,9 +5401,10 @@ export class LiveSessions {
           : { taskRemovedId: taskId };
       }
       if (event.type === 'attention') {
-        if (optionalObject(event.attention)?.kind === 'subscription-expiry') return attentionUpdate(event);
         const hostAttention = parseHostAttentionEvent(event);
-        return hostAttention !== null ? { hostAttention, hostEvent: wireEvent(event) } : null;
+        if (hostAttention !== null) return { hostAttention, hostEvent: wireEvent(event) };
+        const taskEnded = parseTaskEndedEvent(event);
+        return taskEnded !== null ? { taskEnded } : attentionUpdate(event);
       }
       if (event.type === 'session.summary' || event.type === 'session.removed') {
         const evRev = optionalNumber(event.rev);
@@ -5959,6 +5972,10 @@ export class LiveSessions {
     if (request.method === 'workflows.update') {
       const workflowRefresh = parseWorkflowRefresh(result, this.hostId);
       return workflowRefresh !== undefined ? { workflowRefresh, workflowEntry: workflowRefresh.entry } : {};
+    }
+    if (request.method === 'workflows.removeBroken') {
+      const remaining = optionalObject(result)?.remaining;
+      return typeof remaining === 'boolean' ? { workflowRemaining: remaining } : {};
     }
     if (request.method === 'workflows.remove') {
       return { workflowsChanged: true };

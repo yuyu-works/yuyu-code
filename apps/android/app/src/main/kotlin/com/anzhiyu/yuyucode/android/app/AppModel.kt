@@ -1888,7 +1888,7 @@ class AppModel(val context: Context) {
             pairingRequests.onHostDropped(id)
             agentInbox.removeHost(id)
             clearLiveUpdateStateForHost(id)
-            notifications.tasks.removeHost(id)
+            notifications.removeHost(id)
             taskScreenState.clearInMemoryForHost(id)
             hostModels.remove(id)?.stop()
         }
@@ -2058,7 +2058,7 @@ class AppModel(val context: Context) {
             pairingRequests.onHostDropped(id)
             agentInbox.removeHost(id)
             clearLiveUpdateStateForHost(id)
-            notifications.tasks.removeHost(id)
+            notifications.removeHost(id)
             taskScreenState.clearInMemoryForHost(id)
             // Locked down or signed out, a computer is out of reach but still paired, and so is what waits for it.
             botCatchUpJobs.remove(id)?.cancel()
@@ -3471,7 +3471,7 @@ class AppModel(val context: Context) {
 
     /** Clears pending shares and inbox state when a host forgets this device. */
     fun onHostForgotten(hostId: String) {
-        notifications.tasks.removeHost(hostId)
+        notifications.removeHost(hostId)
         activeScope.resetUsage(hostId)
         agentInbox.removeHost(hostId)
         subscriptionAlerts?.removeHost(hostId)
@@ -4328,7 +4328,7 @@ class AppModel(val context: Context) {
                     publishingPairing = false
                 }
                 committed = true
-                notifications.tasks.removeHost(id)
+                notifications.removeHost(id)
                 subscriptionAlerts?.removeHost(id)
                 request.abort = null
                 request.deviceName?.takeIf { it != _state.value.chosenDeviceName }?.let(::setChosenDeviceName)
@@ -4526,7 +4526,7 @@ class AppModel(val context: Context) {
         genUiDrafts.removeHost(hostId)
         newSessionWorkspaces.removeHost(hostId)
         clearLiveUpdateStateForHost(hostId)
-        notifications.tasks.removeHost(hostId)
+        notifications.removeHost(hostId)
         hostModels.remove(hostId)?.let {
             it.stopSavingCache()
             it.stopSavingDrafts()

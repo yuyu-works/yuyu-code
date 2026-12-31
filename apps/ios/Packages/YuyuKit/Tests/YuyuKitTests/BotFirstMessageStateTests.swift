@@ -371,6 +371,12 @@ struct BotFirstMessageStateTests {
   private final class AsyncBotChatHarness {
     private(set) var state: BotFirstMessageState
     var draft = ""
+    var bot: BotView?
+    var start: BotChatStart?
+    var agentOptions: [AgentOptions] = []
+    var version: String?
+    var pending: PendingSend?
+    var attachments: [String] = []
     var attachmentToken = UUID()
     var putBackRecords: [[String]] = []
     var removedOrphanRecords: [[String]] = []
@@ -407,9 +413,15 @@ struct BotFirstMessageStateTests {
       attachmentRecords: [String] = []
     ) -> Int? {
       let target = currentTarget
-      guard !state.isSending(for: target), let token = state.beginSend(for: target) else {
-        return nil
-      }
+      let snapshot = bot ?? BotView(id: target.botId, name: "Dev", handle: "dev")
+      let message = PendingSend.message(text: text, attachments: attachmentRecords)
+      guard !state.isSending(for: target),
+        let (token, _) = state.beginFirstMessage(
+          for: target, bot: snapshot, start: start, hostVersion: version,
+          agentOptions: agentOptions, modeOptionId: "mode",
+          message: message, after: pending, modeError: "Choose another permission mode")
+      else { return nil }
+      if includeAttachments { attachments.removeAll() }
       let previousDraft = draft
       if includeAttachments {
         draft = ""
@@ -511,6 +523,123 @@ struct BotFirstMessageStateTests {
   private struct TestFailure: LocalizedError {
     let message: String
     var errorDescription: String? { message }
+  }
+
+  private func modeOptions(_ agent: String, _ values: [String], id: String = "mode") -> AgentOptions {
+    let option = ConfigOption(
+      id: id, name: "Mode", description: nil, category: .mode, type: "select", value: .string(values.first ?? ""),
+      choices: values.map { ConfigOption.Choice(value: $0, name: $0) }, idleOnly: nil)
+    return AgentOptions(agentId: agent, config: [option], remembered: [:], observedAt: 1)
+  }
+
+  @Test @MainActor func firstSendRequiresTheSelectedAgentsCurrentModeChoice() async throws {
+    let harness = AsyncBotChatHarness(initialTarget: mainTarget)
+    harness.bot = BotView(id: mainTarget.botId, name: "Dev", handle: "dev", agentId: "claude-code", chatLevel: .read)
+    let pick = BotChatStart(agentId: "codex", model: "m", effort: "high", mode: "danger-full-access-ask")
+    let codex = modeOptions("codex", ["read-only", "danger-full-access-ask"])
+    var removed = codex
+    removed.config = []
+    let other = modeOptions("claude-code", ["danger-full-access-ask"])
+    harness.draft = "Review"
+    harness.attachments = ["file"]
+    harness.start = pick
+    harness.agentOptions = [codex, other]
+    for options in [
+      [modeOptions("codex", ["read-only"]), other], [removed, other], [other],
+      [modeOptions("codex", ["danger-full-access-ask"], id: "other")],
+    ] {
+      harness.agentOptions = options
+      #expect(harness.sendFirst(text: harness.draft, attachmentRecords: harness.attachments) == nil)
+      #expect(harness.sendError == "Choose another permission mode")
+      #expect(harness.draft == "Review" && harness.attachments == ["file"])
+      #expect(harness.start == pick)
+    }
+    harness.agentOptions = [other, codex]
+    let sent = try #require(harness.sendFirst(text: harness.draft, attachmentRecords: harness.attachments))
+    #expect(sent == 1)
+    await harness.finishSend(sent, with: .success("s"))
+  }
+
+  @Test @MainActor func firstSendRechecksDroidBeforeTakingTheDraft() async throws {
+    let key = "plugin:tg:bot"
+    let group = BotChat(id: chatBTarget.chatId, kind: .channel, channel: BotChatChannel(channelKey: key, chatId: "g"))
+    let bot = BotView(
+      id: chatBTarget.botId, name: "Dev", handle: "dev", channels: [key: .init(enabled: true, maxLevel: .read)],
+      chats: [group])
+    let harness = AsyncBotChatHarness(initialTarget: chatBTarget)
+    harness.bot = bot
+    harness.agentOptions = [modeOptions("droid", ["spec"]), modeOptions("codex", ["read-only"])]
+    harness.draft = "Review the spec"
+    harness.attachments = ["file"]
+    let spec = BotChatStart(agentId: "droid", model: "m", effort: "high", mode: "spec")
+    #expect(BotPermissionMode.isAllowed(agentId: "droid", mode: "spec", ceiling: bot.chatCeiling(for: group)))
+    harness.start = spec
+    harness.version = "0.2.18"
+    #expect(harness.sendFirst(text: harness.draft, attachmentRecords: harness.attachments) == nil)
+    #expect(harness.sendError == "Choose another permission mode")
+    #expect(!harness.isSending)
+    #expect(harness.draft == "Review the spec")
+    #expect(harness.attachments == ["file"])
+    #expect(harness.start == spec)
+    harness.start = BotChatStart(agentId: "codex", mode: "read-only")
+    let sent = try #require(harness.sendFirst(text: harness.draft, attachmentRecords: harness.attachments))
+    #expect(sent == 1)
+    #expect(harness.sendError == nil)
+    #expect(harness.sendFirst(text: "again") == nil)
+    await harness.finishSend(sent, with: .success("s"))
+  }
+
+  @Test func firstSendUsesTheEffectiveLevelOnlyForOutsideGroups() {
+    let key = "plugin:tg:bot"
+    let group = BotChat(
+      id: chatBTarget.chatId, kind: .channel, level: .read, channel: BotChatChannel(channelKey: key, chatId: "g"))
+    var direct = group
+    direct.channel?.direct = true
+    var open = group
+    open.level = .full
+    let personal = BotChat(id: chatBTarget.chatId, kind: .user, level: .read)
+    for chat in [group, direct, personal, open] {
+      let bot = BotView(
+        id: chatBTarget.botId, name: "Dev", handle: "dev", channels: [key: .init(enabled: true, maxLevel: .full)],
+        chats: [chat], chatLevel: .read)
+      #expect(bot.chatCeiling(for: chat) == .full)
+      var state = BotFirstMessageState(target: chatBTarget)
+      let sent = state.beginFirstMessage(
+        for: chatBTarget, bot: bot, start: BotChatStart(agentId: "codex", mode: "workspace-write"), hostVersion: nil,
+        agentOptions: [modeOptions("codex", ["workspace-write"])], modeOptionId: "mode",
+        message: "Review", after: nil, modeError: "Choose again")
+      #expect((sent == nil) == (chat == group))
+      #expect(state.sendError(for: chatBTarget) == (chat == group ? "Choose again" : nil))
+    }
+  }
+
+  @Test func firstSendUsesLiveCeilingAndKeepsUnansweredRequestIdentity() throws {
+    let key = "plugin:tg:bot"
+    let group = BotChat(id: chatBTarget.chatId, kind: .channel, channel: BotChatChannel(channelKey: key, chatId: "g"))
+    var bot = BotView(
+      id: chatBTarget.botId, name: "Dev", handle: "dev", channels: [key: .init(enabled: true, maxLevel: .read)],
+      chats: [group, BotChat(id: mainTarget.chatId, kind: .main)])
+    let spec = BotChatStart(agentId: "droid", mode: "spec")
+    let message = PendingSend.message(text: "Saved", attachments: ["file"])
+    func attempt(_ target: BotFirstMessageTarget, _ mode: BotChatStart?, _ version: String, after: PendingSend? = nil)
+      -> PendingSend? {
+      var state = BotFirstMessageState(target: target)
+      return state.beginFirstMessage(
+        for: target, bot: bot, start: mode, hostVersion: version,
+        agentOptions: [modeOptions("droid", ["spec", "normal", "auto-high"])], modeOptionId: "mode",
+        message: message, after: after, modeError: "Choose again")?.1
+    }
+    #expect(attempt(chatBTarget, nil, "0.2.18") != nil)
+    #expect(attempt(mainTarget, spec, "0.2.18") != nil)
+    let sent = try #require(attempt(chatBTarget, spec, "0.2.19"))
+    let pending = sent.awaitingReply
+    #expect(attempt(chatBTarget, spec, "0.2.19", after: pending)?.requestId == sent.requestId)
+    #expect(attempt(chatBTarget, .init(agentId: "droid", mode: "normal"), "0.2.19", after: pending) == nil)
+    bot.channels?[key]?.maxLevel = .full
+    let high = BotChatStart(agentId: "droid", mode: "auto-high")
+    #expect(attempt(chatBTarget, high, "0.2.19") != nil)
+    bot.channels?[key]?.access = ["owner": "ask"]
+    #expect(attempt(chatBTarget, high, "0.2.19") == nil)
   }
 
   @Test func currentFirstSendSucceedsAndTokenIsSingleUse() {

@@ -236,6 +236,7 @@ import com.anzhiyu.yuyucode.kit.model.BotDispatchParams
 import com.anzhiyu.yuyucode.kit.model.BotDraft
 import com.anzhiyu.yuyucode.kit.model.BotExportResult
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
+import com.anzhiyu.yuyucode.kit.model.BotTargetGrantPreview
 import com.anzhiyu.yuyucode.kit.model.BotHandoffResult
 import com.anzhiyu.yuyucode.kit.model.BotHostProjectMode
 import com.anzhiyu.yuyucode.kit.model.BotHostTarget
@@ -445,6 +446,8 @@ data class HostUiState(
     val defaultAgentId: String? = null,
     /** Host `general.defaultAgentUnset` setting (`"last"` or `"ask"`, null on older hosts or before settings load). */
     val defaultAgentUnset: String? = null,
+    /** Host `general.lastUsedAgent` setting (trimmed, null when unknown, on older hosts, or before settings load). */
+    val lastUsedAgentId: String? = null,
     /** Host `git.newSessionWorkspace` setting (`"local"`, `"worktree"`, or `"remember"`; null before load). */
     val newSessionWorkspace: String? = null,
     /** Host `disabledAgents` IDs from `settings.get` / `settings.changed`. */
@@ -532,6 +535,9 @@ data class HostUiState(
     val loaded: Boolean = false,
     val actionError: String? = null,
     private val answersSlowly: Boolean = false,
+    // Automatic attempts also report Reconnecting. Waiting settles the first round until foreground or Online.
+    val boardRoundPending: Boolean? = null,
+    val sessionListPending: Boolean = true,
 ) {
     /** What to say while it is connected, but slow to answer what the user waits for; else null. */
     val slowNotice: String?
@@ -1696,7 +1702,7 @@ class HostModel(
             }
             visible
         },
-        refreshLinks = { sessionId -> app?.requests?.rereadSession(this, sessionId) },
+        refreshRequests = { sessionId -> app?.requests?.rereadSession(this, sessionId) },
         openLink = { url ->
             val owner = app
             if (owner != null && owner.hostById(id) === this && !owner.lock.locked.value) {
@@ -1942,6 +1948,9 @@ class HostModel(
      * 若连接一直在线未中断且列表数据仍在保鲜窗口内（且未要求强制校准流体云），则跳过冗余的全量刷新。
      */
     fun onEnterForeground(forceRefresh: Boolean = false) {
+        if (!isAppForeground && remote != null && !isOnline) {
+            _state.update { it.copy(boardRoundPending = true) }
+        }
         isAppForeground = true
         readAhead?.update()
         remote?.setForeground(true)
@@ -2144,6 +2153,12 @@ class HostModel(
             }
             val updated = cur.copy(
                 linkVisual = visual,
+                boardRoundPending = when (st) {
+                    is ConnectionState.Online, is ConnectionState.Connecting -> null
+                    is ConnectionState.Reconnecting -> cur.boardRoundPending ?: true
+                    else -> cur.boardRoundPending
+                },
+                sessionListPending = shouldRefreshIfOnline || sessionsNeedsBaselineSync,
                 sidebarPinsEpoch = if (visual == HostLinkVisual.Online && !shouldRefreshIfOnline) cur.sidebarPinsEpoch else null,
                 agentsEpoch = if (shouldRefreshIfOnline) null else cur.agentsEpoch,
                 appIssue = if (shouldRefreshIfOnline) null else cur.appIssue,
@@ -2182,6 +2197,7 @@ class HostModel(
                         reportsDisabledAgents = false,
                         defaultAgentId = null,
                         defaultAgentUnset = null,
+                        lastUsedAgentId = null,
                         settingsRevision = it.settingsRevision + 1,
                         marketRoutes = MarketRouteCache(),
                     )
@@ -2211,7 +2227,8 @@ class HostModel(
                     scope.launch { refreshHostSettings() }
                 }
                 if (botOrderUnsent) settleBotOrder()
-                resumePendingConflictRetryIfNeeded()
+                // A failure can invalidate the list even when the host resumes the same session.
+                if (sessionsNeedsBaselineSync) scheduleRefresh() else resumePendingConflictRetryIfNeeded()
                 if (pendingBotReplyCatchUp) {
                     resumedCatchUpJob?.cancel()
                     resumedCatchUpJob = scope.launch {
@@ -2455,13 +2472,14 @@ class HostModel(
                 _terminalsRestarted.tryEmit(msg.ids)
             }
             is ChannelMessage.Waiting -> _state.update {
-                it.copy(retryAttempt = msg.attempt, retryUntilMs = msg.untilEpochMs)
+                it.copy(retryAttempt = msg.attempt, retryUntilMs = msg.untilEpochMs, boardRoundPending = false)
             }
             is ChannelMessage.Closing -> {
                 val clearPairedLinks = !com.anzhiyu.yuyucode.kit.model.isPairedBotHomeHost(msg.reason)
                 _state.update { cur ->
                     val updated = cur.copy(
                         closingReason = msg.reason,
+                        boardRoundPending = false,
                         pairedDeviceHostIds = if (clearPairedLinks) emptyMap() else cur.pairedDeviceHostIds,
                     )
                     updated.copy(reachLabel = updated.displayReachLabel(currentRegionSnapshot(), currentRelayMain()))
@@ -2535,7 +2553,7 @@ class HostModel(
                 pendingBotReplyCatchUp = true
                 sessionsSyncEpoch.incrementAndGet()
                 sessionOutputsCache.invalidateStamps()
-                _state.update { it.copy(resyncEpoch = it.resyncEpoch + 1L) }
+                _state.update { it.copy(resyncEpoch = it.resyncEpoch + 1L, sessionListPending = true) }
                 scheduleRefresh()
                 sessionModels.values.toList().forEach { model ->
                     runCatching { model.resync() }
@@ -2548,6 +2566,14 @@ class HostModel(
     private fun observeHostEvents() {
         scope.launch {
             channel.events.collect { raw ->
+                if (raw.name == "market.keysChanged" || raw.name == "settings.changed") {
+                    val routes = state.value.marketRoutes
+                    if (routes.marketEvent(raw)) scope.launch { routes.keysChanged(client) }
+                    if (raw.name == "market.keysChanged") return@collect
+                    routes.settings.value?.let { next ->
+                        marketplaceState.updateFor(routes) { it.copy(settings = next) }
+                    }
+                }
                 if (raw.name == "market.publishedChanged") {
                     val changed = (raw.payload as? JsonObject)?.get("accountChanged") == JsonPrimitive(true)
                     _state.update { it.marketPublishedChanged(changed) }
@@ -2844,10 +2870,7 @@ class HostModel(
                         -> app?.onHostAdminPairingEvent(this@HostModel, adminEvent)
                         else -> Unit
                     }
-                    val otherEventName = (parsed.json as? JsonObject)
-                        ?.get("event")
-                        ?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
-                    if (otherEventName == "plugins.changed") {
+                    if (parsed.type == "plugins.changed") {
                         marketplaceState.markInstalledDirty()
                         scope.launch { refreshPluginRefs() }
                         scope.launch { refreshYuyuCommands() }
@@ -3795,6 +3818,7 @@ class HostModel(
         _state.update {
             it.copy(
                 sessions = hostCache.summaries.values.toList(),
+                sessionListPending = sessionsNeedsBaselineSync,
                 tasks = hostCache.tasks.values.toList(),
                 bots = orderedBots,
                 hasSyncedBots = hasSyncedBotList,
@@ -5299,6 +5323,7 @@ class HostModel(
     fun applyHostSettings(settings: HostSettings, askedAt: Long? = null) {
         val normalizedDefault = settings.general.defaultAgent?.trim()?.takeIf { it.isNotEmpty() }
         val normalizedDefaultUnset = settings.general.defaultAgentUnset?.trim()?.takeIf { it == "last" || it == "ask" }
+        val normalizedLastUsed = settings.general.lastUsedAgent?.trim()?.takeIf { it.isNotEmpty() }
         val normalizedDisabled = settings.disabledAgents
             .mapNotNull { it.trim().takeIf { id -> id.isNotEmpty() } }
             .toSet()
@@ -5307,6 +5332,7 @@ class HostModel(
                 cloudEnabled = settings.cloudEnabled,
                 defaultAgentId = normalizedDefault,
                 defaultAgentUnset = normalizedDefaultUnset,
+                lastUsedAgentId = normalizedLastUsed,
                 newSessionWorkspace = settings.git.newSessionWorkspace,
                 disabledAgentIds = normalizedDisabled,
                 agentOrder = settings.agentOrder,
@@ -6920,6 +6946,8 @@ class HostModel(
         projectPaths: List<String>? = null,
         level: BotGrantLevel? = null,
         registerProject: Boolean? = null,
+        grantRevision: Long? = null,
+        preview: BotTargetGrantPreview? = null,
     ): Result<Unit>? {
         val allows = decision != BotTargetAccessDecision.DECLINE
         val grantsFull = allows && level == BotGrantLevel.FULL
@@ -6933,6 +6961,8 @@ class HostModel(
                     projectPaths = projectPaths,
                     level = level,
                     registerProject = registerProject,
+                    grantRevision = grantRevision,
+                    preview = preview,
                 )
             }
         }

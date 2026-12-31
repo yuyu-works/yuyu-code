@@ -154,6 +154,24 @@ internal fun resolveConfiguredDefaultAgentId(
     return usableAgents.firstOrNull { it.id == configured && it.eligibleForDefault(disabledAgentIds) }?.id
 }
 
+/**
+ * The host's automatic starting agent candidate for New Session before checking availability:
+ * the fixed `general.defaultAgent` first, else `general.lastUsedAgent` when
+ * `general.defaultAgentUnset == "last"`, else null.
+ */
+internal fun startingAgentCandidate(
+    configuredDefaultAgentId: String?,
+    defaultAgentUnset: String?,
+    lastUsedAgentId: String?,
+): String? {
+    val configured = configuredDefaultAgentId?.trim()?.takeIf { it.isNotEmpty() }
+    if (configured != null) return configured
+    return if (defaultAgentUnset?.trim() == "last") lastUsedAgentId?.trim()?.takeIf { it.isNotEmpty() } else null
+}
+
+internal fun HostUiState.newSessionStartingAgentId(): String? =
+    startingAgentCandidate(defaultAgentId, defaultAgentUnset, lastUsedAgentId)
+
 /** Older hosts report a name or email instead of a workspace ID. Keep only its local digest. */
 internal fun AgentStatus.sessionLoginId(): String? {
     account?.id?.takeIf { it.isNotBlank() }?.let { return it }
@@ -189,6 +207,41 @@ internal class SessionSubmission(private val agent: AgentStatus, private val cho
             state.agents.any { agent.sameRegistration(it) }
 }
 
+/** Why a New Session or Workflow submission can no longer go ahead after suspending. */
+internal enum class NewSessionSubmitStop {
+    Offline,
+    ConnectionChanged,
+    SelectionChanged,
+}
+
+internal fun NewSessionSubmitStop.message(): String = when (this) {
+    NewSessionSubmitStop.Offline -> YuyuStrings.t("This computer is offline.")
+    NewSessionSubmitStop.ConnectionChanged -> YuyuStrings.t("The connection changed. Try again.")
+    NewSessionSubmitStop.SelectionChanged -> YuyuStrings.t("Choose an agent first.")
+}
+
+internal fun newSessionSubmitStop(
+    isOnline: Boolean,
+    state: HostUiState,
+    expectedEpoch: Long,
+    hostId: String,
+    selectedHostId: String?,
+    expectedHostId: String?,
+    agentUserSelected: Boolean,
+    accountChoice: SessionAccountChoice?,
+    expectedChoice: SessionAccountChoice?,
+    effectiveAgentId: String?,
+    expectedAgentId: String,
+    submission: SessionSubmission,
+): NewSessionSubmitStop? = when {
+    !isOnline -> NewSessionSubmitStop.Offline
+    state.connectionEpoch != expectedEpoch -> NewSessionSubmitStop.ConnectionChanged
+    selectedHostId != expectedHostId || (agentUserSelected && expectedHostId != hostId) ||
+        accountChoice !== expectedChoice || effectiveAgentId != expectedAgentId ||
+        !submission.matches(state) -> NewSessionSubmitStop.SelectionChanged
+    else -> null
+}
+
 internal fun sessionStartAgent(state: HostUiState, explicit: String?, choice: SessionAccountChoice? = null): String? {
     if (state.changingAccount || !state.settingsReadFinished) return null
     val agents = state.agents.menuAgents()
@@ -199,7 +252,7 @@ internal fun sessionStartAgent(state: HostUiState, explicit: String?, choice: Se
         }?.id
     }
     if (explicit != null && agents.none { it.id == explicit && choice?.matches(it) == true }) return null
-    return resolveNewSessionAgentId(agents, state.defaultAgentId, explicit, state.disabledAgentIds)
+    return resolveNewSessionAgentId(agents, state.newSessionStartingAgentId(), explicit, state.disabledAgentIds)
 }
 
 /**

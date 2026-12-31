@@ -1,13 +1,27 @@
 package com.anzhiyu.yuyucode.android.ui.marketplace
 
+import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.MarketServer
 import com.anzhiyu.yuyucode.kit.model.MarketSettings
 import com.anzhiyu.yuyucode.kit.model.McpSpec
+import com.anzhiyu.yuyucode.kit.remote.ChannelMessage
+import com.anzhiyu.yuyucode.kit.remote.ConnectionState
+import com.anzhiyu.yuyucode.kit.remote.KnownHost
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.encodeToJsonElement
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -18,89 +32,134 @@ class ServerKeyFormTest {
         input: String = "Authorization",
         description: String = "",
         prefix: String = "",
+        secret: Boolean = true,
+        required: Boolean = false,
     ) = MarketServer(
         id = "service", name = "service", title = "Service", source = "manual",
         spec = McpSpec(Json.parseToJsonElement(
-            """{"type":"http","url":"$url","headers":[{"input":true,"secret":true,"name":"$input","description":"$description","prefix":"$prefix"}]}""",
+            """{"type":"http","url":"$url","headers":[{"input":true,"secret":$secret,"required":$required,
+                "name":"$input","description":"$description","prefix":"$prefix"}]}""",
         )),
     )
 
     private val opened = server("https://old.example")
+    private val original = MarketSettings(mcp = listOf(opened), mcpKeyTargetVersions = mapOf("service" to "old"))
     private val moved = server("https://user@new.example:8443/path?query=private")
     private val latest = MarketSettings(mcp = listOf(moved), mcpKeyTargetVersions = mapOf("service" to "new"))
 
-    private fun unchanged(server: MarketServer = opened) =
-        MarketSettings(mcp = listOf(server), mcpKeyTargetVersions = mapOf("service" to "old"))
-
-    @Test
-    fun `first save checks every input even with the same target version`() = runTest {
-        fun fields(vararg names: String, secret: Boolean = true, required: Boolean = false, prefix: String = ""): MarketServer {
-            val inputs = names.joinToString(",") {
-                """{"input":true,"name":"$it","secret":$secret,"required":$required,"prefix":"$prefix"}"""
-            }
-            return opened.copy(spec = McpSpec(Json.parseToJsonElement(
-                """{"type":"http","url":"https://old.example","headers":[$inputs]}""",
-            )))
-        }
-        val original = fields("Authorization", "Other")
-        for (target in listOf(
-            unchanged(fields("Authorization", "Other", secret = false)),
-            unchanged(fields("Authorization", "Other", required = true)),
-            unchanged(fields("Authorization", "Other", prefix = "Changed ")),
-            unchanged(fields("Other", "Authorization")),
-            unchanged().copy(mcp = emptyList()),
-        )) {
-            val form = ServerKeyForm(original, "old")
-            form.drafts["Authorization"] = "sample"
-            var sends = 0
-            form.save(send = { _, _ -> sends++; emptyMap() }, refresh = { target })
-            assertEquals(0, sends)
-            form.confirm()
-            assertFalse(form.canSave)
-            assertTrue(ServerKeyForm(original, "old").drafts.isEmpty())
-        }
+    private fun withHeaders(vararg names: String): MarketServer {
+        val headers = names.joinToString { """{"input":true,"secret":true,"name":"$it"}""" }
+        return opened.copy(spec = McpSpec(Json.parseToJsonElement(
+            """{"type":"http","url":"https://old.example","headers":[$headers]}""",
+        )))
     }
 
-    @Test
-    fun `failed refresh is retryable and help alone does not change the binding`() = runTest {
-        val form = ServerKeyForm(opened, "old")
+    private suspend fun assertNeedsReopen(replacement: MarketSettings, before: MarketServer = opened) {
+        val form = ServerKeyForm(before, "old")
         form.drafts["Authorization"] = "sample"
         var sends = 0
-        suspend fun attempt(refresh: suspend () -> MarketSettings) =
-            form.save(send = { _, _ -> sends++; emptyMap() }, refresh = refresh)
-        assertNull(attempt { error("Offline") })
-        assertEquals(0, sends)
-        assertEquals("sample", form.drafts["Authorization"])
-        assertTrue(form.canSave)
-        attempt { unchanged(server("https://old.example", description = "New help")) }
-        assertEquals(1, sends)
-    }
-
-    @Test
-    fun `switching computers during refresh does not send the draft`() = runTest {
-        val form = ServerKeyForm(opened, "old")
-        form.drafts["Authorization"] = "sample"
-        var current = true
-        var sends = 0
-        assertNull(form.save(
-            send = { _, _ -> sends++; emptyMap() },
-            refresh = { current = false; unchanged() },
-            isCurrent = { current },
-        ))
-        assertEquals(0, sends)
-        assertFalse(form.busy)
-    }
-
-    @Test
-    fun `an older computer without target versions still accepts unchanged inputs`() = runTest {
-        val form = ServerKeyForm(opened, null)
-        form.drafts["Authorization"] = "sample"
-        var sends = 0
-        form.save(
-            send = { _, version -> assertNull(version); sends++; emptyMap() },
-            refresh = { MarketSettings(mcp = listOf(opened)) },
+        var refreshed: MarketSettings? = null
+        suspend fun save() = form.save(
+            send = { _, _ ->
+                sends++
+                emptyMap()
+            },
+            refresh = { replacement },
+            onTargetChanged = { refreshed = it },
         )
+        val result = save()
+        assertEquals(0, sends)
+        assertNull(result)
+        assertTrue(refreshed === replacement)
+        assertNotNull(form.review)
+        assertNull(form.review?.nextVersion)
+        form.confirm()
+        assertFalse(form.canSave)
+        assertTrue(form.drafts["Authorization"] == "sample")
+        assertNull(save())
+        assertEquals(0, sends)
+    }
+
+    @Test
+    fun `a secret flag change blocks the first save at the same version and address`() = runTest {
+        val changed = server("https://old.example", secret = false)
+        assertNeedsReopen(original.copy(mcp = listOf(changed)))
+        assertNeedsReopen(original, before = changed)
+        assertTrue(ServerKeyForm(changed, "old").drafts.isEmpty())
+    }
+
+    @Test
+    fun `required and prefix changes each block the first save`() = runTest {
+        assertNeedsReopen(original.copy(mcp = listOf(server("https://old.example", required = true))))
+        assertNeedsReopen(original.copy(mcp = listOf(server("https://old.example", prefix = "Prefix "))))
+    }
+
+    @Test
+    fun `reordering the same fields requires reopening`() = runTest {
+        assertNeedsReopen(
+            original.copy(mcp = listOf(withHeaders("X-Key", "Authorization"))),
+            before = withHeaders("Authorization", "X-Key"),
+        )
+    }
+
+    @Test
+    fun `a removed server blocks the first save`() = runTest {
+        assertNeedsReopen(MarketSettings())
+    }
+
+    @Test
+    fun `a header cannot become an environment variable with the same name`() = runTest {
+        val local = opened.copy(spec = McpSpec(Json.parseToJsonElement(
+            """{"type":"stdio","command":"example","env":[{"input":true,"secret":true,"name":"Authorization"}]}""",
+        )))
+        assertNeedsReopen(original.copy(mcp = listOf(local)), before = withHeaders("Authorization"))
+    }
+
+    @Test
+    fun `a description change alone allows a single write after refreshing`() = runTest {
+        val form = ServerKeyForm(opened, "old")
+        form.drafts["Authorization"] = "sample"
+        val steps = mutableListOf<String>()
+        form.save(
+            send = { _, version ->
+                steps += "write"
+                assertEquals("old", version)
+                emptyMap()
+            },
+            refresh = {
+                steps += "read"
+                original.copy(mcp = listOf(server("https://old.example", description = "Updated help")))
+            },
+        )
+        assertEquals(listOf("read", "write"), steps)
+    }
+
+    @Test
+    fun `a failed refresh keeps the draft for a separate retry`() = runTest {
+        val form = ServerKeyForm(opened, "old")
+        form.drafts["Authorization"] = "sample"
+        var reads = 0
+        var sends = 0
+        suspend fun save() = form.save(
+            send = { values, _ ->
+                sends++
+                assertTrue(values["Authorization"] == "sample")
+                emptyMap()
+            },
+            refresh = {
+                reads++
+                if (reads == 1) error("Offline")
+                original
+            },
+        )
+        assertNull(save())
+        assertEquals(0, sends)
+        assertNotNull(form.error)
+        assertTrue(form.canSave)
+        assertNotNull(save())
+        assertEquals(2, reads)
         assertEquals(1, sends)
+        assertNull(form.error)
     }
 
     @Test
@@ -114,10 +173,196 @@ class ServerKeyFormTest {
         var sends = 0
         form.save(
             send = { _, _ -> sends++; emptyMap() },
-            refresh = { unchanged(command("1.1.0")) },
+            refresh = { original.copy(mcp = listOf(command("1.1.0"))) },
         )
         assertEquals(1, sends)
         assertNull(form.review)
+    }
+
+    @Test
+    fun `a computer without target versions accepts unchanged fields`() = runTest {
+        val form = ServerKeyForm(opened, null)
+        form.drafts["Authorization"] = "sample"
+        val sent = mutableListOf<String?>()
+        form.save(
+            send = { _, version ->
+                sent += version
+                emptyMap()
+            },
+            refresh = { MarketSettings(mcp = listOf(opened)) },
+        )
+        assertEquals(listOf<String?>(null), sent)
+    }
+
+    @Test
+    fun `switching computers during refresh cancels the write even for matching settings`() = runTest {
+        val form = ServerKeyForm(opened, "old")
+        form.drafts["Authorization"] = "sample"
+        val response = CompletableDeferred<MarketSettings>()
+        var computer = "first"
+        var sends = 0
+        val saving = async(start = CoroutineStart.UNDISPATCHED) {
+            form.save(
+                send = { _, _ ->
+                    sends++
+                    emptyMap()
+                },
+                refresh = { response.await() },
+                isCurrent = { computer == "first" },
+            )
+        }
+        assertTrue(form.busy)
+        computer = "second"
+        response.complete(original)
+        assertNull(saving.await())
+        assertEquals(0, sends)
+        assertFalse(form.busy)
+    }
+
+    @Test
+    fun reconnectDuringReadRequiresAnotherTapBeforeWriting() = runTest {
+        withSheet {
+            val pending = async(start = CoroutineStart.UNDISPATCHED) { save() }
+            assertTrue(form.busy)
+            assertEquals(0, writes)
+            reconnect()
+            read.complete(Unit)
+            pending.await()
+            assertEquals(0, writes)
+            assertEquals(0, saved)
+            assertTrue(current === form && form.canSave)
+            assertTrue(form.drafts["Authorization"] == "sample")
+            assertEquals(YuyuStrings.tf("Couldn't read %@. Try again.", YuyuStrings.t("Server settings")), form.error)
+            reply.complete(Unit)
+            save()
+            assertEquals(1, writes)
+            assertEquals(1, saved)
+        }
+    }
+
+    @Test
+    fun resumedWriteClosesTheSameSheetAndReportsSuccessOnce() = runTest {
+        withSheet {
+            read.complete(Unit)
+            val pending = async(start = CoroutineStart.UNDISPATCHED) { save() }
+            assertEquals(1, writes)
+            reconnect()
+            assertTrue(form.busy)
+            save()
+            reply.complete(Unit)
+            pending.await()
+            assertEquals(1, writes)
+            assertEquals(1, saved)
+            assertNull(current)
+            assertFalse(form.busy)
+            assertNull(form.error)
+        }
+    }
+
+    @Test
+    fun lostWriteReplyKeepsDraftAndAsksForVerificationWithoutResending() = runTest {
+        withSheet {
+            read.complete(Unit)
+            val pending = async(start = CoroutineStart.UNDISPATCHED) { save() }
+            assertEquals(1, writes)
+            reconnect()
+            reply.completeExceptionally(
+                HostRpcException("host_restarted", "Dropped", HostRpcException.REASON_CONNECTION_DROPPED),
+            )
+            pending.await()
+            assertEquals(1, writes)
+            assertEquals(0, saved)
+            assertTrue(current === form && form.canSave)
+            assertTrue(form.drafts["Authorization"] == "sample")
+            assertTrue(form.error.orEmpty().contains(YuyuStrings.t("not confirmed")))
+            assertTrue(form.error.orEmpty().contains(YuyuStrings.t("Check the key")))
+            assertFalse(form.error.orEmpty().contains("Dropped"))
+        }
+    }
+
+    @Test
+    fun aLateReplyCannotReachAnotherAccountPageOrReopenedSheet() = runTest {
+        for (change in listOf("account", "page", "sheet")) for (success in listOf(true, false)) {
+            withSheet {
+                read.complete(Unit)
+                val pending = async(start = CoroutineStart.UNDISPATCHED) { save() }
+                assertEquals(1, writes)
+                reconnect()
+                when (change) {
+                    "account" -> profile = Any()
+                    "page" -> viewing = false
+                    "sheet" -> current = ServerKeyForm(opened, "old", profile)
+                }
+                val showing = current
+                if (success) reply.complete(Unit) else reply.completeExceptionally(IllegalStateException("Offline"))
+                pending.await()
+                assertEquals(1, writes)
+                assertEquals(0, saved)
+                assertTrue(current === showing)
+                assertNull(form.error)
+                assertNull(showing?.error)
+                assertFalse(form.busy)
+            }
+        }
+    }
+
+    private inner class Sheet(scope: TestScope) {
+        var profile = Any()
+        var viewing = true
+        val form = ServerKeyForm(opened, "old", profile).apply { drafts["Authorization"] = "sample" }
+        var current: ServerKeyForm? = form
+        var saved = 0
+        val read = CompletableDeferred<Unit>()
+        val reply = CompletableDeferred<Unit>()
+        private val channel = FixtureChannel()
+            .handle("settings.get") {
+                read.await()
+                buildJsonObject {
+                    put("marketplace", Json.encodeToJsonElement(original))
+                    put("mcpKeyTargetVersions", Json.encodeToJsonElement(original.mcpKeyTargetVersions))
+                }
+            }
+            .handle("marketplace.setKeys") {
+                reply.await()
+                Json.parseToJsonElement("""{"service":["Authorization"]}""")
+            }
+        val host = HostModel(
+            knownHost = KnownHost(name = "Studio", publicKey = ByteArray(32) { 0x11 }),
+            channel = channel, deviceCache = null, dispatcher = StandardTestDispatcher(scope.testScheduler),
+        )
+        val writes get() = channel.recorded.count { it.method == "marketplace.setKeys" }
+
+        fun reconnect() {
+            val before = host.state.value.marketRoutes
+            assertTrue(host.isOnline)
+            host.handleChannelMessage(ChannelMessage.State(ConnectionState.Reconnecting))
+            assertFalse(host.isOnline)
+            host.handleChannelMessage(ChannelMessage.Resumed)
+            host.handleChannelMessage(ChannelMessage.State(ConnectionState.Online))
+            assertTrue(host.isOnline && host.state.value.marketRoutes !== before)
+        }
+
+        suspend fun save() {
+            form.saveOnHost(
+                host = host, routes = host.state.value.marketRoutes,
+                currentProfile = { profile }, currentForm = { current }, canReceive = { viewing },
+                onTargetChanged = { error("Unexpected change") },
+                onSaved = {
+                    assertEquals(listOf("Authorization"), it["service"])
+                    current = null
+                    saved++
+                },
+            )
+        }
+    }
+
+    private suspend fun TestScope.withSheet(block: suspend Sheet.() -> Unit) {
+        val sheet = Sheet(this)
+        try {
+            sheet.block()
+        } finally {
+            sheet.host.stop()
+        }
     }
 
     @Test
@@ -132,7 +377,7 @@ class ServerKeyFormTest {
                 if (version == "old") throw HostRpcException("invalid_params", "changed")
                 mapOf("service" to listOf("Authorization"))
             },
-            refresh = { if (sends.isEmpty()) unchanged() else latest },
+            refresh = { if (sends.isEmpty()) original else latest },
         )
 
         assertNull(save())
@@ -148,27 +393,31 @@ class ServerKeyFormTest {
     }
 
     @Test
-    fun `changing help text preserves the binding but changing address still requires review`() = runTest {
-        val form = ServerKeyForm(opened, "old")
-        form.drafts["Authorization"] = "sample"
+    fun `a version or address change requires review even with updated help text`() = runTest {
         val updated = server("https://new.example", description = "Updated help")
-        val sent = mutableListOf<String?>()
-        suspend fun save() = form.save(
-            send = { values, version ->
-                sent += version
-                assertTrue(values["Authorization"] == "sample")
-                if (version == "old") throw HostRpcException("invalid_params", "changed")
-                mapOf("service" to listOf("Authorization"))
-            },
-            refresh = { latest.copy(mcp = listOf(updated)) },
-        )
-        assertNull(save())
-        assertEquals("new", form.review?.nextVersion)
-        assertFalse(form.canSave)
-        form.confirm()
-        assertTrue(sent.isEmpty())
-        assertEquals(listOf("Authorization"), save()?.get("service"))
-        assertEquals(listOf("new"), sent)
+        for (replacement in listOf(
+            original.copy(mcp = listOf(moved)),
+            latest.copy(mcp = listOf(opened)),
+            latest.copy(mcp = listOf(updated)),
+        )) {
+            val form = ServerKeyForm(opened, "old")
+            form.drafts["Authorization"] = "sample"
+            val sent = mutableListOf<String?>()
+            suspend fun save() = form.save(
+                send = { values, version ->
+                    sent += version
+                    assertTrue(values["Authorization"] == "sample")
+                    mapOf("service" to listOf("Authorization"))
+                },
+                refresh = { replacement },
+            )
+            assertNull(save())
+            assertFalse(form.canSave)
+            form.confirm()
+            assertTrue(sent.isEmpty())
+            assertEquals(listOf("Authorization"), save()?.get("service"))
+            assertEquals(listOf(replacement.mcpKeyTargetVersions["service"]), sent)
+        }
     }
 
     @Test
@@ -178,26 +427,12 @@ class ServerKeyFormTest {
             latest.copy(mcp = listOf(server("https://new.example", "Another"))),
             latest.copy(mcp = listOf(server("https://new.example", prefix = "Basic "))),
             latest.copy(mcpKeyTargetVersions = emptyMap()),
-        )) {
-            val form = ServerKeyForm(opened, "old")
-            form.drafts["Authorization"] = "sample"
-            form.save(
-                send = { _, _ -> throw HostRpcException("invalid_params", "changed") },
-                refresh = { replacement },
-            )
-            form.confirm()
-            assertFalse(form.canSave)
-            assertTrue(form.drafts["Authorization"] == "sample")
-        }
+        )) assertNeedsReopen(replacement)
     }
 
     @Test
     fun `saving another key omits a field typed and then erased`() = runTest {
-        val server = opened.copy(spec = McpSpec(Json.parseToJsonElement(
-            """{"type":"http","url":"https://old.example","headers":[
-                {"input":true,"secret":true,"name":"Authorization"},
-                {"input":true,"secret":true,"name":"X-Key"}]}""",
-        )))
+        val server = withHeaders("Authorization", "X-Key")
         val form = ServerKeyForm(server, "old")
         form.drafts["Authorization"] = "temporary"
         form.drafts["Authorization"] = ""
@@ -209,7 +444,7 @@ class ServerKeyFormTest {
                 sent.add(values)
                 emptyMap()
             },
-            refresh = { unchanged(server) },
+            refresh = { original.copy(mcp = listOf(server)) },
         )
         assertEquals(listOf(mapOf("X-Key" to "replacement")), sent)
     }

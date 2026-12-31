@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.marketplace
 
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -19,7 +20,9 @@ import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.MarketTabKind
 import com.anzhiyu.yuyucode.android.app.runCatchingActive
+import com.anzhiyu.yuyucode.kit.client.HostClient
 import com.anzhiyu.yuyucode.kit.client.MarketSkillInstall
+import com.anzhiyu.yuyucode.kit.client.WorkflowRemoval
 import com.anzhiyu.yuyucode.kit.model.AgentOwnPlugins
 import com.anzhiyu.yuyucode.kit.model.BuiltInSkill
 import com.anzhiyu.yuyucode.kit.model.CatalogServer
@@ -155,7 +158,6 @@ internal data class MarketplaceUiSnapshot(
 
     val settings: MarketSettings = MarketSettings(),
     val connections: Map<String, MarketConnection> = emptyMap(),
-    val keyNames: Map<String, List<String>> = emptyMap(),
     val mcpStatus: McpStatus? = null,
     val mcpChecks: Map<String, McpCheck> = emptyMap(),
     val mcpInsights: Map<String, McpServerInsight> = emptyMap(),
@@ -164,16 +166,19 @@ internal data class MarketplaceUiSnapshot(
     val mcpTerminalRows: List<McpTerminalRow> = emptyList(),
 
     val installedPlugins: List<InstalledYuyuPlugin> = emptyList(),
+    val appliedPluginRead: Long = 0L,
+    val pluginEdits: Map<String, Long> = emptyMap(),
     val ownPlugins: AgentOwnPlugins? = null,
     val builtInSkills: List<BuiltInSkill> = emptyList(),
     val skillUpdates: List<SkillUpdateInfo> = emptyList(),
+    val updateAllJob: Job? = null,
     val published: MarketPublished? = null,
     val workflowList: List<WorkflowEntry> = emptyList(),
 
     val hasLoadedOnce: Boolean = false,
     val loading: Boolean = true,
     val refreshing: Boolean = false,
-    val refreshOwner: Any? = null,
+    val refreshOwner: Job? = null,
     val error: String? = null,
     val installingKeys: Set<String> = emptySet(),
     val lastSkillInstall: SkillInstalled? = null,
@@ -182,12 +187,13 @@ internal data class MarketplaceUiSnapshot(
     val lastFetchedCommunityQuery: MarketplaceCommunityQuery? = null,
     val lastFetchedSearchQuery: String? = null,
     val installedDirty: Boolean = false,
-    val installedRevision: Long = 0L,
     val catalogDirty: Boolean = false,
     val lastLoadedConnectionEpoch: Long = -1L,
     /** The signed-in connection the account's datasets were read over; see [keptFor]. */
     val routes: MarketRouteCache? = null,
 ) {
+    val updatingAll: Boolean get() = updateAllJob != null
+
     /**
      * This state for the connection and account of [current]: what an earlier one could see, such as
      * private listings, is left out, and everything loads again.
@@ -209,6 +215,7 @@ internal data class MarketplaceUiSnapshot(
         refreshOwner = null,
         error = null,
         pendingSkillError = null,
+        updateAllJob = null,
         installingKeys = emptySet(),
         lastSkillInstall = null,
         lastFetchedCommunityQuery = null,
@@ -251,9 +258,30 @@ internal data class MarketplaceUiSnapshot(
  * without resetting to loading or refetching unnecessarily.
  */
 internal class MarketplaceStateHolder {
-    val updates = MarketUpdateSlot()
     private val _state = MutableStateFlow(MarketplaceUiSnapshot())
     val state: StateFlow<MarketplaceUiSnapshot> = _state.asStateFlow()
+
+    private val pluginReads = AtomicLong()
+
+    fun beginPluginRead(): Long = pluginReads.incrementAndGet()
+
+    /** Keep only the edits that can race an outstanding plugins.list, including removed rows. */
+    fun updatePlugins(
+        routes: MarketRouteCache,
+        change: (List<InstalledYuyuPlugin>) -> List<InstalledYuyuPlugin>,
+    ) = updateFor(routes) { cur ->
+        val plugins = change(cur.installedPlugins)
+        if (plugins == cur.installedPlugins) return@updateFor cur
+        val read = pluginReads.get()
+        if (read <= cur.appliedPluginRead) return@updateFor cur.copy(installedPlugins = plugins)
+        val before = cur.installedPlugins.associateBy { it.id }.toMutableMap()
+        val edits = cur.pluginEdits.toMutableMap()
+        for (plugin in plugins) {
+            if (before.remove(plugin.id) != plugin) edits[plugin.id] = read
+        }
+        for (id in before.keys) edits[id] = read
+        cur.copy(installedPlugins = plugins, pluginEdits = edits)
+    }
 
     private val navLock = Any()
     private var returningFromChild: Boolean = false
@@ -374,6 +402,24 @@ internal class MarketplaceStateHolder {
     /** Keeps what a read over [routes] brought, unless the connection or account changed meanwhile. */
     fun updateFor(routes: MarketRouteCache, transform: (MarketplaceUiSnapshot) -> MarketplaceUiSnapshot) {
         _state.update { if (it.routes === routes) transform(it) else it }
+    }
+
+    fun beginUpdateAll(routes: MarketRouteCache, job: Job): Boolean {
+        _state.update { cur ->
+            if (cur.routes !== routes || cur.updatingAll) return false
+            cur.copy(updateAllJob = job, error = null)
+        }
+        return true
+    }
+
+    fun endUpdateAll(job: Job) {
+        _state.update { cur ->
+            when {
+                cur.updateAllJob !== job -> cur
+                cur.refreshOwner === job -> cur.copy(updateAllJob = null, refreshing = false, refreshOwner = null)
+                else -> cur.copy(updateAllJob = null)
+            }
+        }
     }
 
     /** Finish a confirmed card or detail install on its original computer even after navigation. */
@@ -776,9 +822,21 @@ internal class MarketplaceStateHolder {
         }
     }
 
+    suspend fun confirmWorkflowRemoval(
+        client: HostClient,
+        hostId: String,
+        removal: WorkflowRemoval,
+        current: WorkflowEntry?,
+    ): WorkflowRemoval.Outcome = runCatchingActive {
+        removal.confirm(client, hostId, current)
+    }.onFailure {
+        // A lost receipt can leave the same connection with a stale installed list.
+        if (removal.entry.workflow == null) markInstalledDirty()
+    }.getOrThrow()
+
     /** Flags that installed/connection state changed on a detail screen and should refresh silently on return. */
     fun markInstalledDirty() {
-        _state.update { cur -> cur.copy(installedDirty = true, installedRevision = cur.installedRevision + 1) }
+        _state.update { cur -> if (cur.installedDirty) cur else cur.copy(installedDirty = true) }
     }
 
     /** Flags that catalog/published listings changed (e.g. publish/delete) and need a full reload on return. */

@@ -74,7 +74,6 @@ import com.anzhiyu.yuyucode.kit.model.BuiltInSkill
 import com.anzhiyu.yuyucode.kit.model.BundlePlan
 import com.anzhiyu.yuyucode.kit.model.CommunityIds
 import com.anzhiyu.yuyucode.kit.model.CommunityInstalled
-import com.anzhiyu.yuyucode.kit.model.CommunityItem
 import com.anzhiyu.yuyucode.kit.model.ExternalSkillConflictStrategy
 import com.anzhiyu.yuyucode.kit.model.ExternalSkillImportResult
 import com.anzhiyu.yuyucode.kit.model.InstalledYuyuPlugin
@@ -119,6 +118,7 @@ internal fun LazyListScope.installedSectionItems(
     installedPlugins: List<InstalledYuyuPlugin>,
     ownPlugins: AgentOwnPlugins?,
     settings: MarketSettings,
+    keyNames: Map<String, List<String>>?,
     connections: Map<String, MarketConnection>,
     mcpStatus: McpStatus?,
     mcpChecks: Map<String, McpCheck>,
@@ -367,6 +367,7 @@ internal fun LazyListScope.installedSectionItems(
                         if (idx > 0) MarketCardDivider()
                         InstalledMcpCardRow(
                             server = server,
+                            keyNames = keyNames,
                             connection = connections[server.id],
                             check = mcpChecks[server.id],
                             insight = mcpInsights[server.id],
@@ -877,6 +878,7 @@ private fun InstalledSkillCardRow(
 @Composable
 private fun InstalledMcpCardRow(
     server: MarketServer,
+    keyNames: Map<String, List<String>>?,
     connection: MarketConnection?,
     check: McpCheck?,
     insight: McpServerInsight?,
@@ -889,8 +891,11 @@ private fun InstalledMcpCardRow(
     val needsSignIn = server.on && server.spec.oauthFlow != null && connection !is MarketConnection.Connected
     val changeCount = toolChanges?.count ?: 0
     val shownCheck = McpCheck.shown(check = check, oauth = server.spec.oauthFlow != null, connection = connection)
+    val missing = server.missingRequiredInputs(keyNames)
     val warningText = when {
         server.on && shownCheck is McpCheck.KeysHeld -> YuyuStrings.t("Keys not confirmed")
+        server.on && missing == null -> YuyuStrings.t("Not checked yet")
+        server.on && missing == true -> YuyuStrings.t("Needs keys")
         needsSignIn -> if (connection is MarketConnection.NeedsReconnect) {
             YuyuStrings.t("Sign-in expired")
         } else {
@@ -1509,7 +1514,7 @@ internal fun AddFromFolderSheet(
     hostName: String,
     onSkillAdded: (MarketSettings, MarketSkill) -> Unit,
     onPluginPlanReady: (PluginPlan) -> Unit,
-    onBundlePlanReady: (CommunityItem, BundlePlan) -> Unit,
+    onBundlePlanReady: (BundlePlan) -> Unit,
     onWorkflowAdded: (WorkflowEntry) -> Unit,
     onOpenWorkflowManual: () -> Unit,
     onDismiss: () -> Unit,
@@ -1791,16 +1796,10 @@ internal fun AddFromFolderSheet(
                                         onPluginPlanReady(plan)
                                     }
                                     "bundle" -> {
-                                        val plan = host.client.bundlePrepareLocal(trimmed)
-                                        val item = CommunityItem(
-                                            id = "local-bundle",
-                                            handle = "",
-                                            slug = "local-bundle",
-                                            name = plan.name.ifBlank { trimmed.substringAfterLast('/') },
-                                            kind = "mcp-server",
-                                        )
+                                        val plan = host.client.bundlePrepareLocal(trimmed, host.currentKnownHost.version)
+                                            ?: kotlin.error(YuyuStrings.t("Update on your computer"))
                                         onDismiss()
-                                        onBundlePlanReady(item, plan)
+                                        onBundlePlanReady(plan)
                                     }
                                     else -> {
                                         val (updated, saved) = skillInstall.install(SkillSource.Local(trimmed)) {

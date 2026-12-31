@@ -329,7 +329,7 @@ import { withLocalProvider } from './team-isolation/local-provider'
 import { HtmlPreviews } from './html-preview'
 import { LiveActivityReport } from './live-activity'
 import { MediaService } from './media'
-import { MemoryService } from './memory/service'
+import { MemoryService, verifyMemoryEdit } from './memory/service'
 import { isMemoryToolName } from './memory/tools'
 import { catalogFile, MarketCatalogService } from './marketplace/catalog'
 import { bundlesFile, MarketBundlesService } from './marketplace/bundles'
@@ -617,7 +617,7 @@ import { SessionToolSets, toolProject } from './sessions/session-tool-sets'
 import { atLimitSettingsChanged } from './sessions/notices'
 import { SessionManager } from './sessions'
 import { lowerStepMode } from './sessions/lower-step-mode'
-import { afterPreflight } from './sessions/home-grant'
+import { afterPreflight, checkUpload } from './sessions/home-grant'
 import type { SessionMcp } from './sessions/deps'
 import {
   canonicalizeConfigDir,
@@ -3213,8 +3213,9 @@ export class AgentHost {
       },
       log,
     })
+    // Uploads check at the file gate, after the browser has selected the files.
     const needsBrowserApproval = (answer: BrowserCallAnswer) =>
-      'error' in answer && answer.error.code === 'needs_allow'
+      'error' in answer && answer.error.code === 'needs_allow' && !answer.error.upload
     this.artifactService = new ArtifactService({
       platform,
       personalAgentV1: this.personalAgentV1,
@@ -3392,7 +3393,7 @@ export class AgentHost {
         uploadDirect: (sessionId) =>
           !isExternalStarter(sessionId) &&
           pluginOfCaller(sessionId) === null &&
-          this.sessions.gatePasses(sessionId, 'browser.upload'),
+          checkUpload(sessionId, () => this.sessions.gatePasses(sessionId, 'browser.upload')),
         ask: (sessionId, tab) =>
           this.sessions.surfaceAccessAsked(
             sessionId,
@@ -6728,6 +6729,7 @@ export class AgentHost {
       steps.find((s) => s.question) ??
       steps.find((s) => s.state === 'needs_you' || s.state === 'error')
     const sessionId = step?.sessionId ?? steps.find((s) => s.sessionId !== null)?.sessionId
+    if (sessionId && kind === 'needs-you') this.activityReport.taskNeedsYou()
     const titleKey =
       kind === 'needs-you'
         ? 'tasks.needsYou'
@@ -11750,21 +11752,30 @@ export class AgentHost {
         log,
       )
       this.sessions.endStarts()
+      // A late close keeps running after the save stage. Wait for the same work at the end.
+      const threadsClosed = (async () => {
+        // Bot storage still uses the thread worker after a slow bot.json write.
+        // Leave at least a quarter of this stage for the database close.
+        await Promise.all([
+          runQuitStage(
+            [['saving the last Bot changes', () => botsSaved]],
+            (QUIT_LIMITS.saveMs * 3) / 4,
+            log,
+          ),
+          // Again, for an edit that came in while the artifact service stopped.
+          runQuitStage(
+            [['saving the last artifact edits', () => this.artifacts.flush()]],
+            LAST_EDITS_MS,
+            log,
+          ),
+        ])
+        this.artifacts.canvases.dropAll()
+        await this.threads?.close()
+      })()
+      const closeThreads: QuitStep = ['closing the thread database', () => threadsClosed]
       await runQuitStage(
         [
-          [
-            'closing the thread database',
-            async () => {
-              // Again, for an edit that came in while the artifact service stopped.
-              await runQuitStage(
-                [['saving the last artifact edits', () => this.artifacts.flush()]],
-                LAST_EDITS_MS,
-                log,
-              )
-              this.artifacts.canvases.dropAll()
-              await this.threads?.close()
-            },
-          ],
+          closeThreads,
           ['closing the usage database', () => this.usage.close()],
           ...this.stateFiles(),
         ],
@@ -11791,7 +11802,12 @@ export class AgentHost {
         log,
       )
       await runQuitStage(
-        [...this.stateFiles(), ['closing the process record', () => this.trees.close()]],
+        [
+          ...this.stateFiles(),
+          ['finishing Bot writes', () => botsSaved],
+          closeThreads,
+          ['closing the process record', () => this.trees.close()],
+        ],
         QUIT_LIMITS.finishMs,
         log,
       )
@@ -12578,8 +12594,8 @@ export class AgentHost {
         this.marketCommunity.report({ kind: 'report', ...report }),
       'market.translateListing': (params) => this.translateListing(params),
       'market.bundlePrepare': ({ id }) => this.marketBundles.prepare(id),
-      'market.bundlePrepareLocal': ({ path: filePath }) =>
-        this.marketBundles.prepareLocal(filePath),
+      'market.bundlePrepareLocal': ({ path: filePath, review }) =>
+        this.marketBundles.prepareLocal(filePath, review),
       'market.bundleCommit': ({ token, values }) => this.marketBundles.commit(token, values),
       'market.bundleCancel': ({ token }) => this.marketBundles.cancel(token),
       'mcp.retry': async () => {
@@ -13694,6 +13710,7 @@ export class AgentHost {
       'workflows.undoApprove': ({ workflowId, copyId }) =>
         this.workflowLibrary.undoApprove(workflowId, copyId),
       'workflows.remove': ({ workflowId }) => this.workflowLibrary.remove(workflowId),
+      'workflows.removeBroken': (params) => this.workflowLibrary.removeBroken(params),
       'workflows.suggestions': ({ sessionId }) => this.workflowSuggestions.forSession(sessionId),
       'workflows.suggestionFile': async ({ id }) => ({
         text: await this.workflowSuggestions.file(id),
@@ -14497,8 +14514,11 @@ export class AgentHost {
       'memory.query': ({ scope, query, offset, limit }) =>
         memoryCall(() => memory.listPage(scope, { query, offset, limit })),
       'memory.get': ({ scope, id }) => memoryCall(() => memory.get(scope, id)),
-      'memory.save': ({ scope, id, draft }) =>
-        memoryCall(async () => (await memory.save(scope, id, draft, BY_USER)).entry),
+      'memory.save': ({ scope, id, draft, expectedFingerprint }) =>
+        memoryCall(async () => {
+          const verify = verifyMemoryEdit(expectedFingerprint)
+          return (await memory.save(scope, id, draft, BY_USER, verify)).entry
+        }),
       'memory.remove': ({ scope, id }) =>
         memoryCall(async () => {
           await memory.remove(scope, id, BY_USER)

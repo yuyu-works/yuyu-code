@@ -1142,22 +1142,17 @@ struct ComposerArea: View {
   }
 
   private var modeItems: [PopItem] {
-    guard let mode = options.first(where: { $0.category == .mode }) else { return [] }
-    let ceiling = isBotMainComposer ? botContext?.chatCeiling ?? .full : .full
-    let capped = botContext?.isOutsideGroup == true && ceiling != .full
-    let limits = botContext.flatMap { context -> (title: String, open: () -> Void)? in
-      guard isBotMainComposer else { return nil }
-      return capped
-        ? (String(localized: "Settings › Triggers"), context.onOpenEntries)
-        : (String(localized: "Settings › Access"), context.onOpenProjects)
+    if isBotMainComposer, let context = botContext {
+      return context.modeItems(sessionId: model.id, running: running, selection: { _ in
+        guard model.handover == nil, let mode = options.first(where: { $0.category == .mode && !$0.isBoolean })
+        else { return nil }
+        return (agentId, mode)
+      }) { _, id, value in
+        setOption(id, .string(value))
+      }
     }
-    let hostVersion = model.host.admin.details?.version ?? model.host.info.version
-    return ModeMenu.items(
-      mode, agentId: agentId, running: running,
-      isDisabled: ceiling == .full
-        ? nil : { !BotPermissionMode.isAllowed(agentId: agentId, mode: $0, ceiling: ceiling, hostVersion: hostVersion) },
-      limits: limits
-    ) { setOption(mode.id, .string($0)) }
+    guard let mode = options.first(where: { $0.category == .mode }) else { return [] }
+    return ModeMenu.items(mode, agentId: agentId, running: running) { setOption(mode.id, .string($0)) }
   }
 
   private func syncSlashPopover(text: String, caret: Int) {

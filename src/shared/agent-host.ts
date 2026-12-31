@@ -2099,55 +2099,15 @@ export function isActivelyRunning(summary: Pick<SessionSummary, 'status' | 'phas
   )
 }
 
-/** Allowlisted reasons why automatic continuation after a plan limit reset was paused. */
-export const CONTINUE_PAUSED_REASONS = ['cold_cache'] as const
-
-export type ContinuePausedReason = (typeof CONTINUE_PAUSED_REASONS)[number]
-
-/** Structured metadata explaining why Kettu paused automatic continuation on a limit-stopped turn. */
-export interface ContinuePausedInfo {
-  reason: ContinuePausedReason
-  /** Context size in tokens that triggered the pause, when known. */
-  contextTokens?: number
-}
-
-const CONTINUE_PAUSED_REASON_SET: ReadonlySet<unknown> = new Set(CONTINUE_PAUSED_REASONS)
-
-export function isContinuePausedReason(value: unknown): value is ContinuePausedReason {
-  return CONTINUE_PAUSED_REASON_SET.has(value)
-}
-
-/** Strict validator for persisted or wire `ContinuePausedInfo` objects. */
-export function isContinuePausedInfo(value: unknown): value is ContinuePausedInfo {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
-  const record = value as Record<string, unknown>
-  if (!isContinuePausedReason(record.reason)) return false
-  if (record.contextTokens !== undefined) {
-    if (
-      typeof record.contextTokens !== 'number' ||
-      !Number.isInteger(record.contextTokens) ||
-      record.contextTokens <= 0
-    ) {
-      return false
-    }
-  }
-  return true
-}
-
-/** Sanitizes persisted `ContinuePausedInfo`, dropping invalid token counts or unknown reasons. */
-export function sanitizeContinuePaused(value: unknown): ContinuePausedInfo | undefined {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
-  const record = value as Record<string, unknown>
-  if (!isContinuePausedReason(record.reason)) return undefined
-  const rawTokens = record.contextTokens
-  const contextTokens =
-    typeof rawTokens === 'number' && Number.isInteger(rawTokens) && rawTokens > 0
-      ? rawTokens
-      : undefined
-  return contextTokens !== undefined
-    ? { reason: record.reason, contextTokens }
-    : { reason: record.reason }
-}
+import type { ContinuePausedInfo } from './continue-paused'
+export {
+  CONTINUE_PAUSED_REASONS,
+  isContinuePausedInfo,
+  isContinuePausedReason,
+  sanitizeContinuePaused,
+  type ContinuePausedInfo,
+  type ContinuePausedReason,
+} from './continue-paused'
 
 /**
  * How a session's last turn ended. `failed` and `limit` are turns that ended with an error, the
@@ -2964,7 +2924,7 @@ export interface HostContract
   // arguments take and gives the server to keep; cancel removes what was staged.
   'market.bundlePrepare': { params: { id: string }; result: BundlePlan }
   // 校验并暂存本机磁盘上的 .mcpb 包，不启动进程；用户确认后走 market.bundleCommit 安装。
-  'market.bundlePrepareLocal': { params: { path: string }; result: BundlePlan }
+  'market.bundlePrepareLocal': { params: { path: string; review?: boolean }; result: BundlePlan }
   'market.bundleCommit': {
     params: { token: string; values: Record<string, string> }
     result: CatalogServer
@@ -3757,6 +3717,10 @@ export interface HostContract
     result: WireWorkflowEntry
   }
   'workflows.remove': { params: { workflowId: string }; result: void }
+  'workflows.removeBroken': {
+    params: { workflowId: string; file: string; hash: string }
+    result: { remaining: boolean }
+  }
   // Who does a step for every task of the workflow; null goes back to Auto.
   'workflows.pin': {
     params: { workflowId: string; stepId: string; pick: StepPick | null }
@@ -5270,7 +5234,12 @@ export interface HostContract
   'memory.get': { params: { scope: MemoryScope; id: string }; result: MemoryEntry | null }
   // Writes the user's entry: a new one when `id` is null, else that entry changed.
   'memory.save': {
-    params: { scope: MemoryScope; id: string | null; draft: MemoryDraft }
+    params: {
+      scope: MemoryScope
+      id: string | null
+      draft: MemoryDraft
+      expectedFingerprint?: string
+    }
     result: MemoryEntry
   }
   'memory.remove': { params: { scope: MemoryScope; id: string }; result: void }
@@ -6103,6 +6072,7 @@ export const HOST_METHODS = [
   'workflows.keepMine',
   'workflows.undoApprove',
   'workflows.remove',
+  'workflows.removeBroken',
   'workflows.pin',
   'workflows.setEnabled',
   'workflows.settings',

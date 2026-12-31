@@ -1041,6 +1041,12 @@ public enum BotPermissionMode {
     return widestAllowedRankedMode(harness: harness, ceiling: tier, allowFullAccess: false, choices: nil) ?? trimmed
   }
 
+  static func normalizedPick(agentId: String, mode: String, hostVersion: String?) -> String {
+    let id = harness(of: agentId)
+    return usesModeRules(harness: id, hostVersion: hostVersion)
+      ? normalizeModeAlias(harness: id, value: mode) : mode.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
   /// Checks whether native permission `mode` is within `ceiling`, matching `botModeAllowedByCeiling`.
   public static func isAllowed(
     agentId: String, mode: String, ceiling: BotGrantLevel, hostVersion: String? = nil
@@ -1159,7 +1165,7 @@ public enum BotPermissionMode {
 
     // 1. Explicit composer pick (outside groups remain capped at their entry ceiling).
     if let rawExplicit = explicitMode?.trimmingCharacters(in: .whitespacesAndNewlines), !rawExplicit.isEmpty {
-      let normalized = ranked ? normalizeModeAlias(harness: harnessId, value: rawExplicit) : rawExplicit
+      let normalized = normalizedPick(agentId: agentId, mode: rawExplicit, hostVersion: hostVersion)
       if choiceSet.contains(normalized),
         !outside || isAllowed(agentId: agentId, mode: normalized, ceiling: ceiling, hostVersion: hostVersion)
       {
@@ -2632,6 +2638,19 @@ public enum BotTargetAccessOutcome: Hashable, Sendable {
   }
 }
 
+public struct BotTargetGrantPreview: Equatable, Sendable {
+  let entry: BotTargetAccessEntry
+  let selected: BotGrantLevel
+  public let level: BotGrantLevel
+  public let computer: Bool
+  public var pathGrant: Bool { !computer && entry.existingFolderGrantLevel == level }
+
+  func confirms(_ card: BotTargetAccessEntry, level choice: BotGrantLevel, register: Bool) -> Bool {
+    card == entry && choice == selected && level.rank > selected.rank &&
+      register == (card.registerProjectOnly || card.requestedFolder == true)
+  }
+}
+
 /// Just-in-time target authorization card (`kind: "bot_target_access"`).
 public struct BotTargetAccessEntry: Decodable, Hashable, Sendable {
   public struct ProjectItem: Codable, Hashable, Sendable, Identifiable {
@@ -2680,6 +2699,7 @@ public struct BotTargetAccessEntry: Decodable, Hashable, Sendable {
   public var requestedProjectPath: String?
   public var requestedProjectName: String?
   public var requestedFolder: Bool?
+  public var grantRevision: Int?
   /// True when the host checked both path and computer grants for this receipt.
   public var grantsChecked: Bool = false
   /// True when this card asks only to register an unregistered local folder as a sidebar project.
@@ -2703,6 +2723,23 @@ public struct BotTargetAccessEntry: Decodable, Hashable, Sendable {
   public var requestedLevel: BotGrantLevel { level ?? .read }
   public var isHandoff: Bool { handoff != nil }
 
+  public func projectGrantPreview(at choice: BotGrantLevel) -> BotTargetGrantPreview? {
+    guard !unregisterProjectOnly, handoff == nil, outcome == nil, requestedProjectPath?.isEmpty == false else {
+      return nil
+    }
+    if requestedFolder == true || registerProjectOnly {
+      guard grantsChecked, hostId == nil else { return nil }
+    } else if existingFolderGrantLevel == nil && existingComputerGrantLevel == nil {
+      return nil
+    }
+    let selected = BotGrantLevel.minLevel(choice, requestedLevel)
+    let path = BotGrantLevel.maxLevel(selected, existingFolderGrantLevel ?? selected)
+    let computer = existingComputerGrantLevel.map { $0.rank >= path.rank } ?? false
+    return BotTargetGrantPreview(
+      entry: self, selected: selected, level: BotGrantLevel.maxLevel(path, existingComputerGrantLevel ?? path),
+      computer: computer)
+  }
+
   /// True when this card represents an unregistered local folder eligible for "Add as project & allow".
   public var canPromoteLocalFolderToProject: Bool {
     requestedFolder == true && hostId == nil && !registerProjectOnly && !unregisterProjectOnly && handoff == nil
@@ -2710,7 +2747,7 @@ public struct BotTargetAccessEntry: Decodable, Hashable, Sendable {
 
   private enum CodingKeys: String, CodingKey {
     case id, botId, botName, botHandle, hostId, hostName, platform, online
-    case alreadyAuthorizedHost, requestedProjectPath, requestedProjectName, requestedFolder, grantsChecked,
+    case alreadyAuthorizedHost, requestedProjectPath, requestedProjectName, requestedFolder, grantsChecked, grantRevision,
       registerProjectOnly, unregisterProjectOnly, existingFolderGrantLevel, existingComputerGrantLevel
     case availableProjects, existingProjects, reason, level, handoff, expiresAt, outcome, device, after
   }
@@ -2767,6 +2804,9 @@ public struct BotTargetAccessEntry: Decodable, Hashable, Sendable {
     requestedProjectPath = try c.decodeIfPresent(String.self, forKey: .requestedProjectPath)
     requestedProjectName = try c.decodeIfPresent(String.self, forKey: .requestedProjectName)
     requestedFolder = try c.decodeIfPresent(Bool.self, forKey: .requestedFolder)
+    grantRevision = (try? c.decode(Int.self, forKey: .grantRevision)).flatMap {
+      (1...9_007_199_254_740_991).contains($0) ? $0 : nil
+    }
     grantsChecked = (try? c.decode(Bool.self, forKey: .grantsChecked)) == true
     registerProjectOnly = try c.decodeIfPresent(Bool.self, forKey: .registerProjectOnly) ?? false
     unregisterProjectOnly = try c.decodeIfPresent(Bool.self, forKey: .unregisterProjectOnly) ?? false
