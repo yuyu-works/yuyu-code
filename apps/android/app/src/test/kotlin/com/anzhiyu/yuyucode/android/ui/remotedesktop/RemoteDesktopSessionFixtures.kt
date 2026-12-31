@@ -319,6 +319,7 @@ internal fun TestScope.sendVideoPacket(
     seq: UInt,
     display: Int = 0,
     included: Boolean = false,
+    capturedUs: Long = testScheduler.currentTime * 1_000 + seq.toLong(),
 ) {
     val payload = when (kind) {
         RemoteDesktopFrameKind.CONFIG -> buildValidAvcC()
@@ -327,7 +328,7 @@ internal fun TestScope.sendVideoPacket(
     }
     session.emit(RemoteDesktopBinaryInbound.Video(RemoteDesktopVideoPacket(
         kind = kind, displayIndex = display, cursorIncluded = included, hardwareEncoded = true,
-        seq = seq, timestampUs = seq.toULong(), width = 1920, height = 1080, payload = payload,
+        seq = seq, timestampUs = capturedUs.toULong(), width = 1920, height = 1080, payload = payload,
     )))
     runCurrent()
 }

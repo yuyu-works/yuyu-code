@@ -14,6 +14,7 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopPrivacy
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopQuality
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopRouteKind
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopSessionStats
+import com.anzhiyu.yuyucode.kit.model.remoteDesktopNoticeEffect
 import com.anzhiyu.yuyucode.kit.model.remoteDesktopNoticeEndsWithPicture
 import com.anzhiyu.yuyucode.kit.remote.DataLaneAttempts
 import com.anzhiyu.yuyucode.kit.remote.P2pFailureReason
@@ -140,6 +141,10 @@ internal data class RemoteDesktopSessionUiState(
             noticeMessage = noticeMessage.takeUnless { ends },
         )
     }
+
+    fun noticeEffect(code: String, message: String): RemoteDesktopNoticeEffect =
+        if (code == "display_waiting" && hostWait.active) RemoteDesktopNoticeEffect.KEEP
+        else remoteDesktopNoticeEffect(shown = noticeCode, code = code, message = message, hasPicture = hasCurrentPicture)
 
     /** With what the computer says now, or without what it says is over. */
     fun withNotice(code: String, effect: RemoteDesktopNoticeEffect, hostName: String): RemoteDesktopSessionUiState {

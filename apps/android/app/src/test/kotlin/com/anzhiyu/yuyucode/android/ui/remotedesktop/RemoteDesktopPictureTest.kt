@@ -305,6 +305,7 @@ class RemoteDesktopPictureTest {
         seq: Int,
         index: Int,
         included: Boolean? = null,
+        capturedUs: Long? = null,
     ) {
         val data = when (kind) {
             RemoteDesktopFrameKind.CONFIG -> buildValidAvcC()
@@ -316,6 +317,7 @@ class RemoteDesktopPictureTest {
             put("viewerId", "rpc")
             put("kind", kind.rawValue)
             put("seq", seq)
+            if (capturedUs != null) put("timestampUs", capturedUs)
             put("displayIndex", index)
             if (included != null) put("cursorIncluded", included)
             put("data", Base64.getEncoder().encodeToString(data))
@@ -500,6 +502,60 @@ class RemoteDesktopPictureTest {
                 advanceTimeBy(30_000)
                 runCurrent()
                 assertEquals(1, channel.count("remoteDesktop.requestKeyframe"))
+            } finally {
+                h.tearDown()
+            }
+        }
+    }
+
+    @Test
+    fun lateCapturesCannotRestoreASleepingOrMissingDisplay() = runTest {
+        for (binary in listOf(true, false)) for (code in listOf("no_active_display", "display_asleep")) {
+            val channel = FakeHostChannel().handle("remoteDesktop.open") { _, _ -> legacyOpen("rpc") }
+            val h = createHarness(useBinaryTransport = binary, channel = channel)
+            try {
+                val controller = h.controller
+                controller.start()
+                runCurrent()
+                val session = h.transport?.openedSessions?.singleOrNull()
+                if (binary) bringToLive(requireNotNull(session), RemoteDesktopRouteKind.DIRECT)
+                fun frame(kind: RemoteDesktopFrameKind, seq: Int, captured: Long) {
+                    if (session != null) sendVideoPacket(session, kind, seq.toUInt(), capturedUs = captured)
+                    else legacyPacket(channel, kind, seq, 0, capturedUs = captured)
+                }
+                fun notice(name: String) {
+                    if (session != null) notify(h, name) else {
+                        channel.emit(buildJsonObject {
+                            put("type", "remoteDesktop.notice")
+                            put("viewerId", "rpc")
+                            put("code", name)
+                        })
+                        runCurrent()
+                    }
+                }
+                frame(RemoteDesktopFrameKind.CONFIG, 1, 0)
+                frame(RemoteDesktopFrameKind.KEY, 2, 5_000_000)
+                assertTrue(controller.uiState.value.canControl)
+                advanceTimeBy(500)
+                notice(code)
+                notice("screen_locked")
+                notice("screen_unlocked")
+                notice("display_ready")
+                advanceTimeBy(100)
+                frame(RemoteDesktopFrameKind.CONFIG, 3, 0)
+                // New sequence numbers and later delivery do not make these pictures new.
+                frame(RemoteDesktopFrameKind.KEY, 4, 5_480_000)
+                frame(RemoteDesktopFrameKind.KEY, 5, 5_500_000)
+                assertFalse(controller.uiState.value.hasCurrentPicture)
+                assertFalse(controller.uiState.value.canControl)
+                controller.sendScreenInput(RemoteDesktopInputEvent.Wheel(0.0, 40.0))
+                controller.sendScreenInput(RemoteDesktopInputEvent.MouseButton(
+                    RemoteDesktopMouseButton.LEFT, RemoteDesktopMouseAction.CLICK,
+                ))
+                runCurrent()
+                if (session != null) assertTrue(session.inputs().isEmpty()) else assertEquals(0, channel.count("remoteDesktop.input"))
+                frame(RemoteDesktopFrameKind.KEY, 6, 5_560_000)
+                assertTrue(controller.uiState.value.canControl)
             } finally {
                 h.tearDown()
             }

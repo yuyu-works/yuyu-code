@@ -68,7 +68,6 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopRouteKind
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopVideoPacket
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopViewerToHostControl
 import com.anzhiyu.yuyucode.kit.model.UNKNOWN_REMOTE_DESKTOP_NOTICE_MS
-import com.anzhiyu.yuyucode.kit.model.remoteDesktopNoticeEffect
 import com.anzhiyu.yuyucode.kit.remote.ClientDataLane
 import com.anzhiyu.yuyucode.kit.remote.ConnectionState
 import com.anzhiyu.yuyucode.kit.remote.HostReach
@@ -188,6 +187,7 @@ internal class RemoteDesktopSessionController(
     private var stopped: Boolean = false
     private var trace: RdDesktopTrace? = null
     private var displayGeneration = 0
+    private val captures = RemoteDesktopCaptureClock(elapsedRealtimeNanos)
     private val heldButtons = LinkedHashSet<RemoteDesktopMouseButton>()
     private val heldKeys = LinkedHashSet<String>()
     private val claim = RemoteDesktopControlClaim()
@@ -791,19 +791,10 @@ internal class RemoteDesktopSessionController(
 
     private fun takeNotice(code: String, message: String) {
         val before = _uiState.value
-        val effect = if (code == "display_waiting" && before.hostWait.active) {
-            RemoteDesktopNoticeEffect.KEEP
-        } else {
-            remoteDesktopNoticeEffect(
-                shown = before.noticeCode,
-                code = code,
-                message = message,
-                hasPicture = before.hasCurrentPicture,
-            )
-        }
+        val effect = before.noticeEffect(code, message)
         _uiState.update { it.withNotice(code, effect, host.state.value.name) }
         val after = _uiState.value
-        if (after.hostWait.display != null && before.hasCurrentPicture) {
+        if (captures.interrupted(code)) {
             beginDisplaySwitch(before.activeDisplayIndex)
         } else if (before.needsFirstFrame != after.needsFirstFrame) {
             startFirstFrameWatchdog(generation, immediate = true)
@@ -840,6 +831,7 @@ internal class RemoteDesktopSessionController(
         val returning = automatic && lastRoute != null
         if (!tearDownSession(closeRemoteViewer = true, resetPhase = false)) return
         if (!automatic) claim.openedByUser()
+        captures.reset()
         trace = newTrace(automatic)
         displayGeneration++
         wasActiveOrConnectingBeforePause = pausedByLifecycle
@@ -1221,9 +1213,9 @@ internal class RemoteDesktopSessionController(
             )
         }
 
-        if (!_uiState.value.acceptsFrame(packet.displayIndex)) {
-            return
-        }
+        if (!_uiState.value.acceptsFrame(packet.displayIndex) ||
+            !captures.accepts(packet.kind, packet.timestampUs.toLong())
+        ) return
 
         // Track sequence gaps and rolling local FPS / bitrate / IDR/min telemetry.
         recordLocalPacketMetrics(packet.kind, packet.seq, wireBytes, nowMs)
@@ -1312,7 +1304,7 @@ internal class RemoteDesktopSessionController(
                     is RemoteDesktopEvent.Frame -> {
                         val frame = ev.frame
                         if (frame.viewerId != currentId) return
-                        if (!_uiState.value.acceptsFrame(frame.displayIndex)) {
+                        if (!_uiState.value.acceptsFrame(frame.displayIndex) || !captures.accepts(frame.kind, frame.timestampUs)) {
                             if (legacyAckCoalescer.record(frame.seq, null)) {
                                 postToMain { scheduleLegacyAckDrain(gen) }
                             }
