@@ -75,7 +75,7 @@ internal fun UsageSummaryCards(
                 StatisticsSummary(days, today, loading, selected, width - 28.dp)
             }
             SummaryCard(modifier, quota, YuyuIcon.Usage.takeIf { icons },
-                if (providers == null) words("Plan quota", "套餐额度") else words("Balance", "余额"),
+                if (providers == null || providers.walletCount == 0) words("Plan quota", "套餐额度") else words("Balance", "余额"),
                 if (providers == null) visible else 0, 40.dp,
                 { if (!quota) { haptics.segmentTick(); onSelect(true) } }) { selected ->
                 if (providers != null) BalanceSummary(providers, width - 28.dp)
@@ -212,6 +212,25 @@ private fun BalanceSummary(providers: UsageProviders, width: Dp) {
     BasicText(amount, modifier = Modifier.fillMaxWidth().heightIn(min = 34.dp),
         style = usageLabel(23).copy(color = ink), maxLines = lines,
         autoSize = TextAutoSize.StepBased(minFontSize = 13.sp, maxFontSize = 23.sp))
+    val key = providers.keyTile
+    val sums = providers.page.title.sums
+    when {
+        providers.walletCount == 0 && (key?.left != null || sums.isNotEmpty()) -> {
+            UsageCaption(words("Available key quota", "密钥可用额度"))
+            if (key?.percent != null) {
+                Spacer(Modifier.height(8.dp))
+                KeyQuotaRing(key, 34.dp)
+            }
+        }
+        providers.previous != null -> {
+            UsageCaption(words("Read failed", "这次没读到"), color = usageColors.warn)
+            PreviousReading(providers.previous.at)
+        }
+        providers.page.title.failed > 0 && sums.isNotEmpty() ->
+            UsageCaption(words("Some balances couldn’t be refreshed", "有些余额没刷到"), color = usageColors.warn)
+        providers.hasSeparateBalances && sums.isNotEmpty() ->
+            UsageCaption(words("Some balances are shown separately", "部分余额分开显示"))
+    }
     UsageCaption(usageFigures(providers.subtitle()), Modifier.padding(top = 4.dp))
 }
 

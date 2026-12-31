@@ -144,6 +144,7 @@ import com.anzhiyu.yuyucode.kit.client.setBotChatLevel
 import com.anzhiyu.yuyucode.kit.client.setBotDefaultChat
 import com.anzhiyu.yuyucode.kit.client.listAllAgentProviders
 import com.anzhiyu.yuyucode.kit.client.listProviders
+import com.anzhiyu.yuyucode.kit.client.refreshProviderBalance
 import com.anzhiyu.yuyucode.kit.client.listSshLeases
 import com.anzhiyu.yuyucode.kit.client.setAgentDefaultProvider
 import com.anzhiyu.yuyucode.kit.client.revokeSshLease
@@ -211,6 +212,7 @@ import com.anzhiyu.yuyucode.kit.model.CachedLists
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
 import com.anzhiyu.yuyucode.kit.model.HostModelProvider
+import com.anzhiyu.yuyucode.kit.model.HostProviderBalance
 import com.anzhiyu.yuyucode.kit.model.PinScope
 import com.anzhiyu.yuyucode.kit.model.PinSnapshot
 import com.anzhiyu.yuyucode.kit.model.ProviderModel
@@ -3447,7 +3449,7 @@ class HostModel(
             if (loadedProviders != null || loadedAgentProviders != null) {
                 _state.update { cur ->
                     cur.copy(
-                        providers = loadedProviders ?: cur.providers,
+                        providers = loadedProviders?.retainingBalanceFailures(cur.providers) ?: cur.providers,
                         agentProviders = loadedAgentProviders ?: cur.agentProviders,
                     )
                 }
@@ -3732,6 +3734,9 @@ class HostModel(
         val mainModel: String,
     )
 
+    internal suspend fun refreshUsageBalance(provider: HostModelProvider): HostProviderBalance? =
+        _state.refreshUsageBalance(provider, active = { scope.isActive }) { client.refreshProviderBalance(provider.id) }
+
     /** Refreshes cached model providers from `providers.list`. */
     suspend fun refreshProviders() {
         if (!isOnline) return
@@ -3746,7 +3751,7 @@ class HostModel(
                 }
             }
             if (shouldApply) {
-                _state.update { it.copy(providers = loaded) }
+                _state.update { it.copy(providers = loaded.retainingBalanceFailures(it.providers)) }
             }
         }
     }

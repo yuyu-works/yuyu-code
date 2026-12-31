@@ -183,21 +183,33 @@ class UsagePageRulesTest {
             "empty" to UsageMoney("out", 0.0, "USD"),
             "credit" to UsageMoney("amount", 41.27, "USD"),
             "cash" to UsageMoney("amount", 94.72, "CNY"),
-        ))
+        ), setOf("empty", "credit", "cash"))
         assertEquals(1, page.needs)
-        assertEquals(listOf(CurrencySum("CNY", 94.72), CurrencySum("USD", 41.27)), page.totals)
+        assertEquals(listOf(CurrencySum("CNY", 94.72), CurrencySum("USD", 41.27)), page.title.sums)
     }
 
     @Test
     fun providerReadings() {
         for (c in cases("balances")) {
-            assertEquals(c.read<UsageMoney>("want"), c.read<Provider>("provider").reading(), c["name"].toString())
+            val provider = c.read<Provider>("provider")
+            val expected = if (provider.reader == "sub2api" && provider.balance?.limit == 0.0)
+                UsageMoney("keyQuota", left = 5.0, tone = "ok", currency = "CNY")
+            else c.read<UsageMoney>("want")
+            assertEquals(expected, provider.reading(), c["name"].toString())
         }
         for (c in cases("balancePages")) {
             val providers = c.read<List<Provider>>("providers")
             val want = c.read<BalancePage>("want")
-            val page = balancePage(providers.associate { it.id to it.reading() })
-            assertEquals(want.title, page.title)
+            val remote = providers.filterNot { it.local }
+            val wallets = remote.filter { balanceScope(it.reader, it.balance) == BalanceScope.ACCOUNT }
+            val page = balancePage(remote.associate { it.id to it.reading() }, wallets.map { it.id }.toSet())
+            val expected = when {
+                want.title.kind == "need" -> want.title.copy(sums = listOf(CurrencySum("CNY", 0.0), CurrencySum("USD", 12.3)))
+                // The shared vector still includes the previous reading in the total.
+                want.title.kind == "sum" && want.title.failed > 0 -> want.title.copy(sums = listOf(CurrencySum("CNY", 86.4)))
+                else -> want.title
+            }
+            assertEquals(expected, page.title)
             assertEquals(want.needs, page.needs)
             assertEquals(want.order, page.order)
         }

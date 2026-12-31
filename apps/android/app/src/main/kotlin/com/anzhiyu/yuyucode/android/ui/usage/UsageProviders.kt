@@ -21,64 +21,84 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
-import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.CountForms
+import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.*
 import com.anzhiyu.yuyucode.android.ui.common.*
 import com.anzhiyu.yuyucode.kit.client.providerPresets
-import com.anzhiyu.yuyucode.kit.client.refreshProviderBalance
 import com.anzhiyu.yuyucode.kit.model.*
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.launch
 
-internal class UsageProviders(hosts: List<HostModel>, states: Map<String, HostUiState>) {
-    private val balances = usageBalances(hosts.flatMap { host ->
-        val state = states.getValue(host.id)
+internal class UsageProviders(states: List<HostUiState>) {
+    private val balances = usageBalances(states.flatMap { state ->
         val users = state.agentProviders.flatMap { (agent, config) ->
             config.bindings.map { it.providerId to agent }
         }.groupBy({ it.first }, { it.second })
         state.providers.map {
-            BalanceSource(host.id, state.name, it, users[it.id].orEmpty(), host.isOnline)
+            BalanceSource(state.id, state.name, it, users[it.id].orEmpty(), state.onlineEpoch != null)
         }
     })
     val rows = balances.rows
     val page = balances.page
+    val walletCount = balances.walletCount
+    val keyTile = balances.keyTile
+    val hasSeparateBalances = balances.hasSeparateBalances
+    val previous = rows.values.singleOrNull { it.scope == BalanceScope.ACCOUNT }?.reading?.takeIf { it.old != null }
     val lastRead = rows.values.mapNotNull { it.provider.balance?.fetchedAt?.takeIf { t -> t > 0 } }.maxOrNull()
 
-    private val total = page.totals.joinToString(" + ") { money(it.amount, it.currency) }
+    private val total = page.title.sums.joinToString(" + ") { money(it.amount, it.currency) }
 
-    fun headline(): String = total.ifEmpty {
-        when (page.title.kind) {
-            "need" -> words(CountForms.english("%lld {needs|need} attention", page.needs), "${page.needs} 家要处理")
-            "metered" -> words("Pay as you go", "按用量付费")
+    fun headline(): String {
+        if (keyTile?.left != null) return money(keyTile.left, keyTile.currency)
+        if (total.isNotEmpty()) return total
+        if (previous != null) return money(previous.old, previous.currency)
+        if (hasSeparateBalances) return words("Shown separately", "分开显示")
+        return when (page.title.kind) {
+            "need" -> words("Balance unavailable", "查不到余额")
+            "keys" -> words("Available key quota", "密钥可用额度")
             "unlimited" -> words("Unlimited", "不限额")
-            "failed" -> words("Couldn’t read balances", "没读到余额")
-            else -> words("Reading balances…", "正在读余额")
+            "failed" -> words("Couldn’t read balance", "没读到余额")
+            "reading", "none" -> words("Reading…", "正在读取")
+            else -> words("Pay as you go", "按用量付费")
         }
     }
 
     fun subtitle(): String {
         if (rows.isEmpty()) return ""
         val count = words(CountForms.english("%lld {provider|providers}", rows.size), "${rows.size} 家模型服务商")
-        if (page.needs == 0 || total.isEmpty()) return count
+        if (page.needs == 0) return count
         val action = words(CountForms.english("%lld {needs|need} attention", page.needs), "${page.needs} 家要处理")
         return "$count · $action"
     }
 
-    suspend fun refresh(app: AppModel, one: ProviderRow? = null) {
-        val targets = (one?.let(::listOf) ?: rows.values).map { it.target }.filter {
-            it.online && it.provider.balanceSpec != null && it.reading.kind != "unsupported"
-        }
-        refreshVisibleFirst(targets, { it.reading.priority < 3 }) { row ->
-            app.hostById(row.hostId)?.let { host -> runSuspendCatching { host.client.refreshProviderBalance(row.provider.id) } }
-        }
-        for (host in targets.map { it.hostId }.distinct()) app.hostById(host)?.refreshProviders()
+    suspend fun refresh(app: AppModel, one: ProviderRow? = null) = refreshBalances(one) { target ->
+        val reading = app.hostById(target.hostId)?.refreshUsageBalance(target.provider)
+        reading != null && reading.error.isNullOrEmpty()
     }
+
+    suspend fun refreshBalances(one: ProviderRow? = null, read: suspend (BalanceSource) -> Boolean): List<String> {
+        val targets = (one?.let(::listOf) ?: rows.values).filter {
+            it.online && it.target.provider.balanceSpec != null && it.reading.kind != "unsupported"
+        }
+        val failed = ConcurrentHashMap.newKeySet<String>()
+        refreshVisibleFirst(targets, { it.reading.priority < 3 }) { row ->
+            if (!read(row.target)) failed.add(row.target.provider.name)
+        }
+        return failed.sorted()
+    }
+}
+
+internal fun balanceRefreshFailure(names: List<String>, isZh: Boolean): String {
+    val providers = names.joinToString(if (isZh) "、" else ", ")
+    return trU(isZh, "Couldn’t refresh balances for $providers", "${providers} 的余额没刷到")
 }
 
 private fun money(value: Double?, currency: String?) = if (value == null) "—" else
@@ -149,22 +169,36 @@ private fun AmountLine(label: String, value: String) {
 }
 
 @Composable
-private fun KeyRing(r: UsageMoney) {
+internal fun PreviousReading(at: Double?) {
+    val clock = rememberUsageReadClock(System.currentTimeMillis().toDouble())
+    val time = at?.takeIf { it.isFinite() && it > 0 }?.let(clock::stamp)
+    UsageCaption(if (time == null) words("Last reading", "上次读数")
+        else words("Last reading: $time", "上次读数 $time"), size = 12, color = usageColors.warn)
+}
+
+@Composable
+internal fun KeyQuotaRing(r: UsageMoney, diameter: Dp) {
     val color = when (r.tone) {
         "bad" -> usageColors.red
         "warn" -> usageColors.orange
         else -> usageColors.ring
     }
     val percent = r.percent ?: 0
+    Canvas(Modifier.size(diameter)) {
+        val pad = size.width / 20f
+        val side = size.width - pad * 2
+        val stroke = Stroke(2 * pad, cap = StrokeCap.Round)
+        drawCircle(color.copy(.16f), side / 2, style = stroke)
+        drawArc(color, -90f, 3.6f * percent, false, Offset(pad, pad), Size(side, side), style = stroke)
+    }
+}
+
+@Composable
+private fun KeyRing(r: UsageMoney) {
+    val percent = r.percent ?: 0
     UsageRow(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Canvas(Modifier.size(62.dp)) {
-            val pad = 3.dp.toPx()
-            val side = size.width - pad * 2
-            val stroke = Stroke(2 * pad, cap = StrokeCap.Round)
-            drawCircle(color.copy(.16f), side / 2, style = stroke)
-            drawArc(color, -90f, 3.6f * percent, false, Offset(pad, pad), Size(side, side), style = stroke)
-        }
+        KeyQuotaRing(r, 62.dp)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             AmountLine(words("Used", "已用"), "$percent%")
             AmountLine(words("Limit", "上限"), money(r.limit, r.currency).removeSuffix(".00"))
@@ -205,6 +239,10 @@ private fun BalanceCard(
         Spacer(Modifier.height(12.dp))
         when (r.kind) {
             "quota" -> KeyRing(r)
+            "keyQuota" -> {
+                UsageValue(money(r.left, r.currency), 27, color = if (r.out) colors.red else Palette.colors.ink)
+                UsageCaption(words("Available key quota", "密钥可用额度"))
+            }
             "key" -> {
                 Text(words("Invalid key", "密钥失效了"), fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = colors.warn)
                 val name = row.provider.name
@@ -218,7 +256,14 @@ private fun BalanceCard(
                 UsageHeading(words("Unlimited", "不限额"))
                 UsageCaption(words("This key has no spending limit", "这把密钥没设上限"))
             }
-            "failed", "unread" -> if (r.old != null) BalanceAmount(row, old = true)
+            "failed", "unread" -> when {
+                r.old == null -> UsageHeading(words("No reading", "暂无读数"))
+                row.scope == BalanceScope.KEY -> {
+                    UsageValue(money(r.old, r.currency), 27)
+                    UsageCaption(words("Available key quota", "密钥可用额度"))
+                }
+                else -> BalanceAmount(row, old = true)
+            }
             else -> BalanceAmount(row, old = false)
         }
         Spacer(Modifier.weight(1f))
@@ -230,12 +275,7 @@ private fun BalanceCard(
             "failed" -> UsageRow(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     UsageCaption(words("Couldn’t read", "没读到"), color = colors.red)
-                    if (r.old != null) r.at?.takeIf { it > 0 }?.let { at ->
-                        val now = System.currentTimeMillis().toDouble()
-                        val hours = ((now - at) / 3_600_000).toInt()
-                        val age = if (hours in 1..23) words("${hours}h", "$hours 小时") else remaining(now, at)
-                        UsageCaption(words("$age ago", "${age}前的数"), size = 12)
-                    }
+                    if (r.old != null) PreviousReading(r.at)
                 }
                 UsagePill(words("Retry", "重试"), enabled = row.online, click = retry)
             }
@@ -271,8 +311,13 @@ internal fun LazyListScope.balances(
             UsageHeading(words("Model providers", "模型服务商"), Modifier.weight(1f))
             UsageCaption(words("Pay as you go", "按用量付费"))
         }
-    } else if (data.page.title.kind == "metered" && snapshot != null) {
+    } else if (!data.hasSeparateBalances && data.page.title.kind == "metered" && snapshot != null) {
         item("metered-spend") { MeteredSpendCard(snapshot, showUsage) }
+    }
+    if (data.hasSeparateBalances) item("separate-balances") {
+        UsageCaption(words("Balances that may share a wallet are shown separately and left out of the total.",
+            "这几笔余额可能来自同一个钱包，分开显示，不计入合计。"),
+            Modifier.padding(horizontal = 20.dp).padding(bottom = 10.dp))
     }
     fun edit(row: ProviderRow) = navigate(AppRoute.ModelProviders(row.target.hostId, row.target.provider.id))
     suspend fun website(row: ProviderRow, context: android.content.Context) {
@@ -296,7 +341,10 @@ internal fun LazyListScope.balances(
                 val row = data.rows.getValue(key)
                 val tile = if (columns == 1) Modifier.weight(1f) else Modifier.weight(1f).fillMaxHeight()
                 BalanceCard(row, tile, { edit(row) }, { scope.launch { website(row, context) } },
-                    { scope.launch { data.refresh(app, row) } })
+                    { scope.launch {
+                        val failed = data.refresh(app, row)
+                        if (failed.isNotEmpty()) app.showToast(balanceRefreshFailure(failed, YuyuStrings.isChinese()))
+                    } })
             }
             if (keys.size < columns) Spacer(Modifier.weight((columns - keys.size).toFloat()))
         }
@@ -342,7 +390,9 @@ internal fun LazyListScope.balances(
         }
     }
     if (only) item("balance-note") {
-        UsageCaption(if (data.page.title.kind == "metered")
+        UsageCaption(if (data.walletCount == 0) words("Tap refresh to check the available quota for each key.",
+            "点右上角刷新，查看每把密钥还剩多少额度。")
+        else if (data.page.title.kind == "metered" && !data.hasSeparateBalances)
             words("There’s no reset time. Check your provider’s website for the remaining balance.",
                 "没有重置时间。要看还剩多少，到服务商的官网查。")
         else words("No plan or reset time. Tap refresh to read the balances from your providers.",
