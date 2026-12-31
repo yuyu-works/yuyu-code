@@ -1,11 +1,12 @@
 import { useRef } from 'react'
-import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { summarizeQuotaCards } from '@shared/plan-quota'
 import { QuotaView } from '@renderer/features/usage/plan-limits'
 import { analyzeCardModel, type PlanQuotaState } from '@renderer/features/usage/use-plan-quota'
 import { cardRings, type UsageCard } from '@renderer/features/usage/plan-cards'
 import { useBoard } from '@renderer/features/usage/yuyu-board'
+import { useWallets } from '@renderer/features/usage/yuyu-money'
 import { useSettingsStore } from '@renderer/stores/settings-store'
 import { seedStores } from './fixtures'
 
@@ -128,4 +129,26 @@ it('keeps the last quota percentages and retry on failed rows with readings', as
   expect(quota.retryCard).toHaveBeenCalledOnce()
   expect(empty!.querySelector('.y-bar')).toBeNull()
   expect(empty!.querySelector('.y-reason')?.textContent).toBe(reason.textContent)
+})
+
+it('numbers balance accounts by harness and computer before splitting currencies', () => {
+  seedStores()
+  const quota = quotaFor([])
+  const wallet: UsageCard = {
+    ...account(1),
+    harnessId: 'amp',
+    agentId: 'amp',
+    walletName: 'Amp',
+    name: 'private@example.com',
+    email: 'private@example.com',
+    balances: [{ amount: 8, currency: 'USD', label: 'Credit' }],
+  }
+  quota.walletCards = [
+    { ...wallet, balances: [...wallet.balances!, { amount: 3, currency: 'CNY', label: 'Cash' }] },
+    { ...wallet, key: 'second', agentId: 'amp~second' },
+    { ...wallet, key: 'remote', hostId: 'other' },
+    { ...account(4), walletName: 'Codex' },
+  ]
+  const { result } = renderHook(() => useWallets(quota))
+  expect(result.current.all.map((w) => w.name)).toEqual(['Amp 1', 'Amp 1', 'Amp 2', 'Amp', 'Codex'])
 })

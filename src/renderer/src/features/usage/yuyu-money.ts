@@ -50,7 +50,7 @@ function configured(hostId: string | null, state: HostProviderState): Wallet[] {
 }
 
 // Harness wallets may have several currencies. Keep each total in its own unit.
-function nativeWallets(card: UsageCard): Wallet[] {
+function nativeWallets(card: UsageCard, name: string): Wallet[] {
   const amounts = card.balances ?? []
   const currencies = [...new Set(amounts.map((b) => b.currency))]
   if (!currencies.length) currencies.push('')
@@ -59,7 +59,7 @@ function nativeWallets(card: UsageCard): Wallet[] {
     return {
       id: JSON.stringify(['native', card.key, currency]),
       card,
-      name: card.walletName ?? card.name,
+      name,
       hostId: card.hostId,
       agents: [...new Set(card.places.map((p) => p.agentId))],
       reader: 'auto',
@@ -91,7 +91,18 @@ export function useWallets({ cards, providerHosts, walletCards, reading }: PlanQ
       const state = hostProviderStateOf(byHost, hostId)
       return state ? configured(hostId, state) : []
     })
-    all.push(...(walletCards ?? []).flatMap(nativeWallets))
+    // Number accounts before splitting currencies or sorting by balance.
+    const counts = new Map<string, number>()
+    const accounts = (walletCards ?? []).map((card) => {
+      const key = JSON.stringify([card.hostId, card.harnessId, card.walletName])
+      const number = (counts.get(key) ?? 0) + 1
+      counts.set(key, number)
+      return { card, key, number }
+    })
+    for (const { card, key, number } of accounts) {
+      const name = card.walletName ?? card.harnessId
+      all.push(...nativeWallets(card, counts.get(key) === 1 ? name : name + ' ' + number))
+    }
     const index = new Map(all.map((w) => [w.id, w]))
     const ordered = moneyOrder(all)
     const visible = ordered.cards.map((id) => index.get(id)!)
