@@ -1,3 +1,7 @@
+import { DesktopSound } from './sound'
+import { REMOTE_DESKTOP_AUDIO_CHANNEL as AUDIO } from '@shared/remote-desktop-audio'
+type ViewerChannel =
+  typeof REMOTE_DESKTOP_CONTROL_CHANNEL | typeof REMOTE_DESKTOP_VIDEO_CHANNEL | typeof AUDIO
 // Host-side security gate, single-controller mutex, Computer Use coordinator, and dual-path
 // transport (RPC + raw binary Data Lane) for Yuyu Code Remote Desktop (`sh.kettu.remote-desktop`).
 
@@ -239,6 +243,7 @@ export class RemoteDesktopHostService {
   private readonly wakeRetryDelaysMs: readonly number[]
 
   private readonly ports = new Set<ClientPortEntry>()
+  private readonly sound = new DesktopSound()
   private readonly viewers = new Map<string, ViewerRecord>()
   private readonly openingViewerIds = new Set<string>()
   private readonly agentSessions = new Map<string, AgentVisionSession>()
@@ -1263,12 +1268,16 @@ export class RemoteDesktopHostService {
       REMOTE_DESKTOP_CONTROL_CHANNEL,
       (req) => this.handleIncomingLaneRequest(req, REMOTE_DESKTOP_CONTROL_CHANNEL),
     )
+    const offAudio = router.registerPlugin(REMOTE_DESKTOP_ID, AUDIO, (req) =>
+      this.handleIncomingLaneRequest(req, AUDIO),
+    )
     const offVideo = router.registerPlugin(REMOTE_DESKTOP_ID, REMOTE_DESKTOP_VIDEO_CHANNEL, (req) =>
       this.handleIncomingLaneRequest(req, REMOTE_DESKTOP_VIDEO_CHANNEL),
     )
     return () => {
       offControl()
       offVideo()
+      offAudio()
     }
   }
 
@@ -1282,7 +1291,11 @@ export class RemoteDesktopHostService {
     meta: Record<string, unknown> | undefined,
     port: PortChannel<RemoteDesktopLanePortMessage>,
   ): void {
-    if (channel !== REMOTE_DESKTOP_CONTROL_CHANNEL && channel !== REMOTE_DESKTOP_VIDEO_CHANNEL) {
+    if (
+      channel !== REMOTE_DESKTOP_CONTROL_CHANNEL &&
+      channel !== REMOTE_DESKTOP_VIDEO_CHANNEL &&
+      channel !== AUDIO
+    ) {
       port.send({
         type: 'lane.ack',
         ok: false,
@@ -1492,6 +1505,7 @@ export class RemoteDesktopHostService {
       })
       viewer.portEntry?.viewerIds.delete(viewer.viewerId)
       // Viewers read the reason in these words when the goodbye got lost on a full line.
+      this.sound.stop(viewer)
       viewer.dataLaneVideo?.close({ code: 'unavailable', message: `Closed: ${reason}` })
       viewer.dataLaneControl?.close({ code: 'unavailable', message: `Closed: ${reason}` })
     }
@@ -1867,7 +1881,7 @@ export class RemoteDesktopHostService {
 
   private async handleIncomingLaneRequest(
     request: IncomingLaneRequest,
-    channel: typeof REMOTE_DESKTOP_CONTROL_CHANNEL | typeof REMOTE_DESKTOP_VIDEO_CHANNEL,
+    channel: ViewerChannel,
   ): Promise<void> {
     const blockedRdRelay =
       request.acceptVia !== undefined
@@ -1921,10 +1935,13 @@ export class RemoteDesktopHostService {
     }
 
     const sink: DataLaneOutputSink = {
+      laneId: request.laneId,
       write: async (data) => {
         if (closed || !acceptedStream || acceptedStream.closed) return
         const stream = acceptedStream
-        if (pictures) pictures.push(data, (part, start) => stream.write(part, { start }))
+        const { audioCapable } = sink
+        if (pictures)
+          pictures.push(data, (part, start) => stream.write(part, { start, audioCapable }))
         else await stream.write(data)
       },
       close: (error) => {
@@ -1991,9 +2008,9 @@ export class RemoteDesktopHostService {
         acceptedStream?.consume(chunk.byteLength)
         for (const listener of [...dataListeners]) listener(chunk)
       })
-      acceptedStream.onClose(() => {
-        notifyClosed()
-      })
+      acceptedStream.onClose(notifyClosed)
+      if (channel === AUDIO)
+        acceptedStream.onEnd(() => void acceptedStream?.cancel().catch(() => {}))
       attached.afterAccept()
     } catch (error) {
       closeWrites()
@@ -2007,7 +2024,7 @@ export class RemoteDesktopHostService {
   // scheduled here can run before the caller resumes from awaiting this method.
   private async attachDataLane(
     caller: RemoteDesktopCaller,
-    channel: typeof REMOTE_DESKTOP_CONTROL_CHANNEL | typeof REMOTE_DESKTOP_VIDEO_CHANNEL,
+    channel: ViewerChannel,
     meta: Record<string, unknown> | undefined,
     sink: DataLaneOutputSink,
     onData: (listener: (chunk: Uint8Array) => void) => void,
@@ -2039,7 +2056,17 @@ export class RemoteDesktopHostService {
     if (caller.rdSessionId !== undefined && (!requestedViewerId || caller.via !== 'relay')) {
       throw new PortRequestError({ code: 'forbidden', message: 'Missing dedicated viewer' })
     }
+    if (channel === AUDIO)
+      return this.sound.attach(
+        this.requireOwnedViewer(caller, requestedViewerId ?? ''),
+        meta?.v,
+        sink,
+        this.bridge,
+        onClose,
+        onData,
+      )
     if (channel === REMOTE_DESKTOP_VIDEO_CHANNEL) {
+      sink.audioCapable = this.pluginState.capabilities.includes('audio.capture')
       if (!requestedViewerId) {
         throw new PortRequestError({
           code: 'invalid_params',
@@ -2215,6 +2242,7 @@ export class RemoteDesktopHostService {
     const afterAccept = (): void => {
       if (laneClosed || targetViewer.closing) return
       accepted = true
+      this.sound.stop(targetViewer)
       targetViewer.dataLaneControl?.cursors?.setOpen(false)
       if (targetViewer.dataLaneControl && targetViewer.mode === 'control')
         void this.releaseViewerInputs(targetViewer, true)
@@ -2286,6 +2314,7 @@ export class RemoteDesktopHostService {
     onLaneClosed = () => {
       const wasActiveSink = targetViewer.dataLaneControl === sink
       if (wasActiveSink) {
+        this.sound.stop(targetViewer)
         targetViewer.dataLaneControl?.cursors?.setOpen(false)
         targetViewer.dataLaneControl = null
         if (!targetViewer.closing && targetViewer.mode === 'control')
@@ -3222,6 +3251,7 @@ export class RemoteDesktopHostService {
       })
     }
 
+    this.sound.stop(viewer)
     viewer.dataLaneVideo?.close()
     viewer.dataLaneControl?.close()
     await released

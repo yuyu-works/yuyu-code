@@ -12,6 +12,7 @@ import {
   decodeOpenPayload,
   encodeAckPayload,
   encodeBusFrame,
+  encodeErrorPayload,
   PluginStreamFrameDecoder,
   PluginStreamFrameType,
 } from '@shared/plugin-stream-bus'
@@ -121,6 +122,7 @@ class MockPluginBridge implements RemoteDesktopPluginBridge {
     capabilities: [],
   }
   readonly viewerHandles = new Map<string, MockViewerHandle>()
+  openAudio?: NonNullable<RemoteDesktopPluginBridge['openAudio']>
   disconnectAllCalls = 0
   stopCalls = 0
 
@@ -545,6 +547,80 @@ describe('what the owner did to a viewer whose line broke', () => {
       }
     return { bridge, service, rpc, lane, lockScreen }
   }
+
+  it('starts a shared tap only after video, replaces a listener and stops on control loss', async () => {
+    const { service, bridge, lane } = setupOwner()
+    onTestFinished(() => service.dispose())
+    const cancel = vi.fn(async () => {})
+    let emit: (chunk: Uint8Array) => void = () => {}
+    bridge.openAudio = vi.fn(async () => ({
+      cancel,
+      consume: vi.fn(),
+      onClose: () => () => {},
+      onEnd: () => () => {},
+      onData: (fn: typeof emit) => {
+        emit = fn
+        return () => {}
+      },
+    }))
+    const attach = async (viewerId: string, channel = 'rd/audio', v = 1) => {
+      const { client, host } = createMemoryPortPair()
+      const messages: unknown[] = []
+      const ack = new Promise<unknown>((resolve) =>
+        client.onMessage((msg) => {
+          messages.push(msg)
+          resolve(msg)
+        }),
+      )
+      service.connectDataLanePort(
+        { deviceId: PHONE, deviceName: 'Viewer', role: 'owner', via: 'direct' },
+        channel,
+        { viewerId, v },
+        host as never,
+      )
+      return { client, messages, ack: await ack }
+    }
+    const open = lane({ via: 'direct' })
+    const first = await open({ mode: 'view' })
+    await attach(first.viewerId, 'rd/video')
+    expect((await attach(first.viewerId)).ack).toMatchObject({
+      ok: false,
+      error: { code: 'audio_unsupported' },
+    })
+    first.end()
+    bridge.state.capabilities = ['audio.capture']
+    const a = await open({ mode: 'view' })
+    const b = await open({ mode: 'view' })
+    expect((await attach(a.viewerId)).ack).toMatchObject({ ok: false })
+    await attach(a.viewerId, 'rd/video')
+    await attach(b.viewerId, 'rd/video')
+    expect((await attach(a.viewerId, 'rd/audio', 2)).ack).toMatchObject({ ok: false })
+    expect(bridge.openAudio).not.toHaveBeenCalled()
+    const old = await attach(a.viewerId)
+    const second = await attach(b.viewerId)
+    const current = await attach(a.viewerId)
+    expect(current.ack).toMatchObject({ ok: true })
+    expect(old.messages.at(-1)).toMatchObject({ type: 'lane.close' })
+    expect(bridge.openAudio).toHaveBeenCalledTimes(1)
+    emit(Buffer.from('01000003000000000000000000000000fcfffe', 'hex'))
+    expect(current.messages.at(-1)).toMatchObject({ type: 'lane.data' })
+    expect(second.messages.at(-1)).toMatchObject({ type: 'lane.data' })
+    second.client.close()
+    expect(cancel).not.toHaveBeenCalled()
+    a.end()
+    expect(current.messages.at(-1)).toMatchObject({ type: 'lane.close' })
+    expect(cancel).toHaveBeenCalledTimes(1)
+    b.end()
+  })
+
+  it('only advertises listening when the helper can capture', async () => {
+    const { service, bridge, rpc } = setupOwner()
+    onTestFinished(() => service.dispose())
+    bridge.state.capabilities = ['audio.listen']
+    expect(await rpc({ mode: 'view' })).toMatchObject({ capabilities: [] })
+    bridge.state.capabilities = ['audio.capture']
+    expect(await rpc({ mode: 'view' })).toMatchObject({ capabilities: ['audio.listen'] })
+  })
 
   const refusal = {
     code: 'forbidden',
@@ -1733,11 +1809,13 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
     await service.dispose()
   })
 
-  async function socketHost() {
+  async function socketHost(capabilities: string[] = [], holdAudio = false) {
     const socketDir = await makeTempDir()
     let socketPathFromHandshake = ''
     let pluginSocket: net.Socket | null = null
     const controls = new Map<string, number>()
+    const taps: number[] = []
+    const cancelled: number[] = []
     const videos = new Map<string, number>()
     const keys: [number, string, string][] = []
     const send = (
@@ -1792,6 +1870,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
                 hardwareEncoder: true,
                 permissions: { screenRecording: true, accessibility: true },
                 displays: TEST_DISPLAYS,
+                capabilities,
               })
             })
             pluginSocket = sock
@@ -1801,6 +1880,10 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
               for (const frame of decoded.frames) {
                 if (frame.type === PluginStreamFrameType.OPEN) {
                   const open = decodeOpenPayload(frame.payload)
+                  if (open?.channel === 'rd/audio' && open.meta?.v === 1) {
+                    taps.push(frame.streamId)
+                    if (holdAudio) continue
+                  }
                   sock.write(
                     encodeBusFrame({
                       type: PluginStreamFrameType.ACK,
@@ -1815,6 +1898,8 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
                     controls.set(viewerId, frame.streamId)
                     decoders.set(frame.streamId, new RemoteDesktopControlDecoder())
                   }
+                } else if (frame.type === PluginStreamFrameType.CANCEL) {
+                  cancelled.push(frame.streamId)
                 } else if (frame.type === PluginStreamFrameType.DATA) {
                   const result = decoders.get(frame.streamId)?.push(frame.payload)
                   for (const raw of result?.ok ? result.messages : []) {
@@ -1883,8 +1968,96 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
         socketPathFromHandshake,
       }
     }
-    return { service, open, send, videoPacket, keys }
+    const connect = async (viewerId: string, channel: string) => {
+      const { client, host } = createMemoryPortPair()
+      const messages: unknown[] = []
+      const ack = new Promise<unknown>((resolve) =>
+        client.onMessage((msg) => {
+          messages.push(msg)
+          resolve(msg)
+        }),
+      )
+      service.connectDataLanePort(
+        { deviceId: '6'.repeat(32), deviceName: 'Reader', via: 'direct', role: 'owner' },
+        channel,
+        { viewerId, mode: 'view', v: 1 },
+        host as never,
+      )
+      expect(await ack).toMatchObject({ ok: true })
+      return { client, messages }
+    }
+    return { service, open, send, videoPacket, keys, taps, videos, cancelled, connect }
   }
+
+  it('cancels a pending native audio open before its ack without retiring the next listener', async () => {
+    const { connect, send, taps, cancelled, videos, videoPacket } = await socketHost(
+      ['audio.capture'],
+      true,
+    )
+    const first = await connect('a', 'rd/control')
+    await connect('a', 'rd/video')
+    await connect('b', 'rd/control')
+    const video = await connect('b', 'rd/video')
+    await connect('a', 'rd/audio')
+    await vi.waitFor(() => expect(taps).toHaveLength(1))
+    const old = taps[0]!
+    const shared = await connect('b', 'rd/audio')
+    first.client.close()
+    expect(cancelled).not.toContain(old)
+    shared.client.close()
+    await vi.waitFor(() => expect(cancelled.filter((id) => id === old)).toEqual([old]))
+    const fresh = await connect('b', 'rd/audio')
+    await vi.waitFor(() => expect(taps).toHaveLength(2))
+    for (const id of [taps[1]!, old])
+      send(PluginStreamFrameType.ACK, id, encodeAckPayload({ ok: true, initWindow: 262144 }))
+    const wire = Buffer.from('01000003000000000000000000000000fcfffe', 'hex')
+    send(PluginStreamFrameType.DATA, old, Uint8Array.of(255, 255))
+    send(PluginStreamFrameType.DATA, taps[1]!, wire)
+    send(PluginStreamFrameType.DATA, videos.get('b')!, videoPacket(1))
+    await vi.waitFor(() => expect(video.messages.at(-1)).toMatchObject({ type: 'lane.data' }))
+    expect(fresh.messages.slice(1)).toEqual([{ type: 'lane.data', data: Uint8Array.from(wire) }])
+    expect(cancelled.filter((id) => taps.includes(id))).toEqual([old])
+  })
+
+  it.each([PluginStreamFrameType.END, PluginStreamFrameType.CANCEL])(
+    'preserves normal capture completion (%i) on the local bus',
+    async (type) => {
+      const { connect, taps, send } = await socketHost(['audio.capture'])
+      await connect('reader', 'rd/control')
+      await connect('reader', 'rd/video')
+      const sound = await connect('reader', 'rd/audio')
+      await vi.waitFor(() => expect(taps).toHaveLength(1))
+      send(type, taps[0]!)
+      await vi.waitFor(() => expect(sound.messages.at(-1)).toEqual({ type: 'lane.close' }))
+      await connect('reader', 'rd/audio')
+      await vi.waitFor(() => expect(taps).toHaveLength(2))
+    },
+  )
+
+  it('passes split audio and a denial through a real local socket without closing video', async () => {
+    const { connect, send, taps } = await socketHost(['audio.capture'])
+    const { messages: control } = await connect('audio_1', 'rd/control')
+    const { messages: video } = await connect('audio_1', 'rd/video')
+    expect(taps).toHaveLength(0)
+    const { messages: sound } = await connect('audio_1', 'rd/audio')
+    await vi.waitFor(() => expect(taps).toHaveLength(1))
+    const wire = Buffer.from('01000003000000000000000000000000fcfffe', 'hex')
+    send(PluginStreamFrameType.DATA, taps[0]!, wire.subarray(0, 5))
+    send(PluginStreamFrameType.DATA, taps[0]!, wire.subarray(5))
+    await vi.waitFor(() =>
+      expect(sound[1]).toEqual({ type: 'lane.data', data: Uint8Array.from(wire) }),
+    )
+    send(
+      PluginStreamFrameType.CANCEL,
+      taps[0]!,
+      encodeErrorPayload({ code: 'audio_denied', message: 'Denied' }),
+    )
+    await vi.waitFor(() =>
+      expect(sound.at(-1)).toMatchObject({ type: 'lane.close', error: { code: 'audio_denied' } }),
+    )
+    expect(video).toHaveLength(1)
+    expect(control.at(-1)).toMatchObject({ type: 'lane.data' })
+  })
 
   it.each(['video', 'control'] as const)(
     'drops only the timed-out controller when the helper ends %s first',

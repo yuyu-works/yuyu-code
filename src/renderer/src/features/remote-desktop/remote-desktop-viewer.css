@@ -372,6 +372,7 @@
 .k-rd-header[data-fold~='shortcuts'] .k-rd-bar-shortcuts,
 .k-rd-header[data-fold~='display'] .k-rd-bar-display,
 .k-rd-header[data-fold~='readOnly'] .k-rd-bar-readonly,
+.k-rd-header[data-fold~='sound'] .k-rd-bar-sound,
 .k-rd-header[data-fold~='privacy'] .k-rd-bar-privacy,
 .k-rd-header[data-fold~='status'] .k-rd-back-pill > span,
 .k-rd-header[data-fold~='status'] .k-rd-stats > span {

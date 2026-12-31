@@ -1,3 +1,4 @@
+import { audioMeta, audioTarget } from '@shared/remote/rd-audio-lane'
 // One viewer the host has for a Remote Desktop window here: its control and picture streams on one
 // connection. A window that moves to a better connection has a second one for a moment.
 
@@ -164,6 +165,10 @@ export class HostViewer {
     })
     stream.onClose((error) => this.end(error))
     for (const message of this.unsent.splice(0)) this.write(message)
+  }
+
+  openAudio(signal: AbortSignal): Promise<MuxStream> {
+    return this.lane.openStream(audioTarget, audioMeta(this.id), { signal })
   }
 
   async openVideo(signal: AbortSignal): Promise<void> {

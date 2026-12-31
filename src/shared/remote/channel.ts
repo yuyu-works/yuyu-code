@@ -61,7 +61,7 @@ export interface ChannelOptions {
 
 /** 通道发送选项：高优消息（如 ping/pong）可越过尚未开始加密写帧的普通大消息。 */
 export interface ChannelSendOptions {
-  priority?: 'high' | 'normal'
+  priority?: 'high' | 'audio' | 'normal'
 }
 
 interface PendingSend {
@@ -209,6 +209,7 @@ export class Channel {
   private readonly rekeyInterval: number
   /** 待加密写帧的高优与普通发送队列，当前正在传输的消息始终完整写完不交错。 */
   private readonly highQueue: PendingSend[] = []
+  private readonly audioQueue: PendingSend[] = []
   private readonly normalQueue: PendingSend[] = []
   private flushing = false
   private receiving: Promise<void> = Promise.resolve()
@@ -238,7 +239,12 @@ export class Channel {
     if (this.error) throw this.error
     const { kind, body } = encode(message)
     return new Promise<void>((resolve, reject) => {
-      const queue = options?.priority === 'high' ? this.highQueue : this.normalQueue
+      const queue =
+        options?.priority === 'high'
+          ? this.highQueue
+          : options?.priority === 'audio'
+            ? this.audioQueue
+            : this.normalQueue
       queue.push({ kind, body, resolve, reject })
       void this.drainSendQueue()
     })
@@ -250,7 +256,7 @@ export class Channel {
     this.flushing = true
     try {
       for (;;) {
-        const next = this.highQueue.shift() ?? this.normalQueue.shift()
+        const next = this.highQueue.shift() ?? this.audioQueue.shift() ?? this.normalQueue.shift()
         if (!next) break
         if (this.error) {
           next.reject(this.error)

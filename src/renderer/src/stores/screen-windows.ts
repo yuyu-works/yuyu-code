@@ -171,6 +171,7 @@ function receive(list: readonly ScreenWindowState[]): void {
       })
       clearPendingOpen(w.hostId)
       disconnectRemoteDesktopSession(w.hostId, 'moved')
+      window.kettu.screenWindows?.soundReleased?.(w.hostId, w.requestId)
     }
   }
   for (const prev of before) {

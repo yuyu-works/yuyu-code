@@ -842,6 +842,7 @@ function teardownTransport(entry: ManagedSession, notifyRemoteClose: boolean): v
   entry.rpcUnsub = null
   entry.binaryUnsub?.()
   entry.binaryUnsub = null
+  entry.sink?.audio?.attach(null)
   const activeBinary = entry.binary
   entry.binary = null
   activeBinary?.close()
@@ -1041,6 +1042,7 @@ function startConnection(
 
   const startLegacyRpc = (fallbackRoute?: RemoteDesktopRouteKind): void => {
     if (entry.connectEpoch !== epoch) return
+    entry.sink?.audio?.attach(null)
     entry.binary = null
     commitSnapshot(entry, {
       ownLane: false,
@@ -1268,6 +1270,7 @@ function startConnection(
 
   if (binary) {
     entry.binary = binary
+    entry.sink?.audio?.attach(binary)
     entry.clipboard.reset()
     commitSnapshot(entry, { ownLane: true })
     entry.binaryUnsub = binary.onMessage((inbound) => {
@@ -1318,7 +1321,7 @@ function startConnection(
               connectedAt: entry.snapshot.connectedAt ?? transport.now(),
             })
             upsertActivity(entry, keepLive ? 'live' : 'paused')
-            if (!moved && entry.connectEpoch === epoch) watchLive(entry)
+            if (entry.connectEpoch === epoch && (!moved || entry.documentHidden)) watchLive(entry)
           } else {
             if (inbound.routeKind === 'rd-relay') scheduleConnectTimeout(entry, epoch)
             if (!entry.returning) commitSnapshot(entry, { phase: inbound.phase })
@@ -1326,6 +1329,11 @@ function startConnection(
           break
         case 'control':
           applyBinaryControl(inbound.message)
+          break
+        case 'audio':
+        case 'audio-ended':
+        case 'audio-error':
+          entry.sink?.audio?.receive(inbound)
           break
         case 'video':
           processVideoPacket(entry, inbound.packet)
@@ -1438,11 +1446,13 @@ export function attachRemoteDesktopViewer(
   const changed = entry.sink !== sink
   if (changed) {
     if (entry.sink) releaseEntryInputs(entry)
+    entry.sink?.audio?.attach(null)
     entry.access.cancelRequest()
     entry.jpeg = null
     entry.decodeStartByTs.clear()
   }
   entry.sink = sink
+  sink.audio?.attach(entry.binary)
   entry.pendingIntent = false
   clearIdleTimer(entry)
   const phase = entry.snapshot.phase
@@ -1482,10 +1492,10 @@ export function attachRemoteDesktopViewer(
     )
     if (resume) {
       upsertActivity(entry, 'live')
-      sendPause(entry, false)
+      if (!entry.documentHidden) sendPause(entry, false)
     }
     if (resume || phase === 'live') {
-      requestFreshKeyframe(entry, true)
+      if (!entry.documentHidden) requestFreshKeyframe(entry, true)
       watchLive(entry)
     }
     attached()
@@ -1501,8 +1511,7 @@ export function attachRemoteDesktopViewer(
   attached()
 }
 
-// A hub card can connect before the page or window has mounted. If it never mounts,
-// use the same suspend and idle expiry as a viewer that was detached.
+// An unclaimed hub connection follows the same suspend and expiry as a detached viewer.
 function watchLive(entry: ManagedSession): void {
   if (!entry.snapshot.attached) {
     if (!entry.pendingIntent) return sendPause(entry, true)
@@ -1546,6 +1555,7 @@ export function detachRemoteDesktopViewer(
   if (expectedSink && entry.sink !== expectedSink) return
   const lastFrameDataUrl = thumbnail(entry, thumbnailDataUrl)
   entry.pendingIntent = false
+  entry.sink?.audio?.attach(null)
   entry.sink = null
   entry.access.cancelRequest()
   const phase = entry.snapshot.phase
@@ -1730,7 +1740,7 @@ export function toggleRemoteDesktopPrivacy(hostId: string | null): void {
 /** Pauses or resumes video delivery when the browser tab or Electron window hides/shows. */
 export function setRemoteDesktopDocumentHidden(hostId: string | null, hidden: boolean): void {
   const entry = managed.get(remoteDesktopSessionKey(hostId))
-  if (!entry) return
+  if (!entry || (entry.documentHidden === hidden && entry.returnTimer === null)) return
   entry.documentHidden = hidden
   // Somebody looks again: the next try need not wait for its turn.
   if (!hidden && entry.returnTimer !== null) startConnection(entry, { automatic: true })

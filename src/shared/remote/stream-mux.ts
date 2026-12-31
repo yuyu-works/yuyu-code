@@ -3,7 +3,7 @@
 // 即时取消与可选发送端温和限速钩子。仅使用跨平台运行时原语，不依赖 Node.js。
 
 import { PortRequestError, type PortError } from '../port-rpc'
-import { BYTES_PER_FRAME, type ChannelMessage } from './channel'
+import { BYTES_PER_FRAME, streamBytesWithin, type ChannelMessage } from './channel'
 import {
   DEFAULT_STREAM_WINDOW_BYTES,
   LANE_CREDIT_THRESHOLD,
@@ -25,6 +25,8 @@ import {
   type LaneTarget,
 } from './data-lane'
 import type { StreamCancel, StreamEnd } from './streams'
+import { REMOTE_DESKTOP_ID } from '../remote-desktop'
+import { AUDIO_DISCONTINUITY, AUDIO_HEADER_BYTES } from '../remote-desktop-audio'
 import { PRODUCT_NAME } from '../yuyu/brand-text'
 
 const MAX_STREAM_ID = 0xffffffff
@@ -32,6 +34,9 @@ const MAX_STREAM_ID = 0xffffffff
 const DEFAULT_OPEN_TIMEOUT_MS = 15_000
 /** 底层传输缓冲超过该字节数时等待 drain，避免写满内存缓冲区。 */
 const TRANSPORT_HIGH_WATER = BYTES_PER_FRAME * 4
+// Bound video ahead of the first packet, even when listening starts mid-frame.
+const VIDEO_WATER = 8192
+const VIDEO_FRAGMENT = streamBytesWithin(VIDEO_WATER)
 
 /** 底层通道适配接口，可对接 `Channel`、`DeviceChannel` 或内存测试管道。 */
 export interface StreamMuxTransport {
@@ -150,6 +155,8 @@ export class TokenBucketRateLimiter implements StreamRateLimiter {
 }
 
 interface StreamWriteOptions {
+  /** Keep room for someone turning on sound while this picture is in flight. */
+  audioCapable?: boolean | undefined
   signal?: AbortSignal
   /** After waiting for credit, a producer may withdraw a write before its first byte only. */
   start?(): boolean
@@ -306,6 +313,7 @@ class MuxStreamImpl implements MuxStream {
   readonly target: LaneTarget
   readonly meta?: Record<string, unknown>
 
+  private audioGap = false
   private _sendCredit: number
   private _receiveWindow: number
   private _localEnded = false
@@ -391,6 +399,18 @@ class MuxStreamImpl implements MuxStream {
     if (signal?.aborted) return Promise.reject(abortError(signal.reason))
     if (data.length === 0) return Promise.resolve()
 
+    const desktop =
+      this.target.kind === 'plugin' && this.target.pluginId === REMOTE_DESKTOP_ID
+        ? this.target.channel
+        : undefined
+    const splitVideo =
+      desktop === 'rd/video' && (options?.audioCapable || this.mux.hasDesktopAudio())
+    // The host writes one complete encoded packet at a time. Never skip a
+    // fragment or abandon a packet after its first byte has been committed.
+    const packet =
+      desktop === 'rd/audio' &&
+      data.length > AUDIO_HEADER_BYTES &&
+      data.length === AUDIO_HEADER_BYTES + (data[2]! << 8) + data[3]!
     const task = async (): Promise<void> => {
       let offset = 0
       while (offset < data.length) {
@@ -412,7 +432,18 @@ class MuxStreamImpl implements MuxStream {
           continue
         }
 
-        let chunkLen = Math.min(data.length - offset, this._sendCredit, this.mux.maxFrameBytes)
+        if (splitVideo && (this.mux.transport.buffered?.() ?? 0) > VIDEO_WATER) {
+          // Transport drain can resolve at 64 KiB or wait for zero. Neither
+          // watermark lets the picture progress alongside continuous sound.
+          await new Promise((resolve) => setTimeout(resolve, 3))
+          continue
+        }
+        let chunkLen = Math.min(
+          data.length - offset,
+          this._sendCredit,
+          this.mux.maxFrameBytes,
+          splitVideo ? VIDEO_FRAGMENT : Infinity,
+        )
         if (this.mux.rateLimiter) {
           const allowed = await this.mux.rateLimiter.acquire(chunkLen, signal, this.target)
           if (allowed) chunkLen = Math.min(chunkLen, allowed)
@@ -429,7 +460,9 @@ class MuxStreamImpl implements MuxStream {
         if (
           this.mux.transport.buffered &&
           this.mux.transport.drained &&
-          this.mux.transport.buffered() > TRANSPORT_HIGH_WATER
+          !splitVideo &&
+          this.mux.transport.buffered() > TRANSPORT_HIGH_WATER &&
+          !packet
         ) {
           await this.waitForDrain(signal)
           if (this._closed) {
@@ -441,11 +474,23 @@ class MuxStreamImpl implements MuxStream {
         }
 
         if (!offset && options?.start && !options.start()) return
+        if (!offset && packet) {
+          if (!this.mux.admitAudio()) {
+            this.audioGap = true
+            return
+          }
+          if (this.audioGap) {
+            data = new Uint8Array(data)
+            data[1] = data[1]! | AUDIO_DISCONTINUITY
+            this.audioGap = false
+          }
+        }
         const sendLen = Math.min(chunkLen, this._sendCredit)
         const slice = data.subarray(offset, offset + sendLen)
         this._sendCredit -= sendLen
         offset += sendLen
         await this.mux.transport.sendBytes(this.id, slice)
+        if (splitVideo) this.mux.videoSent()
       }
     }
 
@@ -795,6 +840,34 @@ export class StreamMux {
   /** 当前活跃逻辑流数量（含已打开及正在等待 `lane.ack` / 入站审批的流）。 */
   get activeCount(): number {
     return this.streams.size + this.pendingOpens.size + this.incomingPending.size
+  }
+
+  // Allow a few packets to pass each video fragment. On slower links
+  // exhaust that allowance, then drain below the video's watermark first.
+  private audioAllowance = 0
+
+  hasDesktopAudio(): boolean {
+    for (const { target } of this.streams.values()) {
+      if (
+        target.kind === 'plugin' &&
+        target.pluginId === REMOTE_DESKTOP_ID &&
+        target.channel === 'rd/audio'
+      )
+        return true
+    }
+    return false
+  }
+
+  videoSent(): void {
+    this.audioAllowance = 4
+  }
+
+  admitAudio(): boolean {
+    const queued = this.transport.buffered?.() ?? 0
+    if (queued <= VIDEO_WATER / 2) return true
+    if (!this.audioAllowance || queued > 20 * 1024) return false
+    this.audioAllowance--
+    return true
   }
 
   /** Whether every stream open or opening here belongs to `service`, and there is one. */

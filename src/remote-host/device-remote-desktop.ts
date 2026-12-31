@@ -1,3 +1,4 @@
+import { REMOTE_DESKTOP_AUDIO_CHANNEL as AUDIO } from '@shared/remote-desktop-audio'
 // Bridges a paired remote device's `remoteDesktop.*` RPC requests and `sh.kettu.remote-desktop`
 // Data Lane streams (`rd/control`, `rd/video`) to the host's `RemoteDesktopHostService` in main.
 
@@ -348,6 +349,19 @@ export function bridgeRemoteDesktopDataLane(
     video.started = undefined
     video.host.connect(stream, options)
   }
+  // Only a control/video pair acknowledged on this connection may add audio.
+  const active = new Set<IncomingLaneRequest>()
+  const paired = (request: IncomingLaneRequest) =>
+    [REMOTE_DESKTOP_CONTROL_CHANNEL, REMOTE_DESKTOP_VIDEO_CHANNEL].every((channel) =>
+      [...active].some(
+        (peer) =>
+          peer.laneId === request.laneId &&
+          peer.device.id === request.device.id &&
+          peer.meta?.viewerId === request.meta?.viewerId &&
+          peer.target.kind === 'plugin' &&
+          peer.target.channel === channel,
+      ),
+    )
   let expected: string | null = REMOTE_DESKTOP_CONTROL_CHANNEL
   dedicated?.signal.addEventListener('abort', () => leaving.abort(), { once: true })
   // Main says goodbye on rd/control and closes both streams at once, on ports with no order between
@@ -370,6 +384,14 @@ export function bridgeRemoteDesktopDataLane(
   }
   const handle = async (request: IncomingLaneRequest, channel: string): Promise<void> => {
     const stage = `Data lane: ${request.acceptVia ?? request.via} ${channel}`
+    const audio = channel === AUDIO
+    if (audio && (request.meta?.v !== 1 || !request.meta.viewerId || !paired(request))) {
+      request.reject({
+        code: 'forbidden',
+        message: 'Audio requires this viewer on this connection',
+      })
+      return
+    }
     if (dedicated) {
       if (
         request.acceptVia !== 'rd-relay' ||
@@ -386,13 +408,14 @@ export function bridgeRemoteDesktopDataLane(
         return
       }
       // Reserve before crossing the process boundary, including while waiting for lane.ack.
-      expected = null
+      if (!audio) expected = null
     } else if (isBlockedRemoteDesktopLane(request)) {
       log('info', `${stage} blocked by relay policy`)
       request.reject(officialRelayRestricted())
       return
     }
-    const key = request.meta?.media === true && mediaConnection?.() ? keyOf(request) : undefined
+    const key =
+      !audio && request.meta?.media === true && mediaConnection?.() ? keyOf(request) : undefined
     // An opt-in cannot override the paired device kind or the route policy.
     const meta =
       !key && request.meta?.media === true ? { ...request.meta, media: false } : request.meta
@@ -412,7 +435,7 @@ export function bridgeRemoteDesktopDataLane(
     if (!port) {
       log('info', `${stage} unavailable`)
       request.reject(unavailable())
-      refused()
+      if (!audio) refused()
       return
     }
 
@@ -422,6 +445,7 @@ export function bridgeRemoteDesktopDataLane(
       let media: MediaHost | undefined
       let ended = false
       const closeMedia = (): void => {
+        active.delete(request)
         ended = true
         pictures?.close()
         if (!media) return
@@ -440,7 +464,26 @@ export function bridgeRemoteDesktopDataLane(
               },
             )
           : undefined
+      let audioCapable = false
+      let audioPending = 0
+      let audioGap = false
       const write = (to: NonNullable<typeof stream>, data: Uint8Array): void => {
+        if (audio) {
+          if (audioPending >= 5) {
+            audioGap = true
+            return
+          }
+          if (audioGap && data.length > 1) data[1] = data[1]! | 1
+          audioGap = false
+          audioPending++
+          void to
+            .write(data)
+            .catch(() => port.close())
+            .finally(() => {
+              audioPending--
+            })
+          return
+        }
         if (!pictures) {
           void to
             .write(data)
@@ -450,13 +493,13 @@ export function bridgeRemoteDesktopDataLane(
         }
         pictures.push(data, (part, start) =>
           to
-            .write(part, { signal: dedicated ? leaving.signal : undefined, start })
+            .write(part, { signal: dedicated ? leaving.signal : undefined, start, audioCapable })
             .then(reportBackpressure),
         )
       }
       const endHere = (error?: PortError): void => {
         closeMedia()
-        if (dedicated) leave()
+        if (dedicated && !audio) leave()
         else void stream?.cancel(error).catch(() => {})
       }
       const pendingFromMain: Uint8Array[] = []
@@ -515,7 +558,7 @@ export function bridgeRemoteDesktopDataLane(
         if (settled) return
         settled = true
         dedicated?.signal.removeEventListener('abort', aborted)
-        if (!stream && !dedicated?.signal.aborted) refused()
+        if (!audio && !stream && !dedicated?.signal.aborted) refused()
         resolve()
       }
       dedicated?.signal.addEventListener('abort', aborted, { once: true })
@@ -536,9 +579,14 @@ export function bridgeRemoteDesktopDataLane(
           stream = request.accept({
             initWindow: channel === REMOTE_DESKTOP_VIDEO_CHANNEL ? 1_048_576 : 262_144,
           })
-          if (dedicated) {
+          audioCapable = msg.audioCapable === true
+          if (!audio) active.add(request)
+          if (dedicated && !audio) {
             if (channel === REMOTE_DESKTOP_CONTROL_CHANNEL) expected = REMOTE_DESKTOP_VIDEO_CHANNEL
-            else dedicated.active()
+            else {
+              expected = AUDIO
+              dedicated.active()
+            }
           }
           done()
           for (const chunk of pendingFromMain.splice(0)) write(stream, chunk)
@@ -548,16 +596,18 @@ export function bridgeRemoteDesktopDataLane(
             port.send({ type: 'lane.data', data: chunk })
           })
           stream.onEnd(() => {
+            if (audio) return void stream?.cancel().catch(() => {})
             // The peer only closed its sending half. Main can still have replies in transit.
+            active.delete(request)
             if (media) closeMedia()
             port.send({ type: 'lane.end' })
-            dedicated?.release('device')
+            if (!audio) dedicated?.release('device')
           })
           stream.onClose((error) => {
             closeMedia()
             port.send({ type: 'lane.close', ...(error ? { error } : {}) })
             port.close()
-            dedicated?.release('device')
+            if (!audio) dedicated?.release('device')
           })
           return
         }
@@ -624,11 +674,14 @@ export function bridgeRemoteDesktopDataLane(
     handle(req, REMOTE_DESKTOP_VIDEO_CHANNEL),
   )
 
+  const offAudio = router.registerPlugin(REMOTE_DESKTOP_ID, AUDIO, (req) => handle(req, AUDIO))
   const offMedia =
     dedicated && !dedicated.media?.register
       ? undefined
       : router.registerPlugin(REMOTE_DESKTOP_ID, MEDIA_CHANNEL, acceptMedia)
   return () => {
+    offAudio()
+    active.clear()
     offMedia?.()
     for (const { host } of videos.values()) host.close()
     videos.clear()

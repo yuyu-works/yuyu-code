@@ -1,3 +1,4 @@
+import { ViewerAudioLane, audioTarget, audioMeta } from '@shared/remote/rd-audio-lane'
 // `window.kettu` for the web client: the agent and terminal hosts over the encrypted channel, the
 // host's settings and host-level actions as its owner's calls to the host, and in place of main
 // what a browser can do itself. What needs the desktop app's own window is never offered: the
@@ -1709,9 +1710,11 @@ function openWebRemoteDesktopBinaryViewer(
     for (const listener of [...listeners]) listener(message)
   }
 
+  const audio = new ViewerAudioLane(emit)
   const cleanup = (): void => {
     if (closed) return
     closed = true
+    audio.route()
     aborting.abort(new Error('Viewer closed'))
     queuedInbound.length = 0
     moves.clear()
@@ -1818,6 +1821,14 @@ function openWebRemoteDesktopBinaryViewer(
       return
     }
 
+    let audioSupported = false
+    const audioRoute = () =>
+      audio.route(
+        audioSupported && videoStream
+          ? async (signal) =>
+              (await dataLane.openStream(audioTarget, { meta: audioMeta(viewerId), signal })).stream
+          : undefined,
+      )
     controlStream = openedControl.stream
     activeRoute = openedControl.routeKind
 
@@ -1829,6 +1840,14 @@ function openWebRemoteDesktopBinaryViewer(
       for (const raw of decoded.messages) {
         if (!raw || typeof raw !== 'object') continue
         const msg = raw as RemoteDesktopHostToViewerControl
+        if (msg.type === 'session.ready') {
+          const supported =
+            Array.isArray(msg.capabilities) && msg.capabilities.includes('audio.listen')
+          if (audioSupported !== supported) {
+            audioSupported = supported
+            audioRoute()
+          }
+        }
         if (msg.type === 'session.closed') receivedServerClose = true
         emit({ type: 'control', message: msg })
         // The host has not noticed yet that this window's last viewer lost its line. A newer one
@@ -1896,11 +1915,15 @@ function openWebRemoteDesktopBinaryViewer(
       }
     })
     videoStream.onClose(streamClosed)
+    audioRoute()
 
     emit({ type: 'phase', phase: 'live', routeKind: activeRoute, viewerId })
   })()
 
   return {
+    listen(on, requestId) {
+      if (!closed) audio.listen(on, requestId)
+    },
     send(message) {
       writeControl(message)
     },

@@ -1,3 +1,4 @@
+import { ViewerAudioLane } from '@shared/remote/rd-audio-lane'
 // A Remote Desktop window's session with a host, over whichever way there works. It shows the
 // picture of the first way through, moves it to a better one while it runs, and tells the window
 // when the picture ended. The window keeps one viewer throughout, whatever the host has.
@@ -97,6 +98,7 @@ interface Carrier {
   viewer: HostViewer
   display?: ActiveDisplay
   hasPicture?: boolean
+  canListen?: boolean
   canSetRate?: boolean
   sharesClipboard?: boolean
   testingMedia?: boolean
@@ -179,6 +181,8 @@ export class ViewerSession {
   private readonly beganAt = performance.now()
   /** Whose picture the window shows. */
   private shown: Carrier | null = null
+  private readonly audio = new ViewerAudioLane((message) => this.options.send(message))
+  private announced: Carrier | null = null
   /** Who takes the input: the one shown, but for a moment while the picture moves. */
   private hands: Carrier | null = null
   /** The one a move is trying out. */
@@ -247,6 +251,10 @@ export class ViewerSession {
 
   get showing(): boolean {
     return this.live && !this.over && !this.paused
+  }
+
+  listen(on: boolean, requestId?: number): void {
+    if (!this.over) this.audio.listen(on, requestId)
   }
 
   online(): void {
@@ -524,6 +532,8 @@ export class ViewerSession {
   }
 
   private announce(carrier: Carrier): void {
+    this.announced = carrier
+    this.audio.route(carrier.canListen ? (signal) => carrier.viewer.openAudio(signal) : undefined)
     const { attempt, viewer } = carrier
     this.liveAt = performance.now()
     this.options.send({
@@ -654,6 +664,11 @@ export class ViewerSession {
     carrier: Carrier,
     message: Extract<RemoteDesktopHostToViewerControl, { type: 'session.ready' }>,
   ): void {
+    const canListen =
+      Array.isArray(message.capabilities) && message.capabilities.includes('audio.listen')
+    if (canListen !== carrier.canListen && carrier === this.announced)
+      this.audio.route(canListen ? (signal) => carrier.viewer.openAudio(signal) : undefined)
+    carrier.canListen = canListen
     const couldSetRate = carrier.canSetRate
     carrier.canSetRate =
       message.codec === 'h264' &&
@@ -997,6 +1012,7 @@ export class ViewerSession {
   }
 
   private stop(): void {
+    this.audio.route()
     this.ending.abort(new Error('Viewer closed'))
     for (const carrier of new Set([this.next, this.shown, this.hands])) carrier?.viewer.close()
   }

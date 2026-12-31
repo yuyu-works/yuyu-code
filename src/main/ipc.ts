@@ -231,6 +231,7 @@ import {
   validateSettingsPatch,
 } from './settings-schema'
 import { registerPageClipboardIpc } from './remote-desktop/clipboard'
+import { SCREEN_CHANNELS } from './remote-desktop/screen-channels'
 import { registerScreenWindowIpc, type ScreenWindows } from './remote-desktop/screen-windows'
 import { launchSystemKeys, SystemKeyCapture } from './remote-desktop/system-keys'
 import { createLocalOwnerGuard, registerDeviceKeyIpc } from './device-key-approval'
@@ -496,27 +497,6 @@ const PANEL_CHANNELS = new Set<string>([
   'tray:save-widgets',
   'tray:limits-due',
   'tray:host-agents',
-])
-
-// A standalone viewer only needs appearance, language, connection and window controls.
-const SCREEN_CHANNELS = new Set<string>([
-  'settings:get',
-  'themes:get',
-  'themes:read-css',
-  'themes:read-components',
-  'remote-desktop:open-viewer',
-  'remote-desktop:read-clipboard',
-  'remote-desktop:write-clipboard',
-  'remote-desktop:system-keys',
-  'remote-desktop:open-accessibility',
-  'screen-window:target',
-  'screen-window:needs-consent',
-  'screen-window:taken',
-  'screen-window:failed',
-  'screen-window:last-frame',
-  'screen-window:give-back',
-  'screen-window:hand-back-marked',
-  'screen-window:close-own',
 ])
 
 /** The panel is told by its window, since a page can change its URL with history.pushState. */

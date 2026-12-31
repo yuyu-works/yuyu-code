@@ -113,6 +113,7 @@ class Stream {
     for (const chunk of this.early.splice(0)) listener(chunk)
   }
 
+  onEnd(): void {}
   onClose(listener: (error?: PortError) => void): void {
     this.closing.push(listener)
   }
@@ -167,6 +168,8 @@ export class Host {
   samples: number[] = []
   rate = false
   privacy = false
+  sound = false
+  listeners: { id: string; stream: Stream }[] = []
   /** Newer hosts give a viewer the control of the one it names, by the owner's leave. */
   handsOver = false
   /** What it answers every viewer with. */
@@ -178,6 +181,12 @@ export class Host {
     meta: { viewerId: string; mode: RemoteDesktopMode; replaces?: string; displayIndex?: number },
   ): void {
     const id = meta.viewerId
+    if (channel === 'rd/audio') {
+      expect(this.viewers.get(id)?.video).toBeTruthy()
+      expect(meta).toMatchObject({ viewerId: id, v: 1 })
+      this.listeners.push({ id, stream })
+      return
+    }
     if (channel !== REMOTE_DESKTOP_CONTROL_CHANNEL) {
       const viewer = this.viewers.get(id)!
       viewer.video = stream
@@ -246,6 +255,7 @@ export class Host {
   /** Said at the start, and again whenever the picture is made another way. */
   ready(viewer: Viewer, codec: RemoteDesktopCodec = 'h264'): void {
     const capabilities: string[] = []
+    if (this.sound) capabilities.push('audio.listen')
     if (this.rate) capabilities.push('video.rate')
     if (this.privacy) capabilities.push(REMOTE_DESKTOP_PRIVACY_CAPABILITY)
     this.say(viewer, {

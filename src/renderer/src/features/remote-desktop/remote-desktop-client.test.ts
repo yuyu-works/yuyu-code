@@ -1,3 +1,5 @@
+import { PlaybackQueue } from './audio-buffer'
+import { ViewerSound } from './viewer-sound'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ReactElement, ReactNode } from 'react'
 import type { StateCreator } from 'zustand/vanilla'
@@ -965,6 +967,69 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     resetRemoteDesktopSessionsForTest()
     vi.unstubAllGlobals()
     vi.useRealTimers()
+  })
+
+  it('pauses just the picture on a hidden connection, move and listening retry', () => {
+    const fake = createFakeBinaryHandle()
+    const listen = vi.fn()
+    fake.handle.listen = listen
+    resetRemoteDesktopSessionsForTest({
+      openBinaryViewer: () => fake.handle,
+      request: vi.fn().mockResolvedValue(makeStatus()),
+      subscribe: () => () => {},
+      supportsWebCodecs: () => true,
+      now: () => fakeNow,
+      monotonicMs: () => fakeNow,
+    })
+    vi.stubGlobal('localStorage', { getItem: () => '1' })
+    const player = { close: vi.fn(), push: vi.fn() }
+    const audio = new ViewerSound('hidden', () => player)
+    attachRemoteDesktopViewer('hidden', 'Studio', { ...noopCanvasSink, audio })
+    setRemoteDesktopDocumentHidden('hidden', true)
+    fake.emit({ type: 'phase', phase: 'live', routeKind: 'p2p' })
+    audio.available(true)
+    expect(fake.sent).toContainEqual({ type: 'video.pause', paused: true })
+    expect(listen).toHaveBeenCalledExactlyOnceWith(true, expect.any(Number))
+    fake.sent.length = 0
+    fake.emit({ type: 'phase', phase: 'live', routeKind: 'direct' })
+    expect(fake.sent).toContainEqual({ type: 'video.pause', paused: true })
+    setRemoteDesktopDocumentHidden('hidden', false)
+    setRemoteDesktopDocumentHidden('hidden', true)
+    expect(player.close).not.toHaveBeenCalled()
+    fake.emit({ type: 'audio-error', code: 'audio_failed' })
+    vi.advanceTimersByTime(1000)
+    expect(listen.mock.calls.map(([on]) => on)).toEqual([true, false, true])
+    expect(audio.snapshot().on).toBe(true)
+    detachRemoteDesktopViewer('hidden')
+    expect(player.close).toHaveBeenCalledTimes(2)
+    expect(listen).toHaveBeenLastCalledWith(false)
+  })
+
+  it('keeps sound out of preconnected and thumbnail viewers, including a replaced sink', () => {
+    const fake = createFakeBinaryHandle()
+    resetRemoteDesktopSessionsForTest({
+      openBinaryViewer: () => fake.handle,
+      request: vi.fn().mockResolvedValue(makeStatus()),
+      subscribe: () => () => {},
+      supportsWebCodecs: () => true,
+      now: () => fakeNow,
+      monotonicMs: () => fakeNow,
+    })
+    const audio = { attach: vi.fn(), receive: vi.fn() }
+    const full = { ...noopCanvasSink, audio }
+    const failure = { type: 'audio-error', code: 'audio_denied' } as const
+    attachRemoteDesktopViewer('host-a', 'Studio PC', noopCanvasSink)
+    fake.emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct' })
+    fake.emit(failure)
+    expect(audio.receive).not.toHaveBeenCalled()
+    attachRemoteDesktopViewer('host-a', 'Studio PC', full)
+    expect(audio.attach).toHaveBeenLastCalledWith(fake.handle)
+    fake.emit(failure)
+    expect(audio.receive).toHaveBeenCalledWith(failure)
+    attachRemoteDesktopViewer('host-a', 'Studio PC', noopCanvasSink)
+    expect(audio.attach).toHaveBeenLastCalledWith(null)
+    fake.emit(failure)
+    expect(audio.receive).toHaveBeenCalledTimes(1)
   })
 
   it('suspends with video.pause on detach, keeps thumbnail, and resumes without reconnecting', async () => {
@@ -5491,6 +5556,7 @@ describe('last-frame memory lifecycle, hub connect, and card-to-window handover'
       failed?: (failure: ScreenWindowFailure) => void
       frame?: (frame: ScreenWindowLastFrame) => void
     } = {}
+    const soundReleased = vi.fn()
     const open = vi.fn<(target: ScreenHandover) => void>()
     const close = vi.fn<(hostId: string, requestId?: string) => void>()
     const api = {
@@ -5508,6 +5574,7 @@ describe('last-frame memory lifecycle, hub connect, and card-to-window handover'
         return () => {}
       },
       focus: vi.fn(),
+      soundReleased,
       open,
       close,
     }
@@ -5535,6 +5602,7 @@ describe('last-frame memory lifecycle, hub connect, and card-to-window handover'
       params,
       request,
       hooks,
+      soundReleased,
       open,
       close,
       lanes,
@@ -5894,6 +5962,28 @@ describe('last-frame memory lifecycle, hub connect, and card-to-window handover'
       w.lanes[0]!.emit({ type: 'phase', phase: 'live', routeKind: 'p2p', viewerId: 'current' })
       w.screens.moveScreenOut(id)
       expect(w.open.mock.calls[0]![0]).toMatchObject({ mode: 'control', replaces: 'current' })
+    } finally {
+      w.restore()
+    }
+  })
+
+  it('acknowledges a taken window only after the outgoing audio handle is detached', async () => {
+    const w = await windowHandover()
+    const hostId = 'host-sound'
+    const audio = { attach: vi.fn(), receive: vi.fn() }
+    try {
+      attachRemoteDesktopViewer(hostId, 'Studio', { ...noopCanvasSink, audio })
+      w.live()
+      w.screens.moveScreenOut(hostId)
+      const handoff = w.open.mock.calls[0]![0]
+      w.hooks.changed!([{ ...handoff, taken: false }])
+      expect(w.soundReleased).not.toHaveBeenCalled()
+      w.soundReleased.mockImplementation(() => {
+        expect(audio.attach).toHaveBeenLastCalledWith(null)
+        expect(w.lanes[0]!.isClosed()).toBe(true)
+      })
+      w.hooks.changed!([{ ...handoff, taken: true }])
+      expect(w.soundReleased).toHaveBeenCalledExactlyOnceWith(hostId, handoff.requestId)
     } finally {
       w.restore()
     }
@@ -6636,4 +6726,276 @@ describe('last-frame memory lifecycle, hub connect, and card-to-window handover'
       }
     },
   )
+})
+
+function block(level: number) {
+  return [new Float32Array(960).fill(level), new Float32Array(960).fill(-level)] as const
+}
+function pull(q: PlaybackQueue, frames = 960) {
+  const out = [new Float32Array(frames), new Float32Array(frames)]
+  q.render(out)
+  return out[0]![0]
+}
+
+describe('remote audio playout', () => {
+  it('plays and trims on the worklet clock while page timers stay frozen', async () => {
+    vi.useFakeTimers()
+    class Processor {
+      port = { onmessage: (_message: { data: { channels: ReturnType<typeof block> } }) => {} }
+    }
+    type Output = Processor & { process(inputs: never[], outputs: Float32Array[][]): boolean }
+    let output!: Output
+    vi.stubGlobal('AudioWorkletProcessor', Processor)
+    vi.stubGlobal('registerProcessor', (_name: string, Make: new () => Output) => {
+      output = new Make()
+    })
+    try {
+      await import('./audio-worklet')
+      const start = performance.now()
+      const push = (n: number) => output.port.onmessage({ data: { channels: block(n) } })
+      const pullBlock = () => {
+        const left = new Float32Array(960)
+        expect(output.process([], [[left, new Float32Array(960)]])).toBe(true)
+        return left[0]
+      }
+      push(1)
+      push(2)
+      expect(pullBlock()).toBe(0)
+      for (let n = 3; n <= 503; n++) {
+        push(n)
+        expect(pullBlock()).toBe(n - 2)
+      }
+      for (let n = 504; n <= 533; n++) push(n)
+      expect(pullBlock()).toBe(524)
+      expect(performance.now()).toBe(start)
+    } finally {
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    }
+  })
+
+  it('starts at 60 ms, re-buffers after underrun and restarts after silence', () => {
+    const q = new PlaybackQueue()
+    q.push(block(1))
+    q.push(block(2))
+    expect(pull(q)).toBe(0)
+    q.push(block(3))
+    expect(pull(q)).toBe(1)
+    expect(pull(q)).toBe(2)
+    expect(pull(q)).toBe(3)
+    expect(pull(q)).toBe(0)
+    for (let i = 0; i < 3; i++) q.push(block(4))
+    expect(pull(q)).toBe(0)
+    q.push(block(5))
+    expect(pull(q)).toBe(4)
+    q.push(block(6), true)
+    expect(pull(q)).toBe(0)
+    q.push(block(7))
+    q.push(block(8))
+    expect(pull(q)).toBe(6)
+  })
+  it('drops quiet whole blocks first, then the oldest complete block at the cap', () => {
+    for (const quiet of [0, 1, 9, -1]) {
+      const q = new PlaybackQueue()
+      const levels = Array.from({ length: 11 }, (_, i) => (i === quiet ? 0 : (11 - i) / 16))
+      for (const value of levels) q.push(block(value))
+      expect(q.frames).toBe(9600)
+      expect(Array.from({ length: 10 }, () => pull(q))).toEqual(
+        levels.filter((_, i) => i !== Math.max(quiet, 0)),
+      )
+    }
+    const q = new PlaybackQueue()
+    for (let i = 0; i < 10; i++) q.push(block(i === 0 ? 0 : i))
+    pull(q, 128)
+    q.push(block(10))
+    expect(pull(q, 832)).toBe(0)
+    expect(pull(q)).toBe(2)
+  })
+  it('trims the quietest frame at 200 ms and preserves sample order across worklet quanta', () => {
+    const q = new PlaybackQueue()
+    for (let i = 1; i <= 11; i++) q.push(block(i === 5 ? 0 : i))
+    expect(q.frames).toBeLessThanOrEqual(9600)
+    expect(pull(q, 128)).toBe(1)
+    expect(pull(q, 832)).toBe(1)
+    expect(pull(q)).toBe(2)
+    expect(pull(q)).toBe(3)
+    expect(pull(q)).toBe(4)
+    expect(pull(q)).toBe(6)
+  })
+})
+
+function session() {
+  const listen = vi.fn()
+  const handle: RemoteDesktopBinaryViewerHandle = {
+    listen,
+    send: vi.fn(),
+    close: vi.fn(),
+    onMessage: vi.fn(),
+  }
+  return { handle, listen }
+}
+
+describe('full viewer sound', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+  function setup() {
+    vi.useFakeTimers()
+    const storage = new Map<string, string>()
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => storage.get(key),
+      setItem: (key: string, value: string) => storage.set(key, value),
+    })
+    const player = { close: vi.fn(), push: vi.fn() }
+    const make = (id: string) => new ViewerSound(id, () => player)
+    const viewer = make('one')
+    const line = session()
+    viewer.attach(line.handle)
+    viewer.available(true)
+    return { line, player, viewer, make }
+  }
+  it('is opt-in per computer and releases the output when the full viewer goes away', () => {
+    const { line, player, viewer, make } = setup()
+    expect(line.listen).not.toHaveBeenCalled()
+    viewer.toggle()
+    expect(line.listen).toHaveBeenLastCalledWith(true, expect.any(Number))
+    viewer.attach(null)
+    expect(line.listen).toHaveBeenLastCalledWith(false)
+    expect(player.close).toHaveBeenCalled()
+    const next = session()
+    const other = make('two')
+    other.attach(next.handle)
+    other.available(true)
+    expect(next.listen).not.toHaveBeenCalled()
+    const same = make('one')
+    same.attach(next.handle)
+    same.available(true)
+    expect(next.listen).toHaveBeenCalledWith(true, expect.any(Number))
+    same.toggle()
+    expect(next.listen).toHaveBeenLastCalledWith(false)
+  })
+  it.each(['audio_failed', 'audio_denied', 'audio_unsupported'] as const)(
+    'handles %s without closing the viewer',
+    (code) => {
+      const { viewer, line } = setup()
+      viewer.toggle()
+      viewer.receive({ type: 'audio-error', code })
+      vi.advanceTimersByTime(999)
+      expect(line.listen.mock.calls.filter(([on]) => on)).toHaveLength(1)
+      vi.advanceTimersByTime(1)
+      if (code === 'audio_failed') {
+        expect(line.listen).toHaveBeenLastCalledWith(true, expect.any(Number))
+        viewer.receive({ type: 'audio-error', code })
+      }
+      vi.advanceTimersByTime(2000)
+      expect(line.listen.mock.calls.filter(([on]) => on)).toHaveLength(
+        code === 'audio_failed' ? 2 : 1,
+      )
+      expect(viewer.snapshot()).toMatchObject({ on: false, error: code })
+      expect(line.handle.close).not.toHaveBeenCalled()
+    },
+  )
+  it('uses one desktop choice across isolated window origins, including a late stop', async () => {
+    const choices = new Map<string, boolean>()
+    const preference = async (id: string, value: boolean | null) => {
+      if (value !== null) choices.set(id, value)
+      return choices.get(id) === true
+    }
+    function open(stale: string, gate?: Promise<void>) {
+      const setItem = vi.fn()
+      vi.stubGlobal('localStorage', { getItem: () => stale, setItem })
+      const line = session()
+      const player = { close: vi.fn(), push: vi.fn() }
+      const sound = new ViewerSound(
+        'studio',
+        () => player,
+        false,
+        async (id, value) => {
+          if (value === null && gate) await gate
+          return preference(id, value)
+        },
+      )
+      sound.attach(line.handle)
+      sound.available(true)
+      return { sound, line, player, setItem }
+    }
+    const main = open('1')
+    await vi.waitFor(() => expect(main.sound.snapshot().pending).toBeFalsy())
+    expect(main.line.listen).not.toHaveBeenCalled()
+    main.sound.toggle()
+    const gate = Promise.withResolvers<void>()
+    const own = open('0', gate.promise)
+    expect(own.line.listen).not.toHaveBeenCalled()
+    main.sound.toggle()
+    main.sound.attach(null)
+    gate.resolve()
+    await vi.waitFor(() => expect(own.sound.snapshot().pending).toBeFalsy())
+    expect(own.line.listen).not.toHaveBeenCalled()
+    own.sound.toggle()
+    own.sound.attach(null)
+    const back = open('0')
+    await vi.waitFor(() =>
+      expect(back.line.listen).toHaveBeenCalledExactlyOnceWith(true, expect.any(Number)),
+    )
+    back.sound.toggle()
+    back.sound.attach(null)
+    const reopened = open('1')
+    await vi.waitFor(() => expect(reopened.sound.snapshot().pending).toBeFalsy())
+    expect(reopened.line.listen).not.toHaveBeenCalled()
+    for (const w of [main, own, back, reopened]) expect(w.setItem).not.toHaveBeenCalled()
+  })
+
+  it('ignores queued packets, errors and completion from before a rapid toggle', () => {
+    const { viewer, line, player } = setup()
+    viewer.toggle()
+    const old = line.listen.mock.calls[0]![1]
+    viewer.toggle()
+    viewer.toggle()
+    const current = line.listen.mock.calls[2]![1]
+    expect(current).toEqual(expect.any(Number))
+    expect(current).not.toBe(old)
+    const packet = { seq: 0, timestampUs: 1, flags: 1, payload: new Uint8Array([42]) }
+    viewer.receive({ type: 'audio', requestId: old, packet })
+    viewer.receive({ type: 'audio-error', requestId: old, code: 'audio_failed' })
+    viewer.receive({ type: 'audio-ended', requestId: old })
+    vi.advanceTimersByTime(1500)
+    expect(player.push).not.toHaveBeenCalled()
+    expect(player.close).toHaveBeenCalledTimes(1)
+    expect(line.listen).toHaveBeenCalledTimes(3)
+    viewer.receive({ type: 'audio', requestId: current, packet })
+    expect(player.push).toHaveBeenCalledWith(packet)
+    expect(viewer.snapshot()).toEqual({ on: true })
+  })
+
+  it('turns off after a clean end, keeping the preference for the next visit only', () => {
+    const { viewer, player, line, make } = setup()
+    viewer.toggle()
+    viewer.receive({ type: 'audio-ended' })
+    viewer.available(false)
+    viewer.available(true)
+    vi.advanceTimersByTime(2500)
+    expect(viewer.snapshot()).toEqual({ on: false })
+    expect(player.close).toHaveBeenCalledTimes(1)
+    expect(line.listen.mock.calls).toEqual([[true, expect.any(Number)], [false]])
+    const next = make('one')
+    next.attach(line.handle)
+    next.available(true)
+    expect(next.snapshot().on).toBe(true)
+    next.attach(null)
+    viewer.toggle()
+    expect(viewer.snapshot().on).toBe(true)
+  })
+
+  it('cancels the pending retry and resumes on a new connection', () => {
+    const { viewer, line } = setup()
+    viewer.toggle()
+    viewer.receive({ type: 'audio-error', code: 'audio_failed' })
+    viewer.attach(null)
+    const newer = session()
+    viewer.attach(newer.handle)
+    vi.advanceTimersByTime(2000)
+    expect(line.listen.mock.calls.filter(([on]) => on)).toHaveLength(1)
+    expect(newer.listen.mock.calls).toEqual([[true, expect.any(Number)]])
+  })
 })

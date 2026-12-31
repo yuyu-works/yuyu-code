@@ -331,6 +331,68 @@ it('keeps the shortcut permission, quality and displays reachable from More with
 const uncovered = { state: 'off', pending: null, removable: false } as const
 const covered = { state: 'on', pending: null, removable: true } as const
 
+it('offers the speaker only on a capable lane and lets a read-only viewer stop from More', async () => {
+  const listen = vi.fn()
+  const close = vi.fn(async () => {})
+  const resume = vi.fn(async () => {})
+  const name = 'Listen to the remote computer'
+  vi.stubGlobal(
+    'AudioDecoder',
+    class {
+      static async isConfigSupported() {
+        return { supported: true }
+      }
+    },
+  )
+  vi.stubGlobal('Worker', class {})
+  vi.stubGlobal('AudioWorkletNode', class {})
+  vi.stubGlobal(
+    'AudioContext',
+    class {
+      resume = resume
+      close = close
+      audioWorklet = { addModule: () => new Promise<void>(() => {}) }
+    },
+  )
+  vi.stubGlobal('localStorage', { getItem: () => null, setItem: vi.fn() })
+  try {
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+    const visibility = vi.spyOn(sessions, 'setRemoteDesktopDocumentHidden')
+    mount({ mode: 'view', ownLane: true, capabilities: [] })
+    expect(visibility).toHaveBeenCalledWith('studio', true)
+    await settle()
+    expect(screen.queryByRole('button', { name })).toBeNull()
+    patch({ ownLane: false, capabilities: ['audio.listen'] })
+    await settle()
+    expect(screen.queryByRole('button', { name })).toBeNull()
+    patch({ ownLane: true })
+    await settle()
+    const speaker = button(name)
+    const sink = vi.mocked(sessions.attachRemoteDesktopViewer).mock.lastCall![2]
+    act(() =>
+      sink.audio!.attach({ listen, close: vi.fn(), send: vi.fn(), onMessage: () => () => {} }),
+    )
+    expect(listen).not.toHaveBeenCalled()
+    fireEvent.click(speaker)
+    hidden.mockReturnValue(false)
+    fireEvent(document, new Event('visibilitychange'))
+    hidden.mockReturnValue(true)
+    fireEvent(document, new Event('visibilitychange'))
+    expect(visibility).toHaveBeenLastCalledWith('studio', true)
+    expect(close).not.toHaveBeenCalled()
+    expect(resume).toHaveBeenCalledTimes(1)
+    expect(listen).toHaveBeenCalledExactlyOnceWith(true, expect.any(Number))
+    expect(button('Stop listening').getAttribute('aria-pressed')).toBe('true')
+    const menu = within(await narrow())
+    fireEvent.click(menu.getByRole('menuitemcheckbox', { name: 'Stop listening' }))
+    expect(listen.mock.calls).toEqual([[true, expect.any(Number)], [false]])
+    expect(close).toHaveBeenCalledTimes(1)
+    await settle()
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
 it('adds no privacy control, fold step or warning when the feature is off', async () => {
   mount({ privacy: { ...uncovered, state: 'failed' } })
   const menu = await narrow()

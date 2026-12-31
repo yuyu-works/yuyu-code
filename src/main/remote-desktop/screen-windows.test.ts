@@ -11,6 +11,8 @@ const fake = vi.hoisted(() => ({
   create: vi.fn(),
   send: vi.fn(),
   open: vi.fn(),
+  invoke: vi.fn(),
+  main: vi.fn(() => [] as unknown[]),
 }))
 
 vi.mock('electron', () => ({
@@ -22,10 +24,18 @@ vi.mock('../events', () => ({
   limitBroadcasts: vi.fn(),
   sendEvent: fake.event,
 }))
-vi.mock('../window', () => ({ createScreenWindow: fake.create, currentWindow: () => null }))
+vi.mock('../window', () => ({
+  createScreenWindow: fake.create,
+  currentWindow: () => null,
+  appWindows: fake.main,
+}))
 vi.mock('../log', () => ({ createLogger: () => ({ error: vi.fn() }) }))
 vi.mock('../renderer', () => ({ loadRenderer: async () => {} }))
-vi.mock('../../preload/ipc', () => ({ send: fake.send, subscribe: () => vi.fn() }))
+vi.mock('../../preload/ipc', () => ({
+  send: fake.send,
+  invoke: fake.invoke,
+  subscribe: () => vi.fn(),
+}))
 vi.mock('../../preload/rd-viewer', () => ({
   openRemoteDesktopBinaryViewer: fake.open,
   ownClipboard: {},
@@ -173,4 +183,78 @@ it('delivers a hand-back only to the matching window and waits for that sender',
     id: 'intent',
     cancel: true,
   })
+})
+
+it('hands over the last local choice only after release, and waits for the actual close on return', async () => {
+  const main = new EventEmitter()
+  const contents = Object.assign(new EventEmitter(), { setWindowOpenHandler: vi.fn() })
+  const own = Object.assign(new EventEmitter(), {
+    webContents: contents,
+    close: vi.fn(),
+    isDestroyed: () => false,
+  })
+  fake.main.mockReturnValue([{ webContents: main }])
+  fake.create.mockReturnValueOnce(own)
+  let desktopSound: Record<string, boolean> = {}
+  const windows = new ScreenWindows({
+    systemLocale: 'en',
+    appState: {
+      get: () => ({ desktopSound }),
+      update: (patch) => {
+        desktopSound = patch.desktopSound!
+      },
+    },
+  })
+  const handlers = new Map<string, (event: IpcMainEvent, ...args: unknown[]) => void>()
+  const invoke = vi.fn()
+  registerScreenWindowIpc(invoke, (name, handler) => handlers.set(name, handler), windows)
+  const call = invoke.mock.calls.find(([name]) => name === 'screen-window:sound')![2]
+  const sound = (id: string, value: boolean | null = null) =>
+    call({ event: { sender: main } }, id, value) as Promise<boolean | null>
+  const send = (sender: EventEmitter, name: string, ...args: unknown[]) =>
+    handlers.get(name)!({ sender } as unknown as IpcMainEvent, ...args)
+  fake.send.mockImplementation((name, ...args) => send(contents, name, ...args))
+  fake.invoke.mockImplementation((name, ...args) => {
+    expect(name).toBe('screen-window:sound')
+    return call({ event: { sender: contents } }, ...args)
+  })
+  const local = api.remoteDesktop.soundPreference!
+  const target = {
+    hostId: 'studio',
+    hostName: 'Studio',
+    mode: 'view',
+    quality: 'auto',
+    routeKind: 'direct',
+    requestId: 'one',
+  } as const
+  expect(await sound('studio')).toBe(false)
+  expect(await sound('studio', true)).toBe(true)
+  expect(await sound('office')).toBe(false)
+  windows.open(target)
+  const started = vi.fn()
+  const take = local('studio', null).then(started)
+  expect(await local('office', true)).toBeNull()
+  expect(await local('studio', true)).toBeNull()
+  expect(await sound('studio', false)).toBe(false)
+  api.screen.taken()
+  send(main, 'screen-window:sound-released', 'studio', 'old')
+  await Promise.resolve()
+  expect(started).not.toHaveBeenCalled()
+  send(main, 'screen-window:sound-released', 'studio', 'one')
+  await take
+  expect(started).toHaveBeenCalledWith(false)
+  expect(await sound('studio', true)).toBeNull()
+  expect(await local('studio', true)).toBe(true)
+  const resumed = vi.fn()
+  const back = sound('studio').then(resumed)
+  windows.close('studio', 'one')
+  await Promise.resolve()
+  expect(resumed).not.toHaveBeenCalled()
+  expect(await local('studio', false)).toBe(false)
+  own.emit('closed')
+  await back
+  expect(resumed).toHaveBeenCalledWith(false)
+  expect(await local('studio', true)).toBeNull()
+  expect(await sound('studio')).toBe(false)
+  fake.main.mockReturnValue([])
 })

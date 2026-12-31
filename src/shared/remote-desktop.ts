@@ -119,6 +119,8 @@ export const REMOTE_DESKTOP_CAPABILITIES = [
   'input.zoom',
   'cursor.image',
   'video.rate',
+  'audio.capture',
+  'audio.listen',
 ] as const
 /**
  * A host names this in `welcome.features` when it reads `replaces` on an open request, over RPC and
@@ -797,7 +799,18 @@ export interface RemoteDesktopBinaryViewerOpenParams extends RemoteDesktopOpenPa
 }
 
 /** Messages flowing from the binary viewer bridge (`remote-host` or `WebDataLane`) to the viewer UI. */
+export type ViewerAudioPacket = Omit<
+  import('./remote-desktop-audio').RemoteDesktopAudioPacket,
+  'timestampUs'
+> & { timestampUs: number }
 export type RemoteDesktopViewerInbound =
+  | { type: 'audio'; requestId?: number | undefined; packet: ViewerAudioPacket }
+  | { type: 'audio-ended'; requestId?: number | undefined }
+  | {
+      type: 'audio-error'
+      requestId?: number | undefined
+      code: import('./remote-desktop-audio').AudioFailure
+    }
   | { type: 'rd-consent'; nodeName: string }
   | {
       type: 'phase'
@@ -821,12 +834,14 @@ export type RemoteDesktopViewerInbound =
 
 /** Messages flowing from the viewer UI to the binary viewer bridge. */
 export type RemoteDesktopViewerOutbound =
+  | { type: 'listen'; requestId?: number | undefined; on: boolean }
   | { type: 'rd-consent'; allow: boolean }
   | { type: 'control'; message: RemoteDesktopViewerToHostControl }
   | { type: 'close' }
 
 /** Live binary viewer session handle (raw `Uint8Array` frames, zero base64, fire-and-forget input). */
 export interface RemoteDesktopBinaryViewerHandle {
+  listen?(on: boolean, requestId?: number): void
   answerConsent?(allow: boolean): void
   send(message: RemoteDesktopViewerToHostControl): void
   onMessage(listener: (message: RemoteDesktopViewerInbound) => void): () => void
@@ -850,6 +865,8 @@ export interface SystemKeys {
 
 /** Renderer bridge exposed as `window.kettu.remoteDesktop`. */
 export interface RemoteDesktopApi {
+  /** Null reads the local choice once this window owns the screen. A retired window gets null. */
+  soundPreference?(hostId: string, value: boolean | null): Promise<boolean | null>
   request<M extends RemoteDesktopMethod>(
     method: M,
     params?: RemoteDesktopParams<M>,

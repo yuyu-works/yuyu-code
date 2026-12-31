@@ -75,6 +75,7 @@ export interface ScreenWindowsPart {
 
 /** What the main window does with these windows, as `window.kettu.screenWindows`. */
 export interface ScreenWindowsApi {
+  soundReleased?(hostId: string, requestId?: string): void
   list(): Promise<ScreenWindowState[]>
   onChanged(listener: (windows: ScreenWindowState[]) => void): () => void
   onOpenFailed(listener: (event: ScreenWindowFailure) => void): () => void
@@ -91,6 +92,7 @@ export interface ScreenWindowsApi {
 
 /** Their part of the calls a page makes to main. */
 export interface ScreenWindowInvokes {
+  'screen-window:sound': { args: [hostId: string, value: boolean | null]; result: boolean | null }
   'screen-windows:list': { args: []; result: ScreenWindowState[] }
   'screen-window:hand-back': {
     args: [hostId: string, requestId: string, id: string, cancel: boolean]
@@ -118,6 +120,7 @@ export interface ScreenWindowEvents {
 
 /** Their part of what a page sends main without an answer. */
 export interface ScreenWindowSends {
+  'screen-window:sound-released': [hostId: string, requestId?: string]
   /** Opens a computer's screen in a window of its own, or shows the one it has. */
   'screen-window:open': [handover: ScreenHandover]
   'screen-window:focus': [hostId: string]
@@ -149,7 +152,10 @@ export interface ScreenWindowApi {
     readComponents(id: string): Promise<unknown>
   }
   window: { onFullScreen(listener: (fullScreen: boolean) => void): () => void }
-  remoteDesktop: Pick<RemoteDesktopApi, 'openBinaryViewer' | 'clipboard' | 'systemKeys'>
+  remoteDesktop: Pick<
+    RemoteDesktopApi,
+    'openBinaryViewer' | 'clipboard' | 'systemKeys' | 'soundPreference'
+  >
   screen: {
     target(): Promise<ScreenHandover | null>
     /** Says that the window is connected and keeps the main window's read-only state current. */

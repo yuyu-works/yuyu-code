@@ -12,6 +12,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ClipboardEvent,
   type CompositionEvent,
   type FocusEvent,
@@ -26,6 +27,8 @@ import {
   ComputerProtectionIcon,
   DashboardSpeed01Icon,
   EyeIcon,
+  VolumeHighIcon,
+  VolumeOffIcon,
   FullScreenIcon,
   InformationCircleIcon,
   MinimizeScreenIcon,
@@ -100,6 +103,8 @@ import { useRemotePointer } from './remote-pointer'
 import { formatRemoteDesktopViewerError, p2pReasonCopyKey } from './viewer-error'
 import { ShortcutAccess } from './shortcut-access'
 import { useSystemKeys } from './use-system-keys'
+import { useWebHostStore } from '@renderer/stores/web-host'
+import { ViewerSound } from './viewer-sound'
 import { useViewerBarFold } from './viewer-bar-fold'
 import { useViewerFullscreen } from './viewer-fullscreen'
 import './remote-desktop-viewer.css'
@@ -287,6 +292,46 @@ export function RemoteDesktopViewer({
   const hasDrawnLiveFrameRef = useRef(false)
 
   const phase = session?.phase ?? 'connecting'
+  const computer = hostId ?? useWebHostStore.getState().host?.id ?? ''
+  const sound = useMemo(
+    () =>
+      new ViewerSound(
+        computer,
+        undefined,
+        hostId === null,
+        hostId === null ? undefined : window.kettu?.remoteDesktop?.soundPreference,
+      ),
+    [computer, hostId],
+  )
+  const speaker = useSyncExternalStore(sound.subscribe, sound.snapshot)
+  const [opus, setOpus] = useState(false)
+  const offersAudio = !!session?.ownLane && session.capabilities.includes('audio.listen')
+  useEffect(() => {
+    if (
+      !offersAudio ||
+      typeof AudioDecoder !== 'function' ||
+      typeof AudioContext !== 'function' ||
+      typeof AudioWorkletNode !== 'function' ||
+      typeof Worker !== 'function'
+    )
+      return
+    let disposed = false
+    void AudioDecoder.isConfigSupported({ codec: 'opus', sampleRate: 48000, numberOfChannels: 2 })
+      .then(({ supported }) => {
+        if (!disposed) setOpus(supported === true)
+      })
+      .catch(() => {
+        if (!disposed) setOpus(false)
+      })
+    return () => {
+      disposed = true
+    }
+  }, [offersAudio])
+  const canListen = offersAudio && opus && !speaker.pending
+  const listenTitle = speaker.on ? t('viewer.stopListening') : t('viewer.listen')
+  useEffect(() => {
+    sound.available(canListen && phase === 'live')
+  }, [sound, canListen, phase])
   const reconnecting = phase === 'reconnecting' || phase === 'reconnecting-p2p'
   const mode = session?.mode ?? 'control'
   const quality = session?.quality ?? 'auto'
@@ -453,6 +498,7 @@ export function RemoteDesktopViewer({
     const captureThumbnail = (): string | null =>
       hasDrawnLiveFrameRef.current ? captureCanvasThumbnail(canvas) : null
     const sink = {
+      audio: sound,
       captureThumbnail,
       canvas,
       drawFrame: drawFrameToCanvas,
@@ -461,6 +507,7 @@ export function RemoteDesktopViewer({
     attachRemoteDesktopViewer(hostId, displayName, sink, attachRef.current)
 
     const onBeforeUnload = (): void => {
+      sound.attach(null)
       if (!onThumbnailRef.current) return
       const thumbnail = captureThumbnail()
       if (thumbnail) onThumbnailRef.current(thumbnail)
@@ -472,14 +519,15 @@ export function RemoteDesktopViewer({
       if (thumbnail) onThumbnailRef.current?.(thumbnail)
       detachRemoteDesktopViewer(hostId, thumbnail, sink)
     }
-  }, [hostId, displayName, drawFrameToCanvas, resizeCanvas])
+  }, [hostId, displayName, drawFrameToCanvas, resizeCanvas, sound])
 
-  // Pause capture when browser tab/window is hidden, resume with fresh keyframe when visible.
+  // Visibility pauses the picture only. Listening follows the attached viewer, even when hidden.
   useEffect(() => {
     const onVisibility = (): void => {
       if (document.hidden) resetImeSink()
       setRemoteDesktopDocumentHidden(hostId, document.hidden)
     }
+    onVisibility()
     document.addEventListener('visibilitychange', onVisibility)
     return () => document.removeEventListener('visibilitychange', onVisibility)
   }, [hostId, resetImeSink])
@@ -872,12 +920,14 @@ export function RemoteDesktopViewer({
       Boolean(move),
     ].join('|'),
     privacyControl?.visible ?? false,
+    canListen,
   )
   const hasMoreItems =
     folded.includes('quality') ||
     folded.includes('shortcuts') ||
     (folded.includes('display') && displays.length > 1) ||
     folded.includes('readOnly') ||
+    folded.includes('sound') ||
     folded.includes('privacy')
   const anyMenuOpen = hudOpen || displayMenuOpen || qualityMenuOpen || (moreOpen && hasMoreItems)
   const barHidden = fullscreen.active && !fullscreen.barShown && !anyMenuOpen
@@ -1197,6 +1247,25 @@ export function RemoteDesktopViewer({
               <TooltipContent side="bottom">{readOnlyTooltip}</TooltipContent>
             </Tooltip>
 
+            {canListen && (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <button
+                      type="button"
+                      className="k-rd-t k-rd-i k-rd-bar-sound"
+                      aria-pressed={speaker.on}
+                      aria-label={listenTitle}
+                      disabled={phase !== 'live'}
+                      onClick={sound.toggle}
+                    />
+                  }
+                >
+                  <Icon icon={speaker.on ? VolumeHighIcon : VolumeOffIcon} size={17} stroke={1.7} />
+                </TooltipTrigger>
+                <TooltipContent side="bottom">{listenTitle}</TooltipContent>
+              </Tooltip>
+            )}
             {privacyControl?.visible && (
               <Tooltip>
                 <TooltipTrigger
@@ -1295,6 +1364,16 @@ export function RemoteDesktopViewer({
                       </DropdownMenuCheckboxItem>
                     )}
                   </>
+                )}
+                {canListen && folded.includes('sound') && (
+                  <DropdownMenuCheckboxItem
+                    checked={speaker.on}
+                    disabled={phase !== 'live'}
+                    onCheckedChange={sound.toggle}
+                  >
+                    <Icon icon={speaker.on ? VolumeHighIcon : VolumeOffIcon} size={15} />
+                    {listenTitle}
+                  </DropdownMenuCheckboxItem>
                 )}
                 {privacyControl?.visible && folded.includes('privacy') && (
                   <DropdownMenuCheckboxItem
@@ -1420,6 +1499,14 @@ export function RemoteDesktopViewer({
           </AlertDialog>
         )}
         <div className="k-rd-banners">
+          {canListen && speaker.error && (
+            <div className="k-rd-banner" data-tone="warning" role="status">
+              <span className="k-rd-banner__lead">
+                <Icon icon={Alert02Icon} size={15} />
+                <span>{t(`viewer.${speaker.error}`)}</span>
+              </span>
+            </div>
+          )}
           {privacyControl?.warning && (
             <div className="k-rd-banner" data-tone="warning" role="status">
               <span className="k-rd-banner__lead">

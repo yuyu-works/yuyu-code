@@ -1213,6 +1213,25 @@ describe('moving a picture from a relay to a better way', () => {
     return t
   }
 
+  it('only listens with the advertised capability and follows a completed route change', async () => {
+    const t = await privacyRelay()
+    const first = t.viewers()[0]!
+    t.session.listen(true)
+    await passed(200)
+    expect(t.host.listeners).toHaveLength(0)
+    t.host.sound = true
+    t.host.ready(first)
+    await passed(300)
+    expect(t.host.listeners.map((l) => l.id)).toEqual([first.id])
+    await passed(5000)
+    expect(t.host.listeners.map((l) => l.id)).toEqual(t.viewers().map((v) => v.id))
+    expect(t.host.listeners[0]!.stream.closed).toBe(true)
+    expect(t.host.listeners[1]!.stream.closed).toBe(false)
+    t.session.listen(false)
+    expect(t.host.listeners[1]!.stream.closed).toBe(true)
+    expect(t.viewers()[1]!.closed).toBe(false)
+  })
+
   it('moves privacy reports to the new picture without replaying a request', async () => {
     const t = await privacyRelay()
     const node = t.viewers()[0]!
