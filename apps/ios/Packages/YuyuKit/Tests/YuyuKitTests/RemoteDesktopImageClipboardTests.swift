@@ -341,10 +341,19 @@ private let png = Data(
     phone.paste(primary: mac ? .meta : .ctrl, settle: settleClicks) { session.send(.input($0)) }
   }
 
-  func key(_ action: RemoteDesktopInputEvent.KeyAction, _ modifiers: [RemoteDesktopModifier], code: String = "KeyV") {
+  func tapModifier(_ modifier: RemoteDesktopModifier, at time: TimeInterval) {
+    settleClicks()
+    sticky.tap(modifier, at: time)
+  }
+
+  func key(
+    _ action: RemoteDesktopInputEvent.KeyAction, _ modifiers: [RemoteDesktopModifier], code: String = "KeyV",
+    handled: Bool = true
+  ) {
     let sent = keys.forwardKeyboardKey(
       usage: code == "KeyV" ? 25 : 6, action: action, special: nil, letterOrDigit: code, modifiers: modifiers,
-      composing: false, canControl: true, hostIsMacOS: mac, clipboard: phone, sticky: sticky.activeModifiers,
+      composing: false, canControl: true, hostIsMacOS: mac,
+      clipboard: phone, settle: settleClicks, sticky: { self.sticky.activeModifiers },
       paste: {
         _ = self.sticky.consumeForInput()
         self.pasteFromPanel()
@@ -356,7 +365,7 @@ private let png = Data(
       }
       session.send(.input(.key(code: code, action: edge, modifiers: merged)))
     }
-    #expect(sent)
+    #expect(sent == handled)
   }
 
   func flushInput() async throws {
@@ -1278,7 +1287,9 @@ private let png = Data(
     } else {
       try await eventually { host.board.imageReads == 1 }
     }
+    host.tapModifier(.shift, at: 0.9)
     host.tap(source)
+    #expect(host.sticky.state(for: .shift) == .armed)
     host.board.holdRead = false
     host.device.resume()
     try await eventually { host.offers.count == 1 }
@@ -1295,7 +1306,9 @@ private let png = Data(
     host.wire.removeAll()
     host.expireClicks()
     try await eventually { host.frames.last?.kind == .content }
-    try await eventually { host.messages.contains { $0["event"]?["action"] == "click" } }
+    let click = RemoteDesktopInputEvent.mouseButton(button: .left, action: .click, modifiers: [.shift])
+    try await eventually { host.messages.contains { $0["event"] == click.json } }
+    #expect(!host.sticky.hasActiveModifiers)
     if offered {
       let control = try #require(host.control)
       let clip = try #require(host.clip)
@@ -1377,6 +1390,51 @@ private let png = Data(
     #expect(texts == (kind == "text" ? ["local"] : []))
     #expect(host.keyEvents.count == (kind == "text" ? 0 : 1))
     #expect(host.offers.isEmpty)
+  }
+
+  @Test(arguments: ["direct", "trackpad", "button"], [true, false])
+  func waitingClickConsumesOnlyEarlierArmedModifiers(_ source: String, mac: Bool) async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    host.mac = mac
+    try await host.open()
+    host.board.text = "local"
+    let primary: RemoteDesktopModifier = mac ? .meta : .ctrl
+    let modified = RemoteDesktopInputEvent.mouseButton(button: .left, action: .click, modifiers: [primary])
+    let plain = RemoteDesktopInputEvent.mouseButton(button: .left, action: .click)
+    host.tapModifier(primary, at: 0.9)
+    host.tap(source)
+    // A bare V after the click belongs to the text field, including its release.
+    host.key(.down, [], handled: false)
+    host.key(.up, [], handled: false)
+    #expect(!host.sticky.hasActiveModifiers)
+    host.expireClicks()
+    try await host.flushInput()
+    #expect(host.board.metadataReads == 0 && host.board.textReads == 0 && host.board.imageRequests.isEmpty)
+    #expect(host.messages.filter { $0["event"] == modified.json }.count == 1)
+    #expect(!host.messages.contains { $0["type"] == "clipboard" } && host.keyEvents.isEmpty)
+
+    host.tap(source, at: 3)
+    host.tapModifier(primary, at: 3.05)
+    host.key(.down, [])
+    host.key(.up, [])
+    #expect(!host.sticky.hasActiveModifiers)
+    try await host.flushInput()
+    #expect(host.messages.filter { $0["event"] == plain.json }.count == 1)
+    #expect(host.board.textReads == 1)
+
+    host.board.changeCount += 1
+    host.tapModifier(primary, at: 4)
+    host.tapModifier(primary, at: 4.1)
+    host.tap(source, at: 4.2)
+    host.key(.down, [])
+    host.key(.up, [])
+    try await host.flushInput()
+    #expect(host.sticky.state(for: primary) == .locked)
+    let clicks = host.messages.compactMap { $0["event"] }.filter { $0["kind"] == "mouseButton" }
+    #expect(clicks == [modified.json, plain.json, modified.json])
+    #expect(host.messages.filter { $0["type"] == "clipboard" && $0["text"] == "local" }.count == 2)
+    #expect(host.board.textReads == 2 && host.keyEvents.isEmpty)
   }
 
   @Test func recognizesImageReceipts() throws {

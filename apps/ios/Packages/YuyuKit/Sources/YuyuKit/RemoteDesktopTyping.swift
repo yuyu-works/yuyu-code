@@ -54,13 +54,19 @@ public struct RemoteDesktopHardwareKeys: Sendable {
   @MainActor public mutating func forwardKeyboardKey(
     usage: Int, action: RemoteDesktopInputEvent.KeyAction, special: String?, letterOrDigit: String?,
     modifiers: [RemoteDesktopModifier], composing: Bool, canControl: Bool, hostIsMacOS: Bool,
-    clipboard: RemoteDesktopViewerClipboard, sticky: [RemoteDesktopModifier], paste: () -> Void,
+    clipboard: RemoteDesktopViewerClipboard, settle: () -> Void, sticky: () -> [RemoteDesktopModifier],
+    paste: () -> Void,
     sendKey: (String, RemoteDesktopInputEvent.KeyAction, [RemoteDesktopModifier]) -> Void
   ) -> Bool {
     let mapped = RemoteDesktopModifier.fromKeyboard(modifiers, hostIsMacOS: hostIsMacOS)
-    // Toolbar modifiers are already in the host's layout. Consume them only on the path that wins.
     var combined = mapped
-    for modifier in sticky where !combined.contains(modifier) { combined.append(modifier) }
+    if action == .down, letterOrDigit == "KeyV", pasteUsage != usage, held[usage] == nil,
+      canControl, !composing, clipboard.handlesKeyboardPaste
+    {
+      // The earlier click owns any one-shot modifier it was made with.
+      settle()
+      for modifier in sticky() where !combined.contains(modifier) { combined.append(modifier) }
+    }
     if handlesPaste(
       usage: usage, action: action, letterOrDigit: letterOrDigit, modifiers: combined,
       composing: composing, canControl: canControl && clipboard.handlesKeyboardPaste, paste: paste)

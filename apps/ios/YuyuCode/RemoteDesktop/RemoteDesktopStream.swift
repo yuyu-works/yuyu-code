@@ -813,6 +813,11 @@ final class RemoteDesktopStream {
   func cancelImageTransfer() { clipboard.cancel() }
   func delayedClick() { clipboard.delayedClick() }
 
+  private func settleClicks() {
+    settleTap()
+    if leftKey.hasPendingClick { settleLeftKey() }
+  }
+
   private func pasteFromHere(_ primary: RemoteDesktopModifier) {
     clipboard.paste(
       primary: primary,
@@ -977,11 +982,11 @@ final class RemoteDesktopStream {
     enqueueInput(.wheel(deltaX: deltaX, deltaY: deltaY, x: x, y: y))
   }
 
-  /// Taps an on-screen sticky modifier, flushing any waiting canvas click first so it does not consume the modifier.
+  /// A completed click must not consume a modifier tapped later.
   func tapModifier(_ modifier: RemoteDesktopModifier) {
     guard canControl else { return }
     stopScrollGlide()
-    settleTap()
+    settleClicks()
     stickyModifiers.tap(modifier, at: ProcessInfo.processInfo.systemUptime)
   }
 
@@ -1013,7 +1018,7 @@ final class RemoteDesktopStream {
     hardwareKeys.forwardKeyboardKey(
       usage: usage, action: action, special: special, letterOrDigit: letterOrDigit, modifiers: modifiers,
       composing: composing, canControl: canControl, hostIsMacOS: hostIsMacOS,
-      clipboard: clipboard, sticky: stickyModifiers.activeModifiers,
+      clipboard: clipboard, settle: settleClicks, sticky: { self.stickyModifiers.activeModifiers },
       paste: {
         _ = self.stickyModifiers.consumeForInput()
         self.sendMacro(.paste)
