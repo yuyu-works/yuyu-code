@@ -19,7 +19,9 @@ import {
 import { useOverviewUiStore } from '@renderer/features/overview/overview-store'
 import { cn } from '@renderer/lib/utils'
 import { useBotsStore } from '@renderer/stores/bots'
-import { useSessionsStore } from '@renderer/stores/sessions'
+import { isHostOnline, useOtherHosts } from '@renderer/stores/hosts'
+import { useWindowHosts } from '@renderer/stores/window-host'
+import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { openOverview } from '@renderer/stores/view'
 import { useInboxUiStore } from './inbox-store'
@@ -34,16 +36,42 @@ export default function RequestBarBody({
   variant?: 'activity' | 'classic' | 'narrow'
 }) {
   const { t, i18n } = useTranslation('overview')
-  const requests = useInboxRequests(i18n.language)
+  const allRequests = useInboxRequests(i18n.language)
   const waitingTargets = useOverviewWaitingTargets()
   const sessionsById = useSessionsStore((s) => s.byId)
   const tasksById = useTasksStore((s) => s.summaries)
   const botsById = useBotsStore((s) => s.byId)
   const open = useInboxUiStore((s) => s.requestCardOpen)
+  const activeKey = useInboxUiStore((s) => s.activeRequestKey)
   const hasUndo = useInboxUiStore((s) => s.requestCardHasUndo)
   const toggleRequestCard = useInboxUiStore((s) => s.toggleRequestCard)
   const closeRequestCard = useInboxUiStore((s) => s.closeRequestCard)
   const buttonRef = useRef<HTMLButtonElement>(null)
+
+  const shown = useWindowHosts()
+  const hosts = useOtherHosts()
+  const online = useMemo(
+    () =>
+      new Set<string | null>([
+        null,
+        ...hosts.filter((host) => isHostOnline(host.connection)).map((host) => host.id),
+      ]),
+    [hosts],
+  )
+  const { requests, disconnected } = useMemo(() => {
+    const requests: typeof allRequests = []
+    let disconnected = null
+    for (const item of allRequests) {
+      const source = item.source === 'task' ? item.hostId : hostOfSession(item.summary)
+      if (!online.has(source) || !online.has(item.hostId)) {
+        // A card already on screen stays readable, but is never a page or a new target.
+        if (open && item.key === activeKey) disconnected = item
+      } else if (shown.includes(source)) {
+        requests.push(item)
+      }
+    }
+    return { requests, disconnected }
+  }, [allRequests, online, shown, open, activeKey])
 
   const taskIdByStepSession = useMemo(() => buildTaskStepSessionMap(tasksById), [tasksById])
   const inlineCanonicalKeys = useMemo(() => {
@@ -59,13 +87,14 @@ export default function RequestBarBody({
     const inline: typeof waitingTargets = []
     const inboxOnly: typeof waitingTargets = []
     for (const target of waitingTargets) {
+      if (!online.has(target.hostId)) continue
       if (inlineCanonicalKeys.has(target.key)) inline.push(target)
       else inboxOnly.push(target)
     }
     return { all: [...inline, ...inboxOnly], inboxOnly }
-  }, [waitingTargets, inlineCanonicalKeys])
+  }, [waitingTargets, inlineCanonicalKeys, online])
 
-  const waitingCount = orderedWaiting.all.length || inlineCanonicalKeys.size
+  const waitingCount = inlineCanonicalKeys.size + orderedWaiting.inboxOnly.length
 
   // Deduplicated marks for the stacked circular badges (up to 3), using the shared waiting list.
   const marks = useMemo(() => {
@@ -161,14 +190,14 @@ export default function RequestBarBody({
     closeRequestCard()
     useOverviewUiStore.getState().setInboxProjectFilter(null)
     useOverviewUiStore.getState().setTab('inbox')
-    const first = orderedWaiting.inboxOnly[0] ?? waitingTargets[0] ?? null
+    const first = orderedWaiting.inboxOnly[0] ?? orderedWaiting.all[0] ?? null
     useInboxUiStore.getState().selectInboxItem(first?.key ?? null, {
       senderKey: first?.senderKey ?? null,
       narrowOpen: first !== null,
       showAllClear: false,
     })
     openOverview()
-  }, [closeRequestCard, orderedWaiting.inboxOnly, waitingTargets])
+  }, [closeRequestCard, orderedWaiting])
 
   const shouldMountCard = open || hasUndo
 
@@ -231,6 +260,7 @@ export default function RequestBarBody({
         <PartBoundary>
           <LazyRequestCard
             requests={requests}
+            disconnected={disconnected}
             anchorRef={buttonRef}
             inboxOnlyCount={orderedWaiting.inboxOnly.length}
             onOpenInbox={handleOpenInboxFirst}

@@ -737,6 +737,7 @@ export function useInboxRequests(
     useShallow((s) => sessions ?? waitingSessionSummaries(s.byId)),
   )
   const tasks = useTasksStore((s) => s.summaries)
+  const taskHosts = useTasksStore((s) => s.hosts)
   const hostsStatus = useHostsStore((s) => s.status)
   const buckets = useInboxRequestsStore((s) => s.bySession)
   const versions = useInboxRequestsStore((s) => s.versions)
@@ -950,7 +951,7 @@ export function useInboxRequests(
         source: 'task',
         key,
         task,
-        hostId: hostOfPath(task.projectPath),
+        hostId: taskHosts[task.id] ?? hostOfPath(task.projectPath),
         projectPath: task.projectPath,
         requestKind: 'task',
         risk: null,
@@ -973,6 +974,7 @@ export function useInboxRequests(
     suggestionsById,
     referencedSessions,
     tasks,
+    taskHosts,
     language,
     scoped,
   ])

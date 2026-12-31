@@ -44,6 +44,7 @@ import {
 import * as teamTasks from '@renderer/features/team/tasks/tasks-nav'
 import { ANSWER_PAUSE_MS } from '@renderer/lib/answer-pause'
 import * as rpc from '@renderer/lib/host'
+import { onHost } from '@renderer/lib/host-paths'
 import { getProtectedOverlayRoots } from '@renderer/lib/protected-surface'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
@@ -52,9 +53,16 @@ import { useBotsStore } from '@renderer/stores/bots'
 import { useRemindersStore } from '@renderer/stores/reminders'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { useTasksStore } from '@renderer/stores/tasks'
+import { useHostsStore } from '@renderer/stores/hosts'
+import { tasksHostClosed, useTasksStore } from '@renderer/stores/tasks'
 import { useThreadsStore } from '@renderer/stores/threads'
-import { openNewSession, openOverview, openSession, useViewStore } from '@renderer/stores/view'
+import {
+  openNewSession,
+  openOverview,
+  openSession,
+  THIS_COMPUTER,
+  useViewStore,
+} from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
 
 function mockAnswerClock() {
@@ -2851,6 +2859,93 @@ describe('OverviewPage render smoke', () => {
         useRemindersStore.setState({ byId: {} })
         useAgentInboxStore.setState({ byId: {}, hosts: {}, loadedHosts: {}, mutedByHost: {} })
       })
+    }
+  })
+
+  it('skips offline workflows when opening and paging but keeps an open card read-only', async () => {
+    await applyLanguage('en')
+    resetInboxRequestsStore()
+    openSession('other', '/work/kettu')
+    useInboxUiStore.getState().closeRequestCard()
+    useSessionsStore.setState({ byId: {} })
+    useRoutinesStore.setState({ byId: {}, order: [] })
+    useAgentInboxStore.setState({ byId: {}, hosts: {}, loaded: true })
+    const hostId = 'a1'.repeat(16)
+    const studio = useHostsStore.getState().status!.hosts!.find((host) => host.id === 'studio')!
+    const remote = makeThreeWayTask({
+      id: 'first',
+      title: 'Remote review',
+      projectPath: onHost(hostId, '/work/kettu'),
+    })
+    const local = makeThreeWayTask({
+      id: 'second',
+      title: 'Local review',
+      updatedAt: remote.updatedAt - 1,
+    })
+    const last = makeThreeWayTask({
+      id: 'third',
+      title: 'Last review',
+      updatedAt: remote.updatedAt - 2,
+    })
+    const connect = (online: boolean) => {
+      useHostsStore.setState((s) => ({
+        status: {
+          ...s.status!,
+          hosts: [
+            {
+              ...studio,
+              id: hostId,
+              connection: online ? studio.connection : { state: 'offline' },
+            },
+          ],
+        },
+      }))
+      if (!online) tasksHostClosed(hostId, true)
+    }
+    connect(true)
+    useTasksStore.setState({ summaries: { first: remote }, hosts: { first: hostId } })
+    const bar = () => document.querySelector('.k-ib-bar')
+    const card = () => document.querySelector('.k-ib-pop')
+    try {
+      render(
+        <TooltipProvider>
+          <RequestBarBody />
+        </TooltipProvider>,
+      )
+      expect(bar()?.textContent).toContain('1 needs you')
+      fireEvent.click(bar()!)
+      await screen.findByText('Remote review', { selector: '.k-ib-ask__label' })
+      act(() => connect(false))
+      expect(card()?.textContent).toContain('is offline')
+      expect(card()?.querySelector('.k-ib-ask')).toBeNull()
+      expect.soft(bar()).toBeNull()
+      act(() => connect(true))
+      expect(card()?.textContent).toContain('Remote review')
+      act(() => useInboxUiStore.getState().closeRequestCard())
+      act(() => useViewStore.setState({ hostFilter: THIS_COMPUTER }))
+      expect(bar()).toBeNull()
+      act(() => useViewStore.setState({ hostFilter: null }))
+      expect(bar()?.textContent).toContain('1 needs you')
+      act(() => connect(false))
+      expect.soft(bar()).toBeNull()
+      act(() =>
+        useTasksStore.setState({
+          summaries: { first: remote, second: local, third: last },
+          hosts: { first: hostId, second: null, third: null },
+        }),
+      )
+      expect(bar()?.textContent).toContain('2 need you')
+      fireEvent.click(bar()!)
+      await settle()
+      expect(card()?.textContent).toContain('Local review')
+      expect(card()?.textContent).toContain('1 / 2')
+      fireEvent.click(screen.getByLabelText('Next'))
+      expect(card()?.textContent).toContain('Last review')
+      mockAnswerClock()()
+      fireEvent.click(screen.getByLabelText('Next'))
+      expect(card()?.textContent).toContain('Local review')
+    } finally {
+      act(() => useInboxUiStore.getState().closeRequestCard())
     }
   })
 

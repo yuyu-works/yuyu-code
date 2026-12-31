@@ -550,7 +550,7 @@ export const useInboxUiStore = create<InboxUiStore>()((set, get) => ({
         ? { requestCardOpen: false }
         : {
             requestCardOpen: true,
-            activeRequestKey: s.activeRequestKey ?? firstKey ?? null,
+            activeRequestKey: firstKey ?? s.activeRequestKey ?? null,
           },
     ),
 
