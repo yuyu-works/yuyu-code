@@ -19,6 +19,10 @@ final class RDMediaSession: @unchecked Sendable {
   private var paused = false
   private var openingUntil: Double?
   private var switched: Double?
+  private var lastAck = -Double.infinity
+  private var activeDisplay: Int?
+  private var mode: RemoteDesktopMode?
+  private var controller: String?
   private var viaNode = false
   private var timer: Task<Void, Never>?
   private var deadline: Double?
@@ -46,11 +50,19 @@ final class RDMediaSession: @unchecked Sendable {
   func control(_ message: RemoteDesktopHostToViewerControl, json: JSONValue) {
     queue.async { [self] in
       switch message {
-      case .sessionReady(let id, _, _, _, _, _, _, _, _, _, _, let capabilities):
+      case .sessionReady(let id, let mode, _, let display, _, _, _, _, let holder, _, _, let capabilities):
+        if id == path.viewerId {
+          update(display: display)
+          update(mode: mode, holder: holder)
+        }
         // Older versions default a missing codec to H.264 for display, never for negotiation.
         canSetRate = id == path.viewerId && json["codec"] == "h264" && capabilities.names.contains("video.rate")
         if !canSetRate { reset() }
         tryMedia()
+      case .modeChanged(let id, let mode, let holder) where id == path.viewerId:
+        update(mode: mode, holder: holder)
+      case .displaysChanged(_, let display):
+        update(display: display)
       case .sessionPong(let id, _, _) where id < 0:
         perform(policy.pong(id, now: now))
         return
@@ -62,7 +74,7 @@ final class RDMediaSession: @unchecked Sendable {
 
   func video(_ packet: RemoteDesktopVideoPacket) {
     queue.async { [self] in
-      guard !stopped else { return }
+      guard !stopped, !paused else { return }
       let accepted = viewer.video(packet)
       for frame in accepted { emit(.video(frame)) }
       if !hasPicture && !accepted.isEmpty {
@@ -74,9 +86,19 @@ final class RDMediaSession: @unchecked Sendable {
 
   func write(_ message: RemoteDesktopViewerToHostControl) {
     queue.async { [self] in
-      if case .videoPause(let value) = message {
+      switch message {
+      case .videoAck(let seq, _, _, let decodeMs) where switched != nil:
+        let at = now
+        guard let decodeMs, decodeMs.isFinite, at - lastAck >= 500 else { return }
+        lastAck = at
+        writer.yield(RemoteDesktopViewerToHostControl.videoAck(seq: seq, decodeMs: decodeMs).json)
+        return
+      case .videoPause(let value):
         paused = value
-        if value { reset() }
+        if value { changed() }
+      case .sessionSetQuality, .sessionSelectDisplay, .sessionSetMode, .sessionTakeOver:
+        changed()
+      default: break
       }
       writer.yield(message.json)
     }
@@ -87,6 +109,22 @@ final class RDMediaSession: @unchecked Sendable {
       stopped = true
       reset()
     }
+  }
+
+  private func update(display: Int) {
+    if let activeDisplay, activeDisplay != display { changed() }
+    activeDisplay = display
+  }
+
+  private func update(mode: RemoteDesktopMode?, holder: RemoteDesktopControllerInfo?) {
+    if self.mode != nil && (mode != self.mode || controller != holder?.viewerId) { changed() }
+    self.mode = mode
+    controller = holder?.viewerId
+  }
+
+  private func changed() {
+    hasPicture = false
+    reset()
   }
 
   private func reset() {
@@ -127,6 +165,7 @@ final class RDMediaSession: @unchecked Sendable {
       let pictures = viewer.receive(bytes, now: at)
       if switched == nil && !pictures.isEmpty {
         switched = at
+        lastAck = -Double.infinity
         route(viaNode ? .rdRelay : .p2p)
       }
       for packet in pictures { emit(.video(packet)) }
