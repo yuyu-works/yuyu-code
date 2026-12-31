@@ -1,9 +1,24 @@
-// A proxy as a row of Settings holds it: `follow`, `direct` or an address, whose user name and
-// password never go to an agent, a plugin or the page.
+// Proxy modes and addresses as shown in Settings. Credentials never go to an agent or plugin.
 
 import type { SettingsFile } from './settings'
+import { normalizeCustomProxyUrl, type ProxySettings } from './settings-proxy'
 import type { SettingId } from './settings-catalog'
 import type { AgentId } from './thread'
+
+/** Convert a validated global proxy setting, retaining custom options only across URL edits. */
+export function globalProxyFromText(raw: string, current: ProxySettings): ProxySettings {
+  const url = raw.trim()
+  if (url === '') return { mode: 'environment' }
+  if (url === 'off') return { mode: 'off' }
+  return {
+    mode: 'custom',
+    url: normalizeCustomProxyUrl(url),
+    noProxy: current.mode === 'custom' ? current.noProxy : '',
+    ...(current.mode === 'custom' && current.applyToBrowser === true
+      ? { applyToBrowser: true }
+      : {}),
+  }
+}
 
 /** 将智能体传入的内置浏览器代理文本规范化为 `follow` / `direct` 或原始代理 URL。 */
 export function normalizeBrowserProxyCatalogValue(raw: string): string {
