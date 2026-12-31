@@ -2222,7 +2222,7 @@ export class BotManager {
     void this.remoteReconciler.reconcileRemoteActiveWork({ botId })?.catch(() => {})
   }
 
-  /** The chat session a port shows: the chat it named while open, else the first open chat / main. */
+  /** A port can name an archived chat. Fall back only if the named chat is missing. */
   private shownSessionOf(portId: string): string | null {
     const botId = this.shownBots.get(portId)
     const bot = botId ? this.bots.get(botId) : undefined
@@ -2232,7 +2232,7 @@ export class BotManager {
 
   private shownSessionForBot(bot: Bot, portId: string): string | null {
     const chat = this.shownChats.get(portId)
-    if (chat && this.openChatOf(bot, chat)) return chat
+    if (chat && botChatOfSession(bot, chat)) return chat
     const open = botChats(bot).find((item) => !item.archived)
     return open ? open.sessionId : bot.mainSessionId
   }
@@ -2285,7 +2285,7 @@ export class BotManager {
 
   /** Returns client ports currently showing the Bot chat whose session is `sessionId`. */
   showingPortsForMainSession(sessionId: string): string[] {
-    if (!this.botIdOfChat(sessionId)) return []
+    if (!this.findBotChatBySession(sessionId)) return []
     const ports: string[] = []
     for (const portId of this.shownBots.keys()) {
       if (this.shownSessionOf(portId) === sessionId) ports.push(portId)
