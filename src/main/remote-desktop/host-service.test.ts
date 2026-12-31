@@ -2019,6 +2019,21 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
     expect(cancelled.filter((id) => taps.includes(id))).toEqual([old])
   })
 
+  it.each([PluginStreamFrameType.END, PluginStreamFrameType.CANCEL])(
+    'preserves normal capture completion (%i) on the local bus',
+    async (type) => {
+      const { connect, taps, send } = await socketHost(['audio.capture'])
+      await connect('reader', 'rd/control')
+      await connect('reader', 'rd/video')
+      const sound = await connect('reader', 'rd/audio')
+      await vi.waitFor(() => expect(taps).toHaveLength(1))
+      send(type, taps[0]!)
+      await vi.waitFor(() => expect(sound.messages.at(-1)).toEqual({ type: 'lane.close' }))
+      await connect('reader', 'rd/audio')
+      await vi.waitFor(() => expect(taps).toHaveLength(2))
+    },
+  )
+
   it('passes split audio and a denial through a real local socket without closing video', async () => {
     const { connect, send, taps } = await socketHost(['audio.capture'])
     const { messages: control } = await connect('audio_1', 'rd/control')

@@ -45,11 +45,12 @@ export class ViewerAudioLane {
     attempt: AbortController,
   ) {
     const signal = attempt.signal
-    const fail = (reason?: unknown) => {
+    const finish = (reason?: unknown, clean = false) => {
       if (signal.aborted) return
       attempt.abort()
       this.current = undefined
       this.wanted = false
+      if (clean) return this.send({ type: 'audio-ended' })
       const code =
         isPortError(reason) &&
         (reason.code === 'audio_denied' || reason.code === 'audio_unsupported')
@@ -63,14 +64,14 @@ export class ViewerAudioLane {
       if (signal.aborted) return stop()
       signal.addEventListener('abort', stop, { once: true })
       const decoder = new RemoteDesktopAudioStreamDecoder()
-      stream.onClose(fail)
-      stream.onEnd(fail)
+      stream.onClose((error) => finish(error, !error))
+      stream.onEnd(() => finish(undefined, true))
       let first = true
       stream.onData((chunk) => {
         if (signal.aborted) return
         stream.consume(chunk.byteLength)
         const decoded = decoder.push(chunk)
-        if (!decoded.ok) return fail()
+        if (!decoded.ok) return finish()
         for (const packet of decoded.packets) {
           if (signal.aborted) return
           this.send({
@@ -85,7 +86,7 @@ export class ViewerAudioLane {
         }
       })
     } catch (error) {
-      fail(error)
+      finish(error)
     }
   }
 }

@@ -1320,6 +1320,7 @@ function startConnection(
           applyBinaryControl(inbound.message)
           break
         case 'audio':
+        case 'audio-ended':
         case 'audio-error':
           entry.sink?.audio?.receive(inbound)
           break

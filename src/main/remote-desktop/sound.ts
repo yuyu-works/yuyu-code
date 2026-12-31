@@ -87,7 +87,7 @@ export class DesktopSound {
     bridge: RemoteDesktopPluginBridge,
     signal: AbortSignal,
   ) {
-    const fail = (reason?: unknown) => {
+    const finish = (reason?: unknown, clean = false) => {
       if (signal.aborted) return
       const code =
         isPortError(reason) &&
@@ -98,7 +98,7 @@ export class DesktopSound {
       this.listeners.clear()
       this.capture?.abort()
       this.capture = undefined
-      for (const { sink } of current) sink.close({ code, message: code })
+      for (const { sink } of current) sink.close(clean ? undefined : { code, message: code })
     }
     try {
       const { caller, viewerId } = viewer
@@ -115,13 +115,13 @@ export class DesktopSound {
       if (signal.aborted) return cancel()
       signal.addEventListener('abort', cancel, { once: true })
       const decoder = new RemoteDesktopAudioStreamDecoder()
-      stream.onClose(fail)
-      stream.onEnd(fail)
+      stream.onClose((error) => finish(error, !error))
+      stream.onEnd(() => finish(undefined, true))
       stream.onData((chunk) => {
         if (signal.aborted) return
         stream.consume(chunk.length)
         const decoded = decoder.push(chunk)
-        if (!decoded.ok) return fail()
+        if (!decoded.ok) return finish()
         for (const packet of decoded.packets) {
           for (const [viewer, listener] of this.listeners) {
             if (listener.pending >= 5) {
@@ -148,7 +148,7 @@ export class DesktopSound {
         }
       })
     } catch (error) {
-      fail(error)
+      finish(error)
     }
   }
 }

@@ -1,3 +1,4 @@
+import { audioPair } from '@shared/remote/testing/audio-pair'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { hostRequestLimit } from '@shared/host-request-limits'
 import type { PortError } from '@shared/port-rpc'
@@ -1171,6 +1172,49 @@ describe('webApi avatars and resync recovery', () => {
       listeners[0]!(ready)
       expect(heard.at(-1)).toMatchObject({ message: { type: 'session.ready', mode: 'view' } })
       expect(write).toHaveBeenCalledTimes(times)
+    })
+
+    it('keeps the web viewer connected after clean audio END and CANCEL', async () => {
+      stubBrowserGlobals()
+      const { webApi } = await import('./api')
+      const { link, setState } = createFakeLink(async () => null)
+      setState({
+        kind: 'connected',
+        welcome: { features: [DATA_LANE_FEATURE] } as unknown as Welcome,
+      })
+      const pair = audioPair()
+      const openStream: WebDataLane['openStream'] = async (target, opts) => ({
+        routeKind: 'p2p',
+        stream: await pair.viewer.openStream(target, opts),
+      })
+      const api = webApi(link, fakeSettings, {
+        id: 'host-1',
+        address: null,
+        known: { name: 'Mac', deviceName: 'Browser' },
+        forget: async () => {},
+        storage: null,
+        dataLane: { routeKind: 'p2p', directRouteKind: 'direct', openStream } as never,
+      })
+      const viewer = api.remoteDesktop.openBinaryViewer!(null, { mode: 'view' })
+      const events: unknown[] = []
+      viewer.onMessage((m) => events.push(m))
+      try {
+        await vi.waitFor(() => expect(pair.streams.has('rd/video')).toBe(true))
+        await pair.ready()
+        for (const [i, action] of (['end', 'cancel'] as const).entries()) {
+          viewer.listen!(true)
+          await vi.waitFor(() => expect(pair.taps).toHaveLength(i + 1))
+          await pair.taps[i]![action]()
+          await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'audio-ended' }))
+          await pair.ready()
+          expect(pair.host.activeCount).toBe(2)
+          expect(pair.taps).toHaveLength(i + 1)
+        }
+      } finally {
+        viewer.close()
+        pair.host.close()
+        pair.viewer.close()
+      }
     })
 
     it('opens only on demand, reassembles chunks and cancels only sound', async () => {

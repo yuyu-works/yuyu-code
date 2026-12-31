@@ -144,10 +144,15 @@ export class ViewerSound {
     }
   }
 
-  receive(message: Extract<RemoteDesktopViewerInbound, { type: 'audio' | 'audio-error' }>) {
+  receive(
+    message: Extract<RemoteDesktopViewerInbound, { type: 'audio' | 'audio-error' | 'audio-ended' }>,
+  ) {
     if (!this.player) return
     if (message.type === 'audio') this.player.push(message.packet)
-    else this.failed(message.code)
+    else if (message.type === 'audio-ended') {
+      this.wanted = false
+      this.stop()
+    } else this.failed(message.code)
   }
 
   private failed(error: AudioFailure) {

@@ -6110,6 +6110,25 @@ describe('full viewer sound', () => {
       expect(line.handle.close).not.toHaveBeenCalled()
     },
   )
+  it('turns off after a clean end, keeping the preference for the next visit only', () => {
+    const { viewer, player, line, make } = setup()
+    viewer.toggle()
+    viewer.receive({ type: 'audio-ended' })
+    viewer.available(false)
+    viewer.available(true)
+    vi.advanceTimersByTime(2500)
+    expect(viewer.snapshot()).toEqual({ on: false })
+    expect(player.close).toHaveBeenCalledTimes(1)
+    expect(line.listen.mock.calls).toEqual([[true], [false]])
+    const next = make('one')
+    next.attach(line.handle)
+    next.available(true)
+    expect(next.snapshot().on).toBe(true)
+    next.attach(null)
+    viewer.toggle()
+    expect(viewer.snapshot().on).toBe(true)
+  })
+
   it('cancels the pending retry and resumes on a new connection', () => {
     const { viewer, line } = setup()
     viewer.toggle()

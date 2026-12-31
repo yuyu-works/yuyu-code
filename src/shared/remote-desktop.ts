@@ -805,6 +805,7 @@ export type ViewerAudioPacket = Omit<
 > & { timestampUs: number }
 export type RemoteDesktopViewerInbound =
   | { type: 'audio'; packet: ViewerAudioPacket }
+  | { type: 'audio-ended' }
   | { type: 'audio-error'; code: import('./remote-desktop-audio').AudioFailure }
   | { type: 'rd-consent'; nodeName: string }
   | {
