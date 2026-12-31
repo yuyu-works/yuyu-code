@@ -29,7 +29,7 @@ private struct OverviewDetailContent: View {
   @State private var busy = false
   @State private var inlineError: String?
   @State private var loadError: String?
-  @State private var confirmingStopWorkflow = false
+  @State private var confirmingStopWorkflow: OverviewWorkflowStop?
   @State private var pendingSendBack: TaskNeed?
   @State private var documentExcerpts: [String: String] = [:]
   @State private var loadingDocuments: Set<String> = []
@@ -301,13 +301,23 @@ private struct OverviewDetailContent: View {
         .accessibilityLabel("Open task")
       }
     }
+    .onChange(of: confirmingStopWorkflow?.isCurrent(in: app)) { _, valid in
+      if valid == false { confirmingStopWorkflow = nil }
+    }
+    .onChange(of: loadedTaskView) { _, view in
+      if let view, confirmingStopWorkflow?.matches(view) == false { confirmingStopWorkflow = nil }
+    }
     .stopWorkflowAlert(
-      isPresented: $confirmingStopWorkflow,
-      prompt: loadedTaskView.map { WorkflowStopPrompt(view: $0) }
-        ?? summary.map { WorkflowStopPrompt(summary: $0) }
-        ?? WorkflowStopPrompt(title: title)
-    ) {
-      stopWorkflow(host: host, taskId: taskId)
+      isPresented: Binding(
+        get: { confirmingStopWorkflow != nil },
+        set: { if !$0 { confirmingStopWorkflow = nil } }
+      ),
+      prompt: confirmingStopWorkflow?.prompt
+    ) { [pending = confirmingStopWorkflow] in
+      guard let pending, confirmingStopWorkflow === pending, let view = loadedTaskView,
+        pending.host === host, pending.task.id == taskId, pending.matches(view)
+      else { return }
+      stopWorkflow(pending)
     }
   }
 
@@ -848,7 +858,10 @@ private struct OverviewDetailContent: View {
             sendTaskNote(host: host, view: view, step: step, draft: draft, note: note)
           }
         },
-        onStop: { confirmingStopWorkflow = true }
+        onStop: {
+          let stop = OverviewWorkflowStop(host: host, task: view.summary, view: view, app: app)
+          if stop.isCurrent(in: app) { confirmingStopWorkflow = stop }
+        }
       )
       .disabled(reserved)
       .task(id: noteCheckId(note, host: host)) {
@@ -1005,12 +1018,12 @@ private struct OverviewDetailContent: View {
     }
   }
 
-  private func stopWorkflow(host: HostModel, taskId: String) {
-    guard !busy, let summary = loadedTaskView?.summary, summary.id == taskId else { return }
+  private func stopWorkflow(_ stop: OverviewWorkflowStop) {
+    guard !busy else { return }
     busy = true
     Task { @MainActor in
       defer { busy = false }
-      inlineError = await app.overviewStore.stopWorkflow(summary, on: host, in: app)
+      inlineError = await app.overviewStore.stopWorkflow(stop, in: app)
       if inlineError == nil { await loadDetailOnDemand() }
     }
   }

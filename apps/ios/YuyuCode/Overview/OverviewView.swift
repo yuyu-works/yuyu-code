@@ -136,7 +136,7 @@ struct OverviewBottomAccessory: View {
 
     return HStack(spacing: 8) {
       Button {
-        store.requestBatchStop(selected: selectedItems)
+        store.requestBatchStop(selected: selectedItems, in: app)
       } label: {
         HStack(spacing: 6) {
           Image(icon: .stopCircle).font(Typography.icon(16, .medium))
@@ -329,24 +329,20 @@ struct OverviewView: View {
       guard phase == .active, app.tabRootShows else { return }
       await app.agentInbox.refresh(hosts: app.hosts)
     }
-    // Single workflow stop confirmation (stopping a workflow ends it permanently).
+    .onChange(of: store.pendingStopWorkflow?.isCurrent(in: app)) { _, valid in
+      if valid == false { store.pendingStopWorkflow = nil }
+    }
     .stopWorkflowAlert(
       isPresented: Binding(
         get: { store.pendingStopWorkflow != nil },
         set: { if !$0 { store.pendingStopWorkflow = nil } }
       ),
-      prompt: store.pendingStopWorkflow.map { item in
-        if let task = item.task {
-          WorkflowStopPrompt(summary: task)
-        } else {
-          WorkflowStopPrompt(title: item.title)
-        }
-      }
+      prompt: store.pendingStopWorkflow?.prompt
     ) { [pending = store.pendingStopWorkflow] in
-      guard let pending, let item = store.pendingStopWorkflow,
-        item.host === pending.host, item.id == pending.id, item.task?.id == pending.task?.id
-      else { return }
-      store.confirmStopWorkflow(item, in: app)
+      if let pending { store.confirmStopWorkflow(pending, in: app) }
+    }
+    .onChange(of: store.pendingBatchStop?.isCurrent(in: app)) { _, valid in
+      if valid == false { store.pendingBatchStop = nil }
     }
     // Batch stop confirmation.
     .alert(
@@ -426,7 +422,7 @@ struct OverviewView: View {
   }
 
   private var batchStopAlertTitle: String {
-    let count = app.overviewStore.pendingBatchStop?.count ?? 0
+    let count = app.overviewStore.pendingBatchStop?.items.count ?? 0
     return count == 1 ? String(localized: "Stop 1 item?") : String(localized: "Stop these \(count) items?")
   }
 

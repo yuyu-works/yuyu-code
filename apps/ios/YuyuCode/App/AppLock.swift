@@ -21,8 +21,12 @@ final class AppLock {
   typealias Outcome = AppLockState.ConfirmationOutcome
 
   @ObservationIgnored private(set) var shareRequests = ShareRequestGate()
+  private(set) var lockGeneration = 0
   private var coordinator: MultiSceneAppLockState<ObjectIdentifier> {
-    didSet { shareRequests.setReady(canProcessShares) }
+    didSet {
+      if coordinator.lock.locked && !oldValue.lock.locked { lockGeneration &+= 1 }
+      shareRequests.setReady(canProcessShares)
+    }
   }
   private(set) var unlocking = false {
     didSet { shareRequests.setReady(canProcessShares) }

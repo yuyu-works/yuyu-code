@@ -1504,3 +1504,18 @@ private func suggestionFields(answer: JSONValue = ["kind": "waiting"]) -> JSONOb
   current.summary.steps[1].sessionId = "another"
   #expect(!current.matchesRetry(shown, need))
 }
+
+@Test func workflowStopOnlyMatchesTheDisplayedRun() throws {
+  let shown = try taskView().decode(as: TaskView.self).summary
+  var current = shown
+  #expect(current.matchesWorkflowStop(shown))
+  current.steps[1].rounds += 1
+  #expect(!current.matchesWorkflowStop(shown))
+  current = shown
+  current.steps[1].state = .done
+  current.steps[2].state = .running
+  #expect(!current.matchesWorkflowStop(shown))
+  current = shown
+  current.createdAt += 1
+  #expect(!current.matchesWorkflowStop(shown))
+}
