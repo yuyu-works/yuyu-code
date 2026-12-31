@@ -703,13 +703,13 @@ export default function ComputerPane({ panel }: { panel: string }) {
     const result =
       method === 'computer.handBack'
         ? handBackComputer(sessionId, computer)
-        : takeOverComputer(sessionId, computer, session?.turnStartedAt, () => {
-            const current = useThreadsStore.getState().replicas[sessionId]?.state?.session
-            return (
-              current?.turnStartedAt === session?.turnStartedAt &&
-              current?.computer?.remoteHost?.hostId === computer
-            )
-          })
+        : takeOverComputer(
+            sessionId,
+            computer,
+            session?.turnStartedAt,
+            'pane',
+            () => useThreadsStore.getState().replicas[sessionId]?.state?.session,
+          )
     result.catch((error: unknown) => setShowError(errorMessage(error)))
   }
 

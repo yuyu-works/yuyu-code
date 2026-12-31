@@ -1,6 +1,7 @@
 import { randomId } from '@shared/random-id'
 import type { ScreenChoice } from '@shared/screen-window'
 import type { RemoteDesktopMode } from '@shared/remote-desktop'
+import type { SessionView } from '@shared/thread'
 import { host } from '@renderer/lib/host'
 import {
   type RemoteDesktopAttachOptions,
@@ -399,37 +400,44 @@ export function createViewerControl(
     sessionId: string,
     hostId: string | undefined,
     turn: Turn,
-    currentPane?: () => boolean,
+    source: 'pane' | 'dock',
+    currentSession: () => SessionView | undefined,
   ) {
     if (!hostId) return host('computer.takeOver', { sessionId })
     const entry = getEntry(hostId, '')
     const { access, sink, connectEpoch } = entry
-    const holder = entry.snapshot.activeController?.viewerId
+    const { activeController, watchOnly, choiceAt } = entry.snapshot
     const action: PaneAction = { task: taskKey(sessionId, turn), state: 'pending' }
     access.action = action
     try {
       await host('computer.takeOver', { sessionId })
       if (access.action !== action) return
-      const { snapshot } = entry
-      const now = snapshot.activeController?.viewerId
-      const samePane =
-        currentPane &&
+      const current = currentSession()
+      const now = entry.snapshot.activeController?.viewerId
+      const ownerReadOnly = entry.snapshot.watchOnly === 'owner'
+      // Only the pane's explicit button can replace another viewer.
+      const direct =
+        source === 'pane' &&
         entry.sink === sink &&
         entry.connectEpoch === connectEpoch &&
-        snapshot.phase === 'live'
-      const granted = samePane && snapshot.mode === 'control' && (!now || now === snapshot.viewerId)
-      if ((currentPane && !currentPane()) || (now && now !== holder && !granted)) {
+        entry.snapshot.phase === 'live'
+      const requestControl = direct && entry.snapshot.mode !== 'control'
+      const grantedHere = direct && !requestControl && now === entry.snapshot.viewerId
+      if (
+        current?.turnStartedAt !== turn ||
+        current?.computer?.remoteHost?.hostId !== hostId ||
+        (now && now !== activeController?.viewerId && !grantedHere) ||
+        (ownerReadOnly && (watchOnly !== 'owner' || entry.snapshot.choiceAt !== choiceAt))
+      ) {
         access.action = undefined
         return
       }
-      if (samePane && !granted) {
-        // Only the pane's explicit button can replace another viewer.
-        markSent(action)
-        await setRemoteDesktopMode(hostId, 'control')
-      } else {
-        action.state = granted ? 'granted' : 'ready'
-        commitSnapshot(entry, {})
-      }
+      // The click supersedes only the owner's read-only decision that preceded it.
+      if (ownerReadOnly && access.intent === 'demoted') access.intent = 'pane-watch'
+      if (requestControl) markSent(action)
+      else action.state = direct ? 'granted' : 'ready'
+      if (ownerReadOnly || !requestControl) commitSnapshot(entry, ownerReadOnly ? choice() : {})
+      if (requestControl) await setRemoteDesktopMode(hostId, 'control')
     } catch (error) {
       if (access.action === action) access.action = undefined
       throw error
