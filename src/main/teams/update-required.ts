@@ -1,9 +1,10 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash } from 'node:crypto'
 import { isTeamUpdateBody } from '@shared/hosted-team-gate'
-import type { TeamsSnapshot } from '@shared/teams'
-import type { TeamHttpClient, TeamHttpResult } from './http'
-import type { TeamAccount, TeamAccountContext, TeamManagerOptions } from './manager'
+import type { TeamDetailSnapshot, TeamsSnapshot, TeamSummary } from '@shared/teams'
+import type { TeamFailure } from './failures'
+import type { TeamHttpClient, TeamHttpResult, WireTeamSummary } from './http'
+import type { LocalTeam, TeamAccount, TeamAccountContext, TeamManagerOptions } from './manager'
 import { currentSync, sameAccount, type TeamSyncs } from './sync-scope'
 import { sameMembership } from './sync-detail'
 
@@ -33,6 +34,15 @@ function invitationId(path: string, body: unknown): string | undefined {
   if (typeof token === 'string') return 'invite-' + createHash('sha256').update(token).digest('hex')
 }
 
+interface TeamViews {
+  details: ReadonlyMap<string, TeamDetailSnapshot>
+  forgetHandoffs(id: string): void
+  changed(): void
+  readSaved(account: TeamAccount, id: string): Promise<LocalTeam>
+  offline(account: TeamAccount, id: string, local: LocalTeam): TeamDetailSnapshot
+  show(detail: TeamDetailSnapshot): void
+}
+
 interface Pause {
   account: TeamAccount
   teams: Set<string>
@@ -45,8 +55,43 @@ export class TeamUpdates {
 
   constructor(
     private readonly syncs: TeamSyncs,
-    private readonly changed: (account: TeamAccount, id?: string) => void,
+    private readonly views: TeamViews,
   ) {}
+
+  /** Whether time alone may bring what could not be read of a team. */
+  needsRetry({ connection, deviceNotAllowed }: TeamSummary): boolean {
+    return !deviceNotAllowed && (connection === 'offline' || connection === 'partial')
+  }
+
+  /** Check for an update again when the retry timer fires. */
+  canRetry(summary: TeamSummary): boolean {
+    const account = this.syncs.find(summary.instanceId)
+    return this.needsRetry(summary) && !(account && this.required(account, summary.teamId))
+  }
+
+  /** On first open there may be no previous snapshot for the notice. */
+  async showNotice(
+    account: TeamAccount,
+    teamId: string,
+    listed?: readonly WireTeamSummary[] | null,
+  ): Promise<TeamFailure> {
+    if (this.views.details.has(teamId)) return updateFailure
+    const row = listed?.find((team) => team.id === teamId)
+    const local = await this.views.readSaved(account, teamId)
+    if (!currentSync()) return { ok: false, code: 'unauthorized' }
+    // Creation or enrollment can finish before the first list is available.
+    const known =
+      row ||
+      local.localState.teamChain.length ||
+      local.secrets?.pendingEnrollment ||
+      local.localState.lockState.level === 'alarm'
+    if (known && !local.localState.leftVoluntarily) {
+      const detail = this.views.offline(account, teamId, local)
+      if (row && !local.localState.cachedTeamName) detail.summary.name = row.name
+      this.views.show(detail)
+    }
+    return updateFailure
+  }
 
   forget(storageKey: string): void {
     for (const [id, pause] of this.pauses) {
@@ -107,7 +152,12 @@ export class TeamUpdates {
     const pause = this.session(account)
     if (id) pause.teams.add(id)
     else pause.list = true
-    this.changed(account, id)
+    for (const { summary } of this.views.details.values()) {
+      if ((!id || summary.teamId === id) && sameMembership(summary, account)) {
+        this.views.forgetHandoffs(summary.teamId)
+      }
+    }
+    this.views.changed()
   }
 
   /** Decorate only the IPC snapshot. Never persist a version-specific state or change a lock. */

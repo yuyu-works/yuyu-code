@@ -478,11 +478,6 @@ function isConfirmedServerNotFound(err: TeamHttpError): boolean {
   return (err.fromServer && err.status === 404) || err.errorCode === 'version_rollback'
 }
 
-/** Whether time alone may bring what could not be read of a team. */
-function needsRetry({ connection, deviceNotAllowed }: TeamSummary): boolean {
-  return !deviceNotAllowed && (connection === 'offline' || connection === 'partial')
-}
-
 /** A name as the server gives it. Shown to tell people apart, never to prove who someone is. */
 function nameIn(value: unknown): string | null {
   return (typeof value === 'string' && value.trim()) || null
@@ -868,7 +863,7 @@ export class TeamManager {
   private keyringAvailable = true
   /** Why the alarms that stand were raised, by team and project. */
   private readonly alarms = new Map<string, Set<string | undefined>>()
-  private details = new Map<string, TeamDetailSnapshot>()
+  private readonly details = new Map<string, TeamDetailSnapshot>()
   private readonly awaitingSignIn = new Set<string>()
   private readonly deferredLists = new Set<string>()
   private teamLists = new Map<string, 'read' | 'failed'>()
@@ -895,13 +890,13 @@ export class TeamManager {
 
   constructor(given: TeamManagerOptions) {
     this.syncs = new TeamSyncs(() => given.listAccounts())
-    this.updates = new TeamUpdates(this.syncs, (account, id) => {
-      for (const { summary } of this.details.values()) {
-        if ((!id || summary.teamId === id) && sameMembership(summary, account)) {
-          this.handoffs.forget(summary.teamId)
-        }
-      }
-      this.emit()
+    this.updates = new TeamUpdates(this.syncs, {
+      details: this.details,
+      forgetHandoffs: (id) => this.handoffs.forget(id),
+      changed: () => this.emit(),
+      readSaved: (account, id) => this.readLocal(account, id, 'saved'),
+      offline: (account, id, local) => this.savedDetail(account, id, local, 'offline'),
+      show: (detail) => this.show(detail),
     })
     const options = { ...given, resolveTransport: this.updates.wrap(given.resolveTransport) }
     this.options = options
@@ -1857,9 +1852,7 @@ export class TeamManager {
         if (state === 'failed') waiting.add(instanceId)
       }
       for (const { summary } of this.details.values()) {
-        const account = this.syncs.find(summary.instanceId)
-        if (!needsRetry(summary) || (account && this.updates.required(account, summary.teamId)))
-          continue
+        if (!this.updates.canRetry(summary)) continue
         if (this.waitingForRestore(summary.teamId)) this.retryLater()
         else waiting.add(summary.instanceId)
       }
@@ -2011,26 +2004,7 @@ export class TeamManager {
       return { ok: true, data: detail }
     } catch (err) {
       if (!currentSync()) return { ok: false, code: 'unauthorized' }
-      if (err instanceof TeamUpdateRequired) {
-        // On first open there may be no previous snapshot for the notice.
-        const row = listed?.find((team) => team.id === teamId)
-        if (!this.details.has(teamId)) {
-          const local = await this.readLocal(account, teamId, 'saved')
-          if (!currentSync()) return { ok: false, code: 'unauthorized' }
-          // Creation or enrollment can finish before the first list is available.
-          const known =
-            row ||
-            local.localState.teamChain.length ||
-            local.secrets?.pendingEnrollment ||
-            local.localState.lockState.level === 'alarm'
-          if (known && !local.localState.leftVoluntarily) {
-            const detail = this.savedDetail(account, teamId, local, 'offline')
-            if (row && !local.localState.cachedTeamName) detail.summary.name = row.name
-            this.show(detail)
-          }
-        }
-        return updateFailure
-      }
+      if (err instanceof TeamUpdateRequired) return this.updates.showNotice(account, teamId, listed)
       // A local read error may leave the previous online snapshot on screen.
       const shown = this.details.get(teamId)
       if (shown?.summary.membersCurrent && sameMembership(shown.summary, account)) {
@@ -2973,7 +2947,7 @@ export class TeamManager {
     )
       this.handoffs.forget(summary.teamId)
     this.details.set(detail.summary.teamId, detail)
-    if (needsRetry(detail.summary)) this.retryLater()
+    if (this.updates.needsRetry(detail.summary)) this.retryLater()
     this.emit()
   }
 
