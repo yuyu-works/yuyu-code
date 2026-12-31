@@ -60,12 +60,15 @@ public struct RemoteDesktopHardwareKeys: Sendable {
   ) -> Bool {
     let mapped = RemoteDesktopModifier.fromKeyboard(modifiers, hostIsMacOS: hostIsMacOS)
     var combined = mapped
-    if action == .down, letterOrDigit == "KeyV", pasteUsage != usage, held[usage] == nil,
+    let primaryOnly = special == nil && letterOrDigit == nil && (mapped.contains(.ctrl) || mapped.contains(.meta))
+    if action == .down, letterOrDigit == "KeyV" || primaryOnly, pasteUsage != usage, held[usage] == nil,
       canControl, !composing, clipboard.handlesKeyboardPaste
     {
-      // The earlier click owns any one-shot modifier it was made with.
+      // Settle only the completed tap. Another finger may already be down for a new click or slide.
       settle()
-      for modifier in sticky() where !combined.contains(modifier) { combined.append(modifier) }
+      if !primaryOnly {
+        for modifier in sticky() where !combined.contains(modifier) { combined.append(modifier) }
+      }
     }
     if handlesPaste(
       usage: usage, action: action, letterOrDigit: letterOrDigit, modifiers: combined,

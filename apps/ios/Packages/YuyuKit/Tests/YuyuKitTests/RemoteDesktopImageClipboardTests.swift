@@ -294,7 +294,8 @@ private let png = Data(
     }
   }
 
-  private func dispatch(_ actions: [RemoteDesktopCanvasTouch.Action]) {
+  var cursor = RemoteDesktopTrackpadCursorSync()
+  func dispatch(_ actions: [RemoteDesktopCanvasTouch.Action]) {
     for action in actions {
       switch action {
       case .directClick(_, let order): click(order)
@@ -302,7 +303,14 @@ private let png = Data(
         for step in steps {
           if step == .click { click() }
           if step == .nextClick { click(.next) }
+          if case .move(let dx, let dy, let dt) = step,
+            let target = cursor.applyTrackpadDelta(
+              dx: dx, dy: dy, dt: dt, logicalWidth: 1600, logicalHeight: 900, at: 1.3)
+          {
+            session.send(.input(.mouseMove(x: target.x, y: target.y)))
+          }
         }
+      case .trackpadEnd: break
       default: Issue.record("Unexpected gesture")
       }
     }
@@ -339,6 +347,16 @@ private let png = Data(
 
   func pasteFromPanel() {
     phone.paste(primary: mac ? .meta : .ctrl, settle: settleClicks) { session.send(.input($0)) }
+  }
+
+  func physicalModifier(_ modifier: RemoteDesktopModifier) {
+    let handled = keys.forwardKeyboardKey(
+      usage: modifier == .meta ? 227 : 224, action: .down, special: nil, letterOrDigit: nil,
+      modifiers: [modifier], composing: false, canControl: true, hostIsMacOS: mac,
+      clipboard: phone, settle: settleClicks, sticky: { self.sticky.activeModifiers },
+      paste: { Issue.record("Modifier triggered paste") },
+      sendKey: { _, _, _ in Issue.record("Modifier produced a key") })
+    #expect(!handled)
   }
 
   func tapModifier(_ modifier: RemoteDesktopModifier, at time: TimeInterval) {
@@ -1469,6 +1487,57 @@ private let png = Data(
     defer { host.close() }
     let ids = try await sendThreeImages(host)
     #expect(ids == [Int(UInt32.max), 1, 3])
+  }
+
+  @Test(arguments: ["command", "control", "toolbar", "paste"], [false, true])
+  func settlingFirstTapKeepsSecondFingerActive(_ entry: String, counted: Bool) async throws {
+    for slide in [false, true] {
+      let host = try ClipDesktop()
+      defer { host.close() }
+      try await host.open()
+      host.surface = RemoteDesktopCanvasTouch(countsClicks: counted)
+      host.context.countsClicks = counted
+      host.buttons.countsClicks = counted
+      host.tap("trackpad")
+      var finger = RemoteDesktopCanvasTouch.Finger(id: 2, point: .init(x: 200, y: 200))
+      host.dispatch(host.surface.touchesBegan([finger], at: 1.10, in: host.context))
+      switch entry {
+      case "command": host.physicalModifier(.meta)
+      case "control": host.physicalModifier(.ctrl)
+      case "toolbar": host.tapModifier(.shift, at: 1.13)
+      default:
+        host.board.holdRead = true
+        host.key(.down, [.meta])
+        try await eventually { host.board.imageReads == 1 }
+      }
+      #expect(host.surface.hasActiveFingers && host.session.clipboardFocus == 1)
+      if slide {
+        for step in 1...9 {
+          finger.point.x += 10
+          let time = 1.16 + 0.02 * Double(step)
+          host.dispatch(host.surface.touchesMoved([finger], at: time, in: host.context))
+        }
+      }
+      host.dispatch(host.surface.touchesEnded([finger], at: slide ? 1.36 : 1.17, in: host.context))
+      if host.surface.hasPendingClick { host.phone.delayedClick() }
+      if entry == "paste" {
+        host.key(.up, [])
+        host.board.holdRead = false
+        try await eventually { host.offers.count == 1 }
+        #expect(host.offers[0].paste == slide)
+      }
+      host.expireClicks()
+      try await host.flushInput()
+      let events = host.messages.compactMap { $0["event"] }
+      let clicks = events.filter { $0["action"] == "click" }
+      #expect(clicks.count == (slide ? 1 : 2))
+      if counted { #expect(clicks.allSatisfy { $0["clicks"] == 1 }) }
+      if slide {
+        #expect(events.contains { $0["kind"] == "mouseMove" && ($0["x"]?.numberValue ?? 0) > 0.5 })
+      } else if entry == "toolbar" {
+        #expect(clicks.last?["modifiers"] == ["shift"] && !host.sticky.hasActiveModifiers)
+      }
+    }
   }
 
   @Test func recognizesImageReceipts() throws {
