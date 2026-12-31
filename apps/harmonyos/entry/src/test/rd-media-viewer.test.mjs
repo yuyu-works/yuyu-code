@@ -31,6 +31,7 @@ function desktop(t, cost = 'free', { beforeActivate, videoController, createMedi
       role: 'responder', transport: { async send(frame) { line.phone.receive(frame); } },
       onIncoming({ open, accept }) {
         if (open.target.channel === 'rd/control') {
+          line.controlMeta = open.meta;
           line.control = accept();
           const decoder = new kit.RemoteDesktopControlDecoder();
           line.control.onData(bytes => {
@@ -350,6 +351,29 @@ for (const limit of ['frames', 'bytes']) {
     assert.deepEqual(reliable, [1000, 2000, 102000, 103000]);
   });
 }
+
+test('metered Auto is explicit on the next connection without reopening media on the first tap', async t => {
+  const f = desktop(t, 'metered');
+  const first = await f.picture();
+  assert.equal(Object.hasOwn(first.controlMeta, 'quality'), false);
+  assert.equal(first.meta.maxBitrateBps, 4000000);
+  assert.equal(f.panel().quality, undefined);
+  f.panel().onQuality('auto');
+  f.panel().onQuality('auto');
+  await setImmediate();
+  assert.deepEqual(first.controls.filter(m => m.type === 'session.setQuality').map(m => m.quality), ['auto']);
+  assert.equal(first.videos.length, 1);
+  assert.equal(f.lines.length, 1);
+  f.visibility(false);
+  f.visibility(true);
+  const next = await f.picture();
+  assert.equal(next.controlMeta.quality, 'auto');
+  assert.equal(next.meta.maxBitrateBps, 4000000);
+  assert.equal(f.panel().quality, 'auto');
+  assert.equal(f.lines.length, 2);
+  assert.equal(next.videos.length, 1);
+  assert.ok(!next.controls.some(m => m.type === 'session.setQuality' || m.type === 'session.takeOver'));
+});
 
 test('a metered quality switch replaces video only when its bitrate ceiling changes', async t => {
   const f = desktop(t, 'metered');

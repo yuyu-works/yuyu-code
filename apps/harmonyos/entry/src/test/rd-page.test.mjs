@@ -12,7 +12,8 @@ import { DesktopMouseAxis } from '../main/ets/state/DesktopMouseAxis.ts';
 import { desktopKeyModifiers } from '../main/ets/state/RemoteDesktopKeyboard.ts';
 import { VoiceInputController } from '../main/ets/state/VoiceInputController.ts';
 import { voiceFailure, voiceText } from '../main/ets/yuyu/YuyuVoiceText.ts';
-import { DesktopChoices, DesktopReconnect, DesktopViewState } from '../main/ets/state/RemoteDesktopViewer.ts';
+import { DesktopChoices, DesktopReconnect, DesktopViewState, RemoteDesktopViewer } from '../main/ets/state/RemoteDesktopViewer.ts';
+import { createHash } from 'node:crypto';
 
 const parts = { ...kit, ...gestures, ...pointer, ...layout, ...toolbar, desktopHaptic() {}, supportsVoiceInput: () => true, $r: s => s };
 const { RemoteDesktopCanvas } = load('components/RemoteDesktopCanvas.ets', {
@@ -88,6 +89,40 @@ function desktop(kept = {}, firstFrame = true, system = {}) {
     },
   };
 }
+
+test('the quality menu has no selected row until the first Auto tap', () => {
+  const f = desktop();
+  const picked = [];
+  f.stage.viewer.setQuality = value => picked.push(value);
+  f.see().controls.onPanel();
+  const { RemoteDesktopPanel } = load('components/RemoteDesktopPanel.ets', {
+    ...parts, ...load('yuyu/RemoteDesktopStrings.ets'),
+  });
+  const panel = open(RemoteDesktopPanel, f.see().panel);
+  const rows = () => all(panel, 'Column').filter(row => panel.qualities().includes(row.accessibilityText?.[0]));
+  assert.match(textOn(panel), /Quality/);
+  assert.deepEqual(rows().map(row => row.accessibilitySelected[0]), [false, false, false, false]);
+  rows()[1].onClick[0]();
+  assert.deepEqual(picked, ['auto']);
+  panel.quality = picked[0];
+  assert.deepEqual(rows().map(row => row.accessibilitySelected[0]), [false, true, false, false]);
+  rows()[1].onClick[0]();
+  assert.deepEqual(picked, ['auto']);
+});
+
+test('the resolution retry button requests Smooth without replacing a manual quality', () => {
+  const f = desktop();
+  const { choices } = f.stage;
+  choices.quality = 'native';
+  choices.saveQuality = assert.fail;
+  let retried = 0;
+  f.stage.onRetry = () => { choices.openedByUser(); retried++; };
+  f.ended('resolution');
+  controls(f.stage).find(item => item.label === 'Use Smooth quality').press();
+  assert.equal(retried, 1);
+  assert.equal(choices.smoothOnce, true);
+  assert.equal(choices.quality, 'native');
+});
 
 test('direct touch starts without a pointer and mouse buttons, and each mode keeps its own choice', () => {
   const kept = {};
@@ -301,9 +336,26 @@ function returning(t, firstFrame = true) {
   return f;
 }
 
-function desktopPage() {
+function desktopPage(kept = new Map()) {
+  const writes = [];
+  const prefs = load('state/AppearancePrefs.ets', { preferences: { getPreferencesSync: () => ({
+    getSync: (key, fallback) => kept.get(key) ?? fallback,
+    putSync: (key, value) => { writes.push([key, value]); kept.set(key, value); },
+    flush: async () => {},
+  }) } });
+  prefs.initializeAppearancePrefs({});
+  const quality = load('state/DesktopQuality.ets', {
+    ...kit, ...prefs,
+    accountSession: { get state() {
+      return store.account ? { status: 'signedIn', reading: { account: { id: store.account } } } : { status: 'loading' };
+    } },
+    cryptoFramework: { createMd(name) {
+      const digest = createHash(name);
+      return { updateSync: ({ data }) => digest.update(data), digestSync: () => ({ data: digest.digest() }) };
+    } },
+  });
   const { RemoteDesktopPage } = load('pages/RemoteDesktopPage.ets', {
-    ...kit, DesktopChoices, DesktopReconnect, DesktopViewState, hasPhoneScreen: () => false,
+    ...kit, ...quality, DesktopChoices, DesktopReconnect, DesktopViewState, hasPhoneScreen: () => false,
     window: { Orientation: {} }, readOrientation() {}, writeOrientation() {}, RemoteDesktopOrientation: class { leave() {} },
     RemoteDesktopStatusBar: class { hide() {} }, emptySecuritySnapshot: () => ({ locked: false }),
     systemDateTime: { getUptime: Date.now, TimeType: {} },
@@ -314,10 +366,12 @@ function desktopPage() {
     desktopReachable() { return this.hostOnline(); },
     hostOnline() { return this.host?.signal === 'connected'; },
     hostById() { return this.host; },
-    overviewResolutionScope(id) { return this.host && this.pairing ? JSON.stringify([this.account, this.pairing, id]) : ''; },
+    server: 'one', generation: 1,
+    hostPairingKey(id) { return JSON.stringify([this.server, id, this.pairing]); },
+    overviewResolutionScope(id) { return this.host && this.pairing ? JSON.stringify([this.account, this.generation, this.hostPairingKey(id)]) : ''; },
     onHostConnectionChange(fn) { listeners.add(fn); return () => listeners.delete(fn); },
   };
-  return { store, listeners, enter: (hostId = 'h1') => open(RemoteDesktopPage, { store, hostId }),
+  return { store, listeners, writes, enter: (hostId = 'h1') => open(RemoteDesktopPage, { store, hostId }),
     notify: (id = 'h1') => listeners.forEach(fn => fn(id)) };
 }
 
@@ -457,10 +511,110 @@ test('fit while waiting discards the saved view before the next draw', () => {
   canvas.aboutToDisappear();
 });
 
+async function openQuality(t, page) {
+  const calls = [];
+  const viewer = new RemoteDesktopViewer({
+    update() {}, resetDisplay() {}, cursor() {}, video() {}, nowMs: Date.now, depth: () => 0,
+  });
+  t.after(() => viewer.close('paused'));
+  await viewer.start({
+    allowed: () => true, dispose() {}, options: { host: { id: page.hostId } },
+    link: {
+      hostId: page.hostId, features: [], route: 'direct',
+      async request(method, params) {
+        calls.push({ method, params });
+        if (method === 'remoteDesktop.status') return { supported: true, installed: true, enabled: true, permissionsReady: true };
+        if (method === 'remoteDesktop.open') return { viewerId: 'test-viewer', mode: 'control', activeDisplayIndex: 0 };
+        return {};
+      },
+    },
+  }, page.choices, false);
+  return {
+    viewer, params: calls.find(c => c.method === 'remoteDesktop.open').params,
+    sent: () => calls.filter(c => c.method === 'remoteDesktop.setQuality').map(c => c.params.quality),
+  };
+}
+
+test('manual quality survives a restart and stays with the account, server and paired computer', async t => {
+  const kept = new Map();
+  const f = desktopPage(kept);
+  const page = f.enter();
+  const a = await openQuality(t, page);
+  assert.equal(Object.hasOwn(a.params, 'quality'), false);
+  a.viewer.setQuality('crisp');
+  a.viewer.setQuality('auto');
+  a.viewer.setQuality('auto');
+  assert.deepEqual(a.sent(), ['crisp', 'auto']);
+  const b = await openQuality(t, f.enter('h2'));
+  assert.equal(Object.hasOwn(b.params, 'quality'), false, 'same display name, different computer');
+  b.viewer.setQuality('native');
+  a.viewer.setQuality('smooth');
+  page.aboutToDisappear();
+  assert.deepEqual(f.writes.map(([, value]) => value), ['crisp', 'auto', 'native']);
+  assert.equal(kept.size, 2);
+  const next = desktopPage(kept);
+  next.store.generation++;
+  const restored = await openQuality(t, next.enter());
+  assert.equal(restored.params.quality, 'auto');
+  assert.equal(next.enter('h2').choices.quality, 'native');
+  for (const key of ['account', 'pairing', 'server']) {
+    const current = await openQuality(t, next.enter());
+    const old = next.store[key];
+    next.store[key] = 'other';
+    current.viewer.setQuality('smooth');
+    assert.deepEqual(current.sent(), []);
+    const other = await openQuality(t, next.enter());
+    assert.equal(Object.hasOwn(other.params, 'quality'), false, key);
+    next.store[key] = old;
+  }
+  assert.deepEqual(next.writes, []);
+});
+
+test('quality is recovered when a cold start learns the pairing before reconnecting', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const f = desktopPage();
+  const first = f.enter();
+  first.choices.saveQuality('crisp');
+  first.aboutToDisappear();
+  f.store.host = undefined;
+  const page = f.enter();
+  assert.equal(page.choices.quality, undefined);
+  let reopened;
+  page.choices.reopen = () => { reopened = openQuality(t, page); };
+  page.reconnect.stopped({ issue: 'offline' }, true);
+  f.store.host = { name: 'Studio', signal: 'connected' };
+  f.notify();
+  t.mock.timers.tick(50);
+  const live = await reopened;
+  assert.equal(live.params.quality, 'crisp');
+  live.viewer.setQuality('auto');
+  assert.deepEqual(live.sent(), ['auto']);
+  assert.deepEqual(f.writes.map(([, value]) => value), ['crisp', 'auto']);
+  page.aboutToDisappear();
+});
+
+test('bad quality data, unavailable storage and unknown identity still allow a visit choice', async t => {
+  for (const problem of ['invalid', 'storage', 'account', 'pairing']) {
+    const kept = new Map();
+    const f = desktopPage(kept);
+    if (problem === 'storage') kept.get = kept.set = () => { throw new Error('unavailable'); };
+    if (problem === 'invalid') kept.get = () => 'future';
+    if (problem === 'account' || problem === 'pairing') f.store[problem] = '';
+    const page = f.enter();
+    const live = await openQuality(t, page);
+    assert.equal(Object.hasOwn(live.params, 'quality'), false, problem);
+    live.viewer.setQuality('smooth');
+    assert.deepEqual(live.sent(), ['smooth']);
+    live.viewer.close('paused');
+    assert.equal((await openQuality(t, page)).params.quality, 'smooth');
+    if (problem !== 'invalid') assert.equal(kept.size, 0);
+  }
+});
+
 function visitSide(f) {
   const page = f.enter();
   Object.assign(page.choices, {
-    screen: 2, listed: true, displayId: 12, view: corner, quality: 'smooth', lastRoute: 'direct',
+    screen: 2, listed: true, displayId: 12, view: corner, lastRoute: 'direct',
     lostId: 'previous', replaces: 'previous', viewOnly: true,
   });
   return page;
@@ -471,6 +625,7 @@ for (const seconds of [299, 300, 301]) {
     t.mock.timers.enable({ apis: ['Date'], now: 1000 });
     const f = desktopPage();
     const first = visitSide(f);
+    first.choices.saveQuality('smooth');
     t.mock.timers.tick(600000);
     first.aboutToDisappear();
     t.mock.timers.tick(100000);
@@ -480,8 +635,9 @@ for (const seconds of [299, 300, 301]) {
     t.mock.timers.tick((seconds - 100) * 1000);
     const next = f.enter().choices;
     assert.equal(next.listed, seconds < 300);
-    assert.deepEqual([next.screen, next.displayId, next.view, next.quality], seconds < 300 ?
-      [2, 12, corner, 'smooth'] : [undefined, undefined, undefined, 'auto']);
+    assert.deepEqual([next.screen, next.displayId, next.view], seconds < 300 ?
+      [2, 12, corner] : [undefined, undefined, undefined]);
+    assert.equal(next.quality, 'smooth');
     assert.deepEqual([next.viewOnly, next.lostId, next.replaces, next.lastRoute], [false, '', undefined, undefined]);
     assert.equal(desktopPage().enter().choices.view, undefined, 'a new process starts fresh');
   });

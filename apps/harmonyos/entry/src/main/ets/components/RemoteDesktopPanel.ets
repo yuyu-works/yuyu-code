@@ -132,7 +132,7 @@ export struct RemoteDesktopPanel {
   @Prop buttons: boolean;
   @Prop showsLatency: boolean;
   @Prop poor: boolean;
-  @Prop quality: RemoteDesktopQuality;
+  @Prop quality: RemoteDesktopQuality | undefined;
   @Prop zoomed: boolean;
   @Prop canRotate: boolean;
   @Prop canSwitch: boolean;
@@ -507,7 +507,7 @@ export struct RemoteDesktopPanel {
             if (this.live) {
               this.Heading(this.copy().quality);
               DesktopSegments({
-                palette: this.palette, labels: this.qualities(), chosen: QUALITIES.indexOf(this.quality),
+                palette: this.palette, labels: this.qualities(), chosen: this.quality === undefined ? -1 : QUALITIES.indexOf(this.quality),
                 onChoose: (index: number): void => this.onQuality(QUALITIES[index]),
               });
             }

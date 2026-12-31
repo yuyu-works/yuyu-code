@@ -661,6 +661,83 @@ test('a host without separate video keeps playing an unlisted active display unt
   assert.deepEqual(f.messages.filter(m => m.type === 'session.selectDisplay').map(m => m.displayIndex), [0]);
 });
 
+for (const lane of ['binary', 'legacy']) {
+  test(lane + ' omits unchosen quality and sends the first Auto only once', async t => {
+    const choices = new DesktopChoices();
+    const saved = [];
+    choices.saveQuality = value => saved.push(value);
+    const connect = async () => {
+      if (lane === 'binary') {
+        const f = await binary(t, choices);
+        f.ready();
+        return { f, params: f.meta, updates: () => f.messages.filter(m => m.type === 'session.setQuality') };
+      }
+      const f = fixture(t, 'direct', '1.1.1', choices);
+      await f.start();
+      return { f, params: f.sent('open')[0], updates: () => f.sent('setQuality') };
+    };
+    const first = await connect();
+    assert.equal(Object.hasOwn(first.params, 'quality'), false);
+    assert.equal(first.f.state.quality, undefined);
+    assert.deepEqual(first.updates(), []);
+    first.f.viewer.close('paused');
+    const again = await connect();
+    assert.equal(Object.hasOwn(again.params, 'quality'), false);
+    again.f.viewer.setQuality('auto');
+    again.f.viewer.setQuality('auto');
+    await setImmediate();
+    assert.deepEqual(again.updates().map(m => m.quality), ['auto']);
+    assert.deepEqual(saved, ['auto']);
+    again.f.viewer.close('paused');
+    const last = await connect();
+    assert.equal(last.params.quality, 'auto');
+    assert.deepEqual(last.updates(), []);
+    assert.deepEqual(saved, ['auto']);
+    assert.equal(last.f.sent('takeOver').length, 0);
+  });
+}
+
+test('only the active viewer saves quality and an older reply cannot replace Auto', async t => {
+  const f = fixture(t);
+  const saved = [];
+  f.choices.saveQuality = q => saved.push(q);
+  const crisp = Promise.withResolvers();
+  f.answers.setQuality = p => p.quality === 'crisp' ? crisp.promise : {};
+  await f.start();
+  f.viewer.setQuality('crisp');
+  f.viewer.setQuality('auto');
+  crisp.resolve({ quality: 'crisp' });
+  await setImmediate();
+  f.watching = false;
+  f.viewer.setQuality('native');
+  f.watching = true;
+  f.binding.allowed = () => false;
+  f.viewer.setQuality('smooth');
+  f.viewer.close('paused');
+  f.viewer.setQuality('native');
+  assert.deepEqual(saved, ['crisp', 'auto']);
+  assert.deepEqual(f.sent('setQuality').map(m => m.quality), saved);
+  assert.equal(f.choices.quality, 'auto');
+});
+
+test('a resolution retry uses Smooth on just one opening and preserves the manual choice', async t => {
+  for (const quality of [undefined, 'native']) {
+    const choices = new DesktopChoices();
+    choices.quality = quality;
+    choices.smoothOnce = true;
+    choices.saveQuality = assert.fail;
+    const retry = await binary(t, choices);
+    assert.equal(retry.meta.quality, 'smooth');
+    retry.ready();
+    retry.viewer.close('paused');
+    assert.equal(choices.quality, quality);
+    const next = fixture(t, 'direct', '1.1.1', choices);
+    await next.start(true);
+    assert.equal(Object.hasOwn(next.sent('open')[0], 'quality'), quality !== undefined);
+    assert.equal(next.sent('open')[0].quality, quality);
+  }
+});
+
 test('the host sends the keys the phone shows, without swapping Ctrl and Command', async t => {
   const legacy = fixture(t);
   await legacy.start();

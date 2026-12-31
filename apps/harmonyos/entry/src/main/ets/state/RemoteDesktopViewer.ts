@@ -2,7 +2,7 @@ import {
   sameRdNode, ViewerTrace, RemoteDesktopPrivacy, RemoteDesktopClipboardShare, DataLaneForbidden, LaneRequestError, REMOTE_DESKTOP_REPLACES,
   DATA_LANE_FEATURE, DataLaneFailure, RemoteDesktopClient, RemoteDesktopDisabled, RemoteDesktopKeyTracker,
   RemoteDesktopReceiveAckScheduler, REMOTE_DESKTOP_CLICKS_CAPABILITY, REMOTE_DESKTOP_MAX_VIDEO_PAYLOAD_BYTES,
-  decodeBase64, pluginSupportsRemoteDesktopInputReleaseAll, reconnectsAfter, RemoteDesktopDisplayTarget,
+  decodeBase64, pluginSupportsRemoteDesktopInputReleaseAll, RemoteDesktopDisplayTarget,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import type {
   DesktopMediaOptions, ViewerNetwork, DataLaneRoute, RdNode, RdSwitch, DesktopEnd, DesktopConnection, DesktopEvent, RemoteDesktopBinarySession, RemoteDesktopInputEvent,
@@ -15,7 +15,9 @@ import { DesktopListening } from './DesktopListening';
 import { DesktopCaptureClock, DisplayInterruption } from './DesktopCaptureClock';
 import type { DesktopAudioOutput } from './DesktopListening';
 import { desktopCursorShape } from './RemoteDesktopPointer';
-import type { DesktopView } from './RemoteDesktopGestures';
+import { DesktopChoices } from './DesktopChoices';
+import type { DesktopNodeChange } from './DesktopChoices';
+export { DesktopChoices };
 import type { DesktopCursorShape } from './RemoteDesktopPointer';
 import { toolbarMacro, toolbarText } from './RemoteDesktopToolbarInput';
 
@@ -54,7 +56,7 @@ export class DesktopViewState {
   screen = 0;
   /** How wide that screen is in its own points, or 0 if the computer did not say. */
   screenWidth = 0;
-  quality: RemoteDesktopQuality = 'auto';
+  quality?: RemoteDesktopQuality;
   rtt = 0;
   poor = false;
   fps = 0;
@@ -72,56 +74,6 @@ export class DesktopViewState {
   cursorIncluded = false;
   /** The computer takes which click in a row one is, so that none has to wait for the next. */
   countsClicks = false;
-}
-
-interface DesktopNodeChange {
-  target: RdSwitch;
-  previous: RdNode;
-  save: () => void;
-  sameSession: () => boolean;
-}
-
-/** What the user chose on a desktop, for the one that replaces it. */
-export class DesktopChoices {
-  scope = '';
-  privacy = new RemoteDesktopPrivacy();
-  privacyHost = '';
-  quality: RemoteDesktopQuality = 'auto';
-  jpeg = false;
-  viewOnly = false;
-  screen?: number;
-  listed = false;
-  displayId?: number;
-  view?: DesktopView;
-  /** The desktop that was in control when its connection failed. */
-  lostId = '';
-  replaces?: string;
-  lastRoute?: DataLaneRoute;
-  node?: RdNode;
-  change?: DesktopNodeChange;
-  declined = false;
-  allowed?: () => boolean;
-  reopen?: () => void;
-  refusal = '';
-
-  // A later welcome must not revive a rejected desktop, even across a lock.
-  refused(reason?: string): boolean {
-    if (reason && !reconnectsAfter(reason)) this.refusal = reason;
-    return !!this.refusal;
-  }
-
-  openedByUser(): void {
-    this.refusal = '';
-    this.privacy = this.privacy.end();
-    this.privacyHost = '';
-    this.lostId = '';
-    this.replaces = undefined;
-    this.lastRoute = undefined;
-    this.node = undefined;
-    this.change = undefined;
-    this.declined = false;
-    this.allowed = undefined;
-  }
 }
 
 export interface DesktopPaste {
@@ -448,6 +400,8 @@ export class RemoteDesktopViewer {
       this.trace = new ViewerTrace(retry, this.output.network ?? 'unknown', this.output.nowMs, this.output.log);
     }
     this.choices = choices;
+    const smooth = choices.smoothOnce;
+    choices.smoothOnce = false;
     if (retry && (!binding || binding.link.hostId === choices.privacyHost)) {
       this.state.privacy = choices.privacy;
     }
@@ -462,7 +416,11 @@ export class RemoteDesktopViewer {
     this.modern = binding.link.features.includes(REMOTE_DESKTOP_REPLACES);
     this.replacing = this.modern && !!choices.replaces;
     this.returning = choices.screen !== undefined;
-    this.state.quality = choices.quality;
+    const hostId = binding.link.hostId;
+    const current = (): boolean => choices.qualityCurrent?.(hostId) !== false;
+    if (!smooth && current()) this.state.quality = choices.quality;
+    const quality = (): RemoteDesktopQuality | undefined =>
+      current() ? this.state.quality ?? (smooth ? 'smooth' : undefined) : undefined;
     this.locked = choices.viewOnly;
     this.deadline(12000);
     try {
@@ -476,8 +434,10 @@ export class RemoteDesktopViewer {
       this.publish();
       // The phone shows the computer's own keys. A host that is not told otherwise swaps Ctrl and Command.
       const params: RemoteDesktopOpenParams = {
-        mode: choices.viewOnly ? 'view' : 'control', quality: choices.quality, localCursor: true, mapPrimaryModifier: false,
+        mode: choices.viewOnly ? 'view' : 'control', localCursor: true, mapPrimaryModifier: false,
       };
+      const selected = quality();
+      if (selected !== undefined) params.quality = selected;
       if (this.replacing) params.replaces = choices.replaces;
       if (choices.jpeg) params.codec = 'jpeg';
       if (this.returning && status !== undefined && Array.isArray(status.displays)) {
@@ -526,7 +486,7 @@ export class RemoteDesktopViewer {
             (this.interruption !== undefined && !this.interruption.awaitingDraw),
           media: this.output.media,
           discardPictures: () => this.output.discardPictures?.(),
-          quality: () => choices.quality,
+          quality,
           onMedia: active => {
             if (this.closed || this.state.media === active) return;
             this.state.media = active;
@@ -1519,11 +1479,12 @@ export class RemoteDesktopViewer {
   }
 
   setQuality(quality: RemoteDesktopQuality): void {
-    if (this.closed) return;
+    if (this.closed || !this.ready || this.state.quality === quality || !this.binding?.allowed() ||
+      this.output.watching?.() === false || this.choices.qualityCurrent?.(this.binding.link.hostId) === false) return;
     this.choices.quality = quality;
+    this.choices.saveQuality?.(quality);
     this.state.quality = quality;
     this.publish();
-    if (!this.ready) return;
     if (this.binary) this.send(this.binary.setQuality(quality));
     else if (this.legacy) this.send(this.client!.setQuality(this.id, quality));
   }
