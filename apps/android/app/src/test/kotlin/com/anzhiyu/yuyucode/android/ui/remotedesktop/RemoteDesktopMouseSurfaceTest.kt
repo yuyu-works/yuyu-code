@@ -316,8 +316,14 @@ class RemoteDesktopMouseSurfaceTest {
 
     private fun mouseToTouch(cancel: Boolean) = scene {
         dispatch(MotionEvent.ACTION_DOWN, 100f, MotionEvent.BUTTON_SECONDARY)
-        if (cancel) dispatch(MotionEvent.ACTION_CANCEL, 100f)
+        val revision = screenInput.mouse.revision
+        if (cancel) {
+            dispatch(MotionEvent.ACTION_CANCEL, 100f)
+            assertFalse(screenInput.mouse.pressing)
+            assertFalse(screenInput.mousePointing)
+        }
         dispatch(MotionEvent.ACTION_DOWN, 300f, tool = MotionEvent.TOOL_TYPE_FINGER, device = 3)
+        assertEquals(revision, screenInput.mouse.revision)
         assertEquals(listOf(DOWN, UP), sent.filterIsInstance<MouseButton>().map { it.action })
         dispatch(MotionEvent.ACTION_UP, 300f, tool = MotionEvent.TOOL_TYPE_FINGER, device = 3)
         assertEquals(0.75f, view.cursorX, 0.0001f)
