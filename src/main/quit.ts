@@ -75,8 +75,8 @@ export interface QuitDeps {
   restartWhenIdle(initiator?: UpdateInitiator, requestId?: string, busy?: UpdateBusySummary): void
   /** Current ready/available update version, for confirmation payloads. */
   updateVersion?(): string | null
-  /** Reports when an update restart enters or leaves the timing confirmation state. */
-  onUpdateConfirmation?(confirmation: UpdateConfirmationRequest | null): void
+  /** On dismissal, returns the remaining confirmation time for any requested saves. */
+  onUpdateConfirmation?(confirmation: UpdateConfirmationRequest | null): number | void
   /** Reports when a pending update confirmation was cancelled. */
   onUpdateCancelled?(info: {
     requestId: string | null
@@ -365,8 +365,7 @@ export class QuitFlow {
     if (this.pending?.request.id !== id || (sender && this.pending.contents !== sender)) return
     if (
       answer === 'save' &&
-      (!this.pending.request.unsaved.length ||
-        !['quit', 'restart'].includes(this.pending.request.reason))
+      (!this.pending.request.unsaved.length || this.pending.request.reason === 'close')
     )
       return
     if (answer === 'background' && !this.pending.request.keepRunning) return
@@ -714,12 +713,16 @@ export class QuitFlow {
     }
   }
 
-  private async saveShownFiles(shown: Map<number, UnsavedFile[]>): Promise<boolean> {
+  private async saveShownFiles(
+    shown: Map<number, UnsavedFile[]>,
+    reason: QuitRequest['reason'],
+    timeoutMs = 15_000,
+  ): Promise<boolean> {
     const results = await Promise.all(
       [...shown].map(async ([page, files]) => {
         if (!files.length) return []
         const owner = liveContents(this.windowFor(page))
-        if (!owner) return files
+        if (!owner || timeoutMs <= 0) return files
         const id = this.nextId++
         const saved = await new Promise<boolean>((resolve) => {
           const finish = (ok: boolean) => {
@@ -728,13 +731,13 @@ export class QuitFlow {
             leave()
             resolve(ok)
           }
-          const timer = setTimeout(() => finish(false), 15_000)
+          const timer = setTimeout(() => finish(false), timeoutMs)
           const leave = onPageGone(owner, () => finish(false))
           this.fileSaves.set(id, { owner, finish })
           try {
             sendEvent(owner, 'app:confirm-quit', {
               id,
-              reason: 'quit',
+              reason,
               saveOnly: true,
               unsaved: files,
               sessions: [],
@@ -842,6 +845,7 @@ export class QuitFlow {
         let activeBusy = buildBusy(unsaved.length + guardCount)
         let activeChoices = emitConfirmation(activeBusy)
         let resolution: AskResolution = { answer: true, by: 'local' }
+        let saveTimeoutMs: number | undefined
         let decidedByRemote = false
         try {
           for (const entry of this.unsavedGuardEntries()) {
@@ -902,11 +906,15 @@ export class QuitFlow {
           }
         } finally {
           if (isUpdate && !resolution.silent && runId === this.runSeq) {
-            this.deps.onUpdateConfirmation?.(null)
+            saveTimeoutMs = this.deps.onUpdateConfirmation?.(null) ?? undefined
           }
         }
         if (resolution.answer === 'save' && !this.systemShuttingDown) {
-          resolution.answer = await this.saveShownFiles(shownFiles)
+          resolution.answer = await this.saveShownFiles(
+            shownFiles,
+            reason === 'move' ? 'update' : reason,
+            saveTimeoutMs,
+          )
           shownFiles.clear()
         }
         const { answer } = resolution

@@ -322,7 +322,7 @@ export function QuitConfirm() {
   }
 
   const saveThenAnswer = async () => {
-    if (request?.reason === 'quit' || request?.reason === 'restart') return answer('save')
+    if (request?.reason !== 'close') return answer('save')
     setSaving(true)
     const saved = await saveAll()
     setSaving(false)

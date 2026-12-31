@@ -867,13 +867,18 @@ export class Updater {
     }
   }
 
+  private confirmationRemainingMs(confirmation: UpdateConfirmationRequest, now: number): number {
+    const openedAt = this.confirmationOpenedAt ?? confirmation.requestedAt
+    const timeoutMs = this.deps.confirmationTimeoutMs ?? DEFAULT_CONFIRMATION_TIMEOUT_MS
+    return timeoutMs - (now - openedAt)
+  }
+
   private checkConfirmationExpiry(): boolean {
     const confirmation = this.confirmation
     if (this.shuttingDown || !confirmation) return false
     const now = this.now()
     const openedAt = this.confirmationOpenedAt ?? confirmation.requestedAt
-    const timeoutMs = this.deps.confirmationTimeoutMs ?? DEFAULT_CONFIRMATION_TIMEOUT_MS
-    if (now - openedAt >= timeoutMs) {
+    if (this.confirmationRemainingMs(confirmation, now) <= 0) {
       log.info(
         `Expiring stale update confirmation (version=${confirmation.version}, requestId=${confirmation.requestId}) after ${Math.round((now - openedAt) / 1000)}s`,
       )
@@ -1249,7 +1254,7 @@ export class Updater {
   }
 
   /** Called by QuitFlow when a timing confirmation opens or clears. */
-  handleUpdateConfirmation(confirmation: UpdateConfirmationRequest | null): void {
+  handleUpdateConfirmation(confirmation: UpdateConfirmationRequest | null): number | void {
     if (confirmation) {
       this.acceptedPhase = false
       this.outcome = null
@@ -1265,9 +1270,12 @@ export class Updater {
       this.clearConfirmationWatch()
       return
     }
+    // Saving belongs to the same confirmation and must not restart its timeout.
+    const remainingMs = this.confirmationRemainingMs(this.confirmation, this.now())
     this.clearConfirmationWatch()
     this.confirmation = null
     this.publish()
+    return remainingMs
   }
 
   /** Called by QuitFlow when an update confirmation is cancelled. */
