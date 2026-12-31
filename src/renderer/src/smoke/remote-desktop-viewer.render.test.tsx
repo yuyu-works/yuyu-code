@@ -2,6 +2,11 @@ import { readFileSync } from 'node:fs'
 import { PictureInPictureExitIcon } from '@hugeicons/core-free-icons'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { parseHostStatus, type HostConnection } from '@shared/remote/hosts'
+import { useFleetUpdatesStore } from '@renderer/stores/fleet-updates'
+import { useHostsStore } from '@renderer/stores/hosts'
+import { reduceWebHost, useWebHostStore } from '@renderer/stores/web-host'
+import { RemoteDesktopPage } from '@renderer/features/remote-desktop/remote-desktop-page'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import {
   RemoteDesktopViewer,
@@ -35,6 +40,8 @@ vi.mock('@shared/yuyu/features', async (original) => ({
 
 const store = sessions.useRemoteDesktopSessionsStore
 const initial = store.getState()
+const initialRestarts = useFleetUpdatesStore.getState().restartSessions
+const initialHome = useWebHostStore.getState().host
 const key = sessions.remoteDesktopSessionKey('studio')
 type Snapshot = sessions.RemoteDesktopSessionSnapshot
 const button = (name: string | RegExp) => screen.getByRole('button', { name })
@@ -51,6 +58,8 @@ afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
   store.setState(initial, true)
+  useFleetUpdatesStore.setState({ restartSessions: initialRestarts })
+  useWebHostStore.setState({ host: initialHome })
   applyLanguage('en')
 })
 
@@ -169,6 +178,103 @@ it.each(['reconnecting', 'reconnecting-p2p'] as const)(
   },
 )
 
+function waitingPage(hostId: string | null, update: Partial<Snapshot> = {}) {
+  const id = sessions.remoteDesktopSessionKey(hostId)
+  const snapshot = createEmptySnapshot(id, hostId, hostId === null ? 'Home' : 'Studio', 'jpeg')
+  store.setState({
+    byKey: { [id]: { ...snapshot, phase: 'reconnecting', heldFrame: true, ...update } },
+  })
+  render(
+    <TooltipProvider>
+      <RemoteDesktopPage hostId={hostId} />
+    </TooltipProvider>,
+  )
+}
+
+function link(connection: HostConnection) {
+  const status = useHostsStore.getState().status!
+  const hosts = status.hosts!.map((h) => (h.id === 'studio' ? { ...h, connection } : h))
+  act(() => useHostsStore.setState({ status: { ...status, hosts } }))
+}
+
+it('explains a missing link, prioritizes stopping over an update and clears on recovery', () => {
+  applyLanguage('zh-CN')
+  waitingPage('studio')
+  const status = () => screen.getByRole('status').textContent
+  expect(status()).toBe('正在重新连接')
+  link({ state: 'connecting' })
+  expect(screen.getByText('Studio 离线了，上线后会自动接上')).toBeTruthy()
+  const restart = {
+    fromVersion: '0.2.17',
+    targetVersion: '0.2.18',
+    startedAt: Date.UTC(2027, 0, 1),
+    sawDisconnect: true,
+  }
+  act(() => useFleetUpdatesStore.setState({ restartSessions: { studio: restart } }))
+  expect(screen.getByText('Studio 正在更新鱼鱼 Code，装好后会自动接上')).toBeTruthy()
+  const studio = useHostsStore.getState().status!.hosts![0]!
+  for (const state of ['connecting', 'offline']) {
+    const parsed = parseHostStatus({
+      ...studio,
+      id: 'a'.repeat(32),
+      connection: { state, closing: 'stopping' },
+    })
+    link(parsed!.connection)
+    expect(screen.getByText('Studio 上的鱼鱼 Code 正在退出或重启，回来后会自动接上')).toBeTruthy()
+  }
+  expect(screen.queryByText(/正在更新/)).toBeNull()
+  link({ state: 'online', peer: true })
+  expect(status()).toBe('正在重新连接')
+  link({ state: 'offline' })
+  patch({ phase: 'live', heldFrame: false, hasFirstFrame: true })
+  expect(screen.queryByText(/自动接上/)).toBeNull()
+})
+
+it.each([null, 'data:image/jpeg;base64,AA=='])(
+  'shows the reason before the first picture with poster %s',
+  (lastFrameDataUrl) => {
+    link({ state: 'offline' })
+    waitingPage('studio', { heldFrame: false, lastFrameDataUrl })
+    expect(
+      screen.getByText(
+        'Studio is offline. Remote Desktop will reconnect automatically when it’s back online.',
+      ),
+    ).toBeTruthy()
+  },
+)
+
+it('keeps a web home computer’s stopping notice through failed dials', () => {
+  const home = {
+    id: 'home',
+    name: 'Home',
+    platform: null,
+    version: null,
+    address: null,
+    connection: { state: 'online', peer: true } as const,
+    lastOnlineAt: null,
+    device: { id: null, name: 'Here' },
+  }
+  const stopped = reduceWebHost(
+    home,
+    { kind: 'reconnecting', reason: 'stopping', kept: false },
+    Date.UTC(2027, 0, 1),
+    { relay: 'relay' },
+  )
+  const retry = reduceWebHost(
+    stopped,
+    { kind: 'reconnecting', reason: null, kept: false },
+    Date.UTC(2027, 0, 1),
+    { relay: 'relay' },
+  )
+  useWebHostStore.setState({ host: retry })
+  waitingPage(null)
+  expect(
+    screen.getByText(
+      'Yuyu Code is quitting or restarting on Home. Remote Desktop will reconnect automatically when it’s back.',
+    ),
+  ).toBeTruthy()
+})
+
 it('distinguishes the session from the video path and opens routing and measurement tools', async () => {
   const settings = vi.spyOn(view, 'openSettingsRow').mockReturnValue(undefined)
   const measure = vi.spyOn(topology, 'openTopology').mockReturnValue(undefined)
@@ -266,23 +372,31 @@ it('shows wake progress, a display wait, and the localized first-frame timeout',
   expect(screen.getByText('未能及时收到画面，请重试。')).toBeTruthy()
 })
 
-it('commits composed text once and discards an unfinished word on a display change', () => {
-  const send = vi.spyOn(sessions, 'sendRemoteDesktopInput')
-  const { container } = mount()
-  const input = container.querySelector('textarea')!
-  // happy-dom aliases CompositionEvent to Event, which ignores the data initializer.
-  const compose = (type: string, data: string) =>
-    fireEvent(input, Object.assign(new Event(type, { bubbles: true }), { data }))
-  compose('compositionstart', '')
-  compose('compositionend', '你好')
-  expect(send).toHaveBeenCalledExactlyOnceWith('studio', { kind: 'text', text: '你好' })
-  compose('compositionstart', 'ni')
-  expect(input.hasAttribute('data-composing')).toBe(true)
-  patch({ activeDisplayIndex: 1 })
-  expect(input.hasAttribute('data-composing')).toBe(false)
-  compose('compositionend', '你')
-  expect(send).toHaveBeenCalledTimes(1)
-})
+it.each(['a display change', 'a reconnect'])(
+  'discards unfinished composition across %s',
+  (change) => {
+    const send = vi.spyOn(sessions, 'sendRemoteDesktopInput')
+    const { container } = mount()
+    const input = container.querySelector('textarea')!
+    // happy-dom aliases CompositionEvent to Event, which ignores the data initializer.
+    const compose = (type: string, data: string) =>
+      fireEvent(input, Object.assign(new Event(type, { bubbles: true }), { data }))
+    compose('compositionstart', '')
+    compose('compositionend', '你好')
+    expect(send).toHaveBeenCalledExactlyOnceWith('studio', { kind: 'text', text: '你好' })
+    compose('compositionstart', 'ni')
+    expect(input.hasAttribute('data-composing')).toBe(true)
+    if (change === 'a reconnect') {
+      patch({ phase: 'reconnecting', viewerId: null, heldFrame: true, hasFirstFrame: false })
+      patch({ phase: 'live', viewerId: 'next', heldFrame: false, hasFirstFrame: true })
+    } else {
+      patch({ activeDisplayIndex: 1 })
+    }
+    expect(input.hasAttribute('data-composing')).toBe(false)
+    compose('compositionend', '你')
+    expect(send).toHaveBeenCalledTimes(1)
+  },
+)
 
 it('uses the toolbar icon size for the shortcut permission button', () => {
   vi.spyOn(systemKeys, 'useSystemKeys').mockReturnValue(true)
@@ -479,6 +593,10 @@ it('disconnects and reconnects in a standalone window without handing the screen
   patch({ phase: 'connecting' })
   patch({ phase: 'live', viewerId: 'first', hasFirstFrame: true })
   expect(standalone.taken).toHaveBeenCalledOnce()
+  act(() => useHostsStore.setState({ status: null }))
+  patch({ phase: 'reconnecting', hasFirstFrame: false, heldFrame: true })
+  expect(screen.getByRole('status').textContent).toBe('Reconnecting…')
+  patch({ phase: 'live', hasFirstFrame: true, heldFrame: false })
   fireEvent.click(button('Stream diagnostics'))
   expect(screen.queryByRole('button', { name: 'Dedicated route' })).toBeNull()
   fireEvent.click(button('Stream diagnostics'))

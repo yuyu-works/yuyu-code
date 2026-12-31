@@ -13,6 +13,7 @@ import { useCaptioned, useCornered } from '@renderer/features/shell/corner'
 import { SHEET_HEAD } from '@renderer/features/shell/sheet'
 import { CaptionSpace, CornerControlsSpace } from '@renderer/features/shell/top-bar'
 import { cn } from '@renderer/lib/utils'
+import { useFleetUpdatesStore } from '@renderer/stores/fleet-updates'
 import { useHostsStore } from '@renderer/stores/hosts'
 import {
   remoteDesktopSessionKey,
@@ -158,6 +159,14 @@ export function RemoteDesktopPage({
   )
   const relayNodes = useHostsStore((s) => s.status?.relayNodes ?? null)
   const webHost = useWebHostStore((s) => (hostId === null ? s.host : null))
+  const connection = desktopHost?.connection ?? webHost?.connection
+  const updating = useFleetUpdatesStore(
+    (s) => hostId !== null && Boolean(s.restartSessions[hostId]),
+  )
+  const reconnectHint =
+    connection?.state === 'offline' || connection?.state === 'connecting'
+      ? (connection.closing ?? (updating ? 'updating' : 'offline'))
+      : undefined
   const sessionRoute =
     desktopHost?.connection.state === 'online'
       ? routeText(ts, desktopHost, mainRelayOrigin(relayNodes), relayNodes)
@@ -216,6 +225,7 @@ export function RemoteDesktopPage({
       hostPlatform={desktopHost?.platform ?? webHost?.platform ?? undefined}
       routeKind={fallbackRouteKind}
       sessionRoute={sessionRoute}
+      reconnectHint={reconnectHint}
       barStart={<BarStart hostId={hostId} cornered={cornered} />}
       barEnd={barEnd}
       cornered={cornered}

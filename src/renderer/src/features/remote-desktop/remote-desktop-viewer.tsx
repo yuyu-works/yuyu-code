@@ -112,6 +112,8 @@ export interface RemoteDesktopViewerProps {
   routeKind: RemoteDesktopRouteKind
   /** Control-session route label shown in the HUD when video uses a dedicated relay node. */
   sessionRoute?: string
+  /** A window of its own has no main connection status. */
+  reconnectHint?: 'stopping' | 'updating' | 'offline'
   /** What the bar holds before the name and at its end: the way back, room for the window's own. */
   barStart?: ReactNode
   barEnd?: ReactNode
@@ -242,6 +244,7 @@ export function RemoteDesktopViewer({
   name: displayName,
   routeKind: fallbackRouteKind,
   sessionRoute,
+  reconnectHint,
   barStart,
   barEnd,
   cornered = false,
@@ -930,8 +933,18 @@ export function RemoteDesktopViewer({
     phase === 'error' &&
     (viewerError?.officialRelayRestricted === true || viewerError?.code === 'restricted')
 
+  const reconnectMessage = (reconnecting || heldFrame) && (
+    <>
+      {t('viewer.reconnecting')}
+      {reconnectHint && (
+        <small className="k-rd-reconnect-hint">
+          {t(`viewer.reconnectHint.${reconnectHint}`, { host: displayName })}
+        </small>
+      )}
+    </>
+  )
   const connectingMessage = reconnecting
-    ? t('viewer.reconnecting')
+    ? reconnectMessage
     : phase === 'p2p'
       ? t('viewer.connectingP2p', { host: displayName })
       : phase === 'connecting'
@@ -1580,7 +1593,7 @@ export function RemoteDesktopViewer({
           )}
           {waiting && heldFrame && (
             <p className="k-rd-reconnecting" role="status">
-              {displayWaiting ? connectingMessage : t('viewer.reconnecting')}
+              {displayWaiting ? connectingMessage : reconnectMessage}
             </p>
           )}
           {waiting && !heldFrame && (
