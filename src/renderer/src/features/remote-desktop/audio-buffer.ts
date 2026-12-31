@@ -25,19 +25,23 @@ export class PlaybackQueue {
     }
     this.blocks.push(pcm)
     if (this.blocks.length > MAX || (this.playing && this.blocks.length > this.target + 1)) {
-      // Never cut the partially consumed head. Prefer a quiet block when catching up.
-      let best = 1
-      let power = Infinity
-      for (let i = 1; i < this.blocks.length; i++) {
+      // A partially rendered block must finish. Otherwise the head is eligible too.
+      const oldest = this.offset ? 1 : 0
+      for (let i = oldest; i < this.blocks.length; i++) {
         const [left, right] = this.blocks[i]!
-        let energy = 0
-        for (let j = 0; j < FRAME; j += 8) energy += left[j]! ** 2 + right[j]! ** 2
-        if (energy < power) {
-          best = i
-          power = energy
+        let quiet = true
+        for (let j = 0; j < FRAME; j++) {
+          if (Math.abs(left[j]!) >= 0.005 || Math.abs(right[j]!) >= 0.005) {
+            quiet = false
+            break
+          }
+        }
+        if (quiet) {
+          this.blocks.splice(i, 1)
+          return
         }
       }
-      if (this.blocks.length > MAX || power < 0.01) this.blocks.splice(best, 1)
+      if (this.blocks.length > MAX) this.blocks.splice(oldest, 1)
     }
   }
 

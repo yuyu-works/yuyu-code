@@ -6008,6 +6008,23 @@ describe('remote audio playout', () => {
     q.push(block(8))
     expect(pull(q)).toBe(6)
   })
+  it('drops quiet whole blocks first, then the oldest complete block at the cap', () => {
+    for (const quiet of [0, 1, 9, -1]) {
+      const q = new PlaybackQueue()
+      const levels = Array.from({ length: 11 }, (_, i) => (i === quiet ? 0 : (11 - i) / 16))
+      for (const value of levels) q.push(block(value))
+      expect(q.frames).toBe(9600)
+      expect(Array.from({ length: 10 }, () => pull(q))).toEqual(
+        levels.filter((_, i) => i !== Math.max(quiet, 0)),
+      )
+    }
+    const q = new PlaybackQueue()
+    for (let i = 0; i < 10; i++) q.push(block(i === 0 ? 0 : i))
+    pull(q, 128)
+    q.push(block(10))
+    expect(pull(q, 832)).toBe(0)
+    expect(pull(q)).toBe(2)
+  })
   it('trims the quietest frame at 200 ms and preserves sample order across worklet quanta', () => {
     const q = new PlaybackQueue()
     for (let i = 1; i <= 11; i++) q.push(block(i === 5 ? 0 : i))
