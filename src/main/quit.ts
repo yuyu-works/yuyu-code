@@ -814,8 +814,15 @@ export class QuitFlow {
     // A hung page still gets the usual bounded wait. Updates flush after installer confirmation.
     const flushEarly = !isUpdate && !this.systemShuttingDown && this.pendingFlush.size > 0
     if (flushEarly) {
+      const files = new Map(this.unsaved)
+      const guards = new Map(this.unsavedGuards)
       const result = await this.flushPendingWindows()
-      if (result === 'failed' && !this.systemShuttingDown) {
+      // The windows are still visible. The earlier confirmation did not cover new edits.
+      const edited =
+        (result === 'saved' && this.pendingFlush.size > 0) ||
+        [...this.unsaved].some(([id, list]) => list.length > 0 && files.get(id) !== list) ||
+        [...this.unsavedGuards].some(([id, list]) => list.length > 0 && guards.get(id) !== list)
+      if ((result === 'failed' || edited) && !this.systemShuttingDown) {
         this.relaunch = null
         this.phase = 'idle'
         return

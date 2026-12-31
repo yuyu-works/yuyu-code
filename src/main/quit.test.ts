@@ -601,6 +601,27 @@ describe('QuitFlow unresponsive page fallback and shutdown handling', () => {
 })
 
 describe('QuitFlow pre-shutdown window flush', () => {
+  it.each(['draft', 'editor'])('keeps a new %s during a flush on another page', async (kind) => {
+    const first = new FakeWindow(43)
+    const other = new FakeWindow(44)
+    mockState.windows = [first, other]
+    mockState.currentWindow = first
+    const { quit, shutDown } = makeQuitFlow({ busySessions: async () => [] })
+    quit.setPendingFlush(first.webContents as never, true)
+    expect(quit.request('quit')).toBe(true)
+    await flushMicrotasks()
+    const flush = mockState.sendEvent.mock.calls.find(
+      ([, channel]) => channel === 'app:flush-before-quit',
+    )
+    if (kind === 'draft') quit.setPendingFlush(other.webContents as never, true)
+    else quit.setUnsavedGuards(other.webContents as never, ['Editor'])
+    quit.setPendingFlush(first.webContents as never, false)
+    quit.flushedBeforeQuit(flush![2] as number, first.webContents as never)
+    await flushMicrotasks()
+    expect(shutDown).not.toHaveBeenCalled()
+    expect(other.hide).not.toHaveBeenCalled()
+  })
+
   it('keeps a restored reply visible if a flush fails during a normal quit', async () => {
     const win = new FakeWindow(42)
     mockState.windows = [win]
@@ -771,12 +792,14 @@ describe('QuitFlow pre-shutdown window flush', () => {
 
     // First window finishes; QuitFlow still waits for the second window before stopping hosts.
     events.push('flush-win1')
+    quit.setPendingFlush(win1.webContents as never, false)
     quit.flushedBeforeQuit(flushId, win1.webContents as never)
     await flushMicrotasks()
     expect(shutDown).not.toHaveBeenCalled()
 
     // Second window finishes; hosts stop only now.
     events.push('flush-win2')
+    quit.setPendingFlush(win2.webContents as never, false)
     quit.flushedBeforeQuit(flushId, win2.webContents as never)
     await flushMicrotasks()
     expect(events).toEqual(['flush-win1', 'flush-win2', 'shutDown'])
