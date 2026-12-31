@@ -65,7 +65,8 @@ export function PendingGrantAskRow({ bot, ask }: { bot: BotView; ask: BotGrantAs
     ask.ssh && (sshEntry?.production || sshServer?.tier === 'production'),
   )
   const canAnswerSsh = Boolean(ask.ssh)
-  const canAnswerTarget = !ask.ssh && Boolean(requestedPath)
+  const canAnswerTarget =
+    !ask.ssh && Boolean(requestedPath) && ask.grantRevision === targetEntry?.grantRevision
 
   const openSource = () => {
     if (!chat && request?.sessionId) {
@@ -114,6 +115,14 @@ export function PendingGrantAskRow({ bot, ask }: { bot: BotView; ask: BotGrantAs
               projectPaths: [requestedPath],
               ...(unregisterProject ? { unregisterProject: true } : { level: ask.level }),
               ...(registerProject ? { registerProject: true } : {}),
+              ...(decision === 'allow_permanent' &&
+              !unregisterProject &&
+              (registerProject || isFolderMigration) &&
+              showsTargetLevel &&
+              higherProjectLevel &&
+              canAnswerTarget
+                ? { shown: ['grantOutcome' as const] }
+                : {}),
             }),
       })
     } catch (error) {
@@ -123,15 +132,21 @@ export function PendingGrantAskRow({ bot, ask }: { bot: BotView; ask: BotGrantAs
     }
   }
 
-  const { isFolderMigration, effectiveLevel, inheritedByComputer, unchecked } =
-    botTargetAccessGrantDisplay(
-      {
-        ...ask,
-        hostId: askHostId,
-        requestedFolder: ask.requestedFolder ?? targetEntry?.requestedFolder,
-      },
-      ask.level,
-    )
+  const {
+    isFolderMigration,
+    higherProjectLevel,
+    pathGrant,
+    effectiveLevel,
+    inheritedByComputer,
+    unchecked,
+  } = botTargetAccessGrantDisplay(
+    {
+      ...ask,
+      hostId: askHostId,
+      requestedFolder: ask.requestedFolder ?? targetEntry?.requestedFolder,
+    },
+    ask.level,
+  )
   const showsTargetLevel = !ask.ssh && !ask.handoff && !ask.unregisterProjectOnly && !unchecked
   const confirmProps = unchecked
     ? { 'data-confirm-key': 'mod-enter', onKeyDownCapture: guardModEnterButton }
@@ -167,6 +182,7 @@ export function PendingGrantAskRow({ bot, ask }: { bot: BotView; ask: BotGrantAs
             ? [t('grants.wholeComputer')]
             : []),
           ...(shownRequestedPath ? [shownRequestedPath] : []),
+          ...(ask.registerProjectOnly && pathGrant ? [t('targetAccess.registerPathSource')] : []),
           ...(!unchecked && (ask.registerProjectOnly || inheritedByComputer)
             ? [
                 t(
@@ -234,7 +250,7 @@ export function PendingGrantAskRow({ bot, ask }: { bot: BotView; ask: BotGrantAs
           )
         }
       >
-        <div className="kbs-ask-acts">
+        <div key={canAnswerTarget ? ask.grantRevision : 'unavailable'} className="kbs-ask-acts">
           {canAnswerSsh ? (
             <>
               <SetButton disabled={busy} onClick={() => void answerSsh('allow_once')}>

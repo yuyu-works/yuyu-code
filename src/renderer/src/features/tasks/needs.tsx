@@ -99,6 +99,7 @@ import {
   removeStepAttachment,
   type StepAttachmentDraft,
 } from './step-attachments'
+import { useTaskStop } from './use-task-stop'
 import { CancelTaskDialog } from './cancel-task-dialog'
 import { DocumentChip } from './timeline'
 
@@ -1217,7 +1218,7 @@ function BlockedCard({
 function StuckCard({ view, need }: { view: TaskView; need: Extract<TaskNeed, { kind: 'stuck' }> }) {
   const { t } = useTranslation('tasks')
   const [pinning, setPinning] = useState(false)
-  const [cancelling, setCancelling] = useState(false)
+  const stop = useTaskStop(view)
   const { busy, error, run } = useTaskRequest(view.id)
   const retry = useRetry(view, need.stepId, taskNeedKey(need))
   const round = view.rounds.find((r) => r.id === need.roundId)
@@ -1265,7 +1266,7 @@ function StuckCard({ view, need }: { view: TaskView; need: Extract<TaskNeed, { k
     id: 'cancelTask',
     label: t('menu.cancel'),
     destructive: true,
-    onSelect: () => setCancelling(true),
+    onSelect: stop.request,
   }
   // A deleted session usually means the step was given up, so ending the task goes
   // beside Retry, which already does what reopening a stuck round does.
@@ -1334,7 +1335,7 @@ function StuckCard({ view, need }: { view: TaskView; need: Extract<TaskNeed, { k
       ) : (
         retry.field
       )}
-      <CancelTaskDialog task={view} open={cancelling} onOpenChange={setCancelling} />
+      <CancelTaskDialog {...stop.dialog} />
     </Card>
   )
 }

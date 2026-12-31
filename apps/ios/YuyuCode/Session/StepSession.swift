@@ -42,7 +42,27 @@ final class StepSessionModel {
   var stepName: String? {
     guard let ref else { return nil }
     if let view { return TaskWords.step(view, ref.stepId) }
-    return summary?.steps.first { $0.id == ref.stepId }?.name
+    return summary?.steps.first { $0.id == ref.stepId }?.shownName
+  }
+
+  /// Non-nil when the user currently holds this step's session (stopped it or spoke into it).
+  var heldByUser: HeldByUser? {
+    guard summary?.status == .running else { return nil }
+    if let view {
+      if let round {
+        guard round.state != .done && round.state != .stopped else { return nil }
+        return round.heldByUser
+      }
+      return view.steps.first { $0.sessionId == session.id }?.heldByUser
+    }
+    guard let summary else { return nil }
+    if let bySession = summary.steps.first(where: { $0.sessionId == session.id }) {
+      return bySession.heldByUser
+    }
+    if let stepId = ref?.stepId, let step = summary.steps.first(where: { $0.id == stepId }), step.sessionId == nil {
+      return step.heldByUser
+    }
+    return nil
   }
 
   /// Finds the task, then reads and follows it while the page shows.

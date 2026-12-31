@@ -7,6 +7,7 @@
 // - Bottom Liquid Glass bar (New chat with <Bot> + model pill, or Paused/Offline state bar).
 
 import { prioritizeBotChats } from '../state/BotHelpers';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { showAppAlert } from '../state/AppAlert';
 import { accountSession } from '../state/AccountState';
 import { securityLock } from '../state/SecurityLockStore';
@@ -389,6 +390,22 @@ export struct BotPage {
     const sess = this.sessionForChat(chat);
     if (sess !== undefined && sess.updatedAt > 0) return sess.updatedAt;
     return chat.updatedAt > 0 ? chat.updatedAt : chat.createdAt;
+  }
+
+  private groupSyncFailed(): boolean {
+    if (!this.hostOnline() || this.store.hasCurrentBotList(this.hostId)) return false;
+    const status = this.store.homeListReads[this.hostId + '/bots'];
+    return status === 'failed' || status === 'unsupported';
+  }
+
+  private groupPermissionLabel(chat: BotChat): string {
+    if (this.hostOnline() && !this.store.hasCurrentBotList(this.hostId)) {
+      return yuyuUiCopy(this.lang()).botPermissionSync;
+    }
+    const bot = this.liveBot();
+    const current = bot?.chats?.find((item: BotChat): boolean => item.id === chat.id);
+    if (!bot || !current || !isBotChatOutsideGroup(current)) return '';
+    return grantLevelShort(botChatCeiling(bot, current), this.lang());
   }
 
   private chatSubtitle(bot: BotView, chat: BotChat): string {
@@ -802,7 +819,7 @@ export struct BotPage {
             });
             if (isBotChatOutsideGroup(chat)) {
               BotMiniTag({
-                text: grantLevelShort(botChatCeiling(bot, chat), this.lang()),
+                text: this.groupPermissionLabel(chat),
                 palette: this.palette,
                 textSizeIndex: this.store.textSizeIndex,
               });
@@ -1525,6 +1542,16 @@ export struct BotPage {
             if (this.channelChats(this.liveBot()).length > 0) {
               ListItem() {
                 this.SectionTitle(botV2Strings(this.lang()).channelsSection);
+              }
+              if (this.groupSyncFailed() && this.channelChats(this.liveBot()).some(isBotChatOutsideGroup)) {
+                ListItem() {
+                  Text(yuyuUiCopy(this.lang()).botPermissionRetry)
+                    .fontSize(scaledFont(12, this.store.textSizeIndex))
+                    .fontColor(this.palette.warning)
+                    .padding({ top: 7, bottom: 7 })
+                    .accessibilityRole(AccessibilityRoleType.BUTTON)
+                    .onClick((): void => { void this.store.refreshBots(this.hostId); });
+                }
               }
               ForEach(this.channelChats(this.liveBot()), (chat: BotChat) => {
                 ListItem() {

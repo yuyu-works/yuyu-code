@@ -83,7 +83,7 @@ export const YUYU_STRINGS: Strings = {
         'Allow screen recording and control in System Settings on this computer first',
       'viewer.permissionLostBanner':
         'Permission to record the screen or control the host computer was revoked.',
-      'viewer.errors.permissions_missing': `Not allowed on this computer yet. In its System Settings, allow Yuyu Code under ${macScreenPermission('en')} and under ${macControlPermission('en')}.`,
+      'viewer.errors.permissions_missing': `On the remote Mac, open System Settings and allow Yuyu Code under ${macScreenPermission('en')} and under ${macControlPermission('en')}.`,
       ...(!PRO_RELAY && {
         'hub.hosts.p2pHint': 'The official relay does not carry video; connecting tries P2P first',
         'viewer.p2p.restrictedSummary':

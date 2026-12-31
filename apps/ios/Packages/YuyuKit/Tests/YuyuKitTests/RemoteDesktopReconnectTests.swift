@@ -6,6 +6,8 @@ import Testing
 /// What the app gives the rule, and what the rule had it do.
 @MainActor private final class Desk {
   var readiness = RemoteChannel.Readiness.ready
+  var lock = AppLockState(isEnabled: false)
+  var onCheck: (() -> Void)?
   var isAllowed = true
   private(set) var opened = 0
   private(set) var gaveUp = 0
@@ -20,7 +22,8 @@ import Testing
       try await clock.sleep($0)
     })
   private(set) lazy var rule = RemoteDesktopReconnect(
-    clock: clock, readiness: { [unowned self] in readiness }, isAllowed: { [unowned self] in isAllowed },
+    clock: clock, readiness: { [unowned self] in onCheck?(); return readiness },
+    canResume: { [unowned self] in lock.canProcessShares }, isAllowed: { [unowned self] in isAllowed },
     open: { [unowned self] in
       opened += 1
       isTrying = true
@@ -77,6 +80,195 @@ import Testing
 }
 
 @MainActor @Suite struct RemoteDesktopReconnectTests {
+  @Test(arguments: [RemoteDesktopScene.Opening.stream(bypassBackoff: false), .legacy(.direct)])
+  func firstOpenSurvivesAnInactiveWindow(_ request: RemoteDesktopScene.Opening) async {
+    let desk = Desk()
+    var scene = RemoteDesktopScene()
+    var opened: [RemoteDesktopScene.Opening] = []
+    var busy = false
+    func activate(_ foreground: Bool, visible: Bool = true, generation: Int = 1, allowed: Bool = true) {
+      if let pending = scene.setSceneActive(visible, foreground: foreground, started: true,
+        unlocked: desk.lock.canProcessShares, generation: generation, canOpen: allowed && !busy) {
+        if scene.open(pending, generation: generation, unlocked: desk.lock.canProcessShares) {
+          opened.append(pending)
+          busy = true
+        }
+      }
+    }
+    activate(true)
+    activate(false, visible: false)
+    activate(true)
+    activate(false)
+    #expect(scene.active && !scene.foreground)
+    let immediate = scene.open(request, generation: 1, unlocked: true)
+    #expect(!immediate)
+    // A duplicate connection notification must not replace a fallback that already chose RPC.
+    _ = scene.open(.stream(bypassBackoff: false), generation: 1, unlocked: true)
+    desk.rule.sessionConnected()
+    await desk.rule.quietWelcome()
+    #expect(opened.isEmpty && desk.opened == 0)
+    activate(true)
+    busy = false
+    activate(true)
+    await desk.rule.quietWelcome()
+    #expect(opened == [request] && desk.opened == 0)
+    let started = scene.open(request, generation: 2, unlocked: true)
+    activate(false, generation: 2)
+    activate(true, generation: 2)
+    #expect(started && opened == [request])
+    for change in ["busy", "ended", "generation", "lock"] {
+      busy = change == "busy"
+      activate(false)
+      _ = scene.open(request, generation: 1, unlocked: true)
+      if change == "lock" { desk.lock = AppLockState(isEnabled: true) }
+      activate(true, generation: change == "generation" ? 2 : 1, allowed: change != "ended")
+      _ = desk.lock.didUnlock()
+      busy = false
+      activate(true)
+      #expect(opened == [request])
+    }
+  }
+
+  @Test(arguments: [true, false], ["new", "resumed", "binary", "exit", "account", "busy", "manual", "lock"])
+  func legacyViewerOnConnect(focusFirst: Bool, connection: String) async throws {
+    let channel = CallRecorder(["remoteDesktop.open": ["viewerId": "new", "mode": "control"]])
+    let client = RemoteDesktopClient(channel: channel)
+    var scene = RemoteDesktopScene()
+    var screen = RemoteDesktopDisplaySwitch()
+    let old = try JSONValue.object(["viewerId": "old", "mode": "control"]).decode(as: RemoteDesktopOpenResult.self)
+    _ = screen.open(old, foreground: true)
+    screen.rendered()
+    var viewer: String? = old.viewerId
+    var generation = 1
+    var rendered = true
+    var connected = true
+    let binary = connection == "binary"
+    let allowed = connection != "account" && connection != "manual"
+    var started = true
+    var unlocked = true
+    let busy = connection == "busy"
+    func focus(_ foreground: Bool) {
+      let pending = scene.setSceneActive(true, foreground: foreground, started: started, unlocked: unlocked,
+        generation: generation, canOpen: allowed && !rendered && viewer == nil && !binary && !busy && connected)
+      #expect(pending == nil)
+    }
+    @MainActor func click() async throws {
+      let access = scene.input(unlocked: unlocked, controlsSession: connected && viewer != nil, rendered: rendered,
+        switching: screen.awaitingFrame)
+      if let viewer, access.hasControl, !screen.needsPicture {
+        try await client.input(viewerId: viewer, event: .mouseButton(button: .left, action: .down))
+      }
+    }
+    focus(true)
+    focus(false)
+    connected = false
+    started = connection != "exit"
+    unlocked = connection != "lock"
+    if !unlocked { focus(false) }
+    if focusFirst { focus(true) }
+    try await click()
+    connected = true
+    if started, allowed, scene.active, connection == "resumed" {
+      screen.interrupted()
+      try await client.requestKeyframe(viewerId: old.viewerId)
+    } else if allowed, !busy, scene.active, RemoteDesktopReconnectPolicy.shouldOpenOnConnect(
+      started: started, ended: false, hasBinarySession: binary, hasViewerId: viewer != nil,
+      hasRenderedFrame: rendered, usingLegacyRpc: !binary)
+    {
+      let open = scene.open(.stream(bypassBackoff: false), generation: generation, unlocked: unlocked, legacyDisplay: screen)
+      try #require(open)
+      generation += 1
+      viewer = nil
+      rendered = false
+      screen.reset()
+      try await click()
+      let fallback = scene.open(.legacy(.direct), generation: generation, unlocked: unlocked, legacyDisplay: screen)
+      try #require(fallback)
+      let result = try await client.open(replaces: old.viewerId)
+      viewer = result.viewerId
+      _ = screen.open(result, foreground: scene.active)
+    }
+    if connection == "new" {
+      #expect(channel.requests.map(\.method) == ["remoteDesktop.open"])
+      #expect(channel.last?.params["replaces"] == "old" && viewer == "new")
+    } else if connection == "resumed" {
+      #expect(channel.requests.map(\.method) == ["remoteDesktop.requestKeyframe"])
+      #expect(channel.last?.params["viewerId"] == "old")
+    } else {
+      #expect(channel.requests.isEmpty)
+    }
+    if !focusFirst { focus(true) }
+    guard connection == "new" || connection == "resumed" else { return }
+    try await click()
+    #expect(channel.requests.count == 1 && screen.needsPicture)
+    screen.rendered()
+    rendered = true
+    try await click()
+    #expect(channel.requests.count == 2 && channel.last?.method == "remoteDesktop.input")
+    #expect(channel.last?.params["viewerId"]?.stringValue == viewer)
+  }
+
+  @Test func quietWelcomeWakesOnlyAWaitingPicture() async throws {
+    let desk = Desk()
+    desk.pictureCame()
+    await desk.rule.quietWelcome()
+    #expect(desk.opened == 0)
+    #expect(try await desk.ended(.cut))
+    await desk.rule.quietWelcome()
+    #expect(desk.opened == 1)
+    await desk.rule.quietWelcome()
+    try await desk.sessionConnected()
+    try await desk.wait(.seconds(2))
+    #expect(desk.opened == 1)
+    #expect(try await desk.ended(.full))
+    await desk.rule.quietWelcome()
+    #expect(desk.opened == 1)
+    desk.rule.stop()
+    await desk.rule.quietWelcome()
+    try await desk.wait(.seconds(5))
+    #expect(desk.opened == 1)
+  }
+
+  @Test(arguments: ["before", "during", "over", "timer", "cancel"])
+  func lockedWelcomeAndRetryWaitForUnlock(_ order: String) async throws {
+    let desk = Desk()
+    desk.pictureCame()
+    #expect(try await desk.ended(.cut))
+    if order == "over" { desk.readiness = .over }
+    if order == "during" || order == "over" || order == "timer" {
+      desk.onCheck = { [unowned desk] in desk.lock = AppLockState(isEnabled: true) }
+    } else {
+      desk.lock = AppLockState(isEnabled: true)
+    }
+    if order != "timer" { await desk.rule.quietWelcome() }
+    try await desk.wait(.milliseconds(1500))
+    #expect(desk.lock.locked && desk.opened == 0 && desk.gaveUp == 0)
+    desk.rule.stop()
+    desk.onCheck = nil
+    desk.readiness = .ready
+    desk.lock.didDeclineUnlock()
+    await desk.rule.quietWelcome()
+    try await desk.wait(.seconds(3))
+    #expect(desk.opened == 0 && desk.gaveUp == 0)
+    _ = desk.lock.didUnlock()
+    if order != "cancel" { desk.rule.resume() }
+    await desk.rule.quietWelcome()
+    try await desk.wait(.seconds(3))
+    #expect(desk.opened == (order == "cancel" ? 0 : 1))
+    desk.rule.stop()
+  }
+
+  @Test func earlyWelcomeDoesNotPostponeTheNextCheck() async throws {
+    let desk = Desk()
+    desk.readiness = .waiting
+    #expect(try await desk.ended(.cut))
+    try await desk.wait(.milliseconds(1400))
+    await desk.rule.quietWelcome()
+    desk.readiness = .ready
+    try await desk.wait(.milliseconds(100))
+    #expect(desk.opened == 1)
+  }
+
   @Test func waitsForTheComputerThenOpensAtOnce() async throws {
     let desk = Desk()
     desk.readiness = .waiting

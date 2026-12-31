@@ -404,8 +404,13 @@ function sessionFixture(parity) {
   store.loadDraft = () => ({ text: '', held: [] });
   const calls = [];
   const cancelled = [];
-  const client = new HostSessions(host.id, host.name, async raw => { calls.push(JSON.parse(raw)); },
-    update => store.receiveUpdate(host.id, update), id => cancelled.push(id), slow => store.setHostSlow(host.id, slow));
+  const client = new HostSessions(host.id, host.name, async raw => {
+    const request = JSON.parse(raw);
+    // State-only calibration is independent of the thread snapshot being resynchronized.
+    if (request.method === 'sessions.snapshot' && request.params.from === Number.MAX_SAFE_INTEGER) {
+      client.receive({ type: 'response', id: request.id, result: {} });
+    } else calls.push(request);
+  }, update => store.receiveUpdate(host.id, update), id => cancelled.push(id), slow => store.setHostSlow(host.id, slow));
   store.clients.set(host.id, client);
   const send = message => link.callbacks.onReceive(JSON.stringify(message));
   const requests = method => calls.filter(req => req.method === method);

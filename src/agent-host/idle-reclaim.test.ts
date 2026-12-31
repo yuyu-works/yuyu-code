@@ -6,6 +6,38 @@ afterEach(() => {
 })
 
 describe('IdleReclaimer', () => {
+  it('does not count the startup heap as growth on the first idle pass', async () => {
+    vi.useFakeTimers()
+    const mib = 1024 * 1024
+    let heap = 96 * mib
+    const shrink = vi.fn()
+    const gc = vi.fn()
+    const reclaimer = new IdleReclaimer({
+      isBusy: () => false,
+      shrinkDatabases: shrink,
+      gc,
+      heapUsed: () => heap,
+      log: () => {},
+    })
+
+    heap += 2 * mib
+    reclaimer.checkIdle()
+    await vi.advanceTimersByTimeAsync(DEFAULT_IDLE_RECLAIM_MS)
+    expect(shrink).toHaveBeenCalledTimes(1)
+    expect(gc).not.toHaveBeenCalled()
+
+    // V8 can collect startup allocations before the first explicit pass.
+    heap = 64 * mib
+    reclaimer.noteActivity()
+    await vi.advanceTimersByTimeAsync(DEFAULT_IDLE_RECLAIM_MS)
+    expect(gc).not.toHaveBeenCalled()
+    heap += 32 * mib
+    reclaimer.noteActivity()
+    await vi.advanceTimersByTimeAsync(DEFAULT_IDLE_RECLAIM_MS)
+    expect(gc).toHaveBeenCalledTimes(1)
+    reclaimer.stop()
+  })
+
   it('runs SQLite shrink and GC once after 60 s continuous idle, then stays quiet until new activity', async () => {
     vi.useFakeTimers()
     let busy = false
@@ -29,6 +61,7 @@ describe('IdleReclaimer', () => {
     })
 
     // Startup completes and host settles into idle.
+    heap += 32 * 1024 * 1024
     reclaimer.checkIdle()
     await vi.advanceTimersByTimeAsync(59_999)
     expect(shrink).not.toHaveBeenCalled()
@@ -67,6 +100,7 @@ describe('IdleReclaimer', () => {
   it('aborts synchronous GC if activity arrives while shrinking databases', async () => {
     vi.useFakeTimers()
     let busy = false
+    let heap = 96 * 1024 * 1024
     let releaseShrink!: () => void
     const shrink = vi.fn(
       () =>
@@ -81,10 +115,11 @@ describe('IdleReclaimer', () => {
       isBusy: () => busy,
       shrinkDatabases: shrink,
       gc,
-      heapUsed: () => 128 * 1024 * 1024,
+      heapUsed: () => heap,
       log: () => {},
     })
 
+    heap += 32 * 1024 * 1024
     reclaimer.checkIdle()
     await vi.advanceTimersByTimeAsync(60_000)
     expect(shrink).toHaveBeenCalledTimes(1)
@@ -129,6 +164,7 @@ describe('IdleReclaimer', () => {
       log: (level, message) => logs.push({ level, message }),
     })
 
+    heap += 32 * 1024 * 1024
     reclaimer.checkIdle()
     await vi.advanceTimersByTimeAsync(60_000)
     expect(gc).toHaveBeenCalledTimes(1)
@@ -163,6 +199,7 @@ describe('IdleReclaimer', () => {
       heapUsed: () => heap,
       log: () => {},
     })
+    heap += 32 * mib
     reclaimer.checkIdle()
     await vi.advanceTimersByTimeAsync(60_000)
     heap += 16 * mib

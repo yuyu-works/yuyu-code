@@ -6,6 +6,7 @@ import { applyProxy } from '../agent-host/shell-env'
 import { HELP, parseCommand } from './args'
 import { ownRelayBypassUrls } from './proxy'
 import { buildProxyReport, formatProxyReport } from './proxy-cli'
+import { relayRows } from './report'
 
 const flags = vi.hoisted(() => ({ pro: true }))
 vi.mock(import('@shared/yuyu/features'), async (original) => ({
@@ -169,5 +170,22 @@ describe('multi-own-relay NO_PROXY bypass (#5930)', () => {
     expect(report.ownRelayHosts).toEqual(['10.20.30.40', 'a.internal'])
     const text = formatProxyReport(report, 'status')
     expect(text).toContain('10.20.30.40, a.internal')
+  })
+})
+
+describe('relayRows', () => {
+  it('lists enabled own relays and omits disabled ones across states', () => {
+    const o = { url: 'https://r', pinned: true, version: '1', rtt: 1, web: false, keyEnd: null }
+    const c = { state: 'retrying' as const, error: 'unreachable' as const }
+    const off = relayRows({ state: 'off', ownRelays: [o, { ...o, enabled: false }] })
+    expect(off).toEqual([
+      ['Self-hosted relay', 'https://r, connected, 1 ms, relay 1, certificate pinned'],
+    ])
+    const so = relayRows({ state: 'signed_out', own: { ...o, id: 'h', rtt: null, connection: c } })
+    expect(so.map(([k]) => k)).toEqual(['Kettu relay', 'Self-hosted relay h'])
+    expect(so[1]![1]).toContain('retrying, it cannot be reached')
+    expect(relayRows({ state: 'off', ownRelays: [{ ...o, enabled: false }] })[0]![1]).toContain(
+      'off, devices',
+    )
   })
 })

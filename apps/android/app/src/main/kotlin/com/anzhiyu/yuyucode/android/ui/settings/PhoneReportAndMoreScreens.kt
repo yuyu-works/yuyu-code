@@ -1147,6 +1147,7 @@ private fun PhoneReportForm(
     var loadingScreenshotUris by remember { mutableStateOf<Set<String>>(emptySet()) }
     var screenshotNotice by remember { mutableStateOf<String?>(null) }
     var previewScreenshotIndex by remember { mutableStateOf<Int?>(null) }
+    var showExport by remember { mutableStateOf(false) }
 
     var withDeviceLog by remember { mutableStateOf(true) }
     var hasCrashFile by remember { mutableStateOf(app.crashReports.hasCrashReport()) }
@@ -1816,6 +1817,14 @@ private fun PhoneReportForm(
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
+                    YuyuButton(
+                        text = YuyuStrings.t("Share diagnostic report"),
+                        icon = YuyuIcon.File,
+                        style = YuyuButtonStyle.Subtle,
+                        enabled = !sending && !drafting && loadingScreenshotUris.isEmpty(),
+                        onClick = { showExport = true },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1864,6 +1873,27 @@ private fun PhoneReportForm(
         }
     }
 
+    if (showExport) {
+        val includeLog = withDeviceLog
+        val includeStack = withCrash && hasCrashFile
+        val attached = screenshots
+        DiagnosticExportSheet(
+            app = app,
+            owner = reportOwner,
+            online = onlineHosts,
+            initialHost = onlineHosts.firstOrNull { it.first.id == selectedHostId && attachHostLogs }?.first,
+            initialRange = selectedRange,
+            description = description,
+            packPhone = {
+                app.crashReports.packBundle(
+                    includeLog = includeLog,
+                    includeCrash = includeStack,
+                    screenshots = attached.map { it.toDiagnosticScreenshot() },
+                )
+            },
+            onDismiss = { showExport = false },
+        )
+    }
     val activePreviewIndex = previewScreenshotIndex
     if (activePreviewIndex != null && screenshots.isNotEmpty()) {
         val viewerImages = remember(screenshots, langVersion) {

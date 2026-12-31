@@ -632,7 +632,7 @@ private func sampleInboxItemJSON(
       notice.sessionId = second.sessionId
       #expect(clears(notice))
       notice.inboxItemId = nil
-      #expect(clears(notice))
+      #expect(!clears(notice))
       notice.typed = "Unsent reply"
       #expect(!clears(notice))
       notice.typed = nil
@@ -1227,6 +1227,21 @@ private func sampleInboxItemJSON(
     #expect(threads.allSatisfy { $0.supportsSenderActions })
   }
 
+  @Test func deniedBotCardWithNoteReopensInInbox() throws {
+    let bot = AgentInboxSender(kind: .bot, id: "b")
+    let item = makeItem(id: "ask", sender: bot, kind: .handOff, status: .done, unread: false)
+    var state = AgentInboxReducerState()
+    state.applyList(hostId: "mac", items: [item], muted: [])
+    let row = try #require(state.senderThread(hostId: "mac", sender: bot))
+    var note = InboxReplyDraft()
+    note.text = "Keep this"
+    let drafts: [InboxDetailRoute: InboxReplyDraft] = [.message(hostId: "mac", itemId: item.id): note]
+    let route = try #require(row.inboxRoute(drafts: drafts))
+    let detail = try #require(state.detail(for: route))
+    #expect(drafts[detail.draftKey]?.unsentText == note.text)
+    #expect(row.inboxRoute() == nil)
+  }
+
   @Test func botQuestionsStayInInboxAcrossNewerReportsCompletionDeferralAndMute() throws {
     let botSender = AgentInboxSender(kind: .bot, id: "b-1")
     let handOff = makeItem(
@@ -1301,6 +1316,47 @@ private func sampleInboxItemJSON(
     #expect(mutedThread.hasWaitingHandOff == false)
     #expect(mutedThread.waitingMessage(nowMs: 300) == nil)
     #expect(mutedThread.opensBotPage == false)
+  }
+
+  @Test @MainActor func idleLaterSamplesOncePerConnection() {
+    let clock = HostClock()
+    var inbox = AgentInboxReducerState()
+    inbox.applyList(hostId: "other", items: [makeItem(id: "x", laterAt: 40)], muted: [])
+    #expect(clock.laterSession(in: inbox, hostId: "mac", connection: 1) == nil)
+    let item = makeItem(id: "later", sessionId: "idle", laterAt: 75)
+    inbox.applyList(hostId: "mac", items: [makeItem(id: "plain"), item], muted: [])
+    #expect(clock.laterSession(in: inbox, hostId: "mac", connection: 1) == "idle")
+    #expect(clock.laterSession(in: inbox, hostId: "mac", connection: 1) == nil)
+    #expect(clock.laterSession(in: inbox, hostId: "mac", connection: 2) == "idle")
+    clock.read(hostNow: 1000, at: Date(timeIntervalSince1970: 1))
+    #expect(clock.laterSession(in: inbox, hostId: "mac", connection: 3) == nil)
+  }
+
+  @Test @MainActor func laterUsesEachHostClockForWakeBadgeAndRoute() throws {
+    let local = 100_000.0
+    let now = Date(timeIntervalSince1970: local / 1000)
+    for skew in [-30_000.0, 30_000.0] {
+      let host = HostClock()
+      host.read(hostNow: local + skew, at: now)
+      let bot = AgentInboxSender(kind: .bot, id: "b")
+      let item = makeItem(id: "ask", sender: bot, kind: .handOff, unread: false, laterAt: host.hostMs(now) + 5000)
+      let report = makeItem(id: "news", sender: bot, unread: false, createdAt: 2000)
+      var state = AgentInboxReducerState()
+      state.clockOffsets["mac"] = host.offset
+      state.applyList(hostId: "mac", items: [item, report], muted: [])
+      var delay: Double?
+      let clock = InboxDeferralClock(now: { local }) { ms, _ in
+        delay = ms; return {}
+      }
+      clock.update(state)
+      #expect(delay == 5000)
+      let row = try #require(state.senderThread(hostId: "mac", sender: bot))
+      #expect(state.tabDot(nowMs: local) == .none)
+      #expect(row.indicator(nowMs: local) == .none)
+      #expect(row.inboxRoute(nowMs: local) == row.messageRoute(for: report))
+      #expect(state.tabDot(nowMs: local + 5000) == .waiting)
+      #expect(row.inboxRoute(nowMs: local + 5000) == row.messageRoute(for: item))
+    }
   }
 
   @Test @MainActor func deferralWakeRestoresBothIndicatorsAndCancelsObsoleteDeadlines() throws {
@@ -2114,6 +2170,15 @@ private func sampleInboxItemJSON(
     return try String(contentsOf: ios.appending(path: "YuyuCode/Overview/" + file), encoding: .utf8)
   }
 
+  @Test func offlineUnreadCannotDismissDetail() throws {
+    let source = try source("InboxDetailPage.swift")
+    let row = try #require(source.components(separatedBy: #"String(localized: "Mark as unread")"#).last)
+    let action = try #require(row.components(separatedBy: "readTracker.didMarkUnread").first)
+    #expect(action.contains("disabled: disabled || archiveState == .message"))
+    // The connection may drop with the menu already open.
+    #expect(action.contains("host.state.isConnected"))
+  }
+
   @Test func messageActionsRecheckThePresentedItemAndRetainDraftsUntilAcknowledgement() throws {
     let page = try source("InboxDetailPage.swift")
     #expect(page.contains(".holdsAnswers(ofCards: [item.answerKey("))
@@ -2138,7 +2203,9 @@ private func sampleInboxItemJSON(
     let list = try source("InboxView.swift")
     let page = try source("InboxDetailPage.swift")
     let store = try source("AgentInboxStore.swift")
-    #expect(list.contains("thread.inboxRoute()"))
+    #expect(list.contains("thread.inboxRoute(drafts: app.agentInbox.drafts)"))
+    #expect(list.contains("detail.unreadOnReselection(of: selected, in: thread)"))
+    #expect(list.contains("app.agentInbox.markRead(host: host, item: item)"))
     #expect(page.contains("app.agentInbox.detail(for: current)"))
     #expect(page.contains("readTracker.automaticReads("))
     #expect(!page.contains("markSenderRead("))
@@ -2159,8 +2226,9 @@ private func sampleInboxItemJSON(
     #expect(page.contains("perform(.later, detail: detail, host: host)"))
     #expect(page.contains("perform(.archive, detail: detail, host: host)"))
     #expect(page.contains("draft: app.agentInbox[draft: detail.draftKey]"))
-    #expect(page.contains("icon: .mailOpen, disabled: sending"))
-    #expect(store.contains("!unread || pendingItemActions[snapshot.id] == nil"))
+    #expect(page.contains("let disabled = host?.state.isConnected != true || sending"))
+    #expect(page.contains("icon: .mailOpen, disabled: disabled || archiveState == .message"))
+    #expect(store.contains("!unread || !isSending(hostId: host.id, itemId: item.id)"))
     #expect(store.contains("archiveState(previous, on: host).allowsItemActions"))
   }
 

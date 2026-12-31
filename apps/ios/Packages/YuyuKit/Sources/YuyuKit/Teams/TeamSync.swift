@@ -427,7 +427,6 @@ public actor TeamSync {
     load()
     let before = Set(order ?? [])
     guard !requiresUpdate() else { return .updateRequired }
-    if timed, !before.isEmpty, before.allSatisfy({ requiresUpdate($0) }) { return .read }
     let api = account.api.forOneSync()
     let listed: [TeamWire.Team]
     do { listed = try await api.teams() } catch {

@@ -189,6 +189,7 @@ export interface TeamSummary {
   /** When the server last answered, in ms; null when it never has on this computer. */
   syncedAt: number | null
   removedInfo?: {
+    deviceRevoked?: 'self' | 'other'
     byName: string | null
     at: number | null
     keysCleared: boolean
@@ -267,6 +268,7 @@ export interface TeamEnrollmentRequestView {
   isAllDevicesLostReset: boolean
   revealed: boolean
   approverChallengeSent: boolean
+  checkExpiresAt?: string
   /** The 10 minutes of the check this device started are over; only a new request can be checked. */
   checkTimedOut: boolean
   expiresAt: string
@@ -364,6 +366,7 @@ export interface TeamProjectSummary {
   leaderless: boolean
   empty: boolean
   members: TeamProjectMemberRecord[]
+  pendingInvitees?: string[]
   hasProjectRecovery: boolean
   projectRecoveryCustodianId: string | null
   projectRecoveryCustodianName: string | null

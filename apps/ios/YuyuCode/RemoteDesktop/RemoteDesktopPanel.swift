@@ -203,7 +203,7 @@ struct RemoteDesktopPanel: View {
   // MARK: - Tiles
 
   private struct Tile: Identifiable {
-    enum Kind { case disconnect, rotate, viewOnly, privacy, voice, display, node, fit }
+    enum Kind { case disconnect, rotate, viewOnly, privacy, voice, sound, display, node, fit }
 
     let id: Kind
     let icon: ImageResource
@@ -235,7 +235,13 @@ struct RemoteDesktopPanel: View {
       Tile(
         id: .voice, icon: .mic, name: Text("Voice input", tableName: "Yuyu"), works: stream.canControl, action: onVoice)
     )
-    if stream.displays.count > 1 {
+    if let sound = stream.sound, sound.visible {
+      tiles.append(
+        Tile(
+          id: .sound, icon: .volumeUp, name: Text("Sound", tableName: "Yuyu"),
+          isOn: sound.selected, action: sound.toggle))
+    }
+    if stream.canSwitchDisplay {
       tiles.append(Tile(id: .display, icon: .computer, name: Text("Switch display", tableName: "Yuyu")))
     }
     if stream.phase == .live, !stream.availableNodes.isEmpty {
@@ -304,7 +310,7 @@ struct RemoteDesktopPanel: View {
 
   private func displayMenu(_ tile: Tile, width: CGFloat) -> some View {
     Menu {
-      ForEach(stream.displays) { display in
+      ForEach(stream.displays, id: \.index) { display in
         Button {
           stream.selectDisplay(display.index)
         } label: {

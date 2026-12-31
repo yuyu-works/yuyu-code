@@ -309,7 +309,12 @@ public struct HostCache: Sendable {
     clearPrepared: Bool = true
   ) -> Bool {
     guard activeSessionsSyncEpoch == token.epoch else { return false }
-    if sync.failure == nil && sync.delta?.full != false { requiresFullSessionList = false }
+    // A resume can replay events, but cannot recover rows missing from the previous baseline.
+    if sync.failure != nil {
+      requiresFullSessionList = true
+    } else if sync.delta?.full != false {
+      requiresFullSessionList = false
+    }
     let buffered = bufferedSessionEvents
     activeSessionsSyncEpoch = nil
     bufferedSessionEvents.removeAll()
@@ -424,11 +429,23 @@ public struct HostCache: Sendable {
     needsSessionsBaselineSync = false
   }
 
+  /// A reload might have read the previous list and still be reopening screens.
+  /// Any Bot read started after the welcome covers it, including a reload's own catch-up.
+  public private(set) var botListReadDue = false
+
+  /// A welcome can replace the connection without a new connected state. Its list must
+  /// never replay events buffered by reads from the previous connection.
+  public mutating func botListWelcome() {
+    sinceAsked[.bots] = nil
+    botListReadDue = true
+  }
+
   /// The `list` is about to be asked for, before any event of the request or connection is applied.
   /// Pass `reset: false` when joining an overlapping read (such as `refreshBots` alongside
   /// `readLists`) so the existing event buffer stays intact until every in-flight read settles.
   @discardableResult
   public mutating func listAsked(_ list: HostList, reset: Bool = true) -> Int {
+    if list == .bots { botListReadDue = false }
     if !reset, var existing = sinceAsked[list] {
       existing.inFlight += 1
       sinceAsked[list] = existing

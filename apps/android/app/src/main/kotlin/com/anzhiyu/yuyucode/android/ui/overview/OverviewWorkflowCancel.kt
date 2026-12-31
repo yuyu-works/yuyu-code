@@ -36,6 +36,7 @@ internal data class OverviewWorkflowCancelCandidate(
     val state: OverviewLiveJobState,
     val canStop: Boolean,
     val hasBranch: Boolean = false,
+    val activeStepName: String? = null,
 ) {
     /** True only for a running workflow task that can currently be cancelled from Overview. */
     val isCancellableWorkflow: Boolean
@@ -54,6 +55,7 @@ internal fun OverviewLiveJob.toWorkflowCancelCandidate(): OverviewWorkflowCancel
         state = state,
         canStop = canStop,
         hasBranch = !taskBranch.isNullOrBlank(),
+        activeStepName = activeStepName,
     )
 
 /** Running workflow task awaiting explicit confirmation before `tasks.cancel` is invoked. */
@@ -63,6 +65,7 @@ internal data class PendingWorkflowCancel(
     val taskId: String,
     val title: String,
     val hasBranch: Boolean = false,
+    val activeStepName: String? = null,
 ) {
     fun matches(candidate: OverviewWorkflowCancelCandidate): Boolean =
         candidate.jobId == jobId &&
@@ -108,6 +111,7 @@ internal data class OverviewWorkflowCancelState(
                 taskId = candidate.taskId,
                 title = candidate.title,
                 hasBranch = candidate.hasBranch,
+                activeStepName = candidate.activeStepName,
             ),
         )
     }
@@ -119,8 +123,8 @@ internal data class OverviewWorkflowCancelState(
     /**
      * Reconciles [pending] against the latest [liveJobs] snapshot.
      * Clears [pending] if the task finished, disappeared, or stopped being a cancellable running
-     * workflow; refreshes [PendingWorkflowCancel.title] and [PendingWorkflowCancel.hasBranch]
-     * if it is still running.
+     * workflow; refreshes [PendingWorkflowCancel.title], [PendingWorkflowCancel.hasBranch], and
+     * [PendingWorkflowCancel.activeStepName] if it is still running.
      */
     fun reconcile(liveJobs: List<OverviewWorkflowCancelCandidate>): OverviewWorkflowCancelState {
         val current = pending ?: return this
@@ -129,6 +133,7 @@ internal data class OverviewWorkflowCancelState(
         val refreshed = current.copy(
             title = matched.title,
             hasBranch = matched.hasBranch,
+            activeStepName = matched.activeStepName,
         )
         return if (refreshed == current) this else copy(pending = refreshed)
     }

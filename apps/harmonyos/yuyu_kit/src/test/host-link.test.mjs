@@ -4189,3 +4189,199 @@ test('a project share import pauses between upload chunks on lock and resumes th
   assert.deepEqual(routes, [['h1', '/p', 'share-pdf']]);
   assert.equal(store.sharedDraftForDiscard('share-pdf').attachments[0].id, 'up-pdf-1');
 });
+
+async function groupProbe(t, overrides = {}) {
+  const f = await linkedApp(t, overrides);
+  const { store, link, connection, peer } = f;
+  Object.defineProperties(connection, {
+    connectionGeneration: { get: () => link.connectionGeneration },
+    welcomeGeneration: { configurable: true, get: () => link.welcomeGeneration },
+  });
+  delete store.receiveUpdate;
+  for (const name of ['refreshBotTargets', 'refreshBotGroups', 'refreshHostBotMeta', 'loadBotAvatar',
+    'loadBotAvatars', 'flushOfflineBotShares']) store[name] = async () => {};
+  const channel = { channelKey: 'tg', chatId: 'room' };
+  const bot = { id: 'b1', name: 'Helper', handle: 'helper', agentId: 'codex', createdAt: 1, updatedAt: 1,
+    chats: [{ id: 'active', kind: 'channel', sessionId: 's', channel },
+      { id: 'empty', kind: 'channel', channel: { ...channel, chatId: 'new' } },
+      { id: 'main', kind: 'main', sessionId: 'one' }] };
+  store.findSession = id => ({ id, hostId: 'h1', origin: 'bot_main', bot: { botId: 'b1' } });
+  store.getThread = () => ({ status: 'idle' });
+  store.isLive = () => true;
+  const wait = async method => {
+    await until(() => peer.requests.some(req => req.method === method));
+    return peer.requests.find(req => req.method === method);
+  };
+  const reply = (req, result) => peer.send({ type: 'response', id: req.id, result });
+  const probe = async () => {
+    const before = link.connectionGeneration;
+    const welcome = link.welcomeGeneration;
+    const start = peer.messages.length;
+    link.networkChanged(false);
+    await until(() => peer.messages.slice(start).some(m => m.type === 'ping'));
+    await peer.send({ type: 'ping' });
+    await until(() => peer.messages.slice(start).some(m => m.type === 'pong'));
+    assert.ok(link.connectionGeneration > before);
+    assert.equal(link.welcomeGeneration, welcome);
+    assert.equal(f.connections.length, 1);
+  };
+  const read = async during => {
+    const pending = store.refreshBots('h1');
+    const req = await wait('bots.list');
+    if (during) await probe();
+    await reply(req, { bots: [bot], requests: [], channels: [] });
+    await pending;
+  };
+  return { ...f, bot, wait, reply, probe, read };
+}
+
+test('successful network probe without a second welcome keeps group and direct sends available', async t => {
+  const { store, bot, probe, read, wait, reply, peer } = await groupProbe(t);
+  await read(false);
+  assert.equal(store.hasCurrentBotList('h1'), true);
+  assert.equal(store.canSend('h1/s'), true);
+  await probe();
+  assert.equal(store.canSend('h1/one'), true);
+  assert.equal(store.canSend('h1/s'), true);
+  assert.equal(store.hasCurrentBotList('h1'), true);
+  const first = store.sendBotChat('h1', 'b1', 'empty', 'Go');
+  const send = await wait('bots.sendChat');
+  assert.equal(send.params.chatId, 'empty');
+  await reply(send, { bot, sessionId: 'created' });
+  assert.equal((await first).sessionId, 'created');
+  assert.equal(peer.requests.filter(req => req.method === 'bots.list').length, 1);
+  assert.equal(peer.requests.filter(req => req.method === 'bots.sendChat').length, 1);
+});
+
+test('a successful probe during a Bot list read keeps its result and ready state', async t => {
+  const { store, read } = await groupProbe(t);
+  await read(true);
+  assert.equal(store.hasCurrentBotList('h1'), true);
+  assert.equal(store.homeListReads['h1/bots'], 'ready');
+});
+
+test('a successful probe keeps a clock sample and accepts a pending calibration', async t => {
+  const { store, client, wait, probe, reply } = await groupProbe(t);
+  store.takeHostClock('h1', Date.now() + 7200000);
+  const read = client.call(client.wire.readClock('s'));
+  const req = await wait('sessions.snapshot');
+  await probe();
+  const live = store.hostClockNow('h1');
+  await reply(req, { hostNow: Date.now() - 7200000 });
+  await read;
+  assert.ok(live > Date.now() + 7100000);
+  assert.ok(store.hostClockNow('h1') < Date.now() - 7100000);
+});
+
+test('a late group send receipt after a new welcome cannot rewrite the current Bot', async t => {
+  const { store, bot, read, wait, reply, connection, link } = await groupProbe(t);
+  await read(false);
+  const first = store.sendBotChat('h1', 'b1', 'empty', 'Go');
+  const send = await wait('bots.sendChat');
+  Object.defineProperty(connection, 'welcomeGeneration', { value: link.welcomeGeneration + 1 });
+  store.bots = [parseBotView({ ...bot, name: 'new' }, 'h1')];
+  await reply(send, { bot, sessionId: 'created' });
+  assert.equal((await first).sessionId, 'created');
+  assert.equal(store.bots[0].name, 'new');
+  assert.equal(store.hasCurrentBotList('h1'), false);
+});
+
+test('a shared welcome number cannot carry Bot permissions or clock samples across accounts or clients', async t => {
+  const { store, client, read } = await groupProbe(t);
+  await read(false);
+  store.takeHostClock('h1', Date.now() + 7200000);
+  const check = () => {
+    assert.equal(store.hasCurrentBotList('h1'), false);
+    assert.equal(store.canSend('h1/s'), false);
+    assert.equal(store.canSend('h1/one'), true);
+    assert.ok(Math.abs(store.hostClockNow('h1') - Date.now()) < 1000);
+  };
+  store.clients.set('h1', new HostSessions('h1', 'Other', async () => {}, () => {}));
+  check();
+  store.clients.get('h1').close();
+  store.clients.set('h1', client);
+  store.accountConnectionEpoch++;
+  check();
+});
+
+async function retainedGroup(t) {
+  const accountSession = { state: { status: 'signedOut' }, sessionGeneration: 0 };
+  const f = await groupProbe(t, { accountSession, relayRegions: { accountChanged() {} } });
+  const { store, peer, link, connection, bot, reply } = f;
+  connection.accountChanged = () => link.accountChanged();
+  store.botShareQueue = () => ({ accountChanged() {} });
+  store.closePairingSheet = store.refreshDevices = () => {};
+  const calls = method => peer.requests.filter(req => req.method === method);
+  const change = id => {
+    accountSession.sessionGeneration++;
+    accountSession.state = id ? { status: 'signedIn', reading: { account: { id } } } : { status: 'signedOut' };
+    store.accountChanged();
+  };
+  const finish = async (n, name) => {
+    await until(() => calls('bots.list').length >= n);
+    await reply(calls('bots.list')[n - 1], { bots: [{ ...bot, name }], requests: [], channels: [] });
+    await until(() => store.homeListReads['h1/bots'] === 'ready');
+    assert.equal(store.hasCurrentBotList('h1'), true);
+    assert.equal(store.bots[0].name, name);
+  };
+  return { ...f, calls, change, finish };
+}
+
+test('retained direct groups reload once on sign-in, sign-out and a different account', async t => {
+  const { store, read, change, finish, calls, reply, link, probe } = await retainedGroup(t);
+  await read(false);
+  const welcome = link.welcomeGeneration;
+  let n = 1;
+  for (const account of ['A', undefined, 'B']) {
+    change(account);
+    n++;
+    assert.equal(store.homeListReads['h1/bots'], 'reading');
+    assert.equal(store.canSend('h1/s'), false);
+    store.accountChanged();
+    await finish(n, account ?? 'signed out');
+    assert.equal(store.canSend('h1/s'), true);
+    const first = store.sendBotChat('h1', 'b1', 'empty', 'Check');
+    await until(() => calls('bots.sendChat').length === n - 1);
+    await reply(calls('bots.sendChat').at(-1), { sessionId: 'created', bot: store.bots[0] });
+    assert.equal((await first).sessionId, 'created');
+    assert.equal(link.welcomeGeneration, welcome);
+    assert.equal(calls('bots.list').length, n);
+  }
+  await probe();
+  assert.equal(calls('bots.list').length, 4);
+  assert.equal(store.canSend('h1/s'), true);
+});
+
+test('retained direct groups replace an unfinished first list when signing in', async t => {
+  const { store, calls, change, finish, reply, bot } = await retainedGroup(t);
+  const original = store.refreshBots('h1');
+  await until(() => calls('bots.list').length === 1);
+  change('A');
+  await until(() => calls('bots.list').length === 2);
+  await reply(calls('bots.list')[0], { bots: [bot], requests: [], channels: [] });
+  await original;
+  assert.equal(store.hasCurrentBotList('h1'), false);
+  assert.equal(store.homeListReads['h1/bots'], 'reading');
+  assert.equal(calls('bots.list').length, 2);
+  await finish(2, 'current');
+  assert.equal(store.canSend('h1/s'), true);
+});
+
+test('retained direct groups expose a failed reload and skip another account’s computer', async t => {
+  const { store, read, change, calls, peer, finish } = await retainedGroup(t);
+  await read(false);
+  change('A');
+  assert.equal(store.homeListReads['h1/bots'], 'reading');
+  await until(() => calls('bots.list').length === 2);
+  await peer.send({ type: 'error', id: calls('bots.list')[1].id, error: { code: 'busy', message: 'Retry' } });
+  await until(() => store.homeListReads['h1/bots'] === 'failed');
+  assert.equal(store.canSend('h1/s'), false);
+  const retry = store.refreshBots('h1');
+  await finish(3, 'retry');
+  await retry;
+  assert.equal(store.canSend('h1/s'), true);
+  store.savedHosts.get('h1').account = 'A';
+  change('B');
+  await delay(5);
+  assert.equal(calls('bots.list').length, 3);
+});

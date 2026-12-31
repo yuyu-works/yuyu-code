@@ -1,3 +1,4 @@
+import type { ComputerAct, RemoteComputerCallResult } from '@shared/computer-use'
 import type { PortChannel } from '@shared/port-channel'
 import type {
   RemoteDesktopCodec,
@@ -9,6 +10,7 @@ import type {
   RemoteDesktopVideoStreamDecoder,
 } from '@shared/remote-desktop'
 import type { CursorCopies, InputGate } from '@shared/remote-desktop-copies'
+import type { AgentPicture } from './agent-picture'
 import type { CaptureGate } from './capture-gate'
 import type { ControlWrites } from './control-writes'
 import type { DataLaneOutputSink } from './lane-port'
@@ -38,6 +40,40 @@ export interface ClientPortEntry {
   readonly port: PortChannel
   readonly caller: RemoteDesktopCaller
   readonly viewerIds: Set<string>
+}
+
+export interface VideoAckMetrics {
+  recvAtUs?: number
+  bytes?: number
+  decodeMs?: number
+}
+
+export interface AgentVisionSession {
+  readonly key: string
+  readonly deviceId: string
+  readonly sourceSessionId: string
+  readonly viewerId: string
+  readonly agentId: string
+  readonly agentName: string
+  readonly sourceHostName: string
+  readonly sessionTitle: string
+  lastAction: 'read' | 'act' | null
+  lastAct: ComputerAct | null
+  actSeq: number
+  idleTimer: ReturnType<typeof setTimeout> | null
+  readonly picture: AgentPicture
+}
+
+export type AgentOpenOutcome =
+  | { ok: true; session: AgentVisionSession; viewer: ViewerRecord }
+  | { ok: false; failure: RemoteComputerCallResult }
+
+export interface InFlightAgentOpen {
+  readonly key: string
+  readonly deviceId: string
+  readonly sourceSessionId: string
+  aborted: 'stopped' | 'released' | 'disconnected' | 'disabled' | null
+  promise: Promise<AgentOpenOutcome>
 }
 
 export interface ViewerRecord {

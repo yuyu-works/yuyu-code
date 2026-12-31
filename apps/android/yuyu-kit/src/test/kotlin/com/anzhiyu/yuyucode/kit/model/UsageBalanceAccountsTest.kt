@@ -21,6 +21,136 @@ class UsageBalanceAccountsTest {
         listOf("common", host), online,
     )
 
+    private fun copy(
+        host: String, amount: Double?, scope: String?, at: Double = 1.0, reader: String = "new-api",
+        suffix: String = "1234", limit: Double? = null, accountId: String? = null,
+        unlimited: Boolean? = null, error: String? = null, preset: String? = "demo",
+    ): BalanceSource {
+        val base = source(host, at, preset = preset, suffix = suffix, name = "Demo")
+        return base.copy(provider = base.provider.copy(
+            balanceSpec = ProviderBalanceSpec(reader),
+            balance = HostProviderBalance(
+                total = amount, fetchedAt = at, scope = scope, limit = limit, accountId = accountId,
+                unlimited = unlimited, error = error,
+            ),
+        ))
+    }
+
+    @Test
+    fun hostScopeSurvivesDecodingAndRefreshFailure() {
+        val decoded = kotlinx.serialization.json.Json.decodeFromString<HostProviderBalance>(
+            """{"total":12,"currency":"CNY","fetchedAt":1200,"scope":"key","accountId":"wallet"}""",
+        )
+        assertEquals("key", decoded.scope)
+        assertEquals("wallet", decoded.accountId)
+        assertEquals("keyQuota", usageMoney(false, "auto", decoded).kind)
+        val failed = refreshedBalance(HostProviderBalance(error = "timeout"), decoded)
+        assertEquals(decoded.copy(error = "timeout"), failed)
+        assertEquals(decoded.copy(error = "unavailable"), refreshedBalance(null, decoded))
+        assertEquals(decoded, refreshedBalance(decoded, failed))
+    }
+
+    @Test
+    fun balanceCardsTotalsAndHomeTile() {
+        val wallet = copy("wallet", 30.0, null, reader = "auto", preset = "other")
+        val account = copy("account", 30.0, "account", limit = 50.0)
+        val key = copy("new", 7.0, "key")
+        val legacy = copy("old", 8.0, null, at = 2.0)
+        val capped = copy("cap", 7.0, "key", limit = 20.0)
+        val auto = copy("auto", 128.5, null, reader = "auto", limit = 150.0)
+        val current = copy("current", 30.0, null, reader = "auto")
+        val stale = copy("stale", 9.0, null, reader = "auto", suffix = "5678", error = "timeout")
+        val failed = copy("timeout", null, null, reader = "auto", suffix = "5678", error = "timeout")
+        val free = copy("free", null, null, at = 2.0, reader = "auto", unlimited = true)
+        val custom = copy("custom", 4.0, null, reader = "auto", preset = null)
+        val other = copy("second", 5.0, null, reader = "auto", preset = null)
+        data class Case(
+            val name: String, val sources: List<BalanceSource>, val cards: Int, val sum: Double?,
+            val title: String, val tile: String, val shown: Double?, val ring: Int? = null,
+        )
+        val cases = listOf(
+            Case("a new first", listOf(key, legacy, wallet), 2, 30.0, "sum", "balance", 30.0),
+            Case("a old first", listOf(legacy, copy("new", 7.0, "key", at = 3.0), wallet), 2, 30.0, "sum", "balance", 30.0),
+            Case("a legacy cap", listOf(auto, wallet), 2, 30.0, "sum", "balance", 30.0),
+            Case("b same suffix", listOf(account, capped), 2, 30.0, "sum", "balance", 30.0),
+            Case("b legacy cap", listOf(account, auto), 2, 30.0, "sum", "balance", 30.0),
+            Case("b legacy unlimited", listOf(account, free), 2, 30.0, "sum", "balance", 30.0),
+            Case("c timeout", listOf(current, failed), 2, 30.0, "sum", "balance", 30.0),
+            Case("c stale", listOf(current, stale), 2, 30.0, "sum", "balance", 30.0),
+            Case("c another service", listOf(current, stale, other), 3, 35.0, "sum", "balance", 35.0),
+            Case("d capped", listOf(capped), 1, 7.0, "keys", "quota", 7.0, 65),
+            Case("d legacy cap", listOf(auto), 1, 128.5, "keys", "quota", 128.5, 14),
+            Case("d remaining only", listOf(key), 1, null, "keys", "keyQuota", 7.0),
+            Case("e unlimited", listOf(free), 1, null, "unlimited", "unlimited", null),
+            Case("f one custom", listOf(custom), 1, 4.0, "sum", "balance", 4.0),
+            Case("f two custom", listOf(custom, other), 2, 9.0, "sum", "balance", 9.0),
+            Case("g reversed", listOf(legacy, key, wallet), 2, 30.0, "sum", "balance", 30.0),
+        )
+        for (row in cases) {
+            val result = usageBalances(row.sources)
+            val title = result.page.title
+            val sum = title.sums.singleOrNull()?.amount
+            val tab = secondUsageTab(0, result.walletCount)
+            assertEquals(row.cards, result.rows.size, row.name)
+            assertEquals(row.sum, sum, row.name)
+            assertEquals(row.title, title.kind, row.name)
+            assertEquals(if (row.tile == "balance") "balance" else "quota", tab, row.name)
+            assertEquals(row.tile, if (tab == "balance") "balance" else result.keyTile?.kind, row.name)
+            assertEquals(row.shown, if (tab == "balance") sum else result.keyTile?.left, row.name)
+            assertEquals(row.ring, result.keyTile?.percent, row.name)
+            if (row.name.startsWith("c ")) {
+                assertEquals(row.cards, result.walletCount, row.name)
+                assertEquals(1, title.failed, row.name)
+                assertEquals(false, result.hasSeparateBalances, row.name)
+            }
+            if (row.name in listOf("a new first", "a old first", "g reversed")) {
+                val replies = mutableMapOf<String, BalanceSource>()
+                for (reply in row.sources.take(2)) {
+                    replies[reply.hostId] = reply
+                    val snapshot = usageBalances(listOfNotNull(replies["new"], replies["old"], wallet))
+                    val expected = if (replies.size == 1) reply.provider.balance?.total
+                        else if (row.name == "a old first") 7.0 else 8.0
+                    assertEquals(expected, snapshot.rows.values.first().reading.left, row.name)
+                    assertEquals(30.0, snapshot.page.title.sums.single().amount, row.name)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun walletIdsJoinDifferentKeysAndUnidentifiedWalletsStaySeparate() {
+        val first = copy("a", 20.0, "account", accountId = " abc ")
+        val other = copy("b", 30.0, "account", suffix = "5678", accountId = "abc", at = 2.0)
+        val legacy = copy("c", 35.0, null, at = 3.0)
+        val joined = usageBalances(listOf(first, other, legacy))
+        assertEquals(1, joined.rows.size)
+        assertEquals(35.0, joined.page.title.sums.single().amount)
+        val second = copy("d", 20.0, "account", suffix = "9999", accountId = "def")
+        assertEquals(40.0, usageBalances(listOf(first, second)).page.title.sums.single().amount)
+        val unknown = copy("e", 20.0, "account", suffix = "7777")
+        val separate = usageBalances(listOf(first, second, unknown))
+        assertEquals(true, separate.hasSeparateBalances)
+        assertEquals(3, separate.rows.size)
+        assertEquals(emptyList<CurrencySum>(), separate.page.title.sums)
+    }
+
+    @Test
+    fun zeroAndFailedWalletsStillOwnTheTabAndMultipleKeysHaveNoRing() {
+        val key = copy("key", 7.0, null, reader = "sub2api")
+        val capped = copy("cap", 10.0, "key", suffix = "7654", limit = 20.0)
+        val keys = usageBalances(listOf(key, capped))
+        assertNull(keys.keyTile)
+        assertEquals(10.0, keys.page.title.sums.single().amount)
+        val wallet = copy("wallet", 0.0, "account")
+        val zero = usageBalances(listOf(wallet, capped))
+        assertEquals("balance", secondUsageTab(0, zero.walletCount))
+        assertEquals(0.0, zero.page.title.sums.single().amount)
+        val failed = usageBalances(listOf(copy("old", 10.0, "account", error = "timeout"), capped))
+        assertEquals("balance", secondUsageTab(0, failed.walletCount))
+        assertEquals("failed", failed.page.title.kind)
+        assertNull(failed.keyTile)
+    }
+
     @Test
     fun newestSuccessSuppliesTheCardAndOnlineCopyHandlesActions() {
         val old = source("a", 1.0)
@@ -67,7 +197,7 @@ class UsageBalanceAccountsTest {
         )
         val result = usageBalances(sources)
         assertEquals(sources.map { it.hostName }, result.rows.values.map { it.computer })
-        assertEquals(listOf(CurrencySum("CNY", 10.0), CurrencySum("USD", 60.0)), result.page.title.sums)
+        assertEquals(listOf(CurrencySum("CNY", 10.0), CurrencySum("USD", 10.0)), result.page.title.sums)
     }
 
     @Test

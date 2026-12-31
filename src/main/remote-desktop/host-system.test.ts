@@ -76,7 +76,7 @@ it.each([
   let stamp = 1,
     list = ''
   const sequence = async () => stamp
-  const getType = vi.fn(async (_type: string) => new Blob([list]))
+  const getType = vi.fn<(type: string) => Promise<Blob>>(async () => new Blob([list]))
   vi.mocked(clipboard.readText).mockResolvedValue('')
   vi.mocked(clipboard.read).mockResolvedValue([
     { types: [URI_LIST], getType },

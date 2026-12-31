@@ -42,7 +42,7 @@ struct RemoteDesktopLatencyLabel: View {
     else { return nil }
     let bundle = ShownLanguage.resources(of: .main)
     if stream.health == .reconnecting {
-      return String(localized: "Reconnecting…", bundle: bundle, locale: ShownLanguage.locale)
+      return RemoteDesktopText.string("Reconnecting…")
     }
     guard let delay = stream.latency.shownMs ?? stream.displayRttMs else { return nil }
     let number = String(Int(max(1, delay.rounded())))
@@ -110,7 +110,7 @@ struct RemoteDesktopDiagnostics: View {
         ],
         spacing: 8
       ) {
-        cell("Transport", Self.route(stream.routeKind))
+        cell("Transport", Self.route(stream.videoRoute))
         cell("E2E RTT", Self.milliseconds(stream.displayRttMs))
         cell("Encode", encode)
         cell("Decode", Self.milliseconds(stream.displayDecodeMs))
@@ -151,7 +151,7 @@ struct RemoteDesktopDiagnostics: View {
     guard !stream.isWaitingForHost else { return host.statusLabel }
     switch stream.phase {
     case .connecting, .connectingP2p: return String(localized: "Connecting…")
-    case .reconnecting: return String(localized: "Reconnecting…")
+    case .reconnecting: return RemoteDesktopText.string("Reconnecting…")
     case .paused: return String(localized: "Stream paused")
     case .closed, .failed, .restricted: return String(localized: "Remote desktop session ended.")
     case .live: break
@@ -159,11 +159,12 @@ struct RemoteDesktopDiagnostics: View {
     var parts: [String] = []
     if let node = stream.rdNodeName {
       parts.append(RemoteDesktopText.string("Video via \(node)"))
-    } else if let route = shortRoute(stream.routeKind) {
+    } else if let route = shortRoute(stream.videoRoute) {
       parts.append(route)
     }
-    if let delay = stream.displayRttMs ?? stream.displayDecodeMs { parts.append(milliseconds(max(1, delay))) }
-    if let rate = stream.displayFps, rate > 0 { parts.append(frames(rate)) }
+    if let metrics = RemoteDesktopMetricsLine.text(ended: false, rttMs: stream.displayRttMs, fps: stream.displayFps) {
+      parts.append(metrics)
+    }
     return parts.isEmpty ? host.displayName : parts.joined(separator: " · ")
   }
 

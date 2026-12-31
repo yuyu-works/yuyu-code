@@ -123,6 +123,8 @@ import { t } from './i18n'
 import { HostPort } from './host-port'
 import type { AgentStatus } from '@shared/agent-host'
 import { withoutDesktop, type PluginSystemEvent } from '@shared/plugin-system'
+import { logLevel, verboseRecords } from '@shared/log/process-log'
+import { isMainPerfSampling, markStartupStage, onMainPerfSamplingChanged } from './perf'
 import { createLogger } from './log'
 import { processControlPath } from './process-control'
 import { ChangeHandover } from './sync/change-handover'
@@ -682,10 +684,24 @@ export class AgentHost {
       progressType: 'host:startup-progress',
       stuckType: 'host:stuck',
       onMessage: (message) => this.receive(message),
-      onReady: () => this.deps.onReady?.(),
+      onReady: () => {
+        markStartupStage('agentHostReady')
+        this.deps.onReady?.()
+      },
       onExit: (clean) => this.exited(clean),
     })
+    this.unsubPerf = onMainPerfSamplingChanged((perf) => {
+      const current = logLevel()
+      this.host.post({
+        type: 'host:log-level',
+        level: current === 'debug' ? 'debug' : 'info',
+        verbose: verboseRecords(),
+        perf,
+      })
+    })
   }
+
+  private readonly unsubPerf: () => void
 
   get state(): UtilityHostState {
     return this.host.state
@@ -865,8 +881,8 @@ export class AgentHost {
   }
 
   /** The log level and detailed records; a host started later takes both from its environment. */
-  setLogLevel(level: 'debug' | 'info', verbose: boolean): void {
-    this.host.post({ type: 'host:log-level', level, verbose })
+  setLogLevel(level: 'debug' | 'info', verbose: boolean, perf = isMainPerfSampling()): void {
+    this.host.post({ type: 'host:log-level', level, verbose, perf })
   }
 
   /**
@@ -1417,6 +1433,7 @@ export class AgentHost {
   }
 
   stop(): Promise<void> {
+    this.unsubPerf()
     return this.host.stop()
   }
 

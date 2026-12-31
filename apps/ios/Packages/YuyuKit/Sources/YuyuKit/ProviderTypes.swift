@@ -297,6 +297,9 @@ public struct ProviderBalancePart: Codable, Hashable, Sendable {
 }
 
 public struct HostProviderBalance: Codable, Hashable, Sendable {
+  /// Only an explicit upstream account ID can identify a wallet across different keys.
+  public var accountId: String?
+  public var scope: String?
   public var total: Double?
   public var limit: Double?
   public var unlimited: Bool?

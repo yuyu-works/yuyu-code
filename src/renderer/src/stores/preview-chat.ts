@@ -91,6 +91,7 @@ interface PreviewChatState {
   diffAskDraftByKey: Record<string, string>
   diffAskRevisionByKey: Record<string, number>
   diffAskErrorByKey: Record<string, PreviewChatSendError>
+  diffAskSubmittedByKey: Record<string, string>
   diffAskSentByKey: Record<string, DiffAskSentReceipt>
   contextsBySession: Record<string, PreviewChatContext[]>
   focusTickBySession: Record<string, number>
@@ -106,6 +107,7 @@ export const usePreviewChatStore = create<PreviewChatState>(() => ({
   diffAskDraftByKey: {},
   diffAskRevisionByKey: {},
   diffAskErrorByKey: {},
+  diffAskSubmittedByKey: {},
   diffAskSentByKey: {},
   contextsBySession: {},
   focusTickBySession: {},
@@ -188,6 +190,7 @@ export function setDiffAskDraft(key: string, draft: string): void {
     diffAskDraftByKey: { ...s.diffAskDraftByKey, [key]: draft },
     diffAskRevisionByKey: edited(s.diffAskRevisionByKey, key),
     diffAskErrorByKey: withoutKey(s.diffAskErrorByKey, key),
+    diffAskSubmittedByKey: withoutKey(s.diffAskSubmittedByKey, key),
   }))
 }
 
@@ -197,6 +200,15 @@ export function setDiffAskError(key: string, error: PreviewChatSendError | null)
       error === null
         ? withoutKey(s.diffAskErrorByKey, key)
         : { ...s.diffAskErrorByKey, [key]: error },
+  }))
+}
+
+export function setDiffAskSubmitted(key: string, requestKey: string | null): void {
+  usePreviewChatStore.setState((s) => ({
+    diffAskSubmittedByKey:
+      requestKey === null
+        ? withoutKey(s.diffAskSubmittedByKey, key)
+        : { ...s.diffAskSubmittedByKey, [key]: requestKey },
   }))
 }
 
@@ -325,6 +337,7 @@ export function resetPreviewChatStore(): void {
     diffAskDraftByKey: {},
     diffAskRevisionByKey: {},
     diffAskErrorByKey: {},
+    diffAskSubmittedByKey: {},
     diffAskSentByKey: {},
     contextsBySession: {},
     focusTickBySession: {},

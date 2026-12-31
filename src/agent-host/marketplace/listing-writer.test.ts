@@ -60,7 +60,7 @@ steps:
     dir = await mkdtemp(path.join(tmpdir(), 'kettu-listing-'))
     const file = path.join(dir, `notes.${ext}`)
     const step = `Review changes for ${ext}`
-    await writeFile(file, workflow(step))
+    await writeFile(file, workflow(step) + '# ' + 'x'.repeat(24576) + 'beyond')
     await writeFile(path.join(dir, 'README.md'), 'Unrelated sibling')
     const context = await listingContext(file)
     const category = categoryPrompt({ ...request, path: file }, context)
@@ -69,6 +69,7 @@ steps:
       expect(prompt).toContain('<file name="workflow.yaml">')
       expect(prompt).toContain(step)
       expect(prompt).not.toContain('Unrelated sibling')
+      expect(prompt).not.toContain('beyond')
       expect(prompt).not.toContain(file)
     }
   })

@@ -178,6 +178,7 @@
       ("paint", .paint),
       ("panel", .panel),
       ("pause", .pause),
+      ("pause-circle", .pauseCircle),
       ("pdf", .pdf),
       ("phone", .phone),
       ("pin", .pin),

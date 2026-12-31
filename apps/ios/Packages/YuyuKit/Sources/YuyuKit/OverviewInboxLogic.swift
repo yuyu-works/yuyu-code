@@ -354,7 +354,10 @@ public final class InboxDeferralClock {
   }
 
   public func update(_ state: AgentInboxReducerState) {
-    let updated = state.items.values.compactMap { $0.item.status == .open ? $0.item.laterAt : nil }
+    let updated = state.items.values.compactMap { scoped -> Double? in
+      guard scoped.item.status == .open, let deadline = scoped.item.laterAt else { return nil }
+      return deadline + state.clockOffsets[scoped.hostId, default: 0]
+    }
     guard updated != deadlines else { return }
     deadlines = updated
     reschedule()
@@ -452,6 +455,7 @@ public struct InboxSenderThread: Equatable, Identifiable, Sendable {
   public var isMuted: Bool
   /// False when the host did not return `muted` in `agentInbox.list` (older host).
   public var supportsSenderActions: Bool
+  var clockOffset: Double = 0
 
   public var id: String { ScopedInboxSender(hostId: hostId, sender: sender).id }
   public var scopedSender: ScopedInboxSender { ScopedInboxSender(hostId: hostId, sender: sender) }
@@ -460,7 +464,7 @@ public struct InboxSenderThread: Equatable, Identifiable, Sendable {
   /// Newest open, non-deferred `hand_off` item for an unmuted sender, even when a newer report followed it.
   public func waitingMessage(nowMs: Double = Date.now.timeIntervalSince1970 * 1000) -> AgentInboxItem? {
     guard !isMuted else { return nil }
-    return allItems.first { $0.kind == .handOff && $0.status == .open && !$0.isDeferred(nowMs: nowMs) }
+    return allItems.first { $0.kind == .handOff && $0.status == .open && !$0.isDeferred(nowMs: nowMs - clockOffset) }
   }
 
   /// True when tapping a Bot thread should go straight to its chat instead of a message page.
@@ -498,7 +502,8 @@ public struct InboxSenderThread: Equatable, Identifiable, Sendable {
     latest: AgentInboxItem,
     earlier: [AgentInboxItem],
     isMuted: Bool,
-    supportsSenderActions: Bool
+    supportsSenderActions: Bool,
+    clockOffset: Double = 0
   ) {
     self.hostId = hostId
     self.sender = sender
@@ -506,47 +511,34 @@ public struct InboxSenderThread: Equatable, Identifiable, Sendable {
     self.earlier = earlier
     self.isMuted = isMuted
     self.supportsSenderActions = supportsSenderActions
-  }
-}
-
-/// Older notifications identify only the session. A message ID, when present, must match it too.
-public enum InboxReadNotifications: Sendable {
-  case session(String)
-  case batch(through: Date, items: [String: Set<String>])
-
-  public func includes(_ notice: PushNotice, signingId: String, deliveredAt: Date) -> Bool {
-    guard notice.host == signingId, notice.typed == nil, let session = notice.sessionId else { return false }
-    switch notice.kind {
-    case .turnEnded, .error, .routineEnded: break
-    case .permission, .routinePaused, .planLimit, .subscriptionExpiry, .deviceRequest, .deviceJoined: return false
-    }
-    switch self {
-    case .session(let id): return session == id
-    case .batch(let through, let items):
-      guard deliveredAt <= through, let ids = items[session] else { return false }
-      return notice.inboxItemId.map { ids.contains($0) } ?? true
-    }
+    self.clockOffset = clockOffset
   }
 }
 
 /// Pure multi-host state reducer for non-blocking `agentInbox` items, sender grouping, and muted senders.
 public struct AgentInboxReducerState: Equatable, Sendable {
+  /// HostClock offsets in milliseconds. Keep wire timestamps intact for receipts and rollbacks.
+  public var clockOffsets: [String: Double] = [:]
   /// Items keyed by `"\(hostId)/\(item.id)"`.
   public var items: [String: ScopedAgentInboxItem]
   private struct LocalRead: Equatable, Sendable {
-    enum Phase: Equatable, Sendable { case sending, deferred, confirmed }
+    enum Phase: Equatable, Sendable { case sending, deferred, confirmed, unverified }
     let original: ScopedAgentInboxItem
+    let through: Date
+    let senderReadThrough: Date?
     let token = UUID()
     var phase: Phase = .sending
 
     func matches(_ incoming: AgentInboxItem) -> Bool {
-      incoming.unread == original.item.unread && incoming.updatedAt == original.item.updatedAt
+      phase != .unverified && incoming.unread == original.item.unread && incoming.updatedAt == original.item.updatedAt
         && incoming.answerTarget == original.item.answerTarget
     }
   }
   private var localReads: [String: LocalRead] = [:]
+  var pendingItemActions: [String: PendingItemAction] = [:]
   private struct AllReadBatch: Equatable, Sendable {
     let token = UUID()
+    let notifications: InboxReadNotifications
     let reads: Set<UUID>
     var earlier: Set<UUID>
     var confirmed = false
@@ -554,8 +546,10 @@ public struct AgentInboxReducerState: Equatable, Sendable {
   private var allReadBatches: [String: AllReadBatch] = [:]
   /// The RPC and the ordered stream can reach the main actor in either order.
   private var allReadMarks: [String: UUID] = [:]
-  /// Host ids that have completed at least one `agentInbox.list` sync.
+  /// Hosts whose Inbox list is current for this connection.
   public var loadedHosts: Set<String>
+  /// A receipt can arrive before the first full list can rule out unread siblings.
+  var readsBeforeFirstList: [String: [String: Date]] = [:]
   /// Muted senders per host, populated from `agentInbox.list` / `agentInbox.changed` / `agentInbox.mute`.
   public var mutedByHost: [String: Set<AgentInboxSender>]
   /// Hosts whose `agentInbox.list` or `agentInbox.changed` included `muted`, indicating sender-action support.
@@ -563,6 +557,7 @@ public struct AgentInboxReducerState: Equatable, Sendable {
   /// Keep the reservation until the RPC returns, even if a host event closes or replaces the item.
   private struct PendingReply: Equatable, Sendable {
     let token = UUID()
+    let startedAt = Date.now
     var valid = true
   }
   private var pendingReplies: [String: PendingReply] = [:]
@@ -616,6 +611,7 @@ public struct AgentInboxReducerState: Equatable, Sendable {
     }
     items = refreshed
     loadedHosts.insert(hostId)
+    readsBeforeFirstList[hostId] = nil
     guard mutedByHost[hostId] == start.mutedByHost[hostId] else { return }
     if let muted = response.muted {
       mutedByHost[hostId] = Set(muted)
@@ -629,6 +625,43 @@ public struct AgentInboxReducerState: Equatable, Sendable {
   /// Legacy overload for callers without muted sender info (older host behavior).
   public mutating func applyList(hostId: String, items newItems: [AgentInboxItem]) {
     applyList(hostId: hostId, items: newItems, muted: nil)
+  }
+
+  func pendingReadDates(hostId: String, item: AgentInboxItem) -> (through: Date, sender: Date?)? {
+    guard let read = localReads["\(hostId)/\(item.id)"], read.phase != .unverified,
+      read.original.item.sessionId == item.sessionId, read.original.item.createdAt == item.createdAt
+    else { return nil }
+    return (read.through, read.senderReadThrough)
+  }
+
+  /// Capture the original action time before an event or receipt consumes its reservation.
+  public func notificationCutoff(hostId: String, item: AgentInboxItem, through: Date = .now) -> Date? {
+    let key = "\(hostId)/\(item.id)"
+    guard let current = items[key]?.item else { return loadedHosts.contains(hostId) ? nil : through }
+    guard current.sessionId == item.sessionId, current.createdAt == item.createdAt else { return nil }
+    if item.laterAt != nil || item.isArchivedInInbox {
+      if let action = pendingItemActions[key] { return action.through }
+      if item.laterAt != current.laterAt || item.isArchivedInInbox != current.isArchivedInInbox { return through }
+    }
+    if let read = pendingReadDates(hostId: hostId, item: item) { return read.through }
+    guard current.unread else { return nil }
+    return pendingReplies[key]?.startedAt ?? through
+  }
+
+  func hasOutstandingRead(_ scoped: ScopedAgentInboxItem) -> Bool {
+    scoped.item.unread || localReads[scoped.id] != nil
+  }
+
+  /// A failed action cannot confirm a separate read that was already in flight.
+  public mutating func rollbackItemAction(hostId: String, expected: AgentInboxItem, previous: AgentInboxItem) {
+    let key = "\(hostId)/\(expected.id)"
+    guard items[key]?.item == expected else { return }
+    if !previous.unread, let read = localReads[key] {
+      items[key]?.item = previous
+      if read.phase != .unverified { deferRead(read.original) }
+    } else {
+      replaceItem(hostId: hostId, expected: expected, with: previous)
+    }
   }
 
   /// Returns true for a host-wide read from another device. A local read only covers its snapshot.
@@ -670,11 +703,12 @@ public struct AgentInboxReducerState: Equatable, Sendable {
     else { return nil }
     return InboxSenderThread(
       hostId: hostId, sender: scoped.item.resolvedSender, latest: scoped.item, earlier: [],
-      isMuted: false, supportsSenderActions: false)
+      isMuted: false, supportsSenderActions: false, clockOffset: clockOffsets[hostId, default: 0])
   }
 
   public func isSending(hostId: String, itemId: String) -> Bool {
-    pendingReplies["\(hostId)/\(itemId)"] != nil
+    let key = "\(hostId)/\(itemId)"
+    return pendingReplies[key] != nil || pendingItemActions[key] != nil
   }
 
   /// Reserve only the exact message the user saw. Read receipts do not change that message.
@@ -734,6 +768,8 @@ public struct AgentInboxReducerState: Equatable, Sendable {
     items = items.filter { $0.value.hostId != hostId }
     clearPendingReads(hostId: hostId)
     loadedHosts.remove(hostId)
+    readsBeforeFirstList[hostId] = nil
+    pendingItemActions = pendingItemActions.filter { !$0.key.hasPrefix("\(hostId)/") }
     pendingReplies = pendingReplies.filter { !$0.key.hasPrefix("\(hostId)/") }
     mutedByHost.removeValue(forKey: hostId)
     supportsSenderActionsHosts.remove(hostId)
@@ -860,7 +896,8 @@ public struct AgentInboxReducerState: Equatable, Sendable {
         latest: latest,
         earlier: Array(sorted.dropFirst()),
         isMuted: isMuted(hostId: scopedSender.hostId, sender: scopedSender.sender),
-        supportsSenderActions: supportsSenderActions(on: scopedSender.hostId)
+        supportsSenderActions: supportsSenderActions(on: scopedSender.hostId),
+        clockOffset: clockOffsets[scopedSender.hostId, default: 0]
       )
     }
     .sorted { a, b in
@@ -901,7 +938,8 @@ public struct AgentInboxReducerState: Equatable, Sendable {
       latest: latest,
       earlier: Array(matching.dropFirst()),
       isMuted: isMuted(hostId: hostId, sender: sender),
-      supportsSenderActions: supportsSenderActions(on: hostId)
+      supportsSenderActions: supportsSenderActions(on: hostId),
+      clockOffset: clockOffsets[hostId, default: 0]
     )
   }
 
@@ -925,7 +963,9 @@ public struct AgentInboxReducerState: Equatable, Sendable {
       else { continue }
       let sender = scoped.item.resolvedSender
       guard !isMuted(hostId: scoped.hostId, sender: sender) else { continue }
-      if scoped.item.kind == .handOff && scoped.item.status == .open && !scoped.item.isDeferred(nowMs: nowMs) {
+      if scoped.item.kind == .handOff && scoped.item.status == .open
+        && !scoped.item.isDeferred(nowMs: nowMs - clockOffsets[scoped.hostId, default: 0])
+      {
         return .waiting
       }
       if scoped.item.unread {
@@ -945,9 +985,12 @@ public struct AgentInboxReducerState: Equatable, Sendable {
     localReads = localReads.filter { $0.value.original.hostId != hostId }
   }
 
-  public mutating func markRead(_ snapshot: ScopedAgentInboxItem) {
+  public mutating func markRead(
+    _ snapshot: ScopedAgentInboxItem, senderReadThrough: Date? = nil, through: Date = .now
+  ) {
     guard snapshot.item.unread, items[snapshot.id] == snapshot else { return }
-    localReads[snapshot.id] = LocalRead(original: snapshot)
+    localReads[snapshot.id] = LocalRead(
+      original: snapshot, through: senderReadThrough ?? through, senderReadThrough: senderReadThrough)
     items[snapshot.id]?.item.unread = false
   }
 
@@ -957,9 +1000,9 @@ public struct AgentInboxReducerState: Equatable, Sendable {
   }
 
   /// Retry only after a host list confirms the same unread version.
-  public mutating func deferRead(_ snapshot: ScopedAgentInboxItem) {
+  public mutating func deferRead(_ snapshot: ScopedAgentInboxItem, retry: Bool = true) {
     guard localReads[snapshot.id]?.original == snapshot else { return }
-    localReads[snapshot.id]?.phase = .deferred
+    localReads[snapshot.id]?.phase = retry ? .deferred : .unverified
   }
 
   public func hasDeferredReads(hostId: String) -> Bool {
@@ -999,12 +1042,12 @@ public struct AgentInboxReducerState: Equatable, Sendable {
   /// Optimistically marks all unread items read across all hosts (or a specific host),
   /// returning the set of host ids that had unread items modified.
   @discardableResult
-  public mutating func markAllRead(hostId: String? = nil) -> Set<String> {
+  public mutating func markAllRead(hostId: String? = nil, through: Date = .now) -> Set<String> {
     var affected: Set<String> = []
     for scoped in items.values {
       if let hostId, scoped.hostId != hostId { continue }
       guard scoped.item.unread else { continue }
-      markRead(scoped)
+      markRead(scoped, through: through)
       affected.insert(scoped.hostId)
     }
     return affected
@@ -1012,26 +1055,17 @@ public struct AgentInboxReducerState: Equatable, Sendable {
 
   public func pendingMarkAllRead(hostId: String) -> UUID? { allReadBatches[hostId]?.token ?? allReadMarks[hostId] }
 
-  /// Capture before applying the read. A batch also confirms earlier optimistic single reads.
-  public func notificationsForMarkAllRead(hostId: String, through: Date) -> InboxReadNotifications {
-    var ids: [String: Set<String>] = [:]
-    for scoped in items.values where scoped.hostId == hostId {
-      guard scoped.item.unread || localReads[scoped.id] != nil else { continue }
-      ids[scoped.item.sessionId, default: []].insert(scoped.item.id)
-    }
-    return .batch(through: through, items: ids)
-  }
-
   private func readTokens(on hostId: String) -> Set<UUID> {
     Set(localReads.values.compactMap { $0.original.hostId == hostId ? $0.token : nil })
   }
 
   /// A successful batch also confirms earlier reads. A later read of the same item has its own token.
-  public mutating func beginMarkAllRead(hostId: String) -> UUID? {
+  public mutating func beginMarkAllRead(hostId: String, through: Date = .now) -> UUID? {
     guard pendingMarkAllRead(hostId: hostId) == nil else { return nil }
+    let notifications = notificationsForMarkAllRead(hostId: hostId, through: through)
     let earlier = readTokens(on: hostId)
-    guard markAllRead(hostId: hostId).contains(hostId) else { return nil }
-    let batch = AllReadBatch(reads: readTokens(on: hostId), earlier: earlier)
+    guard markAllRead(hostId: hostId, through: through).contains(hostId) else { return nil }
+    let batch = AllReadBatch(notifications: notifications, reads: readTokens(on: hostId), earlier: earlier)
     allReadBatches[hostId] = batch
     allReadMarks[hostId] = batch.token
     return batch.token
@@ -1050,8 +1084,10 @@ public struct AgentInboxReducerState: Equatable, Sendable {
 
   /// A missing result is a failure unless the host's event has already confirmed the read.
   @discardableResult
-  public mutating func finishMarkAllRead(hostId: String, token: UUID, count: Int?, marked: Bool = false) -> Bool {
-    guard let batch = allReadBatches[hostId], batch.token == token else { return false }
+  public mutating func finishMarkAllRead(
+    hostId: String, token: UUID, count: Int?, marked: Bool = false
+  ) -> InboxReadNotifications? {
+    guard let batch = allReadBatches[hostId], batch.token == token else { return nil }
     allReadBatches[hostId] = nil
     let confirmed = batch.confirmed || count != nil
     if !marked || (count ?? 0) == 0 { allReadMarks[hostId] = nil }
@@ -1062,7 +1098,7 @@ public struct AgentInboxReducerState: Equatable, Sendable {
         restoreUnread(read.original)
       }
     }
-    return confirmed
+    return confirmed ? deferRoutinesUntilListed(batch.notifications, hostId: hostId) : nil
   }
 
   public mutating func cancelMarkAllRead(hostId: String) {
@@ -1080,12 +1116,14 @@ public struct AgentInboxReducerState: Equatable, Sendable {
       .sorted { lhs, rhs in
         let a = lhs.item
         let b = rhs.item
-        let aDef = a.isDeferred(nowMs: nowMs)
-        let bDef = b.isDeferred(nowMs: nowMs)
+        let aOffset = clockOffsets[lhs.hostId, default: 0]
+        let bOffset = clockOffsets[rhs.hostId, default: 0]
+        let aDef = a.isDeferred(nowMs: nowMs - aOffset)
+        let bDef = b.isDeferred(nowMs: nowMs - bOffset)
         if aDef != bDef { return !aDef }
         if aDef && bDef {
-          let aLater = a.laterAt ?? 0
-          let bLater = b.laterAt ?? 0
+          let aLater = (a.laterAt ?? 0) + aOffset
+          let bLater = (b.laterAt ?? 0) + bOffset
           if aLater != bLater { return aLater < bLater }
           if a.updatedAt != b.updatedAt { return a.updatedAt < b.updatedAt }
           return lhs.id < rhs.id
@@ -1138,6 +1176,12 @@ public struct AgentInboxApprovalSubmission: Equatable, Hashable, Sendable {
   public init(answer: AgentInboxAnswer, label: AgentInboxApprovalLabel?) {
     self.answer = answer
     self.label = label
+  }
+
+  /// An option alone is a reply even when the note stays empty.
+  public var sendsReply: Bool {
+    if case .reply = answer { return true }
+    return false
   }
 
   /// True when the resolved payload actually sends the user's draft note (`.reply` with non-empty text).

@@ -1,6 +1,6 @@
 import { ALREADY_ANSWERED } from '@shared/agent-host'
 import { hasCompleteHandoffText } from '@shared/bot-handoff-ask'
-import { hasAllShownParts, partsOf, type ShownPart } from '@shared/yuyu/shown-parts'
+import { hasAllShownParts, hasShownPart, partsOf, type ShownPart } from '@shared/yuyu/shown-parts'
 import type { AttentionRequest } from '@shared/host-control'
 import { template, type MessageTemplate } from '@shared/message-templates'
 import {
@@ -11,7 +11,7 @@ import {
   type BotTargetAccessDecision,
   type BotTargetAccessOutcome,
 } from '@shared/bots'
-import { botTargetAccessRegisterOutcome, minGrantLevel } from '@shared/bot-grants'
+import { botTargetAccessRegisterOutcome, grantLevelRank, minGrantLevel } from '@shared/bot-grants'
 import type { BotSshAnswer } from '../ssh/tools'
 import type {
   FromDevice,
@@ -437,7 +437,22 @@ export class BotTargetCards {
     const migration =
       !folder && !unregister && (entry.existingFolderGrantLevel || wait.reviewingProject)
     const apply = this.host.deps.applyBotTargetGrant
-    if (decision !== 'allow_permanent' || !(promote || migration) || !apply) {
+    const expected =
+      decision === 'allow_permanent' && (promote || migration)
+        ? botTargetAccessRegisterOutcome(
+            allowed,
+            entry.existingFolderGrantLevel,
+            entry.existingComputerGrantLevel,
+          )
+        : undefined
+    if (
+      expected &&
+      grantLevelRank(expected.targetLevel) > grantLevelRank(allowed) &&
+      !hasShownPart(shown, 'grantOutcome')
+    ) {
+      throw new HostError('restricted', t('hostError.cardNeedsUpdate'))
+    }
+    if (!expected || !apply) {
       if (promote) answer.promotedProject = true
       this.settleBotTargetAccess(sessionId, entryId, answer, device)
       return
@@ -451,11 +466,6 @@ export class BotTargetCards {
     ) {
       throw invalidParams('Only the project shown on the card may be authorized.')
     }
-    const expected = botTargetAccessRegisterOutcome(
-      allowed,
-      entry.existingFolderGrantLevel,
-      entry.existingComputerGrantLevel,
-    )
     const checkActive = () => {
       if (
         this.host.botTargetWaits.get(waitKey) !== wait ||

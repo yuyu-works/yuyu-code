@@ -87,6 +87,13 @@ export const EXTENSION_ASKING_TOOLS: readonly string[] = [INSTALL_EXTENSION, SWI
 /** How long an extension confirmation card waits for the user before expiring. */
 export const EXTENSION_WAIT_MS = 10 * 60_000
 
+// The shared directory can contain other listings that the extension tools cannot manage.
+const SEARCH_KINDS = ['plugin', 'skill', 'theme', 'mcp'] as const
+
+function isSearchKind(value: unknown): value is (typeof SEARCH_KINDS)[number] {
+  return SEARCH_KINDS.some((kind) => kind === value)
+}
+
 const QUERY_CHARS = 200
 const ID_CHARS = 200
 const SOURCE_CHARS = 512
@@ -124,7 +131,7 @@ export const EXTENSION_TOOLS: Tool[] = [
         },
         kind: {
           type: 'string',
-          enum: ['plugin', 'skill', 'theme', 'mcp'],
+          enum: [...SEARCH_KINDS],
           description: 'Filter to one extension kind; omit to search across all kinds.',
         },
         source: {
@@ -862,14 +869,8 @@ export class ExtensionTools {
   private async search(input: unknown): Promise<CallToolResult> {
     const o = fields(input, ['query', 'kind', 'source', 'limit'])
     const query = optionalText(o, 'query', QUERY_CHARS)
-    const kind = o.kind as SearchResultItem['kind'] | undefined
-    if (
-      kind !== undefined &&
-      kind !== 'plugin' &&
-      kind !== 'skill' &&
-      kind !== 'theme' &&
-      kind !== 'mcp'
-    ) {
+    const kind = o.kind
+    if (kind !== undefined && !isSearchKind(kind)) {
       throw new Refusal('kind must be one of plugin, skill, theme, or mcp.')
     }
     const source = o.source as 'official' | 'community' | 'mine' | undefined
@@ -943,7 +944,7 @@ export class ExtensionTools {
       const pool: CommunityItem[] = source === 'mine' ? dir.yours : [...dir.yours, ...dir.items]
       for (const entry of pool) {
         const mappedKind = communityKindToSearch(entry.kind)
-        if (!mappedKind) continue
+        if (!isSearchKind(mappedKind)) continue
         if (kind !== undefined && mappedKind !== kind) continue
         const trust = communityTrust(entry)
         if (source === 'official' && trust !== 'official') continue

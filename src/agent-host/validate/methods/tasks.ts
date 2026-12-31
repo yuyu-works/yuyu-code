@@ -114,6 +114,18 @@ export function tasksValidators(
     'roles.listEditable': none,
     'roles.save': roleSave,
     'roles.delete': (params) => ({ slug: roleSlug(fields(params), 'slug') }),
+    'roles.listMarket': none,
+    'roles.previewMarketplace': (params) => ({ id: string(fields(params), 'id', 64) }),
+    'roles.installMarketplace': (params) => ({ id: string(fields(params), 'id', 64) }),
+    'roles.installFolder': (params) => ({
+      path: absolutePath(fields(params), 'path', platform),
+    }),
+    'roles.setMarketEnabled': (params) => {
+      const o = fields(params)
+      return { id: string(o, 'id', 64), enabled: flag(o, 'enabled') }
+    },
+    'roles.uninstallMarket': (params) => ({ id: string(fields(params), 'id', 64) }),
+    'roles.preparePublish': (params) => ({ slug: roleSlug(fields(params), 'slug') }),
     'workflows.list': none,
     'workflows.read': (params) => ({ workflowId: workflowId(fields(params)) }),
     'workflows.add': workflowAddSource,
@@ -142,6 +154,12 @@ export function tasksValidators(
       return { workflowId: workflowId(o), copyId: string(o, 'copyId', 64) }
     },
     'workflows.remove': (params) => ({ workflowId: workflowId(fields(params)) }),
+    'workflows.removeBroken': (params) => {
+      const o = fields(params)
+      const hash = string(o, 'hash', 64)
+      if (!WORKFLOW_HASH.test(hash)) throw invalidParams('hash must be a SHA-256 in hex')
+      return { workflowId: workflowId(o), file: absolutePath(o, 'file', platform), hash }
+    },
     'workflows.pin': (params) => {
       const o = fields(params)
       return { workflowId: workflowId(o), stepId: stepId(o), pick: stepPickOf(o.pick ?? null) }

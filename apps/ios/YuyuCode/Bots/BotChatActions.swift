@@ -331,7 +331,15 @@ enum UndoArchive {
 
   /// Register the request before clearing the editor. Even an edit before the send task
   /// starts now writes the same outgoing snapshot.
-  func beginSend(_ send: PendingSend, message: SessionDraft) -> Bool {
+  func beginSend(_ send: PendingSend, message: SessionDraft, replacing pending: PendingSend? = nil) -> Bool {
+    if let pending {
+      guard isCurrent,
+        let next = store?.retryFirstSend(
+          send, message: message, for: target, replacing: pending, in: draft)
+      else { return false }
+      update(next)
+      return true
+    }
     let next = draft.editingFirst(message).sendingFirst(send)
     guard isCurrent, store?.saveFirstDraft(next, for: target, replacing: draft) == true else { return false }
     update(next)
@@ -394,6 +402,7 @@ enum UndoArchive {
 struct FirstSendCheck: Hashable {
   let pending: PendingSend?
   let connected: Bool
+  let round: Int
 }
 
 /// Keeps an empty chat's draft as it changes, and asks the computer whether it still holds the

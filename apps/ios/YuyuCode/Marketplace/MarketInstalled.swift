@@ -63,6 +63,14 @@ struct ShelfItem: Identifiable {
       return everywhere ? Text("Ready") : Text("On \(names)")
     case .server:
       guard let server else { return Text(verbatim: "") }
+      for model in places {
+        guard let copy = model.keptServer(key), copy.on else { continue }
+        switch copy.missingRequiredInputs(in: model.keys) {
+        case true?: return Text("Needs setup").foregroundStyle(Palette.warning)
+        case nil: return Text("Not checked yet").foregroundStyle(Palette.faint)
+        case false?: break
+        }
+      }
       let library = McpLibrary.of(places[0].host)
       let check = library.state(of: server, connection: places[0].connections[server.id])
       var parts: [String] = []
@@ -151,6 +159,7 @@ struct InstalledShelf: View {
   /// The computers that are online.
   let models: [MarketplaceModel]
   let query: String
+  let updatePage: MarketFleet.UpdatePage
   @Binding var open: MarketOpen?
   @Environment(AppModel.self) private var app
 
@@ -257,7 +266,7 @@ struct InstalledShelf: View {
             icon: .download, title: updates.count == 1 ? Text("1 update") : Text("\(updates.count) updates"),
             note: Text(verbatim: updates.formatted(.list(type: .and, width: .narrow)))
           ) {
-            Button(updates.count == 1 ? "Update" : "Update all") { fleet.updateAll() }
+            Button(updates.count == 1 ? "Update" : "Update all") { updatePage.updateAll(fleet) }
               .buttonStyle(.primary(.small)).fixedSize().disabled(fleet.updating)
           }
         }
