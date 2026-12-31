@@ -233,6 +233,7 @@ function mountPane(
         .filter((msg) => msg.type === 'session.setMode' || msg.type === 'session.takeOver'),
     canvas,
     live,
+    lastSeq: () => seq,
     send,
     emit: (message: RemoteDesktopViewerInbound) => emit(message),
     clearRect,
@@ -1564,7 +1565,7 @@ it.each([true, false])(
     act(() => {
       t.emit({
         type: 'control',
-        message: { type: 'notice', code: 'screen_locked', message: '', afterSeq: 1 },
+        message: { type: 'notice', code: 'screen_locked', message: '', afterSeq: t.lastSeq() },
       })
       t.emit({ type: 'control', message: { type: 'notice', code: 'display_asleep', message: '' } })
     })
