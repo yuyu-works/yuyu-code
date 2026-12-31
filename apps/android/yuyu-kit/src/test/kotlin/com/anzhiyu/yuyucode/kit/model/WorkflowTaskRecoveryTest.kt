@@ -754,17 +754,6 @@ class WorkflowTaskRecoveryTest {
     }
 
     @Test
-    fun `stop only matches the displayed workflow run`() {
-        val running = TaskStepSummary("build", "Build", StepState.RUNNING, rounds = 1, sessionId = "s1")
-        val shown = sampleSummary(steps = listOf(running))
-        assertTrue(shown.matchesWorkflowStop(shown))
-        assertFalse(shown.copy(steps = listOf(running.copy(rounds = 2))).matchesWorkflowStop(shown))
-        assertFalse(shown.copy(steps = listOf(running.copy(id = "review"))).matchesWorkflowStop(shown))
-        assertFalse(shown.copy(createdAt = 4_000.0).matchesWorkflowStop(shown))
-        assertFalse(shown.copy(archivedAt = 4_000.0).matchesWorkflowStop(shown))
-    }
-
-    @Test
     fun `continue cannot retry a replacement blocked request with the same round`() = runTest {
         fun blocked(tool: String, since: Int) = taskViewJson(
             "running", "stopped",

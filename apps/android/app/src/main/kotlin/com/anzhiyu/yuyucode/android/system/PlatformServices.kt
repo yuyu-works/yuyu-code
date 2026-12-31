@@ -984,8 +984,6 @@ class AppLockController internal constructor(
 
     private val _locked = MutableStateFlow(_lockApp.value)
     val locked: StateFlow<Boolean> = _locked.asStateFlow()
-    private val _lockGeneration = MutableStateFlow(0L)
-    val lockGeneration = _lockGeneration.asStateFlow()
 
     private val _obscured = MutableStateFlow(false)
     val obscured: StateFlow<Boolean> = _obscured.asStateFlow()
@@ -1164,7 +1162,6 @@ class AppLockController internal constructor(
         if (leftForegroundAtMs > 0L) {
             val elapsedSec = (nowMs() - leftForegroundAtMs) / 1000L
             if (elapsedSec >= _lockDelaySeconds.value) {
-                if (!_locked.value) _lockGeneration.value++
                 _locked.value = true
             }
         }

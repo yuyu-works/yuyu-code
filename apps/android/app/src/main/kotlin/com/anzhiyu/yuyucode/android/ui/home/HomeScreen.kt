@@ -166,10 +166,12 @@ import com.anzhiyu.yuyucode.android.ui.projects.ProjectRpcActions
 import com.anzhiyu.yuyucode.android.ui.requests.rememberGlobalNeedItems
 import com.anzhiyu.yuyucode.android.ui.requests.requestHeadline
 import com.anzhiyu.yuyucode.android.ui.requests.taskNeedSummaryLine
-import com.anzhiyu.yuyucode.android.ui.session.rememberWorkflowStop
+import com.anzhiyu.yuyucode.android.ui.session.StopWorkflowConfirmDialog
 import com.anzhiyu.yuyucode.kit.account.AccountStatus
+import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.kit.model.BotStatus
 import com.anzhiyu.yuyucode.kit.model.activeWorkflowNeeds
+import com.anzhiyu.yuyucode.kit.model.resolveActiveWorkflowStepName
 import com.anzhiyu.yuyucode.kit.model.HOME_BOTS_FOLD_KEY
 import com.anzhiyu.yuyucode.kit.model.HOME_PINNED_FOLD_KEY
 import com.anzhiyu.yuyucode.kit.model.HomeProjectLayout
@@ -470,7 +472,7 @@ fun HomeScreen(
     var renameText by remember { mutableStateOf("") }
     var pendingDeleteSession by remember { mutableStateOf<Pair<HostModel, SessionSummary>?>(null) }
     var pendingDeleteTask by remember { mutableStateOf<Pair<HostModel, TaskSummary>?>(null) }
-    val askToStop = rememberWorkflowStop(app)
+    var pendingStopTask by remember { mutableStateOf<Pair<HostModel, TaskSummary>?>(null) }
 
     LaunchedEffect(appState.hostFilter, appState.homeProjectLayout, appState.homeProjectStyle) {
         openedSwipeKey = null
@@ -1188,7 +1190,7 @@ fun HomeScreen(
                             onPinTask = { item, t, place -> onPinTask(item.host, t, place) },
                             onOpenPinTaskSheet = { item, t -> openPinTaskSheet(item.host, t) },
                             onArchiveTask = { item, t -> item.host.archiveTask(t.id, true) },
-                            onStopTask = { item, t -> askToStop(item.host, t) },
+                            onStopTask = { item, t -> pendingStopTask = item.host to t },
                             onDeleteTask = { item, t -> pendingDeleteTask = item.host to t },
                         )
                     } else {
@@ -1268,7 +1270,7 @@ fun HomeScreen(
                         onPinTask = { t, place -> onPinTask(node.host, t, place) },
                         onOpenPinTaskSheet = { t -> openPinTaskSheet(node.host, t) },
                         onArchiveTask = { t -> node.host.archiveTask(t.id, true) },
-                        onStopTask = { t -> askToStop(node.host, t) },
+                        onStopTask = { t -> pendingStopTask = node.host to t },
                         onDeleteTask = { t -> pendingDeleteTask = node.host to t },
                         modifier = if (animationsEnabled) Modifier.animateItem() else Modifier,
                     )
@@ -1485,7 +1487,7 @@ fun HomeScreen(
                                     onPinTask = { item, t, place -> onPinTask(item.host, t, place) },
                                     onOpenPinTaskSheet = { item, t -> openPinTaskSheet(item.host, t) },
                                     onArchiveTask = { item, t -> item.host.archiveTask(t.id, true) },
-                                    onStopTask = { item, t -> askToStop(item.host, t) },
+                                    onStopTask = { item, t -> pendingStopTask = item.host to t },
                                     onDeleteTask = { item, t -> pendingDeleteTask = item.host to t },
                                 )
                             } else {
@@ -1570,7 +1572,7 @@ fun HomeScreen(
                                 onPinTask = { t, place -> onPinTask(node.host, t, place) },
                                 onOpenPinTaskSheet = { t -> openPinTaskSheet(node.host, t) },
                                 onArchiveTask = { t -> node.host.archiveTask(t.id, true) },
-                                onStopTask = { t -> askToStop(node.host, t) },
+                                onStopTask = { t -> pendingStopTask = node.host to t },
                                 onDeleteTask = { t -> pendingDeleteTask = node.host to t },
                                 modifier = if (animationsEnabled) Modifier.animateItem() else Modifier,
                             )
@@ -1663,7 +1665,7 @@ fun HomeScreen(
                                 onPinTask = { item, t, place -> onPinTask(item.host, t, place) },
                                 onOpenPinTaskSheet = { item, t -> openPinTaskSheet(item.host, t) },
                                 onArchiveTask = { item, t -> item.host.archiveTask(t.id, true) },
-                                onStopTask = { item, t -> askToStop(item.host, t) },
+                                onStopTask = { item, t -> pendingStopTask = item.host to t },
                                 onDeleteTask = { item, t -> pendingDeleteTask = item.host to t },
                             )
                         } else if (group.items.isNotEmpty()) {
@@ -1788,7 +1790,7 @@ fun HomeScreen(
                         onPinTask = { item, t, place -> onPinTask(item.host, t, place) },
                         onOpenPinTaskSheet = { item, t -> openPinTaskSheet(item.host, t) },
                         onArchiveTask = { item, t -> item.host.archiveTask(t.id, true) },
-                        onStopTask = { item, t -> askToStop(item.host, t) },
+                        onStopTask = { item, t -> pendingStopTask = item.host to t },
                         onDeleteTask = { item, t -> pendingDeleteTask = item.host to t },
                     )
                 } else {
@@ -2103,6 +2105,36 @@ fun HomeScreen(
                     },
                 ) {
                     Text(YuyuStrings.t("Delete"), color = colors.danger)
+                }
+            },
+        )
+    }
+
+    pendingStopTask?.let { (host, target) ->
+        val localeKey = if (YuyuStrings.isChinese()) "zh-CN" else "en"
+        val activeStepName = remember(target, localeKey) {
+            resolveActiveWorkflowStepName(target, localeKey = localeKey)
+        }
+        StopWorkflowConfirmDialog(
+            taskTitle = target.title.ifBlank { target.workflowName },
+            activeStepName = activeStepName,
+            onDismiss = { pendingStopTask = null },
+            onConfirm = {
+                val tid = target.id
+                pendingStopTask = null
+                scope.launch {
+                    if (app.hostById(host.id) !== host || !host.isOnline ||
+                        host.state.value.tasks.none { it.id == tid && it.isActiveWorkflowTask }
+                    ) return@launch
+                    runCatchingActive { host.stopWorkflow(tid) }
+                        .onSuccess { stopped ->
+                            if (stopped == null) return@onSuccess
+                            host.scheduleRefresh()
+                            app.showToast(YuyuStrings.t("Workflow stopped"))
+                        }
+                        .onFailure { err ->
+                            app.showToast(err.message ?: YuyuStrings.t("Something went wrong"))
+                        }
                 }
             },
         )

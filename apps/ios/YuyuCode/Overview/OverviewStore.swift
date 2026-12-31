@@ -178,47 +178,6 @@ struct OverviewProjectGroup: Identifiable {
   var hasWaiting: Bool { waitingCount > 0 }
 }
 
-@MainActor
-final class OverviewWorkflowStop {
-  let host: HostModel
-  let task: TaskSummary
-  let prompt: WorkflowStopPrompt
-  private let generation: Int
-  private let lockGeneration: Int
-  private let view: TaskView?
-
-  init(host: HostModel, task: TaskSummary, view: TaskView? = nil, app: AppModel) {
-    self.host = host
-    self.task = task
-    self.view = view
-    generation = host.welcomeGeneration
-    lockGeneration = app.lock.lockGeneration
-    prompt = view.map { WorkflowStopPrompt(view: $0) } ?? WorkflowStopPrompt(summary: task)
-  }
-
-  func isCurrent(in app: AppModel) -> Bool {
-    app.host(host.id) === host && host.state.isConnected && !host.wasRemoved
-      && generation == host.welcomeGeneration && !app.lock.locked && !app.lock.unlocking
-      && lockGeneration == app.lock.lockGeneration && host.tasks[task.id]?.matchesWorkflowStop(task) == true
-  }
-
-  func matches(_ current: TaskView) -> Bool {
-    guard current.summary.matchesWorkflowStop(task) else { return false }
-    guard let view else { return true }
-    return current.workflowHash == view.workflowHash && current.rounds.map(\.id) == view.rounds.map(\.id)
-      && current.waiting == view.waiting
-  }
-}
-
-struct OverviewBatchStop {
-  let items: [OverviewWorkItem]
-  let workflows: [String: OverviewWorkflowStop]
-
-  @MainActor func isCurrent(in app: AppModel) -> Bool {
-    workflows.values.allSatisfy { $0.isCurrent(in: app) }
-  }
-}
-
 /// Central reactive state & host-action coordinator for the Overview / Inbox tab.
 @Observable
 @MainActor
@@ -248,8 +207,8 @@ final class OverviewStore {
   var awayTracker: OverviewAwayTracker { shared.awayTracker }
 
   /// Pending confirmation state for stopping a single workflow or batch of items.
-  var pendingStopWorkflow: OverviewWorkflowStop?
-  var pendingBatchStop: OverviewBatchStop?
+  var pendingStopWorkflow: OverviewWorkItem?
+  var pendingBatchStop: [OverviewWorkItem]?
   var batchBusy = false
   var batchFailure: OverviewBatchSummary?
 
@@ -963,10 +922,8 @@ final class OverviewStore {
   // MARK: - Single-Row & Batch Actions
 
   func stopItem(_ item: OverviewWorkItem, in app: AppModel) {
-    if let task = item.task {
-      let stop = OverviewWorkflowStop(host: item.host, task: task, app: app)
-      guard stop.isCurrent(in: app) else { return }
-      pendingStopWorkflow = stop
+    if item.task != nil {
+      pendingStopWorkflow = item
       return
     }
     Task {
@@ -974,11 +931,10 @@ final class OverviewStore {
     }
   }
 
-  func confirmStopWorkflow(_ stop: OverviewWorkflowStop, in app: AppModel) {
-    guard pendingStopWorkflow === stop else { return }
+  func confirmStopWorkflow(_ item: OverviewWorkItem, in app: AppModel) {
     pendingStopWorkflow = nil
     Task {
-      if let reason = await stopWorkflow(stop, in: app) { stop.host.actionError = reason }
+      if let reason = await performStop(item, in: app) { item.host.actionError = reason }
     }
   }
 
@@ -1111,17 +1067,16 @@ final class OverviewStore {
 
   private var offline: String { String(localized: "Computer is offline") }
 
-  func stopWorkflow(_ stop: OverviewWorkflowStop, in app: AppModel) async -> String? {
-    let host = stop.host
-    guard available(host, in: app), stop.isCurrent(in: app) else { return changed }
+  func stopWorkflow(_ task: TaskSummary, on host: HostModel, in app: AppModel) async -> String? {
+    guard available(host, in: app) else { return offline }
+    guard let current = host.tasks[task.id], current.createdAt == task.createdAt,
+      current.status == .running, current.archivedAt == nil else { return changed }
+    // A stopped workflow must not be advanced by an answer still in the Undo window.
+    for entry in pendingWorkflowAnswers.values where entry.hostId == host.id && entry.taskId == task.id {
+      guard undoPendingWorkflowAnswer(key: entry.key) else { return changed }
+    }
     do {
-      let live = try await host.client.task(stop.task.id)
-      guard available(host, in: app), stop.isCurrent(in: app), stop.matches(live) else { return changed }
-      // A stopped workflow must not be advanced by an answer still in the Undo window.
-      for entry in pendingWorkflowAnswers.values where entry.hostId == host.id && entry.taskId == stop.task.id {
-        guard undoPendingWorkflowAnswer(key: entry.key) else { return changed }
-      }
-      guard try await host.stopWorkflow(stop.task.id) else { return changed }
+      guard try await host.stopWorkflow(task.id) else { return changed }
       return nil
     } catch {
       return host.words(for: error) ?? error.localizedDescription
@@ -1143,16 +1098,13 @@ final class OverviewStore {
     }
   }
 
-  private func performStop(_ item: OverviewWorkItem, in app: AppModel, stop: OverviewWorkflowStop? = nil) async
-    -> String?
-  {
+  private func performStop(_ item: OverviewWorkItem, in app: AppModel) async -> String? {
     let host = item.host
     guard available(host, in: app) else { return offline }
     guard item.canStop else { return changed }
     switch item.payload {
     case .workflow(let task):
-      guard let stop, stop.host === host, stop.task.id == task.id else { return changed }
-      return await stopWorkflow(stop, in: app)
+      return await stopWorkflow(task, on: host, in: app)
     case .session(let summary, _, _, _):
       return await stopSession(summary, on: host, in: app)
     case .routine(let routine):
@@ -1333,28 +1285,15 @@ final class OverviewStore {
 
   // MARK: - Batch Stop & Archive (Partial failure reporting)
 
-  func requestBatchStop(selected items: [OverviewWorkItem], in app: AppModel) {
+  func requestBatchStop(selected items: [OverviewWorkItem]) {
     let stoppable = items.filter(\.canStop)
     guard !stoppable.isEmpty else { return }
-    var workflows: [String: OverviewWorkflowStop] = [:]
-    for item in stoppable {
-      if let task = item.task {
-        workflows[item.id] = OverviewWorkflowStop(host: item.host, task: task, app: app)
-      }
-    }
-    let batch = OverviewBatchStop(items: stoppable, workflows: workflows)
-    if batch.isCurrent(in: app) { pendingBatchStop = batch }
+    pendingBatchStop = stoppable
   }
 
-  func executeBatchStop(_ batch: OverviewBatchStop, in app: AppModel) {
+  func executeBatchStop(_ items: [OverviewWorkItem], in app: AppModel) {
     pendingBatchStop = nil
-    guard batch.isCurrent(in: app) else { return }
-    executeBatch(
-      batch.items, in: app,
-      perform: { [self] item, app in
-        await performStop(item, in: app, stop: batch.workflows[item.id])
-      }
-    ) { count in
+    executeBatch(items, in: app, perform: performStop) { count in
       count == 1 ? String(localized: "Stopped 1 item") : String(localized: "Stopped \(count) items")
     }
   }

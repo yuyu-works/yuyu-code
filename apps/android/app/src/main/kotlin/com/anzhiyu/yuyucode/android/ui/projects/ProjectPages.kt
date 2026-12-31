@@ -74,7 +74,6 @@ import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.AskTarget
 import com.anzhiyu.yuyucode.android.app.HostModel
-import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.NewSessionTarget
@@ -82,6 +81,7 @@ import com.anzhiyu.yuyucode.android.app.RequestStore
 import com.anzhiyu.yuyucode.android.app.SessionPanelKind
 import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.app.TaskRef
+import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -172,7 +172,7 @@ import com.anzhiyu.yuyucode.android.ui.newsession.resolveNewSessionEntryBadge
 import com.anzhiyu.yuyucode.android.ui.requests.requestHeadline
 import com.anzhiyu.yuyucode.android.ui.requests.requestIcon
 import com.anzhiyu.yuyucode.android.ui.session.SessionBackButton
-import com.anzhiyu.yuyucode.android.ui.session.rememberWorkflowStop
+import com.anzhiyu.yuyucode.android.ui.session.StopWorkflowConfirmDialog
 import com.anzhiyu.yuyucode.android.ui.subagents.SubagentCountBadge
 import com.anzhiyu.yuyucode.android.ui.swarm.SwarmSidebarMemberRows
 import com.anzhiyu.yuyucode.android.ui.swarm.SwarmUiCoordinator
@@ -190,6 +190,7 @@ import com.anzhiyu.yuyucode.kit.model.PinTargetKind
 import com.anzhiyu.yuyucode.kit.model.Project
 import com.anzhiyu.yuyucode.kit.model.TaskStatus
 import com.anzhiyu.yuyucode.kit.model.buildPinMenuSpec
+import com.anzhiyu.yuyucode.kit.model.resolveActiveWorkflowStepName
 import com.anzhiyu.yuyucode.kit.model.ProjectSessionGroup
 import com.anzhiyu.yuyucode.kit.model.ProjectSessionOrder
 import com.anzhiyu.yuyucode.kit.model.ProjectWorktreeSettings
@@ -269,7 +270,7 @@ fun ProjectPageScreen(
     var renameText by remember { mutableStateOf("") }
     var pendingDeleteSession by remember { mutableStateOf<SessionSummary?>(null) }
     var pendingDeleteTask by remember { mutableStateOf<TaskSummary?>(null) }
-    val askToStop = rememberWorkflowStop(app, host)
+    var pendingStopTask by remember(host) { mutableStateOf<TaskSummary?>(null) }
 
     val online = hostState.effectiveLinkVisual() == HostLinkVisual.Online
     val project = remember(activePath, hostState.projects) {
@@ -829,7 +830,7 @@ fun ProjectPageScreen(
                                                     )
                                                 },
                                                 onArchiveTask = { t -> host.archiveTask(t.id, true) },
-                                                onStopTask = { t -> askToStop(host, t) },
+                                                onStopTask = { t -> pendingStopTask = t },
                                                 onDeleteTask = { t -> pendingDeleteTask = t },
                                             )
                                         }
@@ -1068,6 +1069,36 @@ fun ProjectPageScreen(
                     },
                 ) {
                     Text(YuyuStrings.t("Delete"), color = colors.danger)
+                }
+            },
+        )
+    }
+
+    pendingStopTask?.let { target ->
+        val localeKey = if (YuyuStrings.isChinese()) "zh-CN" else "en"
+        val activeStepName = remember(target, localeKey) {
+            resolveActiveWorkflowStepName(target, localeKey = localeKey)
+        }
+        StopWorkflowConfirmDialog(
+            taskTitle = target.title.ifBlank { target.workflowName },
+            activeStepName = activeStepName,
+            onDismiss = { pendingStopTask = null },
+            onConfirm = {
+                val tid = target.id
+                pendingStopTask = null
+                scope.launch {
+                    if (app.hostById(host.id) !== host || !host.isOnline ||
+                        host.state.value.tasks.none { it.id == tid && it.isActiveWorkflowTask }
+                    ) return@launch
+                    runCatchingActive { host.stopWorkflow(tid) }
+                        .onSuccess { stopped ->
+                            if (stopped == null) return@onSuccess
+                            host.scheduleRefresh()
+                            app.showToast(YuyuStrings.t("Workflow stopped"))
+                        }
+                        .onFailure { err ->
+                            app.showToast(err.message ?: YuyuStrings.t("Something went wrong"))
+                        }
                 }
             },
         )
