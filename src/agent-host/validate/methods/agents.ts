@@ -69,7 +69,11 @@ export function agentsValidators(
     return { agentId: agentId(o), ...(signInId && { signInId }) }
   }
   return {
-    'agents.list': none,
+    'agents.list': (params) => {
+      const o = params === undefined || params === null ? {} : fields(params)
+      if (o.verifyLogin === undefined) return none(params)
+      return { verifyLogin: agentId(o, 'verifyLogin') }
+    },
     'agents.check': (params) => {
       const o = params === undefined || params === null ? {} : fields(params)
       return o.agentId === undefined ? {} : { agentId: agentId(o) }

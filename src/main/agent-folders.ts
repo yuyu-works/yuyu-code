@@ -338,7 +338,7 @@ export class AgentFolders {
     trash: unknown,
     options?: unknown,
     expectedLoginId?: unknown,
-    statuses?: () => Promise<AgentStatus[]>,
+    statuses?: (verifyLogin?: AgentId) => Promise<AgentStatus[]>,
   ): Promise<void> {
     if (!isAgentId(agentId)) throw new SettingsError(`Unknown agent "${String(agentId)}"`)
     if (typeof trash !== 'boolean') throw new SettingsError('"trash" must be a boolean')
@@ -356,10 +356,28 @@ export class AgentFolders {
     const before = this.settings.get()
     const agent = before.addedAgents.find((candidate) => candidate.id === agentId)
     if (!agent && !isHarnessId(agentId)) throw new SettingsError(`No added agent "${agentId}"`)
-    if (expectedLoginId !== undefined) {
-      const status = (await statuses?.())?.find((item) => item.id === agentId)
-      if (!status || !matchesLogin(status, expectedLoginId) || this.settings.get() !== before) {
-        throw new SettingsError('The account changed. Refresh and confirm again.')
+    const codex = agent && harnessOf(agentId) === 'codex'
+    const confirmed = expectedLoginId !== undefined
+    // A legacy phone can remove a signed-out registration, but cannot confirm a login.
+    if (confirmed || (codex && !trash && statuses)) {
+      const changed = new SettingsError('The account changed. Refresh and confirm again.')
+      if (codex && confirmed && trash) throw changed
+      const list = codex
+        ? await statuses?.(confirmed ? agentId : undefined).catch(() => [])
+        : await statuses?.()
+      const status = list?.find((item) => item.id === agentId)
+      if (!status || this.settings.get() !== before) throw changed
+      if (codex && status.configDir && status.configDir.runs !== agent.configDir) throw changed
+      if (confirmed) {
+        if (codex && !status.account?.id && !status.account?.email?.trim()) throw changed
+        if (!matchesLogin(status, expectedLoginId)) throw changed
+      } else if (
+        !status.registered ||
+        status.signInPending ||
+        status.signInWaits ||
+        status.account?.kind !== 'none'
+      ) {
+        throw changed
       }
     }
     if (!trash || !agent?.created || !this.inRoot(agent.configDir)) {

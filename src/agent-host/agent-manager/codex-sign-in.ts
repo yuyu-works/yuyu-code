@@ -2,18 +2,32 @@
 // after it has that account at its first answer. One that ran already takes up to a second to find
 // a sign-in where it had none, and keeps the one it had until it is replaced (Codex 0.180.0).
 
-import type { AgentAccount } from '@shared/agent-host'
+import { stat } from 'node:fs/promises'
+import { join } from 'node:path'
+import type { AgentAccount, AgentStatus } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
+import { resolveCodexHome, withCodexOriginator } from '../codex/originator'
+import type { AgentConnection } from '../connection'
+import type { AgentDriver } from '../driver'
 import { HostError } from '../errors'
+import type { Env } from '../find-command'
 import { t } from '../i18n'
 import { sameEmail } from './accounts'
-import type { AgentRuntime, AgentTimings } from './deps'
+import type { AgentManagerDeps, AgentRuntime, AgentTimings, LaunchedAgent } from './deps'
+import { trackAccountRefresh } from './prepare-remove'
 import type { Slot } from './slot'
+import { startSpec } from './start-check'
 import { settledWithin } from './timings'
 
 /** What reading the new account needs of the agent manager. */
 export interface CodexSignInHost {
   readonly timings: Pick<AgentTimings, 'signInAskMs' | 'signInSameMs' | 'signInWaitMs'>
+  readonly deps: AgentManagerDeps
+  readonly slots: ReadonlyMap<AgentId, Slot>
+  startEnv(slot: Slot): Env
+  driver(slot: Slot): AgentDriver
+  status(id: AgentId): AgentStatus
+  setAccount(slot: Slot, account: AgentAccount): void
   stopped(): boolean
   ensureReady(agentId: AgentId): Promise<AgentRuntime>
   /** Stops the running process, or leaves that until no session is busy in it. */
@@ -37,10 +51,22 @@ function sameAccount(a: AgentAccount | null, b: AgentAccount): boolean {
   return a?.kind === b.kind && sameEmail(a.email ?? '', b.email ?? '')
 }
 
+/** Notice a concurrent CLI login without reading or keeping the contents of its file. */
+async function loginStamp(folder: string): Promise<string | null> {
+  try {
+    const file = await stat(join(folder, 'auth.json'), { bigint: true })
+    return [file.ino, file.ctimeNs, file.mtimeNs].join('/')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw error
+  }
+}
+
 export class CodexSignIns {
   /** The account each agent's process last said it has. */
   private readonly said = new WeakMap<Slot, { run: number; account: AgentAccount }>()
   private readonly changes = new WeakMap<Slot, Change>()
+  private readonly checks = new Set<LaunchedAgent>()
 
   constructor(private readonly host: CodexSignInHost) {}
 
@@ -61,9 +87,108 @@ export class CodexSignIns {
     return this.changes.get(slot)?.reading === true || this.waits(slot)
   }
 
-  /** After the busy process stops, its cached account still cannot confirm a removal. */
-  pendingForRemoval(slot: Slot): boolean {
-    return this.changes.get(slot)?.signedIn === true
+  flags(slot: Slot): Pick<AgentStatus, 'canVerifyLogin' | 'signInPending' | 'signInWaits'> {
+    if (slot.def.id !== 'codex') return {}
+    const pending = this.changes.get(slot)?.signedIn || (slot.added && !this.confirmed(slot))
+    return {
+      ...(slot.added ? { canVerifyLogin: true } : {}),
+      ...(pending ? { signInPending: true } : {}),
+      ...(this.waits(slot) ? { signInWaits: true } : {}),
+    }
+  }
+
+  /** Restoring the display cache does not populate the process's answer. */
+  private confirmed(slot: Slot): boolean {
+    const said = this.said.get(slot)
+    return (
+      said?.run === slot.runGeneration &&
+      sameAccount(slot.account, said.account) &&
+      slot.account?.id === said.account.id
+    )
+  }
+
+  /** Return only the current registration. An inconclusive read never falls back to the list. */
+  async forRemoval(slot: Slot): Promise<AgentStatus[]> {
+    if (!slot.added || slot.def.id !== 'codex') return []
+    const change = this.changes.get(slot)
+    const settings = this.host.deps.settings()
+    const run = slot.runGeneration
+    const before = slot.account
+    const runtime = slot.runtime
+    const current = (): boolean =>
+      !this.host.stopped() &&
+      !slot.removing &&
+      !slot.signInAbort &&
+      !slot.starting &&
+      !slot.stopping &&
+      this.host.slots.get(slot.id) === slot &&
+      this.host.deps.settings() === settings &&
+      slot.runGeneration === run &&
+      slot.runtime === runtime &&
+      slot.account === before &&
+      this.changes.get(slot) === change
+    if (!current() || this.pending(slot)) return []
+    if (runtime && !change && this.confirmed(slot)) return [this.host.status(slot.id)]
+    const read = this.readOnce(slot, slot.added.configDir)
+    const account = await trackAccountRefresh(slot, read).catch(() => null)
+    if (!current() || account?.kind !== 'account' || (!account.id && !account.email?.trim())) {
+      return []
+    }
+    if (before?.id && !account.id && sameAccount(before, account)) return []
+    this.changes.delete(slot)
+    this.said.set(slot, { run, account })
+    this.host.setAccount(slot, account)
+    return [this.host.status(slot.id)]
+  }
+
+  async stopChecks(): Promise<void> {
+    await Promise.allSettled([...this.checks].map((child) => child.kill()))
+  }
+
+  /** A stopped agent stays stopped. Use its existing program and folder for one account/read. */
+  private async readOnce(slot: Slot, folder: string): Promise<AgentAccount | null> {
+    const { deps, timings } = this.host
+    const spec = startSpec(slot, this.host.stopped())
+    const driver = this.host.driver(slot)
+    if (!spec || driver.kind !== 'process') return null
+    const { platform } = deps
+    const env = await withCodexOriginator(this.host.startEnv(slot), { platform, specEnv: spec.env })
+    if (resolveCodexHome(env, platform, undefined, spec.env) !== folder) return null
+    const stamp = await loginStamp(folder)
+    if (this.host.stopped() || slot.removing) return null
+    const child = deps.launcher.launch(slot.def, spec, env, { stderr() {}, event() {} })
+    this.checks.add(child)
+    let answer: AgentAccount | null = null
+    let connection: AgentConnection | undefined
+    try {
+      connection = driver.connect(child.transport, {
+        def: slot.def,
+        env,
+        spec,
+        platform,
+        hooks: {
+          traffic() {},
+          ignored() {},
+          log() {},
+          account: (account) => {
+            answer = account
+          },
+        },
+      })
+      let completed = false
+      const read = async (client: AgentConnection): Promise<void> => {
+        await client.initialize(deps.appVersion)
+        await client.readAuthStatus?.()
+        completed = true
+      }
+      await settledWithin(read(connection).catch(() => {}), timings.signInWaitMs)
+      if (!completed) return null
+    } finally {
+      connection?.close()
+      await child.stop().finally(() => this.checks.delete(child))
+      if (!child.hasExited) await child.kill()
+    }
+    return (await loginStamp(folder)) === stamp ? answer : null
   }
 
   /** Whether the running process goes on without the last login until no session is busy in it. */

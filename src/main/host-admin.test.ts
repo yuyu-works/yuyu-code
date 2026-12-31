@@ -769,6 +769,16 @@ describe('host-admin-remote', () => {
     const remove = (expectedLoginId: string) =>
       admin.answer(CALLER_ID, 'settings.removeAgent', { agentId, trash: false, expectedLoginId })
 
+    expect(
+      await admin.answer(CALLER_ID, 'settings.removeAgent', { agentId, trash: false }),
+    ).toHaveProperty('error.code', 'invalid_params')
+    expect(
+      await admin.answer(CALLER_ID, 'settings.removeAgent', {
+        agentId,
+        trash: true,
+        expectedLoginId: 'new',
+      }),
+    ).toHaveProperty('error.code', 'invalid_params')
     expect(await remove('old')).toMatchObject({ error: { code: 'invalid_params' } })
     current.signInWaits = true
     expect(await remove('new')).toMatchObject({ error: { code: 'invalid_params' } })

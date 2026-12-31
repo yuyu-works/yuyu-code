@@ -93,7 +93,7 @@ import {
   type ThemeMarketplaceInstallResult,
 } from '@shared/themes'
 import { isRetiredHarness } from '@shared/agents'
-import { isHarnessId } from '@shared/thread'
+import { isHarnessId, type AgentId } from '@shared/thread'
 import type {
   SshAuditQuery,
   SshBatchImportOptions,
@@ -349,7 +349,7 @@ export interface AdminStorage {
 export interface HostAdminDeps {
   settings: SettingsStore
   agentFolders: AgentFolders
-  agentStatuses?(): Promise<AgentStatus[]>
+  agentStatuses?(verifyLogin?: AgentId): Promise<AgentStatus[]>
   platform: Platform
   remote: AdminRemote
   remoteStatus(): RemoteStatus

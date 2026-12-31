@@ -1430,6 +1430,7 @@ data class AgentStatus(
     val subscription: Subscription? = null,
     val limitsError: String? = null,
     val limitsErrorAction: LimitsErrorAction? = null,
+    val canVerifyLogin: Boolean? = null,
 ) {
     @Serializable
     data class LimitsErrorAction(

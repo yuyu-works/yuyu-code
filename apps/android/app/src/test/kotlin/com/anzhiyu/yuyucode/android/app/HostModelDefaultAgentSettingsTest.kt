@@ -119,6 +119,7 @@ class HostModelDefaultAgentSettingsTest {
         name = name,
         state = "ready",
         isDefault = isDefault,
+        canVerifyLogin = id.startsWith("codex~"),
     )
 
     @Test
@@ -381,8 +382,11 @@ class HostModelDefaultAgentSettingsTest {
     }
 
     @Test
-    fun legacyHostAppliesAccountWritesIgnoringNewFields() = runBlocking {
-        val target = readyAgent("codex~work", "Work", false).copy(account = AgentAccount("account", "Work", id = "login"))
+    fun legacyHostCanDisableButMustNotRemoveAnUnverifiedCodexLogin() = runBlocking {
+        val target = readyAgent("codex~work", "Work", false).copy(
+            account = AgentAccount("account", "Work", id = "login"),
+            canVerifyLogin = null,
+        )
         val initial = """{"general":{"defaultAgent":null},"disabledAgents":["other"]}"""
         val channel = SettingsHostChannel(initial, listOf(target))
         val host = HostModel(knownHost = testKnownHost("Test", 0x25), channel = channel, deviceCache = null,
@@ -401,10 +405,13 @@ class HostModelDefaultAgentSettingsTest {
                 channel.agents = channel.agents.filterNot { it.id == id }
                 channel.settingsJson = initial
             }
-            host.changeAccount(AccountAction.Remove, target.copy(disabled = true)) { true }
-            assertEquals(listOf("settings.update", "settings.removeAgent"), channel.writes.map { it.first })
-            assertEquals(setOf("other"), host.state.value.disabledAgentIds)
-            assertTrue(channel.agents.isEmpty())
+            val result = runCatching {
+                host.changeAccount(AccountAction.Remove, target.copy(disabled = true)) { true }
+            }
+            assertTrue(result.exceptionOrNull() is AccountConfirmationChanged)
+            assertEquals(listOf("settings.update"), channel.writes.map { it.first })
+            assertEquals(setOf("other", target.id), host.state.value.disabledAgentIds)
+            assertEquals(target.id, channel.agents.single().id)
         } finally {
             host.stop()
         }

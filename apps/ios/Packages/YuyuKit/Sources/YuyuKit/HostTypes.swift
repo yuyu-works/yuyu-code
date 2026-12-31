@@ -1006,6 +1006,7 @@ public struct AgentStatus: Codable, Hashable, Sendable, Identifiable {
   public var disabled: Bool?
   /// `unknown`, `signed-in` or `required`.
   public var signIn: String?
+  public var canVerifyLogin: Bool?
   public var canLogout: Bool?
   /// The program picked on the host, if any.
   public var binaryOverride: String?

@@ -1,9 +1,16 @@
 // A `codex app-server` keeps the account it started with (#1471), so a conversation it refused goes
 // on in a new process once the user has signed in again, and no turn is cut off for that.
 
+import { createHash } from 'node:crypto'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer, type AddressInfo, type Server } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { HostSettings } from '@shared/settings'
+import type { AgentId } from '@shared/thread'
 import { afterEach, expect, it, vi } from 'vitest'
+import { AgentFolders } from '../../main/agent-folders'
+import { SettingsStore } from '../../main/settings'
 import type { AgentLauncher } from '../agent-manager/deps'
 import type { ExitInfo } from '../agent-process'
 import { CODEX_DRIVER } from '../codex/driver'
@@ -22,12 +29,14 @@ vi.setConfig({ testTimeout: 60_000 })
 const ADA = 'ada@example.com'
 const GRACE = 'grace@example.com'
 
+const roots: string[] = []
 const hosts: TestHost[] = []
 const proxies: Server[] = []
 
 afterEach(async () => {
   for (const host of hosts.splice(0)) await host.stop()
   for (const proxy of proxies.splice(0)) proxy.close()
+  for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true })
 })
 
 interface CodexProcess {
@@ -42,6 +51,7 @@ interface CodexProcess {
 class CodexCli {
   /** The account the last `codex login` left for the next process to read. */
   stored = ADA
+  beforeAccountRead?: () => Promise<void>
   /** The account whose turns are refused from now on. */
   ended: string | null = null
   /** A turn that asks for `long` ends with this, whatever became of its account since. */
@@ -90,10 +100,13 @@ class CodexCli {
     const account = this.stored
     const asked: string[] = []
     const server = new FakeAppServer()
-      .on('account/read', () => ({
-        account: { type: 'chatgpt', email: account, planType: 'plus' },
-        requiresOpenaiAuth: true,
-      }))
+      .on('account/read', async () => {
+        await this.beforeAccountRead?.()
+        return {
+          account: { type: 'chatgpt', email: account, planType: 'plus' },
+          requiresOpenaiAuth: true,
+        }
+      })
       .on('thread/start', ({ cwd }) =>
         threadResponse(`thread-${++this.threads}`, { cwd: cwd as string }),
       )
@@ -128,8 +141,8 @@ class CodexCli {
   }
 }
 
-async function start() {
-  const cli = new CodexCli()
+async function start(store?: SettingsStore, cli = new CodexCli()) {
+  const agentId = store?.get().addedAgents[0]?.id ?? 'codex'
   const host = await startTestHost({
     fakeAs: ['codex'],
     protocols: { codex: 'codex-app-server' },
@@ -138,10 +151,13 @@ async function start() {
     agentTimings: { signInAskMs: 1, signInSameMs: 20 },
   })
   hosts.push(host)
+  const { settings } = host.host as unknown as { settings: HostSettings }
+  const registered = { ...settings, addedAgents: store?.get().addedAgents ?? [] }
+  if (store) await host.host.updateSettings(registered)
   const window = host.connect()
   const create = async (): Promise<string> => {
     const { id } = await window.request('sessions.create', {
-      agentId: 'codex',
+      agentId,
       projectPath: host.project,
     })
     await window.open(id)
@@ -150,7 +166,7 @@ async function start() {
   }
   const signIn = (): Promise<unknown> =>
     window.request('agents.authenticate', {
-      agentId: 'codex',
+      agentId,
       methodId: 'chat-gpt',
       signInId: 'sign-in',
     })
@@ -160,16 +176,15 @@ async function start() {
     proxies.push(proxy)
     await new Promise<void>((resolve) => proxy.listen(0, '127.0.0.1', resolve))
     const url = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`
-    const { settings } = host.host as unknown as { settings: HostSettings }
-    await host.host.updateSettings({ ...settings, proxy: { mode: 'custom', url, noProxy: '' } })
+    await host.host.updateSettings({ ...registered, proxy: { mode: 'custom', url, noProxy: '' } })
     return url
   }
   const status = async () => {
-    const codex = (await window.request('agents.list', undefined)).find(({ id }) => id === 'codex')!
+    const codex = (await window.request('agents.list', undefined)).find(({ id }) => id === agentId)!
     const { signIn, account, signInWaits } = codex
     return { signIn, email: account?.email, waits: signInWaits === true }
   }
-  return { cli, window, create, signIn, setProxy, status }
+  return { cli, host, window, create, signIn, setProxy, status, registered }
 }
 
 const send = (window: TestPort, sessionId: string, text: string): Promise<unknown> =>
@@ -180,6 +195,91 @@ const answered = (window: TestPort, sessionId: string, text: string): Promise<vo
     sessionId,
     (entry) => entry.kind === 'agent' && entry.markdown.includes(`answered ${text}`),
   )
+
+it.each(['restart', 'disable'])('checks the added Codex login after %s', async (mode) => {
+  const root = await mkdtemp(join(tmpdir(), 'codex-registration-'))
+  roots.push(root)
+  const store = await SettingsStore.load(root)
+  const folders = new AgentFolders(store, join(root, 'agents'), vi.fn(), () => {}, root)
+  const id = await folders.add('codex', 'Work', null)
+  const { configDir } = store.get().addedAgents[0]!
+  const marker = join(configDir, 'marker')
+  await writeFile(marker, 'keep')
+  const first = await start(store)
+  const { cli } = first
+  const busy = await first.create()
+  const long = Promise.withResolvers<'answered'>()
+  cli.long = long.promise
+  await send(first.window, busy, 'long')
+  await vi.waitFor(() => expect(cli.processes[0]!.asked).toEqual(['long']))
+  await first.signIn()
+  expect(await first.status()).toMatchObject({ email: ADA, waits: true })
+  const account = first.host.host.agents.status(id).account
+  let current = first
+  if (mode === 'restart') {
+    await first.host.stop()
+    current = await start(store, cli)
+    current.host.host.agents.restore({ version: 1, agents: { [id]: { account, limits: [] } } })
+  } else {
+    await first.host.host.updateSettings({ ...first.registered, disabledAgents: [id] })
+  }
+  long.resolve('answered')
+  const { window, host } = current
+  const status = () => host.host.agents.status(id)
+  expect(status()).toMatchObject({
+    account: { email: ADA },
+    canVerifyLogin: true,
+    signInPending: true,
+  })
+  const sessions = async () => (await window.request('sessions.list', {})).map((s) => s.id)
+  const before = await sessions()
+  const from = window.events.length
+  const processes = cli.processes.length
+  const remove = (email: string) => {
+    const hash = createHash('sha256').update(id + '\nemail:' + email).digest('hex')
+    return folders.remove(id, false, undefined, 'legacy:' + hash, (verifyLogin?: AgentId) =>
+      window.request('agents.list', verifyLogin ? { verifyLogin } : undefined),
+    )
+  }
+  if (mode === 'disable') {
+    cli.beforeAccountRead = async () => {
+      throw new Error('unavailable')
+    }
+    await expect(remove(ADA)).rejects.toThrow('confirm again')
+    expect(status().signInPending).toBe(true)
+    // Even a matching answer cannot confirm a login that changed during the read.
+    cli.beforeAccountRead = () => writeFile(join(configDir, 'auth.json'), '{}')
+    await expect(remove(GRACE)).rejects.toThrow('confirm again')
+    expect(status().signInPending).toBe(true)
+    expect(status().account?.email).toBe(ADA)
+    delete cli.beforeAccountRead
+  }
+  await expect(remove(ADA)).rejects.toThrow('confirm again')
+  expect(store.get().addedAgents).toMatchObject([{ id }])
+  expect(await readFile(marker, 'utf8')).toBe('keep')
+  expect(await current.status()).toMatchObject({ email: GRACE, waits: false })
+  expect(status().signInPending).toBeUndefined()
+  await remove(GRACE)
+  expect(store.get().addedAgents).toEqual([])
+  expect(await readFile(marker, 'utf8')).toBe('keep')
+  expect(await sessions()).toEqual(before)
+  const checks = cli.processes.slice(processes)
+  expect(checks.length).toBeGreaterThan(0)
+  for (const { server } of checks) {
+    expect(server.closed).toBe(true)
+    expect(server.sent('account/read')).toEqual([{ refreshToken: false }])
+    expect(server.sent('thread/start')).toEqual([])
+  }
+  if (mode === 'disable') {
+    expect(status().disabled).toBe(true)
+    for (const event of window.events.slice(from)) {
+      if (event.type === 'agent.status' && event.status.id === id) {
+        expect(event.status.disabled).toBe(true)
+      }
+    }
+  }
+  await store.flush()
+})
 
 it.each([
   ["the agent's page", false],

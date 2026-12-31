@@ -783,7 +783,7 @@ export class AgentHost {
   }
 
   /** The agents' statuses as the host has them now, asked over a port of main's own. */
-  async agentStatuses(): Promise<AgentStatus[]> {
+  async agentStatuses(verifyLogin?: AgentId): Promise<AgentStatus[]> {
     const port = this.connectMain([])
     if (!port) throw new Error(t('island.hostNotConnected'))
     const client = new HostPort(
@@ -793,7 +793,7 @@ export class AgentHost {
       () => {},
     )
     try {
-      return await client.request('agents.list', undefined)
+      return await client.request('agents.list', verifyLogin ? { verifyLogin } : undefined)
     } catch (error) {
       throw new Error((error as PortError).message, { cause: error })
     } finally {

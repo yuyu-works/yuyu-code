@@ -1211,6 +1211,8 @@ export interface AgentStatus {
   signInWaits?: true
   /** The account may still belong to the previous login while reading or waiting for a new one. */
   signInPending?: true
+  /** The computer checks the confirmed login before removing this registration. */
+  canVerifyLogin?: true
   /**
    * True once a live request (such as `session/prompt`) failed with 401/`auth_required`,
    * blocking local-only probes like `session/new` or cached user info from flipping `signIn`
@@ -2556,7 +2558,7 @@ export interface HostContract
     AvatarPackContract,
     CardContract,
     BotRemoteHandoffContract {
-  'agents.list': { params: void; result: AgentStatus[] }
+  'agents.list': { params: void | { verifyLogin: AgentId }; result: AgentStatus[] }
   'agents.check': { params: { agentId?: AgentId }; result: AgentStatus[] }
   'agents.reloadEnvironment': { params: void; result: AgentStatus[] }
   // Detects again, then names the harnesses whose user program is found, in the order to add them.

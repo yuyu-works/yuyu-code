@@ -3513,7 +3513,7 @@ async function start(): Promise<void> {
   hostAdmin = new HostAdmin({
     settings,
     agentFolders,
-    agentStatuses: () => agentHost.agentStatuses(),
+    agentStatuses: (id) => agentHost.agentStatuses(id),
     platform: process.platform,
     remote: remoteHost,
     remoteStatus,

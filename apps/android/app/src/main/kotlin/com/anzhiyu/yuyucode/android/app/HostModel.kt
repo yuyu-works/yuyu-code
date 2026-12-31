@@ -5369,6 +5369,9 @@ class HostModel(
                 AccountAction.Remove -> {
                     check(settings.reportsDisabledAgents)
                     val login = target?.sessionLoginId() ?: throw AccountConfirmationChanged()
+                    if (target.id.startsWith("codex~") && fresh?.canVerifyLogin != true) {
+                        throw AccountConfirmationChanged()
+                    }
                     try {
                         client.removeAgent(requireNotNull(id), trash = false, expectedLoginId = login)
                     } catch (error: HostRpcException) {

@@ -12051,7 +12051,8 @@ export class AgentHost {
       noteAgentUsed: (agentId) => this.noteAgentUsed(agentId),
     }
     return {
-      'agents.list': () => {
+      'agents.list': (params, { device }) => {
+        if (params?.verifyLogin) return device ? [] : agents.list(params.verifyLogin)
         void this.gateways.syncAll()
         return agents.list()
       },

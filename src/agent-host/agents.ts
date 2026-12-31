@@ -531,6 +531,10 @@ export class AgentManager {
       timings: this.timings,
       stopped: () => this.stopped,
       hooks: () => this.hooks,
+      startEnv: (slot: Slot) => this.startEnv(slot),
+      driver: (slot: Slot) => this.driver(slot),
+      sessionsChanged: (id: AgentId) => this.sessionsChanged(id),
+      stopProcess: (slot: Slot) => this.stopProcess(slot),
     }
     this.usageLimits = new UsageLimits({
       ...shared,
@@ -543,10 +547,6 @@ export class AgentManager {
       detectAll: () => this.detectAll(),
       ensureReady: (id) => this.warmPrograms.ensureForLimits(() => this.ensureReadyCore(id)),
       programVersion: (h, spec) => this.programVersion(h, spec),
-      startEnv: (slot) => this.startEnv(slot),
-      driver: (slot) => this.driver(slot),
-      sessionsChanged: (agentId) => this.sessionsChanged(agentId),
-      stopProcess: (slot) => this.stopProcess(slot),
       setAccount: (slot, account, options) => this.setAccount(slot, account, options),
       syncClaudeConfiguredAccount: (slot) => this.syncClaudeConfiguredAccount(slot),
       syncCodexConfiguredAccount: (slot, options) => this.syncCodexConfiguredAccount(slot, options),
@@ -592,9 +592,6 @@ export class AgentManager {
       isDisabled: (agentId) => this.isDisabled(agentId),
       detectAll: () => this.detectAll(),
       ensureReady: (agentId) => this.ensureReady(agentId),
-      startEnv: (slot) => this.startEnv(slot),
-      sessionsChanged: (agentId) => this.sessionsChanged(agentId),
-      stopProcess: (slot) => this.stopProcess(slot),
       isOfficialDisabled: (agentId) => this.isOfficialDisabled(agentId),
       readOptions: (agentId, folder) => this.readOptions(agentId, folder),
       readFirstOptions: (agentId, force) => this.readFirstOptions(agentId, force),
@@ -608,6 +605,8 @@ export class AgentManager {
     })
     this.codexSignIns = new CodexSignIns({
       ...shared,
+      status: (id) => this.status(id),
+      setAccount: (slot, account) => this.applyAccount(slot, account, { forRemoval: true }),
       ensureReady: (agentId) => this.ensureReady(agentId),
       replaceProcess: (slot) => this.configWatch.replaceCodexProcess(slot),
       log: (message) => this.deps.diagnostics.log('warn', message),
@@ -1306,8 +1305,9 @@ export class AgentManager {
     this.emit(this.home(h))
   }
 
-  async list(): Promise<AgentStatus[]> {
+  async list(verifyLogin?: AgentId): Promise<AgentStatus[]> {
     await this.detectAll()
+    if (verifyLogin) return this.codexSignIns.forRemoval(this.registeredSlot(verifyLogin))
     // Re-evaluate configured third-party gateway accounts from local config files so edits to
     // Claude settings.json or Codex config.toml clear stale sign-in state on reconnect or list.
     const configuredChecks: Promise<unknown>[] = []
@@ -1345,10 +1345,7 @@ export class AgentManager {
     return this.statuses()
   }
 
-  /**
-   * The harnesses whose user program the last detection found, in catalog order; call after
-   * `detectAll`.
-   */
+  /** User programs in catalog order, as found by the last detection. */
   userPrograms(): HarnessId[] {
     return [...this.harnesses.values()]
       .filter(
@@ -5783,6 +5780,7 @@ export class AgentManager {
     for (const h of harnesses) h.taskAbort?.abort(QUIT_REASON)
     const stops = Promise.all([
       this.updateCheck,
+      this.codexSignIns.stopChecks(),
       ...harnesses.map((h) => this.stopAutoUpdate(h, QUIT_REASON)),
       ...harnesses.map((h) => h.taskRun?.catch(() => {})),
       ...slots.map((slot) =>
@@ -5981,7 +5979,7 @@ export class AgentManager {
   private applyAccount(
     slot: Slot,
     account: AgentAccount,
-    options?: { skipClaudeProfile?: boolean },
+    options?: { skipClaudeProfile?: boolean; forRemoval?: boolean },
   ): void {
     const beforeSnapshot = accountSnapshot(slot)
     const wasRequired = slot.signIn === 'required'
@@ -6083,10 +6081,11 @@ export class AgentManager {
       this.resetCodexCreditsTracking(slot)
     }
     this.emit(slot)
-    if (moved) this.usageLimits.refreshLimits(slot.id).catch(() => {})
+    if (moved && !options?.forRemoval) void this.usageLimits.refreshLimits(slot.id).catch(() => {})
     if (identityChanged) {
       void this.hooks.accountChanged(slot.id)
     }
+    if (options?.forRemoval) return
     if (wasRequired && slot.signIn === 'signed-in') this.hooks.signedIn(slot.id)
     if (modelsMayHaveChanged && !(slot.def.id === 'antigravity' && slot.agyProbingOptions)) {
       this.scheduleOptionsRefresh(slot)
@@ -10236,8 +10235,7 @@ export class AgentManager {
         ? { version: installed.version, registry: this.release(h) !== null }
         : null,
       signIn: slot.signIn,
-      ...(this.codexSignIns.waits(slot) ? { signInWaits: true } : {}),
-      ...(this.codexSignIns.pendingForRemoval(slot) ? { signInPending: true } : {}),
+      ...this.codexSignIns.flags(slot),
       ...(slot.credentialExpired ? { credentialExpired: true } : {}),
       ...(this.canClearCredentials(slot) ? { canClearCredentials: true } : {}),
       authMethods,

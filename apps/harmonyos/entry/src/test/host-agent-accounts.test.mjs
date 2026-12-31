@@ -12,7 +12,7 @@ const { NewSessionPage } = load('pages/NewSessionPage.ets', {
   ...kit, homeNewSessionStrings: () => ({}), attachmentsReady, ATTACHMENT_COUNT: 20, NEW_SESSION_DRAFT: 'new-session',
 });
 const account = (id) => ({
-  id, name: 'Work', state: 'ready', registered: true, isDefault: id === 'codex',
+  id, name: 'Work', state: 'ready', registered: true, isDefault: id === 'codex', canVerifyLogin: id !== 'codex',
   account: { id, label: 'Work', email: 'very-long-name-for-testing-only@example.invalid' },
 });
 const [A, B, C] = ['codex', 'codex~b', 'codex~c'];
@@ -181,7 +181,7 @@ test('one registration changes at a time, including the base account and the las
   }]);
   assert.deepEqual(mac.settings.disabledAgents, ['other']);
   await store.removeHostAgent('h1', C);
-  assert.deepEqual(mac.writes().at(-1), ['settings.removeAgent', { agentId: C, trash: false }]);
+  assert.deepEqual(mac.writes().at(-1), ['settings.removeAgent', { agentId: C, trash: false, expectedLoginId: C }]);
   assert.equal(store.defaultStartAgentForHost('h1').id, B);
   await store.removeHostAgent('h1', A);
   assert.deepEqual(mac.writes().at(-1), ['settings.removeAgent', { agentId: A, trash: false }]);
@@ -195,6 +195,13 @@ test('one registration changes at a time, including the base account and the las
   assert.equal(store.hostSettingsByHost.h1.general.defaultAgent, '');
   assert.equal(store.defaultStartAgentForHost('h1'), undefined);
   assert.deepEqual(mac.settings.disabledAgents, ['other']);
+});
+
+test('a computer without login verification keeps the added Codex account', async () => {
+  const mac = await paired();
+  delete mac.agents[1].canVerifyLogin;
+  await assert.rejects(mac.store.removeHostAgent('h1', B));
+  assert.deepEqual(mac.writes(), []);
 });
 
 test('confirmation expires on navigation, reconnection or sign-in change and rejects repeated taps', async () => {

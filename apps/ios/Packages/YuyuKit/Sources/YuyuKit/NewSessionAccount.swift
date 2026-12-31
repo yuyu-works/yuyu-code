@@ -118,6 +118,10 @@ public enum AccountChange: Sendable {
   case disableGroup([String])
 
   public func accepts(_ targets: [AgentStatus], in agents: [AgentStatus]) -> Bool {
+    if case .remove(let id) = self, id.hasPrefix("codex~") {
+      guard targets.count == 1, targets.first?.id == id,
+        agents.first(where: { $0.id == id })?.canVerifyLogin == true else { return false }
+    }
     if case .use(let id) = self, let id {
       guard targets.count == 1, targets.first?.id == id,
         agents.contains(where: { $0.id == id && $0.eligibleForDefault }) else { return false }

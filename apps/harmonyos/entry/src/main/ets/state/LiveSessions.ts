@@ -4522,8 +4522,8 @@ export class LiveSessions {
   }
 
   /** `trash` also moves a folder the host made for the agent to the trash. */
-  removeAgent(agentId: string, trash: boolean): LiveSessionRequest {
-    return this.request('settings.removeAgent', { agentId: identifier(agentId), trash });
+  removeAgent(agentId: string, trash: boolean, expectedLoginId?: string): LiveSessionRequest {
+    return this.request('settings.removeAgent', { agentId: identifier(agentId), trash, expectedLoginId });
   }
 
   removeCustomAgent(agentId: string): LiveSessionRequest {

@@ -1478,6 +1478,17 @@ private final class FakeAdminChannel: HostChannel, @unchecked Sendable {
     #expect(channel.requests[4].params == ["agentId": "codex~c", "trash": false])
   }
 
+  @Test func removalRequiresTheComputerToVerifyAnAddedCodexLogin() throws {
+    let shown = try account("codex~work")
+    let removal = AccountChange.remove(shown.id)
+    #expect(!removal.accepts([shown], in: [shown]))
+    var fresh = shown
+    fresh.canVerifyLogin = true
+    #expect(removal.accepts([shown], in: [fresh]))
+    #expect(!removal.accepts([fresh], in: [shown]))
+    #expect(AccountChange.disabled(shown.id, true).accepts([shown], in: [shown]))
+  }
+
   @Test func removalCarriesTheConfirmedLoginAndRequiresReviewIfItChanged() async throws {
     var target = try account("codex~work")
     let current = try settings.decode(as: HostSettings.self)

@@ -1982,7 +1982,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return agents.length === 1 && agents[0].id === menu[0].id ? agents[0] : undefined;
   }
 
-  sessionLoginId(hostId: string, agentId: string): string | undefined {
+  sessionLoginId(hostId: string, agentId: string, forRemoval: boolean = false): string | undefined {
     const row = this.hostRichAgent(hostId, agentId);
     if (!row || row.registered === false) return undefined;
     if (row.account?.id) return row.account.id;
@@ -1991,7 +1991,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (!email && !name) return undefined;
     try {
       const digest = cryptoFramework.createMd('SHA256');
-      digest.updateSync({ data: utf8Encode(JSON.stringify([agentId, email ? 'email' : 'name', email || name])) });
+      if (forRemoval && !email) return undefined;
+      const identity = forRemoval ? agentId + '\nemail:' + email :
+        JSON.stringify([agentId, email ? 'email' : 'name', email || name]);
+      digest.updateSync({ data: utf8Encode(identity) });
       return 'legacy:' + encodeHex(digest.digestSync().data);
     } catch {
       return undefined;
@@ -20838,12 +20841,18 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     try {
       let settings = (await client.call(client.wire.getHostSettings())).hostSettings;
       if (!valid() || settings?.disabledAgents === undefined) throw new Error('stale');
+      let expectedLoginId: string | undefined = undefined;
       // Re-read even when the id still exists. A sign-in can change without a navigation event.
       if (agentId) {
         const list = await client.call(client.wire.listAgents());
         const fresh = list.richAgents?.find((a: RichAgentStatus): boolean => a.id === agentId);
         if (!sameHostAccount(target, fresh) || (action === 'default' && !eligibleForDefault(fresh, settings))) {
           throw new Error('stale');
+        }
+        if (action === 'remove' && agentId.startsWith('codex~')) {
+          if (fresh?.canVerifyLogin !== true || !valid()) throw new Error('stale');
+          expectedLoginId = this.sessionLoginId(hostId, agentId, true);
+          if (!expectedLoginId) throw new Error('stale');
         }
       }
       if (action === 'enable' || action === 'disable') {
@@ -20854,7 +20863,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       const ready = (): boolean => valid() && settings === this.hostSettingsByHost[hostId];
       if (!ready()) throw new Error('stale');
       if (action === 'remove') {
-        await client.call(client.wire.removeAgent(agentId, false), undefined, ready, 'noReplay');
+        await client.call(client.wire.removeAgent(agentId, false, expectedLoginId), undefined, ready, 'noReplay');
         await client.call(client.wire.getHostSettings());
       } else {
         if (action === 'default' && settings.general.defaultAgent === undefined) throw new Error('unsupported');
