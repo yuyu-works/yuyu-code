@@ -153,6 +153,7 @@ struct RoutineCardButtons: View {
 
 struct RoutineCardLine: View {
   let text: Text
+  var activity: HomeCardDetail?
   var fresh = 0
   var tint = Palette.ink3
   @Environment(\.dynamicTypeSize) private var type
@@ -168,7 +169,11 @@ struct RoutineCardLine: View {
           .fontWeight(.semibold).foregroundStyle(Palette.control)
           .layoutPriority(1)
       }
-      text.foregroundStyle(tint)
+      if let activity {
+        activity.foregroundStyle(tint)
+      } else {
+        text.foregroundStyle(tint)
+      }
     }
     .yuyuFont(.scaled(14, relativeTo: .subheadline))
     .lineLimit(type.isAccessibilitySize ? 2 : 1)

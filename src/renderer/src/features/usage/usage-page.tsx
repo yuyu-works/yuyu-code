@@ -2,6 +2,7 @@ import { useWallets } from './yuyu-money'
 import { WalletStrip } from './yuyu-balances'
 import {
   memo,
+  useCallback,
   useEffect,
   useId,
   useLayoutEffect,
@@ -9,7 +10,6 @@ import {
   useRef,
   useState,
   type CSSProperties,
-  type KeyboardEvent,
   type ReactNode,
 } from 'react'
 import {
@@ -60,7 +60,7 @@ import { notifyOverlayGeometryChange } from '@renderer/features/browser/overlay-
 import { Notice } from '@renderer/features/routines/kit'
 import { openHostSettingsRow } from '@renderer/features/settings/host-sections'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
-import { TopBar } from '@renderer/features/shell/top-bar'
+import { PageHead } from '@renderer/features/shell/top-bar'
 import { useToolbarStore } from '@renderer/features/shell/toolbar-model'
 import { AwayContent, WindowHostAway } from '@renderer/features/shell/window-host-away'
 import { CardSlot } from '@renderer/features/slots/card-slot'
@@ -139,6 +139,7 @@ import {
   type TrendUnit,
   type WindowChoice,
 } from './model'
+import { UsageTopCards } from './yuyu-top-cards'
 import { useBoard } from './yuyu-board'
 import { StatisticsPlans } from './yuyu-summary'
 import './yuyu-board.css'
@@ -401,27 +402,14 @@ function Page() {
     scroller.current?.scrollTo({ top: 0 })
   }, [resetSeq])
 
-  const switchView = (next: UsageViewMode, moveFocus = false) => {
+  const switchView = useCallback((next: UsageViewMode, moveFocus = false) => {
     setUsageView(next)
     scroller.current?.scrollTo({ top: 0 })
     if (moveFocus) {
       const target = next === 'usage' ? usageTabRef.current : quotaTabRef.current
       target?.focus()
     }
-  }
-
-  const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
-    if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
-      event.preventDefault()
-      switchView(view === 'usage' ? 'quota' : 'usage', true)
-    } else if (event.key === 'Home') {
-      event.preventDefault()
-      switchView('usage', true)
-    } else if (event.key === 'End') {
-      event.preventDefault()
-      switchView('quota', true)
-    }
-  }
+  }, [])
 
   const empty = !!page && page.summary.first === null && !narrowed
   const usageBare = (away && !page) || unavailable || empty
@@ -502,34 +490,6 @@ function Page() {
     )
   }
 
-  const attention = wallets.only ? wallets.needs : board.all.filter((a) => a.attention).length
-  const title = (
-    <h1 className="y-usage-title app-region-no-drag">
-      <span role="tablist" aria-label={t('page.title')}>
-        {(['usage', 'quota'] as const).map((mode) => (
-          <button
-            key={mode}
-            type="button"
-            role="tab"
-            ref={mode === 'usage' ? usageTabRef : quotaTabRef}
-            id={mode === 'usage' ? usageTabId : quotaTabId}
-            aria-controls={panelId}
-            aria-selected={view === mode}
-            tabIndex={view === mode ? 0 : -1}
-            onClick={() => switchView(mode)}
-            onKeyDown={handleTabKeyDown}
-          >
-            {mode === 'usage'
-              ? t('tabs.usage')
-              : wallets.only
-                ? t('limits.balance')
-                : t('quota.title')}
-            {mode === 'quota' && attention > 0 && <span>{attention}</span>}
-          </button>
-        ))}
-      </span>
-    </h1>
-  )
   const waitingMark = view === 'usage' && waiting && <Spinner className="k-u__wait" />
   const headTools = (
     <div className="k-u__top-end">
@@ -551,13 +511,10 @@ function Page() {
   return (
     <UsageNames.Provider value={name}>
       <div data-kettu-region="usage" className="flex h-full flex-col">
-        {!phone && (
-          <TopBar>
-            {title}
-            {waitingMark}
-            {headTools}
-          </TopBar>
-        )}
+        <PageHead page="usage" title={t('page.title')}>
+          {waitingMark}
+          {headTools}
+        </PageHead>
         <div
           ref={scroller}
           className="k-u"
@@ -570,12 +527,27 @@ function Page() {
           {phone && (
             <header className="k-u__top" data-cornered style={cornerStyle}>
               <div className="k-u__top-lead">
-                {title}
+                <h1 className="ui-as-page-title">{t('page.title')}</h1>
                 {waitingMark}
               </div>
               {headTools}
             </header>
           )}
+
+          <UsageTopCards
+            today={day}
+            loading={!unavailable && !empty && !error && !away}
+            board={board}
+            quota={quota}
+            wallets={wallets}
+            view={view}
+            panelId={panelId}
+            usageTabId={usageTabId}
+            quotaTabId={quotaTabId}
+            usageTabRef={usageTabRef}
+            quotaTabRef={quotaTabRef}
+            onSwitch={switchView}
+          />
 
           <div ref={sentinelRef} aria-hidden className="k-u__sentinel" />
 
