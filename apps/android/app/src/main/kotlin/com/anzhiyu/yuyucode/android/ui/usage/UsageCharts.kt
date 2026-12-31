@@ -328,7 +328,7 @@ internal fun InteractiveTrendChartCard(
     scope: UsageScope,
     selectedIndex: Int?,
     onSelectIndex: (Int?) -> Unit,
-    figures: com.anzhiyu.yuyucode.kit.model.UsageFigures,
+    figures: UsageFigures?,
     isZh: Boolean,
     modifier: Modifier = Modifier,
 ) {
@@ -470,7 +470,7 @@ internal fun InteractiveTrendChartCard(
                         }
                     }
                 }
-            } else {
+            } else if (figures != null) {
                 val showCostMetrics = metric != UsageMetric.COST || figures.priced
                 UsageRow(
                     modifier = Modifier.fillMaxWidth(),
@@ -514,7 +514,7 @@ internal fun InteractiveTrendChartCard(
                     Text(
                         text = if (seriesAgents.isNotEmpty() && visibleAgents.isEmpty()) {
                             trU(isZh, "Select an agent below to show its usage.", "点下方的智能体，就能重新看到用量。")
-                        } else if (metric == UsageMetric.COST && figures.tokens > 0) {
+                        } else if (metric == UsageMetric.COST && figures != null && figures.tokens > 0) {
                             YuyuStrings.t("No cost in this range.")
                         } else {
                             trU(isZh, "No activity in this range", "所选时间范围内暂无用量记录")

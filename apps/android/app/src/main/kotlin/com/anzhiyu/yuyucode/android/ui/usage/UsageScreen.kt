@@ -430,6 +430,13 @@ fun UsageTabScreen(
     val seriesAgents = remember(trendSeries, agentOrder) {
         UsageCalendar.series(trendSeries.bars, agentOrder)
     }
+    val trendFigures = remember(allDayTotals, activeDayRange, metric, usageScope, seriesAgents, hiddenAgents) {
+        if (hiddenAgents.isEmpty()) figures
+        else cal.trendFigures(allDayTotals, activeDayRange, metric, usageScope, seriesAgents, hiddenAgents)
+    }
+    LaunchedEffect(trendFigures == null) {
+        if (trendFigures == null) selectedTrendIndex = null
+    }
     val agentRows = remember(summary, selectedAgentFilter, metric, usageScope, allDayTotals, activeDayRange) {
         UsageCalendar.agentRows(summary, selectedAgentFilter, metric, usageScope, allDayTotals, activeDayRange)
     }
@@ -913,9 +920,9 @@ fun UsageTabScreen(
                                 currencies = currencies,
                                 onSelectCurrency = { chosenCurrency = it },
                                 scope = usageScope,
-                                selectedIndex = selectedTrendIndex,
+                                selectedIndex = selectedTrendIndex.takeIf { trendFigures != null },
                                 onSelectIndex = { if (!behind) selectedTrendIndex = it },
-                                figures = figures,
+                                figures = trendFigures,
                                 isZh = isZh,
                                 modifier = cardModifier,
                             )

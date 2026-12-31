@@ -9,6 +9,7 @@ import com.anzhiyu.yuyucode.android.ui.composer.programmaticDraftValue
 import com.anzhiyu.yuyucode.android.ui.home.HomeProject
 import com.anzhiyu.yuyucode.android.ui.projects.ProjectRpcActions
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
+import com.anzhiyu.yuyucode.kit.model.NewSessionDraft
 import com.anzhiyu.yuyucode.kit.model.Project
 import com.anzhiyu.yuyucode.kit.model.harnessOf
 import com.anzhiyu.yuyucode.kit.model.menuAgents
@@ -180,6 +181,25 @@ internal fun AgentStatus.sessionLoginId(): String? {
     val identity = if (email != null) "email:$email" else if (label.isNotEmpty()) "name:$label" else return null
     val hash = java.security.MessageDigest.getInstance("SHA-256").digest("$id\n$identity".toByteArray())
     return hash.joinToString("", "legacy:") { "%02x".format(it) }
+}
+
+internal val NewSessionTarget.requiresExplicitHostSwitch: Boolean
+    get() = draftIsTyped || draft.isNotEmpty() || sharedFiles.isNotEmpty() || !carried.isNullOrEmpty() ||
+        !agentId.isNullOrBlank() || !projectPath.isNullOrBlank() || shareLogin != null
+
+internal fun newSessionHostId(
+    target: NewSessionTarget,
+    paired: Set<String>,
+    initialized: Boolean,
+    firstOnline: String?,
+    draft: NewSessionDraft? = null,
+    hostFilter: String? = null,
+): String? {
+    val requested = draft?.place?.hostId ?: target.hostId ?: hostFilter ?: return firstOnline
+    if (requested in paired || draft?.place != null || draft?.isEmpty == false || target.requiresExplicitHostSwitch) {
+        return requested
+    }
+    return firstOnline.takeIf { initialized }
 }
 
 internal fun NewSessionTarget.initialAccountChoice(current: AgentStatus?): SessionAccountChoice =

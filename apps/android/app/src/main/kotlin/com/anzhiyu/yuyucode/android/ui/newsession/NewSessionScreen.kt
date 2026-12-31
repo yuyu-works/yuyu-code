@@ -215,7 +215,6 @@ import com.anzhiyu.yuyucode.kit.model.ContentRef
 import com.anzhiyu.yuyucode.kit.model.GitHubStarState
 import com.anzhiyu.yuyucode.kit.model.GitStatus
 import com.anzhiyu.yuyucode.kit.model.YuyuRole
-import com.anzhiyu.yuyucode.kit.model.NewSessionDraft
 import com.anzhiyu.yuyucode.kit.model.NewSessionDraftDocument
 import com.anzhiyu.yuyucode.kit.model.NewSessionPlace
 import com.anzhiyu.yuyucode.kit.model.NewSessionWorkspace
@@ -279,22 +278,6 @@ private sealed interface NewSessionError {
     }
 }
 
-internal fun newSessionHostId(
-    target: NewSessionTarget,
-    paired: Set<String>,
-    initialized: Boolean,
-    firstOnline: String?,
-    draft: NewSessionDraft? = null,
-    hostFilter: String? = null,
-): String? {
-    val requested = draft?.place?.hostId ?: target.hostId ?: hostFilter ?: return firstOnline
-    if (requested in paired || draft?.place != null || draft?.isEmpty == false ||
-        target.draftIsTyped || target.draft.isNotEmpty() || target.sharedFiles.isNotEmpty() || !target.carried.isNullOrEmpty() ||
-        !target.agentId.isNullOrBlank() || !target.projectPath.isNullOrBlank() || target.shareLogin != null
-    ) return requested
-    return firstOnline.takeIf { initialized }
-}
-
 /**
  * Stable state holder for New Session form selections, async metadata, mentions, and sheets.
  * Keeping mutable fields on a `@Stable` holder avoids monolithic local-variable state inside a
@@ -315,8 +298,29 @@ internal class NewSessionFormState(
     var selectedHostId by mutableStateOf(initialHostId)
         private set
 
-    fun settleHost(candidate: String?) {
-        if (selectedHostId == null) selectedHostId = candidate
+    fun settleHost(
+        candidate: String?, paired: Set<String>? = null, firstOnline: HostModel? = null,
+        target: NewSessionTarget = NewSessionTarget(),
+        attachments: NewSessionAttachmentsState = NewSessionAttachmentsState(),
+    ) {
+        val current = selectedHostId
+        if (current == null) {
+            selectedHostId = candidate
+            return
+        }
+        if (paired == null || current in paired || firstOnline == null) return
+        if (candidate == null || candidate !in paired || target.requiresExplicitHostSwitch) return
+        // The opening draft does not track edits or a later manual choice of computer.
+        if (draftFieldValue.text.isNotEmpty() || documents.isNotEmpty() || pendingPluginMentions.isNotEmpty() ||
+            attachments.isBusy || attachments.isNotEmpty
+        ) return
+        switchHost(firstOnline, null, null, firstOnline.state.value)
+    }
+
+    fun draftPlace(paired: Set<String>): NewSessionPlace? {
+        val hostId = selectedHostId?.takeIf { it in paired && !agentNeedsChoice } ?: return null
+        return NewSessionPlace(hostId = hostId, projectPath = effectiveProjectPath, noProject = noProject,
+            agentId = effectiveAgentId?.takeIf { agentUserSelected }, accountId = accountChoice?.accountId)
     }
 
     var noProject by mutableStateOf(initialNoProject)
@@ -599,8 +603,9 @@ fun NewSessionScreen(
     }
 
     val hostFilterAtOpen = remember(opened) { ui.hostFilter }
+    val firstOnline = onlineHosts.firstOrNull()
     val candidate = newSessionHostId(
-        target, hostStates.keys, ui.visibleHostsInitialized, onlineHosts.firstOrNull()?.id, opened.draft, hostFilterAtOpen,
+        target, hostStates.keys, ui.visibleHostsInitialized, firstOnline?.id, opened.draft, hostFilterAtOpen,
     )
     val form = remember(opened) {
         val draftPlace = opened.draft.place.takeIf { opened.restored }
@@ -649,7 +654,11 @@ fun NewSessionScreen(
         }
     }
 
-    LaunchedEffect(form, candidate) { form.settleHost(candidate) }
+    val attachmentsController = remember(opened) { drafts.attachments(opened.draft.id).also { it.dismissErrors() } }
+    val paired = hostStates.keys.takeIf { ui.visibleHostsInitialized }
+    LaunchedEffect(form, candidate, paired, firstOnline, form.submitting) {
+        form.settleHost(candidate, paired, firstOnline, target, attachmentsController.state.value)
+    }
     val selectedHost = ui.hosts.firstOrNull { it.id == form.selectedHostId }
     val selectedHostState = selectedHost?.let { hostStates[it.id] }
     val isOnline = selectedHostState?.effectiveLinkVisual(form.nowMs) == HostLinkVisual.Online
@@ -795,8 +804,7 @@ fun NewSessionScreen(
         ).config
     }
 
-    // Attachments controller & pickers
-    val attachmentsController = remember(opened) { drafts.attachments(opened.draft.id).also { it.dismissErrors() } }
+    // Attachment previews and pickers
     val attachmentsState by attachmentsController.state.collectAsState()
     val editorFocusRequester = remember { FocusRequester() }
     var viewingComposerImages by remember(attachmentsController) { mutableStateOf<ComposerViewerState?>(null) }
@@ -834,10 +842,7 @@ fun NewSessionScreen(
 
     // Keep the draft with the place it is written for
     val draftText = form.draftFieldValue.text
-    val draftPlace = selectedHost?.takeUnless { form.agentNeedsChoice }?.let {
-        NewSessionPlace(hostId = it.id, projectPath = effectiveProjectPath, noProject = form.noProject,
-            agentId = form.effectiveAgentId?.takeIf { form.agentUserSelected }, accountId = form.accountChoice?.accountId)
-    }
+    val draftPlace = form.draftPlace(hostStates.keys)
     val adding = attachmentsState.isBusy || attachmentsState.isNotEmpty
     fun keepDraft() {
         drafts.keep(
@@ -1813,7 +1818,7 @@ private fun NewSessionBodyList(
                     onAddComputer = { onNavigate(AppRoute.AddComputer) },
                 )
             }
-        } else if (selectedHost != null && selectedHostState != null) {
+        } else {
             if (form.composeKind == ComposeKind.Session && draft.isBlank()) {
                 item(key = "pick_up") {
                     NewSessionPickUpRow(
@@ -1838,18 +1843,19 @@ private fun NewSessionBodyList(
                 }
             }
 
-            if (hosts.size > 1) {
+            if (hosts.size > 1 || selectedHost == null) {
                 item(key = "computer_block") {
                     NewSessionComputerBlock(
                         pairedHosts = hosts,
                         hostStates = hostStates,
-                        selectedHostId = selectedHost.id,
+                        selectedHostId = selectedHost?.id,
                         onSelectHost = onSwitchHost,
                         onOpenAllComputers = { form.activeSheet = NewSessionSheetKind.Computer },
                     )
                 }
             }
 
+            if (selectedHost == null || selectedHostState == null) return@LazyColumn
             item(key = "project_block") {
                 NewSessionProjectBlock(
                     hostState = selectedHostState,
