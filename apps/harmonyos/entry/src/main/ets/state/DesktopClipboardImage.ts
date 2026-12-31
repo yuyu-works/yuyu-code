@@ -21,6 +21,56 @@ export interface ImageDestination {
   publish(): void;
 }
 
+interface ImageJob {
+  owner: DesktopClipboardImage;
+  start(): Promise<void>;
+  skip(): void;
+}
+
+// ImageKit retains its buffers until the native call and cleanup settle. A
+// cancelled viewer or a pasteboard timeout cannot release this slot early.
+class DesktopImageQueue {
+  private running = false;
+  private waiting?: ImageJob;
+
+  enqueue(owner: DesktopClipboardImage, work: () => Promise<void>): Promise<boolean> {
+    return new Promise<boolean>((resolve, reject) => {
+      this.waiting?.skip();
+      this.waiting = {
+        owner,
+        start: async (): Promise<void> => {
+          try {
+            await work();
+            resolve(true);
+          } catch (error) {
+            reject(error as Error);
+          }
+        },
+        skip: (): void => resolve(false),
+      };
+      if (!this.running) void this.drain();
+    });
+  }
+
+  cancel(owner: DesktopClipboardImage): void {
+    if (this.waiting?.owner !== owner) return;
+    this.waiting.skip();
+    this.waiting = undefined;
+  }
+
+  private async drain(): Promise<void> {
+    this.running = true;
+    while (this.waiting) {
+      const next = this.waiting;
+      this.waiting = undefined;
+      await next.start();
+    }
+    this.running = false;
+  }
+}
+
+const imageQueue = new DesktopImageQueue();
+
 // The system's change counter avoids keeping a second copy of an image. A
 // number is remembered only after the local write or the remote receipt.
 export class DesktopClipboardImage implements DesktopClipSink {
@@ -45,6 +95,10 @@ export class DesktopClipboardImage implements DesktopClipSink {
     this.reset();
     this.link = link;
     this.destination.publish();
+  }
+
+  process(work: () => Promise<void>): Promise<boolean> {
+    return imageQueue.enqueue(this, work);
   }
 
   active(): boolean { return this.destination.active(); }
@@ -74,6 +128,7 @@ export class DesktopClipboardImage implements DesktopClipSink {
     this.unwatch = this.destination.watch?.(() => { replaced = true; });
     this.unchanged = () => !replaced && (!this.destination.change ||
       (before !== undefined && this.destination.change() === before));
+    imageQueue.cancel(this);
     this.generation++;
     this.reading = false;
     this.both = undefined;
@@ -113,6 +168,7 @@ export class DesktopClipboardImage implements DesktopClipSink {
 
   progress(part: number | null): void {
     if (part === null) {
+      imageQueue.cancel(this);
       this.unwatch?.();
       this.unwatch = undefined;
       this.unchanged = undefined;
@@ -156,12 +212,16 @@ export class DesktopClipboardImage implements DesktopClipSink {
       this.cancel();
       this.destination.notice('imageFailed');
     };
-    void Promise.resolve().then(() => current() ? read(current) : undefined).then(image => {
+    void this.process(async (): Promise<void> => {
+      if (!current()) return;
+      const image = await read(current);
       if (!current()) return;
       this.reading = false;
       if (image === 'large') { this.cancel(); this.large(); return; }
       if (!image) { failed(); return; }
       if (link.offer(image.bytes, true, () => target === this.focus) === undefined) this.cancel();
+    }).then(started => {
+      if (!started && current()) this.cancel();
     }).catch(failed);
   }
 

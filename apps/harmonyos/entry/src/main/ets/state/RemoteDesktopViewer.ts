@@ -1164,8 +1164,11 @@ export class RemoteDesktopViewer {
       const job: ClipboardWriteJob = {
         isActive: active,
         write: async () => {
-          change = await this.output.writeImage?.(bytes, active, value => {
-            if (!done && revision === this.clipboardRevision) written(value);
+          await this.images.process(async (): Promise<void> => {
+            if (!active()) return;
+            change = await this.output.writeImage?.(bytes, active, value => {
+              if (!done && revision === this.clipboardRevision) written(value);
+            });
           });
         },
         onStart: () => { if (this.pendingClipboard === job) this.pendingClipboard = undefined; },

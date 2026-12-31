@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { MAX_IMAGE_BYTES, MAX_PIXELS, imageInfo, isForeignShareUri } from '@yuyu/kit';
 import { parseExifOrientation } from '../main/ets/components/BotAvatarPhoto.ts';
+import { setImmediate } from 'node:timers/promises';
+import { DesktopClipboardImage } from '../main/ets/state/DesktopClipboardImage.ts';
 import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
 
 const png = 'image/png';
@@ -51,6 +53,7 @@ function fixture(mime = png, width = 32, height = 20) {
       async flip(x, y) { f.operations.push(['flip', x, y]); },
       async rotate(angle) {
         f.operations.push(['rotate', angle]);
+        await f.rotating?.();
         if (angle !== 180) [w, h] = [h, w];
       },
       async createScaledPixelMap(x, y) {
@@ -195,6 +198,7 @@ test('animated inputs only encode frame zero and a PixelMap can be copied withou
     assert.equal(f.encodes.length, 1);
   }
   const f = fixture(png, 8000, 8000);
+  f.packing = () => assert.deepEqual(f.releases, ['pixels']);
   const result = await f.read({ pixels: f.pixels() });
   assert.ok(result.width * result.height <= MAX_PIXELS);
   assert.equal(f.operations[0][0], 'scale');
@@ -289,4 +293,34 @@ test('remember the successful pasteboard write before releasing pixels, not afte
   const result = await f.desktopWriteImage(f.original, active, count => observed.push(count));
   assert.deepEqual(observed, [9, 'release']);
   assert.equal(result, 9);
+});
+
+test('cancel and repaste keep only the newest photo until native processing releases its pixels', async () => {
+  for (const phase of ['decoding', 'rotating', 'packing']) {
+    const gate = Promise.withResolvers();
+    const f = fixture('image/heif', 6000, 5000);
+    f.exif = 'Right-top';
+    f[phase] = () => gate.promise;
+    const reads = [], offers = [];
+    const images = new DesktopClipboardImage({
+      active, invalidateText() {}, publish() {}, notice(code) { assert.fail(code); },
+    });
+    images.connected({ cancel() {}, offer() { offers.push(true); return 1; } });
+    for (let i = 1; i <= 3; i++) {
+      images.cancel();
+      images.paste(i, current => {
+        reads.push([i, f.releases.filter(r => r === 'pixels').length]);
+        return f.read({ address: uri }, current);
+      }, images.target, images.revision, () => {});
+      await setImmediate();
+    }
+    const started = reads.slice();
+    gate.resolve();
+    await setImmediate();
+    images.reset();
+    assert.deepEqual(started, [[1, 0]], phase);
+    assert.deepEqual(reads, [[1, 0], [3, 1]], phase);
+    assert.equal(offers.length, 1);
+    assert.equal(f.releases.filter(r => r === 'pixels').length, 2);
+  }
 });

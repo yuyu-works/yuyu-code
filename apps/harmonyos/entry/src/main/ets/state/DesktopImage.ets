@@ -78,6 +78,7 @@ async function encode(pixels: image.PixelMap, mime: string, active: Active): Pro
 }
 
 async function fromPixels(pixels: image.PixelMap, active: Active): Promise<ImageRead> {
+  let originalOwned = true;
   try {
     if (!active()) return undefined;
     const info = await pixels.getImageInfo();
@@ -89,12 +90,14 @@ async function fromPixels(pixels: image.PixelMap, active: Active): Promise<Image
     // A PixelMap from the pasteboard may be read-only.
     const scaled = await pixels.createScaledPixelMap(size.width / info.size.width, size.height / info.size.height);
     try {
+      originalOwned = false;
+      await pixels.release();
       return await encode(scaled, JPEG, active);
     } finally {
       await scaled.release();
     }
   } finally {
-    await pixels.release();
+    if (originalOwned) await pixels.release();
   }
 }
 

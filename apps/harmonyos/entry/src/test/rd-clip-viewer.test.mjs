@@ -730,3 +730,34 @@ test('a paste during native cleanup uses the just-written version but not a late
   await f.paste(local(10));
   assert.equal(f.frames(OFFER).length, 1);
 });
+
+test('incoming and outgoing pixels share one slot across viewers even after a write timeout', async t => {
+  clock(t);
+  const a = await desktop(t), b = await desktop(t);
+  const gate = Promise.withResolvers(), second = Promise.withResolvers();
+  const calls = [];
+  a.onWrite = async () => { calls.push('decode'); await gate.promise; calls.push('released'); };
+  await a.write(offer(61), clipFrame(CONTENT, 61, 0, png));
+  await tick(t, 5001);
+  a.viewer.close('paused');
+  for (let i = 1; i <= 2; i++) {
+    b.viewer.cancelImage();
+    await b.paste({ ...local(i), image: async current => {
+      calls.push(i);
+      await second.promise;
+      return local(i).image(current);
+    } });
+  }
+  const before = calls.slice();
+  gate.resolve();
+  await setImmediate();
+  await b.write(offer(62), clipFrame(CONTENT, 62, 0, png));
+  const waiting = b.images.length;
+  second.resolve();
+  await setImmediate();
+  assert.deepEqual(before, ['decode']);
+  assert.deepEqual(calls, ['decode', 'released', 2]);
+  assert.equal(waiting, 0);
+  assert.deepEqual(b.images, [png]);
+  assert.deepEqual(b.messages('clipboard.target'), []);
+});
