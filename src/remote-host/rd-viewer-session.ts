@@ -305,7 +305,7 @@ export class ViewerSession {
   }
 
   private get clipRoute(): Carrier | null {
-    return this.inputReady && !this.waiting && !this.selectingDisplay ? this.hands : null
+    return this.waiting ? null : this.hands
   }
 
   private reportClip(carrier: Carrier, open = carrier.viewer.clip.connected): void {
@@ -315,9 +315,7 @@ export class ViewerSession {
   }
 
   async writeClip(id: string, bytes: Uint8Array): Promise<void> {
-    // A cancellation can still retire the pending write on a paused or demoted route.
-    const cancel = bytes.length === 16 && bytes[1] === 4
-    const route = cancel && !this.waiting ? this.hands : this.clipRoute
+    const route = this.clipRoute
     if (this.over || !route || route.viewer.id !== id) throw new Error('Clipboard route changed')
     await route.viewer.clip.write(id, bytes)
   }
@@ -331,6 +329,7 @@ export class ViewerSession {
     }
     switch (message.type) {
       case 'clipboard.target':
+        if (!this.inputReady || this.selectingDisplay) return
         return this.clipRoute?.viewer.write(message)
       case 'video.ack': {
         if (message.seq <= this.seqFloor || this.seqBase === null) return
@@ -528,9 +527,9 @@ export class ViewerSession {
         attempt.path!.lane,
         {
           clip: (event) => {
-            if (carrier !== this.hands || this.waiting) return
+            if (carrier !== this.clipRoute) return
             if (event.open !== undefined) this.reportClip(carrier, event.open)
-            else if (carrier === this.clipRoute) this.options.send(event)
+            else this.options.send(event)
           },
           control: (message) => this.fromHost(carrier, message),
           packet: (packet) => this.fromPicture(carrier, packet),
@@ -972,10 +971,10 @@ export class ViewerSession {
     if (moved) {
       this.hands = to
       this.reportDisplay()
-      this.reportClip(to)
     }
     const waited = this.waiting
     this.waiting = null
+    if (moved) this.reportClip(to)
     for (const { message, target } of waited) this.writeControl(message, target)
     return moved
   }

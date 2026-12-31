@@ -1134,6 +1134,7 @@ describe('moving a picture from a relay to a better way', () => {
   async function movingImages(clicks = 1) {
     const received: Uint8Array[] = []
     const pasted: string[] = []
+    const panel = { active: true, say: vi.fn() }
     const png = Uint8Array.from(
       Buffer.from(
         'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
@@ -1154,6 +1155,7 @@ describe('moving a picture from a relay to a better way', () => {
     t.host.images = true
     t.host.sound = true
     const viewer = new ViewerClipboard({
+      active: () => panel.active,
       own: {
         read: async () => ({ kind: 'none' }),
         write: async () => {},
@@ -1165,7 +1167,7 @@ describe('moving a picture from a relay to a better way', () => {
       aim: (id) => t.session.control({ type: 'clipboard.target', id }),
       send() {},
       type() {},
-      say() {},
+      say: panel.say,
     })
     onTestFinished(() => t.session.close())
     await until(() => !!t.viewers()[1]?.video)
@@ -1203,7 +1205,7 @@ describe('moving a picture from a relay to a better way', () => {
     const paste = () => viewer.pasteImage(new Blob([png]))
     const notices = () =>
       t.of('clip').flatMap(({ message: m }) => (m.open === undefined ? [] : [[m.viewerId, m.open]]))
-    return { ...t, old, next, relay, direct, paste, notices, received, pasted, png }
+    return { ...t, old, next, relay, direct, paste, notices, received, pasted, png, viewer, panel }
   }
 
   it.each(['click', 'continuous clicks', 'rollback'])(
@@ -1291,7 +1293,7 @@ describe('moving a picture from a relay to a better way', () => {
   })
 
   it.each(['view', 'pause', 'select', 'replacement'])(
-    'blocks images when the input route loses its target (%s)',
+    'withholds the paste marker when the input route loses its target (%s)',
     async (change) => {
       const t = await movingImages()
       if (change === 'view') t.session.control({ type: 'session.setMode', mode: 'view' })
@@ -1306,14 +1308,150 @@ describe('moving a picture from a relay to a better way', () => {
         await passed(RTT)
       }
       t.session.control({ type: 'clipboard.target', id: 42 })
-      await expect(t.session.writeClip(t.old.id, clipFrame(2, 42))).rejects.toThrow()
-      t.relay.offer(t.png)
       await passed(RTT)
       expect(t.old.read.some((m) => m.type === 'clipboard.target')).toBe(false)
-      expect(t.of('clip').some(({ message }) => message.data)).toBe(false)
-      expect(t.received).toEqual([])
     },
   )
+
+  type Images = Awaited<ReturnType<typeof movingImages>>
+
+  async function steadyImages() {
+    const t = await movingImages()
+    t.line('p2p')!.drop()
+    await passed(RTT)
+    return t
+  }
+
+  async function splitContent(t: Images) {
+    const stream = t.old.clip!
+    const send = stream.send.bind(stream)
+    let tail: Uint8Array | undefined
+    stream.send = (bytes) => {
+      if (bytes[1] !== 3) return send(bytes)
+      stream.send = send
+      const half = bytes.length / 2
+      tail = bytes.subarray(half)
+      send(bytes.subarray(0, half), 0)
+    }
+    t.relay.offer(t.png)
+    await until(() => !!tail)
+    await passed(1)
+    expect(t.of('clip').at(-1)?.message.data).toEqual(
+      clipFrame(3, 1, 0, t.png).slice(0, tail!.length),
+    )
+    return () => send(tail!, 0)
+  }
+
+  function interrupt(t: Images, change: string) {
+    t.panel.active = false
+    const { session, host, old } = t
+    const displays = [...host.displays, { ...host.displays[0]!, index: 1, id: 2, primary: false }]
+    if (change === 'pause') session.control({ type: 'video.pause', paused: true })
+    if (change === 'view') {
+      session.control({ type: 'session.setMode', mode: 'view' })
+      host.taken('other')
+    }
+    if (change === 'select') session.control({ type: 'session.selectDisplay', displayIndex: 1 })
+    return async () => {
+      if (change === 'pause') session.control({ type: 'video.pause', paused: false })
+      if (change === 'view') session.control({ type: 'session.takeOver' })
+      if (change === 'select') {
+        host.say(old, { type: 'displays.changed', activeDisplayIndex: 1, displays })
+        await passed(RTT)
+        session.control({ type: 'session.selectDisplay', displayIndex: 0 })
+        host.say(old, { type: 'displays.changed', activeDisplayIndex: 0, displays })
+      }
+      await passed(RTT)
+      t.panel.active = true
+    }
+  }
+
+  async function checkBothWays(t: Images, peer: ClipTransfer, id: string) {
+    expect(t.viewer.connected).toBe(true)
+    expect(t.received).toEqual([])
+    peer.offer(t.png)
+    await passed(2 * RTT)
+    expect(t.received).toEqual([t.png])
+    await t.paste()
+    await passed(3 * RTT)
+    expect(t.pasted).toEqual([id])
+    expect(t.host.viewers.get(id)!.read).toContainEqual({ type: 'clipboard.target', id: 1 })
+  }
+
+  it.each(['pause', 'view', 'select'])(
+    'keeps the decoder aligned across %s halfway through image content',
+    async (change) => {
+      const t = await steadyImages()
+      const finish = await splitContent(t)
+      const write = vi.spyOn(t.old.clip!, 'write')
+      const resume = interrupt(t, change)
+      finish()
+      await passed(RTT)
+      expect(write.mock.calls.map(([bytes]) => bytes)).toEqual([clipFrame(4, 1)])
+      await resume()
+      await checkBothWays(t, t.relay, t.old.id)
+      expect(t.notices()).toEqual([[t.old.id, true]])
+    },
+  )
+
+  it.each(['pause', 'view', 'select'])(
+    'delivers a WANT already on its way from the window during %s',
+    async (change) => {
+      const t = await steadyImages()
+      const write = t.session.writeClip.bind(t.session)
+      const gate = Promise.withResolvers<void>()
+      const pending = vi.spyOn(t.session, 'writeClip').mockImplementationOnce(async (id, bytes) => {
+        await gate.promise
+        return write(id, bytes)
+      })
+      const sent = vi.spyOn(t.old.clip!, 'write')
+      t.relay.offer(t.png)
+      await until(() => pending.mock.calls.length > 0)
+      expect(pending.mock.calls[0]).toEqual([t.old.id, clipFrame(2, 1)])
+      const resume = interrupt(t, change)
+      gate.resolve()
+      await passed(2 * RTT)
+      expect(sent.mock.calls[0]?.[0]).toEqual(clipFrame(2, 1))
+      expect(t.viewer.connected).toBe(true)
+      await resume()
+      await checkBothWays(t, t.relay, t.old.id)
+      expect(t.notices()).toEqual([[t.old.id, true]])
+    },
+  )
+
+  it('clears visible image progress on a receipt during display selection', async () => {
+    const t = await steadyImages()
+    const send = t.old.control.send.bind(t.old.control)
+    t.old.control.send = (bytes) => send(bytes, 550)
+    await t.paste()
+    await passed(550)
+    expect(t.panel.say).toHaveBeenLastCalledWith({
+      kind: 'progress',
+      percent: 100,
+      cancel: expect.any(Function),
+    })
+    t.session.control({ type: 'session.selectDisplay', displayIndex: 1 })
+    await passed(250)
+    expect(t.panel.say).toHaveBeenLastCalledWith(null)
+    expect(t.pasted).toEqual([t.old.id])
+  })
+
+  it('discards the half frame on the old line only when control starts queuing', async () => {
+    const t = await movingImages()
+    const finish = await splitContent(t)
+    await until(() => t.notices().length === 2)
+    const before = t.of('clip').length
+    finish()
+    await passed(1)
+    expect(t.of('clip')).toHaveLength(before)
+    await until(() => t.notices().length === 3)
+    await checkBothWays(t, t.direct, t.next.id)
+    expect(t.notices()).toEqual([
+      [t.old.id, true],
+      [t.old.id, false],
+      [t.next.id, true],
+    ])
+  })
 
   it('waits until it answers steadily, and never leaves a gap in the picture', async () => {
     const t = await relayed(6_000)

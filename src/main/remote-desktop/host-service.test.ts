@@ -8797,6 +8797,25 @@ describe('input and cursor copies across the desktop bridge', () => {
     await s.client.pasteImage(new Blob([sample()]))
     await vi.waitFor(() => expect(pasteKeys(s)).toHaveLength(1))
   })
+  it('stores a paste offer without a new marker even if the last target is unchanged', async () => {
+    const s = await setup()
+    await vi.waitFor(() => expect(s.client.connected).toBe(true))
+    const paste = () => s.client.pasteImage(new Blob([sample()]))
+    await paste()
+    await vi.waitFor(() =>
+      expect(s.shown).toContainEqual({ type: 'clipboard.image', status: 'pasted', id: 1 }),
+    )
+    const write = s.viewer.write.bind(s.viewer)
+    s.viewer.write = (message) => {
+      if (message.type !== 'clipboard.target') write(message)
+    }
+    await paste()
+    await vi.waitFor(() =>
+      expect(s.shown).toContainEqual({ type: 'clipboard.image', status: 'stored', id: 2 }),
+    )
+    expect(s.images).toHaveLength(2)
+    expect(pasteKeys(s)).toHaveLength(1)
+  })
   it('stores without pasting when the last display disappears before the offer', async () => {
     const s = await setup()
     const hold = await holdChunk(s, 1)
