@@ -34,7 +34,7 @@ import {
   type TaskStepDraftMap,
   type TaskStepDraftVersionMap,
 } from '@shared/task-workbench'
-import type { TaskSummary, TaskView } from '@shared/workflow'
+import type { TaskSummary, TaskView, TaskWorktreeRemoved } from '@shared/workflow'
 import type { StepAttachmentDraft as SharedStepAttachmentDraft } from '@shared/workflow-step-attachments'
 import {
   buildWorkflowStepRows,
@@ -272,6 +272,37 @@ function arrivedSince(
   return current !== pending.before[taskId] ? current : undefined
 }
 
+function receiveResponse(pending: PendingRequest, view: TaskView): TaskView {
+  if (pending.closed || pending.removed.has(view.id)) return view
+  const state = useTasksStore.getState()
+  const arrived = arrivedSince(state, pending, view.id)
+  // Archiving can keep updatedAt, so the view that arrived during a tie wins.
+  if (arrived && arrived.updatedAt >= view.updatedAt) return arrived
+  state.receive(view, pending.hostId)
+  return view
+}
+
+/** Keep the removal receipt even if a newer event invalidated its task snapshot. */
+export async function requestWorktreeRemoval(
+  hostId: string | null,
+  send: () => Promise<TaskWorktreeRemoved>,
+): Promise<TaskWorktreeRemoved> {
+  const pending = trackRequest(hostId)
+  try {
+    const result = await send()
+    if (
+      result.taskRemoved ||
+      pending.removed.has(result.task.id) ||
+      pending.closed ||
+      taskHost(result.task.id) !== hostId
+    )
+      return { ...result, taskRemoved: true }
+    return { ...result, task: receiveResponse(pending, result.task) }
+  } finally {
+    pendingRequests.delete(pending)
+  }
+}
+
 // Ordinary empty drafts are pruned by the shared helpers. A retry the user
 // explicitly emptied must stay empty until the need is submitted or dismissed.
 function editedNeedDrafts(
@@ -405,13 +436,7 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
     const pending = trackRequest(hostId)
     try {
       const view = await send()
-      if (pending.closed || pending.removed.has(view.id)) return view
-      const arrived = arrivedSince(get(), pending, view.id)
-      // Some host changes, such as archiving, keep updatedAt, so on a tie the view that arrived
-      // while this request was pending wins.
-      if (arrived && arrived.updatedAt >= view.updatedAt) return arrived
-      get().receive(view, hostId)
-      return view
+      return receiveResponse(pending, view)
     } catch (error) {
       throw tooOldForTask(error)
     } finally {

@@ -1,8 +1,10 @@
 import { act, cleanup, fireEvent, render, renderHook } from '@testing-library/react'
 import { createElement, type PropsWithChildren } from 'react'
 import { afterEach, describe, expect, it } from 'vitest'
+import { memorySyncFingerprint } from '@shared/config-sync-bridge'
 import type { MemoryEntry, MemoryScope } from '@shared/memory'
 import { useAllProjectMemories, useMemoryQuery } from '@renderer/features/settings/memory-data'
+import { MemoryEntryPage } from '@renderer/features/settings/memory-page'
 import { useMemorySection } from '@renderer/features/settings/memory-section'
 import type { HostRequest } from '@renderer/lib/host'
 import { HostScopeContext, useHostScope } from '@renderer/stores/host-scope'
@@ -35,6 +37,89 @@ function mount<T>(answer: (method: string, params: never) => unknown, hook: () =
 
 afterEach(() => {
   cleanup()
+})
+
+async function openEditor(request: HostRequest) {
+  function Editor() {
+    return (
+      <HostScopeContext value={{ ...useHostScope(), request }}>
+        <MemoryEntryPage item="g/note" />
+      </HostScopeContext>
+    )
+  }
+  const { container } = render(<Editor />)
+  await settle()
+  const edit = [...container.querySelectorAll('button')].find((button) =>
+    /edit|编辑/i.test(button.textContent ?? ''),
+  )
+  fireEvent.click(edit!)
+  return () => container.querySelector<HTMLTextAreaElement>('textarea.k-mem__source')
+}
+
+it('bases a second save on the first host reply while typing through that save', async () => {
+  const first = { ...entry('note'), body: 'Before' }
+  let finish!: (value: MemoryEntry) => void
+  const pending = new Promise<MemoryEntry>((resolve) => {
+    finish = resolve
+  })
+  const writes: unknown[] = []
+  const request = (async (method: string, params: unknown) => {
+    if (method === 'memory.get') return first
+    if (method === 'memory.save') {
+      writes.push(params)
+      if (writes.length === 1) return pending
+      throw new Error('offline')
+    }
+    return { enabled: true, global: [first], projects: [], importable: 0 }
+  }) as HostRequest
+  const body = await openEditor(request)
+  fireEvent.change(body()!, { target: { value: 'First  ' } })
+  fireEvent.keyDown(body()!, { key: 's', ctrlKey: true })
+  fireEvent.keyDown(body()!, { key: 's', ctrlKey: true })
+  fireEvent.change(body()!, { target: { value: 'Second' } })
+  expect(writes).toHaveLength(1)
+  const saved = { ...first, body: 'First' }
+  await act(async () => finish(saved))
+  expect(body()?.value).toBe('Second')
+  fireEvent.keyDown(body()!, { key: 's', ctrlKey: true })
+  await settle()
+  expect(writes).toHaveLength(2)
+  expect(writes[1]).toMatchObject({
+    expectedFingerprint: memorySyncFingerprint(saved),
+    draft: { body: 'Second' },
+  })
+})
+
+it('keeps the settings editor and its original baseline across a refresh and a deletion', async () => {
+  const first = { ...entry('note'), body: 'Before' }
+  let remote: MemoryEntry | null = first
+  const writes: unknown[] = []
+  const request = (async (method: string, params: unknown) => {
+    if (method === 'memory.get') return remote
+    if (method === 'memory.save') {
+      writes.push(params)
+      throw new Error('offline')
+    }
+    return { enabled: true, global: remote ? [remote] : [], projects: [], importable: 0 }
+  }) as HostRequest
+  const body = await openEditor(request)
+  fireEvent.change(body()!, { target: { value: 'Local' } })
+  fireEvent.keyDown(body()!, { key: 's', ctrlKey: true })
+  await settle()
+  expect(writes[0]).toMatchObject({
+    id: first.id,
+    expectedFingerprint: memorySyncFingerprint(first),
+    draft: { body: 'Local' },
+  })
+  for (const update of [{ ...first, description: 'Remote' }, null]) {
+    remote = update
+    act(() => memoryChanged(null))
+    await settle()
+    expect(body()?.value).toBe('Local')
+    fireEvent.keyDown(body()!, { key: 's', ctrlKey: true })
+    await settle()
+    expect(writes).toHaveLength(1)
+  }
 })
 
 describe('failed memory reads', () => {

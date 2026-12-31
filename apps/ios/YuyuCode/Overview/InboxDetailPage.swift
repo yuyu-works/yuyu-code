@@ -285,7 +285,7 @@ struct InboxDetailPage: View {
             isHandOffOpen: item.kind == .handOff && item.status == .open && item.renderKind != .approval,
             showDoneCheck: item.kind == .handOff && item.status == .done && replies.isEmpty,
             showApprovalRow: item.renderKind == .approval && item.status == .open,
-            hasSelectedOption: activeOption != nil && item.renderKind != .approval,
+            hasSelectedOption: activeOption != nil,
             connected: host?.state.isConnected == true,
             busy: sending,
             draft: Binding(
@@ -1005,7 +1005,8 @@ struct InboxDetailPage: View {
   private func submitApproval(
     host: HostModel?, generation: Int?, thread: InboxSenderThread, draft: InboxReplyDraft, action: AgentInboxApprovalAction
   ) {
-    let submission = AgentInboxApprovalSubmission.resolve(action: action, note: draft.reply)
+    let submission = AgentInboxApprovalSubmission.resolve(
+      action: action, note: draft.reply, selectedOption: draft.activeOption(for: thread.latest))
     let label: String? =
       switch submission.label {
       case .approved: String(localized: "Approved")

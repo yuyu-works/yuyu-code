@@ -29,6 +29,7 @@ export class HostedTeams {
 
   constructor(private readonly options: HostedOptions) {
     this.gate = new HostedTeamGate({
+      retry: () => void this.focus(),
       request: async () => {
         const token = options.token()
         if (!token) throw new Error('No cached access token')
@@ -73,9 +74,10 @@ export class HostedTeams {
     }
     if (!id || (!checked && !this.options.token())) return Promise.resolve()
     const pending = this.gate.account(id)
-    if (this.waitingForToken) {
+    // The renderer checks the account on network recovery, even without a focus event.
+    if (checked || this.waitingForToken) {
       this.waitingForToken = false
-      return this.gate.focus()
+      return this.focus()
     }
     return pending
   }
