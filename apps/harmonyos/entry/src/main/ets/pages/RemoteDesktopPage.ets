@@ -501,8 +501,12 @@ struct DesktopStage {
   }
 
   private shortcutAccess(): boolean {
+    return this.info.hasPicture && this.shortcutSession();
+  }
+
+  private shortcutSession(): boolean {
     return this.visible && this.foreground && !this.security.locked && this.info.phase === 'live' &&
-      this.info.control && this.info.hasPicture && !this.info.askingHost && !this.info.approval &&
+      this.info.control && !this.info.askingHost && !this.info.approval &&
       !this.info.screenLocked && this.choices.allowed?.() !== false;
   }
 
@@ -519,7 +523,12 @@ struct DesktopStage {
     if (this.shortcutSettings && (!this.shortcutSettings.sameConnection() || !this.store.hostOnline(this.hostId))) {
       this.stopShortcuts();
     }
+    if (this.info.phase === 'stopped' && this.info.issue !== 'paused') { this.stopShortcuts(); return; }
     if (!this.foreground || this.inactive) return;
+    if (this.info.waitingForSurface && this.shortcutSession()) {
+      this.shortcutSettings?.suspend();
+      return;
+    }
     // Returning from Home recreates the video surface, even when the settings connection survived.
     if (this.shortcutSettings?.suspended && (this.info.phase === 'checking' || this.info.phase === 'opening' ||
       (this.info.phase === 'stopped' && this.info.issue === 'paused'))) return;
@@ -1376,26 +1385,31 @@ struct DesktopStage {
       .width(this.shortcutPlan.shortcuts!.width).height(this.shortcutPlan.shortcuts!.height);
   }
 
+  private editorActive(step: number): boolean {
+    return this.shortcutStep === step && !this.inactive && !this.switchPrompt && this.shortcutAccess();
+  }
+
   @Builder
   private ShortcutEditor(step: number) {
     Stack({ alignContent: Alignment.Bottom }) {
       Column().height('100%').width('100%').backgroundColor('#66000000')
-        .onClick((): void => this.closeShortcuts());
+        .onClick((): void => { if (this.editorActive(step)) this.closeShortcuts(); });
       DesktopShortcutSheet({
         os: this.shortcutOS, language: this.language, items: this.shortcutItems, palette: this.dark,
         bottom: this.bottom, height: this.areaHeight - this.top, status: this.shortcutStatus,
         onRetry: (): void => {
-          if (this.shortcutStep === step && this.shortcutStatus === 'failed') this.shortcutSettings?.start();
+          if (this.editorActive(step) && this.shortcutStatus === 'failed') this.shortcutSettings?.start();
         },
         onEdit: (items: RemoteDesktopShortcut[]): void => {
-          if (this.shortcutStep === step && this.shortcutStatus === 'ready' && this.shortcutAccess() && !this.inactive) {
+          if (this.editorActive(step) && this.shortcutStatus === 'ready') {
             this.shortcutSettings?.update(items);
           }
         },
         onTry: (item: RemoteDesktopShortcut): void => this.pressShortcut(item, step),
-        onClose: (): void => { if (this.shortcutStep === step) this.closeShortcuts(); },
+        onClose: (): void => { if (this.editorActive(step)) this.closeShortcuts(); },
       }).width(Math.min(480, this.areaWidth - 2 * this.side));
-    }.width('100%').height(this.areaHeight);
+    }.width('100%').height(this.areaHeight)
+    .visibility(this.editorActive(step) ? Visibility.Visible : Visibility.Hidden).enabled(this.editorActive(step));
   }
 
   @Builder
@@ -1488,17 +1502,18 @@ struct DesktopStage {
           if (this.latencyWords()) {
             this.Latency();
           }
-          if (this.shortcutStep && !this.inactive && this.shortcutAccess()) {
-            ForEach([this.shortcutStep], (step: number) => {
-              this.ShortcutEditor(step);
-            }, (step: number): string => step.toString());
-          }
           if (this.voiceStep && !this.waitingForSilence && !this.security.locked && this.foreground) {
             ForEach([this.voiceStep], (step: number) => {
               this.VoiceCard(step);
             }, (step: number): string => step.toString());
           }
         }
+      }
+      // Keep the sheet and its draft mounted for the lifetime of this edit step.
+      if (this.shortcutStep) {
+        ForEach([this.shortcutStep], (step: number) => {
+          this.ShortcutEditor(step);
+        }, (step: number): string => step.toString());
       }
     }
     .onAreaChange((_old: Area, next: Area): void => {

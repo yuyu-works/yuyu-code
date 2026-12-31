@@ -38,6 +38,8 @@ function desktop(kept = {}, firstFrame = true, system = {}) {
         this.update = changed;
       }
       sameConnection() { return true; }
+      suspend() { this.suspended = true; }
+      resume() { this.suspended = false; this.start(); }
       start() { this.update(kit.shortcutsFor(undefined, this.os)); }
       close() {}
     },
@@ -61,7 +63,7 @@ function desktop(kept = {}, firstFrame = true, system = {}) {
     },
     $stickyRevision: 0, RemoteDesktopKeyRow: draws('keys'),
     RemoteDesktopCanvas: draws('canvas'), RemoteDesktopControls: draws('controls'), RemoteDesktopPanel: draws('panel'),
-    DesktopShortcutStrip: draws('strip'), DesktopShortcutSheet: draws('editor'),
+    DesktopShortcutStrip: draws('strip'), DesktopShortcutSheet: system.DesktopShortcutSheet ?? draws('editor'),
   });
   const store = { hostOnline: () => true, onHostConnectionChange: () => () => {}, hostById: () => ({ platform: 'darwin' }), hostPlugins: () => [], desktopConnection: () => ({
     observe(listener) { notify = listener; return () => { notify = undefined; }; },
@@ -1757,4 +1759,50 @@ test('a window that receives its first picture while inactive starts the strip o
   f.stage.inactive = false;
   f.stage.checkVisibility();
   assert.ok(f.stage.displayedPlan().shortcuts);
+});
+
+test('the same editor keeps a named chord through focus and surface changes and discards it on close', () => {
+  const { DesktopShortcutSheet } = load('components/DesktopShortcutSheet.ets', {
+    ...kit, ...load('yuyu/DesktopShortcutStrings.ets', kit), LengthMetrics: { vp: value => value },
+    newShortcutId: () => 'u-12345678',
+  });
+  const f = desktop({}, true, { DesktopShortcutSheet });
+  const stage = f.stage;
+  stage.getUIContext = () => ({ getFocusController: () => ({ requestFocus() {} }) });
+  stage.language = 'zh-CN';
+  const press = label => controls(stage).find(c => c.label === label).press();
+  const tried = [];
+  stage.viewer.shortcut = events => tried.push(events);
+  f.live({ hasPicture: true });
+  f.see().strip.onEdit();
+  const step = stage.shortcutStep;
+  press('自己拼一个');
+  press('⌘ Command');
+  press('⇧ Shift');
+  const [key, name] = all(stage, 'TextInput');
+  key.onWillInsert[0]({ insertValue: 'k' });
+  name.onChange[0]('提交代码');
+  const tryDraft = controls(stage).find(c => c.label === '在电脑上试一下').press;
+  stage.inactive = true;
+  f.see();
+  assert.equal(all(stage, 'TextInput').length, 2, 'the hidden maker must stay mounted');
+  assert.ok(all(stage, 'Stack').some(s => s.visibility?.[0] === 'Visibility.Hidden' && s.enabled?.[0] === false));
+  assert.ok(!controls(stage).some(c => c.label === '加上'));
+  tryDraft();
+  f.live({ hasPicture: false, waitingForSurface: true });
+  stage.inactive = false;
+  f.see();
+  assert.equal(stage.shortcutStep, step);
+  assert.ok(!controls(stage).some(c => c.label === '加上'));
+  tryDraft();
+  assert.deepEqual(tried, []);
+  f.live({ hasPicture: true });
+  press('在电脑上试一下');
+  assert.deepEqual(tried, [kit.shortcutEvents({ code: 'KeyK', modifiers: ['shift', 'meta'] })]);
+  press('加上');
+  assert.equal(stage.shortcutItems.at(-1).name, '提交代码');
+  press('自己拼一个');
+  stage.closeShortcuts();
+  f.see().strip.onEdit();
+  assert.equal(all(stage, 'TextInput').length, 0);
 });

@@ -1141,3 +1141,50 @@ test('the strip and Try both wait for the current surface after a missing displa
   await setImmediate();
   assert.equal(keys().length, 8);
 });
+
+for (const focusFirst of [true, false]) {
+  for (const result of ['success', 'write failed', 'both failed']) {
+    test('surface replacement keeps the edit result: ' + result + ', focus first=' + focusFirst, async t => {
+      const f = await desktop(t, { system: soundSystem(), platform: 'win32' });
+      const stage = f.stage;
+      stage.language = 'zh-CN';
+      stage.editShortcuts();
+      await setImmediate();
+      const step = stage.shortcutStep;
+      assert.ok(step);
+      const reply = Promise.withResolvers();
+      const calls = [];
+      stage.store.requestHost = async (id, method) => {
+        calls.push(method);
+        if (method === 'settings.update') {
+          await reply.promise;
+          if (result !== 'success') throw new Error('write failed');
+        }
+        if (result === 'both failed') throw new Error('read failed');
+        return { remoteDesktop: { shortcuts: { windows: [{ id: result === 'success' ? 'save' : 'copy' }] } } };
+      };
+      stage.shortcutSettings.update([{ id: 'save' }]);
+      stage.inactive = true;
+      stage.checkVisibility();
+      stage.video.onSurfaceLost();
+      reply.resolve();
+      await setImmediate();
+      assert.deepEqual(calls, ['settings.update']);
+      if (!focusFirst) await f.draw();
+      stage.inactive = false;
+      stage.checkVisibility();
+      if (focusFirst) {
+        assert.equal(stage.shortcutStep, step);
+        stage.pressShortcut({ id: 'copy' }, step);
+        assert.equal(f.controls.filter(m => m.type === 'input').length, 0);
+        await f.draw();
+      }
+      await setImmediate();
+      assert.equal(stage.shortcutStep, step);
+      assert.deepEqual(calls, ['settings.update', 'settings.get']);
+      assert.deepEqual(f.notices, result === 'write failed' ? ['没存上，再试一次'] : []);
+      assert.equal(stage.shortcutStatus, result === 'both failed' ? 'failed' : 'ready');
+      if (result !== 'both failed') assert.deepEqual(stage.shortcutItems, [{ id: result === 'success' ? 'save' : 'copy' }]);
+    });
+  }
+}
