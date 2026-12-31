@@ -697,7 +697,11 @@ describe('QuitFlow pre-shutdown window flush', () => {
       quit.request(action === 'update' ? 'update' : 'restart')
       await flushMicrotasks()
       if (action === 'during restart') quit.systemShutdown()
-      quit.flushedBeforeQuit(mockState.sendEvent.mock.lastCall![2] as number, win.webContents as never, false)
+      quit.flushedBeforeQuit(
+        mockState.sendEvent.mock.lastCall![2] as number,
+        win.webContents as never,
+        false,
+      )
       await flushMicrotasks()
       expect(shutDown).toHaveBeenCalledOnce()
       expect(action === 'update' ? installUpdate : mockState.quit).toHaveBeenCalledOnce()
@@ -939,7 +943,10 @@ describe('QuitFlow pre-shutdown window flush', () => {
       quit.request('quit')
       await flushMicrotasks()
       for (const window of mockState.windows) {
-        quit.flushStarted(mockState.sendEvent.mock.lastCall![2] as number, window.webContents as never)
+        quit.flushStarted(
+          mockState.sendEvent.mock.lastCall![2] as number,
+          window.webContents as never,
+        )
       }
       await vi.advanceTimersByTimeAsync(FLUSH_BEFORE_QUIT_TIMEOUT_MS)
       expect(shutDown).toHaveBeenCalledTimes(i)

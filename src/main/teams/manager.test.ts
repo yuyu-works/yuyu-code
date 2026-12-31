@@ -2239,7 +2239,11 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       expect(retry.data).toEqual({ projectId })
       expect(projectId).not.toBe(existing.data.projectId)
       expect(owner.snapshot().byTeamId[teamId]!.projects).toContainEqual(
-        expect.objectContaining({ projectId, description: 'Later edits', hasProjectRecovery: true }),
+        expect.objectContaining({
+          projectId,
+          description: 'Later edits',
+          hasProjectRecovery: true,
+        }),
       )
       expect(await owner.createProject(input)).toMatchObject({
         ok: false,

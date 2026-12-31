@@ -168,7 +168,13 @@ import {
   whyLeft,
   type TeamFailure,
 } from './failures'
-import { prepareCreation, projectAttempt, storedCommit, TeamCreation, type Creation } from './creation'
+import {
+  prepareCreation,
+  projectAttempt,
+  storedCommit,
+  TeamCreation,
+  type Creation,
+} from './creation'
 import { BackfillWatch } from './backfill-watch'
 import { finishHandoffs, noteKeyFailure, type KeyWork } from './finish-handoffs'
 import { KeyChanges } from './key-changes'

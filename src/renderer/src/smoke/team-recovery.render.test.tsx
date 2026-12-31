@@ -107,59 +107,64 @@ it.each([false, true])(
   },
 )
 
-it.each([false, true])('keeps newer project edits and only an unused recovery code (%s)', async (unusedCode) => {
-  await applyLanguage('en')
-  seedStores()
-  const open = vi.spyOn(view, 'openTeamProject').mockImplementation(() => {})
-  const createProject = vi.fn(async () => ({
-    ok: true,
-    data: { projectId: 'first', previous: true, unusedCode },
-  }))
-  const prepareRecoveryCode = async () => ({
-    ok: true,
-    data: { code: 'sample-project', verifyGroups, draftToken: 'current' },
-  })
-  const syncTeam = vi.fn(async () => ({ ok: false, code: 'network' }))
-  Object.defineProperty(window, 'kettu', {
-    configurable: true,
-    value: { ...kettu, teams: { createProject, prepareRecoveryCode, syncTeam } },
-  })
-  const summary = {
-    teamId: 'team',
-    instanceId: 'company',
-    myAccountId: 'owner',
-    myRole: 'owner',
-    myDeviceStatus: 'approved',
-    connection: 'online',
-    lockState: { level: 'none' },
-  }
-  useTeamsStore.setState({
-    loaded: true,
-    snapshot: { byTeamId: { team: { summary, projects: [] } } } as unknown as TeamsSnapshot,
-  })
-  render(
-    <TooltipProvider>
-      <TeamProjectPage teamId="team" projectId={null} />
-    </TooltipProvider>,
-  )
-  fireEvent.change(screen.getByLabelText('Project name'), { target: { value: 'Studio' } })
-  fireEvent.change(screen.getByLabelText('Description (optional)'), { target: { value: 'Edited' } })
-  fireEvent.click(screen.getByText('Generate recovery code'))
-  await settle()
-  for (const { index, expected } of verifyGroups) {
-    fireEvent.change(screen.getByLabelText(`Group ${index}`), { target: { value: expected } })
-  }
-  fireEvent.click(screen.getByText('Create project'))
-  await settle()
-  expect(createProject).toHaveBeenCalledOnce()
-  expect(open).not.toHaveBeenCalled()
-  expect(screen.getByDisplayValue('Edited')).toBeTruthy()
-  expect(!!screen.queryByText('sample-project')).toBe(unusedCode)
-  if (unusedCode) expect(screen.getByLabelText('Group 1')).toHaveProperty('value', 'EX01')
-  fireEvent.click(screen.getByRole('button', { name: 'Open existing project' }))
-  expect(open).toHaveBeenCalledExactlyOnceWith('team', 'first')
-  expect(createProject).toHaveBeenCalledOnce()
-})
+it.each([false, true])(
+  'keeps newer project edits and only an unused recovery code (%s)',
+  async (unusedCode) => {
+    await applyLanguage('en')
+    seedStores()
+    const open = vi.spyOn(view, 'openTeamProject').mockImplementation(() => {})
+    const createProject = vi.fn(async () => ({
+      ok: true,
+      data: { projectId: 'first', previous: true, unusedCode },
+    }))
+    const prepareRecoveryCode = async () => ({
+      ok: true,
+      data: { code: 'sample-project', verifyGroups, draftToken: 'current' },
+    })
+    const syncTeam = vi.fn(async () => ({ ok: false, code: 'network' }))
+    Object.defineProperty(window, 'kettu', {
+      configurable: true,
+      value: { ...kettu, teams: { createProject, prepareRecoveryCode, syncTeam } },
+    })
+    const summary = {
+      teamId: 'team',
+      instanceId: 'company',
+      myAccountId: 'owner',
+      myRole: 'owner',
+      myDeviceStatus: 'approved',
+      connection: 'online',
+      lockState: { level: 'none' },
+    }
+    useTeamsStore.setState({
+      loaded: true,
+      snapshot: { byTeamId: { team: { summary, projects: [] } } } as unknown as TeamsSnapshot,
+    })
+    render(
+      <TooltipProvider>
+        <TeamProjectPage teamId="team" projectId={null} />
+      </TooltipProvider>,
+    )
+    fireEvent.change(screen.getByLabelText('Project name'), { target: { value: 'Studio' } })
+    fireEvent.change(screen.getByLabelText('Description (optional)'), {
+      target: { value: 'Edited' },
+    })
+    fireEvent.click(screen.getByText('Generate recovery code'))
+    await settle()
+    for (const { index, expected } of verifyGroups) {
+      fireEvent.change(screen.getByLabelText(`Group ${index}`), { target: { value: expected } })
+    }
+    fireEvent.click(screen.getByText('Create project'))
+    await settle()
+    expect(createProject).toHaveBeenCalledOnce()
+    expect(open).not.toHaveBeenCalled()
+    expect(screen.getByDisplayValue('Edited')).toBeTruthy()
+    expect(!!screen.queryByText('sample-project')).toBe(unusedCode)
+    if (unusedCode) expect(screen.getByLabelText('Group 1')).toHaveProperty('value', 'EX01')
+    fireEvent.click(screen.getByRole('button', { name: 'Open existing project' }))
+    expect(open).toHaveBeenCalledExactlyOnceWith('team', 'first')
+    expect(createProject).toHaveBeenCalledOnce()
+  },
+)
 
 function companySession(id: string, state = 'signed-in') {
   return { accounts: { company: { state, account: { id } } } } as unknown as InstancesSnapshot

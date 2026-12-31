@@ -84,10 +84,13 @@ function Resources({
   const [source, setSource] = useState<DecryptedResourceVersion | null>()
   const composing = source !== undefined
   const editingResourceId = source?.resourceId
-  const writable = detail?.summary.myDeviceStatus === 'approved' &&
-    !detail.summary.deviceNotAllowed && !detail.summary.removedInfo &&
+  const writable =
+    detail?.summary.myDeviceStatus === 'approved' &&
+    !detail.summary.deviceNotAllowed &&
+    !detail.summary.removedInfo &&
     detail.summary.connection !== 'signed-out'
-  const isTeamManager = writable && (detail.summary.myRole === 'owner' || detail.summary.myRole === 'admin')
+  const isTeamManager =
+    writable && (detail.summary.myRole === 'owner' || detail.summary.myRole === 'admin')
   const selectedProject = selectedProjectId
     ? (detail?.projects.find((p) => p.projectId === selectedProjectId) ?? null)
     : null
@@ -849,7 +852,8 @@ function Resources({
                       </div>
                     </div>
                   )}
-                {canEditOrWithdraw && withdrawing?.scope === res.scope &&
+                {canEditOrWithdraw &&
+                  withdrawing?.scope === res.scope &&
                   withdrawing.resourceId === res.resourceId &&
                   withdrawing.version === res.version &&
                   withdrawForm}

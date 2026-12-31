@@ -328,7 +328,12 @@ export class QuitFlow {
           return true
         }
       }
-      if (reason === 'quit' && !pending && !this.committed && (this.pendingFlush.size || this.flushResolvers.size)) {
+      if (
+        reason === 'quit' &&
+        !pending &&
+        !this.committed &&
+        (this.pendingFlush.size || this.flushResolvers.size)
+      ) {
         this.repeatedQuit = true
         return true
       }
@@ -664,10 +669,15 @@ export class QuitFlow {
         hasAdditions(guards, this.unsavedGuards.get(contentsId), guardKey)
       const current = this.pendingFlush.get(contentsId)
       const complete = status === 'saved' && !current
-      answer = this.phase === 'idle' && !edited &&
+      answer =
+        this.phase === 'idle' &&
+        !edited &&
         (complete || (current === pending && this.warnedFlush.has(pending)))
       if (!answer && this.phase === 'idle' && !this.systemShuttingDown && !queued) {
-        this.warnBeforeClose(contentsId, edited ? 'changed' : status === 'failed' ? 'failed' : 'pending')
+        this.warnBeforeClose(
+          contentsId,
+          edited ? 'changed' : status === 'failed' ? 'failed' : 'pending',
+        )
       }
     }
     if (answer && !window.isDestroyed()) {
@@ -858,17 +868,18 @@ export class QuitFlow {
       const pending = new Map(this.pendingFlush)
       const results = await this.flushPendingWindows()
       // The windows are still visible. The earlier confirmation did not cover new edits.
-      const edited = [...this.unsaved].find(([id, list]) =>
-        hasAdditions(files.get(id), list, fileKey),
-      )?.[0] ?? [...this.unsavedGuards].find(([id, list]) =>
-        hasAdditions(guards.get(id), list, guardKey),
-      )?.[0]
+      const edited =
+        [...this.unsaved].find(([id, list]) => hasAdditions(files.get(id), list, fileKey))?.[0] ??
+        [...this.unsavedGuards].find(([id, list]) =>
+          hasAdditions(guards.get(id), list, guardKey),
+        )?.[0]
       const added = [...this.pendingFlush].find(([id, batch]) => pending.get(id) !== batch)?.[0]
-      const unfinished = [...results].find(([id, status]) =>
-        !this.repeatedQuit &&
-        !this.warnedFlush.has(pending.get(id)!) &&
-        (status === 'failed' || this.pendingFlush.has(id)) &&
-        this.windowFor(id),
+      const unfinished = [...results].find(
+        ([id, status]) =>
+          !this.repeatedQuit &&
+          !this.warnedFlush.has(pending.get(id)!) &&
+          (status === 'failed' || this.pendingFlush.has(id)) &&
+          this.windowFor(id),
       )?.[0]
       const blocked = edited ?? added ?? unfinished
       if (blocked !== undefined && !this.systemShuttingDown) {
@@ -876,7 +887,10 @@ export class QuitFlow {
         this.phase = 'idle'
         for (const batch of this.pendingFlush.values()) this.warnedFlush.add(batch)
         const status = results.get(blocked)
-        this.warnBeforeClose(blocked, status === 'failed' || status === 'pending' ? status : 'changed')
+        this.warnBeforeClose(
+          blocked,
+          status === 'failed' || status === 'pending' ? status : 'changed',
+        )
         return
       }
     }
@@ -1038,12 +1052,14 @@ export class QuitFlow {
     this.flushWarning?.abort()
     const warning = new AbortController()
     this.flushWarning = warning
-    void dialog.showMessageBox(window, {
-      type: 'warning',
-      message: t(`quit.flush.${reason}`),
-      detail: t('quit.flush.review'),
-      signal: warning.signal,
-    }).catch((error: unknown) => log.error('Could not show the pending work warning', error))
+    void dialog
+      .showMessageBox(window, {
+        type: 'warning',
+        message: t(`quit.flush.${reason}`),
+        detail: t('quit.flush.review'),
+        signal: warning.signal,
+      })
+      .catch((error: unknown) => log.error('Could not show the pending work warning', error))
   }
 
   /**
@@ -1386,7 +1402,11 @@ export function describeWork(
 }
 
 type QuitConfirmIpcOn = (
-  channel: 'app:confirm-quit-unhandled' | 'app:confirm-quit-shown' | 'app:flush-before-quit-started' | 'app:flush-before-quit-done',
+  channel:
+    | 'app:confirm-quit-unhandled'
+    | 'app:confirm-quit-shown'
+    | 'app:flush-before-quit-started'
+    | 'app:flush-before-quit-done',
   handler: (event: IpcMainEvent, ...args: unknown[]) => void,
 ) => void
 

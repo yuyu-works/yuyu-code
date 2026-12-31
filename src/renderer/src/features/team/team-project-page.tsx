@@ -12,7 +12,12 @@ import {
   Shield01Icon,
   StackStarIcon,
 } from '@hugeicons/core-free-icons'
-import type { CreateProjectResult, LocalRepoBindingRecord, PreparedRecoveryCode, TeamDetailSnapshot } from '@shared/teams'
+import type {
+  CreateProjectResult,
+  LocalRepoBindingRecord,
+  PreparedRecoveryCode,
+  TeamDetailSnapshot,
+} from '@shared/teams'
 import { canShow } from '@renderer/app/history'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { Switch } from '@renderer/components/ui/switch'
@@ -74,11 +79,20 @@ export interface TeamProjectPageProps {
 
 export default function TeamProjectPage(props: TeamProjectPageProps) {
   const detail = useTeamDetail(props.teamId)
-  const key = JSON.stringify([props.teamId, props.projectId, detail?.summary.instanceId, detail?.summary.myAccountId])
+  const key = JSON.stringify([
+    props.teamId,
+    props.projectId,
+    detail?.summary.instanceId,
+    detail?.summary.myAccountId,
+  ])
   return <Project key={key} {...props} detail={detail} />
 }
 
-function Project({ teamId, projectId, detail }: TeamProjectPageProps & { detail: TeamDetailSnapshot | null }) {
+function Project({
+  teamId,
+  projectId,
+  detail,
+}: TeamProjectPageProps & { detail: TeamDetailSnapshot | null }) {
   const loaded = useTeamsStore((s) => s.loaded)
   const { t } = useTeamWorkspaceText(detail?.summary.company === false)
   const isWebShrinkOnly = useIsWebShrinkOnly() || isWeb
@@ -342,9 +356,18 @@ function Project({ teamId, projectId, detail }: TeamProjectPageProps & { detail:
               <div className="yy-team-banner" data-tone="warn" role="alert">
                 <TeamIcon icon={Alert02Icon} size={16} />
                 <div className="yy-team-banner__content">
-                  {t(existing.unusedCode ? 'teamWorkspace.project.previousOtherCode' : 'teamWorkspace.project.previousCreated')}
+                  {t(
+                    existing.unusedCode
+                      ? 'teamWorkspace.project.previousOtherCode'
+                      : 'teamWorkspace.project.previousCreated',
+                  )}
                 </div>
-                <Button size="sm" variant="secondary" disabled={busy !== null} onClick={() => setExisting(null)}>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={busy !== null}
+                  onClick={() => setExisting(null)}
+                >
                   {t('teamWorkspace.project.createAnother')}
                 </Button>
               </div>
@@ -357,12 +380,12 @@ function Project({ teamId, projectId, detail }: TeamProjectPageProps & { detail:
               {existing
                 ? t('teamWorkspace.project.previousReady')
                 : !projName.trim()
-                ? t('teamWorkspace.project.nextName')
-                : !enableRecovery || (prepared && recoveryAnswersMatch(prepared, answers))
-                  ? t('teamWorkspace.project.nextReady')
-                  : prepared
-                    ? t('teamWorkspace.create.nextVerify')
-                    : t('teamWorkspace.create.nextCode')}
+                  ? t('teamWorkspace.project.nextName')
+                  : !enableRecovery || (prepared && recoveryAnswersMatch(prepared, answers))
+                    ? t('teamWorkspace.project.nextReady')
+                    : prepared
+                      ? t('teamWorkspace.create.nextVerify')
+                      : t('teamWorkspace.create.nextCode')}
             </span>
             <span className="yy-team-dock-actions">
               <Button
@@ -387,7 +410,11 @@ function Project({ teamId, projectId, detail }: TeamProjectPageProps & { detail:
                 {busy === 'create-project' ? (
                   <Spinner className="size-3.5" />
                 ) : (
-                  t(existing ? 'teamWorkspace.project.openPrevious' : 'teamWorkspace.project.createBtn')
+                  t(
+                    existing
+                      ? 'teamWorkspace.project.openPrevious'
+                      : 'teamWorkspace.project.createBtn',
+                  )
                 )}
               </Button>
             </span>
