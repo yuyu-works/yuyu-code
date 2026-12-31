@@ -222,11 +222,12 @@ internal fun UsageTrend(
 ) {
     val colors = usageColors
     val name = metric.label(data.scope)
+    val chineseName = if (metric == UsageMeasure.TOKENS) " $name" else name
     val title = when (data.unit) {
-        TrendUnit.HOUR -> words("Hourly $name", "每小时的 $name")
-        TrendUnit.DAY -> words("Daily $name", "每天的 $name")
-        TrendUnit.WEEK -> words("Weekly $name", "每周的 $name")
-        TrendUnit.MONTH -> words("Monthly $name", "每月的 $name")
+        TrendUnit.HOUR -> words("Hourly $name", "每小时的$chineseName")
+        TrendUnit.DAY -> words("Daily $name", "每天的$chineseName")
+        TrendUnit.WEEK -> words("Weekly $name", "每周的$chineseName")
+        TrendUnit.MONTH -> words("Monthly $name", "每月的$chineseName")
     }
     val cache = metric == UsageMeasure.CACHE
     val values = remember(data, metric, currency) { data.buckets.map { it.parts.measure(metric, data.scope, currency) } }

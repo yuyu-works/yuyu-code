@@ -10,8 +10,17 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.CountForms
@@ -20,6 +29,51 @@ import com.anzhiyu.yuyucode.android.theme.*
 import com.anzhiyu.yuyucode.android.ui.common.*
 import com.anzhiyu.yuyucode.kit.model.*
 import kotlinx.coroutines.launch
+
+@Composable
+internal fun UsagePill(
+    label: String, modifier: Modifier = Modifier, enabled: Boolean = true, loading: Boolean = false, click: () -> Unit,
+) {
+    Row(modifier.clip(RoundedCornerShape(17.dp)).background(usageColors.track)
+        .clickable(enabled = enabled, role = androidx.compose.ui.semantics.Role.Button, onClick = click)
+        .heightIn(min = 34.dp).padding(horizontal = 13.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+        if (loading) DotMatrix(size = 14.dp, color = Palette.colors.ink3, animated = true)
+        Text(label, fontSize = 13.5.sp, lineHeight = 17.sp, fontWeight = FontWeight.SemiBold,
+            color = if (enabled) Palette.colors.ink else Palette.colors.ink3)
+    }
+}
+
+@Composable
+private fun CountHeading(title: String, count: Int, modifier: Modifier = Modifier) {
+    Text(buildAnnotatedString {
+        append(title)
+        withStyle(SpanStyle(color = Palette.colors.ink3, fontWeight = FontWeight.Normal)) { append("  $count") }
+    }, modifier, color = Palette.colors.ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+}
+
+@Composable
+private fun AttentionAction(app: AppModel, row: AccountRow, state: QuotaListState, navigate: (AppRoute) -> Unit) {
+    val card = row.card
+    val ref = card.hosts.firstOrNull { it.loginRequired } ?: card.hosts.firstOrNull()
+    val url = card.billingUrl
+    val context = LocalContext.current
+    when {
+        row.account.attention == "login" && ref != null -> UsagePill(words("Sign in again", "重新登录")) {
+            state.searching = false
+            navigate(AppRoute.AgentDetail(ref.hostId, ref.agentId))
+        }
+        row.failed && !row.unavailable -> {
+            val actions = rememberSubscriptionActions(app)
+            UsagePill(words("Retry", "重试"), enabled = !actions.press.waits && card.hosts.any { it.isOnline },
+                loading = actions.press.shows) {
+                if (actions.error == null) actions.run(card) else actions.retry(card)
+            }
+        }
+        url != null -> UsagePill(words("Website", "打开官网")) { openExternalUrl(context, url) }
+        else -> UsagePill(words("Details", "查看详情")) { state.searching = false; state.open(row) }
+    }
+}
 
 @Composable
 private fun DirectoryEntry(
@@ -33,23 +87,35 @@ private fun DirectoryEntry(
         if (last) 21.dp else 0.dp, if (last) 21.dp else 0.dp)
     Column(modifier.fillMaxWidth().padding(horizontal = 16.dp).clip(sheet).background(usageColors.card)
         .clickable { state.searching = false; state.open(row) }.padding(horizontal = 16.dp)) {
-        UsageRow(Modifier.fillMaxWidth().padding(vertical = 12.dp),
+        val attention = a.kind == "need" || row.failed
+        UsageRow(Modifier.fillMaxWidth().heightIn(min = 66.dp).padding(vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Column(Modifier.weight(1f)) {
-                AccountName(row, Modifier.fillMaxWidth())
-                val note = listOfNotNull(card.planTier, row.date.takeUnless { row.unavailable }, card.listAccountLabel)
-                    .distinct().joinToString(" · ")
-                if (note.isNotBlank()) UsageCaption(note, Modifier.padding(start = 24.dp), 12,
-                    if (a.attention == "soon") usageColors.warn else Palette.colors.ink3)
+            AccountName(row, Modifier.weight(1f), 16, 26.dp) {
+                if (attention) {
+                    val status = if (a.attention == "soon" && !row.failed) {
+                        val days = a.days ?: 0
+                        if (days == 0) words("Ends today", "今天到期")
+                        else words(CountForms.english("Ends in %lld {day|days}", days), "$days 天后到期")
+                    } else row.message
+                    val extra = if (row.failed && !row.unavailable) row.age else card.planTier
+                    val tone = usageColors.status(row, usageColors.warn)
+                    Text(buildAnnotatedString {
+                        withStyle(SpanStyle(color = tone, fontWeight = FontWeight.Medium)) {
+                            append(status)
+                        }
+                        if (!extra.isNullOrBlank()) append(" · $extra")
+                    }, fontSize = 13.sp, lineHeight = 17.sp, color = Palette.colors.ink3)
+                } else {
+                    val note = listOfNotNull(card.planTier, row.date, card.listAccountLabel).distinct().joinToString(" · ")
+                    if (note.isNotBlank()) UsageCaption(note)
+                }
             }
-            val window = a.fullest
-            val color = usageColors.status(row, Palette.colors.ink)
-            Column(Modifier.weight(.84f), horizontalAlignment = Alignment.End) {
-                val percent = window?.quotaText(left)
-                if (row.failed || row.unavailable) {
-                    UsageCaption(row.message, color = color)
-                    Recovery(app, row) { state.searching = false; navigate(it) }
-                } else if (percent != null && window != null) {
+            if (attention) AttentionAction(app, row, state, navigate)
+            else Column(Modifier.weight(.84f), horizontalAlignment = Alignment.End) {
+                val window = a.fullest
+                val color = usageColors.status(row, Palette.colors.ink)
+                if (window != null) {
+                    val percent = window.quotaText(left)
                     if (a.kind in listOf("used", "early") && row.message.isNotBlank()) {
                         UsageCaption(row.message, color = color)
                         UsageCaption("${window.name} $percent", size = 12)
@@ -66,7 +132,7 @@ private fun DirectoryEntry(
 
 private fun LazyListScope.entries(
     app: AppModel, items: List<AccountRow>, state: QuotaListState, left: Boolean, navigate: (AppRoute) -> Unit,
-    list: LazyListState? = null,
+    list: LazyListState? = null, hasHeader: Boolean = false, hasFooter: Boolean = false,
 ) {
     itemsIndexed(items, key = { _, row -> "entry-${row.id}" }, contentType = { _, _ -> "account" }) { i, row ->
         val modifier = if (list != null && !state.searching && state.sort == QuotaSort.CUSTOM) {
@@ -74,7 +140,7 @@ private fun LazyListScope.entries(
                 state.move(items, from, to)
             }
         } else Modifier
-        DirectoryEntry(app, row, left, i == 0, i == items.lastIndex, state, modifier, navigate)
+        DirectoryEntry(app, row, left, !hasHeader && i == 0, !hasFooter && i == items.lastIndex, state, modifier, navigate)
     }
 }
 
@@ -89,14 +155,25 @@ internal fun AccountSearch(
             usageHarness(row.account.agent)).any { it.contains(term.trim(), ignoreCase = true) } }
     }
     val close = { state.searching = false }
-    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+        val dark = usageColors.dark
+        SideEffect {
+            if (window != null) {
+                window.setDimAmount(0f)
+                WindowCompat.getInsetsController(window, window.decorView).apply {
+                    isAppearanceLightStatusBars = !dark
+                    isAppearanceLightNavigationBars = !dark
+                }
+            }
+        }
         Column(Modifier.fillMaxSize().background(usageColors.page).safeDrawingPadding().imePadding()) {
             Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                 UsageSearch(term, accountSearchHint(rows.size), { term = it }, Modifier.weight(1f), autofocus = true)
                 Text(YuyuStrings.t("Cancel"), Modifier.clickable(onClick = close).padding(start = 12.dp),
                     color = usageColors.blue)
             }
-            UsageHeading(words("Found ${results.size}", "找到 ${results.size}"), Modifier.padding(16.dp))
+            CountHeading(words("Found", "找到"), results.size, Modifier.padding(16.dp))
             key(term) { LazyColumn { entries(app, results, state, left, navigate) } }
         }
     }
@@ -145,8 +222,8 @@ internal fun LazyListScope.quotaDirectory(
         item("section-$kind") {
             Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, top = 12.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                UsageHeading("${kindLabel(kind)}  ${group.size}", Modifier.weight(1f))
-                if (showSort) QuotaOrder(state.sort, left, state::choose, app::setPlanLimitDisplayMode)
+                CountHeading(kindLabel(kind), group.size, Modifier.weight(1f))
+                if (showSort) QuotaOrder(state.sort, left, state::choose, app::setPlanLimitDisplayMode, showIcon = true)
             }
         }
         if (kind == "used") item("when-ready") {
@@ -179,10 +256,10 @@ internal fun LazyListScope.quotaDirectory(
                 only != null -> group.filter { it.account.agent == only }
                 else -> group
             }
-            entries(app, visible, state, left, navigate, list)
+            entries(app, visible, state, left, navigate, list, hasHeader = kind == "used", hasFooter = visible.size < group.size)
             if (visible.size < group.size) item("more-$kind") {
-                Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 6.dp)
-                    .background(usageColors.card, RoundedCornerShape(14.dp))
+                Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+                    .clip(RoundedCornerShape(bottomStart = 21.dp, bottomEnd = 21.dp)).background(usageColors.card)
                     .clickable { choose(kind) }.padding(12.dp), contentAlignment = Alignment.Center) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         UsageCaption(words("See all ${group.size}", "看全部 ${group.size} 个"))

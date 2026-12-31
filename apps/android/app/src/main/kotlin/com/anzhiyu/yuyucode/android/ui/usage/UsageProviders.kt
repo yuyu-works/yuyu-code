@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -17,6 +18,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -75,7 +79,7 @@ private fun List<DayTotal>.costs() = fold(TokenParts()) { sum, day -> sum + day.
 @Composable
 private fun ProviderHeader(data: UsageProviders, page: UsagePageSnapshot?, showUsage: () -> Unit) {
     val title = data.page.title
-    val totals = title.sums.joinToString(" + ") { money(it.amount, it.currency) }
+    val totals = title.sums.map { money(it.amount, it.currency) }
     val cost = remember(page, title.sums) {
         page?.recentDays(7)?.costs()?.filter { part -> title.sums.any { it.currency == part.currency } }
             ?.mapNotNull { part -> part.parts.cost?.let { money(it / 7, part.currency) } }?.joinToString(" + ").orEmpty()
@@ -99,7 +103,13 @@ private fun ProviderHeader(data: UsageProviders, page: UsagePageSnapshot?, showU
     ).joinToString(" · ")
     Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
         if (totals.isNotEmpty()) {
-            UsageValue(totals, 30)
+            val secondary = Palette.colors.ink2
+            Text(buildAnnotatedString {
+                append(totals.first())
+                withStyle(SpanStyle(fontSize = 19.sp, color = secondary)) {
+                    totals.drop(1).forEach { append(" + $it") }
+                }
+            }, style = usageNumber(27), color = Palette.colors.ink)
             UsageCaption(subtitle)
         } else UsageHeadline(caption, subtitle)
         if (title.kind == "metered") {
@@ -120,7 +130,7 @@ private fun ProviderHeader(data: UsageProviders, page: UsagePageSnapshot?, showU
                             }
                         }
                     }
-                    androidx.compose.material3.HorizontalDivider(Modifier.padding(vertical = 12.dp), color = Palette.colors.lineSubtle)
+                    HorizontalDivider(Modifier.padding(vertical = 12.dp), color = Palette.colors.lineSubtle)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         UsageCaption(words("View usage", "看用量统计"), Modifier.weight(1f), color = usageColors.blue)
                         YuyuIconView(YuyuIcon.ChevronRight, size = 14.dp, tint = usageColors.blue)
@@ -132,18 +142,34 @@ private fun ProviderHeader(data: UsageProviders, page: UsagePageSnapshot?, showU
 }
 
 @Composable
-private fun ProviderName(row: ProviderRow, modifier: Modifier = Modifier) {
+private fun ProviderName(row: ProviderRow, modifier: Modifier = Modifier, list: Boolean = false) {
     val provider = row.provider
     Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         // Initials are fallback artwork within the same fixed bounds as a provider logo.
         CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1f)) {
-            AgentMark(provider.icon.ifBlank { provider.presetId ?: provider.name }, size = 18.dp)
+            val mark = when (provider.presetId) {
+                "bailian", "dashscope" -> "bailian"
+                "zhipu", "zhipu-coding" -> "zhipu"
+                "siliconflow" -> "siliconflow"
+                "openrouter" -> "openrouter"
+                else -> provider.icon.ifBlank { provider.presetId ?: provider.name }
+            }
+            AgentMark(mark, size = if (list) 22.dp else 18.dp)
         }
         Column(Modifier.weight(1f)) {
-            Text(provider.name, color = Palette.colors.ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+            Text(provider.name, color = Palette.colors.ink, fontSize = if (list) 15.5.sp else 15.sp,
+                fontWeight = if (list) FontWeight.Normal else FontWeight.SemiBold,
                 maxLines = usageLineLimit, overflow = TextOverflow.Ellipsis)
             row.computer?.let { UsageCaption(it, size = 12) }
         }
+    }
+}
+
+@Composable
+private fun AmountLine(label: String, value: String) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        UsageCaption(label, Modifier.padding(end = 3.dp), 14)
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { UsageValue(value, 14) }
     }
 }
 
@@ -155,22 +181,41 @@ private fun KeyRing(r: UsageMoney) {
         else -> usageColors.ring
     }
     val percent = r.percent ?: 0
-    UsageRow(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Canvas(Modifier.size(48.dp)) {
+    UsageRow(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Canvas(Modifier.size(62.dp)) {
             val pad = 3.dp.toPx()
             val side = size.width - pad * 2
             val stroke = Stroke(2 * pad, cap = StrokeCap.Round)
             drawCircle(color.copy(.16f), side / 2, style = stroke)
             drawArc(color, -90f, 3.6f * percent, false, Offset(pad, pad), Size(side, side), style = stroke)
         }
-        Column(Modifier.weight(1f)) {
-            if (!r.out) UsageCaption(words("Used", "已用"))
-            if (r.out) UsageCaption(words("Used up", "已用完"), color = color)
-            else UsageValue("$percent%", 23, color = color)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            AmountLine(words("Used", "已用"), "$percent%")
+            AmountLine(words("Limit", "上限"), money(r.limit, r.currency))
         }
     }
-    UsageCaption(words("Limit", "上限") + " " + money(r.limit, r.currency))
-    UsageCaption(words("Left", "还剩") + " " + money(r.left, r.currency))
+}
+
+@Composable
+private fun Users(row: ProviderRow) {
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        row.users.take(3).forEach { AgentMark(it, size = 15.dp) }
+    }
+}
+
+@Composable
+private fun BalanceAmount(row: ProviderRow, old: Boolean) {
+    val r = row.reading
+    Column(Modifier.fillMaxWidth().alpha(if (old) .42f else 1f)) {
+        UsageValue(money(if (old) r.old else r.amount, r.currency), 27)
+        val parts = row.provider.balance?.parts.orEmpty().filter { it.kind == "topped_up" || it.kind == "granted" }
+        if (parts.isEmpty() && !old) UsageCaption(words("Left in account", "账户里还剩"))
+        for (part in parts) {
+            AmountLine(if (part.kind == "granted") words("Gift", "赠送") else words("Top-up", "充值"),
+                money(part.amount, part.currency))
+        }
+    }
 }
 
 @Composable
@@ -179,57 +224,60 @@ private fun BalanceCard(
 ) {
     val r = row.reading
     val colors = usageColors
-    UsageSurface(modifier.heightIn(min = 168.dp).clip(RoundedCornerShape(18.dp)).clickable(onClick = edit),
+    UsageSurface(modifier.heightIn(min = 158.dp).clip(RoundedCornerShape(18.dp)).clickable(onClick = edit),
         18, PaddingValues(13.dp, 14.dp)) {
         ProviderName(row)
         Spacer(Modifier.height(12.dp))
         when (r.kind) {
             "quota" -> KeyRing(r)
             "key" -> {
-                UsageCaption(words("Invalid key", "密钥失效了"), color = colors.warn)
-                Spacer(Modifier.height(8.dp))
-                PlanButton(words("Replace key", "更换密钥"), row.online, pill = true, onClick = edit)
+                Text(words("Invalid key", "密钥失效了"), fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = colors.warn)
+                val name = row.provider.name
+                UsageCaption(words("$name doesn’t recognize this key", "${name}不认这把密钥"))
+            }
+            "out" -> {
+                UsageValue(money(r.amount, r.currency), 27, color = colors.red)
+                UsageCaption(words("Used up. Messages will fail.", "用完了，发消息会失败"))
             }
             "unlimited" -> {
                 UsageHeading(words("Unlimited", "不限额"))
                 UsageCaption(words("This key has no spending limit", "这把密钥没设上限"))
             }
-            "failed", "unread" -> {
-                if (r.old != null) UsageValue(money(r.old, r.currency), 27, Modifier.alpha(.45f))
-                if (r.kind == "failed") {
+            "failed", "unread" -> if (r.old != null) BalanceAmount(row, old = true)
+            else -> BalanceAmount(row, old = false)
+        }
+        Spacer(Modifier.weight(1f))
+        Spacer(Modifier.height(10.dp))
+        when (r.kind) {
+            "out" -> UsagePill(words("Top up", "去充值"), Modifier.fillMaxWidth(), click = website)
+            "key" -> UsagePill(words("Replace key", "更换密钥"), Modifier.fillMaxWidth(), enabled = row.online, click = edit)
+            "unread" -> UsagePill(words("Read balance", "查询余额"), enabled = row.online, click = retry)
+            "failed" -> UsageRow(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
                     UsageCaption(words("Couldn’t read", "没读到"), color = colors.red)
                     if (r.old != null) r.at?.takeIf { it > 0 }?.let { at ->
                         val age = remaining(System.currentTimeMillis().toDouble(), at)
                         UsageCaption(words("$age ago", "${age}前的数"), size = 12)
                     }
                 }
-                PlanButton(if (r.kind == "failed") YuyuStrings.t("Try again") else words("Read balance", "查询余额"),
-                    row.online, pill = true, onClick = retry)
+                UsagePill(words("Retry", "重试"), enabled = row.online, click = retry)
             }
-            else -> {
-                UsageValue(money(r.amount, r.currency), 27, color = if (r.out) colors.red else Palette.colors.ink)
-                val parts = row.provider.balance?.parts.orEmpty().filter { it.kind == "topped_up" || it.kind == "granted" }
-                if (parts.isEmpty() && !r.out) UsageCaption(words("Left in account", "账户里还剩"))
-                if (!r.out) for (part in parts) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        UsageCaption(if (part.kind == "granted") words("Gift", "赠送") else words("Top-up", "充值"),
-                            Modifier.weight(1f))
-                        UsageValue(money(part.amount, part.currency), 14)
+            else -> UsageRow(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                if (r.kind == "quota") {
+                    val left = money(r.left, r.currency)
+                    val color = when (r.tone) {
+                        "bad" -> colors.red
+                        "warn" -> colors.warn
+                        else -> Palette.colors.ink2
                     }
+                    UsageCaption(if (r.out) words("Used up", "已用完") else words("$left left", "还剩 $left"),
+                        Modifier.weight(1f), 13, color)
+                } else if (row.users.isNotEmpty()) {
+                    UsageCaption(words(CountForms.english("%lld {agent|agents}", row.users.size), "${row.users.size} 个智能体在用"),
+                        Modifier.weight(1f), 12)
                 }
-            }
-        }
-        if (r.out) {
-            UsageCaption(words("Messages will fail", "发消息会失败"), color = colors.red)
-            Spacer(Modifier.height(8.dp))
-            PlanButton(words("Top up", "去充值"), pill = true, onClick = website)
-        }
-        if (row.users.isNotEmpty()) {
-            Spacer(Modifier.weight(1f))
-            Spacer(Modifier.height(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                UsageCaption(words(CountForms.english("%lld {agent|agents}", row.users.size), "${row.users.size} 个智能体在用"), Modifier.weight(1f), 12)
-                row.users.take(3).forEach { AgentMark(it, size = 13.dp) }
+                Users(row)
             }
         }
     }
@@ -278,19 +326,32 @@ internal fun LazyListScope.balances(
                 verticalAlignment = Alignment.CenterVertically) {
                 UsageHeading(if (metered) words("Check on the website", "余额到官网看")
                     else words("Balance unavailable", "查不到余额"), Modifier.weight(1f))
-                if (metered) UsageCaption(words("No balance API", "这几家没有查询接口"), size = 12)
+                UsageCaption(words("No balance API", "这几家没有查询接口"), size = 13)
             }
         }
-        items(data.page.order.none, key = { "unavailable-$it" }) { key ->
-            val row = data.rows.getValue(key)
+        item("provider-links") {
             val scope = rememberCoroutineScope()
             val context = LocalContext.current
-            UsageSurface(Modifier.padding(horizontal = 16.dp), 16) {
-                UsageRow(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    ProviderName(row, Modifier.weight(1f).clickable { edit(row) })
-                    if (row.provider.presetId != null && row.online) {
-                        PlanButton(words("Website", "去官网看"), external = true) { scope.launch { website(row, context) } }
-                    } else PlanButton(words("Provider settings", "服务商设置")) { edit(row) }
+            UsageSurface(Modifier.padding(horizontal = 16.dp), 18, PaddingValues(horizontal = 15.dp)) {
+                data.page.order.none.forEachIndexed { index, key ->
+                    val row = data.rows.getValue(key)
+                    if (index > 0) HorizontalDivider(thickness = .5.dp, color = Palette.colors.lineSubtle)
+                    UsageRow(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        ProviderName(row, Modifier.weight(1f).clickable { edit(row) }, list = true)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Users(row)
+                            val web = row.provider.presetId != null && row.online
+                            Row(Modifier.clickable {
+                                if (web) scope.launch { website(row, context) } else edit(row)
+                            }.heightIn(min = 34.dp), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(if (web) words("Website", "去官网看") else words("Provider settings", "服务商设置"),
+                                    fontSize = 14.sp, color = usageColors.blue)
+                                if (web) YuyuIconView(YuyuIcon.External, size = 13.dp, tint = usageColors.blue)
+                            }
+                        }
+                    }
                 }
             }
         }

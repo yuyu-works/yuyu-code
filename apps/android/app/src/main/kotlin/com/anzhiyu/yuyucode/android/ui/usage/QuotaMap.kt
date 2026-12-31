@@ -67,6 +67,7 @@ internal fun QuotaMap(rows: List<AccountRow>, filter: String, left: Boolean, ope
     }.joinToString(words(", ", "，"))
     UsageSurface(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
         MapHeading(hold, byId, available, summary, left)
+        Spacer(Modifier.height(8.dp))
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val width = maxWidth.value.toInt()
             val heading = (30 * LocalDensity.current.fontScale).roundToInt().coerceAtLeast(30)
@@ -187,13 +188,16 @@ internal fun SixPeriods(values: List<Int>, due: Boolean) {
     else listOf(words("1 hr", "1小时内"), words("3 hrs", "3小时内"), YuyuStrings.t("Today"),
         words("Tomorrow", "明天"), words("In 2 days", "后天"), words("Later", "更晚"))
     val peak = maxOf(1, values.maxOrNull() ?: 0)
-    UsageSurface(Modifier.padding(horizontal = 16.dp).padding(vertical = if (due) 10.dp else 5.dp)) {
+    val panel = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+    val frame = if (due) panel.padding(vertical = 10.dp).background(usageColors.card, RoundedCornerShape(22.dp))
+        else panel.background(usageColors.card, RoundedCornerShape(topStart = 21.dp, topEnd = 21.dp))
+    Column(frame.padding(horizontal = 16.dp).padding(top = 15.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             UsageHeading(if (due) words("Subscription dates", "订阅日期") else words("When quota resets", "什么时候恢复"),
                 Modifier.weight(1f))
             if (due) UsageCaption(words("Renewals and expiries", "续费和到期"), size = 12)
         }
-        Row(Modifier.fillMaxWidth().padding(top = 12.dp)) {
+        Row(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
             values.forEachIndexed { i, count ->
                 val color = when {
                     due && i == 0 -> usageColors.red
@@ -210,5 +214,6 @@ internal fun SixPeriods(values: List<Int>, due: Boolean) {
                 }
             }
         }
+        if (!due) androidx.compose.material3.HorizontalDivider(thickness = .5.dp, color = Palette.colors.lineSubtle)
     }
 }

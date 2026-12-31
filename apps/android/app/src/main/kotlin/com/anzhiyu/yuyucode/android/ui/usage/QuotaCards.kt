@@ -75,13 +75,17 @@ internal fun QuotaHeading(title: PageTitle, now: Double, sort: QuotaSort, left: 
 }
 
 @Composable
-internal fun QuotaOrder(sort: QuotaSort, left: Boolean, choose: (QuotaSort) -> Unit, display: (PlanLimitDisplayMode) -> Unit) {
+internal fun QuotaOrder(
+    sort: QuotaSort, left: Boolean, choose: (QuotaSort) -> Unit, display: (PlanLimitDisplayMode) -> Unit,
+    showIcon: Boolean = false,
+) {
     var expanded by remember { mutableStateOf(false) }
     val labels = listOf(words("Highest risk", "风险最高"), words("First to reset", "最快恢复"),
         words("Earliest expiry", "最早到期"), words("Account name", "账号名称"), words("Custom order", "自定义顺序"))
     Box {
         Row(Modifier.clickable { expanded = true }.padding(6.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (showIcon) YuyuIconView(YuyuIcon.Sort, size = 15.dp, tint = Palette.colors.ink2)
             Text(labels[sort.ordinal], Modifier.weight(1f, fill = false), fontSize = 14.sp, color = Palette.colors.ink2)
             YuyuIconView(YuyuIcon.ChevronDown, size = 14.dp, tint = Palette.colors.ink2)
         }
@@ -135,19 +139,23 @@ internal fun QuotaRings(row: AccountRow, left: Boolean, diameter: Int) {
 }
 
 @Composable
-internal fun AccountName(row: AccountRow, modifier: Modifier, size: Int = 15) {
-    val mono = row.account.attention in listOf("login", "stopped")
-    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        AgentMark(row.card.harness, size = 18.dp, mono = mono, color = row.card.color.takeUnless { mono },
+internal fun AccountName(row: AccountRow, modifier: Modifier, size: Int = 15, icon: Dp = 18.dp, note: (@Composable () -> Unit)? = null) {
+    val mono = note == null && row.account.attention in listOf("login", "stopped")
+    Row(modifier, verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(if (note == null) 6.dp else 10.dp)) {
+        AgentMark(row.card.harness, size = icon, mono = mono, color = row.card.color.takeUnless { mono },
             modifier = Modifier.alpha(if (mono) .55f else 1f))
         val label = row.name
         val number = label.takeLastWhile { it.isDigit() }
-        Row(Modifier.weight(1f)) {
-            Text(label.dropLast(number.length), Modifier.weight(1f, fill = false), fontSize = size.sp,
-                lineHeight = (size + 3).sp, maxLines = usageLineLimit, overflow = TextOverflow.Ellipsis,
-                fontWeight = FontWeight.SemiBold, color = Palette.colors.ink)
-            if (number.isNotEmpty()) Text(number, fontSize = size.sp, maxLines = 1,
-                fontWeight = FontWeight.SemiBold, color = Palette.colors.ink)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row {
+                Text(label.dropLast(number.length), Modifier.weight(1f, fill = false).alignByBaseline(), fontSize = size.sp,
+                    lineHeight = (size + 3).sp, maxLines = usageLineLimit, overflow = TextOverflow.Ellipsis,
+                    fontWeight = FontWeight.SemiBold, color = Palette.colors.ink)
+                if (number.isNotEmpty()) Text(number, Modifier.alignByBaseline(), fontSize = size.sp,
+                    lineHeight = (size + 3).sp, maxLines = 1, fontWeight = FontWeight.SemiBold, color = Palette.colors.ink)
+            }
+            note?.invoke()
         }
     }
 }
