@@ -127,7 +127,7 @@ private extension HostClient {
       reader?.cancel()
       reader = nil
       loaded = false
-      if isSaving { window.write?.cancel() }
+      // An outstanding request follows the channel’s normal resume rules.
     }
   }
 

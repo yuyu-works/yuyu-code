@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 
 @testable import YuyuKit
@@ -338,6 +339,50 @@ import Testing
     host.broadcast(["type": "settings.changed"])
     try await wait { phone.isReady && phone.items.isEmpty }
     #expect(host.reads == 3 && host.writes.isEmpty)
+  }
+
+  @Test(arguments: [true, false])
+  func channelResumeDeliversTheShortcutWriteExactlyOnce(alreadyRead: Bool) async throws {
+    let setup = await Setup()
+    defer { try? FileManager.default.removeItem(at: setup.storeFile) }
+    let applied = Mutex<[JSONValue]>([])
+    await setup.host.speak(2)
+    await setup.host.onRequest { method, params, _ in
+      guard method == "settings.get" || method == "settings.update" else { return nil }
+      if method == "settings.update", let edit = params["patch"]?["remoteDesktop"]?["shortcuts"]?["mac"] {
+        applied.withLock { $0.append(edit) }
+      }
+      let list: JSONValue = applied.withLock { $0.last ?? [] }
+      return .success(["remoteDesktop": ["shortcuts": ["mac": list]]])
+    }
+    let channel = setup.channel()
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    let phone = RemoteDesktopShortcutStore(client: .init(channel: channel)) {
+      .init(instanceKey: "site", accountID: nil, hostID: "one", hostIsMacOS: true)
+    }
+    defer { phone.stop() }
+    phone.start(events: AsyncStream { $0.finish() }, connected: true)
+    try await wait { phone.isReady }
+    await setup.host.mute(alreadyRead)
+    await setup.host.deafen(!alreadyRead)
+    phone.replace([save])
+    if alreadyRead {
+      try await wait { applied.withLock { $0.count == 1 } }
+    } else {
+      try await waitFor { await setup.host.unheard.contains { $0["method"] == "settings.update" } }
+    }
+    phone.setConnected(false)
+    await setup.host.mute(false)
+    await setup.host.deafen(false)
+    await setup.host.drop()
+    try await recorder.until { $0.resumes == 1 }
+    phone.setConnected(true)
+    try await wait { phone.isReady }
+    let writes = applied.withLock { $0 }
+    #expect(writes == [JSONValue.array([save.json])])
+    #expect(phone.items == [save] && phone.failure == nil)
+    await channel.stop()
   }
 
   @Test func reconnectReadsAgainAndAnOldReadCannotUndoANotification() async throws {
