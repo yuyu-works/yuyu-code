@@ -1958,14 +1958,18 @@ struct Index {
   }
 
   private openTeamInvite(invite: TeamInvitation | null): void {
-    if (!TEAM_INSTANCES && !canOpenTeamInvite()) return;
+    if (!TEAM_INSTANCES && (invite === null ? !this.teamState?.hosted : !canOpenTeamInvite())) return;
     const stage = this.flowsForTeams();
     stage.openAfter((): TeamInviteFlow => {
       this.teamFlowServerId = '';
       this.teamFlowAccountId = TEAM_INSTANCES ? '' : accountSession.state.reading?.account.id ?? '';
       return new TeamInviteFlow(stage, {
         hostedOnly: !TEAM_INSTANCES,
-        prepare: (): Promise<void> => prepareTeamInvite(),
+        prepare: (): Promise<void> => {
+          // A link opened on the welcome page belongs to the first account that reads it.
+          this.teamFlowAccountId = accountSession.state.reading?.account.id ?? '';
+          return prepareTeamInvite();
+        },
         activeId: (): string => instanceStore.activeInstance().id,
         accountId: (): string => accountSession.state.status === 'signedIn' ?
           accountSession.state.reading?.account.id ?? '' : '',

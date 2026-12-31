@@ -101,6 +101,13 @@ export class TeamInviteFlow extends TeamFlow {
       });
     }
     if (this.navigation.accountId().length === 0 || this.obstacle?.reason === 'sign-in') {
+      if (this.navigation.hostedOnly) {
+        return teamStep({
+          id: 'sign-in', title: this.wordsFor('先登录鱼鱼 Code 账号', 'Sign in to Yuyu Code first'),
+          text: this.wordsFor('登录后就能查看邀请。', 'Then you’ll see the invite.'),
+          buttons: [teamStepButton('sign-in', this.wordsFor('登录', 'Sign in'), 'primary', this.isBusy), close],
+        });
+      }
       return teamStep({
         id: 'sign-in', title: this.wordsFor('登录后查看邀请', 'Sign in to view the invite'),
         buttons: [this.signInButton(), close],

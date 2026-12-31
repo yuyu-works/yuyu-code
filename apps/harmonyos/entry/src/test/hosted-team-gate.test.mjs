@@ -30,6 +30,7 @@ function phone(enabled = true, prefs = new Map()) {
       state() { return { servers: [], openTeam: '', answer: 'told' }; }
       async follow() {}
       async setInFront() {}
+      hasHostedTeams() { return false; }
       async close() {}
     },
   });
@@ -53,7 +54,7 @@ test('hosted refusal costs one list and otherwise matches disabled storage and p
   const off = phone(false), on = phone();
   for (const p of [off, on]) {
     await p.front(0);
-    assert.equal(p.canOpenTeamInvite(), false);
+    assert.equal(p.canOpenTeamInvite(), p === on);
     assert.deepEqual(p.sent, []);
     await p.login('a');
     await p.front(1799999);
@@ -112,4 +113,22 @@ test('an explicit hosted invitation may use a desk without publishing team pages
   await p.prepareTeamInvite();
   p.finishTeamInvite(true);
   assert.equal(p.visible.get(p.TEAM_STATE_KEY).hosted, true);
+});
+
+test('an explicit link can arrive before first sign-in but never follows an account switch', async () => {
+  const p = phone();
+  const link = 'https://code.anzhiyu.com/team/invite#' + 'A'.repeat(43);
+  await p.front(0);
+  assert.equal(phone(false).scannedTeamInvite(link), false);
+  assert.equal(p.scannedTeamInvite(link), true);
+  assert.deepEqual([p.sent, p.files, p.keys], [[], [], []]);
+  await p.login(null);
+  await p.login('a');
+  assert.ok(p.takeTeamInvite());
+  assert.equal(p.scannedTeamInvite(link), true);
+  await p.login('b');
+  assert.equal(p.takeTeamInvite(), null);
+  assert.equal(p.scannedTeamInvite(link), true);
+  await p.login(null);
+  assert.equal(p.takeTeamInvite(), null);
 });

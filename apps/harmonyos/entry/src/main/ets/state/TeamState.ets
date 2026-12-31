@@ -86,7 +86,7 @@ function current(owner: HostedLogin): boolean {
 }
 
 export function canOpenTeamInvite(): boolean {
-  return TEAM_INSTANCES || (login !== null && current(login));
+  return TEAM_INSTANCES || HOSTED_TEAMS;
 }
 
 export function scannedTeamInvite(text: string): boolean {
@@ -214,8 +214,9 @@ async function checkHosted(owner: HostedLogin): Promise<void> {
 function accountChanged(): void {
   const state = accountSession.state;
   if (login !== null && current(login)) return;
+  // The link may arrive before the first account observation or while sign-in is in progress.
+  if (login !== null) arrivingInvite = null;
   detach();
-  arrivingInvite = null;
   scannedDevice = '';
   inviting = false;
   login = null;
@@ -238,6 +239,8 @@ export function setTeamsInFront(value: boolean): void {
     void desk?.setInFront(false);
   } else if (!owner.allowed) {
     void checkHosted(owner);
+  } else if (desk?.hasHostedTeams()) {
+    desk.resumeHosted();
   } else if (systemDateTime.getUptime(systemDateTime.TimeType.STARTUP) - owner.last >= 1800000) {
     void checkHosted(owner);
   } else {
