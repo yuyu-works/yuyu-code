@@ -1006,11 +1006,11 @@ export const SessionLiveDock = memo(function SessionLiveDock({
     (method: 'computer.takeOver' | 'computer.handBack') => {
       onError(null)
       const computer = hostId === null ? computerView?.remoteHost?.hostId : undefined
-      const turn = useThreadsStore.getState().replicas[sessionId]?.state?.session.turnStartedAt
+      const current = () => useThreadsStore.getState().replicas[sessionId]?.state?.session
       const result =
         method === 'computer.handBack'
           ? handBackComputer(sessionId, computer)
-          : takeOverComputer(sessionId, computer, turn)
+          : takeOverComputer(sessionId, computer, current()?.turnStartedAt, 'dock', current)
       result.catch((caught: unknown) => onError(errorMessage(caught)))
     },
     [onError, sessionId, hostId, computerView?.remoteHost?.hostId],
