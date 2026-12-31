@@ -88,6 +88,7 @@ import {
   type ActivationTableEntry,
   type CreateInviteInput,
   type CreateProjectInput,
+  type CreateProjectResult,
   type CreateTeamInput,
   type CreateTeamResult,
   type DecryptedResourceVersion,
@@ -387,6 +388,8 @@ function recoveryHistory(state: State, me: string, keys: Record<string, string> 
 function uncertainWrite(error: TeamHttpError) {
   return !error.fromServer || error.status >= 500 || error.status === 408
 }
+
+type ProjectAttempt = { projectId: string; publications: [hash: string, text: string][] }
 
 interface RecoveryDraft {
   pending?: string
@@ -896,7 +899,7 @@ export class TeamManager {
   /** Ephemeral in-memory cache of one-time web invite links returned by `POST T/invites`. */
   private recentInviteLinks = new Map<string, string>()
   /** Each attempt uses the same ID but may sign different metadata. */
-  private pendingProjects = new Map<string, { projectId: string; publications: string[] }>()
+  private pendingProjects = new Map<string, ProjectAttempt>()
   /** Ephemeral recovery code seeds kept strictly in memory until confirmed or cancelled. */
   private recoveryDrafts = new Map<string, RecoveryDraft>()
   private queues = new Map<string, Promise<unknown>>()
@@ -6470,7 +6473,7 @@ export class TeamManager {
   }
 
   /** Creates a new project atomically (seq 0 genesis + seq 1 type 1 metadata + optional YPRK). */
-  async createProject(input: CreateProjectInput): Promise<TeamActionResult<{ projectId: string }>> {
+  async createProject(input: CreateProjectInput): Promise<TeamActionResult<CreateProjectResult>> {
     const name = input.name.trim()
     if (!name || name.length > 128) return { ok: false, code: 'validation' }
     let team = await this.openToSign(input.teamId)
@@ -6478,22 +6481,18 @@ export class TeamManager {
     const { ctx } = team
     const token = input.enableProjectRecovery ? input.recoveryDraftToken : undefined
     // Reuse the ID only for a retry of the same form on this account and server.
-    const form = JSON.stringify([
-      'project',
-      ctx.storageKey,
-      ctx.accountId,
-      input.teamId,
-      token ?? [name, input.description],
-    ])
+    const { storageKey, accountId } = ctx
+    const text = JSON.stringify([name, input.description])
+    const form = JSON.stringify(['project', storageKey, accountId, input.teamId, token ?? text])
     const previous = this.pendingProjects.get(form)
     const projectId = previous?.projectId ?? generateUuidV4()
     const publications = previous?.publications ?? []
-    const done = () => {
+    const done = (published = text): TeamActionResult<CreateProjectResult> => {
       this.pendingProjects.delete(form)
       if (token) this.cancelRecoveryDraft(token)
-      return { ok: true as const, data: { projectId } }
+      return { ok: true, data: { projectId, ...(published !== text && { previous: true }) } }
     }
-    const refresh = async (): Promise<TeamActionResult<{ projectId: string }> | null> => {
+    const refresh = async (): Promise<TeamActionResult<CreateProjectResult> | null> => {
       const synced = await this.syncTeam(ctx.instanceId, input.teamId)
       if (!synced.ok) return synced
       if (synced.data.summary.myAccountId !== ctx.accountId)
@@ -6507,7 +6506,8 @@ export class TeamManager {
         // the original metadata and the genesis that carries the recovery choice.
         const publish = fresh.localState.projectChains[projectId]?.[1]
         if (!publish) return { ok: false, code: 'network' }
-        if (publications.some((hash) => sameBase64(publish.hashB64, hash))) return done()
+        const match = publications.find(([hash]) => sameBase64(publish.hashB64, hash))
+        if (match) return done(match[1])
         return { ok: false, code: 'service' }
       }
       if (synced.data.summary.connection !== 'online') return { ok: false, code: 'network' }
@@ -6548,7 +6548,7 @@ export class TeamManager {
         projectRecoverySeed,
       })
       if (projectDraft) projectDraft.pending = form
-      publications.push(toBase64(built.metadataState.head![1]))
+      publications.push([toBase64(built.metadataState.head![1]), text])
       this.pendingProjects.set(form, { projectId, publications })
       const res = await http.createProject(input.teamId, {
         id: projectId,

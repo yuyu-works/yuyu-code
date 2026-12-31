@@ -1587,7 +1587,7 @@ export interface IpcSendContract
   /** The page received `app:confirm-quit` and is showing the confirmation dialog. */
   'app:confirm-quit-shown': [id: number]
   /** The page finished flushing pending work requested by `app:flush-before-quit`. */
-  'app:flush-before-quit-done': [id: number]
+  'app:flush-before-quit-done': [id: number, succeeded: boolean]
   /** Whether the page holds pending work that must flush before main stops background hosts. */
   'app:set-pending-flush': [pending: boolean]
   /** Every file with unsaved edits, whenever that changes, so quitting can ask without a round trip. */
@@ -1722,8 +1722,8 @@ export interface YuyuApi
     restart(): Promise<void>
     onConfirmQuit(listener: (request: QuitRequest) => void): () => void
     onConfirmQuitResolved(listener: (id: number) => void): () => void
-    /** Registers an async flush hook run once exit is committed, before main stops the hosts. */
-    onBeforeQuitFlush?(listener: () => Promise<void> | void): () => void
+    /** Flush before closing a window or stopping hosts. False keeps a single window open. */
+    onBeforeQuitFlush?(listener: () => Promise<boolean | void> | void): () => void
     /** Tells main whether this window has pending work to flush before stopping hosts on exit. */
     setPendingFlush?(pending: boolean): void
     setUnsaved(files: UnsavedFile[]): void

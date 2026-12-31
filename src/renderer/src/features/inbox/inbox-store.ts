@@ -15,6 +15,7 @@ import { INBOX_UNDO_MS, InboxUndoQueue } from '@shared/inbox-undo'
 import type { AgentId } from '@shared/thread'
 import { openOverview, openSession, useViewStore } from '@renderer/stores/view'
 import { rawBotId, rawRoutineId } from '@renderer/lib/host'
+import { setPendingFlush } from '@renderer/lib/pending-flush'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { agentInboxHostKey, selectOpenAgentInboxItems } from '@shared/home-inbox'
 import { hostOfSessionKey, rawSessionId } from '@shared/session-keys'
@@ -574,11 +575,8 @@ inboxUndoQueue.subscribe((banner) => {
   useInboxUiStore.setState({ undoBanner: banner })
 })
 
-inboxUndoQueue.subscribeWork((pending) => {
-  if (typeof window !== 'undefined') {
-    window.kettu?.app?.setPendingFlush?.(pending)
-  }
-})
+const flushReplies = () => inboxUndoQueue.flushBeforeClose()
+inboxUndoQueue.subscribeWork((pending) => setPendingFlush(flushReplies, pending))
 
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
   const flushOnUnload = () => {
@@ -586,7 +584,6 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
   }
   window.addEventListener('beforeunload', flushOnUnload)
   window.addEventListener('pagehide', flushOnUnload)
-  window.kettu?.app?.onBeforeQuitFlush?.(() => inboxUndoQueue.flushNow())
 }
 
 /** Opens Inbox focused on a specific sender (e.g. from the new-message toast). */

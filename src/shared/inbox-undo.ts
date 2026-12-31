@@ -29,6 +29,7 @@ export class InboxUndoQueue<TMeta = unknown> {
   private inFlight = 0
   private tail: Promise<void> = Promise.resolve()
   private lastHasPendingWork = false
+  private failed = false
   private readonly listeners = new Set<(meta: TMeta | null) => void>()
   private readonly workListeners = new Set<(pending: boolean) => void>()
 
@@ -62,6 +63,7 @@ export class InboxUndoQueue<TMeta = unknown> {
    * first so its host mutation lands in order before the new one can commit.
    */
   schedule(action: PendingInboxAction<TMeta>): void {
+    if (!this.hasPendingWork) this.failed = false
     if (this.active && !this.active.settled) {
       this.commitEntry(this.active)
     }
@@ -105,6 +107,12 @@ export class InboxUndoQueue<TMeta = unknown> {
     return this.tail
   }
 
+  /** A failed commit puts the draft back in this window, even if later commits succeed. */
+  async flushBeforeClose(): Promise<boolean> {
+    await this.flushNow()
+    return !this.failed
+  }
+
   /** Resets queue state in tests without running callbacks. */
   clearForTest(): void {
     if (this.active?.timer != null) {
@@ -137,6 +145,7 @@ export class InboxUndoQueue<TMeta = unknown> {
         await entry.commit()
         entry.onCommitted?.()
       } catch (error) {
+        this.failed = true
         entry.onError(error)
       } finally {
         this.inFlight -= 1

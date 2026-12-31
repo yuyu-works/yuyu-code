@@ -601,6 +601,77 @@ describe('QuitFlow unresponsive page fallback and shutdown handling', () => {
 })
 
 describe('QuitFlow pre-shutdown window flush', () => {
+  it('keeps a restored reply visible if a flush fails during a normal quit', async () => {
+    const win = new FakeWindow(42)
+    mockState.windows = [win]
+    mockState.currentWindow = win
+    const { quit, shutDown } = makeQuitFlow({ busySessions: async () => [] })
+    quit.setPendingFlush(win.webContents as never, true)
+    expect(quit.request('quit')).toBe(true)
+    await flushMicrotasks()
+    const flush = mockState.sendEvent.mock.calls.find(
+      ([, channel]) => channel === 'app:flush-before-quit',
+    )
+    quit.setPendingFlush(win.webContents as never, false)
+    quit.flushedBeforeQuit(flush![2] as number, win.webContents as never, false)
+    await flushMicrotasks()
+    expect(win.hide).not.toHaveBeenCalled()
+    expect(shutDown).not.toHaveBeenCalled()
+    expect(quit.request('quit')).toBe(true)
+    await flushMicrotasks()
+    expect(shutDown).toHaveBeenCalledOnce()
+  })
+
+  it('releases page cleanup handlers after each draft save', () => {
+    const { quit } = makeQuitFlow()
+    const page = new FakeContents(41)
+    for (let i = 0; i < 3; i++) {
+      quit.setPendingFlush(page as never, true)
+      quit.setPendingFlush(page as never, false)
+      expect(page.listenerCount('destroyed')).toBe(0)
+    }
+  })
+
+  it('keeps restored drafts when a closing page reports a failed commit', async () => {
+    const win = new FakeWindow(37)
+    mockState.windows = [win, new FakeWindow(38)]
+    mockState.currentWindow = win
+    const { quit } = makeQuitFlow()
+    quit.watchWindow(win as never)
+    quit.setPendingFlush(win.webContents as never, true)
+    win.emit('close', { preventDefault: vi.fn() })
+    const flush = mockState.sendEvent.mock.calls.find(
+      ([, channel]) => channel === 'app:flush-before-quit',
+    )
+    quit.setPendingFlush(win.webContents as never, false)
+    quit.flushedBeforeQuit(flush![2] as number, win.webContents as never, false)
+    await flushMicrotasks()
+    expect(win.close).not.toHaveBeenCalled()
+  })
+
+  it('keeps pending replies while a closing page is temporarily unresponsive', async () => {
+    const win = new FakeWindow(39)
+    mockState.windows = [win, new FakeWindow(40)]
+    mockState.currentWindow = win
+    const { quit } = makeQuitFlow()
+    quit.watchWindow(win as never)
+    quit.setPendingFlush(win.webContents as never, true)
+    win.emit('unresponsive')
+    win.emit('close', { preventDefault: vi.fn() })
+    await flushMicrotasks()
+    expect(win.close).not.toHaveBeenCalled()
+    win.emit('responsive')
+    win.emit('close', { preventDefault: vi.fn() })
+    const flush = mockState.sendEvent.mock.calls.find(
+      ([, channel]) => channel === 'app:flush-before-quit',
+    )
+    expect(flush).toBeDefined()
+    quit.setPendingFlush(win.webContents as never, false)
+    quit.flushedBeforeQuit(flush![2] as number, win.webContents as never)
+    await flushMicrotasks()
+    expect(win.close).toHaveBeenCalledOnce()
+  })
+
   it('flushes only the closing window before destroying its queued replies', async () => {
     const first = new FakeWindow(31)
     const other = new FakeWindow(32)

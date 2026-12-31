@@ -251,6 +251,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
     }
 
     const canSubmitCreate =
+      !draft.loading &&
       !away &&
       !teamPaused &&
       projName.trim().length > 0 &&
@@ -298,6 +299,13 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
         })
         if (!res.ok || !res.data) {
           setError(formatTeamError(t, res.ok ? 'service' : res))
+          return
+        }
+        if (res.data.previous) {
+          setPrepared(null)
+          setAnswers({})
+          setError(t('teamWorkspace.project.previousCreated'))
+          await syncSingleTeam(detail.summary.instanceId, teamId)
           return
         }
         draft.discard()

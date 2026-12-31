@@ -526,6 +526,12 @@ export interface CreateProjectInput {
   confirmedGroups?: Array<{ index: number; value: string }>
 }
 
+export interface CreateProjectResult {
+  projectId: string
+  /** A retry found a project created with earlier text. Keep the current draft. */
+  previous?: true
+}
+
 export interface UpdateProjectMetadataInput {
   teamId: string
   projectId: string
@@ -753,7 +759,7 @@ export interface TeamsApi {
   replayRestoreHistory(teamId: string): Promise<TeamActionResult<TeamRestoreReport>>
   /** Available in the desktop app only. */
   leave?(input: LeaveMembershipInput): Promise<LeaveMembershipResult>
-  createProject(input: CreateProjectInput): Promise<TeamActionResult<{ projectId: string }>>
+  createProject(input: CreateProjectInput): Promise<TeamActionResult<CreateProjectResult>>
   /** Only the desktop app can publish project details. */
   updateProjectMetadata?(input: UpdateProjectMetadataInput): Promise<TeamActionResult<void>>
   setProjectMemberRole(params: {

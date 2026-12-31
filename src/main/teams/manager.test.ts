@@ -2149,6 +2149,29 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       },
     )
 
+    it('distinguishes an earlier project from the edited retry after a lost reply', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId } = await bootstrapTeam(owner)
+      const input = {
+        teamId,
+        name: 'Studio',
+        description: 'First draft',
+        enableProjectRecovery: true,
+        ...(await newCode(owner, 4)),
+      }
+      drop = { path: /.*/, how: 'lost' }
+      const first = await owner.createProject(input)
+      drop = null
+      expect(first.ok).toBe(false)
+      const retry = await owner.createProject({ ...input, description: 'Later edits' })
+      const projects = server.teams.get(teamId)!.projects
+      expect(projects.size).toBe(1)
+      expect(retry).toEqual({
+        ok: true,
+        data: { projectId: [...projects.keys()][0], previous: true },
+      })
+    })
+
     it.each([false, true])(
       'keeps a single project after losing the reply (recovery enabled: %s)',
       async (enableProjectRecovery) => {

@@ -83,15 +83,14 @@ ipcRenderer.on('app:confirm-quit', (_, request: QuitRequest) => {
   send('app:confirm-quit-shown', request.id)
 })
 
-const beforeQuitFlushListeners = new Set<() => Promise<void> | void>()
+const beforeQuitFlushListeners = new Set<() => Promise<boolean | void> | void>()
 ipcRenderer.on('app:flush-before-quit', (_, id: number) => {
-  if (beforeQuitFlushListeners.size === 0) {
-    send('app:flush-before-quit-done', id)
-    return
-  }
   void Promise.allSettled(
     [...beforeQuitFlushListeners].map((listener) => Promise.resolve().then(() => listener())),
-  ).finally(() => send('app:flush-before-quit-done', id))
+  ).then((results) => {
+    const ok = results.every((result) => result.status === 'fulfilled' && result.value !== false)
+    send('app:flush-before-quit-done', id, ok)
+  })
 })
 
 // A command can arrive before the page subscribes, for example from a notification that

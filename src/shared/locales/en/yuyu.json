@@ -1536,6 +1536,7 @@
       "recoveryCodeTitle": "Save the project recovery code",
       "recoveryCodeBody": "This code is shown once. Keep it in a password manager or offline safe. You will need it if everyone in the project leaves the team.",
       "createBtn": "Create project",
+      "previousCreated": "Your earlier attempt created the project. Your latest edits are still here. Open the existing project to change its name or description.",
       "nextName": "Name the project first.",
       "nextReady": "After this, add the repository and people.",
       "repoHeading": "Project repository",

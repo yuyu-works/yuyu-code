@@ -160,6 +160,24 @@ describe('InboxUndoQueue', () => {
     expect(onError).toHaveBeenCalledWith(err)
   })
 
+  it('reports a failed first reply even if the last reply succeeds during close', async () => {
+    const queue = new InboxUndoQueue()
+    const onError = vi.fn()
+    const action = { meta: null, onUndo: vi.fn(), onError }
+    queue.schedule({
+      ...action,
+      id: 'first',
+      commit: async () => {
+        throw new Error('offline')
+      },
+    })
+    queue.schedule({ ...action, id: 'second', commit: async () => {} })
+    await expect(queue.flushBeforeClose()).resolves.toBe(false)
+    expect(onError).toHaveBeenCalledOnce()
+    queue.schedule({ ...action, id: 'retry', commit: async () => {} })
+    await expect(queue.flushBeforeClose()).resolves.toBe(true)
+  })
+
   it('tracks hasPendingWork continuously across armed and in-flight states', async () => {
     const queue = new InboxUndoQueue<{ label: string }>(INBOX_UNDO_MS)
     const transitions: boolean[] = []

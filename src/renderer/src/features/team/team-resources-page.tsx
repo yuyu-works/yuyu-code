@@ -220,6 +220,7 @@ function Resources({
   const hasNul = body.includes('\0')
   const canSubmitPublish =
     canPublishInScope &&
+    !draft.loading &&
     !blocked &&
     name.trim().length > 0 &&
     body.trim().length > 0 &&
@@ -362,6 +363,12 @@ function Resources({
 
   /** Opens the form, for a new version of `resource` or for a new resource. */
   const compose = (resource: DecryptedResourceVersion | null) => {
+    // A team resource shown inside a project still belongs to the team.
+    if (resource?.scope === 'team' && selectedProjectId) {
+      setSelectedProjectId(null)
+      setInspecting(null)
+      setWithdrawing(null)
+    }
     setEditorTab('edit')
     setSource(resource)
   }
