@@ -201,6 +201,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/main/plugin-media.test.ts',
   'src/main/page-recovery.test.ts',
   'src/main/quit.test.ts',
+  'src/main/remote-desktop/clipboard-native.test.ts',
   'src/main/remote-desktop/former-plugin.test.ts',
   'src/main/remote-desktop/host-system.test.ts',
   'src/main/remote-desktop/mac-screen-lock.test.ts',
