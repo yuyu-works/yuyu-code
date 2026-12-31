@@ -1,4 +1,5 @@
 import { AgentMark } from '../../components/AgentMark';
+import { TurnDots } from '../../components/TurnDots';
 import { UsageLimitsAccountPage } from '../../components/UsageLimitsAccountPage';
 import { UsageSubscriptionPanel } from '../../components/UsageSubscriptionPanel';
 import { subscriptionWebsite } from '../../components/UsageSubscriptionRow';
@@ -27,6 +28,7 @@ export struct QuotaDrawer {
   @Prop now: number = 0;
   @Prop left: boolean = false;
   @Prop busy: boolean = false;
+  @Prop reduceMotion: boolean = false;
   @Prop readFailed: boolean = false;
   @Prop links: UsageAgentLink[] = [];
   @State private exact: boolean = false;
@@ -176,7 +178,7 @@ export struct QuotaDrawer {
     Row({ space: 8 }) {
       Text(label).fontSize(this.font(15.5)).fontColor(this.palette.ink).layoutWeight(1);
       if (read && this.busy) {
-        LoadingProgress().width(20).height(20).color(this.palette.ink3);
+        TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 20, reduceMotion: this.reduceMotion });
       } else if (read && this.item.card.readAt) {
         Text(this.t('Last ', '上次 ') + new Date(this.item.card.readAt).toLocaleTimeString(this.language,
           { hour: '2-digit', minute: '2-digit' })).fontSize(this.font(13)).fontColor(this.palette.ink3);

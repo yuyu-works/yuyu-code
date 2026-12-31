@@ -785,6 +785,7 @@ export struct YuyuUsagePage {
     if (this.quota.items.has(this.drawerKey)) {
       QuotaDrawer({ item: this.quota.items.get(this.drawerKey)!, palette: this.palette, dark: this.isDark,
         language: this.language, step: this.textSizeIndex, left: this.store.planLimitDisplayMode === 'left',
+        reduceMotion: this.reduceMotion,
         now: this.now, busy: !!this.readingKey || this.reading(), readFailed: this.planFailed === this.drawerKey,
         links: usageAgentLinks(this.input, this.hostId, this.drawerKey), onSave: this.onSavePlan,
         onClose: (): void => { this.drawerKey = ''; },
