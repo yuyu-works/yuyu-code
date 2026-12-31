@@ -87,12 +87,8 @@ struct RemoteDesktopView: View {
       stream.stopScrollGlide()
       viewport.reset()
     }
-    .onChange(of: stream.canControl) { _, canControl in
-      if !canControl {
-        stream.stopScrollGlide()
-        typing = false
-      }
-    }
+    .onChange(of: stream.canControl) { if !stream.canControl { stream.stopScrollGlide() } }
+    .onChange(of: stream.canKeepKeyboard) { if !stream.canKeepKeyboard { typing = false } }
     .onChange(of: stream.controllerName) { _, name in
       if name != nil { explain() }
     }

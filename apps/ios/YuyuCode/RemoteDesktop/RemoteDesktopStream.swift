@@ -189,8 +189,6 @@ final class RemoteDesktopStream {
   @ObservationIgnored private var generation = 0
   private var displaySwitch = RemoteDesktopDisplaySwitch()
   private var displayGeneration: Int { displaySwitch.generation }
-  /// Whether the stream that is open has shown a picture.
-  @ObservationIgnored private var gotPicture = false
   /// The way the last picture came by, which the next one tries first.
   @ObservationIgnored private var lastRoute: RemoteDesktopBinarySession.Route?
   /// This phone's viewers. The computer may hold one in control until it notices that it is gone.
@@ -271,10 +269,15 @@ final class RemoteDesktopStream {
 
   /// True when interactive inputs are currently permitted to be sent to the host. A picture on a
   /// connection of its own takes them without the session's.
-  var canControl: Bool {
+  private var hasControl: Bool {
     mode == .control && !touchLocked && viewerId != nil && !pausedByScene
-      && (!usingLegacyRpc || connectionState.isConnected) && !isSwitchingDisplay && hasRenderedFrame
+      && (!usingLegacyRpc || connectionState.isConnected)
   }
+
+  var canControl: Bool { hasControl && !displaySwitch.needsPicture }
+
+  /// Waiting over the previous picture should not by itself dismiss an open keyboard.
+  var canKeepKeyboard: Bool { hasControl && !isSwitchingDisplay && hasRenderedFrame }
 
   /// Nothing can be shown before the session is connected, which says more than the stream does.
   var isWaitingForHost: Bool {
@@ -425,6 +428,7 @@ final class RemoteDesktopStream {
       cursorIncluded = false
       countsClicks = RemoteDesktopGallery.has("clicks")
       hasRenderedFrame = true
+      if !RemoteDesktopGallery.has("reconnecting") { displaySwitch.rendered() }
       privacy = RemoteDesktopGallery.privacy
       phase = RemoteDesktopGallery.has("reconnecting") ? .reconnecting : .live
       handleHostCursorState(RemoteDesktopGallery.cursor)
@@ -477,8 +481,8 @@ final class RemoteDesktopStream {
   /// Lets go of what is held and drops what has not gone out, as when something covers the app.
   func releaseInput() {
     stopScrollGlide()
-    releaseHeldButtons()
     inputs.clear()
+    releaseHeldButtons()
     stickyModifiers.clear()
     releaseLocalCursorControl()
     // A request waits for the one before, so a key that just went up may be among what was dropped.
@@ -537,16 +541,15 @@ final class RemoteDesktopStream {
         if connectionState.isConnected, !phase.isEnded { openStream(bypassBackoff: true) }
         return
       }
-      gate.lost()
+      resumeLegacyPicture()
       acks.reset()
-      if phase == .paused { phase = gotPicture ? .live : openingPhase }
       let gen = generation
       Task { [weak self] in
         guard let self else { return }
         do {
           _ = try await self.client.pause(viewerId: currentViewerId, paused: false)
           guard self.generation == gen, self.viewerId == currentViewerId else { return }
-          if self.displaySwitch.needsPicture(hasStreamPicture: self.gotPicture) {
+          if self.displaySwitch.needsPicture {
             self.scheduleFirstFrameWatchdog(for: currentViewerId, generation: gen)
           }
         } catch {
@@ -903,6 +906,7 @@ final class RemoteDesktopStream {
 
   /// Taps an on-screen sticky modifier, flushing any waiting canvas click first so it does not consume the modifier.
   func tapModifier(_ modifier: RemoteDesktopModifier) {
+    guard canControl else { return }
     stopScrollGlide()
     settleTap()
     stickyModifiers.tap(modifier, at: ProcessInfo.processInfo.systemUptime)
@@ -916,7 +920,7 @@ final class RemoteDesktopStream {
     applyStickyModifiers: Bool = true
   ) {
     stopScrollGlide()
-    guard canControl else { return }
+    guard canControl || (action == .up && viewerId != nil && mode == .control) else { return }
     settleTap()
     settleLeftKey()
     var merged = extraModifiers
@@ -1642,7 +1646,9 @@ final class RemoteDesktopStream {
       resumingConnection = false
       guard !reconnection.isActive else { return reconnection.sessionConnected() }
       guard !requiresManualRetry, sceneActive else { return }
-      if resumed, usingLegacyRpc, viewerId != nil, !pausedByScene {
+      if resumed, usingLegacyRpc, let viewerId, !pausedByScene {
+        resumeLegacyPicture()
+        scheduleFirstFrameWatchdog(for: viewerId, generation: generation)
         requestKeyframeRecovery()
         return
       }
@@ -1865,11 +1871,11 @@ final class RemoteDesktopStream {
 
   /// The first picture of a stream takes the place of what was on screen.
   private func pictureCame() {
-    guard displaySwitch.needsPicture(hasStreamPicture: gotPicture) else { return }
+    guard displaySwitch.needsPicture else { return }
+    let first = !displaySwitch.gotPicture
     displaySwitch.rendered()
     firstFrameWatchdog.markFirstFrameReceived()
-    guard !gotPicture else { return }
-    gotPicture = true
+    guard first else { return }
     hasRenderedFrame = true
     lastRoute = binarySession?.route
     if let change = nodeChange {
@@ -1961,7 +1967,7 @@ final class RemoteDesktopStream {
       isStillValid: { [weak self] in
         guard let self else { return false }
         return self.generation == gen && self.viewerId == targetViewerId
-          && self.displaySwitch.needsPicture(hasStreamPicture: self.gotPicture)
+          && self.displaySwitch.needsPicture
       },
       canRequestKeyframe: { [weak self] in
         guard let self else { return false }
@@ -1994,7 +2000,7 @@ final class RemoteDesktopStream {
   }
 
   private func teardownActiveSession(closeRemoteViewer: Bool) {
-    stopScrollGlide()
+    releaseInput()
     resolveNodeApproval(false)
     routeKind = nil
     currentNode = nil
@@ -2013,7 +2019,6 @@ final class RemoteDesktopStream {
     pingTask?.cancel()
     pingTask = nil
     firstFrameWatchdog.close()
-    gotPicture = false
     isAskingHost = false
 
     // The next picture takes the place of this one, until the user has it opened.
@@ -2021,17 +2026,13 @@ final class RemoteDesktopStream {
     isReplacing = false
 
     openBuffer.clear()
-    inputs.clear()
     acks.reset()
     ackScheduler.reset()
     gate.lost()
-    stickyModifiers.clear()
-    forgetHeldButtons()
     privacyTask?.cancel()
     privacy.reconnecting()
     countsClicks = false
     displaySwitch.reset()
-    cursorSync.releaseLocalControl()
     pendingJpegDecodes = 0
     lastRecovery = nil
     decoder.reset()
@@ -2155,12 +2156,17 @@ final class RemoteDesktopStream {
     }
   }
 
+  private func resumeLegacyPicture() {
+    displaySwitch.interrupted()
+    gate.lost()
+    pendingJpegDecodes = 0
+    phase = openingPhase
+  }
+
   private func resetDisplayInput() {
-    releaseHeldButtons()
-    inputs.clear()
+    releaseInput()
     binaryInputFlushTask?.cancel()
     binaryInputFlushTask = nil
-    stickyModifiers.clear()
     resetCursorForDisplayChange()
   }
 
@@ -2282,8 +2288,8 @@ final class RemoteDesktopStream {
     let gen = generation
     inputTask = Task { [weak self] in
       defer { self?.inputTask = nil }
-      while let self, self.generation == gen, let next = self.inputs.next() {
-        guard self.canControl, let currentViewerId = self.viewerId else {
+      while let self, self.generation == gen, let next = self.inputs.next(canControl: self.canControl) {
+        guard let currentViewerId = self.viewerId else {
           self.inputs.clear()
           break
         }

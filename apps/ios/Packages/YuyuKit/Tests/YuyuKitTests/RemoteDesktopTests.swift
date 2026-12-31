@@ -262,6 +262,72 @@ private final class RemoteDesktopStubChannel: HostChannel {
     #expect(channel.requests[10].params == ["viewerId": "v-1"])
   }
 
+  @Test(arguments: ["first", "reconnect", "route", "resume", "display"])
+  func inputWaitsForTheCurrentPicture(_ path: String) async throws {
+    let channel = RemoteDesktopStubChannel()
+    let client = RemoteDesktopClient(channel: channel)
+    var picture = RemoteDesktopDisplaySwitch()
+    var queue = RemoteDesktopInputQueue()
+    if path != "first" {
+      picture.rendered()
+      #expect(!picture.needsPicture)
+      let previous = picture.generation
+      switch path {
+      case "display":
+        picture.begin()
+        picture.hostConfirmed()
+      case "resume": picture.interrupted()
+      default: picture.reset()
+      }
+      #expect(picture.generation != previous)
+    }
+    var timer = RemoteDesktopFirstFrameWatchdogState()
+    let token = timer.arm(viewerId: "current", generation: picture.generation, at: .zero)
+    let actions: [RemoteDesktopInputEvent] = [
+      .key(code: "ArrowUp", action: .press, modifiers: [.ctrl]), .key(code: "F11", action: .press),
+      .text("hello"), .mouseMove(x: 0.5, y: 0.5), .mouseButton(button: .left, action: .down),
+    ]
+    for time in [Duration.zero, .seconds(2)] {
+      _ = timer.poll(at: time, token: token)
+      for action in actions { queue.add(action) }
+      while let next = queue.next(canControl: !picture.needsPicture) {
+        try await client.input(viewerId: "current", event: next)
+      }
+      #expect(channel.requests.isEmpty)
+    }
+    picture.rendered()
+    #expect(!picture.needsPicture)
+    for action in actions { queue.add(action) }
+    while let next = queue.next(canControl: !picture.needsPicture) {
+      try await client.input(viewerId: "current", event: next)
+    }
+    #expect(channel.requests.compactMap { $0.params["event"] } == actions.map(\.json))
+  }
+
+  @Test func aLostPictureStillAllowsReleases() async throws {
+    let channel = RemoteDesktopStubChannel()
+    let client = RemoteDesktopClient(channel: channel)
+    var queue = RemoteDesktopInputQueue()
+    var buttons = RemoteDesktopMouseButtons()
+    var sticky = RemoteDesktopStickyModifiers()
+    let pressed = buttons.event(.left, .down, at: nil, modifiers: &sticky, canControl: true)
+    let down = try #require(pressed)
+    try await client.input(viewerId: "old", event: down)
+    try await client.input(viewerId: "old", event: .key(code: "KeyC", action: .down, modifiers: [.meta]))
+    queue.add(.text("discard"))
+    queue.add(.key(code: "KeyC", action: .up))
+    queue.add(.mouseMove(x: 0.2, y: 0.4))
+    let released = buttons.event(.left, .up, at: nil, modifiers: &sticky, canControl: false)
+    let up = try #require(released)
+    queue.add(up)
+    while let next = queue.next(canControl: false) {
+      try await client.input(viewerId: "old", event: next)
+    }
+    #expect(channel.requests.count == 4)
+    #expect(channel.requests.suffix(2).allSatisfy { $0.params["event"]?["action"] == "up" })
+    #expect(buttons.releaseAll(at: .init(x: 0, y: 0)).isEmpty)
+  }
+
   @Test func anExternalKeyboardsShortcutKeyIsTheComputersOwn() {
     #expect(RemoteDesktopModifier.fromKeyboard([.ctrl, .shift], hostIsMacOS: true) == [.meta, .shift])
     #expect(RemoteDesktopModifier.fromKeyboard([.meta, .alt], hostIsMacOS: true) == [.meta, .alt])

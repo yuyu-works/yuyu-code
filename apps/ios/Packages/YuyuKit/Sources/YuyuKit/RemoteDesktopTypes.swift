@@ -1106,8 +1106,16 @@ public struct RemoteDesktopInputQueue: Sendable {
     waiting.append(event)
   }
 
-  public mutating func next() -> RemoteDesktopInputEvent? {
-    waiting.isEmpty ? nil : waiting.removeFirst()
+  /// A picture can go away while an earlier request is still being sent.
+  public mutating func next(canControl: Bool = true) -> RemoteDesktopInputEvent? {
+    while !waiting.isEmpty {
+      let event = waiting.removeFirst()
+      switch event {
+      case .key(_, .up, _), .mouseButton(_, .up, _, _, _, _): return event
+      default: if canControl { return event }
+      }
+    }
+    return nil
   }
 
   public mutating func clear() {

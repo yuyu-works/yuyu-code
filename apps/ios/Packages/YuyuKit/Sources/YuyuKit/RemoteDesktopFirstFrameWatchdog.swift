@@ -36,6 +36,8 @@ public struct RemoteDesktopWatchdogClock: Sendable {
 public struct RemoteDesktopDisplaySwitch: Sendable {
   public private(set) var generation = 0
   public private(set) var awaitingFrame = false
+  public private(set) var gotPicture = false
+  public var needsPicture: Bool { awaitingFrame || !gotPicture }
   private var confirmed = false
 
   public init() {}
@@ -50,13 +52,21 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
     token == generation && awaitingFrame && !confirmed
   }
 
-  public func needsPicture(hasStreamPicture: Bool) -> Bool { awaitingFrame || !hasStreamPicture }
-
   public mutating func hostConfirmed() { confirmed = true }
-  public mutating func rendered() { awaitingFrame = false }
+
+  public mutating func rendered() {
+    gotPicture = true
+    awaitingFrame = false
+  }
+
+  /// Invalidate unfinished decodes even when the same viewer resumes on a new connection.
+  public mutating func interrupted() {
+    generation &+= 1
+    gotPicture = false
+  }
 
   public mutating func reset() {
-    generation &+= 1
+    interrupted()
     awaitingFrame = false
   }
 }

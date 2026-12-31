@@ -133,13 +133,14 @@ private final class VirtualWatchdogClock: Sendable {
     let clock = VirtualWatchdogClock()
     let watchdog = clock.makeWatchdog()
     var change = RemoteDesktopDisplaySwitch()
+    change.rendered()
     var timeouts = 0
     var retries = 0
     @MainActor func select() {
       change.begin()
       watchdog.arm(
         viewerId: "viewer", generation: 1,
-        isStillValid: { change.needsPicture(hasStreamPicture: true) },
+        isStillValid: { change.needsPicture },
         onRequestKeyframe: { retries += 1 },
         onTimeout: { _ in timeouts += 1 })
     }
@@ -158,8 +159,9 @@ private final class VirtualWatchdogClock: Sendable {
     watchdog.markFirstFrameReceived()
     await clock.advance(by: .seconds(16))
     #expect(timeouts == 1)
-    #expect(!change.needsPicture(hasStreamPicture: true))
-    #expect(change.needsPicture(hasStreamPicture: false))
+    #expect(!change.needsPicture)
+    change.reset()
+    #expect(change.needsPicture)
   }
 
   @Test func displayChangeOrPictureOutranksALateSelectionReply() {

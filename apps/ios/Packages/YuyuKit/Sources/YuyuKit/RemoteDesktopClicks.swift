@@ -43,7 +43,7 @@ public struct RemoteDesktopMouseButtons: Sendable {
     _ button: Button, _ action: RemoteDesktopInputEvent.MouseAction, at point: Point?, order: Order = .first,
     onKey: Bool = false, modifiers sticky: inout RemoteDesktopStickyModifiers, canControl: Bool
   ) -> RemoteDesktopInputEvent? {
-    guard canControl else {
+    guard canControl || (action == .up && held.keys.contains(button)) else {
       row = nil
       return nil
     }
