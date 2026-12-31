@@ -426,6 +426,19 @@ internal fun panelTileWidth(panelWidth: Float, count: Int, fontScale: Float): Fl
     change = -4..30,
 )
 
+internal class DesktopKeyboardPlacement(val shift: Float, private val keepMouseBounds: Boolean) {
+    fun applyBounds(
+        view: TrackpadViewportState, touchArea: TrackpadViewportArea, edgeFollow: Boolean,
+    ): TrackpadViewportState {
+        if ((keepMouseBounds && view.zoom > 1f) || view.area == touchArea) return view
+        return view.copy(area = touchArea).withRemoteCursor(view.cursorX, view.cursorY, edgeFollow)
+    }
+}
+
+private class MouseHandoff {
+    var cursor = Offset.Unspecified
+}
+
 @Composable
 internal fun rememberDesktopKeyboardShift(
     mouse: Boolean,
@@ -435,12 +448,17 @@ internal fun rememberDesktopKeyboardShift(
     visibleTop: Float,
     visibleBottom: Float,
     margin: Float,
-): Float {
+): DesktopKeyboardPlacement {
     val last = remember { floatArrayOf(0f) }
+    val handoff = remember(view.zoom, container, fitted, visibleTop, visibleBottom, margin) { MouseHandoff() }
+    val cursor = Offset(view.cursorX, view.cursorY)
+    // A finger lands before its tap or drag is resolved. Preserve both the lift and the pan
+    // limits of the picture it landed on until the cursor moves or the geometry changes.
+    val keepMouseBounds = mouse || (visibleBottom < container.height && handoff.cursor == cursor)
     val shift = when {
         visibleBottom >= container.height -> 0f
         // Panning changes the unshifted bottom every frame. Only sample it on takeover or resize.
-        mouse -> remember(view.zoom, container, fitted, visibleTop, visibleBottom) {
+        keepMouseBounds -> remember(handoff) {
             last[0].coerceIn(0f, max(0f, view.drawn(fitted).bottom - visibleBottom))
         }
         else -> keyboardShift(
@@ -452,8 +470,11 @@ internal fun rememberDesktopKeyboardShift(
             margin = margin,
         )
     }
-    SideEffect { last[0] = shift }
-    return shift
+    SideEffect {
+        last[0] = shift
+        handoff.cursor = if (keepMouseBounds) cursor else Offset.Unspecified
+    }
+    return DesktopKeyboardPlacement(shift, keepMouseBounds)
 }
 
 /**

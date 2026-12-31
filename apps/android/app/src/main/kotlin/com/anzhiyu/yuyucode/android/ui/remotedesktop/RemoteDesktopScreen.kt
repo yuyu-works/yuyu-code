@@ -446,18 +446,6 @@ fun RemoteDesktopScreen(
                 height = layout.picture.height.dp.toPx(),
             )
         }
-        SideEffect {
-            val fitted = layout.viewportArea
-            // The mouse owns the visible limits until touch takes over again.
-            val area = if (input.mouse.pointing && viewport.zoom > 1f) viewport.area else fitted
-            if (viewport.area != area) {
-                viewport = viewport.copy(area = area).withRemoteCursor(
-                    x = viewport.cursorX,
-                    y = viewport.cursorY,
-                    edgeFollow = touchMode == RemoteDesktopTouchMode.TRACKPAD,
-                )
-            }
-        }
         // These change far less often than what they come from, which does with every motion.
         val toolbarOnPicture by remember(host.id, layout) {
             derivedStateOf { layout.toolbarCovers(viewport.drawn(layout.picture)) }
@@ -473,12 +461,16 @@ fun RemoteDesktopScreen(
         val imeBottom = with(density) { WindowInsets.ime.getBottom(this).toDp().value }
         val keyboardBottom = max(imeBottom, insetBottom)
         val covered = if (keyboardOpen) keyboardBottom + RemoteDesktopMetrics.KEY_ROW_HEIGHT else imeBottom
-        val shift = with(density) {
+        val keyboard = with(density) {
             rememberDesktopKeyboardShift(
                 input.mousePointing, viewport, fittedRect.bounds, Size(containerW, containerH),
                 insetTop.dp.toPx(), containerH - covered.dp.toPx(), 28.dp.toPx(),
             )
         }
+        SideEffect {
+            viewport = keyboard.applyBounds(viewport, layout.viewportArea, touchMode == RemoteDesktopTouchMode.TRACKPAD)
+        }
+        val shift = keyboard.shift
         val videoRect = fittedRect.copy(top = fittedRect.top - shift)
         val latestVideoRect = rememberUpdatedState(videoRect)
         val mouse = rememberDesktopMouse(

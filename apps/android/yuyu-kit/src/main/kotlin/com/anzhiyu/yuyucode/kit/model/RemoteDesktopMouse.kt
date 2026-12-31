@@ -44,9 +44,9 @@ data class DesktopMouseArea(
     }
 
     fun aim(x: Float, y: Float, view: TrackpadViewportState): TrackpadViewportState {
-        val visible = bounded(view, x)
-        val (cx, cy) = visible.screenToDesktopNormalized(x, y, left, top, width, height)
-        return visible.withRemoteCursor(cx, cy, edgeFollow = false)
+        // Aim on the picture that was touched. Only a pan or a relayout may move its edges.
+        val (cx, cy) = view.screenToDesktopNormalized(x, y, left, top, width, height)
+        return view.withRemoteCursor(cx, cy, edgeFollow = false)
     }
 }
 
@@ -243,7 +243,7 @@ class RemoteDesktopMouse(
         val dy = edge(y, area.clearTop, area.bottomAt(x)) * dt
         if (dx == 0f && dy == 0f) return view
         val moved = area.bounded(view, x).applyDirectPan(-dx / area.width, -dy / area.height)
-        if (moved == view) return view
+        if (moved.panX == view.panX && moved.panY == view.panY) return view
         // Edge panning moves the desktop even if the mouse stays still.
         if (press?.legacy == true) press = null
         val aimed = area.aim(x, y, moved)

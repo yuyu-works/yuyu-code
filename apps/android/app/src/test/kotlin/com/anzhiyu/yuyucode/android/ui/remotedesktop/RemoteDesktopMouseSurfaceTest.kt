@@ -10,9 +10,12 @@ import androidx.activity.compose.setContent
 import androidx.compose.animation.core.FloatExponentialDecaySpec
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -37,6 +40,7 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseAction.UP
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseButton.MIDDLE
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseButton.RIGHT
 import com.anzhiyu.yuyucode.kit.model.StickyModifierState
+import com.anzhiyu.yuyucode.kit.model.TrackpadViewportArea
 import com.anzhiyu.yuyucode.kit.model.TrackpadViewportState
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
@@ -73,7 +77,8 @@ class RemoteDesktopMouseSurfaceTest {
     private val armed get() = sticky.activeModifiers()
     private var takesClicks = true
     private var onClick: () -> Unit = {}
-    private var view = TrackpadViewportState()
+    private var view by mutableStateOf(TrackpadViewportState())
+    private var lift = 0f
     private var origin = Offset.Zero
     private val allowed = mutableStateOf(true)
     private val wakes = mutableListOf<MouseMove>()
@@ -84,7 +89,12 @@ class RemoteDesktopMouseSurfaceTest {
     private lateinit var activity: FragmentActivity
     private fun idle(ms: Long = 64) = shadowOf(Looper.getMainLooper()).idleFor(ms, TimeUnit.MILLISECONDS)
 
-    private fun scene(mode: RemoteDesktopTouchMode = RemoteDesktopTouchMode.DIRECT, check: () -> Unit) {
+    private fun scene(
+        mode: RemoteDesktopTouchMode = RemoteDesktopTouchMode.DIRECT,
+        keyboard: Boolean = false,
+        touchArea: TrackpadViewportArea = TrackpadViewportArea(),
+        check: () -> Unit,
+    ) {
         val owner = Robolectric.buildActivity(FragmentActivity::class.java).setup()
         activity = owner.get()
         try {
@@ -98,8 +108,18 @@ class RemoteDesktopMouseSurfaceTest {
                 }
                 screenInput = input
                 val scroll = remember { RemoteDesktopScroll(FloatExponentialDecaySpec()) }
+                val bounds = if (keyboard) {
+                    val placement = rememberDesktopKeyboardShift(
+                        input.mousePointing, view, Rect(0f, 0f, 400f, 400f), Size(400f, 400f), 0f, 300f, 28f,
+                    )
+                    SideEffect {
+                        lift = placement.shift
+                        view = placement.applyBounds(view, touchArea, mode == RemoteDesktopTouchMode.TRACKPAD)
+                    }
+                    area.value.copy(top = -placement.shift, clearBottom = 300f)
+                } else area.value
                 surface = rememberDesktopMouse(
-                    input, scroll, area.value, allowed.value, "viewer", display.value,
+                    input, scroll, bounds, allowed.value, "viewer", display.value,
                     { allowed.value }, { view }, { view = it }, { sticky }, { sticky = sticky.consumeOneShot() },
                     wake = { wakes += it },
                 )
@@ -108,7 +128,7 @@ class RemoteDesktopMouseSurfaceTest {
                     .pointerInput(input) {
                         detectRemoteDesktopGestures(
                             scope, input, scroll, { mode }, { allowed.value }, { 2f },
-                            { view }, { view = it }, { VideoCanvasRect(0f, 0f, 400f, 400f) },
+                            { view }, { view = it }, { VideoCanvasRect(0f, -lift, 400f, 400f) },
                             { null }, { false }, { emptyList() }, {}, {}, {}, {},
                         )
                     })
@@ -456,7 +476,7 @@ class RemoteDesktopMouseSurfaceTest {
                 val size = window.value
                 lift = rememberDesktopKeyboardShift(
                     pointing.value, state.value, Rect(Offset.Zero, size), size, 0f, 300f, 28f,
-                )
+                ).shift
             }
             idle(200)
             assertEquals(128f, lift, 0.001f)
@@ -477,12 +497,81 @@ class RemoteDesktopMouseSurfaceTest {
             idle()
             assertEquals(40f, lift, 0.001f)
             pointing.value = false
+            idle()
+            assertEquals(40f, lift, 0.001f)
             state.value = state.value.copy(cursorY = 0.9f)
             idle()
             assertEquals(88f, lift, 0.001f)
         } finally {
             owner.close()
         }
+    }
+
+    @Test
+    fun fingerTapKeepsThePictureUnderItsDownAfterMouseHover() = scene(keyboard = true) {
+        view = view.copy(cursorY = 0.85f)
+        idle()
+        dispatch(MotionEvent.ACTION_HOVER_MOVE, 200f, y = 295f)
+        assertTrue(screenInput.mousePointing)
+        assertEquals(68f, lift, 0.001f)
+        dispatch(MotionEvent.ACTION_DOWN, 100f, tool = MotionEvent.TOOL_TYPE_FINGER, device = 3, y = 100f)
+        assertFalse(screenInput.mousePointing)
+        assertEquals(68f, lift, 0.001f)
+        dispatch(MotionEvent.ACTION_UP, 100f, tool = MotionEvent.TOOL_TYPE_FINGER, device = 3, y = 100f)
+        val tap = sent.filterIsInstance<MouseButton>().single()
+        assertEquals(RemoteDesktopMouseAction.CLICK, tap.action)
+        assertEquals(0.25, requireNotNull(tap.x), 0.0001)
+        assertEquals(0.42, requireNotNull(tap.y), 0.0001)
+    }
+
+    @Test
+    fun fingerDragStartsWhereItLandedAfterMousePanningToTheTaskbar() = scene(keyboard = true) {
+        view = view.copy(zoom = 2f, cursorY = 0.675f)
+        idle()
+        dispatch(MotionEvent.ACTION_HOVER_MOVE, 200f, y = 295f)
+        idle(1500)
+        assertEquals(68f, lift, 0.001f)
+        assertEquals(0.79f, view.panY, 0.0001f)
+        fun finger(action: Int, x: Float) =
+            dispatch(action, x, tool = MotionEvent.TOOL_TYPE_FINGER, device = 3, y = 100f)
+        finger(MotionEvent.ACTION_DOWN, 100f)
+        assertEquals(68f, lift, 0.001f)
+        assertEquals(0.79f, view.panY, 0.0001f)
+        finger(MotionEvent.ACTION_MOVE, 160f)
+        idle(120)
+        finger(MotionEvent.ACTION_UP, 160f)
+        val edges = sent.filterIsInstance<MouseButton>()
+        assertEquals(listOf(DOWN, UP), edges.map { it.action })
+        assertEquals(0.375, requireNotNull(edges.first().x), 0.0001)
+        assertEquals(0.75, requireNotNull(edges.first().y), 0.0001)
+    }
+
+    @Test
+    fun firstMousePressAfterTouchKeepsTheLiftAndReleasesAtTheSamePoint() = scene(
+        keyboard = true, touchArea = TrackpadViewportArea(right = 0.8f),
+    ) {
+        // Touch can pan up to the side toolbar. A mouse can also use the strip it vacated.
+        view = view.copy(zoom = 2f, panX = 0.8f)
+        idle()
+        dispatch(MotionEvent.ACTION_DOWN, 200f, tool = MotionEvent.TOOL_TYPE_FINGER, device = 3, y = 295f)
+        dispatch(MotionEvent.ACTION_UP, 200f, tool = MotionEvent.TOOL_TYPE_FINGER, device = 3, y = 295f)
+        assertEquals(23f, lift, 0.001f)
+        sent.clear()
+        dispatch(MotionEvent.ACTION_DOWN, 100f, MotionEvent.BUTTON_PRIMARY, y = 150f)
+        assertTrue(screenInput.mousePointing)
+        assertEquals(23f, lift, 0.001f)
+        assertEquals(0.8f, view.panX, 0.0001f)
+        assertEquals(0.5f, view.panY, 0.0001f)
+        val atPress = view
+        dispatch(MotionEvent.ACTION_UP, 100f, y = 150f)
+        val edges = sent.filterIsInstance<MouseButton>()
+        assertEquals(listOf(DOWN, UP), edges.map { it.action })
+        assertEquals(0.675, requireNotNull(edges.first().x), 0.0001)
+        assertEquals(0.46625, requireNotNull(edges.first().y), 0.0001)
+        // UP uses the current position. Nothing may move the pointer between the two edges.
+        assertEquals(sent.indexOf(edges.first()) + 1, sent.indexOf(edges.last()))
+        assertEquals(atPress, view)
+        assertEquals(23f, lift, 0.001f)
     }
 
     @Test
