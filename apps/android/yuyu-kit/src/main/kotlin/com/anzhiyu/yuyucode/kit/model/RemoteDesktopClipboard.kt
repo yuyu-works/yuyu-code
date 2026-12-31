@@ -128,6 +128,7 @@ class RemoteDesktopClipboardShare(
 
     private val owner = scope?.coroutineContext?.minusKey(Job)
     private var interval = 0L
+    private var focus = 0L
     private var pendingText: MuxStream.Frame? = null
 
     private val images = scope?.let {
@@ -146,14 +147,30 @@ class RemoteDesktopClipboardShare(
         images?.attach(path)
     }
     fun imageStatus(message: RemoteDesktopHostToViewerControl.ClipboardImage) { images?.status(message) }
-    fun noteInput(event: RemoteDesktopInputEvent) { images?.noteInput(event) }
-    fun loseFocus() { images?.loseFocus() }
+    fun noteInput(event: RemoteDesktopInputEvent) {
+        images?.noteInput(event)
+        // Includes a synchronous fallback (no clipboard access) and a late unreadable URI.
+        if (imagesNegotiated && event is RemoteDesktopInputEvent.Key && event.action == RemoteDesktopKeyAction.PRESS &&
+            event.code == "KeyV" && (RemoteDesktopModifier.CTRL in event.modifiers || RemoteDesktopModifier.META in event.modifiers)
+        ) event.pasteDelivery = delivery()
+    }
+
+    fun loseFocus() {
+        focus++
+        forgetPendingText()
+        images?.loseFocus()
+    }
+
     fun cancelImage() { images?.cancel() }
+
+    private fun forgetPendingText() {
+        pendingText?.let { if (!it.written.isCompleted || it.written.isCancelled) both = null }
+        pendingText = null
+    }
 
     fun interrupt() {
         interval++
-        pendingText?.let { if (!it.written.isCompleted || it.written.isCancelled) both = null }
-        pendingText = null
+        forgetPendingText()
         cancelImage()
         clearComing()
     }
@@ -202,43 +219,52 @@ class RemoteDesktopClipboardShare(
         interrupt()
     }
 
+    private fun delivery(): MuxStream.Frame? {
+        val context = owner ?: return null
+        val started = interval
+        val target = focus
+        // Finish a control message already started. Dropping its tail would break framing.
+        var writing = false
+        return MuxStream.Frame {
+            writing || withContext(context) {
+                (started == interval && target == focus && active()).also { writing = it }
+            }
+        }
+    }
+
     /** The user pasted. Gives false when the computer is to paste what it has itself. */
     fun paste(physical: Boolean = false, onUnavailable: () -> Unit = {}): Boolean {
         if (!active()) return false
+        val started = interval
+        val target = focus
         val stamp = phone.pasteStamp(imagesNegotiated && !screenLocked, physical)
-        if (stamp == null) return false
         // A gesture grants access to this snapshot now. Only an image can join a pending transfer.
-        val held = phone.read() ?: return false
-        if (physical && held.sensitive) return false
+        val held = if (stamp != null) phone.read() else null
+        if (started != interval || !active()) return true
+        val here = target == focus
+        if (stamp == null || held == null || physical && held.sensitive) return !here
         if (held.text.isEmpty()) {
-            if (held.sensitive || screenLocked) return false
-            val load = held.image ?: return false
-            if (!imagesNegotiated || stamp == both) return false
+            if (held.sensitive || screenLocked || !imagesNegotiated || stamp == both) return !here
+            val load = held.image ?: return !here
             if (images?.pending(stamp) == true) return true
-            if (images?.paste(stamp, load, onUnavailable) != true) say(Notice.IMAGE_FAILED)
+            if (images?.paste(stamp, load, onUnavailable, allowPaste = here) != true) say(Notice.IMAGE_FAILED)
             return true
         }
+        if (!here) return true
         if (!imagesNegotiated && stamp == both && !held.sensitive) return false
         cancelImage()
         if (held.text.length > REMOTE_DESKTOP_CLIPBOARD_CHARS) {
             say(Notice.TOO_LONG)
         } else if (screenLocked || held.sensitive) {
-            for (piece in piecesOf(held.text, TYPED_CHARS)) input(RemoteDesktopInputEvent.Text(piece))
+            for (piece in piecesOf(held.text, TYPED_CHARS)) {
+                input(RemoteDesktopInputEvent.Text(piece).also { it.pasteDelivery = delivery() })
+            }
         } else {
             // Legacy text-only viewers retain the original host-shortcut optimization.
             both = stamp.takeUnless { imagesNegotiated }
-            val started = interval
             for (part in RemoteDesktopClipboardPart.of(nextId++, held.text, paste = true)) {
-                if (owner != null) {
-                    // Never cut an already started control message in half.
-                    var writing = false
-                    part.delivery = MuxStream.Frame {
-                        writing || withContext(owner) {
-                            (interval == started && !screenLocked && active()).also { writing = it }
-                        }
-                    }
-                    pendingText = part.delivery
-                }
+                part.delivery = delivery()
+                pendingText = part.delivery
                 send(part)
             }
         }

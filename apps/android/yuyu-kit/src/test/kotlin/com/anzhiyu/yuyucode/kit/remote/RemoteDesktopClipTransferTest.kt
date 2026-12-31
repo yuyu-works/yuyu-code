@@ -222,6 +222,21 @@ class RemoteDesktopClipTransferTest {
     }
 
     @Test
+    fun supersededImageCannotClaimATargetWhenControlDrains() = exercise {
+        val blocked = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        drain = { blocked.complete(Unit); release.await() }
+        assertTrue(share.paste())
+        blocked.await()
+        phone.stamp++
+        assertTrue(share.paste())
+        release.complete(Unit)
+        assertEquals(jsonObj("type" to "clipboard.target", "id" to 2), controlMessage())
+        assertTrue(next(ClipFrame.OFFER, 2).paste)
+        assertTrue(clip.events.tryReceive().isFailure)
+    }
+
+    @Test
     fun anUnchangedImageRevisionCannotSwallowText() = exercise {
         startSingleFrame()
         text = "words"

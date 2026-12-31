@@ -150,7 +150,10 @@ internal class RemoteDesktopClipTransfer(
                 // be active but unable to see the original copy, which can only be stored now.
                 val currentStamp = phone.stamp
                 if (currentStamp != stamp && (turn.paste || currentStamp != null || phone.revision != null)) return@launch
-                if (!link.target(turn.id) || !current(link, turn)) return@launch
+                val targeted = link.target(turn.id) {
+                    withContext(scope.coroutineContext.minusKey(Job)) { current(link, turn) }
+                }
+                if (!targeted || !current(link, turn)) return@launch
                 turn.bytes = bytes
                 turn.offered = send(link, turn, ClipFrame.offer(turn.id, info, bytes.size, turn.paste))
             } catch (_: ClipImageTooLarge) {

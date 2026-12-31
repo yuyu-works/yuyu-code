@@ -72,10 +72,11 @@ class RemoteDesktopClipPath internal constructor(
         return connected
     }
 
-    internal suspend fun target(id: Long): Boolean {
-        val marker = RemoteDesktopViewerToHostControl.ClipboardTarget(id)
-        if (!connected || !aim(marker)) return false
-        marker.written.await()
+    internal suspend fun target(id: Long, current: suspend () -> Boolean): Boolean {
+        var started = false
+        val delivery = MuxStream.Frame { started || current().also { started = it } }
+        if (!connected || !aim(RemoteDesktopViewerToHostControl.ClipboardTarget(id, delivery))) return false
+        delivery.written.await()
         return connected
     }
 

@@ -70,6 +70,9 @@ class RemoteDesktopClipEntryTest {
     private var privateOnRead = false
     private var inspections = 0
     private var reads = 0
+    private var duringRead: () -> Unit = {}
+    private var denied = false
+    private var unavailableImage = false
     private var opens = 0
     private var loading: CompletableDeferred<Unit>? = null
     private var storing: CompletableDeferred<Unit>? = null
@@ -88,12 +91,14 @@ class RemoteDesktopClipEntryTest {
             }
             return stamp.takeIf { metadata.allowsPaste(images, physical) }
         }
-        override fun read(): RemoteDesktopPhoneClipboard.Held {
+        override fun read(): RemoteDesktopPhoneClipboard.Held? {
             reads++
+            duringRead()
+            if (denied) return null
             val load: (suspend () -> ByteArray?)? = if (image) suspend {
                 opens++
                 withContext(NonCancellable) { loading?.await() }
-                png
+                png.takeUnless { unavailableImage }
             } else null
             snapshot?.let { clip -> return requireNotNull(clip.forRemotePaste { requireNotNull(load).invoke() }) }
             return RemoteDesktopPhoneClipboard.Held(text, privateCopy || privateOnRead, load)
@@ -373,6 +378,76 @@ class RemoteDesktopClipEntryTest {
         expect(clip, 4, 2)
         assertEquals(0, expect(clip, 1, 3).getShort(2).toInt())
         assertEquals(2, opens)
+    }
+
+    private fun loseAndRegainFocus() {
+        controller.clipboardAccess.onWindowFocusChanged(false)
+        controller.clipboardAccess.onWindowFocusChanged(true)
+    }
+
+    @Test
+    fun aFocusChangeDuringReadDropsFallbackAndTextButCanStillStoreAnImage() = desktop { request ->
+        val clip = requireNotNull(request).accept()
+        duringRead = ::loseAndRegainFocus
+        denied = true
+        physical()
+        denied = false
+        text = "wrong target"
+        panel()
+        text = ""
+        phone.stamp++
+        physical()
+        assertEquals("clipboard.target", nextControl().str("type"))
+        assertEquals(0, expect(clip, 1, 1).getShort(2).toInt())
+        assertEquals(3, reads)
+        assertEquals(1, opens)
+    }
+
+    @Test
+    fun returningFocusDoesNotReleaseQueuedPasteKeysOrText() = desktop { request ->
+        requireNotNull(request).accept()
+        sendKey(RemoteKey("KeyA"))
+        assertEquals("input", nextControl().str("type"))
+        for (source in listOf("denied", "unavailable", "text", "explicit")) {
+            val blocked = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            drain = { blocked.complete(Unit); release.await() }
+            denied = source == "denied"
+            unavailableImage = source == "unavailable"
+            privateCopy = source == "explicit"
+            text = if (privateCopy || source == "text") "wrong target" else ""
+            phone.stamp++
+            if (privateCopy) panel() else physical()
+            until { blocked.isCompleted }
+            loseAndRegainFocus()
+            release.complete(Unit)
+            sendKey(RemoteKey("KeyB"))
+            assertEquals(source, RemoteDesktopViewerToHostControl.Input(RemoteDesktopInputEvent.Key("KeyB")).toJson(), nextControl())
+        }
+    }
+
+    @Test
+    fun anUnreadableImageLosesItsFallbackOnBlurButNotOnRelease() = desktop { request ->
+        requireNotNull(request).accept()
+        unavailableImage = true
+        loading = CompletableDeferred()
+        panel()
+        until { opens == 1 }
+        loseAndRegainFocus()
+        loading!!.complete(Unit)
+        ui.runCurrent()
+        loading = CompletableDeferred()
+        phone.stamp++
+        physical()
+        until { opens == 2 }
+        physical(action = KeyEvent.ACTION_UP)
+        loading!!.complete(Unit)
+        val key = shortcutKey(RemoteDesktopShortcut.PASTE, false)
+        assertEquals(RemoteDesktopViewerToHostControl.Input(
+            RemoteDesktopInputEvent.Key(key.code, modifiers = key.modifiers),
+        ).toJson(), nextControl())
+        sendKey(RemoteKey("KeyC"))
+        assertEquals(RemoteDesktopViewerToHostControl.Input(RemoteDesktopInputEvent.Key("KeyC")).toJson(), nextControl())
     }
 
     @Test
