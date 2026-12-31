@@ -39,7 +39,10 @@ function components(parity, availableRoles) {
   const backSteps = new BackSteps();
   const parts = { ...shared, backSteps, IOS_PARITY_UI: parity, HostCallError, rpcFailureWords,
     RolesProtocol: class { async list() { return availableRoles; } },
-    resolveNewWorktree: load('components/WorktreeSheet.ets', shared).resolveNewWorktree };
+    ...(() => {
+      const { resolveNewWorktree, resolveTaskWorktree } = load('components/WorktreeSheet.ets', shared);
+      return { resolveNewWorktree, resolveTaskWorktree };
+    })() };
   for (const name of ['BackStep', 'Scrim', 'GlassParts', 'ComputerPicker', 'NewSessionBlocks',
     'WorkflowSheet', 'StepPickSheet', 'ModeMenuCard', 'NewSessionComposer']) {
     Object.assign(parts, load('components/' + name + '.ets', parts));
