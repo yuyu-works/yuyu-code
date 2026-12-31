@@ -23,6 +23,7 @@ import { worktreeUnsettled, type WorktreeGit } from './api'
 import { isWorktreeExternallyGone } from './held-work'
 import { createWorktreeGit, parseDotGitPointer, resolveGitPath, verifyWorktreeDotGit } from './git'
 import { WorktreeManager } from './manager'
+import { laneMerged } from './retained-branches'
 
 const PLATFORM = process.platform as Platform
 const ENV = {
@@ -116,6 +117,44 @@ describe('createWorktreeGit', () => {
     await expect(create('x', { template: '{who}' })).rejects.toMatchObject({
       code: 'invalid_params',
     })
+  })
+
+  it('compares each candidate tree only once per lane and rejects unreadable trees', async () => {
+    const repo = path.join(dir, 'lane-trees')
+    git(dir, 'init', '-q', '-b', 'main', repo)
+    await commit(repo, 'a.txt', 'base')
+    const fork = git(repo, 'rev-parse', 'HEAD').trim()
+    await commit(repo, 'a.txt', 'wanted')
+    const head = git(repo, 'rev-parse', 'HEAD').trim()
+    await commit(repo, 'a.txt', 'other')
+    const different = git(repo, 'rev-parse', 'HEAD^{tree}').trim()
+    const matching = git(repo, 'rev-parse', head + '^{tree}').trim()
+    const targets = [different, different, matching].map((tree, index) => {
+      const ref = 'refs/remotes/origin/target-' + index
+      const tip = git(repo, 'commit-tree', tree, '-p', fork, '-m', ref).trim()
+      git(repo, 'update-ref', ref, tip)
+      return ref
+    })
+    let comparisons = 0
+    let unreadable: 'ref' | 'tree' | undefined
+    const count: Exec = async (file, args, options) => {
+      const comparing = args.includes('diff-tree') && args.at(-3) === head
+      if (comparing) comparisons++
+      const result = await exec(file, args, options)
+      if (unreadable === 'tree' && comparing) return { ...result, code: 128 }
+      if (unreadable === 'ref' && args.includes('--contains=' + fork)) {
+        return { ...result, stdout: result.stdout.replace(different, 'invalid') }
+      }
+      return result
+    }
+    expect(await laneMerged(count, repo, fork, head, targets)).toBe('content')
+    expect(comparisons).toBe(2)
+    for (const failure of ['ref', 'tree'] as const) {
+      unreadable = failure
+      await expect(laneMerged(count, repo, fork, head, targets)).rejects.toMatchObject({
+        code: 'git_error',
+      })
+    }
   })
 
   it('inspects and removes a clean worktree with its branch', async () => {

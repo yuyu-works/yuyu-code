@@ -1085,6 +1085,8 @@ export interface TaskWorktreeRemoved {
   task: TaskView
   /** What keeps the rest of it on disk, when not all of it could go. */
   kept?: WorktreeHold[]
+  /** Checkouts removed in this attempt, absent on older hosts. */
+  removedPaths?: string[]
   /** Commits no branch has any more, and where they stay for a while. */
   saved?: WorktreeSavedCommits[]
 }

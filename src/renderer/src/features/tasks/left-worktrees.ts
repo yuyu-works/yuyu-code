@@ -41,7 +41,11 @@ export async function readLeftWorktrees(
 }
 
 /** Why a worktree stays, in words. */
-export function holdReasons(t: TFunction<'tasks'>, holds: readonly WorktreeHold[]): string[] {
+export function holdReasons(
+  t: TFunction<'tasks'>,
+  holds: readonly WorktreeHold[],
+  fullPaths = false,
+): string[] {
   const several = new Set(holds.map((hold) => hold.path)).size > 1
   return holds.map((hold) => {
     const why =
@@ -50,8 +54,27 @@ export function holdReasons(t: TFunction<'tasks'>, holds: readonly WorktreeHold[
         : hold.why === 'unknown'
           ? t('kept.unknown')
           : t(`kept.${hold.why}`, { count: hold.count ?? 1 })
+    if (fullPaths) return t('kept.inRepository', { name: hold.path, why })
     return several ? t('kept.inRepository', { name: basename(hold.repo), why }) : why
   })
+}
+
+export function partialRemoval(
+  branch: string,
+  kept: readonly WorktreeHold[],
+  removedPaths?: readonly string[],
+): string {
+  const t = i18n.getFixedT(null, 'tasks')
+  const summary = t('kept.partlyRemoved', { branch })
+  if (!removedPaths?.length) return summary
+  return [
+    t('kept.inRepository', {
+      name: t('leftBehind.partly'),
+      why: removedPaths.join(t('separator')),
+    }),
+    summary,
+    ...holdReasons(t, kept, true),
+  ].join('\n')
 }
 
 async function endTerminals(folder: string): Promise<void> {
@@ -79,5 +102,5 @@ export async function removeLeft(
   })
   useTasksStore.getState().receive(task, hostId)
   saved.push(...(removed.saved ?? []))
-  if (kept) throw new Error(i18n.t('tasks:kept.partlyRemoved', { branch: entry.branch }))
+  if (kept) throw new Error(partialRemoval(entry.branch, kept, removed.removedPaths))
 }

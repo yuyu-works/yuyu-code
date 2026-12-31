@@ -12,7 +12,7 @@ import { errorMessage, host, taskHost } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import { useTasksStore } from '@renderer/stores/tasks'
-import { holdReasons } from './left-worktrees'
+import { holdReasons, partialRemoval } from './left-worktrees'
 
 function askRemoveKept(view: TaskView, kept: TaskKeptWorktree): void {
   const at = { taskId: view.id, lane: kept.lane }
@@ -24,16 +24,21 @@ function askRemoveKept(view: TaskView, kept: TaskKeptWorktree): void {
     base: view.branch ?? '',
     inspect: async () => ({ ...(await host('tasks.inspectWorktree', at)), others: [] }),
     remove: async (_branch, shown) => {
-      const { task, saved } = await host('tasks.removeWorktree', {
+      const {
+        task,
+        saved,
+        kept: holds,
+        removedPaths,
+      } = await host('tasks.removeWorktree', {
         ...at,
         expected: shownState(shown),
       })
       useTasksStore.getState().receive(task, taskHost(view.id))
-      const left = task.keptWorktrees?.some((entry) => entry.lane === kept.lane)
+      const left = holds ?? task.keptWorktrees?.find((entry) => entry.lane === kept.lane)?.holds
       return {
-        text: i18n.t(left ? 'tasks:kept.partlyRemoved' : 'tasks:kept.removed', {
-          branch: kept.branch,
-        }),
+        text: left
+          ? partialRemoval(kept.branch, left, removedPaths)
+          : i18n.t('tasks:kept.removed', { branch: kept.branch }),
         ...(saved ? { saved } : {}),
       }
     },

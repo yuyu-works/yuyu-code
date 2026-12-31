@@ -2703,6 +2703,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       throw new HostError('conflict', t('worktree.changedSinceInspected'))
     }
     const kept: WorktreeKeptRepository[] = []
+    const removedPaths: string[] = []
     const branchesToDelete: Array<{
       repo: string
       head: string | null
@@ -2754,6 +2755,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         } else {
           throw new HostError('conflict', t('worktree.notOfProject'))
         }
+        removedPaths.push(entry.path)
         const enclosingParent = ordered.find(
           (other) => other !== entry && isInside(entry.path, other.path, platform),
         )
@@ -2800,7 +2802,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
 
     const told = saved.length > 0 ? { saved } : {}
     if (kept.length === 0) return { branchDeleted: allBranchesDeleted, ...told }
-    return { branchDeleted: false, kept, ...told }
+    return { branchDeleted: false, kept, ...told, ...(removedPaths.length ? { removedPaths } : {}) }
   }
 
   async function addRepository(request: AddRepositoryRequest): Promise<WorktreeRepositoryRecord> {

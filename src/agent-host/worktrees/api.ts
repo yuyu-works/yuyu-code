@@ -163,6 +163,8 @@ export interface RemoveWorktreeResult {
   branchDeleted: boolean
   /** Repositories left behind in a task folder (for example, due to uncommitted changes). */
   kept?: WorktreeKeptRepository[]
+  /** Checkouts actually removed in this attempt, when part of a task folder stays. */
+  removedPaths?: string[]
   /** Commits nothing else led to, and the refs that keep them for now. */
   saved?: WorktreeSavedCommits[]
 }

@@ -26,7 +26,12 @@ const LOOKS_AT_ONCE = 4
 export type BranchRemoval =
   | { removed: true; saved?: WorktreeSavedCommits[] }
   /** `saved`: of the repositories of it that did go. */
-  | { removed: false; kept: WorktreeHold[]; saved?: WorktreeSavedCommits[] }
+  | {
+      removed: false
+      kept: WorktreeHold[]
+      removedPaths?: string[]
+      saved?: WorktreeSavedCommits[]
+    }
 
 /** A branch's worktree, and the task's other branches its work may have been merged into. */
 export interface BranchWorktree {
@@ -132,7 +137,8 @@ export function taskWorktreeRemoval(
                 message: entry.reason,
               },
           )
-          return { removed: false, kept, ...told }
+          const { removedPaths } = result
+          return { removed: false, kept, ...told, ...(removedPaths ? { removedPaths } : {}) }
         }
         return { removed: true, ...told }
       } catch (error) {

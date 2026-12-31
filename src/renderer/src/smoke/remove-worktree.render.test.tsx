@@ -154,6 +154,13 @@ describe('cancelling a hidden work warning', () => {
         }
         calls.push([method, taskId, params.expected.hiddenWork])
         if (taskId === 'first') return { task: tasks[0] }
+        if (taskId === 'partial') {
+          return {
+            task: { ...tasks[0], id: taskId },
+            removedPaths: [TREE + '/clean'],
+            kept: [{ repo: '/project/dirty', path: TREE + '/dirty', why: 'uncommitted', count: 1 }],
+          }
+        }
         throw new PortRequestError({
           code: 'conflict',
           message: 'Unpushed commits',
@@ -206,6 +213,27 @@ describe('cancelling a hidden work warning', () => {
     expect(inspectedTasks).toEqual(['first', 'second', 'third', 'second', 'third'])
     expect(close).not.toHaveBeenCalled()
     expect(page.queryAllByRole('alert')).toHaveLength(0)
+  })
+
+  it('names both removed and retained folders after partial worktree removal', async () => {
+    const task = { ...tasks[0]!, id: 'partial' }
+    render(
+      <TooltipProvider>
+        <DeleteTasksDialog tasks={[task]} open onOpenChange={() => {}} />
+      </TooltipProvider>,
+    )
+    await settle()
+    const page = within(overlays()[0]!)
+    const box = overlays()[0]!.querySelector<HTMLInputElement>('input[type=checkbox]')!
+    act(() => box.click())
+    await settle()
+    act(() => page.getByRole('button', { name: 'Delete with worktrees' }).click())
+    await settle()
+    const message = page.getByRole('alert').textContent
+    expect(message).toContain(TREE + '/clean')
+    expect(message).toContain(TREE + '/dirty')
+    expect(message).toContain('1 uncommitted file')
+    expect(calls).toEqual([['tasks.removeWorktree', 'partial', '']])
   })
 })
 

@@ -317,21 +317,30 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
     return { mirror, origin: values.get('remote.origin.url') }
   }
 
-  /** A shared checkout may be pinned to a tag off every branch in its local mirror. */
-  const localMirror = async (folder: string, origin: string): Promise<string | null> => {
+  /** An ambiguous or dependent mirror cannot vouch for the checkout's reflog. */
+  const untrusted = Symbol('untrusted mirror')
+  const localMirror = async (
+    folder: string,
+    origin: string,
+  ): Promise<string | typeof untrusted | null> => {
     if (!root || origin !== origin.trim() || /^[\\/]{2}/.test(origin)) return null
     if (!p.isAbsolute(origin) && origin.includes(':')) return null
+    // Resolving "link/.." lexically can name a different mirror. Leading parents are
+    // relative to the checkout's real folder and need no such cancellation.
+    const parts = origin.split(platform === 'win32' ? /[\\/]/ : '/').filter((s) => s && s !== '.')
+    if (parts.some((part, i) => part === '..' && i > 0 && parts[i - 1] !== '..')) return untrusted
     if (!isInside(p.resolve(folder, origin), root, platform)) return null
     const dir = await resolve(folder, origin)
-    if (!isInside(dir, root, platform)) return null
-    const names = await readdir(dir).catch(() => null)
-    if (!names || names.includes('commondir')) return null
+    if (!isInside(dir, root, platform)) return untrusted
+    const names = await readdir(dir)
+    if (names.includes('commondir')) return null
     if (!['HEAD', 'objects', 'refs', 'config'].every((name) => names.includes(name))) return null
+    if (!(await cacheConfig(dir, names)).mirror) return null
     for (const file of ['alternates', 'http-alternates']) {
       const target = p.join(dir, 'objects', 'info', file)
-      if (await lstat(target).catch(({ code }) => code !== 'ENOENT')) return null
+      if (await lstat(target).catch(({ code }) => code !== 'ENOENT')) return untrusted
     }
-    return (await cacheConfig(dir, names)).mirror ? dir : null
+    return dir
   }
 
   /** Check objects in one batch, including detached commits and those left only in a reflog. */
@@ -354,12 +363,14 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
       isInside(gitDir, p.join(dir, 'modules'), platform),
     )
     if (!module && (await isTracked(gitDir))) return false
+    let checkReflog = module
     if (!module && root && isInside(gitDir, root, platform) && !entries.includes('commondir')) {
       const { mirror, origin } = await cacheConfig(gitDir, entries)
       if (mirror) return false
       if (origin && isDotGit(p.basename(gitDir))) {
         const source = await localMirror(p.dirname(gitDir), origin)
-        if (source) return missingFromMirror(gitDir, source)
+        if (source === untrusted) checkReflog = true
+        else if (source) return missingFromMirror(gitDir, source)
       }
     }
     const known = await remoteBranches((...args) => askGitDir(gitDir, ...args))
@@ -373,7 +384,7 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
         ...(review ? [] : ['--count']),
         '--all',
         // A reset may leave the last copy in any linked checkout's HEAD reflog.
-        ...(module ? ['--reflog'] : []),
+        ...(checkReflog ? ['--reflog'] : []),
         '--stdin',
         '--', // The loose refs are also files in this working directory.
       ],

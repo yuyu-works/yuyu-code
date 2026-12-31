@@ -941,6 +941,9 @@ describe('the worktrees of parallel branches', { timeout: 60_000 }, () => {
     expect(record.lanes[0]!.state).toBe('abandoned')
     const holds = [{ repo: second, path: entries[1]!.path, why: 'uncommitted', count: 1 }]
     expect(keptWorktrees(record)[0]!.holds).toEqual(holds)
+    const target = { projectPath: repo, record: both, into: [] }
+    expect(await worktrees.remove(target, 'keep')).toEqual({ removed: false, kept: holds })
+    expect(await isThere(entries[0]!.path)).toBe(true)
 
     // Detached commits on no branch are refused until placed on a branch.
     git(entries[0]!.path, 'checkout', '-q', '--detach')
@@ -949,6 +952,7 @@ describe('the worktrees of parallel branches', { timeout: 60_000 }, () => {
     await expect(branches.removeKept(record, 'l1', detached!)).rejects.toMatchObject({
       code: 'restricted',
     })
+    expect(await isThere(entries[0]!.path)).toBe(true)
     expect(record.lanes[0]!.state).toBe('abandoned')
     expect(await isThere(path.join(entries[1]!.path, 'draft.txt'))).toBe(true)
 
@@ -958,10 +962,15 @@ describe('the worktrees of parallel branches', { timeout: 60_000 }, () => {
     expect(await branches.removeKept(record, 'l1', shown!)).toMatchObject({
       removed: false,
       kept: holds,
+      removedPaths: [entries[0]!.path],
     })
     expect(record.lanes[0]!.state).toBe('abandoned')
     expect(await isThere(entries[0]!.path)).toBe(false)
     expect(await isThere(path.join(entries[1]!.path, 'draft.txt'))).toBe(true)
+
+    // A second confirmation cannot claim the already absent folder again.
+    const again = await branches.inspect(record, 'l1')
+    expect(await branches.removeKept(record, 'l1', again!)).toEqual({ removed: false, kept: holds })
   })
 
   it('takes back "removed" at a start only from folders that are certainly there', async () => {

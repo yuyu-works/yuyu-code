@@ -708,6 +708,78 @@ describe('Swift package cache', () => {
     await expect(cleanUp(work)).resolves.toMatchObject({ branchDeleted: true })
   })
 
+  it.skipIf(PLATFORM === 'win32')(
+    'keeps a reflog-only commit when a symlink before .. names a different mirror',
+    async () => {
+      const work = await makeWork(['app'])
+      const checkout = clone(work, 'checkout')
+      const other = clone(work, 'other/mirror.git', '--mirror')
+      const link = path.join(work.inside, 'link')
+      await symlink(other, link)
+      await commit(checkout, 'local.swift')
+      const oid = git(checkout, 'rev-parse', 'HEAD')
+      const decoy = path.join(work.inside, 'mirror.git')
+      git(work.inside, 'clone', '-q', '--mirror', checkout, decoy)
+      git(checkout, 'reset', '-q', '--hard', 'origin/main')
+      const origin = `${link}/../mirror.git`
+      git(checkout, 'remote', 'set-url', 'origin', origin)
+      expect(await realpath(origin)).toBe(other)
+      expect(path.resolve(origin)).toBe(decoy)
+      expect(hasCommit(other, oid)).toBe(false)
+      expect(hasCommit(decoy, oid)).toBe(true)
+      await expect(cleanUp(work)).rejects.toMatchObject({
+        found: { path: checkout, reason: 'unpushed' },
+      })
+      expect(hasCommit(path.join(checkout, '.git'), oid)).toBe(true)
+    },
+  )
+
+  it('keeps a reflog-only commit when the local mirror borrows outside objects', async () => {
+    const work = await makeWork(['app'])
+    const mirror = clone(work, 'mirror.git', '--mirror', '--shared')
+    const checkout = path.join(work.inside, 'checkout')
+    git(work.inside, 'clone', '-q', mirror, checkout)
+    await commit(checkout, 'local.swift')
+    const oid = git(checkout, 'rev-parse', 'HEAD')
+    git(checkout, 'reset', '-q', '--hard', 'origin/main')
+    expect(git(checkout, 'rev-list', '--all')).not.toContain(oid)
+    expect(git(checkout, 'rev-list', '--reflog')).toContain(oid)
+    await expect(cleanUp(work)).rejects.toMatchObject({
+      found: { path: checkout, reason: 'unpushed' },
+    })
+    expect(hasCommit(path.join(checkout, '.git'), oid)).toBe(true)
+  })
+
+  it.skipIf(PLATFORM === 'win32')(
+    'keeps a reflog-only commit when the mirror link leads outside the worktree',
+    async () => {
+      const work = await makeWork(['app'])
+      const checkout = clone(work, 'checkout')
+      const outside = path.join(dir, `linked-mirror-${made}.git`)
+      git(dir, 'clone', '-q', '--mirror', work.origin, outside)
+      const link = path.join(work.inside, 'mirror.git')
+      await symlink(outside, link)
+      git(checkout, 'remote', 'set-url', 'origin', link)
+      await commit(checkout, 'local.swift')
+      const oid = git(checkout, 'rev-parse', 'HEAD')
+      git(checkout, 'reset', '-q', '--hard', 'origin/main')
+      await expect(cleanUp(work)).rejects.toMatchObject({
+        found: { path: checkout, reason: 'unpushed' },
+      })
+      expect(hasCommit(path.join(checkout, '.git'), oid)).toBe(true)
+    },
+  )
+
+  it('keeps a checkout when its local mirror directory can no longer be read', async () => {
+    const work = await makeWork(['app'])
+    const mirror = clone(work, 'mirror.git', '--mirror')
+    const checkout = path.join(work.inside, 'checkout')
+    git(work.inside, 'clone', '-q', mirror, checkout)
+    await rename(mirror, mirror + '.moved')
+    await expect(cleanUp(work)).rejects.toMatchObject({ found: { reason: 'unknown' } })
+    expect(await isThere(checkout)).toBe(true)
+  })
+
   it('does not use a mirror outside the worktree', async () => {
     const { work, checkout } = await prepare()
     const outside = path.join(dir, `outside-${made}.git`)
