@@ -349,6 +349,8 @@ test('agent aliases find renamed instances and open the matching computer settin
   await settle();
   type(page, '字节');
   assert.deepEqual(rows(page.display, 'settings').map(row => row.agentId), ['custom', 'doubao~two']);
+  type(page, 'ByteDance Computer custom');
+  assert.deepEqual(rows(page.display, 'settings').map(row => row.agentId), ['custom']);
   type(page, 'ByteDance ocean');
   press(page, 'Ocean');
   assert.deepEqual(chosen, [['a', 'agents', 'custom']]);
