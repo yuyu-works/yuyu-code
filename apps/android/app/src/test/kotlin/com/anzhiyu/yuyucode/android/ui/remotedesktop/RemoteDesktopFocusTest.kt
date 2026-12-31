@@ -1,20 +1,22 @@
 package com.anzhiyu.yuyucode.android.ui.remotedesktop
 
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
-import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.input.TextFieldValue
 import com.anzhiyu.yuyucode.android.system.AppLockAndPrivacyTest.FakeAppLockPrefs
 import com.anzhiyu.yuyucode.android.system.AppLockController
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopFrameKind
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopKeyAction
-import com.anzhiyu.yuyucode.kit.model.RemoteDesktopViewerToHostControl
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopRouteKind
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopViewerToHostControl
 import com.anzhiyu.yuyucode.kit.remote.RemoteChannel
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -76,6 +78,59 @@ class RemoteDesktopFocusTest {
             assertTrue(viewer.isClosed)
         } finally {
             h.tearDown()
+        }
+    }
+
+    @Test
+    fun waitingForTheFirstPictureDoesNotSpendItsRequestsUnderAPermissionDialog() = runTest {
+        val h = createHarness(paused = true)
+        val page = Page(h.controller)
+        try {
+            page.resume()
+            runCurrent()
+            val sessions = requireNotNull(h.transport).openedSessions
+            val stream = sessions.single()
+            bringToLive(stream, RemoteDesktopRouteKind.DIRECT)
+            page.pause()
+            advanceTimeBy(20_000)
+            fun requests() = stream.sentMessages.count { it === RemoteDesktopViewerToHostControl.VideoRequestKeyframe }
+            assertEquals(0, requests())
+            page.resume()
+            runCurrent()
+            assertEquals(1, requests())
+            assertEquals(1, sessions.size)
+            renderVideo(stream)
+            assertTrue(h.controller.uiState.value.canControl)
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    @Test
+    fun aWakeRetryDueUnderAnOverlayWaitsForResumeAndStopsOnBackground() = runTest {
+        for (background in listOf(false, true)) {
+            val h = createHarness(paused = true)
+            val page = Page(h.controller)
+            try {
+                page.resume()
+                runCurrent()
+                val stream = requireNotNull(h.transport).openedSessions.single()
+                bringToLive(stream, RemoteDesktopRouteKind.DIRECT)
+                renderVideo(stream)
+                notify(h, "display_asleep")
+                sendVideoPacket(stream, RemoteDesktopFrameKind.KEY, 3u, capturedUs = 0)
+                fun requests() = stream.sentMessages.count { it === RemoteDesktopViewerToHostControl.VideoRequestKeyframe }
+                assertEquals(1, requests())
+                page.pause()
+                advanceTimeBy(3100)
+                assertEquals(1, requests())
+                if (background) page.lifecycle.currentState = Lifecycle.State.CREATED
+                page.resume()
+                runCurrent()
+                assertEquals(if (background) 1 else 2, requests())
+            } finally {
+                h.tearDown()
+            }
         }
     }
 

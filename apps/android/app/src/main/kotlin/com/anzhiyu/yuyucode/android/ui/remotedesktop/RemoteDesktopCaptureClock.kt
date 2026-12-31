@@ -5,6 +5,8 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopFrameKind
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /** Translate a display interruption into the host's capture clock, shared by video and legacy RPC. */
@@ -55,7 +57,11 @@ internal class RemoteDesktopCaptureClock(private val elapsedNanos: () -> Long) {
 }
 
 /** A sleeping, static desktop may only produce another frame in answer to a request. */
-internal class DesktopKeyframes(private val scope: CoroutineScope, private val now: () -> Long) {
+internal class DesktopKeyframes(
+    private val scope: CoroutineScope,
+    private val now: () -> Long,
+    private val resumed: StateFlow<Boolean>,
+) {
     private var next = 0L
     private var earliest = 0L
     private var pending: Job? = null
@@ -73,13 +79,14 @@ internal class DesktopKeyframes(private val scope: CoroutineScope, private val n
 
     fun permit(force: Boolean, recoveryAt: Long?, retry: () -> Unit): Boolean {
         val time = now()
-        val allowed = force || time >= next
+        val allowed = resumed.value && (force || time >= next)
         if (recoveryAt != null && (!allowed || recoveryAt > time)) {
             earliest = maxOf(earliest, recoveryAt)
-            if (pending != null) return false
+            if (pending?.isActive == true) return false
             pending = scope.launch {
                 // Another request can move the rate limit while this one sleeps.
                 while (true) {
+                    resumed.first { it }
                     val wait = maxOf(next, earliest) - now()
                     if (wait <= 0) break
                     delay(wait)

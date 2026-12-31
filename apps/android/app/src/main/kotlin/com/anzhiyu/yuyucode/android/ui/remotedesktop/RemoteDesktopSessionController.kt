@@ -256,7 +256,7 @@ internal class RemoteDesktopSessionController(
         onDeferredClick = { clipboard?.cancelImagePaste() }
     }
 
-    private val keyframes = DesktopKeyframes(scope, elapsedRealtimeMs)
+    private val keyframes = DesktopKeyframes(scope, elapsedRealtimeMs, resumed)
     private var pictureGeneration: Long = 0L
     private var lastVideoSeq: UInt? = null
     private val recentFrameTimesMs = ArrayDeque<Long>()
@@ -1602,12 +1602,15 @@ internal class RemoteDesktopSessionController(
         if (immediate) requestFreshKeyframe(force = true)
         watchdogJob = scope.launch {
             delay(1_500L)
+            resumed.first { it }
             if (!awaitingFirstFrame(gen)) return@launch
             requestFreshKeyframe()
             delay(2_500L)
+            resumed.first { it }
             if (!awaitingFirstFrame(gen)) return@launch
             requestFreshKeyframe()
             delay(FIRST_FRAME_TIMEOUT_MS - 4_000L)
+            resumed.first { it }
             if (!awaitingFirstFrame(gen)) return@launch
             // The keyframe requests brought no picture: end with a reason rather than wait on.
             watchdogJob = null
@@ -1633,7 +1636,7 @@ internal class RemoteDesktopSessionController(
     private fun requestFreshKeyframe(force: Boolean = false, fromDecoder: Boolean = false, recovery: Boolean = false) {
         val state = _uiState.value
         val allowed = if (fromDecoder || recovery) state.canRecoverVideo else state.canRequestPicture
-        if (!canView || !allowed) return
+        if (stopped || pausedByLifecycle || !allowed) return
         val wake = recovery || fromDecoder && state.waitingForPicture && state.hostWait.display == "display_asleep"
         val screen = displayGeneration
         val viewer = state.viewerId
@@ -1643,7 +1646,7 @@ internal class RemoteDesktopSessionController(
                 requestFreshKeyframe(recovery = true)
             }
         }
-        if (!permitted) return
+        if (!permitted || !canView) return
         val bin = binarySession
         if (bin != null && !bin.isClosed) {
             bin.send(RemoteDesktopViewerToHostControl.VideoRequestKeyframe)
