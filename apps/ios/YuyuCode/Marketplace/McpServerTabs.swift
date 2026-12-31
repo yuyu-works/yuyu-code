@@ -583,7 +583,8 @@ struct McpSettingsTab: View {
   let server: MarketServer
   @Binding var sheet: MarketSheet?
   let remove: () -> Void
-  @State private var text = ""
+  @State private var draft: (base: McpSpec, text: String)?
+  private var text: String { draft?.text ?? initial }
   @State private var saving = false
   @State private var signingIn = false
 
@@ -594,15 +595,26 @@ struct McpSettingsTab: View {
     let remote = server.spec.isRemote
     Section {
       if remote {
+        if let draft {
+          Text("This request changed. Review it and confirm again.", tableName: "Yuyu")
+          Text(verbatim: draft.text).textSelection(.enabled)
+        }
         Text(verbatim: initial).font(Typography.mono(14, relativeTo: .subheadline, weight: .medium)).kerning(-0.28)
           .foregroundStyle(Palette.ink)
           .textSelection(.enabled)
       } else {
-        TextField(text: $text, axis: .vertical) { Text("Command") }
+        TextField(text: Binding(
+          get: { text },
+          set: { draft = $0 == initial ? nil : (draft?.base ?? server.spec, $0) }
+        ), axis: .vertical) { Text("Command") }
           .font(Typography.mono(14, relativeTo: .subheadline, weight: .medium)).kerning(-0.28)
           .autocorrectionDisabled()
           .textInputAutocapitalization(.never)
-        if text != initial {
+        if let draft, draft.base != server.spec {
+          Text("This request changed. Review it and confirm again.", tableName: "Yuyu")
+          Text(verbatim: initial).textSelection(.enabled)
+          Button { self.draft = (server.spec, text) } label: { Text("Checked", tableName: "Yuyu") }
+        } else if text != initial {
           Button {
             Task { await save() }
           } label: {
@@ -618,8 +630,9 @@ struct McpSettingsTab: View {
         if !remote { Text("Kettu starts it on \(host.displayName) in your login shell, in each session’s folder.") }
       }
     }
-    .onAppear { text = initial }
-    .onChange(of: initial) { text = initial }
+    .onChange(of: server.spec) {
+      if let draft, draft.text == initial || draft.base.running(draft.text) == server.spec { self.draft = nil }
+    }
     values
     if remote { signIn }
     run
@@ -630,7 +643,7 @@ struct McpSettingsTab: View {
   }
 
   private func save() async {
-    guard let spec = server.spec.running(text) else { return }
+    guard draft?.base == server.spec, let spec = server.spec.running(text) else { return }
     saving = true
     await model.changeServer(server.id) { $0.spec = spec }
     saving = false
