@@ -221,7 +221,7 @@ import {
   followBotHosts,
   followBotOrders,
   relinkSentWork,
-  resolveShownBotChatSession,
+  shownBotChatSession,
   useBotsStore,
 } from '@renderer/stores/bots'
 import { receiveBotOrder } from '@renderer/stores/bot-order'
@@ -1078,10 +1078,7 @@ function unreadByItself(summary: SessionSummary | undefined): boolean {
 function visibleFrontSessionIds(): string[] {
   if (windowHidden) return []
   const state = useViewStore.getState()
-  const activeBotId = shownBotId(state)
-  const botsState = useBotsStore.getState()
-  const activeBot = activeBotId ? botsState.byId[activeBotId] : undefined
-  const botMainSessionId = resolveShownBotChatSession(activeBot, botsState.chatShown)
+  const botMainSessionId = shownBotChatSession(shownBotId(state))
   const layoutShown = shownLayoutSessions(state)
   return withSides(
     botMainSessionId && !layoutShown.includes(botMainSessionId)
@@ -1108,8 +1105,7 @@ function noteOpened(): string[] {
     if (taskId !== null && !automatic) noteTaskOpened(taskId)
   }
   const botId = shownBotId(state)
-  const { byId, chatShown } = useBotsStore.getState()
-  const chat = resolveShownBotChatSession(botId ? byId[botId] : undefined, chatShown) ?? null
+  const chat = shownBotChatSession(botId)
   // The chat of a Bot that was in view before its chats were read.
   const chatRead = botId !== null && lastShownBot.botId === botId && lastShownBot.chat === null
   lastShownBot = { botId, chat }
@@ -1135,7 +1131,7 @@ function showFront(again = false): void {
   const botsState = useBotsStore.getState()
   const activeBot = activeBotId ? botsState.byId[activeBotId] : undefined
   // The Bot's page shows one of its chats, matching BotWorkbench's open-chat fallback.
-  const botMainSessionId = resolveShownBotChatSession(activeBot, botsState.chatShown)
+  const botMainSessionId = shownBotChatSession(activeBotId)
   const botHome =
     activeBotId === null ? null : (botsState.homes?.[activeBotId] ?? botHost(activeBotId))
   if (
@@ -1390,6 +1386,7 @@ export function bootstrap(): Promise<unknown> {
       nextBot?.defaultChatId !== prevBot?.defaultChatId ||
       nextBot?.chats !== prevBot?.chats ||
       state.chatShown?.[activeBotId] !== prev.chatShown?.[activeBotId] ||
+      state.startingChat?.[activeBotId] !== prev.startingChat?.[activeBotId] ||
       state.homes?.[activeBotId] !== prev.homes?.[activeBotId] ||
       (nextBot?.unread === true && prevBot?.unread !== true)
     ) {

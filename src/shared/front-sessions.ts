@@ -193,6 +193,10 @@ export class FrontBotTracker {
   private seq = 0
 
   sync(input: FrontBotSyncInput): boolean {
+    // A blank chat must withdraw the previous one. Omitting the session would show the default.
+    if (input.botId !== null && input.chatSessionId === null) {
+      input = { ...input, botId: null, unread: false }
+    }
     const key = frontBotKey(input.hostId, input.botId, input.chatSessionId)
     const staleHosts = [...this.shownHosts].filter(
       (hostId) => input.botId === null || hostId !== input.hostId,
