@@ -52,8 +52,8 @@ import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
-import com.anzhiyu.yuyucode.android.app.retainingBalanceFailure
-import com.anzhiyu.yuyucode.android.app.retainingBalanceFailures
+import com.anzhiyu.yuyucode.android.app.mergingBalance
+import com.anzhiyu.yuyucode.android.app.mergingBalances
 import com.anzhiyu.yuyucode.android.ui.usage.PreviousReading
 import com.anzhiyu.yuyucode.android.ui.usage.words
 import com.anzhiyu.yuyucode.android.ui.usage.trU
@@ -176,7 +176,7 @@ fun ModelProvidersScreen(
         loading = true
         error = null
         runCatchingActive {
-            providers = host.client.listProviders().retainingBalanceFailures(host.state.value.providers)
+            providers = host.client.listProviders().mergingBalances(host.state.value.providers)
             discovered = runCatchingActive { host.client.discoverConfigProviders() }.getOrDefault(emptyList())
             agentConfigs = runCatchingActive { host.client.listAllAgentProviders() }.getOrDefault(agentConfigs)
             if (presets == null) {
@@ -629,7 +629,7 @@ fun ModelProviderDetailScreen(
     suspend fun reload() {
         loading = provider == null
         try {
-            show(host.providerSaves.read(providerId)?.retainingBalanceFailure(host.providerById(providerId)))
+            show(host.providerSaves.read(providerId)?.mergingBalance(host.providerById(providerId)))
             bindingsMap = runCatching { host.client.listAllAgentProviders() }.getOrDefault(bindingsMap)
             error = null
         } catch (e: CancellationException) {
@@ -907,9 +907,9 @@ fun ModelProviderDetailScreen(
                                             refreshingBalance = true
                                             scope.launch {
                                                 try {
-                                                    val updated = host.refreshUsageBalance(p)
-                                                    if (updated != null && provider == p) provider = p.copy(balance = updated)
-                                                    if (updated == null) error = words("Read failed", "这次没读到")
+                                                    val reading = host.refreshUsageBalance(p)
+                                                    if (reading == null) error = words("Read failed", "这次没读到")
+                                                    else if (provider == p) provider = p.copy(balance = reading)
                                                 } finally {
                                                     refreshingBalance = false
                                                 }

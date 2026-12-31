@@ -44,6 +44,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateSetOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -519,7 +520,8 @@ fun UsageTabScreen(
     }
     val home = providers.home(planCards, hostStatesKey)
     val showsProviders = home.showsProviders
-    val retryBalance = balanceRetry(scope, read = { target ->
+    val retrying = remember { mutableStateSetOf<String>() }
+    val retryBalance = balanceRetry(scope, retrying, read = { target ->
         app.hostById(target.hostId)?.refreshUsageBalance(target.provider)
     }) { name ->
         balanceRefreshFailure(listOf(name), isZh)?.let { app.showToast(it) }
@@ -715,7 +717,7 @@ fun UsageTabScreen(
                     }
                     balances(app, providers, showsProviders,
                         currentSnapshot.takeIf { selectedScope == UsageScope.COMPUTER && !pageState.includesDisk },
-                        maxColumns, onNavigate, retryBalance) {
+                        maxColumns, onNavigate, retrying, retryBalance) {
                         selectedAgentFilter = null
                         metric = UsageMetric.COST
                         usageRange = UsageRange.Days(30)

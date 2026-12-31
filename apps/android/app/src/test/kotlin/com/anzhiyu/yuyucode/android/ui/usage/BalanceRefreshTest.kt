@@ -1,9 +1,8 @@
 package com.anzhiyu.yuyucode.android.ui.usage
 
 import com.anzhiyu.yuyucode.android.app.HostUiState
-import com.anzhiyu.yuyucode.android.app.BalanceRequests
-import com.anzhiyu.yuyucode.android.app.balanceRequestKey
-import com.anzhiyu.yuyucode.android.app.retainingBalanceFailures
+import com.anzhiyu.yuyucode.android.app.refreshUsageBalance
+import com.anzhiyu.yuyucode.android.app.mergingBalances
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.hosts.providerBalanceLabel
 import com.anzhiyu.yuyucode.android.ui.hosts.hasBalanceError
@@ -34,106 +33,122 @@ class BalanceRefreshTest {
     private val second = first.copy(id = "b", name = "Beta", presetId = "beta", balance = HostProviderBalance(total = 5.0))
     private val original = listOf(first, second)
     private val host = MutableStateFlow(HostUiState("host", "Mac", linkVisual = HostLinkVisual.Online, providers = original))
-    private val requests = BalanceRequests(host)
 
     @Test
-    fun cardRetryOutlivesTheListItemButNotTheUsagePage() = runTest {
-        val pageJob = Job()
-        val scope = CoroutineScope(coroutineContext + pageJob)
-        host.value = host.value.copy(providers = listOf(first))
-        val target = UsageProviders(listOf(host.value)).rows.values.single().target
-        val reply = CompletableDeferred<HostProviderBalance>()
-        var calls = 0
-        val retry = balanceRetry(scope, read = { source ->
-            requests.refresh(source.provider) { calls++; reply.await() }
-        }) { error("Unexpected failure for $it") }
-        val item = launch(start = CoroutineStart.UNDISPATCHED) {
-            retry(target)
-            awaitCancellation()
-        }
+    fun newerPhoneTimeWinsOnlyWhenBalanceContentMatches() {
+        val phone = HostProviderBalance(total = 30.0, fetchedAt = 300.0)
+        val listed = phone.copy(fetchedAt = 100.0)
+        val changed = listed.copy(total = 7.0)
+        val failed = listed.copy(error = "timeout")
+        fun merge(next: HostProviderBalance, old: HostProviderBalance = phone) =
+            listOf(first.copy(balance = next)).mergingBalances(listOf(first.copy(balance = old))).single().balance
+        assertEquals(phone, merge(listed))
+        assertEquals(changed, merge(changed))
+        assertEquals(failed, merge(failed))
+        assertEquals(changed, merge(changed, phone.copy(error = "timeout", phoneRefreshFailed = true)))
+    }
+
+    @Test
+    fun retrySpinnerBelongsToThePageAndSurvivesRowRemoval() = runTest {
+        val job = Job()
+        val busy = mutableSetOf<String>()
+        val target = UsageProviders(listOf(host.value)).rows.getValue("host/a").target
+        val retry = balanceRetry(CoroutineScope(coroutineContext + job), busy, read = {
+            host.refreshUsageBalance(it.provider) { awaitCancellation() }
+        }) { error("Cancelled retry reported failure") }
+        val row = launch(start = CoroutineStart.UNDISPATCHED) { retry(target); awaitCancellation() }
         testScheduler.runCurrent()
-        val syncing = CompletableDeferred<Unit>()
+        row.cancelAndJoin()
+        assertEquals(setOf("host/a"), busy)
+        job.cancelAndJoin()
+        assertEquals(true, busy.isEmpty())
+        assertEquals(original, host.value.providers)
+    }
+
+    @Test
+    fun lateListCannotRollBackTheSharedWalletOrCarryItAcrossAKeyChange() = runTest {
+        val wallet = first.copy(key = ProviderKeySummary(set = true, last4 = "1234"), balanceSpec = ProviderBalanceSpec("fixed"))
+        host.value = host.value.copy(providers = listOf(wallet))
+        val other = host.value.copy(id = "other", linkVisual = HostLinkVisual.Offline,
+            providers = listOf(wallet.copy(balance = HostProviderBalance(total = 20.0, fetchedAt = 2000.0))))
+        fun total() = UsageProviders(listOf(host.value, other)).page.title.sums.single().amount
+        val listed = CompletableDeferred<Unit>()
+        val written = CompletableDeferred<Unit>()
+        assertEquals(20.0, total())
+        refreshUsageBalances(listOf(host.value, other), sync = {
+            val old = host.value.providers
+            listed.complete(Unit)
+            written.await()
+            assertEquals(30.0, total())
+            host.update { it.copy(providers = old.mergingBalances(it.providers)) }
+        }) { state, provider ->
+            listed.await()
+            host.refreshUsageBalance(provider, state.onlineEpoch) {
+                HostProviderBalance(total = 30.0, fetchedAt = 3000.0)
+            }.also { written.complete(Unit) }
+        }
+        assertEquals(30.0, total())
+        val changed = wallet.copy(key = ProviderKeySummary(set = true, last4 = "5678"),
+            balance = HostProviderBalance(total = 8.0, fetchedAt = 1000.0))
+        assertEquals(changed, listOf(changed).mergingBalances(host.value.providers).single())
+    }
+
+    @Test
+    fun cancellingOnePageDoesNotCancelAnotherPagesRead() = runTest {
+        val closed = launch(start = CoroutineStart.UNDISPATCHED) {
+            host.refreshUsageBalance(first) { awaitCancellation() }
+        }
+        val reply = CompletableDeferred<HostProviderBalance>()
+        val open = async(start = CoroutineStart.UNDISPATCHED) {
+            host.refreshUsageBalance(first) { reply.await() }
+        }
+        closed.cancelAndJoin()
+        assertEquals(original, host.value.providers)
+        reply.complete(HostProviderBalance(total = 7.0))
+        assertEquals(7.0, open.await()?.total)
+        assertEquals(7.0, host.value.providers.first().balance?.total)
+    }
+
+    @Test
+    fun queuedTimeoutDoesNotMarkASuccessfulCardRetryAsStale() = runTest {
+        val unread = second.copy(balance = null)
+        host.value = host.value.copy(providers = listOf(first, unread))
+        val target = UsageProviders(listOf(host.value)).rows.getValue("host/b").target
+        val waiting = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
         val page = async {
-            refreshUsageBalances(listOf(host.value), sync = { syncing.await() }) { state, provider ->
-                requests.refresh(provider, state.onlineEpoch) { calls++; reply.await() }
+            refreshUsageBalances(listOf(host.value), sync = {}) { state, provider ->
+                host.refreshUsageBalance(provider, state.onlineEpoch) {
+                    if (provider == unread) awaitCancellation()
+                    waiting.complete(Unit)
+                    release.await()
+                    first.balance
+                }
             }
         }
+        waiting.await()
+        val answer = HostProviderBalance(total = 7.0, fetchedAt = 3000.0)
+        val retry = balanceRetry(this, mutableSetOf(), read = { source ->
+            host.refreshUsageBalance(source.provider) { answer }
+        }) { error("Unexpected failure for $it") }
+        retry(target)
         testScheduler.runCurrent()
-        item.cancelAndJoin()
-        assertEquals(1, calls)
-        assertEquals(true, first.balanceRequestKey in requests.inFlight.value)
-        reply.complete(HostProviderBalance(total = 7.0))
-        testScheduler.runCurrent()
-        assertEquals(7.0, host.value.providers.single().balance?.total)
-        syncing.complete(Unit)
-        assertEquals(emptyList<String>(), page.await())
-        assertEquals(1, calls)
-        assertEquals(7.0, host.value.providers.single().balance?.total)
-
-        val hanging = balanceRetry(scope, read = { source ->
-            requests.refresh(source.provider) { awaitCancellation() }
-        }) { error("Cancellation must not report a failure") }
-        hanging(target)
-        testScheduler.runCurrent()
-        assertEquals(true, first.balanceRequestKey in requests.inFlight.value)
-        pageJob.cancelAndJoin()
-        assertEquals(true, requests.inFlight.value.isEmpty())
-        assertNull(host.value.providers.single().balance?.error)
+        assertEquals(answer, host.value.providers.last().balance)
+        release.complete(Unit)
+        assertEquals(listOf("Beta"), page.await())
+        assertEquals(answer, host.value.providers.last().balance)
+        assertEquals(37.0, UsageProviders(listOf(host.value)).page.title.sums.single().amount)
     }
 
     @Test
-    fun changedConfigurationStartsItsOwnReadAndKeepsItsBusyState() = runTest {
-        val oldReply = CompletableDeferred<HostProviderBalance>()
-        val old = async(start = CoroutineStart.UNDISPATCHED) {
-            requests.refresh(first) { oldReply.await() }
+    fun detailUsesItsReplyWithoutOverwritingMissingOrDifferentProviders() = runTest {
+        val detail = first.copy(key = ProviderKeySummary(set = true, last4 = "5678"))
+        for (list in listOf(emptyList<HostModelProvider>(), original)) {
+            host.value = host.value.copy(providers = list)
+            val result = host.refreshUsageBalance(detail) { HostProviderBalance(total = 7.0) }
+            assertEquals(7.0, result?.total)
+            assertEquals(list, host.value.providers)
         }
-        val changed = first.copy(key = ProviderKeySummary(set = true, last4 = "5678"))
-        host.value = host.value.copy(providers = listOf(changed))
-        assertEquals(false, changed.balanceRequestKey in requests.inFlight.value)
-        val newReply = CompletableDeferred<HostProviderBalance>()
-        val fresh = async(start = CoroutineStart.UNDISPATCHED) {
-            requests.refresh(changed) { newReply.await() }
-        }
-        assertEquals(2, requests.inFlight.value.size)
-        oldReply.complete(HostProviderBalance(total = 99.0))
-        assertNull(old.await())
-        assertEquals(setOf(changed.balanceRequestKey), requests.inFlight.value.keys)
-        newReply.complete(HostProviderBalance(total = 7.0))
-        assertEquals(7.0, fresh.await()?.total)
-        assertEquals(7.0, host.value.providers.single().balance?.total)
-        assertEquals(true, requests.inFlight.value.isEmpty())
-    }
-
-    @Test
-    fun detailCanReadBeforeTheHostListLoadsWithoutWritingTheList() = runTest {
-        host.value = host.value.copy(providers = emptyList())
-        val answer = HostProviderBalance(total = 7.0)
-        val reply = CompletableDeferred<HostProviderBalance>()
-        val detail = async(start = CoroutineStart.UNDISPATCHED) {
-            requests.refresh(first) { reply.await() }
-        }
-        assertEquals(setOf(first.balanceRequestKey), requests.inFlight.value.keys)
-        host.value = host.value.copy(providers = listOf(second))
-        reply.complete(answer)
-        assertEquals(answer, detail.await())
-        assertEquals(listOf(second), host.value.providers)
-    }
-
-    @Test
-    fun detailCanReadWithANewKeyWithoutChangingTheOldListEntry() = runTest {
-        val listed = first.copy(key = ProviderKeySummary(set = true, last4 = "1234"))
-        val detail = listed.copy(key = ProviderKeySummary(set = true, last4 = "5678"))
-        val providers = listOf(listed, second)
-        host.value = host.value.copy(providers = providers)
-        var calls = 0
-        val reading = requests.refresh(detail) {
-            calls++
-            HostProviderBalance(total = 7.0)
-        }
-        assertEquals(1, calls)
-        assertEquals(7.0, reading?.total)
-        assertSame(providers, host.value.providers)
-        assertEquals(listOf(listed, second), host.value.providers)
     }
 
     @Test
@@ -142,16 +157,12 @@ class BalanceRefreshTest {
         val notification = CompletableDeferred<HostUiState>()
         val listed = launch(start = CoroutineStart.UNDISPATCHED) { host.value = notification.await() }
         val result = async(start = CoroutineStart.UNDISPATCHED) {
-            requests.refresh(first) { listed.join(); answer }
-        }
-        val joined = async(start = CoroutineStart.UNDISPATCHED) {
-            requests.refresh(first) { error("Already reading") }
+            host.refreshUsageBalance(first) { listed.join(); answer }
         }
         val detected = first.copy(balanceSpec = ProviderBalanceSpec("new-api"), balance = answer)
         val published = host.value.copy(providers = listOf(detected, second))
         notification.complete(published)
         assertEquals(answer, result.await())
-        assertEquals(answer, joined.await())
         assertSame(published, host.value)
     }
 
@@ -213,36 +224,6 @@ class BalanceRefreshTest {
     }
 
     @Test
-    fun cardAndPageShareOnePendingReadPerComputerAndProvider() = runTest {
-        val unread = first.copy(balance = null)
-        host.value = host.value.copy(providers = listOf(unread))
-        val other = MutableStateFlow(host.value.copy(id = "other"))
-        val otherRequests = BalanceRequests(other)
-        val answer = CompletableDeferred<HostProviderBalance>()
-        var calls = 0
-        val card = async(start = CoroutineStart.UNDISPATCHED) {
-            requests.refresh(unread) { calls++; answer.await() }
-        }
-        assertEquals(setOf(first.balanceRequestKey), requests.inFlight.value.keys)
-        val page = async {
-            refreshUsageBalances(listOf(host.value, other.value), sync = {}) { state, provider ->
-                val reader = if (state.id == "other") otherRequests else requests
-                reader.refresh(provider, state.onlineEpoch) { calls++; answer.await() }
-            }
-        }
-        testScheduler.runCurrent()
-        assertEquals(2, calls)
-        answer.complete(HostProviderBalance(total = 7.0))
-        assertEquals(7.0, card.await()?.total)
-        assertEquals(emptyList<String>(), page.await())
-        assertEquals(7.0, other.value.providers.single().balance?.total)
-        assertEquals(true, requests.inFlight.value.isEmpty())
-        requests.refresh(host.value.providers.single()) { calls++; null }
-        assertEquals(3, calls)
-        assertEquals(true, requests.inFlight.value.isEmpty())
-    }
-
-    @Test
     fun wholePageReadsBothCopiesAndRetriesAutoDetection() = runTest {
         val wallet = first.copy(key = ProviderKeySummary(set = true, last4 = "1234"))
         val other = wallet.copy(balance = HostProviderBalance(total = 20.0, fetchedAt = 1100.0))
@@ -256,7 +237,7 @@ class BalanceRefreshTest {
         val failed = refreshUsageBalances(listOf(a.value, b.value, offline), sync = {}) { state, provider ->
             calls.add(state.id + "/" + provider.id)
             val target = if (state.id == a.value.id) a else b
-            BalanceRequests(target).refresh(provider) { if (provider == auto) auto.balance else null }
+            target.refreshUsageBalance(provider) { if (provider == auto) auto.balance else null }
         }
         assertEquals(listOf("host/a", "host/b", "other/a"), calls.sorted())
         assertEquals(listOf("Alpha", "Beta"), failed)
@@ -267,48 +248,50 @@ class BalanceRefreshTest {
     }
 
     @Test
-    fun removedReplacedOrDisconnectedProvidersCannotReportSuccess() = runTest {
-        for (providers in listOf(emptyList<HostModelProvider>(), listOf(first.copy(name = "Changed")))) {
+    fun changedNameOrBudgetPreservesTheEditAndReturnsTheReply() = runTest {
+        val answer = HostProviderBalance(total = 99.0)
+        for (edited in listOf(first.copy(name = "Changed"), first.copy(budget = ProviderBudget(50.0, "USD")))) {
             host.value = host.value.copy(providers = original)
-            val result = requests.refresh(first) {
-                host.update { it.copy(providers = providers) }
-                HostProviderBalance(total = 99.0)
+            val result = host.refreshUsageBalance(first) {
+                host.update { it.copy(providers = listOf(edited)) }
+                answer
             }
-            assertNull(result)
-            assertEquals(providers, host.value.providers)
+            assertEquals(answer, result)
+            assertEquals(edited, host.value.providers.single())
         }
-        host.value = host.value.copy(providers = listOf(first))
-        val reconnected = CompletableDeferred<Unit>()
-        val failed = refreshUsageBalances(listOf(host.value), sync = {
+    }
+
+    @Test
+    fun aNewConnectionRejectsTheOldReplyAndSkipsQueuedReads() = runTest {
+        val epoch = host.value.onlineEpoch
+        val result = host.refreshUsageBalance(first, epoch) {
             host.update { it.copy(connectionEpoch = it.connectionEpoch + 1) }
-            reconnected.complete(Unit)
-        }) { state, provider ->
-            reconnected.await()
-            requests.refresh(provider, state.onlineEpoch) { first.balance }
+            first.balance
         }
-        assertEquals(listOf("Alpha"), failed)
+        assertNull(result)
+        assertNull(host.refreshUsageBalance(first, epoch) { first.balance })
+        assertEquals(original, host.value.providers)
         assertNull(balanceRefreshFailure(emptyList(), true))
     }
 
     @Test
     fun cancellingThePageDoesNotRecordATimeout() = runTest {
         val job = launch(start = CoroutineStart.UNDISPATCHED) {
-            requests.refresh(first) { awaitCancellation() }
+            host.refreshUsageBalance(first) { awaitCancellation() }
         }
         job.cancelAndJoin()
-        assertEquals(true, requests.inFlight.value.isEmpty())
         assertEquals(original, host.value.providers)
     }
 
     @Test
     fun listErrorsClearOnTheNextReadAndMissingBalancesStayUnread() = runTest {
         val fromHost = first.copy(balance = first.balance?.copy(error = "timeout"))
-        assertEquals(original, original.retainingBalanceFailures(listOf(fromHost)))
+        assertEquals(original, original.mergingBalances(listOf(fromHost)))
         val unread = first.copy(balance = null)
         host.value = host.value.copy(providers = listOf(unread))
-        requests.refresh(unread) { null }
-        assertEquals(listOf(unread), listOf(unread).retainingBalanceFailures(host.value.providers))
-        assertEquals(emptyList<HostModelProvider>(), emptyList<HostModelProvider>().retainingBalanceFailures(host.value.providers))
+        host.refreshUsageBalance(unread) { null }
+        assertEquals(listOf(unread), listOf(unread).mergingBalances(host.value.providers))
+        assertEquals(emptyList<HostModelProvider>(), emptyList<HostModelProvider>().mergingBalances(host.value.providers))
     }
 
     @Test
@@ -322,14 +305,14 @@ class BalanceRefreshTest {
             val starts = mutableListOf<Long>()
             val failed = refreshUsageBalances(listOf(host.value), sync = { awaitCancellation() }) { state, provider ->
                 starts.add(testScheduler.currentTime)
-                requests.refresh(provider, state.onlineEpoch) {
+                host.refreshUsageBalance(provider, state.onlineEpoch) {
                     if (provider == first) awaitCancellation()
                     provider.balance
                 }
             }
             assertEquals(listOf(0L, 30_000L), starts)
             assertEquals(120_000L, testScheduler.currentTime)
-            host.update { it.copy(providers = original.retainingBalanceFailures(it.providers)) }
+            host.update { it.copy(providers = original.mergingBalances(it.providers)) }
             yield()
             assertEquals(listOf("Alpha"), failed)
             assertEquals("Alpha 的余额没刷到", balanceRefreshFailure(failed, true))
@@ -341,7 +324,7 @@ class BalanceRefreshTest {
             assertEquals(1200.0, card.at)
             assertEquals(1, page.page.title.failed)
             assertEquals(5.0, page.page.title.sums.single().amount)
-            requests.refresh(host.value.providers.first()) { first.balance }
+            host.refreshUsageBalance(host.value.providers.first()) { first.balance }
             yield()
             assertEquals(first, host.value.providers.first())
             assertEquals(0, pages.last().page.title.failed)
@@ -353,17 +336,17 @@ class BalanceRefreshTest {
 
     @Test
     fun editedProviderAndNewerListDoNotInheritFailures() = runTest {
-        requests.refresh(first) { null }
+        host.refreshUsageBalance(first) { null }
         val newer = first.copy(balance = HostProviderBalance(total = 10.0, fetchedAt = 2400.0))
-        assertEquals(newer, listOf(newer).retainingBalanceFailures(host.value.providers).single())
+        assertEquals(newer, listOf(newer).mergingBalances(host.value.providers).single())
         val edited = first.copy(key = ProviderKeySummary(set = true, last4 = "4321"))
-        assertEquals(edited, listOf(edited).retainingBalanceFailures(host.value.providers).single())
+        assertEquals(edited, listOf(edited).mergingBalances(host.value.providers).single())
         val previous = host.value.providers.first()
-        val late = requests.refresh(previous) {
-            host.update { it.copy(providers = listOf(newer).retainingBalanceFailures(it.providers)) }
+        val late = host.refreshUsageBalance(previous) {
+            host.update { it.copy(providers = listOf(newer).mergingBalances(it.providers)) }
             HostProviderBalance(total = 99.0, fetchedAt = 1800.0)
         }
-        assertNull(late)
+        assertEquals(99.0, late?.total)
         assertEquals(newer, host.value.providers.single())
     }
 }
