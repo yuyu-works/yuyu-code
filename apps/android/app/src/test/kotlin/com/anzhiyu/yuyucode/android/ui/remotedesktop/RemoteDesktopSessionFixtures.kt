@@ -193,7 +193,7 @@ internal class FakeHostChannel : HostChannel {
             val vid = params["viewerId"]?.toString()?.trim('"') ?: ""
             val paused = params["paused"]?.toString() == "true"
             pauseCalls.add(vid to paused)
-            return buildJsonObject { put("paused", paused) }
+            return handlers[method]?.invoke(call, params) ?: buildJsonObject { put("paused", paused) }
         }
         handlers[method]?.let { return it(call, params) }
         return when (method) {

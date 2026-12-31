@@ -233,6 +233,72 @@ class RemoteDesktopFocusTest {
     }
 
     @Test
+    fun aLegacyKeyframeFallbackAlwaysPairsItsPauseUnlessTheLifecycleOrViewerTakesOver() = runTest {
+        for (end in listOf("before failure", "during pause", "rendered", "background", "late reply", "closed", "replaced")) {
+            val failure = CompletableDeferred<Unit>()
+            val pauseReply = CompletableDeferred<Unit>()
+            val channel = FakeHostChannel()
+                .handle("remoteDesktop.open") { call, _ -> legacyOpen(if (call == 1) "rpc" else "next") }
+                .handle("remoteDesktop.requestKeyframe") { _, _ ->
+                    failure.await()
+                    error("Unsupported keyframe request")
+                }
+                .handle("remoteDesktop.pause") { call, params ->
+                    if (call == 1) pauseReply.await()
+                    params
+                }
+            val h = createHarness(useBinaryTransport = false, channel = channel, paused = true, attachSurface = false)
+            val c = h.controller
+            try {
+                val page = startLockedViewer(h)
+                legacyPacket(channel, RemoteDesktopFrameKind.CONFIG, 1, 0)
+                legacyPacket(channel, RemoteDesktopFrameKind.KEY, 2, 0)
+                advanceTimeBy(500)
+                c.decoder.attachDecoderSurface(RemoteDesktopVideoDecoderTest.FakeSurface(), 1920, 1080)
+                runCurrent()
+                assertEquals(1, channel.count("remoteDesktop.requestKeyframe"))
+                if (end == "before failure") page.pause()
+                failure.complete(Unit)
+                runCurrent()
+                assertEquals(listOf("rpc" to true), channel.pauseCalls.toList(), end)
+
+                val background = end == "background" || end == "late reply"
+                when (end) {
+                    "during pause" -> page.pause()
+                    "rendered" -> legacyPacket(channel, RemoteDesktopFrameKind.KEY, 3, 0)
+                    "background", "late reply" -> page.lifecycle.currentState = Lifecycle.State.CREATED
+                    "closed" -> c.closeAndRelease()
+                    "replaced" -> c.reconnect()
+                }
+                runCurrent()
+                if (end == "late reply") {
+                    page.resume()
+                    runCurrent()
+                }
+                pauseReply.complete(Unit)
+                runCurrent()
+                if (end == "closed" || end == "replaced") {
+                    assertEquals(listOf("rpc" to true), channel.pauseCalls.toList(), end)
+                    continue
+                }
+                if (end == "background") assertTrue(channel.pauseCalls.all { it.second })
+                page.resume()
+                runCurrent()
+                if (background) {
+                    assertEquals(1, channel.pauseCalls.count { !it.second }, end)
+                    assertEquals("rpc" to false, channel.pauseCalls.last())
+                } else assertEquals(listOf("rpc" to true, "rpc" to false), channel.pauseCalls.toList(), end)
+                if (end != "rendered") legacyPacket(channel, RemoteDesktopFrameKind.KEY, 3, 0)
+                assertTrue(c.uiState.value.hasCurrentPicture, end)
+            } finally {
+                failure.complete(Unit)
+                pauseReply.complete(Unit)
+                h.tearDown()
+            }
+        }
+    }
+
+    @Test
     fun aTemporaryOverlayKeepsImeCompositionAndReleasesHeldKeysWithoutTyping() = runTest {
         for (pause in listOf(false, true)) for (loseWindow in listOf(false, true)) {
             if (!loseWindow && !pause) continue

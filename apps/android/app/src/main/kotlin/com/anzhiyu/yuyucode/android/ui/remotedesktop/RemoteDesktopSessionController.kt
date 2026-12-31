@@ -192,6 +192,7 @@ internal class RemoteDesktopSessionController(
     private var stopped: Boolean = false
     private var trace: RdDesktopTrace? = null
     private var displayGeneration = 0
+    private var backgroundGeneration = 0
     private val captures = RemoteDesktopCaptureClock(elapsedRealtimeNanos)
     private val held = RemoteDesktopHeldInputs()
     private val claim = RemoteDesktopControlClaim()
@@ -452,6 +453,7 @@ internal class RemoteDesktopSessionController(
         if (paused) clipboard?.interrupt()
         sound?.setActive(!paused)
         if (paused) {
+            backgroundGeneration++
             place.follow = false
             nodePrompt?.job?.cancel()
             cancelFirstFrameWatchdog()
@@ -1690,8 +1692,10 @@ internal class RemoteDesktopSessionController(
                 // A late error from an older host must not pause a new display or a recovered stream.
                 if (!stillNeeded()) return@launch
                 runCatching {
+                    val background = backgroundGeneration
                     host.remoteDesktop.pause(vid, true)
-                    if (currentViewer() && canView) host.remoteDesktop.pause(vid, false)
+                    // A real background transition owns the resume, even if this reply arrives after it.
+                    if (currentViewer() && background == backgroundGeneration) host.remoteDesktop.pause(vid, false)
                 }.onFailure { err ->
                     if (currentViewer() && err is HostRpcException && err.isOfficialRelayRestricted) {
                         enterRestricted(err)
