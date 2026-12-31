@@ -1,4 +1,5 @@
 import type { AgentProvidersConfig, HostModelProvider } from '../../../../../../yuyu_kit/src/main/ets/model/HostAdminModels';
+import { usageLastRead } from './YuyuUsageText';
 import { emptyParts } from '../../state/UsageTypes';
 import type { UsageHost, UsagePage } from '../../state/UsageTypes';
 import { addUsageParts, usageCurrencies, usageDayTotals } from '../../components/UsageStats';
@@ -56,6 +57,7 @@ interface Copy {
   service: string;
   vendor: string;
   currency: string;
+  failed: boolean;
 }
 
 function vendorKey(provider: HostModelProvider): string | undefined {
@@ -75,7 +77,7 @@ function newer(a: Copy, b: Copy): Copy {
   const left = a.provider.balance;
   const right = b.provider.balance;
   if (!!left !== !!right) return left ? a : b;
-  if (!!left?.error !== !!right?.error) return left?.error ? b : a;
+  if (a.failed !== b.failed) return a.failed ? b : a;
   const at = left?.fetchedAt ?? left?.updatedAt ?? 0;
   const bt = right?.fetchedAt ?? right?.updatedAt ?? 0;
   if (at !== bt) return at > bt ? a : b;
@@ -85,7 +87,7 @@ function newer(a: Copy, b: Copy): Copy {
 function reading(copy: Copy, id: string): UsageProvider {
   const b = copy.provider.balance;
   const balance = b && copy.currency ? { ...b, currency: copy.currency } : b;
-  return { id, reader: copy.provider.balanceReader, balance };
+  return { id, reader: copy.provider.balanceReader, balance, failed: copy.failed };
 }
 
 export class ProviderBoard {
@@ -103,7 +105,7 @@ export class ProviderBoard {
 
   constructor(hosts: UsageHost[] = [], providers: Record<string, HostModelProvider[]> = {},
     configs: Record<string, Record<string, AgentProvidersConfig>> = {}, stats: UsagePage | null = null,
-    language: string = 'en') {
+    language: string = 'en', failedReads: string[] = [], hour24: boolean = true) {
     const rows = new Map<string, ProviderRow>();
     const sources: UsageProvider[] = [];
     const copies: Copy[] = [];
@@ -133,7 +135,8 @@ export class ProviderBoard {
           // A loading copy can inherit one known currency, never guess between two.
           currencies.set(service, known === undefined || known === currency ? currency : '');
         }
-        copies.push({ id, host, provider: item, agents: bindings.get(item.id) ?? [], service, vendor, currency });
+        const failed = !!item.balance?.error || failedReads.includes(JSON.stringify([host.id, item.id, item.balance?.fetchedAt]));
+        copies.push({ id, host, provider: item, agents: bindings.get(item.id) ?? [], service, vendor, currency, failed });
       }
     }
 
@@ -197,6 +200,17 @@ export class ProviderBoard {
     this.summary = t(count === 1 ? '1 model provider' : count + ' model providers', count + ' 家模型服务商');
     const caution = t('Balances that may share a wallet are not added together', '可能共用一个钱包的余额没有合计');
     if (separate) this.summary += ' · ' + caution;
+    const failures = this.cards.filter(row => row.read.kind === 'failed');
+    if (failures.length) {
+      this.summary += ' · ' + t(failures.length + ' failed to refresh', failures.length + ' 家没刷到');
+      const old = failures.filter(row => row.read.old != null);
+      const dates = old.map(row => row.read.at ?? 0);
+      if (dates.length) {
+        const at = Math.min(...dates);
+        this.summary += ' · ' + (at ? usageLastRead(at, Date.now(), language, hour24, false) :
+          t('Previous reading', '上次的读数'));
+      }
+    }
     const needs = this.page.needs;
     if (needs) this.summary += ' · ' + t(needs === 1 ? '1 needs attention' : needs + ' need attention', needs + ' 家要处理');
     const title = this.page.title;

@@ -3,6 +3,7 @@ import type { ProviderBalance } from '../../../../../../yuyu_kit/src/main/ets/mo
 export interface UsageProvider {
   id: string;
   local?: boolean;
+  failed?: boolean;
   reader?: string | null;
   balance?: ProviderBalance | null;
 }
@@ -42,14 +43,14 @@ export function money(provider: UsageProvider): Reading {
   const reader = provider.reader;
   if (!reader) return { kind: 'unsupported' };
   const b = provider.balance;
-  if (!b) return { kind: 'unread' };
+  if (!b) return { kind: provider.failed ? 'failed' : 'unread' };
   const total = b.total ?? b.remaining;
   const amount = total != null && Number.isFinite(total) ? total : null;
   const currency = b.currency;
-  if (b.error) {
+  if (b.error || provider.failed) {
     if (reader === 'auto' && b.error === 'No supported balance endpoint was detected.') return { kind: 'unsupported' };
-    if (reader !== 'auto' && reader !== 'custom' && b.error.includes('(HTTP 401)')) return { kind: 'key' };
-    const failed: Reading = { kind: 'failed', old: amount, currency, at: b.updatedAt ?? b.fetchedAt };
+    if (reader !== 'auto' && reader !== 'custom' && b.error?.includes('(HTTP 401)')) return { kind: 'key' };
+    const failed: Reading = { kind: 'failed', old: amount, currency, at: b.fetchedAt ?? b.updatedAt };
     if (keyBalance(b)) failed.keyQuota = true;
     return failed;
   }

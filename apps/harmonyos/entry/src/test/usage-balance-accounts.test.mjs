@@ -158,3 +158,16 @@ test('a New API key without a cap stays separate from wallet balances', () => {
   assert.equal(board({ a: key }).page.title.kind, 'keys');
   assert.equal(board({ a: { ...key, error: 'timeout' }, b: { preset: 'other' } }).total, '$10.00');
 });
+
+test('the balance tile dates an old amount by its last success', () => {
+  const at = new Date(2026, 11, 28, 10, 37).getTime();
+  const data = board({ a: { at, error: 'timeout' } });
+  assert.match(data.summary, /Last read .*10:37/);
+  assert.match(data.summary, /failed/i);
+  assert.equal(data.cards[0].read.at, at);
+  const stale = new ProviderBoard([{ id: 'h', online: true }], {
+    h: [{ id: 'p', enabled: true, name: 'Service', balanceReader: 'custom', balance: { total: 5, currency: 'USD', fetchedAt: at } }],
+  }, {}, null, 'en', [JSON.stringify(['h', 'p', at])]);
+  assert.match(stale.summary, /Last read .*10:37/);
+  assert.match(board({ a: { at, error: 'timeout' } }, 'zh-CN').summary, /上次读取.*10:37/);
+});

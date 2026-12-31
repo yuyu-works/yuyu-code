@@ -1697,3 +1697,25 @@ test('drawer actions use the route feed and reject stale accounts and places', a
   assert.equal(saved.length, 1);
   assert.equal(await props.onReadPlan(card.key), false);
 });
+
+test('manual balance failures name only the providers that did not refresh', async t => {
+  const items = ['North', 'South', 'West'].map(name => ({
+    name, host: 'a', key: name, preset: 'test', reader: 'custom', online: true,
+  }));
+  const f = route(t, 'a', new Map(), {
+    providersForHost: () => items.map(row => ({
+      id: row.key, enabled: true, presetId: row.preset, balanceReader: row.reader,
+    })),
+    refreshHostProviders: async () => true,
+  });
+  await settle();
+  f.store.requestHost = async (_, method, params) => {
+    if (params.providerId === 'North') throw new Error('offline');
+    return { total: 20, error: params.providerId === 'West' ? 'timeout' : null };
+  };
+  await f.page.readBalances(items);
+  assert.equal(f.props().failedBalances.length, 2);
+  assert.match(f.toast.at(-1), /North/);
+  assert.match(f.toast.at(-1), /West/);
+  assert.doesNotMatch(f.toast.at(-1), /South|synced/i);
+});

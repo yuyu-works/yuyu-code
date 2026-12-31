@@ -54,6 +54,7 @@ export struct YuyuUsageRoute {
   onOpenCard: (card: UsageLimitsCard) => void = () => {};
   onProviders: (host: string) => void = () => {};
   @State private balanceBusy: boolean = false;
+  @State private failedBalances: string[] = [];
   onOpenAgent: (hostId: string, agentId?: string) => void = () => {};
 
   @State private target: UsageTarget | null = null;
@@ -138,6 +139,7 @@ export struct YuyuUsageRoute {
     this.paint = -1;
     this.epoch++;
     this.balanceBusy = false;
+    this.failedBalances = [];
     this.dismiss();
     this.exporting = false;
     this.feed?.close();
@@ -405,7 +407,7 @@ export struct YuyuUsageRoute {
       generations.set(row.host, this.store.hostConnectionGeneration(row.host));
     }
     let next = 0;
-    let failed = false;
+    const failed = new Set<ProviderRow>();
     const worker = async (): Promise<void> => {
       while (active() && next < queue.length) {
         const item = queue[next++];
@@ -417,15 +419,17 @@ export struct YuyuUsageRoute {
             const result = await refreshModelProviderBalance((method: string, params: Object | null) =>
               this.read(id, method, params, epoch), item.key);
             received.add(id);
-            if (!result || result.error) failed = true;
+            if (!result || result.error) failed.add(item);
           }
         } catch {
-          failed = true;
+          failed.add(item);
         }
         // Publish each computer once, as soon as its last balance settles.
         const left = remaining.get(id)! - 1;
         remaining.set(id, left);
-        if (!left && received.has(id) && current()) await this.store.refreshHostProviders(id, current);
+        if (!left && received.has(id) && current() && await this.store.refreshHostProviders(id, current) === false) {
+          for (const row of queue) if (row.host === id) failed.add(row);
+        }
       }
     };
     this.balanceBusy = true;
@@ -433,7 +437,24 @@ export struct YuyuUsageRoute {
       const workers: Promise<void>[] = [];
       for (let i = 0; i < Math.min(4, queue.length); i++) workers.push(worker());
       await Promise.all(workers);
-      if (failed && active()) showAppToast(usageWords(this.language).failed);
+      if (!active()) return;
+      const names = new Set<string>();
+      const stale = new Set<string>(this.failedBalances);
+      for (const item of queue) {
+        if (!this.availableProvider(item) || generations.get(item.host) !== this.store.hostConnectionGeneration(item.host)) continue;
+        const provider = this.store.providersForHost(item.host).find(p => p.id === item.key);
+        const key = JSON.stringify([item.host, item.key, provider?.balance?.fetchedAt]);
+        if (failed.has(item)) {
+          stale.add(key);
+          names.add(item.name + (item.hostName ? ' (' + item.hostName + ')' : ''));
+        } else stale.delete(key);
+      }
+      this.failedBalances = Array.from(stale);
+      if (names.size) {
+        const zh = this.language === 'zh-CN';
+        const list = Array.from(names).join(zh ? '、' : ', ');
+        showAppToast(zh ? list + ' 的余额没刷到' : 'Could not refresh balances for ' + list);
+      }
     } finally {
       if (this.epoch === epoch && this.active()) this.balanceBusy = false;
     }
@@ -675,7 +696,7 @@ export struct YuyuUsageRoute {
         onVisibleCard: (key: string, visible: boolean): void => this.limits?.setVisible(key, visible),
         readInput: (): UsageInput | null => this.input, revision: this.revision, quotaVisit: this.quotaVisit,
         openQuota: this.openQuota, initialHostId: this.selected, focus: this.focus, onLeave: this.onLeave,
-        balanceBusy: this.balanceBusy,
+        balanceBusy: this.balanceBusy, failedBalances: this.failedBalances,
         onBalances: (rows: ProviderRow[]): void => { void this.readBalances(rows); },
         onProviderSite: (item: ProviderRow): void => { void this.website(item); },
         onProviderSettings: (item: ProviderRow): void => { if (this.availableProvider(item)) this.onProviders(item.host); },

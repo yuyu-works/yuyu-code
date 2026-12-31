@@ -123,6 +123,7 @@ export struct YuyuUsagePage {
   onOpenRecords: (hostId: string, action: 'logs' | 'clear') => void = () => {};
   @State private providers: ProviderBoard = new ProviderBoard();
   @Prop balanceBusy: boolean = false;
+  @Prop @Watch('update') failedBalances: string[] = [];
   onBalances: (rows: ProviderRow[]) => void = () => {};
   onProviderSettings: (row: ProviderRow) => void = () => {};
   onProviderSite: (row: ProviderRow) => void = () => {};
@@ -217,7 +218,7 @@ export struct YuyuUsagePage {
     this.quotaStamp = stamp;
     const hosts = input.hosts.filter(h => !this.hostId || h.id === this.hostId);
     this.providers = new ProviderBoard(hosts, this.store.hostProvidersByHost, this.store.agentProvidersByHost,
-      this.focus ? null : this.board.page, this.language);
+      this.focus ? null : this.board.page, this.language, this.failedBalances, i18n.System.is24HourClock());
     const count = this.providers.cards.length + this.providers.none.length;
     const known = this.board.accounts.length > 0 || ((this.board.quota === 'ready' || this.board.quota === 'empty') &&
       !this.input?.busy && !this.failedHosts().length && (count > 0 || this.providers.loaded));

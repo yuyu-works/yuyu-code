@@ -762,7 +762,7 @@ test('the balance tile keeps readable totals when a different provider needs att
   store.usageLimits = { cards: [], unreported: [] };
   store.usageLimitsPhase = 'empty';
   store.hostProvidersByHost = { a: [0, 20, 12].map((total, i) => ({
-    enabled: true, id: 'p' + i, name: 'Vendor ' + i, balanceReader: 'custom',
+    enabled: true, id: 'p' + i, name: 'Vendor ' + i, presetId: 'vendor-' + i, balanceReader: 'custom',
     balance: { total, currency: i === 2 ? 'USD' : 'CNY' },
   })) };
   const page = open(usagePage(), { store, openQuota: true, palette: {} });
