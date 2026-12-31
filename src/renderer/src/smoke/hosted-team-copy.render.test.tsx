@@ -53,3 +53,44 @@ it.each(['en', 'zh-CN'] as const)(
     )
   },
 )
+
+it.each(['en', 'zh-CN'] as const)(
+  'keeps hosted and company team copy free of tasks while assignments are off (%s)',
+  async (locale) => {
+    await applyLanguage(locale)
+    seedStores()
+    const { result, rerender } = renderHook(
+      (official: boolean) => ({
+        team: useTeamWorkspaceText(official).t,
+        invite: useTeamText(official).t,
+      }),
+      { initialProps: true },
+    )
+    for (const hosted of [true, false]) {
+      rerender(hosted)
+      const { team, invite } = result.current
+      const retention = invite('teamInstances.invite.retentionValue', { audit: 42, tasks: 17 })
+      const details = { inviter: 'Alex' }
+      const approval = invite('teamInstances.invite.promiseKeyTitle', details)
+      const joined = invite('teamInstances.invite.joinedBody', details)
+      expect(
+        [
+          retention,
+          approval,
+          joined,
+          invite('teamInstances.invite.promiseComputerNote'),
+          invite('teamInstances.invite.promiseKeyNote'),
+          team('teamWorkspace.leave.empty'),
+          team('teamWorkspace.members.deviceResetNoticeBody'),
+          team('teamWorkspace.resources.markedBannerBody'),
+          team('teamWorkspace.errors.list_original_needed'),
+        ].join(' '),
+      ).not.toMatch(/任务|task/i)
+      expect(retention).toContain('42')
+      expect(retention).not.toContain('17')
+      for (const message of [approval, joined]) {
+        expect(message).toMatch(/技能和提示词|skills and prompts/i)
+      }
+    }
+  },
+)

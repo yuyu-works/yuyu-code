@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next'
 import type enYuyu from '@shared/locales/en/yuyu.json'
 import type { TeamTaskFailure, TeamTaskQuota } from '@shared/teams'
 import { i18n as appI18n } from '@renderer/lib/i18n'
+import { formatTeamError, teamWorkspaceText } from '../team-i18n'
 
 type Tree = (typeof enYuyu)['teamTasks']
 
@@ -48,8 +49,11 @@ const QUOTA_TEXT = {
 /** What a member reads when something did not work. Never the server's own words. */
 export function failureText(
   t: TaskTranslate,
-  { code, quota }: Pick<TeamTaskFailure, 'code' | 'quota'>,
+  { code, quota, retryAfterMs }: Pick<TeamTaskFailure, 'code' | 'quota' | 'retryAfterMs'>,
 ): string {
+  if (code === 'too_many_requests' && retryAfterMs) {
+    return formatTeamError(teamWorkspaceText, { code: 'rate_limited', retryAfterMs })
+  }
   if (code === 'quota_exceeded' && quota) return t(QUOTA_TEXT[quota.name], { limit: quota.limit })
   return t(`errors.${code}`)
 }

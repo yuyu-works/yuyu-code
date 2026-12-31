@@ -356,3 +356,81 @@ describe('McpCheckTracker', () => {
     expect(checked).toEqual([{ id: server.id, project: '/proj' }])
   })
 })
+
+describe('replacing an MCP server during a check', () => {
+  const connected: McpCheck = {
+    state: 'connected',
+    tools: 1,
+    startMs: 1,
+    initializeMs: 2,
+    toolsMs: 3,
+  }
+
+  function setup() {
+    const id = 'manual:rea'
+    let server = stdioServer(id, 'old')
+    const calls: string[] = []
+    const listed: string[] = []
+    const events: McpCheck[] = []
+    const tracker = new McpCheckTracker({
+      servers: () => [server],
+      heldCheck: () => null,
+      hasHeldKeys: () => false,
+      sessionFolder: () => null,
+      routerState: () => ({ state: 'running', instances: 1 }),
+      knownTools: () => null,
+      check: async () => connected,
+      changed: (_, check) => events.push(check),
+    })
+    const first = deferred<McpCheck>()
+    const second = deferred<McpCheck>()
+    function run() {
+      const command = server.spec.type === 'stdio' ? server.spec.command : ''
+      return tracker.run(id, (current = () => true) => {
+        calls.push(command)
+        return (command === 'old' ? first : second).promise.then((check) => {
+          if (current()) listed.push(command)
+          return check
+        })
+      })
+    }
+    const old = run()
+    expect(run()).toBe(old)
+    tracker.invalidate(id)
+    server = stdioServer(id, 'new')
+    return { id, tracker, run, old, first, second, calls, listed, events }
+  }
+
+  it('checks the new command immediately and ignores a late rejection', async () => {
+    const { tracker, id, old, run, first, second, calls, events } = setup()
+    const next = run()
+    expect(calls).toEqual(['old', 'new'])
+    second.resolve(connected)
+    await next
+    first.reject(new Error('old command failed'))
+    await old
+    expect(tracker.last(id)).toEqual(connected)
+    expect(events).toEqual([{ state: 'checking' }, { state: 'checking' }, connected])
+  })
+
+  it('drops stale tools and keeps a later check joinable when the old one finishes', async () => {
+    const { tracker, id, old, run, first, second, listed } = setup()
+    const next = run()
+    first.resolve(connected)
+    await old
+    expect(listed).toEqual([])
+    expect(tracker.last(id)).toEqual({ state: 'checking' })
+    expect(run()).toBe(next)
+    second.resolve(connected)
+    await next
+    expect(listed).toEqual(['new'])
+  })
+
+  it('does not leave a result behind for a reinstall with the same id', async () => {
+    const { tracker, id, old, first } = setup()
+    first.resolve(connected)
+    await old
+    expect(tracker.has(id)).toBe(false)
+    expect(tracker.inFlight(id)).toBeUndefined()
+  })
+})

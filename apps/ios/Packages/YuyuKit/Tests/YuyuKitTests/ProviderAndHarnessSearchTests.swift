@@ -16,6 +16,49 @@ struct ProviderAndHarnessSearchTests {
     return try String(contentsOf: url, encoding: .utf8)
   }
 
+  @Test(ShownLanguageScope("zh-Hans")) func presetLabelsFollowTheShownLanguage() throws {
+    let json: JSONValue = [
+      "id": "yuyu", "name": "YUYU.API", "zhName": "鱼鱼API",
+      "description": "Unified API", "zhDescription": "多模型统一 API",
+      "consoleName": "YUYU.API Console", "zhConsoleName": "鱼鱼API 控制台",
+    ]
+    var preset = try json.decode(as: ProviderPreset.self)
+    #expect(preset.displayName == "鱼鱼API")
+    #expect(preset.displayDescription == "多模型统一 API")
+    #expect(preset.displayConsoleName == "鱼鱼API 控制台")
+    #expect(preset.consoleInText == "鱼鱼API 控制台")
+    #expect(preset.matchesSearch("yuyu.api"))
+    #expect(preset.matchesSearch("鱼鱼"))
+
+    preset.zhConsoleName = ""
+    #expect(preset.displayConsoleName == "鱼鱼API")
+    #expect(preset.consoleInText == "鱼鱼API ")
+    preset.zhName = ""
+    preset.zhDescription = ""
+    #expect(preset.displayName == "YUYU.API")
+    #expect(preset.displayDescription == "Unified API")
+    #expect(preset.consoleInText == " YUYU.API ")
+
+    ShownLanguage.show("en")
+    let english = try json.decode(as: ProviderPreset.self)
+    #expect(english.displayName == "YUYU.API")
+    #expect(english.displayDescription == "Unified API")
+    #expect(english.displayConsoleName == "YUYU.API Console")
+    #expect(english.consoleInText == "YUYU.API Console")
+    preset.consoleName = ""
+    #expect(preset.displayConsoleName == preset.name)
+  }
+
+  @Test(ShownLanguageScope("zh-Hans")) func presetLabelsWithoutLocalizedFields() throws {
+    let json: JSONValue = ["id": "ai302", "name": "302AI"]
+    let preset = try json.decode(as: ProviderPreset.self)
+    #expect(preset.displayName == "302AI")
+    #expect(preset.displayDescription == nil)
+    #expect(preset.displayConsoleName == "302AI")
+    #expect(preset.consoleInText == " 302AI ")
+    #expect(ProviderPreset(id: "", name: "").consoleInText == "")
+  }
+
   @Test func decodesModelKeywordsAndMatchesDoubaoQueries() throws {
     let json: JSONValue = [
       [

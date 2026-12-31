@@ -574,7 +574,7 @@ export const OverviewRow = memo(function OverviewRow({
       ) : renaming && session ? (
         <SessionInlineRename summary={session} onDone={() => setRenaming(false)} />
       ) : (
-        <b className="k-ov-title" dir="auto">
+        <b className="k-ov-title" dir="auto" title={item.title}>
           {item.unread && <i className="k-ov-dot" aria-label={t('inbox.status.unread')} />}
           {item.title}
         </b>
@@ -616,7 +616,7 @@ export const OverviewRow = memo(function OverviewRow({
       )}
 
       <span className="k-ov-summary">
-        <span className="k-ov-now" dir="auto">
+        <span className="k-ov-now" dir="auto" title={statusLine}>
           {statusLine}
         </span>
       </span>
@@ -641,7 +641,11 @@ export const OverviewRow = memo(function OverviewRow({
       {!paneOpen && !narrow && <span className="k-ov-n">{stepCountText}</span>}
       <span className="k-ov-tail">
         <span className="k-ov-meta">
-          {!paneOpen && !narrow && showHost && <span className="k-ov-pc">{pcLabel}</span>}
+          {!paneOpen && !narrow && showHost && (
+            <span className="k-ov-pc" title={pcLabel ?? undefined}>
+              {pcLabel}
+            </span>
+          )}
           <time className="k-ov-time">{timeText}</time>
         </span>
 

@@ -52,7 +52,7 @@ struct WorkflowRecord: View {
             app.open(TaskRef(hostId: host.id, taskId: task.id))
           } label: {
             HomeCardLabel(
-              mark: .workflow(task, on: host), title: Text(verbatim: task.title), detail: line(task), end: .opens
+              mark: .workflow(task, on: host), title: Text(verbatim: task.title), detail: HomeCardDetail(text: line(task)), end: .opens
             )
             .homeCardSurface(dim: host.isOffline)
           }

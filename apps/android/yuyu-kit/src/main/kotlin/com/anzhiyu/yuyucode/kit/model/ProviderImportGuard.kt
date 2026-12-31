@@ -50,6 +50,7 @@ object ProviderImportGuard {
     fun resolveImport(
         draft: ProviderImportLink,
         presets: List<ProviderPreset>,
+        chinese: Boolean = false,
     ): ResolvedProviderImport {
         val suppliedEndpoints = ProviderEndpoints(
             anthropic = draft.endpoints?.anthropic?.trim()?.takeIf { it.isNotEmpty() },
@@ -86,7 +87,7 @@ object ProviderImportGuard {
                     matchedRoute = matchedRoute,
                     mismatchedPreset = null,
                     unknownPresetId = null,
-                    name = draft.name ?: claimed.name,
+                    name = draft.name ?: claimed.displayName(chinese),
                     endpoints = effectiveEndpoints,
                     authKind = draft.authKind ?: claimed.authKind,
                     headers = mergeHeaders(claimed.headers, draft.headers),
@@ -103,7 +104,7 @@ object ProviderImportGuard {
                 matchedRoute = null,
                 mismatchedPreset = claimed,
                 unknownPresetId = if (claimedById == null) draft.presetId else null,
-                name = draft.name ?: claimed.name,
+                name = draft.name ?: claimed.displayName(chinese),
                 endpoints = suppliedEndpoints,
                 authKind = draft.authKind ?: ProviderAuthKind.BEARER,
                 headers = draft.headers,
@@ -131,7 +132,7 @@ object ProviderImportGuard {
                     matchedRoute = matchedRoute,
                     mismatchedPreset = null,
                     unknownPresetId = null,
-                    name = draft.name ?: matchedByOrigin.name,
+                    name = draft.name ?: matchedByOrigin.displayName(chinese),
                     endpoints = effectiveEndpoints,
                     authKind = draft.authKind ?: matchedByOrigin.authKind,
                     headers = mergeHeaders(matchedByOrigin.headers, draft.headers),
