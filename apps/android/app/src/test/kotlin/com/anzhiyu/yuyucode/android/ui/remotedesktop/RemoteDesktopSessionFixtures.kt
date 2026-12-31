@@ -50,6 +50,8 @@ import java.util.concurrent.atomic.AtomicInteger
 
 internal class InlineDecoderExecutor : DecoderExecutor {
     private val queue = ArrayDeque<Runnable>()
+    private val delayed = ArrayDeque<Pair<Long, Runnable>>()
+    private var now = 0L
     private var running = false
     private var quit = false
     var blocked = false
@@ -68,6 +70,17 @@ internal class InlineDecoderExecutor : DecoderExecutor {
         return true
     }
 
+    override fun postDelayed(delayMs: Long, task: Runnable): Boolean {
+        if (quit) return false
+        delayed.addLast((now + delayMs) to task)
+        return true
+    }
+
+    fun advanceBy(ms: Long) {
+        now += ms
+        while (delayed.isNotEmpty() && delayed.first.first <= now) post(delayed.removeFirst().second)
+    }
+
     override fun postAtFrontOfQueue(task: Runnable): Boolean {
         if (quit) return false
         queue.addFirst(task)
@@ -82,6 +95,7 @@ internal class InlineDecoderExecutor : DecoderExecutor {
     override fun quitSafely() {
         quit = true
         queue.clear()
+        delayed.clear()
     }
 
     private fun drain() {

@@ -97,6 +97,7 @@ class RemoteDesktopPictureWaitTest {
             val state = h.controller.uiState
             renderVideo(session)
             notify(h, "screen_locked")
+            assertEquals(1, session.sentMessages.count { it === RemoteDesktopViewerToHostControl.VideoRequestKeyframe })
             assertTrue(state.value.coverPicture)
             assertFalse(state.value.showPictureCard)
             notify(h, "display_asleep")
@@ -107,10 +108,11 @@ class RemoteDesktopPictureWaitTest {
             h.controller.wakeDisplay(false)
             notify(h, "screen_locked")
             assertFalse(state.value.canWake(false))
-            assertNull(state.value.pictureNotice)
+            assertEquals("display_asleep", state.value.pictureNotice)
             assertTrue(state.value.coverPicture)
             assertEquals("screen_locked", state.value.noticeCode)
-            assertFalse(state.value.showPictureCard)
+            assertTrue(state.value.showPictureCard)
+            assertFalse(state.value.showPictureRetry)
             sendVideoPacket(session, RemoteDesktopFrameKind.CONFIG, 3u)
             sendVideoPacket(session, RemoteDesktopFrameKind.KEY, 4u, capturedUs = 2L)
             assertTrue(state.value.coverPicture)
@@ -124,6 +126,48 @@ class RemoteDesktopPictureWaitTest {
             assertNull(state.value.noticeMessage)
             assertNull(state.value.pictureNotice)
             assertTrue(state.value.canControl)
+        }
+    }
+
+    @Test
+    fun aFailedWakeOffersRetryBesideWakeUntilTheDisplayRecovers() = runTest {
+        live { h, session ->
+            val state = h.controller.uiState
+            notify(h, "display_asleep")
+            notify(h, "screen_locked")
+            assertTrue(state.value.canWake(false))
+            assertFalse(state.value.showPictureRetry)
+            h.controller.wakeDisplay(false)
+            advanceTimeBy(4_999)
+            notify(h, "screen_locked")
+            assertFalse(state.value.canWake(false))
+            assertFalse(state.value.showPictureRetry)
+            advanceTimeBy(1)
+            runCurrent()
+            assertTrue(state.value.canWake(false))
+            assertTrue(state.value.showPictureRetry)
+            assertEquals("display_asleep", state.value.pictureNotice)
+            renderVideo(session)
+            assertFalse(state.value.canWake(false))
+            assertFalse(state.value.showPictureCard)
+            notify(h, "display_asleep")
+            assertFalse(state.value.showPictureRetry)
+        }
+    }
+
+    @Test
+    fun anOldWakeDeadlineDoesNotOfferRetryDuringAnotherSleep() = runTest {
+        live { h, _ ->
+            val state = h.controller.uiState
+            notify(h, "display_asleep")
+            h.controller.wakeDisplay(false)
+            advanceTimeBy(4_000)
+            notify(h, "display_ready")
+            notify(h, "display_asleep")
+            advanceTimeBy(1_000)
+            runCurrent()
+            assertTrue(state.value.canWake(false))
+            assertFalse(state.value.showPictureRetry)
         }
     }
 
@@ -145,11 +189,27 @@ class RemoteDesktopPictureWaitTest {
                 h.tearDown()
             }
         }
-        live { h, session ->
-            renderVideo(session)
+        for (pictureFirst in listOf(true, false)) live { h, session ->
+            val state = h.controller.uiState
+            val message = localizedNoticeMessage("permission_lost", "Studio")
+            if (pictureFirst) renderVideo(session)
             notify(h, "permission_lost")
-            assertTrue(h.controller.uiState.value.showPictureRetry)
-            assertEquals("permission_lost", h.controller.uiState.value.pictureNotice)
+            if (pictureFirst) {
+                assertEquals(message, state.value.bannerMessage)
+                assertFalse(state.value.showPictureCard)
+            } else {
+                assertNull(state.value.bannerMessage)
+                assertTrue(state.value.showPictureRetry)
+                assertEquals("permission_lost", state.value.pictureNotice)
+                renderVideo(session)
+            }
+            sendVideoPacket(session, RemoteDesktopFrameKind.DELTA, 3u)
+            assertFalse(state.value.showPictureCard)
+            assertFalse(state.value.showPictureRetry)
+            assertEquals(message, state.value.bannerMessage)
+            h.controller.dismissNotice()
+            assertNull(state.value.bannerMessage)
+            assertNull(state.value.noticeCode)
         }
     }
 }

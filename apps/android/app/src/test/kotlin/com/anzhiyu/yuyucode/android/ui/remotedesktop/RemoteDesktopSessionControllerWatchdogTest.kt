@@ -553,18 +553,4 @@ class RemoteDesktopSessionControllerWatchdogTest {
             eventFlow.tryEmit(event)
         }
     }
-
-    private class InlineDecoderExecutor : DecoderExecutor {
-        override val isCurrentThread: Boolean get() = true
-        override fun post(task: Runnable): Boolean {
-            task.run()
-            return true
-        }
-        override fun postAtFrontOfQueue(task: Runnable): Boolean {
-            task.run()
-            return true
-        }
-        override fun removeCallbacks(task: Runnable) = Unit
-        override fun quitSafely() = Unit
-    }
 }

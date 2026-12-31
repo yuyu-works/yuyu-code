@@ -589,13 +589,15 @@ class RemoteDesktopMediaIntegrationTest {
         )))
         pump { state.canWake(false) }
         lockAfter(sequence)
-        assertFalse(state.canWake(false))
+        assertTrue(state.canWake(false))
         media(key = true, capturedUs = lastCapture)
         media(key = true)
         pump { codec.queuedInputs.lastOrNull()?.presentationTimeUs == ui.testScheduler.currentTime * 1_000 + sequence }
         assertEquals(shown + 1, rendered.get())
         assertTrue(state.canControl)
         assertTrue(state.mediaActive)
+        assertFalse(state.canWake(false))
+        assertNull(state.hostWait.display)
     }
 
     @Test fun aLockStillRejectsOldReliableVideoAfterMediaFallsBack() = live {

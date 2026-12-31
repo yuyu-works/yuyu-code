@@ -528,12 +528,14 @@ internal class RemoteDesktopSessionController(
     fun wakeDisplay(localTouchLocked: Boolean, movement: RemoteDesktopInputEvent.MouseMove? = null) {
         if (stopped || pausedByLifecycle || !clipboardAccess.acceptsInput || binarySession?.pendingMode == RemoteDesktopMode.VIEW) return
         if (!_uiState.value.canWake(localTouchLocked)) return
-        _uiState.update { it.copy(wakeRequested = true) }
+        _uiState.update { it.copy(wake = DisplayWake.REQUESTED) }
         dispatchSingleInput(movement ?: RemoteDesktopInputEvent.Key("ShiftLeft"))
         wakeJob?.cancel()
         wakeJob = scope.launch {
             delay(5_000L)
-            _uiState.update { it.copy(wakeRequested = false) }
+            _uiState.update {
+                if (it.wake == DisplayWake.REQUESTED) it.copy(wake = DisplayWake.TIMED_OUT) else it
+            }
         }
     }
 
@@ -621,8 +623,7 @@ internal class RemoteDesktopSessionController(
             cur.copy(
                 displays = displays,
                 activeDisplayIndex = displayIndex,
-                wakeRequested = cur.wakeRequested && cur.hostWait.display == "display_asleep" &&
-                    displayIndex == cur.activeDisplayIndex,
+                wake = if (displayIndex == cur.activeDisplayIndex) cur.wake else DisplayWake.IDLE,
                 hasRenderedVideo = false,
                 fallbackBitmap = null,
                 videoWidth = target?.width?.takeIf { it > 0 } ?: cur.videoWidth,
@@ -865,7 +866,7 @@ internal class RemoteDesktopSessionController(
                 hasRenderedVideo = keepPicture,
                 fallbackBitmap = cur.fallbackBitmap.takeIf { keepPicture },
                 hostWait = RemoteDesktopHostWait(),
-                wakeRequested = false,
+                wake = DisplayWake.IDLE,
                 noticeCode = null,
                 noticeMessage = null,
                 mediaActive = false,

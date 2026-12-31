@@ -1114,9 +1114,7 @@ private fun Banners(
             )
         }
 
-        val notice = session.noticeMessage?.takeIf {
-            it.isNotBlank() && session.isActiveSession && session.noticeCode != session.pictureNotice
-        }
+        val notice = session.bannerMessage
         if (notice != null) AmberBanner(
             icon = YuyuIcon.Alert,
             text = notice,
@@ -1201,15 +1199,20 @@ private fun PhaseOverlay(
                             ?: YuyuStrings.t("Waiting for video stream…"),
                         showProgress = reason == null,
                     ) {
-                        if (onWake != null) {
-                            YuyuButton(text = YuyuStrings.t("Wake"), icon = YuyuIcon.Sun, onClick = onWake)
-                        } else if (session.showPictureRetry) {
-                            YuyuButton(
-                                text = YuyuStrings.t("Retry"),
-                                style = YuyuButtonStyle.Subtle,
-                                icon = YuyuIcon.Refresh,
-                                onClick = onReconnect,
-                            )
+                        if (onWake != null || session.showPictureRetry) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                if (onWake != null) {
+                                    YuyuButton(text = YuyuStrings.t("Wake"), icon = YuyuIcon.Sun, onClick = onWake)
+                                }
+                                if (session.showPictureRetry) {
+                                    YuyuButton(
+                                        text = YuyuStrings.t("Retry"),
+                                        style = YuyuButtonStyle.Subtle,
+                                        icon = YuyuIcon.Refresh,
+                                        onClick = onReconnect,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
