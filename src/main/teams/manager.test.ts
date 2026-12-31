@@ -44,7 +44,6 @@ import {
 } from '@shared/teams'
 import * as jsonFile from '../json-file'
 import type { IdentityCipher } from '../remote-identity'
-import { inviteOf } from './enrollment'
 import { publicationVersion } from './form-drafts'
 import {
   parseCreateProjectInput,
@@ -5201,38 +5200,8 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     expect(member.snapshot().byTeamId[teamId]!.projects.map((p) => p.name)).toEqual(['Web'])
   })
 
-  it('matches the newest personal project invite outside the current roster only on retry', async () => {
-    const owner = makeManager(ownerDir, ownerId)
-    const { teamId } = await bootstrapTeam(owner)
-    const made = await owner.createProject({ teamId, name: 'Lagoon', enableProjectRecovery: false })
-    if (!made.ok) throw new Error(made.code)
-    const projectId = made.data.projectId
-    const invite = await owner.createInvite({ teamId, targetAccountId: memberId, projectId })
-    if (!invite.ok) throw new Error(invite.code)
-    const secrets = (await secretsOf(ownerDir, ownerId, teamId))!
-    const saved = Object.values(secrets.inviteSecrets)[0]!
-    const project = owner.snapshot().byTeamId[teamId]!.projects[0]!
-    const joined = {
-      ...project,
-      projectId: generateUuidV4(),
-      members: [{ ...project.members[0]!, accountId: memberId }],
-    }
-    const older = { ...project, projectId: generateUuidV4() }
-    secrets.inviteSecrets = {
-      old: { ...saved, projectId: older.projectId, createdAt: 1 },
-      chosen: { ...saved, createdAt: 2 },
-      joined: { ...saved, projectId: joined.projectId, createdAt: 3 },
-      other: { ...saved, targetAccountId: ownerId, createdAt: 4 },
-    }
-    const match = (inviteId?: string) =>
-      inviteOf(secrets, [], { accountId: memberId, inviteId }, [project, older, joined])
-    expect(match()).toEqual({ projectId, recovered: 'chosen' })
-    expect(match('old').projectId).toBe(older.projectId)
-    expect(match('unrelated').projectId).toBeNull()
-  })
-
-  it.each(['sender', 'other computer'])(
-    'restores project access after an expired request approved on the %s',
+  it.each(['sender', 'other computer', 'sender with another unaccepted invite'])(
+    'lets a lead add only the accepted project after a repeat request approved by the %s',
     async (where) => {
       const owner = makeManager(ownerDir, ownerId)
       const member = makeManager(memberDir, memberId)
@@ -5259,13 +5228,26 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
         entries: [{ ...prompt.data, scope: 'project' }],
       })
       expect(active.ok).toBe(true)
-      const approver = where === 'sender' ? owner : await askingComputer(teamId)
+      const approver = where === 'other computer' ? await askingComputer(teamId) : owner
       if (owner !== approver) {
         expect((await readCode(owner, teamId, approver)).ok).toBe(true)
         await approver.syncTeam(server.instanceId, teamId)
       }
       const invite = await owner.createInvite({ teamId, targetAccountId: memberId, projectId })
       if (!invite.ok) throw new Error(invite.code)
+      let otherId: string | undefined
+      if (where === 'sender with another unaccepted invite') {
+        const other = await owner.createProject({
+          teamId,
+          name: 'Reef',
+          enableProjectRecovery: false,
+        })
+        if (!other.ok) throw new Error(other.code)
+        otherId = other.data.projectId
+        expect(
+          (await owner.createInvite({ teamId, projectId: otherId, targetAccountId: memberId })).ok,
+        ).toBe(true)
+      }
       const joined = await member.joinAndEnrollFromInvite(invite.data.nativeLink!)
       if (!joined.ok || !joined.data.requestId) throw new Error('join failed')
       const project = server.teams.get(teamId)!.projects.get(projectId)!
@@ -5281,7 +5263,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       expect(card).toMatchObject({
         requestId,
         inviteId: null,
-        projectId: owner === approver ? projectId : null,
+        projectId: null,
       })
       expect((await approver.startSasChallenge(teamId, requestId)).ok).toBe(true)
       await member.syncTeam(server.instanceId, teamId)
@@ -5300,24 +5282,27 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       if (summaryOf(member, teamId)?.myDeviceStatus === 'needs-method4-confirm') {
         expect((await member.confirmMethod4Join(teamId, true)).ok).toBe(true)
       }
-      if (owner !== approver) {
-        await owner.syncTeam(server.instanceId, teamId)
-        const summary = owner.snapshot().byTeamId[teamId]!.projects[0]!
-        expect(summary.pendingInvitees).toEqual([memberId])
-        const roster = summary.members
-        expect(roster.some((m) => m.accountId === memberId)).toBe(false)
-        expect(project.members.has(memberId)).toBe(true)
-        const grant = await owner.setProjectMemberRole({
-          teamId,
-          projectId,
-          accountId: memberId,
-          role: 'member',
-        })
-        expect(grant.ok).toBe(true)
-        expect(owner.snapshot().byTeamId[teamId]!.projects[0]!.pendingInvitees).toBeUndefined()
-      } else {
-        expect(Object.keys((await secretsOf(ownerDir, ownerId, teamId))!.inviteSecrets)).toEqual([])
+      expect(summaryOf(member, teamId)?.myDeviceStatus).toBe('approved')
+      expect(member.snapshot().byTeamId[teamId]!.projects.some((p) => p.myRole)).toBe(false)
+      expect(member.snapshot().byTeamId[teamId]!.resources).toEqual([])
+      if (owner !== approver) await owner.syncTeam(server.instanceId, teamId)
+      const summary = (id: string) =>
+        owner.snapshot().byTeamId[teamId]!.projects.find((p) => p.projectId === id)!
+      expect(summary(projectId).pendingInvitees).toEqual([memberId])
+      expect(summary(projectId).members.some((m) => m.accountId === memberId)).toBe(false)
+      expect(project.members.has(memberId)).toBe(true)
+      if (otherId) {
+        expect(server.teams.get(teamId)!.projects.get(otherId)!.members.has(memberId)).toBe(false)
+        expect(summary(otherId).pendingInvitees).toBeUndefined()
       }
+      const grant = await owner.setProjectMemberRole({
+        teamId,
+        projectId,
+        accountId: memberId,
+        role: 'member',
+      })
+      expect(grant.ok).toBe(true)
+      expect(summary(projectId).pendingInvitees).toBeUndefined()
       await member.syncTeam(server.instanceId, teamId)
       expect(member.snapshot().byTeamId[teamId]!.projects[0]?.name).toBe('Lagoon')
       expect((await member.runContent(teamId, projectId))?.resources).toMatchObject([

@@ -2627,6 +2627,9 @@ export class TeamManager {
         ? this.pendingView(ctx, teamId, asked, last?.myPendingEnrollment)
         : await this.readOwnRequest(pass, secrets, asked)
     }
+    const enrollmentRequests = requestRows
+      ? await this.readRequests(pass, secrets, requestRows, inviteRows ?? [])
+      : (last?.enrollmentRequests ?? [])
     if (secrets && requestsRes.ok) {
       const open = new Set(requestsRes.data.requests.map((r) => r.requestId))
       for (const id of Object.keys(secrets.approverChallenges)) {
@@ -2666,9 +2669,6 @@ export class TeamManager {
         projects.push(this.projectAsBefore(pass, { id, code }, bindings[id] ?? null))
       }
     }
-    const enrollmentRequests = requestRows
-      ? await this.readRequests(pass, secrets, requestRows, inviteRows ?? [], projects)
-      : (last?.enrollmentRequests ?? [])
     await this.pauseRolledBack(pass, replay.state)
     if (hasPassedAgain(pass)) localState.lockState = { level: 'none' }
     const locks = [localState.lockState, ...Object.values(localState.projectLockStates)]
@@ -3400,7 +3400,6 @@ export class TeamManager {
     secrets: StoredTeamSecrets | null,
     rows: readonly WireDeviceRequest[],
     invites: readonly WireInviteRecord[],
-    projects: TeamProjectSummary[],
   ): Promise<TeamEnrollmentRequestView[]> {
     const { ctx, teamId, names } = pass
     const teamDevices = [...pass.team.state.devices.values()]
@@ -3438,9 +3437,7 @@ export class TeamManager {
         linkMacVerified,
         isOwnDevice: row.accountId === ctx.accountId,
         projectId:
-          row.accountId === ctx.accountId
-            ? null
-            : inviteOf(secrets, invites, row, projects).projectId,
+          row.accountId === ctx.accountId ? null : inviteOf(secrets, invites, row).projectId,
         isAllDevicesLostReset: theirs.length > 0 && theirs.every((d) => d.revoked),
         ...check,
         expiresAt: row.expiresAt,
@@ -5193,7 +5190,6 @@ export class TeamManager {
 
     const signing = toSigningDevice(secrets.device)
     try {
-      let usedInviteId = reqInviteId
       if (!isNewMember) {
         // Own additional device (method 1 or 2): no rotation, lazy backfill TK and all project PKs.
         const built = buildTeamAddOwnDeviceCommit({
@@ -5249,15 +5245,10 @@ export class TeamManager {
         // New member or all-devices-lost reset (method 3 or 4): rotate TK!
         const invitesRes = await http.listInvites(params.teamId)
         if (!invitesRes.ok) return mapHttpError(invitesRes)
-        const {
-          open: matchingOpenInvite,
-          projectId: attachedProjectId,
-          recovered,
-        } = inviteOf(
+        const { open: matchingOpenInvite, projectId: attachedProjectId } = inviteOf(
           secrets,
           invitesRes.data.invites,
           wire,
-          this.details.get(params.teamId)?.projects ?? [],
         )
         if (attachedProjectId !== (params.projectId ?? null)) {
           await this.syncTeam(ctx.instanceId, params.teamId)
@@ -5317,10 +5308,6 @@ export class TeamManager {
           }
         }
 
-        if (recovered) {
-          if (!projectGrant) return { ok: false, code: 'project_changed' }
-          usedInviteId = recovered
-        }
         if (matchingOpenInvite) {
           if (params.method !== 'admin-sas') {
             return { ok: false, code: 'unauthorized' }
@@ -5364,9 +5351,9 @@ export class TeamManager {
       }
 
       // Immediately erase invite verification secret `v` and SAS challenge after approval!
-      if (usedInviteId) {
-        delete secrets.inviteSecrets[usedInviteId]
-        this.recentInviteLinks.delete(usedInviteId)
+      if (reqInviteId) {
+        delete secrets.inviteSecrets[reqInviteId]
+        this.recentInviteLinks.delete(reqInviteId)
       }
       delete secrets.approverChallenges[params.requestId]
       await writeTeamSecrets(

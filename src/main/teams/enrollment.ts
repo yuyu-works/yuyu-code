@@ -66,25 +66,19 @@ export function approvalError(
   return method === 'admin-sas' ? 'member_has_device' : 'unauthorized'
 }
 
-/** Retrying an expired request loses its invite ID. Recover only the project, never link approval. */
+/**
+ * The open invite that a request came of, if it was one, and the project that the invite is for.
+ * What this computer kept of a personal invite that it sent counts. Of any other invite there is
+ * only the server's word, so whoever approves has to see the project first.
+ */
 export function inviteOf(
   secrets: StoredTeamSecrets | null,
   invites: readonly WireInviteRecord[],
   { accountId, inviteId }: Pick<WireDeviceRequest, 'accountId' | 'inviteId'>,
-  projects: readonly TeamProjectSummary[],
-): { open?: WireInviteRecord; projectId: string | null; recovered?: string } {
+): { open: WireInviteRecord | undefined; projectId: string | null } {
   const sent = inviteId ? secrets?.inviteSecrets[inviteId] : undefined
-  if (sent?.targetAccountId === accountId) return { projectId: sent.projectId ?? null }
-  if (!inviteId && secrets) {
-    const recent = Object.entries(secrets.inviteSecrets)
-      .filter(([, i]) => i.targetAccountId === accountId && i.projectId)
-      .sort(([, a], [, b]) => b.createdAt - a.createdAt)
-    for (const [id, { projectId }] of recent) {
-      const project = projects.find((p) => p.projectId === projectId)
-      if (project && !project.members.some((m) => m.accountId === accountId)) {
-        return { projectId: project.projectId, recovered: id }
-      }
-    }
+  if (sent?.targetAccountId === accountId) {
+    return { open: undefined, projectId: sent.projectId ?? null }
   }
   const open = invites.find(
     (row) => !row.accountId && (row.id === inviteId || row.claimedBy === accountId),
