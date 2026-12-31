@@ -94,6 +94,7 @@ internal class DesktopMouseSurface(
     private var verticalDp = 0f
     private var area = DesktopMouseArea(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)
     private var nativeDevice = 0
+    private var nativeHoverExit = false
     private var hoverPosition: Offset? = null
     private var hoverMoved = false
     private var pad = false
@@ -158,6 +159,7 @@ internal class DesktopMouseSurface(
     fun observe(event: MotionEvent) {
         // Compose can replay a stationary hover on relayout and synthesize enters before clicks.
         val position = Offset(event.rawX, event.rawY)
+        nativeHoverExit = event.actionMasked == MotionEvent.ACTION_HOVER_EXIT
         hoverMoved = event.actionMasked == MotionEvent.ACTION_HOVER_MOVE && event.buttonState == 0 &&
             event.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE && (event.deviceId != nativeDevice || position != hoverPosition)
         hoverPosition = position
@@ -209,11 +211,14 @@ internal class DesktopMouseSurface(
         else change.consume()
         if (nativeDevice == unplugged) return
         if (cancelled) return stop(keepPosition = true)
-        if (deviceId != nativeDevice && (event.type == PointerEventType.Release || event.type == PointerEventType.Exit)) return
+        // After CANCEL clears the hit path, Compose can report the old mouse's synthetic
+        // HOVER_EXIT as Enter on the first finger down. Its coordinates are not a new aim.
+        val type = if (nativeHoverExit) PointerEventType.Exit else event.type
+        if (deviceId != nativeDevice && (type == PointerEventType.Release || type == PointerEventType.Exit)) return
         if (deviceId != null && deviceId != nativeDevice) stop()
         deviceId = nativeDevice
         connected = true
-        val kind = when (event.type) {
+        val kind = when (type) {
             PointerEventType.Exit -> Kind.EXIT
             PointerEventType.Enter -> Kind.ENTER
             PointerEventType.Press, PointerEventType.Release -> Kind.BUTTON
@@ -304,10 +309,8 @@ internal class DesktopMouseSurface(
             beforeTakeover = input.finishPictureTap, onWheel = consume,
         )
         overPicture = mouse.overPicture
-        if (!overPicture) {
-            pan?.cancel()
-            if (kind == Kind.EXIT) windowPoint = null
-        }
+        // Keep the last window point across exits so a relayout can still recognize a stationary mouse.
+        if (!overPicture) pan?.cancel()
         if (before == mouse.revision) return
         windowPoint = origin + Offset(x, y) * density
         scroll.stop()

@@ -2,6 +2,7 @@ package com.anzhiyu.yuyucode.android.voice
 
 import android.Manifest
 import android.app.Application
+import android.content.res.Resources
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -29,13 +30,35 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.annotation.RealObject
 import org.robolectric.shadows.ShadowSpeechRecognizer
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35], qualifiers = "w1024dp-h768dp-mdpi", application = Application::class, manifest = Config.NONE)
+@Config(
+    sdk = [35], qualifiers = "w1024dp-h768dp-mdpi", application = Application::class, manifest = Config.NONE,
+    shadows = [TabletVoicePlaybackTest.SheetResources::class],
+)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @OptIn(ExperimentalMaterial3Api::class)
 class TabletVoicePlaybackTest {
+    // The real sheet reads these accessibility labels even without a packaged resource table.
+    @Implements(Resources::class)
+    class SheetResources {
+        @RealObject lateinit var resources: Resources
+
+        @Implementation
+        protected fun getString(id: Int): String = when (id) {
+            androidx.compose.ui.R.string.close_sheet -> "Close sheet"
+            androidx.compose.material3.R.string.m3c_bottom_sheet_pane_title -> "Bottom sheet"
+            androidx.compose.material3.R.string.m3c_bottom_sheet_collapse_description -> "Collapse"
+            androidx.compose.material3.R.string.m3c_bottom_sheet_dismiss_description -> "Dismiss"
+            androidx.compose.material3.R.string.m3c_bottom_sheet_expand_description -> "Expand"
+            else -> resources.getText(id).toString()
+        }
+    }
+
     @Test
     fun newSessionShortcutWaitsForPlaybackAndClosingTheSheetReleasesIt() {
         shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.RECORD_AUDIO)
