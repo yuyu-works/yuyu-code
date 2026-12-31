@@ -156,8 +156,10 @@ export function parseTeamFormRequest(raw: unknown): TeamFormRequest {
     instanceId: parseStringField(input.instanceId, 'instanceId', 128),
     myAccountId: parseUuidField(input.myAccountId, 'myAccountId'),
     teamId: form === 'team' ? undefined : parseUuidField(input.teamId, 'teamId'),
-    projectId: form === 'resource' ? parseOptionalUuidField(input.projectId, 'projectId') : undefined,
-    resourceId: form === 'resource' ? parseOptionalUuidField(input.resourceId, 'resourceId') : undefined,
+    projectId:
+      form === 'resource' ? parseOptionalUuidField(input.projectId, 'projectId') : undefined,
+    resourceId:
+      form === 'resource' ? parseOptionalUuidField(input.resourceId, 'resourceId') : undefined,
     values: input.values === undefined ? undefined : parseTeamFormFields(form, input.values),
     discard: parseOptionalBooleanField(input.discard, 'discard'),
   }

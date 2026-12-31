@@ -57,7 +57,14 @@ it('rejects malformed scope IDs and never stores credentials pasted into a norma
     teamId,
   }
   expect(() => parseTeamFormRequest({ ...scope, resourceId: '../x' })).toThrow()
-  for (const body of ['YTRK-TEST', 'YPRK-TEST', 'password=sample', 'https://example.com/team/invite#sample', 'https://example.com/join#abcdefghijklmnop', 'a'.repeat(43)]) {
+  for (const body of [
+    'YTRK-TEST',
+    'YPRK-TEST',
+    'password=sample',
+    'https://example.com/team/invite#sample',
+    'https://example.com/join#abcdefghijklmnop',
+    'a'.repeat(43),
+  ]) {
     await draft({ ...scope, values: { kind: 'skill', name: 'Text', body } })
     expect(await draft(scope)).toBeNull()
   }

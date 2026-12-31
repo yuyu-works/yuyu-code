@@ -494,7 +494,12 @@ export const formDraftFile = teamFile(
     const { teamId, projectId, resourceId, form, values, discard } = input
     const account = accountDir(root, storageKey, accountId)
     const dir = teamId
-      ? join(account, safeTeamIdSegment(teamId), 'drafts', projectId ? safeTeamIdSegment(projectId) : 'team')
+      ? join(
+          account,
+          safeTeamIdSegment(teamId),
+          'drafts',
+          projectId ? safeTeamIdSegment(projectId) : 'team',
+        )
       : account
     const file = join(dir, (resourceId ? safeTeamIdSegment(resourceId) : form) + '.enc.json')
     if (values && !discard) {

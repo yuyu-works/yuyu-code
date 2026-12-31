@@ -29,16 +29,29 @@ export async function teamFormDraft(
       member.myDeviceStatus !== 'approved' ||
       member.deviceNotAllowed ||
       member.removedInfo
-    ) return null
+    )
+      return null
     if (projectId) {
-      if (!detail.projects.some((p) => p.projectId === projectId && p.myRole === 'lead')) return null
+      if (!detail.projects.some((p) => p.projectId === projectId && p.myRole === 'lead'))
+        return null
     } else if (member.myRole !== 'owner' && member.myRole !== 'admin') return null
   }
   // Dedicated secret fields never enter this call. Also keep recognizable pasted codes and
   // credentials out of the vault, without changing what the user is currently editing.
-  if (values && Object.values(values).some((text) =>
-    typeof text === 'string' && (PRIVATE_INPUT.test(text) || withoutKeys(text) !== text)
-  )) return null
-  const saved = await formDraftFile(userDataPath, account.storageKey, account.accountId, cipher, input)
+  if (
+    values &&
+    Object.values(values).some(
+      (text) =>
+        typeof text === 'string' && (PRIVATE_INPUT.test(text) || withoutKeys(text) !== text),
+    )
+  )
+    return null
+  const saved = await formDraftFile(
+    userDataPath,
+    account.storageKey,
+    account.accountId,
+    cipher,
+    input,
+  )
   return saved === null ? null : parseTeamFormFields(input.form, JSON.parse(saved))
 }
