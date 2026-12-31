@@ -59,6 +59,7 @@ function createPlayer(fail: (code: AudioFailure) => void): Player {
 interface Status {
   on: boolean
   pending?: true
+  reconnecting?: true
   error?: AudioFailure
 }
 
@@ -131,6 +132,9 @@ export class ViewerSound {
     if (!supported) this.stop()
     else this.start()
   }
+  dismissError = () => {
+    if (this.status.error) this.update({ on: false })
+  }
   toggle = () => {
     if (this.status.pending) return
     this.wanted = !this.status.on
@@ -185,6 +189,7 @@ export class ViewerSound {
     this.release()
     if (error === 'audio_failed' && !this.retried) {
       this.retried = true
+      this.update({ on: true, reconnecting: true })
       this.retry = setTimeout(() => this.start(), 1000)
       return
     }

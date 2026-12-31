@@ -35,6 +35,8 @@
     "readOnlyHint": "Read-only: watch without sending input",
     "listen": "Listen to the remote computer",
     "stopListening": "Stop listening",
+    "readingAudio": "Reading audio settings",
+    "reconnectingAudio": "Reconnecting audio",
     "audio_unsupported": "Audio isn’t available on the remote computer.",
     "audio_denied": "The remote computer didn’t allow audio capture.",
     "audio_failed": "Audio stopped. Turn it on to try again.",
@@ -67,6 +69,7 @@
     "displayIndex": "Display {{index}}",
     "quality": {
       "label": "Quality",
+      "current": "Quality, {{quality}}",
       "smooth": "Smooth",
       "auto": "Auto",
       "crisp": "Crisp",
@@ -144,11 +147,11 @@
       "guidanceIpv6": "Enable IPv6 direct connectivity if supported by your networks.",
       "guidanceOwnRelay": "Use a relay node that supports Remote Desktop or a self-hosted relay."
     },
-    "takeOverBanner": "{{device}} is currently controlling this computer. You are in read-only view.",
+    "takeOverBanner": "{{device}} is controlling this computer.",
     "takeOverAction": "Take over",
     "agentBanner": "{{agent}} is using Computer Use on this computer. Taking control will pause the agent.",
     "uipiBanner": "An elevated administrator window is in focus on Windows; remote mouse and keyboard input is temporarily blocked by Windows UIPI.",
-    "jpegFallbackBanner": "Plain HTTP context detected: WebCodecs hardware decoding is unavailable, so streaming automatically fell back to JPEG frames.",
+    "jpegFallbackBanner": "Using JPEG for the picture. Motion may be less smooth.",
     "permissionLostBanner": "Screen Recording or Accessibility permission was revoked on the host computer.",
     "clipboard": {
       "files_one": "The other computer copied {{count}} file ({{size}}).",
@@ -159,6 +162,8 @@
       "downloaded": "Saved to Downloads",
       "unsupportedFiles": "This file list is too long or contains unsupported files.",
       "fileProgress": "Transferring files",
+      "dropHint": "Drop to save in Downloads on the other computer",
+      "fileFailure": "File transfer failed: {{reason}}",
       "folder": "Only individual files can be transferred. Select files without folders.",
       "fileFailed": "Could not transfer these files.",
       "fileStored": "The files are on the other computer’s clipboard.",
@@ -186,6 +191,7 @@
     },
     "locked": {
       "title": "The other computer is locked",
+      "waiting": "Waiting for the lock screen",
       "summary": "Unlock it at the computer itself. The picture comes back here by itself.",
       "banner": "The other computer is locked. Unlock it at the computer itself."
     },
