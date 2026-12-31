@@ -204,8 +204,9 @@ test('routine list puts running overlap first, idle owed in today with per-reaso
 
 test('detail next card and Bot routines page show waiting title, notice, and warning tint', async t => {
   const scope = loadParityScope();
-  const now = new Date(2026, 11, 27, 8, 0).getTime();
-  const reset = new Date(2026, 11, 27, 10, 30).getTime();
+  // The page shows the computer's own time zone, which is UTC here.
+  const now = Date.UTC(2026, 11, 27, 8, 0);
+  const reset = Date.UTC(2026, 11, 27, 10, 30);
 
   for (const [lang, cases] of [
     ['en', [
