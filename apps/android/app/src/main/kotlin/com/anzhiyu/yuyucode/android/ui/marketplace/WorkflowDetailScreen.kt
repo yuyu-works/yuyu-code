@@ -1143,7 +1143,9 @@ fun WorkflowDetailScreen(
                             fun current() = isActive && currentRoute.first === host && currentRoute.second == workflowId
                             try {
                                 if (!current() || !host.isOnline) return@launch
-                                val outcome = removal.confirm(host.client, host.id, snapshot.file?.entry)
+                                val outcome = host.marketplaceState.confirmWorkflowRemoval(
+                                    host.client, host.id, removal, snapshot.file?.entry,
+                                )
                                 if (!current()) return@launch
                                 when (outcome) {
                                     WorkflowRemoval.Outcome.DISMISS -> {
