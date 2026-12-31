@@ -10067,10 +10067,7 @@ export class SessionManager {
     this.updateBadge()
   }
 
-  /**
-   * Leaves the sessions started below a run, at any depth, only the permissions of those the user
-   * starts themselves.
-   */
+  /** Limit all descendants of a run to the permissions of user-started sessions. */
   private async narrowBelow(runId: string): Promise<void> {
     const done = new Set<string>()
     for (;;) {
@@ -31446,7 +31443,6 @@ export class SessionManager {
       return false
     }
     if (live.record.botTurnRestore) await this.outsideTurns.restoreBotMode(live)
-    while (live.queueMoveWrite) await live.queueMoveWrite
     const cleanup = byUser && this.runRemovals.beforeWrite(sessionId, live, since)
     if (cleanup) await cleanup
     const cancelling = live.turn?.cancelRequested ? live.turn : null
@@ -33588,7 +33584,10 @@ export class SessionManager {
           connection = live.connection ?? connection
         }
         // Preparation can overlap cleanup even after the user send was accepted.
-        const cleanup = this.runRemovals.beforeWrite(live.id, live, since)
+        // A Bot already confined to read-only by outsideTurns.apply can finish and restore
+        // its mode while the routine's lower mode is being stored.
+        const readOnlyBot = live.botTurn && isReadOnlyModeValue(live.botTurnMode?.mode)
+        const cleanup = !readOnlyBot && this.runRemovals.beforeWrite(live.id, live, since)
         if (cleanup) {
           await cleanup
           if (cancelledBeforePrompt()) return
