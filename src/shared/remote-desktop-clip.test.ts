@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
 import { Channel } from './remote/channel'
-import { StreamMux, type MuxStream } from './remote/stream-mux'
+import { RelayPace } from './remote/relay-pace'
+import { StreamMux, type MuxStream, type StreamMuxTransport } from './remote/stream-mux'
 import { ViewerClipLane, writeClipFrame } from './remote-desktop-clip-lane'
 import {
+  encodeRemoteDesktopVideoFrame,
+  RemoteDesktopVideoStreamDecoder,
   REMOTE_DESKTOP_ID,
   REMOTE_DESKTOP_VIDEO_HEADER_BYTES,
   type RemoteDesktopHostToViewerControl,
@@ -180,14 +183,19 @@ describe('rd/clip', () => {
   })
   for (const side of ['host', 'viewer'])
     it.each([
-      [7000, 0],
-      [7000, 730],
-      [4090, 0],
-      [4089, 0],
-      [100, 0],
-    ])(
-      `limits ${side} clipboard traffic at the channel outlet for %i video bytes and %i ms credit delay`,
-      async (size, delay) => {
+      [7000, 0, false],
+      [7000, 730, false],
+      [4090, 0, false],
+      [4089, 0, false],
+      [100, 0, false],
+      [9000, 0, false],
+      [17000, 0, false],
+      [7000, 0, true],
+      [9000, 0, true],
+      [17000, 0, true],
+    ] as const)(
+      `limits ${side} clipboard traffic at the channel outlet for %i video bytes and %i ms credit delay (sound: %s)`,
+      async (size, delay, sound) => {
         vi.useFakeTimers()
         const pace = new ClipPace()
         let video = 0,
@@ -201,42 +209,43 @@ describe('rd/clip', () => {
           )
         const screen = channel((n) => (video += n)),
           clip = channel((n) => (images += n))
-        const sender = new StreamMux({
-          role: 'initiator',
-          transport: {
-            sendJson: async (msg) => {
-              receiver.handleJson(msg)
-            },
-            sendBytes: async (stream, data, start) => {
-              if (start && !start()) return
-              await clip.send({ kind: 'bytes', stream, data })
-              receiver.handleBytes(stream, data)
-            },
+        const transport = (peer: () => StreamMux): StreamMuxTransport => ({
+          sendJson: async (msg) => {
+            if (delay && msg.type === 'lane.credit' && msg.stream === clipboard.id)
+              setTimeout(() => peer().handleJson(msg), delay)
+            else peer().handleJson(msg)
+          },
+          sendBytes: async (stream, data, start) => {
+            if (start && !start()) return
+            const outlet = stream === clipboard.id ? clip : screen
+            await outlet.send({ kind: 'bytes', stream, data })
+            peer().handleBytes(stream, data)
           },
         })
-        const receiver = new StreamMux({
+        const client: StreamMux = new StreamMux({
+          role: 'initiator',
+          transport: transport(() => host),
+          rateLimiter: new RelayPace({ ping() {} }),
+        })
+        const host: StreamMux = new StreamMux({
           role: 'responder',
-          transport: {
-            sendJson: async (msg) => {
-              if (delay && msg.type === 'lane.credit')
-                setTimeout(() => sender.handleJson(msg), delay)
-              else sender.handleJson(msg)
-            },
-            sendBytes: async () => {},
-          },
+          transport: transport(() => client),
+          rateLimiter: new RelayPace({ ping() {} }),
           onIncoming(req) {
             const stream = req.accept({ initWindow: CLIP_WINDOW })
             stream.onData((part) => stream.consume(part.length))
           },
         })
-        const stream = await sender.openStream(
-          {
-            kind: 'plugin',
-            pluginId: REMOTE_DESKTOP_ID,
-            channel: CLIP_CHANNEL,
-          },
-          { initWindow: CLIP_WINDOW },
-        )
+        const open = (channel: string, initWindow?: number) =>
+          client.openStream(
+            { kind: 'plugin', pluginId: REMOTE_DESKTOP_ID, channel },
+            { initWindow },
+          )
+        const videoStream = await open('rd/video', 1_048_576)
+        if (sound) await open('rd/audio')
+        const clipboard = await open(CLIP_CHANNEL, CLIP_WINDOW)
+        clipboard.onData((part) => clipboard.consume(part.length))
+        const stream = side === 'host' ? host.getStream(clipboard.id)! : clipboard
         const write = async (data: Uint8Array) => {
           if (data[1] === 3) await writeClipFrame(stream, data)
         }
@@ -249,8 +258,31 @@ describe('rd/clip', () => {
         })
         const lane = { type: 'clip', viewerId: 'v' } as const
         const send = async (_id: string, data: Uint8Array) => write(data)
-        const image = new Uint8Array(500000)
+        const image = new Uint8Array(5_000_000)
         image.set(png)
+        const decoder = new RemoteDesktopVideoStreamDecoder()
+        let decoded = 0
+        videoStream.onData((chunk) => {
+          videoStream.consume(chunk.length)
+          const result = decoder.push(chunk)
+          if (!result.ok) throw new Error(result.message)
+          for (const packet of result.packets) {
+            if (side === 'viewer') viewer.picture(packet.payload.length)
+            decoded++
+          }
+        })
+        const picture = host.getStream(videoStream.id)!
+        const frame = encodeRemoteDesktopVideoFrame({
+          kind: 'key',
+          seq: 1,
+          displayIndex: 0,
+          width: 1920,
+          height: 1080,
+          timestampUs: 0,
+          cursorIncluded: false,
+          hardwareEncoded: false,
+          payload: new Uint8Array(size - REMOTE_DESKTOP_VIDEO_HEADER_BYTES),
+        })
         try {
           if (side === 'host') {
             link.offer(image)
@@ -261,19 +293,23 @@ describe('rd/clip', () => {
             viewer.lane({ ...lane, data: clipFrame(2, 1) }, send)
           }
           for (let i = 0; i < 100; i++) {
-            const before = video
-            await screen.send({ kind: 'bytes', stream: 2, data: new Uint8Array(size) })
-            if (side === 'host') pace.picture(video - before)
-            else viewer.picture(size - REMOTE_DESKTOP_VIDEO_HEADER_BYTES)
+            await picture.write(frame, {
+              picture: side === 'host' ? (bytes) => pace.picture(bytes) : undefined,
+            })
             await vi.advanceTimersByTimeAsync(size === 100 ? 200 : 100)
           }
+          expect(decoded).toBe(100)
+          if (side === 'viewer' && size === 9000)
+            expect(video).toBe(100 * (sound ? 8208 + 1040 : 16400))
+          // A hundred 100-byte pictures buy 4000 bytes, enough for 14 minimum frames.
+          if (side === 'viewer' && size === 100) expect(images).toBe(14 * 272)
           expect(images).toBeGreaterThan(0)
           expect(images / (images + video)).toBeLessThanOrEqual(0.3)
         } finally {
           viewer.reset()
           link.close()
-          sender.close()
-          receiver.close()
+          client.close()
+          host.close()
           vi.useRealTimers()
         }
       },

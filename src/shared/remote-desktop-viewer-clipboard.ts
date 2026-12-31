@@ -1,6 +1,5 @@
 // The clipboard's text between this device and the computer whose screen it shows and controls.
 
-import { streamFrameBytes } from './remote/channel'
 import { type IncomingClip, ClipPace, ClipTransfer, MAX_IMAGE_BYTES } from './remote-desktop-clip'
 import type { ClipEvent, ClipWrite } from './remote-desktop-clip-lane'
 import { REMOTE_DESKTOP_VIDEO_HEADER_BYTES, type RemoteDesktopInputEvent } from './remote-desktop'
@@ -70,7 +69,7 @@ export class ViewerClipboard {
     return !!this.link
   }
   picture(bytes: number): void {
-    this.pace.picture(streamFrameBytes(bytes + REMOTE_DESKTOP_VIDEO_HEADER_BYTES))
+    this.pace.picture(bytes + REMOTE_DESKTOP_VIDEO_HEADER_BYTES)
   }
   noteInput(event: RemoteDesktopInputEvent): void {
     if (
