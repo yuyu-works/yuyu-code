@@ -800,8 +800,9 @@ export class HostAdmin {
         return this.hostPart()
       case 'settings.update': {
         const { patch, disabledAgentIds: targets } = fields(params)
-        const device = this.deviceOf(deviceId)
-        const record = withKeptBrowserProxy(fields(patch), settings.get(), device)
+        const record = withKeptBrowserProxy(fields(patch), settings.get(), () =>
+          this.deviceOf(deviceId),
+        )
         const webRemoteAdmin = this.canWebAdminDevice(deviceId)
         const readOnly = readOnlyHostKeys(record, { webRemoteAdmin })
         if (readOnly.length > 0) {

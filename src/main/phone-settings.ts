@@ -10,10 +10,10 @@ import { appliesCustomProxyToBrowser } from '@shared/settings-proxy'
 export function withKeptBrowserProxy(
   patch: Record<string, unknown>,
   current: Pick<SettingsFile, 'proxy'>,
-  device: Pick<PairedDevice, 'kind'> | undefined,
+  device: () => Pick<PairedDevice, 'kind'> | undefined,
 ): Record<string, unknown> {
   const proxy = patch.proxy as Record<string, unknown> | null | undefined
-  if (!isMobileApprovalDevice(device) || !appliesCustomProxyToBrowser(current.proxy)) return patch
   if (proxy?.mode !== 'custom' || proxy.applyToBrowser !== undefined) return patch
+  if (!appliesCustomProxyToBrowser(current.proxy) || !isMobileApprovalDevice(device())) return patch
   return { ...patch, proxy: { ...proxy, applyToBrowser: true } }
 }

@@ -112,7 +112,7 @@ describe('a device changes the proxy', () => {
   })
 
   it('passes on what is not a proxy change, or not a proxy at all', () => {
-    const phone = paired('ios')
+    const phone = vi.fn(() => paired('ios'))
     for (const patch of [
       {},
       { proxy: null },
@@ -121,7 +121,8 @@ describe('a device changes the proxy', () => {
     ]) {
       expect(withKeptBrowserProxy(patch, { proxy: inBrowser }, phone)).toBe(patch)
     }
+    expect(phone).not.toHaveBeenCalled()
     const patch = { proxy: edited }
-    expect(withKeptBrowserProxy(patch, { proxy: inBrowser }, undefined)).toBe(patch)
+    expect(withKeptBrowserProxy(patch, { proxy: inBrowser }, () => undefined)).toBe(patch)
   })
 })
