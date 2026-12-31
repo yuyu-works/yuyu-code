@@ -68,18 +68,24 @@ internal class RemoteDesktopReturn(
         if (displays.any { it.index in 0..RemoteDesktopBinaryConstants.MAX_DISPLAY_INDEX }) enumerated = true
     }
 
-    fun target(displays: List<RemoteDesktopDisplay>, active: Int): Int {
+    fun target(displays: List<RemoteDesktopDisplay>, active: Int, playing: Boolean = false): Int {
         val valid = displays.filter { it.index in 0..RemoteDesktopBinaryConstants.MAX_DISPLAY_INDEX }
         val preferred = manual ?: active.takeIf { shown == null }
-        return (if (preferred != null) valid.find { it.index == preferred } else valid.matching(shown?.id))
-            ?.index ?: valid.find { it.primary }?.index ?: valid.firstOrNull()?.index ?: -1
+        val selected = if (preferred != null) valid.find { it.index == preferred } else valid.matching(shown?.id)
+        if (selected != null) return selected.index
+        // Older hosts can keep streaming an index omitted from the list of switch targets.
+        if (manual == null && (playing || shown == null) && active in 0..RemoteDesktopBinaryConstants.MAX_DISPLAY_INDEX &&
+            valid.isNotEmpty() && valid.none { it.index == active }) return active
+        return valid.find { it.primary }?.index ?: valid.firstOrNull()?.index ?: -1
     }
 
-    fun resolve(displays: List<RemoteDesktopDisplay>, active: Int, known: Boolean): Pair<Int, Boolean> {
+    fun resolve(
+        displays: List<RemoteDesktopDisplay>, active: Int, known: Boolean, playing: Boolean = false,
+    ): Pair<Int, Boolean> {
         probe?.cancel()
         probe = null
         noteDisplays(displays)
-        val index = if (known && enumerated) target(displays, active) else active
+        val index = if (known && enumerated) target(displays, active, playing) else active
         val correction = index.takeIf { it >= 0 && it != active && it != manual }
         val send = correction != null && correction != asked
         asked = correction

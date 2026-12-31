@@ -634,7 +634,8 @@ internal class RemoteDesktopSessionController(
 
     private fun updateDisplays(displays: List<RemoteDesktopDisplay>, reported: Int, known: Boolean = true) {
         val before = _uiState.value
-        val (activeIndex, correct) = place.resolve(displays, reported, known)
+        val playing = before.hasCurrentPicture && before.activeDisplayIndex == reported
+        val (activeIndex, correct) = place.resolve(displays, reported, known, playing)
         val lost = before.lostDisplayIdentity(displays)
         val unclocked = known && lost && !captures.interrupted()
         if (unclocked && activeIndex == before.activeDisplayIndex && activeIndex >= 0) {
@@ -644,7 +645,7 @@ internal class RemoteDesktopSessionController(
             return
         }
         val changed = lost || activeIndex != before.activeDisplayIndex ||
-            (before.activeDisplay == null && before.hasCurrentPicture && displays.isNotEmpty())
+            (before.activeDisplay == null && before.hasCurrentPicture && displays.any { it.index == activeIndex })
         if (correct || before.viewerId != null && changed) {
             beginDisplaySwitch(activeIndex, displays, immediate = true)
         } else {

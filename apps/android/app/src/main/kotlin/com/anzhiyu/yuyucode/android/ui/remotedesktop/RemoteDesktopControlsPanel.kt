@@ -353,16 +353,16 @@ private fun PanelContent(
         state.sound?.let { selected ->
             add(PanelTile(YuyuIcon.Volume, YuyuStrings.t("Sound"), on = selected, onClick = actions.onSound))
         }
-        if (session.displays.size > 1) {
+        if (session.hasOtherDisplay) {
             add(
                 PanelTile(
                     icon = YuyuIcon.Computer,
                     label = YuyuStrings.t("Switch display"),
                     enabled = session.canSelectDisplay,
-                    // Two displays need no list to choose from.
+                    // A single alternative needs no picker.
                     onClick = {
                         showNodes = false
-                        val other = session.displays.singleOrNull { it.index != session.activeDisplayIndex }
+                        val other = session.singleOtherDisplay
                         if (other != null) actions.onSelectDisplay(other.index) else showDisplays = !showDisplays
                     },
                 ),
@@ -401,7 +401,7 @@ private fun PanelContent(
         }
     }
     AnimatedVisibility(
-        visible = showDisplays && session.canSelectDisplay && session.displays.size > 2,
+        visible = showDisplays && session.canSelectDisplay && session.singleOtherDisplay == null,
         modifier = inset,
         enter = expandVertically(tween(200)) + fadeIn(tween(200)),
         exit = shrinkVertically(tween(200)) + fadeOut(tween(200)),

@@ -146,6 +146,62 @@ class RemoteDesktopDisplayListTest {
     }
 
     @Test
+    fun anOlderHostKeepsPlayingAnUnlistedIndexAndCanSwitchToTheOnlyRemainingScreen() = runTest {
+        for (binary in listOf(true, false)) for (atOpen in listOf(false, true)) {
+            val active = side.copy(index = 1)
+            val initial = if (atOpen) listOf(main) else listOf(main, active)
+            val channel = FakeHostChannel().handle("remoteDesktop.open") { _, _ -> buildJsonObject {
+                legacyOpen("rpc").forEach { (key, value) -> put(key, value) }
+                put("displays", displayTable(initial))
+                put("activeDisplayIndex", 1)
+            } }.handle("remoteDesktop.selectDisplay") { _, params ->
+                buildJsonObject { put("activeDisplayIndex", params.getValue("displayIndex")) }
+            }
+            val h = createHarness(binary, channel = channel)
+            val c = h.controller
+            try {
+                c.start()
+                runCurrent()
+                val stream = h.transport?.openedSessions?.single()
+                if (stream != null) bringToLive(stream, RemoteDesktopRouteKind.DIRECT,
+                    ready = sampleSessionReady(stream.viewerId).copy(displays = initial, activeDisplayIndex = 1))
+                frame(h, 1)
+                assertTrue(c.uiState.value.canControl)
+                val reset = c.decoder.currentResetGeneration
+                update(h, listOf(main, side.copy(id = 30)), 1)
+                assertTrue(c.uiState.value.canSelectDisplay)
+                assertNull(c.uiState.value.singleOtherDisplay)
+                repeat(2) { update(h, listOf(main), 1) }
+                advanceTimeBy(16_000)
+                val state = c.uiState.value
+                assertEquals(1, state.activeDisplayIndex)
+                assertTrue(state.canControl)
+                assertEquals(reset, c.decoder.currentResetGeneration)
+                assertEquals(0, h.selections())
+                if (stream != null) sendVideoPacket(stream, RemoteDesktopFrameKind.KEY, 3u, 1, included = true)
+                else legacyPacket(channel, RemoteDesktopFrameKind.KEY, 3, 1, included = true)
+                assertTrue(c.uiState.value.cursorIncluded)
+                assertTrue(state.canSelectDisplay)
+                val destination = requireNotNull(state.singleOtherDisplay).index
+                assertEquals(0, destination)
+                c.selectDisplay(destination)
+                runCurrent()
+                assertEquals(1, h.selections())
+                if (stream != null) assertTrue(stream.sentMessages.contains(
+                    RemoteDesktopViewerToHostControl.SessionSelectDisplay(0)))
+                frame(h, 1)
+                assertFalse(c.uiState.value.canControl)
+                frame(h, 0)
+                assertTrue(c.uiState.value.canControl)
+                assertFalse(c.uiState.value.canSelectDisplay)
+                assertEquals(RemoteDesktopReturn.Screen(10, 0), c.place.shown)
+            } finally {
+                h.tearDown()
+            }
+        }
+    }
+
+    @Test
     fun aLiveStatusListOnlyRulesOutLegacyFallbackAndNeverSelectsAStaleScreen() = runTest {
         for (binary in listOf(true, false)) {
             val reply = CompletableDeferred<Unit>()
