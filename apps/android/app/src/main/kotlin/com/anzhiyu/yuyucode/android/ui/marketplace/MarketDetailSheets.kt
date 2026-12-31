@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.AppModel
+import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.kit.client.MarketBundleInstall
@@ -96,7 +97,6 @@ import com.anzhiyu.yuyucode.kit.client.mcpTerminalResolve
 import com.anzhiyu.yuyucode.kit.client.mcpTerminalRestore
 import com.anzhiyu.yuyucode.kit.client.previewMcp
 import com.anzhiyu.yuyucode.kit.client.reportCommunity
-import com.anzhiyu.yuyucode.kit.client.setMarketKeys
 import com.anzhiyu.yuyucode.kit.client.editMarketSkills
 import com.anzhiyu.yuyucode.kit.model.BundleInput
 import com.anzhiyu.yuyucode.kit.model.BundlePlan
@@ -1213,9 +1213,10 @@ internal fun PluginInstallPlanSheet(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ServerKeysSheet(
+    app: AppModel,
     host: HostModel,
-    server: MarketServer,
-    expectedTargetVersion: String?,
+    form: ServerKeyForm,
+    currentForm: () -> ServerKeyForm?,
     setKeys: Set<String>,
     heldKeys: Set<String>,
     onDismiss: () -> Unit,
@@ -1225,7 +1226,7 @@ internal fun ServerKeysSheet(
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
     val hostName by host.state.collectSliceAsState { it.name }
-    val form = remember(host, server.id) { ServerKeyForm(server, expectedTargetVersion) }
+    val server = form.server
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1266,15 +1267,12 @@ internal fun ServerKeysSheet(
                     placeholder = inp.description ?: inp.name,
                     mono = true,
                     secret = inp.secret,
+                    enabled = !form.busy && form.review == null,
                 )
             }
             form.error?.let { MarketBanner(text = it, tone = "danger") }
             form.review?.let { review ->
-                val notice = YuyuStrings.t("The key destination changed. Check it before saving again.")
-                val instructions = if (review.checkOnComputer || review.nextVersion == null) {
-                    YuyuStrings.t("Check the destination on your computer.")
-                } else null
-                MarketBanner(text = listOfNotNull(notice, review.origin, instructions).joinToString("\n"), tone = "warn")
+                MarketBanner(text = review.message(), tone = "warn")
                 if (review.nextVersion != null) {
                     YuyuButton(
                         text = YuyuStrings.t("I've checked"),
@@ -1288,11 +1286,21 @@ internal fun ServerKeysSheet(
                 enabled = form.canSave,
                 modifier = Modifier.fillMaxWidth(),
                 onClick = {
+                    val routes = host.state.value.marketRoutes
+                    val place = app.currentNavigationPlace()
                     scope.launch {
-                        form.save(
-                            send = { values, version -> host.client.setMarketKeys(server.id, values, version) },
-                            refresh = { host.client.marketplace().also(onTargetChanged) },
-                        )?.let(onSaved)
+                        form.saveOnHost(
+                            host = host,
+                            routes = routes,
+                            currentProfile = { app.account.profileIdentities.value },
+                            currentForm = { if (host.app?.hostById(host.id) === host) currentForm() else null },
+                            canReceive = {
+                                app.currentNavigationPlace() == place &&
+                                    app.viewing(host, AppRoute.McpServerDetail(host.id, server.id))
+                            },
+                            onTargetChanged = onTargetChanged,
+                            onSaved = onSaved,
+                        )
                     }
                 },
             )

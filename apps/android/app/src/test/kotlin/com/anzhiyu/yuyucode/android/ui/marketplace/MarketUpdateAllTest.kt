@@ -7,7 +7,6 @@ import com.anzhiyu.yuyucode.kit.client.MarketServerInstall
 import com.anzhiyu.yuyucode.kit.model.MarketServer
 import com.anzhiyu.yuyucode.kit.model.MarketSettings
 import com.anzhiyu.yuyucode.kit.model.McpSpec
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.kit.client.addCommunityWorkflow
 import com.anzhiyu.yuyucode.kit.client.applyPluginUpdate
