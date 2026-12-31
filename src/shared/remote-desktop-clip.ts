@@ -164,6 +164,8 @@ interface ClipOptions {
   failed?(): void
 }
 
+const nextNumber = (id: number) => (id + 1) >>> 0 || 1
+
 export class ClipTransfer {
   private readonly decoder = new ClipDecoder()
   private incoming?: Transfer
@@ -198,8 +200,11 @@ export class ClipTransfer {
     if (this.active() && this.files?.incoming && this.files.id === id)
       this.send(clipFrame(WANT, id))
   }
+  filesDone(id: number): void {
+    if (this.files?.id === id) this.files = undefined
+  }
   private nextId(): number {
-    return this.options.nextId?.() ?? (this.next = (this.next + 1) >>> 0 || 1)
+    return this.options.nextId?.() ?? (this.next = nextNumber(this.next))
   }
   get sending(): Uint8Array | undefined {
     return this.outgoing?.bytes
@@ -249,6 +254,8 @@ export class ClipTransfer {
       if (image?.kind !== 'image') {
         const offer = parseFileOffer(image)
         if (offer && this.options.files && Math.min(offer.total, 0xffffffff) === value) {
+          // The viewer can still cancel this offer as the host starts a reverse transfer.
+          if (!this.options.nextId && nextNumber(this.next) === id) this.next = id
           this.options.offered?.(id)
           this.files = { id, incoming: true }
           this.options.files.offered(offer, id, paste)

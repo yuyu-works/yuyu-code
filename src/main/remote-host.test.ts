@@ -402,6 +402,12 @@ it.each(['deliver', 'full', 'cancel', 'clear', 'dismiss', 'late'] as const)(
         expect(items.at(-1)).toMatchObject({ state: 'done', savedPath: join(destination, 'a') })
         expect(result).toBe('done')
         expect(written).toHaveBeenCalledOnce()
+        host.cancelFileTransfer(id)
+        expect(
+          child.posted.some(
+            (m) => m.type === 'remote-host:file-transfer-cancel' && m.transferId === id,
+          ),
+        ).toBe(false)
       } else {
         expect(written).not.toHaveBeenCalled()
         if (mode === 'full')

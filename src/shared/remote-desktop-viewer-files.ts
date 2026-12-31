@@ -143,6 +143,7 @@ export class ViewerFiles {
       void this.run(batch, token)
       return
     }
+    this.link().filesDone(id)
     if (batch.source && batch.token) {
       void this.call({
         op: 'settle',
@@ -206,6 +207,7 @@ export class ViewerFiles {
         hostId: this.hostId,
         offer,
         source,
+        drop: batch.drop,
         token,
       },
       undefined,
@@ -243,7 +245,7 @@ export class ViewerFiles {
     if (source) {
       batch.handedOff = true
       this.say({ kind: 'fileProgress' })
-    }
+    } else this.link().filesDone(id)
     this.action({
       type: 'clipboard.files',
       id,
@@ -261,7 +263,7 @@ export class ViewerFiles {
     this.batch = undefined
     if (token)
       void this.call(
-        handedOff ? { op: 'settle', token, success: false } : { op: 'cancel', token },
+        handedOff ? { op: 'settle', token, success: null } : { op: 'cancel', token },
       ).catch(() => {})
     this.say(null)
   }

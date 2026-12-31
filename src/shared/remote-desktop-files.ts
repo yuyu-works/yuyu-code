@@ -74,12 +74,13 @@ export type PageFileRequest =
   | { op: 'inspect'; hostId: string; paste?: boolean }
   | { op: 'cancel'; token: string }
   | { op: 'retry'; token: string }
-  | ({ op: 'settle'; token: string; success: boolean } & FileOutcome)
+  | ({ op: 'settle'; token: string; success: boolean | null } & FileOutcome)
   | {
       op: 'transfer'
       token: string
       hostId: string
       source?: string
+      drop?: boolean
       offer: FileOffer
       expected?: number | null
     }

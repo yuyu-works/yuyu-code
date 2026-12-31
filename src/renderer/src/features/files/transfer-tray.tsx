@@ -42,6 +42,7 @@ function progressSummary(item: RemoteTransferItem, t: TFunction<['files', 'yuyu'
     if (item.failure) return t(`yuyu:transfers.failure.${item.failure}`)
     return item.error || t('transfer.error')
   }
+  if (item.state === 'unconfirmed') return t('yuyu:transfers.unconfirmed')
   if (item.phase) return t(`yuyu:transfers.${item.phase}`)
   if (item.state === 'cancelled') return t('transfer.cancelled')
   if (item.state === 'done') {
@@ -122,6 +123,8 @@ export function TransferTray() {
         <ul className="max-h-64 divide-y divide-border overflow-y-auto">
           {items.map((item) => {
             const pct = progressPercent(item)
+            const summaryClass =
+              item.state === 'unconfirmed' ? 'min-w-0 flex-1' : 'min-w-0 flex-1 truncate'
             const canReveal =
               !isWeb &&
               item.direction === 'download' &&
@@ -214,9 +217,7 @@ export function TransferTray() {
                   />
                 )}
                 <div className="flex items-center justify-between gap-2 text-caption text-tertiary tabular">
-                  <span
-                    className={item.state === 'error' ? 'text-danger' : 'min-w-0 flex-1 truncate'}
-                  >
+                  <span className={item.state === 'error' ? 'text-danger' : summaryClass}>
                     {progressSummary(item, t)}
                   </span>
                   {item.state !== 'error' && <TransferRoute item={item} />}

@@ -6,10 +6,11 @@ import { TransferFailure } from '../../remote-host/transfer-run'
 
 type Start = Parameters<RemoteHost['startFileTransfer']>[0]
 type Report = Pick<RemoteTransferItem, 'id' | 'state' | 'failure'>
-type Failure = RemoteTransferFailure | 'cancelled'
+type Failure = RemoteTransferFailure | 'cancelled' | 'unconfirmed'
 type Saved = (path?: string, failure?: Failure | 'handoff') => void
 const waiting = new Map<string, ((item: Report, saved?: Saved) => void) | null>()
-export const handedOff = (id: string) => waiting.get(id) === null
+export const ignoreClipboardCancel = (id: string) =>
+  id.startsWith(CLIP_JOB_PREFIX) && !waiting.get(id)
 export function reportClipboardTransfer(item: Report, saved?: Saved): boolean {
   const receive = waiting.get(item.id)
   receive?.(item, saved)
@@ -39,6 +40,7 @@ export function clipboardTransferEvent(
     if (failure === 'handoff')
       return publish({ ...clean, ...verifying, cancelable: false, updatedAt })
     delete clean.failure
+    if (failure === 'unconfirmed') return publish({ ...clean, state: failure, updatedAt })
     publish({
       ...clean,
       updatedAt,
@@ -56,14 +58,13 @@ export type TransferHost = Pick<RemoteHost, 'startFileTransfer' | 'cancelFileTra
   Partial<Pick<RemoteHost, 'retryFileTransfer'>>
 
 export class ClipboardBatch {
-  readonly saved: string[] = []
   delivery?: Promise<string[]>
   private readonly staged = new Map<string, Saved | undefined>()
   private active?: string
   private retryId?: string
   private latest?: Saved
   private ended = false
-  awaitingReceipt = false
+  awaitingReceipt?: 'drop' | 'paste'
   constructor(
     readonly page: number,
     private readonly host: TransferHost,
@@ -71,8 +72,15 @@ export class ClipboardBatch {
   ) {}
   current = () => !this.ended
 
-  handoff(): void {
-    this.awaitingReceipt = true
+  settleNext = (path?: string, failure?: Failure) => {
+    const [id, saved] = this.staged.entries().next().value!
+    waiting.delete(id)
+    this.staged.delete(id)
+    saved?.(path, failure)
+  }
+
+  handoff(drop?: boolean): void {
+    this.awaitingReceipt = drop ? 'drop' : 'paste'
     for (const [id, saved] of this.staged) {
       waiting.set(id, null)
       saved?.(undefined, 'handoff')
@@ -136,21 +144,14 @@ export class ClipboardBatch {
     if (this.ended) return
     this.ended = true
     if (this.active) {
-      waiting.delete(this.active)
       this.rejectActive?.(new Error('Transfer ended'))
       this.latest?.(undefined, 'cancelled')
       if (this.active !== cancelled) this.host.cancelFileTransfer(this.active)
+      waiting.delete(this.active)
     }
     const settle = () => {
-      const partial = Number.isInteger(savedCount) && savedCount < this.staged.size ? savedCount : 0
-      let i = 0
-      for (const [id, saved] of this.staged) {
-        waiting.delete(id)
-        const path = this.saved[i]
-        saved?.(path, path || i < partial ? undefined : failure)
-        i++
-      }
-      this.staged.clear()
+      let partial = Number.isInteger(savedCount) && savedCount < this.staged.size ? savedCount : 0
+      while (this.staged.size) this.settleNext(undefined, partial-- > 0 ? undefined : failure)
     }
     // A rename in flight may already have published a file when cancellation arrived.
     if (failure === 'cancelled' && this.delivery) void this.delivery.then(settle, settle)

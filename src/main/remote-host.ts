@@ -5,7 +5,7 @@
 
 import {
   reportClipboardTransfer,
-  handedOff,
+  ignoreClipboardCancel,
   clipboardTransferEvent,
 } from './remote-desktop/clipboard-transfers'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
@@ -840,7 +840,7 @@ export class RemoteHost {
 
   /** 取消正在进行的内置文件/目录传输任务。 */
   cancelFileTransfer(transferId: string): void {
-    if (handedOff(transferId)) return
+    if (ignoreClipboardCancel(transferId)) return
     reportClipboardTransfer({ id: transferId, state: 'cancelled' })
     this.fileTransfers.delete(transferId)
     this.host?.post({ type: 'remote-host:file-transfer-cancel', transferId })

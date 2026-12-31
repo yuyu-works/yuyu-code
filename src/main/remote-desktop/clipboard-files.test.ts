@@ -509,7 +509,7 @@ describe('desktop clipboard files', () => {
   it.each(
     ['unchanged', 'equal', 'longer', 'replaced']
       .flatMap((edit) => ['cancel', 'disk', 'finish'].map((stop) => ({ edit, stop })))
-      .concat({ edit: 'unchanged', stop: 'rename' }),
+      .concat(['rename', 'first row', 'second row'].map((stop) => ({ edit: 'unchanged', stop }))),
   )('keeps the first $edit download and its list entry on $stop', async ({ edit, stop }) => {
     const f = await fixture()
     disk.cross = true
@@ -550,6 +550,19 @@ describe('desktop clipboard files', () => {
     const content = edit === 'unchanged' ? 'x' : edit === 'longer' ? 'new content' : 'y'
     f.system.mark = async (path) => {
       if (dirname(path) !== f.download || ++marked !== 2) return
+      if (stop.endsWith('row')) {
+        const [a, b] = rows.slice(0, 2)
+        expect
+          .soft(rows.filter((row) => row.id === a!.id).at(-1))
+          .toMatchObject({ state: 'done', savedPath: first })
+        expect
+          .soft(rows.filter((row) => row.id === b!.id).at(-1))
+          .toMatchObject({ state: 'running', phase: 'verifying' })
+        const firstRow = stop === 'first row'
+        expect
+          .soft(reportClipboardTransfer({ id: firstRow ? a!.id : b!.id, state: 'cancelled' }))
+          .toBe(!firstRow)
+      }
       if (edit === 'replaced') await rename(first, first + '.original')
       if (edit !== 'unchanged') await writeFile(first, content)
       if (stop === 'cancel') await page.request(1, { op: 'cancel', token })
@@ -561,8 +574,9 @@ describe('desktop clipboard files', () => {
       hostId: 'h',
       offer: { kind: 'files', count: 2, names: ['a', 'b'], total: 2 },
     })
+    const complete = stop === 'finish' || stop === 'first row'
     expect(result).toEqual(
-      stop === 'disk' ? { failure: 'disk_full' } : stop === 'finish' ? 'done' : 'cancelled',
+      stop === 'disk' ? { failure: 'disk_full' } : complete ? 'done' : 'cancelled',
     )
     expect(await readFile(original, 'utf8')).toBe('keep')
     expect.soft(await readFile(first, 'utf8').catch(() => null)).toBe(content)
@@ -570,7 +584,7 @@ describe('desktop clipboard files', () => {
       .soft(rows.filter((row) => row.state !== 'running'))
       .toMatchObject([
         { name: 'a', state: 'done', savedPath: first },
-        stop === 'finish'
+        complete
           ? { name: 'b', state: 'done', savedPath: join(f.download, 'b') }
           : stop === 'disk'
             ? { name: 'b', state: 'error', failure: 'disk_full' }
@@ -580,9 +594,9 @@ describe('desktop clipboard files', () => {
       'a',
       'a (1)',
       ...(edit === 'replaced' ? ['a (1).original'] : []),
-      ...(stop === 'finish' ? ['b'] : []),
+      ...(complete ? ['b'] : []),
     ])
-    expect(f.written).toHaveLength(stop === 'finish' ? 1 : 0)
+    expect(f.written).toHaveLength(complete ? 1 : 0)
   })
 
   it.each(['owned', 'replacement', 'offline owned', 'offline replacement'])(
@@ -898,6 +912,14 @@ describe('desktop clipboard files', () => {
     'dropText',
     'dropFailed',
     'dropPartial',
+    'dropDisconnect',
+    'dropExit',
+    'dropClose',
+    'dropLostReply',
+    'dropThenTake',
+    'pasteThenTake',
+    'takeThenDrop',
+    'takeThenPaste',
     'dropLate',
     'dropLateFailure',
     'dropCancel',
@@ -912,26 +934,34 @@ describe('desktop clipboard files', () => {
     async (mode) => {
       const f = await fixture()
       const drop = mode.startsWith('drop')
-      const duringMark = mode === 'dropText' || mode === 'dropFailed' || mode === 'dropRevoke'
+      const split = [
+        'dropPartial',
+        'dropDisconnect',
+        'dropExit',
+        'dropClose',
+        'dropRevoke',
+        'dropLostReply',
+      ].includes(mode)
+      const duringMark = mode === 'dropText' || mode === 'dropFailed'
+      const rows: RemoteTransferItem[] = []
       const release = Promise.withResolvers<void>()
-      if (duringMark) {
+      if (duringMark || split) {
         disk.cross = true
         const mark = f.system.mark
         f.system.mark = async (path) => {
           await mark(path)
-          if (dirname(path) !== f.download) return
+          if (dirname(path) !== f.download || (split && f.marks.length < 4)) return
           await release.promise
           if (mode === 'dropFailed') throw Object.assign(Error('full'), { code: 'ENOSPC' })
         }
       }
       const file = join(f.root, 'photo #1.png')
       const dropped = [file]
-      if (mode === 'dropPartial') {
+      if (split) {
         const next = join(f.root, 'second')
         await writeFile(next, 'next')
         dropped.push(next)
-        disk.cross = true
-        disk.fail = join(f.download, 'second')
+        if (mode === 'dropPartial') disk.fail = join(f.download, 'second')
       }
       await writeFile(file, 'data')
       await writeFile(join(f.download, basename(file)), 'old')
@@ -968,7 +998,24 @@ describe('desktop clipboard files', () => {
               )
             if (op.kind === 'pull-file')
               await writeFile(op.destPath, await readFile(String(resolved.path)))
-            reportClipboardTransfer({ id: transferId, state: 'done' }, reveal)
+            if (split)
+              clipboardTransferEvent(
+                {
+                  id: transferId,
+                  hostId: 'host',
+                  direction: 'upload',
+                  kind: 'file',
+                  name: op.name,
+                  state: 'done',
+                  bytesDone: 4,
+                  bytesTotal: 4,
+                  startedAt: 1,
+                  updatedAt: 2,
+                  savedPath: join(f.root, 'stage'),
+                },
+                (row) => rows.push(row),
+              )
+            else reportClipboardTransfer({ id: transferId, state: 'done' }, reveal)
           })
           return true
         },
@@ -976,8 +1023,9 @@ describe('desktop clipboard files', () => {
       }
       const page = new PageFiles(f.shelf, remote)
       const text = vi.fn(async () => {})
+      let stamp = 1
       const share = new ClipboardShare(
-        { read: async () => ({ kind: 'none' }), write: text },
+        { read: async () => ({ kind: 'none' }), write: text, sequence: async () => stamp },
         vi.fn(),
       )
       const sendText = vi.fn((part: Parameters<ClipboardShare['receive']>[0]) => {
@@ -1005,6 +1053,7 @@ describe('desktop clipboard files', () => {
         },
         status: (s) => {
           statuses.push(s)
+          if (mode === 'dropLostReply' && s.status === 'dropped') return
           if (!mode.startsWith('dropLate') || s.status === 'ready') client.fileStatus(s)
         },
         sequence: async () => 1,
@@ -1017,7 +1066,9 @@ describe('desktop clipboard files', () => {
           done(paste)
         },
       })
+      const frames: number[] = []
       const record = (data: Uint8Array) => {
+        frames.push(data[1]!)
         if (data[1] === 1) packets.push(new TextDecoder().decode(data.subarray(16)))
       }
       const wire = new ClipTransfer({
@@ -1041,7 +1092,8 @@ describe('desktop clipboard files', () => {
         picture() {},
         blur() {},
       }
-      share.follow({ viewerId: 'v', clip: () => clip, send: vi.fn() })
+      const peer = { viewerId: 'v', clip: () => clip, send: vi.fn() }
+      share.follow(peer)
       onTestFinished(() => {
         release.resolve()
         share.follow(null)
@@ -1052,6 +1104,40 @@ describe('desktop clipboard files', () => {
       await client.offer()
       await client.offer()
       expect(sendText).toHaveBeenCalledOnce()
+      if (mode.includes('Then')) {
+        barrier.resolve()
+        const b = join(f.root, 'B')
+        await writeFile(b, 'return')
+        const drag = drop || mode === 'takeThenDrop'
+        const upload = async () => {
+          f.system.read = async () => [file]
+          await client.pasteFiles(drag ? [file] : undefined)
+          await vi.waitFor(() => expect(statuses.at(-1)?.status).toBe(drag ? 'dropped' : 'done'))
+          const path = drag ? join(f.download, 'photo #1 (1).png') : f.written.at(-1)![0]!
+          expect(await readFile(path, 'utf8')).toBe('data')
+        }
+        const take = async () => {
+          f.system.read = async () => [b]
+          stamp++
+          await share['look'](peer, true)
+          const notice = notices.at(-1)
+          if (notice?.kind !== 'files') throw Error('Missing reverse offer')
+          notice.accept()
+          expect(statuses.at(-1)?.status).toBe('ready')
+          await vi.waitFor(() => expect(notices.at(-1)).toBeNull())
+          expect(await readFile(join(f.download, 'B'), 'utf8')).toBe('return')
+        }
+        const firstTake = mode.startsWith('take')
+        await (firstTake ? take() : upload())
+        await (firstTake ? upload() : take())
+        expect(jobs).toHaveLength(2)
+        expect(statuses.filter((s) => s.status === 'ready').map((s) => s.id)).toEqual(
+          firstTake ? [1, 1] : [1, 2],
+        )
+        expect(frames).not.toContain(4)
+        expect(notices.at(-1)?.kind).not.toBe('fileProgress')
+        return
+      }
       if (mode === 'take' || mode === 'changed') {
         host.offer(wire, (await host.read())!)
         expect(jobs).toEqual([])
@@ -1084,19 +1170,56 @@ describe('desktop clipboard files', () => {
       if (mode === 'moved') focus = false
       if (mode === 'changed') await writeFile(file, 'longer')
       barrier.resolve()
-      if (mode === 'dropPartial') {
-        await vi.waitFor(() =>
-          expect(notices.at(-1)).toMatchObject({ kind: 'fileFailed', failure: 'disk_full' }),
-        )
+      if (split) {
+        await vi.waitFor(() => expect(f.marks).toHaveLength(4))
+        expect(rows.filter((row) => row.cancelable === false)).toHaveLength(2)
         expect(await readFile(join(f.download, 'photo #1 (1).png'), 'utf8')).toBe('data')
-        expect(await readdir(f.download)).toHaveLength(2)
-        expect(JSON.stringify(statuses)).not.toContain(f.root)
-        expect(reveal.mock.calls).toEqual([
-          [undefined, 'handoff'],
-          [undefined, 'handoff'],
-          [undefined, undefined],
-          [undefined, 'disk_full'],
-        ])
+        if (mode === 'dropDisconnect') {
+          wire.close()
+          client.lane({ type: 'clip', viewerId: 'v', open: false }, send)
+        } else if (mode === 'dropExit') {
+          wire.close()
+          client.reset()
+        } else if (mode === 'dropClose') {
+          page.close(1)
+          wire.close()
+        } else if (mode === 'dropRevoke') {
+          active = false
+          client.cancelInput(true)
+        }
+        release.resolve()
+        if (mode === 'dropLostReply') {
+          await vi.waitFor(() => expect(statuses.at(-1)?.status).toBe('dropped'))
+          client.reset()
+        }
+        if (mode === 'dropPartial') {
+          await vi.waitFor(() =>
+            expect(notices.at(-1)).toMatchObject({ kind: 'fileFailed', failure: 'disk_full' }),
+          )
+          expect(statuses.at(-1)).toMatchObject({ status: 'failed', savedCount: 1 })
+        }
+        const files = [
+          'photo #1.png',
+          'photo #1 (1).png',
+          ...(mode === 'dropLostReply' ? ['second'] : []),
+        ]
+        await vi.waitFor(async () =>
+          expect((await readdir(f.download)).sort()).toEqual(files.sort()),
+        )
+        expect(JSON.stringify([statuses, rows])).not.toContain(f.root)
+        const final = rows.filter((row) => row.state !== 'running')
+        expect(final.map((row) => [row.state, row.failure])).toEqual(
+          mode === 'dropPartial'
+            ? [
+                ['done', undefined],
+                ['error', 'disk_full'],
+              ]
+            : [
+                ['unconfirmed', undefined],
+                ['unconfirmed', undefined],
+              ],
+        )
+        expect(final.every((row) => !row.savedPath)).toBe(true)
         return
       }
       if (duringMark || mode.startsWith('dropLate')) {
@@ -1108,14 +1231,6 @@ describe('desktop clipboard files', () => {
           )
         expect(notices.at(-1)).toEqual({ kind: 'fileProgress' })
         expect(reveal.mock.calls).toEqual([[undefined, 'handoff']])
-        if (mode === 'dropRevoke') {
-          active = false
-          client.cancelInput(true)
-          release.resolve()
-          await vi.waitFor(async () => expect(await readdir(f.download)).toEqual([basename(file)]))
-          expect(statuses.map((s) => s.status)).toEqual(['ready'])
-          return
-        }
         await client.paste('after drop', true)
         expect(text).toHaveBeenCalledWith('after drop', undefined)
         expect.soft(reveal).toHaveBeenCalledTimes(1)

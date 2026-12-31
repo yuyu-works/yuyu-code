@@ -37,7 +37,7 @@ export async function localClipboardFiles(
     text += (await list.text()) + '\n'
   }
   const entries = text.split(/\r?\n/).filter((line) => !/^\s*(?:#|$)/.test(line))
-  const fileUri = /^\s*(?:file|smb|sftp|ftps?|nfs|afp|(?:web)?davs?):/i
+  const fileUri = /^\s*(?:file|smb|cifs|scp|sftp|ftps?|nfs|afp|(?:web)?davs?):/i
   if (!entries.some((line) => fileUri.test(line))) return []
   const paths = uriListPaths(text)
   if (paths.length !== entries.length || paths.some((path) => /^[\\/]{2}/.test(path)))
@@ -150,6 +150,7 @@ export class FileShelf {
     download: boolean,
     current: () => boolean,
     saved: string[] = [],
+    published?: (path: string) => void,
   ): Promise<string[]> {
     const actual = await this.inspect(paths)
     if (
@@ -172,7 +173,9 @@ export class FileShelf {
     await fs.mkdir(dir, { recursive: true })
     for (const path of paths) {
       check()
-      saved.push(await this.publish(path, dir, check))
+      const result = await this.publish(path, dir, check)
+      saved.push(result)
+      published?.(result)
     }
     return saved
   }
@@ -407,7 +410,7 @@ export class PageFiles {
     for (const [id, source] of this.sources) if (source.page === page) this.sources.delete(id)
     for (const [token, batch] of this.running)
       if (batch.page === page) {
-        batch.finish('cancelled')
+        batch.finish(batch.awaitingReceipt === 'drop' ? 'unconfirmed' : 'cancelled')
         this.running.delete(token)
       }
   }
@@ -422,8 +425,10 @@ export class PageFiles {
       const pending = this.running.get(r.token)
       if (!pending || pending.page !== page) return 'failed'
       if (r.op === 'retry') return pending.retry() ? 'done' : 'failed'
-      if ((r.op === 'settle') !== pending.awaitingReceipt) return 'failed'
+      if ((r.op === 'settle') !== !!pending.awaitingReceipt) return 'failed'
       if (r.op === 'cancel') pending.finish('cancelled')
+      else if (r.success === null && pending.awaitingReceipt === 'drop')
+        pending.finish('unconfirmed')
       else pending.finish(r.success === true ? undefined : (r.failure ?? 'failed'), r.savedCount)
       this.running.delete(r.token)
       return null
@@ -501,11 +506,11 @@ export class PageFiles {
       }
       if (!batch.current()) return 'cancelled'
       if (source) {
-        batch.handoff()
+        batch.handoff(r.drop)
         return 'done'
       }
       const expected = await stamp
-      batch.delivery = this.shelf.finish(paths, offer, true, batch.current, batch.saved)
+      batch.delivery = this.shelf.finish(paths, offer, true, batch.current, [], batch.settleNext)
       const delivered = await batch.delivery
       batch.finish()
       if (expected == null) return 'downloaded'

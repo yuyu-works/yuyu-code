@@ -50,6 +50,8 @@ function clipboardPage(clipboard: Parameters<typeof registerPageClipboardIpc>[1]
 
 it.each([
   'smb',
+  'cifs',
+  'scp',
   'sftp',
   'ftp',
   'nfs',
@@ -62,6 +64,7 @@ it.each([
   'incomplete',
   'http',
   'https',
+  'myapp',
   'busy',
 ])('handles %s URI lists at the system clipboard before granting a file', async (mode) => {
   const { clipboard } = await import('electron')
@@ -121,7 +124,7 @@ it.each([
     await poll()
     expect(frames).toEqual([1])
     expect(status).not.toHaveBeenCalled()
-  } else if (mode === 'http' || mode === 'https') {
+  } else if (mode === 'http' || mode === 'https' || mode === 'myapp') {
     list = mode + '://example.test/news'
     vi.mocked(clipboard.readText).mockResolvedValue(list)
     await poll()
