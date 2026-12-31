@@ -210,6 +210,11 @@ public struct NotificationsState: Hashable, Sendable {
     hostKey = key
   }
 
+  public func fromSwitchUpdate(_ update: NotificationsUpdate, on: Bool, before: [String]) -> NotificationsUpdate {
+    // A saved selection can be empty after filtering for an older host.
+    masterSwitchUpdate(update, turningOn: on && before.isEmpty)
+  }
+
   /// An unset plan switch still allows Live Activity hints. Only an explicit choice may change that.
   public func masterSwitchUpdate(_ update: NotificationsUpdate, turningOn: Bool = false) -> NotificationsUpdate {
     var result = update

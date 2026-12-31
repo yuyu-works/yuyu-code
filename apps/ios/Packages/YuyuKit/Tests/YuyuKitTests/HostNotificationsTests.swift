@@ -4,6 +4,27 @@ import Testing
 @testable import YuyuKit
 
 @Suite struct HostNotificationsTests {
+  @Test func turningOnRespectsSavedKindsEvenIfNoneAreOffered() throws {
+    let key = Data(repeating: 1, count: 32)
+    let reply: JSONValue = [
+      "choices": [
+        "permission": false, "turnEnded": false, "errors": false, "routines": false,
+        "onlyAway": true, "details": true, "muted": [],
+      ],
+      "target": ["apns": true, "activityStart": false, "activityUpdate": false],
+      "signedIn": true,
+      "host": ["id": .string(Relay.hostId(publicKey: key)), "key": .string(key.base64URL)],
+    ]
+    let host = try #require(NotificationsState(json: reply, hostVersion: "0.2.13"))
+    #expect(!host.offersPlanLimits)
+    let off = NotificationsUpdate(permission: false, turnEnded: false, errors: false, routines: false)
+    #expect(host.fromSwitchUpdate(off, on: true, before: ["planLimits"]) == off)
+    #expect(host.fromSwitchUpdate(off, on: false, before: []) == off)
+    let first = host.fromSwitchUpdate(off, on: true, before: [])
+    #expect(first.permission == true && first.turnEnded == true && first.errors == true)
+    #expect(first.routines == false && first.planLimits == nil)
+  }
+
   @Test func enablingWithOnlyPlanAlertsElsewhereRestoresOrdinaryAlerts() throws {
     let key = Data(repeating: 1, count: 32)
     let reply: JSONValue = [
