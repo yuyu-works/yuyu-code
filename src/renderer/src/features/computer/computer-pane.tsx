@@ -44,6 +44,7 @@ import { useAppIcon } from '@renderer/features/session/app-icon'
 import { useSessionView } from '@renderer/features/session/use-thread'
 import { useRemotePointer } from '@renderer/features/remote-desktop/remote-pointer'
 import { ClipboardBanner } from '@renderer/features/remote-desktop/clipboard-banner'
+import { LockOverlay } from '@renderer/features/remote-desktop/lock-overlay'
 import { useFileConfirmation } from '@renderer/features/remote-desktop/use-file-confirmation'
 import { formatRemoteDesktopViewerError } from '@renderer/features/remote-desktop/viewer-error'
 import { errorMessage, host } from '@renderer/lib/host'
@@ -477,6 +478,8 @@ function RemoteScreenWatch({
   const confirmation = useFileConfirmation(imeRef)
   const handleKey = useCallback(
     (event: KeyboardEvent<HTMLDivElement>) => {
+      const onBar = confirmation.contains(event.target as Node)
+      if (!onBar && event.target !== imeRef.current && event.target !== canvasRef.current) return
       const down = event.type === 'keydown'
       if (!interactiveRef.current || confirmation.local(event)) return
       const intercept = sendRemoteDesktopKeyEvent(
@@ -566,7 +569,7 @@ function RemoteScreenWatch({
     >
       {interactive && (
         <ClipboardBanner
-          confirmationRef={confirmation.bind}
+          confirmation={confirmation}
           canvas={canvasRef}
           hostId={hostId}
           host={hostName}
@@ -631,18 +634,7 @@ function RemoteScreenWatch({
             }}
           />
           {lockedDark && (
-            <div className="k-rd-overlay" data-locked role="status">
-              <div className="k-rd-empty">
-                <h2>{trd('viewer.locked.title')}</h2>
-                <p>
-                  {trd(
-                    session?.lockAfterSeq === undefined
-                      ? 'viewer.locked.summary'
-                      : 'viewer.locked.waiting',
-                  )}
-                </p>
-              </div>
-            </div>
+            <LockOverlay compact afterSeq={session.lockAfterSeq} unlocking={session.unlocking} />
           )}
           {showStatus && (
             <p className="kp-cwin-line" role="status">

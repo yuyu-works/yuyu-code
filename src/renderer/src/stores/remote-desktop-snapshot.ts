@@ -53,6 +53,8 @@ export interface RemoteDesktopSessionSnapshot {
   locked: 'pictured' | 'dark' | null
   /** Absent for older computers that cannot identify a fresh lock screen. */
   lockAfterSeq?: number
+  /** Unlocked, but still covering the previous picture until a fresh one draws. */
+  unlocking?: boolean
   closedReason: ViewerCloseReason | null
   viewerError: RemoteDesktopViewerError | null
   fps: number

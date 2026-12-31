@@ -6,6 +6,7 @@ export function useFileConfirmation(input: RefObject<HTMLTextAreaElement | null>
     const held = new Set<string>()
     const focus = () => input.current?.focus({ preventScroll: true })
     return {
+      focus,
       bind(next: HTMLDivElement | null) {
         if (!next && root.current?.contains(document.activeElement)) focus()
         root.current = next
@@ -15,6 +16,7 @@ export function useFileConfirmation(input: RefObject<HTMLTextAreaElement | null>
         const { key, code, repeat, target } = event
         if (event.type === 'keyup') return held.delete(code)
         if (!repeat) held.delete(code)
+        if (event.nativeEvent.isComposing || event.keyCode === 229) return false
         const bar = root.current
         const onBar = bar?.contains(target as Node)
         const active = onBar || bar?.hasAttribute('data-confirm-send')
@@ -32,7 +34,6 @@ export function useFileConfirmation(input: RefObject<HTMLTextAreaElement | null>
           next?.focus()
         } else {
           const action = key === 'Escape' ? cancel : (target as HTMLButtonElement)
-          focus()
           action?.click()
         }
         return true

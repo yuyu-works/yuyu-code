@@ -144,7 +144,6 @@ export interface ManagedSession {
   afterSeq?: number
   drawnSeq?: number
   configSeq?: number
-  unlocking?: boolean
   pingSeq: number
   privacyTimer?: ReturnType<typeof setTimeout>
   pingTimer: ReturnType<typeof setInterval> | null
@@ -296,17 +295,17 @@ export function createEmptyRemoteDesktopSnapshot(
 
 // The cover stays up after unlock until a fresh picture actually reaches the canvas.
 export function awaitingUnlockPicture(entry: ManagedSession): boolean {
-  return entry.snapshot.locked === 'dark' && entry.unlocking === true
+  return entry.snapshot.locked === 'dark' && entry.snapshot.unlocking === true
 }
 
 export function waitingForPicture(entry: ManagedSession): boolean {
-  const { phase, attached, hasFirstFrame, locked } = entry.snapshot
+  const { phase, attached, hasFirstFrame, locked, unlocking } = entry.snapshot
   return (
     phase === 'live' &&
     attached &&
     !entry.documentHidden &&
     !hasFirstFrame &&
-    (locked !== 'dark' || entry.unlocking === true)
+    (locked !== 'dark' || unlocking === true)
   )
 }
 

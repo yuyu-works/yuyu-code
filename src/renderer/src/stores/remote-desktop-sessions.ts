@@ -246,7 +246,8 @@ function commitSnapshot(
     const cursor = patch.mode === 'view' ? entry.pointer.watched() : undefined
     patch.cursor = cursor ?? { x: 0.5, y: 0.5, visible: false, shape: 'arrow' }
   }
-  if ('locked' in patch) patch.lockAfterSeq = patch.locked ? entry.afterSeq : undefined
+  if ('locked' in patch)
+    patch = { ...patch, lockAfterSeq: patch.locked ? entry.afterSeq : undefined, unlocking: false }
   entry.snapshot = { ...entry.snapshot, ...patch }
   if (reset && (wasPainted || restored || changedDisplay)) recoverDisplay(entry)
   else if (options?.confirmingSelection) recoverDisplay(entry, false)
@@ -544,7 +545,6 @@ function applyNotice(entry: ManagedSession, event: Omit<ViewerNotice, 'type'>): 
   // Apart from the other notices: a display can fall asleep, and wake, while the computer is locked.
   if (code === 'screen_locked') {
     entry.afterSeq = afterSeq
-    entry.unlocking = false
     if (afterSeq === undefined) {
       entry.lockedAt = transport.monotonicMs()
       entry.clipboard.cancelInput(true)
@@ -557,9 +557,9 @@ function applyNotice(entry: ManagedSession, event: Omit<ViewerNotice, 'type'>): 
   if (code === 'screen_unlocked') {
     if (entry.afterSeq === undefined || entry.snapshot.locked !== 'dark')
       return commitSnapshot(entry, { locked: null })
-    if (entry.unlocking) return
-    entry.unlocking = true
+    if (entry.snapshot.unlocking) return
     clearWatchdogs(entry)
+    commitSnapshot(entry, { unlocking: true })
     return recoverDisplay(entry)
   }
   const shown = entry.snapshot.notice
@@ -624,7 +624,7 @@ function recordFrameMetrics(
     heldFrame: false,
     lastFrameDataUrl: null,
     ...(awake || entry.snapshot.notice?.code === 'display_waiting' ? { notice: null } : {}),
-    ...(pictured ? { locked: entry.unlocking ? null : ('pictured' as const) } : {}),
+    ...(pictured ? { locked: entry.snapshot.unlocking ? null : ('pictured' as const) } : {}),
     resolution,
     ...metrics,
   })
