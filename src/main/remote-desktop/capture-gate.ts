@@ -50,11 +50,16 @@ export class CaptureGate {
   pause(reason?: string): void {
     this.awaiting = reason !== undefined
     this.expected = reason === 'locked' ? true : reason === 'unlocked' ? false : undefined
-    this.resetInput()
     this.newest = Math.max(this.newest, this.resume?.seq ?? 0)
     this.source = this.config = this.first = this.resume = undefined
     this.retired = this.newest
     this.packets.discardPartial()
+    this.discard()
+  }
+
+  // Renumbering invalidates delivery, but the helper may already have resumed on the new index.
+  discard(): void {
+    this.resetInput()
     const viewer = this.viewer
     viewer.lastConfigPacket = viewer.dataLaneConfigPending = null
     viewer.needsConfigReplay = viewer.dataLaneNeedsConfig = true
@@ -90,6 +95,7 @@ export class CaptureGate {
     const { resume, first, config } = this
     if (
       !resume || !first || first.packet.seq !== resume.seq ||
+      first.packet.displayIndex !== this.viewer.displayIndex ||
       resume.locked !== this.locked() || this.viewer.closing ||
       (resume.locked && this.viewer.caller.kind === 'agent')
     ) return
@@ -105,7 +111,7 @@ export class CaptureGate {
 
   receive(chunk: Uint8Array): boolean {
     return this.packets.push(chunk, (bytes, packet) => {
-      if (this.viewer.closing || packet.displayIndex !== this.viewer.displayIndex ||
+      if (this.viewer.closing || (!this.awaiting && packet.displayIndex !== this.viewer.displayIndex) ||
           !packet.seq || !packet.payload.length || !packet.width || !packet.height) return
       const { seq, kind } = packet
       if ((!this.awaiting && !this.live) || seq <= this.retired) return

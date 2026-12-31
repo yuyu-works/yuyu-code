@@ -8229,11 +8229,11 @@ describe('media controls on the video port', () => {
   const ack = { type: 'lane.ack', ok: true }
   const rate = { type: 'lane.rate', bitrateBps: 2_500_000, fps: 0 }
   const reset = { type: 'video.rate' }
-  const picture = (kind: RemoteDesktopVideoPacket['kind'], seq: number) =>
+  const picture = (kind: RemoteDesktopVideoPacket['kind'], seq: number, displayIndex = 0) =>
     encodeRemoteDesktopVideoFrame({
       kind,
       seq,
-      displayIndex: 0,
+      displayIndex,
       width: 640,
       height: 480,
       timestampUs: 1000,
@@ -8301,6 +8301,102 @@ describe('media controls on the video port', () => {
       expect(sent()).toHaveLength(2)
     },
   )
+
+  it.each(['global first', 'resume first', 'picture first', 'viewer first', 'already live'])(
+    'follows the physical display through renumbering with %s',
+    async (order) => {
+      const { service, bridge, handle, control, video, send } = await start(
+        true,
+        true,
+        'direct',
+        undefined,
+        true,
+      )
+      onTestFinished(() => service.dispose())
+      const display = { ...TEST_DISPLAYS[1]!, id: 20 }
+      const displays = [{ ...display, index: 0, primary: true }]
+      const global = () => bridge.events.emit('state', { ...bridge.state, displays })
+      const report = () =>
+        handle.emitControl({ type: 'displays.changed', displays, activeDisplayIndex: 0 })
+      const frames = () => video.sent.flatMap((m) => (m.type === 'lane.data' ? [m.data] : []))
+      const press = (seq: number) => {
+        send({ type: 'video.ack', seq })
+        send({ type: 'input', event: { kind: 'key', code: 'Enter', action: 'press' } })
+        return handle.sentControls.filter((m) => m.type === 'input').length
+      }
+      handle.emitControl({
+        type: 'displays.changed',
+        displays: [TEST_DISPLAYS[0]!, display],
+        activeDisplayIndex: 1,
+      })
+      handle.emitControl({ type: 'capture.paused', reason: 'unlocked' })
+      handle.emitControl({ type: 'capture.resumed', seq: 1, locked: false })
+      handle.emitVideo(picture('jpeg', 1, 1))
+      expect(press(1)).toBe(1)
+      if (order === 'global first') global()
+      if (order === 'viewer first') report()
+      if (order !== 'already live') {
+        handle.emitControl({ type: 'capture.paused', reason: 'interrupted' })
+        handle.emitControl({ type: 'capture.resumed', seq: 3, locked: false })
+      }
+      const first = () => {
+        handle.emitVideo(picture('config', 2))
+        handle.emitVideo(picture('key', 3))
+      }
+      if (order === 'picture first') {
+        first()
+        expect(frames()).toHaveLength(1)
+      }
+      if (order !== 'global first') global()
+      const decoder = new RemoteDesktopControlDecoder()
+      const changes = control.sent.flatMap((m) => {
+        if (m.type !== 'lane.data') return []
+        const result = decoder.push(m.data)
+        return result.ok ? result.messages : []
+      })
+      expect(changes).toContainEqual({ type: 'displays.changed', activeDisplayIndex: 0, displays })
+      expect(press(1)).toBe(1)
+      if (order !== 'picture first') first()
+      expect(frames().slice(1)).toEqual([picture('config', 2), picture('key', 3)])
+      if (order !== 'viewer first') report()
+      handle.emitVideo(picture('jpeg', 4, 1))
+      expect(frames()).toHaveLength(3)
+      expect(press(4)).toBe(1)
+      expect(press(3)).toBe(2)
+      handle.emitVideo(picture('jpeg', 5))
+      expect(frames().at(-1)).toEqual(picture('jpeg', 5))
+      bridge.events.emit('state', { ...bridge.state, displays: [{ ...displays[0]!, id: 30 }] })
+      handle.emitVideo(picture('jpeg', 6))
+      expect(frames()).toHaveLength(4)
+      expect(press(5)).toBe(2)
+    },
+  )
+
+  it('keeps the other physical display live when a neighbour changes number', async () => {
+    const { service, bridge, attach, handle, video } = await start(
+      true,
+      true,
+      'direct',
+      undefined,
+      true,
+    )
+    onTestFinished(() => service.dispose())
+    await attach('rd/control', 'rd_second')
+    const other = await attach('rd/video', 'rd_second')
+    const second = bridge.viewerHandles.get('rd_second')!
+    second.emitControl({ type: 'displays.changed', displays: TEST_DISPLAYS, activeDisplayIndex: 1 })
+    for (const [index, viewer] of [handle, second].entries()) {
+      viewer.emitControl({ type: 'capture.paused', reason: 'unlocked' })
+      viewer.emitControl({ type: 'capture.resumed', seq: 1, locked: false })
+      viewer.emitVideo(picture('jpeg', 1, index))
+    }
+    const displays = [TEST_DISPLAYS[0]!, { ...TEST_DISPLAYS[1]!, index: 2 }]
+    bridge.events.emit('state', { ...bridge.state, displays })
+    handle.emitVideo(picture('jpeg', 2))
+    second.emitVideo(picture('jpeg', 2, 2))
+    expect(video.sent.at(-1)).toEqual({ type: 'lane.data', data: picture('jpeg', 2) })
+    expect(other.sent.at(-1)).toEqual({ type: 'lane.data', data: picture('jpeg', 2, 2) })
+  })
 
   it('capture gate drops a queued press across sleep and only releases the held modifier', async () => {
     const { service, handle, send } = await start(true, true, 'direct', undefined, true)

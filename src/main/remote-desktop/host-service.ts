@@ -368,7 +368,7 @@ export class RemoteDesktopHostService {
         if (this.bridge.runState.state === 'failed') return
         this.pluginState = state
         for (const viewer of this.viewers.values()) {
-          this.setViewerDisplay(viewer, viewer.displayIndex, state.displays)
+          this.setViewerDisplay(viewer, undefined, state.displays)
         }
         if (probed) this.hasProbedState = true
       },
@@ -384,7 +384,7 @@ export class RemoteDesktopHostService {
       if (this.permissions.idleStopInFlight && state.version === null) return
       this.pluginState = state
       for (const viewer of this.viewers.values()) {
-        this.setViewerDisplay(viewer, viewer.displayIndex, state.displays)
+        this.setViewerDisplay(viewer, undefined, state.displays)
       }
       if (state.version !== null) {
         this.hasProbedState = true
@@ -2918,30 +2918,41 @@ export class RemoteDesktopHostService {
     viewer.needsConfigReplay = true
   }
 
+  private reportDisplays(viewer: ViewerRecord, displays: RemoteDesktopDisplay[]): void {
+    const change = { displays, activeDisplayIndex: viewer.displayIndex }
+    this.emitToViewer(viewer, { type: 'remoteDesktop.displays', viewerId: viewer.viewerId, ...change })
+    this.sendDataLaneControl(viewer, { type: 'displays.changed', ...change })
+    viewer.capture?.open()
+  }
+
   private setViewerDisplay(
     viewer: ViewerRecord,
-    index: number,
+    index: number | undefined,
     displays: RemoteDesktopDisplay[],
   ): void {
+    const global = index === undefined
+    if (global && viewer.displayId !== undefined)
+      index = displays.find((d) => d.id === viewer.displayId)?.index
+    index ??= viewer.displayIndex
     const display = displays.find((d) => d.index === index)
     const id = display?.id
     const known = id !== undefined && Number.isSafeInteger(id) && id >= 0
     const switched = index !== viewer.displayIndex
+    const renumbered = switched && known && id === viewer.displayId
     // The no-display notice is debounced, paste safety is immediate.
     if (!display) viewer.clip?.blur()
     const removed = displays.length > 0 && !display
-    if (
-      switched ||
-      removed ||
-      (known && viewer.displayId !== undefined && viewer.displayId !== id)
-    ) {
-      viewer.capture?.pause()
+    const replaced = known && viewer.displayId !== undefined && viewer.displayId !== id
+    if (switched || removed || replaced) {
+      if (renumbered) viewer.capture?.discard()
+      else viewer.capture?.pause()
       this.agentByViewerId.get(viewer.viewerId)?.picture.changed()
       this.invalidateCachedConfig(viewer)
       if (viewer.mode === 'control') void this.releaseViewerInputs(viewer, true)
     }
     if (known || switched) viewer.displayId = known ? id : undefined
     viewer.displayIndex = index
+    if (global && renumbered) this.reportDisplays(viewer, displays)
   }
 
   private async handleSelectDisplay(
@@ -3106,13 +3117,7 @@ export class RemoteDesktopHostService {
             ...this.pluginState,
             displays: structuredClone(msg.displays),
           }
-          this.emitToViewer(viewer, {
-            type: 'remoteDesktop.displays',
-            viewerId: viewer.viewerId,
-            displays: msg.displays,
-            activeDisplayIndex: msg.activeDisplayIndex,
-          })
-          this.sendDataLaneControl(viewer, msg)
+          this.reportDisplays(viewer, msg.displays)
           if (msg.displays.length > 0) viewer.noActiveDisplayNotified = false
           this.syncNoActiveDisplayNotice()
           break
@@ -4374,16 +4379,7 @@ export class RemoteDesktopHostService {
         // The helper skips `displays.changed` when a probe was first to see the new display.
         const active = displays.find((d) => d.index === viewer.displayIndex) ?? displays[0]!
         this.setViewerDisplay(viewer, active.index, displays)
-        const change = {
-          displays: structuredClone(displays),
-          activeDisplayIndex: active.index,
-        }
-        this.emitToViewer(viewer, {
-          type: 'remoteDesktop.displays',
-          viewerId: viewer.viewerId,
-          ...change,
-        })
-        this.sendDataLaneControl(viewer, { type: 'displays.changed', ...change })
+        this.reportDisplays(viewer, structuredClone(displays))
       }
       return
     }
