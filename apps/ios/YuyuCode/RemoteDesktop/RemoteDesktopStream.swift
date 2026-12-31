@@ -571,7 +571,7 @@ final class RemoteDesktopStream {
   /// reconnects automatically with a fresh keyframe upon returning from it.
   func setSceneActive(_ active: Bool, foreground: Bool) {
     if active && self.foreground && !foreground { clipboard.lostFocus() }
-    let wasActive = sceneActive
+    let previous = scene
     let pending = scene.setSceneActive(
       active, foreground: foreground, started: started, unlocked: unlocked, generation: generation,
       canOpen: !requiresManualRetry && !phase.isEnded && !hasRenderedFrame && !pausedByScene
@@ -583,8 +583,11 @@ final class RemoteDesktopStream {
     case .legacy(let route): return openLegacyRpcStream(routeKind: route, generation: generation)
     case nil: break
     }
+    if scene.needsKeyframe(after: previous, unlocked: unlocked, display: displaySwitch) {
+      requestKeyframeRecovery(retryAfter: .zero)
+    }
     let active = sceneActive
-    guard wasActive != active else { return }
+    guard previous.active != active else { return }
     clipboard.setActive(active && !touchLocked)
     guard started else { pausedByScene = !active; return }
 
@@ -1443,7 +1446,8 @@ final class RemoteDesktopStream {
 
   /// While one that went is on its way back, what the user has of it stays as it is.
   private func openStream(bypassBackoff: Bool) {
-    guard started, scene.open(.stream(bypassBackoff: bypassBackoff), generation: generation, unlocked: unlocked)
+    guard started, scene.open(.stream(bypassBackoff: bypassBackoff), generation: generation, unlocked: unlocked,
+      legacyDisplay: usingLegacyRpc ? displaySwitch : nil)
     else { return }
     generation += 1
     let gen = generation
@@ -1815,7 +1819,9 @@ final class RemoteDesktopStream {
     openTask = Task { [weak self] in
       guard let self, self.started, self.generation == gen, !Task.isCancelled else { return }
       defer { if self.generation == gen { self.openTask = nil } }
-      guard self.scene.open(.legacy(routeKind), generation: gen, unlocked: self.unlocked) else { return }
+      guard self.terms == self.currentTerms else { return self.end(.over, show: Self.showEnded) }
+      guard self.scene.open(.legacy(routeKind), generation: gen, unlocked: self.unlocked,
+        legacyDisplay: self.displaySwitch) else { return }
       do {
         let result = try await self.client.open(
           mode: desiredMode,
@@ -1879,7 +1885,8 @@ final class RemoteDesktopStream {
       let resumed = resumingConnection
       resumingConnection = false
       guard !reconnection.isActive else { return reconnection.sessionConnected() }
-      guard !requiresManualRetry, sceneActive else { return }
+      guard started, !requiresManualRetry, sceneActive, !phase.isEnded else { return }
+      if usingLegacyRpc, terms != currentTerms { return end(.over, show: Self.showEnded) }
       if resumed, usingLegacyRpc, let viewerId, !pausedByScene {
         resumeLegacyPicture()
         scheduleFirstFrameWatchdog(for: viewerId, generation: generation)
@@ -2393,8 +2400,12 @@ final class RemoteDesktopStream {
 
     Task { [weak self] in
       guard let self, self.generation == gen, self.viewerId == currentViewerId, self.displayGeneration == screen,
-        self.sceneActive, !self.pausedByScene, !recovering || (self.canResume && self.displaySwitch.needsPicture)
+        self.sceneActive, !self.pausedByScene
       else { return }
+      if recovering && (!self.canResume || !self.displaySwitch.needsPicture) {
+        self.recovery.reset()
+        return
+      }
       do {
         try await self.client.requestKeyframe(viewerId: currentViewerId)
       } catch {

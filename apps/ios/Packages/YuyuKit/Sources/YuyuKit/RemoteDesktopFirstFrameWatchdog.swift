@@ -51,6 +51,8 @@ public struct RemoteDesktopWatchdogClock: Sendable {
     binary: Bool, retryAfter: Duration? = nil,
     stillWaiting: @escaping @MainActor () -> Bool, send: @escaping @MainActor () -> Void
   ) {
+    // Check immediate recovery too, before it can spend the next send slot.
+    guard retryAfter == nil || stillWaiting() else { return }
     let now = clock.now()
     let gap = binary ? RemoteDesktopBinaryConstants.keyframeRecoveryMinGap : .milliseconds(1200)
     let ready = (pending == nil || retryAfter == nil) && (last.map { now - $0 >= gap } ?? true)
@@ -68,7 +70,6 @@ public struct RemoteDesktopWatchdogClock: Sendable {
       }
       guard let self, !Task.isCancelled else { return }
       self.pending = nil
-      guard stillWaiting() else { return }
       // Another recovery request may have used the slot while the retry slept.
       self.request(binary: binary, retryAfter: .zero, stillWaiting: stillWaiting, send: send)
     }

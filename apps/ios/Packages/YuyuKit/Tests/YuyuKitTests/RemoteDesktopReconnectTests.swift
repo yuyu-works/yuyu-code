@@ -129,6 +129,85 @@ import Testing
     }
   }
 
+  @Test(arguments: [true, false], ["new", "resumed", "binary", "exit", "account", "busy", "manual", "lock"])
+  func legacyViewerOnConnect(focusFirst: Bool, connection: String) async throws {
+    let channel = CallRecorder(["remoteDesktop.open": ["viewerId": "new", "mode": "control"]])
+    let client = RemoteDesktopClient(channel: channel)
+    var scene = RemoteDesktopScene()
+    var screen = RemoteDesktopDisplaySwitch()
+    let old = try JSONValue.object(["viewerId": "old", "mode": "control"]).decode(as: RemoteDesktopOpenResult.self)
+    _ = screen.open(old, foreground: true)
+    screen.rendered()
+    var viewer: String? = old.viewerId
+    var generation = 1
+    var rendered = true
+    var connected = true
+    let binary = connection == "binary"
+    let allowed = connection != "account" && connection != "manual"
+    var started = true
+    var unlocked = true
+    let busy = connection == "busy"
+    func focus(_ foreground: Bool) {
+      let pending = scene.setSceneActive(true, foreground: foreground, started: started, unlocked: unlocked,
+        generation: generation, canOpen: allowed && !rendered && viewer == nil && !binary && !busy && connected)
+      #expect(pending == nil)
+    }
+    @MainActor func click() async throws {
+      let access = scene.input(unlocked: unlocked, controlsSession: connected && viewer != nil, rendered: rendered,
+        switching: screen.awaitingFrame)
+      if let viewer, access.hasControl, !screen.needsPicture {
+        try await client.input(viewerId: viewer, event: .mouseButton(button: .left, action: .down))
+      }
+    }
+    focus(true)
+    focus(false)
+    connected = false
+    started = connection != "exit"
+    unlocked = connection != "lock"
+    if !unlocked { focus(false) }
+    if focusFirst { focus(true) }
+    try await click()
+    connected = true
+    if started, allowed, scene.active, connection == "resumed" {
+      screen.interrupted()
+      try await client.requestKeyframe(viewerId: old.viewerId)
+    } else if allowed, !busy, scene.active, RemoteDesktopReconnectPolicy.shouldOpenOnConnect(
+      started: started, ended: false, hasBinarySession: binary, hasViewerId: viewer != nil,
+      hasRenderedFrame: rendered, usingLegacyRpc: !binary)
+    {
+      let open = scene.open(.stream(bypassBackoff: false), generation: generation, unlocked: unlocked, legacyDisplay: screen)
+      try #require(open)
+      generation += 1
+      viewer = nil
+      rendered = false
+      screen.reset()
+      try await click()
+      let fallback = scene.open(.legacy(.direct), generation: generation, unlocked: unlocked, legacyDisplay: screen)
+      try #require(fallback)
+      let result = try await client.open(replaces: old.viewerId)
+      viewer = result.viewerId
+      _ = screen.open(result, foreground: scene.active)
+    }
+    if connection == "new" {
+      #expect(channel.requests.map(\.method) == ["remoteDesktop.open"])
+      #expect(channel.last?.params["replaces"] == "old" && viewer == "new")
+    } else if connection == "resumed" {
+      #expect(channel.requests.map(\.method) == ["remoteDesktop.requestKeyframe"])
+      #expect(channel.last?.params["viewerId"] == "old")
+    } else {
+      #expect(channel.requests.isEmpty)
+    }
+    if !focusFirst { focus(true) }
+    guard connection == "new" || connection == "resumed" else { return }
+    try await click()
+    #expect(channel.requests.count == 1 && screen.needsPicture)
+    screen.rendered()
+    rendered = true
+    try await click()
+    #expect(channel.requests.count == 2 && channel.last?.method == "remoteDesktop.input")
+    #expect(channel.last?.params["viewerId"]?.stringValue == viewer)
+  }
+
   @Test func quietWelcomeWakesOnlyAWaitingPicture() async throws {
     let desk = Desk()
     desk.pictureCame()

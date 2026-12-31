@@ -709,14 +709,98 @@ import Testing
     #expect(!screen.needsPicture && !time.isSlept)
   }
 
-  @MainActor @Test(arguments: ["viewer", "screen", "background", "rendered", "exit"])
+  @MainActor @Test(arguments: [false, true], [false, true])
+  func focusReturnRecoversAStillPicture(legacy: Bool, lostFocusFirst: Bool) async throws {
+    let host: RDMediaDesktop? = if legacy { nil } else { try RDMediaDesktop(advertised: false) }
+    defer { host?.close() }
+    if let host { try await host.ready() }
+    let recorder = CallRecorder()
+    let client = RemoteDesktopClient(channel: recorder)
+    let time = DesktopClock()
+    let recovery = RemoteDesktopKeyframeRecovery(clock: time.clock)
+    var scene = RemoteDesktopScene()
+    var screen = RemoteDesktopDisplaySwitch()
+    var gate = RemoteDesktopFrameGate()
+    var attempts: [Duration] = []
+    func request(_ delay: Duration) {
+      let generation = screen.generation
+      recovery.request(binary: !legacy, retryAfter: delay, stillWaiting: {
+        scene.canResume(unlocked: true) && screen.generation == generation && screen.needsPicture
+      }, send: {
+        attempts.append(time.now)
+        if let host {
+          host.session.send(.videoRequestKeyframe)
+        } else {
+          Task { try await client.requestKeyframe(viewerId: "viewer") }
+        }
+      })
+    }
+    func focus(_ foreground: Bool) {
+      let previous = scene
+      _ = scene.setSceneActive(true, foreground: foreground, started: true, unlocked: true, generation: 1, canOpen: false)
+      if scene.needsKeyframe(after: previous, unlocked: true, display: screen) { request(.zero) }
+    }
+    func receive(_ capture: Int) throws {
+      let packet = try frame(0, kind: lostFocusFirst ? .key : .jpeg, capture: capture, rpc: legacy)
+      let job = gate.receive(packet, display: screen, showingJPEG: false, atUs: Int64(time.now / .microseconds(1)),
+        requestKeyframe: { request($0) })
+      if let job, screen.accepts(job) { screen.rendered() }
+    }
+    func receivedRequests() -> Int {
+      if let host { return host.messages.filter { $0["type"] == "video.requestKeyframe" }.count }
+      return recorder.requests.filter {
+        $0.method == "remoteDesktop.requestKeyframe" && $0.params["viewerId"] == "viewer"
+      }.count
+    }
+
+    _ = screen.receive(try binary("session.ready", index: 0, id: 1), foreground: true)
+    _ = scene.setSceneActive(true, foreground: true, started: true, unlocked: true, generation: 1, canOpen: false)
+    time.skip(.milliseconds(120))
+    try receive(20_000)
+    time.skip(.milliseconds(40))
+    _ = try notice(.displayAsleep, rpc: legacy, screen: &screen, atUs: 160_000)
+    gate.lost()
+    if lostFocusFirst {
+      focus(false)
+      time.skip(.milliseconds(40))
+      try receive(1)  // The restarted clock needs a second picture.
+      #expect(attempts.isEmpty && !recovery.isPending)
+      time.skip(.milliseconds(10))
+    } else {
+      time.skip(.seconds(1))
+      try receive(0)
+      try await waitForMedia { receivedRequests() == 1 }
+      time.skip(.milliseconds(100))
+      try receive(0)
+      time.skip(.milliseconds(900))
+      focus(false)
+      time.skip(.seconds(2))
+      try await waitForMedia { !recovery.isPending }
+      #expect(attempts.count == 1)
+    }
+    let before = lostFocusFirst ? 0 : 1
+    try #require(receivedRequests() == before && scene.active && screen.needsPicture)
+    focus(true)
+    try #require(attempts.count == before + 1 && attempts.last == time.now)
+    try await waitForMedia { receivedRequests() == before + 1 }
+    time.skip(.milliseconds(100))
+    try receive(lostFocusFirst ? 2 : 0)
+    focus(false)
+    time.skip(.seconds(4))
+    focus(true)
+    #expect(!screen.needsPicture && !recovery.isPending && attempts.count == before + 1)
+  }
+
+  @MainActor @Test(arguments: ["viewer", "screen", "background", "rendered", "exit", "lock"])
   func delayedRecoveryChecksTheCurrentViewerAndScreen(_ change: String) async throws {
     let time = DesktopClock()
     let recovery = RemoteDesktopKeyframeRecovery(clock: time.clock)
     var screen = RemoteDesktopDisplaySwitch()
     var gate = RemoteDesktopFrameGate()
     var viewer: String? = "one"
-    var foreground = true
+    var scene = RemoteDesktopScene()
+    var lock = AppLockState(isEnabled: false)
+    _ = scene.setSceneActive(true, foreground: true, started: true, unlocked: true, generation: 1, canOpen: false)
     var requests = 0
     _ = screen.receive(try binary("session.ready", index: 0, id: 1), foreground: true)
     _ = try notice(.displayAsleep, rpc: false, screen: &screen, atUs: 100_000)
@@ -724,19 +808,28 @@ import Testing
     let picture = try frame(0, capture: 0)
     _ = gate.receive(picture, display: screen, showingJPEG: false, atUs: 200_000) { delay in
       recovery.request(binary: true, retryAfter: delay, stillWaiting: {
-        viewer == "one" && screen.generation == generation && foreground && screen.needsPicture
+        viewer == "one" && screen.generation == generation && scene.canResume(unlocked: lock.canProcessShares)
+          && screen.needsPicture
       }, send: { requests += 1 })
     }
     try await waitFor { time.isSlept }
     switch change {
     case "viewer": viewer = "two"
     case "screen": screen.begin(index: 1)
-    case "background": foreground = false
+    case "background", "lock":
+      if change == "lock" { lock = AppLockState(isEnabled: true) }
+      _ = scene.setSceneActive(change == "lock", foreground: false, started: true,
+        unlocked: lock.canProcessShares, generation: 1, canOpen: false)
+      if !scene.active { recovery.reset() }
     case "rendered": screen.rendered()
     default: viewer = nil
     }
     time.skip(.seconds(4))
     try await waitFor { await recovery.isPending == false }
+    let previous = scene
+    _ = scene.setSceneActive(true, foreground: true, started: viewer != nil,
+      unlocked: lock.canProcessShares, generation: 1, canOpen: false)
+    #expect(!scene.needsKeyframe(after: previous, unlocked: lock.canProcessShares, display: screen))
     #expect(!recovery.isPending && requests == 1)
   }
 

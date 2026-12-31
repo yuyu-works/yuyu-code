@@ -28,8 +28,16 @@ public struct RemoteDesktopScene: Sendable {
     return pending.opening
   }
 
-  public mutating func open(_ opening: Opening, generation: Int, unlocked: Bool) -> Bool {
-    guard canResume(unlocked: unlocked) else {
+  public func needsKeyframe(after previous: Self, unlocked: Bool, display: RemoteDesktopDisplaySwitch) -> Bool {
+    previous.active && !previous.foreground && canResume(unlocked: unlocked) && display.needsPicture && !display.missing
+  }
+
+  public mutating func open(
+    _ opening: Opening, generation: Int, unlocked: Bool, legacyDisplay: RemoteDesktopDisplaySwitch? = nil
+  ) -> Bool {
+    // A new connection invalidates an existing RPC viewer even under a temporary overlay.
+    guard unlocked else { return false }
+    guard foreground || (active && legacyDisplay?.renderedOnPage == true) else {
       if active && deferred?.generation != generation { deferred = (generation, opening) }
       return false
     }
