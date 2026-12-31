@@ -125,6 +125,7 @@ export class DesktopChoices {
   jpeg = false;
   viewOnly = false;
   screen?: number;
+  listed = false;
   displayId?: number;
   view?: DesktopView;
   /** The desktop that was in control when its connection failed. */
@@ -1532,7 +1533,7 @@ export class RemoteDesktopViewer {
 
   private listDisplays(rows: DesktopEvent[], active?: number): number[] {
     // Some hosts never list screens, or acknowledge a switch by index alone.
-    if (!rows.length && (this.displays.size || this.returning) && (active === undefined || active !== this.selecting)) {
+    if (!rows.length && (this.displays.size || this.choices.listed) && (active === undefined || active !== this.selecting)) {
       this.loseDisplay();
     }
     const screens: number[] = [];
@@ -1542,6 +1543,7 @@ export class RemoteDesktopViewer {
       if (!screens.length) this.displays.clear();
       screens.push(row.index);
       this.displays.set(row.index, row);
+      this.choices.listed = true;
     }
     return screens;
   }
@@ -1563,7 +1565,8 @@ export class RemoteDesktopViewer {
 
   private locateDisplay(screens: number[], index?: number, id?: number): number | undefined {
     if (id !== undefined && screens.some(screen => displayId(this.displays.get(screen)) !== undefined)) {
-      return screens.find(screen => displayId(this.displays.get(screen)) === id);
+      const matches = screens.filter(screen => displayId(this.displays.get(screen)) === id);
+      return matches.length > 1 ? index : matches[0];
     }
     return index;
   }
@@ -1664,6 +1667,8 @@ export class RemoteDesktopViewer {
 
   // A packet is not proof of presentation. Only the new decoder or JPEG surface can resume input.
   private changeDisplay(index: number, receiptId?: number): void {
+    // A replacement can reuse the stream index while packets from the previous monitor are in flight.
+    if (index === this.state.screen && !this.interruption && this.selecting === undefined) this.interruptDisplay(false);
     this.leaveDisplay();
     this.initialPicture = false;
     // A pending selection already started its deadline, even if the confirmation arrived late.
@@ -1701,6 +1706,7 @@ export class RemoteDesktopViewer {
         this.state.screen !== this.choices.screen)) this.choices.view = undefined;
       this.returning = false;
       this.choices.screen = this.state.screen;
+      this.choices.listed = this.displays.size > 0;
       this.choices.displayId = unique;
       if (this.streaming() && !this.initialPicture) {
         clearTimeout(this.timeout);

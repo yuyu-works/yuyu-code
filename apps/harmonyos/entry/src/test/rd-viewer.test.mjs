@@ -2386,6 +2386,105 @@ for (const lane of [false, true]) {
   });
 }
 
+for (const lane of [false, true]) {
+  const path = lane ? 'binary' : 'legacy';
+  test('unnumbered ' + path + ' desktop returns with omitted or empty lists', async t => {
+    for (const status of [undefined, []]) for (const rows of [undefined, []]) {
+      const first = await reopenScreen(t, lane, new DesktopChoices(), [], [], 1);
+      first.picture(1);
+      first.presented();
+      assert.equal(first.state.hasPicture, true);
+      const choices = first.choices;
+      choices.view = { zoom: 2, x: 0.6, y: 0.5 };
+      first.viewer.lose();
+      const again = await reopenScreen(t, lane, choices, status, rows, 1);
+      assert.equal(again.openIndex, undefined);
+      again.picture(2, 2);
+      again.picture(3);
+      again.presented();
+      assert.deepEqual(again.packets.map(p => p.seq), [3]);
+      assert.equal(again.state.hasPicture, true);
+      assert.equal(choices.view, undefined);
+      if (lane) again.control('notice', { code: 'no_active_display' });
+      else again.emit('notice', { code: 'no_active_display' });
+      again.report(1, []);
+      again.picture(4);
+      again.presented();
+      assert.equal(again.state.hasPicture, false);
+      again.viewer.close('paused');
+    }
+  });
+
+  test('an empty list on ' + path + ' return gates a previously listed screen even without IDs', async t => {
+    const choices = await watchedSide(t, [{ index: 2 }]);
+    const f = await reopenScreen(t, lane, choices, [], [], 0);
+    f.picture(1);
+    f.presented();
+    assert.equal(f.state.hasPicture, false);
+    f.report(0, [zero]);
+    f.picture(2);
+    f.presented();
+    assert.equal(f.state.hasPicture, true);
+    f.viewer.close('paused');
+  });
+
+  test('duplicate IDs confirm the requested primary by index on ' + path, async t => {
+    const main = { ...movedSide, primary: true };
+    for (const rows of [[zero, side, main], [zero, main, side]]) {
+      const choices = await watchedSide(t);
+      choices.view = { zoom: 2, x: 0.6, y: 0.5 };
+      const f = await reopenScreen(t, lane, choices, undefined, rows, 0, Promise.withResolvers());
+      await setImmediate();
+      assert.deepEqual(f.selections(), [3]);
+      f.report(3, rows);
+      f.picture(1, 3);
+      f.presented();
+      await setImmediate();
+      assert.deepEqual([f.state.hasPicture, f.state.screen, choices.view], [true, 3, undefined]);
+      assert.deepEqual(f.selections(), [3]);
+      f.viewer.close('paused');
+    }
+  });
+}
+
+for (const source of ['status', 'displays.changed', 'session.ready']) for (const empty of [false, true]) {
+  test('same-index replacement gates old draws and capture times via ' + source + (empty ? ' after empty' : ' directly'), async t => {
+    const f = await binary(t);
+    const report = displays => {
+      if (source === 'status') f.emit('status', { status: { ...ready, displays } });
+      else f.control(source, { mode: 'control', activeDisplayIndex: 0, displays });
+    };
+    f.control('session.ready', { mode: 'control', activeDisplayIndex: 0, displays: [zero] });
+    f.video(5000);
+    const late = f.presented;
+    late();
+    const view = f.choices.view = { zoom: 2, x: 0.6, y: 0.5 };
+    f.now += 500;
+    if (empty) { report([]); f.now += 100; }
+    report([{ index: 0, id: 88 }]);
+    const pending = f.presented;
+    const unchanged = () => assert.deepEqual([f.state.hasPicture, f.choices.displayId, f.choices.view], [false, 10, view]);
+    late();
+    unchanged();
+    f.video(5499);
+    pending();
+    f.presented();
+    f.viewer.input(move);
+    unchanged();
+    await setImmediate();
+    assert.deepEqual(f.messages.filter(m => m.type === 'input'), []);
+    f.video(5501);
+    pending();
+    unchanged();
+    f.presented();
+    f.viewer.input(move);
+    await setImmediate();
+    assert.deepEqual([f.state.hasPicture, f.choices.displayId, f.choices.view], [true, 88, undefined]);
+    assert.deepEqual(f.messages.filter(m => m.type === 'input').map(m => m.event), [move]);
+    f.viewer.close('paused');
+  });
+}
+
 test('display return honors a manual choice ahead of the automatic correction receipt', async t => {
   const f = await reopenScreen(t, true, await watchedSide(t), undefined, afterMove, 0);
   await setImmediate();

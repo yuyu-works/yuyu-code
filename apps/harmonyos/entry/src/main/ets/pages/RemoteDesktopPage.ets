@@ -90,6 +90,7 @@ interface DesktopReturn {
   scope: string;
   until: number;
   screen: number;
+  listed: boolean;
   displayId?: number;
   quality: RemoteDesktopQuality;
   view?: DesktopView;
@@ -150,6 +151,7 @@ export struct RemoteDesktopPage {
     const saved = lastDesktop;
     if (saved && saved.scope === this.choices.scope && systemDateTime.getUptime(systemDateTime.TimeType.STARTUP) < saved.until) {
       this.choices.screen = saved.screen;
+      this.choices.listed = saved.listed;
       this.choices.displayId = saved.displayId;
       this.choices.quality = saved.quality;
       this.choices.view = saved.view;
@@ -189,7 +191,7 @@ export struct RemoteDesktopPage {
       shown.scope === this.store.overviewResolutionScope(this.hostId)) {
       lastDesktop = {
         scope: shown.scope, until: systemDateTime.getUptime(systemDateTime.TimeType.STARTUP) + 300000,
-        screen: shown.screen, displayId: shown.displayId, quality: shown.quality, view: shown.view,
+        screen: shown.screen, listed: shown.listed, displayId: shown.displayId, quality: shown.quality, view: shown.view,
       };
     }
     this.reconnect.stop();

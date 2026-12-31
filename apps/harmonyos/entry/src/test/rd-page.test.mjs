@@ -398,7 +398,7 @@ for (const last of ['picture', 'size', 'layout']) {
 function visitSide(f) {
   const page = f.enter();
   Object.assign(page.choices, {
-    screen: 2, displayId: 12, view: corner, quality: 'smooth', lastRoute: 'direct',
+    screen: 2, listed: true, displayId: 12, view: corner, quality: 'smooth', lastRoute: 'direct',
     lostId: 'previous', replaces: 'previous', viewOnly: true,
   });
   return page;
@@ -417,6 +417,7 @@ for (const seconds of [299, 300, 301]) {
     failed.aboutToDisappear(); // no draw, so do not extend the deadline
     t.mock.timers.tick((seconds - 100) * 1000);
     const next = f.enter().choices;
+    assert.equal(next.listed, seconds < 300);
     assert.deepEqual([next.screen, next.displayId, next.view, next.quality], seconds < 300 ?
       [2, 12, corner, 'smooth'] : [undefined, undefined, undefined, 'auto']);
     assert.deepEqual([next.viewOnly, next.lostId, next.replaces, next.lastRoute], [false, '', undefined, undefined]);
