@@ -397,6 +397,7 @@ interface SettingsPosition {
 }
 
 interface NavRoute extends ReportRoute {
+  childVisit?: number;
   settingsPosition?: SettingsPosition;
   computerPanel?: ComputerPanel;
   computerSection?: 'network';
@@ -2367,9 +2368,11 @@ struct Index {
     this.openBot(hostId, botId);
   }
 
-  private childCreated(route: NavRoute): (id: string) => void {
+  private childCreated(route: NavRoute): (id: string, visit?: number) => void {
     const owner = this.shellKey();
-    return (id: string): void => {
+    return (id: string, visit?: number): void => {
+      // Returning to a covered route may mount a new form with its own draft.
+      if (visit !== route.childVisit) return;
       if (owner !== this.shellKey() || this.security.locked || securityLock.isLocked) return;
       this.sessionCreated(route, id);
     };
@@ -4360,6 +4363,11 @@ struct Index {
         store: this.store, parentId: route.sessionId!, palette: this.palette(),
         strings: this.strings(), isDark: this.isDark(), topInset: 0,
         onBack: (): void => { this.closePage(route); },
+        onVisit: (): number => {
+          const visit = (route.childVisit ?? 0) + 1;
+          route.childVisit = visit;
+          return visit;
+        },
         onCreated: this.childCreated(route),
       });
     } else if (route.kind === 'create') {
