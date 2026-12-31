@@ -128,10 +128,13 @@ private fun marketSettings(settings: JsonObject?, method: String): MarketSetting
             "Host $method response is missing marketplace",
             reason = HostRpcException.REASON_MALFORMED_RESPONSE,
         )
-    val versions = settings["mcpKeyTargetVersions"]?.takeUnless { it is JsonNull }?.let {
+    fun versions(key: String) = settings[key]?.takeUnless { it is JsonNull }?.let {
         ModelJson.decodeFromJsonElement<Map<String, String>>(it)
     }.orEmpty()
-    return ModelJson.decodeFromJsonElement<MarketSettings>(el).copy(mcpKeyTargetVersions = versions)
+    return ModelJson.decodeFromJsonElement<MarketSettings>(el).copy(
+        mcpKeyTargetVersions = versions("mcpKeyTargetVersions"),
+        mcpServerRevisions = versions("mcpServerRevisions"),
+    )
 }
 
 suspend fun HostClient.marketplace(): MarketSettings =
@@ -152,6 +155,52 @@ suspend fun HostClient.editMarketServers(
     remove: List<String> = emptyList(),
     isCurrent: () -> Boolean = { true },
 ): MarketSettings = editMarketplace("mcp", ModelJson.encodeToJsonElement(put).jsonArray, remove, isCurrent)
+
+/** A switch changes one field on the current installation. Never retry a conditional write as a list. */
+suspend fun HostClient.editExistingMarketServer(
+    shown: MarketServer,
+    updated: MarketServer,
+    isCurrent: () -> Boolean = { true },
+    onRefresh: (MarketSettings) -> Unit,
+): MarketSettings {
+    require(shown.id == updated.id)
+    if (!shown.id.startsWith("local-mcpb:")) {
+        return editMarketServers(put = listOf(updated), isCurrent = isCurrent)
+    }
+    fun checkPage() {
+        if (!isCurrent()) throw CancellationException()
+    }
+    checkPage()
+    val latest = marketplace()
+    checkPage()
+    val current = latest.mcp.firstOrNull { it.id == shown.id }
+    val expected = latest.mcpServerRevisions[shown.id]
+    fun changed(): Nothing {
+        onRefresh(latest)
+        throw HostRpcException("conflict", "Review the current server settings on the computer and try again.")
+    }
+    if (current == null || expected.isNullOrEmpty()) changed()
+    val next = when {
+        updated == shown.copy(on = updated.on) -> current.copy(on = updated.on)
+        updated == shown.copy(terminal = updated.terminal) -> current.copy(terminal = updated.terminal)
+        current == shown -> updated
+        else -> changed()
+    }
+    if (next == current) return latest
+    currentCoroutineContext().ensureActive()
+    return try {
+        updateMarketplace(buildJsonObject {
+            put("mcpExpectedRevision", expected)
+            put("mcpEdit", buildJsonObject { put("put", ModelJson.encodeToJsonElement(listOf(next))) })
+        }).also { checkPage() }
+    } catch (error: HostRpcException) {
+        checkPage()
+        val fresh = runCatching { marketplace() }.getOrNull()
+        checkPage()
+        if (fresh != null) onRefresh(fresh)
+        throw error
+    }
+}
 
 suspend fun HostClient.editMarketSkills(
     put: List<MarketSkill> = emptyList(),

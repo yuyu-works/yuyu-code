@@ -1414,8 +1414,35 @@ describe('what the values of a server were given for', () => {
     }
     const revision = () =>
       settingsWithKeyVersions(file, 'darwin', keys).mcpServerRevisions![original.id]!
-    return { keys, put, revision }
+    return { keys, put, revision, settings }
   }
+
+  it('accepts a local bundle toggle only at the current server revision', async () => {
+    const id = 'local-mcpb:notes-1234abcd'
+    const first: MarketServer = { ...notes, id, version: '1.0.0' }
+    const { put, revision, settings } = await installed(first)
+    const old = revision()
+    const latest: MarketServer = {
+      ...first,
+      version: '2.0.0',
+      spec: { type: 'stdio', command: 'node', args: ['/v2/index.js'], env: [] },
+      projects: { mode: 'only', paths: [dir] },
+      agents: ['codex'],
+      terminal: false,
+      toolsOff: ['erase'],
+      run: { mode: 'folder', idleMinutes: 8 },
+    }
+    await put(latest)
+    await expect(put({ ...first, on: false }, old)).rejects.toThrow(t('settings.mcpRestoreChanged'))
+    for (const on of [false, true]) {
+      await put({ ...latest, on }, revision())
+      expect(servers).toEqual([{ ...latest, on }])
+    }
+    const last = revision()
+    settings.update({ marketplace: { mcpEdit: { remove: [id] } } })
+    await expect(put(latest, last)).rejects.toThrow(t('settings.mcpRestoreChanged'))
+    expect(servers).toEqual([])
+  })
 
   it('preserves a replacement-only input saved before the phone cancels', async () => {
     const original = at(ONE)

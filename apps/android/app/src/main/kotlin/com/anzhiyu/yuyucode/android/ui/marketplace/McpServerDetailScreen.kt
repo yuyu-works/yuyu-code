@@ -77,6 +77,7 @@ import com.anzhiyu.yuyucode.kit.client.acceptMcpTools
 import com.anzhiyu.yuyucode.kit.client.checkMcp
 import com.anzhiyu.yuyucode.kit.client.communityInstalled
 import com.anzhiyu.yuyucode.kit.client.disconnectServer
+import com.anzhiyu.yuyucode.kit.client.editExistingMarketServer
 import com.anzhiyu.yuyucode.kit.client.editMarketServers
 import com.anzhiyu.yuyucode.kit.client.marketCatalog
 import com.anzhiyu.yuyucode.kit.client.marketConnections
@@ -238,13 +239,22 @@ fun McpServerDetailScreen(
         }
     }
 
-    fun updateServer(updated: MarketServer, triggerRecheck: Boolean = false) {
+    suspend fun saveExisting(shown: MarketServer, updated: MarketServer) {
+        settings = host.client.editExistingMarketServer(
+            shown, updated, isCurrent = { host.state.value.marketRoutes === routes },
+            onRefresh = { settings = it },
+        )
+        host.marketplaceState.markInstalledDirty()
+    }
+
+    fun updateServer(updated: MarketServer, triggerRecheck: Boolean = false, notify: Boolean = false) {
+        val shown = server ?: return
         scope.launch {
             busy = true
             error = null
             runCatching {
-                settings = host.client.editMarketServers(put = listOf(updated))
-                host.marketplaceState.markInstalledDirty()
+                saveExisting(shown, updated)
+                if (notify) app.showToast(YuyuStrings.t("Settings saved"))
                 if (triggerRecheck) {
                     runCatching { host.client.checkMcp(updated.id) }
                 }
@@ -772,10 +782,7 @@ fun McpServerDetailScreen(
                                                         busy = true
                                                         error = null
                                                         runCatching {
-                                                            settings = host.client.editMarketServers(
-                                                                put = listOf(action.updatedServer),
-                                                            )
-                                                            host.marketplaceState.markInstalledDirty()
+                                                            saveExisting(server, action.updatedServer)
                                                         }.onFailure { err ->
                                                             error = if (isUnsupportedServerTerminalError(err)) {
                                                                 formatUnsupportedServerTerminalMessage(hostUi.name)
@@ -793,10 +800,7 @@ fun McpServerDetailScreen(
                                                             busy = true
                                                             error = null
                                                             runCatching {
-                                                                settings = host.client.editMarketServers(
-                                                                    put = listOf(toEnable),
-                                                                )
-                                                                host.marketplaceState.markInstalledDirty()
+                                                                saveExisting(server, toEnable)
                                                             }.onFailure { err ->
                                                                 error = if (isUnsupportedServerTerminalError(err)) {
                                                                     formatUnsupportedServerTerminalMessage(hostUi.name)
@@ -1339,8 +1343,7 @@ fun McpServerDetailScreen(
             projects = hostUi.projects,
             busy = busy,
             onSaveServer = { updated, recheck ->
-                updateServer(updated, triggerRecheck = recheck)
-                app.showToast(YuyuStrings.t("Settings saved"))
+                updateServer(updated, triggerRecheck = recheck, notify = true)
             },
             onReloadInstances = {
                 scope.launch {

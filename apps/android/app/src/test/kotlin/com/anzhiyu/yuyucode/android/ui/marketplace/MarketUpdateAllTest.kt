@@ -2,6 +2,7 @@ package com.anzhiyu.yuyucode.android.ui.marketplace
 
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.kit.client.HostClient
+import com.anzhiyu.yuyucode.kit.client.editExistingMarketServer
 import com.anzhiyu.yuyucode.kit.client.MarketServerInstall
 import com.anzhiyu.yuyucode.kit.model.MarketServer
 import com.anzhiyu.yuyucode.kit.model.MarketSettings
@@ -43,6 +44,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -61,6 +63,61 @@ class MarketUpdateAllTest {
             calls += method to params
             return handler(method, params)
         }
+    }
+
+    @Test
+    fun `local bundle switches use the latest row and never retry a conflict or revive a removal`() = runTest {
+        val id = "local-mcpb:echo-1234abcd"
+        val first = MarketServer(id, "echo", "Echo", "manual", "1.0.0", McpSpec(
+            Json.parseToJsonElement("""{"type":"stdio","command":"node","args":["/v1/index.js"],"env":[]}"""),
+        ))
+        val rev = "a".repeat(64)
+        fun current(on: Boolean) = """{
+          "id":"$id","name":"private","title":"New Echo","source":"manual","version":"2.0.0",
+          "spec":{"type":"stdio","command":"node","args":["/v2/index.js"],"env":[]},
+          "agents":["codex"],"projects":{"mode":"only","paths":["/repo"]},"toolsOff":["erase"],
+          "terminal":false,"run":{"mode":"folder","idleMinutes":8},"on":$on
+        }"""
+        fun reply(row: String) = Json.parseToJsonElement(
+            """{"marketplace":{"mcp":[$row]},"mcpServerRevisions":{"$id":"$rev"}}""",
+        )
+        var response = reply(current(true))
+        var conflict = false
+        var refreshed: MarketSettings? = null
+        val channel = RecordingChannel { method, _ ->
+            when (method) {
+                "settings.get" -> response
+                "settings.update" -> if (conflict) throw HostRpcException("conflict", "changed") else response
+                else -> error(method)
+            }
+        }
+        val client = HostClient(channel)
+        suspend fun toggle(on: Boolean) = client.editExistingMarketServer(
+            first.copy(on = !on), first.copy(on = on), onRefresh = { refreshed = it },
+        )
+        for (on in listOf(false, true)) {
+            response = reply(current(!on))
+            toggle(on)
+            assertEquals("settings.update", channel.calls.last().first)
+            val patch = channel.calls.last().second["patch"]!!.jsonObject["marketplace"]!!
+            assertEquals(Json.parseToJsonElement(
+                """{"mcpExpectedRevision":"$rev","mcpEdit":{"put":[${current(on)}]}}""",
+            ), patch)
+        }
+        response = reply(current(true))
+        assertTrue(runCatching {
+            client.editExistingMarketServer(first, first.copy(title = "Edited"), onRefresh = { refreshed = it })
+        }.isFailure)
+        conflict = true
+        assertTrue(runCatching { toggle(false) }.isFailure)
+        assertEquals("2.0.0", refreshed?.mcp?.single()?.version)
+        assertEquals(3, channel.calls.count { it.first == "settings.update" })
+        response = Json.parseToJsonElement("""{"marketplace":{"mcp":[${current(true)}]}}""")
+        assertTrue(runCatching { toggle(false) }.isFailure)
+        response = reply("")
+        assertTrue(runCatching { toggle(true) }.isFailure)
+        assertEquals(emptyList<MarketServer>(), refreshed?.mcp)
+        assertEquals(3, channel.calls.count { it.first == "settings.update" })
     }
 
     @Test

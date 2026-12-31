@@ -92,7 +92,7 @@ import com.anzhiyu.yuyucode.kit.client.communityInstalled
 import com.anzhiyu.yuyucode.kit.client.communityListing
 import com.anzhiyu.yuyucode.kit.client.discardPlugin
 import com.anzhiyu.yuyucode.kit.client.dismissMcpNotice
-import com.anzhiyu.yuyucode.kit.client.editMarketServers
+import com.anzhiyu.yuyucode.kit.client.editExistingMarketServer
 import com.anzhiyu.yuyucode.kit.client.marketPublished
 import com.anzhiyu.yuyucode.kit.client.inspectPlugin
 import com.anzhiyu.yuyucode.kit.client.marketCommunity
@@ -1101,10 +1101,12 @@ fun MarketplaceScreen(
                                     val updatedSrv = srv.copy(on = on)
                                     scope.launch {
                                         runCatching {
-                                            val updatedSettings = activeHost.client.editMarketServers(
-                                                put = listOf(updatedSrv),
+                                            val updatedSettings = activeHost.client.editExistingMarketServer(
+                                                srv, updatedSrv,
+                                                isCurrent = { activeHost.state.value.marketRoutes === routes },
+                                                onRefresh = { next -> marketStore.updateFor(routes) { it.copy(settings = next) } },
                                             )
-                                            marketStore.update { it.copy(settings = updatedSettings) }
+                                            marketStore.updateFor(routes) { it.copy(settings = updatedSettings) }
                                         }.onFailure { err -> marketStore.showFailure(err) }
                                     }
                                 },

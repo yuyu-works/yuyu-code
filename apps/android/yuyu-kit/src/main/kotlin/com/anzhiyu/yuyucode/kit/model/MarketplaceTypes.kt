@@ -991,6 +991,7 @@ data class MarketSettings(
     val builtInSkillsOff: List<String>? = null,
     /** Read-only metadata from the same settings response as the server definitions. */
     @Transient val mcpKeyTargetVersions: Map<String, String> = emptyMap(),
+    @Transient val mcpServerRevisions: Map<String, String> = emptyMap(),
 )
 
 /** `market.connectionChanged` 事件载荷。 */

@@ -12,7 +12,13 @@ export interface RestoreOptions {
 type Patch = NonNullable<SettingsPatch['marketplace']>
 
 export function restoreId(patch: Patch): string | undefined {
-  return patch.mcpExpectedRevision ? patch.mcpEdit?.put?.[0]?.id : undefined
+  if (!patch.mcpExpectedRevision) return undefined
+  const entry = patch.mcpEdit?.put?.[0]
+  // Local command edits use the same revision check, without requesting a sign-in rollback.
+  if (entry?.source === 'manual' && entry.spec.type === 'stdio' && isLocalBundleId(entry.id)) {
+    return undefined
+  }
+  return entry?.id
 }
 
 /** Bind a restore to one put. A whole-list replacement must never supply its own baseline. */
