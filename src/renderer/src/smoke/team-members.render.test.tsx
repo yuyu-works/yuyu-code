@@ -1,6 +1,8 @@
 import { cleanup, fireEvent, render, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
+import type { TeamDetailSnapshot } from '@shared/teams'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
+import { LeaveMembership } from '@renderer/features/team/leave-membership'
 import TeamMembersPage from '@renderer/features/team/team-members-page'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useTeamsStore } from '@renderer/stores/teams'
@@ -111,3 +113,60 @@ it('disables Restore and explains when the company has disabled the account', as
   expect(view.queryByRole('alertdialog')).toBeNull()
   expect(restoreMember).not.toHaveBeenCalled()
 })
+
+it.each([
+  ['zh-CN', 'official', 'active', '先把团队转让给另一位成员'],
+  ['zh-CN', 'official', 'removed', '团队里只有你一个人，不用转让'],
+  ['en', 'official', 'suspended', 'remove all other members'],
+  ['en', 'official', 'removed', 'only member'],
+  ['zh-CN', 'server', 'active', '先把团队转让给另一位成员'],
+] as const)(
+  'guides an owner on %s %s with another member marked %s',
+  async (lang, instanceId, status, text) => {
+    await applyLanguage(lang)
+    seedStores()
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    const leave = vi.fn(async () => ({ ok: false, code: 'team_owner' }))
+    Object.defineProperty(window, 'kettu', {
+      configurable: true,
+      value: { ...kettu, teams: { leave } },
+    })
+    const detail = {
+      summary: {
+        ...current,
+        instanceId,
+        name: 'Example',
+        company: instanceId !== 'official',
+        myRole: 'owner',
+        membersCurrent: true,
+        memberCount: status === 'removed' ? 1 : 2,
+      },
+      members: [
+        { accountId: 'owner', status: 'active' },
+        { accountId: 'member', status },
+      ],
+    } as unknown as TeamDetailSnapshot
+    try {
+      const view = render(<LeaveMembership detail={detail} disabled={false} />)
+      fireEvent.click(view.getByRole('button'))
+      await settle()
+      expect(view.getByRole('alert').textContent).toContain(text)
+      const go = view.queryByRole('button', { name: /去官网解散|Dissolve on the website/ })
+      if (instanceId === 'official') {
+        expect(go).not.toBeNull()
+        fireEvent.click(go!)
+        expect(open).toHaveBeenCalledWith(
+          'https://code.anzhiyu.com/account/teams/',
+          '_blank',
+          'noreferrer',
+        )
+      } else {
+        expect(go).toBeNull()
+        expect(open).not.toHaveBeenCalled()
+      }
+      expect(leave).toHaveBeenCalledTimes(1)
+    } finally {
+      open.mockRestore()
+    }
+  },
+)

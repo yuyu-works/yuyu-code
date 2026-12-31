@@ -1,4 +1,6 @@
 import { useMemo, useState } from 'react'
+import { OFFICIAL_INSTANCE_ID } from '@shared/instances'
+import { ACCOUNT_URL } from '@shared/yuyu/brand'
 import type {
   LeaveMembershipResult,
   MembershipScope,
@@ -102,7 +104,9 @@ export function LeaveMembership({
   const reason = (failure: Extract<Answer, { ok: false }>) => {
     switch (failure.code) {
       case 'team_owner':
-        return t('teamWorkspace.leave.owner')
+        return detail.summary.membersCurrent && detail.summary.memberCount === 1
+          ? t('teamWorkspace.leave.ownerOnly')
+          : t('teamWorkspace.leave.owner')
       case 'last_member':
         return t('teamWorkspace.leave.alone')
       case 'last_lead': {
@@ -195,6 +199,18 @@ export function LeaveMembership({
                   <Button size="md" variant="secondary" onClick={close}>
                     {t('teamWorkspace.common.back')}
                   </Button>
+                  {!project &&
+                    asked.answer.code === 'team_owner' &&
+                    instanceId === OFFICIAL_INSTANCE_ID && (
+                      <Button
+                        size="md"
+                        onClick={() =>
+                          window.open(`${ACCOUNT_URL}/account/teams/`, '_blank', 'noreferrer')
+                        }
+                      >
+                        {t('teamWorkspace.leave.openTeams')}
+                      </Button>
+                    )}
                 </div>
               </>
             )}
