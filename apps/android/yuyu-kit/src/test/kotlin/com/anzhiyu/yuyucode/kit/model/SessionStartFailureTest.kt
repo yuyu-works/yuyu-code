@@ -45,6 +45,17 @@ class SessionStartFailureTest {
     }
 
     @Test
+    fun `hidden account names suppress both raw fields without disabling recovery`() {
+        val failure = resolveSessionStartFailure(
+            SessionStatus.FAILED, SessionOrigin.USER, false,
+            SessionError("user@example.org stopped", "detail for user@example.org", true),
+            isOnline = true, isArchived = false, worktreeUnreadable = false, agentRemoved = false,
+            hideAccountNames = true,
+        )
+        assertEquals(SessionStartFailure.Failed(null, null, showRetry = true, showStartOver = true), failure)
+    }
+
+    @Test
     fun `resolveSessionStartFailure covers regular failed, canStartOver, auth_required, bot_work, offline, archived, unreadable, removed agent, and fallback`() {
         val err = SessionError(message = "Context limit", detail = "trace line")
 

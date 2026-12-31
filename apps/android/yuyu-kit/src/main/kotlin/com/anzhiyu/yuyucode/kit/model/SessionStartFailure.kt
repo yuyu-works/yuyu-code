@@ -28,6 +28,7 @@ fun resolveSessionStartFailure(
     isArchived: Boolean,
     worktreeUnreadable: Boolean,
     agentRemoved: Boolean,
+    hideAccountNames: Boolean = false,
 ): SessionStartFailure {
     if (origin == SessionOrigin.SUBAGENT || origin == SessionOrigin.BOT_WORK || isBotWork) {
         return SessionStartFailure.None
@@ -35,8 +36,8 @@ fun resolveSessionStartFailure(
     return when (status) {
         SessionStatus.AUTH_REQUIRED -> SessionStartFailure.SignedOut
         SessionStatus.FAILED -> {
-            val message = error?.message?.trim()?.takeIf { it.isNotEmpty() }
-            val detail = error?.detail?.trim()?.takeIf { it.isNotEmpty() }
+            val message = if (hideAccountNames) null else error?.message?.trim()?.takeIf { it.isNotEmpty() }
+            val detail = if (hideAccountNames) null else error?.detail?.trim()?.takeIf { it.isNotEmpty() }
             val canAct = isOnline && !isArchived && !worktreeUnreadable && !agentRemoved
             SessionStartFailure.Failed(
                 message = message,

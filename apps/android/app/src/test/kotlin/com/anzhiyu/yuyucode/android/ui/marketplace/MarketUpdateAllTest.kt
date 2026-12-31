@@ -538,6 +538,66 @@ class MarketUpdateAllTest {
     }
 
     @Test
+    fun approvalNeededAfterListingIsCountedWithoutInstalling() = runTest {
+        val plugin = samplePlugin()
+        val workflow = sampleWorkflow()
+        val result = runMarketUpdateAll(
+            candidates = listOf(
+                InstalledUpdateCandidate.PluginUpdate(plugin, "1.1.0"),
+                InstalledUpdateCandidate.CommunityWorkflowUpdate(workflow, "cccccccccc", "1.1.0"),
+            ),
+            latestState = {
+                MarketUpdateAllSnapshot(
+                    listOf(plugin.copy(held = PluginHeldUpdate(version = "1.1.0", revision = "v2"))),
+                    emptyList(), emptyList(), null,
+                    listOf(workflow.copy(pending = WorkflowEntry.PendingVersion(hash = "v2", version = "1.1.0", at = 1.0))),
+                    emptyList(),
+                )
+            },
+            checkPluginUpdates = { error("unexpected check") },
+            applyPluginUpdate = { error("unexpected install") },
+            reloadPlugins = { error("unexpected reload") },
+            addSkill = { error("unexpected skill") },
+            reloadSkill = { error("unexpected skill") },
+            addCommunityWorkflow = { error("unexpected workflow") },
+            installTheme = { _, _ -> error("unexpected theme") },
+        )
+        assertEquals(List(2) { MarketUpdateOutcome.NEEDS_CONFIRMATION }, result.outcomes)
+    }
+
+    @Test
+    fun checkingOnePluginCanReportANewHoldOnTheNext() = runTest {
+        val computer = Computer("First", this)
+        val second = samplePlugin(id = "p2", listingId = "eeeeeeeeee")
+        computer.plugins = listOf(samplePlugin(), second)
+        computer.check = { listOf(samplePlugin(), second.copy(held = held)) }
+        computer.start().join()
+        assertEquals(listOf("check:p1"), computer.events.filter { it.startsWith("check:") })
+        assertEquals(held, computer.plugins.last().held)
+        assertTrue(computer.events.none { it.startsWith("apply:") })
+    }
+
+    @Test
+    fun leavingDuringConfirmationDoesNotEndANewerBatch() = runTest {
+        val computer = Computer("First", this)
+        val oldAnswer = CompletableDeferred<Boolean>()
+        computer.verify = { withContext(NonCancellable) { oldAnswer.await() } }
+        val old = computer.start()
+        computer.leave()
+        computer.selected = true
+        val nextAnswer = CompletableDeferred<Boolean>()
+        computer.verify = { nextAnswer.await() }
+        val next = computer.start()
+        oldAnswer.complete(true)
+        old.join()
+        assertTrue(computer.store.state.value.updatingAll)
+        assertTrue(computer.events.isEmpty())
+        nextAnswer.complete(false)
+        next.join()
+        assertFalse(computer.store.state.value.updatingAll)
+    }
+
+    @Test
     fun heldBeforeStartIsExcludedAndHeldDuringBatchIsReportedByComputer() = runTest {
         val a = Computer("First", this)
         val second = samplePlugin(id = "p2", listingId = "eeeeeeeeee")

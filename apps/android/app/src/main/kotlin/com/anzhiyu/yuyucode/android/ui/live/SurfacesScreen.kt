@@ -1880,8 +1880,8 @@ private fun ColumnScope.SurfacesTerminalPane(
                 val arrow: (Char) -> String = { dir -> coordinatorOf(term.id).encodeArrowKey(dir) }
                 CompactTermKey("esc") {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    terminalImeController.onExternalKeySent()
-                    onSendBytes("\u001B")
+                    val bytes = terminalImeController.onToolbarEscape()
+                    if (bytes == null) imeClearEpoch++ else onSendBytes(bytes)
                 }
                 CompactTermKey("tab") {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)

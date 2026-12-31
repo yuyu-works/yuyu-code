@@ -106,7 +106,6 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
-import com.anzhiyu.yuyucode.android.app.serverCacheDir
 import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -114,6 +113,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.anzhiyu.yuyucode.android.ui.usage.usageNamesHidden
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.botWorkReplyRoute
@@ -175,6 +175,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuMarkdown
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
 import com.anzhiyu.yuyucode.android.ui.common.LinkTapDecision
+import com.anzhiyu.yuyucode.android.ui.common.rememberChatMediaOpener
 import com.anzhiyu.yuyucode.android.ui.common.LocalYuyuHazeState
 import com.anzhiyu.yuyucode.android.ui.common.collectSessionProjectRoots
 import com.anzhiyu.yuyucode.android.app.resolveBotHomeHostId
@@ -211,8 +212,6 @@ import com.anzhiyu.yuyucode.android.ui.composer.ComposerTray
 import com.anzhiyu.yuyucode.android.ui.composer.SessionInfoSheet
 import com.anzhiyu.yuyucode.android.ui.composer.resolveComposerTightestLimitWindow
 import com.anzhiyu.yuyucode.android.ui.genui.GenUiTimelineCard
-import com.anzhiyu.yuyucode.android.ui.hosts.shareOrOpenExportedFile
-import com.anzhiyu.yuyucode.android.system.ApkInstaller
 import com.anzhiyu.yuyucode.android.ui.main.LocalTabletWorkbenchState
 import com.anzhiyu.yuyucode.android.ui.requests.DecisionCompareSheet
 import com.anzhiyu.yuyucode.android.ui.requests.DecisionThreadCard
@@ -229,7 +228,6 @@ import com.anzhiyu.yuyucode.kit.client.branches
 import com.anzhiyu.yuyucode.kit.client.cancelContinue
 import com.anzhiyu.yuyucode.kit.client.dismissFileAccessFallback
 import com.anzhiyu.yuyucode.kit.client.dismissInterrupted
-import com.anzhiyu.yuyucode.kit.client.downloadMediaToDir
 import com.anzhiyu.yuyucode.kit.client.outline
 import com.anzhiyu.yuyucode.kit.client.resumeInterrupted
 import com.anzhiyu.yuyucode.kit.client.retryWorktreeSetup
@@ -246,7 +244,6 @@ import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.DecisionEntry
 import com.anzhiyu.yuyucode.kit.model.EditFromFacts
 import com.anzhiyu.yuyucode.kit.model.LastTurn
-import com.anzhiyu.yuyucode.kit.model.MediaKind
 import com.anzhiyu.yuyucode.kit.model.NoticeEntry
 import com.anzhiyu.yuyucode.kit.model.OutlineEntry
 import com.anzhiyu.yuyucode.android.ui.swarm.SwarmHeaderChip
@@ -296,7 +293,6 @@ import com.anzhiyu.yuyucode.kit.model.visibleUserText
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuServiceText
 import com.anzhiyu.yuyucode.kit.yuyu.shownDescription
 import com.anzhiyu.yuyucode.kit.yuyu.shownTitle
-import java.io.File
 import kotlin.math.roundToInt
 
 // ============================================================================
@@ -425,6 +421,7 @@ fun SessionScreen(
     val displayEntries = remember(sessionState.entries, workRetry != null, view?.status, view?.error, YuyuStrings.currentLocale) {
         if (workRetry == null) sessionState.entries else botWorkFailureEntries(sessionState.entries, view)
     }
+    val hideAccountNames by usageNamesHidden(remember(app) { app.context.getSharedPreferences("usage", 0) })
     val startFailure = com.anzhiyu.yuyucode.kit.model.resolveSessionStartFailure(
         status = sessionStatus,
         origin = sessionOrigin,
@@ -433,6 +430,7 @@ fun SessionScreen(
         isOnline = isOnline,
         isArchived = isArchived,
         worktreeUnreadable = summary?.worktree?.isUnreadable == true,
+        hideAccountNames = hideAccountNames,
         agentRemoved = currentAgent?.let { it.registered == false } ?: (hostState.agentsEpoch != null),
     )
     // Active plan-limit reached check for bottom RateLimitThreadCard.
@@ -1148,7 +1146,7 @@ fun SessionScreen(
     var sideChatInitialQuote by remember { mutableStateOf<String?>(null) }
     var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
     var viewingImages by remember { mutableStateOf<Pair<List<ViewerImage>, Int>?>(null) }
-    var playingMediaFile by remember { mutableStateOf<Triple<File, MediaKind, Pair<String, String>>?>(null) }
+    val openMedia = rememberChatMediaOpener(app, host, sessionRef.sessionId)
     val workflows = rememberWorkflowThread(
         app = app,
         opener = OutputOpener(
@@ -1268,35 +1266,7 @@ fun SessionScreen(
                     app.showToast(YuyuStrings.t("Media file is not accessible"))
                     return
                 }
-                scope.launch {
-                    app.showToast(YuyuStrings.t("Downloading…"))
-                    runCatching {
-                        host.client.downloadMediaToDir(
-                            cacheRoot = File(context.serverCacheDir, "remote-media"),
-                            projectPath = targetProject,
-                            path = decision.path,
-                            sessionId = sessionRef.sessionId,
-                        )
-                    }.onSuccess { (file, media) ->
-                        val mime = media.mimeType.ifBlank {
-                            when (decision.kind) {
-                                MediaKind.VIDEO -> "video/mp4"
-                                MediaKind.AUDIO -> "audio/mpeg"
-                                MediaKind.DOCUMENT -> "application/pdf"
-                                else -> "application/octet-stream"
-                            }
-                        }
-                        if (decision.kind == MediaKind.VIDEO || decision.kind == MediaKind.AUDIO) {
-                            playingMediaFile = Triple(file, decision.kind, decision.title to mime)
-                        } else if (ApkInstaller.isApkFile(file.name, mime)) {
-                            app.apkInstaller.presentDownloadedApk(file, displayName = decision.title, mimeType = mime)
-                        } else {
-                            shareOrOpenExportedFile(context, file, mime, preferOpen = true)
-                        }
-                    }.onFailure { err ->
-                        app.showToast(err.message ?: YuyuStrings.t("Media file is not accessible"))
-                    }
-                }
+                openMedia(decision, targetProject)
             }
             is LinkTapDecision.OpenYuyuUri -> {
                 if (closeSideChat) {
@@ -3549,16 +3519,6 @@ fun SessionScreen(
             title = YuyuStrings.t("Image"),
             onShare = { bytes, mimeType -> scope.launch { shareImage(context, bytes, mimeType) } },
             onDismiss = { viewingImages = null },
-        )
-    }
-
-    playingMediaFile?.let { (file, kind, meta) ->
-        RemoteMediaPlayerDialog(
-            file = file,
-            kind = kind,
-            title = meta.first,
-            mimeType = meta.second,
-            onDismiss = { playingMediaFile = null },
         )
     }
 

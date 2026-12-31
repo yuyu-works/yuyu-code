@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.session
 
+import com.anzhiyu.yuyucode.kit.model.sentFileTarget
 import com.anzhiyu.yuyucode.kit.model.workflowSuggestionCardId
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -5165,6 +5166,7 @@ private fun ContentRefPreview(
                 SmallRefChip(
                     icon = if (att.isImageAttachment()) YuyuIcon.Image else YuyuIcon.Attach,
                     label = att.name,
+                    onClick = att.sentFileTarget()?.let { path -> { onOpenFile(path) } },
                 )
             }
         }

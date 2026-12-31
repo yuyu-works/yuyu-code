@@ -13,6 +13,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
@@ -577,12 +578,16 @@ internal class NewSessionPreparedSessionController(
         connectionEpoch: Long,
         loginId: String? = null,
         choice: SessionAccountChoice? = null,
+        settingsReadFinished: Boolean = host?.state?.value?.settingsReadFinished == true,
     ) {
         if (disposed) return
         currentChoice = choice
         val nextKey = newSessionStartKey(host?.id, agentId, projectPath, loginId)
+        // A full reconnect temporarily hides the agent while the computer reloads its settings.
+        val waiting = host != null && host.id == currentHost?.id && agentId == null && !settingsReadFinished
+        val scopeChanged = !waiting && (currentHost?.id != host?.id || currentAgentId != agentId || currentLoginId != loginId)
         if (
-            currentHost === host &&
+            !scopeChanged && currentHost === host &&
             currentKey == nextKey &&
             currentOnline == isOnline &&
             currentConnectionEpoch == connectionEpoch
@@ -593,7 +598,6 @@ internal class NewSessionPreparedSessionController(
         val prevHost = currentHost
         val prevKey = currentKey
         val wasClaimed = claimed
-        val scopeChanged = prevHost?.id != host?.id || currentAgentId != agentId || currentLoginId != loginId
         val connectionChanged = prevHost !== host || currentConnectionEpoch != connectionEpoch
 
         targetGen += 1L
@@ -608,8 +612,10 @@ internal class NewSessionPreparedSessionController(
         claimed = false
 
         currentHost = host
-        currentAgentId = agentId
-        currentLoginId = loginId
+        if (!waiting) {
+            currentAgentId = agentId
+            currentLoginId = loginId
+        }
         currentProjectPath = projectPath
         currentKey = nextKey
         currentOnline = isOnline
@@ -630,7 +636,11 @@ internal class NewSessionPreparedSessionController(
                 preparedSessionId = null,
                 preparing = shouldPrepare,
                 refreshingModelOptions = false,
-                optionPicks = if (scopeChanged) emptyMap() else cur.optionPicks,
+                optionPicks = when {
+                    scopeChanged -> emptyMap()
+                    shouldPrepare -> cur.manualPicks + cur.optionPicks
+                    else -> cur.optionPicks
+                },
                 manualPicks = if (scopeChanged) emptyMap() else cur.manualPicks,
                 draftEffortId = if (scopeChanged) null else cur.draftEffortId,
                 error = null,
@@ -785,8 +795,11 @@ internal class NewSessionPreparedSessionController(
         role: String?,
         hints: RoleSuggests?,
     ): NewSessionStartOptions {
-        if (role != null && _state.value.optionPicks.keys.any { it != draftEffortId }) prepareJob?.join()
-        awaitSettled()
+        val preparing = prepareJob
+        val timedOut = role != null && preparing != null && _state.value.optionPicks.keys.any { it != draftEffortId } &&
+            withTimeoutOrNull(20_000L) { preparing.join() } == null
+        // A recovery prepare is also queued here. Do not join it a second time after timeout.
+        awaitSettled(except = if (timedOut) preparing else null)
         val prepared = _state.value
         val sessionId = prepared.matchedPreparedId(key)
         val id = prepared.draftEffortId
@@ -817,9 +830,9 @@ internal class NewSessionPreparedSessionController(
     }
 
     /** Waits until all queued `sessions.setConfigOption` and recovery calls settle. */
-    suspend fun awaitSettled() {
+    suspend fun awaitSettled(except: Job? = null) {
         while (true) {
-            val snapshot = synchronized(inFlightOptionJobs) { inFlightOptionJobs.toList() }
+            val snapshot = synchronized(inFlightOptionJobs) { inFlightOptionJobs.filterNot { it === except } }
             if (snapshot.isEmpty()) return
             snapshot.joinAll()
         }

@@ -273,6 +273,7 @@ function brandTable(source) {
       '没能读写批注发送记录，请稍后重试。',
     ],
     ['The computer hasn’t replied. The link didn’t open.', '电脑还没回话，链接没打开'],
+    ['The connection changed. Try again.', '连接已变化，请重试。'],
     [
       'This removes all imported history on %@ for this agent and other instances sharing its logs, then reads the logs again. Entries missing from the logs cannot be recovered.',
       '将清除 %@ 上这个智能体和共用这份日志的其他实例在所有日期的已导入记录，再重新读取日志。原始日志中已不存在的记录无法恢复。',
@@ -294,7 +295,13 @@ function brandTable(source) {
       '一个 Bot、一个项目在首页列几个，其余的收在最后一叠。等你处理的没列进来时，会多列一个。',
     ],
     ['Account limits', '账号额度'],
+    ['Choose a computer', '请选择电脑'],
     ['This account is unavailable. Choose another account.', '此账号不可用，请重新选择账号。'],
+    [
+      'The permission mode you chose is unavailable. Choose again.',
+      '你选的权限现在用不了，请重新选择',
+    ],
+    ['No permission modes are available right now.', '暂时没有可选的权限档位'],
     ['Viewing %@', '正在查看 %@'],
     ['New session default', '新会话默认'],
     ['Set as default for new sessions', '设为新会话默认'],

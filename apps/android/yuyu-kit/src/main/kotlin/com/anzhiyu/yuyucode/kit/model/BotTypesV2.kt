@@ -526,6 +526,10 @@ data class BotChat(
     val unread: Boolean? = null,
     val titleManuallySet: Boolean? = null,
 ) {
+    /** An action opened for an earlier session must not mark its replacement. */
+    fun readTarget(shownSessionId: String?): String? =
+        sessionId?.takeIf { it.isNotBlank() && it == shownSessionId }
+
     /** Eligible to serve as the Bot's default conversation (unarchived and non-channel). */
     val isDefaultCandidate: Boolean
         get() = !archived && (kind == BotChatKind.MAIN || kind == BotChatKind.USER)

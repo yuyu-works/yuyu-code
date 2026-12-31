@@ -2356,7 +2356,7 @@ internal fun pendingModeBannerMessage(pending: ConfigOption.Pending, modeName: S
 @Composable
 fun PermissionModeSheet(
     agentId: String?,
-    option: ConfigOption,
+    option: ConfigOption?,
     running: Boolean,
     onSelect: (String) -> Unit,
     onDismiss: () -> Unit,
@@ -2367,16 +2367,16 @@ fun PermissionModeSheet(
 ) {
     val colors = Palette.colors
     val haptics = rememberYuyuHaptics()
-    val choices = option.choices.orEmpty()
-    val currentVal = (option.value as? ConfigValue.Text)?.value
-    val pending = option.pending
+    val choices = option?.choices.orEmpty()
+    val currentVal = (option?.value as? ConfigValue.Text)?.value
+    val pending = option?.pending
     val pendingHint = remember(pending, YuyuStrings.currentLocale) {
         pending?.let(::pendingConfigShortHint)
     }
     val (dangerChoices, plainChoices) = remember(choices, agentId) {
         choices.partition { BotPermissionMode.isFullAccess(it.value, agentId, it.name) }
     }
-    val locked = option.idleOnly == true && running
+    val locked = option?.idleOnly == true && running
 
     FloatingComposerMenuDialog(
         onDismiss = onDismiss,

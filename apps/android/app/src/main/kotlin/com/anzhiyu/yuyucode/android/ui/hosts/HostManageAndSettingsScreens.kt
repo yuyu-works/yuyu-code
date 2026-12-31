@@ -60,6 +60,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -201,6 +202,7 @@ import com.anzhiyu.yuyucode.kit.client.setAgentColor
 import com.anzhiyu.yuyucode.kit.client.setApiKey
 import com.anzhiyu.yuyucode.kit.client.setAutoCompact
 import com.anzhiyu.yuyucode.kit.client.setAutoPublish
+import com.anzhiyu.yuyucode.kit.client.setBotMemoryEnabled
 import com.anzhiyu.yuyucode.kit.client.setClaudeSetting
 import com.anzhiyu.yuyucode.kit.client.setMemoryEnabled
 import com.anzhiyu.yuyucode.kit.client.setMemoryProviders
@@ -4862,8 +4864,10 @@ private fun HostMemoryPage(
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
 
-    val controls = rememberHostMemoryControls(host.client)
-    val overview = controls.overview
+    val botSwitchController = remember { HostMemoryBotSwitchController(host.id) }
+    remember(host.id) { botSwitchController.selectHost(host.id) }
+
+    var overview by remember(host.id) { mutableStateOf<MemoryOverview?>(null) }
     var currentScope by remember(host.id) { mutableStateOf<MemoryScope>(MemoryScope.Global) }
     var entries by remember(host.id) { mutableStateOf<List<MemoryEntry>>(emptyList()) }
     var hasMore by remember(host.id) { mutableStateOf(false) }
@@ -4926,14 +4930,30 @@ private fun HostMemoryPage(
     }
 
     suspend fun reloadOverviewAndScope(target: MemoryScope = currentScope, queryText: String = search) {
+        val requestHostId = host.id
         loading = true
         error = null
         runCatchingActive {
-            val ov = controls.reload()
+            val ov = host.client.memoryOverview()
+            if (botSwitchController.activeHostId != requestHostId) return@runCatchingActive
+            overview = ov
             fetchScopeEntries(ov, target, queryText)
-        }.onFailure { error = memoryErrorText(it) }
-        loading = false
+        }.onFailure {
+            if (botSwitchController.activeHostId == requestHostId) {
+                error = memoryErrorText(it)
+            }
+        }
+        if (botSwitchController.activeHostId == requestHostId) {
+            loading = false
+        }
     }
+
+    val reloadOverviewAction: suspend () -> Unit = { reloadOverviewAndScope() }
+    val clearMemoryErrorAction: () -> Unit = { error = null }
+    val reportMemoryErrorAction: (Throwable) -> Unit = { error = memoryErrorText(it) }
+    val latestReloadOverview = rememberUpdatedState(reloadOverviewAction)
+    val latestClearMemoryError = rememberUpdatedState(clearMemoryErrorAction)
+    val latestReportMemoryError = rememberUpdatedState(reportMemoryErrorAction)
 
     suspend fun loadMoreExternal() {
         val ov = overview ?: return
@@ -4960,7 +4980,7 @@ private fun HostMemoryPage(
     }
 
     // Initial load & reload on host/scope/explicit refresh
-    LaunchedEffect(host.id, controls, currentScope, refreshNonce) {
+    LaunchedEffect(host.id, currentScope, refreshNonce) {
         reloadOverviewAndScope(currentScope, search)
     }
 
@@ -5078,22 +5098,28 @@ private fun HostMemoryPage(
                             },
                         )
 
-                        controls.botEnabled?.let { bots ->
+                        val botRow = botSwitchController.rowState(host.id, ov)
+                        if (botRow != null) {
                             Spacer(Modifier.height(12.dp))
                             HostCardDivider(startIndent = 0.dp)
                             Spacer(Modifier.height(12.dp))
                             HostSwitchRow(
                                 title = YuyuStrings.t("Bot memory"),
-                                subtitle = YuyuStrings.t("On this computer") + " · " +
-                                    YuyuStrings.t("Each Bot keeps its own across chats"),
-                                checked = bots,
-                                enabled = !controls.savingBots && hostUi.effectiveLinkVisual() == HostLinkVisual.Online,
+                                subtitle = YuyuStrings.t("Applies to all Bots on this computer."),
+                                checked = botRow.checked,
+                                enabled = !botRow.busy,
                                 onCheckedChange = { on ->
-                                    scope.launch {
-                                        error = null
-                                        runCatchingActive { controls.setBotEnabled(on) }
-                                            .onFailure { error = memoryErrorText(it) }
-                                    }
+                                    val targetHost = host
+                                    botSwitchController.toggle(
+                                        scope = scope,
+                                        hostId = targetHost.id,
+                                        overview = ov,
+                                        enabled = on,
+                                        setBotEnabled = { next -> targetHost.client.setBotMemoryEnabled(next) },
+                                        reload = { latestReloadOverview.value.invoke() },
+                                        onClearError = { latestClearMemoryError.value.invoke() },
+                                        onError = { err -> latestReportMemoryError.value.invoke(err) },
+                                    )
                                 },
                             )
                         }

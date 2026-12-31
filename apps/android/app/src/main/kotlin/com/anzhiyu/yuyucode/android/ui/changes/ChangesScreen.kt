@@ -64,6 +64,7 @@ import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.anzhiyu.yuyucode.android.app.AppModel
@@ -104,6 +105,7 @@ import com.anzhiyu.yuyucode.android.ui.main.TabletWorkbenchHeaderAction
 import com.anzhiyu.yuyucode.kit.client.HostClient
 import com.anzhiyu.yuyucode.kit.client.currentPullRequest
 import com.anzhiyu.yuyucode.kit.client.fileDiff
+import com.anzhiyu.yuyucode.kit.client.readDiffOnReconnect
 import com.anzhiyu.yuyucode.kit.client.gitBranches
 import com.anzhiyu.yuyucode.kit.client.gitChanges
 import com.anzhiyu.yuyucode.kit.client.gitCommit
@@ -1010,7 +1012,7 @@ fun DiffViewerScreen(
     onBack: () -> Unit,
 ) {
     val colors = Palette.colors
-    val scope = rememberCoroutineScope()
+    var retry by remember { mutableStateOf(0) }
 
     var currentPath by remember(host.id, projectPath, filePath) { mutableStateOf(filePath) }
     var allChangedFiles by remember(host.id, projectPath) { mutableStateOf<List<ChangedFile>>(emptyList()) }
@@ -1066,8 +1068,13 @@ fun DiffViewerScreen(
         loading = false
     }
 
-    LaunchedEffect(host.id, projectPath, currentPath, currentOldPath) {
-        loadDiff(currentPath)
+    LaunchedEffect(host, projectPath, currentPath, currentOldPath, retry) {
+        val path = currentPath
+        // A resumed socket keeps its epoch, but the uninterrupted link token changes.
+        readDiffOnReconnect(host.state.map { host.voiceConnection }) {
+            loadDiff(path)
+            errorText == null
+        }
     }
 
     val currentIndex = remember(allChangedFiles, currentPath) {
@@ -1187,7 +1194,7 @@ fun DiffViewerScreen(
                         YuyuButton(
                             text = YuyuStrings.t("Try again"),
                             compact = true,
-                            onClick = { scope.launch { loadDiff(currentPath) } },
+                            onClick = { retry++ },
                         )
                     }
                 }
