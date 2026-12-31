@@ -29,6 +29,7 @@ import com.anzhiyu.yuyucode.android.ui.newsession.NewSessionGitTarget
 import com.anzhiyu.yuyucode.android.ui.newsession.NewSessionUploadedAttachments
 import com.anzhiyu.yuyucode.android.ui.newsession.WorktreeChoice
 import com.anzhiyu.yuyucode.android.ui.newsession.createNewSessionOnce
+import com.anzhiyu.yuyucode.android.ui.newsession.newSessionWorktree
 import com.anzhiyu.yuyucode.android.ui.newsession.syncNewSessionGitMetadata
 import com.anzhiyu.yuyucode.android.ui.session.delegateViaCreateSession
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
@@ -42,6 +43,7 @@ import com.anzhiyu.yuyucode.kit.model.BranchName
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
 import com.anzhiyu.yuyucode.kit.model.GitStatus
 import com.anzhiyu.yuyucode.kit.model.NewSessionDraftDocument
+import com.anzhiyu.yuyucode.kit.model.NewSessionWorkspace
 import com.anzhiyu.yuyucode.kit.model.NewWorktree
 import com.anzhiyu.yuyucode.kit.model.PluginMentionRef
 import com.anzhiyu.yuyucode.kit.model.ProjectWorktreeSettings
@@ -206,7 +208,8 @@ class SessionCreateOnceTest {
                 YuyuJson.encodeToJsonElement(
                     GitStatus(
                         projectPath = path,
-                        head = GitStatus.Head(branch = branch),
+                        repo = GitStatus.Repository(root = path, gitDir = "$path/.git"),
+                        head = GitStatus.Head(branch = branch, oid = "1111111"),
                         defaultBranch = branch,
                     ),
                 )
@@ -960,7 +963,7 @@ class SessionCreateOnceTest {
 
             // 1) Manually picked worktree base and branch survive offline -> online reconnect.
             git.worktree = git.worktree.copy(
-                enabled = true,
+                picked = true,
                 base = "release",
                 customSlug = "fix-2452",
                 basePicked = true,
@@ -987,7 +990,7 @@ class SessionCreateOnceTest {
 
             // Disconnect flips isOnline to false: user's worktree choice stays untouched.
             git.sync(computer.host, "/work/app", isOnline = false)
-            assertTrue(git.worktree.enabled)
+            assertEquals(true, git.worktree.picked)
             assertEquals("release", git.worktree.base)
             assertEquals("fix-2452", git.worktree.customSlug)
             assertTrue(git.worktree.basePicked)
@@ -995,7 +998,7 @@ class SessionCreateOnceTest {
             // Reconnect refreshes branches (HEAD changed to develop), without overriding manual base.
             computer.branchByProject["/work/app"] = "develop"
             git.sync(computer.host, "/work/app", isOnline = true)
-            assertTrue(git.worktree.enabled)
+            assertEquals(true, git.worktree.picked)
             assertEquals("release", git.worktree.base)
             assertEquals("fix-2452", git.worktree.customSlug)
             assertTrue(git.worktree.basePicked)
@@ -1016,9 +1019,9 @@ class SessionCreateOnceTest {
             assertEquals("release", computer.createParams[1]["worktree"]?.jsonObject?.str("base"))
             assertEquals("yuyu/fix-2452", computer.createParams[1]["worktree"]?.jsonObject?.str("branch"))
 
-            // 2) Auto-filled base updates on reconnect, keeps worktree enabled & custom branch, and reuses requestId.
+            // 2) Auto-filled base updates on reconnect, keeps worktree picked & custom branch, and reuses requestId.
             git.worktree = WorktreeChoice(
-                enabled = true,
+                picked = true,
                 base = "develop",
                 customSlug = "auto-base",
                 basePicked = false,
@@ -1038,12 +1041,12 @@ class SessionCreateOnceTest {
             )
             val idBeforeOffline = computer.createIds.last()
             git.sync(computer.host, "/work/app", isOnline = false)
-            assertTrue(git.worktree.enabled)
+            assertEquals(true, git.worktree.picked)
             assertEquals("develop", git.worktree.base)
 
             computer.branchByProject["/work/app"] = "main"
             git.sync(computer.host, "/work/app", isOnline = true)
-            assertTrue(git.worktree.enabled)
+            assertEquals(true, git.worktree.picked)
             assertEquals("main", git.worktree.base)
             assertFalse(git.worktree.basePicked)
 
@@ -1056,6 +1059,67 @@ class SessionCreateOnceTest {
                 pickedWorktreeBase = git.worktree.base.takeIf { git.worktree.basePicked },
             )
             assertEquals(idBeforeOffline, computer.createIds.last())
+
+            // 3) Default worktree from computer setting (picked == null) reuses requestId when branch changes across reconnect.
+            git.resetGitState()
+            computer.branchByProject["/work/app"] = "develop"
+            git.sync(computer.host, "/work/app", isOnline = true)
+            assertNull(git.worktree.picked)
+            assertEquals("develop", git.worktree.base)
+            val defaultInWorktree = NewSessionWorkspace.inWorktree(
+                picked = git.worktree.picked,
+                project = null,
+                computer = "worktree",
+                remembered = false,
+            )
+            assertTrue(defaultInWorktree)
+            val firstDefaultWorktree = newSessionWorktree(
+                inWorktree = defaultInWorktree,
+                choice = git.worktree,
+                branch = null,
+                knownStatus = git.gitStatus,
+                readStatus = { error("status already loaded") },
+            )
+            assertEquals(NewWorktree(base = "develop", branch = null), firstDefaultWorktree)
+            computer.nextCreateErrors.addLast(dropped)
+            assertTrue(
+                runCatching {
+                    createNewSessionOnce(
+                        host = computer.host,
+                        agentId = "codex",
+                        projectPath = "/work/app",
+                        promptText = "Default worktree retry",
+                        worktree = firstDefaultWorktree,
+                        pickedWorktreeBase = git.worktree.base.takeIf { git.worktree.basePicked },
+                    )
+                }.isFailure,
+            )
+            val defaultRetryId = computer.createIds.last()
+            git.sync(computer.host, "/work/app", isOnline = false)
+            assertNull(git.worktree.picked)
+
+            computer.branchByProject["/work/app"] = "release-2"
+            git.sync(computer.host, "/work/app", isOnline = true)
+            assertNull(git.worktree.picked)
+            assertEquals("release-2", git.worktree.base)
+            val secondDefaultWorktree = newSessionWorktree(
+                inWorktree = defaultInWorktree,
+                choice = git.worktree,
+                branch = null,
+                knownStatus = git.gitStatus,
+                readStatus = { error("status already loaded") },
+            )
+            assertEquals(NewWorktree(base = "release-2", branch = null), secondDefaultWorktree)
+            createNewSessionOnce(
+                host = computer.host,
+                agentId = "codex",
+                projectPath = "/work/app",
+                promptText = "Default worktree retry",
+                worktree = secondDefaultWorktree,
+                pickedWorktreeBase = git.worktree.base.takeIf { git.worktree.basePicked },
+            )
+            assertEquals(defaultRetryId, computer.createIds.last())
+            assertEquals("release-2", computer.createParams.last()["worktree"]?.jsonObject?.str("base"))
         } finally {
             computer.stop()
         }
@@ -1073,27 +1137,27 @@ class SessionCreateOnceTest {
                 val git = FakeGitFormState()
 
                 git.sync(studio.host, "/work/a", isOnline = true)
-                git.worktree = git.worktree.copy(enabled = true, customSlug = "only-a")
+                git.worktree = git.worktree.copy(picked = true, customSlug = "only-a")
                 assertEquals("branch-a", git.worktree.base)
 
                 // Switching from project A to project B online clears A's worktree and loads B's branch.
                 git.sync(studio.host, "/work/b", isOnline = true)
-                assertFalse(git.worktree.enabled)
+                assertNull(git.worktree.picked)
                 assertEquals("", git.worktree.customSlug)
                 assertEquals("branch-b", git.worktree.base)
                 assertFalse(git.worktree.basePicked)
 
                 // Switching host (even with the same project path) clears worktree and loads target host's branch.
-                git.worktree = git.worktree.copy(enabled = true, base = "picked-b", basePicked = true)
+                git.worktree = git.worktree.copy(picked = true, base = "picked-b", basePicked = true)
                 git.sync(mini.host, "/work/b", isOnline = true)
-                assertFalse(git.worktree.enabled)
+                assertNull(git.worktree.picked)
                 assertEquals("mini-b", git.worktree.base)
                 assertFalse(git.worktree.basePicked)
 
                 // Clearing project (no project) resets git state even while offline.
-                git.worktree = git.worktree.copy(enabled = true, customSlug = "scratch")
+                git.worktree = git.worktree.copy(picked = true, customSlug = "scratch")
                 git.sync(mini.host, null, isOnline = false)
-                assertFalse(git.worktree.enabled)
+                assertNull(git.worktree.picked)
                 assertNull(git.worktree.base)
                 assertNull(git.gitStatus)
                 assertNull(git.branchList)
