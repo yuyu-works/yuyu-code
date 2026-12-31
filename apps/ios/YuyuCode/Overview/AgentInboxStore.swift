@@ -160,12 +160,8 @@ final class AgentInboxStore {
   // MARK: - Sync & Live Events
 
   func applyEvent(hostId: String, event: AgentInboxChangedEvent) {
-    let batch = event.allRead == true ? state.notificationsForMarkAllRead(hostId: hostId, through: .now) : nil
-    let readWholeHost = state.applyEvent(hostId: hostId, event: event)
-    if let item = event.item, !item.unread {
-      Task { await NotificationsModel.shared.clearMessageNotifications(hostId: hostId, sessionId: item.sessionId) }
-    } else if readWholeHost, let batch {
-      Task { await NotificationsModel.shared.clearMessageNotifications(hostId: hostId, matching: batch) }
+    if let read = state.applyHostEvent(hostId: hostId, event: event) {
+      Task { await NotificationsModel.shared.clearMessageNotifications(hostId: hostId, matching: read) }
     }
     // Sender removal emits removedId for each message. Keep drafts through Undo until unpairing.
     if let itemId = event.removedId {
@@ -290,7 +286,7 @@ final class AgentInboxStore {
     return failure.isConnectionLost || failure.code == "timeout"
   }
 
-  func markRead(host: HostModel, item: AgentInboxItem, unread: Bool = false) {
+  func markRead(host: HostModel, item: AgentInboxItem, unread: Bool = false, senderReadThrough: Date? = nil) {
     let snapshot = ScopedAgentInboxItem(hostId: host.id, item: item)
     guard owns(host), item.unread != unread, state.items[snapshot.id] == snapshot,
       !unread || pendingItemActions[snapshot.id] == nil
@@ -306,7 +302,7 @@ final class AgentInboxStore {
       state.finishRead(ScopedAgentInboxItem(hostId: host.id, item: changed))
       state.applyEvent(hostId: host.id, event: AgentInboxChangedEvent(item: changed))
     } else {
-      state.markRead(snapshot)
+      state.markRead(snapshot, senderReadThrough: senderReadThrough)
     }
     sendRead(host: host, item: item, unread: unread)
   }
@@ -330,12 +326,9 @@ final class AgentInboxStore {
       do {
         guard host.state.isConnected, host.welcomeGeneration == generation else { throw CancellationError() }
         let updated = try await host.client.agentInboxMarkRead(id: item.id, unread: unread)
-        guard current(), updated.id == item.id else { return }
+        guard current(), updated.id == item.id, updated.sessionId == item.sessionId else { return }
         guard host.welcomeGeneration == generation else { throw CancellationError() }
-        state.applyEvent(hostId: host.id, event: AgentInboxChangedEvent(item: updated))
-        if !unread {
-          await NotificationsModel.shared.clearMessageNotifications(hostId: host.id, sessionId: item.sessionId)
-        }
+        applyEvent(hostId: host.id, event: AgentInboxChangedEvent(item: updated))
       } catch {
         guard current() else { return }
         if let err = error as? HostRequestError, err.isUnsupportedMethod || err.code == "not_found" {
@@ -363,8 +356,9 @@ final class AgentInboxStore {
       markRead(host: host, item: thread.latest, unread: true)
       return
     }
+    let through = Date.now
     for item in thread.allItems where item.unread {
-      markRead(host: host, item: item, unread: false)
+      markRead(host: host, item: item, senderReadThrough: through)
     }
   }
 
@@ -486,7 +480,7 @@ final class AgentInboxStore {
     do {
       let updated = try await action.request(client: host.client, itemId: item.id)
       guard owns(host) else { return false }
-      guard updated.id == item.id else {
+      guard updated.id == item.id, updated.sessionId == item.sessionId else {
         _ = state.replaceItem(hostId: host.id, expected: optimistic, with: previous)
         return false
       }
@@ -497,7 +491,7 @@ final class AgentInboxStore {
         return false
       }
       if action != .reopen {
-        await NotificationsModel.shared.clearMessageNotifications(hostId: host.id, sessionId: item.sessionId)
+        await NotificationsModel.shared.clearMessageNotifications(hostId: host.id, matching: .message(updated))
       }
       return true
     } catch {
@@ -600,7 +594,7 @@ final class AgentInboxStore {
         state.settleAnswer(hostId: host.id, token: token, submitted: previous, answer: answer, result: updated)
       else { return false }
       self[draft: .message(hostId: host.id, itemId: item.id)].didSend(answer, snapshot: draft)
-      await NotificationsModel.shared.clearMessageNotifications(hostId: host.id, sessionId: item.sessionId)
+      await NotificationsModel.shared.clearMessageNotifications(hostId: host.id, matching: .message(item))
       return true
     } catch {
       guard owns(host), state.isCurrentReply(hostId: host.id, itemId: item.id, token: token),

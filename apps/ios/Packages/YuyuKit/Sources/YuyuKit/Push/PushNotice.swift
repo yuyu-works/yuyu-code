@@ -397,6 +397,11 @@ public struct PushNotice: Codable, Hashable, Sendable, CustomStringConvertible {
 
   public var keepsAnswerFeedback: Bool { typed != nil || requestGone == true }
 
+  /// A session tag can cover several Inbox messages. Their read receipts carry the precise IDs.
+  public func shouldRemove(tag: String, identifier: String, inboxItemId: String? = nil) -> Bool {
+    !keepsAnswerFeedback && self.inboxItemId == inboxItemId && (identifier == tag || self.tag == tag)
+  }
+
   /// Only muting a session (no answered request) clears its other notifications.
   public func shouldRemove(host: String, sessionId: String, answeredRequestId: String?) -> Bool {
     guard self.host == host, self.sessionId == sessionId, typed == nil else { return false }

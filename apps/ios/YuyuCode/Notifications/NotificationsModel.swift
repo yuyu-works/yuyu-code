@@ -820,24 +820,22 @@ final class NotificationsModel {
   /// Removes the notification of a tag: APNs gives it the tag as its identifier, and the extension
   /// leaves the tag in the notice too. Keep local drafts and final answer feedback.
   @discardableResult
-  func removeDelivered(tag: String) async -> Bool {
+  func removeDelivered(tag: String, inboxItemId: String? = nil) async -> Bool {
     let center = UNUserNotificationCenter.current()
     let opener = PushOpener.shared()
     let ids = await center.deliveredNotifications().map(\.request)
       .filter { request in
-        let notice = Self.notice(of: request.content, opener: opener)
-        return notice?.keepsAnswerFeedback != true && (request.identifier == tag || notice?.tag == tag)
+        guard let notice = Self.notice(of: request.content, opener: opener) else {
+          return inboxItemId == nil && request.identifier == tag
+        }
+        return notice.shouldRemove(tag: tag, identifier: request.identifier, inboxItemId: inboxItemId)
       }
       .map(\.identifier)
     center.removeDeliveredNotifications(withIdentifiers: ids)
     return !ids.isEmpty
   }
 
-  func clearMessageNotifications(hostId: String, sessionId: String) async {
-    await clearMessageNotifications(hostId: hostId, matching: .session(sessionId))
-  }
-
-  /// A batch is limited to the messages in the inbox when the read started.
+  /// Match the paired computer as well as the message or batch confirmed by the host.
   func clearMessageNotifications(hostId: String, matching read: InboxReadNotifications) async {
     guard let signingId = app?.knownHosts.hosts.first(where: { $0.id == hostId })?.signingId else { return }
     let center = UNUserNotificationCenter.current()

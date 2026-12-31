@@ -509,26 +509,6 @@ public struct InboxSenderThread: Equatable, Identifiable, Sendable {
   }
 }
 
-/// Older notifications identify only the session. A message ID, when present, must match it too.
-public enum InboxReadNotifications: Sendable {
-  case session(String)
-  case batch(through: Date, items: [String: Set<String>])
-
-  public func includes(_ notice: PushNotice, signingId: String, deliveredAt: Date) -> Bool {
-    guard notice.host == signingId, notice.typed == nil, let session = notice.sessionId else { return false }
-    switch notice.kind {
-    case .turnEnded, .error, .routineEnded: break
-    case .permission, .routinePaused, .planLimit, .subscriptionExpiry, .deviceRequest, .deviceJoined: return false
-    }
-    switch self {
-    case .session(let id): return session == id
-    case .batch(let through, let items):
-      guard deliveredAt <= through, let ids = items[session] else { return false }
-      return notice.inboxItemId.map { ids.contains($0) } ?? true
-    }
-  }
-}
-
 /// Pure multi-host state reducer for non-blocking `agentInbox` items, sender grouping, and muted senders.
 public struct AgentInboxReducerState: Equatable, Sendable {
   /// Items keyed by `"\(hostId)/\(item.id)"`.
@@ -536,6 +516,7 @@ public struct AgentInboxReducerState: Equatable, Sendable {
   private struct LocalRead: Equatable, Sendable {
     enum Phase: Equatable, Sendable { case sending, deferred, confirmed }
     let original: ScopedAgentInboxItem
+    let senderReadThrough: Date?
     let token = UUID()
     var phase: Phase = .sending
 
@@ -629,6 +610,20 @@ public struct AgentInboxReducerState: Equatable, Sendable {
   /// Legacy overload for callers without muted sender info (older host behavior).
   public mutating func applyList(hostId: String, items newItems: [AgentInboxItem]) {
     applyList(hostId: hostId, items: newItems, muted: nil)
+  }
+
+  /// Only confirmed changes retire notifications. A push can settle a sender read before its RPC returns.
+  public mutating func applyHostEvent(
+    hostId: String, event: AgentInboxChangedEvent, through: Date = .now
+  ) -> InboxReadNotifications? {
+    let batch = event.allRead == true ? notificationsForMarkAllRead(hostId: hostId, through: through) : nil
+    let pending = event.item.flatMap { localReads["\(hostId)/\($0.id)"] }
+    if applyEvent(hostId: hostId, event: event) { return batch }
+    guard let item = event.item, !item.unread else { return nil }
+    if let pending, let cutoff = pending.senderReadThrough, pending.original.item.answerTarget == item.answerTarget {
+      return .batch(through: cutoff, items: [item.sessionId: [item.id]])
+    }
+    return .message(item)
   }
 
   /// Returns true for a host-wide read from another device. A local read only covers its snapshot.
@@ -945,9 +940,9 @@ public struct AgentInboxReducerState: Equatable, Sendable {
     localReads = localReads.filter { $0.value.original.hostId != hostId }
   }
 
-  public mutating func markRead(_ snapshot: ScopedAgentInboxItem) {
+  public mutating func markRead(_ snapshot: ScopedAgentInboxItem, senderReadThrough: Date? = nil) {
     guard snapshot.item.unread, items[snapshot.id] == snapshot else { return }
-    localReads[snapshot.id] = LocalRead(original: snapshot)
+    localReads[snapshot.id] = LocalRead(original: snapshot, senderReadThrough: senderReadThrough)
     items[snapshot.id]?.item.unread = false
   }
 

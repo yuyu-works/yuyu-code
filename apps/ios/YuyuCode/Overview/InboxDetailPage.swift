@@ -137,7 +137,8 @@ struct InboxDetailPage: View {
     let generation = host?.welcomeGeneration
     let sending = app.agentInbox.isSending(hostId: thread.hostId, itemId: item.id)
     let activeOption = draft.activeOption(for: item)
-    let primary = AgentInboxApprovalSubmission.resolve(action: .primary, note: draft.reply, selectedOption: activeOption)
+    let primary = AgentInboxApprovalSubmission.resolve(
+      action: .primary, note: draft.reply, selectedOption: activeOption)
     let isSummary = item.autoArchiveSummary == true
     let replies =
       isSummary ? [item.replyText(for: item.done?.answer)].compactMap { $0 } : app.agentInbox.replies(for: thread)
