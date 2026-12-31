@@ -179,12 +179,13 @@ public final class MuxStream: Sendable {
   /// Writes `data` in chunks bounded by frame limit and per-stream `sendCredit`.
   /// Waits for `lane.credit` when `sendCredit == 0` without blocking sibling streams.
   public func write(_ data: Data) async throws {
-    try await write(data, onSent: {})
+    _ = try await write(data, ifReady: { true }, onSent: {})
   }
 
   /// Publish delivery before resuming the caller. A reply can run on another stream in the meantime.
-  func write(_ data: Data, onSent: @Sendable () -> Void) async throws {
-    guard !data.isEmpty else { return }
+  /// A false result means nothing was reserved or sent and the caller can retry the same bytes.
+  func write(_ data: Data, ifReady: @Sendable () -> Bool, onSent: @Sendable () -> Void) async throws -> Bool {
+    guard !data.isEmpty else { return true }
     try await acquireWriteTurn()
     defer { releaseWriteTurn() }
 
@@ -199,6 +200,7 @@ public final class MuxStream: Sendable {
       // Wait for transport send buffer to stay below high-water mark, waking immediately on
       // stream cancellation/closure or writer task cancellation.
       try await waitTransportDrained(on: mux)
+      if offset == 0, !ifReady() { return false }
 
       // Reserve send credit, waiting if currently exhausted.
       let reserved: Int = try await reserveSendCredit(
@@ -218,6 +220,7 @@ public final class MuxStream: Sendable {
       }
     }
     onSent()
+    return true
   }
 
   /// Sends `stream.end` (half-close local send direction).

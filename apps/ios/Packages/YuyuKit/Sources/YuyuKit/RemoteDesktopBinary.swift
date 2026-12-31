@@ -416,6 +416,7 @@ public struct RemoteDesktopControlDecoder: Sendable {
 /// Control messages sent from viewer to host over the binary Data Lane `rd/control` stream.
 public enum RemoteDesktopViewerToHostControl: Hashable, Sendable {
   case input(RemoteDesktopInputEvent)
+  case inputReleaseAll
   case videoAck(seq: Int, recvAtUs: Int64? = nil, bytes: Int? = nil, decodeMs: Double? = nil)
   case videoPause(paused: Bool)
   case videoRequestKeyframe
@@ -433,6 +434,8 @@ public enum RemoteDesktopViewerToHostControl: Hashable, Sendable {
     switch self {
     case .input(let event):
       return ["type": "input", "event": event.json]
+    case .inputReleaseAll:
+      return ["type": "input.releaseAll"]
     case .videoAck(let seq, let recvAtUs, let bytes, let decodeMs):
       var obj: JSONObject = ["type": "video.ack", "seq": .int(seq)]
       if let recvAtUs, recvAtUs >= 0 { obj["recvAtUs"] = .int(Int(recvAtUs)) }
@@ -776,6 +779,7 @@ public final class RemoteDesktopBinarySession: Sendable {
   private struct Outbound: Sendable {
     let message: RemoteDesktopViewerToHostControl
     var sent: (@Sendable (Bool) -> Void)?
+    var focus: Int?
   }
 
   /// The computer's viewer for this session, on one of the ways there.
@@ -793,6 +797,7 @@ public final class RemoteDesktopBinarySession: Sendable {
     var controls = false
     var locked = false
     var focus = 0
+    var sentFocus = 0
     /// What goes to the computer, in order.
     var outbound: AsyncStream<Outbound>.Continuation?
     var isLive = false
@@ -992,15 +997,12 @@ public final class RemoteDesktopBinarySession: Sendable {
   public func send(_ message: RemoteDesktopViewerToHostControl) {
     state.withLock { state in
       guard !state.closed else { return }
-      if case .input(let input) = message {
-        switch input {
-        case .text: state.viewer?.focus &+= 1
-        case .key(_, let edge, _) where edge != .up: state.viewer?.focus &+= 1
-        case .mouseButton(_, let edge, _, _, _, _) where edge != .up: state.viewer?.focus &+= 1
-        default: break
-        }
+      var item = Outbound(message: message)
+      if message.changesClipboardFocus, state.viewer?.outbound != nil {
+        state.viewer?.focus &+= 1
+        item.focus = state.viewer?.focus
       }
-      state.viewer?.outbound?.yield(Outbound(message: message))
+      state.viewer?.outbound?.yield(item)
       guard state.viewer?.isLive != true else { return }
       if case .sessionSetMode(let mode) = message {
         state.mode = mode
@@ -1049,6 +1051,11 @@ public final class RemoteDesktopBinarySession: Sendable {
   }
 
   var clipboardFocus: Int { state.withLock { $0.viewer?.focus ?? 0 } }
+
+  /// A click or release of all input must reach the host before a blocked image can trigger a paste.
+  var clipboardInputSent: Bool {
+    state.withLock { $0.viewer?.sentFocus == $0.viewer?.focus }
+  }
 
   /// The marker must actually leave on the ordered control stream before the binary offer.
   func targetClipboard(_ id: Int, on stream: MuxStream, sent: @escaping @Sendable (Bool) -> Void) {
@@ -1436,6 +1443,9 @@ public final class RemoteDesktopBinarySession: Sendable {
       guard let encoded = try? RemoteDesktopBinaryCodec.encodeControlMessage(message.json) else { continue }
       do {
         try await stream.write(encoded)
+        if let focus = item.focus {
+          state.withLock { if $0.viewer?.control === stream { $0.viewer?.sentFocus = focus } }
+        }
         item.sent?(true)
       } catch {
         item.sent?(false)
@@ -1581,12 +1591,21 @@ extension RemoteDesktopBinaryInbound {
 }
 
 extension RemoteDesktopViewerToHostControl {
+  fileprivate var changesClipboardFocus: Bool {
+    switch self {
+    case .inputReleaseAll, .input(.text): true
+    case .input(.key(_, let edge, _)): edge != .up
+    case .input(.mouseButton(_, let edge, _, _, _, _)): edge != .up
+    default: false
+    }
+  }
+
   /// Whether it holds for whichever viewer shows the desktop, and not just for the picture of one.
   var isSetting: Bool {
     switch self {
     case .videoPause, .sessionSetQuality, .sessionSelectDisplay, .sessionSetMode, .sessionSetLocalCursor: true
     case .input, .videoAck, .videoRequestKeyframe, .sessionTakeOver, .sessionSetPrivacy, .sessionPing, .clipboard,
-      .clipboardTarget:
+      .clipboardTarget, .inputReleaseAll:
       false
     }
   }

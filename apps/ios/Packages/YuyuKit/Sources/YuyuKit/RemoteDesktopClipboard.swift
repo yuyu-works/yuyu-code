@@ -273,7 +273,13 @@ extension RemoteDesktopClipboardShare {
     images = false
   }
 
-  /// Losing local control, including when leaving the foreground, invalidates reads as well.
+  /// A call or Control Center releases input but lets the computer finish storing the image.
+  public func lostFocus() {
+    guard images, enabled, transfer?.change != nil || !pastes.isEmpty else { return }
+    session?.send(.inputReleaseAll)
+  }
+
+  /// Losing local control, including when entering the background, invalidates reads as well.
   public func setActive(_ value: Bool) {
     active = value
     if !active { cancel() }
@@ -537,7 +543,7 @@ extension RemoteDesktopClipboardShare {
   }
 
   private func transmit(_ item: Transfer) {
-    guard let stream else { return }
+    guard let stream, let session else { return }
     // Only hand the mux a frame that fits the available credit. Otherwise cancellation
     // could leave the last frame waiting for credit and finish the paste after cancellation.
     work = Task { [weak self] in
@@ -550,9 +556,12 @@ extension RemoteDesktopClipboardShare {
         let last = end == item.total
         let frame = RDClipFrame(.content, item.id, value: item.offset, data: item.bytes.subdata(in: item.offset..<end))
         do {
-          try await stream.write(frame.encoded) {
+          let sent = try await stream.write(
+            frame.encoded, ifReady: { session.canShareImage(on: stream) && (!last || session.clipboardInputSent) }
+          ) {
             if last { item.sentLast.withLock { $0 = true } }
           }
+          if !sent { continue }
         } catch {
           // Cancelling a blocked writer leaves the stream available for CANCEL and the next image.
           if !Task.isCancelled, self.stream === stream { self.disconnect() }

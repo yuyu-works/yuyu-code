@@ -94,6 +94,7 @@ private let png = Data(
   var receiptOnLastByte = false
   var withheld = 0
   var messages: [JSONValue] = []
+  var wire: [UInt32] = []
   var frames: [RDClipFrame] = []
   var notices: [RemoteDesktopViewerClipboard.Notice?] = []
   var pictures = 0
@@ -137,7 +138,9 @@ private let png = Data(
         guard let opened = try? incoming.open(frame) else { continue }
         switch opened {
         case .json(let json): mux.handleJson(json)
-        case .bytes(let id, let data): mux.handleBytes(stream: id, data: data)
+        case .bytes(let id, let data):
+          self?.wire.append(id)
+          mux.handleBytes(stream: id, data: data)
         }
       }
     }
@@ -813,6 +816,62 @@ private let png = Data(
     try await eventually { host.offers.count == 1 }
     #expect(host.offers[0].paste && host.board.imageReads == 1)
     #expect(!host.messages.contains { $0["type"] == "clipboard" })
+  }
+
+  @Test(arguments: ["read", "encode", "release"])
+  func temporaryFocusLossOnlyStoresThePendingPhoto(_ phase: String) async throws {
+    let board = Board()
+    let codec = StalledCodec(.encode)
+    let phone = RemoteDesktopViewerClipboard(board: board) { try await codec.prepare($0) }
+    let host = try ClipDesktop(board: board, using: phone)
+    defer { codec.release(); host.close() }
+    try await host.open()
+    board.holdRead = true
+    host.pasteFromPanel()
+    try await eventually { board.imageReads == 1 }
+    if phase == "read" { phone.lostFocus() }
+    board.holdRead = false
+    try await eventually { codec.stalled != nil }
+    if phase == "encode" { phone.lostFocus() }
+    host.session.send(.input(.mouseMove(x: 0.25, y: 0.4)))
+    host.session.send(.input(.key(code: "KeyV", action: .up)))
+    host.session.send(.input(.mouseButton(button: .left, action: .up)))
+    codec.release()
+    try await eventually { host.offers.count == 1 }
+    let offer = host.offers[0]
+    #expect(offer.paste == (phase == "release"))
+    try await host.send(.init(.want, offer.id))
+    try await eventually { host.frames.last?.kind == .content }
+    try await host.say(["type": "clipboard.image", "status": "stored", "id": .int(offer.id)])
+    #expect(host.notices.contains(.stored))
+    #expect(host.offers.count == 1 && host.keyEvents.count == 1)
+  }
+
+  @Test(arguments: [true, false])
+  func focusChangesReachTheHostBeforeABlockedTail(blur: Bool) async throws {
+    let host = try ClipDesktop()
+    defer { host.device.resume(); host.close() }
+    try await host.open()
+    host.pasteFromPanel()
+    try await eventually { host.offers.count == 1 }
+    let offer = host.offers[0]
+    #expect(offer.paste)
+    let control = try #require(host.control)
+    let clip = try #require(host.clip)
+    host.device.pause()
+    try await host.send(.init(.want, offer.id))
+    try await eventually { host.device.waitingForDrain }
+    host.wire.removeAll()
+    let click = RemoteDesktopInputEvent.mouseButton(button: .left, action: .click)
+    if blur { host.phone.lostFocus() } else { host.session.send(.input(click)) }
+    host.device.resume()
+    try await eventually { host.frames.last?.kind == .content }
+    #expect(host.wire == [control.id, clip.id])
+    let expected: JSONValue = blur ? ["type": "input.releaseAll"] : RemoteDesktopViewerToHostControl.input(click).json
+    try await eventually { host.messages.contains(expected) }
+    try await host.say(["type": "clipboard.image", "status": "stored", "id": .int(offer.id)])
+    #expect(host.notices.contains(.stored) && host.offers.count == 1)
+    #expect(host.keyEvents.isEmpty && host.cancels.isEmpty)
   }
 
   @Test func recognizesImageReceipts() throws {

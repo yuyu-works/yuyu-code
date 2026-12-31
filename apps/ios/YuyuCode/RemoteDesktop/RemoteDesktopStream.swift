@@ -529,6 +529,7 @@ final class RemoteDesktopStream {
   /// Pauses video and releases P2P / Data Lane sockets when the app goes to the background, then
   /// reconnects automatically with a fresh keyframe upon returning from it.
   func setSceneActive(_ active: Bool, foreground: Bool) {
+    if active && self.foreground && !foreground { clipboard.lostFocus() }
     self.foreground = foreground
     sound?.setActive(foreground)
     guard sceneActive != active else { return }
