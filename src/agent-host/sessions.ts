@@ -17224,6 +17224,11 @@ export class SessionManager {
       await this.startNew(live)
     } catch (error) {
       const wasSaved = live.saved
+      if (wasSaved && params.signal?.aborted && params.keepSavedOnAbort?.()) {
+        live.first = null
+        this.checkpoint(live)
+        throw error
+      }
       if (this.live.get(live.id) === live) {
         this.dropLive(live)
         this.forget(live.id)

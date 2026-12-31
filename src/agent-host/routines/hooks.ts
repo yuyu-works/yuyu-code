@@ -89,6 +89,8 @@ export interface RoutineSessionStart {
   registerProject?: boolean
   /** The Bot the run works for, so it gets the Bot's memory and grants. */
   bot?: BotSessionRef
+  /** A remote deletion may take ownership after creation has started. */
+  keepSavedOnAbort?(): boolean
   /** Aborted if the routine run is cancelled, timed out, or deleted before its first prompt runs. */
   signal?: AbortSignal
 }

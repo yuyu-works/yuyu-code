@@ -941,7 +941,7 @@ it.each(['root', 'parent', 'failed'])(
   },
 )
 
-it.each(['opened', 'unopened', 'retry'])(
+it.each(['opened', 'unopened', 'retry', 'quit', 'cancel'])(
   'finishes a published start inside sync cleanup (%s)',
   async (action) => {
     const options = { userDataPath: await tempFolder('yuyu-starting-') }
@@ -950,6 +950,7 @@ it.each(['opened', 'unopened', 'retry'])(
     const { sessions } = host.host
     const routineId = await createRoutine(window)
     const internals = sessions as unknown as {
+      startFirst(): void
       applyStartOptions(live: { id: string }, ...args: unknown[]): Promise<unknown>
     }
     const startOptions = internals.applyStartOptions.bind(sessions)
@@ -960,24 +961,48 @@ it.each(['opened', 'unopened', 'retry'])(
       await finish.promise
       return startOptions(live, ...args)
     })
-    await window.request('routines.runNow', { routineId })
+    const first = vi.spyOn(internals, 'startFirst')
+    const { id: runId } = await window.request('routines.runNow', { routineId })
     const sessionId = await published.promise
     const stopped = vi.spyOn(sessions, 'stopRun')
     const keep = vi.spyOn(sessions, 'keepRun')
     if (action === 'retry') keep.mockRejectedValueOnce(new Error('Cannot keep'))
     const deleting = tryDelete(started, routineId)
-    const opening =
-      action === 'opened'
-        ? host.connect({ id: 'phone', name: 'Phone' }).request('sessions.open', { sessionId })
-        : null
+    const phone = host.connect({ id: 'phone', name: 'Phone' })
+    const interrupted = action === 'quit' || action === 'cancel'
+    let quitting: Promise<void> | undefined
     try {
       await vi.waitFor(() => expect(stopped).toHaveBeenCalledWith(sessionId), PATIENT)
       await stopped.mock.results[0]!.value
       expect(keep).not.toHaveBeenCalled()
+      if (action === 'opened' || interrupted) {
+        expect((await phone.request('sessions.open', { sessionId })).session.id).toBe(sessionId)
+      }
+      if (action === 'quit') quitting = host.stop()
+      if (action === 'cancel') await window.request('routines.cancelRun', { runId })
     } finally {
       finish.resolve()
     }
-    if (opening) expect((await opening).session.id).toBe(sessionId)
+    if (interrupted) {
+      expect(await deleting).not.toBe('deleted')
+      await (quitting ?? host.stop())
+      expect(first).not.toHaveBeenCalled()
+      expect(keep).not.toHaveBeenCalled()
+      const restarted = await start(options)
+      expect(restarted.host.host.sessions.has(sessionId)).toBe(true)
+      const reopened = await restarted.window.open(sessionId)
+      expect(reopened.session.origin).toBe('routine')
+      expect(reopened.session.queue).toEqual([])
+      expect(reopened.entries.some(({ kind }) => kind === 'user')).toBe(true)
+      const page = await restarted.window.request('routines.runs', { routineId })
+      expect(page.runs).toMatchObject([{ sessionId, status: 'interrupted' }])
+      const retried = vi.spyOn(restarted.host.host.sessions, 'keepRun')
+      await deleteElsewhere(restarted, routineId)
+      expect(retried).toHaveBeenCalledTimes(1)
+      expect((await restarted.window.open(sessionId)).session.origin).toBe('user')
+      expect(restarted.window.entries(sessionId).some(({ kind }) => kind === 'agent')).toBe(false)
+      return
+    }
     if (action === 'retry') {
       expect(await deleting).toBe('Cannot keep')
       expect((await window.request('routines.list', undefined)).routines).toHaveLength(1)

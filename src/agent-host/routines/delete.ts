@@ -3,7 +3,9 @@
 import { revisedAt, RUNS_PAGE, type Routine, type RoutineRun } from '@shared/routines'
 import { withoutWait } from '@shared/routine-wait'
 import { mapLimit } from '../map-limit'
+import { raceAbort } from '../race-abort'
 import type { RoutineSessions } from './hooks'
+import type { LiveRun } from './live-run'
 
 /** Bounded concurrency for cleaning up historical run sessions during routine deletion. */
 export const DELETE_SESSION_CONCURRENCY = 4
@@ -45,6 +47,23 @@ export function haltPendingRunsForDelete<T extends DeletableLiveRun>(
       actions.stopClock(live)
     }
   }
+}
+
+/** Stop the first prompt and wait for the published start that this deletion owns. */
+export async function stopForSync(
+  live: LiveRun,
+  sessions: RoutineSessions,
+  onStopError: (error: unknown) => void,
+): Promise<void> {
+  const { sessionId } = live.run
+  if (!sessionId) return live.abort?.abort()
+  const creating = live.creating
+  await sessions.stop?.(sessionId)?.catch(onStopError)
+  if (creating)
+    await raceAbort(
+      creating.catch(() => {}),
+      live.abort?.signal,
+    )
 }
 
 /** Aborts and clears all live/queued run entries and session mappings belonging to `routineId`. */
