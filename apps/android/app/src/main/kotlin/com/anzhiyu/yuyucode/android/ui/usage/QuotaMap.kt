@@ -148,9 +148,13 @@ internal fun QuotaMap(rows: List<AccountRow>, filter: String, open: (AccountRow)
                         val x = if (fit == null) i * w else i % fit.columns * pitch
                         val y = band.y.dp.toPx() + if (fit == null) 0f else i / fit.columns * pitch
                         val alpha = if (selected.value == "all" || selected.value == a.kind) 1f else .15f
-                        if (a.kind == "need" && fit != null)
-                            drawRoundRect(color, Offset(x, y), Size(w, h), radius, alpha, Stroke(1.dp.toPx()))
-                        else drawRoundRect(color, Offset(x, y), Size(w, h), radius, alpha)
+                        if (a.kind == "need" && fit != null) {
+                            drawRoundRect(color, Offset(x, y), Size(w, h),
+                                cornerRadius = radius, alpha = alpha, style = Stroke(1.dp.toPx()))
+                        } else {
+                            drawRoundRect(color, Offset(x, y), Size(w, h),
+                                cornerRadius = radius, alpha = alpha)
+                        }
                     }
                 }
             }
