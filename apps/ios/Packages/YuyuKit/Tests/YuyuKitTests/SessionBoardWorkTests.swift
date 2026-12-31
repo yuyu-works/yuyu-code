@@ -72,6 +72,31 @@ import Testing
     #expect(next.since == 42)
   }
 
+  @Test func partialDeltaSurvivesResumeUntilFullListArrives() throws {
+    var cache = HostCache()
+    let initial = cache.beginSessionsSync(supportsDelta: true)
+    let rows = [try child("a")]
+    let full = SessionListDelta(revision: 7, full: true, changed: rows, removed: [])
+    cache.finishSessionsSync(initial, sync: SessionListSync(delta: full, sessions: rows, runState: true))
+    let incremental = cache.beginSessionsSync(supportsDelta: true)
+    #expect(incremental.since == 7)
+    let partial = try HostClient.decodeSessionListSync([
+      "revision": 8, "full": false, "changed": [["id": "a"]], "removed": [],
+    ])
+    #expect(partial.failure != nil)
+    cache.finishSessionsSync(incremental, sync: partial)
+    cache.markSessionsNeedSync()
+    #expect(cache.summaries["a"] != nil)
+    #expect(!cache.boardListReady)
+    let retry = cache.beginSessionsSync(supportsDelta: true)
+    #expect(retry.since == 0)
+    cache.cancelSessionsSync(retry)
+    #expect(!cache.boardListReady)
+    let current = cache.beginSessionsSync(supportsDelta: true)
+    cache.finishSessionsSync(current, sync: SessionListSync(delta: full, sessions: rows, runState: true))
+    #expect(cache.boardListReady)
+  }
+
   @Test func globalResyncWaitsForCurrentListEvenWhenSnapshotArrivesFirst() throws {
     var cache = HostCache()
     let list = SessionListSync(delta: nil, sessions: [try child("p", parent: "root"), try child("a")], runState: true)
