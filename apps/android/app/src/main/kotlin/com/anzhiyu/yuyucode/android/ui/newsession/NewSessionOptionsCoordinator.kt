@@ -13,6 +13,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
@@ -794,8 +795,11 @@ internal class NewSessionPreparedSessionController(
         role: String?,
         hints: RoleSuggests?,
     ): NewSessionStartOptions {
-        if (role != null && _state.value.optionPicks.keys.any { it != draftEffortId }) prepareJob?.join()
-        awaitSettled()
+        val preparing = prepareJob
+        val timedOut = role != null && preparing != null && _state.value.optionPicks.keys.any { it != draftEffortId } &&
+            withTimeoutOrNull(20_000L) { preparing.join() } == null
+        // A recovery prepare is also queued here. Do not join it a second time after timeout.
+        awaitSettled(except = if (timedOut) preparing else null)
         val prepared = _state.value
         val sessionId = prepared.matchedPreparedId(key)
         val id = prepared.draftEffortId
@@ -826,9 +830,9 @@ internal class NewSessionPreparedSessionController(
     }
 
     /** Waits until all queued `sessions.setConfigOption` and recovery calls settle. */
-    suspend fun awaitSettled() {
+    suspend fun awaitSettled(except: Job? = null) {
         while (true) {
-            val snapshot = synchronized(inFlightOptionJobs) { inFlightOptionJobs.toList() }
+            val snapshot = synchronized(inFlightOptionJobs) { inFlightOptionJobs.filterNot { it === except } }
             if (snapshot.isEmpty()) return
             snapshot.joinAll()
         }

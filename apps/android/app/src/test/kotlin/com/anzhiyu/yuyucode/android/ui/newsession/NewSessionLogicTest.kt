@@ -10,6 +10,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.job
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -1247,6 +1248,56 @@ class NewSessionLogicTest {
             assertEquals(if (manual) write.value else null, options.str(optionId))
         } finally {
             controller.dispose()
+            scope.cancel()
+            rig.stop()
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun roleSendStopsWaitingAfterTwentySecondsAndChecksTheMode() = runTest {
+        val codex = agent("codex", "Work")
+        val rig = submitHostRig(listOf(codex))
+        val host = rig.host
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val controller = NewSessionPreparedSessionController(scope)
+        val release = CompletableDeferred<Unit>()
+        try {
+            rig.loadInitial()
+            val form = newForm(host.id, codex, "Keep this")
+            form.activeRole = com.anzhiyu.yuyucode.kit.model.YuyuRole(
+                "review", "Review", origin = com.anzhiyu.yuyucode.kit.model.CommandOrigin.User,
+            )
+            controller.syncTarget(
+                host, codex.id, form.effectiveProjectPath, true, host.state.value.connectionEpoch,
+                codex.sessionLoginId(), form.accountChoice,
+            )
+            val read = ConfigValue.Text("read-only")
+            assertTrue(form.selectMode(host.state.value, codex, "autonomy_level", read))
+            controller.pickOption(host, codex.id, "autonomy_level", read)
+            controller.awaitSettled()
+            // A recovery prepare is also in the queue of in-flight option jobs.
+            rig.channel.handle("sessions.prepare") { release.await(); JsonNull }
+            host.invalidatePrepared(requireNotNull(controller.state.value.preparedSessionId))
+            assertTrue(controller.state.value.preparing)
+            submitNewSession(
+                scope = this, host = host, selectedAgent = codex, isOnline = true, form = form,
+                inWorktree = false, selectedWorkflow = null, customFullBranch = null, branchError = null,
+                preparedController = controller,
+                attachmentsController = NewSessionAttachmentsController(scope, SubmitTestAttachmentStorage()),
+                onSent = {}, onNavigate = {},
+            )
+            testScheduler.advanceTimeBy(19_999)
+            assertTrue(form.submitting)
+            testScheduler.advanceTimeBy(1)
+            testScheduler.runCurrent()
+            assertFalse(form.submitting)
+            assertTrue(rig.createCalls.isEmpty())
+            assertEquals("Keep this", form.draftFieldValue.text)
+            assertEquals("The permission mode you chose is unavailable. Choose again.", form.errorText)
+        } finally {
+            controller.dispose()
+            release.complete(Unit)
             scope.cancel()
             rig.stop()
         }
