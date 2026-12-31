@@ -268,6 +268,7 @@ export interface TeamEnrollmentRequestView {
   isAllDevicesLostReset: boolean
   revealed: boolean
   approverChallengeSent: boolean
+  checkExpiresAt?: string
   /** The 10 minutes of the check this device started are over; only a new request can be checked. */
   checkTimedOut: boolean
   expiresAt: string

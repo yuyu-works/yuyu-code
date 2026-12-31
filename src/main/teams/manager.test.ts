@@ -4922,6 +4922,98 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     expect((await submit(right)).ok).toBe(true)
   })
 
+  it('starts an approval without rereading the team library', { timeout: 120_000 }, async () => {
+    const waits: number[] = []
+    let remaining = 120
+    const owner = makeManager(ownerDir, ownerId, {
+      wait: async (ms) => {
+        waits.push(ms)
+        remaining = 120
+        clock += ms
+      },
+    })
+    const { teamId } = await bootstrapTeam(owner)
+    const team = server.teams.get(teamId)!
+    for (let i = 1; i < 20; i++) {
+      const accountId = generateUuidV4()
+      team.members.set(accountId, { accountId, role: 'member', status: 'active' })
+    }
+    for (let i = 0; i < 20; i++) {
+      const made = await owner.createProject({
+        teamId,
+        name: 'Project ' + i,
+        enableProjectRecovery: false,
+      })
+      if (!made.ok) throw new Error(made.code)
+    }
+    // Seed the library without refreshing the entire team after every publication.
+    const snapshot = owner.snapshot().byTeamId[teamId]!
+    const skip = vi.spyOn(owner, 'syncTeam').mockResolvedValue({ ok: true, data: snapshot })
+    try {
+      for (const projectId of team.projects.keys()) {
+        for (let i = 0; i < 10; i++) {
+          const published = await owner.publishResourceVersion({
+            teamId,
+            projectId,
+            scope: 'project',
+            kind: 'prompt',
+            name: 'Check ' + i,
+            body: 'Verify the release.',
+          })
+          if (!published.ok) throw new Error(published.code)
+        }
+      }
+    } finally {
+      skip.mockRestore()
+    }
+    await owner.syncTeam(server.instanceId, teamId)
+    expect(owner.snapshot().byTeamId[teamId]!.resources).toHaveLength(200)
+    expect(owner.snapshot().byTeamId[teamId]!.members).toHaveLength(20)
+    const second = await askingComputer(teamId)
+    const { requestId } = pendingOf(second, teamId)!
+    const newWindow = () => {
+      sent.length = 0
+      waits.length = 0
+      remaining = 120
+      between = async (_path, forward) => {
+        if (remaining-- > 0) return forward()
+        return Response.json({ error: 'rate_limited', retryAfter: 60 }, { status: 429 })
+      }
+    }
+    newWindow()
+    expect((await owner.syncTeam(server.instanceId, teamId)).ok).toBe(true)
+    expect(waits.every((ms) => ms === 60_000)).toBe(true)
+    newWindow()
+    const start = await owner.startSasChallenge(teamId, requestId)
+    if (!start.ok) throw new Error(start.code)
+    expect(sent).toEqual([
+      'GET /api/v1/teams/' + teamId + '/devices/requests/' + requestId,
+      'POST /api/v1/teams/' + teamId + '/devices/requests/' + requestId + '/sas',
+    ])
+    expect(waits).toEqual([])
+    const card = () => owner.snapshot().byTeamId[teamId]!.enrollmentRequests[0]!
+    expect(card()).toMatchObject({
+      approverChallengeSent: true,
+      checkExpiresAt: start.data.expiresAt,
+    })
+    between = null
+    await second.syncTeam(server.instanceId, teamId)
+    const check = pendingOf(second, teamId)!.challenges[0]!
+    const shown = await second.lockAndRevealSas(teamId, check.approverDeviceId)
+    if (!shown.ok) throw new Error(shown.code)
+    const confirmedSafetyCodeGroups = shown.data.safetyCode.split(' ')
+    newWindow()
+    const result = await owner.approveDeviceRequest({
+      teamId,
+      requestId,
+      method: 'own-sas',
+      confirmedSafetyCodeGroups,
+    })
+    expect(result.ok).toBe(true)
+    expect(sent.findIndex((path) => path.endsWith('/approve'))).toBe(2)
+    expect(card()).toBeUndefined()
+  })
+
   it('4 does not call a timed out check a mismatch', async () => {
     const owner = makeManager(ownerDir, ownerId)
     const member = makeManager(memberDir, memberId)

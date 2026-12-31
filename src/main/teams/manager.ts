@@ -140,6 +140,7 @@ import { heldTeamEpochs, ownDeviceBatch } from './own-device-backfill'
 import { noteRotations, removalChecklist } from './removal-checklist'
 import {
   approvalError,
+  challengeStarted,
   lockedChallenge,
   mismatchedGroups,
   inviteOf,
@@ -3458,6 +3459,7 @@ export class TeamManager {
   ): Promise<
     Pick<TeamEnrollmentRequestView, 'approverChallengeSent' | 'checkTimedOut' | 'revealed'> & {
       observed?: WireDeviceRequestDetail
+      checkExpiresAt?: string
     }
   > {
     const { ctx, http, teamId, localState } = pass
@@ -3499,6 +3501,7 @@ export class TeamManager {
       }
     }
     return {
+      checkExpiresAt: mine?.expiresAt,
       observed: mine && !checkTimedOut && revealedNonce ? res.data : undefined,
       approverChallengeSent: Boolean(mine) || checkTimedOut,
       checkTimedOut,
@@ -4860,7 +4863,13 @@ export class TeamManager {
         ? { ok: false, code: 'sas_expired' }
         : mapHttpError(res)
     }
-    await this.syncTeam(ctx.instanceId, teamId)
+    const detail = this.details.get(teamId)
+    const updated =
+      detail &&
+      sameMembership(detail.summary, ctx) &&
+      challengeStarted(detail, read.wire, res.data.expiresAt)
+    if (updated) this.show(updated)
+    else await this.syncTeam(ctx.instanceId, teamId)
     return { ok: true, data: { expiresAt: res.data.expiresAt } }
   }
 

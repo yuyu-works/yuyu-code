@@ -10,6 +10,7 @@ import { deviceID } from '@shared/team-crypto/suite'
 import {
   bytesToUuid,
   fromBase64,
+  type TeamDetailSnapshot,
   type TeamMemberRecord,
   type TeamSasChallengeView,
   type TeamProjectSummary,
@@ -180,5 +181,26 @@ export function lockedChallenge(pe: StoredPendingEnrollment): TeamSasChallengeVi
     }),
     nonceBase64: lockedApproverNonceB64,
     expiresAt: lockedCheck.expiresAt,
+  }
+}
+
+/** Posting a challenge changes just the request the user is already looking at. */
+export function challengeStarted(
+  detail: TeamDetailSnapshot,
+  wire: WireDeviceRequest,
+  expiresAt: string,
+) {
+  const request = detail.enrollmentRequests.find((r) => r.requestId === wire.requestId)
+  if (
+    !request ||
+    request.deviceId !== wire.deviceId ||
+    request.accountId !== wire.accountId ||
+    request.approverChallengeSent
+  )
+    return null
+  const started = { ...request, approverChallengeSent: true, checkExpiresAt: expiresAt }
+  return {
+    ...detail,
+    enrollmentRequests: detail.enrollmentRequests.map((r) => (r === request ? started : r)),
   }
 }
