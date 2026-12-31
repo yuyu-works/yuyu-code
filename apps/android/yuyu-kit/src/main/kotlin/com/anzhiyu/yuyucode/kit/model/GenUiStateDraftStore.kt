@@ -138,6 +138,10 @@ class GenUiStateDraftStore(
     private val maxTrackedCards: Int = GENUI_MAX_TRACKED_CARDS,
     private val delayMs: suspend (Long) -> Unit = { delay(it) },
 ) {
+    internal class ReconnectRead(val draft: GenUiState, val load: suspend (GenUiCardKey) -> GenUiEntry?) {
+        var failed = false
+    }
+
     internal class CardRecord(
         val key: GenUiCardKey,
         var draftState: GenUiState,
@@ -164,6 +168,7 @@ class GenUiStateDraftStore(
         var inFlightJob: Job? = null
         var inFlight: Boolean = false
         var owedSave: Boolean = false
+        var reconnectRead: ReconnectRead? = null
 
         var terminalActionInFlight: Boolean = false
         var interruptedUnsavedByTerminal: Boolean = false
@@ -225,18 +230,38 @@ class GenUiStateDraftStore(
     }
 
     /** Sends the latest draft once for every card on [hostId] that owes a save after reconnect. */
-    fun flushOwedForHost(hostId: String) {
+    fun flushOwedForHost(hostId: String, readEntry: (suspend (GenUiCardKey) -> GenUiEntry?)? = null) {
         if (!isHostOnline(hostId)) return
-        val toDrain = mutableListOf<CardRecord>()
+        val toDrain = mutableListOf<Pair<CardRecord, ReconnectRead?>>()
         synchronized(lock) {
             for (record in cards.values) {
-                if (record.key.hostId != hostId) continue
-                if (prepareOwedDrainLocked(record)) {
-                    toDrain.add(record)
-                }
+                if (record.key.hostId != hostId || !record.owedSave) continue
+                val read = readEntry?.let { ReconnectRead(record.draftState, it) }
+                if (prepareOwedDrainLocked(record, read)) toDrain.add(record to read)
             }
         }
-        toDrain.forEach { launchDrainIfReady(it) }
+        for ((record, read) in toDrain) launchOwedSave(record, read)
+    }
+
+    private fun launchOwedSave(record: CardRecord, read: ReconnectRead?) {
+        if (read == null) return launchDrainIfReady(record)
+        scope.launch {
+            if (synchronized(lock) { cards[record.key] !== record || record.reconnectRead !== read }) return@launch
+            // A full-state write without a baseline could undo edits made while offline.
+            val entry = try {
+                read.load(record.key)
+            } catch (e: CancellationException) {
+                synchronized(lock) { read.failed = true }
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            if (entry == null || entry.id != record.key.entryId || !isHostOnline(record.key.hostId)) {
+                synchronized(lock) { read.failed = true }
+                return@launch
+            }
+            syncRemote(record, entry.state, entry.status, read)
+        }
     }
 
     /** Discards all in-memory drafts belonging to a deleted session. */
@@ -422,7 +447,7 @@ class GenUiStateDraftStore(
                 record.pendingSave = null
                 record.pendingReadyToSend = false
                 record.dirtyKeys.clear()
-            } else if (isHostOnline(record.key.hostId)) {
+            } else if (record.reconnectRead == null && isHostOnline(record.key.hostId)) {
                 record.pendingSave = cleanNext
                 record.pendingGeneration = record.localGeneration
                 record.pendingReadyToSend = false
@@ -434,6 +459,7 @@ class GenUiStateDraftStore(
                 record.pendingSave = null
                 record.pendingReadyToSend = false
                 record.owedSave = true
+                needArmDebounce = record.reconnectRead?.failed == true && isHostOnline(record.key.hostId)
             }
 
             if (draftChanged) {
@@ -457,15 +483,25 @@ class GenUiStateDraftStore(
         record: CardRecord,
         remoteState: GenUiState,
         status: GenUiStatus,
+        read: ReconnectRead? = null,
     ): GenUiState? {
         val cleanRemote = sanitizeGenUiState(remoteState)
         val remoteJson = canonicalGenUiStateJson(cleanRemote)
         var needArmDebounce = false
+        var resumeSave = false
         var notifySnapshot: GenUiDraftSnapshot? = null
         var listeners: List<(GenUiDraftSnapshot) -> Unit> = emptyList()
 
         val result = synchronized(lock) {
             if (cards[record.key] !== record) return@synchronized null
+            if (read != null && record.reconnectRead !== read) return@synchronized null
+            // A newer live patch also supplies the missing baseline and retires an older read.
+            if (record.reconnectRead != null &&
+                (read != null || remoteJson != record.lastRemoteJson || status != record.status)
+            ) {
+                record.reconnectRead = null
+                resumeSave = true
+            }
             touchRecordLocked(record)
 
             if (status.isSettled) {
@@ -525,7 +561,8 @@ class GenUiStateDraftStore(
                 record.pendingSave != null ||
                     record.inFlight ||
                     record.owedSave ||
-                    (record.dirtyKeys.isNotEmpty() && record.unackedSaves.isNotEmpty())
+                    (record.dirtyKeys.isNotEmpty() &&
+                        (record.terminalActionInFlight || record.unackedSaves.isNotEmpty()))
 
             if (!hasUnsyncedLocal) {
                 record.dirtyKeys.clear()
@@ -550,7 +587,9 @@ class GenUiStateDraftStore(
                 val sameAsOwnSave = record.unackedSaves.any { saved ->
                     canonicalValueJson(saved.state[key]) == remoteValJson
                 }
-                if (sameAsPrevRemote || sameAsOwnSave) {
+                val editedDuringRead = read != null &&
+                    canonicalValueJson(read.draft[key]) != canonicalValueJson(record.draftState[key])
+                if (sameAsPrevRemote || sameAsOwnSave || editedDuringRead) {
                     val localVal = record.draftState[key]
                     if (localVal != null) {
                         merged[key] = localVal
@@ -584,7 +623,8 @@ class GenUiStateDraftStore(
             } else if (record.pendingSave != null) {
                 record.pendingSave = merged
             } else if (preservedLocalKey) {
-                if (record.owedSave || !isHostOnline(record.key.hostId)) {
+                // Submit paused the debounce. Only a failed submit should save the merged draft.
+                if (record.terminalActionInFlight || record.owedSave || !isHostOnline(record.key.hostId)) {
                     record.owedSave = true
                 } else {
                     record.localGeneration++
@@ -618,6 +658,7 @@ class GenUiStateDraftStore(
         if (snap != null && listeners.isNotEmpty()) {
             listeners.forEach { it(snap) }
         }
+        if (resumeSave) flushIfOwed(record)
         return result
     }
 
@@ -651,13 +692,13 @@ class GenUiStateDraftStore(
 
     internal fun flushIfOwed(record: CardRecord) {
         if (!isHostOnline(record.key.hostId)) return
-        val shouldDrain = synchronized(lock) {
+        val read = synchronized(lock) {
             if (cards[record.key] !== record) return
-            prepareOwedDrainLocked(record)
+            val retry = record.reconnectRead?.takeIf { it.failed }?.let { ReconnectRead(record.draftState, it.load) }
+            if (!prepareOwedDrainLocked(record, retry)) return
+            retry
         }
-        if (shouldDrain) {
-            launchDrainIfReady(record)
-        }
+        launchOwedSave(record, read)
     }
 
     internal fun beginTerminalAction(record: CardRecord) {
@@ -767,6 +808,7 @@ class GenUiStateDraftStore(
 
     private fun lockTerminalLocked(record: CardRecord) {
         record.terminalSettled = true
+        record.reconnectRead = null
         record.epoch++
         cancelJobsLocked(record)
         record.pendingSave = null
@@ -808,9 +850,10 @@ class GenUiStateDraftStore(
         return !record.inFlight
     }
 
-    private fun prepareOwedDrainLocked(record: CardRecord): Boolean {
+    private fun prepareOwedDrainLocked(record: CardRecord, read: ReconnectRead? = null): Boolean {
         if (
             !record.owedSave ||
+            (read == null && record.reconnectRead != null) ||
             record.inFlight ||
             record.terminalSettled ||
             record.terminalActionInFlight ||
@@ -821,6 +864,12 @@ class GenUiStateDraftStore(
         record.debounceJob?.cancel()
         record.debounceJob = null
         record.debounceSeq++
+        if (read != null) {
+            record.reconnectRead = read
+            record.pendingSave = null
+            record.pendingReadyToSend = false
+            return true
+        }
         record.owedSave = false
         record.pendingSave = record.draftState
         record.pendingGeneration = record.localGeneration
@@ -839,6 +888,7 @@ class GenUiStateDraftStore(
         val job = scope.launch {
             delayMs(debounceMs)
             var shouldDrain = false
+            var retryRead = false
             synchronized(lock) {
                 if (
                     cards[record.key] !== record ||
@@ -848,6 +898,7 @@ class GenUiStateDraftStore(
                     return@synchronized
                 }
                 record.debounceJob = null
+                retryRead = record.reconnectRead?.failed == true
                 if (record.pendingSave != null) {
                     if (!isHostOnline(record.key.hostId)) {
                         record.pendingSave = null
@@ -864,6 +915,8 @@ class GenUiStateDraftStore(
             }
             if (shouldDrain) {
                 launchDrainIfReady(record)
+            } else if (retryRead) {
+                flushIfOwed(record)
             }
         }
         synchronized(lock) {

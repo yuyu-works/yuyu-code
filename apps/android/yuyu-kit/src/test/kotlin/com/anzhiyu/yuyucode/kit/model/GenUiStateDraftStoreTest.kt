@@ -130,6 +130,33 @@ class GenUiStateDraftStoreTest {
     }
 
     @Test
+    fun `a remote patch during a failed submit keeps local edits on other fields`() = runTest {
+        val sent = mutableListOf<GenUiState>()
+        val store = GenUiStateDraftStore(
+            scope = backgroundScope,
+            isHostOnline = { true },
+            saveState = { _, state ->
+                sent.add(state)
+                GenUiSaveResult.SAVED
+            },
+        )
+        val original = mapOf("a" to GenUiValue.of("1"), "b" to GenUiValue.of("1"))
+        val session = store.open(GenUiCardKey("h", "s", "card"), original, GenUiStatus.WAITING)
+        session.attach()
+        session.editField("a", GenUiValue.of("local"))
+        session.beginTerminalAction()
+        session.syncRemote(original + ("b" to GenUiValue.of("remote")), GenUiStatus.WAITING)
+        advanceTimeBy(GENUI_STATE_SAVE_DEBOUNCE_MS)
+        runCurrent()
+        assertTrue(sent.isEmpty())
+        session.endTerminalAction(succeeded = false)
+        runCurrent()
+        val merged = mapOf("a" to GenUiValue.of("local"), "b" to GenUiValue.of("remote"))
+        assertEquals(merged, session.currentDraft())
+        assertEquals(listOf(merged), sent)
+    }
+
+    @Test
     fun `merges agent change to another field and accepts agent overwrite of same field after local save`() = runTest {
         val sent = mutableListOf<GenUiState>()
         val store = GenUiStateDraftStore(
@@ -549,6 +576,84 @@ class GenUiStateDraftStoreTest {
         removed.endTerminalAction(succeeded = false)
         runCurrent()
         assertEquals(1, sent.size)
+    }
+
+    @Test
+    fun `a reconnect read keeps edits made while waiting and never sends an unread draft`() = runTest {
+        var online = false
+        val sent = mutableListOf<GenUiState>()
+        val store = GenUiStateDraftStore(backgroundScope, { online }, { _, state ->
+            sent.add(state)
+            GenUiSaveResult.SAVED
+        })
+        val key = GenUiCardKey("h", "s", "card")
+        val card = store.open(key, emptyMap(), GenUiStatus.WAITING)
+        store.open(key.copy(entryId = "clean"), emptyMap(), GenUiStatus.WAITING)
+        card.editField("a", GenUiValue.of("before"))
+        online = true
+        val reads = mutableListOf<GenUiCardKey>()
+        val reply = CompletableDeferred<GenUiEntry>()
+        store.flushOwedForHost("h") {
+            reads.add(it)
+            if (reads.size <= 2) error("connection lost")
+            reply.await()
+        }
+        runCurrent()
+        assertEquals(listOf(key), reads)
+        card.flushIfOwed()
+        runCurrent()
+        assertEquals(listOf(key, key), reads)
+        assertTrue(store.hasOwedSave(key))
+        assertTrue(sent.isEmpty())
+
+        card.editField("a", GenUiValue.of("retry"))
+        advanceTimeBy(GENUI_STATE_SAVE_DEBOUNCE_MS)
+        runCurrent()
+        assertEquals(listOf(key, key, key), reads)
+        card.editField("a", GenUiValue.of("after"))
+        store.flushAllScheduled()
+        advanceTimeBy(GENUI_STATE_SAVE_DEBOUNCE_MS)
+        runCurrent()
+        assertTrue(sent.isEmpty())
+        val host = mapOf("a" to GenUiValue.of("earlier"), "b" to GenUiValue.of("computer"))
+        reply.complete(GenUiEntry("card", status = GenUiStatus.WAITING, state = host))
+        runCurrent()
+        assertEquals(listOf(host + ("a" to GenUiValue.of("after"))), sent)
+        assertEquals(sent.single(), card.currentDraft())
+        assertFalse(store.hasOwedSave(key))
+    }
+
+    @Test
+    fun `a late reconnect read cannot replace a live update or a settled card`() = runTest {
+        var online = false
+        val sent = mutableListOf<GenUiState>()
+        val store = GenUiStateDraftStore(backgroundScope, { online }, { _, state ->
+            sent.add(state)
+            GenUiSaveResult.SAVED
+        })
+        val key = GenUiCardKey("h", "s", "card")
+        val card = store.open(key, emptyMap(), GenUiStatus.WAITING)
+        val other = store.open(key.copy(entryId = "other"), emptyMap(), GenUiStatus.WAITING)
+        for (session in listOf(card, other)) {
+            session.attach()
+            session.editField("a", GenUiValue.of("local"))
+        }
+        val release = CompletableDeferred<Unit>()
+        online = true
+        store.flushOwedForHost("h") {
+            release.await()
+            GenUiEntry(it.entryId, status = GenUiStatus.WAITING, state = mapOf("b" to GenUiValue.of("old")))
+        }
+        runCurrent()
+        val newer = mapOf("b" to GenUiValue.of("new"))
+        card.syncRemote(newer, GenUiStatus.WAITING)
+        other.syncRemote(newer, GenUiStatus.SUBMITTED)
+        release.complete(Unit)
+        runCurrent()
+        assertEquals(listOf(newer + ("a" to GenUiValue.of("local"))), sent)
+        assertEquals(sent.single(), card.currentDraft())
+        assertTrue(other.isSettled())
+        assertEquals(newer, other.currentDraft())
     }
 
     @Test
