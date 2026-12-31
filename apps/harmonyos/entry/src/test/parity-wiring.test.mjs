@@ -3424,6 +3424,23 @@ test('a completed child form only opens its session while it is the current page
   }
 });
 
+test('covering a child form keeps its draft until its own route is removed', () => {
+  const { page, show } = heldPages(['NewSubSessionPage'], true);
+  page.openSubSessionPage('a/parent', 'newSubSession');
+  let discarded = 0;
+  const saved = { discard() { discarded++; } };
+  show('NewSubSessionPage').formForRoute(saved);
+  page.openSessionInStack('b/other');
+  page.onNavStackChanged();
+  page.popRoute();
+  page.onNavStackChanged();
+  assert.equal(show('NewSubSessionPage').formForRoute({}), saved);
+  assert.equal(discarded, 0);
+  page.popRoute();
+  page.onNavStackChanged();
+  assert.equal(discarded, 1);
+});
+
 test('a late child creation leaves a new draft mounted on the same route', () => {
   for (const split of [false, true]) {
     const { page, store, show } = heldPages(['NewSubSessionPage'], split);

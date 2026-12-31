@@ -545,6 +545,8 @@ export class Notifier {
   >()
   private readonly activities = new Map<string, Activity>()
   private readonly limitScope = new LimitActivityScope()
+  // A later step can need attention under the same task id while an earlier push retries.
+  private readonly alertJobs = new WeakMap<PushJob, Attention>()
   // Keep account and registration data off the wire, including on retries.
   private readonly limitJobs = new WeakMap<PushJob, LimitRecipient>()
   private readonly activityTimers = new Map<string, NodeJS.Timeout>()
@@ -770,25 +772,6 @@ export class Notifier {
           this.expiryDelivery(job, device) !== undefined
         )
       }
-      if (event.kind === 'permission') {
-        if (event.taskId) return this.open.has(job.subject)
-        const ids = this.waiting.get(event.sideSessionId ?? event.sessionId)
-        if (!ids) return false
-        return event.requestId === undefined || ids.has(event.requestId)
-      }
-      if (event.kind === 'turn-ended' || event.kind === 'routine-ended') {
-        if (
-          !isReminderSubject(job.subject) &&
-          job.occurredAt !== undefined &&
-          this.now() - job.occurredAt > STALE_TURN_ALERT_MS
-        ) {
-          return false
-        }
-        return this.open.has(job.subject)
-      }
-      if (event.kind === 'error') {
-        return this.open.has(job.subject)
-      }
       if (event.kind === 'plan-limit') {
         return (
           choices.planLimits === true &&
@@ -796,7 +779,19 @@ export class Notifier {
           sameRecipient(this.limitJobs.get(job), this.limitRecipient(device, 'alert'))
         )
       }
-      return true
+      if (this.options.notifiesItself?.(device.id)) return false
+      if (event.kind === 'device-joined' || event.kind === 'device-request') return choices.device
+      const attention = this.alertJobs.get(job)
+      if (!attention || !wants(choices, attention)) return false
+      if (attention.sessionId && choices.muted.includes(attention.sessionId)) return false
+      if (
+        (event.kind === 'turn-ended' || event.kind === 'routine-ended') &&
+        !isReminderSubject(job.subject) &&
+        job.occurredAt !== undefined &&
+        this.now() - job.occurredAt > STALE_TURN_ALERT_MS
+      )
+        return false
+      return this.applies(job.subject, attention)
     }
     // `onlyAway` blocks remote push-to-start while the user is at the desktop, but lets an
     // already-active Live Activity (with an update token from the phone) keep updating until done.
@@ -1219,6 +1214,7 @@ export class Notifier {
       occurredAt,
     }
     if (attention.recipient) this.limitJobs.set(job, attention.recipient)
+    else this.alertJobs.set(job, attention)
     this.options.send(job)
   }
 
