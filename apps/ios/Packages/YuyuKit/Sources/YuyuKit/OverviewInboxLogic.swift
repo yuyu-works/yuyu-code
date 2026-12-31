@@ -464,10 +464,7 @@ public struct InboxSenderThread: Equatable, Identifiable, Sendable {
   }
 
   /// True when tapping a Bot thread should go straight to its chat instead of a message page.
-  /// Any open hand-off (including muted or deferred ones) stays reachable in the Inbox.
-  public var opensBotPage: Bool {
-    sender.kind == .bot && !allItems.contains { $0.kind == .handOff && $0.status == .open }
-  }
+  public var opensBotPage: Bool { inboxRoute() == nil }
 
   /// True when an unmuted, non-deferred `hand_off` item is still open and waiting for the user.
   public var hasWaitingHandOff: Bool {

@@ -41,14 +41,21 @@ public enum InboxDetailRoute: Hashable, Sendable {
 }
 
 extension InboxSenderThread {
-  /// A nil route opens the Bot chat. A waiting card takes priority over a more recent report.
+  /// A nil route opens the Bot chat. Waiting hand-offs take precedence over open choices.
   public func inboxRoute(nowMs: Double = Date.now.timeIntervalSince1970 * 1000) -> InboxDetailRoute? {
     if latest.autoArchiveSummary == true {
       return .message(hostId: hostId, itemId: latest.id, sessionId: latest.sessionId)
     }
     if let waiting = waitingMessage(nowMs: nowMs) { return messageRoute(for: waiting) }
-    if opensBotPage { return nil }
-    if sender.kind == .bot { return messageRoute(for: latest) }
+    let items = allItems
+    if let choice = items.first(where: { $0.status == .open && $0.options?.isEmpty == false }) {
+      return messageRoute(for: choice)
+    }
+    if sender.kind == .bot {
+      // Muted or deferred hand-offs remain accessible from the latest message.
+      guard items.contains(where: { $0.kind == .handOff && $0.status == .open }) else { return nil }
+      return messageRoute(for: latest)
+    }
     return .sender(hostId: hostId, sender: sender)
   }
 
