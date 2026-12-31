@@ -326,7 +326,9 @@ export class Grid {
         () => this.keptOpen,
         (over) => this.events.overlong(over),
       )
-      this.sheetsKept = new Map(book.sheets.map((s, i) => [sheetId(i), keptOfSheet(s)] as const))
+      this.sheetsKept = new Map(
+        book.sheets.map((s, i) => [sheetId(i), keptOfSheet(s, book)] as const),
+      )
       this.showSheet(sheet)
       if (keep?.selection) this.select(keep.selection, false)
       this.notify()
@@ -419,12 +421,15 @@ export class Grid {
     }
   }
 
-  /** Adds a sheet after the last, keeping the one shown; its index. */
+  /** Adds a sheet after the last. At capacity, keep the current sheet. */
   addSheet(): number {
     const book = this.book
     if (!book) return 0
     const shown = this.sheetIndex()
-    const names = new Set(this.sheetNames().map((name) => name.toLowerCase()))
+    // The window can send a second Add before it receives the new sheet count.
+    const sheets = this.sheetNames()
+    if (sheets.length >= SHEET_LIMITS.sheets) return shown
+    const names = new Set(sheets.map((name) => name.toLowerCase()))
     let n = names.size + 1
     let candidate = defaultSheetName(n, this.locale)
     while (names.has(candidate.toLowerCase())) {

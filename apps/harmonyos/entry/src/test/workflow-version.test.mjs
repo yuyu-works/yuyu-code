@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { controls, load, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { friendlyErrorWords } from '../main/ets/state/ErrorWords.ts';
 import { HostCallError } from '../main/ets/state/HostSessions.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
@@ -975,4 +975,32 @@ test('shared pending workflow samples enforce identical approve and keep-mine de
     }),
     false,
   );
+});
+
+test('workflow text actions can grow at large sizes and removal remains scrollable', async t => {
+  const source = readFileSync(new URL('../main/ets/pages/WorkflowDetailPage.ets', import.meta.url), 'utf8');
+  const actions = source.match(/Button\(\{ type: ButtonType.Normal \}\) \{[\s\S]*?\.onClick\(/g);
+  assert.equal(actions.length, 10);
+  for (const action of actions) {
+    assert.doesNotMatch(action, /\.height\(|\.maxLines\(|\.textOverflow\(/);
+    assert.match(action, /minHeight:/);
+    assert.match(action, /\.padding\(\{[^}]+top: \d+, bottom: \d+/);
+    assert.match(action, /scaledFont\(\d+, this.store.textSizeIndex\)/);
+    if (action.includes('Row(')) assert.match(action, /\.flexShrink\(1\)/);
+  }
+  for (const lang of ['en', 'zh-CN']) {
+    const { page, store } = openDetailPage(t, { file: parseWorkflowFile(sampleFileRaw(), 'h1'), lang });
+    await page.loadFile();
+    store.textSizeIndex = 6;
+    page.build = () => page.PendingVersionCard();
+    const [compare] = controls(page);
+    assert.match(compare.label, /Compare new version|对比新版本/);
+    compare.press();
+    page.build = () => page.YamlDiffModal();
+    assert.ok(all(page, 'Button').filter(b => b.constraintSize?.[0]?.minHeight).length >= 2);
+    page.build = () => page.RemoveConfirmModal();
+    assert.equal(all(page, 'Scroll').length, 1);
+    assert.equal(all(page, 'Button').length, 2);
+    for (const node of textNodes(page)) assert.equal(node.set.maxLines, undefined);
+  }
 });

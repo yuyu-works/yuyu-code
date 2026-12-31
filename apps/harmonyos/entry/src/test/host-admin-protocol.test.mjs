@@ -989,6 +989,39 @@ function notifications(disk, computers, account = 'a', subscriptionDates = false
   return { store, sent, read: () => Promise.all(store.hosts.map(h => store.refreshHostNotificationState(h.id))) };
 }
 
+test('plan limits remain absent or retain their opt-in when switching a computer off and on', async () => {
+  for (const optIn of [{}, { planLimits: true }]) {
+    const phone = notifications(new Map(), { h1: { permission: true, ...optIn }, peer: { planLimits: true } });
+    phone.store.hosts[0].version = '0.2.14';
+    await phone.read();
+    await phone.store.setHostNotificationsEnabled('h1', false);
+    await phone.store.setHostNotificationsEnabled('h1', true);
+    assert.deepEqual(phone.sent.map(request => request.params.choices), [
+      optIn.planLimits ? { permission: false, planLimits: false } : { permission: false },
+      { permission: true, ...optIn },
+    ]);
+  }
+});
+
+test('plan limits cannot be enabled by another computer when there is no saved switch list', async () => {
+  const phone = notifications(new Map(), {
+    h1: { permission: false, planLimits: false }, peer: { permission: true, planLimits: true },
+  });
+  await phone.read();
+  await phone.store.setHostNotificationsEnabled('h1', true);
+  assert.deepEqual(phone.sent, [{ hostId: 'h1', params: { choices: { permission: true, planLimits: false } } }]);
+});
+
+test('plan limits stay off after an explicit opt-out overrides an earlier master switch restore', async () => {
+  const phone = notifications(new Map(), { h1: { permission: false, planLimits: true } });
+  await phone.read();
+  await phone.store.setHostNotificationsEnabled('h1', false);
+  await phone.store.setHostNotificationsEnabled('h1', true);
+  await phone.store.updateHostNotifications('h1', { planLimits: false });
+  await phone.store.setHostNotificationsEnabled('h1', true);
+  assert.deepEqual(phone.sent.at(-1).params.choices, { permission: true, planLimits: false });
+});
+
 test('notification choices survive off and restart without touching another computer or delivery preferences', async () => {
   const disk = new Map();
   const off = { permission: false, turnEnded: false, errors: false, routines: false };
@@ -1672,6 +1705,22 @@ test('a mode for new sessions is offered only where the computer takes one', () 
   assert.deepEqual(sent, []);
   const qoder018View = renderPage('qoder', 'qoder', parseHostSettings({}), [modeConfig], '0.2.18');
   assert.ok(controls(qoder018View).some((c) => c.label === 'Auto'));
+
+  // A reconnect updates the summary before the old details are read again.
+  let version = ' 0.2.18 ';
+  qoderOldView.store.hostById = id => ({ version: id === 'h1' ? version : '0.2.17' });
+  const auto = controls(qoderOldView).find(choice => choice.label === 'Auto');
+  assert.ok(auto);
+  version = '0.2.17';
+  auto.press();
+  assert.deepEqual(sent, []);
+  qoder018View.store.hostById = () => ({ version });
+  assert.ok(!controls(qoder018View).some(choice => choice.label === 'Auto'));
+  version = '   ';
+  assert.ok(controls(qoder018View).some(choice => choice.label === 'Auto'));
+  assert.equal(qoderOldView.hostVersion(), '0.2.17');
+  qoderOldView.store.hostDetailsByHost = {};
+  assert.equal(qoderOldView.hostVersion(), undefined);
 });
 
 test('the sheets of the pages for agents bring their own close button, so the system adds none', async () => {
@@ -2030,9 +2079,10 @@ test('OpenCode provider connection respects account needsAuth and legacy hosts w
 test('Antigravity hides threshold changes on older Yuyu computers and keeps other agent settings', async () => {
   const { HostAgentDetailPage } = load('pages/HostAgentDetailPage.ets', kit);
   const sent = [];
+  let summaryVersion = '';
   const store = {
     hostDetailsByHost: {}, hostSettingsByHost: { h1: parseHostSettings({}) },
-    hostById: () => ({ version: '0.2.17' }), hostSignal: () => 'connected',
+    hostById: () => ({ version: summaryVersion }), hostSignal: () => 'connected',
     async updateHostSettingsPatch(id, patch) { sent.push([id, encodeHostSettingsPatch(patch)]); },
   };
   const page = Object.assign(new HostAgentDetailPage.struct(), {
@@ -2045,6 +2095,12 @@ test('Antigravity hides threshold changes on older Yuyu computers and keeps othe
   }
   assert.deepEqual(sent, []);
   store.hostDetailsByHost.h1 = { version: '0.2.18' };
+  summaryVersion = '0.2.17';
+  assert.equal(page.agyAutoCompactSupported(), false);
+  await page.setAgyAutoCompact(75);
+  assert.deepEqual(sent, []);
+  summaryVersion = '0.2.18';
+  store.hostDetailsByHost.h1 = { version: '0.2.17' };
   assert.equal(page.agyAutoCompactSupported(), true);
   await page.setAgyAutoCompact(false);
   assert.deepEqual(sent, [['h1', { agents: { antigravity: { autoCompactThreshold: false } } }]]);

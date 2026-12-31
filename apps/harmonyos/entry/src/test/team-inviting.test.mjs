@@ -131,3 +131,22 @@ test('the team does not open for somebody else who has signed in since', async (
   await calm();
   assert.deepEqual(joined, []);
 });
+
+test('a team invitation can lead to updates without retrying the claim', async () => {
+  const { flows, joined, screen, world } = await invited();
+  world.answer = async ({ path }) => path.endsWith('/claim') ?
+    { status: 426, body: '{"error":"client_upgrade_required"}' } : null;
+  let checked = 0;
+  flows.host.openUpdates = () => { checked++; };
+  screen.tap('加入团队');
+  await calm();
+  assert.ok(screen.lines.includes('这个团队用到了新版功能，更新鱼鱼 Code 后再打开'));
+  await screen.passes(10_000);
+  assert.deepEqual([joined, world.count('/claim'), world.alarms], [[], 1, []]);
+  screen.language = 'en';
+  flows.update();
+  assert.ok(screen.lines.includes('This team uses a newer feature. Update Yuyu Code to open it again.'));
+  screen.tap('Check for updates');
+  assert.equal(checked, 1);
+  assert.equal(screen.view, null);
+});

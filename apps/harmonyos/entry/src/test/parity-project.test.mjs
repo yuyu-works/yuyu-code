@@ -2761,3 +2761,40 @@ test('EditProjectSheet disables and dims Rescan and Add folder when the project 
   assert.equal(rescanNode?.set.fontColor?.[0], '#999999');
   assert.equal(f.form.folderBrowserOpen, false);
 });
+
+test('project removal waits for a verified list after reconnect without losing edits', () => {
+  const f = openProjectSheet();
+  const remove = () => all(f.form, 'Button').at(-1);
+  const tap = remove().onClick[0];
+  f.setOnline(false);
+  const offline = remove();
+  assert.equal(offline.enabled?.[0], false);
+  assert.equal(offline.accessibilityDescription[0], words.projectStrings('en').computerOffline);
+  tap();
+  assert.equal(f.form.nameDraft, 'Unsaved draft');
+  assert.equal(f.dismissed, false);
+
+  f.bumpGeneration();
+  f.store.clients.set('a', { ...f.client });
+  f.setOnline(true);
+  assert.equal(remove().enabled[0], false);
+  assert.match(remove().accessibilityDescription[0], /project/i);
+  assert.equal(f.removeRequested, false);
+  f.store.hostProjectsByHost = { a: [{ ...project }] };
+  f.store.projectsLoadedHosts = { a: true };
+  f.store.homeListReads = { 'a/projects': 'ready' };
+  assert.equal(remove().enabled[0], true);
+  assert.equal(f.form.nameDraft, 'Unsaved draft');
+  f.store.hostProjectsByHost = { a: [{ ...project, archivedAt: 1 }] };
+  assert.equal(remove().enabled[0], false);
+  assert.equal(remove().accessibilityDescription[0], model.projectChangedText(false));
+  assert.equal(f.requests.length, 0);
+
+  const clean = openProjectSheet();
+  clean.form.nameDraft = project.name;
+  const ready = all(clean.form, 'Button').at(-1);
+  assert.equal(ready.enabled[0], true);
+  ready.onClick[0]();
+  assert.equal(clean.removeRequested, true);
+  assert.equal(clean.requests.length, 0);
+});

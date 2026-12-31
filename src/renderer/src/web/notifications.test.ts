@@ -3,10 +3,14 @@ import type { HostAttention } from '@shared/remote/host-admin'
 import type { HostLink, LinkState } from '@shared/remote/link'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { commandOn, notifyAttention, type BrowserNotifications } from './notifications'
-import { WebPush } from './push'
+import { setPlanLimitNotices, syncPush, usePlanLimitNotices, WebPush } from './push'
+import { DEFAULT_CHOICES, NOTIFICATIONS_GET, NOTIFICATIONS_SET } from '@shared/remote/push'
+import { encodeRelayBytes, relayHostId } from '@shared/remote/relay'
 import * as webPush from '@shared/remote/web-push'
 import * as pushStore from './push-store'
 import type { PushClick } from './push-store'
+import type { HostPool } from './host-pool'
+import { PoolPush } from './pool-push'
 import { handlePush, type PushWorkerScope } from './push-worker'
 
 const permissionAttention: HostAttention = {
@@ -51,6 +55,223 @@ describe('web notifyAttention', () => {
   afterEach(() => {
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
+  })
+
+  it.each(['same', 'other account', 'other host'])(
+    'checks a second computer again after a kept reconnect (%s)',
+    async (resume) => {
+      const key = new Uint8Array(32).fill(2)
+      const id = await relayHostId(key)
+      const subscription = {
+        endpoint: 'https://example.org/push',
+        options: { applicationServerKey: key.buffer },
+        getKey: () => key.buffer,
+      }
+      const pushManager = { getSubscription: async () => subscription }
+      const Notification = { permission: 'granted' }
+      vi.stubGlobal('window', { isSecureContext: true, Notification, PushManager: {} })
+      vi.stubGlobal('Notification', Notification)
+      vi.stubGlobal('navigator', {
+        languages: ['en'],
+        userAgent: 'Test',
+        serviceWorker: { ready: Promise.resolve({ pushManager }) },
+      })
+      vi.spyOn(pushStore, 'loadPushRecord').mockResolvedValue({
+        vapid: { publicKey: encodeRelayBytes(key), privateKey: 'test' },
+        hosts: {},
+        sound: true,
+      })
+      vi.spyOn(pushStore, 'savePushRecord').mockResolvedValue(undefined)
+      const welcome = {
+        features: [webPush.WEB_PUSH_FEATURE],
+        host: { version: '0.2.19' },
+        device: { id: 'browser' },
+        account: 'A',
+      }
+      let state = { kind: 'connected', welcome } as LinkState
+      const listeners = new Set<(next: LinkState) => void>()
+      const move = (next: LinkState) => {
+        state = next
+        for (const listener of listeners) listener(next)
+      }
+      const first = Promise.withResolvers<void>()
+      const reply = { host: { id, key: encodeRelayBytes(key) }, choices: DEFAULT_CHOICES }
+      const request = vi.fn(async (method: string) => {
+        if (method === NOTIFICATIONS_GET && request.mock.calls.length === 1) await first.promise
+        return reply
+      })
+      const link = {
+        get state() {
+          return state
+        },
+        welcomeFeatures: welcome.features,
+        request,
+        onState(listener: (next: LinkState) => void) {
+          listeners.add(listener)
+          listener(state)
+          return () => listeners.delete(listener)
+        },
+      }
+      const host = { relay: { id } }
+      const pool = {
+        api: {
+          onSession: (listener: (id: string, change: { kind: string }) => void) =>
+            listener('second', { kind: 'open' }),
+        },
+        connected: () => (state.kind === 'connected' ? [{ id: 'second', host, link }] : []),
+        linkOf: () => link,
+        relayIdOf: () => host.relay.id,
+      } as unknown as HostPool
+      const push = new PoolPush(pool, () => DEFAULT_SETTINGS)
+      await vi.waitFor(() => expect(request).toHaveBeenCalledOnce())
+      move({ kind: 'reconnecting', kept: true, reason: null })
+      if (resume === 'other host') host.relay.id = 'other'
+      const account = resume === 'other account' ? 'B' : 'A'
+      move({
+        kind: 'connected',
+        welcome: { ...welcome, account, resumed: { request: 1 } },
+      } as LinkState)
+      first.resolve()
+      // Drain the serialized hand-offs, including the resumed read.
+      await syncPush({ state: { kind: 'connecting' } } as HostLink, DEFAULT_SETTINGS, null)
+      if (resume === 'same') {
+        expect(push.active('second')).toBe(true)
+        expect(request.mock.calls.map(([method]) => method)).toEqual([
+          NOTIFICATIONS_GET,
+          NOTIFICATIONS_GET,
+          NOTIFICATIONS_SET,
+        ])
+      } else {
+        expect(request).toHaveBeenCalledOnce()
+        expect(push.active('second')).toBe(false)
+      }
+      move({ kind: 'connecting' } as LinkState)
+    },
+  )
+
+  it('only writes plan alerts on request, to connected hosts that offer them', async () => {
+    vi.stubGlobal('window', { isSecureContext: false })
+    const key = new Uint8Array(32).fill(1)
+    const id = await relayHostId(key)
+    const connect = async (version?: string, planLimits?: boolean) => {
+      const choices = { ...DEFAULT_CHOICES }
+      if (planLimits !== undefined) choices.planLimits = planLimits
+      const state = {
+        kind: 'connected',
+        welcome: { features: [webPush.WEB_PUSH_FEATURE], host: { version } },
+      }
+      let disconnect = () => {}
+      const writes: unknown[] = []
+      const link = {
+        state,
+        welcomeFeatures: state.welcome.features,
+        onState(listener: (state: LinkState) => void) {
+          listener(state as LinkState)
+          disconnect = () => listener({ kind: 'connecting' } as LinkState)
+          return () => {}
+        },
+        async request(method: string, params?: { choices: object }) {
+          if (method === NOTIFICATIONS_SET) {
+            writes.push(params)
+            Object.assign(choices, params?.choices)
+          } else expect(method).toBe(NOTIFICATIONS_GET)
+          return { choices: { ...choices }, host: { id, key: encodeRelayBytes(key) } }
+        },
+      } as unknown as HostLink
+      await syncPush(link, DEFAULT_SETTINGS, id)
+      return { link, writes, disconnect }
+    }
+    const older = await connect('0.2.13')
+    const unknown = await connect()
+    const dev = await connect('development')
+    expect(usePlanLimitNotices.getState().size).toBe(0)
+    const fresh = await connect('0.2.14')
+    const off = await connect(undefined, false)
+    const on = await connect('0.2.18', true)
+    expect(usePlanLimitNotices.getState().get(fresh.link)).toBe(false)
+    expect(usePlanLimitNotices.getState().get(off.link)).toBe(false)
+    expect(usePlanLimitNotices.getState().get(on.link)).toBe(true)
+    // A real subscription hand-off writes the other switches, never the desktop plan default.
+    const subscription = {
+      endpoint: 'https://example.org/push',
+      options: { applicationServerKey: key.buffer },
+      getKey: () => key.buffer,
+    }
+    const pushManager = { getSubscription: async () => subscription }
+    const Notification = { permission: 'granted' }
+    vi.stubGlobal('window', { isSecureContext: true, Notification, PushManager: {} })
+    vi.stubGlobal('Notification', Notification)
+    vi.stubGlobal('navigator', {
+      languages: ['en'],
+      userAgent: 'Test',
+      serviceWorker: { ready: Promise.resolve({ pushManager }) },
+    })
+    vi.spyOn(pushStore, 'loadPushRecord').mockResolvedValue({
+      vapid: { publicKey: encodeRelayBytes(key), privateKey: 'test' },
+      hosts: {},
+      sound: true,
+    })
+    vi.spyOn(pushStore, 'savePushRecord').mockResolvedValue(undefined)
+    for (const permission of [false, true]) {
+      await syncPush(
+        fresh.link,
+        { ...DEFAULT_SETTINGS, notifications: { ...DEFAULT_SETTINGS.notifications, permission } },
+        id,
+      )
+    }
+    expect(fresh.writes).toHaveLength(2)
+    for (const write of fresh.writes) expect(write).not.toHaveProperty('choices.planLimits')
+    fresh.writes.length = 0
+    await setPlanLimitNotices(false)
+    expect(fresh.writes).toEqual([])
+    expect(on.writes).toEqual([{ choices: { planLimits: false } }])
+    off.disconnect()
+    await setPlanLimitNotices(true)
+    expect(fresh.writes).toEqual([{ choices: { planLimits: true } }])
+    expect(on.writes.at(-1)).toEqual({ choices: { planLimits: true } })
+    expect(usePlanLimitNotices.getState().get(fresh.link)).toBe(true)
+    for (const host of [older, unknown, dev, off]) expect(host.writes).toEqual([])
+    fresh.disconnect()
+    on.disconnect()
+    expect(usePlanLimitNotices.getState().size).toBe(0)
+  })
+
+  it('opens Usage for plan alerts even if a session hit the limit, without duplicating a push', async () => {
+    vi.stubGlobal('navigator', {})
+    const { Ctor, instances } = fakeNotifications()
+    const open = vi.fn()
+    const alert: HostAttention = {
+      kind: 'plan-limit',
+      agentId: 'codex',
+      sessionId: 's1',
+      key: 'limit-1',
+      level: 'reached',
+      usedPercent: 100,
+      title: 'Limit',
+      body: 'Reached',
+    }
+    const deps = {
+      notifications: Ctor,
+      settings: () => DEFAULT_SETTINGS,
+      inFront: () => false,
+      open,
+    }
+    expect(await notifyAttention(alert, { ...deps, pushed: () => true })).toBe(false)
+    expect(await notifyAttention(alert, deps)).toBe(true)
+    expect(instances).toHaveLength(1)
+    instances[0]!.onclick!.call({} as Notification, {} as Event)
+    expect(open).toHaveBeenCalledWith({ kind: 'open-usage' })
+    const showNotification = vi.fn<(title: string, options?: NotificationOptions) => Promise<void>>(
+      async () => undefined,
+    )
+    vi.stubGlobal('navigator', {
+      serviceWorker: { getRegistration: async () => ({ showNotification }) },
+    })
+    expect(await notifyAttention(alert, { ...deps, clickHost: 'h1' })).toBe(true)
+    expect(showNotification.mock.calls[0]?.[1]?.data).toMatchObject({
+      host: 'h1',
+      command: { kind: 'open-usage' },
+    })
   })
 
   it('uses serviceWorker registration.showNotification with tag and click data without calling the Notification constructor', async () => {
@@ -397,6 +618,12 @@ describe('web notifyAttention', () => {
       expect(showNotification.mock.calls[0]?.[1]?.data).toMatchObject({
         host: 'h1',
         command: { kind: 'open-session', sessionId: 'sess-1', sideSessionId: 'side' },
+      })
+
+      await dispatchPush({ ...base, kind: 'plan-limit', agentId: 'codex', body: 'Plan limit' })
+      expect(showNotification.mock.calls[0]?.[1]).toMatchObject({
+        body: 'Plan limit',
+        data: { host: 'h1', command: { kind: 'open-usage' } },
       })
 
       // Legacy permission push without bodyTemplate runs permissionBody.

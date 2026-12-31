@@ -24,7 +24,7 @@ import { sourceRowLine } from '../YuyuWorkflowWords';
 import type { WorkflowLine } from '../YuyuWorkflowWords';
 import { homeCardLine, workflowCard, YuyuHomeCard, YuyuHomeHeading, YuyuHomeShorten, YuyuHomeSmallMark, YuyuHomeStatus } from './YuyuHomeCards';
 import type { HomeCardData, HomeFace, HomeHeadingData } from './YuyuHomeCards';
-import { blockActions, homeAway, homeTarget, hostActions, lineActions, homeCan, homeNested, homeOnline, homeProgress, homeSelection, homeStack, homeView, retainHomeOrder, toggleHomeMode } from './YuyuHomeModel';
+import { blockActions, homeAway, homeTarget, hostActions, lineActions, homeCan, homeNested, homeOnline, homeRun, homeSelection, homeStack, homeView, retainHomeOrder, toggleHomeMode } from './YuyuHomeModel';
 import type { HomeAction, HomeTarget, HomeBlock, HomeInput, HomeLine, HomeMode, HomeNested, HomeSection, HomeSelection, HomeStack, HomeTab, HomeView } from './YuyuHomeModel';
 import { homeAll, homeChildren, homeOther, homeRound, homeRunning, homeSent, homeTotal, homeWaiting, homeWords } from './YuyuHomeText';
 
@@ -268,17 +268,14 @@ export struct YuyuHomePage {
   private card(block: HomeBlock, line: HomeLine, key: string, children: HomeNested[]): HomeCardData {
     const w = homeWords(this.language);
     const s = line.session;
-    const plan = s?.plan;
     const summary = s ? this.input.detailBySession?.[s.id] ?? '' : '';
-    const active = plan?.current?.text || summary;
-    const progress = homeProgress(plan);
     const ago = relativeTimeText(line.updatedAt, this.language, this.nowMs);
     const state = line.waiting ? (s?.needsYouReason ? sessionReasonText(s.needsYouReason, this.language) : w.approve) : line.running ? w.busy : line.failed ? w.error : s?.lastTurn ? w.done : '';
-    const detail = line.waiting ? summary : line.failed ? s?.lastTurn?.error :
-      line.running ? [active, progress].filter((v: string): boolean => !!v).join(' · ') : ago;
+    const detail = line.waiting ? summary : line.running ? '' : line.failed ? s?.lastTurn?.error : ago;
     const title = line.title || (line.chat?.kind === 'main' ? w.main : w.chat);
     const data: HomeCardData = {
       title, subtitle: state, detail: detail ?? '',
+      run: line.running && !line.waiting && !line.batch && !line.node?.task ? homeRun(s, summary, this.language) : undefined,
       agentId: line.agentId, agentName: s?.agentName, channel: line.channel,
       state: line.waiting ? 'wait' : line.running ? 'run' : line.failed ? 'error' : line.fresh ? 'new' : 'read',
       waiting: line.waiting, unread: line.fresh, away: homeAway(block.host),
@@ -343,6 +340,7 @@ export struct YuyuHomePage {
       if ((waiting && !line.node?.ownWaits) || (running && !line.waiting && line.session?.phase !== 'running')) {
         data.subtitle = homeChildren(waiting || running, this.language, kind, waiting ? 'wait' : 'run');
         data.detail = '';
+        data.run = undefined;
         data.line = undefined;
       }
     }

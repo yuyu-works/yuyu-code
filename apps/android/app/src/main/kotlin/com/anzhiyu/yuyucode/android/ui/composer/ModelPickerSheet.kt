@@ -111,6 +111,7 @@ import com.anzhiyu.yuyucode.android.app.modelLine
 import com.anzhiyu.yuyucode.android.app.trouble
 import com.anzhiyu.yuyucode.android.system.AppLockController
 import com.anzhiyu.yuyucode.android.theme.AgentMark
+import com.anzhiyu.yuyucode.android.theme.ProviderMark
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
@@ -1553,7 +1554,10 @@ fun ModelPickerSheet(
                                     } else {
                                         filteredSections.forEach { section ->
                                             if (groupedSections.size > 1 || !section.detail.isNullOrBlank()) {
-                                                MoreModelsHeading(section.title, section.detail, section.warn)
+                                                MoreModelsHeading(
+                                                    section.title, section.detail, section.warn,
+                                                    section.entries.firstOrNull()?.provider,
+                                                )
                                             }
                                             section.entries.forEach { entry ->
                                                 val chosen = activeGroupedSelectionId == entry.id
@@ -2123,7 +2127,12 @@ fun ModelRatingBars(
 
 /** Names the source of the models under it, with its balance or why none of them can be used. */
 @Composable
-private fun MoreModelsHeading(source: String, detail: String? = null, warn: Boolean = false) {
+private fun MoreModelsHeading(
+    source: String,
+    detail: String? = null,
+    warn: Boolean = false,
+    provider: HostModelProvider? = null,
+) {
     val colors = Palette.colors
     Row(
         modifier = Modifier
@@ -2133,6 +2142,7 @@ private fun MoreModelsHeading(source: String, detail: String? = null, warn: Bool
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        if (provider != null) ProviderMark(provider, size = 16.dp)
         Text(
             text = source,
             style = YuyuType.tag.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),

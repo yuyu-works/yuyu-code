@@ -35,6 +35,7 @@ import {
   parseCell,
   parseRange,
   SHEET_FILLS,
+  SHEET_LIMITS,
 } from '@shared/artifact-sheet'
 import { editedCellText, overCell, shownCellText, type OverCell } from '@shared/cell-edit'
 import { Icon, type MenuItem } from '@renderer/components/affect/app-shell'
@@ -920,7 +921,7 @@ export function WorkbookSheet({
           {!loaded && <Waiting since={since} id={id} look="sheet" />}
         </div>
         <div className="awb-tabs" role="tablist" aria-label={t('sheet.tabs')}>
-          {editing && (
+          {editing && sheets.length < SHEET_LIMITS.sheets && (
             <button
               type="button"
               className="awb-tabadd"
