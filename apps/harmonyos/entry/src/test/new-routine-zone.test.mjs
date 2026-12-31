@@ -296,7 +296,7 @@ test('picking Claude Code and a model fixes the runner while retaining the Bot',
   const { page, drafts, store } = copyForm();
   button(page, /Agent /).press();
   button(page, /^Claude Code$/).press();
-  assert.match(textOn(page), /Agent Claude Code.*Model Default.*Effort Default/);
+  assert.match(textOn(page), /Agent Claude Code.*Model Claude Sonnet 4.6.*Effort High/);
   button(page, /Model /).press();
   button(page, /^Claude Opus 4\.6$/).press();
   store.bots = [{ ...ops, name: 'Changed', agentId: 'codex' }];
@@ -399,4 +399,19 @@ test('fixed copies keep their own runner with or without a Bot', async () => {
     assert.equal(draft.agentId, 'codex');
     assert.deepEqual(draft.options, [{ id: 'model', value: 'gpt-5' }]);
   }
+});
+
+test('a manually reselected Bot agent previews inherited settings without writing overrides', async () => {
+  const { page, drafts } = copyForm({ bot: { ...ops, model: 'claude-opus-4-6' } });
+  button(page, /Agent /).press();
+  button(page, /^Claude Code$/).press();
+  assert.match(textOn(page), /Model Claude Opus 4.6.*Effort High/);
+  button(page, /Model /).press();
+  button(page, /^Claude Sonnet 4.6$/).press();
+  assert.match(textOn(page), /Model Claude Sonnet 4.6.*Effort Default/);
+  button(page, /Model /).press();
+  button(page, /Default.*check$|^Default/).press();
+  assert.match(textOn(page), /Model Claude Opus 4.6.*Effort High/);
+  await page.submit();
+  assert.deepEqual(drafts[0][1].options, []);
 });
