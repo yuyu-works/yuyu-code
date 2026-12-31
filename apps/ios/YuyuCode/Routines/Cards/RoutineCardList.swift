@@ -514,6 +514,10 @@ private struct RoutineListCard: View {
   private func regular(_ line: RoutineListPlan.Line, _ side: RoutineListPlan.Side, fresh: Int) -> some View {
     let off = routine.state == .off || !live
     let result = line == .said || line == .lastRan ? routine.lastRun : nil
+    let summary = line == .doing ? routine.activeRun?.sessionId.flatMap(host.summary) : nil
+    let activity = (summary?.activity?.shownText ?? summary?.plan?.current?.text).map {
+      HomeCardDetail.activity($0, in: summary)
+    }
     return ZStack(alignment: .trailing) {
       Button(action: open) {
         HStack(alignment: large ? .top : .center, spacing: 12) {
@@ -526,7 +530,8 @@ private struct RoutineListCard: View {
               .lineLimit(large ? 2 : 1)
             if large { trailing(side) }
             RoutineCardLine(
-              text: words(line), fresh: fresh, tint: line == .paused || line == .owed ? Palette.warning : Palette.ink3)
+              text: words(line), activity: activity, fresh: fresh,
+              tint: line == .paused || line == .owed ? Palette.warning : Palette.ink3)
           }
           .frame(maxWidth: .infinity, alignment: .leading)
           if !large {
@@ -538,7 +543,7 @@ private struct RoutineListCard: View {
         .frame(minHeight: 74)
         .modifier(RoutineCardSurface())
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(spoken(line, fresh: fresh))
+        .accessibilityLabel(spoken(line, activity: activity, fresh: fresh))
       }
       .buttonStyle(CardPressStyle())
       if side == .toggle {
@@ -569,13 +574,13 @@ private struct RoutineListCard: View {
     }
   }
 
-  private func spoken(_ line: RoutineListPlan.Line, fresh: Int) -> Text {
+  private func spoken(_ line: RoutineListPlan.Line, activity: HomeCardDetail?, fresh: Int) -> Text {
     var parts: [Text?] = [Text(verbatim: routine.name)]
     if routine.state == .off { parts.append(Text("Off (routine)", tableName: "Yuyu")) }
     if routine.state == .done { parts.append(Text("Done")) }
     if line == .doing { parts.append(Text("Running")) }
     if fresh > 0 { parts.append(Text("\(fresh) new (routine)", tableName: "Yuyu")) }
-    parts.append(words(line))
+    parts.append(activity?.spoken ?? words(line))
     if live, let at = routine.pause?.resetsAt, line == .paused {
       parts.append(Text("until \(RoutineFormat.resume(at)) · \(RoutineCards.cadence(routine.schedule))"))
     } else if live, routine.state == .on, let next = routine.nextRunAt {
@@ -586,10 +591,7 @@ private struct RoutineListCard: View {
 
   private func words(_ line: RoutineListPlan.Line) -> Text {
     switch line {
-    case .doing:
-      let summary = routine.activeRun?.sessionId.flatMap(host.summary)
-      let activity = summary?.activity?.shownText ?? summary?.plan?.current?.text
-      return activity.map { Text(verbatim: $0) } ?? Text("running")
+    case .doing: return Text("running")
     case .starting: return Text("Starting")
     case .queued: return Text("Queued")
     case .waiting: return Text("Waiting for you", tableName: "Yuyu")

@@ -145,10 +145,10 @@ async function start(root, computers, limitBytes, pictureFiles = files) {
   return app;
 }
 
-const place = async (t) => {
+const place = async (t, io = files) => {
   const root = await mkdtemp(join(tmpdir(), 'pictures-'));
-  // A blob can already be visible while its disk write is still queued.
-  t.after(() => removePictures(root, files));
+  // A fetched data URL can be displayed before the blob and its index finish writing.
+  t.after(() => removePictures(root, io));
   return root;
 };
 
@@ -851,6 +851,50 @@ test('SessionBlobCache enforces count and data URL length caps by LRU while prot
   assert.equal(sized.size, 0);
   assert.equal(sized.bytes, 0);
 });
+
+for (const operation of ['clearAll', 'teardown']) {
+  test(`picture ${operation} waits for a fetched session blob to finish writing`, async t => {
+    const writing = Promise.withResolvers();
+    const resume = Promise.withResolvers();
+    const events = [];
+    const bytes = picture(22, 96);
+    const hash = hashOf(bytes);
+    const io = {
+      ...files,
+      async write(path, data) {
+        if (path.endsWith('/' + hash)) {
+          writing.resolve();
+          await resume.promise;
+        }
+        await files.write(path, data);
+        events.push(path.endsWith('/' + hash) ? 'blob' : 'index');
+      },
+      async remove(path) {
+        events.push(path === root ? 'teardown' : 'clearAll');
+        await files.remove(path);
+      },
+    };
+    // Run the actual after hook under control of the test, before releasing the write.
+    let cleanup;
+    const root = await place({ after: fn => { cleanup = fn; } }, io);
+    const mac = computer();
+    mac.blobs.set(hash, bytes);
+    const app = await start(root, { h1: mac }, undefined, io);
+    t.after(async () => {
+      resume.resolve();
+      await app.drain();
+      await files.remove(root);
+    });
+    assert.equal(await app.store.fetchSessionBlobUrl('h1/s1', hash), urlOf(bytes));
+    await writing.promise;
+    const removing = operation === 'clearAll' ? app.pictures.clearAll() : cleanup();
+    resume.resolve();
+    await removing;
+    await app.drain();
+    assert.deepEqual(events, ['blob', 'index', operation]);
+    await assert.rejects(stat(operation === 'clearAll' ? join(root, 'pictures') : root), { code: 'ENOENT' });
+  });
+}
 
 test('AppStore evicts oldest inactive session blobs and reloads evicted pictures on scroll back', async (t) => {
   const root = await place(t);

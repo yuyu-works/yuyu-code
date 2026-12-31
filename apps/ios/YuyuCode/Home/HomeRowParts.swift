@@ -142,6 +142,7 @@ struct HomeRowEndView: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Running")
+        .accessibilityValue(Text(verbatim: step ?? ""))
       case .counts(let waiting, let running, let live):
         HStack(spacing: 5) {
           if waiting { WaitDot(size: 9, still: true).frame(width: 18).accessibilityLabel("Needs you") }
