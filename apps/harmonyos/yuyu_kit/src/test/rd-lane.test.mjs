@@ -412,7 +412,7 @@ test('RD node binds the prepared viewer to exactly one control and video pair', 
   assert.equal(opened[0].closed, true);
 });
 
-test('RD node confines optional audio to the acknowledged pair without retiring either stream', async t => {
+test('RD node confines audio and image lanes to the acknowledged pair without retiring either stream', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: vectors.now });
   const { options, opened } = await nodeFixture(t);
   const lane = await ClientDataLane.dial(options, rdRequest);
@@ -423,12 +423,17 @@ test('RD node confines optional audio to the acknowledged pair without retiring 
   await assert.rejects(open('rd/audio'), DataLaneForbidden);
   const control = await open('rd/control');
   const waiting = open('rd/video');
+  await assert.rejects(open('rd/clip'), DataLaneForbidden);
   await assert.rejects(open('rd/audio'), DataLaneForbidden);
   const video = await waiting;
   await assert.rejects(open('rd/audio', 'wrong'), DataLaneForbidden);
   await assert.rejects(open('rd/audio', undefined, 2), DataLaneForbidden);
   await assert.rejects(open('rd/audio', undefined, 1, 'other'), DataLaneForbidden);
-  const audio = await open('rd/audio');
+  await assert.rejects(open('rd/clip', 'wrong'), DataLaneForbidden);
+  const images = open('rd/clip');
+  const listening = open('rd/audio');
+  await assert.rejects(open('rd/clip'), DataLaneForbidden);
+  const [clip, audio] = await Promise.all([images, listening]);
   await assert.rejects(open('rd/audio'), DataLaneForbidden);
   await audio.cancel();
   const again = await open('rd/audio');
@@ -437,11 +442,13 @@ test('RD node confines optional audio to the acknowledged pair without retiring 
   await peer.send({ type: 'stream.cancel', stream: again.id, error: { code: 'audio_denied', message: 'Denied' } });
   await until(() => again.closed);
   assert.equal(code, 'audio_denied');
+  assert.equal(clip.closed, false);
+  await clip.cancel();
   await control.write(Uint8Array.of(7));
   assert.equal(video.closed, false);
   assert.equal(peer.closed, false);
   assert.deepEqual(peer.messages.filter(m => m.type === 'lane.open').map(m => m.target.channel),
-    ['rd/control', 'rd/video', 'rd/audio', 'rd/audio']);
+    ['rd/control', 'rd/video', 'rd/clip', 'rd/audio', 'rd/audio']);
 });
 
 test('RD node rejects a foreign viewer, video first, files and mismatched data welcomes', async t => {
