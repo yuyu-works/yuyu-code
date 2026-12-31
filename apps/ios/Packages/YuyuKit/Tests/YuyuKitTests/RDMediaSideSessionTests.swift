@@ -1,0 +1,87 @@
+import Foundation
+import Testing
+
+@testable import YuyuKit
+
+@MainActor struct RDMediaSideSessionTests {
+  @Test func inputsStayReliableAcrossAttemptsAndCopiesRepeat() async throws {
+    let host = try RDMediaDesktop()
+    defer { host.close() }
+    let peer = try await host.start()
+    let events: [RemoteDesktopInputEvent] = [
+      .key(code: "KeyK", action: .press), .mouseMove(x: 0.3, y: 0.5), .mouseButton(button: .left, action: .down),
+      .mouseButton(button: .left, action: .up), .wheel(deltaX: 0.5, deltaY: 1.25), .text("Hello"),
+    ]
+    for event in events { host.session.send(.input(event)) }
+    try await waitForMedia { host.messages.last?["n"] == 6 && peer.copies.count == 5 }
+    let reliable = host.messages.filter { $0["type"] == "input" }
+    #expect(reliable.compactMap { $0["n"]?.intValue } == Array(1...6))
+    #expect(reliable.compactMap { $0["event"] } == events.map(\.json))
+    for (index, packet) in peer.copies.enumerated() {
+      let batch = try JSONValue(parsing: packet).decode(as: [JSONValue].self)
+      #expect(batch.last?["event"] == reliable[index + 1]["event"])
+      #expect(batch.last?["n"] == .int(index + 2))
+      #expect(batch.first?["n"] == 2)
+    }
+    for (i, ms) in [20, 30, 50].enumerated() {
+      host.time.skip(.milliseconds(ms))
+      try await waitForMedia { peer.copies.count == i + 6 && host.time.isSlept }
+      #expect(peer.copies.last == peer.copies[4])
+    }
+    peer.event(.closed)
+    try await waitForMedia { peer.closed && host.media.last?.isClosed == true && host.time.isSlept }
+    host.session.send(.input(.text("between")))
+    try await waitForMedia { host.messages.last?["n"] == 7 }
+    host.time.skip(.seconds(30))
+    let second = try await host.openTrack(attempt: 2)
+    host.session.send(.input(.text("again")))
+    try await waitForMedia { host.messages.last?["n"] == 8 && second.copies.count == 1 }
+    let batch = try JSONValue(parsing: second.copies[0]).decode(as: [JSONValue].self)
+    #expect(batch.first?["after"] == 7)
+    #expect(peer.copies.count == 8)
+  }
+
+  @Test func cursorCopiesRaceReliableStateButNeverKeepVideoAlive() async throws {
+    let host = try RDMediaDesktop()
+    defer { host.close() }
+    let peer = try await host.start()
+    let image: JSONValue = "0123456789abcdef"
+    func cursor(_ n: Int, _ withImage: Bool = false) -> JSONValue {
+      var state: JSONObject = [
+        "type": "cursor.state", "n": .int(n), "x": .double(Double(n) / 8), "y": 0, "visible": true, "shape": "arrow",
+      ]
+      if withImage { state["image"] = image }
+      return .object(state)
+    }
+    func copy(_ json: JSONValue) throws {
+      let bytes = try JSONEncoder().encode(json)
+      try peer.receive(try #require(RDMediaSide.encode(bytes)))
+    }
+    func positions() -> [Double] {
+      host.controls.compactMap { if case .cursorState(let cursor) = $0 { cursor.x * 8 } else { nil } }
+    }
+    try copy(cursor(1))
+    try await host.say(cursor(1))
+    try await host.say(cursor(2))
+    try await host.barrier()
+    try copy(cursor(2))
+    try copy(cursor(3, true))
+    try await host.barrier()
+    #expect(positions() == [1, 2])
+    try await host.say(["type": "cursor.image", "id": image])
+    try await host.barrier()
+    try copy(cursor(3, true))
+    try await host.say(cursor(3, true))
+    try await host.barrier()
+    #expect(positions() == [1, 2, 3])
+    host.time.skip(.seconds(3))
+    try await waitForMedia { peer.sent.count > 1 && host.time.isSlept }
+    try copy(cursor(5))
+    try copy(cursor(4))
+    try await host.barrier()
+    #expect(positions() == [1, 2, 3, 5])
+    host.time.skip(.seconds(1))
+    try await waitForMedia { peer.closed }
+    #expect(host.session.videoRoute == .direct)
+  }
+}

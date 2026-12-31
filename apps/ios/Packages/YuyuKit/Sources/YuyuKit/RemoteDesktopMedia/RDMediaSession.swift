@@ -12,6 +12,8 @@ final class RDMediaSession: @unchecked Sendable {
   private let route: @Sendable (RemoteDesktopRouteKind?) -> Void
   private let viewer = RDMediaViewer()
   private var policy = RDMediaPolicy()
+  private var inputs = RDMediaInputCopies()
+  private var cursors = RDMediaCursorGate()
   private var connection: RDMediaConnection?
   private var canSetRate = false
   private var hasPicture = false
@@ -49,6 +51,8 @@ final class RDMediaSession: @unchecked Sendable {
 
   func control(_ message: RemoteDesktopHostToViewerControl, json: JSONValue) {
     queue.async { [self] in
+      if json["type"] == "cursor.image", let id = json["id"]?.stringValue { cursors.image(id) }
+      if case .cursorState = message, !cursors.reliable(json) { return }
       switch message {
       case .sessionReady(let id, let mode, _, let display, _, _, _, _, let holder, _, _, let capabilities):
         if id == path.viewerId {
@@ -100,8 +104,16 @@ final class RDMediaSession: @unchecked Sendable {
         changed()
       default: break
       }
-      writer.yield(message.json)
+      let at = now
+      let input = inputs.take(message.json, now: at)
+      writer.yield(input.reliable)
+      if let bytes = input.copy { sendSide(bytes, now: at) }
+      schedule()
     }
+  }
+
+  private func sendSide(_ data: Data, now: Double) {
+    if let bytes = RDMediaSide.encode(data) { connection?.send(bytes, now: now) }
   }
 
   func stop() {
@@ -159,9 +171,15 @@ final class RDMediaSession: @unchecked Sendable {
     case .open(let relayed):
       openingUntil = nil
       viaNode = relayed
+      inputs.setOpen(true)
       if let report = viewer.open(now: at) { connection.send(report, now: at) }
     case .packet(let bytes):
-      if RDMediaSide.decode(bytes) != nil { return }
+      if let data = RDMediaSide.decode(bytes) {
+        if let state = cursors.copy(data), let cursor = RemoteDesktopHostToViewerControl(json: state) {
+          emit(.control(cursor))
+        }
+        return
+      }
       let pictures = viewer.receive(bytes, now: at)
       if switched == nil && !pictures.isEmpty {
         switched = at
@@ -176,6 +194,7 @@ final class RDMediaSession: @unchecked Sendable {
   }
 
   private func disconnect(_ reason: RDMediaBack? = nil) {
+    inputs.setOpen(false)
     connection?.close(notifying: reason)
     connection = nil
     openingUntil = nil
@@ -192,7 +211,8 @@ final class RDMediaSession: @unchecked Sendable {
 
   /// Keep a single wake-up. An arriving shard normally leaves the scheduled tick untouched.
   private func schedule() {
-    let next = policy.next ?? openingUntil ?? viewer.nextTick
+    var next = policy.next ?? openingUntil ?? viewer.nextTick
+    if let copy = inputs.nextDeadline { next = min(next ?? copy, copy) }
     guard deadline != next else { return }
     timer?.cancel()
     deadline = next
@@ -213,6 +233,7 @@ final class RDMediaSession: @unchecked Sendable {
 
   private func tick() {
     let at = now
+    while let copy = inputs.poll(now: at) { sendSide(copy, now: at) }
     if let openingUntil, at >= openingUntil {
       retry(.failed, now: at)
     } else if let next = viewer.nextTick, next <= at {
