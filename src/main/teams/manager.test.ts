@@ -2083,8 +2083,8 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
   }
 
   /** A team recovery code that the owner has written down and confirmed. */
-  async function newCode(owner: TeamManager) {
-    const prep = await owner.prepareRecoveryCode(3)
+  async function newCode(owner: TeamManager, kind: 3 | 4 = 3) {
+    const prep = await owner.prepareRecoveryCode(kind)
     if (!prep.ok) throw new Error('prep failed')
     const { code, draftToken: recoveryDraftToken, verifyGroups } = prep.data
     const confirmedGroups = verifyGroups.map((g) => ({ index: g.index, value: g.expected }))
@@ -2102,6 +2102,166 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     if (!created.ok) throw new Error(`createTeam failed: ${created.code}`)
     return { teamId: created.data.teamId, ytrkCode: code }
   }
+
+  describe('saving a recovery code', () => {
+    it.each([false, true])(
+      'keeps a single project after losing the reply (recovery enabled: %s)',
+      async (enableProjectRecovery) => {
+        const owner = makeManager(ownerDir, ownerId)
+        const { teamId } = await bootstrapTeam(owner)
+        const input = {
+          teamId,
+          name: 'Studio',
+          enableProjectRecovery,
+          ...(enableProjectRecovery ? await newCode(owner, 4) : {}),
+        }
+        drop = { path: /.*/, how: 'lost' }
+        const first = await owner.createProject(input)
+        drop = null
+        expect(first.ok).toBe(false)
+        const saved = await owner.createProject(input)
+        expect(server.teams.get(teamId)!.projects.size).toBe(1)
+        expect(saved).toMatchObject({
+          ok: true,
+          data: { projectId: [...server.teams.get(teamId)!.projects.keys()][0] },
+        })
+      },
+    )
+
+    it.each([3, 4] as const)(
+      'recognizes a saved replacement after losing the reply (%i)',
+      async (kind) => {
+        const owner = makeManager(ownerDir, ownerId)
+        const { teamId } = await bootstrapTeam(owner)
+        const project = await owner.createProject({
+          teamId,
+          name: 'Studio',
+          enableProjectRecovery: false,
+        })
+        if (!project.ok) throw new Error(project.code)
+        const input = { teamId, projectId: project.data.projectId, ...(await newCode(owner, kind)) }
+        const save = () =>
+          kind === 3 ? owner.rotateTeamRecoveryCode(input) : owner.rotateProjectRecoveryCode(input)
+        const path =
+          kind === 3
+            ? `/api/v1/teams/${teamId}/chain`
+            : `/api/v1/teams/${teamId}/projects/${input.projectId}/chain`
+        drop = { path: new RegExp(path + '$'), how: 'lost' }
+        expect(await save()).toMatchObject({ ok: true })
+        expect(sent.filter((x) => x === 'POST ' + path)).toHaveLength(1)
+      },
+    )
+
+    it.each(['lost', 'network', 503] as const)(
+      'keeps a checked code while offline and saves once after reconnecting (%s)',
+      async (how) => {
+        const owner = makeManager(ownerDir, ownerId)
+        const { teamId } = await bootstrapTeam(owner)
+        const input = { teamId, ...(await newCode(owner)) }
+        drop = { path: /.*/, how }
+        expect(await owner.rotateTeamRecoveryCode(input)).toMatchObject({
+          ok: false,
+          code: 'recovery_unknown',
+        })
+        clock += 16 * 60_000
+        drop = null
+        expect(await owner.rotateTeamRecoveryCode(input)).toMatchObject({ ok: true })
+        expect(server.teams.get(teamId)!.commits).toHaveLength(2)
+        expect(sent.filter((x) => x === `POST /api/v1/teams/${teamId}/chain`)).toHaveLength(
+          how === 'lost' ? 1 : 2,
+        )
+      },
+    )
+
+    it.each([true, false])(
+      'checks whether this code is already in use after a competing save (saved: %s)',
+      async (saved) => {
+        const owner = makeManager(ownerDir, ownerId)
+        const { teamId } = await bootstrapTeam(owner)
+        const input = { teamId, ...(await newCode(owner)) }
+        const path = `/api/v1/teams/${teamId}/chain`
+        between = async (url, forward) => {
+          if (url !== path) return forward()
+          if (saved) await forward()
+          return Response.json({ error: 'chain_conflict' }, { status: 409 })
+        }
+        const result = await owner.rotateTeamRecoveryCode(input)
+        expect(result).toMatchObject(saved ? { ok: true } : { ok: false, code: 'chain_conflict' })
+        expect(sent.filter((x) => x === 'POST ' + path)).toHaveLength(1)
+      },
+    )
+
+    it('asks for a fresh code after fifteen minutes', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId } = await bootstrapTeam(owner)
+      const input = { teamId, ...(await newCode(owner)) }
+      clock += 16 * 60_000
+      await newCode(owner)
+      expect(await owner.rotateTeamRecoveryCode(input)).toMatchObject({
+        ok: false,
+        code: 'recovery_expired',
+      })
+    })
+
+    it('waits until the computer has all keys since joining', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId } = await bootstrapTeam(owner)
+      const made = await owner.createProject({
+        teamId,
+        name: 'Studio',
+        enableProjectRecovery: false,
+      })
+      if (!made.ok) throw new Error(made.code)
+      const projectId = made.data.projectId
+      const saved = (await secretsOf(ownerDir, ownerId, teamId))!
+      await writeTeamSecrets(ownerDir, STORAGE_KEY, ownerId, teamId, fakeCipher(), {
+        ...saved,
+        teamKeys: {},
+        projectKeys: {},
+      })
+      const team = { teamId, ...(await newCode(owner)) }
+      const project = { teamId, projectId, ...(await newCode(owner, 4)) }
+      sent.length = 0
+      expect(await owner.rotateTeamRecoveryCode(team)).toMatchObject({
+        ok: false,
+        code: 'recovery_missing_keys',
+      })
+      expect(await owner.rotateProjectRecoveryCode(project)).toMatchObject({
+        ok: false,
+        code: 'recovery_missing_keys',
+      })
+      expect(sent).toEqual([])
+      await writeTeamSecrets(ownerDir, STORAGE_KEY, ownerId, teamId, fakeCipher(), saved)
+      expect((await owner.rotateTeamRecoveryCode(team)).ok).toBe(true)
+      expect((await owner.rotateProjectRecoveryCode(project)).ok).toBe(true)
+    })
+
+    it('lets a new owner change the code without keys from before joining', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId, ytrkCode } = await bootstrapTeam(owner)
+      const member = await addMember(owner, teamId, memberDir, memberId)
+      const input = { teamId, ...(await newCode(member)) }
+      drop = { path: /.*/, how: 'network' }
+      expect((await member.prepareTransferAccept(input)).ok).toBe(false)
+      drop = null
+      expect((await member.prepareTransferAccept(input)).ok).toBe(true)
+      await owner.syncTeam(server.instanceId, teamId)
+      expect(
+        (
+          await owner.executeOwnerTransfer({
+            teamId,
+            newOwnerAccountId: memberId,
+            oldRecoveryCode: ytrkCode,
+          })
+        ).ok,
+      ).toBe(true)
+      await member.syncTeam(server.instanceId, teamId)
+      expect(summaryOf(member, teamId)?.missingPreJoinKeys).toBe(true)
+      expect((await member.rotateTeamRecoveryCode({ teamId, ...(await newCode(member)) })).ok).toBe(
+        true,
+      )
+    })
+  })
 
   describe('resuming creation', () => {
     const create = async (manager: TeamManager) => {

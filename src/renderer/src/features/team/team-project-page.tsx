@@ -634,6 +634,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
       return
     }
     if (!recoveryAnswersMatch(rotatePrepared, rotateAnswers)) return
+    setError(null)
     setBusy('rot-commit')
     const res = await api.rotateProjectRecoveryCode({
       teamId,
@@ -842,6 +843,11 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
 
       {rotatePrepared && (
         <TeamCard className="mb-4">
+          {project.missingPreJoinKeys && (
+            <p className="px-4 py-2 text-small text-warning">
+              {t('teamWorkspace.errors.recoveryBeforeJoining')}
+            </p>
+          )}
           <RecoveryCodeConfirmPanel
             inCard
             prepared={rotatePrepared}
@@ -863,7 +869,8 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
             <Button
               size="sm"
               disabled={
-                readOnly ||
+                paused ||
+                detail.summary.connection === 'signed-out' ||
                 !recoveryAnswersMatch(rotatePrepared, rotateAnswers) ||
                 busy === 'rot-commit'
               }

@@ -114,6 +114,12 @@ export function formatTeamError(
       return t('teamWorkspace.errors.list_withdrawals_incomplete')
     case 'last_lead':
       return t('teamWorkspace.errors.last_lead')
+    case 'recovery_unknown':
+      return t('teamWorkspace.errors.recovery_unknown')
+    case 'recovery_expired':
+      return t('teamWorkspace.errors.recovery_expired')
+    case 'recovery_missing_keys':
+      return t('teamWorkspace.errors.recovery_missing_keys')
     case 'invalid_code':
       return t('teamWorkspace.errors.invalid_code')
     case 'wrong_device_code':
