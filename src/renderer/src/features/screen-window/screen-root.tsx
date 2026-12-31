@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import type { ScreenHandover } from '@shared/screen-window'
 import { RemoteDesktopViewer } from '@renderer/features/remote-desktop/remote-desktop-viewer'
 import { hasCaptionButtons, isMac } from '@renderer/lib/platform'
+import { registerScreenWindowHost } from '@renderer/stores/remote-desktop-return'
 import {
   markHandBack,
   remoteDesktopHandover,
@@ -77,6 +78,7 @@ export function ScreenRoot({ target }: { target: ScreenHandover }) {
       routeKind: session?.routeKind ?? target.routeKind,
     })
   }, [hostId, hostName, key, target])
+  useEffect(() => registerScreenWindowHost(hostId, screenApi.screen.onHostOnline), [hostId])
   useEffect(() => screenApi.screen.onAskedBack(giveBack), [giveBack])
   useEffect(() => screenApi.screen.onHandBack((intent) => markHandBack(hostId, intent)), [hostId])
 

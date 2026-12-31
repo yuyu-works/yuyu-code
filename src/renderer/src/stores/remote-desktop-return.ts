@@ -2,15 +2,26 @@ import type { StoreApi } from 'zustand'
 import type { HostConnection, HostsStatus, HostStop } from '@shared/remote/hosts'
 import type { RemoteDesktopViewerError } from '@shared/remote-desktop'
 import type { RemoteDesktopComeback } from '@shared/remote-desktop-comeback'
+import type { ScreenWindowApi } from '@shared/screen-window'
 import { remoteDesktopLoss, type ManagedSession } from './remote-desktop-session-model'
 import { useWebHostStore } from './web-host'
 
 type PairedHosts = Pick<StoreApi<{ status: HostsStatus | null }>, 'getState' | 'subscribe'>
 let pairedHosts: PairedHosts | undefined
+type OnHostOnline = ScreenWindowApi['screen']['onHostOnline']
+let screenHost: { id: string; onOnline: OnHostOnline } | undefined
 
 // The session store also loads in clients without the desktop host list or window.
 export function registerRemoteDesktopHosts(hosts: PairedHosts): void {
   pairedHosts = hosts
+}
+
+export function registerScreenWindowHost(id: string, onOnline: OnHostOnline): () => void {
+  const host = { id, onOnline }
+  screenHost = host
+  return () => {
+    if (screenHost === host) screenHost = undefined
+  }
 }
 
 /** No list yet, including a failed read, cannot establish loss of a pairing. */
@@ -42,6 +53,7 @@ function onReturn(hostId: string | null, online: () => void, changed?: () => voi
       check(previous.host?.connection, next.host?.connection)
     })
   }
+  if (screenHost?.id === hostId) return screenHost.onOnline(online)
   if (!pairedHosts) return () => {}
   const initial = pairedHosts.getState()
   return pairedHosts.subscribe((next, previous) => {

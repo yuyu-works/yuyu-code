@@ -34,10 +34,14 @@ vi.mock('../window', () => ({
 }))
 vi.mock('../log', () => ({ createLogger: () => ({ error: vi.fn() }) }))
 vi.mock('../renderer', () => ({ loadRenderer: async () => {} }))
+const incoming = new EventEmitter()
 vi.mock('../../preload/ipc', () => ({
   send: fake.send,
   invoke: fake.invoke,
-  subscribe: () => vi.fn(),
+  subscribe: (channel: string) => (listener: () => void) => {
+    incoming.on(channel, listener)
+    return () => incoming.off(channel, listener)
+  },
 }))
 vi.mock('../../preload/rd-viewer', () => ({
   openRemoteDesktopBinaryViewer: fake.open,
@@ -47,6 +51,47 @@ vi.mock('../../preload/rd-viewer', () => ({
 
 await import('../../preload/screen')
 const api = fake.expose.mock.calls[0]![1] as ScreenWindowApi
+
+it('notifies only the matching screen on return, once and without host data', () => {
+  const windows = new ScreenWindows({ systemLocale: 'en' })
+  const open = (id: string) => {
+    const contents = Object.assign(new EventEmitter(), { setWindowOpenHandler: vi.fn() })
+    const window = Object.assign(new EventEmitter(), {
+      webContents: contents,
+      isDestroyed: () => false,
+    })
+    fake.create.mockReturnValueOnce(window)
+    windows.open({ hostId: id, hostName: id, mode: 'control', quality: 'auto', routeKind: 'p2p' })
+    return { window, contents }
+  }
+  const a = open('a')
+  const b = open('b')
+  const online = { state: 'online', peer: true } as const
+  const offline = { state: 'offline' } as const
+  const report = (aOnline: boolean, bOnline: boolean) =>
+    windows.hostsChanged([
+      { id: 'a', removed: false, connection: aOnline ? online : offline },
+      { id: 'b', removed: false, connection: bOnline ? online : { state: 'connecting' } },
+    ])
+  fake.event.mockClear()
+  report(true, true)
+  report(false, false)
+  report(false, true)
+  report(false, true)
+  expect(fake.event.mock.calls).toEqual([[b.contents, 'screen-window:host-online', null]])
+  report(true, true)
+  expect(fake.event).toHaveBeenLastCalledWith(a.contents, 'screen-window:host-online', null)
+  const wake = vi.fn()
+  const off = api.screen.onHostOnline(wake)
+  incoming.emit('screen-window:host-online', null)
+  off()
+  incoming.emit('screen-window:host-online', null)
+  expect(wake).toHaveBeenCalledOnce()
+  report(false, true)
+  a.window.emit('closed')
+  report(true, true)
+  expect(fake.event).toHaveBeenCalledTimes(2)
+})
 
 it.each([true, false])('shows a relay question before takeover (ready first: %s)', (ready) => {
   const windows = new ScreenWindows({ systemLocale: 'en' })

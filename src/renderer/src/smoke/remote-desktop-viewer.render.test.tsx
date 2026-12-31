@@ -37,6 +37,11 @@ import * as view from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
 
 const standalone = vi.hoisted(() => ({
+  online: new Set<() => void>(),
+  onHostOnline(listener: () => void): () => void {
+    standalone.online.add(listener)
+    return () => standalone.online.delete(listener)
+  },
   taken: vi.fn(),
   failed: vi.fn(),
   giveBack: vi.fn(),
@@ -98,9 +103,9 @@ function mount(update: Partial<Snapshot> = {}, props: Partial<RemoteDesktopViewe
   )
 }
 
-function patch(update: Partial<Snapshot>) {
+function patch(update: Partial<Snapshot>, id = key) {
   act(() => {
-    store.setState({ byKey: { [key]: { ...store.getState().byKey[key]!, ...update } } })
+    store.setState({ byKey: { [id]: { ...store.getState().byKey[id]!, ...update } } })
   })
 }
 
@@ -866,7 +871,7 @@ function link(connection: HostConnection) {
   act(() => useHostsStore.setState({ status: { ...status, hosts } }))
 }
 
-function watchStudio(hostId: string) {
+function watchStudio(hostId: string, ownWindow = false) {
   function Availability() {
     useRemoteDesktopAvailability()
     return null
@@ -891,13 +896,29 @@ function watchStudio(hostId: string) {
   })
   const mounted = render(
     <TooltipProvider>
-      <Availability />
-      <RemoteDesktopPage hostId={hostId} hostName="Studio" />
+      {ownWindow ? (
+        <ScreenRoot
+          target={{
+            hostId,
+            hostName: 'Studio',
+            mode: 'control',
+            quality: 'auto',
+            routeKind: 'p2p',
+          }}
+        />
+      ) : (
+        <>
+          <Availability />
+          <RemoteDesktopPage hostId={hostId} hostName="Studio" />
+        </>
+      )}
     </TooltipProvider>,
   )
   act(() => emit({ type: 'phase', phase: 'live', routeKind: 'p2p', viewerId: 'rd_1' }))
   return {
     open,
+    closeWindow: mounted.unmount,
+    receive: (event: RemoteDesktopViewerInbound) => act(() => emit(event)),
     drop: () => act(() => emit({ type: 'closed', transportDropped: true, routeKind: 'p2p' })),
     unmount() {
       mounted.unmount()
@@ -905,6 +926,52 @@ function watchStudio(hostId: string) {
     },
   }
 }
+
+it.each(['waiting', 'opening', 'disconnect', 'kicked', 'refused', 'unmount'])(
+  'uses a computer return once during standalone recovery (%s)',
+  async (state) => {
+    vi.useFakeTimers()
+    const viewer = watchStudio('studio', true)
+    // IPC dispatch snapshots its listeners before a retry can subscribe again.
+    const online = () => act(() => [...standalone.online].forEach((notify) => notify()))
+    const pass = async (ms: number) => {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ms)
+      })
+    }
+    try {
+      viewer.drop()
+      await pass(0)
+      expect(viewer.open).toHaveBeenCalledTimes(2)
+      if (state === 'opening') {
+        online()
+        expect(viewer.open).toHaveBeenCalledTimes(2)
+      }
+      if (state === 'kicked') viewer.receive({ type: 'closed', reason: 'kicked_by_owner' })
+      else if (state === 'refused') {
+        viewer.receive({ type: 'error', error: { code: 'forbidden', message: '' } })
+      } else {
+        viewer.receive({ type: 'error', error: { code: 'host_offline', message: '' } })
+        if (state === 'disconnect') act(() => sessions.disconnectRemoteDesktopSession('studio'))
+        if (state === 'unmount') viewer.closeWindow()
+      }
+      if (state === 'opening') expect(viewer.open).toHaveBeenCalledTimes(3)
+      await pass(900)
+      if (state !== 'opening') online()
+      const count = state === 'waiting' || state === 'opening' ? 3 : 2
+      expect(viewer.open).toHaveBeenCalledTimes(count)
+      if (count === 3)
+        viewer.receive({ type: 'phase', phase: 'live', routeKind: 'p2p', viewerId: 'rd_2' })
+      expect(standalone.online.size).toBe(0)
+      online()
+      await pass(100)
+      expect(viewer.open).toHaveBeenCalledTimes(count)
+    } finally {
+      viewer.unmount()
+      vi.useRealTimers()
+    }
+  },
+)
 
 it.each([
   ['removed', 'Studio 移除了这台电脑'],
@@ -1109,52 +1176,67 @@ it('keeps a web home computer’s stopping notice through failed dials', () => {
   ).toBeTruthy()
 })
 
-it('shows only measured round trips in the visible and accessible stream summary', () => {
-  mount({ rttMs: null, hostStats: null, decodeMs: 6, fps: 30 })
-  const stats = button('Stream diagnostics')
-  const check = (ms?: number) => {
-    const parts = ['P2P Direct', ...(ms === undefined ? [] : [`${ms} ms`]), '30 fps']
+it.each(['desktop', 'web'])('shows only measured latency for %s', (client) => {
+  const web = client === 'web'
+  const id = web ? sessions.remoteDesktopSessionKey(null) : key
+  const initial = { rttMs: null, hostStats: null, decodeMs: 6, fps: 30 }
+  if (web) {
+    applyLanguage('zh-CN')
+    useWebHostStore.setState({ host: home })
+    waitingPage(null, {
+      ...initial,
+      phase: 'live',
+      hasFirstFrame: true,
+      heldFrame: false,
+      routeKind: 'p2p',
+    })
+  } else mount(initial)
+  const stats = button(web ? '画面与传输诊断' : 'Stream diagnostics')
+  const route = web ? 'P2P 直连' : 'P2P Direct'
+  function headline(latency?: string) {
+    const parts = latency ? [route, latency, '30 fps'] : [route, '30 fps']
     expect.soft(stats.textContent).toBe(parts.join(''))
     expect.soft(stats.getAttribute('aria-description')).toBe(parts.join(' · '))
   }
-  check()
+  headline()
   fireEvent.click(stats)
   const hud = within(screen.getByRole('dialog'))
-  expect(hud.getByText('E2E RTT').nextElementSibling?.textContent).toBe('—')
-  expect(hud.getByText('Decode').nextElementSibling?.textContent).toBe('6 ms')
+  expect(hud.getByText(web ? '端到端延迟' : 'E2E RTT').nextElementSibling?.textContent).toBe('—')
+  expect(hud.getByText(web ? '解码耗时' : 'Decode').nextElementSibling?.textContent).toBe('6 ms')
   fireEvent.click(stats)
+
   const hostStats = {
     rttMs: 0,
     decodeMs: 6,
-    timing: { encodeMs: 2 },
-  } as NonNullable<Snapshot['hostStats']>
-  patch({ decodeMs: null, hostStats })
-  check()
-  patch({ hostStats: { ...hostStats, rttMs: 12.6 } })
-  check(13)
-  patch({ rttMs: 47 })
-  check(47)
-  patch({ phase: 'reconnecting', hasFirstFrame: false, rttMs: null, hostStats: null })
+    fps: 30,
+    bitrateBps: 0,
+    estimatedBandwidthBps: 0,
+    width: 1280,
+    height: 720,
+    minRttMs: 0,
+    queueDelayMs: 0,
+    inFlightFrames: 0,
+    inFlightBytes: 0,
+    droppedFrames: 0,
+    keyframesLastMinute: 0,
+    idrReasons: { initial: 0, reconfigure: 0, viewerRequest: 0, postEncodeDrop: 0 },
+    timing: { captureToEncodeMs: 0, encodeMs: 0, encodeToSendMs: 0, sendMs: 0 },
+    hardware: false,
+    localCursor: true,
+  }
+  patch({ decodeMs: null, hostStats }, id)
+  headline()
+  patch({ hostStats: { ...hostStats, rttMs: 32.6 } }, id)
+  headline('33 ms')
+  patch({ rttMs: 47 }, id)
+  headline('47 ms')
+  patch({ ...initial, phase: 'reconnecting', hasFirstFrame: false, heldFrame: true }, id)
+  headline()
+  patch({ heldFrame: false }, id)
   expect(stats.textContent).toBe('')
   expect(stats.hasAttribute('aria-description')).toBe(false)
-  patch({ phase: 'live', hasFirstFrame: true, decodeMs: 6 })
-  check()
-})
-
-it('omits unmeasured latency in the Chinese web viewer', () => {
-  applyLanguage('zh-CN')
-  useWebHostStore.setState({ host: home })
-  waitingPage(null, {
-    phase: 'live',
-    heldFrame: false,
-    hasFirstFrame: true,
-    routeKind: 'p2p',
-    fps: 30,
-    decodeMs: 6,
-  })
-  const stats = button('画面与传输诊断')
-  expect.soft(stats.textContent).toBe('P2P 直连30 fps')
-  expect.soft(stats.getAttribute('aria-description')).toBe('P2P 直连 · 30 fps')
+  patch({ phase: 'live', hasFirstFrame: true }, id)
+  headline()
 })
 
 it('distinguishes the session from the video path and opens routing and measurement tools', async () => {

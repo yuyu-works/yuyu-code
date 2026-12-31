@@ -1243,8 +1243,8 @@ it.each(['return', 'close', 'unchosen'])(
     await act(async () => {})
     t.ready('control', myself)
     await t.live()
-    const choose = async (name: string) => {
-      fireEvent.keyDown(within(document.body).getByRole('button', { name: 'Quality' }), {
+    const choose = async (label: string, name: string) => {
+      fireEvent.keyDown(within(document.body).getByRole('button', { name: label }), {
         key: 'ArrowDown',
       })
       await settle()
@@ -1252,7 +1252,7 @@ it.each(['return', 'close', 'unchosen'])(
         fireEvent.click(within(document.body).getByRole('menuitemradio', { name })),
       )
     }
-    if (way !== 'unchosen') await choose('Crisp')
+    if (way !== 'unchosen') await choose('Quality', 'Crisp')
     act(() => moveScreenOut('host'))
     const next = bridge.open.mock.calls[0]![0]
     if (way === 'unchosen') expect(next).not.toHaveProperty('quality')
@@ -1304,7 +1304,7 @@ it.each(['return', 'close', 'unchosen'])(
         })
         emit({ type: 'phase', phase: 'live', routeKind: 'direct' })
       })
-      if (way !== 'unchosen') await choose('Auto')
+      if (way !== 'unchosen') await choose('Quality, Crisp', 'Auto')
       expect(saved).toBe(way === 'unchosen' ? undefined : 'auto')
       if (way === 'close') {
         separate.unmount()
