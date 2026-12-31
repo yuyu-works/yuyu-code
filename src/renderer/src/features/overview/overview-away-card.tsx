@@ -47,7 +47,11 @@ export function OverviewAwayCard({
           </span>
           <span className="k-ov-away-row__main">
             <b>{t('overview.away.waitingCount', { count: away.waitingCount })}</b>
-            {away.waitingPreview && <small dir="auto">{away.waitingPreview}</small>}
+            {away.waitingPreview && (
+              <small dir="auto" title={away.waitingPreview}>
+                {away.waitingPreview}
+              </small>
+            )}
           </span>
           <em data-main="">{t('overview.away.handleOneByOne')}</em>
         </button>

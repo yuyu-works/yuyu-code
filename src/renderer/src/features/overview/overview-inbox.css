@@ -232,8 +232,8 @@
   padding-left: 12px;
 }
 
-/* Keep the project/context subtitle visible on narrow reading panes, truncating gracefully. */
-.k-oi-two[data-narrow] .k-oi-from .k-ib-top__name {
+/* A split reading pane can be narrower than the single-pane view. Keep the actions in reach. */
+.k-oi-from .k-ib-top__name {
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
