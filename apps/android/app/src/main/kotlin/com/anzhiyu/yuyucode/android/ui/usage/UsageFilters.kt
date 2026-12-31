@@ -29,6 +29,8 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import java.time.Instant
 import java.time.ZoneId
@@ -58,12 +60,16 @@ internal fun windowChoices(cards: List<PlanCardItem>, now: Double): List<UsageWi
     }.distinct()
 
 @Composable
-internal fun UsageSearch(value: String, hint: String, change: (String) -> Unit, modifier: Modifier = Modifier) {
+internal fun UsageSearch(value: String, hint: String, change: (String) -> Unit, modifier: Modifier = Modifier,
+    autofocus: Boolean = false,
+) {
+    val requester = remember { FocusRequester() }
+    LaunchedEffect(autofocus) { if (autofocus) requester.requestFocus() }
     Row(modifier.background(usageColors.tabTrack, RoundedCornerShape(13.dp)).heightIn(min = 38.dp)
         .padding(horizontal = 13.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(7.dp)) {
         YuyuIconView(YuyuIcon.Search, size = 16.dp, tint = Palette.colors.ink2)
-        BasicTextField(value, change, Modifier.weight(1f), singleLine = true,
+        BasicTextField(value, change, Modifier.weight(1f).focusRequester(requester), singleLine = true,
             textStyle = TextStyle(color = Palette.colors.ink, fontSize = 15.sp),
             decorationBox = { content ->
                 if (value.isEmpty()) UsageCaption(hint, size = 15)

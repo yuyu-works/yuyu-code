@@ -152,7 +152,7 @@ internal fun UsageSegments(
 ) {
     val palette = usageColors
     val haptics = rememberYuyuHaptics()
-    val size = if (tabs) 15.5f else if (compact) 12f else 14f
+    val size = if (tabs) 15.5f else if (compact) 12f else if (labels.size == 5) 12.5f else 14f
     val height = if (tabs) 42 else if (compact) 30 else 38
     BoxWithConstraints(modifier.clip(RoundedCornerShape(if (tabs) 13.dp else 11.dp))
         .background(if (tabs) palette.tabTrack else palette.track).padding(2.dp)) {

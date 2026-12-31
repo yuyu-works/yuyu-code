@@ -32,6 +32,9 @@ internal class QuotaListState(private val prefs: SharedPreferences) {
         private set
     var order by mutableStateOf(prefs.getString("order", null)?.lines().orEmpty())
         private set
+    var searching by mutableStateOf(false)
+    var kind by mutableStateOf("all")
+    var group by mutableStateOf<String?>(null)
     var opened by mutableStateOf<Pair<String, String>?>(null)
     val visible = mutableSetOf<Pair<String, String>>()
 
@@ -61,7 +64,7 @@ internal fun usageColumns(): Int {
 @Composable
 internal fun orderedAccounts(rows: List<AccountRow>, state: QuotaListState, now: Double) =
     remember(rows, state.sort, state.order, now) {
-        if (rows.size > 16) pageOrder(rows.map { it.account }).let { accounts ->
+        if (rows.size > 16 && state.sort == QuotaSort.RISK) pageOrder(rows.map { it.account }).let { accounts ->
             val byId = rows.associateBy { it.id }
             accounts.map { byId.getValue(it.id) }
         } else {

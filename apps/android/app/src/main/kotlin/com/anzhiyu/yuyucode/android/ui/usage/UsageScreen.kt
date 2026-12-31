@@ -684,7 +684,7 @@ fun UsageTabScreen(
                     top = 6.dp,
                     bottom = bottomClearance,
                 ),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(if (quota && rows.size > 16) 0.dp else 6.dp),
             ) {
                 item(key = "usage_tabs") {
                     UsageSegments(tabs, tabIndex, Modifier.padding(horizontal = 16.dp).fillMaxWidth(),
@@ -700,7 +700,8 @@ fun UsageTabScreen(
                 }
                 if (quota) {
                 if (rows.isNotEmpty()) {
-                    quotaTiles(app, rows, plans, nowMs, displayMode.showsRemaining, maxColumns,
+                    if (rows.size > 16) quotaDirectory(app, rows, plans, displayMode.showsRemaining, nowMs, listState, onNavigate)
+                    else quotaTiles(app, rows, plans, nowMs, displayMode.showsRemaining, maxColumns,
                         { activeResetCard = it }, onNavigate)
                     if (planCards.any { !it.status.unavailable && it.status.subscription?.date?.source == "estimated" }) {
                         item("approximate") {
@@ -831,6 +832,7 @@ fun UsageTabScreen(
         }
     }
 
+    AccountSearch(app, rows, plans, displayMode.showsRemaining, onNavigate)
     QuotaDrawer(app, plans, onNavigate)
     chooser?.let { mode ->
         val account = mode == "account" || mode == "other"

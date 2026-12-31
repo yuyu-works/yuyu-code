@@ -1,0 +1,202 @@
+package com.anzhiyu.yuyucode.android.ui.usage
+
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.anzhiyu.yuyucode.android.app.AppModel
+import com.anzhiyu.yuyucode.android.app.AppRoute
+import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.theme.*
+import com.anzhiyu.yuyucode.android.ui.common.*
+import com.anzhiyu.yuyucode.kit.model.*
+
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.geometry.*
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import kotlin.math.roundToInt
+
+internal fun kindLabel(kind: String) = when (kind) {
+    "need" -> words("Action", "要处理")
+    "used" -> words("Used up", "用完了")
+    "early" -> words("Low", "快用完")
+    "ok" -> words("Enough", "够用")
+    "blank" -> words("Pending", "暂无读数")
+    else -> words("All", "全部")
+}
+
+private data class Band(val agent: PageAgent, val y: Int, val height: Int, val cells: List<AccountRow>)
+
+@Composable
+internal fun QuotaMap(rows: List<AccountRow>, filter: String, open: (AccountRow) -> Unit) {
+    val accounts = remember(rows) { rows.map { it.account } }
+    val groups = remember(accounts) { pageAgents(accounts) }
+    val counts = remember(accounts) { pageCounts(accounts) }
+    val byId = remember(rows) { rows.associateBy { it.id } }
+    val colors = usageColors
+    val blue = listOf(.14f, .29f, .47f, .69f, 1f).map { colors.ring.copy(alpha = it) }
+    val hold = remember { mutableStateOf<String?>(null) }
+    val selected = rememberUpdatedState(filter)
+    val current by rememberUpdatedState(byId)
+    val available = counts.getValue("ok") + counts.getValue("early")
+    val summary = listOf("used", "need", "blank").mapNotNull { kind ->
+        counts[kind]?.takeIf { it > 0 }?.let { words("$it ${kindLabel(kind)}", "$it 个${kindLabel(kind)}") }
+    }.joinToString(words(", ", "，"))
+    UsageSurface(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+        Box(Modifier.fillMaxWidth().heightIn(min = 54.dp)) {
+            val held = byId[hold.value]
+            if (held == null) UsageHeadline(words("$available ready", "$available 个能用"), summary)
+            else Column {
+                AccountName(held, Modifier.fillMaxWidth(), 18)
+                UsageCaption(listOfNotNull(held.account.fullest?.let { "${it.name} ${it.percent}%" },
+                    held.message).joinToString(" · "), color = colors.status(held, Palette.colors.ink2))
+            }
+        }
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val width = maxWidth.value.toInt()
+            val heading = (30 * LocalDensity.current.fontScale).roundToInt().coerceAtLeast(30)
+            val fit = remember(groups, width) { fitCells(groups.map { it.count }, width) }
+            val bands = remember(groups, fit, heading, byId) {
+                var y = 0
+                groups.map { group ->
+                    val height = fit?.height(group.count) ?: 12
+                    y += heading
+                    Band(group, y, height, group.ids.map(byId::getValue)).also { y += height + 8 }
+                }
+            }
+            for (band in bands) {
+                val agent = band.agent
+                Row(Modifier.fillMaxWidth().offset(y = (band.y - heading).dp).height(heading.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    agent.agent?.let { AgentMark(it, size = 15.dp) }
+                    val name = agent.agent?.let(::usageHarness) ?: words("Other", "其他")
+                    Text(name, Modifier.weight(1f, fill = false), fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    UsageValue(agent.count.toString(), 14, color = Palette.colors.ink3)
+                    Spacer(Modifier.weight(.01f))
+                    agent.average?.let { UsageCaption(words("Avg $it% used", "平均用了 $it%"), size = 12) }
+                }
+            }
+            val height = bands.lastOrNull()?.let { it.y + it.height } ?: 0
+            Canvas(Modifier.fillMaxWidth().height(height.dp).pointerInput(fit, heading, groups) {
+                fun hit(p: Offset): String? {
+                    val x = p.x / density
+                    val y = p.y / density
+                    val band = bands.find { y >= it.y && y < it.y + it.height } ?: return null
+                    if (x < 0 || x >= width) return null
+                    if (fit == null) return band.agent.ids.getOrNull((x / width * band.agent.count).toInt())
+                    val pitch = fit.size + fit.gap
+                    val column = (x / pitch).toInt()
+                    if (column >= fit.columns) return null
+                    return band.agent.ids.getOrNull(((y - band.y) / pitch).toInt() * fit.columns + column)
+                }
+                awaitEachGesture {
+                    val first = awaitFirstDown(false)
+                    val start = hit(first.position) ?: return@awaitEachGesture
+                    hold.value = start
+                    var dragged = false
+                    try {
+                        while (true) {
+                            val change = awaitPointerEvent().changes.firstOrNull { it.id == first.id } ?: break
+                            if (change.isConsumed) break
+                            if (!change.pressed) {
+                                if (!dragged) current[start]?.let(open)
+                                break
+                            }
+                            val shift = change.position - first.position
+                            if (!dragged && shift.getDistance() > viewConfiguration.touchSlop) {
+                                if (kotlin.math.abs(shift.y) > kotlin.math.abs(shift.x) &&
+                                    change.uptimeMillis - first.uptimeMillis < 220) break
+                                dragged = true
+                            }
+                            if (dragged) {
+                                change.consume()
+                                hit(change.position)?.let { hold.value = it }
+                            }
+                        }
+                    } finally { hold.value = null }
+                }
+            }) {
+                val pitch = if (fit == null) 0f else (fit.size + fit.gap).dp.toPx()
+                for (band in bands) {
+                    val w = fit?.size?.dp?.toPx() ?: size.width / band.agent.count
+                    val h = if (fit == null) band.height.dp.toPx() else w
+                    val radius = CornerRadius(if (fit == null) 0f else w * .25f)
+                    for ((i, row) in band.cells.withIndex()) {
+                        val a = row.account
+                        val color = when (a.kind) {
+                            "need", "used" -> colors.red
+                            "early" -> colors.orange
+                            "ok" -> blue[a.shade ?: 0]
+                            else -> colors.gray
+                        }
+                        val x = if (fit == null) i * w else i % fit.columns * pitch
+                        val y = band.y.dp.toPx() + if (fit == null) 0f else i / fit.columns * pitch
+                        val alpha = if (selected.value == "all" || selected.value == a.kind) 1f else .15f
+                        if (a.kind == "need" && fit != null)
+                            drawRoundRect(color, Offset(x, y), Size(w, h), radius, alpha, Stroke(1.dp.toPx()))
+                        else drawRoundRect(color, Offset(x, y), Size(w, h), radius, alpha)
+                    }
+                }
+            }
+        }
+        UsageRow(Modifier.fillMaxWidth().padding(top = 14.dp), horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically, largeItemsPerRow = 2) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                UsageCaption(words("Less", "用得少"), size = 11)
+                blue.forEach { Box(Modifier.size(9.dp).background(it, RoundedCornerShape(2.dp))) }
+                UsageCaption(words("More", "多"), size = 11)
+            }
+            for (kind in listOf("early", "used", "need")) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    val shape = RoundedCornerShape(2.dp)
+                    Box(Modifier.size(9.dp).then(if (kind == "need") Modifier.border(1.dp, colors.red, shape)
+                        else Modifier.background(if (kind == "early") colors.orange else colors.red, shape)))
+                    UsageCaption(kindLabel(kind), size = 11)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SixPeriods(values: List<Int>, due: Boolean) {
+    val labels = if (due) listOf(words("Ended", "已停"), words("3 days", "3天内"), words("7 days", "7天内"),
+        words("30 days", "30天内"), words("Later", "更晚"), words("Unset", "没填"))
+    else listOf(words("1 hr", "1小时内"), words("3 hrs", "3小时内"), YuyuStrings.t("Today"),
+        words("Tomorrow", "明天"), words("In 2 days", "后天"), words("Later", "更晚"))
+    val peak = maxOf(1, values.maxOrNull() ?: 0)
+    UsageSurface(Modifier.padding(horizontal = 16.dp)) {
+        UsageHeading(if (due) words("Subscription dates", "订阅日期") else words("When quota resets", "什么时候恢复"))
+        Row(Modifier.fillMaxWidth().padding(top = 12.dp)) {
+            values.forEachIndexed { i, count ->
+                val color = when {
+                    due && i == 0 -> usageColors.red
+                    due && i == 5 -> usageColors.gray
+                    else -> usageColors.ring.copy(.65f)
+                }
+                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                    UsageValue(count.toString(), 15)
+                    Box(Modifier.height(46.dp), contentAlignment = Alignment.BottomCenter) {
+                        Box(Modifier.width(24.dp).height(if (count == 0) 0.dp else maxOf(3.dp, (40f * count / peak).dp))
+                            .background(color, RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp)))
+                    }
+                    UsageCaption(labels[i], Modifier.padding(top = 4.dp), 11)
+                }
+            }
+        }
+    }
+}

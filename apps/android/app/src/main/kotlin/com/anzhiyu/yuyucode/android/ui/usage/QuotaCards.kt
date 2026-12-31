@@ -67,29 +67,34 @@ internal fun UsageHeadline(title: String, subtitle: String?, modifier: Modifier 
 @Composable
 internal fun QuotaHeading(title: PageTitle, now: Double, sort: QuotaSort, left: Boolean,
                           choose: (QuotaSort) -> Unit, display: (PlanLimitDisplayMode) -> Unit) {
-    var expanded by remember { mutableStateOf(false) }
-    val labels = listOf(words("Highest risk", "风险最高"), words("First to reset", "最快恢复"),
-        words("Earliest expiry", "最早到期"), words("Account name", "账号名称"), words("Custom order", "自定义顺序"))
     UsageRow(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically) {
         UsageHeadline(title.big.headline(now, left), title.small?.headline(now, left), Modifier.weight(1f))
-        Box {
-            Text(labels[sort.ordinal] + " ⌄", Modifier.clickable { expanded = true }.padding(6.dp),
-                fontSize = 14.sp, color = Palette.colors.ink2)
-            DropdownMenu(expanded, { expanded = false }, containerColor = usageColors.card,
-                shape = RoundedCornerShape(20.dp)) {
-                QuotaSort.entries.forEach { mode ->
-                    DropdownMenuItem(text = { Text(labels[mode.ordinal], color = Palette.colors.ink) },
-                        trailingIcon = { if (mode == sort) Text("✓", color = usageColors.blue) },
-                        onClick = { expanded = false; choose(mode) })
-                }
-                HorizontalDivider(color = Palette.colors.line)
-                PlanLimitDisplayMode.entries.forEach { mode ->
-                    DropdownMenuItem(text = { Text(if (mode.showsRemaining) words("Left", "剩余")
-                        else words("Used", "已使用"), color = Palette.colors.ink) },
-                        trailingIcon = { if (left == mode.showsRemaining) Text("✓", color = usageColors.blue) },
-                        onClick = { expanded = false; display(mode) })
-                }
+        QuotaOrder(sort, left, choose, display)
+    }
+}
+
+@Composable
+internal fun QuotaOrder(sort: QuotaSort, left: Boolean, choose: (QuotaSort) -> Unit, display: (PlanLimitDisplayMode) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    val labels = listOf(words("Highest risk", "风险最高"), words("First to reset", "最快恢复"),
+        words("Earliest expiry", "最早到期"), words("Account name", "账号名称"), words("Custom order", "自定义顺序"))
+    Box {
+        Text(labels[sort.ordinal] + " ⌄", Modifier.clickable { expanded = true }.padding(6.dp),
+            fontSize = 14.sp, color = Palette.colors.ink2)
+        DropdownMenu(expanded, { expanded = false }, containerColor = usageColors.card,
+            shape = RoundedCornerShape(20.dp)) {
+            QuotaSort.entries.forEach { mode ->
+                DropdownMenuItem(text = { Text(labels[mode.ordinal], color = Palette.colors.ink) },
+                    trailingIcon = { if (mode == sort) Text("✓", color = usageColors.blue) },
+                    onClick = { expanded = false; choose(mode) })
+            }
+            HorizontalDivider(color = Palette.colors.line)
+            PlanLimitDisplayMode.entries.forEach { mode ->
+                DropdownMenuItem(text = { Text(if (mode.showsRemaining) words("Left", "剩余")
+                    else words("Used", "已使用"), color = Palette.colors.ink) },
+                    trailingIcon = { if (left == mode.showsRemaining) Text("✓", color = usageColors.blue) },
+                    onClick = { expanded = false; display(mode) })
             }
         }
     }
@@ -169,7 +174,7 @@ internal fun Recovery(app: AppModel, row: AccountRow, navigate: (AppRoute) -> Un
             SubscriptionFeedback(card, rememberSubscriptionActions(app))
             if (PlanReadError.OFFLINE in card.status.errors.values && ref != null) {
                 PlanButton(words("Check connection and proxy", "检查网络或代理")) {
-                    navigate(AppRoute.AgentDetail(ref.hostId, ref.agentId))
+                    navigate(AppRoute.HostSettings(ref.hostId))
                 }
             }
             val action = card.verification
