@@ -104,7 +104,7 @@ internal fun computeSeaImagePlacement(
             rawOffsetX = 0.50f * containerWidthPx - 0.663f * drawWidth
             // Leave space above the sail for the greeting and below the hull for the page edge.
             rawOffsetY = min(
-                0.535f * containerHeightPx - 0.512f * drawHeight,
+                0.525f * containerHeightPx - 0.512f * drawHeight,
                 0.78f * containerHeightPx - 0.615f * drawHeight,
             )
         }
@@ -120,11 +120,14 @@ internal fun computeSeaImagePlacement(
         }
 
         OnboardingSeaScene.Calm -> {
-            // Cover full stage, anchored to the left edge so center sheets/cards sit over open sea.
-            drawWidth = coverWidth
+            // Keep the night moon clear of the back button and the horizon above the page edge.
+            drawWidth = max(coverWidth, min(1.38f * containerWidthPx, 2.35f * containerHeightPx))
             val drawHeight = drawWidth / ONBOARDING_SEA_ASPECT
             rawOffsetX = 0f
-            rawOffsetY = 0.55f * containerHeightPx - 0.55f * drawHeight
+            rawOffsetY = min(
+                0.14f * containerHeightPx - 0.214f * drawHeight,
+                0.65f * containerHeightPx - 0.53f * drawHeight,
+            )
         }
 
         OnboardingSeaScene.Harbor -> {
@@ -133,7 +136,7 @@ internal fun computeSeaImagePlacement(
             drawWidth = max(coverWidth, min(1.667f * containerWidthPx, containerHeightPx * 2.15f))
             val drawHeight = drawWidth / ONBOARDING_SEA_ASPECT
             rawOffsetX = 0.48f * containerWidthPx - 0.305f * drawWidth
-            rawOffsetY = 0.58f * containerHeightPx - 0.55f * drawHeight
+            rawOffsetY = 0.55f * (containerHeightPx - drawHeight)
         }
     }
 

@@ -29,6 +29,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -1316,6 +1318,7 @@ private fun BoxScope.PairStageArt(paired: Boolean) {
             modifier = Modifier
                 .align(Alignment.Center)
                 .topSafeInsetPadding()
+                .padding(horizontal = 60.dp)
                 .rotate(-2.5f)
                 .width(248.dp)
                 .border(0.5.dp, colors.line, RoundedCornerShape(16.dp)),
@@ -1666,6 +1669,7 @@ private fun WelcomeStepChooseMode(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun OnboardingModeCard(
     selected: Boolean,
@@ -1700,17 +1704,12 @@ private fun OnboardingModeCard(
         ) {
             leading()
             Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                FlowRow(
+                    itemVerticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    Text(
-                        text = title,
-                        style = YuyuType.rowTitle,
-                        color = colors.ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Text(text = title, style = YuyuType.rowTitle, color = colors.ink)
                     if (!badgeText.isNullOrBlank()) {
                         YuyuTag(text = badgeText)
                     }
