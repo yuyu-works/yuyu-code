@@ -915,9 +915,13 @@ final class MarketplaceModel {
         return [
           MarketServer(
             id: server.id, name: MarketServer.name(for: server.id, kept: others), title: server.title,
-            source: Self.source(of: server.id), version: server.version, spec: server.spec, agents: agents, on: true)
+            source: server.source, version: server.version, spec: server.spec, agents: agents, on: true)
         ]
       }
+    } catch let error as HostRequestError
+      where server.source == "manual" && error.message.contains("must be manual: and a UUID") {
+      show(String(localized: "Update Kettu on \(host.displayName) to use this."), ok: false)
+      return false
     } catch {
       show(String(localized: "Couldn't install \(server.title): \(error.localizedDescription)"), ok: false)
       return false
@@ -1029,9 +1033,6 @@ final class MarketplaceModel {
     }
   }
 
-  /// Where a server Kettu keeps came from, by its id: the Kettu Marketplace's or the registry's.
-  static func source(of id: String) -> String { CommunityIds.listing(of: id) != nil ? "kettu" : "registry" }
-
   // MARK: Connecting
 
   /// Connects a server that signs in with OAuth; a catalog server is installed for `agents` first,
@@ -1060,7 +1061,7 @@ final class MarketplaceModel {
             kept = current
           } else {
             let entry = MarketServer(
-              id: id, name: MarketServer.name(for: id, kept: current.mcp), title: title, source: Self.source(of: id),
+              id: id, name: MarketServer.name(for: id, kept: current.mcp), title: title, source: server.source,
               version: server.version, spec: server.spec, agents: agents, on: true)
             let saved = try await host.client.editMarketServers(put: [entry]) {
               self.activeLogin === attempt && self.canEditMarketplace && self.accountRevision == revision

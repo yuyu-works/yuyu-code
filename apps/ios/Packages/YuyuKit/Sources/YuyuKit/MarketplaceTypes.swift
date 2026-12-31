@@ -370,6 +370,13 @@ public struct MarketServer: Hashable, Sendable, Codable, Identifiable {
 /// One server of the catalog, with the spec Kettu would install.
 public struct CatalogServer: Hashable, Sendable, Codable, Identifiable {
   public var id: String
+
+  /// The host returns local bundles through the same call as marketplace bundles.
+  public var source: String {
+    if id.hasPrefix("local-mcpb:") { return "manual" }
+    return CommunityIds.listing(of: id) != nil ? "kettu" : "registry"
+  }
+
   public var title: String
   public var publisher: String
   /// Published by the maker of the service.

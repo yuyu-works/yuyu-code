@@ -167,6 +167,34 @@ private func makeSkill(id: String, name: String) -> MarketSkill {
   #expect(channel.recorded.map(\.method) == ["settings.get", "settings.update", "marketplace.setKeys"])
 }
 
+@Test func localBundleCommitRegistersTheReturnedServerAsManual() async throws {
+  let channel = MarketplaceEditChannel { method, params in
+    switch method {
+    case "market.bundleCommit":
+      #expect(params["values"] == ["room": "home"])
+      return [
+        "id": "local-mcpb:echo-1234abcd", "title": "Echo", "publisher": "Demo",
+        "official": false, "description": "Echo.", "version": "1.0.0",
+        "spec": ["type": "stdio", "command": "node", "args": ["echo.js"], "env": []],
+      ]
+    case "settings.update":
+      let put = try #require(params["patch"]?["marketplace"]?["mcpEdit"]?["put"])
+      return ["marketplace": ["mcp": put, "skills": []]]
+    default:
+      throw HostRequestError(code: "unknown_method", message: method)
+    }
+  }
+  let client = HostClient(channel: channel)
+  let bundle = try await client.bundleCommit(token: "once", values: ["room": "home"])
+  let server = MarketServer(
+    id: bundle.id, name: MarketServer.name(for: bundle.id, kept: []), title: bundle.title,
+    source: bundle.source, version: bundle.version, spec: bundle.spec, agents: .all, on: true)
+  let updated = try await client.editMarketServers(put: [server])
+  #expect(updated.mcp.first?.id == "local-mcpb:echo-1234abcd")
+  #expect(updated.mcp.first?.source == "manual")
+  #expect(channel.recorded.map(\.method) == ["market.bundleCommit", "settings.update"])
+}
+
 @Test func editMarketServersUsesIncrementalMcpEditWithoutFullListReplacement() async throws {
   let existing = makeServer(id: "io.example/alpha", name: "alpha")
   let added = makeServer(id: "io.example/beta", name: "beta")
