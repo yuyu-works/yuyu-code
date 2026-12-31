@@ -915,9 +915,11 @@ export function computeTaskStepFacts(view: TaskViewSummary, stepId: string): Tas
   const step = workflow.steps[index];
 
   let state: StepState = 'not_reached';
+  let held = false;
   for (let i = 0; i < view.summary.steps.length; i++) {
     if (view.summary.steps[i].id === stepId) {
       state = view.summary.steps[i].state;
+      held = view.summary.steps[i].heldByUser !== undefined;
       break;
     }
   }
@@ -930,7 +932,8 @@ export function computeTaskStepFacts(view: TaskViewSummary, stepId: string): Tas
   const currentRound = round !== undefined && round.state !== 'stopped' ? round : undefined;
   const pins = view.pins ?? {};
   const pick: StepPick | undefined = currentRound?.by ?? waiting?.pick?.by ?? pins[stepId] ?? round?.by;
-  const live = stepRounds.some((r: RoundView): boolean => GOING_ROUND_STATES.includes(r.state));
+  const live = !held && view.summary.status !== 'cancelled' && stepRounds.some((r: RoundView): boolean =>
+    GOING_ROUND_STATES.includes(r.state) && r.heldByUser === undefined);
   const sees = step.youReview && state !== 'done';
 
   let priorHuman = false;

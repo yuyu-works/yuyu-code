@@ -172,6 +172,7 @@ import com.anzhiyu.yuyucode.android.ui.newsession.resolveNewSessionEntryBadge
 import com.anzhiyu.yuyucode.android.ui.requests.requestHeadline
 import com.anzhiyu.yuyucode.android.ui.requests.requestIcon
 import com.anzhiyu.yuyucode.android.ui.session.SessionBackButton
+import com.anzhiyu.yuyucode.android.ui.session.StopWorkflowConfirmDialog
 import com.anzhiyu.yuyucode.android.ui.subagents.SubagentCountBadge
 import com.anzhiyu.yuyucode.android.ui.swarm.SwarmSidebarMemberRows
 import com.anzhiyu.yuyucode.android.ui.swarm.SwarmUiCoordinator
@@ -187,7 +188,9 @@ import com.anzhiyu.yuyucode.kit.model.PinPlace
 import com.anzhiyu.yuyucode.kit.model.PinPlaceOption
 import com.anzhiyu.yuyucode.kit.model.PinTargetKind
 import com.anzhiyu.yuyucode.kit.model.Project
+import com.anzhiyu.yuyucode.kit.model.TaskStatus
 import com.anzhiyu.yuyucode.kit.model.buildPinMenuSpec
+import com.anzhiyu.yuyucode.kit.model.resolveActiveWorkflowStepName
 import com.anzhiyu.yuyucode.kit.model.ProjectSessionGroup
 import com.anzhiyu.yuyucode.kit.model.ProjectSessionOrder
 import com.anzhiyu.yuyucode.kit.model.ProjectWorktreeSettings
@@ -267,6 +270,7 @@ fun ProjectPageScreen(
     var renameText by remember { mutableStateOf("") }
     var pendingDeleteSession by remember { mutableStateOf<SessionSummary?>(null) }
     var pendingDeleteTask by remember { mutableStateOf<TaskSummary?>(null) }
+    var pendingStopTask by remember(host) { mutableStateOf<TaskSummary?>(null) }
 
     val online = hostState.effectiveLinkVisual() == HostLinkVisual.Online
     val project = remember(activePath, hostState.projects) {
@@ -828,6 +832,7 @@ fun ProjectPageScreen(
                                                     )
                                                 },
                                                 onArchiveTask = { t -> host.archiveTask(t.id, true) },
+                                                onStopTask = { t -> pendingStopTask = t },
                                                 onDeleteTask = { t -> pendingDeleteTask = t },
                                             )
                                         }
@@ -1066,6 +1071,36 @@ fun ProjectPageScreen(
                     },
                 ) {
                     Text(YuyuStrings.t("Delete"), color = colors.danger)
+                }
+            },
+        )
+    }
+
+    pendingStopTask?.let { target ->
+        val localeKey = if (YuyuStrings.isChinese()) "zh-CN" else "en"
+        val activeStepName = remember(target, localeKey) {
+            resolveActiveWorkflowStepName(target, localeKey = localeKey)
+        }
+        StopWorkflowConfirmDialog(
+            taskTitle = target.title.ifBlank { target.workflowName },
+            activeStepName = activeStepName,
+            onDismiss = { pendingStopTask = null },
+            onConfirm = {
+                val tid = target.id
+                pendingStopTask = null
+                scope.launch {
+                    if (app.hostById(host.id) !== host || !host.isOnline ||
+                        host.state.value.tasks.none { it.id == tid && it.isActiveWorkflowTask }
+                    ) return@launch
+                    runCatchingActive { host.stopWorkflow(tid) }
+                        .onSuccess { stopped ->
+                            if (stopped == null) return@onSuccess
+                            host.scheduleRefresh()
+                            app.showToast(YuyuStrings.t("Workflow stopped"))
+                        }
+                        .onFailure { err ->
+                            app.showToast(err.message ?: YuyuStrings.t("Something went wrong"))
+                        }
                 }
             },
         )
@@ -1617,6 +1652,7 @@ private fun ProjectTreeNodeItem(
     onOpenTaskPinPlaces: (TaskSummary) -> Unit,
     onPinTaskDirect: (TaskSummary, PinPlace?) -> Unit,
     onArchiveTask: (TaskSummary) -> Unit,
+    onStopTask: ((TaskSummary) -> Unit)? = null,
     onDeleteTask: (TaskSummary) -> Unit,
 ) {
     val colors = Palette.colors
@@ -1971,6 +2007,16 @@ private fun ProjectTreeNodeItem(
                                         modifier = Modifier.weight(1f),
                                     )
                                 }
+                                task?.status == TaskStatus.CANCELLED -> {
+                                    Text(
+                                        text = YuyuStrings.t("Stopped"),
+                                        style = YuyuType.facts,
+                                        color = colors.ink3,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
                                 node.isInterrupted -> {
                                     YuyuIconView(icon = YuyuIcon.AlertCircle, size = 12.dp, tint = colors.warning)
                                     Text(
@@ -2067,6 +2113,26 @@ private fun ProjectTreeNodeItem(
                                     onArchiveTask(task)
                                 },
                             )
+                            if (task.status == TaskStatus.RUNNING && onStopTask != null) {
+                                HorizontalDivider(thickness = 0.5.dp, color = colors.line)
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            YuyuStrings.t("Stop workflow…"),
+                                            style = YuyuType.rowTitle.copy(fontSize = 14.5.sp),
+                                            color = colors.dangerStrong,
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        YuyuIconView(icon = YuyuIcon.StopCircle, size = 16.dp, tint = colors.dangerStrong)
+                                    },
+                                    enabled = online,
+                                    onClick = {
+                                        menuOpen = false
+                                        onStopTask(task)
+                                    },
+                                )
+                            }
                             HorizontalDivider(thickness = 0.5.dp, color = colors.line)
                             DropdownMenuItem(
                                 text = { Text(YuyuStrings.t("Delete…"), style = YuyuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.danger) },

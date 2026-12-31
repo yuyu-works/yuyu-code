@@ -121,15 +121,7 @@ final class PairingModel {
   /// A text a scan, paste, or manual entry gave: either a full pairing link or an 8-character code.
   func read(_ text: String) {
     guard takesCodes else { return }
-    // Or the code of a device that waits to be let into a team, whose pages take the place of these.
-    if app.teamInstancesEnabled, TeamSync.isApprovalCode(text) {
-      app.teams.flow = .approve(TeamApproval(code: text, teams: app.teams))
-      return
-    }
-    if !app.isSample, HostedTeamGate.acceptsInvite(text) {
-      app.openInvite(text)
-      return
-    }
+    if app.openTeamInput(text) { return }
     guard let input = PairingInput(text) else {
       notACode = true
       return

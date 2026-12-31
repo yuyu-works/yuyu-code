@@ -925,6 +925,7 @@ data class LastTurn(
     val switchAgentNoticeId: String? = null,
     /** What [error] says when Kettu wrote it, for `shownError`. */
     val errorTemplate: HostMessage? = null,
+    val cancelledByUser: Boolean? = null,
 ) {
     @Serializable(with = LastTurnReasonSerializer::class)
     enum class Reason(val rawValue: String) {
@@ -3111,6 +3112,9 @@ data class SessionUsage(
     val used: Int,
     @Serializable(with = FlexibleIntSerializer::class)
     val size: Int,
+    /** Auto-compact threshold in tokens when configured strictly below `size`. */
+    @Serializable(with = FlexibleIntSerializer::class)
+    val autoCompactWindow: Int? = null,
     val cost: Cost? = null,
     val tokens: TokenTotals? = null,
     val cache: PromptCache? = null,
@@ -3148,8 +3152,20 @@ data class SessionUsage(
     /** The session's own cost where it is what the user pays; null leaves the estimate at API prices. */
     fun billedCost(subscribed: Boolean): Cost? = cost?.takeIf { !subscribed || it.custom }
 
-    /** 上下文占用比例（0-1）。 */
-    val share: Double get() = if (size > 0) (used.toDouble() / size).coerceIn(0.0, 1.0) else 0.0
+    /** Effective displayed context cap: `autoCompactWindow` when narrower than `size`, else `size`. */
+    val effectiveSize: Int
+        get() = autoCompactWindow?.takeIf { it > 0 && (size == 0 || it < size) } ?: size
+
+    /** Full model context window when narrowed by `autoCompactWindow`, else null. */
+    val modelSize: Int?
+        get() = size.takeIf { it > 0 && autoCompactWindow != null && autoCompactWindow > 0 && autoCompactWindow < it }
+
+    /** 上下文占用比例（0-1），按生效自动压缩窗口计算。 */
+    val share: Double
+        get() {
+            val cap = effectiveSize
+            return if (cap > 0) (used.toDouble() / cap).coerceIn(0.0, 1.0) else 0.0
+        }
 }
 
 /** `SessionUsage` 的别名。 */

@@ -9641,6 +9641,32 @@ describe('speed tiers (Fast and Ultrafast)', () => {
     await resumedTurn
   })
 
+  it('accepts fresh reads and cancels an in-flight status read independently', async () => {
+    const { server, connection } = await connect()
+    const method = 'account/rateLimits/read'
+    server.on(method, () => new Promise(() => {}))
+    const controller = new AbortController()
+    const stopped = new Error('Status read cancelled')
+    const pending = connection.readLimits(controller.signal)
+    await until(() => server.sent(method).length === 1)
+    controller.abort(stopped)
+    await expect(pending).rejects.toBe(stopped)
+
+    server.on(method, () => ({
+      rateLimits: {
+        limitId: 'codex',
+        limitName: null,
+        primary: { usedPercent: 20, windowDurationMins: 300, resetsAt: 1_764_007_200 },
+        secondary: null,
+      },
+      rateLimitsByLimitId: {},
+    }))
+    expect(await connection.readLimits({ fresh: true })).toEqual([
+      expect.objectContaining({ window: 'five_hour', usedPercent: 20 }),
+    ])
+    expect(server.sent(method)).toHaveLength(2)
+  })
+
   it('falls back to rateLimits when rateLimitsByLimitId is an empty object (#3188)', async () => {
     const { server, connection } = await connect()
     server.on('account/rateLimits/read', () => ({
@@ -11032,6 +11058,45 @@ describe('inter-session notifications', () => {
       kind: 'account',
       label: 'ChatGPT Pro 100',
       email: 'sub@example.com',
+    })
+  })
+
+  it('falls back to cached account/read when forced refreshToken hangs past accountReadTimeoutMs', async () => {
+    const server = new FakeAppServer()
+    const seenRefreshFlags: boolean[] = []
+    server.on('account/read', (params) => {
+      const refreshToken = Boolean((params as { refreshToken?: boolean } | undefined)?.refreshToken)
+      seenRefreshFlags.push(refreshToken)
+      if (refreshToken) {
+        return new Promise(() => {})
+      }
+      return {
+        account: { type: 'chatgpt', email: 'timeout@example.com', planType: 'plus' },
+        requiresOpenaiAuth: true,
+      }
+    })
+
+    const h = hooks()
+    const connection = new CodexConnection(
+      server.transport,
+      h.value,
+      {
+        spec: SPEC,
+        env: { HOME: '/home' },
+        platform: 'darwin',
+      },
+      { accountReadTimeoutMs: 40 },
+    )
+    await connection.initialize('1.2.3')
+    await connection.readAuthStatus()
+    expect(seenRefreshFlags).toEqual([false])
+
+    await connection.readAuthStatus({ force: true })
+    expect(seenRefreshFlags).toEqual([false, true, false])
+    expect(h.accounts.at(-1)).toEqual({
+      kind: 'account',
+      label: 'ChatGPT Plus',
+      email: 'timeout@example.com',
     })
   })
 

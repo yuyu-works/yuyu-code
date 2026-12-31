@@ -26,7 +26,8 @@ struct BotChatHeaderContext {
   ) -> [PopItem] {
     func target() -> (BotView, BotGrantLevel)? {
       guard host.state.isConnected, let live = host.bot(bot.id), live.createdAt == bot.createdAt,
-        let chat = live.chat(id: chatId), !chat.archived, (chat.sessionId ?? "") == (sessionId ?? "")
+        let chat = live.chat(id: chatId), !chat.isOutsideGroup || host.botsLoadedLive, !chat.archived,
+        (chat.sessionId ?? "") == (sessionId ?? "")
       else { return nil }
       return (live, live.chatCeiling(for: chat))
     }
@@ -46,6 +47,34 @@ struct BotChatHeaderContext {
       else { return }
       pick(current, option.id, value)
     }
+  }
+}
+
+struct BotPermissionSyncNotice: View {
+  let host: HostModel
+  @State private var retrying = false
+
+  var body: some View {
+    Group {
+      if host.botListFailed && !retrying {
+        Button {
+          retrying = true
+          Task {
+            await host.refreshBots()
+            retrying = false
+          }
+        } label: {
+          Text("Couldn’t sync Bot permissions. Tap to retry.", tableName: "Yuyu")
+        }
+      } else {
+        Text("Wait for Bot permissions to sync before sending.", tableName: "Yuyu")
+          .foregroundStyle(Palette.faint)
+      }
+    }
+    .font(Typography.facts)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .padding(.horizontal, 10)
+    .padding(.bottom, 7)
   }
 }
 

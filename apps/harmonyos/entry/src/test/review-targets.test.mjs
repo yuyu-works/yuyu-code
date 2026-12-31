@@ -74,7 +74,8 @@ for (const change of ['same frame', 'settled', 'unmounted', 'left', 'background'
   'url', 'queued url', 'replaced then settled', 'not_found', 'timeout', 'new visit']) {
   test('the session receives its permission update before the link receipt: ' + change, async t => {
     const { store, sessionId, url, opened, patch, reply, context } = linkSession(t);
-    const page = component('pages/SessionDetailPage', ['threadAnswerCheck', 'linkPage', 'threadLinkApproval'], {
+    const page = component('pages/SessionDetailPage', ['resolvedHostId', 'threadAnswerCheck', 'linkPage', 'threadLinkApproval'], {
+      securityLock: { isLocked: false, lockCount: 0 },
       AnswerNotShown: kit.AnswerNotShown, overviewStrings: () => ({ detailItemChanged: 'changed' }),
     });
     Object.assign(page, { store, sessionId, strings: {}, hostForeground: true });
@@ -434,15 +435,20 @@ test('a late acceptance wins over an earlier pending snapshot during recheck', a
 });
 
 test('a transcript link checks the live entry even before a replacement card is drawn', () => {
-  const page = component('pages/SessionDetailPage', ['threadAnswerCheck'], {
+  const page = component('pages/SessionDetailPage', ['resolvedHostId', 'threadAnswerCheck'], {
+    securityLock: { isLocked: false, lockCount: 0 },
     AnswerNotShown: Error, overviewStrings: () => ({ detailItemChanged: 'changed' }),
   });
   const url = 'https://example.org/';
   const permission = { requestId: 'r', elicitation: { url } };
   const thread = { sessionId: 'h1/s', entries: [{ id: 'one', permission }] };
   Object.assign(page, { sessionId: thread.sessionId, strings: {}, hostForeground: true,
-    store: { readySession: thread.sessionId, activeThread: thread } });
-  const check = page.threadAnswerCheck('one', url);
+    store: {
+      readySession: thread.sessionId, activeThread: thread,
+      overviewResolutionScope: host => host, hostConnectionGeneration: () => 1,
+      isHostConnected: host => host === 'h1',
+    } });
+  const check = page.threadAnswerCheck(thread.entries[0], url);
   check('r');
   thread.entries = [{ id: 'one', permission: { requestId: 'r', elicitation: { url: url + 'next' } } }];
   assert.throws(() => check('r'), /changed/);

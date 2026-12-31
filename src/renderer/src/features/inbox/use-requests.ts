@@ -16,9 +16,10 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { isAway, isHostOnline, otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { revealMessage } from '@renderer/stores/reveal'
 import { hostOfSession, useSessionsStore, waitingSessionSummaries } from '@renderer/stores/sessions'
+import { openTaskOn } from '@renderer/stores/task-absence'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { useThreadsStore } from '@renderer/stores/threads'
-import { openSession, openTask } from '@renderer/stores/view'
+import { openSession } from '@renderer/stores/view'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import {
   entryToInboxItem,
@@ -602,7 +603,7 @@ export function resetInboxRequestsStore(): void {
 /** Opens the session or task behind a blocking request and scrolls to its entry. */
 export function openRequestSession(item: InboxRequestItem): void {
   if (item.source === 'task') {
-    openTask(item.task.id)
+    openTaskOn(item.task.id, item.hostId)
     return
   }
   const entryId = item.source === 'entry' ? item.entryId : null
@@ -784,6 +785,7 @@ export function useInboxRequests(
     useShallow((s) => sessions ?? waitingSessionSummaries(s.byId)),
   )
   const tasks = useTasksStore((s) => s.summaries)
+  const taskHosts = useTasksStore((s) => s.hosts)
   const hostsStatus = useHostsStore((s) => s.status)
   const buckets = useInboxRequestsStore((s) => s.bySession)
   const versions = useInboxRequestsStore((s) => s.versions)
@@ -993,7 +995,7 @@ export function useInboxRequests(
         source: 'task',
         key,
         task,
-        hostId: hostOfPath(task.projectPath),
+        hostId: taskHosts[task.id] ?? hostOfPath(task.projectPath),
         projectPath: task.projectPath,
         requestKind: 'task',
         risk: null,
@@ -1016,6 +1018,7 @@ export function useInboxRequests(
     suggestionsById,
     referencedSessions,
     tasks,
+    taskHosts,
     language,
     scoped,
   ])

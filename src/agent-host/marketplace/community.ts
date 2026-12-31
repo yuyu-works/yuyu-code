@@ -67,10 +67,7 @@ import { WORKFLOW_FILE, publishLimitsFor, utf8 } from './publish-check'
 import { askAgainWhenLimited, type Wait } from './limited-calls'
 import { MarketCallError } from './publish-tools'
 import { catalogServer } from './registry'
-import { MARKETPLACE_CARDS, MARKETPLACE_PEOPLE } from '@shared/yuyu/features'
-
-const availableKind = (kind: string): boolean =>
-  kind !== 'plugin' && (kind !== 'card' || MARKETPLACE_CARDS)
+import { MARKETPLACE_PEOPLE } from '@shared/yuyu/features'
 
 const DIRECTORY_MS = 5 * 60_000
 const STANDING_MS = 10 * 60_000
@@ -448,7 +445,7 @@ export class MarketCommunityService {
     }
     const items = await this.withIcons(
       picks
-        .filter((listing) => listing.visibility === 'public' && availableKind(listing.kind))
+        .filter((listing) => listing.visibility === 'public' && isPublishableKind(listing.kind))
         .map((listing) => [itemOf(listing), listing.icon, listing.theme?.image] as const),
     )
     this.featuredPicks = { at: this.now(), items }
@@ -477,10 +474,7 @@ export class MarketCommunityService {
     const account = this.deps.account()
     const signedIn = account !== null
     // Legacy harness plugins (`plugin`) are never listed or installable.
-    if (
-      query.kind !== undefined &&
-      (!isPublishableKind(query.kind) || !availableKind(query.kind))
-    ) {
+    if (query.kind !== undefined && !isPublishableKind(query.kind)) {
       return { signedIn, items: [], next: null, yours: [], error: null }
     }
     const group = [
@@ -540,7 +534,9 @@ export class MarketCommunityService {
       page.status === 'fulfilled'
         ? await this.withIcons(
             page.value.items
-              .filter((listing) => listing.visibility === 'public' && availableKind(listing.kind))
+              .filter(
+                (listing) => listing.visibility === 'public' && isPublishableKind(listing.kind),
+              )
               .map((listing) => [itemOf(listing), listing.icon, listing.theme?.image] as const),
           )
         : []
@@ -551,7 +547,7 @@ export class MarketCommunityService {
               .filter(
                 (listing) =>
                   listing.visibility === 'private' &&
-                  availableKind(listing.kind) &&
+                  isPublishableKind(listing.kind) &&
                   listing.current !== null &&
                   listing.takenDown === null,
               )
@@ -1027,7 +1023,7 @@ export class MarketCommunityService {
     files: DownloadedFile[]
     pluginReview?: MarketPluginReview
   }> {
-    if (!isPublishableKind(kind) || !availableKind(kind)) {
+    if (!isPublishableKind(kind)) {
       throw refuse(t('marketCommunity.otherKind'))
     }
     const ask: Ask = (call) =>
@@ -1280,7 +1276,7 @@ export class MarketCommunityService {
       if (call.do !== 'author') return { result } as MarketPeopleAnswer
       const { author, listings } = result as { author: MarketAuthor; listings: MarketListing[] }
       const shown = listings.filter(
-        (listing) => listing.visibility === 'public' && availableKind(listing.kind),
+        (listing) => listing.visibility === 'public' && isPublishableKind(listing.kind),
       )
       return {
         result: {
@@ -1369,7 +1365,7 @@ export class MarketCommunityService {
       }
       throw this.failure(error)
     }
-    if (listing.id !== id || !availableKind(listing.kind)) {
+    if (listing.id !== id || !isPublishableKind(listing.kind)) {
       return { state: 'gone' }
     }
     // Another account's Only me listing never shows, whatever answered.

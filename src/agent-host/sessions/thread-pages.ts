@@ -199,6 +199,10 @@ export class ThreadPages {
     digest = false,
   ): Promise<SessionSnapshot> {
     const live = this.host.pageLive(sessionId)
+    if (live?.silentReplay && live.opening) {
+      await live.opening.catch(() => {})
+      return this.snapshot(sessionId, from, images, digest)
+    }
     if (live) {
       this.host.botTargets.reconcileBotTargetAccess(live)
       this.host.refreshLocalizedOmpConfig(live)

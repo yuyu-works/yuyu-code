@@ -76,6 +76,7 @@ import {
 import { marketPublishedChanged } from './market-published'
 import { createMcpStore, useMcpStore, type McpStoreHook } from './mcp'
 import { useRemoteStore, type RemoteStore } from './remote'
+import { useReportStore } from './report'
 import { startingAgent } from '@shared/agent-availability'
 import { useSettingsStore, type SettingsStore } from './settings'
 import { createSharing, localSharing, type Sharing } from './sharing'
@@ -132,6 +133,8 @@ export interface ScopeApi {
   diagnostics: {
     startRecording(): Promise<DiagnosticsStatus>
     stopRecording(): Promise<DiagnosticsStopRecordingResult>
+    startPerfRecording(): Promise<DiagnosticsStatus>
+    stopPerfRecording(): Promise<DiagnosticsStopRecordingResult>
     clearVerbose(): Promise<void>
     restartNormally(): Promise<void>
   }
@@ -210,8 +213,10 @@ export const LOCAL_SCOPE: HostScope = {
         return (
           current ?? {
             recording,
+            perfRecording: useReportStore.getState().perfRecording,
             debug: useDebugStore.getState().status,
             canRecord: true,
+            canPerfRecord: true,
             canClearVerbose: true,
             canRestartNormally: true,
           }
@@ -223,8 +228,41 @@ export const LOCAL_SCOPE: HostScope = {
         return {
           status: current ?? {
             recording: null,
+            perfRecording: useReportStore.getState().perfRecording,
             debug: useDebugStore.getState().status,
             canRecord: true,
+            canPerfRecord: true,
+            canClearVerbose: true,
+            canRestartNormally: true,
+          },
+          span: null,
+        }
+      },
+      startPerfRecording: async () => {
+        const perfRecording = await window.kettu.diagnostics.recordPerfSession(true)
+        const current = useLocalDiagnosticsStore.getState().status
+        return (
+          current ?? {
+            recording: useReportStore.getState().recording,
+            perfRecording,
+            debug: useDebugStore.getState().status,
+            canRecord: true,
+            canPerfRecord: true,
+            canClearVerbose: true,
+            canRestartNormally: true,
+          }
+        )
+      },
+      stopPerfRecording: async () => {
+        await window.kettu.diagnostics.recordPerfSession(false)
+        const current = useLocalDiagnosticsStore.getState().status
+        return {
+          status: current ?? {
+            recording: useReportStore.getState().recording,
+            perfRecording: null,
+            debug: useDebugStore.getState().status,
+            canRecord: true,
+            canPerfRecord: true,
             canClearVerbose: true,
             canRestartNormally: true,
           },
@@ -1186,6 +1224,16 @@ function createScope(hostId: string): OtherScope {
         },
         stopRecording: async () => {
           const result = await admin('diagnostics.stopRecording')
+          diagnostics.setState({ status: result.status })
+          return result
+        },
+        startPerfRecording: async () => {
+          const status = await admin('diagnostics.startPerfRecording')
+          diagnostics.setState({ status })
+          return status
+        },
+        stopPerfRecording: async () => {
+          const result = await admin('diagnostics.stopPerfRecording')
           diagnostics.setState({ status: result.status })
           return result
         },

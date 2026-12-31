@@ -14,6 +14,7 @@ import { SUBSCRIPTION_NOTICES } from './subscription-expiry'
 import { defaultAgentChoice, defaultAgentPatch } from './agent-availability'
 import { isFullAccessMode, isUnrestrictedSandboxMode, takesOptionalPermissionModes } from './agents'
 import { atLimitEntries } from './settings-catalog-at-limit'
+import { recordingEntries } from './settings-catalog-recording'
 import { compactEntries } from './settings-catalog-compact'
 import { guardrailEntries } from './settings-catalog-guardrail'
 import { IN_APP_TOAST_DURATIONS } from './attention-toast'
@@ -1364,7 +1365,7 @@ const ENTRIES = {
       'appearance',
       'sidebarArrangement',
       (file) => file.appearance.sidebarArrangement,
-      choices(SIDEBAR_ARRANGEMENTS, (mode) => `appearance.sidebarArrangement.${mode}`),
+      choices(SIDEBAR_ARRANGEMENTS, (mode) => `appearance.sidebarArrangement.${mode}.name`),
     ),
   },
   'appearance.sidebar-overview': sidebarPage('overview'),
@@ -3996,16 +3997,7 @@ const ENTRIES = {
     part: 'host',
     kind: 'action',
   },
-  'advanced.record-steps': {
-    section: 'advanced',
-    row: 'record-steps',
-    group: 'advanced.groups.data',
-    name: 'advanced.record.name',
-    description: 'advanced.record.description',
-    keywords: 'advanced.record.keywords',
-    part: 'desktop',
-    kind: 'action',
-  },
+  ...recordingEntries,
   'advanced.detailed-records': {
     section: 'advanced',
     row: 'detailed-records',

@@ -2,6 +2,7 @@
 
 import type { PlanStep } from './DomainModels';
 import type { HomeNode } from './HomeTree';
+import { hasActiveTaskError } from './WorkflowModels';
 
 export interface SessionOutputArtifact {
   id: string;
@@ -24,8 +25,9 @@ export function classifyOverviewNode(node: HomeNode): OverviewState | undefined 
   if (node.kind === 'task' && node.task !== undefined) {
     const task = node.task;
     if (task.archivedAt !== undefined) return undefined;
+    if (task.status === 'cancelled') return undefined;
     if (task.status !== 'running') return task.unread ? 'ready' : undefined;
-    if (task.error) return 'stopped';
+    if (hasActiveTaskError(task)) return 'stopped';
     if (node.needsYou) return 'you';
     return 'running';
   }

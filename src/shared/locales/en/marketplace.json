@@ -288,7 +288,9 @@
     "workflow": "Workflow",
     "theme": "Theme",
     "avatarPack": "Bot avatar pack",
-    "card": "Card"
+    "card": "Card",
+    "botTemplate": "Bot template",
+    "role": "Role"
   },
   "toolbar": {
     "search": "Search",
@@ -4624,7 +4626,9 @@
       "plugin": "Plugin",
       "theme": "Theme",
       "avatarPack": "Bot avatars",
-      "card": "Card"
+      "card": "Card",
+      "botTemplate": "Bot template",
+      "role": "Role"
     },
     "do": {
       "connect": "Connect",
@@ -5468,7 +5472,10 @@
       "panels": "Panels",
       "desktop": "Desktop",
       "theme": "Themes",
-      "avatarPack": "Bot avatars"
+      "avatarPack": "Bot avatars",
+      "card": "Cards",
+      "botTemplate": "Bot templates",
+      "role": "Roles"
     },
     "empty": {
       "kind": "Nothing here yet",

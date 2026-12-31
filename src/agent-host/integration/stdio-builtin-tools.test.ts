@@ -367,7 +367,8 @@ it('follows the built-in reply card setting in each new session', async () => {
   }
   expect(automatic).not.toContain('ui table')
   expect(automatic).toContain('Default to plain Markdown')
-  expect(automatic).toContain('Use a card sparingly')
+  expect(automatic).toContain('Draw one only when the reply')
+  expect(automatic).toContain('Never wrap up work with a card')
   expect(automatic).not.toContain('Use one without being asked')
   expect(automatic).not.toMatch(/ui [\w-]+\//)
   expect(cards()).toEqual({ mode: 'auto', offers: [] })

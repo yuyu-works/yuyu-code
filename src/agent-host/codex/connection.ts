@@ -154,9 +154,9 @@ import {
 } from './configured-mcp'
 import { matchingRelayConfig, userTier } from './configured-provider'
 import {
-  extractConfiguredReasoningEffort,
-  extractConfiguredReasoningSummary,
+  codexCalibratedUsageUpdate,
   extractConfiguredServiceTier,
+  readCodexSessionDefaults,
 } from './config-read'
 import { estimateMcpServers, estimateSkills } from './context'
 import { codexLoginOutput } from './login'
@@ -235,7 +235,7 @@ import type {
   UserInput,
 } from './protocol'
 import { neutralCodexCwd } from './neutral-cwd'
-import { readCodexDefaultMode, readCodexReasoningConfig } from './originator'
+import { readCodexDefaultMode } from './originator'
 import { isPersistentReasoningEffort } from '../sessions/default-mode-questions'
 import { CodexToolLoopController } from './tool-loop'
 import { codexContextWindows, type CodexContextWindows } from './context-windows'
@@ -505,6 +505,7 @@ export class CodexConnection implements AgentConnection {
   private readonly rpc: RpcPeer
   private readonly closeTransport: () => void
   private readonly threads = new Map<string, ThreadRecord>()
+  private readonly compactLimits = new WeakMap<ThreadRecord, number | null>()
   private readonly targets = new Map<string, SessionTarget>()
   private readonly pending = new Map<string, { at: number; items: PendingItem[] }>()
   /** Only for finding the replay queue until thread/started runs. */
@@ -952,9 +953,8 @@ export class CodexConnection implements AgentConnection {
   }
 
   /**
-   * 主动向运行中的 app-server 读取最新认证状态：外部终端运行 `codex login` 写入 auth.json 后
-   * app-server 不会主动推送 `account/updated`，必须显式发一次 `account/read` 重载凭据；
-   * 显式强制刷新时传 `refreshToken: true` 以同步订阅套餐变更。
+   * A forced read asks the running app-server to refresh the plan for the same account.
+   * Reloading a changed local identity requires a new process.
    */
   async readAuthStatus(options?: { force?: boolean }): Promise<void> {
     if (options?.force) {
@@ -973,6 +973,36 @@ export class CodexConnection implements AgentConnection {
     await this.refreshAccount()
   }
 
+  /** Read the account within the configured timeout. */
+  private async requestAccountRead(
+    refreshToken: boolean,
+    timeoutMs: number,
+  ): Promise<GetAccountResponse> {
+    if (this.isClosed) throw new AgentRequestError('closed', 'The agent connection closed')
+    if (!this.initialized)
+      throw new AgentRequestError('closed', 'The agent connection is not initialized')
+    if (timeoutMs <= 0) return this.call<GetAccountResponse>('account/read', { refreshToken })
+    const abort = new AbortController()
+    const timer = setTimeout(() => {
+      abort.abort(new Error(`Codex account/read timed out after ${timeoutMs}ms`))
+    }, timeoutMs)
+    timer.unref?.()
+    this.stallTimers.add(timer)
+    try {
+      return await this.rpc.request<GetAccountResponse>(
+        'account/read',
+        { refreshToken },
+        undefined,
+        abort.signal,
+      )
+    } catch (error) {
+      throw this.toError(error)
+    } finally {
+      clearTimeout(timer)
+      this.stallTimers.delete(timer)
+    }
+  }
+
   /** 执行 `account/read`；开启令牌刷新失败时自动回退到缓存凭据，避免断网或外置凭据时丢失账号态。 */
   private async readAccountRpc(
     refreshToken: boolean,
@@ -985,7 +1015,7 @@ export class CodexConnection implements AgentConnection {
       return this.call<GetAccountResponse>('account/read', { refreshToken: false })
     }
     try {
-      return await this.call<GetAccountResponse>('account/read', { refreshToken: true })
+      return await this.requestAccountRead(true, this.accountReadTimeoutMs)
     } catch (error) {
       if (this.isClosed || (error instanceof AgentRequestError && error.kind === 'closed')) {
         throw error
@@ -1367,6 +1397,8 @@ export class CodexConnection implements AgentConnection {
     record.dynamicMcpServers = built.dynamicMcpServers
     record.configuredReasoningSummary = built.configuredReasoningSummary === true
     record.defaultModeRequestUserInput = built.defaultModeRequestUserInput !== false
+    this.compactLimits.set(record, built.autoCompactLimit ?? null)
+    record.mapper.setAutoCompactLimit(built.autoCompactLimit ?? null)
     this.windows.opened(record.id, built.window)
     if (built.skills) this.skillLists.opened(record.id, cwd, options, built.skills, saved)
   }
@@ -1394,20 +1426,14 @@ export class CodexConnection implements AgentConnection {
       this.configuredMcpServers(cwd, options),
     ])
     const configResponse = configured.response
-    let configuredSummary = configResponse
-      ? extractConfiguredReasoningSummary(configResponse, options.projectTrusted === true)
-      : null
-    let configuredEffort = configResponse
-      ? extractConfiguredReasoningEffort(configResponse, options.projectTrusted === true)
-      : null
-    if (configResponse === null && options.hidden === undefined && this.launch) {
-      const disk = await readCodexReasoningConfig(this.launch.env, {
-        platform: this.launch.platform,
-        specEnv: this.launch.spec.env,
-      })
-      configuredSummary = disk.summary
-      configuredEffort = disk.effort
-    }
+    const defaults = await readCodexSessionDefaults(
+      configResponse,
+      options.projectTrusted === true,
+      configResponse === null && options.hidden === undefined && this.launch
+        ? { env: this.launch.env, platform: this.launch.platform, specEnv: this.launch.spec.env }
+        : null,
+    )
+    const { summary: configuredSummary, effort: configuredEffort, autoCompactLimit } = defaults
     const effort = knownEffort !== undefined ? knownEffort : configuredEffort
     const { mcp } = configured
     const effective = { ...options }
@@ -1424,6 +1450,7 @@ export class CodexConnection implements AgentConnection {
     const meta = {
       configuredReasoningSummary: configuredSummary !== null,
       defaultModeRequestUserInput: built.defaultModeRequestUserInput,
+      autoCompactLimit,
     }
     const provider = options.providerLaunch?.codexThreadConfig
     if (provider) {
@@ -4207,22 +4234,15 @@ export class CodexConnection implements AgentConnection {
           snapshot?.modelContextWindow ||
           0
         if (size <= 0) continue
-        if (!currentUsage || currentUsage.used !== calibrated || currentUsage.size !== size) {
+        const nextUsage = codexCalibratedUsageUpdate(
+          currentUsage,
+          calibrated,
+          size,
+          this.compactLimits.get(record) ?? null,
+        )
+        if (nextUsage) {
           target.apply({
-            patches: [
-              {
-                op: 'session.update',
-                changes: {
-                  usage: {
-                    used: calibrated,
-                    size,
-                    cost: currentUsage?.cost ?? null,
-                    tokens: currentUsage?.tokens ?? null,
-                    ...(currentUsage?.cache ? { cache: currentUsage.cache } : {}),
-                  },
-                },
-              },
-            ],
+            patches: [{ op: 'session.update', changes: { usage: nextUsage } }],
             effects: [],
           })
         }
@@ -5850,7 +5870,9 @@ export class CodexConnection implements AgentConnection {
     else await this.closeSession(sessionId).catch(failed)
   }
 
-  async readLimits(signal?: AbortSignal): Promise<PlanLimit[]> {
+  async readLimits(options?: { fresh?: boolean } | AbortSignal): Promise<PlanLimit[]> {
+    // Codex always asks the server directly. A status read also carries its own deadline.
+    const signal = options && 'aborted' in options ? options : undefined
     const method = 'account/rateLimits/read'
     const response: GetAccountRateLimitsResponse = signal
       ? await this.rpc.request(method, undefined, undefined, signal, 'activity')

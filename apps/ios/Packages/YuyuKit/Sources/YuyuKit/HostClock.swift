@@ -11,6 +11,15 @@ public final class HostClock {
   public private(set) var measured: Double?
   /// Whether the host's time was read since it last connected.
   @ObservationIgnored public private(set) var isFresh = false
+  @ObservationIgnored private var laterConnection: Int?
+
+  public func laterSession(in inbox: AgentInboxReducerState, hostId: String, connection: Int) -> String? {
+    guard measured == nil, laterConnection != connection,
+      let row = inbox.items.values.first(where: { $0.hostId == hostId && $0.item.laterAt != nil })
+    else { return nil }
+    laterConnection = connection
+    return row.item.sessionId
+  }
 
   public nonisolated init() {}
 

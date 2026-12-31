@@ -40,7 +40,8 @@ import {
   type DiscoverEntry,
   type DiscoverSources,
 } from './discover-model'
-import { MARKET_REPLY_CARDS, LISTED_AS } from './market-kinds'
+import { isPublishableKind } from '@shared/market-publish'
+import { LISTED_AS } from './market-kinds'
 import { tileArt } from './tile-art'
 import { workflowGroup } from './workflow-model'
 import { entryMaker, type Maker } from './makers'
@@ -66,7 +67,9 @@ export function kindScope(
 ): CommunityScope {
   if (kind === 'plugins' && pluginFilter === 'sync') return pluginsCommunityScope(pluginFilter)
   const order = communitySortFor(sort)
-  return order ? { kind: LISTED_AS[kind], sort: order } : { kind: LISTED_AS[kind] }
+  const listingKind = LISTED_AS[kind]
+  if (!listingKind) return {}
+  return order ? { kind: listingKind, sort: order } : { kind: listingKind }
 }
 
 export const PACKS_SCOPE: CommunityScope = { kind: 'avatar-pack' }
@@ -240,7 +243,7 @@ export function buildKindModel(
   const listedItems = listedWorkflows(src, [
     ...(pages?.yours ?? []),
     ...(pages?.items ?? []),
-  ]).filter((item) => MARKET_REPLY_CARDS || item.kind !== 'card')
+  ]).filter((item) => item.kind === 'plugin' || isPublishableKind(item.kind))
   const items = sync
     ? filterPluginsForPage({
         filter: 'sync',
@@ -428,7 +431,7 @@ export function buildHomeModel(
   if (!src.catalogOff) {
     for (const list of lists)
       for (const item of list?.items ?? []) {
-        if (MARKET_REPLY_CARDS || item.kind !== 'card') items.set(item.id, item)
+        if (item.kind === 'plugin' || isPublishableKind(item.kind)) items.set(item.id, item)
       }
   }
   const listed = listedWorkflows(src, [...items.values()])

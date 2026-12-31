@@ -178,3 +178,9 @@ export function sessionIdFromPiFile(file: string): string | null {
   const id = (split === -1 ? stem : stem.slice(split + 1)).trim()
   return id !== '' ? id : null
 }
+
+export function cleanPricingModel(raw: string | null | undefined): string | null {
+  const named = piModelName(raw)
+  if (!named) return null
+  return piModelName(named.replace(/\s*\([^)]*\)$/, ''))
+}

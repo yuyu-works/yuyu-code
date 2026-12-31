@@ -8057,8 +8057,11 @@ describe('next-message suggestion clearing on send (#2903)', () => {
         runtime: () => runtime,
         ensureReady: async () => runtime,
       }
+      const load = vi.fn(async (id: string) => db.load(id))
       const threads: Partial<ThreadStore> = {
-        load: async (id) => db.load(id),
+        load,
+        head: async (id) => db.head(id),
+        byKind: async (id, kind) => db.byKind(id, kind),
         latestTurnReply: async (id) => db.latestTurnReply(id),
         write: async (id, change) => {
           db.write(id, change)
@@ -8105,8 +8108,28 @@ describe('next-message suggestion clearing on send (#2903)', () => {
         expect((await sessions.snapshot(created.id))?.session.status).toBe('ready'),
       )
       expect(await sessions.lastReply(created.id)).toBe('Turn 3 final reply')
+      expect((await sessions.toolInspectSession(created.id)).lastUserText).toBe('Third question')
       await release(created.id)
       expect(await sessions.lastReply(created.id)).toBe('Turn 3 final reply')
+
+      // A later channel message must not replace the owner's words on a paired computer.
+      db.write(created.id, {
+        head: { agentId: 'claude-code', acpSessionId: 'acp-last-reply' },
+        entries: [
+          {
+            pos: 100,
+            entry: {
+              id: 'channel-message',
+              kind: 'user',
+              channel: { channelKey: 'plugin:test:chat', title: 'Chat' },
+              content: [{ type: 'text', text: 'Message from a group' }],
+            },
+          },
+        ],
+      })
+      load.mockClear()
+      expect((await sessions.toolInspectSession(created.id)).lastUserText).toBe('Third question')
+      expect(load).not.toHaveBeenCalled()
 
       // Stored thread with no user entry falls back to its latest non-blank agent reply.
       db.write(created.id, {
@@ -36195,6 +36218,34 @@ describe('Routine readRoots and full-access outside reads (#3821)', () => {
       expect(f.waitingEvents).toEqual([])
     } finally {
       await f.cleanup()
+    }
+  })
+
+  it('honors mustAsk outside an explicit full-access routine', async ({ onTestFinished }) => {
+    const { sessions, targets, repo, makeToolReq, cleanup } = await createRoutinePermFixture()
+    onTestFinished(cleanup)
+    const routine = { routineId: 'r', runId: 'run', trigger: 'manual', scheduledFor: null } as const
+    const scope = { level: 'commands', web: false } as const
+    const run = { projectPath: repo, options: {}, prompt: 'Go', routine, scope, mode: null }
+    for (const access of ['scoped', 'switched', 'full-access'] as const) {
+      const agentId = access === 'full-access' ? 'opencode' : 'claude-code'
+      const permissionMode = access === 'full-access' ? 'full-access' : null
+      const { id, acpSessionId } = await sessions.createRun({ ...run, agentId, permissionMode })
+      for (const kind of ['read', 'edit', 'search'] as const) {
+        const request = { ...makeToolReq(kind, kind, [repo]), mustAsk: true as const }
+        const answer = targets
+          .get(acpSessionId!)!
+          .requestPermission(request, new AbortController().signal)
+        if (access === 'full-access' || (access === 'switched' && kind !== 'read')) {
+          expect(await answer).toEqual({ optionId: 'allow-once' })
+        }
+        if (access === 'switched' && kind === 'read') {
+          expect(sessions.summary(id).permissionCount).toBe(1)
+          await sessions.setConfigOption(id, 'mode', 'bypassPermissions')
+        }
+      }
+      const expected = { scoped: 3, switched: 1, 'full-access': 0 }
+      expect(sessions.summary(id).permissionCount).toBe(expected[access])
     }
   })
 

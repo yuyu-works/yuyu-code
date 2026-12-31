@@ -22,6 +22,7 @@ import {
   type FileHandle,
 } from 'node:fs/promises'
 import path from 'node:path'
+import { setImmediate as nextTurn } from 'node:timers/promises'
 import { VERSION_BYTES } from '@shared/artifact-files'
 import {
   FILE_LIST_LIMIT,
@@ -647,6 +648,7 @@ export class FilesService {
   private readonly limits: FilesLimits
   private readonly paths: path.PlatformPath
   private readonly locks = new KeyLock()
+  private readonly pendingLists = new Map<string, Promise<FileList>>()
 
   constructor(private readonly deps: FilesServiceDeps) {
     this.limits = { ...DEFAULT_LIMITS, ...deps.limits }
@@ -658,10 +660,7 @@ export class FilesService {
     return this.deps.platform === 'darwin' ? key.toLowerCase() : key
   }
 
-  /**
-   * Runs `fn` while nothing else of the host writes, moves or renames the entries at the real paths
-   * `reals`, which are inside `top`. For a caller that has checked them itself.
-   */
+  /** Exclude host mutations of caller-verified paths `reals` under `top` while `fn` runs. */
   exclusive<T>(top: string, reals: readonly string[], fn: () => Promise<T>): Promise<T> {
     return this.locks.runLock(
       {
@@ -703,17 +702,20 @@ export class FilesService {
   }
 
   /** The files under `root`, relative and sorted. `root` is a canonical project path. */
-  async list(root: string): Promise<FileList> {
-    return (
-      (await this.listGit(root, this.limits.list, 0)) ?? (await this.walk(root, this.limits.list))
-    ).list
+  list(root: string): Promise<FileList> {
+    const pending = this.pendingLists.get(root)
+    if (pending) return pending
+    const scan = nextTurn().then(async () => {
+      // Only share a scan before its first read. A refresh during I/O may follow a change.
+      this.pendingLists.delete(root)
+      const git = await this.listGit(root, this.limits.list, 0)
+      return (git ?? (await this.walk(root, this.limits.list))).list
+    })
+    this.pendingLists.set(root, scan)
+    return scan
   }
 
-  /**
-   * Lists a git repository's files, entering nested repositories (both untracked repositories
-   * reported with a trailing slash and tracked gitlink submodules) instead of dropping them.
-   * Returns null when `root` is not in a git repository or git is unavailable.
-   */
+  /** Include untracked nested repos and submodules. Return null outside a repo or without Git. */
   private async listGit(
     root: string,
     limit: number,
@@ -980,10 +982,7 @@ export class FilesService {
     return { files, folders, truncated: false }
   }
 
-  /**
-   * The outermost folders above the `deleted` paths that hold none of the sorted `paths`, as
-   * `name/`, where what was deleted may have left empty folders.
-   */
+  /** Outermost parents of deleted paths with no remaining sorted entries, as `name/`. */
   private foldersWithout(deleted: string[], paths: readonly string[]): string[] {
     const folders = new Set<string>()
     for (const path of deleted) {

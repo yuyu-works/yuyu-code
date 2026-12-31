@@ -5,12 +5,30 @@
 import type { HostMessage } from '../yuyu/HostMessage';
 import { displayWorkflowServerName, displayWorkflowSkillName } from '../yuyu/YuyuBrand';
 import type { PinScope } from './PinModels';
+import type { WorkflowSuggestionItem } from './ThreadRequestModels';
 import type { TaskKeptWorktree } from './WorktreeRemoval';
 import { pickLocaleEntry } from './MarketplaceModels';
 
 export type TaskStatus = 'running' | 'done' | 'dropped' | 'cancelled' | 'unknown';
 export type TaskEnd = 'done' | 'dropped' | 'unknown';
 export type StepState = 'not_reached' | 'waiting' | 'running' | 'needs_you' | 'error' | 'done' | 'unknown';
+/** The user holds the step: they stopped it, or spoke into it. It waits until they let it go on. */
+export type HeldByUser = 'stopped' | 'talking';
+export type StepHoldBarKind = 'stopped' | 'talking' | 'workflow_stopped';
+
+export interface StepHoldBarState {
+  kind: StepHoldBarKind;
+  stepName: string;
+  canReturnToOrigin: boolean;
+}
+
+export interface ResolveStepHoldBarInput {
+  taskStatus?: TaskStatus;
+  heldByUser?: HeldByUser;
+  isSessionRunning: boolean;
+  stepName: string;
+  canReturnToOrigin: boolean;
+}
 export type WorkflowPace = 'quick' | 'balanced' | 'thorough';
 export type WorkflowStepBy = 'agent' | 'you' | 'unknown';
 export type WorkflowHandIn = 'document' | 'outcome' | 'note' | 'unknown';
@@ -312,6 +330,8 @@ export interface TaskStepSummary {
   sessionId?: string;
   startedAt?: number;
   endedAt?: number;
+  /** Present when the user holds this step (stopped it or spoke into it); omitted by older hosts. */
+  heldByUser?: HeldByUser;
   /** What its agent called the work it does. */
   generatedTitle?: string;
   /** What it asks while it waits for the user. */
@@ -467,6 +487,8 @@ export interface RoundView {
   sentBack?: SentBack;
   stuck?: RoundStuck;
   asking: boolean;
+  /** Present when the user holds this round (stopped it or spoke into it); omitted by older hosts. */
+  heldByUser?: HeldByUser;
   merge?: RoundMerge;
 }
 
@@ -616,6 +638,8 @@ export interface TaskRoundSummary {
   startedAt?: number;
   endedAt?: number;
   asking: boolean;
+  /** Present when the user holds this round (stopped it or spoke into it); omitted by older hosts. */
+  heldByUser?: HeldByUser;
 }
 
 export interface TaskViewSummary {
@@ -879,6 +903,18 @@ export function canAgentDoWorkflowSteps(agentId: string): boolean {
     lower.startsWith('claude') || lower.startsWith('codex');
 }
 
+/** A stale error on a held step must not hide an actual error on a sibling. */
+export function hasActiveTaskError(task: TaskSummary): boolean {
+  if (task.status !== 'running' || !task.error) return false;
+  const steps = task.steps ?? [];
+  let held = false;
+  for (let i = 0; i < steps.length; i++) {
+    if (steps[i].heldByUser !== undefined) held = true;
+    else if (steps[i].state === 'error') return true;
+  }
+  return !held;
+}
+
 /**
  * True when this workflow task must appear in Needs you on its own (such as a step question,
  * review, person step, blocked/stuck state, unknown kind, or an asking step whose session is
@@ -1039,12 +1075,259 @@ export function latestStepRound(
   return undefined;
 }
 
-/** Latest need recorded for a step in TaskView, if any. */
+/** Parses optional `heldByUser` from wire data; unknown non-empty values fall back to `'talking'`. */
+export function parseHeldByUser(value: string | null | undefined): HeldByUser | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return undefined;
+  return trimmed === 'stopped' ? 'stopped' : 'talking';
+}
+
+function stripOptionalHostPrefix(id: string): string {
+  const slash = id.indexOf('/');
+  return slash > 0 ? id.substring(slash + 1) : id;
+}
+
+/** Step states formatted for `TaskRing`, rendering user-held steps as quiet waiting segments. */
+export function taskRingStatesKey(steps: ReadonlyArray<TaskStepSummary>): string {
+  const parts: string[] = [];
+  for (let i = 0; i < steps.length; i++) {
+    parts.push(steps[i].heldByUser !== undefined ? 'waiting' : steps[i].state);
+  }
+  return parts.join(',');
+}
+
+/** Step ids currently held by the user on either the step summary or an active round. */
+export function heldTaskStepIds(view: TaskViewSummary, heldRounds?: Set<string>): Set<string> {
+  const ids = new Set<string>();
+  const steps = view.summary.steps ?? [];
+  for (let i = 0; i < steps.length; i++) {
+    if (steps[i].heldByUser !== undefined) {
+      ids.add(steps[i].id);
+    }
+  }
+  const fullRounds = view.fullRounds ?? [];
+  for (let i = 0; i < fullRounds.length; i++) {
+    const r = fullRounds[i];
+    if (r.heldByUser !== undefined && r.state !== 'done' && r.state !== 'stopped') {
+      ids.add(r.stepId);
+      heldRounds?.add(r.id);
+    }
+  }
+  const rounds = view.rounds ?? [];
+  for (let i = 0; i < rounds.length; i++) {
+    const r = rounds[i];
+    if (r.heldByUser !== undefined && r.state !== 'done' && r.state !== 'stopped') {
+      ids.add(r.stepId);
+      heldRounds?.add(r.id);
+    }
+  }
+  return ids;
+}
+
+/** A retry names only a step on the wire. Keep the displayed attempt until the write. */
+export function taskRetryIdentity(view: TaskViewSummary, need: TaskNeedSummary): string {
+  const task = view.summary;
+  const step = task.steps.find((s: TaskStepSummary): boolean => s.id === need.stepId);
+  const rounds = view.rounds;
+  let latest: TaskRoundSummary | undefined;
+  for (let i = rounds.length - 1; i >= 0; i--) {
+    if (rounds[i].stepId === need.stepId) {
+      latest = rounds[i];
+      break;
+    }
+  }
+  const waiting = view.waiting?.find((w: WaitingView): boolean => w.stepId === need.stepId);
+  const fallback = latest === undefined && !waiting?.since ? task.updatedAt : undefined;
+  return JSON.stringify([task.hostId, task.id, task.createdAt, view.workflowHash, need,
+    step?.rounds, step?.sessionId, latest?.id, latest?.sessionId, waiting, fallback]);
+}
+
+/**
+ * Needs that a workflow dock should act on: none once the workflow has ended, unknown only for display,
+ * and none belonging to a step or round currently held by the user.
+ */
+export function actionableTaskNeeds(view: TaskViewSummary, includeUnknown: boolean = false): TaskNeedSummary[] {
+  const status = view.summary.status;
+  if (view.needs.length === 0 || status === 'cancelled' || status === 'dropped' || status === 'done') return [];
+  const heldRounds = new Set<string>();
+  const heldSteps = heldTaskStepIds(view, heldRounds);
+  const out: TaskNeedSummary[] = [];
+  for (let i = 0; i < view.needs.length; i++) {
+    const need = view.needs[i];
+    if (need.kind === 'unknown' && !includeUnknown) continue;
+    if (need.kind === 'stuck') {
+      if (need.stepId !== undefined && heldSteps.has(need.stepId)) continue;
+      if (need.roundId !== undefined && heldRounds.has(need.roundId)) continue;
+      out.push(need);
+      continue;
+    }
+    if (need.stepId !== undefined && heldSteps.has(need.stepId)) continue;
+    out.push(need);
+  }
+  return out;
+}
+
+/**
+ * Resolves whether the current step session is held by the user, preferring the full round view
+ * when loaded and falling back to the task summary's matching step.
+ */
+export function resolveStepHeldByUser(
+  task: TaskSummary | undefined,
+  view: TaskViewSummary | undefined,
+  sessionId: string,
+  stepId?: string,
+  roundId?: string,
+): HeldByUser | undefined {
+  const activeTask = view?.summary ?? task;
+  if (activeTask === undefined || activeTask.status !== 'running') return undefined;
+  const rawSession = stripOptionalHostPrefix(sessionId);
+
+  if (view !== undefined) {
+    const fullRounds = view.fullRounds ?? [];
+    let matchedFull: RoundView | undefined = undefined;
+    if (roundId !== undefined && roundId.length > 0) {
+      for (let i = fullRounds.length - 1; i >= 0; i--) {
+        if (fullRounds[i].id === roundId) {
+          matchedFull = fullRounds[i];
+          break;
+        }
+      }
+    }
+    if (matchedFull === undefined && rawSession.length > 0) {
+      for (let i = fullRounds.length - 1; i >= 0; i--) {
+        const sid = fullRounds[i].sessionId;
+        if (sid !== undefined && stripOptionalHostPrefix(sid) === rawSession) {
+          matchedFull = fullRounds[i];
+          break;
+        }
+      }
+    }
+    if (matchedFull !== undefined) {
+      if (matchedFull.state === 'done' || matchedFull.state === 'stopped') return undefined;
+      return matchedFull.heldByUser;
+    }
+
+    let matchedBrief: TaskRoundSummary | undefined = undefined;
+    if (roundId !== undefined && roundId.length > 0) {
+      for (let i = view.rounds.length - 1; i >= 0; i--) {
+        if (view.rounds[i].id === roundId) {
+          matchedBrief = view.rounds[i];
+          break;
+        }
+      }
+    }
+    if (matchedBrief === undefined && rawSession.length > 0) {
+      for (let i = view.rounds.length - 1; i >= 0; i--) {
+        const sid = view.rounds[i].sessionId;
+        if (sid !== undefined && stripOptionalHostPrefix(sid) === rawSession) {
+          matchedBrief = view.rounds[i];
+          break;
+        }
+      }
+    }
+    if (matchedBrief !== undefined) {
+      if (matchedBrief.state === 'done' || matchedBrief.state === 'stopped') return undefined;
+      if (matchedBrief.heldByUser !== undefined) return matchedBrief.heldByUser;
+    }
+  }
+
+  for (let i = 0; i < activeTask.steps.length; i++) {
+    const step = activeTask.steps[i];
+    if (step.sessionId !== undefined && stripOptionalHostPrefix(step.sessionId) === rawSession) {
+      return step.heldByUser;
+    }
+  }
+  if (stepId !== undefined && stepId.length > 0) {
+    for (let i = 0; i < activeTask.steps.length; i++) {
+      const step = activeTask.steps[i];
+      if (step.id === stepId && step.sessionId === undefined) {
+        return step.heldByUser;
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Pure decision function for the row tucked above a step session's composer.
+ *
+ * - Workflow stopped (`cancelled`): always shown (even while chatting in the step session),
+ *   offering the Back button only when an originating conversation exists.
+ * - Held by user and idle: shown (`stopped` or `talking`).
+ * - Held by user while the session is actively running a turn: hidden until the turn ends.
+ * - Otherwise: hidden (`null`).
+ */
+export function resolveStepHoldBarState(input: ResolveStepHoldBarInput): StepHoldBarState | null {
+  if (input.taskStatus === 'cancelled') {
+    return {
+      kind: 'workflow_stopped',
+      stepName: input.stepName,
+      canReturnToOrigin: input.canReturnToOrigin,
+    };
+  }
+  if (input.taskStatus !== undefined && input.taskStatus !== 'running') {
+    return null;
+  }
+  if (input.isSessionRunning || input.heldByUser === undefined) {
+    return null;
+  }
+  return {
+    kind: input.heldByUser,
+    stepName: input.stepName,
+    canReturnToOrigin: input.canReturnToOrigin,
+  };
+}
+
+export type TaskDeliveryPresentation = 'hide' | 'stopped_inline' | 'full_card';
+
+export interface ResolveTaskDeliveryInput {
+  delivery: TaskDeliveryEntry;
+  /** Workflow suggestion cards belonging to the same conversation. */
+  suggestions: WorkflowSuggestionItem[];
+  /** Task IDs currently present in the host's task list (matching the same host). */
+  liveTaskIds: string[];
+  /**
+   * Optional workflow suggestion IDs actually anchored by entries in the conversation.
+   * When provided, a suggestion card only counts as shown if its ID is present here.
+   */
+  anchoredSuggestionIds?: string[];
+}
+
+/**
+ * Pure decision function for how a `task_delivery` thread entry should render in a conversation.
+ *
+ * 1. Cancelled with no deliverables and no `written`, while the same conversation has a started
+ *    workflow suggestion card for the same taskId and the task is still in the task list
+ *    (so the inline "Workflow stopped" row is shown) -> `'hide'` (do not render, leave no gap).
+ * 2. Cancelled with no deliverables and no `written`, without that live inline row -> `'stopped_inline'`
+ *    (render using the same neutral gray "Workflow stopped" wording and stop icon as the inline row).
+ * 3. Cancelled with deliverables or `written` -> `'full_card'`.
+ * 4. `done` / `dropped` -> `'full_card'` unchanged.
+ */
+export function resolveTaskDeliveryDisplay(input: ResolveTaskDeliveryInput): TaskDeliveryPresentation {
+  const delivery = input.delivery;
+  if (delivery.status !== 'cancelled') return 'full_card';
+  if (delivery.deliverables.length > 0 || delivery.written !== undefined) return 'full_card';
+  if (!input.liveTaskIds.includes(delivery.taskId)) return 'stopped_inline';
+  const hasShownSuggestion = input.suggestions.some((card: WorkflowSuggestionItem): boolean => {
+    if (card.answer.kind !== 'started' || card.answer.taskId !== delivery.taskId) return false;
+    if (input.anchoredSuggestionIds !== undefined && !input.anchoredSuggestionIds.includes(card.id)) {
+      return false;
+    }
+    return true;
+  });
+  return hasShownSuggestion ? 'hide' : 'stopped_inline';
+}
+
+/** Latest need recorded for a step in TaskView, suppressing cancelled workflows and held steps. */
 export function latestStepNeed(
   stepId: string,
   view?: TaskViewSummary
 ): TaskNeedSummary | undefined {
-  if (view === undefined) return undefined;
+  if (view === undefined || view.summary.status === 'cancelled') return undefined;
+  const heldSteps = heldTaskStepIds(view);
+  if (heldSteps.has(stepId)) return undefined;
   for (let i = view.needs.length - 1; i >= 0; i--) {
     if (view.needs[i].stepId === stepId) {
       return view.needs[i];

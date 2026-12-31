@@ -318,6 +318,7 @@ import {
 import { Diagnostics } from './diagnostics'
 import { isDiskFullError } from './disk-full'
 import { HostError, invalidParams, notFound, personalAgentV1DisabledError } from './errors'
+import { computePerfScaleCounts, flushAgentHostPerf } from './perf'
 import { currentLocale, setLocale, t, tCatalog, tSettings, tSettingsEnglish } from './i18n'
 import { answerFileList, FilesService } from './files'
 import { statOutsidePath } from './outside-path'
@@ -357,8 +358,8 @@ import { OwnPluginsService } from './marketplace/own-plugins'
 import { MarketSkillsService, skillFor, skillsCatalogFile } from './marketplace/skills'
 import { SkillUsageStore, skillUsageFile } from './marketplace/skill-usage'
 import { extractUsedSkillNamesFromEntry } from '@shared/skill-usage'
-import { CommandsService } from './commands/service'
-import { RolesService } from './roles/service'
+import type { CommandsService } from './commands/service'
+import type { RolesService } from './roles/service'
 import type { PluginAppVersion } from './plugins/manifest'
 import { PluginRecalls, recallsFile } from './plugins/recalls'
 import { pluginReportCall } from './plugins/report'
@@ -479,6 +480,7 @@ import { avatarHandlers } from './host/avatar-handlers'
 import { botGroupHandlers } from './host/bot-group-handlers'
 import { commentHandlers } from './host/comment-handlers'
 import { cardHandlers } from './host/card-handlers'
+import { openRoleAndCommandServices } from './host/template-handlers'
 import { CardDrafts } from './reply-cards/drafts'
 import { ReplyCardStore } from './reply-cards/store'
 import { CardTools } from './reply-cards/tools'
@@ -614,7 +616,7 @@ import type {
 import type { ComputerLiveReason } from '@shared/remote/computer-live'
 import { SessionFiles } from './session-files'
 import { SessionToolSets, toolProject } from './sessions/session-tool-sets'
-import { atLimitSettingsChanged } from './sessions/notices'
+import { TEMPLATE_METHODS } from '@shared/market-template-calls'
 import { SessionManager } from './sessions'
 import { lowerStepMode } from './sessions/lower-step-mode'
 import { afterPreflight, checkUpload } from './sessions/home-grant'
@@ -782,6 +784,15 @@ import {
   LAST_EDITS_MS,
   OPTIONS_FRESH_MS,
 } from './host/timings'
+
+// The contract describes newer clients. No template request may start a download.
+function templateUnavailable(): never {
+  throw new HostError('unavailable', t('hostError.agentNoRequest'))
+}
+
+const closedTemplates = Object.fromEntries(
+  TEMPLATE_METHODS.map((method) => [method, templateUnavailable]),
+) as Record<(typeof TEMPLATE_METHODS)[number], typeof templateUnavailable>
 
 /** The viewer of an MCP server's changed tools in this computer's own windows, not a device. */
 const THIS_COMPUTER = 'this-computer'
@@ -2891,7 +2902,7 @@ export class AgentHost {
       comments: (portIds, id) => this.hub.send(portIds, { type: 'artifacts.comments', id }),
       commentBatch: (id, batch) =>
         this.hub.broadcast({ type: 'artifacts.commentBatch', id, batch }),
-      cancelSession: (sessionId) => this.sessions.cancel(sessionId),
+      cancelSession: (sessionId) => this.sessions.cancel(sessionId, { byUser: false }),
       removeQueuedCommentBatch: (sessionId, batchId) =>
         this.sessions.removeQueuedCommentBatch(sessionId, batchId),
       isSessionRunning: (sessionId) => this.sessions.runningTurn(sessionId) !== null,
@@ -3118,26 +3129,19 @@ export class AgentHost {
       },
       log,
     })
-    this.roles = new RolesService({
+    const roleServices = openRoleAndCommandServices({
       userDataPath: options.userDataPath,
-      // The user's own do not wait for a list of plugins that cannot be read, here and below.
-      plugins: () => this.plugins.resources('roles').catch(() => []),
+      // A plugin read failure must not hide the user's own roles or commands.
+      pluginResources: (kind) => this.plugins.resources(kind).catch(() => []),
       kept: () => ({
         skills: this.settings.marketplace.skills,
         mcp: this.settings.marketplace.mcp,
       }),
-      changed: () => this.pluginWorkspace.note('roles'),
+      onRolesChanged: () => this.pluginWorkspace.note('roles'),
       log,
     })
-    this.commands = new CommandsService({
-      userDataPath: options.userDataPath,
-      plugins: () => this.plugins.resources('commands').catch(() => []),
-      kept: () => ({
-        skills: this.settings.marketplace.skills,
-        mcp: this.settings.marketplace.mcp,
-      }),
-      log,
-    })
+    this.roles = roleServices.roles
+    this.commands = roleServices.commands
     this.dispatcher = new SessionDispatcher({
       userDataPath: options.userDataPath,
       platform,
@@ -4751,6 +4755,7 @@ export class AgentHost {
       botMainHasActiveWork: (sessionId) =>
         this.bots?.hasActiveWorkForMainSession(sessionId) ?? false,
       botMainServingHandoff: (sessionId) => this.bots?.isMainServingHandoff(sessionId) ?? false,
+      botMainChannelChat: (sessionId) => this.bots?.isChannelChatSession(sessionId) ?? false,
       botMainReportedWorkSessions: (sessionId) =>
         this.bots?.settledWorkSessionsForSession(sessionId) ?? [],
       botPaused: (botId) => this.bots?.isPaused(botId) ?? false,
@@ -5276,7 +5281,7 @@ export class AgentHost {
           await this.sessions.delete(sessionId)
           this.options.send({ type: 'host:media-revoke', sessionId })
         },
-        cancelSession: (sessionId) => this.sessions.cancel(sessionId),
+        cancelSession: (sessionId) => this.sessions.cancel(sessionId, { byUser: false }),
         cancelContinue: async (sessionId) => {
           if (this.sessions.has(sessionId)) await this.sessions.cancelContinue(sessionId)
         },
@@ -5735,7 +5740,7 @@ export class AgentHost {
           this.sessions.sendFromKettu(sessionId, text, due, { ...options, source: 'workflow' }),
         cancel: async (sessionId) => {
           await this.sessions.cancelContinue(sessionId).catch(() => {})
-          await this.sessions.cancel(sessionId)
+          await this.sessions.cancel(sessionId, { byUser: false })
         },
         withdrawPending: (sessionId) => this.sessions.withdrawPending(sessionId),
         hasPending: (sessionId) => this.sessions.hasPending(sessionId),
@@ -7279,9 +7284,7 @@ export class AgentHost {
     ) {
       this.tasks.recheck()
     }
-    if (atLimitSettingsChanged(previous, next)) {
-      this.sessions.atLimitSettingChanged(previous)
-    }
+    this.sessions.settingsChanged(previous, next)
     if (previous.routinePausePercent !== next.routinePausePercent) {
       this.routines.pausePercentChanged()
     }
@@ -9976,6 +9979,7 @@ export class AgentHost {
     let result: ReportBuildResult
     try {
       const request = parseReportRequest(message.request)
+      flushAgentHostPerf()
       await flushLog()
       result = await writeReport(
         {
@@ -11822,6 +11826,10 @@ export class AgentHost {
     return this.stopping
   }
 
+  perfScaleCounts() {
+    return computePerfScaleCounts(this.sessions.list())
+  }
+
   async collectDiagnostics(): Promise<DiagnosticsBundle> {
     const node = this.env.nodeProbe()
     const adapters = await Promise.all(
@@ -13480,6 +13488,7 @@ export class AgentHost {
       ...avatarHandlers(this.bots, this.marketCommunity, this.marketIcons),
       ...cardHandlers(this.replyCards, this.cardDrafts, this.marketCommunity),
       ...closedExternalBots,
+      ...closedTemplates,
       ...botRemoteHandoffRpcHandlers(this.bots, sessions.sends),
       'bots.detachSession': ({ sessionId }) => this.bots.detachSession(sessionId),
       'bots.copyAsMySession': ({ sessionId }) => this.bots.copyAsMySession(sessionId),
@@ -14889,6 +14898,7 @@ export class AgentHost {
       'migration.cancelScan': ({ scanId }) => this.migration.cancelScan(scanId),
       'migration.inspectOffline': (params) => this.migration.inspectOffline(params),
       'migration.apply': (params) => this.migration.apply(params),
+      'migration.cancelApply': ({ applyId }) => this.migration.cancelApply(applyId),
     }
   }
 }

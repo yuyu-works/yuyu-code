@@ -15,6 +15,7 @@ import com.anzhiyu.yuyucode.android.app.NeedItem
 import com.anzhiyu.yuyucode.android.app.RequestStore
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
+import com.anzhiyu.yuyucode.kit.model.HeldByUser
 import com.anzhiyu.yuyucode.kit.model.SessionAttention
 import com.anzhiyu.yuyucode.kit.model.SessionOrigin
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
@@ -291,5 +292,40 @@ class WorkflowTaskNeedsYouTest {
         assertEquals(1, unloadedDerived.needsCount)
         assertEquals(1, RequestStore(scope, hostById = { id -> hosts.firstOrNull { it.id == id } }).collectItems(listOf(host), mapOf(host.id to unloadedState), emptyMap(), RequestStore.Snapshot()).size)
         assertEquals(1, aggregateHome(host, unloadedState).size)
+    }
+
+    @Test
+    fun `stopped workflow and user-held step never enter Needs you`() {
+        val host = testHost()
+        val sBuild = stepSession("s-build", waiting = false)
+        val stoppedTask = task(
+            id = "task-stopped",
+            needKinds = listOf("stuck"),
+            needsYou = true,
+            steps = listOf(step("build", state = StepState.ERROR, sessionId = "s-build")),
+        ).copy(status = TaskStatus.CANCELLED, error = true)
+
+        val stoppedState = hostState(host, stoppedTask, sessions = listOf(sBuild))
+        val stoppedDerived = hostHomeDerivedCache(host, stoppedState)
+        assertTrue(stoppedDerived.tree.isEmpty())
+        assertEquals(0, stoppedDerived.needsCount)
+        assertTrue(RequestStore(scope, hostById = { id -> hosts.firstOrNull { it.id == id } }).collectItems(listOf(host), mapOf(host.id to stoppedState), emptyMap(), RequestStore.Snapshot()).isEmpty())
+        assertTrue(aggregateHome(host, stoppedState).isEmpty())
+
+        val heldTask = task(
+            id = "task-held",
+            needKinds = emptyList(),
+            needsYou = false,
+            steps = listOf(
+                step("build", state = StepState.NEEDS_YOU, sessionId = "s-build", question = "Old question")
+                    .copy(heldByUser = HeldByUser.STOPPED),
+            ),
+        )
+        val heldState = hostState(host, heldTask, sessions = listOf(sBuild))
+        val heldDerived = hostHomeDerivedCache(host, heldState)
+        assertFalse(heldDerived.tree.single().needsYou)
+        assertEquals(0, heldDerived.needsCount)
+        assertTrue(RequestStore(scope, hostById = { id -> hosts.firstOrNull { it.id == id } }).collectItems(listOf(host), mapOf(host.id to heldState), emptyMap(), RequestStore.Snapshot()).isEmpty())
+        assertTrue(aggregateHome(host, heldState).isEmpty())
     }
 }

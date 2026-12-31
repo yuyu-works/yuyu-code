@@ -11,7 +11,7 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import {
   activityOf,
   useHostActivity,
-  waitingElsewhere,
+  waitingElsewhereCount,
   type HostActivity,
 } from '@renderer/features/sidebar/host-activity'
 import { HostStateText } from '@renderer/features/sidebar/host-groups'
@@ -71,11 +71,9 @@ function FootBar({ hosts }: { hosts: OtherHost[] }) {
   })
   const aggregate =
     state.isAllSelected || state.isOnlineSelected || state.selectedWorkspace !== null
-  const shownId = aggregate ? undefined : state.selectedRemote ? state.selectedRemote.id : null
-  // While one computer is shown, another online one's waiting work still gets a dot on the arrows.
-  const nudge = shownId !== undefined && waitingElsewhere(activity, hosts, shownId)
-
-  const onlyOne = shownHosts(hosts, filter, [], workspaces).length === 1
+  const shown = shownHosts(hosts, filter, [], workspaces)
+  const nudge = waitingElsewhereCount(activity, hosts, shown) > 0
+  const onlyOne = shown.length === 1
 
   const status = state.selectedWorkspace ? (
     t('hostBar.count', { count: state.workspaceMemberNames.length })

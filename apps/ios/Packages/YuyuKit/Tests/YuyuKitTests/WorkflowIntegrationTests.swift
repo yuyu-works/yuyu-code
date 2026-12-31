@@ -116,6 +116,69 @@ import Testing
     #expect(body.contains("cache.load(noProject: value)"))
   }
 
+  @Test func quietWelcomeWhileScreensReopenStillReadsBotPermissions() async throws {
+    var recovery = HostConnectionRecovery()
+    let reload = recovery.channelStateChanged(.connected, resuming: false)
+    let generation = try #require(reload)
+    var cache = HostCache()
+    let first = HostClient(
+      channel: CallRecorder(
+        ["bots.list": ["bots": [], "order": ["before"]]],
+        errors: ["tasks.list": HostRequestError(code: "internal", message: "Unavailable")]))
+    cache.listAsked(.bots, reset: false)
+    let work = await first.work()
+    cache.load(bots: try work.bots.get())
+    #expect(work.gaps == [.tasks: .whole])
+    recovery.reloadFailed(generation: generation)
+
+    // readLists has finished, but startReload is still waiting for reopenScreens.
+    #expect(recovery.needsReload)
+    cache.botListWelcome()
+    cache.botListWelcome()
+    #expect(cache.botListReadDue)
+    let host = try appSource("App/HostModel.swift")
+    let screens = try #require(host.range(of: "await screensBack"))
+    let end = try #require(host[screens.upperBound...].range(of: "private func readLists("))
+    let finish = host[screens.upperBound..<end.lowerBound]
+    let idle = try #require(finish.range(of: "self.readingLists = false"))
+    #expect(finish[idle.upperBound...].contains("self.refreshBotsAfterWelcome()"))
+    #expect(host.contains("cache.botListWelcome()"))
+    #expect(host.contains("guard !readingLists, cache.botListReadDue"))
+    let newChannel = CallRecorder(["bots.list": ["bots": [], "order": ["after"]]])
+    if cache.botListReadDue {
+      cache.listAsked(.bots, reset: false)
+      cache.load(bots: try await HostClient(channel: newChannel).bots())
+    }
+    #expect(newChannel.requests.map(\.method) == ["bots.list"])
+    #expect(cache.botOrder == ["after"])
+    #expect(!cache.botListReadDue)
+
+    // A read by the reload itself consumes the welcome. Failure leaves Retry in charge.
+    cache.botListWelcome()
+    let epoch = cache.listAsked(.bots, reset: false)
+    #expect(!cache.botListReadDue)
+    let failed = HostClient(
+      channel: CallRecorder(errors: [
+        "bots.list": HostRequestError(code: "internal", message: "Unavailable")
+      ]))
+    await #expect(throws: HostRequestError.self) { try await failed.bots() }
+    cache.listFailed(.bots, epoch: epoch)
+    #expect(!cache.botListReadDue)
+    let refresh = try #require(host.range(of: "func refreshBots() async"))
+    #expect(host[refresh.upperBound...].prefix(1400).contains("botListFailed = true"))
+    let retry = cache.listAsked(.bots, reset: false)
+    #expect(retry != epoch)
+    cache.load(bots: try await HostClient(channel: newChannel).bots())
+    #expect(!cache.isPendingList(.bots, epoch: retry))
+    let header = try appSource("Bots/BotChatHeader.swift")
+    #expect(header.contains("if host.botListFailed && !retrying"))
+    #expect(header.contains("await host.refreshBots()"))
+    let empty = try appSource("Bots/BotChatView.swift")
+    #expect(empty.contains("if host.state.isConnected && !host.botsLoadedLive {"))
+    #expect(empty.contains("BotPermissionSyncNotice(host: host)"))
+    #expect(empty.contains("!preparingFirst && host.botsLoadedLive"))
+  }
+
   @Test func quietWelcomeReplacesOnlyTheOutdatedListReplies() async throws {
     let before = CallRecorder([
       "sessions.list": [], "projects.list": [], "agents.list": [], "agents.options": [],

@@ -160,7 +160,13 @@ import {
   WAIT_EXIT_META,
   type AgySessionCleaner,
 } from './agy-clean'
-import { compactsAgy, sentCompact } from './agy-compact'
+import {
+  AgyReplayCompactionState,
+  compactsAgy,
+  createAgyCompactionOutput,
+  pendingCompactionUsagePatches,
+  sentCompact,
+} from './agy-compact'
 import {
   AgySystemMessageStripper,
   reportAgyStrippedTurn,
@@ -1134,6 +1140,8 @@ export class AcpConnection implements AgentConnection {
   private readonly agyTurnNotice = new Map<string, { id: string | null; message: string }>()
   /** agy sessions whose current prompt or steered segment is a `/compact` awaiting completion. */
   private readonly agyPendingCompact = new Set<string>()
+  /** Replayed `/compact` tracking during `session/load` for Antigravity. */
+  private readonly agyReplayCompaction = new AgyReplayCompactionState()
   /** Active per-turn transient 404 retry budget and backoff timer for each agy session. */
   private readonly agyNotFoundRetry = new Map<string, AgyNotFoundRetryState>()
   /** Tracks clean-resume restart notice suppression and pending MCP re-attach after server restarts. */
@@ -1283,6 +1291,13 @@ export class AcpConnection implements AgentConnection {
         // The same for managed Auto, which keeps to these settings whatever agy's version.
         let autoAsks = agyAsks
 
+        const evalPlatform = this.hooks.platform ?? (process.platform as Platform)
+        const evalShell =
+          evalPlatform !== 'win32' ||
+          shellKindForPath(readWindowsEnv(this.hooks.env ?? {}, 'SHELL'), 'win32') === 'posix'
+            ? 'posix'
+            : 'powershell'
+
         if (this.agy) {
           await this.readAgyConfigServers()
           agyMcp = resolveAgyMcpIdentity(asked, this.agyKnownMcpServers(ctx.params.sessionId))
@@ -1306,13 +1321,6 @@ export class AcpConnection implements AgentConnection {
           const userAskRules = autoMode
             ? await this.agyUserAskRules.read(this.hooks.home)
             : undefined
-          const evalPlatform = this.hooks.platform ?? (process.platform as Platform)
-          const evalShell: 'posix' | 'powershell' =
-            evalPlatform === 'win32'
-              ? shellKindForPath(readWindowsEnv(this.hooks.env ?? {}, 'SHELL'), 'win32') === 'posix'
-                ? 'posix'
-                : 'powershell'
-              : 'posix'
           const rulesWin = askRulesWin(this.version)
           if (!fullAccess && (autoMode || rulesWin)) {
             const asks = mustAsk(asked, await this.agyAskPolicies.read(), {
@@ -1335,7 +1343,7 @@ export class AcpConnection implements AgentConnection {
             shell: evalShell,
             agentHome: this.hooks.home,
             agyAppDataDir: this.agyAppDataDirs.get(rootId),
-          }
+          } as const
           agyDecision = fullAccess
             ? { action: 'allow', source: 'always' }
             : evaluateAgyPermission(asked, evalContext)
@@ -1667,10 +1675,10 @@ export class AcpConnection implements AgentConnection {
           this.collectors.has(sessionId) &&
           ctx.params.mode === 'form'
         ) {
-          const detail =
-            'Interactive question cards are unavailable in hidden sessions; ask in plain text instead.'
-          hooks.log('info', `agy hidden session ${sessionId} form elicitation rejected`)
-          throw RequestError.invalidParams(undefined, detail)
+          // Decline so agy finishes the ask_question call cleanly inside the collector run instead
+          // of falling back to chat prompt text and ending the turn with a pending question.
+          hooks.log('info', `agy hidden session ${sessionId} form elicitation declined`)
+          return { action: 'decline' }
         }
         if (this.omp && asked && typeof sessionId === 'string') {
           let ompResponse: CreateElicitationResponse | null
@@ -2582,7 +2590,15 @@ export class AcpConnection implements AgentConnection {
       return
     }
     if (this.agyRestart.shouldSuppressV1(sessionId, update)) return
-    if (!target.context().replaying && matchesAgyServerRestartUpdate(update)) {
+    const replaying = target.context().replaying
+    const replayAction = replaying
+      ? this.agyReplayCompaction.onV1Update(sessionId, update, target, () =>
+          this.flushAgySuggestionBoundary(sessionId, target, false),
+        )
+      : 'passthrough'
+    if (replayAction === 'handled') return
+    const emitCompactionAfter = replayAction === 'emit_after'
+    if (!replaying && matchesAgyServerRestartUpdate(update)) {
       // agy stopped all subagents and background tasks when its server restarted; converge both
       // and force a clean re-attach before the next turn so dynamically injected MCPs remount.
       const rootId = this.agyRootOf(sessionId)
@@ -2592,7 +2608,6 @@ export class AcpConnection implements AgentConnection {
       this.agyRestart.markNeedsReattach(rootId)
     }
     if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text') {
-      const replaying = target.context().replaying
       const inlineWarning = parseAgyInlineWarning(update.content.text)
       if (inlineWarning !== null) {
         this.flushAgySuggestionBoundary(sessionId, target, false)
@@ -2663,10 +2678,9 @@ export class AcpConnection implements AgentConnection {
     if (AGENT_MESSAGE_BOUNDARIES.has(update.sessionUpdate)) {
       this.flushAgySuggestionBoundary(sessionId, target, !target.context().replaying)
     }
-    if (update.sessionUpdate === 'agent_message_chunk' && !target.context().replaying) {
+    if (update.sessionUpdate === 'agent_message_chunk' && !replaying) {
       this.agySuggestionOf(sessionId).systemMessageStripper.noteVisibleOutput()
     }
-    const replaying = target.context().replaying
     let effectiveUpdate: SessionUpdate = update
     let mediaBudgetNotice: string | null = null
     if (update.sessionUpdate === 'notice' && update.severity === 'error') {
@@ -2706,7 +2720,17 @@ export class AcpConnection implements AgentConnection {
         this.doubaoLoads.remember(sessionId, patch.changes.config)
       }
     }
+    if (
+      replaying &&
+      update.sessionUpdate === 'usage_update' &&
+      this.agyReplayCompaction.isPendingUsage(sessionId)
+    ) {
+      mapped.patches = pendingCompactionUsagePatches(mapped.patches)
+    }
     target.apply(mapped)
+    if (emitCompactionAfter) {
+      this.agyReplayCompaction.markEmittedAfter(sessionId, () => this.showCompaction(sessionId))
+    }
     if (
       !replaying &&
       this.prompting.has(sessionId) &&
@@ -2985,6 +3009,7 @@ export class AcpConnection implements AgentConnection {
     this.codebuddySyncedModels.delete(sessionId)
     this.agySuggestions.delete(sessionId)
     this.agyPendingCompact.delete(sessionId)
+    this.agyReplayCompaction.reset(sessionId)
     this.agyRestart.forget(sessionId)
     this.agyMetrics?.forget(sessionId)
     this.acpMetrics?.forget(sessionId)
@@ -3075,6 +3100,7 @@ export class AcpConnection implements AgentConnection {
     this.agyWindows.clear()
     this.agySuggestions.clear()
     this.agyPendingCompact.clear()
+    this.agyReplayCompaction.clear()
     for (const retry of this.agyNotFoundRetry.values()) retry.close()
     this.agyNotFoundRetry.clear()
     this.agyRestart.clear()
@@ -3892,6 +3918,7 @@ export class AcpConnection implements AgentConnection {
     this.subagents?.forget(sessionId)
     this.agySwarm?.forget(sessionId)
     this.clearLoadedSubagentsOf(sessionId)
+    if (this.agy) this.agyReplayCompaction.reset(sessionId)
     if (this.agy && options.afterCleanIdleRelease === true) {
       this.agyRestart.armCleanResume(sessionId)
     }
@@ -3953,6 +3980,7 @@ export class AcpConnection implements AgentConnection {
       modelFallback = recovered.modelFallback
     } finally {
       this.finishAgySuggestion(sessionId, this.targets.get(sessionId), 'replay')
+      if (this.agy) this.agyReplayCompaction.finish(sessionId, () => this.showCompaction(sessionId))
     }
     this.readPlan(response._meta)
     this.recordSessionProcess(sessionId, response._meta)
@@ -4000,6 +4028,7 @@ export class AcpConnection implements AgentConnection {
     options: SessionOptions = {},
   ): Promise<SessionSetup> {
     const meta = this.mergeMeta(this.meta(options), await this.agySessionArgsMeta(sessionId))
+    if (this.agy) this.agyReplayCompaction.reset(sessionId)
     let response
     try {
       response = await this.call(() =>
@@ -4013,6 +4042,7 @@ export class AcpConnection implements AgentConnection {
       )
     } finally {
       this.finishAgySuggestion(sessionId, this.targets.get(sessionId), 'replay')
+      if (this.agy) this.agyReplayCompaction.finish(sessionId, () => this.showCompaction(sessionId))
     }
     const hasNativeModelOption = this.hasNativeModelOption(response.configOptions)
     return {
@@ -4055,6 +4085,7 @@ export class AcpConnection implements AgentConnection {
       )
     }
     let full = this.fullAccess && options.fullAccess === true && !options.hidden
+    if (this.agy) this.agyReplayCompaction.reset(sessionId)
     if (this.agy && options.afterCleanIdleRelease === true) {
       this.agyRestart.armCleanResume(sessionId)
     }
@@ -5699,35 +5730,7 @@ export class AcpConnection implements AgentConnection {
   /** The divider for a compaction agy ran without saying so, as the entry every agent gets. */
   private showCompaction(sessionId: string): void {
     const target = this.targets.get(sessionId)
-    if (!target) return
-    const ctx = target.context()
-    const out: MapperOutput = { patches: [], effects: [] }
-    addEntry(ctx, out, {
-      kind: 'compaction',
-      id: `c:${ctx.nextId()}`,
-      status: 'completed',
-      summary: '',
-    })
-    const previous = ctx.thread.session.usage
-    out.patches.push({
-      op: 'session.update',
-      changes: {
-        context: { key: '', breakdown: null, loading: false, error: null },
-        lastRequest: null,
-        ...(previous
-          ? {
-              usage: {
-                used: 0,
-                size: previous.size,
-                cost: previous.cost,
-                tokens: previous.tokens,
-                pending: true,
-              },
-            }
-          : {}),
-      },
-    })
-    target.apply(out)
+    if (target) target.apply(createAgyCompactionOutput(target.context()))
   }
 
   /** Notes a call that writes a session's plan file (agy artifacts or OMP `local://*.md`). */

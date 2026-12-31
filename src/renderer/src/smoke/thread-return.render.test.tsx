@@ -266,6 +266,24 @@ describe('returning to a reading position from a kept page', () => {
     guard.expectNoCrash('Holding the live history')
   })
 
+  it('renders a saved background-ended notice on the desktop', () => {
+    const page = snapshot()
+    page.entries = [
+      {
+        kind: 'notice',
+        id: 'bg',
+        severity: 'info',
+        title: 'Background work ended',
+        backgroundEnded: true,
+      },
+    ]
+    useThreadsStore.setState((state) => ({
+      replicas: { [SESSION]: { ...state.replicas[SESSION]!, state: threadFromSnapshot(page) } },
+    }))
+    const view = render(<NoticeEntry sessionId={SESSION} entryId="bg" />)
+    expect(view.container.textContent).toBe('Background work ended')
+  })
+
   it.each([
     'turn_failed',
     'agent_stopped',
