@@ -80,6 +80,55 @@ import Testing
 }
 
 @MainActor @Suite struct RemoteDesktopReconnectTests {
+  @Test(arguments: [RemoteDesktopScene.Opening.stream(bypassBackoff: false), .legacy(.direct)])
+  func firstOpenSurvivesAnInactiveWindow(_ request: RemoteDesktopScene.Opening) async {
+    let desk = Desk()
+    var scene = RemoteDesktopScene()
+    var opened: [RemoteDesktopScene.Opening] = []
+    var busy = false
+    func activate(_ foreground: Bool, visible: Bool = true, generation: Int = 1, allowed: Bool = true) {
+      if let pending = scene.setSceneActive(visible, foreground: foreground, started: true,
+        unlocked: desk.lock.canProcessShares, generation: generation, canOpen: allowed && !busy) {
+        if scene.open(pending, generation: generation, unlocked: desk.lock.canProcessShares) {
+          opened.append(pending)
+          busy = true
+        }
+      }
+    }
+    activate(true)
+    activate(false, visible: false)
+    activate(true)
+    activate(false)
+    #expect(scene.active && !scene.foreground)
+    let immediate = scene.open(request, generation: 1, unlocked: true)
+    #expect(!immediate)
+    // A duplicate connection notification must not replace a fallback that already chose RPC.
+    _ = scene.open(.stream(bypassBackoff: false), generation: 1, unlocked: true)
+    desk.rule.sessionConnected()
+    await desk.rule.quietWelcome()
+    #expect(opened.isEmpty && desk.opened == 0)
+    activate(true)
+    busy = false
+    activate(true)
+    await desk.rule.quietWelcome()
+    #expect(opened == [request] && desk.opened == 0)
+    let started = scene.open(request, generation: 2, unlocked: true)
+    activate(false, generation: 2)
+    activate(true, generation: 2)
+    #expect(started && opened == [request])
+    for change in ["busy", "ended", "generation", "lock"] {
+      busy = change == "busy"
+      activate(false)
+      _ = scene.open(request, generation: 1, unlocked: true)
+      if change == "lock" { desk.lock = AppLockState(isEnabled: true) }
+      activate(true, generation: change == "generation" ? 2 : 1, allowed: change != "ended")
+      _ = desk.lock.didUnlock()
+      busy = false
+      activate(true)
+      #expect(opened == [request])
+    }
+  }
+
   @Test func quietWelcomeWakesOnlyAWaitingPicture() async throws {
     let desk = Desk()
     desk.pictureCame()

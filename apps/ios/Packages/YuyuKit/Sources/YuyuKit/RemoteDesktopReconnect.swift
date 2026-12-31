@@ -1,5 +1,49 @@
 import Foundation
 
+/// A system overlay can take input focus without pausing an existing stream. Before the first
+/// picture there may be no reconnect timer to repeat an open missed during that interval.
+public struct RemoteDesktopScene: Sendable {
+  public enum Opening: Equatable, Sendable {
+    case stream(bypassBackoff: Bool)
+    case legacy(RemoteDesktopRouteKind)
+  }
+
+  public private(set) var active = true
+  public private(set) var foreground = false
+  private var deferred: (generation: Int, opening: Opening)?
+
+  public init() {}
+
+  public func canResume(unlocked: Bool) -> Bool { foreground && unlocked }
+
+  public mutating func setSceneActive(
+    _ visible: Bool, foreground: Bool, started: Bool, unlocked: Bool, generation: Int, canOpen: Bool
+  ) -> Opening? {
+    self.foreground = foreground
+    active = canResume(unlocked: unlocked) || (visible && started && active && unlocked)
+    if !active { deferred = nil }
+    guard foreground, let pending = deferred else { return nil }
+    deferred = nil
+    guard started, canOpen, pending.generation == generation else { return nil }
+    return pending.opening
+  }
+
+  public mutating func open(_ opening: Opening, generation: Int, unlocked: Bool) -> Bool {
+    guard canResume(unlocked: unlocked) else {
+      if active && deferred?.generation != generation { deferred = (generation, opening) }
+      return false
+    }
+    deferred = nil
+    return true
+  }
+
+  public func input(
+    unlocked: Bool, controlsSession: Bool, rendered: Bool, switching: Bool
+  ) -> (hasControl: Bool, canKeepKeyboard: Bool) {
+    return (canResume(unlocked: unlocked) && controlsSession, active && unlocked && controlsSession && rendered && !switching)
+  }
+}
+
 /// Opens a remote desktop again after its connection went, while the last picture stays on screen,
 /// for as long as somebody watches.
 ///

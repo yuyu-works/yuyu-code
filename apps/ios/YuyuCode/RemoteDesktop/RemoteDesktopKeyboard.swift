@@ -391,7 +391,8 @@ fileprivate final class TypingTextField: UITextField, UITextFieldDelegate, Remot
   }
 
   override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-    stream.releaseKeyboardKeys()
+    let cancelled = presses.compactMap { $0.key.map { Int($0.keyCode.rawValue) } }
+    stream.releaseKeyboardKeys(cancelled: Set(cancelled))
     super.pressesCancelled(presses, with: event)
   }
 

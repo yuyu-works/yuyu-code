@@ -1927,6 +1927,33 @@ private let png = Data(
     #expect(host.messages.filter { $0["text"] == "next" }.count == 1)
   }
 
+  @Test(arguments: [true, false], ["letter", "paste", "other"])
+  func cancelledVWithoutKeyUpEndsOnlyThatPress(modified: Bool, next: String) async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    host.mac = true
+    try await host.open()
+    host.board.text = "first"
+    host.key(.down, modified ? [.meta, .shift] : [.meta])
+    try await host.flushInput()
+    let before = host.board.textReads
+    #expect(before == (modified ? 0 : 1))
+    let cancelled: Set<Int> = next == "other" ? [225] : [25]
+    host.session.releaseKeyboardKeys(host.keys.releaseAll(keepingV: true, cancelled: cancelled))
+    host.board.changeCount += 1
+    host.board.text = "next"
+    if next == "letter" {
+      host.key(.down, [], handled: false)
+    } else {
+      host.key(.down, [.meta])
+    }
+    try await host.flushInput()
+    let pasted = next == "paste" ? 1 : 0
+    #expect(host.board.textReads == before + pasted)
+    #expect(host.messages.filter { $0["text"] == "next" }.count == pasted)
+    #expect(host.keyEvents.compactMap { $0["action"]?.stringValue } == (modified ? ["down", "up"] : []))
+  }
+
   @Test func recognizesImageReceipts() throws {
     let message = try #require(
       RemoteDesktopHostToViewerControl(json: [

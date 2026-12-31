@@ -125,10 +125,13 @@ public struct RemoteDesktopHardwareKeys: Sendable {
     return .key(code: code, action: .down, modifiers: modifiers)
   }
 
-  public mutating func releaseAll(keepingV: Bool = false, after finishInput: () -> Void = {}) -> [RemoteDesktopInputEvent] {
+  public mutating func releaseAll(
+    keepingV: Bool = false, cancelled: Set<Int> = [], after finishInput: () -> Void = {}
+  ) -> [RemoteDesktopInputEvent] {
     finishInput()
     // The field can get repeats of the same physical V after a local focus change.
     pasteUsage = keepingV ? (pasteUsage ?? modifiedVUsage) : nil
+    if let usage = pasteUsage, cancelled.contains(usage) { pasteUsage = nil }
     modifiedVUsage = nil
     defer { held.removeAll() }
     return held.reversed().map { .key(code: $0.code, action: .up) }

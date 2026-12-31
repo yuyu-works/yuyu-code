@@ -67,6 +67,36 @@ import YuyuKit
     #expect(keys.releaseAll().isEmpty)
   }
 
+  @Test func inactiveWindowKeepsMarkedTextWithoutSendingInput() {
+    let field = Field()
+    var scene = RemoteDesktopScene()
+    var keys = RemoteDesktopHardwareKeys()
+    func update(_ foreground: Bool, visible: Bool = true, unlocked: Bool = true,
+      controls: Bool = true, switching: Bool = false) -> Bool {
+      _ = scene.setSceneActive(visible, foreground: foreground, started: true, unlocked: unlocked,
+        generation: 1, canOpen: false)
+      let input = scene.input(unlocked: unlocked, controlsSession: controls, rendered: true, switching: switching)
+      if !input.canKeepKeyboard { field.dropLetters() }
+      return input.hasControl
+    }
+    _ = update(true)
+    field.type("ni")
+    let active = update(false)
+    let key = keys.event(usage: 80, action: .down, special: "ArrowLeft", modifiers: [], composing: false,
+      canControl: active)
+    #expect(!active && key == nil && field.computer.isEmpty)
+    #expect(field.markedLetters == "ni" && field.typing.composing == "ni")
+    if update(true), field.markedLetters == "ni" { field.choose("你") }
+    #expect(field.computer == [.text("你")])
+    for change in ["background", "lock", "disconnect", "switch"] {
+      _ = update(true)
+      field.type("hao")
+      _ = update(false, visible: change != "background", unlocked: change != "lock",
+        controls: change != "disconnect", switching: change == "switch")
+      #expect(field.markedLetters == nil && field.typing.composing.isEmpty)
+    }
+  }
+
   @Test func markedAndOrdinaryKeysStayWithTheField() {
     let field = Field()
     var keys = RemoteDesktopHardwareKeys()

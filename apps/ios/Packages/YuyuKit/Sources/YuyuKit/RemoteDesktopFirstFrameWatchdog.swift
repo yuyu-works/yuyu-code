@@ -31,6 +31,50 @@ public struct RemoteDesktopWatchdogClock: Sendable {
   }()
 }
 
+/// A still desktop may answer only explicit requests. Keep one retry for a rejected recovery
+/// frame, independent of the first-picture timeout (which stays off while the host sleeps).
+@MainActor public final class RemoteDesktopKeyframeRecovery {
+  private let clock: RemoteDesktopWatchdogClock
+  private var last: Duration?
+  private var pending: Task<Void, Never>?
+  var isPending: Bool { pending != nil }
+
+  public init(clock: RemoteDesktopWatchdogClock = .continuous) { self.clock = clock }
+
+  public func reset() {
+    pending?.cancel()
+    pending = nil
+    last = nil
+  }
+
+  public func request(
+    binary: Bool, retryAfter: Duration? = nil,
+    stillWaiting: @escaping @MainActor () -> Bool, send: @escaping @MainActor () -> Void
+  ) {
+    let now = clock.now()
+    let gap = binary ? RemoteDesktopBinaryConstants.keyframeRecoveryMinGap : .milliseconds(1200)
+    let ready = (pending == nil || retryAfter == nil) && (last.map { now - $0 >= gap } ?? true)
+    if ready {
+      last = now
+      send()
+    }
+    guard let retryAfter, !ready || retryAfter > .zero, let last else { return }
+    let due = max(now + retryAfter, last + gap)
+    pending?.cancel()
+    pending = Task { [weak self, clock] in
+      let wait = due - clock.now()
+      if wait > .zero {
+        do { try await clock.sleep(wait) } catch { return }
+      }
+      guard let self, !Task.isCancelled else { return }
+      self.pending = nil
+      guard stillWaiting() else { return }
+      // Another recovery request may have used the slot while the retry slept.
+      self.request(binary: binary, retryAfter: .zero, stillWaiting: stillWaiting, send: send)
+    }
+  }
+}
+
 /// Host state and rendered frames can arrive before the legacy selection RPC returns.
 /// Only a picture unlocks input. A new selection invalidates any unfinished decodes.
 public struct RemoteDesktopDisplaySwitch: Sendable {

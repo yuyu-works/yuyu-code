@@ -1007,6 +1007,7 @@ public enum RemoteDesktopEvent: Hashable, Sendable {
 
 /// Gates H.264 frames so delta frames wait for a keyframe after start, reconfigure, or decode error.
 public struct RemoteDesktopFrameGate: Sendable {
+  private static let untimedWaitUs: Int64 = 3_000_000
   public enum Step: Hashable, Sendable {
     /// New `avcC` configuration record: rebuild the VideoToolbox decoder.
     case configure
@@ -1035,12 +1036,15 @@ public struct RemoteDesktopFrameGate: Sendable {
 
   public mutating func receive(
     _ frame: RemoteDesktopFrame, display: RemoteDesktopDisplaySwitch, showingJPEG: Bool, atUs: Int64 = 0,
-    requestKeyframe: () -> Void = {}
+    requestKeyframe: (Duration) -> Void = { _ in }
   ) -> Job? {
     guard display.accepts(frame) else { return nil }
     // A keyframe can be prefixed with a configuration recorded much earlier.
     if frame.kind != .config && !fresh(frame.timestampUs, received: max(0, atUs), display: display) {
-      if display.needsPicture { requestKeyframe() }
+      if display.needsPicture, let loss = display.lostAtUs {
+        let wait = frame.timestampUs == 0 ? Self.untimedWaitUs + 1 - (max(0, atUs) - loss) : 0
+        requestKeyframe(.microseconds(wait))
+      }
       return nil
     }
     if !display.hasTarget { earlyIndices.insert(frame.displayIndex) }
@@ -1062,7 +1066,7 @@ public struct RemoteDesktopFrameGate: Sendable {
       captureOffsetUs = restarted ? gap : min(offset ?? gap, gap)
     }
     guard let loss = display.lostAtUs, loss > 0 else { return true }
-    if capture == 0 { return received - loss > 3_000_000 }
+    if capture == 0 { return received - loss > Self.untimedWaitUs }
     // A first or restarted clock supplies a baseline, not evidence about that same frame.
     // Keep checking through skipped deltas and failed decodes until rendered() clears the cutoff.
     guard let offset, capture > previous else { return false }

@@ -666,13 +666,87 @@ import Testing
     #expect(!screen.needsPicture)
   }
 
+  @MainActor @Test(arguments: [true, false], [true, false])
+  func stillDesktopRepliesOnlyToSentRecoveryRequests(legacy: Bool, untimed: Bool) async throws {
+    let time = DesktopClock()
+    let recovery = RemoteDesktopKeyframeRecovery(clock: time.clock)
+    var screen = RemoteDesktopDisplaySwitch()
+    var gate = RemoteDesktopFrameGate()
+    var sent: [Duration] = []
+    func receive(_ capture: Int) throws {
+      let packet = try frame(0, kind: untimed ? .jpeg : .key, capture: capture, rpc: legacy)
+      let generation = screen.generation
+      let job = gate.receive(packet, display: screen, showingJPEG: false, atUs: Int64(time.now / .microseconds(1))) { wait in
+        recovery.request(binary: !legacy, retryAfter: wait, stillWaiting: {
+          screen.generation == generation && screen.needsPicture
+        }, send: { sent.append(time.now) })
+      }
+      if let job, screen.accepts(job), job.step == .jpeg || job.step == .decode { screen.rendered() }
+    }
+    _ = screen.receive(try binary("session.ready", index: 0, id: 1), foreground: true)
+    time.skip(.milliseconds(120))
+    try receive(untimed ? 0 : 20_000)
+    time.skip(.milliseconds(40))
+    let loss = try notice(.displayAsleep, rpc: legacy, screen: &screen, atUs: 160_000)
+    gate.lost()
+    #expect(!loss.armWatchdog && screen.needsPicture)
+    time.skip(untimed ? .seconds(1) : .milliseconds(40))
+    try receive(untimed ? 0 : 50_000)
+    let first = time.now
+    try #require(sent == [first])
+    time.skip(.milliseconds(100))
+    try receive(untimed ? 0 : 1)
+    #expect(screen.needsPicture && sent.count == 1)
+    let due = untimed ? Duration.microseconds(3_160_001) : first + (legacy ? .milliseconds(1200) : .milliseconds(300))
+    try await waitFor { time.isSlept }
+    time.skip(due - time.now - .microseconds(1))
+    #expect(sent == [first])
+    time.skip(.microseconds(1))
+    try await waitFor { await recovery.isPending == false }
+    try #require(sent == [first, due])
+    time.skip(.milliseconds(100))
+    try receive(untimed ? 0 : 2)
+    #expect(!screen.needsPicture && !time.isSlept)
+  }
+
+  @MainActor @Test(arguments: ["viewer", "screen", "background", "rendered", "exit"])
+  func delayedRecoveryChecksTheCurrentViewerAndScreen(_ change: String) async throws {
+    let time = DesktopClock()
+    let recovery = RemoteDesktopKeyframeRecovery(clock: time.clock)
+    var screen = RemoteDesktopDisplaySwitch()
+    var gate = RemoteDesktopFrameGate()
+    var viewer: String? = "one"
+    var foreground = true
+    var requests = 0
+    _ = screen.receive(try binary("session.ready", index: 0, id: 1), foreground: true)
+    _ = try notice(.displayAsleep, rpc: false, screen: &screen, atUs: 100_000)
+    let generation = screen.generation
+    let picture = try frame(0, capture: 0)
+    _ = gate.receive(picture, display: screen, showingJPEG: false, atUs: 200_000) { delay in
+      recovery.request(binary: true, retryAfter: delay, stillWaiting: {
+        viewer == "one" && screen.generation == generation && foreground && screen.needsPicture
+      }, send: { requests += 1 })
+    }
+    try await waitFor { time.isSlept }
+    switch change {
+    case "viewer": viewer = "two"
+    case "screen": screen.begin(index: 1)
+    case "background": foreground = false
+    case "rendered": screen.rendered()
+    default: viewer = nil
+    }
+    time.skip(.seconds(4))
+    try await waitFor { await recovery.isPending == false }
+    #expect(!recovery.isPending && requests == 1)
+  }
+
   @Test func restartedCaptureClockRequestsAnotherKeyframeOnAStillDesktop() throws {
     var screen = RemoteDesktopDisplaySwitch()
     var gate = RemoteDesktopFrameGate()
     var requests: [RemoteDesktopViewerToHostControl] = []
     func receive(_ capture: Int, _ arrival: Int64) throws -> RemoteDesktopFrameGate.Job? {
       gate.receive(try frame(0, kind: .key, capture: capture), display: screen, showingJPEG: false, atUs: arrival,
-        requestKeyframe: { requests.append(.videoRequestKeyframe) })
+        requestKeyframe: { _ in requests.append(.videoRequestKeyframe) })
     }
     _ = screen.receive(try binary("session.ready", index: 0, id: 1), foreground: true)
     let first = try receive(20_000, 120_000)

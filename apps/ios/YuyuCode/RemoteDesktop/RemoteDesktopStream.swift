@@ -195,10 +195,11 @@ final class RemoteDesktopStream {
   private let clipboard: RemoteDesktopViewerClipboard
   private(set) var imageProgress: Int?
   @ObservationIgnored private var started = false
-  @ObservationIgnored private var sceneActive = true
-  private var foreground = false
+  private var scene = RemoteDesktopScene()
+  private var sceneActive: Bool { scene.active }
+  private var foreground: Bool { scene.foreground }
   private var unlocked: Bool { host.app?.lock.canProcessShares == true }
-  var canResume: Bool { foreground && unlocked }
+  var canResume: Bool { scene.canResume(unlocked: unlocked) }
   @ObservationIgnored private var pausedByScene = false
   @ObservationIgnored private var resumingConnection = false
   @ObservationIgnored private var generation = 0
@@ -226,7 +227,7 @@ final class RemoteDesktopStream {
   @ObservationIgnored private var nextPingId = 1
   @ObservationIgnored private var pendingJpegDecodes = 0
   @ObservationIgnored private var latestJpegSeq = 0
-  @ObservationIgnored private var lastRecovery: ContinuousClock.Instant?
+  @ObservationIgnored private let recovery = RemoteDesktopKeyframeRecovery()
   @ObservationIgnored private(set) var pointer = RemoteDesktopHardwarePointer()
   var mouseConnected = !GCMouse.mice().isEmpty
   var nativePointer = UIDevice.current.userInterfaceIdiom != .phone
@@ -295,11 +296,14 @@ final class RemoteDesktopStream {
 
   /// True when interactive inputs are currently permitted to be sent to the host. A picture on a
   /// connection of its own takes them without the session's.
-  private var hasControl: Bool {
-    canResume && mode == .control && !touchLocked && viewerId != nil && !pausedByScene
+  private var inputAccess: (hasControl: Bool, canKeepKeyboard: Bool) {
+    let controls = mode == .control && !touchLocked && viewerId != nil && !pausedByScene
       && (!usingLegacyRpc || connectionState.isConnected)
+    return scene.input(
+      unlocked: unlocked, controlsSession: controls, rendered: hasRenderedFrame, switching: isSwitchingDisplay)
   }
 
+  private var hasControl: Bool { inputAccess.hasControl }
   var hasCurrentPicture: Bool { !displaySwitch.needsPicture }
   var canControl: Bool { hasControl && hasCurrentPicture }
   var waitingWithControl: Bool { hasControl && displaySwitch.needsPicture }
@@ -327,7 +331,7 @@ final class RemoteDesktopStream {
   }
 
   /// Waiting over the previous picture should not by itself dismiss an open keyboard.
-  var canKeepKeyboard: Bool { hasControl && !isSwitchingDisplay && hasRenderedFrame }
+  var canKeepKeyboard: Bool { inputAccess.canKeepKeyboard }
 
   /// Nothing can be shown before the session is connected, which says more than the stream does.
   var isWaitingForHost: Bool {
@@ -432,6 +436,7 @@ final class RemoteDesktopStream {
       }
     #endif
     connectionState = host.state
+    terms = currentTerms
     displaySwitch = RemoteDesktopDisplaySwitch()
     if let account = host.app?.account {
       let saved = Self.recent.enter(
@@ -565,13 +570,20 @@ final class RemoteDesktopStream {
   /// reconnects automatically with a fresh keyframe upon returning from it.
   func setSceneActive(_ active: Bool, foreground: Bool) {
     if active && self.foreground && !foreground { clipboard.lostFocus() }
-    self.foreground = foreground
+    let wasActive = sceneActive
+    let pending = scene.setSceneActive(
+      active, foreground: foreground, started: started, unlocked: unlocked, generation: generation,
+      canOpen: !requiresManualRetry && !phase.isEnded && !hasRenderedFrame && !pausedByScene
+        && viewerId == nil && binarySession == nil && openTask == nil && connectionState.isConnected && terms == currentTerms)
     binarySession?.setMediaVisible(canResume)
-    // A transient system sheet may keep an existing picture, never resume a paused one.
-    let active = canResume || (active && started && sceneActive && unlocked)
     sound?.setWindowActive(canResume)
-    guard sceneActive != active else { return }
-    sceneActive = active
+    switch pending {
+    case .stream(let bypass): return openStream(bypassBackoff: bypass)
+    case .legacy(let route): return openLegacyRpcStream(routeKind: route, generation: generation)
+    case nil: break
+    }
+    let active = sceneActive
+    guard wasActive != active else { return }
     clipboard.setActive(active && !touchLocked)
     guard started else { pausedByScene = !active; return }
 
@@ -580,6 +592,7 @@ final class RemoteDesktopStream {
       stopScrollGlide()
       releaseInput()
       firstFrameWatchdog.close()
+      recovery.reset()
       gate.lost()
       guard !pausedByScene else { return }
       pausedByScene = true
@@ -616,7 +629,7 @@ final class RemoteDesktopStream {
         return
       }
       guard let currentViewerId = viewerId else {
-        if connectionState.isConnected, !phase.isEnded { openStream(bypassBackoff: true) }
+        if connectionState.isConnected, !phase.isEnded, openTask == nil { openStream(bypassBackoff: true) }
         return
       }
       resumeLegacyPicture()
@@ -1118,8 +1131,8 @@ final class RemoteDesktopStream {
     pointer.keyboardOpened()
   }
 
-  func releaseKeyboardKeys() {
-    let releases = hardwareKeys.releaseAll(keepingV: true)
+  func releaseKeyboardKeys(cancelled: Set<Int> = []) {
+    let releases = hardwareKeys.releaseAll(keepingV: true, cancelled: cancelled)
     if let session = binarySession {
       session.releaseKeyboardKeys(releases)
     } else {
@@ -1429,7 +1442,8 @@ final class RemoteDesktopStream {
 
   /// While one that went is on its way back, what the user has of it stays as it is.
   private func openStream(bypassBackoff: Bool) {
-    guard started, canResume else { return }
+    guard started, scene.open(.stream(bypassBackoff: bypassBackoff), generation: generation, unlocked: unlocked)
+    else { return }
     generation += 1
     let gen = generation
     teardownActiveSession(closeRemoteViewer: true)
@@ -1796,7 +1810,9 @@ final class RemoteDesktopStream {
     let replaces = host.features.contains(desktopReplacesFeature) ? claim.replaces : nil
 
     openTask = Task { [weak self] in
-      guard let self, self.started, self.canResume, self.generation == gen else { return }
+      guard let self, self.started, self.generation == gen, !Task.isCancelled else { return }
+      defer { if self.generation == gen { self.openTask = nil } }
+      guard self.scene.open(.legacy(routeKind), generation: gen, unlocked: self.unlocked) else { return }
       do {
         let result = try await self.client.open(
           mode: desiredMode,
@@ -1867,7 +1883,7 @@ final class RemoteDesktopStream {
         requestKeyframeRecovery()
         return
       }
-      if RemoteDesktopReconnectPolicy.shouldOpenOnConnect(
+      if openTask == nil, RemoteDesktopReconnectPolicy.shouldOpenOnConnect(
         started: started,
         ended: phase.isEnded,
         hasBinarySession: binarySession != nil,
@@ -1974,7 +1990,7 @@ final class RemoteDesktopStream {
     guard mediaJob?.isCurrent != false else { return }
     guard let job = gate.receive(
       frame, display: displaySwitch, showingJPEG: usingJpegFallback, atUs: atUs,
-      requestKeyframe: { requestKeyframeRecovery() })
+      requestKeyframe: { requestKeyframeRecovery(retryAfter: $0) })
     else {
       mediaJob?.finish()
       // Binary receipt was already recorded. A stale picture still needs its legacy acknowledgement.
@@ -2275,7 +2291,7 @@ final class RemoteDesktopStream {
     countsClicks = false
     displaySwitch.reset()
     pendingJpegDecodes = 0
-    lastRecovery = nil
+    recovery.reset()
     decoder.reset()
 
     if let closingId = viewerId {
@@ -2353,23 +2369,29 @@ final class RemoteDesktopStream {
 
   /// Rate-limited keyframe recovery: `>= 300ms` over binary `rd/control`, or pause/resume fallback
   /// for older legacy RPC hosts.
-  private func requestKeyframeRecovery() {
+  private func requestKeyframeRecovery(retryAfter: Duration? = nil) {
     guard started, sceneActive, !pausedByScene, let currentViewerId = viewerId else { return }
-    let now = ContinuousClock.now
+    let gen = generation
+    let screen = displayGeneration
+    recovery.request(binary: binarySession != nil, retryAfter: retryAfter, stillWaiting: { [weak self] in
+      guard let self else { return false }
+      return self.started && self.canResume && !self.pausedByScene && self.generation == gen
+        && self.viewerId == currentViewerId && self.displayGeneration == screen && self.displaySwitch.needsPicture
+    }, send: { [weak self] in
+      self?.sendKeyframeRequest(to: currentViewerId, generation: gen, screen: screen, recovering: retryAfter != nil)
+    })
+  }
+
+  private func sendKeyframeRequest(to currentViewerId: String, generation gen: Int, screen: Int, recovering: Bool) {
     if let session = binarySession {
-      if let lastRecovery, now - lastRecovery < RemoteDesktopBinaryConstants.keyframeRecoveryMinGap {
-        return
-      }
-      lastRecovery = now
       session.send(.videoRequestKeyframe)
       return
     }
 
-    if let lastRecovery, now - lastRecovery < .milliseconds(1200) { return }
-    lastRecovery = now
-    let gen = generation
     Task { [weak self] in
-      guard let self else { return }
+      guard let self, self.generation == gen, self.viewerId == currentViewerId, self.displayGeneration == screen,
+        self.sceneActive, !self.pausedByScene, !recovering || (self.canResume && self.displaySwitch.needsPicture)
+      else { return }
       do {
         try await self.client.requestKeyframe(viewerId: currentViewerId)
       } catch {
@@ -2426,7 +2448,7 @@ final class RemoteDesktopStream {
     fallbackImage = nil
     usingJpegFallback = false
     pendingJpegDecodes = 0
-    lastRecovery = nil
+    recovery.reset()
     gate.lost()
     decoder.reset(clearPicture: true)
   }
@@ -2451,7 +2473,7 @@ final class RemoteDesktopStream {
     }
     if update.recovered {
       if notice?.code == .displayAsleep || notice?.code == .noActiveDisplay { dismissNotice() }
-      lastRecovery = nil
+      recovery.reset()
     }
     if let active = activeDisplay, active.width > 0, active.height > 0 {
       pictureSize = CGSize(width: active.width, height: active.height)
