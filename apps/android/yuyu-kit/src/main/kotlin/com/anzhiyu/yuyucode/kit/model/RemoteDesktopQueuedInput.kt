@@ -69,7 +69,9 @@ internal class RemoteDesktopQueuedInput {
 
     fun message(event: RemoteDesktopInputEvent): Input {
         val message = Input(event)
-        if (message.delivery != null) return message
+        val stroke = (event as? Key)?.stroke
+        val paste = message.delivery?.permitted
+        if (paste != null && stroke == null) return message
         val issued = interval
         val down = when {
             event is Key && event.action == RemoteDesktopKeyAction.UP -> keys.remove(event.code)
@@ -83,7 +85,6 @@ internal class RemoteDesktopQueuedInput {
                 buttons[event.button]?.takeIf { it.interval == issued } ?: Press(issued).also { buttons[event.button] = it }
             else -> null
         }
-        val stroke = (event as? Key)?.stroke
         var started = false
         val delivery = MuxStream.Frame(claim = {
             synchronized(this) {
@@ -98,7 +99,7 @@ internal class RemoteDesktopQueuedInput {
                 }
                 started
             }
-        }) { true }
+        }) { paste?.invoke() ?: true }
         // Repeats share the withdrawal flag, but UP depends on the original DOWN.
         if (held != null && held.first == null) held.first = delivery
         message.delivery = delivery

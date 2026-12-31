@@ -843,6 +843,100 @@ class RemoteDesktopClipEntryTest {
         assertEquals(RemoteDesktopViewerToHostControl.Input(event).toJson(), nextControl())
     }
 
+    private fun showKeyboard(modeFirst: Boolean) {
+        var shown = false
+        if (!modeFirst) controller.onKeyboardFocusChanged(true)
+        controller.openKeyboard { shown = true }
+        if (modeFirst) controller.onKeyboardFocusChanged(true)
+        assertTrue(shown)
+    }
+
+    @Test
+    fun windowsKeyboardWithdrawsOnlyUnsentHeldV() = keyboardWithV(mac = false)
+
+    @Test
+    fun macKeyboardWithdrawsOnlyUnsentHeldV() = keyboardWithV(mac = true)
+
+    private fun keyboardWithV(mac: Boolean) = desktop { request ->
+        requireNotNull(request).accept()
+        val primary = if (mac) RemoteDesktopModifier.META else RemoteDesktopModifier.CTRL
+        val meta = if (mac) KeyEvent.META_META_ON else KeyEvent.META_CTRL_ON
+        val shift = RemoteDesktopModifier.SHIFT
+        val held = Key("ShiftLeft", RemoteDesktopKeyAction.DOWN)
+        for (modeFirst in listOf(true, false)) for (source in listOf("hardware", "armed", "denied")) {
+            val mask = if (source == "hardware") meta or KeyEvent.META_SHIFT_ON else meta
+            val expected = when (source) {
+                "hardware" -> listOf(primary, shift)
+                "armed" -> listOf(shift, primary)
+                else -> listOf(primary)
+            }
+            fun v(action: Int, repeat: Int = 0) {
+                if (source == "armed" && action == KeyEvent.ACTION_DOWN && repeat == 0) {
+                    sticky = sticky.onTap(shift)
+                }
+                hardware(KeyEvent.KEYCODE_V, action, repeat, mask, mac)
+            }
+
+            controller.screenInput.send(held)
+            expectInput(held)
+            mouse(Kind.BUTTON, 1, 100f)
+            expectInput(MouseButton(RemoteDesktopMouseButton.LEFT, RemoteDesktopMouseAction.DOWN, 0.25, 0.5))
+            val blocked = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            drain = { blocked.complete(Unit); release.await() }
+            text = "first"
+            phone.stamp++
+            panel()
+            until { blocked.isCompleted }
+            val before = reads
+            denied = source == "denied"
+            v(KeyEvent.ACTION_DOWN)
+            v(KeyEvent.ACTION_UP)
+            v(KeyEvent.ACTION_DOWN)
+            v(KeyEvent.ACTION_DOWN, 1)
+            showKeyboard(modeFirst)
+            assertTrue(controller.screenInput.mouse.pressing)
+            v(KeyEvent.ACTION_DOWN, 2)
+            v(KeyEvent.ACTION_UP)
+            assertEquals(before + (if (denied) 2 else 0), reads)
+            denied = false
+            text = "second"
+            phone.stamp++
+            panel()
+            mouse(Kind.MOVE, 1, 300f)
+            mouse(Kind.BUTTON, 0, 300f)
+            sendKey(RemoteKey("KeyC"))
+            release.complete(Unit)
+            assertEquals("first", nextControl().str("text"))
+            expectInput(Key("KeyV", modifiers = expected))
+            expectInput(held.copy(action = RemoteDesktopKeyAction.UP))
+            assertEquals("second", nextControl().str("text"))
+            expectInput(MouseMove(0.75, 0.5))
+            expectInput(MouseButton(RemoteDesktopMouseButton.LEFT, RemoteDesktopMouseAction.UP))
+            expectInput(Key("KeyC"))
+        }
+
+        // A sealed fallback still belongs to its original target, even after focus returns.
+        for (blur in listOf(true, false)) {
+            val blocked = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            drain = { blocked.complete(Unit); release.await() }
+            denied = true
+            physical(mac)
+            physical(mac, action = KeyEvent.ACTION_UP)
+            until { blocked.isCompleted }
+            if (blur) loseAndRegainFocus() else {
+                control.write(RemoteDesktopBinaryCodec.encodeControlMessage(jsonObj(
+                    "type" to "notice", "code" to "screen_locked",
+                )))
+                until { controller.uiState.value.hostWait.locked }
+            }
+            release.complete(Unit)
+            sendKey(RemoteKey("KeyC"))
+            expectInput(Key("KeyC"))
+        }
+    }
+
     @Test
     fun keyboardModeThenFieldFocusDropsOnlyUnpairedKeysDuringRead() = keyboardDuringRead(true)
 
@@ -868,11 +962,7 @@ class RemoteDesktopClipEntryTest {
             hardware(KeyEvent.KEYCODE_ENTER, KeyEvent.ACTION_DOWN)
             hardware(KeyEvent.KEYCODE_ENTER, KeyEvent.ACTION_DOWN, repeat = 1)
             input.send(Key("NumpadEnter", RemoteDesktopKeyAction.DOWN))
-            var shown = false
-            if (!modeFirst) controller.onKeyboardFocusChanged(true)
-            controller.openKeyboard { shown = true }
-            if (modeFirst) controller.onKeyboardFocusChanged(true)
-            assertTrue(shown)
+            showKeyboard(modeFirst)
             hardware(KeyEvent.KEYCODE_ENTER, KeyEvent.ACTION_DOWN, repeat = 2)
             hardware(KeyEvent.KEYCODE_ENTER, KeyEvent.ACTION_UP)
             input.send(Key("NumpadEnter", RemoteDesktopKeyAction.UP))
