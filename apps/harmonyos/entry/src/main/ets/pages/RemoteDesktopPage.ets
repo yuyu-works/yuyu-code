@@ -255,6 +255,7 @@ struct DesktopStage {
   @StorageProp(RELAY_REGION_STATE_KEY) regions: RelayRegionSnapshot = emptyRelaySnapshot();
   @StorageProp(VOLCENGINE_SELECTED) @Watch('closeVoice') cloudVoice: boolean = false;
   @State private info: DesktopViewState = new DesktopViewState();
+  @State private lockCover: boolean = false;
   @State private switchPrompt: string = '';
   private askingSwitch: boolean = false;
   private answerSwitch?: (accept: boolean, timeout?: boolean) => void;
@@ -318,6 +319,7 @@ struct DesktopStage {
   private streamed: boolean = false;
   private paused: boolean = false;
   private resumeTimer: number = -1;
+  @State private wakeTimer: number = -1;
   private unwatch?: () => void;
   // Always over the black stage, whatever the theme.
   private dark: ThemePalette = resolveProtectedPalette(true);
@@ -406,6 +408,9 @@ struct DesktopStage {
       language: this.language,
       update: (state: DesktopViewState): void => {
         if (!this.visible || this.desktopOutput !== output) return;
+        // A quick unlock or a reconnect is not a draw on this canvas.
+        if (state.hasPicture) this.lockCover = false;
+        else if (state.lockCover) this.lockCover = true;
         if (!state.control || state.phase !== 'live' || state.screenLocked || state.askingHost || state.approval ||
           this.info.screen !== state.screen || this.info.route !== state.route || this.info.nodeName !== state.nodeName) {
           this.closeVoice();
@@ -500,6 +505,7 @@ struct DesktopStage {
 
   aboutToDisappear(): void {
     this.visible = false;
+    clearTimeout(this.wakeTimer);
     this.mouseDevices.stop();
     this.imageProgress();
     this.closeVoice();
@@ -630,7 +636,7 @@ struct DesktopStage {
   }
 
   private canSendInput(): boolean {
-    return this.visible && this.foreground && !this.inactive && !this.security.locked && !this.switchPrompt &&
+    return !this.lockCover && this.visible && this.foreground && !this.inactive && !this.security.locked && !this.switchPrompt &&
       this.info.phase === 'live' && this.info.control;
   }
 
@@ -1016,7 +1022,7 @@ struct DesktopStage {
     if (issue === 'install') return copy.install;
     if (issue === 'enable') return copy.enable;
     if (issue === 'unsupported') return copy.unsupported.replace('%s', brand);
-    if (issue === 'permission') return copy.permission.replace('%s', brand);
+    if (issue === 'permission') return copy.permission;
     if (issue === 'timeout') return copy.timeout;
     if (issue === 'resolution') return copy.resolution;
     if (issue === 'paused') return copy.paused;
@@ -1095,6 +1101,16 @@ struct DesktopStage {
     return this.store.hostById(this.hostId)?.name || this.copy().title;
   }
 
+  private wakeDisplay(): void {
+    if (this.wakeTimer !== -1 || this.info.notice !== 'display_asleep' || !this.mouseAvailable(true)) return;
+    this.wakeTimer = setTimeout((): void => { this.wakeTimer = -1; }, 5000);
+    this.viewer?.input({ kind: 'key', action: 'press', code: 'ShiftLeft' });
+  }
+
+  private retryPicture(): boolean {
+    return this.info.notice === 'capture_failed' || this.info.notice === 'no_active_display';
+  }
+
   private notice(): string {
     const copy = this.copy();
     if (this.info.notice === 'display_waiting') {
@@ -1102,7 +1118,8 @@ struct DesktopStage {
     }
     if (this.info.notice === 'encoder_fallback') return copy.compatibility;
     if (this.info.notice === 'uipi_blocked') return copy.limited;
-    if (this.info.notice === 'display_asleep') return copy.asleep;
+    if (this.info.notice === 'display_asleep') return this.info.control ? copy.asleep : copy.asleepViewOnly;
+    if (this.info.notice === 'capture_failed') return copy.captureFailed;
     if (this.info.notice === 'no_active_display') return copy.noActiveDisplay;
     if (this.info.notice === 'screen_locked') return copy.screenLocked.replace('%s', () => this.computerName());
     const brand = yuyuShownName(this.language.toLowerCase().startsWith('zh'));
@@ -1255,8 +1272,15 @@ struct DesktopStage {
           }.backgroundColor('#B3000000').padding(11).borderRadius(15).hitTestBehavior(HitTestMode.None);
         }
       } else if (this.notice()) {
-        Text(this.notice()).fontColor(Color.White).fontSize(13).maxFontScale(1.3)
-          .backgroundColor('#B3000000').padding(11).borderRadius(15).hitTestBehavior(HitTestMode.None);
+        Column({ space: 8 }) {
+          Text(this.notice()).fontColor(Color.White).fontSize(13).maxFontScale(1.3).textAlign(TextAlign.Center);
+          if (this.info.notice === 'display_asleep' && this.info.control && this.info.awaitingWake) {
+            Button(this.copy().wake).height(44).enabled(this.wakeTimer === -1)
+              .onClick((): void => this.wakeDisplay());
+          } else if (this.retryPicture()) {
+            Button(this.copy().retry).height(44).onClick((): void => { if (this.retryPicture()) this.onRetry(); });
+          }
+        }.backgroundColor('#B3000000').padding(11).borderRadius(15);
       }
     }
     .width(desktopNoticeBounds(this.plan, this.panel).width).height('100%')
@@ -1265,7 +1289,7 @@ struct DesktopStage {
       top: this.top + (this.latencyWords() && !this.plan.sideways && this.plan.latency.y === this.top ? 48 : 10),
     })
     .hitTestBehavior(HitTestMode.None);
-    if (this.info.phase !== 'live' && !this.reconnecting && !this.info.askingHost) {
+    if (this.info.phase !== 'live' && !this.reconnecting && !this.info.askingHost && !this.retryPicture()) {
       Column() {
         Column({ space: 14 }) {
           TurnDots({ phase: 'chase', color: '#FFFFFF', dotGridSize: 22, reduceMotion: this.store.reduceMotion });
@@ -1508,6 +1532,9 @@ struct DesktopStage {
           },
           onGestures: (gestures: RemoteDesktopGestures): void => { this.gestures = gestures; },
         });
+        if (this.lockCover) {
+          Column().width('100%').height('100%').backgroundColor(Color.Black).hitTestBehavior(HitTestMode.None);
+        }
         if (this.info.approval || this.switchPrompt) {
           this.RelayNotice();
         } else {

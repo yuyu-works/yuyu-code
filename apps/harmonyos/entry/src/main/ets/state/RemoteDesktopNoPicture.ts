@@ -1,0 +1,15 @@
+// Only a matching recovery can dismiss a notice. An older host may send an unfamiliar code.
+export function desktopNoticeAfter(shown: string, code: string, opening: boolean): string {
+  switch (code) {
+    case 'encoder_fallback': return shown || code;
+    case 'display_waiting': return opening && (!shown || shown === 'encoder_fallback') ? code : shown;
+    case 'display_ready': return shown === 'display_waiting' || shown === 'capture_failed' ? '' : shown;
+    case 'screen_unlocked': return shown === 'screen_locked' || shown === 'display_asleep' ? '' : shown;
+    case 'screen_saver_cleared': return shown.startsWith('screen_saver_') ? '' : shown;
+    case 'uipi_cleared': return shown === 'uipi_blocked' ? '' : shown;
+    case 'permission_lost': case 'no_active_display': case 'display_asleep': case 'capture_failed':
+    case 'screen_saver_protected': case 'screen_saver_view_only': case 'screen_saver_active':
+    case 'screen_locked': case 'uipi_blocked': return code;
+    default: return shown;
+  }
+}

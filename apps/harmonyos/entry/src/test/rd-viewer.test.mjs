@@ -748,6 +748,124 @@ test('a viewer that only looks on sends no click to a computer that takes the co
   assert.equal(lane.messages.some(m => m.type === 'input'), false);
 });
 
+test('capture failure covers an old picture, blocks input and ends on ready or a fresh draw', async t => {
+  for (const ready of [true, false]) {
+    const f = await binary(t);
+    f.ready();
+    f.video(1);
+    const old = f.presented;
+    old();
+    const notice = code => f.control('notice', { code, message: '' });
+    notice('capture_failed');
+    notice('display_waiting');
+    notice('future_notice');
+    old();
+    f.video(2, 0, 'config');
+    f.viewer.input(move);
+    f.viewer.input(enterKey);
+    assert.equal(f.state.notice, 'capture_failed');
+    assert.ok(!f.messages.some(m => m.type === 'input'));
+    if (ready) notice('display_ready');
+    else {
+      f.video(3);
+      assert.equal(f.state.notice, 'capture_failed');
+      f.presented();
+    }
+    assert.equal(f.state.notice, '');
+    notice('future_notice');
+    assert.equal(f.state.notice, '');
+  }
+});
+
+test('capture failure suspends the first picture timeout and ready restarts it', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture(t);
+  await f.start();
+  f.emit('notice', { code: 'capture_failed', message: '' });
+  t.mock.timers.tick(30000);
+  assert.equal(f.state.notice, 'capture_failed');
+  assert.equal(f.state.phase, 'opening');
+  f.emit('notice', { code: 'display_ready' });
+  assert.equal(f.state.notice, '');
+  t.mock.timers.tick(15000);
+  assert.equal(f.state.issue, 'timeout');
+});
+
+test('an early capture failure clears on the first draw even without a ready notice', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture(t);
+  f.answers.open = () => {
+    f.emit('notice', { code: 'capture_failed', message: '' });
+    return opened;
+  };
+  await f.start();
+  t.mock.timers.tick(16000);
+  assert.equal(f.state.notice, 'capture_failed');
+  f.frame(1);
+  assert.equal(f.state.notice, 'capture_failed');
+  f.presented();
+  assert.equal(f.state.notice, '');
+  assert.equal(f.state.hasPicture, true);
+});
+
+test('sleep over a lock keeps the old desktop covered until the lock picture is drawn', async t => {
+  const f = await binary(t);
+  f.ready();
+  f.video(1);
+  f.presented();
+  const notice = code => f.control('notice', { code, afterSeq: 2 });
+  notice('screen_locked');
+  assert.equal(f.state.hasPicture, false);
+  assert.equal(f.state.lockCover, true);
+  f.viewer.input(move);
+  notice('display_asleep');
+  assert.equal(f.state.lockCover, true);
+  assert.equal(f.state.screenLocked, true);
+  assert.equal(f.state.awaitingWake, true);
+  assert.equal(f.state.notice, 'display_asleep');
+  const wake = keyEvent('ShiftLeft', 'press');
+  f.viewer.input(wake);
+  assert.deepEqual(f.messages.filter(m => m.type === 'input').map(m => m.event), [wake]);
+  notice('screen_locked');
+  assert.equal(f.state.hasPicture, false);
+  assert.equal(f.state.awaitingWake, false);
+  f.video(2);
+  f.presented();
+  assert.equal(f.state.hasPicture, false);
+  f.video(3);
+  assert.equal(f.state.hasPicture, false);
+  f.presented();
+  assert.equal(f.state.hasPicture, true);
+  assert.equal(f.state.lockCover, false);
+  assert.equal(f.state.screenLocked, true);
+  assert.equal(f.state.notice, '');
+  notice('screen_unlocked');
+  assert.equal(f.state.screenLocked, false);
+  assert.equal(f.state.notice, '');
+});
+
+test('a ready notice after a quick unlock cannot expose the previous desktop', async t => {
+  const f = await binary(t);
+  f.ready();
+  f.video(1);
+  f.presented();
+  f.control('notice', { code: 'screen_locked', afterSeq: 1 });
+  for (const code of ['screen_unlocked', 'capture_failed', 'display_ready']) f.control('notice', { code });
+  assert.equal(f.state.notice, '');
+  assert.equal(f.state.hasPicture, false);
+  f.video(2);
+  f.presented();
+  assert.equal(f.state.hasPicture, true);
+  assert.equal(f.state.lockCover, false);
+});
+
+test('missing permissions during open use the permission card', async t => {
+  const f = fixture(t);
+  f.answers.open = () => { throw new LaneRequestError({ code: 'forbidden', dataReason: 'rd_permissions_missing', message: '' }); };
+  await f.start();
+  assert.equal(f.state.issue, 'permission');
+});
+
 test('display_ready clears only a pending display wait on the legacy viewer', async t => {
   const f = fixture(t);
   await f.start();
