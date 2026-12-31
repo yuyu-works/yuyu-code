@@ -2,7 +2,7 @@ import BuildProfile from 'BuildProfile';
 import { i18n } from '@kit.LocalizationKit';
 import {
   AccountViewState, initialAccountState, isDestructivePermission, isRunFailed, isWorkflowSuggestionWaiting,
-  permissionTarget, routineExamples, routineRunTime, yuyuActivityTitle,
+  permissionTarget, routineExamples, routineOwedWait, routineRunTime, yuyuActivityTitle,
 } from '@yuyu/kit';
 import type { BotAvatar, HostSummary, Routine, RoutineExample } from '@yuyu/kit';
 import { AccountAvatar } from '../../components/AccountParts';
@@ -513,7 +513,12 @@ export struct RoutineChecklist {
       case 'waiting':
       case 'queued': return routineRunStatusLabel(entry.row.line, this.language);
       case 'paused': return percent === undefined ? words.nearLimit : words.paused.replace('{percent}', String(percent) + '%');
-      case 'owed': return words.owed;
+      case 'owed': {
+        const wait = routineOwedWait(card.routine);
+        if (wait === 'overlap') return words.waitOverlap;
+        if (wait === 'bot_slots' || wait === 'bot_daily') return words.waitBot;
+        return words.owed;
+      }
       case 'lastRan': {
         const at = last ? last.endedAt ?? routineRunTime(last) : undefined;
         return (at ? words.last.replace('{day}', routineDate(at, this.language)) : '') + this.result(source);
