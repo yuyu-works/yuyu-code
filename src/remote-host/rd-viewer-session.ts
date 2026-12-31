@@ -202,11 +202,13 @@ export class ViewerSession {
   private quietAfter = 0
   private inputTarget = 0
   private display?: ActiveDisplay
+  private selectingDisplay = false
   private displayReport?: Extract<
     RemoteDesktopHostToViewerControl,
     { type: 'displays.changed' | 'session.ready' }
   >
   private modeRequest?: RemoteDesktopViewerToHostControl
+  private sentView = false
   private mode: RemoteDesktopMode
   private paused = false
   private readonly pressed = new Map<string, RemoteDesktopInputEvent>()
@@ -316,6 +318,7 @@ export class ViewerSession {
         this.settings.quality = message.quality
         return this.both(message)
       case 'session.selectDisplay':
+        this.selectingDisplay = true
         this.displayReport = undefined
         this.inputTarget++
         this.settings.displayIndex = message.displayIndex
@@ -330,6 +333,7 @@ export class ViewerSession {
         if (message.type === 'session.setMode' && message.mode === 'view') {
           this.settings.mode = 'view'
           this.watchOnly()
+          this.sentView = true
           this.hands?.viewer.write(message)
           return this.next?.viewer.write(message)
         }
@@ -597,10 +601,13 @@ export class ViewerSession {
         this.display = carrier.display
         this.settings.displayIndex = index
         this.displayReport = undefined
-        if (!sameDisplay(this.display, this.hands?.display)) {
+        // Only an explicit selection already blocks input in the window. A host replacement
+        // must invalidate the painted frame immediately, even at the same display index.
+        if (this.selectingDisplay && !sameDisplay(this.display, this.hands?.display)) {
           this.displayReport = message
           return
         }
+        this.selectingDisplay = false
       } else if (carrier === this.hands && sameDisplay(this.display, carrier.display)) {
         this.reportDisplay()
       }
@@ -628,9 +635,11 @@ export class ViewerSession {
   /** The window enables input as soon as it accepts the new display. */
   private reportDisplay(): void {
     const message = this.displayReport
+    if (!message) return
+    this.selectingDisplay = false
     this.displayReport = undefined
-    if (message?.type === 'session.ready') this.ready(this.shown!, { ...message, mode: this.mode })
-    else if (message) this.toWindow(message)
+    if (message.type === 'session.ready') this.ready(this.shown!, { ...message, mode: this.mode })
+    else this.toWindow(message)
   }
 
   private ready(
@@ -856,6 +865,7 @@ export class ViewerSession {
       return why
     }
     if (back) {
+      this.selectingDisplay = false
       this.displayReport = undefined
       this.show(from)
       if (from.display && !sameDisplay(this.display, from.display)) {
@@ -895,21 +905,23 @@ export class ViewerSession {
     }
     // Only the actual handoff needs a queue. The old stream stays live until this point.
     this.waiting = []
-    await from.viewer.readUp(READ_UP_MS)
-    if (!to.viewer.closed && this.mode === 'control') {
+    // A view request goes out immediately. A ping sent before it cannot confirm its release.
+    const readBy = performance.now() + READ_UP_MS
+    do {
+      this.sentView = false
+      if (!(await from.viewer.readUp(readBy - performance.now()))) break
+    } while (this.sentView && performance.now() < readBy)
+    if (
+      from.viewer.closed &&
+      (this.mode === 'control' || this.modeRequest?.type === 'session.setMode')
+    ) {
+      this.modeRequest = undefined
+      await this.recoverControl(to.viewer, from.viewer)
+    } else if (!to.viewer.closed && this.mode === 'control') {
       const granted = await to.viewer.requestControl(TAKE_OVER_MS)
       if ((!granted || to.viewer.closed) && this.mode === 'control') {
         to.viewer.close()
-        const back = await from.viewer.requestControl(RECOVER_CONTROL_MS, to.viewer.id)
-        if (!back && this.mode === 'control' && !from.viewer.closed) {
-          this.watchOnly()
-          this.toWindow({
-            type: 'mode.changed',
-            viewerId: this.ids[0]!,
-            mode: 'view',
-            activeController: null,
-          })
-        }
+        await this.recoverControl(from.viewer, to.viewer)
       }
     }
     const moved = !to.viewer.closed
@@ -921,6 +933,18 @@ export class ViewerSession {
     this.waiting = null
     for (const { message, target } of waited) this.writeControl(message, target)
     return moved
+  }
+
+  private async recoverControl(viewer: HostViewer, lost: HostViewer): Promise<void> {
+    const granted = await viewer.requestControl(RECOVER_CONTROL_MS, lost.id)
+    if (granted || this.mode !== 'control' || viewer.closed) return
+    this.watchOnly()
+    this.toWindow({
+      type: 'mode.changed',
+      viewerId: this.ids[0]!,
+      mode: 'view',
+      activeController: null,
+    })
   }
 
   private dropped(carrier: Carrier): void {

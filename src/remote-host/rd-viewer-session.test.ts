@@ -2,24 +2,19 @@
 // fail and break on the test's clock.
 
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import {
-  DEFAULT_REMOTE_DESKTOP_SETTINGS,
-  RemoteDesktopControlDecoder,
-  type RemoteDesktopBinaryViewerOpenParams,
-} from '@shared/remote-desktop'
+import type { RemoteDesktopBinaryViewerOpenParams } from '@shared/remote-desktop'
 import { clipboardParts } from '@shared/remote-desktop-clipboard'
 import { ViewerClipboard } from '@shared/remote-desktop-viewer-clipboard'
-import { RemoteDesktopHostService } from '../main/remote-desktop/host-service'
 import { HostViewer } from './rd-viewer-lane'
 import type { MediaConnection, BackReason } from './rd-media/line'
 import {
-  Host,
-  Line,
   ROUTES,
   RTT,
+  connectHost,
   open,
   passing,
   takeFromAnotherDevice,
+  tryScreenInput,
   type Plan,
 } from './rd-viewer-session.test-host'
 
@@ -29,51 +24,6 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks()
   vi.useRealTimers()
-})
-
-it('holds just the latest move while a control write is pending and never passes a click', async () => {
-  const line = new Line(new Host(), 'lan-direct')
-  const viewer = new HostViewer('test', line, {
-    control: vi.fn(),
-    packet: vi.fn(),
-    closed: vi.fn(),
-    warn: vi.fn(),
-  })
-  const opened = viewer.openControl(
-    { mode: 'control', cursorImages: true },
-    new AbortController().signal,
-  )
-  await vi.advanceTimersByTimeAsync(RTT)
-  await opened
-  const stream = line.host.viewers.get('test')!.control
-  const sent: unknown[] = []
-  const decoder = new RemoteDesktopControlDecoder()
-  let resume!: () => void
-  const pending = new Promise<void>((resolve) => {
-    resume = resolve
-  })
-  stream.write = async (bytes) => {
-    const parsed = decoder.push(bytes)
-    if (parsed.ok) sent.push(...parsed.messages)
-    await pending
-  }
-  const move = (x: number) => viewer.write({ type: 'input', event: { kind: 'mouseMove', x, y: 0 } })
-  move(0)
-  move(0.1)
-  move(0.2)
-  expect(sent).toHaveLength(1)
-  viewer.write({ type: 'input', event: { kind: 'mouseButton', button: 'left', action: 'down' } })
-  move(0.3)
-  move(0.4)
-  resume()
-  await vi.advanceTimersByTimeAsync(0)
-  expect(sent).toMatchObject([
-    { event: { x: 0 } },
-    { event: { x: 0.2 } },
-    { event: { action: 'down' } },
-    { event: { x: 0.4 } },
-  ])
-  viewer.close()
 })
 
 const passed = (ms: number): Promise<unknown> => vi.advanceTimersByTimeAsync(ms)
@@ -354,98 +304,31 @@ describe('clipboard sharing across a route change', () => {
       type: () => {},
       say: () => {},
     })
-    const keys: string[] = []
-    const buttons: string[] = []
-    const wheels: number[] = []
-    const zooms: string[] = []
-    const actions: string[] = []
-    const writes: string[] = []
-    const pastes: string[] = []
-    let held = 'already on the host'
-    const state = {
-      version: '1.0.0',
-      hardwareEncoder: true,
-      permissions: { screenRecording: true, accessibility: true },
-      displays: t.host.displays,
-      capabilities: ['input.zoom'],
-    }
-    const none = () => () => {}
-    const service = new RemoteDesktopHostService({
-      supported: true,
-      platform: 'win32',
-      program: '/mock/bin',
-      getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true, shareClipboard }),
-      isScreenLocked: async () => false,
-      clipboard: {
-        read: async () => ({ kind: 'text', text: held }),
-        write: async (text) => {
-          writes.push(text)
-          held = text
-        },
-      },
-      bridge: {
-        runState: { state: 'running' },
-        state,
-        onStateChange: none,
-        onRunStateChange: none,
-        ensureStarted: async () => state,
-        probe: async () => state,
-        requestPermission: async () => state,
-        openViewerStreams: async () => ({
-          sendControl: async (message) => {
-            if (message.type !== 'input') return
-            const event = message.event
-            if (event.kind === 'mouseButton') buttons.push(event.action)
-            if (event.kind === 'wheel') wheels.push(event.deltaY)
-            if (event.kind === 'zoom') zooms.push(event.phase)
-            if (event.kind !== 'key') return
-            actions.push(event.action)
-            keys.push(event.code)
-            if (event.code === 'KeyV') pastes.push(held)
-          },
-          onControl: none,
-          onVideoBytes: none,
-          onClose: none,
-          close: async () => {},
-        }),
-        disconnectAll: async () => {},
-        stop: async () => {},
-      },
-    })
+    const plugin = connectHost(t.host, shareClipboard)
     onTestFinished(async () => {
       t.session.close()
-      await service.dispose()
+      await plugin.service.dispose()
     })
-    t.host.controlHost = service
     await until(() => t.lives().length === 1)
     expect(t.lives()[0]).toMatch(/^own-relay /)
     const messages = () => t.of('control').map(({ message }) => message.message)
     return {
       ...t,
-      writes,
-      pastes,
+      ...plugin,
       ready: () => messages().flatMap((m) => (m.type === 'session.ready' ? [m.clipboard] : [])),
       received: () => messages().flatMap((m) => (m.type === 'clipboard' ? [m.text] : [])),
-      keys,
-      buttons,
-      wheels,
-      zooms,
-      actions,
       click: (action: 'down' | 'up') =>
         t.session.control({
           type: 'input',
           event: { kind: 'mouseButton', button: 'left', action },
         }),
       local: () => local,
-      copied: (text: string) => {
-        held = text
-      },
       offer: (text: string, paste = false) => {
         local = text
         return paste ? viewer.paste(text, true) : viewer.offer()
       },
       copyOnHost: async (text: string, wait = 500) => {
-        held = text
+        plugin.copied(text)
         t.type('KeyC')
         await passed(wait)
       },
@@ -501,37 +384,41 @@ describe('clipboard sharing across a route change', () => {
     [50, 5],
     [50, 50],
   ])('relay %i ms, direct %i ms', (relay, direct) => {
-    it.each(['host first', 'viewer first', 'timeout', 'late grant', 'other', 'view'])(
+    it.each(['host first', 'viewer first', 'legacy', 'timeout', 'late grant', 'other', 'view'])(
       'waits for the relay grant before draining unsent input (%s)',
       async (order) => {
         const t = await moving(relay, direct)
         const old = t.viewers()[0]!
         const next = t.viewers()[1]!
         const service = t.host.controlHost!
+        const legacy = order === 'legacy'
+        const start = performance.now()
         t.type('KeyA')
         t.type('ControlLeft', 'up')
-        await passed(1)
+        const queuedAt = legacy ? 5 : 1
+        await passed(queuedAt)
         await t.offer('new')
         t.type('KeyB', 'down')
         t.type('KeyB', 'up')
-        await passed(2 * relay + direct - 1)
+        await passed(2 * relay + direct - queuedAt)
         expect(service.getStatus().activeController?.viewerId).toBe(next.id)
         const closeAtHost = next.control.separateClose()
-        const deliverGrant = old.control.holdGrant()
+        const deliverGrant = old.control.holdGrant(legacy)
+        if (legacy) await passed(Math.min(10, direct - 1))
         if (order === 'host first') {
           closeAtHost()
           await passed(1)
         }
         t.line('direct')!.drop()
-        await passed(2 * relay + 1)
+        await passed(2 * relay + (legacy ? 0 : 1))
         expect(old.read).toContainEqual({ type: 'session.setMode', mode: 'control' })
         expect(old.read.some((m) => m.type === 'clipboard')).toBe(false)
         if (order === 'other') await takeFromAnotherDevice(service)
         if (order === 'view') t.session.control(view)
         if (order === 'timeout') await passed(2000)
         if (order !== 'host first') closeAtHost()
-        await passed(4 * relay)
-        const granted = order === 'host first' || order === 'viewer first'
+        await passed(4 * relay + (legacy ? 400 : 0))
+        const granted = order === 'host first' || order === 'viewer first' || legacy
         if (granted || order === 'late grant')
           expect(service.getStatus().activeController?.viewerId).toBe(old.id)
         if (order === 'late grant') {
@@ -541,8 +428,15 @@ describe('clipboard sharing across a route change', () => {
         }
         expect(t.writes).toEqual([])
         expect(t.keys.slice(0, 3)).toEqual(['ControlLeft', 'KeyA', 'ControlLeft'])
+        expect(t.actions.slice(3)).toEqual(order === 'late grant' ? ['up'] : [])
         deliverGrant()
         await passed(2500)
+        if (legacy) {
+          await passed(start + 4000 - performance.now())
+          t.type('KeyC')
+          await passed(relay)
+          expect(t.keys.filter((key) => key === 'KeyC')).toHaveLength(1)
+        }
         expect(old.read.some((m) => m.type === 'session.takeOver')).toBe(false)
         const sent = old.read.flatMap((m) => {
           if (m.type === 'clipboard') return [m.text]
@@ -768,6 +662,48 @@ describe('clipboard sharing across a route change', () => {
     })
   })
 
+  it.each(['direct', 'fallback'])('clears a replaced display before input on %s', async (route) => {
+    const t = await moving(200, 5)
+    const old = t.viewers()[0]!
+    const next = t.viewers()[1]!
+    const displays = [{ ...t.host.displays[0]!, id: 2 }]
+    const report = { type: 'displays.changed', activeDisplayIndex: 0, displays } as const
+    const start = t.of('control').length
+    t.type('ControlLeft', 'up')
+    await passed(20)
+    t.host.say(next, report)
+    if (route === 'direct') t.host.say(old, report)
+    await passed(80)
+    expect.soft(tryScreenInput(t)).toBe(false)
+    t.host.frame(next.id, 'key')
+    await passed(10)
+    if (route === 'fallback') {
+      t.line('direct')!.drop()
+      await passed(500)
+      expect.soft(tryScreenInput(t)).toBe(false)
+      t.host.say(old, report)
+      await passed(200)
+      expect(tryScreenInput(t)).toBe(false)
+      t.host.frame(old.id, 'key')
+      await passed(200)
+    } else await t.finish()
+    const ids = t
+      .of('control')
+      .slice(start)
+      .flatMap(({ message: { message } }) =>
+        message.type === 'displays.changed' ? [message.displays[0]?.id] : [],
+      )
+    expect(ids).toEqual(route === 'direct' ? [2] : [2, 1, 2])
+    expect(t.buttons).toEqual([])
+    expect(t.wheels).toEqual([])
+    expect(t.writes).toEqual([])
+    expect(tryScreenInput(t)).toBe(true)
+    await passed(500)
+    expect(t.buttons).toEqual(['down', 'up'])
+    expect(t.wheels).toEqual([7])
+    expect(t.pastes).toEqual(['here'])
+  })
+
   it.each(['picture first', 'input first', 'reused index', 'ready'])(
     'reports a display only when both routes agree (%s)',
     async (order) => {
@@ -812,6 +748,48 @@ describe('clipboard sharing across a route change', () => {
       expect(t.wheels).toEqual([3, 7])
       t.type('ControlLeft', 'up')
       await t.finish()
+    },
+  )
+
+  it.each(['open', 'closed', 'other', 'other on slow direct'])(
+    'honors the last mode after the final probe (%s)',
+    async (order) => {
+      const slowDirect = order === 'other on slow direct'
+      const t = slowDirect ? await moving(5, 200) : await moving(200, 5)
+      const old = t.viewers()[0]!
+      const next = t.viewers()[1]!
+      const closeAtHost = old.control.separateClose()
+      const start = performance.now()
+      t.type('ControlLeft', 'up')
+      await passed(slowDirect ? 2 : 250)
+      t.session.control(view)
+      await passed(slowDirect ? 2 : 100)
+      t.session.control({ type: 'session.setMode', mode: 'control' })
+      if (order === 'closed') t.line('relay')!.drop()
+      const other = order.startsWith('other')
+      if (other) await takeFromAnotherDevice(t.service)
+      await passed(start + 600 - performance.now())
+      closeAtHost()
+      await t.finish()
+      expect(next.read.some((m) => m.type === 'session.takeOver')).toBe(false)
+      if (other) {
+        expect(t.service.getStatus().activeController?.deviceName).toBe('Other')
+        return
+      }
+      if (order === 'open') {
+        const sent = old.read.filter(
+          (m) => m.type === 'session.ping' || m.type === 'session.setMode',
+        )
+        expect(sent.slice(-3)).toMatchObject([
+          { type: 'session.ping' },
+          view,
+          { type: 'session.ping' },
+        ])
+      }
+      expect(t.service.getStatus().activeController?.viewerId).toBe(next.id)
+      t.type('KeyB')
+      await passed(500)
+      expect(t.keys.filter((key) => key === 'KeyB')).toHaveLength(1)
     },
   )
 

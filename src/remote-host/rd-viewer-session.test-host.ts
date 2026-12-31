@@ -1,5 +1,6 @@
 import { PortRequestError, type PortError } from '@shared/port-rpc'
 import {
+  DEFAULT_REMOTE_DESKTOP_SETTINGS,
   encodeRemoteDesktopControlMessage,
   encodeRemoteDesktopVideoFrame,
   REMOTE_DESKTOP_CONTROL_CHANNEL,
@@ -13,10 +14,11 @@ import {
   type RemoteDesktopMode,
   type RemoteDesktopViewerToHostControl,
 } from '@shared/remote-desktop'
+import { RemoteDesktopPictureTarget } from '@shared/remote-desktop-picture'
 import { REMOTE_DESKTOP_PRIVACY_CAPABILITY } from '@shared/remote-desktop-privacy'
 import type { LaneTarget } from '@shared/remote/data-lane'
 import type { MuxStream } from '@shared/remote/stream-mux'
-import type { RemoteDesktopHostService } from '../main/remote-desktop/host-service'
+import { RemoteDesktopHostService } from '../main/remote-desktop/host-service'
 import type { DataLaneRouteKind } from './data-lane'
 import type { MediaConnection } from './rd-media/line'
 import type { ViewerWay } from './rd-viewer-race'
@@ -104,19 +106,21 @@ class Stream {
   }
 
   /** Delay a grant and everything behind it on this ordered stream. */
-  holdGrant(): () => void {
+  holdGrant(omitVacancy = false): () => void {
     const send = this.send.bind(this)
     const held: Uint8Array[] = []
     const decoder = new RemoteDesktopControlDecoder()
     this.send = (bytes) => {
       const result = decoder.push(bytes)
-      const grant =
-        result.ok &&
-        result.messages.some((m) => {
-          const reply = m as RemoteDesktopHostToViewerControl
-          return reply.type === 'mode.changed' && reply.mode === 'control'
-        })
-      if (grant || held.length) held.push(bytes)
+      const replies = result.ok ? (result.messages as RemoteDesktopHostToViewerControl[]) : []
+      // Before 0.2.18 the host did not announce a vacancy when a controller disconnected.
+      if (
+        omitVacancy &&
+        replies.some((m) => m.type === 'mode.changed' && m.activeController === null)
+      )
+        return
+      if (held.length || replies.some((m) => m.type === 'mode.changed' && m.mode === 'control'))
+        held.push(bytes)
       else send(bytes)
     }
     return () => {
@@ -315,6 +319,8 @@ export class Host {
     viewer.read.push(message)
     if (message.type === 'video.ack') viewer.acked.push(message.seq)
     if (message.type === 'session.takeOver') this.promote(viewer, true)
+    if (message.type === 'session.setMode' && message.mode === 'control' && !this.controller)
+      this.promote(viewer, true)
     if (message.type === 'session.ping') {
       const { line } = viewer.control
       line.probes.push(performance.now() - line.delay)
@@ -484,6 +490,108 @@ export function open(
     type: (code: string, action: 'down' | 'up' | 'press' = 'press') =>
       session.control({ type: 'input', event: { kind: 'key', code, action } }),
   }
+}
+
+/** Let the real host decide who controls the plugin and observe what actually reaches it. */
+export function connectHost(host: Host, shareClipboard: boolean) {
+  const keys: string[] = []
+  const buttons: string[] = []
+  const wheels: number[] = []
+  const zooms: string[] = []
+  const actions: string[] = []
+  const writes: string[] = []
+  const pastes: string[] = []
+  let held = 'already on the host'
+  const state = {
+    version: '1.0.0',
+    hardwareEncoder: true,
+    permissions: { screenRecording: true, accessibility: true },
+    displays: host.displays,
+    capabilities: ['input.zoom'],
+  }
+  const none = () => () => {}
+  const service = new RemoteDesktopHostService({
+    supported: true,
+    platform: 'win32',
+    program: '/mock/bin',
+    getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true, shareClipboard }),
+    isScreenLocked: async () => false,
+    clipboard: {
+      read: async () => ({ kind: 'text', text: held }),
+      write: async (text) => {
+        writes.push(text)
+        held = text
+      },
+    },
+    bridge: {
+      runState: { state: 'running' },
+      state,
+      onStateChange: none,
+      onRunStateChange: none,
+      ensureStarted: async () => state,
+      probe: async () => state,
+      requestPermission: async () => state,
+      openViewerStreams: async () => ({
+        sendControl: async (message) => {
+          if (message.type !== 'input') return
+          const event = message.event
+          if (event.kind === 'mouseButton') buttons.push(event.action)
+          if (event.kind === 'wheel') wheels.push(event.deltaY)
+          if (event.kind === 'zoom') zooms.push(event.phase)
+          if (event.kind !== 'key') return
+          actions.push(event.action)
+          keys.push(event.code)
+          if (event.code === 'KeyV') pastes.push(held)
+        },
+        onControl: none,
+        onVideoBytes: none,
+        onClose: none,
+        close: async () => {},
+      }),
+      disconnectAll: async () => {},
+      stop: async () => {},
+    },
+  })
+  host.controlHost = service
+  return {
+    service,
+    keys,
+    buttons,
+    wheels,
+    zooms,
+    actions,
+    writes,
+    pastes,
+    copied: (text: string) => {
+      held = text
+    },
+  }
+}
+
+/** Follow the window's same-index replacement and first-frame checks in delivery order. */
+export function tryScreenInput(t: ReturnType<typeof open>): boolean {
+  const target = new RemoteDesktopPictureTarget()
+  let painted = false
+  for (const { message } of t.sent) {
+    if (message.type === 'control') {
+      const m = message.message
+      if (m.type !== 'session.ready' && m.type !== 'displays.changed') continue
+      const index = target.report(m.activeDisplayIndex, m.displays)
+      if (target.replaced(index, m.displays)) painted = false
+    } else if (
+      message.type === 'video' &&
+      message.packet.kind === 'key' &&
+      target.accepts(message.packet.displayIndex)
+    ) {
+      painted = true
+    }
+  }
+  if (!painted) return false
+  for (const action of ['down', 'up'] as const)
+    t.session.control({ type: 'input', event: { kind: 'mouseButton', button: 'left', action } })
+  t.session.control({ type: 'input', event: { kind: 'wheel', deltaX: 0, deltaY: 7 } })
+  t.session.control({ type: 'clipboard', id: 1, part: 0, parts: 1, text: 'here', paste: true })
+  return true
 }
 
 export async function takeFromAnotherDevice(service: RemoteDesktopHostService) {

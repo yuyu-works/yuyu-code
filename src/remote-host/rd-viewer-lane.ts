@@ -218,12 +218,14 @@ export class HostViewer {
     this.moves.control(this.control, this.inputs?.take(message) ?? message)
   }
 
-  /** Returning to a previous route never displaces a controller. Only retry on its release. */
+  /** Recovering from a lost route never displaces another controller. */
   requestControl(within: number, returningFrom?: string): Promise<boolean> {
     if (this.closed) return Promise.resolve(false)
     return new Promise((resolve) => {
+      let retry: ReturnType<typeof setInterval> | undefined
       const done = (ok: boolean) => {
         clearTimeout(timer)
+        clearInterval(retry)
         this.grant = undefined
         resolve(ok)
       }
@@ -235,6 +237,7 @@ export class HostViewer {
         changed: (holder: string | null) => {
           if (holder === this.id) done(true)
           else if (returningFrom && !holder && this.holder === returningFrom) {
+            clearInterval(retry)
             if (requestRead) request()
             return true
           } else if (returningFrom && holder !== returningFrom) done(false)
@@ -251,6 +254,13 @@ export class HostViewer {
         requestRead = true
         if (this.holder === this.id) done(true)
         else if (this.holder === null) request()
+        // Older hosts silently release the lost viewer. Keep the original deadline.
+        else if (this.holder === returningFrom) {
+          retry = setInterval(() => {
+            if (this.holder === returningFrom) request()
+            else clearInterval(retry)
+          }, 400)
+        }
       })
     })
   }
