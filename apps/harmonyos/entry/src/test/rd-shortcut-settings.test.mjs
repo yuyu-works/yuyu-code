@@ -29,8 +29,10 @@ function computer(shortcuts = {}) {
 
 // Use the real store and settings protocol on every phone. Only the preferences
 // device and the computer at the far end of each HostSessions link are simulated.
-function phone(t, host, { id = 'h1', disk = new Map(), scope = 'official', pairing = 1 } = {}) {
-  const device = { disk, scope, pairing, requests: [], writes: [] };
+function phone(t, host, { id = 'h1', disk = new Map(), scope = 'official', pairing = 1, account = '' } = {}) {
+  const accountSession = { state: account === null ? { status: 'loading' } : account
+    ? { status: 'signedIn', reading: { account: { id: account } } } : { status: 'signedOut' } };
+  const device = { disk, scope, pairing, accountSession, requests: [], writes: [] };
   const prefs = load('state/AppearancePrefs.ets', {
     preferences: { getPreferencesSync: () => ({
       getAllSync: () => Object.fromEntries(disk),
@@ -76,7 +78,7 @@ function phone(t, host, { id = 'h1', disk = new Map(), scope = 'official', pairi
   store.clients.set(id, client);
   t.after(() => host.clients.delete(client));
   const { DesktopShortcutSettings } = load('state/DesktopShortcutSettings.ets', {
-    ...kit, ...prefs, currentHostStorageScope,
+    ...kit, ...prefs, currentHostStorageScope, accountSession,
   });
   device.open = async (platform = 'darwin') => {
     const view = { failures: 0, seen: [] };
@@ -266,3 +268,34 @@ for (const reason of ['close', 'pairing', 'reconnect']) {
     assert.deepEqual(view.items, list('undo'));
   });
 }
+
+test('paired phone lists stay with their signed-in account or guest across restarts and unpairing', async t => {
+  const host = computer();
+  delete host.settings.remoteDesktop.shortcuts;
+  const disk = new Map();
+  const phones = [];
+  for (const [account, items] of [['alice', [combo]], ['', []], ['bob', list('save')]]) {
+    const device = phone(t, host, { account, disk });
+    const view = await device.open();
+    assert.deepEqual(view.items, defaults);
+    view.settings.update(items);
+    await setImmediate();
+    device.accountSession.state = { status: 'signedIn', reading: { account: { id: 'changed' } } };
+    view.settings.update(list('newTab'));
+    await setImmediate();
+    phones.push(device);
+  }
+  const unknown = phone(t, host, { account: null, disk });
+  const hidden = await unknown.open();
+  assert.equal(hidden.items, undefined);
+  hidden.settings.update([combo]);
+  assert.deepEqual(unknown.requests, []);
+  for (const [account, items] of [['alice', [combo]], ['', []], ['bob', list('save')]]) {
+    const device = phone(t, host, { account, disk });
+    assert.deepEqual((await device.open()).items, items);
+  }
+  assert.equal(phones.flatMap(device => device.writes).length, 0);
+  phones[0].prefs.forgetDesktopSound('official', 'h1');
+  assert.equal(disk.size, 0);
+  assert.deepEqual((await phone(t, host, { account: 'alice', disk }).open()).items, defaults);
+});

@@ -1,5 +1,6 @@
-import { readRemoteDesktopShortcuts, shortcutOS, shortcutsFor } from '@yuyu/kit';
+import { readRemoteDesktopShortcuts, shareAccountOf, shortcutOS, shortcutsFor } from '@yuyu/kit';
 import type { RemoteDesktopShortcut, RemoteDesktopShortcuts, ShortcutOS } from '@yuyu/kit';
+import { accountSession } from './AccountState';
 import type { AppStore } from './AppStore';
 import type { HostWireEvent } from './LiveSessions';
 import { desktopShortcutKey, loadStoredStringPref, saveAppearancePref } from './AppearancePrefs';
@@ -21,9 +22,19 @@ interface ShortcutEdit {
   patch: SettingsFile;
 }
 
+interface PhoneList {
+  owner: string;
+  shortcuts?: RemoteDesktopShortcuts;
+}
+
 interface PhoneShortcuts {
   pairing: string;
-  shortcuts: RemoteDesktopShortcuts;
+  lists: PhoneList[];
+}
+
+function phoneOwner(): string | undefined {
+  const account = shareAccountOf(accountSession.state);
+  return account.known ? account.id : undefined;
 }
 
 function section(value: Object | undefined | null): boolean {
@@ -45,6 +56,7 @@ export class DesktopShortcutSettings {
   readonly os: ShortcutOS;
   private readonly store: AppStore;
   private readonly hostId: string;
+  private readonly owner = phoneOwner();
   private readonly pairing: string;
   private readonly connection: number;
   private readonly key: string;
@@ -72,7 +84,8 @@ export class DesktopShortcutSettings {
   }
 
   private current(): boolean {
-    return !this.closed && this.store.hostConnectionGeneration(this.hostId) === this.connection &&
+    return !this.closed && this.owner !== undefined && phoneOwner() === this.owner &&
+      this.store.hostConnectionGeneration(this.hostId) === this.connection &&
       this.store.hostPairingKey(this.hostId) === this.pairing;
   }
 
@@ -109,14 +122,20 @@ export class DesktopShortcutSettings {
     }
   }
 
+  private phoneLists(): PhoneShortcuts {
+    try {
+      const saved = JSON.parse(loadStoredStringPref(this.key, '{}')) as PhoneShortcuts;
+      if (saved?.pairing === this.pairing && Array.isArray(saved.lists)) return saved;
+    } catch { /* Only use lists with a matching pairing and owner. */ }
+    return { pairing: this.pairing, lists: [] };
+  }
+
   private receive(settings?: RemoteDesktopShortcuts): void {
     this.revision++;
     this.local = settings === undefined;
     if (this.local) {
-      try {
-        const saved = JSON.parse(loadStoredStringPref(this.key, '{}')) as PhoneShortcuts;
-        if (saved?.pairing === this.pairing) settings = readRemoteDesktopShortcuts(saved.shortcuts);
-      } catch { /* Missing or unreadable local data uses the defaults. */ }
+      const saved = this.phoneLists().lists.find((list: PhoneList): boolean => list?.owner === this.owner);
+      settings = readRemoteDesktopShortcuts(saved?.shortcuts);
     }
     this.confirmed = shortcutsFor(settings, this.os);
     this.changed(this.confirmed, this.local);
@@ -148,7 +167,9 @@ export class DesktopShortcutSettings {
       const shortcuts = this.target(items);
       try {
         if (local) {
-          const saved: PhoneShortcuts = { pairing: this.pairing, shortcuts: shortcuts };
+          const saved = this.phoneLists();
+          saved.lists = saved.lists.filter((list: PhoneList): boolean => list?.owner !== this.owner);
+          saved.lists.push({ owner: this.owner!, shortcuts: shortcuts });
           if (!await saveAppearancePref(this.key, JSON.stringify(saved))) throw new Error('Cannot save shortcuts');
         } else {
           const edit: ShortcutEdit = { patch: { remoteDesktop: { shortcuts: shortcuts } } };

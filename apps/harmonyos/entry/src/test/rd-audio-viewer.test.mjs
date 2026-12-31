@@ -178,7 +178,8 @@ async function desktop(t, {
     const parts = { ...kit, ...layout, ...system.prefs, ...load('yuyu/RemoteDesktopStrings.ets'), $r: name => name };
     const { DesktopStage } = load('pages/RemoteDesktopPage.ets', {
       ...parts, ...load('components/RemoteDesktopPanel.ets', parts),
-      ...load('state/DesktopShortcutSettings.ets', { ...parts, currentHostStorageScope: () => 'official' }),
+      ...load('state/DesktopShortcutSettings.ets', { ...parts, currentHostStorageScope: () => 'official',
+        accountSession: { state: { status: 'signedOut' } } }),
       ...load('yuyu/DesktopShortcutStrings.ets', parts),
       desktopHaptic: () => { f.taps = (f.taps ?? 0) + 1; }, backSteps: new BackSteps(),
       DesktopChoices, DesktopViewState, RemoteDesktopViewer, DesktopSound: system.DesktopSound,
