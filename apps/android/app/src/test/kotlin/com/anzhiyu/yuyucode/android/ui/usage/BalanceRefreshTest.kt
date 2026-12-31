@@ -4,6 +4,7 @@ import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.BalanceRequests
 import com.anzhiyu.yuyucode.android.app.retainingBalanceFailures
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
+import com.anzhiyu.yuyucode.android.ui.hosts.providerBalanceLabel
 import com.anzhiyu.yuyucode.kit.model.*
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -29,6 +30,50 @@ class BalanceRefreshTest {
     private val original = listOf(first, second)
     private val host = MutableStateFlow(HostUiState("host", "Mac", linkVisual = HostLinkVisual.Online, providers = original))
     private val requests = BalanceRequests(host)
+
+    @Test
+    fun quotaHomeIgnoresOfflineHostsAndMoneyOnlyCardsButKeepsIncludedLimits() {
+        val key = first.copy(balance = HostProviderBalance(total = 7.0, limit = 20.0, scope = "key"))
+        val ready = host.value.copy(agentsEpoch = host.value.connectionEpoch, providers = listOf(key))
+        val waiting = host.value.copy(id = "waiting", providers = emptyList())
+        val offline = waiting.copy(linkVisual = HostLinkVisual.Offline)
+        val money = PlanCardItem(
+            cardKey = "cash", agentId = "demo", title = "Demo", subtitle = null, planTier = null,
+            limits = emptyList(), balances = listOf(ProviderBalance("Cash", 12.0, "USD")), resets = null,
+            readAt = 10.0, primaryHostId = ready.id, hosts = emptyList(), status = PlanStatus(), harness = "demo",
+        )
+        val providers = UsageProviders(listOf(ready, offline))
+        assertEquals(QuotaHome.KEYS, providers.home(emptyList(), listOf(ready, offline)))
+        assertEquals(QuotaHome.KEYS, providers.home(listOf(money), listOf(ready)))
+        assertEquals(7.0, providers.keyTile?.left)
+        assertEquals(65, providers.keyTile?.percent)
+        assertEquals(QuotaHome.READING, providers.home(emptyList(), listOf(ready, waiting)))
+        assertEquals(QuotaHome.UNREAD, providers.home(emptyList(), listOf(ready, waiting.copy(agentsReadFailed = true))))
+        val included = money.copy(isProvider = true, limits = listOf(PlanLimit("week", "Week", 25.0)))
+        assertEquals(QuotaHome.PLANS, providers.home(listOf(included), listOf(ready)))
+        val wallet = ready.copy(providers = listOf(first))
+        val wallets = UsageProviders(listOf(wallet, waiting))
+        assertEquals(QuotaHome.BALANCE, wallets.home(listOf(money), listOf(wallet, waiting)))
+        assertEquals(QuotaHome.PLANS, wallets.home(listOf(money.copy(status = PlanStatus(loginRequired = true))), listOf(wallet)))
+    }
+
+    @Test
+    fun separateWalletsStillOfferRecentSpend() {
+        val one = first.copy(key = ProviderKeySummary(set = true, last4 = "1111"))
+        val two = one.copy(id = "b", key = ProviderKeySummary(set = true, last4 = "2222"))
+        val data = UsageProviders(listOf(host.value.copy(providers = listOf(one, two))))
+        assertEquals(true, data.hasSeparateBalances)
+        assertEquals(true, data.showMeteredSpend)
+        assertEquals(false, UsageProviders(listOf(host.value)).showMeteredSpend)
+    }
+
+    @Test
+    fun providerListLabelsThePreviousAmountInItsOwnCurrency() {
+        val old = usageMoney(false, "auto", first.balance?.copy(error = "timeout", currency = "CNY"))
+        assertEquals("上次 ¥30.00", old.providerBalanceLabel(true))
+        assertEquals("Last ¥30.00", old.providerBalanceLabel(false))
+        assertNull(old.copy(old = null).providerBalanceLabel(true))
+    }
 
     @Test
     fun cardAndPageShareOnePendingReadPerComputerAndProvider() = runTest {
@@ -86,7 +131,7 @@ class BalanceRefreshTest {
 
     @Test
     fun removedReplacedOrDisconnectedProvidersCannotReportSuccess() = runTest {
-        for (providers in listOf(emptyList(), listOf(first.copy(name = "Changed")))) {
+        for (providers in listOf(emptyList<HostModelProvider>(), listOf(first.copy(name = "Changed")))) {
             host.value = host.value.copy(providers = original)
             val result = requests.refresh(first) {
                 host.update { it.copy(providers = providers) }

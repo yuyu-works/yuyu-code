@@ -534,6 +534,7 @@ data class HostUiState(
     // Automatic attempts also report Reconnecting. Waiting settles the first round until foreground or Online.
     val boardRoundPending: Boolean? = null,
     val sessionListPending: Boolean = true,
+    val agentsReadFailed: Boolean = false,
 ) {
     /** What to say while it is connected, but slow to answer what the user waits for; else null. */
     val slowNotice: String?
@@ -2163,6 +2164,7 @@ class HostModel(
                 sessionListPending = shouldRefreshIfOnline || sessionsNeedsBaselineSync,
                 sidebarPinsEpoch = if (visual == HostLinkVisual.Online && !shouldRefreshIfOnline) cur.sidebarPinsEpoch else null,
                 agentsEpoch = if (shouldRefreshIfOnline) null else cur.agentsEpoch,
+                agentsReadFailed = !shouldRefreshIfOnline && cur.agentsReadFailed,
                 appIssue = if (shouldRefreshIfOnline) null else cur.appIssue,
                 marketRoutes = if (cur.linkVisual != visual) MarketRouteCache() else cur.marketRoutes,
                 lastOnlineMs = offlineSince ?: cur.lastOnlineMs,
@@ -3350,6 +3352,8 @@ class HostModel(
                 }
                 anyCoreApplied = true
                 anyDataApplied = true
+            }?.onFailure {
+                _state.update { if (it.onlineEpoch == startConnectionEpoch) it.copy(agentsReadFailed = true) else it }
             }
         }
         if (ListDomain.OPTIONS in domainsToApply) {
@@ -3844,6 +3848,7 @@ class HostModel(
                 agents = visibleAgents,
                 enabledAgents = enabledAgents,
                 agentsEpoch = agentsEpoch ?: it.agentsEpoch,
+                agentsReadFailed = agentsEpoch == null && it.agentsReadFailed,
                 agentOptions = hostCache.agentOptions,
                 prepared = hostCache.prepared,
                 planLimits = limits,

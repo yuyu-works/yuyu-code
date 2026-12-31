@@ -54,7 +54,7 @@ internal class QuotaSummaryData(accounts: List<PageAccount>, left: Boolean) {
 @Composable
 internal fun UsageSummaryCards(
     days: List<DayTotal>, today: Long?, loading: Boolean, title: QuotaSummaryData, preview: List<AccountRow>,
-    count: Int, providers: UsageProviders?, left: Boolean,
+    count: Int, providers: UsageProviders, home: QuotaHome, left: Boolean,
     now: Double, quota: Boolean, onSelect: (Boolean) -> Unit,
 ) {
     val haptics = rememberYuyuHaptics()
@@ -75,11 +75,15 @@ internal fun UsageSummaryCards(
                 StatisticsSummary(days, today, loading, selected, width - 28.dp)
             }
             SummaryCard(modifier, quota, YuyuIcon.Usage.takeIf { icons },
-                if (providers == null || providers.walletCount == 0) words("Plan quota", "套餐额度") else words("Balance", "余额"),
-                if (providers == null) visible else 0, 40.dp,
+                if (home == QuotaHome.BALANCE) words("Balance", "余额") else words("Plan quota", "套餐额度"),
+                if (home == QuotaHome.PLANS) visible else 0, 40.dp,
                 { if (!quota) { haptics.segmentTick(); onSelect(true) } }) { selected ->
-                if (providers != null) BalanceSummary(providers, width - 28.dp)
-                else QuotaSummary(title, preview.take(visible), count, selected, now, left, width - 28.dp)
+                when (home) {
+                    QuotaHome.BALANCE, QuotaHome.KEYS -> BalanceSummary(providers, width - 28.dp)
+                    QuotaHome.READING -> UsageHeading(words("Reading…", "正在读取"))
+                    QuotaHome.UNREAD -> UsageHeading(words("Couldn’t read plan limits", "没读到套餐额度"))
+                    QuotaHome.PLANS -> QuotaSummary(title, preview.take(visible), count, selected, now, left, width - 28.dp)
+                }
             }
         }
         if (stack) {

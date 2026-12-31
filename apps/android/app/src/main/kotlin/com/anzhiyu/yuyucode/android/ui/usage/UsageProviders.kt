@@ -40,6 +40,12 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 
+internal enum class QuotaHome {
+    PLANS, BALANCE, KEYS, READING, UNREAD;
+
+    val showsProviders get() = this == BALANCE || this == KEYS
+}
+
 internal class UsageProviders(states: List<HostUiState>) {
     private val balances = usageBalances(states.flatMap { state ->
         val users = state.agentProviders.flatMap { (agent, config) ->
@@ -54,10 +60,25 @@ internal class UsageProviders(states: List<HostUiState>) {
     val walletCount = balances.walletCount
     val keyTile = balances.keyTile
     val hasSeparateBalances = balances.hasSeparateBalances
+    val showMeteredSpend get() = page.title.kind == "metered"
     val previous = rows.values.singleOrNull { it.scope == BalanceScope.ACCOUNT }?.reading?.takeIf { it.old != null }
     val lastRead = rows.values.mapNotNull { it.provider.balance?.fetchedAt?.takeIf { t -> t > 0 } }.maxOrNull()
 
     private val total = page.title.sums.joinToString(" + ") { money(it.amount, it.currency) }
+
+    fun home(cards: List<PlanCardItem>, states: List<HostUiState>): QuotaHome {
+        // Included provider limits are already in cards. Money-only rows are not plans.
+        val plans = cards.count { card ->
+            card.limits.isNotEmpty() || card.balances.isEmpty() || card.status.errors.isNotEmpty() ||
+                card.status.subscription != null || card.status.loginRequired
+        }
+        if (secondUsageTab(plans, walletCount) == "balance") return QuotaHome.BALANCE
+        if (plans > 0) return QuotaHome.PLANS
+        val reachable = states.filter { it.linkVisual != HostLinkVisual.Offline && it.linkVisual != HostLinkVisual.Failed }
+        if (reachable.any { it.agentsEpoch != it.connectionEpoch && !it.agentsReadFailed }) return QuotaHome.READING
+        if (reachable.any { it.agentsReadFailed }) return QuotaHome.UNREAD
+        return if (rows.isEmpty()) QuotaHome.PLANS else QuotaHome.KEYS
+    }
 
     fun headline(): String {
         if (keyTile?.left != null) return money(keyTile.left, keyTile.currency)
@@ -318,7 +339,7 @@ internal fun LazyListScope.balances(
             UsageHeading(words("Model providers", "模型服务商"), Modifier.weight(1f))
             UsageCaption(words("Pay as you go", "按用量付费"))
         }
-    } else if (!data.hasSeparateBalances && data.page.title.kind == "metered" && snapshot != null) {
+    } else if (data.showMeteredSpend && snapshot != null) {
         item("metered-spend") { MeteredSpendCard(snapshot, showUsage) }
     }
     if (data.hasSeparateBalances) item("separate-balances") {

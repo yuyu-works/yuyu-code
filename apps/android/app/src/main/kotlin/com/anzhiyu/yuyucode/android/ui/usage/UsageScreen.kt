@@ -510,12 +510,8 @@ fun UsageTabScreen(
     val providers = remember(hostStatesKey, pinnedAgent) {
         UsageProviders(if (pinnedAgent == null) hostStatesKey else emptyList())
     }
-    val knownCount = planCards.size.takeIf { it > 0 || targetHosts.all { host -> host.hasAuthoritativeAgents } }
-    val second = secondUsageTab(knownCount, providers.walletCount, prefs.getString("lastSecond", null) ?: "quota")
-    LaunchedEffect(second, knownCount) {
-        if (knownCount != null && pinnedAgent == null) prefs.edit().putString("lastSecond", second).apply()
-    }
-    val showsProviders = second == "balance" || (knownCount == 0 && providers.rows.isNotEmpty())
+    val home = providers.home(planCards, hostStatesKey)
+    val showsProviders = home.showsProviders
     fun triggerManualSync() {
         val online = targetHosts.filter { it.isOnline }
         if (online.isEmpty() || syncing) return
@@ -681,7 +677,8 @@ fun UsageTabScreen(
                         title = quotaTitle,
                         preview = preview,
                         count = rows.size,
-                        providers = providers.takeIf { showsProviders },
+                        providers = providers,
+                        home = home,
                         left = displayMode.showsRemaining,
                         now = nowMs,
                         quota = quota,
@@ -718,13 +715,13 @@ fun UsageTabScreen(
                     }
                     if (subscriptionPlansEnabled && planCards.isEmpty() && !showsProviders) {
                         item(key = "plans_empty") {
-                            val reading = loading || targetHosts.any { it.isOnline && !it.hasAuthoritativeAgents }
                             val message = when {
-                                reading -> "Reading plan limits…"
-                                targetHosts.any { !it.isOnline } -> "Plan limits unavailable while offline"
-                                else -> "No plan limits yet"
+                                home == QuotaHome.UNREAD -> words("Couldn’t read plan limits", "没读到套餐额度")
+                                home == QuotaHome.READING || loading -> YuyuStrings.t("Reading plan limits…")
+                                targetHosts.any { !it.isOnline } -> YuyuStrings.t("Plan limits unavailable while offline")
+                                else -> YuyuStrings.t("No plan limits yet")
                             }
-                            Text(YuyuStrings.t(message), Modifier.padding(horizontal = 20.dp),
+                            Text(message, Modifier.padding(horizontal = 20.dp),
                                 style = YuyuType.facts, color = colors.ink3)
                         }
                     }
