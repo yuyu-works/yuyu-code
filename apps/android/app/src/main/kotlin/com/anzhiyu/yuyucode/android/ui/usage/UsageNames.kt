@@ -34,9 +34,12 @@ internal fun usageHarness(id: String) = when (id.substringBefore('~')) {
 }
 
 internal class UsageAliases(
+    private val keys: Map<String, String>,
     val byKey: Map<String, String>,
     val byId: Map<String, String>,
 ) {
+    fun routeKey(raw: String) = keys[raw] ?: planRouteKey(raw)
+
     fun mask(card: PlanCardItem): PlanCardItem {
         val alias = byKey[card.cardKey] ?: byId[card.agentId] ?: usageHarness(card.harness)
         return card.copy(
@@ -61,7 +64,7 @@ internal fun usageAliases(
         agents.listedAgents().map { agent ->
             val family = agent.harnessName?.trim()?.takeIf { it.isNotEmpty() && '@' !in it }
                 ?: usageHarness(agent.harnessId ?: agent.id)
-            UsageIdentity(agent.planKey(host.id), agent.id, family)
+            UsageIdentity(agent.rawPlanKey(host.id), agent.id, family)
         }
     } }
     val result = remember(known, history, language) {
@@ -70,22 +73,24 @@ internal fun usageAliases(
             .orEmpty().mapValues { it.value.toMutableMap() }.toMutableMap()
         val ids = known.mapTo(hashSetOf()) { it.id }
         val all = known + history.filterNot { it in ids }.map {
-            UsageIdentity(planRouteKey("history/$it"), it, usageHarness(it))
+            UsageIdentity("history/$it", it, usageHarness(it))
         }
         val unique = all.distinctBy { it.key }
+        val keys = unique.associate { it.key to planRouteKey(it.key) }
         val totals = unique.groupingBy { it.name }.eachCount()
         val families = unique.map { it.name }.distinct().associateWith { planRouteKey(it) }
         val last = slots.mapValues { it.value.values.maxOrNull() ?: 0 }.toMutableMap()
         var changed = false
         val names = unique.associate { identity ->
             val group = families.getValue(identity.name)
-            val number = slots.getOrPut(group) { mutableMapOf() }.getOrPut(identity.key) {
+            val digest = keys.getValue(identity.key)
+            val number = slots.getOrPut(group) { mutableMapOf() }.getOrPut(digest) {
                 changed = true
                 ((last[group] ?: 0) + 1).also { last[group] = it }
             }
-            identity.key to if (totals[identity.name] == 1) identity.name else words("${identity.name} account $number", "${identity.name} 账号 $number")
+            digest to if (totals[identity.name] == 1) identity.name else words("${identity.name} account $number", "${identity.name} 账号 $number")
         }
-        val aliases = UsageAliases(names, all.associate { it.id to names.getValue(it.key) })
+        val aliases = UsageAliases(keys, names, all.associate { it.id to names.getValue(keys.getValue(it.key)) })
         aliases to if (changed) Json.encodeToString(slots) else null
     }
     LaunchedEffect(result.second) {

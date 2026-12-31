@@ -101,7 +101,7 @@ private fun searchHint(count: Int) = words("Search $count accounts", "搜 $count
 
 @OptIn(ExperimentalFoundationApi::class)
 internal fun LazyListScope.quotaDirectory(
-    app: AppModel, rows: List<AccountRow>, state: QuotaListState, left: Boolean,
+    app: AppModel, rows: List<AccountRow>, original: List<AccountRow>, state: QuotaListState, left: Boolean,
     now: Double, list: LazyListState, navigate: (AppRoute) -> Unit,
 ) {
     val accounts = rows.map { it.account }
@@ -118,7 +118,7 @@ internal fun LazyListScope.quotaDirectory(
             UsageCaption(searchHint(rows.size), size = 15)
         }
     }
-    item("quota-map") { QuotaMap(rows, current, state::open) }
+    item("quota-map") { QuotaMap(original, current, state::open) }
     stickyHeader("quota-kinds") {
         val scope = rememberCoroutineScope()
         val labels = kinds.map { kind -> listOfNotNull(kindLabel(kind), counts[kind]).joinToString(" ") }

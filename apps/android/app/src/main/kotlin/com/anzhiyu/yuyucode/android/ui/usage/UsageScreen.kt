@@ -165,6 +165,7 @@ internal data class PlanCardItem(
 internal fun buildPlanCards(
     hosts: List<HostModel>,
     states: Map<String, com.anzhiyu.yuyucode.android.app.HostUiState> = hosts.associate { it.id to it.state.value },
+    routeKey: (String) -> String = ::planRouteKey,
 ): List<PlanCardItem> {
     val hostsById = hosts.associateBy { it.id }
     val lookup = hosts.associate { it.id to states.getValue(it.id).agents.associateBy { agent -> agent.id } }
@@ -177,7 +178,7 @@ internal fun buildPlanCards(
     return sources.map { source ->
         val primary = lookup[source.primaryHostId]?.get(source.agentId)
         PlanCardItem(
-            cardKey = if (subscriptionPlansEnabled) planRouteKey(source.cardKey) else source.cardKey,
+            cardKey = if (subscriptionPlansEnabled) routeKey(source.cardKey) else source.cardKey,
             status = source.status,
             staleLimits = primary?.limits.orEmpty().takeIf {
                 source.status.errors.isNotEmpty() && source.limits.isEmpty() && !source.status.unavailable
@@ -337,7 +338,7 @@ fun UsageTabScreen(
     } else null
     val aliases = usageAliases(prefs, knownHosts, pageState.pageSnapshot?.summary?.agents.orEmpty(), states)
     val planCards = remember(targetHosts, hostStatesKey, pinnedAgent, accountPlanKey, hidden, aliases) {
-        buildPlanCards(targetHosts, states).filter { pinnedAgent == null || it.cardKey == accountPlanKey }
+        buildPlanCards(targetHosts, states, aliases::routeKey).filter { pinnedAgent == null || it.cardKey == accountPlanKey }
             .let { if (hidden) it.map(aliases::mask) else it }
     }
     val anyOnline = targetHosts.any { it.isOnline }
@@ -626,7 +627,7 @@ fun UsageTabScreen(
                 }
                 if (quota) {
                 if (rows.isNotEmpty()) {
-                    if (rows.size > 16) quotaDirectory(app, rows, plans, displayMode.showsRemaining, nowMs, listState, onNavigate)
+                    if (rows.size > 16) quotaDirectory(app, rows, accounts, plans, displayMode.showsRemaining, nowMs, listState, onNavigate)
                     else quotaTiles(app, rows, plans, nowMs, displayMode.showsRemaining, maxColumns,
                         { activeResetCard = it }, onNavigate)
                     if (planCards.any { !it.status.unavailable && it.status.subscription?.date?.source == "estimated" }) {
@@ -988,7 +989,7 @@ fun PlanLimitsDetailScreen(
     val hidden by usageNamesHidden(prefs)
     val aliases = usageAliases(prefs, allHosts, emptyList(), hostSnapshots)
     val cards = remember(allHosts, hostSnapshots, hidden, aliases) {
-        buildPlanCards(allHosts, hostSnapshots).let { if (hidden) it.map(aliases::mask) else it }
+        buildPlanCards(allHosts, hostSnapshots, aliases::routeKey).let { if (hidden) it.map(aliases::mask) else it }
     }
     val card = remember(cards, cardKey, host.id) {
         if (subscriptionPlansEnabled) return@remember cards.singleOrNull {

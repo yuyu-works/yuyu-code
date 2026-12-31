@@ -34,6 +34,22 @@ internal fun kindLabel(kind: String) = when (kind) {
 
 private data class Band(val agent: PageAgent, val y: Int, val height: Int, val cells: List<AccountRow>)
 
+// Reading the held key here keeps pointer motion out of the grid's composition.
+@Composable
+private fun MapHeading(
+    hold: State<String?>, byId: Map<String, AccountRow>, available: Int, summary: String,
+) {
+    Box(Modifier.fillMaxWidth().heightIn(min = 54.dp)) {
+        val held = hold.value?.let(byId::get)
+        if (held == null) UsageHeadline(words("$available ready", "$available 个能用"), summary)
+        else Column {
+            AccountName(held, Modifier.fillMaxWidth(), 18)
+            UsageCaption(listOfNotNull(held.account.fullest?.let { "${it.name} ${it.percent}%" },
+                held.message).joinToString(" · "), color = usageColors.status(held, Palette.colors.ink2))
+        }
+    }
+}
+
 @Composable
 internal fun QuotaMap(rows: List<AccountRow>, filter: String, open: (AccountRow) -> Unit) {
     val accounts = remember(rows) { rows.map { it.account } }
@@ -50,15 +66,7 @@ internal fun QuotaMap(rows: List<AccountRow>, filter: String, open: (AccountRow)
         counts[kind]?.takeIf { it > 0 }?.let { words("$it ${kindLabel(kind)}", "$it 个${kindLabel(kind)}") }
     }.joinToString(words(", ", "，"))
     UsageSurface(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-        Box(Modifier.fillMaxWidth().heightIn(min = 54.dp)) {
-            val held = byId[hold.value]
-            if (held == null) UsageHeadline(words("$available ready", "$available 个能用"), summary)
-            else Column {
-                AccountName(held, Modifier.fillMaxWidth(), 18)
-                UsageCaption(listOfNotNull(held.account.fullest?.let { "${it.name} ${it.percent}%" },
-                    held.message).joinToString(" · "), color = colors.status(held, Palette.colors.ink2))
-            }
-        }
+        MapHeading(hold, byId, available, summary)
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val width = maxWidth.value.toInt()
             val heading = (30 * LocalDensity.current.fontScale).roundToInt().coerceAtLeast(30)
