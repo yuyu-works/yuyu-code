@@ -42,6 +42,7 @@ import {
   type AgentId,
   type ConfigOption,
   type PatchBatch,
+  type SessionProviderView,
   type SessionUsage,
   type StopReason,
   type ThreadEntry,
@@ -12138,7 +12139,13 @@ describe('Codex subagent requests on reopen', () => {
     command: 'echo test',
   })
 
-  async function fixture(threads?: Partial<ThreadStore>) {
+  async function fixture(
+    options: {
+      threads?: Partial<ThreadStore>
+      provider?: SessionProviderView
+      timings?: Partial<SessionTimings>
+    } = {},
+  ) {
     const server = new FakeAppServer()
     const replies: number[] = []
     const connection = new CodexConnection(server.transport, {
@@ -12157,12 +12164,13 @@ describe('Codex subagent requests on reopen', () => {
     const { sessions } = manager(
       {},
       {
-        threads,
-        timings: { unloadSubagentMs: 1 },
+        threads: options.threads,
+        timings: { unloadSubagentMs: 1, ...options.timings },
         agents: {
           name: () => 'Codex',
           signedIn: log,
           status: () => ({ capabilities: init.capabilities, limits: [] }),
+          runtime: () => ({ init, connection }),
           ensureReady: async () => ({ init, connection }),
         },
         events: {
@@ -12176,6 +12184,7 @@ describe('Codex subagent requests on reopen', () => {
     const { id } = await sessions.create({
       agentId: 'codex',
       projectPath: dir,
+      provider: options.provider,
       options: { mode: 'agent-full-access' },
     })
     const root = (await sessions.open(id)).session.acpSessionId!
@@ -12270,18 +12279,28 @@ describe('Codex subagent requests on reopen', () => {
     setAside: [],
   }
 
-  async function unloaded() {
-    const read = Promise.withResolvers<StoredThread | null>()
-    const load = vi.fn(() => read.promise)
-    const write = vi.fn(async (_id: string, _change: ThreadWrite) => {})
-    const f = await fixture({ load, write, putOrigin: async () => {} })
-    const { connection, sessions, server, id, announce, child } = f
-    const unregister = vi.spyOn(connection, 'unregister')
+  async function startWorker({
+    sessions,
+    id,
+    server,
+    announce,
+    child,
+  }: Awaited<ReturnType<typeof fixture>>) {
     await sessions.prompt(id, [{ type: 'text', text: 'go' }])
     await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(1))
     announce('worker')
     await vi.waitFor(() => expect(child()?.status).toBe('running'))
-    const sid = child()!.id
+    return child()!.id
+  }
+
+  async function unloaded() {
+    const read = Promise.withResolvers<StoredThread | null>()
+    const load = vi.fn(() => read.promise)
+    const write = vi.fn(async (_id: string, _change: ThreadWrite) => {})
+    const f = await fixture({ threads: { load, write, putOrigin: async () => {} } })
+    const { connection, sessions, server } = f
+    const unregister = vi.spyOn(connection, 'unregister')
+    const sid = await startWorker(f)
     server.notify('turn/completed', {
       threadId: 'worker',
       turn: codexTurn('worker', 'completed'),
@@ -12303,6 +12322,80 @@ describe('Codex subagent requests on reopen', () => {
     })
     server.notify('turn/completed', { threadId: 'worker', turn: codexTurn('worker', 'completed') })
   }
+
+  it.each(['idle model switch', 'queued model switch', 'queued official to provider'])(
+    'keeps the background child asking across a provider change: %s',
+    async (scenario) => {
+      const queued = scenario !== 'idle model switch'
+      const fromOfficial = scenario === 'queued official to provider'
+      const provider = { providerId: 'magpie', protocol: 'responses' as const, model: 'a' }
+      const f = await fixture({ provider: fromOfficial ? undefined : provider })
+      const { sessions, id, root, server, notices, served, replies } = f
+      server.on('thread/inject_items', () => ({}))
+      const sid = await startWorker(f)
+      const change = () => sessions.setProvider(id, { ...provider, model: 'b' }, fromOfficial)
+      if (queued) expect((await change()).pending).toBe(true)
+      server.notify('turn/started', { threadId: root, turn: codexTurn('turn-1') })
+      server.notify('turn/completed', { threadId: root, turn: codexTurn('turn-1', 'completed') })
+      if (!queued) {
+        await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+        expect((await change()).pending).toBe(false)
+      }
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe('closed'))
+      expect(server.sent('thread/unsubscribe')).toContainEqual({ threadId: root })
+      expect(sessions.summary(sid).status).toBe('running')
+
+      const check = async (item: string, optionId: 'allow_once' | 'decline') => {
+        const before = notices.length
+        const req = server.request(method, ask('worker', item))
+        await f.unknown()
+        expect(served.has(req.id)).toBe(true)
+        await vi.waitFor(() => expect(notices).toHaveLength(before + 1))
+        expect((await sessions.requests(sid)).entries).toMatchObject([
+          { permission: { requestId: notices[before] } },
+        ])
+        expect(sessions.summary(id).permissionCount).toBe(0)
+        await sessions.respond(sid, notices[before]!, { optionId })
+        expect(await req.answer).toEqual({
+          decision: optionId === 'allow_once' ? 'accept' : 'decline',
+        })
+        expect(replies.filter((id) => id === req.id)).toHaveLength(1)
+      }
+      await check('detached', 'allow_once')
+      await sessions.prompt(id, [{ type: 'text', text: 'continue' }])
+      await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(2))
+      const current = server.sent('turn/start')[1]!.threadId
+      expect(current === root).toBe(!fromOfficial)
+      await check('reattached', 'decline')
+      expect(notices).toHaveLength(2)
+      expect(served.size).toBe(0)
+    },
+  )
+
+  it.each(['delete', 'archive', 'idle release'])(
+    'declines late child requests after parent teardown: %s',
+    async (action) => {
+      const f = await fixture({
+        timings: action === 'idle release' ? { releaseHiddenMs: 1, releaseShownMs: 1 } : {},
+      })
+      const { sessions, id, root, server, host, notices, served, replies } = f
+      const sid = await startWorker(f)
+      if (action === 'idle release') {
+        sessions.watch(sid, 'viewer')
+        finish(server)
+        server.notify('turn/started', { threadId: root, turn: codexTurn('turn-1') })
+        server.notify('turn/completed', { threadId: root, turn: codexTurn('turn-1', 'completed') })
+        await vi.waitFor(() => expect(host.live.has(id)).toBe(false))
+      } else if (action === 'archive') await sessions.archive(id)
+      else await sessions.delete(id)
+      expect(host.live.has(sid)).toBe(false)
+      const req = server.request(method, ask('worker'))
+      expect(await req.answer).toEqual({ decision: 'decline' })
+      expect(replies.filter((id) => id === req.id)).toHaveLength(1)
+      expect(served.size).toBe(0)
+      expect(notices).toEqual([])
+    },
+  )
 
   it('asks the native child separately after a Full access upgrade', async () => {
     const { sessions, id, root, server, notices, announce, child } = await fixture()
