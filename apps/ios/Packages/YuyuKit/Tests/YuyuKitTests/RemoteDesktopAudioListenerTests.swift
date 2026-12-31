@@ -341,6 +341,50 @@ import Testing
     #expect(host.attempts == 2 && !phone.selected)
   }
 
+  @Test func briefInactivityKeepsTheSoundRetryDeadlineAndLimit() async throws {
+    access.update(AppLockState(isEnabled: false), unlocking: false)
+    let phone = RemoteDesktopAudioListener(
+      hostID: "first", access: access, defaults: UserDefaults(suiteName: domain)!, decoder: output, player: output)
+    phone.setWindowActive(true)
+    let host = try AudioDesktop()
+    defer { host.close() }
+    try await host.open(phone)
+    phone.toggle()
+    let first = try await host.listening(1)
+    let start = ContinuousClock.now
+    first.cancel(HostRequestError(code: "audio_failed", message: "Stopped"))
+    try await until { self.output.stops > 0 }
+    host.refusal = "audio_failed"
+    phone.setWindowActive(false)
+    phone.setWindowActive(true)
+    try await until { host.attempts >= 2 }
+    #expect(ContinuousClock.now - start >= .seconds(1))
+    try await until { !host.failures.isEmpty }
+    #expect(host.attempts == 2 && host.failures == [.failed])
+    try await host.exchange()
+  }
+
+  @Test func briefInactivityKeepsTheSoundRetryLimitWhenBusy() async throws {
+    let phone = listener()
+    let system = AudioSessionDevice()
+    system.coordinator.registerDesktop(phone, owner: .remoteDesktop(UUID()))
+    let host = try AudioDesktop()
+    defer { host.close() }
+    try await host.open(phone)
+    phone.toggle()
+    let first = try await host.listening(1)
+    try await until { system.activations == 1 }
+    system.busy = true
+    first.cancel(HostRequestError(code: "audio_failed", message: "Stopped"))
+    try await until { system.activations == 2 }
+    system.busy = false
+    system.configurationFails = true
+    system.coordinator.playbackAvailable()
+    try await until { !host.failures.isEmpty }
+    #expect(system.activations == 3 && host.attempts == 2 && host.failures == [.failed])
+    try await host.exchange()
+  }
+
   @Test func stoppingDuringTheRetryDelayPreventsAnotherOpen() async throws {
     access.update(AppLockState(isEnabled: false), unlocking: false)
     let phone = RemoteDesktopAudioListener(
