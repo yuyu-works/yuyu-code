@@ -561,6 +561,14 @@ export struct YuyuUsagePage {
         }.fontColor(this.palette.ink2).fontSize(scaledFont(TypeSize.facts, this.textSizeIndex));
       } else if (!stats && this.lastBalance) {
         Text(this.providers.summary).fontColor(this.palette.ink2).fontSize(scaledFont(TypeSize.facts, this.textSizeIndex));
+      } else if (!stats && this.quota.reasons.length) {
+        Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+          ForEach(this.quota.reasons, (reason: string, index: number) => {
+            Text((index ? ' · ' : '') + reason)
+              .fontColor(this.palette.ink2).fontSize(scaledFont(TypeSize.small, this.textSizeIndex))
+              .maxLines(1).flexShrink(0);
+          }, (reason: string, index: number): string => index + ':' + reason);
+        }.width('100%');
       } else if (!stats && this.board.fullest?.card.readAt) {
         Text(this.quotaRead(this.board.fullest!.card))
           .fontColor(this.palette.ink2).fontSize(scaledFont(TypeSize.facts, this.textSizeIndex));

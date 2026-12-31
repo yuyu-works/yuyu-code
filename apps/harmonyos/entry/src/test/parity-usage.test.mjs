@@ -691,6 +691,26 @@ test('hidden quota cards omit the sign-in label from the list and drawer', () =>
   assert.equal(item.tier, '');
 });
 
+test('the quota tile groups each nonzero reason with its count', async () => {
+  const store = storeFor([a], await reading([a]));
+  const cards = fakeAccounts(4);
+  cards[0].loginRequired = true;
+  cards[1].subscription = { renews: false, stoppedAt: now };
+  store.usageLimits.cards = cards;
+  const page = open(usagePage(), { store, openQuota: true, palette: {}, language: 'zh-CN' });
+  assert.deepEqual(page.quota.reasons, ['已停 1', '要登录 1']);
+  const text = textOn(page);
+  assert.match(text, /已停 1 *· 要登录 1/);
+  assert.doesNotMatch(text, /快到期/);
+  const day = new Date(now + 86400000).toISOString().slice(0, 10);
+  cards[2].subscription = { renews: false, date: { day, source: 'exact', checkedAt: now } };
+  cards[3].loginRequired = true;
+  const board = new quota.QuotaBoard(cards, now, 'zh-CN');
+  assert.deepEqual(board.reasons, ['已停 1', '要登录 2', '快到期 1']);
+  assert.deepEqual(new quota.QuotaBoard(cards, now, 'zh-CN', false, undefined, board).reasons, board.reasons);
+  assert.deepEqual(new quota.QuotaBoard(fakeAccounts(2), now).reasons, []);
+});
+
 test('the original tiles and dashboard share quota attention with the list', async () => {
   const store = storeFor([a], await reading([a]));
   store.usageLimits.cards = fakeAccounts(15);

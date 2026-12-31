@@ -109,6 +109,7 @@ export class QuotaBoard {
   items: Map<string, QuotaItem> = new Map();
   ordered: Account[] = [];
   counts: number[] = [];
+  reasons: string[] = [];
   bands: MapBand[] = [];
   cells: MapCell[] = [];
   height: number = 0;
@@ -126,6 +127,9 @@ export class QuotaBoard {
     const priorKeys = previous ? Array.from(previous.items.keys()) : [];
     const names = new Map<string, number>();
     const list: Account[] = [];
+    let stopped = 0;
+    let login = 0;
+    let soon = 0;
     for (const c of cards) names.set(c.name, (names.get(c.name) ?? 0) + 1);
     for (const c of cards) {
       const twin = (names.get(c.name) ?? 0) > 1;
@@ -139,14 +143,24 @@ export class QuotaBoard {
       if (item !== old || priorKeys[list.length] !== c.key) this.changed = true;
       this.items.set(c.key, item);
       list.push(item.facts);
+      switch (item.facts.attention) {
+        case 'stopped': stopped++; break;
+        case 'login': login++; break;
+        case 'soon': soon++; break;
+      }
     }
     if (!this.changed && previous) {
       this.counts = previous.counts;
+      this.reasons = previous.reasons;
       this.ordered = previous.ordered;
       this.resets = previous.resets;
       this.dates = previous.dates;
       return;
     }
+    const zh = lang.startsWith('zh');
+    if (stopped) this.reasons.push(zh ? '已停 ' + stopped : stopped + ' stopped');
+    if (login) this.reasons.push(zh ? '要登录 ' + login : login + (login === 1 ? ' needs sign-in' : ' need sign-in'));
+    if (soon) this.reasons.push(zh ? '快到期 ' + soon : soon + ' expiring soon');
     const totals = count(list);
     this.counts = [list.length, totals.need, totals.used, totals.early, totals.ok];
     this.ordered = list.length < 17 ? list : order(list);
