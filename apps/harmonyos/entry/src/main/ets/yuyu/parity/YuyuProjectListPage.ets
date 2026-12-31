@@ -18,7 +18,7 @@ import type { RecordedWorkflow } from '../YuyuWorkflowRecord';
 import { returnCopy } from '../YuyuWorkflowReturnText';
 import { sourceRowLine } from '../YuyuWorkflowWords';
 import { homeCardLine, workflowCard, YuyuHomeCard, YuyuHomeSmallMark, YuyuHomeStatus } from './YuyuHomeCards';
-import { homeNested, homeProgress } from './YuyuHomeModel';
+import { homeNested, homeRun } from './YuyuHomeModel';
 import type { HomeNested } from './YuyuHomeModel';
 import { homeChildren, homeRound, homeRunning, homeTotal, homeWaiting, homeWords } from './YuyuHomeText';
 import type { HomeCardData, HomeFace } from './YuyuHomeCards';
@@ -154,21 +154,21 @@ interface ListSection {
 
 function cardData(row: ListRow, language: AppLanguage, nowMs: number): HomeCardData {
   const words = sessionListWords(language);
-  const plan = row.session?.plan;
   const state = row.waiting ? 'wait' : row.running ? 'run' : row.failed ? 'error' : row.fresh ? 'new' : 'read';
   const age = relativeTimeText(row.updatedAt, language, nowMs);
-  const progress = homeProgress(plan);
   const waiting = row.session?.needsYouReason ? sessionReasonText(row.session.needsYouReason, language) :
     homeWords(language).approve;
   const main = row.waiting ? waiting : row.running ? words.running :
     row.failed ? words.error : row.session?.lastTurn ? words.finished : age;
   const detail = row.waiting ? row.activity :
-    row.running ? plan?.current?.text || row.activity :
+    row.running ? '' :
     row.failed ? row.session?.lastTurn?.error : main === age ? '' : age;
   const card: HomeCardData = {
     title: row.title, agentId: row.agentId, agentName: row.session?.agentName, channel: row.channel,
     state, waiting: row.waiting, unread: row.fresh, subtitle: main,
-    detail: [detail ?? '', row.running ? progress : '', row.project ?? ''].filter(s => !!s).join(' · '),
+    detail: [detail ?? '', row.project ?? ''].filter(s => !!s).join(' · '),
+    run: state === 'run' && row.kind !== 'batch' && !row.node?.task ?
+      homeRun(row.session, row.activity ?? '', language) : undefined,
   };
   if (row.kind === 'batch' && row.dispatchedBy) {
     card.face = listBotFace(row.dispatchedBy);
@@ -522,10 +522,12 @@ export struct YuyuSessionList {
       if (waiting && !row.node?.ownWaits) {
         data.subtitle = homeChildren(waiting, this.language, kind, 'wait');
         data.detail = '';
+        data.run = undefined;
         data.line = undefined;
       } else if (running && !row.waiting && row.session?.phase !== 'running') {
         data.subtitle = homeChildren(running, this.language, kind, 'run');
         data.detail = '';
+        data.run = undefined;
         data.line = undefined;
       }
     }
