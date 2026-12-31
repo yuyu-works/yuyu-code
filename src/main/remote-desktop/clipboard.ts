@@ -5,7 +5,12 @@ import type { FileStatus } from '@shared/remote-desktop-files'
 import { convertToPng, localImage, readSystemPng } from './clipboard-png'
 import { clipboardSequence } from './clipboard-sequence'
 import { PortRequestError } from '@shared/port-rpc'
-import { ClipPace, ClipTransfer, MAX_IMAGE_BYTES } from '@shared/remote-desktop-clip'
+import {
+  ClipPace,
+  ClipTransfer,
+  MAX_IMAGE_BYTES,
+  type IncomingClip,
+} from '@shared/remote-desktop-clip'
 import type { ViewerRecord } from './host-viewer'
 import type { DataLaneOutputSink } from './lane-port'
 import type { RemoteDesktopInputEvent } from '@shared/remote-desktop'
@@ -32,7 +37,10 @@ export const PASTE_MS = 200
 
 // The host and every viewer window may refer to the same native clipboard.
 const systemWrites = new WeakMap<TextClipboard, Promise<void>>()
-async function writeInOrder(clipboard: TextClipboard, write: () => Promise<void>): Promise<void> {
+export async function writeInOrder(
+  clipboard: TextClipboard,
+  write: () => Promise<void>,
+): Promise<void> {
   const previous = systemWrites.get(clipboard) ?? Promise.resolve()
   const next = previous.then(write, write)
   systemWrites.set(clipboard, next)
@@ -249,14 +257,51 @@ export class ClipboardShare {
       enabled()
     const focused = (id: number) =>
       target?.id === id && target.focus === this.focus && target.input === viewer.inputTarget
+    const deliver = (
+      offer: Omit<IncomingClip, 'signal'>,
+      write: (committed: () => void) => Promise<void>,
+      done: (pasted: boolean) => void,
+    ) =>
+      this.enqueue(async () => {
+        await this.free()
+        if (!offer.current()) return
+        if (offer.stamp === null || (await this.sequence()) !== offer.stamp)
+          throw new Error('Clipboard changed')
+        if (!offer.current()) return
+        this.writes++
+        let written: Promise<number | null> | undefined
+        const writing = write(() => {
+          // Record a committed write even when cancellation beats its reply.
+          this.known = { kind: 'none' }
+          this.lastChange = written = this.sequence()
+        })
+        this.writing = writing
+        try {
+          await writing
+        } finally {
+          if (this.writing === writing) this.writing = null
+        }
+        if (!written) return
+        const stamp = await written
+        if (stamp === null || (await this.sequence()) !== stamp)
+          throw new Error('Clipboard changed')
+        const current = () => offer.current() && focused(offer.id)
+        const pressing = offer.paste && current()
+        if (pressing) {
+          await paste(current)
+          this.leaveForPaste()
+        }
+        if (offer.current()) done(offer.paste && current())
+        if (pressing) await this.free()
+      })
     const files =
       viewer.dataLaneControl.files && sink.grant && this.clipboard.shelf
         ? new HostClipboardFiles(this.clipboard.shelf, {
             active,
             grant: sink.grant,
             status: (status) => this.peer?.send(status),
-            paste,
-            focused,
+            sequence: () => this.sequence(),
+            deliver,
           })
         : undefined
     const link = new ClipTransfer({
@@ -268,43 +313,16 @@ export class ClipboardShare {
       failed: () => clip.close(),
       large: () => this.peer?.send({ type: 'clipboard.image', status: 'large' }),
       image: (bytes, offer) =>
-        this.enqueue(async () => {
-          await this.free()
-          if (!offer.current()) return
-          if (offer.stamp === null || (await this.sequence()) !== offer.stamp)
-            throw new Error('Clipboard changed')
-          if (!offer.current()) return
-          this.writes++
-          let written: Promise<number | null> | undefined
-          const writing = this.clipboard.writeImage!(bytes, offer.signal, offer.stamp, () => {
-            // Record a committed write even when cancellation beats its reply.
-            this.known = { kind: 'none' }
-            this.lastChange = written = this.sequence()
-          })
-          this.writing = writing
-          try {
-            await writing
-          } finally {
-            if (this.writing === writing) this.writing = null
-          }
-          if (!written) return
-          const stamp = await written
-          if (stamp === null || (await this.sequence()) !== stamp)
-            throw new Error('Clipboard changed')
-          const current = () => offer.current() && focused(offer.id)
-          const pressing = offer.paste && current()
-          if (pressing) {
-            await paste(current)
-            this.leaveForPaste()
-          }
-          if (offer.current())
+        deliver(
+          offer,
+          (committed) => this.clipboard.writeImage!(bytes, offer.signal, offer.stamp, committed),
+          (pasted) =>
             this.peer?.send({
               type: 'clipboard.image',
               id: offer.id,
-              status: offer.paste && current() ? 'pasted' : 'stored',
-            })
-          if (pressing) await this.free()
-        }),
+              status: pasted ? 'pasted' : 'stored',
+            }),
+        ),
     })
     const clip: HostClip = {
       files,

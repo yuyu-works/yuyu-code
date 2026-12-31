@@ -1,5 +1,7 @@
 import { pathToFileURL } from 'node:url'
 import { app, clipboard, ClipboardItem, shell } from 'electron'
+import { writeInOrder } from './clipboard'
+import { clipboardSequence } from './clipboard-sequence'
 import { sendEvent } from '../events'
 import { readOpenText } from '../clipboard-text'
 import { markDownloaded } from '../../agent-host/plugins/mac-app'
@@ -20,10 +22,14 @@ export const fileShelf = new FileShelf({
     const paths = await localClipboardFiles(clipboard)
     return (await readOpenText(process.platform, clipboard)) === null ? [] : paths
   },
-  write: async (paths) => {
-    const list = paths.map((path) => pathToFileURL(path).href).join('\r\n')
-    await clipboard.write([new ClipboardItem({ [URI_LIST]: list })])
-  },
+  sequence: clipboardSequence,
+  write: (paths, current, expected) =>
+    writeInOrder(clipboard, async () => {
+      const list = paths.map((path) => pathToFileURL(path).href).join('\r\n')
+      if (expected === null || (await clipboardSequence()) !== expected || !current())
+        throw new Error('Clipboard changed')
+      await clipboard.write([new ClipboardItem({ [URI_LIST]: list })])
+    }),
   mark: async (file) => {
     if (process.platform === 'darwin') await markDownloaded(file)
   },

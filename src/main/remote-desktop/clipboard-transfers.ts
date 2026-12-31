@@ -8,6 +8,8 @@ type Start = Parameters<RemoteHost['startFileTransfer']>[0]
 type Report = Pick<RemoteTransferItem, 'id' | 'state' | 'failure'>
 type Failure = RemoteTransferFailure | 'cancelled'
 type Saved = (path?: string, failure?: Failure) => void
+// A late transport event for a retired clipboard job must never enter the ordinary tray.
+const CLIP_JOB = 'rd-clip-'
 const waiting = new Map<string, (item: Report, saved?: Saved) => void>()
 export function reportClipboardTransfer(item: Report, saved?: Saved): boolean {
   const receive = waiting.get(item.id)
@@ -27,6 +29,7 @@ export function clipboardTransferEvent(
   item: RemoteTransferItem,
   publish: (item: RemoteTransferItem) => void,
 ): boolean {
+  if (!waiting.has(item.id)) return item.id.startsWith(CLIP_JOB)
   const clean = { ...item }
   delete clean.savedPath
   delete clean.error
@@ -56,7 +59,7 @@ export class ClipboardBatch {
   private readonly staged = new Map<string, Saved | undefined>()
   private active?: string
   private retryId?: string
-  private paused?: Saved
+  private latest?: Saved
   private ended = false
   awaitingReceipt = false
   constructor(
@@ -78,13 +81,13 @@ export class ClipboardBatch {
   transfer(hostId: string, op: Start['op']): Promise<void> {
     return new Promise((resolve, reject) => {
       if (this.ended) return reject(new Error('Transfer cancelled'))
-      const id = randomUUID()
+      const id = CLIP_JOB + randomUUID()
       this.active = id
       const receive = (item: Report, saved?: Saved) => {
         if (item.state === 'cancelled') return this.finish('cancelled', undefined, id)
         if (this.active !== id) return
         if (item.state === 'running') {
-          this.paused = undefined
+          this.latest = saved
           if (this.retryId) {
             this.retryId = undefined
             this.progress?.(null)
@@ -96,11 +99,12 @@ export class ClipboardBatch {
           (item.failure === 'connection_lost' || item.failure === 'unreachable')
         ) {
           this.retryId = id
-          this.paused = saved
+          this.latest = saved
           this.progress?.(item.failure)
           return
         }
         this.active = undefined
+        this.latest = undefined
         this.retryId = undefined
         if (item.state === 'done') {
           this.staged.set(id, saved)
@@ -127,10 +131,8 @@ export class ClipboardBatch {
     if (this.active) {
       waiting.delete(this.active)
       this.rejectActive?.(new Error('Transfer ended'))
-      if (this.active !== cancelled) {
-        this.paused?.(undefined, 'cancelled')
-        this.host.cancelFileTransfer(this.active)
-      }
+      this.latest?.(undefined, 'cancelled')
+      if (this.active !== cancelled) this.host.cancelFileTransfer(this.active)
     }
     let i = 0
     for (const [id, saved] of this.staged) {

@@ -8544,7 +8544,7 @@ describe('input and cursor copies across the desktop bridge', () => {
     expect(client.connected).toBe(false)
     expect(images).toHaveLength(0)
   })
-  it.each(['normal', 'blur', 'click', 'select', 'read-only', 'takeover', 'write'] as const)(
+  it.each(['normal', 'blur', 'click', 'select', 'read-only', 'takeover', 'write', 'copy'] as const)(
     'checks the original paste target for files during %s at final delivery',
     async (change) => {
       const dir = await mkdtemp(join(tmpdir(), 'rd-file-finish-'))
@@ -8559,13 +8559,14 @@ describe('input and cursor copies across the desktop bridge', () => {
       const shelf = new FileShelf({
         data: () => dir,
         downloads: () => dir,
-        read: async () => [],
+        read: async () => written.at(-1) ?? [],
         mark: async () => {
           if (change !== 'write') await delay()
         },
         write: async (paths) => {
           if (change === 'write') await delay()
           written.push(paths)
+          s.held.image = null
         },
         show() {},
       })
@@ -8589,6 +8590,7 @@ describe('input and cursor copies across the desktop bridge', () => {
       await s.client.pasteFiles()
       await entered.promise
       try {
+        if (change === 'copy') s.held.image = sample()
         if (change === 'blur' || change === 'write') s.viewer.write({ type: 'input.releaseAll' })
         if (change === 'click') s.viewer.write(down)
         if (change === 'select') s.viewer.write({ type: 'session.selectDisplay', displayIndex: 1 })
@@ -8617,17 +8619,26 @@ describe('input and cursor copies across the desktop bridge', () => {
             true,
           ),
         )
-        expect(written).toHaveLength(1)
+        expect(written).toHaveLength(change === 'copy' ? 0 : 1)
         expect(s.shown).toContainEqual(
           expect.objectContaining({
             type: 'clipboard.files',
-            status: change === 'normal' ? 'done' : 'stored',
+            status: change === 'normal' ? 'done' : change === 'copy' ? 'failed' : 'stored',
           }),
         )
       }
       expect(
         s.inputs().filter((m) => m.event.kind === 'key' && m.event.code === 'KeyV'),
       ).toHaveLength(change === 'normal' ? 1 : 0)
+      if (change === 'normal') {
+        const reads = s.held.read.mock.calls.length
+        s.viewer.write({
+          type: 'input',
+          event: { kind: 'key', code: 'KeyC', action: 'press', modifiers: ['ctrl'] },
+        })
+        await vi.waitFor(() => expect(s.held.read.mock.calls.length).toBeGreaterThan(reads + 1))
+        expect(s.notices.some((n) => n?.kind === 'files')).toBe(false)
+      }
     },
   )
   it('binds file grants to the controlling desktop and revokes them on lane close', async () => {

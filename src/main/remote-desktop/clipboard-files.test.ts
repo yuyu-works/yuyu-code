@@ -330,13 +330,14 @@ describe('desktop clipboard files', () => {
     const f = await fixture()
     const path = join(f.root, 'test.txt')
     await writeFile(path, 'text')
-    f.system.read = async () => [path]
+    const delay = Promise.withResolvers<string[]>()
+    f.system.read = vi.fn(async () => [path]).mockReturnValueOnce(delay.promise)
     let stamp = 1
     const offered: Uint8Array[] = []
     const files = new HostClipboardFiles(f.shelf, {
       active: () => true,
-      focused: () => true,
-      paste: async () => {},
+      sequence: async () => stamp,
+      deliver: vi.fn(),
       grant() {},
       status() {},
     })
@@ -364,7 +365,11 @@ describe('desktop clipboard files', () => {
     await poll()
     expect.soft(offered).toHaveLength(0)
     stamp++
+    const late = poll()
+    await vi.waitFor(() => expect(f.system.read).toHaveBeenCalledOnce())
     await poll()
+    delay.resolve([path])
+    await late
     link.cancel()
     await poll()
     expect.soft(offered).toHaveLength(1)
@@ -390,8 +395,8 @@ describe('desktop clipboard files', () => {
     }
     const files = new HostClipboardFiles(f.shelf, {
       active: () => true,
-      focused: () => true,
-      paste: async () => {},
+      sequence: async () => stamp,
+      deliver: vi.fn(),
       grant() {},
       status() {},
     })
@@ -539,10 +544,15 @@ describe('desktop clipboard files', () => {
           statuses.push(s)
           client.fileStatus(s)
         },
-        paste: async (current) => {
-          if (current()) pastes++
+        sequence: async () => 1,
+        deliver: async (offer, write, done) => {
+          if (!offer.current()) return
+          await write(() => {})
+          if (!offer.current()) return
+          const paste = focus && offer.paste
+          if (paste) pastes++
+          done(paste)
         },
-        focused: () => focus,
       })
       const record = (data: Uint8Array) => {
         if (data[1] === 1) packets.push(new TextDecoder().decode(data.subarray(16)))
@@ -576,6 +586,7 @@ describe('desktop clipboard files', () => {
         wire.cancel()
         client.cancelInput()
       }
+      if (mode === 'take' || mode === 'drop') client.cancelInput()
       if (mode === 'moved') focus = false
       if (mode === 'changed') await writeFile(file, 'longer')
       barrier.resolve()

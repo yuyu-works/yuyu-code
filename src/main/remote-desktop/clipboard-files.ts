@@ -28,7 +28,7 @@ import {
   type FileStatus,
   type PageFileRequest,
 } from '@shared/remote-desktop-files'
-import type { ClipTransfer } from '@shared/remote-desktop-clip'
+import type { ClipTransfer, IncomingClip } from '@shared/remote-desktop-clip'
 import type { RemoteTransferFailure } from '@shared/remote/transfers'
 import { transferFailureOf, TransferFailure } from '../../remote-host/transfer-run'
 import { ClipboardBatch, type TransferHost } from './clipboard-transfers'
@@ -56,7 +56,8 @@ interface FileSystem {
   data(): string
   downloads(): string
   read(): Promise<string[]>
-  write(paths: string[]): Promise<void>
+  sequence?(): Promise<number | null>
+  write(paths: string[], current: () => boolean, expected: number | null): Promise<void>
   mark(path: string): Promise<void>
   show(path: string): void
 }
@@ -189,8 +190,12 @@ interface HostEvents {
   active(): boolean
   grant(grant?: FileGrant): void
   status(s: FileStatus): void
-  paste(current: () => boolean): Promise<void>
-  focused(id: number): boolean
+  sequence(): Promise<number | null>
+  deliver(
+    offer: Omit<IncomingClip, 'signal'>,
+    write: (committed: () => void) => Promise<void>,
+    done: (pasted: boolean) => void,
+  ): Promise<void>
 }
 interface Batch {
   id: number
@@ -198,6 +203,7 @@ interface Batch {
   paths: string[]
   versions?: FileVersion[]
   link?: ClipTransfer
+  stamp?: Promise<number | null>
   paste: boolean
   upload: boolean
   phase: 'offered' | 'transferring' | 'finishing' | 'dropped'
@@ -261,6 +267,7 @@ export class HostClipboardFiles {
   offered(offer: FileOffer, id: number, paste: boolean): void {
     if (!this.events.active()) return
     const batch: Batch = { offer, id, paste, paths: [], upload: true, phase: 'offered' }
+    if (paste) batch.stamp = this.events.sequence()
     this.batch = batch
     void this.shelf
       .stage(offer)
@@ -325,15 +332,18 @@ export class HostClipboardFiles {
       this.say(batch.id, 'dropped')
       return
     }
-    const selected = await this.shelf.inspect(paths)
-    if (!selected || selected === 'folder' || !current()) return
-    await this.shelf.system.write(paths)
-    const focused = () => current() && shouldPaste && this.events.focused(batch.id)
-    if (focused()) await this.events.paste(focused)
-    if (current()) {
-      this.say(batch.id, focused() ? 'done' : 'stored')
-      this.batch = undefined
-    }
+    const stamp = await batch.stamp!
+    await this.events.deliver(
+      { id: batch.id, current, stamp, paste: shouldPaste },
+      async (committed) => {
+        await this.shelf.system.write(paths, current, stamp)
+        committed()
+      },
+      (pasted) => {
+        this.batch = undefined
+        this.say(batch.id, pasted ? 'done' : 'stored')
+      },
+    )
   }
   private fail(batch: Batch, error: unknown): void {
     if (this.current(batch)) {
@@ -423,6 +433,7 @@ export class PageFiles {
         return 'failed'
       this.sources.delete(r.source)
     }
+    const stamp = !source ? this.shelf.system.sequence?.().catch(() => null) : undefined
     const batch = new ClipboardBatch(page, this.host, progress)
     this.running.set(r.token, batch)
     try {
@@ -455,8 +466,9 @@ export class PageFiles {
         // The remote side still has to mark and publish its staged files.
         batch.awaitingReceipt = true
       } else {
+        const expected = (await stamp) ?? null
         const delivered = await this.shelf.finish(paths, offer, true, batch.current, (paths) =>
-          this.shelf.system.write(paths),
+          this.shelf.system.write(paths, batch.current, expected),
         )
         batch.finish(undefined, delivered)
       }

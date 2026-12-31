@@ -1,3 +1,5 @@
+import { fileShelf } from './file-clipboard-system'
+import { clipboardSequence } from './clipboard-sequence'
 import type { SafeIpcHandle } from '../native-plugins/ipc'
 import { ownClipboard, registerPageClipboardIpc } from './clipboard'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -11,8 +13,11 @@ import {
 } from './host-system'
 import { LOCK_RECHECK_MS, ScreenLockNotices, type ScreenLockViewer } from './screen-lock-notices'
 
+vi.mock('../events', () => ({ sendEvent: vi.fn() }))
+vi.mock('../../agent-host/plugins/mac-app', () => ({ markDownloaded: vi.fn() }))
+vi.mock('./clipboard-sequence', () => ({ clipboardSequence: vi.fn(async () => 7) }))
 vi.mock('electron', () => ({
-  clipboard: {},
+  clipboard: { write: vi.fn(async () => {}), writeText: vi.fn(async () => {}) },
   ClipboardItem: class {},
   nativeImage: {},
   powerMonitor: {},
@@ -30,6 +35,31 @@ function clipboardPage(clipboard: Parameters<typeof registerPageClipboardIpc>[1]
   return handlers.get('remote-desktop:write-clipboard')!
 }
 
+it.each(['copy', 'cancel', 'normal'])(
+  'rechecks a queued file write behind text on %s',
+  async (why) => {
+    const { clipboard } = await import('electron')
+    const gate = Promise.withResolvers<void>()
+    const started = Promise.withResolvers<void>()
+    vi.mocked(clipboard.writeText).mockImplementationOnce(async () => {
+      started.resolve()
+      await gate.promise
+    })
+    vi.mocked(clipboard.write).mockClear()
+    const first = ownClipboard(clipboard, 'linux').write('first')
+    await started.promise
+    let current = true
+    const file = fileShelf.system.write(['/fake/asset'], () => current, 7)
+    await new Promise((resolve) => setImmediate(resolve))
+    expect.soft(clipboard.write).not.toHaveBeenCalled()
+    if (why === 'copy') vi.mocked(clipboardSequence).mockResolvedValueOnce(8)
+    if (why === 'cancel') current = false
+    gate.resolve()
+    const result = await Promise.allSettled([first, file])
+    expect(result[1]?.status).toBe(why === 'normal' ? 'fulfilled' : 'rejected')
+    expect(clipboard.write).toHaveBeenCalledTimes(why === 'normal' ? 1 : 0)
+  },
+)
 it('withdraws an IPC image before the shared clipboard queue releases it', async () => {
   const gate = Promise.withResolvers<void>()
   const entered = Promise.withResolvers<void>()

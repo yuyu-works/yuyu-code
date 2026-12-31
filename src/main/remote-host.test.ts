@@ -294,7 +294,7 @@ it.each([true, false])(
   },
 )
 
-it.each(['deliver', 'full', 'cancel', 'clear', 'dismiss'] as const)(
+it.each(['deliver', 'full', 'cancel', 'clear', 'dismiss', 'late'] as const)(
   'finalizes clipboard download events on %s',
   async (mode) => {
     const dir = await mkdtemp(join(tmpdir(), 'clip-get-'))
@@ -350,7 +350,18 @@ it.each(['deliver', 'full', 'cancel', 'clear', 'dismiss'] as const)(
         savedPath: op.destPath,
         ...(retry ? { failure: 'unreachable' as const } : {}),
       }
+      if (mode === 'late') {
+        child.emit({ type: 'remote-host:file-transfer-event', item: { ...item, state: 'running' } })
+        await page.request(1, { op: 'cancel', token })
+      }
       child.emit({ type: 'remote-host:file-transfer-event', item })
+      if (mode === 'late') {
+        expect(await task).toBe('cancelled')
+        expect.soft(items.at(-1)?.state).toBe('cancelled')
+        expect(JSON.stringify(items)).not.toContain(op.destPath)
+        expect(written).not.toHaveBeenCalled()
+        return
+      }
       if (retry) {
         expect(items.at(-1)).toMatchObject({ state: 'error', retryable: true })
         if (mode === 'clear') host.cancelFileTransfer(id)
