@@ -31,8 +31,9 @@ private let png = Data(
   }
   private var storedText: String?
   var image: Data? = png
-  var hasStrings: Bool { storedText != nil }
-  var hasImages: Bool { image != nil }
+  var metadataReads = 0
+  var hasStrings: Bool { metadataReads += 1; return storedText != nil }
+  var hasImages: Bool { metadataReads += 1; return image != nil }
   var alternate: String?
   var holdAlternate = false
   var alternateReads = 0
@@ -1061,6 +1062,36 @@ private let png = Data(
     try await host.flushInput()
     #expect(host.keyEvents.count == 2 && host.keyEvents.last?["action"] == "up")
     #expect(!host.messages.contains { $0["type"] == "clipboard" })
+  }
+
+  @Test(arguments: [RemoteDesktopModifier.meta, .ctrl], [true, false])
+  func lockedKeyboardNeverReadsThePhone(_ modifier: RemoteDesktopModifier, mac: Bool) async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    host.mac = mac
+    try await host.open()
+    host.phone.typeWhileLocked = { [unowned host] in host.session.send(.input(.text($0))) }
+    try await host.say(["type": "notice", "code": "screen_locked", "message": "locked"])
+    try await host.say(["type": "notice", "code": "encoder_fallback", "message": "encoding"])
+    let down = RemoteDesktopInputEvent.key(code: "KeyV", action: .down, modifiers: [mac ? .meta : .ctrl])
+    let up = RemoteDesktopInputEvent.key(code: "KeyV", action: .up)
+    for kind in ["text", "both", "image"] {
+      host.board.changeCount += 1
+      host.board.text = kind == "image" ? nil : "local"
+      host.board.image = kind == "text" ? nil : png
+      host.key(.down, [modifier])
+      host.key(.down, [modifier])
+      host.key(.up, [])
+    }
+    try await host.flushInput()
+    #expect(host.board.metadataReads == 0 && host.board.textReads == 0 && host.board.imageRequests.isEmpty)
+    #expect(host.keyEvents == Array(repeating: [down.json, down.json, up.json], count: 3).flatMap { $0 })
+    #expect(!host.messages.contains { $0["type"] == "clipboard" || $0["event"]?["text"] == "local" })
+    #expect(host.offers.isEmpty)
+    try await host.say(["type": "notice", "code": "screen_unlocked", "message": "ready"])
+    host.key(.down, [modifier])
+    host.key(.up, [])
+    try await eventually { host.offers.count == 1 }
   }
 
   @Test func recognizesImageReceipts() throws {

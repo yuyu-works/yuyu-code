@@ -1050,6 +1050,11 @@ public final class RemoteDesktopBinarySession: Sendable {
     }
   }
 
+  /// The reader may already know about a lock before the UI receives its notice.
+  var acceptsKeyboardPaste: Bool {
+    state.withLock { $0.viewer?.images == true && $0.viewer?.controls == true && $0.viewer?.locked == false }
+  }
+
   var clipboardFocus: Int { state.withLock { $0.viewer?.focus ?? 0 } }
 
   /// A queued shortcut completes an earlier gesture. It mustn't invalidate later pastes

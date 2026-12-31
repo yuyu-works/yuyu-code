@@ -263,7 +263,10 @@ extension RemoteDesktopClipboardShare {
   var transferring: Bool { transfer != nil }
   var connected: Bool { stream != nil }
   var opening: Bool { reader != nil && stream == nil }
-  var handlesKeyboardPaste: Bool { images && enabled }
+  // Only an explicit panel paste may type text into a locked computer.
+  var handlesKeyboardPaste: Bool {
+    images && enabled && !share.screenLocked && session?.acceptsKeyboardPaste == true
+  }
   private var enabled: Bool {
     active && shares && controls && viewer != nil && session?.clipboardViewer == viewer
   }
