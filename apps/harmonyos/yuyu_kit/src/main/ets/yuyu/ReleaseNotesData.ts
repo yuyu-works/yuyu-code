@@ -9,6 +9,26 @@ export interface HarmonyReleaseNote {
 
 export const HARMONY_RELEASE_NOTES: HarmonyReleaseNote[] = [
   {
+    version: "0.2.19",
+    date: "2027-01-01",
+    en: [
+      "The new Overview shows what’s running and what needs your attention across all your computers",
+      "You’ll find Routines in the Library now",
+      "You can join a team on your phone, see shared skills and prompts, and approve new devices",
+      "Usage now has separate tabs for statistics and plan quota",
+      "When you have lots of accounts, a grid shows which ones are running low on quota",
+      "You can send comments on an artifact straight back to the session or Bot that made it",
+    ],
+    zh: [
+      "新版总览把各台电脑上正在跑的任务和等你处理的事放在了一起",
+      "定时任务搬到了「资料库」",
+      "在手机上就能加入团队、查看共享的技能和提示词，还能核准新设备",
+      "新版用量页把「用量统计」和「套餐额度」分成了两个标签页",
+      "账号多时，看一眼格子图就知道哪些账号的额度快用完了",
+      "给产物写完评论，可以直接发回原会话或 Bot 对话",
+    ],
+  },
+  {
     version: "0.2.18",
     date: "2026-12-31",
     en: [
