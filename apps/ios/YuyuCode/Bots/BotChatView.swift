@@ -12,14 +12,6 @@ struct BotRef: Hashable, Codable {
 /// button at the bar's end. The Bot's picture, name and state sit over the thread and open About.
 /// A chat without a message yet has the same header over a greeting and a few things to ask for.
 struct BotChatView: View {
-  private struct PendingBotModel: Equatable {
-    var agentId: String
-    var model: String?
-    var effort: String?
-    var mode: String? = nil
-    var modeOptionId: String? = nil
-  }
-
   let host: HostModel
   let botId: String
   var chatId: String = "main"
@@ -68,7 +60,7 @@ struct BotChatView: View {
   @State private var firstPreparedFor: String?
   @State private var choosingFirstModel = false
   @State private var firstKeyboard = KeyboardInsetObserver()
-  @State private var pendingModel: PendingBotModel?
+  @State private var pendingModel: SessionDraft.FirstStart?
   @State private var showPausedCalls = false
   @State private var chatsPage: BotChatsPage?
   @State private var chatActions = BotChatActions()
@@ -504,14 +496,13 @@ struct BotChatView: View {
     guard let target = firstDraftTarget, let writer = firstWriter, writer.target == target,
       writer.isCurrent, let attachments = activeFirstAttachments
     else { return }
-    if firstDraft.isEmpty, attachments.isEmpty, attachments.surfaces.isEmpty {
-      firstAppliedShares = []
-    }
+    let empty = firstDraft.isEmpty && attachments.isEmpty && attachments.surfaces.isEmpty
+    if empty { firstAppliedShares = [] }
     writer.save(
       SessionDraft(
         text: firstDraft, items: attachments.saved.items, surfaces: attachments.saved.surfaces,
         appliedShares: firstAppliedShares.isEmpty ? nil : Array(firstAppliedShares),
-        sharedFiles: attachments.sharedFiles))
+        sharedFiles: attachments.sharedFiles, firstStart: empty ? nil : pendingModel))
   }
 
   /// What is written for an empty chat now, by the fingerprint a send of it has.
@@ -566,6 +557,7 @@ struct BotChatView: View {
     attachments.namesOut = outNames[target] ?? []
     firstDraftTarget = target
     firstDraft = editor.text
+    pendingModel = editor.firstStart
     firstAppliedShares = Set(editor.appliedShares ?? [])
     firstAttachments = attachments
     firstPending = BotChatChanges.shared.sending[target]?.awaitingReply == saved?.pending ? nil : saved?.pending
@@ -706,7 +698,6 @@ struct BotChatView: View {
     firstSlashHighlighted = 0
     firstSlashPopover = SlashPopoverState()
     firstCompletedSlash = nil
-    pendingModel = nil
     firstKeyboard.reconcileNow()
   }
 
@@ -1555,8 +1546,8 @@ struct BotChatView: View {
     }
   }
 
-  private func activeBotModel(for bot: BotView) -> PendingBotModel {
-    pendingModel ?? PendingBotModel(agentId: bot.agentId, model: bot.model, effort: bot.effort, mode: nil)
+  private func activeBotModel(for bot: BotView) -> SessionDraft.FirstStart {
+    pendingModel ?? .init(agentId: bot.agentId, model: bot.model, effort: bot.effort)
   }
 
   private func firstAgentId(for bot: BotView) -> String {
@@ -1638,6 +1629,7 @@ struct BotChatView: View {
       return
     }
     pendingModel = active
+    keepFirstDraft()
   }
 
   private func switchFirstAgent(_ picked: String, for bot: BotView) {
@@ -1646,7 +1638,8 @@ struct BotChatView: View {
     if host.agentOptions.first(where: { $0.agentId == picked }) == nil {
       Task { await host.refreshAgentOptions() }
     }
-    pendingModel = PendingBotModel(agentId: picked, model: nil, effort: nil, mode: nil)
+    pendingModel = .init(agentId: picked)
+    keepFirstDraft()
   }
 
   private func sendFirstMessage(bot: BotView, text: String, includeAttachments: Bool = true) {
@@ -1663,9 +1656,7 @@ struct BotChatView: View {
       includeAttachments && (attachments?.isReady ?? false) && !(attachments?.isEmpty ?? true)
     guard !trimmed.isEmpty || shouldTakeAttachments else { return }
     let saved = (shouldTakeAttachments ? attachments?.saved : nil) ?? DraftAttachments.Taken.empty.saved
-    let chosenStart = pendingModel.map {
-      BotChatStart(agentId: $0.agentId, model: $0.model, effort: $0.effort, mode: $0.mode)
-    }
+    let chosenStart = pendingModel?.chatStart
     let message = PendingSend.message(
       text: trimmed, attachments: saved.items.map { $0.attachment.id }, surfaces: saved.surfaces.map(\.token))
     guard let (token, made) = firstSendState.beginFirstMessage(
@@ -1689,7 +1680,7 @@ struct BotChatView: View {
     if includeAttachments {
       let message = SessionDraft(
         text: previousDraft, items: taken.saved.items, surfaces: taken.saved.surfaces,
-        appliedShares: Array(previousShares))
+        appliedShares: Array(previousShares), firstStart: pendingModel)
       guard writer.beginSend(made, message: message) else {
         attachments?.putBack(taken)
         firstSendState.failSend(token, message: String(localized: "Message not sent"))
@@ -1773,6 +1764,7 @@ struct BotChatView: View {
           current.update(saved)
           firstPending = saved.pending
         }
+        if pendingModel == nil { pendingModel = current?.editor.firstStart }
         firstAppliedShares.formUnion(previousShares)
         let merged = SessionDraft.text(previousDraft, aheadOf: firstDraft)
         // The caret stays where the user is writing.

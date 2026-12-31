@@ -291,7 +291,7 @@ enum UndoArchive {
     if showingFirst, let message = draft.firstMessage { return message }
     return SessionDraft(
       text: draft.text, items: draft.items, surfaces: draft.surfaces, appliedShares: draft.appliedShares,
-      sharedFiles: draft.sharedFiles)
+      sharedFiles: draft.sharedFiles, firstStart: draft.firstStart)
   }
 
   init(

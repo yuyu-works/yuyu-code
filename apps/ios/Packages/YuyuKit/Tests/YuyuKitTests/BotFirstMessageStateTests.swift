@@ -532,6 +532,33 @@ struct BotFirstMessageStateTests {
     return AgentOptions(agentId: agent, config: [option], remembered: [:], observedAt: 1)
   }
 
+  @Test func restoredFirstStartRequiresTheCurrentModeAndCanRetryTheSameRequest() throws {
+    let json: JSONValue = [
+      "text": "Review", "items": [], "surfaces": [],
+      "firstStart": [
+        "agentId": "codex", "model": "custom", "effort": "high", "mode": "workspace-write", "modeOptionId": "access",
+      ],
+    ]
+    let draft = try json.decode(as: SessionDraft.self)
+    var state = BotFirstMessageState(target: mainTarget)
+    let bot = BotView(id: mainTarget.botId, name: "Dev", handle: "dev", agentId: "codex")
+    func send(_ editor: SessionDraft, modes: [String], after pending: PendingSend? = nil) -> PendingSend? {
+      state.beginFirstMessage(
+        for: mainTarget, bot: bot, start: editor.firstStart?.chatStart, hostVersion: "0.2.19",
+        agentOptions: [modeOptions("codex", modes, id: "access")], modeOptionId: editor.firstStart?.modeOptionId,
+        message: editor.message, after: pending, modeError: "Choose another permission mode")?.1
+    }
+    #expect(send(draft, modes: ["read-only"]) == nil)
+    #expect(state.sendError(for: mainTarget) == "Choose another permission mode")
+    let sent = try #require(send(draft, modes: ["workspace-write"]))
+    let expected = BotChatStart(agentId: "codex", model: "custom", effort: "high", mode: "workspace-write")
+    #expect(sent.options == PendingSend.fingerprint(expected))
+    let saved = try JSONValue(encoding: draft.sendingFirst(sent)).decode(as: SessionDraft.self)
+    state.switchTarget(to: mainTarget)
+    let original = try #require(saved.firstMessage)
+    #expect(send(original, modes: ["workspace-write"], after: saved.pending)?.requestId == sent.requestId)
+  }
+
   @Test @MainActor func firstSendRequiresTheSelectedAgentsCurrentModeChoice() async throws {
     let harness = AsyncBotChatHarness(initialTarget: mainTarget)
     harness.bot = BotView(id: mainTarget.botId, name: "Dev", handle: "dev", agentId: "claude-code", chatLevel: .read)
