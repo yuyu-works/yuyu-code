@@ -1085,7 +1085,7 @@ test('all alternate records share one 300 ms budget and timely text still wins',
 
 // Bind the real page callbacks to the viewer above and let ArkUI's blur and
 // foreground watchers run through the same release path as on the device.
-function focusActions(f, getData, trackpad = false, platform = 'darwin') {
+function focusActions(f, getData, trackpad = false, platform = 'darwin', videoSize = { width: 320, height: 240 }) {
   let props, toolbar, keys;
   const board = { getChangeCount: () => f.change, getData };
   const pasteboard = { getSystemPasteboard: () => board, ShareOption: { CROSSDEVICE: 2 },
@@ -1121,7 +1121,7 @@ function focusActions(f, getData, trackpad = false, platform = 'darwin') {
     mouseDevices: { start() {}, stop() {}, detected() {} },
     trackpad, store: { hostById: () => ({ platform, name: 'desktop' }) }, buttons: () => false,
     connection() {}, facts() {}, holder() {}, canSpeak() {}, nodeRows() {}, regions: {},
-    Notices() {}, latencyWords: () => '', videoSize: { width: 320, height: 240 },
+    Notices() {}, latencyWords: () => '', videoSize,
   });
   textOn(stage);
   stage.Panel();
@@ -1174,8 +1174,7 @@ function focusActions(f, getData, trackpad = false, platform = 'darwin') {
         a() { key(2017, true, []); key(2017, false, []); },
       };
     },
-    finger(down) {
-      const point = { x: 80, y: 100 };
+    finger(down, point = { x: 80, y: 100 }) {
       stage.gestures.touch(down ? [point] : [], down, point);
     },
     click(kind) {
@@ -1341,6 +1340,138 @@ for (const kind of ['button', 'direct', 'pointer']) {
     }
   });
 }
+
+for (const platform of ['darwin', 'win32']) for (const entry of ['canvas', 'row']) {
+  test(`bare V with the non-primary screen modifier leaves the clipboard alone on ${platform} ${entry}`, async t => {
+    const f = await desktop(t, { change: 7 });
+    let reads = 0;
+    const ui = focusActions(f, async () => { ++reads; return copyData(''); }, false, platform);
+    const keys = ui.external(entry);
+    const other = platform === 'darwin' ? 'ctrl' : 'meta';
+    keys.mod(other);
+    keys.ready();
+    keys.v(true);
+    keys.v(false);
+    await setImmediate();
+    assert.equal(reads, 0);
+    assert.deepEqual(f.frames(OFFER), []);
+    assert.deepEqual(f.messages('clipboard.target'), []);
+    const v = f.messages('input').map(m => m.event).find(e => e.code === 'KeyV');
+    assert.deepEqual(v?.modifiers, [other]);
+    keys.mod(platform === 'darwin' ? 'meta' : 'ctrl');
+    keys.v(true);
+    keys.v(false);
+    await setImmediate();
+    assert.equal(reads, 1);
+    assert.deepEqual(f.frames(OFFER).map(m => m.paste), [true]);
+  });
+}
+
+for (const kind of ['direct', 'pointer', 'button']) {
+  test(`alternate text cannot land after a deferred ${kind} tap and Tab`, async t => {
+    clock(t);
+    for (const delay of [180, 299, 301, 500]) {
+      const f = await desktop(t, { change: 7 });
+      const gate = Promise.withResolvers();
+      let reads = 0;
+      const ui = focusActions(f, async () => copyData('', [() => { reads++; return gate.promise; }]), kind === 'pointer');
+      ui.tap();
+      await setImmediate();
+      assert.equal(reads, 1);
+      await tick(t, 10);
+      ui.click(kind);
+      await tick(t, 50);
+      ui.key(true, 2049);
+      ui.key(false, 2049);
+      await tick(t, delay - 60);
+      gate.resolve('old destination');
+      await setImmediate();
+      await tick(t, 501);
+      const wire = f.log.filter(m => m.type === 'clipboard' || m.type === 'input' && m.event.kind !== 'mouseMove');
+      assert.deepEqual(f.messages('clipboard').map(m => m.text), delay < 300 ? ['old destination'] : []);
+      if (delay < 300) assert.equal(wire[0].text, 'old destination');
+      assert.equal(wire.filter(m => m.event?.action === 'click').length, 1);
+      assert.deepEqual(wire.filter(m => m.event?.code === 'Tab').map(m => m.event.action), ['down', 'up']);
+      assert.ok(f.frames(OFFER).every(m => !m.paste));
+      f.viewer.close('paused');
+    }
+  });
+}
+
+for (const why of ['timeout', 'new copy', 'rejected']) {
+  test(`an obsolete image write preserves the following text pastes on ${why}`, async t => {
+    clock(t);
+    const f = await desktop(t, { change: 7 });
+    const stale = Promise.withResolvers(), read = Promise.withResolvers();
+    f.writing = stale.promise;
+    await f.write(offer(40), clipFrame(CONTENT, 40, 0, png));
+    f.viewer.paste('darwin', () => read.promise);
+    await f.paste({ text: 'second', shareable: true });
+    if (why === 'new copy') ++f.change;
+    if (why === 'timeout') await tick(t, 5001);
+    if (why === 'rejected') stale.reject(new Error('write failed'));
+    else stale.resolve();
+    await setImmediate();
+    assert.deepEqual(f.images, []);
+    assert.deepEqual(f.messages('clipboard'), []);
+    read.resolve({ text: 'first', shareable: true });
+    await setImmediate();
+    assert.deepEqual(f.messages('clipboard').map(m => m.text), ['first', 'second']);
+  });
+}
+
+test('an obsolete image write timeout leaves the queued computer text on the phone', async t => {
+  clock(t);
+  const f = await desktop(t, { change: 7 });
+  const stale = Promise.withResolvers();
+  f.writing = stale.promise;
+  await f.write(offer(40), clipFrame(CONTENT, 40, 0, png));
+  await f.send({ type: 'clipboard', id: 42, part: 0, parts: 1, text: 'newer' });
+  assert.deepEqual(f.texts, []);
+  await tick(t, 5001);
+  assert.deepEqual(f.texts, ['newer']);
+  stale.resolve();
+  await setImmediate();
+  assert.deepEqual(f.images, []);
+  assert.deepEqual(f.texts, ['newer']);
+});
+
+test('an obsolete image read timeout preserves a queued text paste', async t => {
+  clock(t);
+  const f = await desktop(t, { change: 7 });
+  const late = Promise.withResolvers();
+  f.viewer.paste('darwin', () => late.promise);
+  await tick(t, 150);
+  await f.paste({ text: 'newer', shareable: true });
+  assert.deepEqual(f.messages('clipboard'), []);
+  await tick(t, 9851);
+  late.resolve(local(7));
+  await setImmediate();
+  assert.deepEqual(f.messages('clipboard').map(m => m.text), ['newer']);
+  assert.deepEqual(f.frames(OFFER), []);
+});
+
+test('direct taps on the letterbox bars leave an announced image armed', async t => {
+  clock(t);
+  const f = await desktop(t, { change: 7 });
+  const ui = focusActions(f, async () => copyData(''), false, 'darwin', { width: 1600, height: 900 });
+  ui.shortcut();
+  await setImmediate();
+  const [item] = f.frames(OFFER);
+  assert.equal(item.paste, true);
+  for (const y of [10, 230]) {
+    ui.finger(true, { x: 80, y });
+    ui.finger(false, { x: 80, y });
+    await tick(t, 500);
+  }
+  await f.write(clipFrame(WANT, item.id));
+  await tick(t, 350);
+  assert.deepEqual(f.messages('input'), []);
+  assert.deepEqual(f.frames(CANCEL), []);
+  assert.equal(f.frames(OFFER).length, 1);
+  assert.deepEqual(f.frames(CONTENT).map(m => m.id), [item.id]);
+  await f.receipt(item.id);
+});
 
 test('motion alone preserves a paste during a read and while waiting for WANT', async t => {
   clock(t);
