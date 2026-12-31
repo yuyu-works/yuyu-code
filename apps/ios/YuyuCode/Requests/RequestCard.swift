@@ -589,7 +589,7 @@ struct RequestAsk: View {
         PopButton {
           levels.map { level in
             .row(BotV2Labels.grantLevelTitle(level), on: level == drafts.botTargetLevel(for: e)) {
-              drafts.botTargetLevels[e.id] = level
+              drafts.botTargetLevels[e] = level
             }
           }
         } label: {

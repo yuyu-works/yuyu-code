@@ -2680,6 +2680,7 @@ public struct BotTargetAccessEntry: Decodable, Hashable, Sendable {
   public var requestedProjectPath: String?
   public var requestedProjectName: String?
   public var requestedFolder: Bool?
+  public var grantRevision: Int?
   /// True when the host checked both path and computer grants for this receipt.
   public var grantsChecked: Bool = false
   /// True when this card asks only to register an unregistered local folder as a sidebar project.
@@ -2710,7 +2711,7 @@ public struct BotTargetAccessEntry: Decodable, Hashable, Sendable {
 
   private enum CodingKeys: String, CodingKey {
     case id, botId, botName, botHandle, hostId, hostName, platform, online
-    case alreadyAuthorizedHost, requestedProjectPath, requestedProjectName, requestedFolder, grantsChecked,
+    case alreadyAuthorizedHost, requestedProjectPath, requestedProjectName, requestedFolder, grantsChecked, grantRevision,
       registerProjectOnly, unregisterProjectOnly, existingFolderGrantLevel, existingComputerGrantLevel
     case availableProjects, existingProjects, reason, level, handoff, expiresAt, outcome, device, after
   }
@@ -2767,6 +2768,9 @@ public struct BotTargetAccessEntry: Decodable, Hashable, Sendable {
     requestedProjectPath = try c.decodeIfPresent(String.self, forKey: .requestedProjectPath)
     requestedProjectName = try c.decodeIfPresent(String.self, forKey: .requestedProjectName)
     requestedFolder = try c.decodeIfPresent(Bool.self, forKey: .requestedFolder)
+    grantRevision = (try? c.decode(Int.self, forKey: .grantRevision)).flatMap {
+      (1...9_007_199_254_740_991).contains($0) ? $0 : nil
+    }
     grantsChecked = (try? c.decode(Bool.self, forKey: .grantsChecked)) == true
     registerProjectOnly = try c.decodeIfPresent(Bool.self, forKey: .registerProjectOnly) ?? false
     unregisterProjectOnly = try c.decodeIfPresent(Bool.self, forKey: .unregisterProjectOnly) ?? false

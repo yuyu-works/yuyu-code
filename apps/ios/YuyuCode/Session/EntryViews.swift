@@ -133,7 +133,7 @@ struct ConversationItemView: View, Equatable {
       }
     case .botTargetAccess(let entry):
       if entry.outcome == nil {
-        BotTargetAccessCard(entry: entry, model: model)
+        BotTargetAccessCard(entry: entry, model: model).id(entry)
       } else {
         BotTargetAccessLine(entry: entry)
       }

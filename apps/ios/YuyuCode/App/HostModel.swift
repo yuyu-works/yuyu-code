@@ -2384,12 +2384,12 @@ final class HostModel: Identifiable {
   func answerBotTargetAccess(
     _ sessionId: String, entryId: String, decision: BotTargetAccessDecision,
     projectMode: BotHostProjectMode? = nil, projectPaths: [String]? = nil, level: BotGrantLevel? = nil,
-    registerProject: Bool? = nil
+    registerProject: Bool? = nil, reviewed: BotTargetAccessEntry
   ) async throws {
     try await client.answerBotTargetAccess(
       sessionId, entryId: entryId, decision: decision,
       projectMode: projectMode, projectPaths: projectPaths, level: level,
-      registerProject: registerProject)
+      registerProject: registerProject, reviewed: reviewed)
   }
 
   /// Dispatches a Bot work session to the Home Host or an authorized paired remote computer.

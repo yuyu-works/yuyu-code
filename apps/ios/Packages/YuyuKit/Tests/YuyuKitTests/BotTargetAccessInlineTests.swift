@@ -82,6 +82,20 @@ struct BotTargetAccessInlineTests {
     #expect(grantBody.contains("BotTargetAccessCopy.allowsInlineApproval(entry)"))
   }
 
+  @Test func bothAnswerPathsUseTheReviewedTarget() throws {
+    let thread = try read("YuyuCode/Bots/BotThreadCardsV2.swift")
+    let host = try read("YuyuCode/App/HostModel.swift")
+    let choices = try read("YuyuCode/Requests/RequestChoices.swift")
+    let answerer = try read("YuyuCode/Requests/RequestAnswerer.swift")
+    #expect(thread.contains("reviewed: entry"))
+    #expect(thread.contains("current == entry"))
+    #expect(host.contains("reviewed: reviewed"))
+    #expect(choices.contains("source.reviewing(self)"))
+    #expect(answerer.contains("reviewed: reviewedTarget"))
+    #expect(answerer.contains("currentRequest?(openId) == reviewed"))
+    #expect(answerer.contains("botTargetLevels[entry]"))
+  }
+
   @Test func registerProjectAndPromoteNameGrantLevelAndGuardFullAccess() throws {
     let choices = try read("YuyuCode/Requests/RequestChoices.swift")
     let targetStart = try #require(choices.range(of: "case .botTargetAccess(let e):")).lowerBound

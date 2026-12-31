@@ -218,7 +218,7 @@ struct BotProjectsPage: View {
       openChat(forSessionId: ask.sessionId)
       return
     }
-    answerer.botTargetAccess(
+    answerer.reviewing(.botTargetAccess(entry)).botTargetAccess(
       entry.id, decision: decision,
       projectMode: .selectedProjects,
       projectPaths: [projectPath],
@@ -384,7 +384,7 @@ private struct BotPlaceAsk: View {
       }
     }
     .padding(.vertical, 3)
-    .onChange(of: entry.id) { _, _ in chosen = entry.requestedLevel }
+    .onChange(of: entry) { _, _ in chosen = entry.requestedLevel }
     .yuyuProtectedSurface()
   }
 }

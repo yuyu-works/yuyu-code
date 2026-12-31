@@ -61,6 +61,24 @@ private func markdown(_ state: ThreadState, _ id: String) -> String? {
     #expect(thread.order == ["e:1", "m:1"])
   }
 
+  @Test func targetGrantReplacementInvalidatesTheReviewedCard() throws {
+    var thread = try state([])
+    var row: JSONObject = ["kind": "bot_target_access", "id": "target", "level": "write"]
+    var previous: BotTargetAccessEntry?
+    for revision in [nil, 1, 2] {
+      row["grantRevision"] = revision.map(JSONValue.int)
+      try thread.apply([.entryAdd(row)])
+      guard case .botTargetAccess(let entry) = thread.byId["target"] else {
+        Issue.record("Missing target grant")
+        return
+      }
+      #expect(thread.order == ["target"])
+      #expect(entry.grantRevision == revision)
+      #expect(previous != entry)
+      previous = entry
+    }
+  }
+
   @Test func addsInArrivalOrderAndUpsertsAnIdItHas() throws {
     let tool: JSONObject = [
       "kind": "tool", "id": "t:1", "title": "Read file", "toolKind": "read", "status": "pending", "content": [],

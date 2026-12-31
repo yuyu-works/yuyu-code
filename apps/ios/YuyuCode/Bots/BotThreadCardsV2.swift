@@ -441,7 +441,7 @@ struct BotTargetAccessCard: View {
           projectMode: decision == .decline ? nil : mode,
           projectPaths: decision == .decline ? nil : paths,
           level: decision == .decline ? nil : reviewedLevel,
-          registerProject: decision == .allowPermanent ? registerProject : nil
+          registerProject: decision == .allowPermanent ? registerProject : nil, reviewed: entry
         )
       } catch {
         failure = model.host.words(for: error)

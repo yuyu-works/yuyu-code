@@ -52,6 +52,37 @@ struct AnswerShownDeclarationTests {
     #expect(channel.last?.params["shown"] == .array([.string("files")]))
   }
 
+  @Test func targetGrantAnswersFollowTheReviewedEntry() async throws {
+    for register in [true, false] {
+      let channel = ShownRecordingChannel()
+      let client = HostClient(channel: channel)
+      func card(_ revision: JSONValue) throws -> BotTargetAccessEntry {
+        let raw: JSONValue = [
+          "id": "target", "requestedProjectPath": "/repo", "level": "write",
+          "requestedFolder": .bool(register), "registerProjectOnly": .bool(register),
+          "existingFolderGrantLevel": register ? .null : .string("write"), "grantRevision": revision,
+        ]
+        return try raw.decode(as: BotTargetAccessEntry.self)
+      }
+      let first = try card(.null)
+      let one = try card(.int(1))
+      let two = try card(.int(2))
+      #expect(one != two)
+      for invalid: JSONValue in [.int(-1), .int(0), .string("1"), .bool(true), .int(1 << 53)] {
+        let decoded = try card(invalid)
+        #expect(decoded.grantRevision == nil)
+      }
+      for (entry, revision) in [(first, nil as Int?), (one, 1), (two, 2)] {
+        try await client.answerBotTargetAccess(
+          "s", entryId: entry.id, decision: .allowPermanent, projectMode: .selectedProjects,
+          projectPaths: ["/repo"], level: .write, registerProject: register, reviewed: entry)
+        #expect(channel.last?.params["grantRevision"] == revision.map(JSONValue.int))
+      }
+      try await client.answerBotTargetAccess("s", entryId: one.id, decision: .decline, reviewed: one)
+      #expect(channel.last?.params["grantRevision"] == nil)
+    }
+  }
+
   @Test func answerBotTargetAccessDeclaresShownHandoff() async throws {
     let channel = ShownRecordingChannel()
     try await HostClient(channel: channel).answerBotTargetAccess(
