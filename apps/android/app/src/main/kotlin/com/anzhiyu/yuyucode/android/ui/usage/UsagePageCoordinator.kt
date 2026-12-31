@@ -96,6 +96,8 @@ internal interface UsageHostApi {
 
 internal class HostClientUsageApi(
     private val client: HostClient,
+    private val model: String? = null,
+    private val project: String? = null,
 ) : UsageHostApi {
     override suspend fun usageSummary(
         dayStarts: List<Double>,
@@ -109,6 +111,8 @@ internal class HostClientUsageApi(
         to = to,
         scope = scope,
         clock = clock,
+        model = model,
+        project = project,
     )
 
     override suspend fun usageTotal(from: Double, to: Double): UsageTotal =
@@ -123,10 +127,10 @@ internal data class UsageHostTarget(
     val api: UsageHostApi,
 )
 
-internal fun HostModel.toUsageHostTarget(): UsageHostTarget = UsageHostTarget(
+internal fun HostModel.toUsageHostTarget(model: String? = null, project: String? = null): UsageHostTarget = UsageHostTarget(
     id = id,
     isOnline = isOnline,
-    api = HostClientUsageApi(client),
+    api = HostClientUsageApi(client, model, project),
 )
 
 /** Logical query identity for a committed [UsagePageSnapshot]. */
