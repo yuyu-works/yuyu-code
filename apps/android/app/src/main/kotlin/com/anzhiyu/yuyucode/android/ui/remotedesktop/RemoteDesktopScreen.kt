@@ -815,6 +815,7 @@ fun RemoteDesktopScreen(
                 )
             }
             if (stripVisible && layout.shortcuts != null) {
+                val stripScope = rememberCoroutineScope()
                 RemoteDesktopShortcutStrip(
                     bounds = layout.shortcuts,
                     sideways = layout.sideways,
@@ -823,7 +824,7 @@ fun RemoteDesktopScreen(
                     onSend = ::sendShortcut,
                     onEdit = {
                         if (hostUi.hostSettingsLoaded) editingShortcuts = true
-                        else scope.launch {
+                        else stripScope.launch {
                             host.refreshHostSettings()
                             if (host.state.value.hostSettingsLoaded) editingShortcuts = true
                             else app.showToast(YuyuStrings.t("Couldn't load"))
@@ -836,6 +837,7 @@ fun RemoteDesktopScreen(
                     items = shortcuts.items(hostUi),
                     mac = isMacHost,
                     shortcuts = shortcuts,
+                    onSend = ::sendShortcut,
                     onClose = { editingShortcuts = false },
                 )
             }

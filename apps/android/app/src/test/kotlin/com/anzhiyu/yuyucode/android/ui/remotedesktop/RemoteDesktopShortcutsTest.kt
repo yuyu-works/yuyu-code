@@ -3,14 +3,19 @@
 package com.anzhiyu.yuyucode.android.ui.remotedesktop
 
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.ui.home.VerticalDragItemSlot
+import com.anzhiyu.yuyucode.android.ui.home.VerticalDragLayoutSnapshot
+import com.anzhiyu.yuyucode.android.ui.home.VerticalDragReorderState
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopHostToViewerControl
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopModifier
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopRouteKind
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopViewerToHostControl
 import com.anzhiyu.yuyucode.kit.model.RemoteShortcut
 import com.anzhiyu.yuyucode.kit.model.RemoteShortcutKey
+import com.anzhiyu.yuyucode.kit.model.StickyModifierState
 import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.TestScope
@@ -186,6 +191,66 @@ class RemoteDesktopShortcutsTest {
             assertEquals(listOf(combo, save), h.list().items(h.host.state.value))
         } finally {
             gate.complete(Unit)
+            h.tearDown()
+        }
+    }
+
+    @Test
+    fun dragCommitsOnReleaseAndKeepsKeysAddedDuringTheGesture() = runTest {
+        val h = createHarness(channel = FakeHostChannel().handle("settings.get") { _, _ -> hostSettings(null) })
+        try {
+            renderVideo(connect(h))
+            val list = h.list()
+            val ids = RemoteShortcut.defaults.map { it.id }
+            val slots = ids.mapIndexed { index, id -> VerticalDragItemSlot(id, index, index * 50, 50) }
+            val state = VerticalDragReorderState({ VerticalDragLayoutSnapshot(slots, 0, 500) }, {}, {}, {})
+            fun start() = state.startDrag("shortcuts", "copy", ids, list::reorder)
+            start()
+            state.onDragDelta(55f, 68f)
+            state.endDrag(cancelled = true)
+            assertEquals(RemoteShortcut.defaults, list.items(h.host.state.value))
+            start()
+            state.onDragDelta(55f, 68f)
+            list.add(save)
+            state.endDrag()
+            assertEquals(listOf("paste", "copy", "undo", "switchApp", "screenshot", "save"),
+                h.list().items(h.host.state.value).map { it.id })
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    @Test
+    fun trialIsIndependentOfTheKeyboardAndDoesNotSaveUntilAdded() = runTest {
+        val h = createHarness(channel = FakeHostChannel().handle("settings.get") { _, _ -> hostSettings(null) })
+        try {
+            val session = connect(h)
+            renderVideo(session)
+            val input = RemoteDesktopInput(h.controllerScope, { false }, h.controller::sendInput)
+            val sticky = StickyModifierState().onTap(RemoteDesktopModifier.CTRL, true)
+                .onTap(RemoteDesktopModifier.ALT, true)
+            val draft = ShortcutDraft().toggle(RemoteDesktopModifier.META).toggle(RemoteDesktopModifier.SHIFT)
+                .type("k")
+            val trial = checkNotNull(draft.item())
+            assertEquals("⇧⌘K", trial.label(true))
+            assertTrue(h.controller.sendShortcut(input, trial, mac = true, locked = false))
+            val sent = session.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.Input>().map { it.event }
+            assertEquals(trial.resolve(true).events(), sent)
+            typedInput("a", sticky.activeModifiers()).forEach(input::send)
+            val typed = session.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.Input>().last().event
+            assertEquals(RemoteDesktopInputEvent.Key("KeyA", modifiers = listOf(
+                RemoteDesktopModifier.CTRL, RemoteDesktopModifier.ALT,
+            )), typed)
+            assertTrue(saved.isEmpty())
+            val list = h.list()
+            list.add(trial)
+            list.add(checkNotNull(draft.copy(code = "F12", name = "Build").item()))
+            assertEquals("Build", h.list().items(h.host.state.value).last().label(false))
+            assertEquals("Digit2", draft.type("2").code)
+            assertTrue(draft.copy(name = "x".repeat(17)).item() == null)
+            repeat(24) { list.add(checkNotNull(draft.item())) }
+            assertEquals(24, h.list().items(h.host.state.value).size)
+        } finally {
             h.tearDown()
         }
     }

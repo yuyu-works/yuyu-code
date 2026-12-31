@@ -77,10 +77,10 @@ private val KeyFill = Color(0xFF34373F)
 private val KeyShape = RoundedCornerShape(9.dp)
 
 /** A key's name for a screen reader, and its [word] or [icon]. Fonts draw signs at very different sizes. */
-private class KeyFace(val name: String, val word: String = name, val icon: YuyuIcon? = null)
+internal class KeyFace(val name: String, val word: String = name, val icon: YuyuIcon? = null)
 
 /** The modifier keys as the computer's own keyboard shows them. */
-private fun modifierKeys(mac: Boolean): List<Pair<RemoteDesktopModifier, KeyFace>> = if (mac) {
+internal fun modifierKeys(mac: Boolean): List<Pair<RemoteDesktopModifier, KeyFace>> = if (mac) {
     listOf(
         RemoteDesktopModifier.META to KeyFace(YuyuStrings.t("Command"), icon = YuyuIcon.KeyCommand),
         RemoteDesktopModifier.ALT to KeyFace(YuyuStrings.t("Option"), icon = YuyuIcon.KeyOption),

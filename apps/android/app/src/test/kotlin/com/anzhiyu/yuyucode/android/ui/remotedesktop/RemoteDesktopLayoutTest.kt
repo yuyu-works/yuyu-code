@@ -62,6 +62,11 @@ class RemoteDesktopLayoutTest {
         for (base in everyInput().filter { minOf(it.width, it.height) >= 320f && maxOf(it.width, it.height) >= 568f }) {
             val input = base.copy(showShortcuts = true)
             val layout = remoteDesktopLayout(input)
+            if (base.tablet) {
+                val direct = remoteDesktopLayout(input.copy(showMouseKeys = false))
+                assertFalse(checkNotNull(direct.shortcuts).overlaps(direct.picture))
+                assertFalse(direct.toolbar.deflate(0.01f).overlaps(direct.picture))
+            }
             val strip = layout.shortcuts
             if (layout.sideways && layout.picture.left - input.insetLeft < 66f) {
                 assertTrue(strip == null) { "$input" }

@@ -6,7 +6,9 @@ import androidx.compose.runtime.setValue
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopModifier
 import com.anzhiyu.yuyucode.kit.model.RemoteShortcut
+import com.anzhiyu.yuyucode.kit.model.RemoteShortcutKey
 import kotlinx.serialization.json.Json
 
 internal class DesktopShortcutList(
@@ -30,6 +32,16 @@ internal class DesktopShortcutList(
     fun add(item: RemoteShortcut) = edit { it + item }
 
     fun remove(item: RemoteShortcut) = edit { items -> items.filterNot { it.id == item.id } }
+
+    /** Reorder the surviving entries without removing anything received during the drag. */
+    fun reorder(from: Int, to: Int, initial: List<String>, final: List<String>) {
+        if (from == to || initial.getOrNull(from) != final.getOrNull(to)) return
+        edit { current ->
+            val byId = current.associateBy { it.id }
+            val moved = final.mapNotNull(byId::get).iterator()
+            current.map { if (it.id in initial) moved.next() else it }
+        }
+    }
 
     fun edit(change: (List<RemoteShortcut>) -> List<RemoteShortcut>) {
         val state = host.state.value
@@ -83,4 +95,29 @@ internal fun RemoteShortcut.label(mac: Boolean): String = when (id) {
     "inputSource" -> YuyuStrings.t("Input source")
     "forceQuit" -> if (mac) YuyuStrings.t("Force quit") else YuyuStrings.t("Task Manager")
     else -> name ?: symbol(mac)
+}
+
+internal val shortcutModifiers = listOf(
+    RemoteDesktopModifier.CTRL, RemoteDesktopModifier.ALT, RemoteDesktopModifier.SHIFT, RemoteDesktopModifier.META,
+)
+
+internal data class ShortcutDraft(
+    val modifiers: List<RemoteDesktopModifier> = emptyList(),
+    val code: String? = null,
+    val name: String = "",
+) {
+    fun toggle(modifier: RemoteDesktopModifier) = copy(
+        modifiers = shortcutModifiers.filter { (it in modifiers) != (it == modifier) },
+    )
+
+    fun type(text: String): ShortcutDraft {
+        if (text.isEmpty()) return copy(code = null)
+        val key = keyOf(text.last()) ?: return this
+        return copy(code = key.code, modifiers = shortcutModifiers.filter { it in modifiers || it in key.modifiers })
+    }
+
+    fun item(): RemoteShortcut? {
+        if (code == null || !RemoteShortcut.validName(name)) return null
+        return RemoteShortcut.custom(RemoteShortcutKey(code, modifiers), name)
+    }
 }

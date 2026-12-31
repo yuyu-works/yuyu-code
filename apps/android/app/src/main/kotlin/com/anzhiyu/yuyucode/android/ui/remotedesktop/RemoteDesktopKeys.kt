@@ -27,7 +27,7 @@ private val SymbolCodes = listOf(
     "Semicolon", "Quote", "Comma", "Period", "Slash",
 )
 
-private fun keyOf(typed: Char): RemoteKey? = when (typed) {
+internal fun keyOf(typed: Char): RemoteKey? = when (typed) {
     // A capital may be the keyboard's own idea at the start of a sentence, so it adds no Shift.
     in 'a'..'z', in 'A'..'Z' -> RemoteKey("Key${typed.uppercaseChar()}")
     in '0'..'9' -> RemoteKey("Digit$typed")
