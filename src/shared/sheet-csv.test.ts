@@ -46,6 +46,22 @@ describe('a CSV file saved over', () => {
     expect(reordered('1.1\n1.10\n2.00\n', [3, 2, 1])).toBe('2.00\n1.10\n1.1\n')
   })
 
+  it('matches displaced CSV text once in its own column, including short rows', () => {
+    expect(reordered('id,user\n2,@alice\n1\n', [1, 3, 2])).toBe('id,user\n1,\n2,@alice\n')
+    expect(reordered('+a,-b\n@c,"\td"\n', [2, 1])).toBe('@c,"\td"\n+a,-b\n')
+    expect(reordered('x\n\n@alice\n', [3, 1, 2])).toBe('@alice\nx\n')
+    const csv = '@alice,x\nplain,y\n'
+    const alice = read(csv).sheets[0]!.cells.A1!
+    expect(saved(csv, { A1: 'plain', A2: alice, B2: alice })).toBe("plain,x\n@alice,'@alice\n")
+    expect(saved(csv, { A1: 'plain', A2: '@alice' })).toBe("plain,x\n'@alice,y\n")
+    expect(saved(csv, { A1: 'plain', A2: alice, A3: alice })).toBe("plain,x\n@alice,y\n'@alice,\n")
+  })
+
+  it('does not mistake literal formula text for a moved formula', () => {
+    const literal = { v: '=1+1', text: '=1+1' }
+    expect(saved('=1+1\n@alice\n', { A1: 'new', A2: literal })).toBe("new\n'=1+1\n")
+  })
+
   it('is the same byte for byte when nothing changed', () => {
     for (const csv of [
       '\uFEFFa,b\r\n1.10,2\r\n',
