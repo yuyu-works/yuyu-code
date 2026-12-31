@@ -176,6 +176,7 @@ import { encodeEnvelopeJson, envelopeMapToWire, toSigningDevice } from './team-s
 import { DepartureCleanup, isRestoring, matchesMembership, withoutProject } from './leave'
 import { inspectLocalFolderForRepo } from './repo-binding'
 import {
+  clearProjectDrafts,
   deleteTeamLocalDirectory,
   emptyTeamSecrets,
   emptyTeamState,
@@ -196,6 +197,7 @@ import {
   type StoredTeamSecrets,
   type StoredTeamState,
 } from './storage'
+import { teamFormDraft, type TeamFormRequest } from './form-drafts'
 import { prepareList, type ListAction } from './list-publication'
 import { PublishedWraps, resolveStatesForObjectHeader, unwrapObjectDek } from './published-wraps'
 import {
@@ -1037,6 +1039,13 @@ export class TeamManager {
       ok: true,
       data: { code, fingerprint: fp, verifyGroups, draftToken },
     }
+  }
+
+  formDraft(input: TeamFormRequest) {
+    const key = input.teamId ?? 'create'
+    const account = this.syncs.find(input.instanceId)
+    const run = () => teamFormDraft(this.options, account, this.details.get(key), input)
+    return this.exclusive(key, this.syncs.project(account, run))
   }
 
   cancelRecoveryDraft(draftToken: string): void {
@@ -2706,6 +2715,7 @@ export class TeamManager {
           continue
         }
         leftProject?.(teamId, projectId, dir)
+        await clearProjectDrafts(userDataPath, ctx.storageKey, ctx.accountId, teamId, projectId)
         delete secrets?.projectBackfills?.[projectId]
         const { activations, withdrawals } = pass.lists
         const kept = [secrets?.projectKeys ?? {}, activations, withdrawals]

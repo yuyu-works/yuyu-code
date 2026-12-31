@@ -32,6 +32,7 @@ import {
 } from '@renderer/stores/view'
 import { RecoveryCodeConfirmPanel } from './recovery-code-panel'
 import { OwnDeviceGate } from './own-device-card'
+import { useTeamDraft } from './use-team-draft'
 import { TeamConnectionNotice } from './team-connection'
 import { TeamPausedNotice, TeamWebNotice } from './team-notices'
 import { RolledBackNotice } from './team-restore'
@@ -76,8 +77,17 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
   const { t } = useTeamWorkspaceText(detail?.summary.company === false)
   const isWebShrinkOnly = useIsWebShrinkOnly() || isWeb
 
-  const [projName, setProjName] = useState('')
-  const [projDesc, setProjDesc] = useState('')
+  const draft = useTeamDraft(
+    projectId === null && !isWebShrinkOnly && detail?.summary.myDeviceStatus === 'approved'
+      ? {
+          form: 'project',
+          instanceId: detail.summary.instanceId,
+          myAccountId: detail.summary.myAccountId,
+          teamId,
+        }
+      : null,
+  )
+  const { name: projName, description: projDesc = '' } = draft.values
   const [editingInfo, setEditingInfo] = useState(false)
   const [enableRecovery, setEnableRecovery] = useState(true)
   const [prepared, setPrepared] = useState<PreparedRecoveryCode | null>(null)
@@ -171,8 +181,8 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
           aria-label={t('teamWorkspace.project.nameLabel')}
           placeholder={t('teamWorkspace.project.namePlaceholder')}
           value={projName}
-          disabled={busy === 'update-project'}
-          onChange={(e) => setProjName(e.target.value)}
+          disabled={busy === 'update-project' || busy === 'create-project'}
+          onChange={(e) => draft.change({ name: e.target.value })}
         />
       </TeamLine>
       <TeamLine title={t('teamWorkspace.project.descLabel')}>
@@ -181,8 +191,8 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
           aria-label={t('teamWorkspace.project.descLabel')}
           placeholder={t('teamWorkspace.project.descPlaceholder')}
           value={projDesc}
-          disabled={busy === 'update-project'}
-          onChange={(e) => setProjDesc(e.target.value)}
+          disabled={busy === 'update-project' || busy === 'create-project'}
+          onChange={(e) => draft.change({ description: e.target.value })}
         />
       </TeamLine>
     </>
@@ -283,6 +293,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
           setError(formatTeamError(t, res.ok ? 'service' : res))
           return
         }
+        draft.discard()
         await syncSingleTeam(detail.summary.instanceId, teamId)
         openTeamProject(teamId, res.data.projectId)
       } finally {
@@ -314,7 +325,10 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
                     : t('teamWorkspace.create.nextCode')}
             </span>
             <span className="yy-team-dock-actions">
-              <Button size="md" variant="secondary" onClick={leave}>
+              <Button size="md" variant="secondary" onClick={() => {
+                draft.discard()
+                leave()
+              }}>
                 {t('teamWorkspace.common.cancel')}
               </Button>
               <Button
@@ -748,8 +762,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
             variant="secondary"
             disabled={infoReadOnly || busy !== null}
             onClick={() => {
-              setProjName(project.name ?? '')
-              setProjDesc(project.description ?? '')
+              draft.change({ name: project.name ?? '', description: project.description ?? '' })
               setError(null)
               setEditingInfo(true)
             }}
