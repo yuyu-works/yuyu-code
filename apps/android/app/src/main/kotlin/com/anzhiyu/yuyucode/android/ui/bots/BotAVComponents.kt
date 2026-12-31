@@ -89,6 +89,7 @@ import com.anzhiyu.yuyucode.kit.model.MemoryLayer
 import com.anzhiyu.yuyucode.kit.model.MemoryLayerBackendStatus
 import com.anzhiyu.yuyucode.kit.model.MemoryOverview
 import com.anzhiyu.yuyucode.kit.model.MemoryScope
+import com.anzhiyu.yuyucode.kit.model.SessionAttention
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.isCutOff
 import com.anzhiyu.yuyucode.kit.model.isInterruptedWaiting
@@ -1388,7 +1389,8 @@ fun BotChatSwitcherSheet(
                         )
                         rows++
                     }
-                    if (isOnline && !currentChat.archived) {
+                    val shownSession = currentChat.sessionId?.takeIf { it.isNotBlank() }
+                    if (isOnline && (!currentChat.archived || shownSession != null)) {
                         if (rows > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
                         BotSwitcherActionRow(
                             icon = YuyuIcon.Edit,
@@ -1396,6 +1398,22 @@ fun BotChatSwitcherSheet(
                             onClick = {
                                 onDismiss()
                                 onRenameCurrent()
+                            },
+                        )
+                        rows++
+                    }
+                    if (isOnline && shownSession != null) {
+                        val unread = sessionsById[shownSession]?.let { it.attention == SessionAttention.UNREAD }
+                            ?: (currentChat.unread == true)
+                        if (rows > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+                        BotSwitcherActionRow(
+                            icon = if (unread) YuyuIcon.MailOpen else YuyuIcon.Mail,
+                            title = YuyuStrings.t(if (unread) "Mark as read" else "Mark as unread"),
+                            onClick = {
+                                onDismiss()
+                                host.state.value.bot(bot.id)?.chat(currentChat.id)?.readTarget(shownSession)?.let {
+                                    host.markSessionUnread(it, !unread)
+                                }
                             },
                         )
                         rows++

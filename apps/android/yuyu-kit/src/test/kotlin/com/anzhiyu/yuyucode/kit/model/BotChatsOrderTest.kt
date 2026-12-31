@@ -37,6 +37,15 @@ class BotChatsOrderTest {
     private fun HostCache.shownFor(chatId: String) = bot.shownChat(chatId)?.id
 
     @Test
+    fun `read actions never target the default session after a chat changes`() {
+        val bot = botAt(3_000.0, main, side.copy(archived = true), blank)
+        assertEquals(side.sessionId, bot.chat(side.id)?.readTarget(side.sessionId))
+        assertEquals(null, bot.chat(side.id)?.readTarget(main.sessionId))
+        assertEquals(null, bot.chat(blank.id)?.readTarget(null))
+        assertEquals(null, bot.chat("removed")?.readTarget(side.sessionId))
+    }
+
+    @Test
     fun `a new chat stays while a hundred states from before it come in`() {
         val cache = cacheWith(main, side)
         cache.applyBotAnswer(botAt(5_000.0, main, side, blank))
@@ -110,6 +119,10 @@ class BotChatsOrderTest {
             "archive" to Pair(botAt(3_000.0, main, side), botAt(6_000.0, main, archived.copy(updatedAt = 6_000.0))),
             "restore" to Pair(botAt(3_000.0, main, archived), botAt(6_000.0, main, side.copy(updatedAt = 6_000.0))),
             "rename" to Pair(botAt(3_000.0, main, side), botAt(6_000.0, main, renamed)),
+            "rename archived" to Pair(
+                botAt(3_000.0, main, archived),
+                botAt(6_000.0, main, renamed.copy(archived = true)),
+            ),
             "delete" to Pair(botAt(3_000.0, main, side), botAt(6_000.0, main)),
             "set default" to Pair(
                 botAt(3_000.0, main, side),
