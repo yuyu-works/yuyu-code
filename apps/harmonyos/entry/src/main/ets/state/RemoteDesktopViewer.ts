@@ -9,6 +9,8 @@ import type {
   RemoteDesktopMode, RemoteDesktopMouseButton, RemoteDesktopOpenParams, RemoteDesktopQuality, RemoteDesktopVideoPacket,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import { RemoteDesktopPasteQueue } from './RemoteDesktopPasteQueue';
+import { DesktopListening } from './DesktopListening';
+import type { DesktopAudioOutput } from './DesktopListening';
 import { desktopCursorShape } from './RemoteDesktopPointer';
 import type { DesktopCursorShape } from './RemoteDesktopPointer';
 import { toolbarMacro, toolbarText } from './RemoteDesktopToolbarInput';
@@ -91,6 +93,8 @@ export class DesktopViewState {
   codec = '';
   notice = '';
   privacy = new RemoteDesktopPrivacy();
+  canListen = false;
+  listening = false;
   cursorIncluded = false;
   /** The computer takes which click in a row one is, so that none has to wait for the next. */
   countsClicks = false;
@@ -150,6 +154,7 @@ interface DisplaySleep {
 }
 
 export interface DesktopOutput {
+  audio?: DesktopAudioOutput;
   writeClipboard(text: string): Promise<void>;
   clipboardNotice(notice: DesktopClipboardNotice): void;
   network?: ViewerNetwork;
@@ -304,6 +309,7 @@ export class RemoteDesktopViewer {
   private trace?: ViewerTrace;
   private client?: RemoteDesktopClient;
   private binary?: RemoteDesktopBinarySession;
+  private audio?: DesktopListening;
   private readonly clipboard = new RemoteDesktopClipboardShare();
   private sharesClipboard = false;
   private clipboardRevision = 0;
@@ -363,6 +369,8 @@ export class RemoteDesktopViewer {
   }
 
   private publish(): void {
+    this.state.canListen = this.audio !== undefined;
+    this.state.listening = this.audio?.listening ?? false;
     this.state.screenWidth = pointsWide(this.displays.get(this.state.screen));
     this.output.update({ ...this.state });
   }
@@ -547,6 +555,7 @@ export class RemoteDesktopViewer {
 
   private async ended(error?: Error, hasLine = false, attached = false): Promise<void> {
     if (this.closed || this.state.askingHost) return;
+    this.stopAudio();
     if (error instanceof RemoteDesktopDisabled) { this.close('enable'); return; }
     if (error instanceof DataLaneForbidden) {
       this.trace?.finish('forbidden', this.state.route);
@@ -716,6 +725,7 @@ export class RemoteDesktopViewer {
         // Older computers leave the list out, and one whose plugin changed names what the new one takes.
         this.state.countsClicks = Array.isArray(e.capabilities) &&
           e.capabilities.includes(REMOTE_DESKTOP_CLICKS_CAPABILITY);
+        this.syncAudio();
         // Packets that never render would leave a blank screen with no deadline.
         if (!this.ready) this.awaitPicture();
         if (!this.ready) this.trace?.mark('ready');
@@ -922,6 +932,7 @@ export class RemoteDesktopViewer {
     const change = this.change;
     this.change = undefined;
     change?.save();
+    this.syncAudio();
     const now = this.output.nowMs();
     if (this.frames === 0) this.measuredAt = now;
     this.updateFps(now);
@@ -1233,6 +1244,35 @@ export class RemoteDesktopViewer {
     }
   }
 
+  private syncAudio(): void {
+    const session = this.binary;
+    const output = this.output.audio;
+    const host = this.binding?.link.hostId;
+    if (!session?.canListen || !host || !output) { this.stopAudio(); return; }
+    if (this.audio || !this.streaming() || this.closed) return;
+    try {
+      if (!output.supported()) return;
+      this.audio = new DesktopListening(session, output, host, () => this.output.nowMs(), () => this.publish());
+      this.audio.restore();
+    } catch {
+      // A missing codec service cannot prevent presenting the desktop.
+      this.stopAudio();
+    }
+  }
+
+  private stopAudio(): void {
+    this.audio?.close();
+    this.audio = undefined;
+  }
+
+  toggleAudio(): void {
+    if (!this.closed && this.streaming()) this.audio?.toggle();
+  }
+
+  voiceActive(active: boolean): void {
+    this.audio?.voiceActive(active);
+  }
+
   togglePrivacy(): void {
     if (this.closed || !this.binary) return;
     const next = this.state.privacy.press();
@@ -1484,6 +1524,7 @@ export class RemoteDesktopViewer {
     this.cancelPaste();
     this.release();
     this.closed = true;
+    this.stopAudio();
     this.resetClipboard();
     this.sharesClipboard = false;
     this.state.askingHost = false;

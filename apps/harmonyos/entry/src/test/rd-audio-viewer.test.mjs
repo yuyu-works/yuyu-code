@@ -1,0 +1,466 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import { setImmediate } from 'node:timers/promises';
+import {
+  ClientDataLane, DATA_LANE_FEATURE, LANE_CREDIT_THRESHOLD, REMOTE_DESKTOP_REPLACES, RemoteDesktopControlDecoder,
+  StreamMux, encodeRemoteDesktopControlMessage, encodeRemoteDesktopVideoFrame,
+} from '@yuyu/kit';
+import { DesktopChoices, RemoteDesktopViewer } from '../main/ets/state/RemoteDesktopViewer.ts';
+
+const vectors = JSON.parse(readFileSync(
+  new URL('../../../../../src/shared/remote/rd-audio-vectors.json', import.meta.url), 'utf8'));
+const displays = [{ index: 0 }, { index: 1 }];
+const pair = ['rd/control', 'rd/video'];
+const move = { kind: 'mouseMove', x: 0.3, y: 0.5 };
+const reason = code => ({ code, message: 'Remote audio error' });
+
+// The in-memory phone can return its cancellation before the host write resolves.
+async function untilCancelled(write) {
+  await write.catch(error => assert.match(error.message, /Peer cancelled stream/));
+}
+
+// Supply an in-memory connection at dial time. Both sides run StreamMux, including
+// early data, credit, refusals, cancellation and the interval before an ack arrives.
+async function desktop(t, {
+  hostId = 'one', saved = new Map(), choices = new DesktopChoices(), retry = false,
+  capabilities = ['audio.listen'], supported = () => true, mode = 'control',
+  node, route = node ? 'rdRelay' : 'direct', early = false, output = true,
+} = {}) {
+  const f = { opens: [], controls: [], frames: [], players: [], notices: [], upstream: [], held: [], peak: 0 };
+  const decoder = new RemoteDesktopControlDecoder();
+  const phone = new StreamMux({
+    role: 'initiator',
+    transport: { async send(frame) { computer.receive(frame); } },
+  });
+  const computer = new StreamMux({
+    role: 'responder',
+    transport: {
+      async send(frame) {
+        if (f.hold && frame.value?.type === 'lane.ack') f.held.push(frame);
+        else phone.receive(frame);
+      },
+    },
+    onIncoming({ open, accept, reject }) {
+      f.opens.push(open);
+      if (open.target.channel === 'rd/control') {
+        f.id = open.meta.viewerId;
+        f.control = accept();
+        f.control.onData(chunk => {
+          f.controls.push(...decoder.push(chunk).messages);
+          f.control.consume(chunk.length);
+        });
+        if (early) void f.ready(capabilities);
+      } else if (open.target.channel === 'rd/video') f.video = accept();
+      else if (f.refuse) reject(reason(f.refuse));
+      else {
+        f.sound = accept();
+        f.sound.onData(bytes => f.upstream.push(bytes));
+        f.peak = Math.max(f.peak, computer.activeCount);
+      }
+    },
+  });
+  const audio = {
+    supported,
+    load: id => saved.get(id) ?? false,
+    save(id, on) { saved.set(id, on); },
+    notice(code) { f.notices.push(code); },
+    create(events) {
+      const player = {
+        events, packets: [], active: false, closed: false,
+        start() { this.active = true; },
+        pause() { this.active = false; },
+        close() { this.active = false; this.closed = true; },
+        packet(packet, time) { this.packets.push({ packet, time }); },
+      };
+      f.players.push(player);
+      return player;
+    },
+  };
+  f.viewer = new RemoteDesktopViewer({
+    audio: output ? audio : undefined,
+    update(state) { f.state = state; },
+    video(frame) { f.frames.push(frame.seq); },
+    resetDisplay(presented) { f.presented = presented; },
+    nowMs: () => 3456, depth: () => 0, cursor() {}, async writeClipboard() {}, clipboardNotice() {},
+  });
+  t.after(() => { f.viewer.close('paused'); phone.close(); computer.close(); });
+  f.channels = () => f.opens.map(open => open.target.channel);
+  f.playing = () => f.players.filter(player => player.active && !player.closed);
+  f.controlMessage = message => f.control.write(encodeRemoteDesktopControlMessage(message));
+  f.ready = caps => f.controlMessage({
+    type: 'session.ready', viewerId: f.id, mode, activeDisplayIndex: 0, displays, capabilities: caps ?? undefined,
+  });
+  f.draw = async (displayIndex = 0) => {
+    const seq = f.frames.length + 1;
+    await f.video.write(encodeRemoteDesktopVideoFrame({
+      seq, displayIndex, kind: 'jpeg', width: 320, height: 240, timestampUs: seq * 1000,
+      cursorIncluded: false, hardwareEncoded: false, payload: Uint8Array.of(seq),
+    }));
+    assert.equal(f.frames.at(-1), seq);
+    f.presented?.();
+    f.presented = undefined;
+    await setImmediate();
+    assert.equal(f.state.phase, 'live');
+  };
+  f.checkInput = async () => {
+    const before = f.controls.filter(m => m.type === 'input').length;
+    f.viewer.input(move);
+    await setImmediate();
+    const inputs = f.controls.filter(m => m.type === 'input');
+    assert.equal(inputs.length, before + 1);
+    assert.deepEqual(inputs.at(-1).event, move);
+  };
+  f.tap = async () => { f.viewer.toggleAudio(); await setImmediate(); };
+  f.releaseAcks = async () => {
+    f.hold = false;
+    for (const frame of f.held.splice(0)) phone.receive(frame);
+    await setImmediate();
+  };
+  f.check = listening => {
+    assert.equal(f.state.listening, listening);
+    assert.equal(f.playing().length, Number(listening));
+    assert.equal(phone.activeCount, listening ? 3 : 2);
+    assert.equal(computer.activeCount, phone.activeCount);
+    assert.ok(f.peak <= 3);
+    assert.deepEqual(f.upstream, []);
+    for (const open of f.opens.slice(2)) {
+      assert.deepEqual(open.target, { ...f.opens[0].target, channel: vectors.channel });
+      assert.deepEqual(open.meta, { ...vectors.meta, viewerId: f.id });
+    }
+  };
+  f.sendVector = async name => {
+    const vector = vectors.cases.find(c => c.name === name);
+    for (const chunk of vector.chunks) {
+      const write = f.sound.write(Buffer.from(chunk, 'hex'));
+      if (vector.error) await untilCancelled(write);
+      else await write;
+    }
+    await setImmediate();
+  };
+  const dial = t.mock.method(ClientDataLane, 'dial', async (options, request) => {
+    options.onStage(route);
+    phone.node = node;
+    // A retry on the same node can replace the ID proposed by the initial dial.
+    phone.nodeViewerId = node ? request.freshId() : undefined;
+    await request.attach(phone);
+    return phone;
+  });
+  await f.viewer.start({
+    link: {
+      hostId, route: 'direct', features: [DATA_LANE_FEATURE, REMOTE_DESKTOP_REPLACES],
+      async request(method) {
+        assert.equal(method, 'remoteDesktop.status');
+        return { supported: true, installed: true, enabled: true, permissionsReady: true };
+      },
+    },
+    options: { host: { id: hostId } }, allowed: () => true, dispose() {},
+  }, choices, retry);
+  dial.mock.restore();
+  if (!early) await f.ready(capabilities);
+  await f.draw();
+  assert.equal(f.state.route, route);
+  assert.equal(f.opens[1].meta.viewerId, f.id);
+  if (node) assert.equal(f.id, phone.nodeViewerId);
+  return f;
+}
+
+test('only a full viewer with both audio capabilities can listen', async t => {
+  const saved = new Map([['one', true]]);
+  for (const options of [{ capabilities: null }, { capabilities: [] }, { capabilities: ['audio.capture'] },
+    { supported: () => false }, { supported: () => { throw new Error('No codec service'); } },
+    { output: false }]) {
+    const f = await desktop(t, { ...options, saved });
+    assert.equal(f.state.canListen, false);
+    await f.tap();
+    f.check(false);
+    assert.deepEqual(f.channels(), pair);
+    assert.deepEqual(f.players, []);
+    assert.deepEqual(f.notices, []);
+    await f.checkInput();
+    f.viewer.close('paused');
+  }
+  assert.equal(saved.get('one'), true);
+});
+
+test('view-only taps add and cancel a receive-only stream even after an early ready', async t => {
+  const f = await desktop(t, { mode: 'view', early: true });
+  assert.equal(f.state.canListen, true);
+  assert.equal(f.state.control, false);
+  assert.deepEqual(f.channels(), pair);
+  f.check(false);
+  await f.tap();
+  f.check(true);
+  assert.deepEqual(f.channels(), [...pair, 'rd/audio']);
+  await f.sendVector('split');
+  const [player] = f.players;
+  assert.deepEqual(player.packets.map(({ packet, time }) => [packet.seq, time]), [[1, 3456]]);
+  await f.tap();
+  f.check(false);
+  assert.ok(player.closed && f.sound.closed);
+  await f.tap();
+  await f.ready([]);
+  await setImmediate();
+  f.check(false);
+  assert.equal(f.state.canListen, false);
+  assert.deepEqual(f.notices, []);
+});
+
+test('rapid taps during and just after an ack never leave two audio readers', async t => {
+  const f = await desktop(t);
+  for (const hold of [true, false]) {
+    f.hold = hold;
+    for (let n = 0; n < 5; n++) f.viewer.toggleAudio();
+    await setImmediate();
+    if (hold) assert.ok(f.held.length);
+    await f.releaseAcks();
+    f.check(true);
+    for (let n = 0; n < 3; n++) f.viewer.toggleAudio();
+    await setImmediate();
+    f.check(false);
+    assert.deepEqual(f.notices, []);
+  }
+});
+
+test('leaving before the audio ack cancels even a late success', async t => {
+  const f = await desktop(t);
+  f.hold = true;
+  await f.tap();
+  assert.equal(f.held.length, 1);
+  f.viewer.disconnected('background');
+  assert.equal(f.sound.closed, true);
+  await f.releaseAcks();
+  assert.equal(f.state.phase, 'stopped');
+  assert.equal(f.playing().length, 0);
+  assert.deepEqual(f.notices, []);
+});
+
+test('audio returns receive credit and stale player failures cannot stop a replacement', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = await desktop(t);
+  await f.tap();
+  const [first] = f.playing();
+  const credit = f.sound.sendCredit;
+  const packet = Buffer.from(vectors.cases.find(c => c.name === 'single').chunks[0], 'hex');
+  const count = Math.ceil(credit * LANE_CREDIT_THRESHOLD / packet.length);
+  await f.sound.write(Buffer.alloc(count * packet.length, packet));
+  assert.equal(first.packets.length, count);
+  assert.equal(f.sound.sendCredit, credit);
+  first.events.failed();
+  assert.equal(f.sound.closed, true);
+  await f.draw();
+  await f.checkInput();
+  t.mock.timers.tick(1000);
+  await setImmediate();
+  f.check(true);
+  first.events.failed();
+  await setImmediate();
+  f.check(true);
+  assert.deepEqual(f.notices, []);
+});
+
+for (const code of ['audio_denied', 'audio_unsupported', 'audio_failed']) {
+  for (const when of ['refused', 'cancelled']) {
+    test(`audio ${when} with ${code} keeps pictures and input working`, async t => {
+      t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+      const saved = new Map();
+      const f = await desktop(t, { saved });
+      if (when === 'refused') f.refuse = code;
+      const fail = async () => {
+        if (when === 'cancelled') await f.sound.cancel(reason(code));
+        await f.draw();
+        await f.checkInput();
+      };
+      await f.tap();
+      await fail();
+      if (code === 'audio_failed') {
+        assert.deepEqual(f.notices, []);
+        t.mock.timers.tick(999);
+        await setImmediate();
+        assert.equal(f.opens.length, 3);
+        t.mock.timers.tick(1);
+        await setImmediate();
+        assert.equal(f.opens.length, 4);
+        await fail();
+      }
+      t.mock.timers.tick(5000);
+      await setImmediate();
+      assert.equal(f.opens.length, code === 'audio_failed' ? 4 : 3);
+      assert.deepEqual(f.notices, [code]);
+      assert.equal(saved.get('one'), false);
+      f.check(false);
+      await f.draw();
+      await f.checkInput();
+    });
+  }
+}
+
+test('bad framing ends only audio and EOF after a successful retry exhausts it', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = await desktop(t);
+  await f.tap();
+  await f.sendVector('oversize');
+  assert.equal(f.sound.closed, true);
+  assert.deepEqual(f.notices, []);
+  await f.draw();
+  await f.checkInput();
+  t.mock.timers.tick(1000);
+  await setImmediate();
+  f.check(true);
+  await f.sendVector('joined');
+  assert.deepEqual(f.playing()[0].packets.map(row => row.packet.seq), [0, 1]);
+  await untilCancelled(f.sound.end());
+  await setImmediate();
+  t.mock.timers.tick(10000);
+  await setImmediate();
+  f.check(false);
+  assert.deepEqual(f.notices, ['audio_failed']);
+  assert.equal(f.opens.length, 4);
+  await f.draw();
+  await f.checkInput();
+});
+
+test('turning off or leaving while waiting for a retry cancels the timer', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const leave of [false, true]) {
+    const f = await desktop(t);
+    await f.tap();
+    await untilCancelled(f.sound.end());
+    await setImmediate();
+    t.mock.timers.tick(999);
+    if (leave) f.viewer.disconnected('background');
+    else await f.tap();
+    t.mock.timers.tick(10000);
+    await setImmediate();
+    assert.deepEqual(f.notices, []);
+    assert.equal(f.opens.length, 3);
+    assert.equal(f.playing().length, 0);
+    if (!leave) f.check(false);
+  }
+});
+
+test('a silent computer neither fails nor reopens audio', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const f = await desktop(t);
+  await f.tap();
+  t.mock.timers.tick(60000);
+  await setImmediate();
+  f.check(true);
+  assert.equal(f.opens.length, 3);
+  assert.deepEqual(f.notices, []);
+  await f.sendVector('discontinuity');
+  const [row] = f.playing()[0].packets;
+  assert.equal(row.packet.flags & 1, 1);
+  await f.draw();
+  await f.checkInput();
+});
+
+for (const on of [true, false]) {
+  test(`a display switch, cut, node switch and foreground return keep listening ${on ? 'on' : 'off'}`, async t => {
+    const choices = new DesktopChoices();
+    const saved = new Map();
+    const f = await desktop(t, { choices, saved });
+    if (on) await f.tap();
+    f.viewer.selectDisplay(1);
+    await setImmediate();
+    assert.ok(f.controls.some(m => m.type === 'session.selectDisplay' && m.displayIndex === 1));
+    await f.controlMessage({ type: 'displays.changed', activeDisplayIndex: 1, displays });
+    await f.draw(1);
+    f.check(on);
+    f.viewer.disconnected('cut');
+    assert.ok(f.players.every(p => p.closed));
+    if (on) assert.ok(f.sound.closed);
+    const retry = { choices, saved, retry: true };
+    const relay = await desktop(t, { ...retry, node: { id: 'first' }, early: true });
+    relay.check(on);
+    const node = { id: 'next' };
+    let switched = false;
+    assert.ok(relay.viewer.switchNode({ node, authorization: {} }, () => { switched = true; }, () => true));
+    relay.viewer.close('paused');
+    assert.ok(relay.players.every(p => p.closed));
+    if (on) assert.ok(relay.sound.closed);
+    const next = await desktop(t, { ...retry, node });
+    assert.ok(switched);
+    next.check(on);
+    next.viewer.disconnected('background');
+    assert.equal(next.state.issue, 'paused');
+    assert.ok(next.players.every(p => p.closed));
+    if (on) assert.ok(next.sound.closed);
+    const foreground = await desktop(t, { ...retry, route: 'p2p' });
+    foreground.check(on);
+    const sessions = [f, relay, next, foreground];
+    assert.equal(new Set(sessions.map(s => s.id)).size, sessions.length);
+    for (const session of sessions) {
+      assert.deepEqual(session.notices, []);
+      if (!on) assert.deepEqual(session.channels(), pair);
+    }
+  });
+}
+
+test('voice and exclusive audio must both finish before listening resumes', async t => {
+  const f = await desktop(t);
+  await f.tap();
+  const [player] = f.playing();
+  for (const voiceFirst of [true, false]) {
+    const voice = active => f.viewer.voiceActive(active);
+    const interrupt = active => player.events.interrupt(active);
+    const [first, second] = voiceFirst ? [voice, interrupt] : [interrupt, voice];
+    first(true);
+    assert.equal(player.active, false);
+    assert.equal(f.sound.closed, true);
+    second(true);
+    const count = f.opens.length;
+    first(false);
+    await setImmediate();
+    assert.equal(player.active, false);
+    assert.equal(f.opens.length, count);
+    second(false);
+    await setImmediate();
+    f.check(true);
+    assert.equal(f.playing()[0], player);
+    assert.equal(f.opens.length, count + 1);
+  }
+  assert.deepEqual(f.notices, []);
+});
+
+test('headphone loss while interrupted cancels listening even after a late resume', async t => {
+  const saved = new Map();
+  const f = await desktop(t, { saved });
+  await f.tap();
+  const [player] = f.playing();
+  player.events.interrupt(true);
+  player.events.unplug();
+  player.events.interrupt(false);
+  await setImmediate();
+  f.check(false);
+  assert.equal(saved.get('one'), false);
+  assert.ok(player.closed);
+  await f.tap();
+  player.events.unplug();
+  player.events.failed();
+  await setImmediate();
+  f.check(true);
+  f.playing()[0].events.unplug();
+  assert.equal(f.sound.closed, true);
+  f.check(false);
+  assert.deepEqual(f.notices, []);
+});
+
+test('the listening preference survives a fresh viewer only on the chosen computer', async t => {
+  const saved = new Map();
+  const first = await desktop(t, { saved });
+  await first.tap();
+  first.viewer.close('paused');
+  assert.ok(first.players.every(p => p.closed));
+  const other = await desktop(t, { saved, hostId: 'two' });
+  other.check(false);
+  assert.deepEqual(other.channels(), pair);
+  other.viewer.close('paused');
+  const same = await desktop(t, { saved });
+  same.check(true);
+  await same.tap();
+  same.viewer.close('paused');
+  const muted = await desktop(t, { saved });
+  muted.check(false);
+  assert.deepEqual(muted.channels(), pair);
+});
