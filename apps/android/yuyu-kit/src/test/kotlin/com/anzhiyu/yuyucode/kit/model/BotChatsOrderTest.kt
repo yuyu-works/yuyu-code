@@ -6,6 +6,16 @@ import org.junit.jupiter.api.Test
 /** A Bot's chats while older states of it come late over a slow connection (#1152). */
 class BotChatsOrderTest {
 
+    @Test
+    fun copiesOnlyTheCurrentChatsOwnAgentId() {
+        val summary = SessionSummary(side.sessionId!!, "codex", "/project", status = SessionStatus.READY, acpSessionId = "agent-session")
+        assertEquals("agent-session", side.copyableSessionId(summary))
+        assertEquals(side.sessionId, side.copyableSessionId(summary.copy(acpSessionId = " ")))
+        assertEquals(side.sessionId, side.copyableSessionId(null))
+        assertEquals(main.sessionId, main.copyableSessionId(summary))
+        assertEquals(null, blank.copyableSessionId(summary))
+    }
+
     private val main = chat("main", 1_000.0).copy(kind = BotChatKind.MAIN)
     private val side = chat("side", 2_000.0)
     private val blank = chat("blank", 5_000.0).copy(sessionId = null, title = "")
