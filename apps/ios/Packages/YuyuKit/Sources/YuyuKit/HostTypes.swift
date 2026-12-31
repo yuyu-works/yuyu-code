@@ -582,6 +582,8 @@ public struct Project: Codable, Hashable, Sendable, Identifiable {
   public var ignoreRepositories: [String]?
   /// Subset of `folders` whose directories do not currently exist on disk; nil when none.
   public var missingFolders: [String]?
+  /// Where its new sessions work, `local` or `worktree`; nil follows the computer's setting.
+  public var worktreeDefault: String?
 
   public var id: String { path }
 
@@ -611,7 +613,8 @@ public struct Project: Codable, Hashable, Sendable, Identifiable {
     sessionOrder: [String]? = nil,
     repositories: [ProjectRepository]? = nil,
     ignoreRepositories: [String]? = nil,
-    missingFolders: [String]? = nil
+    missingFolders: [String]? = nil,
+    worktreeDefault: String? = nil
   ) {
     self.path = path
     self.name = name
@@ -630,11 +633,12 @@ public struct Project: Codable, Hashable, Sendable, Identifiable {
     self.repositories = repositories
     self.ignoreRepositories = ignoreRepositories
     self.missingFolders = missingFolders
+    self.worktreeDefault = worktreeDefault
   }
 
   private enum CodingKeys: String, CodingKey {
     case path, name, customName, icon, folders, missing, lastOpenedAt, pinnedAt, pinScope, archivedAt, order
-    case sessionSort, sessionOrder, repositories, ignoreRepositories, missingFolders
+    case sessionSort, sessionOrder, repositories, ignoreRepositories, missingFolders, worktreeDefault
   }
 
   public init(from decoder: any Decoder) throws {
@@ -661,6 +665,7 @@ public struct Project: Codable, Hashable, Sendable, Identifiable {
     repositories = try? container.decodeIfPresent([ProjectRepository].self, forKey: .repositories)
     ignoreRepositories = try? container.decodeIfPresent([String].self, forKey: .ignoreRepositories)
     missingFolders = try? container.decodeIfPresent([String].self, forKey: .missingFolders)
+    worktreeDefault = try? container.decodeIfPresent(String.self, forKey: .worktreeDefault)
   }
 
   public func encode(to encoder: any Encoder) throws {
@@ -685,6 +690,7 @@ public struct Project: Codable, Hashable, Sendable, Identifiable {
     try container.encodeIfPresent(repositories, forKey: .repositories)
     try container.encodeIfPresent(ignoreRepositories, forKey: .ignoreRepositories)
     try container.encodeIfPresent(missingFolders, forKey: .missingFolders)
+    try container.encodeIfPresent(worktreeDefault, forKey: .worktreeDefault)
   }
 }
 

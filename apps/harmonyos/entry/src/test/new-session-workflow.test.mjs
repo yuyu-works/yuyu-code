@@ -393,7 +393,7 @@ test('session mode stays local by default and keeps its worktree choice separate
   controls(page).find(c => c.label === 'Local folder').press();
   controls(page).find(c => c.label === 'Done').press();
   assert.deepEqual(page.taskWorktreeChoice, { mode: 'local', base: '', branch: '' });
-  assert.deepEqual(page.worktreeChoice, { mode: 'local', base: '', branch: '' });
+  assert.equal(page.worktreeChoice, undefined);
 
   // Picking a worktree in session mode does not overwrite the task choice.
   page.modeTab = 'session';
@@ -421,7 +421,7 @@ test('switching project or computer clears taskWorktreeChoice back to unset', as
 
   await page.chooseProject('/p2');
   assert.equal(page.taskWorktreeChoice, undefined);
-  assert.deepEqual(page.worktreeChoice, { mode: 'local', base: '', branch: '' });
+  assert.equal(page.worktreeChoice, undefined);
 
   page.worktreeChoice = { mode: 'worktree', base: 'dev', branch: 'feat/s' };
   page.taskWorktreeChoice = { mode: 'local', base: '', branch: '' };
@@ -432,7 +432,7 @@ test('switching project or computer clears taskWorktreeChoice back to unset', as
   page.hosts = store.hosts;
   await page.chooseHost('h2', true);
   assert.equal(page.taskWorktreeChoice, undefined);
-  assert.deepEqual(page.worktreeChoice, { mode: 'local', base: '', branch: '' });
+  assert.equal(page.worktreeChoice, undefined);
 });
 
 test('a multi-repo folder without a root repo hides the workflow worktree picker while session mode still allows it', async () => {

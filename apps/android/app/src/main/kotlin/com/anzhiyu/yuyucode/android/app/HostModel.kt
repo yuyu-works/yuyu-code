@@ -437,6 +437,8 @@ data class HostUiState(
     val defaultAgentId: String? = null,
     /** Host `general.defaultAgentUnset` setting (`"last"` or `"ask"`, null on older hosts or before settings load). */
     val defaultAgentUnset: String? = null,
+    /** Host `git.newSessionWorkspace` setting (`"local"`, `"worktree"`, or `"remember"`; null before load). */
+    val newSessionWorkspace: String? = null,
     /** Host `disabledAgents` IDs from `settings.get` / `settings.changed`. */
     val disabledAgentIds: Set<String> = emptySet(),
     val agentOrder: List<String> = emptyList(),
@@ -5282,6 +5284,7 @@ class HostModel(
                 cloudEnabled = settings.cloudEnabled,
                 defaultAgentId = normalizedDefault,
                 defaultAgentUnset = normalizedDefaultUnset,
+                newSessionWorkspace = settings.git.newSessionWorkspace,
                 disabledAgentIds = normalizedDisabled,
                 agentOrder = settings.agentOrder,
                 hostSettingsLoaded = true,
