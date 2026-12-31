@@ -2073,25 +2073,26 @@ test('#2391: BotChatPage effectiveModeValue follows startMode, Bot pins, ceiling
   assert.equal(page.effectiveModeValue(), 'default');
 });
 
-function followFixture(startMode = 'default') {
+async function followFixture(startMode = 'default') {
   const lock = { ...gate(), lockCount: 1, snapshot: () => ({ locked: lock.isLocked }) };
   const bot = { id: 'bot', hostId: 'h1', name: 'Helper', agentId: 'claude-code', chatLevel: 'read', grants: [], createdAt: 10 };
   const entry = { agentId: bot.agentId, config: [wireModeOption()], startMode };
   const dialogs = [];
   const sent = [];
-  const store = {
-    ...queuedSettings(), online: true, connection: 1, textSizeIndex: 2,
+  const { store } = openApp(new Map(), { securityLock: lock });
+  const client = store.clients.get('h1');
+  store.setHostRichAgents('h1', [{ id: entry.agentId, name: 'Claude Code', registered: true }]);
+  store.connections.get('h1').connectionGeneration = 1;
+  Object.assign(store, queuedSettings(), {
+    online: true, connection: 1, textSizeIndex: 2,
     isHostConnected: () => store.online, hostById: () => ({ name: 'Home' }), botById: () => bot,
-    login: 1, listed: entry, hasCurrentBotDefaults: () => true,
-    listedAgentOptions: (host, agent) => host === 'h1' && agent === entry.agentId ? store.listed : undefined,
-    hostAccountGuard: (_, __, current) => {
-      const login = store.login;
-      return () => store.login === login && current();
-    },
     hostConnectionGeneration: () => store.connection, agentNameForHost: () => 'Claude Code',
-    agentOptionsByHost: { h1: [entry] }, refreshAgentOptions: async () => true,
     updateBot: async (...args) => sent.push(args),
-  };
+  });
+  const login = store.agentLogins.get('h1').get(entry.agentId);
+  client.call = async () => ({ agentStartOptions: [entry] });
+  store.botListGeneration.set(client, store.hostWelcomeGeneration('h1'));
+  await store.refreshAgentOptions('h1');
   let picker;
   const page = modePage('BotSettingsPage', lock, {
     store, SectionHeading() {}, AgentMenu() {}, ModelMenu() {}, EffortMenu() {},
@@ -2107,11 +2108,11 @@ function followFixture(startMode = 'default') {
     button.press();
     await setImmediate();
   };
-  return { page, lock, store, bot, entry, dialogs, sent, follow, tap, picker: () => picker };
+  return { page, lock, store, bot, entry, dialogs, sent, follow, tap, client, login, picker: () => picker };
 }
 
 test('Follow agent default clears only the pin and stays selected across agent changes', async () => {
-  const { page, bot, sent, lock, tap, picker, follow } = followFixture();
+  const { page, bot, sent, lock, tap, picker, follow } = await followFixture();
   await tap();
   assert.equal(sent.length, 1);
   assert.deepEqual(sent[0].slice(0, 3), ['h1', 'bot', { chatLevel: null }]);
@@ -2120,7 +2121,7 @@ test('Follow agent default clears only the pin and stays selected across agent c
   delete bot.chatLevel;
   assert.equal(follow(), undefined);
   assert.equal(picker().selected, '');
-  assert.ok(all(page, 'Button').some(c => c.accessibilitySelected?.[0]));
+  assert.ok(all(page, 'Row').some(c => c.accessibilitySelected?.[0]));
   bot.agentId = 'codex';
   assert.match(textOn(page), /Follow agent default/);
   assert.equal(follow(), undefined);
@@ -2129,7 +2130,7 @@ test('Follow agent default clears only the pin and stays selected across agent c
 });
 
 test('Follow agent default disables unavailable options without disabling fixed levels', async () => {
-  const { store, entry, sent, picker, follow, tap } = followFixture();
+  const { store, entry, sent, picker, follow } = await followFixture();
   store.online = false;
   assert.equal(follow(), undefined);
   store.online = true;
@@ -2144,13 +2145,17 @@ test('Follow agent default disables unavailable options without disabling fixed 
   entry.startMode = undefined;
   assert.equal(follow(), undefined);
   entry.config = [wireModeOption()];
-  store.refreshAgentOptions = async () => false;
-  await tap();
+  const press = follow().press;
+  store.clients.get('h1').call = async () => { throw new Error('offline'); };
+  assert.equal(await store.refreshAgentOptions('h1'), false);
+  assert.equal(follow(), undefined);
+  press();
+  await setImmediate();
   assert.deepEqual(sent, []);
 });
 
 test('Follow agent default confirms and verifies Full access but still sends a clear', async () => {
-  const { bot, entry, lock, dialogs, sent, tap } = followFixture('dangerously-skip-permissions');
+  const { bot, entry, lock, dialogs, sent, tap } = await followFixture('dangerously-skip-permissions');
   await tap();
   assert.equal(lock.prompts, 0);
   assert.equal(sent.length, 0);
@@ -2179,7 +2184,7 @@ test('Follow agent default confirms and verifies Full access but still sends a c
 });
 
 test('Follow agent default verifies an explicit Full access start even with incomplete cached choices', async () => {
-  const f = followFixture('bypassPermissions');
+  const f = await followFixture('bypassPermissions');
   f.entry.config[0].choices.pop();
   await f.tap();
   assert.equal(f.dialogs.length, 1);
@@ -2197,13 +2202,19 @@ test('Follow agent default verifies an explicit Full access start even with inco
 test('Follow agent default rejects merged events that disagree with the login list, including in the queue', async () => {
   for (const phase of ['refresh', 'queue']) {
     for (const missing of [true, false]) {
-      const f = followFixture();
-      const change = () => {
-        f.store.listed = missing ? undefined : { ...f.entry, startMode: 'dangerously-skip-permissions' };
+      const f = await followFixture();
+      const change = async () => {
+        const options = missing ? [] : [{ ...f.entry, startMode: 'dangerously-skip-permissions' }];
+        f.client.call = async () => ({ agentStartOptions: options });
+        const refreshing = f.store.refreshAgentOptions('h1');
+        f.store.receiveUpdate('h1', { agentOptionChanged: f.entry });
+        await refreshing;
       };
-      if (phase === 'refresh') f.store.refreshAgentOptions = async () => { change(); return true; };
-      else f.store.runQueuedBotAction = async (_, __, ___, ____, send) => { change(); await send(); };
-      await f.tap();
+      const press = f.follow().press;
+      if (phase === 'refresh') await change();
+      else f.store.runQueuedBotAction = async (_, __, ___, ____, send) => { await change(); await send(); };
+      press();
+      await setImmediate();
       assert.deepEqual(f.sent, [], phase);
       assert.equal(f.lock.prompts, 0);
     }
@@ -2211,13 +2222,16 @@ test('Follow agent default rejects merged events that disagree with the login li
 });
 
 test('Follow agent default cannot overtake a later selection of the current fixed level', async () => {
-  const f = followFixture();
-  let finish;
-  f.store.refreshAgentOptions = () => new Promise(resolve => { finish = resolve; });
-  await f.tap();
+  const f = await followFixture();
+  const press = f.follow().press;
+  const options = Promise.withResolvers();
+  f.client.call = () => options.promise;
+  const refreshing = f.store.refreshAgentOptions('h1');
+  press();
   f.picker().onSelect('read');
   await setImmediate();
-  finish(true);
+  options.resolve({ agentStartOptions: [f.entry] });
+  await refreshing;
   await setImmediate();
   assert.deepEqual(f.sent.map(args => args[2]), [{ chatLevel: 'read' }]);
   assert.ok(f.follow());
@@ -2226,14 +2240,25 @@ test('Follow agent default cannot overtake a later selection of the current fixe
 test('Follow agent default checks the same Bot, agent, default, lock and connection at every wait', async () => {
   for (const change of [
     f => { f.page.botId = 'other'; }, f => { f.bot.createdAt++; }, f => { f.bot.agentId = 'other'; },
-    f => { f.bot.chatLevel = 'write'; }, f => { f.store.connection++; }, f => { f.store.login++; }, f => { f.lock.lockCount++; },
-    f => { f.entry.startMode = 'auto'; }, f => { f.store.listed = undefined; }, f => { f.store.online = false; },
+    f => { f.bot.chatLevel = 'write'; }, f => { f.store.connection++; }, f => { f.lock.lockCount++; },
+    f => { f.store.setHostRichAgents('h1', [{ id: f.entry.agentId, name: 'Other' }]); },
+    f => {
+      f.store.setHostRichAgents('h1', []);
+      f.store.setHostRichAgents('h1', [f.login.agent]);
+      f.store.agentLogins.get('h1').get(f.entry.agentId).listedOptions = f.entry;
+    },
+    f => { f.entry.startMode = 'auto'; }, f => { f.login.listedOptions = undefined; }, f => { f.store.online = false; },
   ]) {
     for (const phase of ['refresh', 'confirm', 'verify']) {
-      const f = followFixture('dangerously-skip-permissions');
+      const f = await followFixture('dangerously-skip-permissions');
       f.lock.verified = true;
-      if (phase === 'refresh') f.store.refreshAgentOptions = async () => { change(f); return true; };
-      await f.tap();
+      if (phase === 'refresh') {
+        const press = f.follow().press;
+        const refreshing = f.store.refreshAgentOptions('h1');
+        change(f);
+        press();
+        await refreshing;
+      } else await f.tap();
       if (phase === 'confirm') change(f);
       if (phase === 'verify') f.lock.mayChooseFullAccess = async () => { change(f); return true; };
       if (phase === 'refresh') assert.equal(f.dialogs.length, 0);
@@ -3323,6 +3348,7 @@ function followSettings(startMode) {
       ...queuedSettings(), isHostConnected: () => true, botById: () => bot,
       hostById: () => ({ name: 'Mac' }), hostConnectionGeneration: () => 1, textSizeIndex: 2,
       agentNameForHost: () => 'Claude Code', agentOptionsByHost: { h1: [option] }, hasCurrentBotDefaults: () => true,
+      hostRichAgent: () => undefined,
       updateBot: async (_host, _id, changes, canSend) => {
         if (!canSend()) return;
         sent.push(changes);

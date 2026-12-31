@@ -621,6 +621,7 @@ export struct BotSettingsPage {
   private queueBotPatch(
     keySuffix: string,
     buildChanges: (bot: BotView) => BotChanges | undefined,
+    stillConfirmed?: () => boolean,
   ): Promise<boolean> {
     const store = this.store;
     const hostId = this.hostId;
@@ -658,7 +659,7 @@ export struct BotSettingsPage {
               !securityLock.isLocked && securityLock.lockCount === locks && store.isHostConnected(hostId) &&
               generation === store.hostConnectionGeneration(hostId) && this.hostName() === home &&
               live !== undefined && live.id === botId && live.name === name && live.chatLevel === level &&
-              (follow === undefined || this.chatDefault()?.key === follow.key) &&
+              (!stillConfirmed || stillConfirmed()) && (!follow || this.chatDefault()?.key === follow.key) &&
               JSON.stringify(effectiveBotGrants(live)) === before;
           };
           if (!current()) return;
@@ -1014,31 +1015,42 @@ export struct BotSettingsPage {
     const matches = (this.store.agentOptionsByHost[this.hostId] ?? [])
       .filter((row: AgentStartOptions): boolean => row.agentId === agentId);
     if (matches.length !== 1) return undefined;
-    return botChatDefault(agentId, matches[0].startMode, matches[0].config);
+    const target = botChatDefault(agentId, matches[0].startMode, matches[0].config);
+    // An agent event does not identify the login that supplied its options.
+    if (this.store.hostRichAgent(this.hostId, agentId)) {
+      const listed = this.store.listedAgentOptions(this.hostId, agentId);
+      if (!listed || botChatDefault(agentId, listed.startMode, listed.config)?.key !== target?.key) return undefined;
+    }
+    return target;
   }
 
   private confirmFullChatLevel(follow: boolean = false): void {
     const bot = this.bot();
     if (bot === undefined || !this.online() || this.closed || securityLock.isLocked) return;
     const level = bot.chatLevel;
+    const created = bot.createdAt;
+    const locks = securityLock.lockCount;
     const target = follow ? this.chatDefault() : undefined;
     if (follow ? level === undefined || target === undefined : level === 'full') return;
     const generation = this.store.hostConnectionGeneration(this.hostId);
-    const owned = this.store.botWriteGuard(this.hostId);
     const hostId = this.hostId;
+    const owner = this.store.botWriteGuard(hostId);
+    const agentId = this.currentAgentId();
+    const owned = follow && this.store.hostRichAgent(hostId, agentId) ?
+      this.store.hostAccountGuard(hostId, agentId, owner) : owner;
     const botId = this.botId;
     const name = bot.name;
     const home = this.hostName();
     const current = (): boolean => !this.closed && this.online() && this.hostId === hostId && this.botId === botId &&
       this.bot()?.id === botId && owned() && this.store.hostConnectionGeneration(hostId) === generation &&
       this.bot()?.name === name && this.hostName() === home && this.bot()?.chatLevel === level &&
+      this.bot()?.createdAt === created && securityLock.lockCount === locks &&
       (target === undefined || this.chatDefault()?.key === target.key);
     const save = (): void => {
-      const locks = securityLock.lockCount;
       void this.queueBotPatch(follow ? 'chatLevel:follow' : 'chatLevel:full', (): BotChanges | undefined => {
-        if (!current() || securityLock.lockCount !== locks) return undefined;
+        if (!current()) return undefined;
         return { chatLevel: follow ? null : 'full' };
-      });
+      }, current);
     };
     if (follow && (!target?.full || level === 'full')) {
       save();
@@ -2530,6 +2542,7 @@ export struct BotSettingsPage {
           }
           .width('100%')
           .constraintSize({ minHeight: 40 })
+          .accessibilitySelected(this.currentChatLevel() === '')
           .enabled(this.online() && this.currentChatLevel() !== '' && this.chatDefault() !== undefined)
           .opacity(this.currentChatLevel() !== '' && this.chatDefault() === undefined ? 0.45 : 1)
           .onClick((): void => this.confirmFullChatLevel(true));
