@@ -108,7 +108,7 @@ test('a second phone reads the edited list and only the target OS is ever writte
   await setImmediate();
   assert.deepEqual(first.items, expected);
   assert.deepEqual(a.writes, [{
-    params: { patch: { remoteDesktop: { shortcuts: { mac: expected } } } }, mode: 'noReplay',
+    params: { patch: { remoteDesktop: { shortcuts: { mac: expected } } } }, mode: 'guarded',
   }]);
   const b = phone(t, host);
   assert.deepEqual((await b.open()).items, expected);
@@ -118,7 +118,7 @@ test('a second phone reads the edited list and only the target OS is ever writte
   linux.settings.update([]);
   await setImmediate();
   assert.deepEqual(b.writes, [{
-    params: { patch: { remoteDesktop: { shortcuts: { windows: [] } } } }, mode: 'noReplay',
+    params: { patch: { remoteDesktop: { shortcuts: { windows: [] } } } }, mode: 'guarded',
   }]);
   assert.deepEqual(host.settings.remoteDesktop, { ...protections, shortcuts: { mac: expected, windows: [] } });
   assert.deepEqual(first.items, expected);
@@ -469,5 +469,36 @@ for (const reason of ['account', 'pairing', 'offline', 'reconnect']) {
     read.resolve();
     await setImmediate();
     assert.deepEqual(stage.shortcutItems, reason === 'offline' ? [] : list('paste'));
+  });
+}
+
+for (const denied of [true, false]) {
+  test('a failed write reports only the result of the recovery read, denied=' + denied, async t => {
+    const host = computer({ mac: list('copy') });
+    const device = phone(t, host);
+    const view = await device.open();
+    const read = gate(t);
+    device.read = read.promise;
+    device.denyRead = denied;
+    device.denyWrite = true;
+    host.settings.remoteDesktop.shortcuts.mac = list('search');
+    view.settings.update(list('save'));
+    await setImmediate();
+    assert.deepEqual(device.requests, ['settings.get', 'settings.update', 'settings.get']);
+    assert.deepEqual(view.errors, []);
+    assert.equal(view.settings.ready, false);
+    read.resolve();
+    await setImmediate();
+    assert.deepEqual(view.errors, [denied ? 'read' : 'write']);
+    assert.equal(view.settings.ready, !denied);
+    if (denied) {
+      view.settings.update(list('undo'));
+      device.denyRead = false;
+      view.settings.start();
+      await setImmediate();
+      assert.deepEqual(view.errors, ['read']);
+    }
+    assert.deepEqual(view.items, list('search'));
+    assert.equal(device.writes.length, 1);
   });
 }

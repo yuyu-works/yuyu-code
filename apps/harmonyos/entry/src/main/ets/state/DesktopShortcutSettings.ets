@@ -66,6 +66,7 @@ export class DesktopShortcutSettings {
   private revision = 0;
   private local?: boolean;
   private writing = false;
+  private writeFailed = false;
   onBusy: (saving: boolean) => void = () => {};
 
   constructor(store: AppStore, hostId: string, platform: string,
@@ -111,7 +112,8 @@ export class DesktopShortcutSettings {
         if (id === this.hostId && event.type === 'settings.changed' && this.current()) this.start();
       });
     }
-    this.onBusy(false);
+    // Keep the save indicator until we know whether the list can be restored.
+    if (!this.writeFailed) this.onBusy(false);
     void this.read(++this.revision);
   }
 
@@ -124,7 +126,10 @@ export class DesktopShortcutSettings {
       const reply = await this.store.requestHost(this.hostId, 'settings.get', null, undefined, current);
       if (current()) this.receive(readSettings(reply));
     } catch {
-      if (current()) this.failed('read');
+      if (current()) {
+        this.writeFailed = false;
+        this.failed('read');
+      }
     }
   }
 
@@ -142,6 +147,10 @@ export class DesktopShortcutSettings {
     if (this.local) {
       const saved = this.phoneLists().lists.find((list: PhoneList): boolean => list?.owner === this.owner);
       settings = readRemoteDesktopShortcuts(saved?.shortcuts);
+    }
+    if (this.writeFailed) {
+      this.writeFailed = false;
+      this.failed('write');
     }
     this.changed(shortcutsFor(settings, this.os), this.local);
   }
@@ -176,10 +185,10 @@ export class DesktopShortcutSettings {
         if (!await saveAppearancePref(this.key, JSON.stringify(saved))) throw new Error('Cannot save shortcuts');
       } else {
         const edit: ShortcutEdit = { patch: { remoteDesktop: { shortcuts: shortcuts } } };
-        await this.store.requestHost(this.hostId, 'settings.update', edit, undefined, () => this.connected(), 'noReplay');
+        await this.store.requestHost(this.hostId, 'settings.update', edit, undefined, () => this.connected());
       }
     } catch {
-      if (this.current()) this.failed('write');
+      this.writeFailed = true;
     }
   }
 
