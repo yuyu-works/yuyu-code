@@ -46,7 +46,6 @@ export function uniqueOverviewWaitingKeys(blocking: string[], handOffs: string[]
 
 export interface InboxSenderThread {
   id: string;
-  hostNow?: number;
   hostId: string;
   sender: AgentInboxSender;
   latest: AgentInboxItem;
@@ -113,7 +112,6 @@ export function inboxSenderThreads(
       }
     }
     threads.push({
-      hostNow: now - (phoneOffset?.(group.hostId) ?? 0),
       id, hostId: group.hostId, sender: group.sender, allItems, latest, earlier: allItems.slice(1), isMuted,
       supportsSenderActions: muted !== undefined,
       hasWaitingHandOff: !!waiting, waitingHandOff: waiting,
