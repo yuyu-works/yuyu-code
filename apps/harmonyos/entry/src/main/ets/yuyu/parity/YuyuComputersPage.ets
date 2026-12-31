@@ -55,6 +55,7 @@ interface Line {
   platform?: string;
   status?: string;
   share?: number;
+  quotaHost?: string;
   recording?: ComputerRecording;
   danger?: boolean;
   checked?: boolean;
@@ -138,6 +139,7 @@ export struct YuyuComputersPage {
   onHost: (id: string, action: ComputerAction) => void = () => {};
   onAdvanced: (id: string) => void = () => {};
   onStopRecording: (target: ComputerRecording) => void = () => {};
+  onQuota: (id: string) => void = () => {};
   onAgent: (id: string, agentId: string) => void = () => {};
   onRequestRemove: (id: string) => void = () => {};
   onReviewPairing: (key: string) => void = () => {};
@@ -668,7 +670,7 @@ export struct YuyuComputersPage {
             this.store.hostClockNow(row.id));
           const signedOut = agent.signIn === 'required' || agent.signIn === 'expired' || agent.credentialExpired;
           const status = agent.enabled === false ? w.off : signedOut ? section.agentNotSignedIn : figure?.text ?? w.missingLimit;
-          lines.push({ title: agent.name, status, share: figure?.share, icon: 'sparkles', key: row.id + '/' + row.generation + '/' + agent.id,
+          lines.push({ title: agent.name, status, share: figure?.share, quotaHost: figure ? row.id : undefined, icon: 'sparkles', key: row.id + '/' + row.generation + '/' + agent.id,
             note: signedOut ? undefined : agent.account?.plan ?? agent.cli?.version,
             tap: (): void => {
               const live = this.view().chosen;
@@ -938,13 +940,22 @@ export struct YuyuComputersPage {
           RecordingDuration({ store: this.store, hostId: item.recording.host, startedAt: item.recording.startedAt,
             ink: this.palette.ink2 });
         }
-        if (item.share !== undefined) {
-          Stack({ alignContent: Alignment.Start }) {
-            Row().height(5).width(40).backgroundColor(this.palette.subtle);
-            Row().height(5).width(40 * item.share).backgroundColor(this.palette.ink2);
-          }.borderRadius(3).clip(true).accessibilityLevel('no-hide-descendants');
-        }
-        if (item.status) {
+        if (item.quotaHost && item.status) {
+          Column({ space: 4 }) {
+            if (item.share !== undefined) {
+              Stack({ alignContent: Alignment.Start }) {
+                Row().height(5).width(40).backgroundColor(this.palette.subtle);
+                Row().height(5).width(40 * item.share).backgroundColor(this.palette.ink2);
+              }.borderRadius(3).clip(true).accessibilityLevel('no-hide-descendants');
+            }
+            Text(item.status).fontSize(this.fontPoints(TypeSize.facts)).fontColor(this.palette.ink2)
+              .padding({ left: 8, right: 8, top: 3, bottom: 3 }).backgroundColor(this.palette.subtle)
+              .borderRadius(HomeSize.selectedRadius);
+          }.constraintSize({ minHeight: BarSize.button, minWidth: BarSize.button })
+            .alignItems(HorizontalAlign.Start).justifyContent(FlexAlign.Center)
+            .accessibilityRole(AccessibilityRoleType.BUTTON).accessibilityText(item.title + ' ' + item.status)
+            .onClick(this.capture((): void => { if (item.quotaHost) this.onQuota(item.quotaHost); }));
+        } else if (item.status) {
           Text(item.status).fontSize(this.fontPoints(TypeSize.facts)).fontColor(this.palette.ink2)
             .padding({ left: 8, right: 8, top: 3, bottom: 3 }).backgroundColor(this.palette.subtle)
             .borderRadius(HomeSize.selectedRadius);
@@ -963,7 +974,7 @@ export struct YuyuComputersPage {
       }
     }
     .constraintSize({ minHeight: HomeSize.row }).width('100%').padding({ top: 12, bottom: 12 })
-    .accessibilityGroup(true).accessibilityText([item.title, item.status ?? '', item.note ?? ''].join(' '))
+    .accessibilityGroup(!item.quotaHost).accessibilityText([item.title, item.status ?? '', item.note ?? ''].join(' '))
     .accessibilityRole(item.tap ? AccessibilityRoleType.BUTTON : AccessibilityRoleType.TEXT)
     .enabled(!item.disabled).opacity(item.disabled ? HomeSize.dimmed : 1)
     .onClick(this.capture(item.tap));

@@ -7,6 +7,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -21,8 +22,11 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -30,6 +34,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
+import com.anzhiyu.yuyucode.android.app.CountForms
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.activeLocale
 import com.anzhiyu.yuyucode.android.theme.*
@@ -52,24 +57,14 @@ internal fun UsageColors.status(row: AccountRow, default: Color) = when {
 }
 
 @Composable
-internal fun UsageHeadline(title: String, subtitle: String?, modifier: Modifier = Modifier) {
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        val count = title.takeWhile { it.isDigit() }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (count.isNotEmpty()) UsageValue(count, 25)
-            Text(title.drop(count.length), fontSize = 22.sp, lineHeight = 28.sp, color = Palette.colors.ink,
-                fontWeight = FontWeight.SemiBold)
-        }
-        if (!subtitle.isNullOrBlank()) UsageCaption(subtitle)
-    }
-}
-
-@Composable
-internal fun QuotaHeading(title: PageTitle, now: Double, sort: QuotaSort, left: Boolean,
-                          choose: (QuotaSort) -> Unit, display: (PlanLimitDisplayMode) -> Unit) {
-    UsageRow(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
+internal fun QuotaHeading(
+    count: Int, sort: QuotaSort, left: Boolean,
+    choose: (QuotaSort) -> Unit, display: (PlanLimitDisplayMode) -> Unit,
+) {
+    UsageRow(Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        UsageHeadline(title.big.headline(now, left), title.small?.headline(now, left), Modifier.weight(1f))
+        Text(usageFigures(words(CountForms.english("%lld {account|accounts}", count), "$count 个账号")),
+            Modifier.weight(1f), fontSize = 13.5.sp, lineHeight = 20.sp, color = Palette.colors.ink3)
         QuotaOrder(sort, left, choose, display)
     }
 }
@@ -83,10 +78,10 @@ internal fun QuotaOrder(
     val labels = listOf(words("Highest risk", "风险最高"), words("First to reset", "最快恢复"),
         words("Earliest expiry", "最早到期"), words("Account name", "账号名称"), words("Custom order", "自定义顺序"))
     Box {
-        Row(Modifier.clickable { expanded = true }.padding(6.dp),
+        Row(Modifier.clickable { expanded = true }.heightIn(min = 20.dp).padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             if (showIcon) YuyuIconView(YuyuIcon.Sort, size = 15.dp, tint = Palette.colors.ink2)
-            Text(labels[sort.ordinal], Modifier.weight(1f, fill = false), fontSize = 14.sp, color = Palette.colors.ink2)
+            Text(labels[sort.ordinal], Modifier.weight(1f, fill = false), fontSize = 13.5.sp, lineHeight = 20.sp, color = Palette.colors.ink2)
             YuyuIconView(YuyuIcon.ChevronDown, size = 14.dp, tint = Palette.colors.ink2)
         }
         DropdownMenu(expanded, { expanded = false }, containerColor = usageColors.card,
@@ -110,17 +105,24 @@ internal fun QuotaOrder(
 @Composable
 internal fun QuotaRings(
     row: AccountRow, left: Boolean, diameter: Int, strokeWidth: Float = diameter * .09f, gap: Float = strokeWidth * .36f,
+    single: Boolean = false,
 ) {
     val colors = usageColors
     val stopped = row.account.attention in listOf("login", "stopped")
-    val visible = row.rings.show.takeUnless { stopped }.orEmpty()
+    val visible = remember(row, stopped, single) {
+        when {
+            stopped -> emptyList()
+            single -> listOfNotNull(row.previewRing)
+            else -> row.rings.show
+        }
+    }
     Canvas(Modifier.size(diameter.dp)) {
         val stroke = strokeWidth.dp.toPx()
         if (visible.isEmpty()) {
             val dash = if (row.account.state == "reading") null
-                else PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx()))
-            drawCircle(colors.gray, size.width / 2 - stroke / 2,
-                style = Stroke(stroke * .7f, pathEffect = dash))
+                else PathEffect.dashPathEffect(floatArrayOf(2.dp.toPx(), 4.6.dp.toPx()))
+            val width = if (dash != null) minOf(2.dp.toPx(), stroke) else stroke * .7f
+            drawCircle(colors.gray, size.width / 2 - width / 2, style = Stroke(width, pathEffect = dash))
         }
         for ((i, ring) in visible.withIndex()) {
             val analysis = ring.source?.analysis
@@ -146,7 +148,7 @@ internal fun AccountName(row: AccountRow, modifier: Modifier, size: Int = 15, ic
     Row(modifier, verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(if (note == null) 6.dp else 10.dp)) {
         AgentMark(row.card.harness, size = icon, mono = mono, color = row.card.color.takeUnless { mono },
-            modifier = Modifier.alpha(if (mono) .55f else 1f))
+            modifier = Modifier.alpha(if (mono) .45f else 1f))
         val label = row.name
         val number = label.takeLastWhile { it.isDigit() }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -253,25 +255,36 @@ internal fun Modifier.reorderAccount(
 
 @Composable
 internal fun QuotaTile(
-    app: AppModel, row: AccountRow, now: Double, left: Boolean, big: Boolean, narrow: Boolean,
+    app: AppModel, row: AccountRow, now: Double, left: Boolean, big: Boolean, tileWidth: Dp,
     modifier: Modifier, open: (AccountRow) -> Unit, reset: (PlanCardItem) -> Unit, navigate: (AppRoute) -> Unit,
 ) {
     val card = row.card
     val colors = usageColors
     val stopped = row.account.attention in listOf("login", "stopped")
-    val tierBelow = !big && narrow
+    val narrow = tileWidth < 197.dp
+    val tier = card.planTier
+    val tierBelow = if (big || tier == null) false else {
+        val measurer = rememberTextMeasurer()
+        val style = LocalTextStyle.current
+        val nameWidth = measurer.measure(row.name, style.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
+            softWrap = false).size.width
+        val tierWidth = measurer.measure(tier, style.copy(fontSize = 12.sp), softWrap = false).size.width
+        // Allow for the card insets, agent icon and two gaps.
+        nameWidth + tierWidth > with(LocalDensity.current) { (tileWidth - 26.dp - 18.dp - 12.dp).roundToPx() }
+    }
     val locale = YuyuStrings.activeLocale()
-    UsageSurface(modifier.clip(RoundedCornerShape(18.dp)).clickable(role = Role.Button) { open(row) },
-        18, PaddingValues(if (big) 18.dp else 13.dp, 14.dp)) {
+    UsageSurface(modifier.clip(RoundedCornerShape(20.dp)).clickable(role = Role.Button) { open(row) },
+        20, PaddingValues(if (big) 18.dp else 13.dp, 14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             AccountName(row, Modifier.weight(1f), if (big) 17 else 15)
-            if (!tierBelow) card.planTier?.let { UsageCaption(it, size = 12) }
+            if (!tierBelow) tier?.let { UsageCaption(it, size = 12) }
         }
+        if (tierBelow && stopped) tier?.let { UsageCaption(it, size = 12) }
         card.listAccountLabel?.let { UsageCaption(it, size = 12) }
         Spacer(Modifier.height(12.dp))
         val diameter = if (big) 104 else if (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 392) 54 else 62
         UsageRow(Modifier.fillMaxWidth().alpha(if (row.failed && !stopped && row.rings.show.isNotEmpty()) .45f else 1f),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (big) 22.dp else 9.dp)) {
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (big) 22.dp else if (narrow) 9.dp else 13.dp)) {
             QuotaRings(row, left, diameter)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (big) 8.dp else 2.dp)) {
                 if (!stopped) for (ring in row.rings.show) {
@@ -285,7 +298,11 @@ internal fun QuotaTile(
                                 UsageCaption(words("Used up", "已用完"), size = if (big) 15 else 12, color = colors.tone(tone))
                             } else {
                                 UsageValue("$percent%", if (big) 19 else 14,
-                                    color = if (tone == QuotaTone.WARN) colors.warn else Palette.colors.ink)
+                                    color = when (tone) {
+                                        QuotaTone.WARN -> colors.warn
+                                        QuotaTone.BAD -> colors.red
+                                        else -> Palette.colors.ink
+                                    })
                             }
                         }
                         if (big) ring.source?.resetText(now)?.let { UsageCaption(it, size = 12) }
@@ -296,7 +313,9 @@ internal fun QuotaTile(
                         .background(colors.track, RoundedCornerShape(6.dp)))
                 }
                 if (stopped || row.rings.show.isEmpty() && row.account.state != "reading") {
-                    UsageCaption(row.message, color = colors.status(row, Palette.colors.ink2))
+                    Text(row.message, fontSize = if (!big && tileWidth < 176.dp) 13.sp else 15.sp,
+                        lineHeight = 20.sp, fontWeight = FontWeight.SemiBold,
+                        color = colors.status(row, Palette.colors.ink2))
                 }
             }
         }
@@ -306,7 +325,7 @@ internal fun QuotaTile(
             row.message.isNotBlank() && (!big || row.account.line.kind != "reset" || row.failed))
             UsageCaption(row.message, color = colors.status(row, Palette.colors.ink2))
         if (!stopped) {
-            val note = listOfNotNull(card.planTier.takeIf { tierBelow }, row.date).joinToString(" · ")
+            val note = listOfNotNull(tier.takeIf { tierBelow }, row.date).joinToString(" · ")
             if (note.isNotBlank()) {
                 if (big) HorizontalDivider(Modifier.padding(vertical = 6.dp), color = Palette.colors.lineSubtle)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -318,8 +337,12 @@ internal fun QuotaTile(
                 }
             }
             for (balance in card.balances) {
-                UsageCaption(listOfNotNull(balance.localizedLabel(locale), balance.formattedAmount(locale),
-                    balance.expiryNote(now, locale)).joinToString(" · "), size = 12)
+                UsageCaption(buildAnnotatedString {
+                    append(balance.localizedLabel(locale))
+                    append(" · ")
+                    append(usageFigures(balance.formattedAmount(locale)))
+                    balance.expiryNote(now, locale)?.let { append(" · $it") }
+                }, size = 12)
             }
             card.resets?.let { credits ->
                 PlanButton(if (credits.count > 0) YuyuStrings.tf("Reset credits · %lld", credits.count)

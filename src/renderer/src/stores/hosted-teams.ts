@@ -1,8 +1,10 @@
 import type { AccountStatus } from '@shared/account'
 import { HOSTED_TEAMS, TEAM_INSTANCES } from '@shared/yuyu/features'
+import { toast } from '@renderer/components/ui/toast'
+import { teamText, teamWorkspaceText } from '@renderer/features/team/team-i18n'
 import { useAccountStore } from './account'
 import { initTeams, resetTeams } from './teams'
-import type { MainView } from './view'
+import { openSettings, type MainView } from './view'
 
 function grant(status: AccountStatus | null) {
   return HOSTED_TEAMS && status?.state === 'signed-in' ? status.canCreateTeam : undefined
@@ -14,7 +16,18 @@ export function useHostedTeams() {
 
 export function followHostedTeams() {
   let accountId: string | undefined
+  let notified: string | undefined
   const follow = ({ status }: ReturnType<typeof useAccountStore.getState>) => {
+    // An account with no previous grant has no team page on which to put the notice.
+    const update =
+      status?.state === 'signed-in' && status.teamUpdateRequired ? status.account.id : undefined
+    if (update && update !== notified) {
+      toast(teamWorkspaceText('teamWorkspace.errors.client_upgrade_required'), {
+        label: teamText('teamInstances.common.checkForUpdates'),
+        onClick: () => openSettings('about'),
+      })
+    }
+    notified = update
     const id =
       grant(status) !== undefined && status?.state === 'signed-in' ? status.account.id : undefined
     if (accountId === id) return

@@ -361,6 +361,7 @@ export interface HostAdminDeps {
   sharing: AdminSharing | null
   /** Null where Kettu is not updated from Settings, as under the daemon. */
   updates: AdminUpdates | null
+  isSavingUpdate?(requestId: string): boolean
   /** 查询当前宿主上受重启/更新影响的活跃会话、内置终端与服务 cgroup 后台进程。 */
   runningWork?: () => Promise<RunningWork>
   /** Read-only computer use status of this host; null where unavailable, as under the daemon. */
@@ -1240,6 +1241,8 @@ export class HostAdmin {
           )
           throw invalid(`Action "${action}" is not allowed for this update request`)
         }
+        // Confirming 'now' consumes the request. Keep it cancellable while the desktop saves.
+        if (action === 'now' && this.deps.isSavingUpdate?.(requestId)) return status
         if (!updates.confirm) throw new AdminError('unavailable', t('hostAdmin.noUpdates'))
         return updates.confirm(requestId, action, this.remoteUpdateInitiator(deviceId))
       }

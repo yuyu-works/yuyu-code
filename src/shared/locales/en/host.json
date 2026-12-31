@@ -1185,6 +1185,8 @@
     "previewNotHtml": "{{path}} is not an HTML file"
   },
   "worktree": {
+    "branchOccupied": "Another worktree is using this branch",
+    "stashKept": "The stash for {{branch}} is still in {{repo}}. Run git stash list there to find it.",
     "branchDeleteFailed": "Could not delete {{branch}}: {{reason}}",
     "unknownPlaceholder": "Unknown placeholder in branch template: {{placeholder}}",
     "unusableBranch": "Unusable branch name {{name}}: {{reason}}",
@@ -1207,6 +1209,7 @@
     "namesTaken": "Every name from {{first}} to {{last}} is taken",
     "hiddenCommits": "Unpushed commits in {{path}}",
     "hiddenChanges": "Uncommitted changes in {{path}}",
+    "draftNeedsDesktop": "To discard these changes, update this app or use a computer running the latest version.",
     "desktopReview": {
       "changes": "Uncommitted changes in {{changes}} may be lost. To delete this worktree, use a computer running the latest version of Kettu.",
       "commits": "Unpushed commits in {{commits}} may be lost. To delete this worktree, use a computer running the latest version of Kettu.",

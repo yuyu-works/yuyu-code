@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type CSSProperties, type PointerEvent } from 'react'
+import { memo, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { UsageScope } from '@shared/usage'
 import { monthDay } from '@renderer/lib/format'
@@ -78,8 +78,13 @@ export function Activity({
     () => busiestWeekday(days, year, page.firstDay, metric, scope),
     [days, year, page.firstDay, metric, scope],
   )
-  const weekdayName = (day: number, style: 'long' | 'short') =>
-    new Intl.DateTimeFormat(i18n.language, { weekday: style }).format(addDays(A_SUNDAY, day))
+  const weekdays = useMemo(() => {
+    const names = (weekday: 'long' | 'short') => {
+      const format = new Intl.DateTimeFormat(i18n.language, { weekday })
+      return Array.from({ length: 7 }, (_, day) => format.format(addDays(A_SUNDAY, day)))
+    }
+    return { long: names('long'), short: names('short') }
+  }, [i18n.language])
   const none = t('activity.stats.none')
   const stats = [
     {
@@ -107,7 +112,7 @@ export function Activity({
     },
     {
       label: t('activity.stats.weekday'),
-      value: weekday ? weekdayName(weekday.weekday, 'long') : none,
+      value: weekday ? weekdays.long[weekday.weekday] : none,
       tail: weekday && wholePercent(weekday.share),
     },
   ]
@@ -138,7 +143,7 @@ export function Activity({
           today={page.today}
           firstDay={page.firstDay}
           selectedRange={selectedRange}
-          weekday={(day) => weekdayName(day, 'short')}
+          weekday={(day) => weekdays.short[day]!}
           label={t('activity.label')}
           tip={(i) => (values[i]! > 0 ? text.short(values[i]!) : t('figures.none'))}
           spoken={(i) => text.sentence(dayText(starts[i]!), values[i]!)}
@@ -310,7 +315,8 @@ function Heatmap({
 }) {
   const { i18n } = useTranslation('usage')
   const grid = useRef<HTMLDivElement>(null)
-  const [chosen, setChosen] = useState<number | null>(null)
+  const [picked, setChosen] = useState<number | null>(null)
+  const chosen = picked !== null && picked < days.length ? picked : null
   const [at, setAt] = useState<DOMRect | null>(null)
   const levels = useMemo(() => heatLevels(values), [values])
   const busiest = useMemo(
@@ -386,15 +392,7 @@ function Heatmap({
           choose(next)
         }}
       >
-        {levels.map((level, i) => (
-          <i
-            key={i}
-            data-i={i}
-            data-v={level}
-            data-today={days[i] === today || undefined}
-            data-on={chosen === i || undefined}
-          />
-        ))}
+        <HeatCells levels={levels} today={days.indexOf(today)} chosen={chosen} />
         {Array.from({ length: future }, (_, i) => (
           <i key={`f${i}`} data-later />
         ))}
@@ -409,7 +407,7 @@ function Heatmap({
           </svg>
         )}
       </div>
-      <ChartTip at={at}>
+      <ChartTip at={chosen === null ? null : at}>
         {chosen !== null && <TipRow label={dayText(days[chosen]!)} value={tip(chosen)} />}
       </ChartTip>
       <span role="status" className="sr-only">
@@ -418,3 +416,31 @@ function Heatmap({
     </div>
   )
 }
+
+/** A range change redraws the outline, but rarely changes any of the 53 weeks' shades. */
+const HeatCells = memo(
+  function HeatCells({
+    levels,
+    today,
+    chosen,
+  }: {
+    levels: readonly number[]
+    today: number
+    chosen: number | null
+  }) {
+    return levels.map((level, i) => (
+      <i
+        key={i}
+        data-i={i}
+        data-v={level}
+        data-today={i === today || undefined}
+        data-on={i === chosen || undefined}
+      />
+    ))
+  },
+  (a, b) =>
+    a.today === b.today &&
+    a.chosen === b.chosen &&
+    a.levels.length === b.levels.length &&
+    a.levels.every((level, i) => level === b.levels[i]),
+)

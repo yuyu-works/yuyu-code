@@ -514,8 +514,7 @@ extension NotificationsModel {
     else { return }
     switch destination {
     case .agent(let hostId, let agentId):
-      app.popToRoot()
-      app.open(.manage(hostId, .agent(agentId)))
+      app.openExternalUsage(hostId: hostId, scopeToSender: true, agent: agentId)
     case .usage(let hostId):
       app.openExternalUsage(hostId: hostId, scopeToSender: true)
     case nil: break
@@ -527,6 +526,9 @@ extension NotificationsModel {
     if notice.kind == .subscriptionExpiry { return await openSubscription(notice) }
     let app = await attachedApp()
     guard let host = host(signedAs: notice.host) else { return }
+    if let taskId = notice.taskId {
+      return app.openExternalTask(hostId: host.id, taskId: taskId, regular: app.usesSplitSelection)
+    }
     switch notice.kind {
     case .deviceRequest:
       // Its sheet shows by itself while it still waits.

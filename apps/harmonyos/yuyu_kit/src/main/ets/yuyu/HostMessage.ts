@@ -79,17 +79,16 @@ function messageOf(key: unknown, params: unknown, depth: number): HostMessage | 
  * The message in the language given. Undefined for one this version does not know, or that lacks
  * something to fill it in with: the computer's own words are shown then.
  */
-export function hostMessageText(message: HostMessage | undefined, shown: string): string | undefined {
-  // A pause names its plan window by id and a reset has the time as a number. This app shows neither.
-  if (message === undefined || message.key === 'planLimitNotice.resetTime' ||
-    (message.key.startsWith('routines.paused') && 'limit' in message.params)) {
-    return undefined;
-  }
+export function hostMessageText(
+  message: HostMessage | undefined, shown: string, limits?: PlanNoticeFormat,
+): string | undefined {
+  if (message === undefined || (!limits && (message.key === 'planLimitNotice.resetTime' ||
+    (message.key.startsWith('routines.paused') && 'limit' in message.params)))) return undefined;
   const words = wordsOf(message, isChinese(shown));
   if (words === undefined) return undefined;
   let complete = true;
   const text = words.replace(/\{\{(\w+)\}\}/g, (_slot: string, name: string): string => {
-    const value = valueOf(message, name, shown);
+    const value = valueOf(message, name, shown, limits);
     if (value === undefined) complete = false;
     return value ?? '';
   });
@@ -116,9 +115,23 @@ function wordsOf(message: HostMessage, chinese: boolean): string | undefined {
     find(`${message.key}_other`);
 }
 
-function valueOf(message: HostMessage, name: string, shown: string): string | undefined {
+/** A pause names a plan window by id and a reset carries epoch milliseconds. Never show the raw values. */
+export interface PlanNoticeFormat {
+  window: (id: string, label: string, language: string) => string | undefined;
+  time: (at: number, language: string) => string;
+}
+
+function valueOf(message: HostMessage, name: string, shown: string, limits?: PlanNoticeFormat): string | undefined {
   const value = message.params[name];
-  if (typeof value === 'object') return hostMessageText(value, shown);
+  if (typeof value === 'object') return hostMessageText(value, shown, limits);
+  const paused = message.key.startsWith('routines.paused');
+  if (paused && name === 'limit') {
+    const label = message.params.label;
+    return typeof value === 'string' ? limits?.window(value, typeof label === 'string' ? label : '', shown) : undefined;
+  }
+  if ((paused || message.key === 'planLimitNotice.resetTime') && name === 'time') {
+    return typeof value === 'number' && Number.isFinite(new Date(value).getTime()) ? limits?.time(value, shown) : undefined;
+  }
   // The status of a busy session is an id too, and so is the mode an option switches to.
   if (message.key === 'session.busy' && name === 'status') {
     return hostMessageText({ key: `session.status.${value}`, params: {} }, shown);

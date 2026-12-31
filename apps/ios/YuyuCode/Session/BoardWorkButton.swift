@@ -12,6 +12,18 @@ extension SessionBoardWork {
       ? String(localized: "1 sub-agent", table: "Yuyu")
       : String(localized: "\(agents) sub-agents", table: "Yuyu")
   }
+  func statusLabel(onBoard: Bool = false) -> String {
+    switch status {
+    case .live: String(localized: "running")
+    case .updating: String(localized: "Updating…")
+    case .connecting: onBoard ? String(localized: "Connecting…") : String(localized: "Connecting")
+    case .lost:
+      onBoard
+        ? String(localized: "Reconnect to update the board.", table: "Yuyu")
+        : String(localized: "Connection lost", table: "Yuyu")
+    }
+  }
+
   var lastLabel: String {
     unnamed
       ? String(localized: "Previously running", table: "Yuyu")
@@ -40,14 +52,11 @@ struct BoardWorkButton: View {
   private var taskText: String { SessionBoardWork.taskText(tasks) }
   private var agentText: String { SessionBoardWork.agentText(agents) }
   private var last: String { work.lastLabel }
-  private var state: String {
-    work.refreshing ? String(localized: "Updating…") : String(localized: "Connection lost", table: "Yuyu")
-  }
   private var label: String {
     let parts =
       work.live
       ? [String(localized: "running"), tasks > 0 ? taskText : "", agents > 0 ? agentText : ""]
-      : [state, last]
+      : [work.statusLabel(), last]
     return ([String(localized: "Board")] + parts).filter { !$0.isEmpty }.joined(separator: ", ")
   }
 
@@ -70,8 +79,8 @@ struct BoardWorkButton: View {
   private func face(short: Bool, iconsOnly: Bool) -> some View {
     HStack(spacing: short ? 7 : 11) {
       if !work.live {
-        Image(systemName: work.refreshing ? "arrow.clockwise" : "wifi.slash").foregroundStyle(Palette.ink3)
-        if !short { Text(verbatim: state) }
+        Image(systemName: work.status == .lost ? "wifi.slash" : "arrow.clockwise").foregroundStyle(Palette.ink3)
+        if !short { Text(verbatim: work.statusLabel()) }
         Text(verbatim: last)
       } else {
         if !iconsOnly || work.unnamed {
