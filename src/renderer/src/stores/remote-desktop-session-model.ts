@@ -1,6 +1,7 @@
 // Session types, decoder cleanup and snapshot constructors for the global Remote Desktop viewer session pool.
 
 import type { HostConnection } from '@shared/remote/hosts'
+import { REMOTE_DESKTOP_PICTURELESS_NOTICES } from '@shared/remote-desktop-notices'
 import type {
   RemoteDesktopAgentOperator,
   RemoteDesktopBinaryViewerHandle,
@@ -291,6 +292,31 @@ export function createEmptyRemoteDesktopSnapshot(
     lastFrameDataUrl: null,
     lastConnection: null,
   }
+}
+
+// The cover stays up after unlock until a fresh picture actually reaches the canvas.
+export function awaitingUnlockPicture(entry: ManagedSession): boolean {
+  return entry.snapshot.locked === 'dark' && entry.unlocking === true
+}
+
+export function waitingForPicture(entry: ManagedSession): boolean {
+  const { phase, attached, hasFirstFrame, locked } = entry.snapshot
+  return (
+    phase === 'live' &&
+    attached &&
+    !entry.documentHidden &&
+    !hasFirstFrame &&
+    (locked !== 'dark' || entry.unlocking === true)
+  )
+}
+
+export function displayUnavailable(entry: ManagedSession): boolean {
+  const code = entry.snapshot.notice?.code
+  return !!code && REMOTE_DESKTOP_PICTURELESS_NOTICES.has(code) && !entry.sleep.waking
+}
+
+export function pictureSuspended(entry: ManagedSession): boolean {
+  return entry.snapshot.notice?.code === 'permission_lost' || displayUnavailable(entry)
 }
 
 /** Video can reach the canvas or its decoder before the corresponding control notice. */
