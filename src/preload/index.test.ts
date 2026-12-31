@@ -11,12 +11,16 @@ vi.mock(import('@shared/yuyu/features'), async (original) => ({
 
 const exposed = vi.hoisted(() => new Map<string, object>())
 const invoke = vi.hoisted(() => vi.fn<(channel: string) => Promise<null>>(async () => null))
+const ipc = vi.hoisted(() => ({
+  on: vi.fn<(channel: string, listener: (event: unknown, id: number) => void) => void>(),
+  send: vi.fn(),
+}))
 
 vi.mock('electron', () => ({
   contextBridge: {
     exposeInMainWorld: (name: string, api: object) => void exposed.set(name, api),
   },
-  ipcRenderer: { on: () => {}, send: () => {}, invoke },
+  ipcRenderer: { ...ipc, invoke },
   webUtils: {},
 }))
 
@@ -39,7 +43,26 @@ afterEach(() => {
   else Reflect.deleteProperty(process, 'getSystemVersion')
   flags.hosted = true
   exposed.clear()
+  ipc.on.mockClear()
+  ipc.send.mockClear()
   vi.resetModules()
+})
+
+it('reports a failed reply before another draft runs out the quit deadline', async () => {
+  const { app } = (await preload()) as YuyuApi
+  const draft = Promise.withResolvers<void>()
+  app.onBeforeQuitFlush!(() => draft.promise)
+  app.onBeforeQuitFlush!(async () => false)
+  const flush = ipc.on.mock.calls.find(([channel]) => channel === 'app:flush-before-quit')![1]
+  ipc.send.mockClear()
+  flush({}, 42)
+  expect(ipc.send).toHaveBeenCalledWith('app:flush-before-quit-started', 42)
+  await vi.waitFor(() => {
+    expect(ipc.send).toHaveBeenCalledWith('app:flush-before-quit-done', 42, false)
+  })
+  draft.resolve()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(ipc.send).toHaveBeenCalledTimes(2)
 })
 
 it('never falls back to install if the download-only channel is unavailable', async () => {

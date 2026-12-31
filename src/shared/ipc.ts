@@ -1586,6 +1586,8 @@ export interface IpcSendContract
   'app:confirm-quit-unhandled': [id: number]
   /** The page received `app:confirm-quit` and is showing the confirmation dialog. */
   'app:confirm-quit-shown': [id: number]
+  /** A responsive page started work that may still be waiting for the host at the deadline. */
+  'app:flush-before-quit-started': [id: number]
   /** The page finished flushing pending work requested by `app:flush-before-quit`. */
   'app:flush-before-quit-done': [id: number, succeeded: boolean]
   /** Whether the page holds pending work that must flush before main stops background hosts. */

@@ -95,6 +95,7 @@ export interface QuitDeps {
 }
 
 type Phase = 'idle' | 'asking' | 'stopping' | 'done'
+type FlushStatus = 'pending' | 'saved' | 'failed'
 export type QuitReason = Exclude<QuitRequest['reason'], 'close'> | 'move'
 
 /**
@@ -131,6 +132,24 @@ interface QueuedQuitRequest {
   options: QuitRequestOptions | undefined
 }
 
+// IPC copies the arrays. Saving a file or reordering the same editors needs no new
+// confirmation, but a second editor with the same display name still counts.
+function hasAdditions<T>(before: T[] = [], after: T[] = [], key: (item: T) => string): boolean {
+  if (!after.length || before === after) return false
+  if (after.length > before.length) return true
+  const counts = new Map<string, number>()
+  for (const id of before.map(key)) counts.set(id, (counts.get(id) ?? 0) + 1)
+  for (const id of after.map(key)) {
+    const count = counts.get(id)
+    if (!count) return true
+    counts.set(id, count - 1)
+  }
+  return false
+}
+
+const fileKey = ({ projectPath, path }: UnsavedFile) => JSON.stringify([projectPath, path])
+const guardKey = (name: string) => name
+
 /**
  * Every way out of the app, including a restart to update: ask when agents or terminal
  * commands are running or files have unsaved edits, then stop the hosts cleanly and flush state
@@ -161,8 +180,12 @@ export class QuitFlow {
   private readonly unsavedGuards = new Map<number, string[]>()
   /** Pages that currently hold pending work to flush before main stops background hosts. */
   private readonly pendingFlush = new Map<number, () => void>()
+  /** A second quit may abandon the same failed batch, never a new one on the same page. */
+  private readonly warnedFlush = new WeakSet<() => void>()
+  private flushWarning: AbortController | null = null
+  private repeatedQuit = false
   /** Active `app:flush-before-quit` waiters keyed by `<flushId>:<webContentsId>`. */
-  private readonly flushResolvers = new Map<string, (succeeded: boolean) => void>()
+  private readonly flushResolvers = new Map<string, (status: FlushStatus) => void>()
   /** A window the user agreed to close with its unsaved edits. */
   private closing: BrowserWindow | null = null
   /** The user chose to keep the work running: the windows close and the app stays. */
@@ -305,8 +328,14 @@ export class QuitFlow {
           return true
         }
       }
+      if (reason === 'quit' && !pending && !this.committed && (this.pendingFlush.size || this.flushResolvers.size)) {
+        this.repeatedQuit = true
+        return true
+      }
       return false
     }
+    this.flushWarning?.abort()
+    this.repeatedQuit = false
     void this.run(reason, confirmed, resumeAfterUpdate, options).catch(async (error: unknown) => {
       log.error('Quit failed; quitting anyway', error)
       if (!this.committed) {
@@ -402,10 +431,14 @@ export class QuitFlow {
     }
   }
 
+  flushStarted(id: number, webContents: WebContents): void {
+    this.flushResolvers.get(`${id}:${webContents.id}`)?.('pending')
+  }
+
   /** The page finished flushing pending work requested by `app:flush-before-quit`. */
   flushedBeforeQuit(id: number, webContents: WebContents, succeeded = true): void {
     const done = this.flushResolvers.get(`${id}:${webContents.id}`)
-    if (done) done(succeeded)
+    if (done) done(succeeded ? 'saved' : 'failed')
   }
 
   /**
@@ -443,9 +476,14 @@ export class QuitFlow {
         preparingClose = false
       })
     }
-    if (process.platform === 'darwin') {
-      window.on('close', (event) => {
-        if (this.phase === 'done' || this.closing === window) return
+    window.on('close', (event) => {
+      if (this.phase === 'done' || this.closing === window) return
+      if (this.systemShuttingDown) {
+        event.preventDefault()
+        this.request('quit')
+        return
+      }
+      if (process.platform === 'darwin') {
         // The last window hides with its page as it was, for the Dock icon or the menu to bring
         // back; one with unsaved edits asks and closes as before.
         if (hidesOnClose(window) && !this.hasUnsavedForWindow(contentsId)) {
@@ -454,11 +492,8 @@ export class QuitFlow {
           return
         }
         prepareClose(event)
-      })
-      return
-    }
-    window.on('close', (event) => {
-      if (this.phase === 'done' || this.closing === window) return
+        return
+      }
       if (appWindows().some((other) => other !== window)) {
         prepareClose(event)
         return
@@ -469,8 +504,7 @@ export class QuitFlow {
         return
       }
       event.preventDefault()
-      // A window that stays would hold up the system's shutdown.
-      if (behavior === 'minimize' && !this.systemShuttingDown) {
+      if (behavior === 'minimize') {
         // While a question is open or the app is quitting, the window stays as it is.
         if (this.phase === 'idle') window.minimize()
         return
@@ -534,6 +568,7 @@ export class QuitFlow {
   /** The system is going down: no question would get an answer in time. */
   systemShutdown(): void {
     this.systemShuttingDown = true
+    this.flushWarning?.abort()
     this.settlePendingForShutdown()
   }
 
@@ -621,14 +656,19 @@ export class QuitFlow {
       // after confirmation, leaving other windows free to close independently.
       const files = this.unsaved.get(contentsId)
       const guards = this.unsavedGuards.get(contentsId)
-      const result = await this.flushPendingWindows([contentsId])
+      const pending = this.pendingFlush.get(contentsId)!
+      const status = (await this.flushPendingWindows([contentsId])).get(contentsId)
       // A slow queue or new edits need the page to stay alive. App quit has its own deadline.
-      answer =
-        result === 'saved' &&
-        this.phase === 'idle' &&
-        !this.pendingFlush.has(contentsId) &&
-        files === this.unsaved.get(contentsId) &&
-        guards === this.unsavedGuards.get(contentsId)
+      const edited =
+        hasAdditions(files, this.unsaved.get(contentsId), fileKey) ||
+        hasAdditions(guards, this.unsavedGuards.get(contentsId), guardKey)
+      const current = this.pendingFlush.get(contentsId)
+      const complete = status === 'saved' && !current
+      answer = this.phase === 'idle' && !edited &&
+        (complete || (current === pending && this.warnedFlush.has(pending)))
+      if (!answer && this.phase === 'idle' && !this.systemShuttingDown && !queued) {
+        this.warnBeforeClose(contentsId, edited ? 'changed' : status === 'failed' ? 'failed' : 'pending')
+      }
     }
     if (answer && !window.isDestroyed()) {
       this.closing = window
@@ -808,7 +848,6 @@ export class QuitFlow {
       }
     }
     this.queuedAfterAsk = null
-    const effectiveReason: QuitReason = this.systemShuttingDown ? 'quit' : reason
     this.phase = 'stopping'
     // An offline reply is restored in the page. Keep it visible while quitting is reversible.
     // A hung page still gets the usual bounded wait. Updates flush after installer confirmation.
@@ -816,18 +855,32 @@ export class QuitFlow {
     if (flushEarly) {
       const files = new Map(this.unsaved)
       const guards = new Map(this.unsavedGuards)
-      const result = await this.flushPendingWindows()
+      const pending = new Map(this.pendingFlush)
+      const results = await this.flushPendingWindows()
       // The windows are still visible. The earlier confirmation did not cover new edits.
-      const edited =
-        (result === 'saved' && this.pendingFlush.size > 0) ||
-        [...this.unsaved].some(([id, list]) => list.length > 0 && files.get(id) !== list) ||
-        [...this.unsavedGuards].some(([id, list]) => list.length > 0 && guards.get(id) !== list)
-      if ((result === 'failed' || edited) && !this.systemShuttingDown) {
+      const edited = [...this.unsaved].find(([id, list]) =>
+        hasAdditions(files.get(id), list, fileKey),
+      )?.[0] ?? [...this.unsavedGuards].find(([id, list]) =>
+        hasAdditions(guards.get(id), list, guardKey),
+      )?.[0]
+      const added = [...this.pendingFlush].find(([id, batch]) => pending.get(id) !== batch)?.[0]
+      const unfinished = [...results].find(([id, status]) =>
+        !this.repeatedQuit &&
+        !this.warnedFlush.has(pending.get(id)!) &&
+        (status === 'failed' || this.pendingFlush.has(id)) &&
+        this.windowFor(id),
+      )?.[0]
+      const blocked = edited ?? added ?? unfinished
+      if (blocked !== undefined && !this.systemShuttingDown) {
         this.relaunch = null
         this.phase = 'idle'
+        for (const batch of this.pendingFlush.values()) this.warnedFlush.add(batch)
+        const status = results.get(blocked)
+        this.warnBeforeClose(blocked, status === 'failed' || status === 'pending' ? status : 'changed')
         return
       }
     }
+    const effectiveReason: QuitReason = this.systemShuttingDown ? 'quit' : reason
     // Before the hosts stop, so a failed move leaves the app as it was. The move fires before-quit,
     // which is held while this runs, and opens the copy once this process has exited.
     if (effectiveReason === 'move' && !(await this.deps.moveApp())) {
@@ -973,13 +1026,34 @@ export class QuitFlow {
     }
   }
 
+  private warnBeforeClose(id: number, reason: 'changed' | 'failed' | 'pending'): void {
+    const window = this.windowFor(id)
+    if (!window) return
+    const batch = this.pendingFlush.get(id)
+    if (batch) this.warnedFlush.add(batch)
+    if (window.isMinimized()) window.restore()
+    window.show()
+    window.focus()
+    // Even a hidden or unresponsive page must explain why it stayed open.
+    this.flushWarning?.abort()
+    const warning = new AbortController()
+    this.flushWarning = warning
+    void dialog.showMessageBox(window, {
+      type: 'warning',
+      message: t(`quit.flush.${reason}`),
+      detail: t('quit.flush.review'),
+      signal: warning.signal,
+    }).catch((error: unknown) => log.error('Could not show the pending work warning', error))
+  }
+
   /**
    * Flush one closing page or all pending pages before stopping hosts on quit.
    * The caller decides whether to close a page still pending after the deadline.
    */
   private async flushPendingWindows(
     ids = [...this.pendingFlush.keys()],
-  ): Promise<'saved' | 'failed' | 'incomplete'> {
+  ): Promise<Map<number, FlushStatus>> {
+    const results = new Map<number, FlushStatus>()
     const targets: { window: BrowserWindow; contents: WebContents }[] = []
     for (const contentsId of ids) {
       const window = this.windowFor(contentsId)
@@ -995,11 +1069,9 @@ export class QuitFlow {
       }
       targets.push({ window, contents })
     }
-    if (targets.length === 0) return 'incomplete'
+    if (targets.length === 0) return results
 
     const flushId = this.nextId++
-    let saved = 0
-    let failed = false
     let timedOut = false
     const cleanups: (() => void)[] = []
     let timer: ReturnType<typeof setTimeout> | null = null
@@ -1034,10 +1106,9 @@ export class QuitFlow {
           cleanup()
           resolve()
         }
-        this.flushResolvers.set(key, (succeeded) => {
-          if (succeeded) saved++
-          else failed = true
-          settle()
+        this.flushResolvers.set(key, (status) => {
+          results.set(contents.id, status)
+          if (status !== 'pending') settle()
         })
         cleanups.push(settle)
         leavePage = onPageGone(contents, settle)
@@ -1066,8 +1137,7 @@ export class QuitFlow {
       if (timer !== null) clearTimeout(timer)
       for (const settle of cleanups) settle()
     }
-    if (failed) return 'failed'
-    return saved === ids.length ? 'saved' : 'incomplete'
+    return results
   }
 
   private ask(
@@ -1316,20 +1386,23 @@ export function describeWork(
 }
 
 type QuitConfirmIpcOn = (
-  channel: 'app:confirm-quit-unhandled' | 'app:confirm-quit-shown' | 'app:flush-before-quit-done',
+  channel: 'app:confirm-quit-unhandled' | 'app:confirm-quit-shown' | 'app:flush-before-quit-started' | 'app:flush-before-quit-done',
   handler: (event: IpcMainEvent, ...args: unknown[]) => void,
 ) => void
 
 /** Registers main-process listeners for renderer quit-confirmation and pre-shutdown flush signals. */
 export function registerQuitConfirmationIpc(
   on: QuitConfirmIpcOn,
-  quit: Pick<QuitFlow, 'unhandled' | 'acknowledged' | 'flushedBeforeQuit'>,
+  quit: Pick<QuitFlow, 'unhandled' | 'acknowledged' | 'flushStarted' | 'flushedBeforeQuit'>,
 ): void {
   on('app:confirm-quit-unhandled', (event, id) => {
     if (Number.isSafeInteger(id)) quit.unhandled(id as number, event.sender)
   })
   on('app:confirm-quit-shown', (event, id) => {
     if (Number.isSafeInteger(id)) quit.acknowledged(id as number, event.sender)
+  })
+  on('app:flush-before-quit-started', (event, id) => {
+    if (Number.isSafeInteger(id)) quit.flushStarted(id as number, event.sender)
   })
   on('app:flush-before-quit-done', (event, id, succeeded) => {
     if (Number.isSafeInteger(id) && typeof succeeded === 'boolean')

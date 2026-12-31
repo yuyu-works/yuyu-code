@@ -85,12 +85,16 @@ ipcRenderer.on('app:confirm-quit', (_, request: QuitRequest) => {
 
 const beforeQuitFlushListeners = new Set<() => Promise<boolean | void> | void>()
 ipcRenderer.on('app:flush-before-quit', (_, id: number) => {
-  void Promise.allSettled(
-    [...beforeQuitFlushListeners].map((listener) => Promise.resolve().then(() => listener())),
-  ).then((results) => {
-    const ok = results.every((result) => result.status === 'fulfilled' && result.value !== false)
-    send('app:flush-before-quit-done', id, ok)
-  })
+  send('app:flush-before-quit-started', id)
+  // A slow write must not hide a known failure until main's deadline expires.
+  void Promise.all(
+    [...beforeQuitFlushListeners].map(async (listener) => {
+      if ((await listener()) === false) throw new Error('Pending work was not saved')
+    }),
+  ).then(
+    () => send('app:flush-before-quit-done', id, true),
+    () => send('app:flush-before-quit-done', id, false),
+  )
 })
 
 // A command can arrive before the page subscribes, for example from a notification that

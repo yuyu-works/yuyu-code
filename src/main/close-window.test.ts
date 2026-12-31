@@ -182,6 +182,17 @@ describe.each(['win32', 'linux'] as const)('closing the last window on %s (#8675
       expect(shutdown.shutDown).toHaveBeenCalledTimes(1)
     }))
 
+  it('does not ask a background window to confirm edits during logout', () =>
+    onPlatform(platform, async () => {
+      const { quit, window, shutDown } = start(settingsWith(HIDE))
+      quit.setUnsavedGuards(window.webContents as never, ['Notes'])
+      quit.systemShutdown()
+      window.close()
+      await settled()
+      expect(state.sendEvent).not.toHaveBeenCalled()
+      expect(shutDown).toHaveBeenCalledOnce()
+    }))
+
   it.each([true, false])('keeps running work within reach, with a tray icon: %s', (trayIcon) =>
     onPlatform(platform, async () => {
       const busy: BusySession = {
