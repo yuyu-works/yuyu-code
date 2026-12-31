@@ -18,6 +18,13 @@ public:
     // Leave headroom for initial loss before the first SRTP rollover.
     MediaRtp(uint32_t ssrc, uint16_t sequence) : ssrc_(ssrc), sequence_(sequence & 0x7fff) {}
 
+    static std::vector<uint8_t> EncodeSide(std::vector<uint8_t> bytes)
+    {
+        if (bytes.size() >= Mtu) return {};
+        bytes.insert(bytes.begin(), Side);
+        return bytes;
+    }
+
     static bool Valid(const uint8_t* packet, size_t size)
     {
         return packet && size > Header && size <= Header + Mtu && packet[0] == 0x80 && packet[1] == PayloadType;

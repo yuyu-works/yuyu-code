@@ -109,6 +109,12 @@ std::optional<Shard> DecodeShard(const uint8_t* p, size_t length)
                  count, start, size, p + kHeader};
 }
 
+std::optional<uint32_t> DecodePing(const uint8_t* bytes, size_t length)
+{
+    if (!bytes || length != 5 || bytes[0] != 3) return std::nullopt;
+    return Read32(bytes + 1);
+}
+
 bool ValidVideo(const uint8_t* p, size_t length)
 {
     return length >= kVideoHeader && length <= kMaxFrame && p[0] == 1 && p[2] <= 15 &&
@@ -464,7 +470,8 @@ std::optional<bool> MediaReceiver::PictureKey(const uint8_t* p, size_t length)
 }
 
 struct MediaReceiver::State {
-    Output send, show;
+    Output send;
+    Picture show;
     Accounting accounting;
     std::map<uint32_t, Frame> frames;
     std::map<uint32_t, Pending> gaps;
@@ -477,7 +484,7 @@ struct MediaReceiver::State {
     double lastReport = kNever;
     std::optional<double> heard, waiting;
 
-    State(Output send, Output show) : send(std::move(send)), show(std::move(show)) {}
+    State(Output send, Picture show) : send(std::move(send)), show(std::move(show)) {}
 
     void Reset(uint32_t id)
     {
@@ -538,13 +545,14 @@ struct MediaReceiver::State {
         while (true) {
             auto it = frames.find(next);
             if (it == frames.end() || it->second.left) return;
+            const double captured = it->second.captured;
             Bytes picture = std::move(it->second.picture);
             groups -= it->second.groups.size();
             frames.erase(it);
             if (!frames.empty() || Newer(highest, next)) waiting = now;
             else waiting.reset();
             ++next;
-            show(std::move(picture));
+            show(std::move(picture), captured);
         }
     }
 
@@ -648,14 +656,17 @@ struct MediaReceiver::State {
 };
 
 MediaReceiver::MediaReceiver(Output send, Output show)
+    : MediaReceiver(std::move(send), [out = std::move(show)](Bytes bytes, double) { out(std::move(bytes)); }) {}
+
+MediaReceiver::MediaReceiver(Output send, Picture show)
     : state(std::make_unique<State>(std::move(send), std::move(show))) {}
 
 MediaReceiver::~MediaReceiver() = default;
 
 void MediaReceiver::Receive(const uint8_t* bytes, size_t length, double nowMs)
 {
-    if (bytes && length == 5 && bytes[0] == 3) {
-        state->Expect(Read32(bytes + 1), nowMs);
+    if (auto frame = DecodePing(bytes, length)) {
+        state->Expect(*frame, nowMs);
     } else if (auto shard = DecodeShard(bytes, length)) {
         state->Receive(*shard, nowMs);
     }

@@ -15,7 +15,9 @@ class MediaReceiver {
 public:
     using Output = std::function<void(std::vector<uint8_t>)>;
 
+    using Picture = std::function<void(std::vector<uint8_t>, double capturedMs)>;
     MediaReceiver(Output send, Output show);
+    MediaReceiver(Output send, Picture show);
     ~MediaReceiver();
 
     // Both Receive and send use the payload after the RTP header. A picture

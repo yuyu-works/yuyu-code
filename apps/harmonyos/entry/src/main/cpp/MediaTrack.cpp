@@ -106,8 +106,7 @@ void MediaTrack::Run()
         queue_.pop_front();
         lock.unlock();
         if (item.outgoing) {
-            item.bytes.insert(item.bytes.begin(), MediaRtp::Side);
-            send(std::move(item.bytes));
+            send(MediaRtp::EncodeSide(std::move(item.bytes)));
         } else if (item.bytes.front() == MediaRtp::Side) {
             if (item.bytes.size() > 1) deliver_("side", {item.bytes.begin() + 1, item.bytes.end()});
         } else {
