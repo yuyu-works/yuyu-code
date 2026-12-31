@@ -2824,22 +2824,75 @@ fun NewRoutineScreen(
     }
     val selectedHostOnline = hState?.isRoutineHostOnline() == true
 
+    val initialCopyRunner = remember(stagedDraft, stagedHostId, defaultHost?.id) {
+        val defaultState = defaultHost?.state?.value
+        RoutineDraft.resolveCopyBotRunner(
+            stagedDraft = stagedDraft,
+            stagedHostId = stagedHostId,
+            targetHostId = defaultHost?.id,
+            agentChanged = false,
+            bot = stagedDraft?.botId?.takeIf { it.isNotBlank() }?.let { defaultState?.bot(it) },
+            agentOptions = defaultState?.agentOptions.orEmpty(),
+        )
+    }
+
     var name by remember { mutableStateOf(stagedDraft?.name ?: "") }
     var prompt by remember { mutableStateOf(stagedDraft?.prompt ?: "") }
     var projectPath by remember { mutableStateOf(stagedDraft?.projectPath) }
     var agentId by remember {
         mutableStateOf(
-            stagedDraft?.agentId
+            initialCopyRunner.agentId
+                ?: stagedDraft?.agentId
                 ?: selectedHost?.state?.value?.agents?.menuAgents()?.firstOrNull()?.id
                 ?: "claude-code",
         )
     }
-    var options by remember { mutableStateOf(stagedDraft?.options ?: emptyList()) }
+    var options by remember {
+        mutableStateOf(
+            if (initialCopyRunner.botLoaded) initialCopyRunner.options else stagedDraft?.options ?: emptyList(),
+        )
+    }
     var schedule by remember { mutableStateOf(stagedDraft?.schedule ?: Schedule.STANDARD) }
     var permScope by remember { mutableStateOf(stagedDraft?.scope ?: PermissionScope.STANDARD) }
     var timeLimit by remember { mutableIntStateOf(stagedDraft?.timeLimitMinutes ?: 60) }
     var agentChanged by remember { mutableStateOf(false) }
     var scopeChanged by remember { mutableStateOf(false) }
+
+    val copyBot = remember(stagedDraft?.botId, hState?.bots) {
+        stagedDraft?.botId?.takeIf { it.isNotBlank() }?.let { hState?.bot(it) }
+    }
+    val copyRunner = remember(
+        stagedDraft,
+        stagedHostId,
+        selectedHost?.id,
+        agentChanged,
+        copyBot,
+        hState?.agentOptions,
+    ) {
+        RoutineDraft.resolveCopyBotRunner(
+            stagedDraft = stagedDraft,
+            stagedHostId = stagedHostId,
+            targetHostId = selectedHost?.id,
+            agentChanged = agentChanged,
+            bot = copyBot,
+            agentOptions = hState?.agentOptions.orEmpty(),
+        )
+    }
+    val awaitingCopyBot = copyRunner.followingBot && !copyRunner.botLoaded
+
+    LaunchedEffect(
+        copyRunner.followingBot,
+        copyBot?.agentId,
+        copyBot?.model,
+        copyBot?.effort,
+        hState?.agentOptions,
+    ) {
+        val resolvedAgentId = copyRunner.agentId
+        if (copyRunner.followingBot && copyRunner.botLoaded && resolvedAgentId != null) {
+            agentId = resolvedAgentId
+            options = copyRunner.options
+        }
+    }
 
     var showHostPicker by remember { mutableStateOf(false) }
     var showProjectPicker by remember { mutableStateOf(false) }
@@ -2856,9 +2909,9 @@ fun NewRoutineScreen(
     }
 
     // 切换主机后若原项目或 Agent 不存在，则平滑校正
-    LaunchedEffect(selectedHost?.id, hState?.agents?.size) {
+    LaunchedEffect(selectedHost?.id, hState?.agents?.size, copyRunner.followingBot) {
         val agents = hState?.agents?.menuAgents().orEmpty()
-        if (agents.isNotEmpty() && agents.none { it.id == agentId }) {
+        if (!copyRunner.followingBot && agents.isNotEmpty() && agents.none { it.id == agentId }) {
             agentId = agents.first().id
             options = emptyList()
         }
@@ -3050,89 +3103,101 @@ fun NewRoutineScreen(
                     )
                     HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
 
-                    val agentLabel = hState?.agents?.firstOrNull { it.id == agentId }?.name ?: agentId
+                    val agentLabel = if (awaitingCopyBot) {
+                        YuyuStrings.t("Bot")
+                    } else {
+                        hState?.agents?.firstOrNull { it.id == agentId }?.name ?: agentId
+                    }
                     PickerRow(
                         label = tr(isZh, "Agent", "执行智能体"),
                         value = agentLabel,
-                        leading = { AgentMark(agentId, size = 20.dp) },
+                        leading = {
+                            if (awaitingCopyBot) {
+                                YuyuIconView(YuyuIcon.Bot, size = 18.dp, tint = colors.ink2)
+                            } else {
+                                AgentMark(agentId, size = 20.dp)
+                            }
+                        },
                         onClick = { showAgentPicker = true },
                     )
 
                     // Model and reasoning-effort selectors (hiding effort for models in noLevels)
-                    val newAgentEntry = hState?.agentOptions?.firstOrNull { it.agentId == agentId }
-                    val modelOpt = newAgentEntry?.config
-                        ?.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
-                    val pickedVal = modelOpt?.let { opt ->
-                        (options.firstOrNull { it.id == opt.id }?.value as? ConfigValue.Text)?.value
-                            ?: (opt.value as? ConfigValue.Text)?.value
-                    }
-                    val newRoutineModelChoices = hState?.selectableModelChoices(agentId, pickedVal).orEmpty()
-                    if (modelOpt != null && newRoutineModelChoices.isNotEmpty()) {
-                        HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(text = tr(isZh, "Model", "模型"), style = YuyuType.facts, color = colors.ink3)
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                newRoutineModelChoices.forEach { c ->
-                                    FilterChipPill(
-                                        label = hState.formatModelChoiceLabel(agentId, c.value) ?: c.name,
-                                        selected = c.value == pickedVal,
-                                        onClick = {
-                                            val nextEffort = hState?.selectableEffortOption(agentId, c.value)
-                                            val thoughtIds = buildSet {
-                                                addAll(newAgentEntry.thoughtLevelIds)
-                                                AgentProviderRouting.effortOptionId(agentId)?.let(::add)
-                                                nextEffort?.id?.let(::add)
-                                            }
-                                            agentChanged = true
-                                            options = options.filterNot { opt ->
-                                                opt.id == modelOpt.id || (
-                                                    opt.id in thoughtIds &&
-                                                        (nextEffort == null || opt.id != nextEffort.id || !nextEffort.takes(opt.value))
-                                                    )
-                                            } + RoutineOption(modelOpt.id, ConfigValue.Text(c.value))
-                                        },
-                                    )
+                    if (!awaitingCopyBot) {
+                        val newAgentEntry = hState?.agentOptions?.firstOrNull { it.agentId == agentId }
+                        val modelOpt = newAgentEntry?.config
+                            ?.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
+                        val pickedVal = modelOpt?.let { opt ->
+                            (options.firstOrNull { it.id == opt.id }?.value as? ConfigValue.Text)?.value
+                                ?: (opt.value as? ConfigValue.Text)?.value
+                        }
+                        val newRoutineModelChoices = hState?.selectableModelChoices(agentId, pickedVal).orEmpty()
+                        if (modelOpt != null && newRoutineModelChoices.isNotEmpty()) {
+                            HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(text = tr(isZh, "Model", "模型"), style = YuyuType.facts, color = colors.ink3)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    newRoutineModelChoices.forEach { c ->
+                                        FilterChipPill(
+                                            label = hState.formatModelChoiceLabel(agentId, c.value) ?: c.name,
+                                            selected = c.value == pickedVal,
+                                            onClick = {
+                                                val nextEffort = hState?.selectableEffortOption(agentId, c.value)
+                                                val thoughtIds = buildSet {
+                                                    addAll(newAgentEntry.thoughtLevelIds)
+                                                    AgentProviderRouting.effortOptionId(agentId)?.let(::add)
+                                                    nextEffort?.id?.let(::add)
+                                                }
+                                                agentChanged = true
+                                                options = options.filterNot { opt ->
+                                                    opt.id == modelOpt.id || (
+                                                        opt.id in thoughtIds &&
+                                                            (nextEffort == null || opt.id != nextEffort.id || !nextEffort.takes(opt.value))
+                                                        )
+                                                } + RoutineOption(modelOpt.id, ConfigValue.Text(c.value))
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         }
-                    }
-                    val newEffortOpt = hState?.selectableEffortOption(agentId, pickedVal)
-                    if (newEffortOpt != null && !newEffortOpt.choices.isNullOrEmpty()) {
-                        HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
-                        val pickedEffort = (options.firstOrNull { it.id == newEffortOpt.id }?.value as? ConfigValue.Text)?.value
-                            ?: (newEffortOpt.value as? ConfigValue.Text)?.value
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = newEffortOpt.name.ifBlank { tr(isZh, "Effort", "思考强度") },
-                                style = YuyuType.facts,
-                                color = colors.ink3,
-                            )
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                newEffortOpt.choices.orEmpty().forEach { c ->
-                                    FilterChipPill(
-                                        label = c.name,
-                                        selected = c.value == pickedEffort,
-                                        onClick = {
-                                            val thoughtIds = buildSet {
-                                                addAll(newAgentEntry?.thoughtLevelIds.orEmpty())
-                                                AgentProviderRouting.effortOptionId(agentId)?.let(::add)
-                                                add(newEffortOpt.id)
-                                            }
-                                            agentChanged = true
-                                            options = options.filterNot { it.id in thoughtIds } +
-                                                RoutineOption(newEffortOpt.id, ConfigValue.Text(c.value))
-                                        },
-                                    )
+                        val newEffortOpt = hState?.selectableEffortOption(agentId, pickedVal)
+                        if (newEffortOpt != null && !newEffortOpt.choices.isNullOrEmpty()) {
+                            HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+                            val pickedEffort = (options.firstOrNull { it.id == newEffortOpt.id }?.value as? ConfigValue.Text)?.value
+                                ?: (newEffortOpt.value as? ConfigValue.Text)?.value
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = newEffortOpt.name.ifBlank { tr(isZh, "Effort", "思考强度") },
+                                    style = YuyuType.facts,
+                                    color = colors.ink3,
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    newEffortOpt.choices.orEmpty().forEach { c ->
+                                        FilterChipPill(
+                                            label = c.name,
+                                            selected = c.value == pickedEffort,
+                                            onClick = {
+                                                val thoughtIds = buildSet {
+                                                    addAll(newAgentEntry?.thoughtLevelIds.orEmpty())
+                                                    AgentProviderRouting.effortOptionId(agentId)?.let(::add)
+                                                    add(newEffortOpt.id)
+                                                }
+                                                agentChanged = true
+                                                options = options.filterNot { it.id in thoughtIds } +
+                                                    RoutineOption(newEffortOpt.id, ConfigValue.Text(c.value))
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -3255,10 +3320,10 @@ fun NewRoutineScreen(
     if (showAgentPicker) {
         AgentPickerSheet(
             agents = hState?.agents.orEmpty(),
-            selectedAgentId = agentId,
+            selectedAgentId = if (awaitingCopyBot) "" else agentId,
             isZh = isZh,
             onSelect = { picked ->
-                if (picked != agentId) {
+                if (awaitingCopyBot || picked != agentId) {
                     agentChanged = true
                     agentId = picked
                     options = emptyList()
