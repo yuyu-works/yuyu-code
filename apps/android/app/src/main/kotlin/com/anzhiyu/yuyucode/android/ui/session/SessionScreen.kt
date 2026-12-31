@@ -116,6 +116,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.anzhiyu.yuyucode.android.ui.projects.ProjectRpcActions
 import com.anzhiyu.yuyucode.kit.model.archivedProject
+import com.anzhiyu.yuyucode.kit.model.offersSignInHelp
 import com.anzhiyu.yuyucode.android.ui.usage.usageNamesHidden
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
@@ -2441,6 +2442,12 @@ fun SessionScreen(
                         item(key = "session_start_failure", contentType = "session_start_failure") {
                             SessionStartFailureRow(
                                 state = startFailure,
+                                showSignInHelp = startFailure.offersSignInHelp(
+                                    archived = isArchived || archivedProject != null,
+                                    unreadable = summary?.worktree?.isUnreadable == true,
+                                    hasAgent = currentAgent != null && currentAgent.registered != false &&
+                                        currentAgent.disabled != true && currentAgent.uninstalled != true && !hideAccountNames,
+                                ),
                                 sessionId = sessionRef.sessionId,
                                 agentName = currentAgent?.name ?: agentId,
                                 hostName = hostState.name,

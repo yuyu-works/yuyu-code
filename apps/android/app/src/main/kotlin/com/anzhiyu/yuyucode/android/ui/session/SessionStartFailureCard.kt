@@ -1,6 +1,7 @@
 package com.anzhiyu.yuyucode.android.ui.session
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -28,6 +29,7 @@ internal fun SessionStartFailureRow(
     startingOver: Boolean,
     onRetry: () -> Unit,
     onStartOver: () -> Unit,
+    showSignInHelp: Boolean = false,
 ) {
     when (state) {
         SessionStartFailure.None -> Unit
@@ -46,6 +48,22 @@ internal fun SessionStartFailureRow(
                     style = YuyuType.facts,
                     color = colors.ink3,
                 )
+            }
+            if (showSignInHelp) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(YuyuStrings.tf("Sign in to %@ to continue", agentName), style = YuyuType.rowTitle, color = colors.ink)
+                    Text(
+                        YuyuStrings.t("Your history stays here; the session picks up where it was."),
+                        style = YuyuType.facts, color = colors.ink2,
+                    )
+                    Text(
+                        YuyuStrings.tf("Sign in on %@: open Kettu there and go to Settings › Agents › %@.", hostName, agentName),
+                        style = YuyuType.facts, color = colors.ink,
+                    )
+                }
             }
         }
         is SessionStartFailure.Failed -> {

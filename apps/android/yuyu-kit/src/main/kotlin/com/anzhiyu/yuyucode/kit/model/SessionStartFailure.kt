@@ -19,6 +19,9 @@ sealed interface SessionStartFailure {
     }
 }
 
+fun SessionStartFailure.offersSignInHelp(archived: Boolean, unreadable: Boolean, hasAgent: Boolean): Boolean =
+    this == SessionStartFailure.SignedOut && !archived && !unreadable && hasAgent
+
 fun SessionSummary.archivedProject(projects: List<Project>): Project? {
     if (scratch || projectPath.isBlank()) return null
     val owner = projectOwner?.takeIf { it.isNotBlank() } ?: projectPath
