@@ -70,16 +70,12 @@ const GENERATED = new Set([
   '.venv',
 ])
 
-export function generatedDirectory(name: string): boolean {
-  return GENERATED.has(name)
-}
-
 /** Git collapses a rule matching a directory into one trailing slash. Nested repositories
  * have their own status and object checks, so never copy their metadata as local files. */
 export async function* ignoredPaths(tree: string, names: string[]): AsyncGenerator<string> {
   async function* walk(name: string): AsyncGenerator<string> {
     const folder = path.join(tree, name)
-    if (generatedDirectory(path.basename(folder))) return
+    if (GENERATED.has(path.basename(folder))) return
     if (!(await lstat(folder)).isDirectory()) throw new Error('Expected an ignored directory')
     const has = async (file: string) =>
       lstat(path.join(folder, file)).catch((error: NodeJS.ErrnoException) => {
@@ -95,7 +91,6 @@ export async function* ignoredPaths(tree: string, names: string[]): AsyncGenerat
     }
   }
   for (const name of names) {
-    if (name.split('/').slice(0, -1).some(generatedDirectory)) continue
     if (name.endsWith('/')) yield* walk(name.slice(0, -1))
     else yield name
   }

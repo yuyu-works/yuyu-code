@@ -14,12 +14,7 @@ import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import { HostError } from '../errors'
 import { commandFailureText, type Exec, type ExecResult } from '../git/exec'
-import {
-  completeIgnoredList,
-  generatedDirectory,
-  ignoredFileInfo,
-  ignoredPaths,
-} from '../git/ignored-files'
+import { completeIgnoredList, ignoredFileInfo, ignoredPaths } from '../git/ignored-files'
 import { isInside, pathKey, samePath } from '../paths'
 import type { HiddenWork, RemoveWorktreeOptions, WorktreeUnsettled } from './api'
 import { readRefLog } from './ref-log'
@@ -487,9 +482,7 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
         if (modules && entry.name === 'modules' && !entry.isDirectory()) {
           return { path: folder, reason: 'unknown' }
         }
-        if (entry.isDirectory() && (modules || !generatedDirectory(entry.name))) {
-          inside.push(p.join(folder, entry.name))
-        }
+        if (entry.isDirectory()) inside.push(p.join(folder, entry.name))
       }
     } catch (error) {
       return { path: folder, reason: 'unknown', cause: messageOf(error) }

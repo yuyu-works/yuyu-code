@@ -2508,6 +2508,8 @@ describe('createWorktreeGit', () => {
       expect(await isThere(record.path)).toBe(false)
 
       // 2. Mid-remove Windows EBUSY partial deletion: git unregisters worktree, removes .git, then fails rmdir.
+      // Only an ignored build directory may be left behind without fresh consent.
+      await commit(monoReal, '.gitignore', 'node_modules/\n')
       const ebusyRecord = await worktrees.create({
         projectPath: subReal,
         text: 'subdir ebusy partial',

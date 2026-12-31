@@ -1245,6 +1245,7 @@ const RETRYABLE_RM_CODES = new Set(['EBUSY', 'EPERM', 'ENOTEMPTY', 'EACCES'])
 const DEFAULT_RM_RETRY_DELAYS_MS = [100, 200, 400, 800] as const
 
 export interface RemoveContainerOptions {
+  recheck?: () => Promise<void>
   /** 遇到 EBUSY/EPERM/ENOTEMPTY 等短暂句柄占用时的退避间隔列表（毫秒）。 */
   retryDelaysMs?: readonly number[]
   /** 可选注入的删除实现，便于单元测试精确模拟 Windows EBUSY 重试。 */
@@ -1300,6 +1301,7 @@ export async function removeContainerSafely(
   }
 
   for (let attempt = 0; ; attempt++) {
+    await options.recheck?.()
     await stripLinks(containerRoot)
     try {
       await removeDir(containerRoot)

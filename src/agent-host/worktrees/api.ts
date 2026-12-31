@@ -132,6 +132,27 @@ function desktopReview(found: HiddenWork, details: readonly HiddenWork[]) {
   return { reason, params } as const
 }
 
+// Older phones retry conflicts without ever sending the draft they were shown.
+export function requireDraftConsent(
+  now: WorktreeInspection,
+  shown: WorktreeInspection,
+  keyOf: (path: string) => string,
+): void {
+  if (!shown.uncommitted || now.uncommitted !== shown.uncommitted) return
+  const before = new Map(shown.repositories?.map((part) => [keyOf(part.path), part]))
+  const needsDesktop =
+    (now.draft && shown.draft === undefined) ||
+    now.repositories?.some((part) => {
+      if (!part.draft) return false
+      const previous = before.get(keyOf(part.path))
+      return !shown.repositories || (previous?.uncommitted && previous.draft === undefined)
+    })
+  if (needsDesktop) {
+    const reason = 'worktree.draftNeedsDesktop'
+    throw new HostError('restricted', t(reason), { reason, params: {} })
+  }
+}
+
 /** A manual removal may be retried with the exact work the user saw. */
 export class HiddenWorkError extends HostError {
   constructor(

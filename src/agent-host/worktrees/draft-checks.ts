@@ -1,11 +1,15 @@
 import { realpath } from 'node:fs/promises'
 import path from 'node:path'
+import type { WorktreeInspection } from '@shared/git'
 import type { Platform } from '@shared/platform'
 import { HostError } from '../errors'
 import type { ExecResult } from '../git/exec'
 import { t } from '../i18n'
 import { HiddenWorkReview } from './inside'
 import { gitError, ok } from './stale-entries'
+import { uncommittedFiles, type UnlistedFolder } from './unlisted'
+
+type Draft = Pick<WorktreeInspection, 'uncommitted' | 'draft'>
 
 /** Counts alone cannot authorize discarding a different draft of the same size. */
 export class DraftChecks {
@@ -14,7 +18,7 @@ export class DraftChecks {
     private readonly platform: Platform,
   ) {}
 
-  async inspect(worktree: string, managedChildPaths?: ReadonlySet<string>) {
+  async inspect(worktree: string, managedChildPaths?: ReadonlySet<string>): Promise<Draft> {
     const result = await this.git(worktree, [
       'status',
       '--porcelain=v1',
@@ -27,7 +31,6 @@ export class DraftChecks {
     }
     const files: string[] = []
     const fields = result.stdout.split('\0')
-    let count = 0
     for (let i = 0; i < fields.length; i++) {
       const field = fields[i]!
       if (field === '') continue
@@ -45,16 +48,30 @@ export class DraftChecks {
         if (managedChildPaths.has(this.platform === 'win32' ? rel.toLowerCase() : rel)) continue
       }
       files.push(field.slice(3))
-      count++
       // A rename or copy is followed by the path it came from.
       if (isRenameOrCopy) i++
     }
-    if (!count) return { uncommitted: 0 }
+    if (!files.length) return { uncommitted: 0 }
     const index = await this.git(worktree, ['ls-files', '--stage', '-z'])
     if (!ok(index)) throw gitError('git ls-files', index)
+    return this.fingerprint(worktree, files, [result.stdout, index.stdout])
+  }
+
+  async unlisted(
+    at: UnlistedFolder,
+    commit: string | null,
+    leftover: boolean,
+    except?: ReadonlySet<string>,
+  ): Promise<Draft> {
+    const files = await uncommittedFiles(at, commit, leftover, except)
+    if (!files.length) return { uncommitted: 0 }
+    return this.fingerprint(at.folder, files, ['unlisted', commit ?? '', ...files])
+  }
+
+  private async fingerprint(worktree: string, files: string[], status: string[]) {
     const root = await realpath(worktree)
     const review = new HiddenWorkReview(root, 'draft')
-    review.record([result.stdout, index.stdout])
+    review.record(status)
     for (const file of files) {
       try {
         await review.file(root, file)
@@ -65,7 +82,7 @@ export class DraftChecks {
         )
       }
     }
-    return { uncommitted: count, draft: review.token() }
+    return { uncommitted: files.length, draft: review.token() }
   }
 
   async recheck(worktree: string, state: object | undefined): Promise<void> {
