@@ -74,7 +74,7 @@ describe('GenUiCards.submitGenUi', () => {
     let now = 1000
     const sessions = new Map([[live.id, live]])
     const host = {
-      recordOf: vi.fn(),
+      recordOf: vi.fn(() => ({ projectPath: '/project' })),
       live: sessions,
       revive: async (id: string) => sessions.get(id),
       now: () => now++,
@@ -91,7 +91,7 @@ describe('GenUiCards.submitGenUi', () => {
     return { cards: new GenUiCards(host as unknown as GenUiCardsHost), host, live, wire }
   }
 
-  it('rolls back only on pages that already contain the card', async () => {
+  it('keeps the draft only on pages that already contain the card', async () => {
     const { cards, host, live, wire } = setup()
     const full = structuredClone(live.thread)
     const latest = { ...full, order: ['g2'], byId: { g2: full.byId.g2 } }
@@ -117,6 +117,28 @@ describe('GenUiCards.submitGenUi', () => {
       submission: { state: { q1: 'C' } },
     })
     expect(retried.byId.g1).not.toHaveProperty('device')
+  })
+
+  it('drops the old device and answer when replaying a rollback and a retry', () => {
+    const { live } = setup()
+    const first = { action: 'pick', state: { q1: 'A' }, submittedAt: 1 }
+    const retry = { action: 'pick', state: submit.state, submittedAt: 2 }
+    const patches: Patch[] = [
+      {
+        op: 'entry.update',
+        id: 'g1',
+        changes: { status: 'submitted', submission: first, device: { id: 'm', name: 'Phone' } },
+      },
+      { op: 'entry.update', id: 'g1', changes: { status: 'active', state: first.state } },
+      { op: 'entry.update', id: 'g1', changes: { status: 'submitted', submission: retry } },
+    ]
+    for (const batch of [patches, coalescePatches(patches)]) {
+      const target = structuredClone(live.thread)
+      for (const patch of batch) applyPatchInPlace(target, patch)
+      expect(target.byId.g1).toMatchObject({ status: 'submitted', submission: retry })
+      expect(target.byId.g1).not.toHaveProperty('device')
+      expect(applyPatches(live.thread, batch).byId.g1).toEqual(target.byId.g1)
+    }
   })
 
   it('leaves the card untouched when formatting the notice fails', async () => {
@@ -152,16 +174,58 @@ describe('GenUiCards.submitGenUi', () => {
     expect(draft).not.toHaveProperty('device')
     expect(draft).not.toHaveProperty('artifactId')
     expect(current.thread.order).toEqual(['g1', 'g2'])
-    expect(host.persist).toHaveBeenCalledTimes(2)
-    expect(host.persist.mock.results[0].value).toMatchObject({
-      device,
-      submission: { state: submit.state },
-    })
-    expect(host.persist.mock.results[1].value).toEqual(draft)
+    expect(host.persist).toHaveBeenCalledOnce()
+    expect(host.persist.mock.results[0].value).toEqual(draft)
 
     await cards.submitGenUi(submit)
     expect(current.thread.byId.g1).toMatchObject({ status: 'submitted', state: submit.state })
     expect(host.queue).toHaveBeenCalledTimes(2)
+  })
+
+  it('publishes a submission only after the queue accepts it, even across a reload', async () => {
+    const { cards, host, live, wire } = setup()
+    const device = { id: 'm', name: 'Phone' }
+    const gate = Promise.withResolvers<void>()
+    host.queue.mockImplementationOnce(async () => {
+      await gate.promise
+      return { itemId: null }
+    })
+    const pending = cards.submitGenUi(submit, undefined, device)
+    await vi.waitFor(() => expect(host.queue).toHaveBeenCalledOnce())
+    const current = structuredClone(live)
+    host.live.set(live.id, current)
+    try {
+      // Clients stop accepting edits as soon as they see a submitted card.
+      expect(current.thread.byId.g1).toMatchObject({ status: 'active', state: submit.state })
+      expect(host.persist.mock.results[0].value).toEqual(current.thread.byId.g1)
+      expect(wire).not.toContainEqual(
+        expect.objectContaining({ changes: expect.objectContaining({ status: 'submitted' }) }),
+      )
+      const stale = { q1: 'A' }
+      const busy = { code: 'busy' }
+      await expect(cards.submitGenUi(submit)).rejects.toMatchObject(busy)
+      cards.genuiUpdated(live.id, 'g1', { patchState: stale, title: 'Old' }, 1000)
+      await expect(cards.saveGenUiState(live.id, 'g1', stale)).rejects.toMatchObject(busy)
+      await expect(cards.dismissGenUi(live.id, 'g1')).rejects.toMatchObject(busy)
+      await expect(cards.genuiForPromote(live.id, 'g1', stale)).rejects.toMatchObject(busy)
+      await cards.genuiPromoted(live.id, 'g1', 'art1')
+      expect(current.thread.byId.g1).toMatchObject({
+        status: 'active',
+        state: submit.state,
+        title: 'Pick',
+        artifactId: 'art1',
+      })
+    } finally {
+      gate.resolve()
+      await pending
+    }
+    expect(current.thread.byId.g1).toMatchObject({
+      status: 'submitted',
+      submission: { state: submit.state },
+      device,
+      artifactId: 'art1',
+    })
+    expect(host.queue).toHaveBeenCalledOnce()
   })
 
   it('rejects submitted and dismissed cards without side effects', async () => {
@@ -184,7 +248,7 @@ describe('GenUiCards.submitGenUi', () => {
   it('keeps an artifact created while queueing and blocks a concurrent submission', async () => {
     const { cards, host, live } = setup()
     host.queue.mockImplementationOnce(async () => {
-      await expect(cards.submitGenUi(submit)).rejects.toMatchObject(answered)
+      await expect(cards.submitGenUi(submit)).rejects.toMatchObject({ code: 'busy' })
       await cards.genuiPromoted(live.id, 'g1', 'art1')
       throw new Error('disabled')
     })
@@ -202,5 +266,26 @@ describe('GenUiCards.submitGenUi', () => {
     await expect(cards.submitGenUi(submit)).rejects.toThrow('disabled')
     expect(live.thread.byId.g1).toMatchObject({ status: 'error' })
     expect(host.persist).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not submit a replacement card when an earlier answer reaches the queue', async () => {
+    const { cards, host, live } = setup()
+    host.queue.mockImplementationOnce(async () => {
+      const current = structuredClone(live)
+      applyPatchInPlace(current.thread, {
+        op: 'entry.update',
+        id: 'g1',
+        changes: { title: 'Other question', state: { q1: 'C' }, status: 'active' },
+      })
+      host.live.set(live.id, current)
+      return { itemId: null }
+    })
+    await cards.submitGenUi(submit)
+    expect(host.live.get(live.id)?.thread.byId.g1).toMatchObject({
+      title: 'Other question',
+      status: 'active',
+      state: { q1: 'C' },
+    })
+    expect(host.persist).toHaveBeenCalledOnce()
   })
 })

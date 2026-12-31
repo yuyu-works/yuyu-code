@@ -32,8 +32,9 @@ import type { RequestFacts } from '../plugin-runtime/hooks'
 import type { SessionRecord } from '../storage'
 import type { TurnSource } from '../turn-origin'
 import { localCardTime, type Live } from './live'
-import type { SessionEntryMap } from './entry-map'
+import { SessionEntryMap } from './entry-map'
 import type { SessionManagerDeps } from './deps'
+import { busyError } from './notices'
 
 /** What it needs of the session manager. */
 export interface GenUiCardsHost {
@@ -79,6 +80,8 @@ export interface GenUiCardsHost {
 
 /** Interactive cards an agent draws in the thread, and the answers the user gives in them. */
 export class GenUiCards {
+  private readonly submitting = new SessionEntryMap<true>()
+
   constructor(private readonly host: GenUiCardsHost) {}
 
   /** Creates an inline GenUI card in the session thread; arms a wait when `blocking`. */
@@ -126,8 +129,8 @@ export class GenUiCards {
     if (!live) return null
     const entry = live.thread.byId[entryId]
     if (entry?.kind !== 'genui') return null
-    if (entry.status === 'submitted') {
-      return { entryId, status: 'submitted', state: entry.state }
+    if (entry.status === 'submitted' || this.submitting.has(sessionId, entryId)) {
+      return { entryId, status: entry.status, state: entry.state }
     }
     const nextMode = req.mode ?? (req.html && !req.spec ? 'html' : entry.mode)
     const nextTitle = req.title ?? entry.title
@@ -192,6 +195,7 @@ export class GenUiCards {
     const live = await this.host.revive(sessionId)
     const entry = live.thread.byId[entryId]
     if (entry?.kind !== 'genui') throw notFound(t('session.waiting.genui.gone'))
+    if (this.submitting.has(sessionId, entryId)) throw busyError('running')
     if (entry.status !== 'active' && entry.status !== 'waiting') return
     const fallbackMarkdown = buildGenUiFallbackMarkdown(
       entry.title,
@@ -244,6 +248,8 @@ export class GenUiCards {
       return
     }
 
+    // A second device treats "already answered" as final, even if the first request fails.
+    if (this.submitting.has(params.sessionId, params.entryId)) throw busyError('running')
     if (entry.interaction === 'blocking' || entry.status !== 'active') {
       throw new HostError('not_found', t('session.waiting.genui.answered'), {
         reason: ALREADY_ANSWERED,
@@ -259,29 +265,21 @@ export class GenUiCards {
       state: params.state,
       ...(params.payload !== undefined ? { payload: params.payload } : {}),
     })
-    const fallbackMarkdown = buildGenUiFallbackMarkdown(
-      entry.title,
-      entry.spec,
-      params.state,
-      submission,
-    )
-    this.host.emit(live, [
-      {
-        op: 'entry.update',
-        id: params.entryId,
-        changes: {
-          state: params.state,
-          status: 'submitted',
-          submission,
-          fallbackMarkdown,
-          ...(device ? { device } : {}),
-        },
-      },
-    ])
-    this.host.persist(live)
-    this.host.touch(live.id)
-
+    // Clients stop accepting edits permanently when they see a submitted card. Keep a draft
+    // until the queue accepts the follow-up, so a rejection leaves it editable everywhere.
+    this.submitting.set(live.id, entry.id, true)
     try {
+      this.host.emit(live, [
+        {
+          op: 'entry.update',
+          id: entry.id,
+          changes: {
+            state: params.state,
+            fallbackMarkdown: buildGenUiFallbackMarkdown(entry.title, entry.spec, params.state),
+          },
+        },
+      ])
+      this.host.persist(live)
       await this.host.queue(
         params.sessionId,
         [{ type: 'text', text: notice }],
@@ -297,29 +295,44 @@ export class GenUiCards {
               : undefined,
         },
       )
-    } catch (error) {
       const target = this.host.live.get(live.id)
-      if (!target) throw error
+      if (!target) return
       const card = target.thread.byId[entry.id]
+      // A reload may replace the live object. A promotion can also add an artifact meanwhile.
       if (
-        card?.kind === 'genui' &&
-        card.status === 'submitted' &&
-        card.submission?.submittedAt === submission.submittedAt
+        card?.kind !== 'genui' ||
+        card.status !== 'active' ||
+        card.interaction !== entry.interaction ||
+        card.at !== entry.at ||
+        card.title !== entry.title ||
+        card.mode !== entry.mode ||
+        card.html !== entry.html ||
+        (card.spec !== entry.spec && JSON.stringify(card.spec) !== JSON.stringify(entry.spec)) ||
+        (card.state !== params.state && JSON.stringify(card.state) !== JSON.stringify(params.state))
       ) {
-        this.host.emit(target, [
-          {
-            op: 'entry.update',
-            id: entry.id,
-            changes: {
-              status: 'active',
-              state: params.state,
-              fallbackMarkdown: buildGenUiFallbackMarkdown(card.title, card.spec, params.state),
-            },
-          },
-        ])
-        this.host.persist(target)
+        return
       }
-      throw error
+      this.host.emit(target, [
+        {
+          op: 'entry.update',
+          id: card.id,
+          changes: {
+            status: 'submitted',
+            submission,
+            fallbackMarkdown: buildGenUiFallbackMarkdown(
+              card.title,
+              card.spec,
+              card.state,
+              submission,
+            ),
+            ...(device ? { device } : {}),
+          },
+        },
+      ])
+      this.host.persist(target)
+      this.host.touch(target.id)
+    } finally {
+      this.submitting.delete(live.id, entry.id)
     }
   }
 
@@ -329,6 +342,7 @@ export class GenUiCards {
     const live = await this.host.revive(sessionId)
     const entry = live.thread.byId[entryId]
     if (entry?.kind !== 'genui') throw notFound(t('session.waiting.genui.gone'))
+    if (this.submitting.has(sessionId, entryId)) throw busyError('running')
     if (entry.status === 'waiting') {
       this.settleGenUi(sessionId, entryId, { kind: 'dismissed' }, device)
       return
@@ -357,6 +371,7 @@ export class GenUiCards {
     const entry = live.thread.byId[entryId]
     if (entry?.kind !== 'genui') throw notFound(t('session.waiting.genui.gone'))
     if (state !== undefined && (entry.status === 'active' || entry.status === 'waiting')) {
+      if (this.submitting.has(sessionId, entryId)) throw busyError('running')
       const fallbackMarkdown = buildGenUiFallbackMarkdown(
         entry.title,
         entry.spec,
