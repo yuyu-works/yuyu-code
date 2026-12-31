@@ -8,7 +8,7 @@ import {
   type MediaConnection,
   type BackReason,
 } from './line'
-import { MAX_FRAME } from './packet'
+import { HEADER, MAX_FRAME } from './packet'
 import { matchesConfig, VideoPackets } from './picture'
 import type { MediaLimits } from './rate'
 import { MediaSender } from './sender'
@@ -16,6 +16,7 @@ import { MediaTicks } from './ticks'
 
 interface HostOptions {
   writeVideo(bytes: Uint8Array): void
+  picture?(bytes: number): void
   target(rate: MediaLimits | null): void
   requestKey(): void
   limits?: MediaLimits
@@ -27,7 +28,7 @@ interface HostOptions {
 export class MediaHost {
   private readonly clock: MediaClock
   private readonly ticks: MediaTicks
-  private readonly packets = new VideoPackets()
+  private packets = new VideoPackets()
   private line?: MediaLine
   private sender?: MediaSender
   private closed = false
@@ -64,7 +65,9 @@ export class MediaHost {
           this.sender = new MediaSender({
             now: () => this.clock.now(),
             random: () => this.clock.random(),
-            send: (p) => line.send(p),
+            send: (p) => {
+              if (line.send(p) && p.length > HEADER) this.options.picture?.(p.length)
+            },
           })
           if (this.limits) this.sender.setLimits(this.limits)
           this.ticks.wake()
@@ -96,6 +99,13 @@ export class MediaHost {
     this.limits = limits
     this.sender?.setLimits(limits)
     this.update()
+  }
+
+  discardPictures(): void {
+    this.clearKey()
+    this.config = this.pendingConfig = undefined
+    this.packets = new VideoPackets()
+    this.sender?.discardPictures()
   }
 
   /** Feed the bytes from main before writing to rd/video. False ends a malformed stream. */

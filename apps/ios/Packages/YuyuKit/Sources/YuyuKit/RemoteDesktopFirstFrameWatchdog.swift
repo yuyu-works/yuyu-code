@@ -37,6 +37,7 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
   public private(set) var generation = 0
   public private(set) var awaitingFrame = false
   private var confirmed = false
+  public private(set) var coveredUntilPicture = false
 
   public init() {}
 
@@ -46,6 +47,12 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
     confirmed = false
   }
 
+  public mutating func screenLocked() {
+    begin()
+    confirmed = true
+    coveredUntilPicture = true
+  }
+
   public func acceptsReply(_ token: Int) -> Bool {
     token == generation && awaitingFrame && !confirmed
   }
@@ -53,11 +60,14 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
   public func needsPicture(hasStreamPicture: Bool) -> Bool { awaitingFrame || !hasStreamPicture }
 
   public mutating func hostConfirmed() { confirmed = true }
-  public mutating func rendered() { awaitingFrame = false }
+  public mutating func rendered() {
+    awaitingFrame = false
+    coveredUntilPicture = false
+  }
 
   public mutating func reset() {
     generation &+= 1
-    awaitingFrame = false
+    awaitingFrame = coveredUntilPicture
   }
 }
 

@@ -20,6 +20,19 @@ export interface RemoteDesktopAudioPacket {
   payload: Uint8Array
 }
 
+export type ViewerAudioPacket = Omit<RemoteDesktopAudioPacket, 'timestampUs'> & {
+  timestampUs: number
+}
+
+export type ViewerAudioEvent =
+  | { type: 'audio'; requestId?: number | undefined; packet: ViewerAudioPacket }
+  | { type: 'audio-ended'; requestId?: number | undefined }
+  | {
+      type: 'audio-error'
+      requestId?: number | undefined
+      code: AudioFailure
+    }
+
 export function encodeRemoteDesktopAudioPacket(packet: RemoteDesktopAudioPacket): Uint8Array {
   const length = packet.payload.byteLength
   if (!length || length > AUDIO_MAX_PAYLOAD) throw new RangeError('Invalid Opus packet size')

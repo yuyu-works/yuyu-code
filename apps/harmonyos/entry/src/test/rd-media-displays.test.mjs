@@ -342,6 +342,89 @@ async function startMedia(f) {
   return f.peer;
 }
 
+for (const first of ['lock', 'picture']) {
+  test('the media surface waits for a draw past the lock boundary, first is ' + first, async t => {
+    const f = await desktop(t);
+    const peer = await startMedia(f);
+    const lock = afterSeq => f.send({ type: 'notice', code: 'screen_locked', afterSeq });
+    const unpainted = f.draws.at(-1);
+    if (first === 'picture') peer.picture(5, 0);
+    lock(6);
+    if (first === 'lock') peer.picture(5, 0);
+    const expected = first === 'lock' ? [1, 2, 3, 4] : [1, 2, 3, 4, 5, 6];
+    assert.deepEqual(f.frames, expected);
+    unpainted();
+    f.viewer.input(click);
+    await setImmediate();
+    assert.equal(f.state.hasPicture, false);
+    assert.equal(f.state.lockCover, true);
+    assert.deepEqual(f.inputs.splice(0), [down, up]);
+    assert.equal(f.messages.filter(m => m.type === 'video.requestKeyframe').length, 1);
+    peer.picture(7, 0);
+    const stale = f.draws.at(-1);
+    lock(8);
+    f.send({ type: 'notice', code: 'screen_unlocked' });
+    stale();
+    f.viewer.input(click);
+    peer.picture(9, 0);
+    f.viewer.input(click);
+    assert.equal(f.state.lockCover, true);
+    assert.deepEqual(f.frames, [...expected, 7, 8, 9, 10]);
+    f.draws.at(-1)();
+    f.viewer.input(click);
+    await setImmediate();
+    assert.equal(f.state.hasPicture, true);
+    assert.equal(f.state.media, true);
+    assert.deepEqual(f.inputs, [click]);
+    assert.equal(f.controls, 1);
+    assert.equal(f.videos.length, 1);
+  });
+}
+
+test('the lock boundary survives media fallback onto a slow reliable stream', async t => {
+  const f = await desktop(t);
+  const peer = await startMedia(f);
+  const pending = encodedFrame('config', 5, 0);
+  f.old.deliver(pending.slice(0, 20));
+  f.send({ type: 'notice', code: 'screen_locked', afterSeq: 6 });
+  peer.receive({ type: 'failed', text: 'overflow' });
+  f.old.deliver(pending.slice(20));
+  f.old.frame('key', 6);
+  assert.deepEqual(f.frames, [1, 2, 3, 4]);
+  assert.equal(f.state.media, false);
+  assert.equal(f.state.hasPicture, false);
+  f.old.picture(7);
+  f.draws.at(-1)();
+  assert.deepEqual(f.frames, [1, 2, 3, 4, 7, 8]);
+  assert.equal(f.state.hasPicture, true);
+});
+
+for (const first of ['replacement', 'lock']) {
+  test('the same display index needs a fresh draw through a lock, first is ' + first, async t => {
+    const f = await desktop(t);
+    const peer = await startMedia(f);
+    const lock = () => f.send({ type: 'notice', code: 'screen_locked', afterSeq: 6 });
+    if (first === 'lock') lock();
+    f.report('displays.changed', replacement, [replacement, beside]);
+    if (first === 'replacement') lock();
+    await setImmediate();
+    f.videos[1].ack.resolve();
+    await setImmediate();
+    f.tick(10);
+    peer.picture(9, 0);
+    f.videos[1].picture(5, 0, f.now * 1000);
+    f.draws.at(-1)();
+    assert.equal(f.state.hasPicture, false);
+    assert.deepEqual(f.frames, [1, 2, 3, 4]);
+    f.videos[1].picture(7, 0, f.now * 1000);
+    assert.equal(f.state.lockCover, true);
+    f.draws.at(-1)();
+    assert.equal(f.state.hasPicture, true);
+    assert.equal(f.state.lockCover, false);
+    assert.equal(f.controls, 1);
+  });
+}
+
 test('a static media viewer gets one fresh picture after two untimed wake frames', async t => {
   const f = await desktop(t, [original], 'view');
   const peer = await startMedia(f);

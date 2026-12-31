@@ -808,6 +808,28 @@ test('a sleeping display wakes only on presentation of a fresh picture', async t
   assert.equal(f.messages.filter(m => m.type === 'video.requestKeyframe').length, 1);
 });
 
+test('locking during wake releases held keys and waits for the fresh draw before more input', async t => {
+  const f = await binary(t);
+  f.ready();
+  f.control('notice', { code: 'display_asleep' });
+  f.viewer.input(keyEvent('ShiftLeft', 'down'));
+  f.control('notice', { code: 'screen_locked', afterSeq: 1 });
+  f.viewer.input(keyEvent('ShiftLeft', 'up'));
+  f.viewer.input(move);
+  f.video(1);
+  f.control('notice', { code: 'screen_unlocked' });
+  f.viewer.input(move);
+  f.video(2);
+  f.viewer.input(move);
+  assert.equal(f.messages.filter(m => m.type === 'input.releaseAll').length, 1);
+  assert.deepEqual(f.packets.map(p => p.seq), [2]);
+  assert.equal(f.state.hasPicture, false);
+  f.presented();
+  f.viewer.input(move);
+  assert.equal(f.state.hasPicture, true);
+  assert.deepEqual(f.messages.filter(m => m.type === 'input').map(m => m.event), [keyEvent('ShiftLeft', 'down'), move]);
+});
+
 test('initial sleep allows wake input and releases, then waits for the new picture', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = await binary(t);
@@ -1135,6 +1157,86 @@ for (const lane of [false, true]) {
     assert.equal(f.state.phase, 'live');
   });
 }
+
+test('a screen lock before ready keeps the configuration and only later pictures', async t => {
+  const f = await binary(t);
+  f.video(1, 0, 'config');
+  f.video(2);
+  f.control('notice', { code: 'screen_locked' });
+  f.video(3);
+  f.control('notice', { code: 'screen_locked' });
+  f.video(4);
+  f.ready();
+  assert.deepEqual(f.packets.map(packet => packet.seq), [1, 4]);
+  assert.equal(f.state.lockCover, true);
+  f.presented();
+  assert.equal(f.state.hasPicture, true);
+});
+
+for (const lane of [false, true]) {
+  test((lane ? 'reliable' : 'RPC') + ' lock rejects late JPEGs and stale draws until a fresh frame is drawn', async t => {
+    const f = lane ? await binary(t) : fixture(t);
+    if (lane) f.ready();
+    else await f.start();
+    const picture = lane ? f.video : f.frame;
+    const notice = lane ? f.control : f.emit;
+    picture(1);
+    const stale = f.presented;
+    notice('notice', { code: 'screen_locked', afterSeq: 3 });
+    picture(2);
+    notice('notice', { code: 'screen_unlocked' });
+    picture(3);
+    stale();
+    f.viewer.input(move);
+    assert.equal(f.state.hasPicture, false);
+    picture(4);
+    assert.equal(f.state.lockCover, true);
+    f.viewer.input(move);
+    f.presented();
+    assert.equal(f.state.hasPicture, true);
+    picture(2);
+    assert.deepEqual(f.packets.map(packet => packet.seq), [1, 4]);
+    f.viewer.input(move);
+    await setImmediate();
+    assert.equal((lane ? f.messages.filter(m => m.type === 'input') : f.sent('input')).length, 1);
+  });
+}
+
+test('old H.264 packets cannot spend a throttled lock refresh', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = await binary(t);
+  f.ready();
+  f.video(1, 0, 'config');
+  f.video(2, 0, 'key');
+  f.presented();
+  f.viewer.decodeFailed();
+  f.control('notice', { code: 'screen_locked', afterSeq: 6 });
+  f.video(5, 0, 'config');
+  f.video(6, 0, 'key');
+  assert.deepEqual(f.packets.map(packet => packet.seq), [1, 2]);
+  f.now += 300;
+  t.mock.timers.tick(300);
+  assert.equal(f.messages.filter(m => m.type === 'video.requestKeyframe').length, 2);
+  f.video(7, 0, 'config');
+  f.video(8, 0, 'key');
+  f.presented();
+  assert.equal(f.state.hasPicture, true);
+});
+
+test('a lock without a sequence needs a keyframe even if the old decoder can take deltas', async t => {
+  const f = fixture(t);
+  await f.start();
+  f.frame(1);
+  f.presented();
+  f.emit('notice', { code: 'screen_locked' });
+  f.emit('frame', { ...frame(2, 0, 'delta'), data: Uint8Array.of(2) });
+  assert.deepEqual(f.packets.map(packet => packet.seq), [1]);
+  assert.equal(f.sent('requestKeyframe').length, 1);
+  f.emit('frame', { ...frame(3, 0, 'key'), data: Uint8Array.of(3) });
+  assert.equal(f.state.hasPicture, false);
+  f.presented();
+  assert.equal(f.state.hasPicture, true);
+});
 
 test('a picture queued before sleep cannot wake the display when ready arrives', async t => {
   const f = await binary(t);
@@ -1761,7 +1863,7 @@ test('a legacy static picture retries only until a successful presentation', asy
 });
 
 for (const end of ['presented', 'changed', 'closed', 'screen_locked', 'display_asleep']) {
-  test('cancels a throttled picture request when ' + end, async t => {
+  test('retires the previous picture request when ' + end, async t => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     const f = await binary(t);
     f.ready();
@@ -1780,7 +1882,11 @@ for (const end of ['presented', 'changed', 'closed', 'screen_locked', 'display_a
     assert.equal(count(), end === 'changed' ? 2 : 1);
     f.now += 500;
     t.mock.timers.tick(500);
-    assert.equal(count(), end === 'changed' ? 2 : 1);
+    assert.equal(count(), end === 'changed' || end === 'screen_locked' ? 2 : 1);
+    if (end === 'screen_locked') {
+      f.control('notice', { code: 'screen_unlocked' });
+      assert.equal(count(), 2);
+    }
   });
 }
 
@@ -1934,15 +2040,18 @@ for (const [blocked, cleared] of [
         f.video(1, 0, 'config');
         notice(blocked);
       }
+      const key = { type: 'video.requestKeyframe' };
+      const locking = blocked === 'screen_locked';
+      const during = locking ? (wake ? [key, key] : [key]) : [];
       tick(3000);
-      assert.deepEqual(requests(), []);
+      assert.deepEqual(requests(), during);
       notice(cleared);
-      const expected = wake ? { type: 'video.requestKeyframe' } : { type: 'video.pause', paused: false };
-      assert.deepEqual(requests(), [expected]);
+      const expected = wake ? (locking ? during : [key]) : [...during, { type: 'video.pause', paused: false }];
+      assert.deepEqual(requests(), expected);
       notice(cleared);
       tick(11999);
       assert.notEqual(f.state.phase, 'stopped');
-      assert.deepEqual(requests(), [expected]);
+      assert.deepEqual(requests(), expected);
       tick(1);
       assert.equal(f.state.issue, 'timeout');
     });
@@ -1985,7 +2094,7 @@ test('a newer failed keyframe survives a throttled retry while locked', async t 
   f.now += 300;
   t.mock.timers.tick(300);
   const requests = () => f.messages.filter(m => m.type === 'video.requestKeyframe').length;
-  assert.equal(requests(), 1);
+  assert.equal(requests(), 2);
   f.control('notice', { code: 'screen_unlocked' });
   assert.equal(requests(), 2);
 });
@@ -1999,10 +2108,10 @@ test('a legacy decode retry due while locked is retired by a successful draw or 
     f.viewer.decodeFailed();
     f.viewer.decodeFailed();
     f.emit('notice', { code: 'screen_locked' });
+    if (drawn) { f.frame(2); f.presented(); }
     f.now += 1000;
     t.mock.timers.tick(1000);
-    assert.equal(f.sent('requestKeyframe').length, 1);
-    if (drawn) { f.frame(2); f.presented(); }
+    assert.equal(f.sent('requestKeyframe').length, drawn ? 1 : 2);
     f.emit('notice', { code: 'screen_unlocked' });
     assert.equal(f.sent('requestKeyframe').length, drawn ? 1 : 2);
   }
@@ -3739,6 +3848,9 @@ test('dictation never waits behind a paste or continues a partial write on anoth
   f.control('notice', { code: 'screen_locked' });
   assert.equal(await send(), false);
   f.control('notice', { code: 'screen_unlocked' });
+  assert.equal(await send(), false);
+  f.video(2);
+  f.presented();
   const gate = Promise.withResolvers();
   f.inputHold = gate.promise;
   const pending = send();
@@ -3964,18 +4076,21 @@ test('locking the computer stops the rest of a paste even after a quick unlock',
   assert.deepEqual(f.actions().map(m => m.part), [0]);
 });
 
-test('a locked computer gets typing despite other notices and a fresh transfer on unlock', async t => {
+test('a locked computer gets keyboard input but no paste despite other notices until unlock', async t => {
   const f = await clipboardLane(t);
   f.paste('shared');
   await setImmediate();
   f.control('notice', { code: 'screen_locked' });
   f.control('notice', { code: 'encoder_fallback' });
+  f.video(2);
+  f.presented();
   f.paste('shared');
   await setImmediate();
   f.paste('new');
   await setImmediate();
-  assert.deepEqual(f.actions().slice(1).map(m => m.event?.kind), ['text', 'text']);
-  assert.deepEqual(f.actions().slice(1).map(m => m.event.text), ['shared', 'new']);
+  assert.equal(f.actions().length, 1);
+  f.viewer.input(enterKey);
+  assert.deepEqual(f.actions()[1].event, enterKey);
   f.control('notice', { code: 'screen_unlocked' });
   f.paste('new');
   await setImmediate();
@@ -3985,18 +4100,22 @@ test('a locked computer gets typing despite other notices and a fresh transfer o
   assert.equal(f.actions().at(-1).event.code, 'KeyV');
 });
 
-test('a tap while locked stays local to the keyboard even if the read finishes after unlock', async t => {
+test('a tap while locked cannot start a phone read or defer it until unlock', async t => {
   const f = await clipboardLane(t);
-  const read = Promise.withResolvers();
+  let reads = 0;
   f.control('notice', { code: 'screen_locked' });
-  f.viewer.paste('darwin', () => read.promise);
+  f.video(2);
+  f.presented();
+  f.viewer.paste('darwin', async () => { reads++; return { text: 'late', shareable: true }; });
+  f.receive(12, 0, 1, 'locked');
   f.control('notice', { code: 'screen_unlocked' });
-  read.resolve({ text: 'late', shareable: true });
   await setImmediate();
-  assert.equal(f.actions()[0].event?.kind, 'text');
+  assert.equal(reads, 0);
+  assert.deepEqual(f.writes, []);
+  assert.deepEqual(f.actions(), []);
   f.paste('late');
   await setImmediate();
-  assert.equal(f.actions()[1].type, 'clipboard');
+  assert.equal(f.actions()[0].type, 'clipboard');
 });
 
 test('a screen lock forgets partial and confirmed copies without stopping a phone write', async t => {
@@ -4011,6 +4130,8 @@ test('a screen lock forgets partial and confirmed copies without stopping a phon
   await setImmediate();
   assert.deepEqual(finished, ['whole']);
   f.control('notice', { code: 'screen_unlocked' });
+  f.video(2);
+  f.presented();
   f.receive(2, 1, 2, 'tail');
   await setImmediate();
   assert.deepEqual(f.writes, ['whole']);
@@ -4019,6 +4140,8 @@ test('a screen lock forgets partial and confirmed copies without stopping a phon
   assert.equal(f.actions().at(-1).type, 'clipboard');
   f.control('notice', { code: 'screen_locked' });
   f.control('notice', { code: 'screen_unlocked' });
+  f.video(3);
+  f.presented();
   f.paste('whole');
   await setImmediate();
   assert.equal(f.actions().at(-1).type, 'clipboard');

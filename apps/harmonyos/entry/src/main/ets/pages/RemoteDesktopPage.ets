@@ -255,6 +255,7 @@ struct DesktopStage {
   @StorageProp(RELAY_REGION_STATE_KEY) regions: RelayRegionSnapshot = emptyRelaySnapshot();
   @StorageProp(VOLCENGINE_SELECTED) @Watch('closeVoice') cloudVoice: boolean = false;
   @State private info: DesktopViewState = new DesktopViewState();
+  @State private lockCover: boolean = false;
   @State private switchPrompt: string = '';
   private askingSwitch: boolean = false;
   private answerSwitch?: (accept: boolean, timeout?: boolean) => void;
@@ -406,6 +407,9 @@ struct DesktopStage {
       language: this.language,
       update: (state: DesktopViewState): void => {
         if (!this.visible || this.desktopOutput !== output) return;
+        // A quick unlock or a reconnect is not a draw on this canvas.
+        if (state.hasPicture) this.lockCover = false;
+        else if (state.lockCover) this.lockCover = true;
         if (!state.control || state.phase !== 'live' || state.screenLocked || state.askingHost || state.approval ||
           this.info.screen !== state.screen || this.info.route !== state.route || this.info.nodeName !== state.nodeName) {
           this.closeVoice();
@@ -630,7 +634,7 @@ struct DesktopStage {
   }
 
   private canSendInput(): boolean {
-    return this.visible && this.foreground && !this.inactive && !this.security.locked && !this.switchPrompt &&
+    return !this.lockCover && this.visible && this.foreground && !this.inactive && !this.security.locked && !this.switchPrompt &&
       this.info.phase === 'live' && this.info.control;
   }
 
@@ -1096,6 +1100,7 @@ struct DesktopStage {
   }
 
   private notice(): string {
+    if (this.info.lockCover) return desktopControlsStrings(this.language).locked;
     const copy = this.copy();
     if (this.info.notice === 'display_waiting') {
       return this.reconnecting || this.info.askingHost ? '' : copy.displayWaiting;
@@ -1243,7 +1248,7 @@ struct DesktopStage {
             .fontColor(this.dark.ink).fontSize(13).maxFontScale(1.3).layoutWeight(1);
         }.padding(11).borderRadius(15).backgroundColor(this.dark.warningTint).hitTestBehavior(HitTestMode.None);
       }
-      if (this.reconnecting || this.info.askingHost) {
+      if (!this.info.lockCover && (this.reconnecting || this.info.askingHost)) {
         if (!this.showsLatency || this.waitReason) {
           Column({ space: 4 }) {
             if (!this.showsLatency) {
@@ -1508,6 +1513,9 @@ struct DesktopStage {
           },
           onGestures: (gestures: RemoteDesktopGestures): void => { this.gestures = gestures; },
         });
+        if (this.lockCover) {
+          Column().width('100%').height('100%').backgroundColor(Color.Black).hitTestBehavior(HitTestMode.None);
+        }
         if (this.info.approval || this.switchPrompt) {
           this.RelayNotice();
         } else {

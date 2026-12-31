@@ -519,6 +519,42 @@ test('reopening the clipboard cannot attribute a late receipt to a new image', a
   assert.equal(f.state.imagePercent, undefined);
 });
 
+test('reconnecting uses only the lock state and sequence of the new desktop', async t => {
+  clock(t);
+  const choices = new DesktopChoices();
+  const first = await desktop(t, { choices });
+  await first.send({ type: 'notice', code: 'screen_locked', afterSeq: 99 });
+  first.viewer.close('paused');
+  const second = await desktop(t, { choices, retry: true });
+  assert.equal(second.state.hasPicture, true);
+  assert.equal(second.state.canPasteImage, true);
+  await second.send({ type: 'notice', code: 'screen_locked', afterSeq: 1 });
+  assert.equal(second.state.hasPicture, false);
+  await second.draw();
+  assert.equal(second.state.hasPicture, true);
+  assert.equal(second.state.canPasteImage, false);
+});
+
+test('a drawn lock screen gets physical paste keys without reading the phone until unlock', async t => {
+  clock(t);
+  const f = await desktop(t);
+  let reads = 0;
+  const keyboard = () => focusActions(f, async () => { reads++; return copyData('local'); });
+  await f.send({ type: 'notice', code: 'screen_locked', afterSeq: 1 });
+  await f.draw();
+  assert.equal(f.state.hasPicture, true);
+  assert.equal(f.state.canPasteImage, false);
+  keyboard().ctrlV();
+  await setImmediate();
+  assert.equal(reads, 0);
+  assert.deepEqual(f.messages('input').map(m => m.event.code), ['MetaLeft', 'KeyV', 'KeyV', 'MetaLeft']);
+  await f.send({ type: 'notice', code: 'screen_unlocked' });
+  assert.equal(f.state.canPasteImage, true);
+  keyboard().ctrlV();
+  await setImmediate();
+  assert.equal(reads, 1);
+});
+
 for (const change of ['lock', 'demotion', 'clipboard disabled']) {
   test(`${change} invalidates partial images and outstanding reads, even after access returns`, async t => {
     clock(t);
@@ -529,8 +565,10 @@ for (const change of ['lock', 'demotion', 'clipboard disabled']) {
       else await f.ready({ clipboard: false });
     };
     const on = async () => {
-      if (change === 'lock') await f.send({ type: 'notice', code: 'screen_unlocked' });
-      else if (change === 'demotion') {
+      if (change === 'lock') {
+        await f.send({ type: 'notice', code: 'screen_unlocked' });
+        await f.draw();
+      } else if (change === 'demotion') {
         f.viewer.setMode('control');
         await f.send({ type: 'mode.changed', mode: 'control' });
       } else await f.ready();

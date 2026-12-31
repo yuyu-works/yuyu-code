@@ -1,3 +1,4 @@
+import { AUDIO_ERRORS } from '../remote-desktop-audio'
 // 独立数据面（Data Lane）协议常量、线缆消息定义与严格运行时校验器。
 // 跨桌面端、无头守护进程、浏览器与移动端共享，不依赖任何 Node.js 专属 API。
 
@@ -80,6 +81,7 @@ const SAFE_DIAGNOSTIC_TOKEN_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/
 const MAX_ERROR_MESSAGE = 1024
 
 const KNOWN_PORT_ERROR_CODES: ReadonlySet<string> = new Set<PortErrorCode>([
+  ...AUDIO_ERRORS,
   'invalid_params',
   'unknown_method',
   'unsupported',

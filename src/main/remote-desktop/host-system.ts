@@ -14,6 +14,7 @@ import type { RemoteDesktopOwnClipboard } from '@shared/remote-desktop-clipboard
 import { powerShellScriptArgs } from '@shared/windows-shell'
 import type { NativePluginLogger } from '../native-plugins/host'
 import { resolveWindowsPowerShellPath } from '../windows-locked-files'
+import { fileShelf } from './file-clipboard-system'
 import { ownClipboard } from './clipboard'
 import type { DisplaySleepBlocker, DisplayStateInspector, DisplayWaker } from './display-wake'
 import type { RemoteDesktopPluginBridge } from './plugin-bridge'
@@ -333,7 +334,7 @@ export async function pollHostScreenLocked(
 }
 
 export const hostSystem = {
-  clipboard: ownClipboard(clipboard),
+  clipboard: { ...ownClipboard(clipboard), shelf: fileShelf },
   cleanPrivacyPictures: async () =>
     (await import('./privacy-picture-system')).cleanPrivacyPictures(),
   displaySleepBlocker: {
