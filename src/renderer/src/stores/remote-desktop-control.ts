@@ -365,8 +365,13 @@ export function createViewerControl(
         entry.snapshot.phase === 'live'
       ) {
         // Only the pane's explicit button can replace another viewer.
-        action.state = 'sent'
-        await setRemoteDesktopMode(hostId, 'control')
+        if (entry.snapshot.mode === 'control') {
+          action.state = 'granted'
+          commitSnapshot(entry, {})
+        } else {
+          action.state = 'sent'
+          await setRemoteDesktopMode(hostId, 'control')
+        }
       } else commitSnapshot(entry, {})
     } catch (error) {
       if (access.action === action) access.action = undefined
@@ -382,15 +387,23 @@ export function createViewerControl(
     askId?: number,
   ) {
     const entry = managed.get(hostId)
-    if (!entry || !canvas || entry.sink?.canvas !== canvas) return
+    if (!entry || !canvas) return
+    const current = () => (entry.sink?.small?.mirror ?? entry.sink)?.canvas === canvas
+    if (!current()) return
     const { access, snapshot } = entry
     const task = taskKey(sessionId, turn)
     if (access.action && access.action.task !== task) access.action = undefined
-    if (snapshot.phase !== 'live' || !snapshot.viewerId || snapshot.mode !== 'view') return
-    if (snapshot.watchOnly || access.intent === 'demoted') return
-    if (access.intent !== 'pane-watch' && access.intent !== 'temporary') return
+    if (snapshot.phase !== 'live' || !snapshot.viewerId || snapshot.watchOnly) return
     const action = access.action
     if (!action || action.askId !== askId || action.state !== 'ready') return
+    if (snapshot.mode === 'control') {
+      action.state = 'granted'
+      commitSnapshot(entry, {})
+      return
+    }
+    if (access.intent === 'demoted') return
+    if (!entry.sink?.small && access.intent !== 'pane-watch' && access.intent !== 'temporary')
+      return
     const operator = snapshot.agentOperator
     const holder = snapshot.activeController
     if (
@@ -404,7 +417,7 @@ export function createViewerControl(
     const acquire = () => {
       if (
         access.action !== action ||
-        entry.sink?.canvas !== canvas ||
+        !current() ||
         entry.snapshot.watchOnly ||
         entry.snapshot.mode !== 'view' ||
         entry.snapshot.phase !== 'live' ||

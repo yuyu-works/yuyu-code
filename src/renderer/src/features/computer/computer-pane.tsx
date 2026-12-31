@@ -290,8 +290,9 @@ function RemoteScreenWatch({
   const [box, setBox] = useState<{ width: number; height: number; radius: number } | null>(null)
   const [intrinsicSize, setIntrinsicSize] = useState<{ width: number; height: number } | null>(null)
 
+  const [paintedMirror, setPaintedMirror] = useState<typeof small>()
   const interactive =
-    !small &&
+    (!small || paintedMirror === small) &&
     !readOnly &&
     (control.kind === 'you' || control.kind === 'asks') &&
     session?.phase === 'live' &&
@@ -342,10 +343,11 @@ function RemoteScreenWatch({
       }
       if (!ctx || ctx.isContextLost?.()) return false
       ctx.drawImage(source, 0, 0, canvas.width, canvas.height)
+      if (small && drawnCanvasRef.current !== canvas) setPaintedMirror(small)
       drawnCanvasRef.current = canvas
       return true
     },
-    [],
+    [small],
   )
 
   const resizeCanvas = useCallback((width: number, height: number) => {
@@ -392,12 +394,6 @@ function RemoteScreenWatch({
   // Attach to (or start) the global keep-alive Remote Desktop session on mount.
   useEffect(() => {
     drawnCanvasRef.current = null
-    if (small) {
-      small.mirror = drawFrameToCanvas
-      return () => {
-        if (small.mirror === drawFrameToCanvas) delete small.mirror
-      }
-    }
     const sink = {
       // Retry replaces the canvas without remounting this pane.
       get canvas() {
@@ -412,7 +408,7 @@ function RemoteScreenWatch({
       const thumbnail = captureCanvasThumbnail(drawnCanvasRef.current)
       detachRemoteDesktopViewer(hostId, thumbnail, sink)
     }
-  }, [hostId, hostName, drawFrameToCanvas, resizeCanvas, small])
+  }, [hostId, hostName, drawFrameToCanvas, resizeCanvas])
 
   // Pause video delivery while the window is hidden.
   useEffect(() => {
@@ -422,11 +418,11 @@ function RemoteScreenWatch({
   }, [hostId])
 
   // Keep viewer mode aligned with take-over / asks / hand-back transitions (including composer dock Done).
-  const prevControlKindRef = useRef<ActiveControl['kind']>(control.kind)
+  const wasOperating = useRef(false)
   useEffect(() => {
-    const prev = prevControlKindRef.current
-    prevControlKindRef.current = control.kind
-    if (small || !session || session.phase !== 'live') return
+    const previous = wasOperating.current
+    wasOperating.current = control.kind !== 'agent' && (!small || interactive)
+    if (!session || session.phase !== 'live') return
     if (!readOnly && (control.kind === 'you' || control.kind === 'asks')) {
       alignComputerPane(
         hostId,
@@ -435,10 +431,10 @@ function RemoteScreenWatch({
         turn,
         control.kind === 'asks' ? control.ask.id : undefined,
       )
-    } else if (control.kind === 'agent' && prev !== 'agent') {
+    } else if (control.kind === 'agent' && previous) {
       void setRemoteDesktopMode(hostId, 'view')
     }
-  }, [control, hostId, pointer.id, readOnly, session, turn, small])
+  }, [control, hostId, interactive, pointer.id, readOnly, session, turn, small])
 
   const resolutionWidth = session?.resolution?.width ?? intrinsicSize?.width ?? 1600
   const resolutionHeight = session?.resolution?.height ?? intrinsicSize?.height ?? 1000
@@ -709,7 +705,6 @@ export default function ComputerPane({ panel }: { panel: string }) {
   const rdSession = useRemoteDesktopSessionsStore((s) =>
     remoteHost ? (s.byKey[remoteDesktopSessionKey(remoteHost.hostId)] ?? null) : null,
   )
-  const small = useSmallScreen(remoteHost?.hostId ?? null)
 
   const control = (method: 'computer.takeOver' | 'computer.handBack') => {
     if (!sessionId || readOnly) return
@@ -983,7 +978,7 @@ export default function ComputerPane({ panel }: { panel: string }) {
           <p className="kp-cnote">
             <PaneIcon icon={ViewIcon} size={13} />
             {remoteHost
-              ? !small && !readOnly && paused && rdSession?.mode === 'control'
+              ? !readOnly && paused && rdSession?.mode === 'control'
                 ? t('computerPane.remoteInteractiveNote', { host: remoteHost.hostName })
                 : t('computerPane.remoteWatchNote', { host: remoteHost.hostName })
               : t('computerPane.note', { agent })}

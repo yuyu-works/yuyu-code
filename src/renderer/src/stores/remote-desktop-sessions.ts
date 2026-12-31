@@ -1,6 +1,7 @@
 // Viewer transports and decoders outlive the canvas. Detached sessions pause until idle expiry.
 
 import { create } from 'zustand'
+import { inputCanvas, setCanvasInteractive, syncNativeCursor } from './remote-desktop-canvas'
 import {
   createViewerControl,
   ViewerAccess,
@@ -142,27 +143,14 @@ export const useRemoteDesktopSessionsStore = create<RemoteDesktopSessionsState>(
   recentActivity: [],
 }))
 
-const {
-  applyHandoff,
-  probe,
-  prepareCardWindow,
-  alignComputerPane,
-  takeOverComputer,
-  paneMode,
-  mergeWindowChoice,
-  markHandBack,
-  handBackComputer,
-  setRemoteDesktopMode,
-  takeOverRemoteDesktopSession,
-  toggleRemoteDesktopReadOnly,
-} = createViewerControl(
+const { applyHandoff, probe, ...viewerControl } = createViewerControl(
   managed,
   getOrCreateEntry,
   (...args) => transport.request(...args),
   commitSnapshot,
   releaseEntryInputs,
 )
-export {
+export const {
   prepareCardWindow,
   alignComputerPane,
   takeOverComputer,
@@ -173,20 +161,7 @@ export {
   setRemoteDesktopMode,
   takeOverRemoteDesktopSession,
   toggleRemoteDesktopReadOnly,
-}
-
-function syncNativeCursor(entry: ManagedSession): void {
-  const { phase, mode, cursorIncluded, hasFirstFrame } = entry.snapshot
-  entry.pointer.attach(
-    phase === 'live' &&
-      mode === 'control' &&
-      entry.sink?.interactive !== false &&
-      hasFirstFrame &&
-      !cursorIncluded
-      ? entry.sink?.canvas?.style
-      : undefined,
-  )
-}
+} = viewerControl
 
 export function setRemoteDesktopCanvasInteractive(
   hostId: string | null,
@@ -194,10 +169,7 @@ export function setRemoteDesktopCanvasInteractive(
   interactive: boolean,
 ): void {
   const entry = managed.get(remoteDesktopSessionKey(hostId))
-  if (!canvas || !entry?.sink || entry.sink.canvas !== canvas) return
-  if (!interactive) entry.moves.clear()
-  entry.sink.interactive = interactive
-  syncNativeCursor(entry)
+  if (entry) setCanvasInteractive(entry, canvas, interactive)
 }
 
 function showWatchedCursor(entry: ManagedSession): void {
@@ -1239,10 +1211,12 @@ function startConnection(
         sessionClosed(entry, msg.reason)
         break
       case 'clipboard':
-        void entry.clipboard.receive(msg)
+        if (controlled(entry.hostId) && entry.sink?.interactive !== false)
+          void entry.clipboard.receive(msg)
         break
       case 'clipboard.long':
-        commitSnapshot(entry, { clipboardNotice: { kind: 'long' } })
+        if (controlled(entry.hostId) && entry.sink?.interactive !== false)
+          commitSnapshot(entry, { clipboardNotice: { kind: 'long' } })
         break
       case 'session.pong': {
         const rtt = Math.max(1, Math.round(transport.monotonicMs() - msg.sentAtMs))
@@ -1435,7 +1409,11 @@ export function attachRemoteDesktopViewer(
   options?: RemoteDesktopAttachOptions,
 ): void {
   const entry = getOrCreateEntry(hostId, hostName)
-  if (entry.sink?.small && options?.initialMode && !options.handover) return
+  if (entry.sink?.small && options?.initialMode && !options.handover) {
+    entry.sink.small.mirror = sink
+    if (entry.snapshot.phase === 'live') requestFreshKeyframe(entry, true)
+    return
+  }
   const small = sink.small || entry.sink?.small
   const changed = entry.sink !== sink
   if (changed) {
@@ -1450,9 +1428,14 @@ export function attachRemoteDesktopViewer(
   const phase = entry.snapshot.phase
   // Borrow the picture in either direction without renegotiating access.
   if (small) {
+    const paused = entry.documentHidden
     entry.documentHidden = false
     commitSnapshot(entry, { hasFirstFrame: false })
-    if (phase === 'live') requestFreshKeyframe(entry, true)
+    if (phase === 'live') {
+      if (paused) sendPause(entry, false)
+      requestFreshKeyframe(entry, true)
+      scheduleFirstFrameWatchdog(entry, entry.connectEpoch)
+    }
     return
   }
 
@@ -1552,6 +1535,14 @@ export function detachRemoteDesktopViewer(
 ): void {
   const entry = managed.get(remoteDesktopSessionKey(hostId))
   if (!entry) return
+  if (expectedSink && entry.sink?.small?.mirror === expectedSink) {
+    const small = entry.sink.small
+    if (expectedSink.interactive) releaseEntryInputs(entry)
+    delete small.mirror
+    small.setPaneActive(false)
+    syncNativeCursor(entry)
+    return
+  }
   if (expectedSink && entry.sink !== expectedSink) return
   const lastFrameDataUrl = thumbnail(entry, thumbnailDataUrl)
   entry.pendingIntent = false
@@ -1812,7 +1803,7 @@ function controlled(
 ): ManagedSession | null {
   const entry = managed.get(remoteDesktopSessionKey(hostId))
   if (!entry || entry.documentHidden || entry.target.selecting) return null
-  if (entry.sink?.small && !entry.sink.interactive) return null
+  if (entry.sink?.small && !inputCanvas(entry)?.interactive) return null
   const { phase, mode, hasFirstFrame, notice, attached } = entry.snapshot
   if (
     phase !== 'live' ||
