@@ -811,10 +811,14 @@ final class RemoteDesktopStream {
   func cancelImageTransfer() { clipboard.cancel() }
 
   private func pasteFromHere(_ primary: RemoteDesktopModifier) {
-    settleTap()
-    settleLeftKey()
-    flushPendingBinaryInputs()
-    clipboard.paste(primary: primary) { if canControl { enqueueInput($0) } }
+    clipboard.paste(
+      primary: primary,
+      settle: {
+        settleTap()
+        settleLeftKey()
+        flushPendingBinaryInputs()
+      },
+      send: { if canControl { enqueueInput($0) } })
   }
 
   /// Takes away what a picture ends, should the computer never say that it is over.

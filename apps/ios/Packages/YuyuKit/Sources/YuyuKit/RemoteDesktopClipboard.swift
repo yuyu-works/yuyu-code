@@ -343,7 +343,11 @@ extension RemoteDesktopClipboardShare {
     }
   }
 
-  public func paste(primary: RemoteDesktopModifier, send: (RemoteDesktopInputEvent) -> Void) {
+  public func paste(
+    primary: RemoteDesktopModifier, settle: () -> Void, send: (RemoteDesktopInputEvent) -> Void
+  ) {
+    // A click waiting for its second tap belongs before permission prompts and target capture.
+    settle()
     if !handlePaste(primary: primary) { send(.key(code: "KeyV", action: .press, modifiers: [primary])) }
   }
 

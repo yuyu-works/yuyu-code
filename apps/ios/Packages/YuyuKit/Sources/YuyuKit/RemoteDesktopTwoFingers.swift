@@ -485,6 +485,7 @@ public struct RemoteDesktopCanvasTouch: Sendable {
   }
 
   private mutating func performSettleTap(in context: Context) -> [Action] {
+    tapRow.end()
     var out: [Action] = []
     if !earlyTrackpadActions.isEmpty {
       waitsForSecondFinger = false

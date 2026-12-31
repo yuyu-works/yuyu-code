@@ -283,13 +283,61 @@ private let png = Data(
     try await send(.init(.content, id, data: png))
   }
 
+  var surface = RemoteDesktopCanvasTouch()
+  var context = RemoteDesktopCanvasTouch.Context(canControl: true)
+  var left = RemoteDesktopLeftKey()
+  var buttons = RemoteDesktopMouseButtons()
+
+  private func click(_ order: RemoteDesktopMouseButtons.Order = .first) {
+    if let event = buttons.event(.left, .click, at: nil, order: order, modifiers: &sticky, canControl: true) {
+      session.send(.input(event))
+    }
+  }
+
+  private func dispatch(_ actions: [RemoteDesktopCanvasTouch.Action]) {
+    for action in actions {
+      switch action {
+      case .directClick(_, let order): click(order)
+      case .trackpad(let steps):
+        for step in steps {
+          if step == .click { click() }
+          if step == .nextClick { click(.next) }
+        }
+      default: Issue.record("Unexpected gesture")
+      }
+    }
+  }
+
+  func tap(_ source: String, at time: TimeInterval = 1) {
+    if source == "button" {
+      let down = left.down(.paired, at: time)
+      let up = left.up(at: time + 0.04)
+      #expect(down.isEmpty && up.isEmpty)
+    } else {
+      context.isTrackpad = source == "trackpad"
+      let finger = RemoteDesktopCanvasTouch.Finger(id: 1, point: .init(x: 200, y: 200))
+      dispatch(surface.touchesBegan([finger], at: time, in: context))
+      dispatch(surface.touchesEnded([finger], at: time + 0.04, in: context))
+    }
+  }
+
+  func settleClicks() {
+    dispatch(surface.settleTap(in: context))
+    if left.settle() == [.click] { click() }
+  }
+
+  func expireClicks() {
+    dispatch(surface.tick(at: 2, in: context))
+    if let deadline = left.deadline, deadline <= 2 { settleClicks() }
+  }
+
   var keys = RemoteDesktopHardwareKeys()
   var sticky = RemoteDesktopStickyModifiers()
   var mac = true
   var keyEvents: [JSONValue] { messages.map { $0["event"] ?? .null }.filter { $0["kind"] == "key" } }
 
   func pasteFromPanel() {
-    phone.paste(primary: mac ? .meta : .ctrl) { session.send(.input($0)) }
+    phone.paste(primary: mac ? .meta : .ctrl, settle: settleClicks) { session.send(.input($0)) }
   }
 
   func key(_ action: RemoteDesktopInputEvent.KeyAction, _ modifiers: [RemoteDesktopModifier], code: String = "KeyV") {
@@ -1167,6 +1215,51 @@ private let png = Data(
     ]
     #expect(host.keyEvents == expected.map { $0.json })
     #expect(host.sticky.activeModifiers == [.shift] && host.board.textReads == 2)
+  }
+
+  @Test(arguments: ["button", "direct", "trackpad"], [true, false])
+  func aWaitingTapPrecedesThePasteReadAndTarget(_ source: String, text: Bool) async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    try await host.open()
+    host.board.text = text ? "after tap" : ""
+    host.board.onTextRead = { [unowned host] in
+      #expect(host.session.clipboardFocus == 1)
+    }
+    host.tap(source)
+    #expect(host.session.clipboardFocus == 0)
+    if text {
+      host.pasteFromPanel()
+    } else {
+      host.key(.down, [.meta])
+      host.key(.up, [])
+      try await eventually { host.offers.count == 1 }
+      #expect(host.offers[0].paste)
+    }
+    host.expireClicks()
+    try await host.flushInput()
+    let sent = host.messages.filter { $0["type"] != "input" || $0["event"]?["kind"] == "mouseButton" }
+    #expect(sent.count == 2 && sent.first?["event"]?["action"] == "click")
+    #expect(sent.last?["type"]?.stringValue == (text ? "clipboard" : "clipboard.target"))
+    #expect(host.board.textReads == 1)
+  }
+
+  @Test(arguments: ["direct", "trackpad"])
+  func pasteSeparatesCountedClicks(_ source: String) async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    try await host.open()
+    host.surface = RemoteDesktopCanvasTouch(countsClicks: true)
+    host.buttons.countsClicks = true
+    host.context.countsClicks = true
+    host.board.text = "between"
+    host.tap(source)
+    host.pasteFromPanel()
+    host.tap(source, at: 1.1)
+    host.expireClicks()
+    try await host.flushInput()
+    let counts = host.messages.compactMap { $0["event"]?["clicks"]?.intValue }
+    #expect(counts == [1, 1])
   }
 
   @Test func recognizesImageReceipts() throws {
