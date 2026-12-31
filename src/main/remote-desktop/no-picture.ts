@@ -24,6 +24,10 @@ export class NoPicture {
     private readonly send: (code: RemoteDesktopNoticeCode, message: string) => void,
   ) {}
 
+  get hasDisplayCause(): boolean {
+    return this.denied || this.asleep
+  }
+
   cancel(): void {
     this.partial = undefined
     clearTimeout(this.timer)
@@ -43,9 +47,9 @@ export class NoPicture {
     }
   }
 
-  notice(code: RemoteDesktopNoticeCode, message: string): void {
+  notice(code: RemoteDesktopNoticeCode, message: string, capturePause = false): void {
     if (code === 'display_waiting') {
-      if (this.timer || this.denied || this.asleep || this.locked || !this.available()) return
+      if (this.timer || this.hasDisplayCause || this.locked || !this.available()) return
       // Keep the handle until recovery so another wait cannot repeat the notice.
       this.timer = setTimeout(() => {
         if (this.available()) this.send('capture_failed', '')
@@ -54,7 +58,7 @@ export class NoPicture {
     } else if (code === 'screen_locked') {
       this.cancel()
       this.locked = message
-      if (this.asleep) this.send('display_asleep', asleep)
+      if (capturePause && this.asleep) this.send('display_asleep', asleep)
     } else if (code === 'screen_unlocked') this.locked = ''
     else if (code === 'display_ready') this.cancel()
     else if (

@@ -8334,7 +8334,7 @@ describe('media controls on the video port', () => {
     onTestFinished(() => {
       vi.useRealTimers()
     })
-    return { ...active, service, displays, open, inspectDisplayState, wakeDisplay }
+    return { ...active, bridge, service, displays, open, inspectDisplayState, wakeDisplay }
   }
 
   it('announces each sleep once and refreshes the lock boundary before the waking picture', async () => {
@@ -8431,6 +8431,33 @@ describe('media controls on the video port', () => {
       expect(t.notices().some((n) => n.code === 'capture_failed')).toBe(false)
     },
   )
+
+  it('keeps a permission notice when a Mac also reports zero displays', async () => {
+    const t = await openPictureViewer()
+    t.bridge.state.permissions.screenRecording = false
+    t.displays(false)
+    t.handle.emitControl({
+      type: 'notice',
+      code: 'permission_lost',
+      message: 'Permission required',
+    })
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(t.notices().map((n) => n.code)).toEqual(['permission_lost'])
+  })
+
+  it('preserves the legacy notice sequence when a sleeping Mac locks', async () => {
+    const t = await openPictureViewer(false)
+    t.inspectDisplayState.mockResolvedValue('asleep')
+    t.displays(false)
+    t.handle.emitControl({
+      type: 'notice',
+      code: 'permission_lost',
+      message: 'Permission required',
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    t.service.onScreenLockChanged(true)
+    expect(t.notices().map((n) => n.code)).toEqual(['display_asleep', 'screen_locked'])
+  })
 
   it('ignores a sleep probe from an earlier empty display list', async () => {
     const t = await openPictureViewer()

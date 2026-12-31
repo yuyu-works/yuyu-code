@@ -4395,7 +4395,8 @@ export class RemoteDesktopHostService {
       this.noActiveDisplayTimer = null
       if (this.disposed || this.pluginState.displays.length > 0) return
       for (const viewer of this.viewers.values()) {
-        if (viewer.noActiveDisplayNotified || viewer.closing || viewer.noPicture?.asleep) continue
+        if (viewer.noActiveDisplayNotified || viewer.closing || viewer.noPicture?.hasDisplayCause)
+          continue
         this.emitNoticeToViewer(viewer, code, message)
       }
     }, NO_ACTIVE_DISPLAY_CONFIRM_MS)
@@ -4437,7 +4438,7 @@ export class RemoteDesktopHostService {
       ...notice,
     })
     this.sendDataLaneControl(viewer, { type: 'notice', ...notice })
-    viewer.noPicture?.notice(code, message)
+    viewer.noPicture?.notice(code, message, !!viewer.capture)
     if (['display_asleep', 'no_active_display', 'permission_lost', 'capture_failed'].includes(code))
       this.rejectAgentFrameWaiters(viewer.viewerId, message || 'Screen capture is unavailable.')
   }
