@@ -254,11 +254,10 @@ export function ComputerRail({
   const [updating, setUpdating] = useState<string | null>(null)
   const [removing, setRemoving] = useState<RemovalTarget | null>(null)
   const removalRequest = useRef(0)
-  useLayoutEffect(() => {
-    return () => {
-      removalRequest.current++
-    }
-  }, [itemKey])
+  const invalidateRemoval = () => {
+    removalRequest.current++
+  }
+  useLayoutEffect(() => invalidateRemoval, [itemKey])
 
   if (computers.length <= 1) return null
 
@@ -309,7 +308,7 @@ export function ComputerRail({
   }
 
   const closeRemoval = () => {
-    removalRequest.current++
+    invalidateRemoval()
     setRemoving(null)
   }
 
