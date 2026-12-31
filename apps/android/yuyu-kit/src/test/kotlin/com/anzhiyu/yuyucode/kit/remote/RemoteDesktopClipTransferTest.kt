@@ -8,6 +8,10 @@ import com.anzhiyu.yuyucode.kit.model.ClipDecoder
 import com.anzhiyu.yuyucode.kit.model.ClipFrame
 import com.anzhiyu.yuyucode.kit.model.ClipImage
 import com.anzhiyu.yuyucode.kit.model.ClipImageTooLarge
+import com.anzhiyu.yuyucode.kit.model.ClipJpeg
+import com.anzhiyu.yuyucode.kit.model.ClipPhotoCodec
+import com.anzhiyu.yuyucode.kit.model.ClipSource
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopImageFiles
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryCodec
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryOpenParams
@@ -44,6 +48,7 @@ import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
 import java.io.File
 import java.util.Base64
 
@@ -241,6 +246,49 @@ class RemoteDesktopClipTransferTest {
         assertFalse(share.paste())
         assertEquals(0, reads)
         assertTrue(notices.isEmpty())
+    }
+
+    @Test
+    fun firstFrameAndPngUseTheRealPasteAndTransferPath(@TempDir cache: File) = exercise {
+        val files = RemoteDesktopImageFiles(cache)
+        val jpeg = byteArrayOf(-1, -40, -1, -64, 0, 11, 8, 0, 1, 0, 2, 1, 1, 17, 0, -1, -39)
+        val codec = object : ClipPhotoCodec {
+            override fun inspect(file: File) =
+                if (file.length() == png.size.toLong()) ClipSource(1, 1, 1) else ClipSource(1, 2, 6)
+
+            override fun encodeFirstFrame(source: File, output: File, info: ClipSource, target: ClipJpeg): Boolean {
+                assertEquals(ClipJpeg(2, 1, 90), target)
+                output.writeBytes(jpeg)
+                return true
+            }
+        }
+        for ((index, expected) in listOf(png, jpeg).withIndex()) {
+            phone.stamp++
+            val source = if (index == 0) png else byteArrayOf(7)
+            load = { files.read(codec) { source.inputStream() } }
+            assertTrue(share.paste())
+            val id = 1L + index
+            val offer = next(ClipFrame.OFFER, id)
+            assertEquals(if (index == 0) image else ClipImage("image/jpeg", 2, 1), offer.image())
+            clip.write(ClipFrame(ClipFrame.WANT, id).encode())
+            assertArrayEquals(expected, next(ClipFrame.CONTENT, id).data)
+            receipt(id, "pasted")
+        }
+        assertTrue(cache.listFiles().orEmpty().isEmpty())
+    }
+
+    @Test
+    fun incomingProgressAndCancellationDiscardPartialBytes() = exercise {
+        val bytes = png.copyOf(100)
+        offer(23, bytes)
+        clip.write(ClipFrame(ClipFrame.CONTENT, 23, 0, bytes.copyOf(37)).encode())
+        while (progress != 37) delay(2)
+        share.cancelImage()
+        next(ClipFrame.CANCEL, 23)
+        clip.write(ClipFrame(ClipFrame.CONTENT, 23, 37, bytes.copyOfRange(37, 100)).encode())
+        offer(24)
+        assertEquals(0, writes)
+        assertNull(progress)
     }
 
     @Test
