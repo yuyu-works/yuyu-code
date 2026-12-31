@@ -996,6 +996,32 @@ describe('a refused or failed skill change', () => {
     expect((await state(service)).files).toHaveLength(1)
   })
 
+  it('rolls a reinstall of the same version back to the copy it replaced', async () => {
+    const { service, kept, save } = await updatedSkill()
+    const file = path.join(service.managedSkillDir(kept[0]!), 'SKILL.md')
+    const edited = `${await readFile(file, 'utf8')}\nMy own note.\n`
+    await writeFile(file, edited)
+    const settings = structuredClone(kept)
+    const before = await state(service)
+    await expect(
+      service.add({ kind: 'kettu', id: 'lst-fd' }, async () => {
+        throw new Error('settings refused')
+      }),
+    ).rejects.toThrow('settings refused')
+    expect(await state(service)).toEqual(before)
+    expect(kept).toEqual(settings)
+
+    await service.add({ kind: 'kettu', id: 'lst-fd' }, save)
+    expect(await readFile(file, 'utf8')).not.toContain('My own note.')
+    expect((await state(service)).files).toHaveLength(2)
+
+    await service.rollBackSkill(ID, save)
+    expect(kept).toEqual(settings)
+    expect(kept[0]).toMatchObject({ name: 'beta', version: '2.0.0', agents: ['codex'], on: false })
+    expect(await readFile(file, 'utf8')).toBe(edited)
+    expect((await state(service)).files).toHaveLength(1)
+  })
+
   it('says when the folders could not go back, and puts them back on a retry', async () => {
     const { service, kept, save } = await updatedSkill()
     const target = path.dirname(service.managedSkillDir(kept[0]!))
