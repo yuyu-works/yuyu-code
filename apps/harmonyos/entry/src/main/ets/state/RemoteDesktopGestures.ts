@@ -19,6 +19,7 @@ export interface DesktopGestureSink {
   // Adds the modifiers that the keys on the screen hold to the event itself.
   input: (event: RemoteDesktopInputEvent, releaseOnly?: boolean) => void;
   pendingTap?: () => void;
+  clearTouches?: () => void;
   release: (reason: DesktopRelease) => void;
   toggleChrome: () => void;
   changed: () => void;
@@ -325,11 +326,14 @@ export class RemoteDesktopGestures {
     const zoom = view?.zoom ?? 1;
     const box = this.picture;
     this.keepView = zoom > 1;
-    this.update(new TrackpadViewport({
+    const next = new TrackpadViewport({
       zoom, frame: this.viewport.frame, cursorX: this.viewport.cursorX, cursorY: this.viewport.cursorY,
       panX: (view?.x ?? 0.5) + (box.x + (box.width - this.width) / 2) / (box.width * zoom),
       panY: (view?.y ?? 0.5) + (box.y + (box.height - this.height) / 2) / (box.height * zoom),
-    }));
+    });
+    if (next.zoom !== this.viewport.zoom || Math.abs(next.panX - this.viewport.panX) > 1e-9 ||
+        Math.abs(next.panY - this.viewport.panY) > 1e-9) this.displayLost();
+    this.update(next);
   }
 
   // Counts from the picture's own place, before it moves up for the keyboard.
@@ -504,6 +508,7 @@ export class RemoteDesktopGestures {
   }
 
   displayLost(): void {
+    this.sink.clearTouches?.();
     this.mouseGone();
     this.cancelTouch();
     this.second = this.buttonAgain = false;

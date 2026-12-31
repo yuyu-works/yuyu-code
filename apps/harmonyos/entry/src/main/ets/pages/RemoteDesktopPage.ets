@@ -1379,7 +1379,7 @@ struct DesktopStage {
       onSwitch: (): void => this.nextDisplay(),
       nodes: this.nodeRows(), automatic: this.regions.preference === 'auto',
       onNode: (node?: RdNode): void => { void this.selectNode(node); },
-      onFit: (): void => { this.resetId++; },
+      onFit: (): void => { this.choices.view = undefined; this.resetId++; },
       onPointer: (pointer: boolean): void => this.choosePointer(pointer),
       onPointerSpeed: (speed: number): void => this.chooseSpeed(speed),
       onButtons: (shown: boolean): void => this.showButtons(shown),

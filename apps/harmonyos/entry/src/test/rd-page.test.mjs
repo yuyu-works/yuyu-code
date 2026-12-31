@@ -395,6 +395,27 @@ for (const last of ['picture', 'size', 'layout']) {
   });
 }
 
+test('fit while waiting discards the saved view before the next draw', () => {
+  const { stage, see, live } = desktop({}, false);
+  live({ hasPicture: false });
+  stage.choices.view = corner;
+  stage.video.onVideoSizeChanged(1440, 900);
+  const canvas = open(RemoteDesktopCanvas, {
+    ...see().canvas, getUIContext: () => ({ animateTo: (_, change) => change() }),
+  });
+  all(canvas, 'Stack')[0].onAreaChange[0]({}, { width: 390, height: 840 });
+  see().controls.onPanel();
+  const before = stage.resetId;
+  see().panel.onFit();
+  assert.equal(stage.resetId, before + 1);
+  assert.equal(stage.choices.view, undefined);
+  live({ hasPicture: true });
+  Object.assign(canvas, see().canvas);
+  canvas.layoutVideo();
+  assert.equal(canvas.viewport.zoom, 1);
+  canvas.aboutToDisappear();
+});
+
 function visitSide(f) {
   const page = f.enter();
   Object.assign(page.choices, {

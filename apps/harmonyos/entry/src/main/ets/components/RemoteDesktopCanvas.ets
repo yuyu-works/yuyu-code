@@ -105,6 +105,7 @@ export struct RemoteDesktopCanvas {
   private context2d: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true));
   private gestures: RemoteDesktopGestures = new RemoteDesktopGestures({
     pendingTap: (): void => this.onPendingTap(),
+    clearTouches: (): void => this.fingers.clear(),
     input: (event: RemoteDesktopInputEvent, releaseOnly: boolean = false): void => {
       if (this.canControl) this.onInput(event, releaseOnly);
     },
