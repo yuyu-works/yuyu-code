@@ -79,6 +79,8 @@ internal fun HomeSessionCard(
     waiting: Int = 0,
     running: Boolean = false,
     stacked: Boolean = false,
+    progress: String? = null,
+    spokenSubtitle: String = subtitle,
     tone: HomeLineTone = when {
         waiting > 0 -> HomeLineTone.Waiting
         running -> HomeLineTone.Strong
@@ -118,7 +120,10 @@ internal fun HomeSessionCard(
                         fontWeight = if (stacked || unread) FontWeight.SemiBold else FontWeight.Normal,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
-                    HomeCardSubtitle(subtitle, tone, tag, if (stacked) homeCountLine(subtitle, running, waiting > 0) else null)
+                    HomeCardSubtitle(
+                        subtitle, tone, tag, if (stacked) homeCountLine(subtitle, running, waiting > 0) else null,
+                        running = running && !stacked, progress = progress, spoken = spokenSubtitle,
+                    )
                 }
                 Box(Modifier.widthIn(min = 44.dp), contentAlignment = Alignment.Center) {
                     if (trailing != null) trailing() else HomeCardStatus(waiting, running, unread)
@@ -210,9 +215,9 @@ private fun TelegramPlane() {
     }
 }
 
-/** With large text a card's tag has a line of its own. */
+/** A running card must not change height whenever its command changes. */
 @Composable
-internal fun homeTagWraps(): Boolean = LocalDensity.current.fontScale > 1.2f
+internal fun homeTagWraps(running: Boolean): Boolean = running || LocalDensity.current.fontScale > 1.2f
 
 /** [counts] is the line of a stack, which counts what it holds. */
 @Composable
@@ -221,6 +226,9 @@ private fun HomeCardSubtitle(
     tone: HomeLineTone,
     tag: (@Composable () -> Unit)?,
     counts: AnnotatedString?,
+    running: Boolean,
+    progress: String?,
+    spoken: String,
 ) {
     val colors = Palette.colors
     val stacked = counts != null
@@ -234,20 +242,34 @@ private fun HomeCardSubtitle(
         }
         addStyle(SpanStyle(color, fontWeight = FontWeight.Medium), 0, text.substringBefore(" · ").length)
     }
-    if (tag != null && homeTagWraps()) {
-        Text(line, fontSize = 13.5.sp, lineHeight = 18.sp, color = colors.ink3, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        tag()
-    } else {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-                line, Modifier.weight(1f, fill = false), fontSize = 13.5.sp, lineHeight = 18.sp,
-                color = colors.ink3, maxLines = if (stacked && LocalDensity.current.fontScale > 1.3f) 2 else 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (stacked) YuyuIconView(YuyuIcon.ChevronRight, size = 13.dp, tint = colors.ink3)
-            tag?.invoke()
-        }
+    val wrapTag = tag != null && homeTagWraps(running)
+    val scale = LocalDensity.current.fontScale
+    val lines = when {
+        stacked -> if (scale > 1.3f) 2 else 1
+        scale > 1.3f -> 3
+        scale > 1f -> 2
+        else -> 1
     }
+    Row(
+        if (running) Modifier.clearAndSetSemantics { this.text = AnnotatedString(spoken) } else Modifier,
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        val label = Modifier.weight(1f, fill = false)
+        Text(
+            line, if (progress == null) label else label.alignByBaseline(), fontSize = 13.5.sp, lineHeight = 18.sp,
+            color = colors.ink3, minLines = if (running) lines else 1, maxLines = lines,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (progress != null) {
+            Text(
+                "· $progress", Modifier.alignByBaseline(), fontSize = 13.5.sp, lineHeight = 18.sp,
+                color = colors.ink3, maxLines = 1, softWrap = false,
+            )
+        }
+        if (stacked) YuyuIconView(YuyuIcon.ChevronRight, size = 13.dp, tint = colors.ink3)
+        if (!wrapTag) tag?.invoke()
+    }
+    if (wrapTag) tag?.invoke()
 }
 
 @Composable
@@ -263,9 +285,9 @@ internal fun HomeCardTag(label: String, expanded: Boolean, onClick: () -> Unit) 
     }
 }
 
-/** A workflow's place among its steps, which goes on the line it ends and unfolds them. */
+/** A workflow's place among its steps, which unfolds them. */
 @Composable
-internal fun HomeStepTag(at: Int, total: Int, expanded: Boolean, onClick: () -> Unit) {
+internal fun HomeStepTag(at: Int, total: Int, expanded: Boolean, running: Boolean, onClick: () -> Unit) {
     val spoken = YuyuStrings.tf("Step %lld of %lld", at, total)
     Row(
         Modifier.heightIn(min = 20.dp).clip(RoundedCornerShape(6.dp)).clickable(role = Role.Button, onClick = onClick)
@@ -274,7 +296,7 @@ internal fun HomeStepTag(at: Int, total: Int, expanded: Boolean, onClick: () -> 
         horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         Text(
-            (if (homeTagWraps()) "" else "· ") + "$at/$total", Modifier.clearAndSetSemantics {},
+            (if (homeTagWraps(running)) "" else "· ") + "$at/$total", Modifier.clearAndSetSemantics {},
             color = Palette.colors.ink3, fontSize = 13.5.sp, lineHeight = 18.sp, maxLines = 1,
         )
         Disclosure(expanded)

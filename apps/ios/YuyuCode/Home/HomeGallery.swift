@@ -18,7 +18,7 @@
   enum HomeGallery {
     private static let modes: Set<String> = [
       "home", "home-pins", "home-tree", "home-new", "home-cards", "home-one", "home-ready", "home-bots", "home-gaps",
-      "home-offline",
+      "home-offline", "home-commands",
       "overview", "remote-desktop",
     ]
     private static let inboxModes: Set<String> = [
@@ -121,6 +121,12 @@
         return
       }
       switch page {
+      case "home-commands":
+        UserDefaults.standard.register(defaults: [SubagentList.showFinishedKey: true])
+        app.folds.setMany([
+          (homeHostFoldKey("home-mac"), true),
+          (homeProjectFoldKey(hostId: "home-mac", projectPath: "/官网"), true),
+        ])
       case "home-new", "home-cards":
         app.folds.setMany([
           (homeHostFoldKey("home-mac"), true), (homeHostFoldKey("home-studio"), true),
@@ -307,6 +313,7 @@
       if page == "home-offline" { return awayHosts() }
       if pinsOnly { return pinHosts() }
       let now = Date.now.timeIntervalSince1970 * 1000
+      if page == "home-commands" { return [homeHost(mac: true, now: now)] }
       if page == "home-new" || page == "home-cards" {
         return [homeHost(mac: true, now: now), homeHost(mac: false, now: now)]
       }
@@ -804,7 +811,7 @@
         mainSessionId: chats.first?.sessionId, defaultChatId: chats.first?.id, chats: chats,
         createdAt: now - 7 * 86_400_000, updatedAt: now, status: mac ? .running : .idle,
         activeCount: mac ? (cards ? 8 : 2) : 0, lastActivityAt: chats.first?.updatedAt)
-      let paths = mac ? ["/官网", "/小程序", "/数据看板"] : ["/客服知识库", "/产品文档"]
+      var paths = mac ? ["/官网", "/小程序", "/数据看板"] : ["/客服知识库", "/产品文档"]
       if mac {
         sessions += [
           Session(
@@ -822,7 +829,11 @@
         sessions += macSessions.filter { $0.id == "g-command" || $0.id == "g-question" }
       }
       var bots = [bot]
-      if cards {
+      if page == "home-commands" {
+        paths = [paths[0]]
+        sessions = commandSessions(path: paths[0], now: now)
+        bots = []
+      } else if cards {
         if mac {
           sessions += cardSessions(home: info.id, bot: bot, path: paths[0])
         } else {
@@ -874,6 +885,31 @@
         ? .direct(DirectAddress(host: "192.0.2.1", port: 51760)) : .relay(origin: "https://relay.example", region: nil)
       return HostModel(
         info: info, channel: HomeChannel(fixture: FixtureChannel(answers: answers, offline: false), reach: reach))
+    }
+
+    /// -KettuGallery home-commands: compare the same command with and without a tag, then an idle row.
+    private static func commandSessions(path: String, now: Double) -> [Session] {
+      let command = """
+        cd 'Demo && Samples' && cd web; npm run test -- --reporter=verbose
+          --coverage --include=src/components/navigation --include=src/components/settings
+        """
+      let activity: JSONValue = [
+        "entryId": "shell", "toolKind": "execute", "title": "Shell", "detail": .string(command),
+        "startedAt": .double(now - 5_000),
+      ]
+      let plan: JSONValue = ["done": 1, "total": 6, "current": ["index": 1, "text": "Run tests"]]
+      var rows = [
+        Session(id: "group", title: "检查导航栏", project: path, minutes: 1, running: true, plan: plan, activity: activity),
+        Session(id: "solo", title: "检查设置页", project: path, minutes: 2, running: true, plan: plan, activity: activity),
+        Session(id: "idle", title: "整理测试结果", project: path, minutes: 10, seen: true),
+      ]
+      for i in 1...5 {
+        rows.append(
+          Session(
+            id: "agent-\(i)", title: "测试 \(i)", project: path, parent: i <= 4 ? "group" : "idle",
+            minutes: 3, running: i <= 4, seen: true, isSubagent: true))
+      }
+      return rows
     }
 
     /// -KettuGallery home-cards: a large active Bot, an idle one, all three chats of a small
@@ -988,6 +1024,8 @@
       var seen = false
       /// The running turn's plan, as the summary carries it.
       var plan: JSONValue = .null
+      var activity: JSONValue = .null
+      var isSubagent = false
       /// The Bot it works for, or the Bot whose chat it is.
       var bot: JSONValue?
       var entry: JSONValue?
@@ -1043,13 +1081,13 @@
           "scratch": .bool(project == nil), "title": .string(title),
           "status": status, "attention": attention, "permissionCount": waits ? 1 : 0,
           "createdAt": .double(at - 600_000), "updatedAt": .double(at),
-          "parentId": parent.map(JSONValue.string) ?? .null, "origin": .string(origin),
+          "parentId": parent.map(JSONValue.string) ?? .null, "origin": isSubagent ? "subagent" : .string(origin),
           "bot": bot ?? .null, "routine": nil, "task": nil,
           "description": nil, "missing": false, "branch": branch.map(JSONValue.string) ?? .null, "pr": pullRequest,
           "prs": pulls, "cache": nil, "model": nil, "pinnedAt": pinned ? .double(at - 86_400_000) : .null,
           "pinScope": pinned ? (pinScope.map(JSONValue.string) ?? .null) : .null,
           "archivedAt": nil, "acpSessionId": nil, "plan": plan,
-          "turnStartedAt": run == .asks || run == .running ? .double(turnStarted(now)) : .null, "activity": nil,
+          "turnStartedAt": run == .asks || run == .running ? .double(turnStarted(now)) : .null, "activity": activity,
           "phase": nil, "lastTurn": lastTurn,
         ]
       }
