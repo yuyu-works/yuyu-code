@@ -4055,6 +4055,23 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return id && this.canSetHostDefaultAgent(hostId, id) ? id : '';
   }
 
+  startingAgentId(hostId: string): string {
+    const general = this.hostSettingsByHost[hostId]?.general;
+    if (general === undefined) return '';
+    const fixed = (general.defaultAgent ?? '').trim();
+    if (fixed.length > 0) return this.canSetHostDefaultAgent(hostId, fixed) ? fixed : '';
+    if (general.defaultAgentUnset !== 'last') return '';
+    const last = (general.lastUsedAgent ?? '').trim();
+    return last.length > 0 && this.canSetHostDefaultAgent(hostId, last) ? last : '';
+  }
+
+  newSessionStartAgent(hostId: string): LiveAgent | undefined {
+    const list = this.hostAgentsByHost[hostId] ?? [];
+    const id = this.startingAgentId(hostId);
+    return list.find((agent: LiveAgent): boolean => agent.id === id) ??
+      list.find((agent: LiveAgent): boolean => !this.sessionAgentUnavailable(hostId, agent.id));
+  }
+
   defaultStartAgentForHost(hostId: string): LiveAgent | undefined {
     const list = this.hostAgentsByHost[hostId] ?? [];
     const id = this.configuredStartAgentId(hostId);
@@ -4072,7 +4089,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (!this.hostOnline(hostId) || this.changingAccounts.has(hostId) ||
       this.sessionAgentUnavailable(hostId, agentId)) return false;
     const listed = this.hostAgentsByHost[hostId]?.some((agent: LiveAgent): boolean => agent.id === agentId);
-    const preferred = this.configuredStartAgentId(hostId);
+    const preferred = this.startingAgentId(hostId);
     return listed === true && (explicit || (!this.needsSessionAccountPick(hostId) && (!preferred || preferred === agentId)));
   }
 
