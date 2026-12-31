@@ -25,6 +25,7 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent.MouseButton
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent.MouseMove
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopModifier
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouse.Kind
+import com.anzhiyu.yuyucode.kit.model.StickyModifierState
 import com.anzhiyu.yuyucode.kit.model.TrackpadViewportState
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopKeyAction
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
@@ -195,10 +196,16 @@ class RemoteDesktopClipEntryTest {
     private fun panel(mac: Boolean = false) =
         controller.panelShortcut(RemoteDesktopShortcut.PASTE, mac, ::sendKey)
 
+    private var sticky = StickyModifierState()
+
+    private fun hardware(code: Int, action: Int, repeat: Int = 0, meta: Int = 0, mac: Boolean = false) {
+        val key = KeyEvent(1L, 2L, action, code, repeat, meta, 7, 0, 0, InputDevice.SOURCE_KEYBOARD)
+        assertTrue(controller.externalKeyEvent(key, mac, sticky) { sticky = it })
+    }
+
     private fun physical(mac: Boolean = false, repeat: Int = 0, action: Int = KeyEvent.ACTION_DOWN) {
         val modifier = if (mac) KeyEvent.META_META_ON else KeyEvent.META_CTRL_ON
-        val key = KeyEvent(1L, 2L, action, KeyEvent.KEYCODE_V, repeat, modifier, 7, 0, 0, InputDevice.SOURCE_KEYBOARD)
-        assertTrue(controller.externalKeyEvent(key, mac, ::sendKey))
+        hardware(KeyEvent.KEYCODE_V, action, repeat, modifier, mac)
     }
 
     private suspend fun receive(stream: MuxStream): ByteArray {
@@ -265,6 +272,46 @@ class RemoteDesktopClipEntryTest {
         panel()
         assertEquals("panel", nextControl().str("text"))
         assertEquals(1, reads)
+    }
+
+    @Test
+    fun physicalPasteUsesTheCombinedModifiersOnceAcrossRepeatsAndKeyUp() = desktop { request ->
+        val clip = requireNotNull(request).accept()
+        val shift = RemoteDesktopModifier.SHIFT
+        for (mac in listOf(false, true)) {
+            val primary = if (mac) RemoteDesktopModifier.META else RemoteDesktopModifier.CTRL
+            for ((modifier, locked) in listOf(shift to false, RemoteDesktopModifier.ALT to false, shift to true)) {
+                sticky = StickyModifierState().onTap(modifier, isDoubleTap = locked)
+                val before = inspections
+                physical(mac)
+                physical(mac, repeat = 1)
+                physical(mac, action = KeyEvent.ACTION_UP)
+                hardware(KeyEvent.KEYCODE_A, KeyEvent.ACTION_DOWN, mac = mac)
+                hardware(KeyEvent.KEYCODE_A, KeyEvent.ACTION_UP, mac = mac)
+                val remaining = if (locked) listOf(shift) else emptyList()
+                expectInput(Key("KeyV", modifiers = listOf(modifier, primary)))
+                expectInput(Key("KeyV", modifiers = remaining + primary))
+                expectInput(Key("KeyA", modifiers = remaining))
+                assertEquals(before, inspections)
+            }
+            // Physical Ctrl maps to Command on a Mac. A matching armed key must not double it.
+            for (meta in listOf(KeyEvent.META_CTRL_ON, 0)) {
+                sticky = StickyModifierState().onTap(primary)
+                text = "paste $mac $meta"
+                phone.stamp++
+                val before = reads
+                hardware(KeyEvent.KEYCODE_V, KeyEvent.ACTION_DOWN, meta = meta, mac = mac)
+                hardware(KeyEvent.KEYCODE_V, KeyEvent.ACTION_DOWN, 1, meta, mac)
+                hardware(KeyEvent.KEYCODE_V, KeyEvent.ACTION_UP, meta = meta, mac = mac)
+                hardware(KeyEvent.KEYCODE_A, KeyEvent.ACTION_DOWN, mac = mac)
+                hardware(KeyEvent.KEYCODE_A, KeyEvent.ACTION_UP, mac = mac)
+                assertEquals(text, nextControl().str("text"))
+                expectInput(Key("KeyA"))
+                assertEquals(before + 1, reads)
+            }
+        }
+        assertEquals(0, opens)
+        assertTrue(clip.events.tryReceive().isFailure)
     }
 
     @Test
@@ -705,11 +752,6 @@ class RemoteDesktopClipEntryTest {
         assertEquals(RemoteDesktopViewerToHostControl.Input(up).toJson(), nextControl())
         sendKey(RemoteKey("KeyC"))
         assertEquals(RemoteDesktopViewerToHostControl.Input(RemoteDesktopInputEvent.Key("KeyC")).toJson(), nextControl())
-    }
-
-    private fun hardware(code: Int, action: Int, repeat: Int = 0) {
-        val key = KeyEvent(1L, 2L, action, code, repeat, 0, 7, 0, 0, InputDevice.SOURCE_KEYBOARD)
-        assertTrue(controller.externalKeyEvent(key, false, ::sendKey))
     }
 
     private suspend fun expectInput(event: RemoteDesktopInputEvent) {

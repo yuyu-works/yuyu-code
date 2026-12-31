@@ -7,7 +7,8 @@ import com.anzhiyu.yuyucode.kit.remote.MuxStream
 
 /** Android sends an atomic press for each native down or repeat. A native up seals that group. */
 class RemoteDesktopPhysicalKeys {
-    class Stroke internal constructor() {
+    // Repeats follow the first down, even after it consumes a one-shot modifier.
+    class Stroke internal constructor(val paste: Boolean) {
         @Volatile internal var withdrawn = false
 
         fun press(code: String, modifiers: List<RemoteDesktopModifier>) =
@@ -16,12 +17,12 @@ class RemoteDesktopPhysicalKeys {
 
     private val held = mutableMapOf<Pair<Int, Int>, Stroke>()
 
-    fun down(device: Int, code: Int, repeat: Boolean): Stroke? {
+    fun down(device: Int, code: Int, repeat: Boolean, paste: Boolean): Stroke? {
         val id = device to code
         // Android can continue to repeat the same physical key after the local IME takes focus.
         val previous = held[id]
         if (repeat && previous != null) return previous.takeUnless { it.withdrawn }
-        return Stroke().also { held[id] = it }
+        return Stroke(paste).also { held[id] = it }
     }
 
     fun up(device: Int, code: Int) {

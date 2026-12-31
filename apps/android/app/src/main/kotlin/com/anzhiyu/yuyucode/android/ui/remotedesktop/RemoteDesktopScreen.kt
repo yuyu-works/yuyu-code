@@ -337,7 +337,7 @@ fun RemoteDesktopScreen(
     fun sendKey(key: RemoteKey, withArmed: Boolean = true) {
         scroll.stop()
         val armed = if (withArmed) stickyModifiers.activeModifiers() else emptyList()
-        input.send(key.press(armed))
+        input.send(key.withArmed(armed).press())
         if (withArmed) stickyModifiers = stickyModifiers.consumeOneShot()
     }
 
@@ -390,7 +390,10 @@ fun RemoteDesktopScreen(
             .onPreviewKeyEvent { event ->
                 // Text dictated for the computer is still being edited here.
                 if (!canControl || voiceShown) return@onPreviewKeyEvent false
-                controller.externalKeyEvent(event.nativeKeyEvent, isMacHost) { sendKey(it) }
+                controller.externalKeyEvent(event.nativeKeyEvent, isMacHost, stickyModifiers) {
+                    scroll.stop()
+                    stickyModifiers = it
+                }
             }
             .focusRequester(screenFocus)
             .focusable()

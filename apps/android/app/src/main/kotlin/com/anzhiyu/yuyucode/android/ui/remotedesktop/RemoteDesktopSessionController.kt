@@ -587,11 +587,6 @@ internal class RemoteDesktopSessionController(
 
     val canPasteImages get() = clipboard?.canPasteImages == true
 
-    fun pasteShortcut(key: RemoteKey, mac: Boolean, physical: Boolean = false): Boolean =
-        key == shortcutKey(RemoteDesktopShortcut.PASTE, mac) && pasteFromPhone(physical) {
-            sendInput(RemoteDesktopInputEvent.Key(key.code, modifiers = key.modifiers))
-        }
-
     fun cancelImage() { clipboard?.cancelImage() }
 
     private fun canShareClipboard(): Boolean {
