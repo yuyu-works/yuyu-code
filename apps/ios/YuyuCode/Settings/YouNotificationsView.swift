@@ -201,7 +201,7 @@ struct YouNotificationsView: View {
     } else {
       UserDefaults.standard.set(offered.filter { $0.isOn(in: state.choices) }.map(\.key), forKey: key)
     }
-    change([host]) { current in
+    change([host], restoring: on) { current in
       let update = NotificationKind.offered(current).reduce(into: NotificationsUpdate()) {
         $1.set(kinds.contains($1.key), in: &$0)
       }
@@ -284,12 +284,17 @@ struct YouNotificationsView: View {
   }
 
   /// Sends each connected computer its change; one that is away keeps what it has.
-  private func change(_ hosts: [HostModel], _ update: @escaping (NotificationsState) -> NotificationsUpdate?) {
+  private func change(
+    _ hosts: [HostModel], restoring: Bool = false, _ update: @escaping (NotificationsState) -> NotificationsUpdate?
+  ) {
     Task {
       do {
         for host in hosts where host.state == .connected {
           guard let state = state(host), let update = update(state) else { continue }
           try await NotificationsModel.shared.setChoices(update, on: host)
+          if restoring, update.planLimits == true, app.host(host.id) === host {
+            self.state(host)?.consumeRestoredPlanLimit(on: host.id)
+          }
         }
       } catch {
         failure = error.localizedDescription

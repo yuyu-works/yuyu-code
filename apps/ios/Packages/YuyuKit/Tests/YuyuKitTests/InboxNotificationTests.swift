@@ -19,6 +19,31 @@ struct InboxNotificationTests {
 
   private var routine: PushNotice { notice(nil, kind: .routineEnded) }
 
+  @Test func coldTapWaitsForItsOwnListBeforeOpeningTheSession() throws {
+    let tap = notice(second.id)
+    var state = AgentInboxReducerState()
+    var summary = second
+    summary.autoArchiveSummary = true
+    state.applyList(hostId: "other", items: [summary])
+    let route = try #require(tap.inboxRoute(on: "mac", in: state))
+    #expect(state.detail(for: route) == nil)
+    state.applyEvent(hostId: "mac", event: AgentInboxChangedEvent(item: first))
+    #expect(tap.inboxRoute(on: "mac", in: state) == route)
+    state.applyList(hostId: "mac", items: [first, summary])
+    let ready = try #require(tap.inboxRoute(on: "mac", in: state))
+    let detail = try #require(state.detail(for: ready))
+    var tracker = InboxDetailReadTracker()
+    let reads = tracker.automaticReads(thread: detail.thread, isPageVisible: true, isAppForeground: true)
+    #expect(reads.map(\.item.id) == [second.id])
+    state.applyList(hostId: "mac", items: [first])
+    #expect(tap.inboxRoute(on: "mac", in: state) == nil)
+    state.applyList(hostId: "mac", items: [second])
+    #expect(tap.inboxRoute(on: "mac", in: state) == nil)
+    summary.sessionId = "different"
+    state.applyList(hostId: "mac", items: [summary])
+    #expect(tap.inboxRoute(on: "mac", in: state) == nil)
+  }
+
   @Test func lastConfirmedReadClearsOnlyOlderRoutineNotificationsInItsSession() throws {
     var state = AgentInboxReducerState()
     var unrelated = second
@@ -64,6 +89,52 @@ struct InboxNotificationTests {
     }
   }
 
+  @Test func restartReplaysOnlyTheOriginalOfflineRead() throws {
+    let suite = "offline-inbox-\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    func disk(_ account: String? = "alice", _ host: String = "mac", site: String = "home") -> InboxReadCache {
+      InboxReadCache(site: site, account: account, hostId: host, defaults: defaults)
+    }
+    let tap = ScopedAgentInboxItem(hostId: "mac", item: first)
+    var state = AgentInboxReducerState()
+    state.applyList(hostId: "mac", items: [first, second])
+    state.markRead(tap, through: cutoff)
+    state.deferRead(tap, offline: disk())
+    #expect(disk(nil).isEmpty && disk("bob").isEmpty && disk("alice", "pc").isEmpty && disk(site: "work").isEmpty)
+    state.clearPendingReads(hostId: "mac")
+    state = AgentInboxReducerState()
+    let list = AgentInboxListResponse(items: [first, second])
+    state.applyRefresh(hostId: "mac", response: list, since: state, offline: disk())
+    let retry = state.takeDeferredReads(hostId: "mac")
+    #expect(retry == [first])
+    #expect(state.unreadItems().map(\.item) == [second])
+    #expect(state.pendingReadDates(hostId: "mac", item: first)?.through == cutoff)
+    #expect(!disk().isEmpty)
+    state.applyRefresh(hostId: "mac", response: list, since: state, offline: disk())
+    let duplicate = state.takeDeferredReads(hostId: "mac")
+    #expect(duplicate.isEmpty)
+    var confirmed = first
+    confirmed.unread = false
+    let event = AgentInboxChangedEvent(item: confirmed)
+    disk().received(event)
+    state.applyEvent(hostId: "mac", event: event)
+    #expect(disk().isEmpty)
+    var newer = first
+    newer.updatedAt += 1
+    var replaced = first
+    replaced.title = "Another question"
+    for items in [[confirmed], [newer], [replaced], [second], []] {
+      state.applyList(hostId: "mac", items: [first])
+      state.markRead(tap)
+      state.deferRead(tap, offline: disk())
+      state = AgentInboxReducerState()
+      state.applyRefresh(hostId: "mac", response: AgentInboxListResponse(items: items), since: state, offline: disk())
+      let obsolete = state.takeDeferredReads(hostId: "mac")
+      #expect(obsolete.isEmpty && disk().isEmpty)
+    }
+  }
+
   @Test func reconnectKeepsTheOfflineReadCutoffAndDoesNotAdvanceItOnTheNextList() {
     var state = AgentInboxReducerState()
     state.applyList(hostId: "mac", items: [first])
@@ -86,6 +157,29 @@ struct InboxNotificationTests {
       #expect(scope.includes(routine, signingId: "signer", deliveredAt: cutoff) == (step == 2))
       #expect(!scope.includes(routine, signingId: "signer", deliveredAt: later))
     }
+  }
+
+  @Test func quietResumeRechecksRemoteReadUntilFirstSuccessfulList() throws {
+    var state = AgentInboxReducerState()
+    var read = first
+    read.unread = false
+    state.applyEvent(hostId: "mac", event: AgentInboxChangedEvent(item: first))
+    let early = state.applyHostEvent(hostId: "mac", event: AgentInboxChangedEvent(item: read), through: cutoff)
+    #expect(early?.includes(routine, signingId: "signer", deliveredAt: cutoff) == false)
+    for _ in 0..<2 {
+      state.beginFullReload(hostId: "mac")
+      #expect(state.hasDeferredReads(hostId: "mac"))
+      #expect(!state.hasDeferredReads(hostId: "other"))
+      #expect(!state.canClearNotification(routine, hostId: "mac"))
+    }
+    let before = state
+    state.applyList(hostId: "mac", items: [read])
+    #expect(!state.hasDeferredReads(hostId: "mac"))
+    let alerts = state.confirmedNotifications(hostId: "mac", since: before)
+    #expect(alerts.includes(routine, signingId: "signer", deliveredAt: cutoff))
+    let next = state
+    state.applyList(hostId: "mac", items: [read])
+    #expect(state.confirmedNotifications(hostId: "mac", since: next).isEmpty)
   }
 
   @Test func newUnreadWhileReadingDeliveredNotificationsProtectsTheSession() throws {
@@ -265,6 +359,63 @@ struct InboxNotificationTests {
     #expect(!repeated.includes(routine, signingId: "signer", deliveredAt: cutoff))
   }
 
+  @Test(arguments: [1, 200])
+  func unreadSiblingOnTheLastPageProtectsRoutineAlerts(firstCount: Int) async throws {
+    struct Pages: HostChannel {
+      let head: [JSONValue]
+      let tail: JSONValue
+      let fail: Bool
+      func messages() -> AsyncStream<ChannelMessage> { AsyncStream { $0.finish() } }
+      func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
+        #expect(method == "agentInbox.list")
+        #expect(params["finished"]?.boolValue == true)
+        guard let cursor = params["cursor"] else { return ["items": .array(head)] }
+        if cursor == .null { return ["items": .array(head), "nextCursor": "open:11:a"] }
+        #expect(cursor.stringValue == "open:11:a")
+        if fail { throw HostRequestError(code: "timeout", message: "Busy") }
+        return ["items": [tail]]
+      }
+    }
+
+    var read = first
+    read.unread = false
+    let head = try (0..<firstCount).map { index in
+      var item = read
+      if index > 0 { item.id = "other-\(index)" }
+      return try JSONValue(encoding: item)
+    }
+    for fail in [true, false] {
+      var state = AgentInboxReducerState()
+      _ = state.applyHostEvent(hostId: "mac", event: AgentInboxChangedEvent(item: read), through: cutoff)
+      let start = state
+      let pages = Pages(head: head, tail: try JSONValue(encoding: second), fail: fail)
+      do {
+        let response = try await HostClient(channel: pages).agentInboxListResponse()
+        #expect(!fail)
+        state.applyRefresh(hostId: "mac", response: response, since: start)
+        #expect(state.unreadItems().map(\.item.id) == [second.id])
+        let scope = state.confirmedNotifications(hostId: "mac", since: start)
+        #expect(!scope.includes(routine, signingId: "signer", deliveredAt: cutoff))
+      } catch let error as HostRequestError {
+        #expect(fail && error.code == "timeout")
+        #expect(!state.loadedHosts.contains("mac"))
+        #expect(state.hasDeferredReads(hostId: "mac"))
+      }
+      #expect(!state.canClearNotification(routine, hostId: "mac"))
+    }
+  }
+
+  @Test func repeatingInboxCursorCannotConfirmAPartialList() async throws {
+    let response: JSONValue = ["items": [try JSONValue(encoding: first)], "nextCursor": "open:20:one"]
+    let recorder = CallRecorder(["agentInbox.list": response])
+    do {
+      _ = try await HostClient(channel: recorder).agentInboxListResponse()
+      Issue.record("Expected an incomplete list to fail")
+    } catch is HostRequestError {
+      #expect(recorder.requests.count == 2)
+    }
+  }
+
   @Test func plainListDoesNotDismissNotifications() {
     var state = AgentInboxReducerState()
     var read = first
@@ -411,6 +562,59 @@ struct InboxNotificationTests {
     other = notice(first.id)
     other.kind = .permission
     #expect(!clears(other))
+  }
+
+  @Test func numberedWithdrawalKeepsTheOtherMessageUnderTheSameTag() throws {
+    let signer = Relay.hostId(publicKey: Data(repeating: 1, count: 32))
+    let push = try #require(
+      PushContent(localJSON: [
+        "v": 1, "host": .string(signer), "hostName": "Mac", "at": 100, "tag": "same", "kind": "withdraw",
+        "sessionId": "same", "inboxItemId": .string(first.id),
+      ]))
+    #expect(push.facts.inboxItemId == first.id)
+    var a = notice(first.id)
+    var b = notice(second.id)
+    a.host = signer
+    b.host = signer
+    func withdraw(_ items: [(String, PushNotice?)], _ id: String?) -> [String] {
+      InboxReadNotifications.withdrawnIdentifiers(
+        tag: push.tag, signingId: push.host, delivered: items, known: nil, inboxItemId: id)
+    }
+    let id = push.facts.inboxItemId
+    #expect(withdraw([("b", b)], id).isEmpty)
+    #expect(withdraw([("a", a)], id) == ["a"])
+    #expect(withdraw([("a", a), ("b", b)], id) == ["a"])
+    #expect(withdraw([("b", b)], nil) == ["b"])
+    #expect(withdraw([("a", a), ("b", b)], nil).isEmpty)
+    #expect(withdraw([("a", a.unanswered(typed: "Draft"))], id).isEmpty)
+    #expect(withdraw([("a", a.unanswered(gone: true))], id).isEmpty)
+    #expect(withdraw([("same", nil)], id).isEmpty)
+    #expect(withdraw([("same", nil)], nil) == ["same"])
+    var unnumbered = b
+    unnumbered.inboxItemId = nil
+    #expect(withdraw([("b", unnumbered)], id).isEmpty)
+    #expect(withdraw([("b", unnumbered)], nil) == ["b"])
+  }
+
+  @Test(arguments: [true, false])
+  func hiddenTurnAlertKeepsItsMessageIDThroughDelivery(synced: Bool) throws {
+    let signer = Relay.hostId(publicKey: Data(repeating: 1, count: 32))
+    let content = try #require(
+      PushContent(localJSON: [
+        "v": 1, "host": .string(signer), "hostName": "Studio", "at": 100, "tag": "same",
+        "kind": "turn-ended", "sessionId": "same", "inboxItemId": .string(second.id),
+      ]))
+    let shown = try #require(PushPresentation(content))
+    let delivered = try #require(PushNotice(userInfo: shown.notice.userInfo))
+    #expect(delivered.inboxItemId == second.id)
+    let known: InboxReadNotifications? = synced ? .message(first) : nil
+    func withdraw(_ id: String?) -> [String] {
+      InboxReadNotifications.withdrawnIdentifiers(
+        tag: content.tag, signingId: signer, delivered: [("b", delivered)], known: known, inboxItemId: id)
+    }
+    #expect(withdraw(first.id).isEmpty)
+    #expect(withdraw(second.id) == ["b"])
+    #expect(withdraw(nil) == ["b"])
   }
 
   @Test func backgroundWithdrawalRemovesOneNoticeWithoutWaitingForTheApp() {

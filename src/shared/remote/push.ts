@@ -725,7 +725,7 @@ export type PushEvent =
   /** A device joined the host, which the device may remove. */
   | { kind: 'device-joined'; deviceId: string }
   /** Removes the notification of the same tag, which no longer applies. */
-  | { kind: 'withdraw'; sessionId?: string }
+  | { kind: 'withdraw'; sessionId?: string; inboxItemId?: string }
   /** A Live Activity's state: how many requests wait, and the session of the latest. */
   | {
       kind: 'waiting'

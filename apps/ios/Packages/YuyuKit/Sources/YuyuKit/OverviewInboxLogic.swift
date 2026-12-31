@@ -1,12 +1,22 @@
 import Foundation
 import Observation
 
-/// Top-bar badge state for the Home Inbox button: counts ONLY blocking requests (`Needs you`)
-/// across all paired computers. Non-blocking agent messages and ready sessions never increment it,
-/// and zero blocking items hides the badge completely.
+/// Overview and Inbox show waiting groups first, then visible unread messages.
 public enum OverviewBadgeState: Equatable, Sendable {
   case waiting(Int)
+  case unread(Int)
   case hidden
+
+  public static func resolve(waitingCount: Int, threads: [InboxSenderThread], nowMs: Double) -> Self {
+    if waitingCount > 0 { return .waiting(waitingCount) }
+    let count = threads.reduce(0) { $0 + $1.unreadCount(nowMs: nowMs) }
+    return count > 0 ? .unread(count) : .hidden
+  }
+
+  public var isWaiting: Bool {
+    if case .waiting = self { return true }
+    return false
+  }
 
   public static func resolve(waitingCount: Int) -> OverviewBadgeState {
     waitingCount > 0 ? .waiting(waitingCount) : .hidden
@@ -23,14 +33,14 @@ public enum OverviewBadgeState: Equatable, Sendable {
 
   public var count: Int {
     switch self {
-    case .waiting(let n): n
+    case .waiting(let n), .unread(let n): n
     case .hidden: 0
     }
   }
 
   public var displayText: String? {
     switch self {
-    case .waiting(let n): Self.formattedCount(n)
+    case .waiting(let n), .unread(let n): Self.formattedCount(n)
     case .hidden: nil
     }
   }
@@ -354,10 +364,7 @@ public final class InboxDeferralClock {
   }
 
   public func update(_ state: AgentInboxReducerState) {
-    let updated = state.items.values.compactMap { scoped -> Double? in
-      guard scoped.item.status == .open, let deadline = scoped.item.laterAt else { return nil }
-      return deadline + state.clockOffsets[scoped.hostId, default: 0]
-    }
+    let updated = state.items.values.compactMap { $0.item.status == .open ? state.localDeadline($0) : nil }
     guard updated != deadlines else { return }
     deadlines = updated
     reschedule()
@@ -455,7 +462,7 @@ public struct InboxSenderThread: Equatable, Identifiable, Sendable {
   public var isMuted: Bool
   /// False when the host did not return `muted` in `agentInbox.list` (older host).
   public var supportsSenderActions: Bool
-  var clockOffset: Double = 0
+  public var clockOffset: Double
 
   public var id: String { ScopedInboxSender(hostId: hostId, sender: sender).id }
   public var scopedSender: ScopedInboxSender { ScopedInboxSender(hostId: hostId, sender: sender) }
@@ -478,7 +485,11 @@ public struct InboxSenderThread: Equatable, Identifiable, Sendable {
   public func indicator(nowMs: Double) -> InboxTabDot {
     guard !isMuted else { return .none }
     if waitingMessage(nowMs: nowMs) != nil { return .waiting }
-    return allItems.contains(where: \.unread) ? .unread : .none
+    return unreadCount(nowMs: nowMs) > 0 ? .unread : .none
+  }
+
+  fileprivate func unreadCount(nowMs: Double) -> Int {
+    isMuted ? 0 : allItems.count { $0.unread && !$0.isDeferred(nowMs: nowMs - clockOffset) }
   }
 
   /// True when this sender has any unread message and is neither muted nor waiting on a hand-off.
@@ -515,10 +526,36 @@ public struct InboxSenderThread: Equatable, Identifiable, Sendable {
   }
 }
 
+/// One original read time per exact version, without message contents.
+public struct InboxReadCache {
+  private let key: String
+  private let defaults: UserDefaults
+  public init(site: String, account: String?, hostId: String, defaults: UserDefaults = .standard) {
+    key = "inbox.read.\(site).\(hostId).\(account ?? "")"
+    self.defaults = defaults
+  }
+  fileprivate var saved: [String: [String: Date]] {
+    get { defaults.dictionary(forKey: key) as? [String: [String: Date]] ?? [:] }
+    nonmutating set { defaults.set(newValue.isEmpty ? nil : newValue, forKey: key) }
+  }
+  public var isEmpty: Bool { saved.isEmpty }
+
+  fileprivate func version(_ item: AgentInboxItem) -> String {
+    "\(item.updatedAt).\(PendingSend.fingerprint(item.answerTarget))"
+  }
+
+  public func discard(_ id: String) {
+    if saved[id] != nil { saved[id] = nil }
+  }
+
+  public func received(_ event: AgentInboxChangedEvent) {
+    if event.allRead == true { saved = [:] }
+    if let id = event.removedId ?? event.item.flatMap({ $0.unread ? nil : $0.id }) { discard(id) }
+  }
+}
+
 /// Pure multi-host state reducer for non-blocking `agentInbox` items, sender grouping, and muted senders.
 public struct AgentInboxReducerState: Equatable, Sendable {
-  /// HostClock offsets in milliseconds. Keep wire timestamps intact for receipts and rollbacks.
-  public var clockOffsets: [String: Double] = [:]
   /// Items keyed by `"\(hostId)/\(item.id)"`.
   public var items: [String: ScopedAgentInboxItem]
   private struct LocalRead: Equatable, Sendable {
@@ -548,6 +585,12 @@ public struct AgentInboxReducerState: Equatable, Sendable {
   private var allReadMarks: [String: UUID] = [:]
   /// Hosts whose Inbox list is current for this connection.
   public var loadedHosts: Set<String>
+  /// Milliseconds added to each computer's clock to get device time.
+  public var clockOffsets: [String: Double] = [:]
+
+  fileprivate func localDeadline(_ scoped: ScopedAgentInboxItem) -> Double? {
+    scoped.item.laterAt.map { $0 + (clockOffsets[scoped.hostId] ?? 0) }
+  }
   /// A receipt can arrive before the first full list can rule out unread siblings.
   var readsBeforeFirstList: [String: [String: Date]] = [:]
   /// Muted senders per host, populated from `agentInbox.list` / `agentInbox.changed` / `agentInbox.mute`.
@@ -583,7 +626,9 @@ public struct AgentInboxReducerState: Equatable, Sendable {
 
   /// Keep changes received during the request. A local read can be confirmed by an event
   /// without changing the visible item, so compare its reservation too.
-  public mutating func applyRefresh(hostId: String, response: AgentInboxListResponse, since start: Self) {
+  public mutating func applyRefresh(
+    hostId: String, response: AgentInboxListResponse, since start: Self, offline: InboxReadCache? = nil
+  ) {
     var refreshed = items.filter { $0.value.hostId != hostId }
     for item in response.items {
       let scoped = ScopedAgentInboxItem(hostId: hostId, item: item)
@@ -610,6 +655,23 @@ public struct AgentInboxReducerState: Equatable, Sendable {
       checkPendingReply(key: key, next: refreshed[key]?.item)
     }
     items = refreshed
+    if let offline, !offline.isEmpty {
+      var saved = offline.saved
+      let listed = Set(response.items.filter { saved[$0.id] != nil })
+      for (id, versions) in saved {
+        let key = "\(hostId)/\(id)"
+        if localReads[key] != nil { continue }
+        if let item = items[key], item.item.unread, listed.contains(item.item),
+          let through = versions[offline.version(item.item)]
+        {
+          markRead(item, through: through)
+          localReads[key]?.phase = .confirmed
+        } else {
+          saved[id] = nil
+        }
+      }
+      offline.saved = saved
+    }
     loadedHosts.insert(hostId)
     readsBeforeFirstList[hostId] = nil
     guard mutedByHost[hostId] == start.mutedByHost[hostId] else { return }
@@ -703,7 +765,7 @@ public struct AgentInboxReducerState: Equatable, Sendable {
     else { return nil }
     return InboxSenderThread(
       hostId: hostId, sender: scoped.item.resolvedSender, latest: scoped.item, earlier: [],
-      isMuted: false, supportsSenderActions: false, clockOffset: clockOffsets[hostId, default: 0])
+      isMuted: false, supportsSenderActions: false, clockOffset: clockOffsets[hostId] ?? 0)
   }
 
   public func isSending(hostId: String, itemId: String) -> Bool {
@@ -768,6 +830,7 @@ public struct AgentInboxReducerState: Equatable, Sendable {
     items = items.filter { $0.value.hostId != hostId }
     clearPendingReads(hostId: hostId)
     loadedHosts.remove(hostId)
+    clockOffsets[hostId] = nil
     readsBeforeFirstList[hostId] = nil
     pendingItemActions = pendingItemActions.filter { !$0.key.hasPrefix("\(hostId)/") }
     pendingReplies = pendingReplies.filter { !$0.key.hasPrefix("\(hostId)/") }
@@ -897,7 +960,7 @@ public struct AgentInboxReducerState: Equatable, Sendable {
         earlier: Array(sorted.dropFirst()),
         isMuted: isMuted(hostId: scopedSender.hostId, sender: scopedSender.sender),
         supportsSenderActions: supportsSenderActions(on: scopedSender.hostId),
-        clockOffset: clockOffsets[scopedSender.hostId, default: 0]
+        clockOffset: clockOffsets[scopedSender.hostId] ?? 0
       )
     }
     .sorted { a, b in
@@ -939,7 +1002,7 @@ public struct AgentInboxReducerState: Equatable, Sendable {
       earlier: Array(matching.dropFirst()),
       isMuted: isMuted(hostId: hostId, sender: sender),
       supportsSenderActions: supportsSenderActions(on: hostId),
-      clockOffset: clockOffsets[hostId, default: 0]
+      clockOffset: clockOffsets[hostId] ?? 0
     )
   }
 
@@ -963,11 +1026,8 @@ public struct AgentInboxReducerState: Equatable, Sendable {
       else { continue }
       let sender = scoped.item.resolvedSender
       guard !isMuted(hostId: scoped.hostId, sender: sender) else { continue }
-      if scoped.item.kind == .handOff && scoped.item.status == .open
-        && !scoped.item.isDeferred(nowMs: nowMs - clockOffsets[scoped.hostId, default: 0])
-      {
-        return .waiting
-      }
+      if scoped.item.isDeferred(nowMs: nowMs - (clockOffsets[scoped.hostId] ?? 0)) { continue }
+      if scoped.item.kind == .handOff && scoped.item.status == .open { return .waiting }
       if scoped.item.unread {
         anyUnread = true
       }
@@ -1000,13 +1060,16 @@ public struct AgentInboxReducerState: Equatable, Sendable {
   }
 
   /// Retry only after a host list confirms the same unread version.
-  public mutating func deferRead(_ snapshot: ScopedAgentInboxItem, retry: Bool = true) {
-    guard localReads[snapshot.id]?.original == snapshot else { return }
+  public mutating func deferRead(_ snapshot: ScopedAgentInboxItem, retry: Bool = true, offline: InboxReadCache? = nil) {
+    guard let read = localReads[snapshot.id], read.original == snapshot else { return }
     localReads[snapshot.id]?.phase = retry ? .deferred : .unverified
+    guard let offline else { return }
+    offline.saved[snapshot.item.id] = retry ? [offline.version(snapshot.item): read.through] : nil
   }
 
   public func hasDeferredReads(hostId: String) -> Bool {
-    localReads.values.contains { $0.original.hostId == hostId && $0.phase == .deferred }
+    readsBeforeFirstList[hostId]?.isEmpty == false
+      || localReads.values.contains { $0.original.hostId == hostId && $0.phase == .deferred }
   }
 
   public mutating func takeDeferredReads(hostId: String) -> [AgentInboxItem] {
@@ -1116,14 +1179,10 @@ public struct AgentInboxReducerState: Equatable, Sendable {
       .sorted { lhs, rhs in
         let a = lhs.item
         let b = rhs.item
-        let aOffset = clockOffsets[lhs.hostId, default: 0]
-        let bOffset = clockOffsets[rhs.hostId, default: 0]
-        let aDef = a.isDeferred(nowMs: nowMs - aOffset)
-        let bDef = b.isDeferred(nowMs: nowMs - bOffset)
-        if aDef != bDef { return !aDef }
-        if aDef && bDef {
-          let aLater = (a.laterAt ?? 0) + aOffset
-          let bLater = (b.laterAt ?? 0) + bOffset
+        let aLater = localDeadline(lhs) ?? -Double.infinity
+        let bLater = localDeadline(rhs) ?? -Double.infinity
+        if (aLater > nowMs) != (bLater > nowMs) { return aLater <= nowMs }
+        if aLater > nowMs {
           if aLater != bLater { return aLater < bLater }
           if a.updatedAt != b.updatedAt { return a.updatedAt < b.updatedAt }
           return lhs.id < rhs.id

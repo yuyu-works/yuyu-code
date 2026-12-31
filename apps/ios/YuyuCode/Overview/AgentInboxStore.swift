@@ -47,20 +47,7 @@ final class AgentInboxStore {
   private(set) var sentReplies: [String: [InboxSentReply]] = [:]
 
   /// Owning app model used to resolve archived sessions and workflow tasks for Inbox visibility.
-  @ObservationIgnored weak var app: AppModel? {
-    didSet { followClocks() }
-  }
-
-  // The first snapshot can calibrate a computer after its inbox has already arrived.
-  private func followClocks() {
-    guard let app else { return }
-    let offsets = withObservationTracking {
-      Dictionary(app.hosts.map { ($0.id, $0.clock.offset) }, uniquingKeysWith: { _, last in last })
-    } onChange: { [weak self] in
-      Task { @MainActor in self?.followClocks() }
-    }
-    if state.clockOffsets != offsets { state.clockOffsets = offsets }
-  }
+  @ObservationIgnored weak var app: AppModel?
 
   /// yuyu: Answering can dismiss the detail page. Keep any unsent note with its original message.
   private(set) var drafts: [InboxDetailRoute: InboxReplyDraft] = [:]
@@ -73,8 +60,11 @@ final class AgentInboxStore {
     }
   }
 
+  enum ListResult { case loaded, failed, cancelled }
+
   /// Hosts currently syncing `agentInbox.list`, avoiding redundant duplicate calls.
-  @ObservationIgnored private var loadingHosts: [String: (request: UUID, generation: Int, task: Task<Void, Never>)] = [:]
+  @ObservationIgnored private var loadingHosts:
+    [String: (request: UUID, generation: Int, invalidated: Bool, task: Task<ListResult, Never>)] = [:]
   @ObservationIgnored private var lastRemovals: [String: AgentInboxRemoveSenderResult] = [:]
 
   private func owns(_ host: HostModel) -> Bool {
@@ -98,10 +88,6 @@ final class AgentInboxStore {
 
   func openMessages(nowMs: Double = Date.now.timeIntervalSince1970 * 1000) -> [ScopedAgentInboxItem] {
     state.openItems(nowMs: nowMs)
-  }
-
-  var unreadOpenMessagesCount: Int {
-    state.unreadOpenCount
   }
 
   /// All visible Inbox rows, one per sender across all computers, newest first.
@@ -171,7 +157,24 @@ final class AgentInboxStore {
 
   // MARK: - Sync & Live Events
 
+  /// Follow the current computer objects, including replacements with the same ID.
+  func syncClocks(_ hosts: [HostModel]) {
+    let offsets = Dictionary(hosts.map { ($0.id, $0.clock.offset) }, uniquingKeysWith: { first, _ in first })
+    if offsets != state.clockOffsets { state.clockOffsets = offsets }
+  }
+
+  private func offlineReads(_ id: String) -> InboxReadCache? {
+    guard let app, !app.isSample else { return nil }
+    return InboxReadCache(site: app.account.scope.instanceKey, account: app.account.signedInId.value, hostId: id)
+  }
+
   func applyEvent(hostId: String, event: AgentInboxChangedEvent) {
+    if loadingHosts[hostId] != nil, event.allRead == true || event.removedId?.isEmpty == false {
+      // An earlier page can still contain a message that has never reached the store.
+      loadingHosts[hostId]?.invalidated = true
+      state.beginFullReload(hostId: hostId)
+    }
+    offlineReads(hostId)?.received(event)
     if let read = state.applyHostEvent(hostId: hostId, event: event) {
       Task { await NotificationsModel.shared.clearMessageNotifications(hostId: hostId, matching: read) }
     }
@@ -213,18 +216,22 @@ final class AgentInboxStore {
 
   /// A quiet resume can reconnect without a full reload.
   func refreshDeferredReads(on host: HostModel) {
-    guard state.hasDeferredReads(hostId: host.id) else { return }
+    guard state.hasDeferredReads(hostId: host.id) || offlineReads(host.id)?.isEmpty == false else { return }
     _ = requestRefresh(on: host)
   }
 
   /// Overview, Inbox and reconnects all need the same full list, including finished messages.
   func refresh(hosts: [HostModel]) async {
     let reads = hosts.compactMap { requestRefresh(on: $0) }
-    for read in reads { await read.value }
+    for read in reads { _ = await read.value }
+  }
+
+  func refreshForDetail(on host: HostModel) async -> ListResult {
+    await requestRefresh(on: host)?.value ?? .cancelled
   }
 
   /// Closing the view that started a shared request must not cancel a reconnect waiting on it.
-  private func requestRefresh(on host: HostModel) -> Task<Void, Never>? {
+  private func requestRefresh(on host: HostModel) -> Task<ListResult, Never>? {
     let id = host.id
     guard owns(host), host.state.isConnected else { return nil }
     if let loading = loadingHosts[id] {
@@ -233,25 +240,33 @@ final class AgentInboxStore {
     }
     let request = UUID()
     let task = Task { await refresh(host: host, request: request) }
-    loadingHosts[id] = (request, host.welcomeGeneration, task)
+    loadingHosts[id] = (request, host.welcomeGeneration, false, task)
     return task
   }
 
-  private func refresh(host: HostModel, request: UUID) async {
+  private func refresh(host: HostModel, request: UUID) async -> ListResult {
     let id = host.id
     defer {
       if loadingHosts[id]?.request == request { loadingHosts[id] = nil }
     }
+    var retriedGeneration: Int?
     while !Task.isCancelled, loadingHosts[id]?.request == request, owns(host), host.state.isConnected {
       let generation = host.welcomeGeneration
       loadingHosts[id]?.generation = generation
+      loadingHosts[id]?.invalidated = false
       let start = state
       let response = try? await host.client.agentInboxListResponse(status: .all, finished: true)
-      guard !Task.isCancelled, loadingHosts[id]?.request == request, owns(host), host.state.isConnected else { return }
+      guard !Task.isCancelled, loadingHosts[id]?.request == request, owns(host), host.state.isConnected else { break }
       if host.welcomeGeneration != generation { continue }
-      guard let response else { return }
+      if loadingHosts[id]?.invalidated == true {
+        guard retriedGeneration != generation else { return .failed }
+        retriedGeneration = generation
+        continue
+      }
+      guard let response else { return .failed }
       let previous = state
-      state.applyRefresh(hostId: id, response: response, since: start)
+      state.clockOffsets[id] = host.clock.offset
+      state.applyRefresh(hostId: id, response: response, since: start, offline: offlineReads(id))
       host.readLaterClock()
       let read = state.confirmedNotifications(hostId: id, since: previous)
       if !read.isEmpty {
@@ -259,8 +274,9 @@ final class AgentInboxStore {
       }
       // Never replay a batch. Only the original unread versions confirmed by this list qualify.
       for item in state.takeDeferredReads(hostId: id) { sendRead(host: host, item: item, unread: false) }
-      return
+      return .loaded
     }
+    return .cancelled
   }
 
   // MARK: - Read State Actions
@@ -330,6 +346,7 @@ final class AgentInboxStore {
       }
       var changed = item
       changed.unread = true
+      offlineReads(host.id)?.discard(item.id)
       state.finishRead(ScopedAgentInboxItem(hostId: host.id, item: changed))
       state.applyEvent(hostId: host.id, event: AgentInboxChangedEvent(item: changed))
     } else {
@@ -341,7 +358,7 @@ final class AgentInboxStore {
   private func sendRead(host: HostModel, item: AgentInboxItem, unread: Bool) {
     let snapshot = ScopedAgentInboxItem(hostId: host.id, item: item)
     guard host.state.isConnected else {
-      state.deferRead(snapshot)
+      state.deferRead(snapshot, offline: offlineReads(host.id))
       return
     }
     let generation = host.welcomeGeneration
@@ -363,13 +380,13 @@ final class AgentInboxStore {
       } catch {
         guard current() else { return }
         if let err = error as? HostRequestError, err.isUnsupportedMethod || err.code == "not_found" {
-          state.deferRead(snapshot, retry: false)
+          state.deferRead(snapshot, retry: false, offline: offlineReads(host.id))
           return
         }
         if unread {
           state.applyEvent(hostId: host.id, event: AgentInboxChangedEvent(item: item))
         } else if retryRead(after: error) || host.welcomeGeneration != generation {
-          state.deferRead(snapshot)
+          state.deferRead(snapshot, offline: offlineReads(host.id))
           if host.welcomeGeneration != generation { refreshDeferredReads(on: host) }
           return
         } else if !state.restoreUnread(snapshot) {
@@ -503,6 +520,7 @@ final class AgentInboxStore {
         ?? String(localized: "Computer is offline")
       return false
     }
+    if action == .later { state.clockOffsets[host.id] = host.clock.offset }
     guard let token = state.stageItemAction(hostId: host.id, item: optimistic, through: through) else { return false }
     defer { state.finishItemAction(hostId: host.id, itemId: item.id, token: token) }
     @MainActor func rollback() {
@@ -515,6 +533,10 @@ final class AgentInboxStore {
       guard updated.id == item.id, updated.sessionId == item.sessionId else {
         rollback()
         return false
+      }
+      if action == .later {
+        host.clock.read(hostNow: updated.updatedAt, at: .now)
+        state.clockOffsets[host.id] = host.clock.offset
       }
       if !state.replaceItem(hostId: host.id, expected: optimistic, with: updated) {
         _ = state.replaceItem(hostId: host.id, expected: previous, with: updated)

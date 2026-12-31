@@ -979,7 +979,7 @@ export type HostToMain =
   // 供移动端实时活动（灵动岛 / 锁屏卡片）消费的运行中会话、最近错误/完成与限额快照。
   | { type: 'host:live-activity'; activity: HostActivitySnapshot }
   // A window or device showed the session, or it was marked read: its turn was seen.
-  | { type: 'host:seen'; sessionId: string }
+  | { type: 'host:seen'; sessionId: string; inboxItemId?: string }
   | ({ type: 'host:busy-changed' } & BusyCounts) // for the tray's state line
   // Whether any routine run is starting or running, for keeping the computer from idle sleep.
   | { type: 'host:routines-working'; working: boolean }
@@ -1769,7 +1769,7 @@ export type MainToRemoteHost =
     }
   | { type: 'remote-host:waiting'; sessions: Record<string, string[]> }
   | { type: 'remote-host:live-activity'; activity: HostActivitySnapshot }
-  | { type: 'remote-host:seen'; sessionId: string }
+  | { type: 'remote-host:seen'; sessionId: string; inboxItemId?: string }
   // The desktop app's user is at the computer: its screen unlocked and input in the last two
   // minutes. The daemon sends none, since it cannot tell.
   | { type: 'remote-host:presence'; present: boolean }

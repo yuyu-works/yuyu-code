@@ -366,6 +366,7 @@ function backgroundPayload(item: HostActivityBackground): LiveActivityPayload {
 
 /** What a device's notification of a subject is about now. */
 interface Told {
+  inboxItemId?: string
   kind: AttentionKind
   requestId: string | undefined
 }
@@ -695,19 +696,22 @@ export class Notifier {
   }
 
   /** A session was seen: its turn's notifications no longer apply. */
-  seen(sessionId: string): void {
+  seen(sessionId: string, inboxItemId?: string): void {
+    const matches = (a: Attention) =>
+      a.kind !== 'permission' && (!inboxItemId || !a.inboxItemId || a.inboxItemId === inboxItemId)
     for (const subject of [sessionId, reminderSubject(sessionId)]) {
       const entry = this.open.get(subject)
-      if (entry && entry.attention.kind !== 'permission') this.open.delete(subject)
+      if (entry && matches(entry.attention)) this.open.delete(subject)
       for (const [key, queued] of this.queued) {
-        if (subjectOf(queued.attention) === subject && queued.attention.kind !== 'permission') {
+        if (subjectOf(queued.attention) === subject && matches(queued.attention)) {
           clearTimeout(queued.timer)
           this.queued.delete(key)
         }
       }
       for (const [deviceId, told] of this.told) {
         const what = told.get(subject)
-        if (what && what.kind !== 'permission') this.withdraw(deviceId, subject, told)
+        if (what && what.kind !== 'permission')
+          this.withdraw(deviceId, subject, told, what.inboxItemId ? inboxItemId : undefined)
       }
     }
   }
@@ -1201,7 +1205,8 @@ export class Notifier {
       told = new Map()
       this.told.set(deviceId, told)
     }
-    told.set(subject, { kind: attention.kind, requestId: attention.requestId })
+    const { kind, requestId, inboxItemId } = attention
+    told.set(subject, { kind, requestId, inboxItemId })
     const job: PushJob = {
       deviceId,
       subject,
@@ -1235,14 +1240,15 @@ export class Notifier {
     return attention.requestId === undefined || ids.has(attention.requestId)
   }
 
-  private withdraw(deviceId: string, subject: string, told: Map<string, Told>): void {
-    told.delete(subject)
+  private withdraw(deviceId: string, subject: string, told: Map<string, Told>, itemId?: string) {
+    if (!itemId || told.get(subject)?.inboxItemId === itemId) told.delete(subject)
     // A task goes by its own id: no session has it, so an iPhone's Live Activity of a request that
     // waits in the step's session stays.
     const id = [REMINDER_SUBJECT, TASK_SUBJECT].find((prefix) => subject.startsWith(prefix)) ?? ''
+    const sessionId = subject.slice(id.length)
     const event: PushEvent = subject.startsWith('routines:')
       ? { kind: 'withdraw' }
-      : { kind: 'withdraw', sessionId: subject.slice(id.length) }
+      : { kind: 'withdraw', sessionId, ...(itemId ? { inboxItemId: itemId } : {}) }
     this.options.send({ deviceId, subject, type: 'background', event })
   }
 

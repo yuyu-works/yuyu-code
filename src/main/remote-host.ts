@@ -1322,8 +1322,8 @@ export class RemoteHost {
   }
 
   /** A session was seen, which withdraws its turn's notifications. */
-  seen(sessionId: string): void {
-    this.toServer({ type: 'remote-host:seen', sessionId })
+  seen(sessionId: string, inboxItemId?: string): void {
+    this.toServer({ type: 'remote-host:seen', sessionId, inboxItemId })
   }
 
   /** Whether the user is at this computer, which holds back the notifications devices want away. */
