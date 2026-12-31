@@ -460,12 +460,15 @@ import Testing
   }
 
   private func notice(
-    _ code: RemoteDesktopNoticeCode, rpc: Bool, screen: inout RemoteDesktopDisplaySwitch, atUs: Int64 = 0
+    _ code: RemoteDesktopNoticeCode, rpc: Bool, screen: inout RemoteDesktopDisplaySwitch, atUs: Int64 = 0,
+    afterSeq: Int? = nil
   ) throws -> RemoteDesktopDisplaySwitch.Change {
-    let json: JSONValue = [
+    var fields: JSONObject = [
       "type": .string(rpc ? "remoteDesktop.notice" : "notice"), "code": .string(code.rawValue),
       "viewerId": "viewer", "message": "",
     ]
+    if let afterSeq { fields["afterSeq"] = .int(afterSeq) }
+    let json = JSONValue.object(fields)
     if rpc { return screen.receive(try RemoteDesktopEvent(json: json), foreground: true, atUs: atUs) }
     var decoder = RemoteDesktopControlDecoder()
     let payloads = try decoder.push(RemoteDesktopBinaryCodec.encodeControlMessage(json))
@@ -523,13 +526,17 @@ import Testing
     #expect(screen.canTimeout && screen.needsPicture)
   }
 
-  @Test(arguments: [false, true])
+  @MainActor @Test(arguments: [false, true])
   func permissionLossUsesABannerOnlyOverCurrentVideo(legacy: Bool) throws {
     var screen = RemoteDesktopDisplaySwitch()
     _ = screen.receive(try binary("session.ready", index: 2, id: 12), foreground: true)
     _ = try notice(.permissionLost, rpc: legacy, screen: &screen)
     let waiting = screen.pictureNotice(.permissionLost)
     #expect(waiting.card == .permissionLost && waiting.card?.offersRetry == true && waiting.banner == nil)
+    let watch = RemoteDesktopFirstFrameWatchdog()
+    #expect(!screen.canTimeout && !watch.prepareToArm(for: screen))
+    let ready = try notice(.displayReady, rpc: legacy, screen: &screen)
+    #expect(ready.armWatchdog && watch.prepareToArm(for: screen, recovered: ready.recovered))
 
     screen.rendered()
     let change = try notice(.permissionLost, rpc: legacy, screen: &screen)
@@ -576,8 +583,8 @@ import Testing
     #expect(lock == .clear)
   }
 
-  @MainActor @Test(arguments: [false, true])
-  func onlyControllerCanRetryWakeAfterFiveSeconds(legacy: Bool) async throws {
+  @MainActor @Test(arguments: [false, true], [false, true])
+  func onlyControllerCanRetryWakeAfterFiveSeconds(legacy: Bool, sequenced: Bool) async throws {
     let time = DesktopClock()
     let watch = RemoteDesktopFirstFrameWatchdog(clock: time.clock)
     var screen = try shownSide()
@@ -595,8 +602,11 @@ import Testing
     defer { timer.cancel() }
     try await waitFor { time.isSlept }
     time.skip(.seconds(2))
-    _ = try notice(.screenLocked, rpc: legacy, screen: &screen)
-    _ = try notice(.displayAsleep, rpc: legacy, screen: &screen)
+    _ = try notice(.screenLocked, rpc: legacy, screen: &screen, afterSeq: sequenced ? 7 : nil)
+    #expect(screen.unavailable == (sequenced ? nil : .displayAsleep))
+    #expect(screen.canTimeout == !sequenced && screen.nextWakeAt == due)
+    let asleep = try notice(.displayAsleep, rpc: legacy, screen: &screen)
+    #expect(asleep.clearPicture == sequenced && screen.unavailable == .displayAsleep)
     _ = screen.receive(try binary("displays.changed", index: 2, id: 12), foreground: true)
     time.skip(.milliseconds(2999))
     let motion = screen.wake(hasControl: true, foreground: true, motion: .init(x: 1, y: 0), now: time.now)
@@ -650,7 +660,7 @@ import Testing
     let old = try #require(pending)
     var banner: RemoteDesktopNoticeCode?
     func take(_ code: RemoteDesktopNoticeCode, _ time: Int64) throws -> RemoteDesktopDisplaySwitch.Change {
-      let change = try notice(code, rpc: legacy, screen: &screen, atUs: time)
+      let change = try notice(code, rpc: legacy, screen: &screen, atUs: time, afterSeq: code == .screenLocked ? 0 : nil)
       if change.coverPicture || change.lostPicture { gate.lost() }
       switch code.effect(on: banner, message: "") {
       case .show, .showBriefly: banner = code
