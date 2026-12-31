@@ -114,6 +114,10 @@
   font-weight: 500;
   color: var(--ink);
 }
+/* The tab bar clips at its scroll edges, so focus rings sit inside the buttons. */
+.mkt .mkt-nav button:focus-visible {
+  outline-offset: -2px;
+}
 .mkt-nav button > svg {
   flex: none;
 }
@@ -137,6 +141,10 @@
   text-align: center;
   color: var(--warning);
   font-variant-numeric: tabular-nums;
+}
+.mkt-badge[data-tone='new'] {
+  background: color-mix(in srgb, var(--control-on) 12%, transparent);
+  color: var(--control-on);
 }
 .mkt-find {
   display: flex;

@@ -523,6 +523,8 @@ export class Replays {
     live.keeper = null
     live.replayWorkflowResults = null
     live.replayPlanItems = null
+    live.replayCompactions = null
+    live.replayUserTurns = 0
     if (entries.length === 0) return
     for (const entry of entries) host.noteId(live, entry.id)
     host.emit(live, entryAdds(entries))
@@ -590,6 +592,8 @@ export class Replays {
     const { keeper } = live
     live.replayWorkflowResults = null
     live.replayPlanItems = null
+    live.replayCompactions = null
+    live.replayUserTurns = 0
     if (!keeper) return
     live.keeper = null
     this.host.emit(

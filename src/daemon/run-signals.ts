@@ -68,6 +68,7 @@ export function throwIfStartupAborted(signal: AbortSignal | undefined): void {
 }
 
 export interface DaemonStopSteps {
+  watchers?: ReadonlyArray<[name: string, stop: () => void]>
   flushConfigSync?: () => Promise<void>
   stopSyncAndAccount(): void
   stopRelayEnv?: () => Promise<void>
@@ -104,6 +105,13 @@ export async function runBoundedDaemonStop(
     }
   }
 
+  for (const [name, stop] of steps.watchers ?? []) {
+    try {
+      stop()
+    } catch (error) {
+      recordFailure(name, error)
+    }
+  }
   await run('config-sync', steps.flushConfigSync, timeouts.configSyncFlushMs)
   try {
     steps.stopSyncAndAccount()

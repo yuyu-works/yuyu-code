@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { TeamDetailSnapshot } from '@shared/teams'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
@@ -60,6 +60,7 @@ async function show(
     ],
     enrollmentRequests: [],
     projects: [],
+    resources: [],
     postRemovalChecklists: [],
     invites: [],
   }
@@ -69,8 +70,79 @@ async function show(
       <TeamMembersPage teamId={current.teamId} />
     </TooltipProvider>,
   )
-  return { view, restoreMember, changeMemberRole, removeOrSuspendMember }
+  return { view, teams, detail, restoreMember, changeMemberRole, removeOrSuspendMember }
 }
+
+it('resumes polling for new requests when submission clears a withdrawn check with 120 items', async () => {
+  vi.useFakeTimers()
+  try {
+    const { view, teams, detail } = await show(true)
+    const request = {
+      accountId: 'active',
+      accountName: 'Robin',
+      deviceId: 'phone',
+      kind: 'phone' as const,
+      inviteId: null,
+      hasLinkMac: false,
+      linkMacVerified: false,
+      isOwnDevice: false,
+      projectId: null,
+      isAllDevicesLostReset: false,
+      revealed: false,
+      approverChallengeSent: false,
+      checkTimedOut: false,
+      expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    }
+    const resources = Array.from({ length: 120 }, () => ({}))
+    const update = (enrollmentRequests: TeamDetailSnapshot['enrollmentRequests']) => {
+      const summary = { ...detail.summary, pendingApprovalsCount: enrollmentRequests.length }
+      const team = { ...detail, summary, resources, enrollmentRequests }
+      useTeamsStore.setState({ snapshot: { byTeamId: { team } } as never })
+    }
+    const syncTeam = vi.fn(async () => {
+      update([{ ...request, requestId: 'new', fingerprint: 'New phone' }])
+    })
+    Object.assign(teams, {
+      syncTeam,
+      approveDeviceRequest: async () => {
+        update([])
+        return { ok: false, code: 'request_expired' }
+      },
+    })
+    act(() =>
+      update([
+        {
+          ...request,
+          requestId: 'old',
+          fingerprint: 'Old phone',
+          approverChallengeSent: true,
+          checkExpiresAt: new Date(Date.now() + 600_000).toISOString(),
+        },
+      ]),
+    )
+    const advance = async () => {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000)
+      })
+    }
+    await advance()
+    expect(syncTeam).not.toHaveBeenCalled()
+    for (const input of view.getAllByPlaceholderText('5 digits')) {
+      fireEvent.change(input, { target: { value: '12345' } })
+    }
+    await act(async () => {
+      fireEvent.click(view.getByRole('button', { name: 'They match, approve device' }))
+    })
+    expect(view.queryByText('Old phone')).toBeNull()
+    expect(view.queryAllByPlaceholderText('5 digits')).toHaveLength(0)
+    expect(syncTeam).not.toHaveBeenCalled()
+    await advance()
+    expect(syncTeam).toHaveBeenCalledExactlyOnceWith('server', 'team')
+    expect(view.getByText('New phone')).toBeTruthy()
+  } finally {
+    vi.useRealTimers()
+  }
+})
 
 it('restores only the confirmed suspended member without changing roles', async () => {
   const { view, restoreMember, changeMemberRole, removeOrSuspendMember } = await show(true)

@@ -1340,20 +1340,30 @@ public enum MediaTempStorageError: Error, Equatable, Sendable {
 /// Stages and evicts temporary media files strictly inside a dedicated cache directory without ever
 /// traversing outside that directory or recursively deleting parent directories.
 public enum MediaTempStorage {
+  /// Maximum symbolic link hops followed when canonicalizing non-existent or dangling symlink
+  /// paths, matching POSIX `SYMLOOP_MAX` bounds to prevent infinite symlink loops.
+  private static let maxSymlinkHops = 40
+
   /// Dedicated subdirectory under `URL.temporaryDirectory` reserved for staged media files.
   public static var defaultRootDirectory: URL {
     URL.temporaryDirectory.appending(component: "kettu-media-temp", directoryHint: .isDirectory)
   }
 
-  /// Resolves symlinks and standardizes `url` into a canonical POSIX path.
+  /// Resolves symlinks and standardizes `url` into a canonical POSIX path consistently for both
+  /// existing and non-existing targets (including `/private/var` vs `/var`, `/private/tmp` vs
+  /// `/tmp`, and dangling symlinks).
   public static func canonicalPath(for url: URL) -> String {
-    normalizedDirectoryPath(url.resolvingSymlinksInPath().standardizedFileURL.path(percentEncoded: false))
+    resolveCanonicalPath(for: url)
+      ?? normalizeLexicalPath(url.absoluteURL.path(percentEncoded: false))
   }
 
   /// Returns true iff `candidate` resolves strictly inside `container` (never equal to `container`
   /// and immune to sibling prefix collisions such as `/tmp/cache` vs `/tmp/cache2`).
   public static func isStrictlyInside(_ candidate: URL, container: URL) -> Bool {
-    isStrictlyInside(canonicalPath: canonicalPath(for: candidate), containerPath: canonicalPath(for: container))
+    guard let canonicalCandidate = resolveCanonicalPath(for: candidate),
+      let canonicalContainer = resolveCanonicalPath(for: container)
+    else { return false }
+    return isStrictlyInside(canonicalPath: canonicalCandidate, containerPath: canonicalContainer)
   }
 
   /// Stages `data` in a newly created UUID directory strictly inside `rootDirectory`.
@@ -1439,28 +1449,35 @@ public enum MediaTempStorage {
     in rootDirectory: URL
   ) throws -> StagedTempMediaFile {
     try FileManager.default.createDirectory(at: rootDirectory, withIntermediateDirectories: true)
-    // yuyu: A system temp path can contain aliases, but the media root itself must be a directory.
-    guard isNonSymlinkDirectory(at: rootDirectory) else { throw MediaTempStorageError.pathEscapesContainer }
-    let canonicalRoot = canonicalPath(for: rootDirectory)
+    // The system temp path may contain aliases, but the root itself must be a directory.
+    guard isNonSymlinkDirectory(at: rootDirectory),
+      let canonicalRoot = resolveCanonicalPath(for: rootDirectory)
+    else {
+      throw MediaTempStorageError.pathEscapesContainer
+    }
     let safeName = MediaFileSafety.safeFileName(name, fallback: fallback)
     let folder = URL(filePath: canonicalRoot, directoryHint: .isDirectory)
       .appending(component: UUID().uuidString, directoryHint: .isDirectory)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
     let file = folder.appending(component: safeName, directoryHint: .notDirectory)
 
-    let canonicalFolder = canonicalPath(for: folder)
-    let canonicalFolderParent = canonicalPath(for: folder.deletingLastPathComponent())
-    let canonicalFile = canonicalPath(for: file)
-    let canonicalFileParent = canonicalPath(for: file.deletingLastPathComponent())
-
     guard isNonSymlinkDirectory(at: folder),
+      let canonicalFolder = resolveCanonicalPath(for: folder),
+      let canonicalFolderParent = resolveCanonicalPath(for: folder.deletingLastPathComponent()),
+      let canonicalFile = resolveCanonicalPath(for: file),
+      let canonicalFileParent = resolveCanonicalPath(for: file.deletingLastPathComponent()),
       canonicalFolderParent == canonicalRoot,
       isStrictlyInside(canonicalPath: canonicalFolder, containerPath: canonicalRoot),
       canonicalFileParent == canonicalFolder,
       isStrictlyInside(canonicalPath: canonicalFile, containerPath: canonicalFolder),
       isStrictlyInside(canonicalPath: canonicalFile, containerPath: canonicalRoot)
     else {
-      _ = rmdir(normalizedDirectoryPath(folder.path(percentEncoded: false)))
+      if isNonSymlinkDirectory(at: folder),
+        let canonicalFolder = resolveCanonicalPath(for: folder),
+        isStrictlyInside(canonicalPath: canonicalFolder, containerPath: canonicalRoot)
+      {
+        _ = rmdir(normalizedDirectoryPath(folder.absoluteURL.path(percentEncoded: false)))
+      }
       throw MediaTempStorageError.pathEscapesContainer
     }
     return StagedTempMediaFile(directory: folder, file: file)
@@ -1471,13 +1488,13 @@ public enum MediaTempStorage {
       MediaFileSafety.sanitizeAttachmentName(staged.file.lastPathComponent) != nil,
       isNonSymlinkDirectory(at: rootDirectory),
       isNonSymlinkDirectory(at: staged.directory),
-      isNonSymlinkRegularFile(at: staged.file)
+      isNonSymlinkRegularFile(at: staged.file),
+      let canonicalRoot = resolveCanonicalPath(for: rootDirectory),
+      let canonicalDir = resolveCanonicalPath(for: staged.directory),
+      let canonicalDirParent = resolveCanonicalPath(for: staged.directory.deletingLastPathComponent()),
+      let canonicalFile = resolveCanonicalPath(for: staged.file),
+      let canonicalFileParent = resolveCanonicalPath(for: staged.file.deletingLastPathComponent())
     else { return false }
-    let canonicalRoot = canonicalPath(for: rootDirectory)
-    let canonicalDir = canonicalPath(for: staged.directory)
-    let canonicalDirParent = canonicalPath(for: staged.directory.deletingLastPathComponent())
-    let canonicalFile = canonicalPath(for: staged.file)
-    let canonicalFileParent = canonicalPath(for: staged.file.deletingLastPathComponent())
     return canonicalDirParent == canonicalRoot
       && isStrictlyInside(canonicalPath: canonicalDir, containerPath: canonicalRoot)
       && canonicalFileParent == canonicalDir
@@ -1489,26 +1506,23 @@ public enum MediaTempStorage {
     directory: URL,
     in rootDirectory: URL
   ) -> Bool {
-    // yuyu: A download URL already names a file on disk. Its literal name can contain repeated dots.
+    // A download URL can have repeated dots in its literal file name.
     guard file.isFileURL, MediaFileSafety.sanitizeAttachmentName(directory.lastPathComponent) != nil,
       MediaFileSafety.isSafeSingleComponent(file.lastPathComponent),
       isNonSymlinkDirectory(at: rootDirectory),
-      isNonSymlinkDirectory(at: directory)
-    else { return false }
-
-    let canonicalRoot = canonicalPath(for: rootDirectory)
-    let canonicalDir = canonicalPath(for: directory)
-    let canonicalDirParent = canonicalPath(for: directory.deletingLastPathComponent())
-    let canonicalFile = canonicalPath(for: file)
-    let canonicalFileParent = canonicalPath(for: file.deletingLastPathComponent())
-
-    guard canonicalDirParent == canonicalRoot,
+      isNonSymlinkDirectory(at: directory),
+      let canonicalRoot = resolveCanonicalPath(for: rootDirectory),
+      let canonicalDir = resolveCanonicalPath(for: directory),
+      let canonicalDirParent = resolveCanonicalPath(for: directory.deletingLastPathComponent()),
+      let canonicalFile = resolveCanonicalPath(for: file),
+      let canonicalFileParent = resolveCanonicalPath(for: file.deletingLastPathComponent()),
+      canonicalDirParent == canonicalRoot,
       isStrictlyInside(canonicalPath: canonicalDir, containerPath: canonicalRoot),
       canonicalFileParent == canonicalDir,
       isStrictlyInside(canonicalPath: canonicalFile, containerPath: canonicalDir)
     else { return false }
 
-    let rawFilePath = file.path(percentEncoded: false)
+    let rawFilePath = normalizedDirectoryPath(file.absoluteURL.path(percentEncoded: false))
     if let attrs = try? FileManager.default.attributesOfItem(atPath: rawFilePath) {
       guard (attrs[.type] as? FileAttributeType) == .typeRegular else { return false }
       if unlink(rawFilePath) != 0 && errno != ENOENT {
@@ -1518,14 +1532,135 @@ public enum MediaTempStorage {
     return rmdir(normalizedDirectoryPath(directory.path(percentEncoded: false))) == 0 || errno == ENOENT
   }
 
+  private static func resolveRealPath(_ path: String) -> String? {
+    guard !path.isEmpty else { return nil }
+    guard let resolved = realpath(path, nil) else { return nil }
+    defer { free(resolved) }
+    return normalizedDirectoryPath(String(cString: resolved))
+  }
+
+  /// Resolves `url` into a canonical POSIX path using POSIX `realpath` for existing ancestors
+  /// (which consistently retains `/private/var` rather than Foundation's existence-dependent
+  /// `/private` stripping) and explicit `destinationOfSymbolicLink` traversal for dangling
+  /// symlinks. Returns `nil` when a symlink cycle exceeds `maxSymlinkHops`.
+  private static func resolveCanonicalPath(for url: URL) -> String? {
+    var current = normalizedDirectoryPath(url.absoluteURL.path(percentEncoded: false))
+    guard !current.isEmpty else { return nil }
+
+    var symlinkHops = 0
+    var normalizationPasses = 0
+
+    while true {
+      if let real = resolveRealPath(current) {
+        return real
+      }
+
+      var probe = current
+      var reversedTail: [String] = []
+      var followedSymlink = false
+
+      while true {
+        if let real = resolveRealPath(probe) {
+          if reversedTail.isEmpty {
+            return real
+          }
+          let tail = Array(reversedTail.reversed())
+          let recombined = joinPath(base: real, tail: tail)
+          let hadDotSegment = tail.contains(".") || tail.contains("..")
+          let normalized = normalizeLexicalPath(recombined)
+          if hadDotSegment, normalized != current, normalizationPasses < maxSymlinkHops {
+            current = normalized
+            normalizationPasses += 1
+            break
+          }
+          return normalized
+        }
+
+        if let linkTarget = try? FileManager.default.destinationOfSymbolicLink(atPath: probe) {
+          symlinkHops += 1
+          guard symlinkHops <= maxSymlinkHops else { return nil }
+
+          let resolvedTarget: String
+          if linkTarget.hasPrefix("/") {
+            resolvedTarget = linkTarget
+          } else {
+            let parent = splitParentAndComponent(of: probe)?.parent ?? "/"
+            let canonicalParent = resolveRealPath(parent) ?? parent
+            resolvedTarget = joinPath(base: canonicalParent, component: linkTarget)
+          }
+          let tail = Array(reversedTail.reversed())
+          current = normalizedDirectoryPath(joinPath(base: resolvedTarget, tail: tail))
+          followedSymlink = true
+          break
+        }
+
+        guard let (parent, component) = splitParentAndComponent(of: probe) else {
+          let tail = Array(reversedTail.reversed())
+          return normalizeLexicalPath(joinPath(base: probe, tail: tail))
+        }
+        reversedTail.append(component)
+        probe = parent
+      }
+
+      if followedSymlink {
+        continue
+      }
+    }
+  }
+
+  private static func splitParentAndComponent(of path: String) -> (parent: String, component: String)? {
+    let cleaned = normalizedDirectoryPath(path)
+    guard cleaned != "/", let slashIndex = cleaned.lastIndex(of: "/") else { return nil }
+    let component = String(cleaned[cleaned.index(after: slashIndex)...])
+    let parentSlice = slashIndex == cleaned.startIndex ? "/" : String(cleaned[..<slashIndex])
+    return (normalizedDirectoryPath(parentSlice), component)
+  }
+
+  private static func joinPath(base: String, component: String) -> String {
+    let cleanBase = normalizedDirectoryPath(base)
+    if component.isEmpty { return cleanBase }
+    return cleanBase == "/" ? "/" + component : cleanBase + "/" + component
+  }
+
+  private static func joinPath(base: String, tail: [String]) -> String {
+    guard !tail.isEmpty else { return normalizedDirectoryPath(base) }
+    var result = normalizedDirectoryPath(base)
+    for component in tail where !component.isEmpty {
+      result = result == "/" ? "/" + component : result + "/" + component
+    }
+    return result
+  }
+
+  private static func normalizeLexicalPath(_ path: String) -> String {
+    let isAbsolute = path.hasPrefix("/")
+    var components: [Substring] = []
+    for part in path.split(separator: "/", omittingEmptySubsequences: true) {
+      if part == "." {
+        continue
+      } else if part == ".." {
+        if !components.isEmpty && components.last != ".." {
+          components.removeLast()
+        } else if !isAbsolute {
+          components.append("..")
+        }
+      } else {
+        components.append(part)
+      }
+    }
+    if isAbsolute {
+      return components.isEmpty ? "/" : "/" + components.joined(separator: "/")
+    }
+    return components.isEmpty ? "." : components.joined(separator: "/")
+  }
+
   private static func isNonSymlinkDirectory(at url: URL) -> Bool {
-    let raw = normalizedDirectoryPath(url.path(percentEncoded: false))
+    let raw = normalizedDirectoryPath(url.absoluteURL.path(percentEncoded: false))
     guard let attrs = try? FileManager.default.attributesOfItem(atPath: raw) else { return false }
     return (attrs[.type] as? FileAttributeType) == .typeDirectory
   }
 
   private static func isNonSymlinkRegularFile(at url: URL) -> Bool {
-    let raw = url.path(percentEncoded: false)
+    let raw = normalizedDirectoryPath(url.absoluteURL.path(percentEncoded: false))
     guard let attrs = try? FileManager.default.attributesOfItem(atPath: raw) else { return false }
     return (attrs[.type] as? FileAttributeType) == .typeRegular
   }

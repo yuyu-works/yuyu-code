@@ -1263,6 +1263,7 @@ data class NoticeEntry(
     val dismissed: Boolean = false,
     @Serializable(with = NullableNoticeMcpServerSerializer::class)
     val mcpServer: McpServer? = null,
+    val backgroundEnded: Boolean? = null,
 ) {
     @Serializable(with = NoticeSeveritySerializer::class)
     enum class Severity(val rawValue: String) {

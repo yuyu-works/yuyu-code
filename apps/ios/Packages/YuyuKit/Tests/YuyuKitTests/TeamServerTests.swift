@@ -358,6 +358,21 @@ struct HostedTeamGateTests {
     #expect(HostedTeamGate.inviteStep(signedIn: true, needsSignIn: false, official: false) == .unsupported)
   }
 
+  @Test func firstPasteAndScanRecognizeTheSameTeamLinks() {
+    let world = TeamWorld()
+    let sent = world.invite(world.somebody("唐棠"))
+    for link in [sent.app, sent.web] {
+      #expect(HostedTeamGate.input(link, enabled: false, sample: false) == .invite)
+      #expect(HostedTeamGate.input(link, enabled: true, sample: true) == nil)
+    }
+    for text in [sent.code, "K7M9-P4X2", "https://example.com/"] {
+      #expect(HostedTeamGate.input(text, enabled: true, sample: false) == nil)
+    }
+    let approval = "yuyu-team-enroll:invalid"
+    #expect(HostedTeamGate.input(approval, enabled: false, sample: false) == nil)
+    #expect(HostedTeamGate.input(approval, enabled: true, sample: false) == .approval)
+  }
+
   @Test func foregroundUsesOnlyTheRestOfTheMinute() {
     let gate = HostedTeamGate()
     gate.didRead(now: 100)
@@ -365,6 +380,18 @@ struct HostedTeamGateTests {
     #expect(gate.resumeDelay(hasTeams: true, now: 160) == 0)
     #expect(gate.resumeDelay(hasTeams: true, now: 180) == 0)
     #expect(gate.resumeDelay(hasTeams: false, now: 180) == 600)
+  }
+
+  @Test func transientDiscoveryFailureCanRetryOnReconnect() async {
+    let gate = HostedTeamGate()
+    let wire = TestWire(.nothing, .json(404, ""))
+    #expect(gate.begin("a", enabled: true, now: 10))
+    let missing = await wire.server().hostedListing()
+    #expect(!gate.finish("a", answer: missing, cached: false) { _ in Issue.record("No reply") })
+    #expect(gate.begin("a", enabled: true, now: 11))
+    let denied = await wire.server().hostedListing()
+    #expect(!gate.finish("a", answer: denied, cached: false) { _ in })
+    #expect(!gate.begin("a", enabled: true, now: 12))
   }
 
   @Test func noTeamsUntilAllowed() async {

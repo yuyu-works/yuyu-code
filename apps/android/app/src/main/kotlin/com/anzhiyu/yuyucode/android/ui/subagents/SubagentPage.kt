@@ -447,12 +447,13 @@ private fun InfoSection(title: String, detail: String, content: @Composable Colu
 @Composable
 private fun ContextSection(usage: SessionUsage) {
     val colors = Palette.colors
+    val cap = usage.effectiveSize
     val share = usage.share.toFloat()
     val percent = (usage.share * 100).roundToInt()
     val fill = contextColor(share)
     InfoSection(
         title = YuyuStrings.t("Context"),
-        detail = "${formatCompactTokenCount(usage.used)} / ${formatCompactTokenCount(usage.size)}",
+        detail = "${formatCompactTokenCount(usage.used)} / ${formatCompactTokenCount(cap)}",
     ) {
         Box(
             modifier = Modifier
@@ -471,7 +472,7 @@ private fun ContextSection(usage: SessionUsage) {
             )
         }
         ContextRow(fill, YuyuStrings.t("Used"), usage.used, percent)
-        ContextRow(colors.track, YuyuStrings.t("Remaining"), (usage.size - usage.used).coerceAtLeast(0), 100 - percent)
+        ContextRow(colors.track, YuyuStrings.t("Remaining"), (cap - usage.used).coerceAtLeast(0), 100 - percent)
     }
 }
 

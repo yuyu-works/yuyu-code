@@ -5,7 +5,8 @@
 import { join } from 'node:path'
 import { Worker } from 'node:worker_threads'
 import type { HostEvent } from '@shared/agent-host'
-import { setLogLevel, setVerboseRecords, writeLog } from '@shared/log/process-log'
+import { setLogLevel, setPerfSampling, setVerboseRecords, writeLog } from '@shared/log/process-log'
+import { emitHostScaleBaseline, noteHostAliveProbe, startAgentHostPerf } from './perf'
 import { ARTIFACT_ID } from '@shared/artifacts'
 import type { AttachmentGrant } from '@shared/attachments'
 import { parseSessionBrowserTabs, type SessionBrowserTab } from '@shared/browser'
@@ -85,6 +86,11 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
   const send = (message: HostToMain): void => control.send(message)
   let host: Promise<AgentHost> | null = null
   let createdHost: AgentHost | null = null
+  let userDataPath: string | null = null
+  const perfMonitor = startAgentHostPerf({
+    getUserDataPath: () => userDataPath,
+    getScale: () => createdHost?.perfScaleCounts() ?? null,
+  })
 
   function init(message: Extract<MainToHost, { type: 'host:init' }>): void {
     if (host) {
@@ -92,6 +98,7 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       return
     }
     configureAgyWorker(message.agyWorkerPath ?? null)
+    userDataPath = message.userDataPath
     host = AgentHost.start({
       userDataPath: message.userDataPath,
       appVersion: message.appVersion,
@@ -135,12 +142,19 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       usageWorker: (file) =>
         nodeUsageWorker(new Worker(message.usageWorkerPath, { workerData: { file } })),
     })
-    host.catch((error: unknown) => {
-      // Without its state the host cannot run; main restarts it with backoff.
-      console.error('Agent host failed to start:', error)
-      // What it sent about the failure leaves first.
-      setTimeout(() => process.exit(1), 100)
-    })
+    host.then(
+      () => {
+        if (userDataPath) {
+          void emitHostScaleBaseline(userDataPath, createdHost?.perfScaleCounts() ?? undefined)
+        }
+      },
+      (error: unknown) => {
+        // Without its state the host cannot run; main restarts it with backoff.
+        console.error('Agent host failed to start:', error)
+        // What it sent about the failure leaves first.
+        setTimeout(() => process.exit(1), 100)
+      },
+    )
   }
 
   function withHost(run: (host: AgentHost) => unknown): boolean {
@@ -179,6 +193,7 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
         withCreatedHost((h) => h.mainAnswered())
         break
       case 'host:alive':
+        noteHostAliveProbe()
         send({ type: 'host:alive' })
         break
       case 'host:settings':
@@ -751,6 +766,7 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       case 'host:log-level':
         if (message.level === 'debug' || message.level === 'info') setLogLevel(message.level)
         if (typeof message.verbose === 'boolean') setVerboseRecords(message.verbose)
+        if (typeof message.perf === 'boolean') setPerfSampling(message.perf)
         break
       case 'host:permission-answer':
         if (
@@ -775,6 +791,7 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
         }
         break
       case 'host:shutdown':
+        perfMonitor.stop()
         if (!host) {
           send({ type: 'host:stopped' })
           process.exit(0)

@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { sameTaskRound } from '@renderer/features/tasks/same-task-round'
 import { host, taskHost } from '@renderer/lib/host'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
@@ -35,17 +36,7 @@ export function sameOverviewRound(item: OverviewWorkItem): boolean {
   if (item.kind === 'flow') {
     const shown = item.activityTask?.task
     const live = useTasksStore.getState().summaries[item.id]
-    if (!shown || !live || shown.steps.length !== live.steps.length) return false
-    const steps = new Map(live.steps.map((step) => [step.id, step]))
-    return shown.steps.every((step) => {
-      const current = steps.get(step.id)
-      return (
-        current !== undefined &&
-        step.rounds === current.rounds &&
-        step.roundStartedAt === current.roundStartedAt &&
-        step.sessionId === current.sessionId
-      )
-    })
+    return !!shown && sameTaskRound(shown, live)
   }
   const shown = item.activitySession?.node.summary ?? item.idleNode?.summary
   const live = useSessionsStore.getState().byId[item.id]

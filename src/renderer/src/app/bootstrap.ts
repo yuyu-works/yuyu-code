@@ -72,7 +72,7 @@ import {
 } from '@renderer/lib/page-visibility'
 import { reconnectAvatars } from '@renderer/lib/use-avatar'
 import { setWindowFullScreen } from '@renderer/lib/window-fullscreen'
-import { initScreenWindows } from '@renderer/stores/screen-windows'
+import { initScreenWindows } from '@renderer/stores/screen-windows-init'
 import { receiveMigrationProgress } from '@renderer/stores/migration'
 import { initAccount, useAccountStore } from '@renderer/stores/account'
 import { loadBrandAssets } from '@renderer/components/providers/brand-icons'
@@ -107,6 +107,7 @@ import {
   receiveBotPrepared,
 } from '@renderer/features/bots/bot-prepared'
 import { readHostDefaultAgent } from '@renderer/features/session/new-session/default-agent'
+import { followFirstProject } from '@renderer/features/session/new-session/draft-transfer'
 import {
   hostRestarted,
   preparedRemoved,
@@ -672,6 +673,7 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     pluginPagePicked(hostId, event)
     return
   }
+  if (event.type === 'roles.changed') void loadYuyuRoles(hostId)
   if (event.type === 'memory.forgotten') pluginForgotMemory(event, hostId)
   if (event.type === 'plugins.changed') {
     refreshHostPlugins(hostId)
@@ -1089,10 +1091,11 @@ function visibleFrontSessionIds(): string[] {
   )
 }
 
-/** With the side chats whose windows are open over them, as far as `sessions.show` takes them. */
+/** With the side chats currently visible over them, as far as `sessions.show` takes them. */
 function withSides(sessionIds: string[]): string[] {
   const sides = shownSides(sessionIds)
-  return sides.length > 0 ? [...sessionIds, ...sides].slice(0, MAX_PANES) : sessionIds
+  if (sides.length === 0) return sessionIds
+  return [...new Set([...sessionIds, ...sides])].slice(0, MAX_PANES)
 }
 
 /** The sessions and the task the user opened since the last call, which ends their unread marks. */
@@ -1431,6 +1434,7 @@ export function bootstrap(): Promise<unknown> {
   watchDrafts()
   watchViewerEdits()
   watchMissingProjects()
+  followFirstProject()
   followShownSession()
   followUsageHosts()
   // A project list that fills after launch, as after a failed first read, leaves the launch view.
@@ -1602,6 +1606,9 @@ export function bootstrap(): Promise<unknown> {
     reportWindowContent()
     reportPageLoad()
   }
+  void import('@renderer/lib/perf-monitor')
+    .then(({ startRendererPerfMonitor }) => startRendererPerfMonitor())
+    .catch((error: unknown) => console.warn('Could not start perf monitor', error))
   if (isWeb && TEAM_INSTANCES && window.kettu?.instances) void initInstances()
   if (isWeb && TEAM_INSTANCES && window.kettu?.teams) void initTeams()
   if (isHosted) {

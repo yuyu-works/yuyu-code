@@ -6,6 +6,7 @@ import Synchronization
 public final class HostedTeamGate {
   private var account: String?
   private var last: TimeInterval?
+  private var started: TimeInterval?
   private var requiresUpdate = false
   public init() {}
 
@@ -16,6 +17,16 @@ public final class HostedTeamGate {
   /// Only a link can open the invitation flow before sign-in. No team store is opened by this check.
   public static func acceptsInvite(_ text: String) -> Bool {
     YuyuBrand.HOSTED_TEAMS && text.contains("://") && TeamInvitation(text) != nil
+  }
+
+  public enum Input: Equatable { case invite, approval }
+
+  /// A deliberate paste on Add Computer follows the same rules as a scan. An invitation can
+  /// start sign-in, but a device approval requires access to teams on this account.
+  public static func input(_ text: String, enabled: Bool, sample: Bool) -> Input? {
+    guard !sample else { return nil }
+    if enabled, TeamSync.isApprovalCode(text) { return .approval }
+    return acceptsInvite(text) ? .invite : nil
   }
 
   public enum InviteStep: Equatable { case signIn, load, unsupported }
@@ -46,7 +57,7 @@ public final class HostedTeamGate {
   ) -> Bool {
     if account != id { account = id; last = nil; lastRead = nil; requiresUpdate = false }
     guard enabled, id != nil, !requiresUpdate, last.map({ now - $0 >= 1800 }) ?? true else { return false }
-    last = now
+    started = now
     return true
   }
 
@@ -55,6 +66,7 @@ public final class HostedTeamGate {
   ) -> Bool {
     guard account == id else { return false }
     if answer.requiresUpdate { requiresUpdate = true }
+    if answer.allowed != nil { last = started }
     if let allowed = answer.allowed, cached != allowed { remember(allowed) }
     return answer.allowed ?? cached
   }

@@ -416,6 +416,59 @@ describe('a draft whose send timed out', () => {
     expect(reopened.readDraft('s1')).toBe('Ship it')
   })
 
+  it('restarts an exhausted receipt check on retry and joins concurrent checks', async () => {
+    const app = await openApp()
+    const { sendOnce } = await import('@renderer/lib/send-once')
+    const ids: string[] = []
+    const prompt = 'Ship it'
+    app.writeDraft('s1', prompt)
+    const original = app.taken(prompt)
+    const clear = vi.fn(() => app.clearArrived('s1', original))
+    const notify = vi.fn()
+    const retry = (onArrived: () => void) =>
+      sendOnce({
+        place: 'preview',
+        hostId: null,
+        scope: 's1',
+        sent: prompt,
+        send: (id) => {
+          ids.push(id)
+          return Promise.reject(TIMEOUT)
+        },
+        onArrived,
+      })
+    await expect(retry(clear)).rejects.toBe(TIMEOUT)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(asked).toHaveLength(4)
+    await expect(retry(clear)).rejects.toBe(TIMEOUT)
+    await expect(retry(notify)).rejects.toBe(TIMEOUT)
+    expect(new Set(ids).size).toBe(1)
+    expect(asked).toHaveLength(5)
+    arrived.add(ids[0]!)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(asked).toHaveLength(6)
+    expect(clear).toHaveBeenCalledOnce()
+    expect(notify).toHaveBeenCalledOnce()
+    expect(app.readDraft('s1')).toBe('')
+  })
+
+  it('does not poll a definite send failure or a successful send', async () => {
+    await openApp()
+    const { sendOnce } = await import('@renderer/lib/send-once')
+    const options = { place: 'preview', hostId: null, scope: 's1', sent: 'Ship it' }
+    await expect(
+      sendOnce({
+        ...options,
+        send: async () => {
+          throw new Error('failed')
+        },
+      }),
+    ).rejects.toThrow('failed')
+    await sendOnce({ ...options, send: async () => true })
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(asked).toEqual([])
+  })
+
   it('keeps the short local check window for sends without a tracked draft', async () => {
     const app = await openApp()
     const { sendOnce } = await import('@renderer/lib/send-once')

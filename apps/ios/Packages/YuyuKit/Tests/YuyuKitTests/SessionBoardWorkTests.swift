@@ -275,6 +275,18 @@ import Testing
     }
   }
 
+  @Test func approvalsStayVisibleAsConnectionStatus() throws {
+    let rows = try ["ask": child("ask", status: "awaiting_permission")]
+    for connected in [false, true] {
+      let work = SessionBoardWork(
+        id: "p", summaries: rows, index: HomeTreeBuilder.build(summaries: rows, tasks: [:], projects: []).index,
+        tasks: [], connected: connected)
+      #expect(work.waitingAgents.count == 1)
+      #expect(work.lastCount == 0 && work.runningCount == 0)
+      #expect(work.hasHiddenRows == !connected)
+    }
+  }
+
   @Test func noWorkInAnyState() {
     for (connected, connecting, cached) in [
       (true, false, false), (true, false, true), (false, true, false), (false, false, false),

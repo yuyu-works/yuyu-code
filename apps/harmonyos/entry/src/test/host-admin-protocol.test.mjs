@@ -27,6 +27,38 @@ import {
   RELAY_URL,
 } from '../../../yuyu_kit/src/main/ets/index.ts';
 
+test('custom proxy exceptions can be cleared and untouched fields follow the latest computer settings', async () => {
+  const { HostDiagnosticsPage } = load('pages/HostDiagnosticsPage.ets', {
+    ...load('theme/HostAdminStrings.ets'), scaledFont: n => n, MONO_FONT_FAMILY: 'mono', showAppToast() {},
+  });
+  const writes = [];
+  const proxy = { mode: 'custom', url: 'http://local', noProxy: 'localhost', applyToBrowser: true };
+  const store = {
+    hostSettingsByHost: { a: { proxy } }, textSizeIndex: 2, loadHostAdminCore: async () => {},
+    updateHostSettingsPatch: async (host, patch) => { writes.push([host, encodeHostSettingsPatch(patch).proxy]); },
+  };
+  const page = open(HostDiagnosticsPage, { store, hostId: 'a', palette: {}, strings: { language: 'en' } });
+  await noticeTick();
+  assert.match(textOn(page), /Not through the proxy/);
+  const inputs = () => all(page, 'TextInput');
+  assert.equal(page.proxyExceptions(), 'localhost');
+  inputs()[1].onChange[0](page.proxyExceptions());
+  inputs()[0].onChange[0](' http://next ');
+  proxy.noProxy = 'changed';
+  await page.saveProxyUrl();
+  assert.deepEqual(writes[0], ['a', { ...proxy, url: 'http://next' }]);
+  page.strings = { language: 'zh-CN' };
+  assert.match(textOn(page), /不经过代理/);
+  inputs()[0].onChange[0](page.proxyAddress());
+  inputs()[1].onChange[0]('   ');
+  proxy.url = 'http://latest';
+  await page.saveProxyUrl();
+  assert.deepEqual(writes[1], ['a', { ...proxy, noProxy: '' }]);
+  inputs()[1].onChange[0](' localhost, .internal ');
+  await page.saveProxyUrl();
+  assert.equal(writes[2][1].noProxy, 'localhost, .internal');
+});
+
 test('LiveSessions parses image-refs, decodes sessions.blob base64url, and hydrates tool-digests via sessions.entry', () => {
   const wire = new LiveSessions('h1', 'Mac');
   const [, openReq] = wire.openSession('s1');
@@ -2251,4 +2283,47 @@ test('LiveSessions parses compaction entry status & trigger and SessionStrings f
   assert.equal(compactionLabel('completed', 'unknown_future', 'zh-CN'), '上下文已压缩');
   assert.equal(compactionLabel('failed', undefined, 'en'), "Couldn't compact the context");
   assert.equal(compactionLabel('cancelled', undefined, 'zh-CN'), '已取消压缩');
+});
+
+test('SessionUsage and LiveSessions apply autoCompactWindow as the effective context cap', () => {
+  assert.equal(kit.effectiveContextSize({ used: 467_000, size: 1_000_000, autoCompactWindow: 500_000 }), 500_000);
+  assert.equal(kit.effectiveContextSize({ used: 467_000, size: 1_000_000 }), 1_000_000);
+  assert.equal(kit.effectiveContextSize({ used: 100_000, size: 200_000, autoCompactWindow: 500_000 }), 200_000);
+  assert.equal(kit.effectiveContextSize(undefined), 0);
+
+  const wire = new LiveSessions('h1', 'Mac');
+  const [, openReq] = wire.openSession('s-compact');
+  const opened = wire.receive({
+    type: 'response',
+    id: openReq.id,
+    result: {
+      session: {
+        id: 's-compact',
+        agentId: 'claude-code',
+        status: 'ready',
+        projectPath: '/repo',
+        usage: { used: 467_000, size: 1_000_000, autoCompactWindow: 500_000 },
+      },
+      seq: 1,
+      entries: [],
+    },
+  });
+  assert.equal(opened.thread.usage.size, 1_000_000);
+  assert.equal(opened.thread.usage.autoCompactWindow, 500_000);
+  assert.equal(Math.round(opened.thread.contextPercent), 93);
+
+  const summaryRes = wire.receive({
+    type: 'event',
+    event: {
+      type: 'session.summary',
+      summary: {
+        id: 's-compact',
+        agentId: 'claude-code',
+        status: 'ready',
+        updatedAt: 2000,
+        usage: { used: 467_000, size: 1_000_000, autoCompactWindow: 500_000 },
+      },
+    },
+  });
+  assert.equal(Math.round(summaryRes.sessions[0].contextPercent), 93);
 });

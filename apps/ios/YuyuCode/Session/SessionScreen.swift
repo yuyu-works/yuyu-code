@@ -1304,6 +1304,8 @@ struct SessionScreen: View {
   private func insets(_ item: ConversationItem) -> EdgeInsets {
     let side = threadHorizontalInset
     switch item {
+    case .taskDelivery(let entry) where model.displaysWorkflowCard(entry.taskId):
+      return EdgeInsets()
     case .work: return EdgeInsets(top: 3, leading: side, bottom: 3, trailing: side)
     // The user's own bubble gets more room above and below, so a turn reads apart from the last reply
     // and the bubble does not touch the answer under it.

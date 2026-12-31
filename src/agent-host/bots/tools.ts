@@ -374,12 +374,13 @@ const BOT_FIELDS_SCHEMA: Record<string, object> = {
       BOT_AVATAR_PRESETS.map(
         (id) => `${id} = ${monsterNames[id].en} (${monsterNames[id].zh})`,
       ).join(', ') +
-      '.',
+      '. To upload a custom image or choose an installed avatar pack, use Bot settings.',
   },
   avatarPalette: {
     type: 'string',
     enum: [...BOT_AVATAR_PALETTES],
-    description: 'Color palette for the Bot avatar.',
+    description:
+      'Color palette for the built-in Bot avatar. Only applies to built-in presets; upload custom images or choose installed avatar packs in Yuyu Code UI (Bot settings / avatar picker).',
   },
   grants: {
     type: 'array',
@@ -930,7 +931,7 @@ export const BOT_TOOLS: Tool[] = [
       'session; routines, webhooks, external messages, handed-off work and work sessions cannot ' +
       'call it. New Bots start with every entry off and all limits unlimited by default. Pass what it may touch as grants, and optional guardrails ' +
       'only when the user asks, as flat top-level arguments: maxConcurrent, maxDaily, timeLimitMinutes and inactivityLimitMinutes (null for unlimited; not nested ' +
-      `objects). Unknown keys and invalid field types are refused. ${WAITS}`,
+      `objects). Unknown keys and invalid field types are refused. Avatar arguments only set built-in presets and palettes; to upload a custom image or choose an installed avatar pack, use Bot settings / avatar picker in the Yuyu Code UI. ${WAITS}`,
     inputSchema: {
       type: 'object',
       properties: BOT_FIELDS_SCHEMA,
@@ -947,6 +948,7 @@ export const BOT_TOOLS: Tool[] = [
       'Supports partial updates: omitted fields (including grants) stay unchanged; passing grants replaces the whole list. Limits are flat top-level arguments: maxConcurrent, ' +
       'maxDaily, timeLimitMinutes and inactivityLimitMinutes (not nested objects). Unknown keys, invalid field types, and ' +
       'no-op updates with no effective changes are refused. ' +
+      'To upload a custom image or choose an installed avatar pack, use the Yuyu Code UI. ' +
       `${WAITS}`,
     inputSchema: {
       type: 'object',
@@ -1914,7 +1916,9 @@ export class BotTools {
         ? `${avatar.preset}/${avatar.palette}`
         : avatar.kind === 'monogram'
           ? `monogram(${avatar.text})/${avatar.palette}`
-          : `image(${avatar.file})`
+          : avatar.kind === 'pack'
+            ? `pack(${avatar.packId}/${avatar.avatarId})${avatar.palette ? `/${avatar.palette}` : ''}`
+            : `image(${avatar.file})`
     const lines = [
       `Bot: ${found.name} (@${found.handle}, id=${found.id})`,
       `Agent: ${found.agentId} (model=${found.model ?? 'default'}, effort=${found.effort ?? 'default'})`,

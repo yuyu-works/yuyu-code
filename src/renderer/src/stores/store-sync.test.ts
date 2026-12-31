@@ -2345,6 +2345,132 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       }
     })
 
+    it('keeps stopped workflows in history even when their old expansion is restored', async () => {
+      const { sidebarTabStop, visibleOrder } = await import('./sessions')
+      const project: Project = {
+        path: '/proj',
+        name: 'Proj',
+        missing: false,
+        lastOpenedAt: 100,
+        pinnedAt: null,
+        archivedAt: null,
+      }
+      const byId: Record<string, SessionSummary> = {
+        origin: {
+          id: 'origin',
+          agentId: 'claude-code',
+          projectPath: '/proj',
+          scratch: false,
+          title: 'Origin chat',
+          status: 'ready',
+          attention: 'none',
+          permissionCount: 0,
+          createdAt: 100,
+          updatedAt: 100,
+          parentId: null,
+          origin: 'user',
+          routine: null,
+          description: null,
+          missing: false,
+          branch: null,
+          pr: null,
+          cache: null,
+          model: null,
+          pinnedAt: null,
+          archivedAt: null,
+          acpSessionId: null,
+        },
+        'step-1': {
+          id: 'step-1',
+          agentId: 'claude-code',
+          projectPath: '/proj',
+          scratch: false,
+          title: '01 Build',
+          status: 'ready',
+          attention: 'none',
+          permissionCount: 0,
+          createdAt: 200,
+          updatedAt: 200,
+          parentId: null,
+          origin: 'task',
+          routine: null,
+          description: null,
+          missing: false,
+          branch: null,
+          pr: null,
+          cache: null,
+          model: null,
+          pinnedAt: null,
+          archivedAt: null,
+          acpSessionId: null,
+          task: {
+            taskId: 'stopped-task',
+            taskTitle: 'Stopped WF',
+            stepId: 'build',
+            stepName: 'Build',
+            roundId: 'r-1',
+          },
+        },
+      }
+      const tasks: Record<string, TaskSummary> = {
+        'stopped-task': {
+          id: 'stopped-task',
+          workflowId: 'wf',
+          workflowName: 'WF',
+          projectPath: '/proj',
+          title: 'Stopped WF',
+          status: 'cancelled',
+          end: null,
+          running: false,
+          needsYou: false,
+          needKinds: [],
+          error: false,
+          at: null,
+          branch: null,
+          worktreePath: null,
+          agents: ['claude-code'],
+          pinnedAt: null,
+          archivedAt: null,
+          steps: [
+            {
+              id: 'build',
+              name: 'Build',
+              state: 'not_reached',
+              rounds: 1,
+              agentId: 'claude-code',
+              sessionId: 'step-1',
+              startedAt: 200,
+              endedAt: 250,
+            },
+          ],
+          unread: false,
+          createdAt: 200,
+          updatedAt: 250,
+          from: { sessionId: 'origin' },
+        },
+      }
+
+      const collapsedView = {
+        main: { kind: 'session' as const, sessionId: 'step-1' },
+        collapsedProjects: {},
+        expandedParents: {},
+        hosts: null,
+      }
+      for (const view of [
+        collapsedView,
+        {
+          ...collapsedView,
+          expandedParents: { 'stopped-task': true },
+        },
+      ]) {
+        expect(visibleOrder(view, byId, [project], tasks)).toEqual(['origin'])
+        expect(sidebarTabStop(view, byId, [project], tasks)).toEqual({
+          kind: 'group',
+          key: '/proj',
+        })
+      }
+    })
+
     it('keeps scratch and foreign sessions out of a single-folder project group (#8473)', async () => {
       const sessionsMod = await import('./sessions')
       const project = (path: string, folders?: string[]): Project => ({
@@ -7244,6 +7370,97 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(
         rp.turnsThreadDown(span as unknown as EventTarget, viewport as unknown as HTMLElement),
       ).toBe(true)
+    })
+
+    it('skips forced viewport geometry reads in itemAtTop and attachScaleHold when following the end', async () => {
+      const rp = await import('@renderer/features/session/reading-position')
+      vi.useFakeTimers()
+      vi.stubGlobal('HTMLElement', class {})
+      vi.stubGlobal('window', { devicePixelRatio: 2 })
+      vi.stubGlobal('document', { documentElement: { dataset: {} } })
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          observe(): void {}
+          disconnect(): void {}
+        },
+      )
+
+      let layoutReads = 0
+      const makeViewport = (scrollable: string | null) => {
+        const el = Object.assign(new HTMLElement(), {
+          getAttribute: (name: string) => (name === 'data-scrollable' ? scrollable : null),
+          getBoundingClientRect: () => {
+            layoutReads += 1
+            return { top: 0, bottom: 600, left: 0, width: 800, height: 600 }
+          },
+          addEventListener: () => {},
+          removeEventListener: () => {},
+        })
+        Object.defineProperties(el, {
+          clientHeight: {
+            get: () => {
+              layoutReads += 1
+              return 600
+            },
+          },
+          scrollHeight: {
+            get: () => {
+              layoutReads += 1
+              return 5000
+            },
+          },
+          scrollTop: {
+            get: () => {
+              layoutReads += 1
+              return 100
+            },
+          },
+        })
+        return el as unknown as HTMLElement
+      }
+
+      const item = Object.assign(new HTMLElement(), {
+        dataset: { messageId: 'm1' },
+        getBoundingClientRect: () => ({ top: 12, bottom: 120, left: 0, width: 700, height: 108 }),
+      })
+      const content = Object.assign(new HTMLElement(), {
+        children: [item],
+        lastElementChild: null,
+      }) as unknown as HTMLElement
+
+      // At bottom (no 'end' in data-scrollable, not detached): zero layout reads.
+      const atBottom = makeViewport('start')
+      expect(rp.itemAtTop(atBottom, content, { edgeThreshold: 40, detached: false })).toBeNull()
+      expect(layoutReads).toBe(0)
+
+      // Detached mid-thread without 'end' yet still captures the top item.
+      expect(rp.itemAtTop(atBottom, content, { edgeThreshold: 40, detached: true })).toEqual({
+        item: 'm1',
+        offset: 12,
+      })
+      expect(layoutReads).toBeGreaterThan(0)
+
+      // Scrollable toward end also captures the top item.
+      layoutReads = 0
+      const scrolledUp = makeViewport('start end')
+      expect(rp.itemAtTop(scrolledUp, content, { edgeThreshold: 40, detached: false })).toEqual({
+        item: 'm1',
+        offset: 12,
+      })
+      expect(layoutReads).toBeGreaterThan(0)
+
+      // attachScaleHold skips viewport geometry reads when following the end.
+      layoutReads = 0
+      const hold = rp.attachScaleHold({
+        viewport: atBottom,
+        content,
+        following: () => true,
+        toEnd: () => {},
+      })
+      vi.advanceTimersByTime(200)
+      expect(layoutReads).toBe(0)
+      hold.dispose()
     })
 
     it('follows the end again only for the scroll the reader makes there (#9491)', async () => {
@@ -23015,6 +23232,174 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       await h.actions.createSession('claude-code', '/code/chips', null, h.message('new'))
       const draft = h.drafts.newSessionDraftId({ projectPath: '/code/chips' })
       expect(h.read(draft)).toBe('请让 <new> 检查 new')
+    })
+
+    it('derives New session @ model permission ceiling from prepared config, startMode, remembered mode, and picks', async () => {
+      const { ANTIGRAVITY_FULL_ACCESS } = await import('@shared/agents')
+      const { resolveParentPermissionContext, resolveTargetAgentModes } =
+        await import('@renderer/features/session/composer/model-mentions')
+      const { resolveStartConfig } =
+        await import('@renderer/features/session/new-session/use-start-config')
+      type AgentOptions = import('@shared/agent-host').AgentOptions
+
+      const modeOpt: ConfigOption = {
+        id: 'mode',
+        name: 'Permission mode',
+        category: 'mode',
+        type: 'select',
+        value: 'default',
+        choices: [
+          { value: 'default', name: 'Default' },
+          { value: 'accept-edits', name: 'Accept edits' },
+          { value: 'auto', name: 'Auto' },
+          { value: 'plan', name: 'Plan' },
+          { value: ANTIGRAVITY_FULL_ACCESS, name: 'Full access' },
+        ],
+      }
+      const cachedEntry: AgentOptions = {
+        agentId: 'antigravity',
+        config: [modeOpt],
+        levels: {},
+        remembered: {},
+        observedAt: 1,
+      }
+
+      // 1. Prepared session settled to full access while picks is empty and cached config still says default.
+      const preparedFullConfig = resolveStartConfig(cachedEntry, undefined, {
+        config: [{ ...modeOpt, value: ANTIGRAVITY_FULL_ACCESS }],
+      })
+      const ctxPrepared = resolveParentPermissionContext({
+        sessionId: null,
+        agentId: 'antigravity',
+        sessionAgentId: null,
+        sessionConfig: null,
+        newSessionConfig: preparedFullConfig,
+      })
+      const modesPrepared = resolveTargetAgentModes({
+        targetAgentId: 'antigravity',
+        targetOptions: cachedEntry,
+        delegateRow: undefined,
+        parentAgentId: ctxPrepared.parentAgentId,
+        parentConfig: ctxPrepared.parentConfig,
+      })
+      expect(modesPrepared.allowedModes.map((m) => m.id)).toEqual([
+        'default',
+        'accept-edits',
+        'auto',
+        ANTIGRAVITY_FULL_ACCESS,
+      ])
+      expect(modesPrepared.inheritedMode?.id).toBe(ANTIGRAVITY_FULL_ACCESS)
+
+      // 2. Before prepared answers, startMode in Settings > Agents still governs the ceiling.
+      const startModeEntry: AgentOptions = { ...cachedEntry, startMode: ANTIGRAVITY_FULL_ACCESS }
+      const ctxStartMode = resolveParentPermissionContext({
+        sessionId: null,
+        agentId: 'antigravity',
+        sessionAgentId: null,
+        sessionConfig: null,
+        newSessionConfig: resolveStartConfig(startModeEntry, undefined, undefined),
+      })
+      const modesStartMode = resolveTargetAgentModes({
+        targetAgentId: 'antigravity',
+        targetOptions: cachedEntry,
+        delegateRow: undefined,
+        parentAgentId: ctxStartMode.parentAgentId,
+        parentConfig: ctxStartMode.parentConfig,
+      })
+      expect(modesStartMode.allowedModes.map((m) => m.id)).toEqual([
+        'default',
+        'accept-edits',
+        'auto',
+        ANTIGRAVITY_FULL_ACCESS,
+      ])
+      expect(modesStartMode.inheritedMode?.id).toBe(ANTIGRAVITY_FULL_ACCESS)
+
+      // 3. Before prepared answers, remembered permission mode from prior sessions governs the ceiling.
+      const rememberedEntry: AgentOptions = { ...cachedEntry, remembered: { mode: 'auto' } }
+      const ctxRemembered = resolveParentPermissionContext({
+        sessionId: null,
+        agentId: 'antigravity',
+        sessionAgentId: null,
+        sessionConfig: null,
+        newSessionConfig: resolveStartConfig(rememberedEntry, undefined, undefined),
+      })
+      const modesRemembered = resolveTargetAgentModes({
+        targetAgentId: 'antigravity',
+        targetOptions: cachedEntry,
+        delegateRow: undefined,
+        parentAgentId: ctxRemembered.parentAgentId,
+        parentConfig: ctxRemembered.parentConfig,
+      })
+      expect(modesRemembered.allowedModes.map((m) => m.id)).toEqual([
+        'default',
+        'accept-edits',
+        'auto',
+      ])
+      expect(modesRemembered.inheritedMode?.id).toBe('auto')
+
+      // 4. Unsettled pick on top of prepared config narrows ceiling immediately.
+      const ctxPicked = resolveParentPermissionContext({
+        sessionId: null,
+        agentId: 'antigravity',
+        sessionAgentId: null,
+        sessionConfig: null,
+        newSessionConfig: resolveStartConfig(
+          cachedEntry,
+          { mode: 'accept-edits' },
+          { config: [{ ...modeOpt, value: ANTIGRAVITY_FULL_ACCESS }] },
+        ),
+      })
+      const modesPicked = resolveTargetAgentModes({
+        targetAgentId: 'antigravity',
+        targetOptions: cachedEntry,
+        delegateRow: undefined,
+        parentAgentId: ctxPicked.parentAgentId,
+        parentConfig: ctxPicked.parentConfig,
+      })
+      expect(modesPicked.allowedModes.map((m) => m.id)).toEqual(['default', 'accept-edits'])
+      expect(modesPicked.inheritedMode?.id).toBe('accept-edits')
+
+      // 5. Existing session with an unsatisfied staged agent/mode switch follows the staged config.
+      const ctxPendingSwitch = resolveParentPermissionContext({
+        sessionId: 'sess-1',
+        agentId: 'claude-code',
+        sessionAgentId: 'claude-code',
+        sessionConfig: [
+          {
+            id: 'mode',
+            name: 'Permission mode',
+            category: 'mode',
+            type: 'select',
+            value: 'default',
+            choices: [
+              { value: 'default', name: 'Default' },
+              { value: 'bypassPermissions', name: 'Full access' },
+            ],
+          },
+        ],
+        pendingSwitch: {
+          agentId: 'antigravity',
+          values: { mode: ANTIGRAVITY_FULL_ACCESS },
+          summarize: false,
+        },
+        pendingEntry: cachedEntry,
+        newSessionConfig: null,
+      })
+      expect(ctxPendingSwitch.parentAgentId).toBe('antigravity')
+      const modesPendingSwitch = resolveTargetAgentModes({
+        targetAgentId: 'antigravity',
+        targetOptions: cachedEntry,
+        delegateRow: undefined,
+        parentAgentId: ctxPendingSwitch.parentAgentId,
+        parentConfig: ctxPendingSwitch.parentConfig,
+      })
+      expect(modesPendingSwitch.allowedModes.map((m) => m.id)).toEqual([
+        'default',
+        'accept-edits',
+        'auto',
+        ANTIGRAVITY_FULL_ACCESS,
+      ])
+      expect(modesPendingSwitch.inheritedMode?.id).toBe(ANTIGRAVITY_FULL_ACCESS)
     })
   })
 

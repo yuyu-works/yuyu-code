@@ -581,9 +581,10 @@ test('the open board follows task, approval, failure and connection changes in p
   sheet.taskOutputTitle = 'Build';
   sheet.taskOutputText = 'Cached output';
   store.status = 'connecting';
+  assert.match(textOn(sheet), /Connecting.*Cached output/);
+  sheet.closeSubView();
   assert.match(textOn(sheet), /Connecting…/);
   assert.doesNotMatch(textOn(sheet), /Cached output/);
-  sheet.taskOutputTitle = '';
   assert.doesNotMatch(textOn(sheet), /Disconnected|Build|Worker/);
   store.status = 'updating';
   assert.match(textOn(sheet), /Updating…/);

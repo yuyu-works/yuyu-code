@@ -1490,7 +1490,7 @@ process.stdin.on('data', (chunk) => {
       'utf8',
     )
 
-    const { agents } = await createTestHarness({
+    const { agents, launches } = await createTestHarness({
       def: COPILOT,
       version: '1.0.121',
       display: { command: process.execPath, args: [scriptPath, '--acp'], env: {} },
@@ -1511,13 +1511,15 @@ process.stdin.on('data', (chunk) => {
         }) as unknown as AgentConnection,
     })
 
-    // 首次刷新：应通过 --headless --no-auto-update --stdio 同时读出账号与配额。
+    // Read both account and limits in headless stdio mode without starting the ACP process.
     await agents.refreshAccount('copilot', { force: true })
+    expect(launches()).toBe(0)
     expect(agents.status('copilot').signIn).toBe('signed-in')
     expect(agents.status('copilot').account).toEqual({
       kind: 'account',
       label: 'Copilot Pro · @octocat',
       email: null,
+      id: expect.any(String),
     })
     expect(agents.status('copilot').limits[0]).toMatchObject({
       window: 'monthly',
@@ -1535,6 +1537,7 @@ process.stdin.on('data', (chunk) => {
       kind: 'account',
       label: 'Copilot Pro · @octocat',
       email: null,
+      id: expect.any(String),
     })
     expect(agents.status('copilot').limitsError).toBe('quota temporarily unavailable')
 

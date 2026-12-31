@@ -308,13 +308,13 @@ class YuyuKeepAliveServiceTest {
             client = ClientInfo(version = "0.0.37"),
             deviceKey = { deviceKey },
             timing = RemoteChannel.Timing(
-                attemptMs = 1_500L,
+                attemptMs = 5_000L,
                 backoffMs = 20L,
                 maxBackoffMs = 60L,
                 quietMs = 80L,
-                answerMs = 2_000L,
+                answerMs = 5_000L,
                 waitingQuietMs = 60L,
-                waitingAnswerMs = 1_000L,
+                waitingAnswerMs = 5_000L,
                 hostSilenceMs = 500L,
             ),
             connect = {
@@ -362,7 +362,7 @@ class YuyuKeepAliveServiceTest {
                                         "projects.list" -> jsonObj("projects" to JsonArray(emptyList()))
                                         "agents.list" -> jsonObj("agents" to JsonArray(emptyList()))
                                         "tasks.list" -> jsonObj("tasks" to JsonArray(emptyList()))
-                                        else -> jsonObj("ok" to true)
+                                        else -> jsonObj("ok" to true, "conn" to idx)
                                     }
                                     sendJson(jsonObj("type" to "response", "id" to wireId, "result" to result))
                                 }
@@ -386,9 +386,11 @@ class YuyuKeepAliveServiceTest {
             remote.start()
             // The channel goes online before it tells the model, so wait for the model.
             withTimeout(10_000L) {
+                remote.connectionState.first { it is ConnectionState.Online }
                 hostModel.state.first { it.linkVisual == HostLinkVisual.Online }
             }
             assertEquals(ConnectionState.Online, remote.connectionState.value)
+            assertEquals(1, connectionCount.get())
 
             // Active running session enables background keepalive on HostModel -> RemoteChannel.
             hostModel.setBackgroundKeepAlive(true)
@@ -399,12 +401,15 @@ class YuyuKeepAliveServiceTest {
             withTimeout(10_000L) {
                 while (connectionCount.get() < 2) delay(15L)
                 secondConnectionPinged.await()
+                hostModel.state.first { it.linkVisual == HostLinkVisual.Online }
             }
             assertEquals(ConnectionState.Online, remote.connectionState.value)
             assertEquals(HostLinkVisual.Online, hostModel.state.value.linkVisual)
 
             // Returning to foreground keeps connection #2 alive without tearing it down.
             hostModel.onEnterForeground(forceRefresh = false)
+            val reply = withTimeout(5_000L) { remote.request("ping.check", jsonObj()) }
+            assertEquals(2, reply.int("conn"))
             delay(200L)
             assertEquals(2, connectionCount.get())
             assertEquals(ConnectionState.Online, remote.connectionState.value)
