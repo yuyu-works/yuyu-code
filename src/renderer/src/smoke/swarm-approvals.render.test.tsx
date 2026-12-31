@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
 import type { SwarmSnapshot } from '@shared/swarm'
@@ -25,7 +25,12 @@ import {
 } from '@renderer/features/inbox/use-requests'
 import { SwarmPane } from '@renderer/features/swarm/swarm-pane'
 import { SwarmThreadApprovals } from '@renderer/features/swarm/swarm-thread-approval'
-import { pickAllowOption } from '@renderer/features/swarm/use-swarm-approvals'
+import { resolveMemberSessionId } from '@renderer/features/swarm/swarm-model'
+import {
+  answerSwarmApproval,
+  useSwarmApprovals,
+  pickAllowOption,
+} from '@renderer/features/swarm/use-swarm-approvals'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { getProtectedOverlayRoots } from '@renderer/lib/protected-surface'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -144,6 +149,8 @@ function seedSwarm(workerEntries: Record<string, ThreadEntry[]>) {
       ...base,
       id,
       title,
+      acpSessionId: makeSnapshot().members.find((member) => member.sessionId === id)!
+        .conversationId,
       projectPath: PROJECT,
       permissionCount,
       status: permissionCount > 0 ? 'awaiting_permission' : 'running',
@@ -245,6 +252,90 @@ afterEach(() => {
   resetInboxRequestsStore()
   useThreadsStore.setState({ replicas: {} })
   Object.defineProperty(window, 'kettu', { value: kettu, configurable: true })
+})
+
+describe('Swarm member approval binding', () => {
+  it.each([
+    'other host',
+    'other coordinator',
+    'not a worker',
+    'wrong conversation',
+    'not loaded',
+    'ambiguous',
+    'title only',
+  ])('does not bind a member by %s', (scenario) => {
+    seedSwarm({ [WORKER_ID]: [makeTool({})] })
+    const { byId } = useSessionsStore.getState()
+    const worker = byId[WORKER_ID]!
+    const member = { ...makeSnapshot().members[1]! }
+    const candidate = { ...worker }
+    delete member.sessionId
+    if (scenario === 'other host') candidate.id = 'kettu-host:away:worker-1'
+    if (scenario === 'other coordinator') candidate.parentId = 'other'
+    if (scenario === 'not a worker') candidate.origin = 'user'
+    if (scenario === 'wrong conversation') candidate.acpSessionId = 'someone-else'
+    if (scenario === 'not loaded') member.sessionId = 'missing'
+    if (scenario === 'title only') member.conversationId = ''
+    const sessions = {
+      [COORD_ID]: byId[COORD_ID],
+      [candidate.id]: candidate,
+      ...(scenario === 'ambiguous' ? { duplicate: { ...worker, id: 'duplicate' } } : {}),
+    }
+    expect(resolveMemberSessionId(member, COORD_ID, sessions)).toBeNull()
+    if (!['not loaded', 'ambiguous', 'title only'].includes(scenario)) {
+      expect(
+        resolveMemberSessionId({ ...member, sessionId: candidate.id }, COORD_ID, sessions),
+      ).toBeNull()
+    }
+  })
+
+  it('uses only the unique worker on this host under this coordinator', () => {
+    seedSwarm({ [WORKER_ID]: [makeTool({})] })
+    const { byId } = useSessionsStore.getState()
+    const worker = byId[WORKER_ID]!
+    const member = { ...makeSnapshot().members[1]! }
+    delete member.sessionId
+    expect(
+      resolveMemberSessionId(member, COORD_ID, {
+        other: { ...worker, id: 'other', parentId: 'elsewhere' },
+        ...byId,
+      }),
+    ).toBe(WORKER_ID)
+  })
+
+  it('does not attach one session to two members', () => {
+    seedSwarm({ [WORKER_ID]: [makeTool({})] })
+    const snapshot = makeSnapshot()
+    snapshot.members.push({ ...snapshot.members[1]!, name: 'another' })
+    const { result } = renderHook(() => useSwarmApprovals(COORD_ID, snapshot))
+    expect(result.current.approvals).toEqual([])
+  })
+
+  it.each(['binding', 'version'])('rechecks the %s before a quick response', async (change) => {
+    const tool = makeTool({})
+    seedSwarm({ [WORKER_ID]: [tool] })
+    const snapshot = makeSnapshot()
+    const { result, unmount } = renderHook(() => useSwarmApprovals(COORD_ID, snapshot))
+    const approval = result.current.approvals[0]!
+    expect(approval.approveOptionId).toBe('once')
+    unmount()
+    const sessions = useSessionsStore.getState()
+    if (change === 'binding')
+      sessions.upsertMany([{ ...sessions.byId[WORKER_ID]!, parentId: 'elsewhere' }])
+    else
+      useInboxRequestsStore.getState().setBucket(WORKER_ID, {
+        signature: 'new',
+        entries: [makeTool({ permission: { ...tool.permission!, version: 2 } })],
+        askedAt: {},
+        suggestions: [],
+        loaded: true,
+        error: null,
+      })
+    const open = vi.fn()
+    await answerSwarmApproval(approval, true, COORD_ID, open)
+    expect(answers).toEqual([])
+    expect(open).toHaveBeenCalledOnce()
+  })
 })
 
 describe('pickAllowOption safety boundaries', () => {
@@ -579,6 +670,7 @@ describe('Swarm Open session clears maximized/narrow side panes and collapses Bo
     const botSummary: SessionSummary = {
       ...base,
       id: botSessionId,
+      acpSessionId: 'conv-bot',
       title: 'Release Bot chat',
       projectPath: PROJECT,
       permissionCount: 1,

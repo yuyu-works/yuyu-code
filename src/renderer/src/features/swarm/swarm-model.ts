@@ -10,6 +10,7 @@ import type {
   SwarmMemberInfo,
 } from '@shared/swarm'
 import type { ConfigOption, ThreadState } from '@shared/thread'
+import { hostOfSession } from '@renderer/stores/sessions'
 import { shownChoice } from '@renderer/features/session/composer/model-list'
 
 /** Safe control action routed to the Coordinator composer (never writes disk directly). */
@@ -63,32 +64,38 @@ export function resolveSwarmBadgeSummary(
   return sessionsById[coordId]?.swarm ?? null
 }
 
-/** Resolves a Swarm member's Kettu session ID by direct id, ACP conversation id, or title fallback. */
+/** Resolves a Swarm member's Kettu session ID only within its coordinator's host and family. */
 export function resolveMemberSessionId(
   member: Pick<SwarmMember, 'name' | 'role' | 'sessionId' | 'conversationId'>,
   coordinatorSessionId: string,
   sessionsById: Readonly<Record<string, SessionSummary | undefined>>,
 ): string | null {
-  if (member.role === 'coordinator') return coordinatorSessionId
-  if (member.sessionId && sessionsById[member.sessionId]) return member.sessionId
-  if (member.conversationId) {
-    for (const summary of Object.values(sessionsById)) {
-      if (!summary) continue
-      if (summary.acpSessionId && summary.acpSessionId === member.conversationId) {
-        return summary.id
-      }
-    }
+  const coordinator = sessionsById[coordinatorSessionId]
+  if (!coordinator || coordinator.archivedAt !== null) return null
+  if (member.role === 'coordinator') {
+    return !member.sessionId || member.sessionId === coordinatorSessionId
+      ? coordinatorSessionId
+      : null
   }
-  const normalizedName = member.name.trim().toLowerCase()
+  const matches = (summary: SessionSummary | undefined) =>
+    summary &&
+    summary.origin === 'subagent' &&
+    !summary.missing &&
+    summary.archivedAt === null &&
+    summary.parentId === coordinatorSessionId &&
+    hostOfSession(summary) === hostOfSession(coordinator) &&
+    (!member.conversationId || summary.acpSessionId === member.conversationId)
+  if (member.sessionId) {
+    return matches(sessionsById[member.sessionId]) ? member.sessionId : null
+  }
+  if (!member.conversationId) return null
+  let found: string | null = null
   for (const summary of Object.values(sessionsById)) {
-    if (!summary || summary.origin !== 'subagent') continue
-    if (summary.parentId !== coordinatorSessionId) continue
-    const title = summary.title?.trim().toLowerCase()
-    if (title === normalizedName || title === `@${normalizedName}`) {
-      return summary.id
-    }
+    if (!summary || !matches(summary)) continue
+    if (found) return null
+    found = summary.id
   }
-  return null
+  return found
 }
 
 /** Builds a safe control draft prefilled into the Coordinator composer for user review. */

@@ -33,6 +33,7 @@ import { isCommandEcho } from '@renderer/features/session/entries/shell'
 import {
   refreshSessionRequests,
   fetchSessionRequests,
+  isDismissed,
   useInboxRequestsStore,
 } from '@renderer/features/inbox/use-requests'
 import {
@@ -214,6 +215,27 @@ function extractEntryApproval(
   }
 }
 
+function memberBindings(
+  coordinatorId: string,
+  snapshot: SwarmSnapshot | null | undefined,
+  byId: ReturnType<typeof useSessionsStore.getState>['byId'],
+) {
+  const bindings = new Map<string, string | null>()
+  const names = new Set<string>()
+  const duplicates = new Set<string>()
+  for (const member of snapshot?.members ?? []) {
+    if (member.state === 'killed') continue
+    if (names.has(member.name)) duplicates.add(member.name)
+    names.add(member.name)
+    const id = resolveMemberSessionId(member, coordinatorId, byId)
+    if (id) bindings.set(id, bindings.has(id) ? null : member.name)
+  }
+  for (const [id, name] of bindings) {
+    if (!name || duplicates.has(name)) bindings.delete(id)
+  }
+  return bindings
+}
+
 /**
  * Reads live pending approval requests across every member session of a Swarm, reusing Kettu's
  * existing sessions, threads, and inbox-requests stores plus the `sessions.requests` RPC.
@@ -232,28 +254,8 @@ export function useSwarmApprovals(
     useShallow((s): string[] => {
       if (!coordinatorSessionId) return []
       const out: string[] = []
-      const seenSessionIds = new Set<string>()
-      const addBinding = (memberName: string, sid: string) => {
-        if (seenSessionIds.has(sid)) return
-        const summary = s.byId[sid]
-        if (!summary || summary.archivedAt !== null) return
-        seenSessionIds.add(sid)
-        out.push(`${memberName}\0${sid}`)
-      }
-
-      if (snapshot) {
-        for (const member of snapshot.members) {
-          const sid = resolveMemberSessionId(member, coordinatorSessionId, s.byId)
-          if (sid) addBinding(member.name, sid)
-        }
-      } else {
-        addBinding('coordinator', coordinatorSessionId)
-        for (const summary of Object.values(s.byId)) {
-          if (!summary || summary.origin !== 'subagent') continue
-          if (summary.parentId !== coordinatorSessionId) continue
-          const rawName = summary.title?.trim().replace(/^@+/, '') || summary.id
-          addBinding(rawName, summary.id)
-        }
+      for (const [id, name] of memberBindings(coordinatorSessionId, snapshot, s.byId)) {
+        out.push(`${name}\0${id}`)
       }
       return out
     }),
@@ -346,6 +348,14 @@ export function useSwarmApprovals(
     for (let i = 0; i < waitingBindings.length; i++) {
       const binding = waitingBindings[i]!
       const bucket = buckets[i]
+      const membership = threadReplicaStates[i]?.session.subagent?.swarmMember
+      if (
+        membership &&
+        (membership.killed ||
+          membership.name !== binding.memberName ||
+          membership.coordinatorSessionId !== coordinatorSessionId)
+      )
+        continue
       const entries = reconcileWaitingEntries(
         bucket,
         threadReplicaStates[i],
@@ -357,6 +367,7 @@ export function useSwarmApprovals(
 
       let added = 0
       for (const entry of entries) {
+        if (isDismissed(entry, bucket?.dismissed)) continue
         const approval = extractEntryApproval(entry, binding, askedAt[entry.id], fallbackTitle)
         if (approval) {
           out.push(approval)
@@ -378,6 +389,7 @@ export function useSwarmApprovals(
     }
     return out
   }, [
+    coordinatorSessionId,
     waitingBindings,
     buckets,
     versions,
@@ -400,6 +412,60 @@ export function useSwarmApprovals(
   return { approvals, memberTurnStartedAt }
 }
 
+function currentApproval(
+  approval: SwarmPendingApproval,
+  coordinatorId: string | null,
+  approve: boolean,
+): boolean {
+  if (!coordinatorId) return false
+  const { sessionId, entryId, memberName } = approval
+  const { byId } = useSessionsStore.getState()
+  const { replicas } = useThreadsStore.getState()
+  const snapshot = replicas[coordinatorId]?.state?.session.swarm
+  const summary = byId[sessionId]
+  if (
+    !summary ||
+    summary.permissionCount <= 0 ||
+    memberBindings(coordinatorId, snapshot, byId).get(sessionId) !== memberName
+  )
+    return false
+  const replica = replicas[sessionId]
+  const membership = replica?.state?.session.subagent?.swarmMember
+  if (
+    membership &&
+    (membership.killed ||
+      membership.name !== memberName ||
+      membership.coordinatorSessionId !== coordinatorId)
+  )
+    return false
+  const inbox = useInboxRequestsStore.getState()
+  const bucket = inbox.bySession[sessionId]
+  const entry = reconcileWaitingEntries(
+    bucket,
+    replica?.state,
+    isReplicaFresh(replica),
+    inbox.versions[sessionId] ?? 0,
+    replica?.unverifiedWaiting,
+  ).find((item) => item.id === entryId)
+  const cached = bucket?.entries.find((item) => item.id === entryId)
+  for (const item of cached && cached !== entry ? [entry, cached] : [entry]) {
+    if (
+      !item ||
+      (item.kind !== 'tool' && item.kind !== 'bot_work_request') ||
+      !item.permission ||
+      !isEntryWaiting(item) ||
+      isDismissed(item, bucket?.dismissed) ||
+      item.permission.requestId !== approval.requestId ||
+      item.permission.version !== approval.version ||
+      (approve
+        ? pickAllowOption(item, summary.projectPath)?.id !== approval.approveOptionId
+        : pickRejectOption(item.permission.options)?.id !== approval.rejectOptionId)
+    )
+      return false
+  }
+  return true
+}
+
 /**
  * Answers a pending Swarm member approval inline via Kettu's existing `permissions.respond` IPC.
  * Falls back to opening the member session when the request has no simple allow/reject option.
@@ -407,10 +473,11 @@ export function useSwarmApprovals(
 export async function answerSwarmApproval(
   approval: SwarmPendingApproval,
   approve: boolean,
+  coordinatorId: string | null,
   openMemberFallback: () => void,
 ): Promise<void> {
   const optionId = approve ? approval.approveOptionId : approval.rejectOptionId
-  if (!approval.requestId || !optionId) {
+  if (!approval.requestId || !optionId || !currentApproval(approval, coordinatorId, approve)) {
     openMemberFallback()
     return
   }
