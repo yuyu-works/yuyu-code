@@ -849,6 +849,87 @@ it.each(['kept', 'failed', 'stopped'])(
   },
 )
 
+it.each(['root', 'parent', 'failed'])(
+  'holds writes to detached children through cleanup at the %s',
+  async (block) => {
+    const options = { ...CODEX, userDataPath: await tempFolder('yuyu-detached-') }
+    const started = await start(options)
+    const { host, window } = started
+    const { sessions } = host.host
+    const routineId = await createRoutine(window, FULL_ACCESS)
+    const root = await runsOf(started, routineId).run('with children')
+    await window.request('sessions.pin', { sessionId: root, pinned: true })
+    const folder = await realpath(await tempFolder('yuyu-kept-runs-other-'))
+    const { elsewhere, byHand, deeper } = await startBelow(started, root, folder)
+    const { id: besides } = await window.request('sessions.create', {
+      agentId: 'codex',
+      projectPath: folder,
+      parentId: elsewhere,
+      prompt: [{ type: 'text', text: 'Move me' }],
+    })
+    await untilAnswered(window, besides)
+    await window.request('sessions.setTopLevel', { sessionId: besides, topLevel: true })
+    await window.request('sessions.archive', { sessionId: elsewhere, subSessions: false })
+    await window.request('sessions.show', { sessionIds: [] })
+    const internals = sessions as unknown as {
+      narrowMode(record: SessionRecord): Promise<void>
+      sendPrompt(): void
+    }
+    const narrow = internals.narrowMode.bind(sessions)
+    const sent = vi.spyOn(internals, 'sendPrompt')
+    const reached = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    vi.spyOn(internals, 'narrowMode').mockImplementation(async (record) => {
+      if (record.id === (block === 'parent' ? elsewhere : root)) {
+        reached.resolve()
+        await resume.promise
+        if (block === 'failed') throw new Error('Interrupted')
+      }
+      await narrow(record)
+    })
+    const deleting = tryDelete(started, routineId)
+    await reached.promise
+    const writable = vi.spyOn(sessions, 'assertUserWritable')
+    const pending = Promise.allSettled([
+      send(window, byHand, 'Continue'),
+      window.request('sessions.queue', {
+        sessionId: deeper,
+        content: [{ type: 'text', text: 'Continue' }],
+      }),
+      window.request('sessions.setConfigOption', {
+        sessionId: besides,
+        optionId: 'mode',
+        value: 'read-only',
+      }),
+    ])
+    try {
+      await vi.waitFor(() => expect(writable.mock.calls.length).toBeGreaterThanOrEqual(3), PATIENT)
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(sent.mock.calls.length).toBe(0)
+    } finally {
+      resume.resolve()
+    }
+    const failed = block === 'failed'
+    expect(await deleting).toBe(failed ? 'Interrupted' : 'deleted')
+    expect((await pending).map(({ status }) => status)).toEqual(
+      Array(3).fill(failed ? 'rejected' : 'fulfilled'),
+    )
+    expect(sent).toHaveBeenCalledTimes(failed ? 0 : 2)
+    if (failed) {
+      vi.mocked(internals.narrowMode).mockRestore()
+      await deleteElsewhere(started, routineId)
+    } else {
+      for (const id of [byHand, deeper]) await untilStatus(window, id, 'ready')
+    }
+    await host.stop()
+    const next = await start(options)
+    for (const id of [root, elsewhere, byHand, deeper, besides]) {
+      expect((await next.window.open(id)).session.origin).toBe('user')
+      expect(modeOf(next.window, id)).toBe(!failed && id === besides ? 'read-only' : 'agent')
+    }
+  },
+)
+
 async function runWithAnotherProject() {
   const started = await start(CODEX)
   const { host, window } = started
@@ -868,7 +949,7 @@ async function runWithAnotherProject() {
       await narrow(record)
     })
     await deleteElsewhere(started, routineId)
-    expect(lowering.mock.calls[0]?.[0].id).toBe(below)
+    expect(lowering.mock.calls.map(([record]) => record.id)).toEqual([sessionId, below])
   }
   return { host, window, sessionId, duringRevocation, internals }
 }
@@ -993,8 +1074,8 @@ it('takes the access back from all sessions below the runs as well, also of a Bo
   await window.request('sessions.pin', { sessionId: pinned, pinned: true })
   const below = await startBelow(first, pinned, folder)
   const untouched = await run('untouched')
-  // A run that goes leaves behind what it started in other projects.
-  const { besides: gone, ...left } = await startBelow(first, untouched, folder)
+  // Both the run and its children stay, even with no pin.
+  const left = await startBelow(first, untouched, folder)
   const { id: botId } = await window.request('bots.create', {
     name: 'Issues',
     handle: 'issues',
@@ -1017,9 +1098,8 @@ it('takes the access back from all sessions below the runs as well, also of a Bo
     for (const sessionId of sessionIds) await window.open(sessionId)
     return sessionIds.map((sessionId) => modeOf(window, sessionId))
   }
-  const stay = [pinned, ...Object.values(below), ...Object.values(left), ofBot, belowBot]
-  const all = [...stay, untouched, gone]
-  expect(await modes(window, all)).toEqual(all.map(() => 'agent-full-access'))
+  const stay = [pinned, ...Object.values(below), untouched, ...Object.values(left), ofBot, belowBot]
+  expect(await modes(window, stay)).toEqual(stay.map(() => 'agent-full-access'))
   // What the user moved out of there, or left when they archived it, is still from there.
   await window.request('sessions.setTopLevel', { sessionId: below.byHand, topLevel: true })
   await window.request('sessions.archive', { sessionId: left.elsewhere, subSessions: false })
@@ -1040,7 +1120,6 @@ it('takes the access back from all sessions below the runs as well, also of a Bo
   await neverStarts
   await sent
   await untilStatus(second.window, below.besides, 'ready')
-  for (const id of [untouched, gone]) expect(second.host.host.sessions.has(id)).toBe(false)
   const lower = stay.map(() => 'read-only')
   expect(await modes(second.window, stay)).toEqual(lower)
   await second.host.stop()

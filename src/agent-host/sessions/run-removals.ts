@@ -8,7 +8,6 @@ export type RunRemoval = ReturnType<RunRemovals['begin']>
 
 interface PendingRemoval {
   root: string
-  members: Set<string>
   retained: boolean
   committed: boolean
   kept: boolean
@@ -23,7 +22,6 @@ export class RunRemovals {
   constructor(
     private readonly stored: ReadonlyMap<string, SessionRecord>,
     private readonly live: ReadonlyMap<string, Live>,
-    private readonly descendants: (id: string) => readonly SessionRecord[],
   ) {}
 
   /** Protect every known family before even the first page of runs arrives. */
@@ -36,18 +34,7 @@ export class RunRemovals {
       this.watching.delete(routineId)
       for (const state of families) this.release(state, succeeded && state.kept)
     }
-    const register = (record: SessionRecord) => {
-      if (record.origin === 'routine' && record.routine?.routineId === routineId)
-        this.begin(record.id)
-    }
-    try {
-      for (const record of this.stored.values()) if (!this.live.has(record.id)) register(record)
-      for (const live of this.live.values()) if (!live.prepared) register(live.record)
-      return finish
-    } catch (error) {
-      finish(false)
-      throw error
-    }
+    return finish
   }
 
   cancel(): void {
@@ -56,33 +43,47 @@ export class RunRemovals {
   }
 
   private release(state: PendingRemoval, kept: boolean): void {
-    for (const id of state.members) if (this.pending.get(id) === state) this.pending.delete(id)
+    this.pending.delete(state.root)
     state.resolve(kept)
   }
 
-  /** A run or a child can appear after the first scan, even in a different project. */
+  /** Look up the same ancestry as narrowBelow, including children left by an archive.
+   * Only the run owns a wait. Child links can change at any time. */
   private find(id: string): PendingRemoval | undefined {
     if (this.pending.has(id) || !this.watching.size) return this.pending.get(id)
     const ancestors = new Set([id])
     for (const key of ancestors) {
+      const active = this.pending.get(key)
+      if (active) return active
       const record = this.live.get(key)?.record ?? this.stored.get(key)
       if (!record) continue
-      if (
-        record.origin === 'routine' &&
-        record.routine &&
-        this.watching.has(record.routine.routineId)
-      )
+      if (record.routine && this.watching.has(record.routine.routineId)) {
         this.begin(key)
-      const state = this.pending.get(key)
-      if (state) {
-        state.members.add(id)
-        this.pending.set(id, state)
-        return state
+        return this.pending.get(key)
       }
       for (const parent of [record.parentId, record.formerParentId, record.startedBy]) {
         if (parent) ancestors.add(parent)
       }
+      for (const parent of this.records()) {
+        if (parent.leftSubSessions?.includes(key)) ancestors.add(parent.id)
+      }
     }
+  }
+
+  private *records() {
+    for (const record of this.stored.values()) if (!this.live.has(record.id)) yield record
+    for (const live of this.live.values()) if (!live.prepared) yield live.record
+  }
+
+  /** Even a detached or cross-project child is enough to keep the run. */
+  hasChildren(id: string): boolean {
+    const root = this.live.get(id)?.record ?? this.stored.get(id)
+    if (root?.leftSubSessions?.length) return true
+    for (const record of this.records()) {
+      if (record.parentId === id || record.formerParentId === id || record.startedBy === id)
+        return true
+    }
+    return false
   }
 
   /** An open can arrive before the device reports which session it is showing. */
@@ -118,28 +119,15 @@ export class RunRemovals {
     const record = this.live.get(id)?.record ?? this.stored.get(id)
     const families = record?.routine && this.watching.get(record.routine.routineId)
     const existing = this.pending.get(id)
-    if (existing && (existing.root !== id || !families?.has(existing)))
-      throw new Error('Run removal already in progress')
+    if (existing && !families?.has(existing)) throw new Error('Run removal already in progress')
     const state = existing ?? newRemoval(id)
-    const active = () => !state.members.size || this.pending.get(id) === state
-    const include = (records: readonly { id: string }[]) => {
-      if (!active()) throw new Error('Run removal cancelled')
-      for (const { id } of records) {
-        const other = this.pending.get(id)
-        if (other && other !== state) throw new Error('Run removal already in progress')
-      }
-      for (const { id } of records) {
-        state.members.add(id)
-        this.pending.set(id, state)
-      }
-    }
-    include([{ id }, ...this.descendants(id)])
+    this.pending.set(id, state)
     families?.add(state)
     return {
-      include,
       // A refused deletion goes through the routine's normal keep path.
       commit: (inUse: boolean) => {
-        if (!active() || state.retained || inUse) throw new Error('Run is now in use')
+        if (this.pending.get(id) !== state || state.retained || inUse || this.hasChildren(id))
+          throw new Error('Run is now in use')
         state.committed = true
       },
       // Reopening is safe during narrowing. User writes still wait for the whole family.
@@ -158,7 +146,6 @@ function newRemoval(root: string): PendingRemoval {
   const { promise: finished, resolve } = Promise.withResolvers<boolean>()
   return {
     root,
-    members: new Set(),
     retained: false,
     committed: false,
     kept: false,

@@ -1793,7 +1793,7 @@ export class SessionManager {
   private readonly branchSwitches = new Map<string, Promise<void>>()
   /** Sessions currently applying a turn undo, preventing concurrent dispatch or teardown. */
   private readonly turnUndos = new Map<string, Promise<void>>()
-  readonly runRemovals = new RunRemovals(this.records, this.live, (id) => this.descendants(id))
+  readonly runRemovals = new RunRemovals(this.records, this.live)
   /** Active teardown waiters (`archive`, `delete`, `close`) serialized through `settled()`. */
   private readonly teardownPending = new Map<string, number>()
   /** Called once no archive, close or delete of the session is under way any more. */
@@ -10077,10 +10077,10 @@ export class SessionManager {
 
   /**
    * Leaves the sessions started below a run, at any depth, only the permissions of those the user
-   * starts themselves, except for the ones in `going`, which are deleted with it.
+   * starts themselves.
    */
-  private async narrowBelow(runId: string, going: readonly SessionRecord[] = []): Promise<void> {
-    const done = new Set(going.map((record) => record.id))
+  private async narrowBelow(runId: string): Promise<void> {
+    const done = new Set<string>()
     for (;;) {
       // Found again after each, since one that still had its access may have started another.
       const below = startedBelow(runId, this.records, this.live.values())
@@ -48607,9 +48607,7 @@ export class SessionManager {
       if (!this.has(sessionId)) return
       const all = [...this.descendants(sessionId), record]
       if (removal) {
-        removal.include(all)
-        await this.narrowBelow(sessionId, all)
-        removal.commit(all.some((item) => this.stillInUse(item, sessionId)))
+        removal.commit(all.length !== 1 || this.stillInUse(record, sessionId))
       }
       for (const item of all) {
         this.idleReports.flush(item.id, 'cancelled', null, { writeNow: true })
@@ -48747,23 +48745,18 @@ export class SessionManager {
     return this.runRemovals.begin(sessionId)
   }
 
-  /** Keep the whole run when any session in it is in use or cannot be checked. */
+  /** Only an untouched, childless run can be deleted by sync. */
   async mustStay(sessionId: string): Promise<boolean> {
-    const family = () => [this.recordOf(sessionId), ...this.descendants(sessionId)]
-    const inUse = () => family().some((record) => this.stillInUse(record))
     try {
-      if (inUse()) return true
-      const inspected = new Set<string>()
-      for (const record of family()) {
-        if (await this.worktreeHoldsChanges(record, inspected)) return true
-      }
-      // After git, which takes longest, so that a message sent meanwhile is seen.
-      for (const record of family()) {
-        if (record.origin === 'subagent') continue
-        if (await this.deps.terminalsOpen?.(record.id)) return true
-        if (await this.writtenInSince(record)) return true
-      }
-      return inUse()
+      const record = this.recordOf(sessionId)
+      const inUse = () => this.runRemovals.hasChildren(sessionId) || this.stillInUse(record)
+      return (
+        inUse() ||
+        (await this.worktreeHoldsChanges(record)) ||
+        (await this.deps.terminalsOpen?.(sessionId)) ||
+        (await this.writtenInSince(record)) ||
+        inUse()
+      )
     } catch (error) {
       this.deps.diagnostics.log(
         'warn',
@@ -48800,17 +48793,15 @@ export class SessionManager {
     )
   }
 
-  private async worktreeHoldsChanges(
-    { id, agentWorktree, worktree }: SessionRecord,
-    inspected: Set<string>,
-  ): Promise<boolean> {
+  private async worktreeHoldsChanges({
+    id,
+    agentWorktree,
+    worktree,
+  }: SessionRecord): Promise<boolean> {
     // Of one the agent made for a subagent, only the folder is known; without changes it is gone.
     if (agentWorktree && !(await isGone(agentWorktree.path))) return true
     if (!worktree || worktree.removed === 'branch') return false
     if (worktree.path === '') return true // one the record could not be read for
-    const key = pathKey(worktree.path, this.deps.platform)
-    if (inspected.has(key)) return false
-    inspected.add(key)
     return worktreeUnsettled(await this.worktrees.inspectWorktree(id)) !== null
   }
 
