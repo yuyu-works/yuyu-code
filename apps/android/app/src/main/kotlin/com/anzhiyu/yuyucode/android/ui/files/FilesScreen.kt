@@ -132,6 +132,7 @@ import com.anzhiyu.yuyucode.android.ui.main.TabletWorkbenchHeaderAction
 import com.anzhiyu.yuyucode.kit.client.archiveFiles
 import com.anzhiyu.yuyucode.kit.client.createFile
 import com.anzhiyu.yuyucode.kit.client.deleteFiles
+import com.anzhiyu.yuyucode.kit.client.RemoteFileChangedException
 import com.anzhiyu.yuyucode.kit.client.downloadFileToDir
 import com.anzhiyu.yuyucode.kit.client.fileDiff
 import com.anzhiyu.yuyucode.kit.client.files
@@ -167,6 +168,10 @@ import java.util.Locale
 // Project File Browser (with CRUD) & Syntax-Highlighted File Viewer / Editor
 // (1:1 parity with hi-fi `g6-workbench` & iOS PR #222 FilesPage / FilePreview)
 // ============================================================================
+
+private fun downloadError(error: Throwable): String =
+    if (error is RemoteFileChangedException) YuyuStrings.t("The file changed during download. Try again.")
+    else error.message ?: YuyuStrings.t("Download failed")
 
 private enum class FilesScopeTab { Changes, All }
 
@@ -375,7 +380,7 @@ fun FilesPanelScreen(
                     shareOrOpenExportedFile(context, file, mime, preferOpen = false)
                 }
             }.onFailure { err ->
-                app.showToast(err.message ?: YuyuStrings.t("Download failed"))
+                app.showToast(downloadError(err))
             }
             archivingZip = false
         }
@@ -394,7 +399,7 @@ fun FilesPanelScreen(
                 )
                 app.apkInstaller.requestInstall(file = file, displayName = name, mimeType = mime)
             }.onFailure { err ->
-                app.showToast(err.message ?: YuyuStrings.t("Download failed"))
+                app.showToast(downloadError(err))
             }
             archivingZip = false
         }
@@ -1510,7 +1515,7 @@ fun FileViewerScreen(
                 )
                 shareOrOpenExportedFile(context, file, mime, preferOpen = preferOpen)
             }.onFailure { err ->
-                app.showToast(err.message ?: YuyuStrings.t("Download failed"))
+                app.showToast(downloadError(err))
             }
             downloadingFile = false
         }
@@ -1565,7 +1570,7 @@ fun FileViewerScreen(
                     }
                 }
             }.onFailure { err ->
-                val message = err.message ?: YuyuStrings.t("Download failed")
+                val message = downloadError(err)
                 apkError = message
                 app.showToast(message)
             }

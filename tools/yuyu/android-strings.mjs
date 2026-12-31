@@ -274,6 +274,7 @@ function brandTable(source) {
     ],
     ['The computer hasn’t replied. The link didn’t open.', '电脑还没回话，链接没打开'],
     ['The connection changed. Try again.', '连接已变化，请重试。'],
+    ['The file changed during download. Try again.', '文件在下载时被改动，请重试。'],
     [
       'This removes all imported history on %@ for this agent and other instances sharing its logs, then reads the logs again. Entries missing from the logs cannot be recovered.',
       '将清除 %@ 上这个智能体和共用这份日志的其他实例在所有日期的已导入记录，再重新读取日志。原始日志中已不存在的记录无法恢复。',

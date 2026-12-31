@@ -1211,7 +1211,7 @@ export struct FilePreviewPage {
           if (action === 'share' && content.kind === 'text' && content.text !== undefined) {
             await task.writeText(sink, content.text);
           } else {
-            await task.receive(this.store.requireHostClient(host), path, project, content.size ?? content.mediaSize, sink);
+            await task.receive(this.store.requireHostClient(host), path, project, sink);
           }
           return true;
         });

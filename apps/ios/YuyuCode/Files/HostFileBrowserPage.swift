@@ -25,7 +25,7 @@ struct HostFileBrowserPage: View {
   /// The first folder was given up on, so there is none to show.
   @State private var gaveUp = false
   @State private var error: String?
-  @State private var downloadingPath: String?
+  @State private var download = HostFileDownload()
   @State private var previewItem: SharedFileItem?
   @State private var shareItem: SharedFileItem?
   @State private var editingEntry: HostFsEntry?
@@ -116,7 +116,9 @@ struct HostFileBrowserPage: View {
     .onChange(of: includeHidden) {
       Task { await reload() }
     }
+    .onChange(of: host.id) { download.cancel() }
     .onDisappear {
+      download.cancel()
       giveUp()
       cleanupTemp()
     }
@@ -206,6 +208,16 @@ struct HostFileBrowserPage: View {
     } message: {
       Text("\(host.displayName) couldn't move it to the Trash. Deleting it for good can't be undone.")
     }
+    .alert(
+      "Couldn't read file",
+      isPresented: Binding(get: { download.retry != nil }, set: { if !$0 { download.dismissRetry() } }),
+      presenting: download.retry
+    ) { retry in
+      Button("Retry") { downloadAndOpen(retry.entry, shareOnly: retry.shareOnly) }
+      Button("Cancel", role: .cancel) {}
+    } message: { retry in
+      Text(retry.message)
+    }
     .failureAlert($error)
     .stillWaitingAlert(asksToWait, host: host, keepWaiting: { load.keepWaiting() }, cancel: cancelLoad)
   }
@@ -214,7 +226,7 @@ struct HostFileBrowserPage: View {
   private var asksToWait: Bool {
     load.asks && host.state.isConnected && error == nil && !newFolderPrompt && renameTarget == nil
       && deleteTarget == nil && permanentDeleteTarget == nil && editingEntry == nil && previewItem == nil
-      && shareItem == nil && !picking
+      && shareItem == nil && download.retry == nil && !picking
   }
 
   // MARK: The way here
@@ -330,7 +342,7 @@ struct HostFileBrowserPage: View {
 
   private func row(_ entry: HostFsEntry) -> some View {
     Button {
-      Task { if entry.isDirectory { await open(entry.path) } else { await openFile(entry) } }
+      if entry.isDirectory { Task { await open(entry.path) } } else { openFile(entry) }
     } label: {
       HStack(spacing: 12) {
         Image(icon: entry.isDirectory ? .folder : fileIcon(for: entry.name))
@@ -341,7 +353,7 @@ struct HostFileBrowserPage: View {
           .lineLimit(1)
           .truncationMode(.middle)
         Spacer(minLength: 8)
-        if downloadingPath == entry.path || load.pending?.target == entry.path {
+        if download.path == entry.path || load.pending?.target == entry.path {
           DotMatrix(phase: .fetch, size: 14, tint: Palette.ink3)
             .accessibilityElement()
             .accessibilityLabel("Loading")
@@ -382,7 +394,7 @@ struct HostFileBrowserPage: View {
       }
     } else {
       Button {
-        Task { await downloadAndOpen(entry, shareOnly: true) }
+        downloadAndOpen(entry, shareOnly: true)
       } label: {
         Label("Share…", image: .share)
       }
@@ -446,6 +458,7 @@ struct HostFileBrowserPage: View {
   /// or given up. The request runs in a task of its own, which outlives the view's.
   private func open(_ path: String?, again: Bool = false) async {
     guard let ticket = load.begin(path, again: again) else { return }
+    if path != currentPath { download.cancel() }
     stopAwaiting?.finish()
     let (ended, end) = AsyncStream<Void>.makeStream()
     stopAwaiting = end
@@ -483,7 +496,10 @@ struct HostFileBrowserPage: View {
         listing = try await host.client.fsListDir(path: first, includeHidden: includeHidden)
       }
       guard load.finish(ticket) else { return }
-      if listing.path != currentPath { query = "" }
+      if listing.path != currentPath {
+        download.cancel()
+        query = ""
+      }
       currentPath = listing.path
       entries = listing.entries
       truncated = listing.truncated
@@ -505,32 +521,32 @@ struct HostFileBrowserPage: View {
     stopAwaiting?.finish()
   }
 
-  private func openFile(_ entry: HostFsEntry) async {
+  private func openFile(_ entry: HostFsEntry) {
     if FilePath.isDocument(entry.name) || FilePath.isImage(entry.name) || FilePath.isPlayable(entry.name) {
-      await downloadAndOpen(entry, shareOnly: false)
+      downloadAndOpen(entry, shareOnly: false)
       return
     }
     if entry.size <= 1024 * 1024 {
       editingEntry = entry
     } else {
-      await downloadAndOpen(entry, shareOnly: true)
+      downloadAndOpen(entry, shareOnly: true)
     }
   }
 
-  private func downloadAndOpen(_ entry: HostFsEntry, shareOnly: Bool) async {
-    downloadingPath = entry.path
-    defer { downloadingPath = nil }
-    do {
-      let downloaded = try await host.client.downloadFileToTemp(path: entry.path)
+  private func downloadAndOpen(_ entry: HostFsEntry, shareOnly: Bool) {
+    guard entries.contains(entry), load.pending == nil || load.pending?.target == currentPath else { return }
+    download.start(entry, shareOnly: shareOnly) {
+      try await host.client.downloadFileToTemp(path: entry.path)
+    } ready: { downloaded, share in
       tempFolders.append(downloaded.url.deletingLastPathComponent())
       let item = SharedFileItem(url: downloaded.url, name: downloaded.name)
-      if shareOnly {
+      if share {
         shareItem = item
       } else {
         previewItem = item
       }
-    } catch {
-      self.error = error.localizedDescription
+    } failed: { message in
+      error = message
     }
   }
 

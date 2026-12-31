@@ -1344,7 +1344,7 @@ object YuyuStrings {
     }
 
     private val zh: Map<String, String> by lazy {
-        HashMap<String, String>(29066).apply {
+        HashMap<String, String>(29068).apply {
             fillChunk0(this)
             fillChunk1(this)
             fillChunk2(this)
@@ -13816,6 +13816,7 @@ object YuyuStrings {
         m["The dot on its mark, wherever its sessions show."] = "它的标志上的小圆点，在它的会话出现的地方都会显示。"
         m["The downloaded theme failed integrity verification."] = "下载的主题未通过完整性校验。"
         m["The fastest"] = "最快的"
+        m["The file changed during download. Try again."] = "文件在下载时被改动，请重试。"
         m["The file changed on the computer"] = "电脑上的文件已变更"
         m["The file changed while you were looking at it. This is the new version; look at it again before you approve."] = "你查看时文件被改动了。这是新版本，请再看一遍再批准。"
         m["The file doesn't read as a workflow"] = "文件读不出一个工作流"
@@ -14054,10 +14055,10 @@ object YuyuStrings {
         m["The worktree is kept."] = "工作树会保留。"
         m["Their conversations are back in their own places."] = "原来的会话回到自己的位置。"
         m["Their new sessions get it; sessions already open keep what they started with."] = "它们的新会话会带上它；已打开的会话保持原样。"
-        m["Their owners'"] = "归各自所有者"
     }
 
     private fun fillChunk50(m: MutableMap<String, String>) {
+        m["Their owners'"] = "归各自所有者"
         m["Theme"] = "主题"
         m["Theme couldn't load"] = "主题加载失败"
         m["Theme error: %@"] = "主题错误：%@"
@@ -14307,10 +14308,10 @@ object YuyuStrings {
         m["This name is reserved for the app. Choose another."] = "这个名字留给应用自带的服务器，请换一个。"
         m["This network"] = "当前网络"
         m["This network gives each connection another address, so no direct way gets through."] = "当前网络会为每个连接分配不同地址，无法直连。"
-        m["This network or %@"] = "当前网络或 %@"
     }
 
     private fun fillChunk51(m: MutableMap<String, String>) {
+        m["This network or %@"] = "当前网络或 %@"
         m["This network or Kettu relay"] = "当前网络或鱼鱼 Code 中继"
         m["This new version won’t be offered again. A newer one will."] = "这个新版本不会再提示，出了更新的才会。"
         m["This page\nwas taken down"] = "这一页\n被下架了"
@@ -14560,10 +14561,10 @@ object YuyuStrings {
         m["Today %@"] = "今天 %@"
         m["Today %lld"] = "今天 %lld"
         m["Today %lld / %lld"] = "今天 %lld / %lld"
-        m["Today %lld / %lld · Concurrent %lld / %lld"] = "今日 %lld / %lld · 并发 %lld / %lld"
     }
 
     private fun fillChunk52(m: MutableMap<String, String>) {
+        m["Today %lld / %lld · Concurrent %lld / %lld"] = "今日 %lld / %lld · 并发 %lld / %lld"
         m["Today %lld/%lld"] = "今天 %1\$lld/%2\$lld"
         m["Today %lld/%lld · Max %lld concurrent"] = "今日 %1\$lld/%2\$lld · 并发上限 %3\$lld"
         m["today at %@"] = "今天 %@"
@@ -14813,10 +14814,10 @@ object YuyuStrings {
         m["Undid decision · Continuing"] = "已撤销决策 · 继续执行中"
         m["Undid the change to %@"] = "已撤销对 %@ 的更改"
         m["Undid the last choice"] = "撤回了上一次选择"
-        m["Undid: %@"] = "已撤销：%@"
     }
 
     private fun fillChunk53(m: MutableMap<String, String>) {
+        m["Undid: %@"] = "已撤销：%@"
         m["Undo"] = "撤销"
         m["Undo “%@”"] = "撤销“%@”"
         m["Undo (⌘Z)"] = "撤销 (⌘Z)"
@@ -15066,10 +15067,10 @@ object YuyuStrings {
         m["Usage records"] = "用量记录"
         m["Usage share"] = "占比"
         m["Usage shows here once a computer is added."] = "添加电脑后会在这里显示用量。"
-        m["Usage shows here once one of them is back."] = "其中一台恢复连接后，这里会显示用量。"
     }
 
     private fun fillChunk54(m: MutableMap<String, String>) {
+        m["Usage shows here once one of them is back."] = "其中一台恢复连接后，这里会显示用量。"
         m["Usage statistics"] = "用量统计"
         m["Usage sync started"] = "已开始同步用量"
         m["Usage tracking"] = "用量统计"
@@ -15319,10 +15320,10 @@ object YuyuStrings {
         m["Voice input"] = "语音输入"
         m["Voice input was interrupted, and the recognized text wasn’t kept."] = "语音输入已中断，识别到的文字没有保留。"
         m["Volume down"] = "音量减"
-        m["Volume up"] = "音量加"
     }
 
     private fun fillChunk55(m: MutableMap<String, String>) {
+        m["Volume up"] = "音量加"
         m["Volumes"] = "宗卷"
         m["VS Code picks this up by itself and asks you to trust each new server before it starts it."] = "VS Code 会自己读到改动，每个新服务器第一次启动前会请你确认信任。"
         m["Wait for it to start"] = "启动等多久"
@@ -15572,10 +15573,10 @@ object YuyuStrings {
         m["What the server wrote to its error output, the last 1 MB of each process. Keys are masked when the log goes into a problem report."] = "服务器写到错误输出的内容，每个进程留最后 1 MB。日志放进问题报告时会隐藏密钥。"
         m["What this %@ keeps, and clearing it"] = "这台 %@ 保存了什么，以及清除"
         m["What this Bot coordinates or monitors"] = "说明此 Bot 负责协调或监控的事务"
-        m["What this folder loads or runs"] = "这个文件夹会加载或运行的"
     }
 
     private fun fillChunk56(m: MutableMap<String, String>) {
+        m["What this folder loads or runs"] = "这个文件夹会加载或运行的"
         m["What this project runs or changes"] = "这个项目会运行或改动的"
         m["What this version uploaded, as installs download it."] = "这个版本上传的文件，安装时就下载这些。"
         m["What to do"] = "要做什么"
@@ -15825,10 +15826,10 @@ object YuyuStrings {
         m["Worktree settings…"] = "工作树设置…"
         m["Worktree setup failed"] = "工作树初始化失败"
         m["Worktree setup log"] = "工作树初始化日志"
-        m["Worktree setup output"] = "工作树准备的输出"
     }
 
     private fun fillChunk57(m: MutableMap<String, String>) {
+        m["Worktree setup output"] = "工作树准备的输出"
         m["Worktrees"] = "工作树"
         m["Worktrees %lld"] = "工作树 %lld"
         m["Worktrees go in"] = "工作树位置"
@@ -16078,10 +16079,10 @@ object YuyuStrings {
         m["Your prompts in this session will appear here."] = "你在这个会话中发送的消息会显示在这里。"
         m["Your publisher handle"] = "你的发布者名号"
         m["Your publisher name is @%@."] = "发布者名已改成 @%@。"
-        m["Your publisher name shows on everything you publish. What people installed keeps working."] = "发布者名写在你发布的每一项上。已经装了的照常能用。"
     }
 
     private fun fillChunk58(m: MutableMap<String, String>) {
+        m["Your publisher name shows on everything you publish. What people installed keeps working."] = "发布者名写在你发布的每一项上。已经装了的照常能用。"
         m["Your relay"] = "自建中继"
         m["Your reply may have arrived"] = "你的回复可能已经送到"
         m["Your reply wasn't sent"] = "你的回复没有发出去"
