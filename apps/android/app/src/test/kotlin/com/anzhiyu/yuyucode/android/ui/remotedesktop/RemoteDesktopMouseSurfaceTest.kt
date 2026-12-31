@@ -367,6 +367,35 @@ class RemoteDesktopMouseSurfaceTest {
     }
 
     @Test
+    fun edgeDragAndOneWheelNotchKeepPanningAtTheLatestPoint() = scene {
+        view = view.copy(zoom = 3f)
+        dispatch(MotionEvent.ACTION_DOWN, 384f, MotionEvent.BUTTON_SECONDARY, y = 120f)
+        dispatch(MotionEvent.ACTION_MOVE, 384f, MotionEvent.BUTTON_SECONDARY, y = 170f)
+        val drag = view.panX
+        idle(160)
+        assertTrue(view.panX > drag)
+        dispatch(MotionEvent.ACTION_MOVE, 387f, MotionEvent.BUTTON_SECONDARY, y = 230f)
+        val next = view.panX
+        idle(160)
+        assertTrue(view.panX > next)
+        assertEquals(230f, view.desktopToViewportNormalized(view.cursorX, view.cursorY).second * 400f, 0.001f)
+        dispatch(MotionEvent.ACTION_UP, 387f, y = 230f)
+        dispatch(MotionEvent.ACTION_SCROLL, 387f, y = 250f)
+        assertEquals(1, sent.filterIsInstance<Wheel>().size)
+        val wheel = view.panX
+        val count = sent.size
+        idle(160)
+        assertTrue(view.panX > wheel)
+        assertTrue(sent.drop(count).all { it is MouseMove })
+        assertEquals(250f, view.desktopToViewportNormalized(view.cursorX, view.cursorY).second * 400f, 0.001f)
+        assertEquals(listOf(DOWN, UP), sent.filterIsInstance<MouseButton>().map { it.action })
+        dispatch(MotionEvent.ACTION_HOVER_MOVE, 200f)
+        val stopped = sent.size
+        idle(300)
+        assertEquals(stopped, sent.size)
+    }
+
+    @Test
     fun resizingUnderAStationaryDragCanStartAndStopPanningWithoutReleasingIt() = scene {
         view = view.copy(zoom = 2f)
         dispatch(MotionEvent.ACTION_DOWN, 295f, MotionEvent.BUTTON_SECONDARY)
