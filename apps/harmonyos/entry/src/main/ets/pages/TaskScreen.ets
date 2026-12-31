@@ -1013,13 +1013,13 @@ export struct TaskScreen {
                 await this.store.answerTaskStep(this.hostId, this.taskId, roundId, outcome, note);
               });
             },
-            onRetryStep: (stepId: string, note?: string): void => {
-              void this.runAction(async (): Promise<void> => {
+            onRetryStep: (stepId: string, note?: string): Promise<boolean> => {
+              return this.runAction(async (): Promise<void> => {
                 await this.store.retryTaskStep(this.hostId, this.taskId, stepId, note);
               });
             },
-            onExtend: (by: TaskExtendLimit, note?: string): void => {
-              void this.runAction(async (): Promise<void> => {
+            onExtend: (by: TaskExtendLimit, note?: string): Promise<boolean> => {
+              return this.runAction(async (): Promise<void> => {
                 await this.store.extendTaskLimit(this.hostId, this.taskId, by, note);
               });
             },

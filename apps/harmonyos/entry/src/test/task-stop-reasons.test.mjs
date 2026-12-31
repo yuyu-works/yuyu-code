@@ -481,6 +481,55 @@ test('TaskDock circuit_breaker extends rounds once with note, extends duration, 
   assert.equal(canceledCase.sent.length, 0);
 });
 
+for (const [stop, need, button, method] of [
+  ['a task at its limit', { kind: 'circuit_breaker', reason: 'max_rounds', rounds: 10, elapsedMs: 60000, limit: 10 },
+    'Add 5 rounds and continue', 'tasks.extendCircuitBreaker'],
+  ['a blocked step', { kind: 'blocked', reason: { kind: 'tools', missing: ['mcp-git'] } }, 'Retry step', 'tasks.retry'],
+]) {
+  test(`the note for ${stop} stays until it is sent`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+    const { store, securityLock, dock, sent } = await screenWithNeeds([{ stepId: 'build', ...need }],
+      { verifyResult: 'canceled' });
+    const link = store.connections.get('h1');
+    const reply = link.send;
+    t.mock.timers.tick(kit.OPEN_PAUSE_MS + 10);
+    const type = text => all(dock, 'TextInput')[0].onChange[0](text);
+    const press = async () => {
+      controls(dock).find(c => c.label.includes(button)).press();
+      await settle();
+    };
+
+    type('  keep going  ');
+    if (grantsApproval(method, { taskId: 't1' })) {
+      await press();
+      assert.equal(sent.length, 0);
+      assert.equal(dock.noteText, '  keep going  ');
+    }
+    securityLock.verifySensitiveAction = async () => 'success';
+    link.send = async raw => {
+      sent.push(JSON.parse(raw));
+      store.clients.get('h1').receive({
+        type: 'response', id: sent.at(-1).id, error: { code: 'failed', message: 'Not now' },
+      });
+    };
+    await press();
+    assert.equal(dock.noteText, '  keep going  ');
+
+    link.send = async raw => {
+      type('one more thing');
+      return reply(raw);
+    };
+    await press();
+    assert.equal(dock.noteText, 'one more thing');
+
+    link.send = reply;
+    await press();
+    assert.deepEqual(sent.map(({ method, params }) => [method, params.note]),
+      ['keep going', 'keep going', 'one more thing'].map(note => [method, note]));
+    assert.equal(dock.noteText, '');
+  });
+}
+
 test('TaskDock shows blocked agent names, elsewhere guidance, and stuck reason plus detail; library and RequestCopy recognize circuit_breaker', async () => {
   const blocked = await screenWithNeeds([
     { kind: 'blocked', stepId: 'build', reason: { kind: 'unusable', agentId: 'claude-code', why: 'no_kettu' } },

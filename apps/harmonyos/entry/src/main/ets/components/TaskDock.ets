@@ -58,8 +58,8 @@ export struct TaskDock {
   onReview?: (roundId: string, approve: boolean, note?: string) => Promise<boolean>;
   onAnswer?: (roundId: string, outcome: string, note?: string) => Promise<boolean>;
   agentNameOf?: (id: string) => string;
-  onRetryStep?: (stepId: string, note?: string) => void;
-  onExtend?: (by: TaskExtendLimit, note?: string) => void;
+  onRetryStep?: (stepId: string, note?: string) => Promise<boolean>;
+  onExtend?: (by: TaskExtendLimit, note?: string) => Promise<boolean>;
   /** Someone else takes over a step that is stuck. */
   onPickAgent?: (stepId: string) => void;
   onCancelTask?: () => void;
@@ -301,10 +301,16 @@ export struct TaskDock {
     if (sent && this.noteRevision === revision) this.editNote('');
   }
 
-  private clearNote(): string | undefined {
-    const trimmed = this.noteText.trim();
-    this.noteText = '';
-    return trimmed.length > 0 ? trimmed : undefined;
+  private async retryStep(stepId: string): Promise<void> {
+    const revision = this.noteRevision;
+    const sent = await this.onRetryStep?.(stepId, this.noteText.trim() || undefined);
+    if (sent && this.noteRevision === revision) this.editNote('');
+  }
+
+  private async extendLimit(by: TaskExtendLimit): Promise<void> {
+    const revision = this.noteRevision;
+    const sent = await this.onExtend?.(by, this.noteText.trim() || undefined);
+    if (sent && this.noteRevision === revision) this.editNote('');
   }
 
   build() {
@@ -632,7 +638,10 @@ export struct TaskDock {
           .backgroundColor(this.approvalPalette().subtle)
           .borderRadius(10)
           .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-          .onChange((val: string): void => { this.noteText = val; });
+          .onChange((val: string): void => {
+            if (this.shownNeed !== taskNeedKey(item)) return;
+            this.editNote(val);
+          });
 
         Button({ type: ButtonType.Normal }) {
           Row({ space: 6 }) {
@@ -652,9 +661,7 @@ export struct TaskDock {
         .onAreaChange((): void => this.pause.buttonsMoved())
         .onClick((): void => {
           if (!this.canAnswer(identity)) return;
-          if (this.onRetryStep !== undefined && item.stepId !== undefined) {
-            this.onRetryStep(item.stepId, this.clearNote());
-          }
+          if (item.stepId !== undefined) void this.retryStep(item.stepId);
         });
       } else if (item.kind === 'stuck') {
         Text(this.stuckSummary(item))
@@ -698,9 +705,7 @@ export struct TaskDock {
           .enabled(this.hostOnline && !this.busy && !this.answersWait && item.stepId !== undefined)
           .onClick((): void => {
             if (!this.canAnswer(identity)) return;
-            if (this.onRetryStep !== undefined && item.stepId !== undefined) {
-              this.onRetryStep(item.stepId, this.clearNote());
-            }
+            if (item.stepId !== undefined) void this.retryStep(item.stepId);
           });
         }
         .width('100%')
@@ -732,14 +737,15 @@ export struct TaskDock {
           busy: this.busy,
           answersWait: this.answersWait,
           onNoteChange: (val: string): void => {
+            if (this.shownNeed !== taskNeedKey(item)) return;
             this.editNote(val);
-            this.onDraftChange?.(taskNeedKey(item), val);
+            this.onDraftChange?.(this.shownNeed, val);
           },
           onButtonsMoved: (): void => this.pause.buttonsMoved(),
           onSubmit: (): void => {
-            if (!this.canAnswer(identity) || item.pause === undefined || this.onExtend === undefined) return;
+            if (!this.canAnswer(identity) || item.pause === undefined) return;
             const by: TaskExtendLimit = item.pause.kind === 'max_duration' ? { minutes: 30 } : { rounds: 5 };
-            this.onExtend(by, this.clearNote());
+            void this.extendLimit(by);
           },
         });
       } else if (item.kind === 'end_merge') {
