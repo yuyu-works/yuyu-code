@@ -1285,6 +1285,87 @@ describe('Swarm approvals reconcile host requests with local replicas in both ar
     },
   )
 
+  it.each([1, 7])(
+    'keeps the other host reading during seven progress events for %i suggestions',
+    async (count) => {
+      const tool = makeTool({})
+      seedSwarm({ [WORKER_ID]: [tool] })
+      const local = useSessionsStore.getState().byId[WORKER_ID]!
+      const remote = {
+        ...local,
+        id: `kettu-host:studio:${WORKER_ID}`,
+        projectPath: 'kettu-host:studio:/project',
+      }
+      useSessionsStore.getState().upsertMany([remote])
+      useThreadsStore.setState({ replicas: {} })
+      const suggestions = Array.from({ length: count }, (_, i) => ({
+        ...workflowRequest(),
+        id: `wfs-progress-${i}`,
+      }))
+      const first = Promise.withResolvers<unknown>()
+      const next = Promise.withResolvers<unknown>()
+      const localRead = vi.fn().mockReturnValueOnce(first.promise).mockReturnValue(next.promise)
+      const remoteRead = vi.fn().mockResolvedValue({ entries: [makeTool({ id: 'remote' })] })
+      Object.defineProperty(window, 'kettu', {
+        configurable: true,
+        value: new Proxy(kettu, {
+          get(known, key) {
+            if (key === 'agents')
+              return {
+                request: (method: string) =>
+                  method === 'sessions.requests' ? localRead() : undefined,
+              }
+            if (key === 'hosts')
+              return {
+                ...known.hosts,
+                request: (id: string, method: string) =>
+                  method === 'sessions.requests' ? remoteRead(id) : undefined,
+              }
+            return Reflect.get(known, key)
+          },
+        }),
+      })
+      const progress = (item: WorkflowSuggestion, answer: WorkflowSuggestion['answer']) => {
+        const event = { ...item, answer }
+        act(() => {
+          useSuggestionsStore.getState().receive(event)
+          useInboxRequestsStore.getState().receiveSuggestion(event)
+        })
+      }
+      const { result, rerender } = renderHook((sessions) => useInboxRequests('en', sessions), {
+        initialProps: [local],
+      })
+      await settle()
+      expect(localRead).toHaveBeenCalledOnce()
+      for (let i = 0; i < 7; i++) {
+        progress(suggestions[i % count]!, { kind: 'starting', items: [] })
+        await settle()
+      }
+      rerender([local, remote])
+      await settle()
+      expect.soft(remoteRead).toHaveBeenCalledWith('studio')
+      expect.soft(localRead).toHaveBeenCalledOnce()
+      first.resolve({ entries: [], suggestions })
+      await settle()
+      expect.soft(localRead).toHaveBeenCalledTimes(2)
+      for (const item of suggestions) progress(item, { kind: 'started', taskId: 'task', items: [] })
+      await settle()
+      next.resolve({ entries: [tool], suggestions })
+      await settle()
+      expect(localRead).toHaveBeenCalledTimes(2)
+      expect(remoteRead).toHaveBeenCalledOnce()
+      expect(result.current).toHaveLength(2)
+      expect(result.current).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ sessionId: local.id, entryId: tool.id }),
+          expect.objectContaining({ sessionId: remote.id, entryId: 'remote' }),
+        ]),
+      )
+      for (const item of suggestions)
+        expect(useSuggestionsStore.getState().byId[item.id]?.answer.kind).toBe('started')
+    },
+  )
+
   it('rereads the remaining tool when workflow progress cancels the first read', async () => {
     const tool = makeTool({})
     seedSwarm({ [WORKER_ID]: [tool] })
