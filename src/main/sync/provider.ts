@@ -18,6 +18,7 @@ import { syncedBotTools } from '@shared/bot-tools'
 import {
   disambiguatedPortableProjectKey,
   isPortableAgent,
+  memoryItemId,
   normalizePortableProjectLabel,
   normalizePortableRepoId,
   type HostSyncInstalledPlugin,
@@ -937,17 +938,7 @@ export interface SyncProviderOptions {
   maxThemeTweakBytes?: number
 }
 
-export function memoryItemId({
-  layer,
-  id,
-  projectKey,
-  botId,
-}: Pick<HostSyncMemoryEntry, 'layer' | 'id' | 'projectKey' | 'botId'>): string {
-  if (layer === 'global') return `global:${id}`
-  return layer === 'project'
-    ? `project:${projectKey || 'default'}:${id}`
-    : `bot:${botId || 'default'}:${id}`
-}
+export { memoryItemId }
 
 export interface ExportedSyncItems {
   settings: Record<string, unknown>

@@ -59,7 +59,7 @@ import type {
   TerminalHostToMain,
   ThemeCallAnswer,
 } from '@shared/host-control'
-import { pushedAttention } from '@shared/attention'
+import { DeviceNotices } from '@shared/attention'
 import { mcpBridgeFile } from '@shared/mcp-bridge'
 import { BROWSER_UNAVAILABLE } from '@shared/browser'
 import { resolveLocale, type Locale } from '@shared/locale'
@@ -208,6 +208,7 @@ export class Hosts {
   private readonly terminal: ForkedHost<MainToTerminalHost, TerminalHostToMain>
   private readonly deviceHost: ForkedHost<MainToDeviceHost, DeviceHostToMain>
   private readonly remote: ForkedHost<MainToRemoteHost, RemoteHostToMain>
+  private readonly notices = new DeviceNotices((notice) => this.remote.post(notice))
   private readonly pluginHost: PluginHost
   private readonly hostPool: DaemonHostPool
   private remoteHosts: KnownHostStatus[] = []
@@ -1122,6 +1123,7 @@ export class Hosts {
   accountChanged(): void {
     const account = this.options.accountId?.() ?? null
     if (account === this.account) return
+    this.notices.clear()
     if (this.account !== null) this.setToken(null)
     this.limitScope.changeAccount(account)
     this.account = account
@@ -2402,6 +2404,7 @@ export class Hosts {
     switch (message.type) {
       case 'remote-host:status':
         if (!isRemoteStatus(message.status)) break
+        this.notices.flush()
         this.keepSshPort(message.status.sshPort)
         this.setRemoteStatus(message.status)
         break
@@ -2980,8 +2983,7 @@ export class Hosts {
         break
       case 'host:attention': {
         for (const listener of this.attentionListeners) listener(message)
-        const attention = pushedAttention(message)
-        if (attention) this.remote.post({ type: 'remote-host:attention', attention })
+        this.notices.send(message)
         break
       }
       case 'host:sound':
@@ -2997,6 +2999,7 @@ export class Hosts {
         if (typeof message.activity === 'object' && message.activity !== null) {
           const account = this.options.accountId?.() ?? null
           this.liveActivity = this.limitScope.apply(message.activity, account)
+          this.notices.update(this.liveActivity)
           this.remote.post({ type: 'remote-host:live-activity', activity: this.liveActivity })
         }
         break

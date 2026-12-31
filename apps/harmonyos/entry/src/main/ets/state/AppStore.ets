@@ -920,7 +920,9 @@ import type { AnswerCheck } from '@yuyu/kit';
 import {
   EmptyReplyRetries, hasOpenTurn, hostSupportsAttentionEvents, isQuietTurnNotice, resolveRunningSendMode, turnNotice,
 } from '@yuyu/kit';
-import type { HostAttentionNotice, NotificationSoundScenario, RunningSendMode, TurnNoticeKind } from '@yuyu/kit';
+import type {
+  HostAttentionNotice, NotificationSoundScenario, RunningSendMode, TaskEndedNotice, TurnNoticeKind,
+} from '@yuyu/kit';
 import {
   decodeProviderModelChoice, isBooleanOption, modelLine, modelWords, namedModelChoices, providerModelWords, ranModel,
   shownEffortName, subagentRanModel,
@@ -1030,6 +1032,8 @@ export interface AppTurnCompletedEvent {
   botHomeHostId?: string | null;
   hostName: string;
   sessionId: string;
+  /** The workflow that ended, instead of a session's turn. */
+  taskId?: string;
   sessionTitle: string;
   agentName?: string;
   summaryText: string;
@@ -2022,6 +2026,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   hostPluginsByHost: Record<string, InstalledYuyuPlugin[]> = {};
   hostNotificationsByHost: Record<string, HostNotificationsState> = {};
   private readonly retainedNotificationClients: WeakSet<HostSessions> = new WeakSet();
+  private readonly notificationReads: WeakMap<HostSessions, Promise<LiveSessionUpdate>> = new WeakMap();
   private readonly notificationWrites: Set<string> = new Set();
   private pendingHostSwitches: Record<string, PendingHostSwitch> = {};
   hostRichAgentsByHost: Record<string, RichAgentStatus[]> = {};
@@ -13605,10 +13610,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return resolveEffectiveSessionProvider(hasOpt, opt, pending, base);
   }
 
-  async refreshHostProviders(hostId: string): Promise<void> {
+  async refreshHostProviders(hostId: string, current?: () => boolean): Promise<void> {
     if (!this.hostOnline(hostId)) return;
     try {
       const list = await listModelProviders(this.providersRpcFor(hostId));
+      if (current && !current()) return;
       this.hostProvidersByHost = recordSet(this.hostProvidersByHost, hostId, list);
       this.providersRevision++;
     } catch {
@@ -15042,6 +15048,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       this.attentionEventHosts.add(hostId);
       this.emitHostAttentionTurn(hostId, update.hostAttention);
     }
+    if (update.taskEnded !== undefined) void this.emitTaskEnded(hostId, update.taskEnded);
     if (update.hostEvent !== undefined) {
       const ev = update.hostEvent;
       if (ev.type === 'attention') {
@@ -15180,6 +15187,38 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private hostUsesAttentionEvents(hostId: string): boolean {
     const version = this.hostById(hostId)?.version;
     return hostSupportsAttentionEvents(version, this.attentionEventHosts.has(hostId));
+  }
+
+  private async emitTaskEnded(hostId: string, ended: TaskEndedNotice): Promise<void> {
+    // A workflow can end before the first notification settings arrive. A computer
+    // that has these switches must confirm them, even when the list of tasks is empty.
+    if (this.connections.get(hostId)?.pushSupported || this.hostById(hostId)?.pushSupported) {
+      const client = this.clients.get(hostId);
+      if (!client || !this.hostOnline(hostId)) return;
+      const pending = this.notificationReads.get(client);
+      if (pending || !this.hostNotificationsByHost[hostId]) {
+        const current = this.hostWriteOwner(hostId);
+        if (pending) {
+          try { await pending; } catch { return; }
+        } else {
+          await this.refreshHostNotifications(hostId);
+        }
+        if (!current()) return;
+      }
+      if (this.hostNotificationsByHost[hostId]?.choices.turnEnded !== true) return;
+    }
+    const hook = this.onTurnCompleted;
+    if (hook === null || !this.allowsLocalNotification(hostId, 'turnEnded')) return;
+    const details = this.hostNotificationsByHost[hostId]?.choices.details !== false;
+    hook({
+      hostId,
+      hostName: this.hostById(hostId)?.name ?? hostId,
+      sessionId: '',
+      taskId: ended.taskId,
+      sessionTitle: details ? ended.title : '',
+      summaryText: details ? ended.body : '',
+      isError: false,
+    }, this.foreground, this.activeSessionId);
   }
 
   private emitHostAttentionTurn(hostId: string, attention: HostAttentionNotice): void {
@@ -15662,15 +15701,21 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const connection = this.hostConnectionGeneration(hostId);
     const current = (): boolean => this.clients.get(hostId) === client && this.hostOnline(hostId) &&
       connection === this.hostConnectionGeneration(hostId);
+    let read: Promise<LiveSessionUpdate> | undefined;
     try {
       const request = client.wire.getNotifications();
       if (connected) this.subscriptionInbox?.connected(hostId, request.id);
-      const res = await this.readHostSwitch(hostId, 'notifications', client, request, current);
+      read = this.readHostSwitch(hostId, 'notifications', client, request, current);
+      this.notificationReads.set(client, read);
+      const res = await read;
       // The session reader has already published both caches, unless a newer reply won.
       if (current() && res.notificationsState && this.retainedNotificationClients.has(client)) {
         this.syncNotificationsNow();
       }
     } catch { /* Push notifications are optional on older hosts. */ }
+    finally {
+      if (this.notificationReads.get(client) === read) this.notificationReads.delete(client);
+    }
   }
 
   private boardRoundMissed(id: string): void {
@@ -20733,6 +20778,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (scenario === null) return false;
     if (event.type === 'host:attention') {
       const kind = (event.raw as AttentionSound).kind;
+      if (kind === 'routine-paused' && this.hostNotificationsByHost[hostId]?.choices.routines !== true) return false;
       if (kind === 'routine-ended' || kind === 'routine-paused') return this.allowsLocalNotification(hostId, 'routines');
       if (kind === 'task-ended' || kind === 'task-needs-you') return this.allowsLocalNotification(hostId, 'tasks');
       if (kind === 'plan-limit') return this.allowsLocalNotification(hostId, 'planLimits');
@@ -20791,6 +20837,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (this.pendingHostSwitches[hostId + '/notifications'] !== undefined) return;
       if (this.hostNotificationsEnabled(hostId) !== on) throw new Error(this.effectiveAppLanguage() === 'zh-CN' ?
         '电脑未确认通知设置。' : 'The computer did not confirm the notification settings.');
+      // Only the next master restore may use a saved plan opt-in. A later manual opt-out must stick.
+      if (on && patch.planLimits === true && current()) {
+        writeAppearancePref(key, JSON.stringify(saved.filter((item: string): boolean => item !== prefix + 'planLimits')));
+      }
     } finally {
       this.notificationWrites.delete(hostId);
     }
@@ -21153,9 +21203,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   async saveUsageSubscription(key: string, change: SubscriptionChange,
-    retry?: UsageLimitsPlace[]): Promise<UsageLimitsPlace[]> {
+    retry?: UsageLimitsPlace[], feed?: UsageLimitsFeed): Promise<UsageLimitsPlace[]> {
     if (!SUBSCRIPTION_DATES) throw new Error('Subscription unavailable');
-    return this.ensureUsageLimitsFeed().saveSubscription(key, change,
+    return (feed ?? this.ensureUsageLimitsFeed()).saveSubscription(key, change,
       async (hostId: string, agentId: string, patch: SubscriptionChange): Promise<void> => {
         const client = this.requireHostClient(hostId);
         await client.call(client.wire.setAgentSubscription(agentId, patch));

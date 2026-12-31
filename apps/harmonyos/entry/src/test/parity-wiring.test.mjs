@@ -140,6 +140,34 @@ test('a cold classic demo keeps shortcuts pending without a real computer read',
   assert.equal(JSON.parse(page.pendingDeepLink).link.kind, 'overview');
 });
 
+test('routine pauses open the sending computer’s list in the current shell', () => {
+  const { page, store, link } = phone(true);
+  link(kit.parseExternalDeepLink(kit.buildNotificationDeepLinkUri({ kind: 'routine', hostId: 'b' })));
+  assert.deepEqual(page.topRoute().parity, { kind: 'routines', hostId: 'b' });
+  assert.equal(store.selectedHostId, 'a');
+});
+
+test('an ended workflow notifies unless its page is in front', t => {
+  const told = [];
+  const { page, store } = coldPhone(t, {
+    resolveLanguage: () => 'en', notificationController: { publishTurnEvent: input => told.push(input.taskId) },
+  });
+  page.aboutToAppear();
+  const ended = (foreground, hostId = 'a') => {
+    told.length = 0;
+    store.onTurnCompleted({ hostId, hostName: 'Mac', sessionId: '', taskId: 't1', sessionTitle: 'Done', summaryText: '', isError: false },
+      foreground, null);
+    return told.join();
+  };
+  assert.equal(ended(true), 't1');
+  page.navStack = [{ id: 1, kind: 'task_detail', hostId: 'a', taskId: 't1' }];
+  assert.equal(ended(true), '');
+  assert.equal(ended(false), 't1');
+  assert.equal(ended(true, 'b'), 't1', 'the same id on another computer');
+  page.navStack = [...page.navStack, { id: 2, kind: 'session', hostId: 'a' }];
+  assert.equal(ended(true), 't1');
+});
+
 test('a rejected computer read shows Home with the pairing recovery action', async t => {
   let home;
   const { page, store } = coldPhone(t, { HomeSessionsTab(props) { home = props; } });
@@ -668,20 +696,21 @@ test('usage never selects Computers, changes the global computer or replaces its
   page.openSettings();
   const source = page.topRoute();
   assert.deepEqual(source.parity, { kind: 'you' });
-  const check = (hostId, open) => {
+  const check = (hostId, open, quota = true) => {
     open();
-    assert.deepEqual(page.topRoute().parity, { kind: 'usage', hostId });
+    assert.deepEqual(page.topRoute().parity, quota ? { kind: 'usage', hostId, openQuota: true } :
+      { kind: 'usage', hostId });
     assert.equal(page.currentTab, 2);
     assert.equal(store.selectedHostId, 'a');
     assert.equal(page.onBackPress(), true);
     assert.equal(page.topRoute(), source);
   };
-  check('a', () => page.switchToTab(3));
+  check('a', () => page.switchToTab(3), false);
   check('', () => page.switchToUsageForHost(''));
   check('b', () => link({ kind: 'usage', hostId: 'b', agentId: 'g' }));
   check('b', () => link({ kind: 'usage', notificationId: 9, hostId: 'b', action: 'open' }));
   check('b', () => link({ kind: 'usage', cardOwner: 'me' }));
-  check('a', () => { shortcut('usage'); shortcut('usage'); });
+  check('a', () => { shortcut('usage'); shortcut('usage'); }, false);
   link({ kind: 'usage', cardOwner: 'other' });
   assert.equal(page.topRoute(), source);
   assert.deepEqual(calls, []);
@@ -1604,7 +1633,9 @@ test('the same overview, shortcut and usage card occupy one route per destinatio
   const card = () => link({ kind: 'usage', cardOwner: 'me' });
   card();
   const usage = page.topRoute();
+  assert.equal(usage.parity.openQuota, true);
   card();
+  assert.ok(usage.parity.visit);
   page.pushShell({ kind: 'usage', hostId: 'a' });
   assert.deepEqual(page.navStack, [need, usage]);
   page.pushShell({ kind: 'usage', hostId: 'b' });
@@ -3390,6 +3421,43 @@ test('a completed child form only opens its session while it is the current page
       if (state === 'gone') assert.equal(page.sidebarOpenCompact, true);
     }
     if (state !== 'account') assert.ok(!page.navStack.includes(form));
+  }
+});
+
+test('covering a child form keeps its draft until its own route is removed', () => {
+  const { page, show } = heldPages(['NewSubSessionPage'], true);
+  page.openSubSessionPage('a/parent', 'newSubSession');
+  let discarded = 0;
+  const saved = { discard() { discarded++; } };
+  show('NewSubSessionPage').formForRoute(saved);
+  page.openSessionInStack('b/other');
+  page.onNavStackChanged();
+  page.popRoute();
+  page.onNavStackChanged();
+  assert.equal(show('NewSubSessionPage').formForRoute({}), saved);
+  assert.equal(discarded, 0);
+  page.popRoute();
+  page.onNavStackChanged();
+  assert.equal(discarded, 1);
+});
+
+test('a late child creation leaves a new draft mounted on the same route', () => {
+  for (const split of [false, true]) {
+    const { page, store, show } = heldPages(['NewSubSessionPage'], split);
+    page.openSubSessionPage('a/parent', 'newSubSession');
+    const route = page.topRoute();
+    const first = show('NewSubSessionPage');
+    const sent = first.onVisit?.();
+    page.openSessionInStack('b/other');
+    assert.equal(page.popRoute(), true);
+    const next = show('NewSubSessionPage');
+    const editing = next.onVisit?.();
+    first.onCreated('a/first', sent);
+    assert.equal(page.topRoute(), route);
+    assert.notEqual(store.activeSessionId, 'a/first');
+    next.onCreated('a/second', editing);
+    assert.equal(page.topRoute().sessionId, 'a/second');
+    assert.equal(store.activeSessionId, 'a/second');
   }
 });
 
