@@ -1311,3 +1311,61 @@ test('both image buttons report a denied grant without reading or typing', () =>
   assert.equal(pastes.length, 0);
   assert.equal(notices.length, 2);
 });
+
+test('image progress and its cancel action return after normal toasts unless finished or gone', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const percent of [0, 37, 99]) {
+    const data = new Map();
+    const toast = load('components/ToastOverlay.ets', {
+      AppStorage: { get: k => data.get(k), setOrCreate: (k, v) => data.set(k, v) },
+      friendlyToastErrorWords: text => text,
+    });
+    const visible = () => data.get('kettu.appToast');
+    const f = desktop({}, true, { voiceText, ...toast });
+    let cancelled = 0;
+    f.stage.viewer.cancelImage = () => { cancelled++; f.live(); };
+    f.live({ imagePercent: percent, imageRevision: 1 });
+    assert.equal(visible().actionLabel, 'Cancel');
+    f.stage.chrome = true;
+    f.stage.toggleChrome();
+    assert.equal(visible().actionLabel, '');
+    t.mock.timers.tick(4000);
+    assert.equal(visible().message, 'Transferring image · ' + percent + '%');
+    assert.equal(visible().actionLabel, 'Cancel');
+    t.mock.timers.tick(3600001);
+    toast.runAppToastAction();
+    assert.equal(cancelled, 1);
+    f.live({ imagePercent: 0, imageRevision: 2 });
+    toast.showAppToast('ordinary');
+    f.live({ imagePercent: 36, imageRevision: 2 });
+    assert.equal(visible().message, 'ordinary');
+    t.mock.timers.tick(4000);
+    assert.equal(visible().message, 'Transferring image · 36%');
+    toast.showAppToast('finished');
+    f.live();
+    assert.equal(visible().message, 'finished');
+    t.mock.timers.tick(4000);
+    assert.equal(visible().id, 0);
+    f.live({ imagePercent: 0, imageRevision: 3 });
+    toast.showAppToast('leaving');
+    f.stage.aboutToDisappear();
+    t.mock.timers.tick(4000);
+    assert.equal(visible().id, 0);
+    toast.runAppToastAction();
+    assert.equal(cancelled, 1);
+  }
+});
+
+test('a stale cancel callback cannot cancel the next transfer at the same percentage', () => {
+  const actions = [], calls = [];
+  const f = desktop({}, true, {
+    voiceText, showAppToast(_message, _title, action) { return actions.push(action); }, dismissAppToast() {},
+  });
+  f.stage.viewer.cancelImage = revision => calls.push(revision);
+  f.live({ imagePercent: 0, imageRevision: 1 });
+  f.live({ imagePercent: 0, imageRevision: 2 });
+  actions[0]();
+  assert.deepEqual(calls, []);
+  actions[1]();
+  assert.deepEqual(calls, [2]);
+});

@@ -269,7 +269,7 @@ test('the target precedes the image, only its receipt confirms it, and a repeat 
   assert.deepEqual(f.frames(CONTENT).map(part => [part.id, part.value, part.data]), [[image.id, 0, png]]);
   assert.deepEqual(f.messages('input'), []);
   await f.receipt(image.id + 1, 'stored');
-  assert.equal(f.state.imagePercent, 100);
+  assert.equal(f.state.imagePercent, 99);
   assert.deepEqual(f.notices, []);
   await f.receipt(image.id);
   assert.equal(f.state.imagePercent, undefined);
@@ -465,7 +465,7 @@ test('reopening the clipboard cannot attribute a late receipt to a new image', a
   const [old] = f.frames(OFFER);
   await f.write(clipFrame(WANT, old.id));
   await tick(t, 501);
-  assert.equal(f.state.imagePercent, 100);
+  assert.equal(f.state.imagePercent, 99);
   await f.ready({ clipboard: false });
   assert.equal(f.state.imagePercent, undefined);
   assert.equal(f.clip.closed, true);
@@ -476,7 +476,7 @@ test('reopening the clipboard cannot attribute a late receipt to a new image', a
   await f.write(clipFrame(WANT, next.id));
   await tick(t, 501);
   await f.receipt(old.id, 'stored');
-  assert.equal(f.state.imagePercent, 100);
+  assert.equal(f.state.imagePercent, 99);
   assert.deepEqual(f.notices, []);
   await f.receipt(next.id);
   assert.equal(f.state.imagePercent, undefined);

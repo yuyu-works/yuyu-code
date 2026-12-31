@@ -325,7 +325,9 @@ struct DesktopStage {
           this.cursorShape = 'arrow';
         }
         if (state.phase !== 'live') this.answerSwitch?.(false);
-        if (this.info.imagePercent !== state.imagePercent) this.imageProgress(state.imagePercent);
+        if (this.info.imagePercent !== state.imagePercent || this.info.imageRevision !== state.imageRevision) {
+          this.imageProgress(state.imagePercent, state.imageRevision);
+        }
         this.info = state;
         if (state.phase === 'live' && !this.streamed) {
           this.streamed = true;
@@ -496,7 +498,7 @@ struct DesktopStage {
 
   private ready(): boolean { return this.info.phase === 'live' && this.info.control; }
 
-  private imageProgress(percent?: number): void {
+  private imageProgress(percent?: number, revision?: number): void {
     if (percent === undefined) {
       if (this.imageToast !== undefined) dismissAppToast(this.imageToast);
       this.imageToast = undefined;
@@ -504,8 +506,11 @@ struct DesktopStage {
     }
     const copy = desktopControlsStrings(this.language);
     const viewer = this.viewer;
-    this.imageToast = showAppToast(copy.imageProgress.replace('%s', String(percent)),
-      voiceText(this.language).cancel, (): void => viewer?.cancelImage(), '', 3600);
+    const id: number = showAppToast(copy.imageProgress.replace('%s', String(percent)),
+      voiceText(this.language).cancel, (): void => {
+        if (this.viewer === viewer && this.imageToast === id) viewer?.cancelImage(revision);
+      }, '', 0, true);
+    this.imageToast = id;
   }
 
   private pasteKey(event: KeyEvent): boolean {

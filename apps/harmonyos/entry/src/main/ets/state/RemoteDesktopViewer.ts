@@ -100,6 +100,7 @@ export class DesktopViewState {
   canPasteImage = false;
   imageWritable = false;
   imagePercent?: number;
+  imageRevision?: number;
   cursorIncluded = false;
   /** The computer takes which click in a row one is, so that none has to wait for the next. */
   countsClicks = false;
@@ -404,6 +405,7 @@ export class RemoteDesktopViewer {
     this.state.canPasteImage = this.supportsImages && this.canShareClipboard();
     this.state.imageWritable = this.images.enabled;
     this.state.imagePercent = this.images.percent;
+    this.state.imageRevision = this.images.percent === undefined ? undefined : this.images.revision;
     this.state.screenWidth = pointsWide(this.displays.get(this.state.screen));
     this.output.update({ ...this.state });
   }
@@ -1141,7 +1143,9 @@ export class RemoteDesktopViewer {
     return !this.closed && this.sharesClipboard && !this.state.screenLocked && this.state.control && !this.locked;
   }
 
-  cancelImage(): void { this.images.cancel(); }
+  cancelImage(revision?: number): void {
+    if (revision === undefined || this.images.revision === revision) this.images.cancel();
+  }
 
   private resetClipboard(): void {
     this.images.reset();

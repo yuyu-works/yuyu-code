@@ -180,7 +180,8 @@ export class DesktopClipboardImage implements DesktopClipSink {
       this.destination.publish();
       return;
     }
-    this.fraction = Math.floor(part * 100);
+    // Final bytes can precede the receipt or the system pasteboard write.
+    this.fraction = Math.min(99, Math.floor(part * 100));
     const show = (): void => {
       if (this.percent === this.fraction) return;
       this.percent = this.fraction;
