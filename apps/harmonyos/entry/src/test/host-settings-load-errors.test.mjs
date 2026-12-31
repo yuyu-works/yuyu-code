@@ -1711,6 +1711,30 @@ for (const held of [true, undefined]) {
   });
 }
 
+test('ModelProvidersPage localizes new entries but keeps the name of a saved provider', async () => {
+  const mac = paired({
+    'providers.list': [{ id: 'saved', name: 'YUYU.API', presetId: 'yuyu' }],
+    'providers.presets': [{
+      id: 'yuyu', name: 'YUYU.API', zhName: '鱼鱼API', icon: 'yuyu', category: 'partner',
+      description: 'Dual-route', zhDescription: '双线加速', keyUrl: 'https://example.com/keys',
+      endpoints: { chat: 'https://example.com/v1' },
+    }],
+    'providers.discover': [],
+  });
+  const page = await openPage(ModelProvidersPage, mac, 'zh-CN');
+  assert.match(textOn(page), /YUYU\.API/);
+  page.startWizard();
+  assert.match(textOn(page), /鱼鱼API 双线加速/);
+  page.lang = 'en';
+  assert.match(textOn(page), /YUYU\.API Dual-route/);
+  page.lang = 'zh-CN';
+  controls(page).find((row) => row.label.includes('鱼鱼API')).press();
+  assert.equal(page.wizardName, '鱼鱼API');
+  assert.equal(page.pageTitle(), '鱼鱼API');
+  assert.match(textOn(page), /去鱼鱼API 获取 API 密钥/);
+  assert.equal(page.providers[0].name, 'YUYU.API');
+});
+
 test('ModelProvidersPage keeps unsaved detail and wizard drafts across reconnect reload', async () => {
   const initial = {
     id: 'prov-1',

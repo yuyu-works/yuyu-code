@@ -54,7 +54,7 @@ export function viewerCapabilities(
 
 type MediaRoute = 'direct' | 'p2p' | 'rd-relay'
 
-function limits(quality: RemoteDesktopQuality, route: MediaRoute) {
+function preset(quality: RemoteDesktopQuality, route: MediaRoute) {
   if (route === 'rd-relay' && quality !== 'smooth') return { bitrateBps: 8_000_000, fps: 60 }
   switch (quality) {
     case 'auto':
@@ -78,7 +78,16 @@ export function connectLanePort(
     accepted: () => boolean,
   ) => Promise<Attached | MediaControls>,
   asError: (error: unknown) => PortError,
+  maxBitrateBps?: unknown,
 ): void {
+  const ceiling =
+    typeof maxBitrateBps === 'number' && Number.isSafeInteger(maxBitrateBps) && maxBitrateBps > 0
+      ? Math.max(500_000, maxBitrateBps)
+      : Infinity
+  const limits = (quality: RemoteDesktopQuality, path: MediaRoute) => {
+    const { bitrateBps, fps } = preset(quality, path)
+    return { bitrateBps: Math.min(bitrateBps, ceiling), fps }
+  }
   const media = route !== undefined
   const dataListeners = new Set<(chunk: Uint8Array) => void>()
   const closeListeners = new Set<() => void>()

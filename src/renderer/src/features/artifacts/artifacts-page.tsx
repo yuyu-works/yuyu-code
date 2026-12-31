@@ -1043,7 +1043,13 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
   else if (list === null) body = <LoadingList />
   else if (list.length === 0)
     body = error ? <ListError error={error} onRetry={retry} /> : away ? null : <NoArtifacts />
-  else if (shown.length === 0) body = <NoMatch query={filter} onClear={clearFilters} />
+  else if (shown.length === 0)
+    body = (
+      <>
+        {error && <ListError error={error} onRetry={retry} />}
+        <NoMatch query={filter} onClear={clearFilters} />
+      </>
+    )
   else {
     body = (
       <>
