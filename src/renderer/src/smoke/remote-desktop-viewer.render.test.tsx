@@ -130,7 +130,7 @@ function fileSession(inspect: PageFileCall) {
   vi.mocked(sessions.attachRemoteDesktopViewer).mockRestore()
   vi.mocked(sessions.detachRemoteDesktopViewer).mockRestore()
   const writeClip = vi.fn<ClipWrite>(async () => {})
-  const send = vi.fn()
+  const send = vi.fn<(message: RemoteDesktopViewerToHostControl) => void>()
   let fresh = false
   let emit!: (message: RemoteDesktopViewerInbound) => void
   const api = window.kettu.remoteDesktop
@@ -237,6 +237,12 @@ function fileSession(inspect: PageFileCall) {
     mount,
     close,
     clearRect,
+    offer: (id: number) => {
+      const data = new TextEncoder().encode(
+        JSON.stringify({ kind: 'files', count: 1, names: ['a'], total: 1 }),
+      )
+      act(() => emit({ type: 'clip', viewerId: 'v', data: clipFrame(1, id, 1, data) }))
+    },
     lock: () =>
       emit({
         type: 'control',
@@ -245,6 +251,38 @@ function fileSession(inspect: PageFileCall) {
     emit: (event: RemoteDesktopViewerInbound) => emit(event),
   }
 }
+
+it('forwards Tab, Escape and Enter while the remote computer offers files', async () => {
+  const { mount, emit, offer, send, writeClip, close } = fileSession(async () => null)
+  try {
+    const container = await mount('page')
+    const input = container.querySelector('textarea')!
+    input.focus()
+    act(() => emit({ type: 'clip', viewerId: 'v', open: true, files: true }))
+    offer(1)
+    const receive = button('Get files')
+    const keys = ['Tab', 'Escape', 'Enter', 'Space']
+    for (const code of keys) {
+      const key = code === 'Space' ? ' ' : code
+      fireEvent.keyDown(document.activeElement!, { key, code })
+      fireEvent.keyUp(document.activeElement!, { key, code })
+    }
+    const sent = send.mock.calls.flatMap(([m]) =>
+      m.type === 'input' && m.event.kind === 'key' ? [[m.event.code, m.event.action]] : [],
+    )
+    expect(sent).toEqual(
+      keys.flatMap((code) => [
+        [code, 'down'],
+        [code, 'up'],
+      ]),
+    )
+    expect(document.activeElement).toBe(input)
+    expect(button('Get files')).toBe(receive)
+    expect(writeClip).not.toHaveBeenCalled()
+  } finally {
+    close()
+  }
+})
 
 it.each(['confirmFiles', 'files'] as const)('keeps confirmation keys local for %s', (kind) => {
   vi.spyOn(sessions, 'ownsClipboard').mockReturnValue(true)
@@ -260,9 +298,13 @@ it.each(['confirmFiles', 'files'] as const)('keeps confirmation keys local for %
     fireEvent.keyDown(document.activeElement!, { key, code, shiftKey })
     fireEvent.keyUp(document.activeElement!, { key, code, shiftKey })
   }
+  const enterBar = (backwards = false) => {
+    if (kind === 'files') button(backwards ? 'Get files' : 'Cancel').focus()
+    press('Tab', 'Tab', backwards)
+  }
   input.focus()
   offer()
-  press('Tab')
+  enterBar()
   expect(document.activeElement).toBe(button(kind === 'files' ? 'Get files' : 'Send'))
   press('Tab', 'Tab', true)
   expect(document.activeElement).toBe(button('Cancel'))
@@ -271,13 +313,13 @@ it.each(['confirmFiles', 'files'] as const)('keeps confirmation keys local for %
   expect(cancel).toHaveBeenCalledOnce()
   expect(document.activeElement).toBe(input)
   offer()
-  press('Tab', 'Tab', true)
+  enterBar(true)
   expect(document.activeElement).toBe(button('Cancel'))
   press(' ', 'Space')
   expect(cancel).toHaveBeenCalledTimes(2)
   expect(document.activeElement).toBe(input)
   offer()
-  press('Tab')
+  enterBar()
   press('Enter')
   expect(accept).toHaveBeenCalledOnce()
   expect(document.activeElement).toBe(input)
@@ -286,7 +328,7 @@ it.each(['confirmFiles', 'files'] as const)('keeps confirmation keys local for %
   press('Escape')
   offer()
   press('a', 'KeyA')
-  press('Tab')
+  enterBar()
   press('b', 'KeyB')
   expect(send.mock.calls.map(([, action, key]) => [action, key.code])).toEqual(
     ['Tab', 'Escape', 'KeyA', 'KeyB'].flatMap((code) => [
@@ -313,10 +355,16 @@ it('keeps shortcut capture while tabbing into a confirmation, then releases it a
     input.focus()
     expect(capture).toHaveBeenCalledOnce()
     patch({
-      clipboardNotice: { kind: 'files', count: 1, total: 2, accept: vi.fn(), cancel: vi.fn() },
+      clipboardNotice: {
+        kind: 'confirmFiles',
+        count: 1,
+        total: 2,
+        accept: vi.fn(),
+        cancel: vi.fn(),
+      },
     })
     fireEvent.keyDown(input, { key: 'Tab', code: 'Tab' })
-    expect(document.activeElement).toBe(button('Get files'))
+    expect(document.activeElement).toBe(button('Send'))
     expect(document.activeElement?.closest('[data-captures-keys]')).toBeTruthy()
     expect(stop).not.toHaveBeenCalled()
     shortcuts.focus()
@@ -486,13 +534,7 @@ it.each([
     }
     control('agent')
     vi.spyOn(hostApi, 'host').mockResolvedValue(undefined)
-    const { mount, emit, writeClip, close, clearRect, lock } = fileSession(async () => null)
-    const offer = (id: number) => {
-      const data = new TextEncoder().encode(
-        JSON.stringify({ kind: 'files', count: 1, names: ['a'], total: 1 }),
-      )
-      act(() => emit({ type: 'clip', viewerId: 'v', data: clipFrame(1, id, 1, data) }))
-    }
+    const { mount, emit, offer, writeClip, close, clearRect, lock } = fileSession(async () => null)
     const wants = () =>
       writeClip.mock.calls.flatMap(([, data]) =>
         data[1] === 2 ? [new DataView(data.buffer, data.byteOffset).getUint32(4)] : [],
@@ -559,7 +601,8 @@ it.each([
       input.focus()
       fireEvent.keyDown(input, { key: 'Tab', code: 'Tab' })
       fireEvent.keyUp(document.activeElement!, { key: 'Tab', code: 'Tab' })
-      expect(document.activeElement).toBe(fresh)
+      expect(document.activeElement).toBe(input)
+      expect(take(current)).toBe(fresh)
       act(() => {
         fireEvent.click(fresh!)
         fireEvent.click(fresh!)

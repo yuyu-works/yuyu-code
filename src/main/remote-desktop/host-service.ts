@@ -43,7 +43,6 @@ import {
   type ComputerScreenCall,
 } from '@shared/computer-screen'
 import type {
-  ComputerAct,
   ComputerScreenToolName,
   ComputerUseSettings,
   RemoteComputerCallResult,
@@ -134,45 +133,21 @@ import type { PrivacyPass } from './privacy-cover'
 import { PrivacyScreen } from './privacy-screen'
 import { RemoteDrag } from './window-drag'
 import { AgentPicture } from './agent-picture'
-import { viewerStats, type ClientPortEntry, type RemoteDesktopCaller, type ViewerRecord } from './host-viewer'
+import {
+  viewerStats,
+  type AgentOpenOutcome,
+  type AgentVisionSession,
+  type ClientPortEntry,
+  type InFlightAgentOpen,
+  type RemoteDesktopCaller,
+  type VideoAckMetrics,
+  type ViewerRecord,
+} from './host-viewer'
 
 export type { RemoteDesktopCaller } from './host-viewer'
 export type { RemoteDesktopHostServiceDeps } from './host-system'
 export type { RemoteDesktopLanePortMessage } from './lane-port'
 
-interface VideoAckMetrics {
-  recvAtUs?: number
-  bytes?: number
-  decodeMs?: number
-}
-
-interface AgentVisionSession {
-  readonly key: string
-  readonly deviceId: string
-  readonly sourceSessionId: string
-  readonly viewerId: string
-  readonly agentId: string
-  readonly agentName: string
-  readonly sourceHostName: string
-  readonly sessionTitle: string
-  lastAction: 'read' | 'act' | null
-  lastAct: ComputerAct | null
-  actSeq: number
-  idleTimer: ReturnType<typeof setTimeout> | null
-  readonly picture: AgentPicture
-}
-
-type AgentOpenOutcome =
-  | { ok: true; session: AgentVisionSession; viewer: ViewerRecord }
-  | { ok: false; failure: RemoteComputerCallResult }
-
-interface InFlightAgentOpen {
-  readonly key: string
-  readonly deviceId: string
-  readonly sourceSessionId: string
-  aborted: 'stopped' | 'released' | 'disconnected' | 'disabled' | null
-  promise: Promise<AgentOpenOutcome>
-}
 const DEFAULT_AGENT_IDLE_RELEASE_MS = 2 * 60_000
 const MAX_AGENT_SNAPSHOT_BYTES = 3_145_728
 const DEFAULT_MAC_WAKE_RETRY_DELAYS_MS: readonly number[] = [150, 250, 400, 500, 600, 700]
@@ -677,7 +652,8 @@ export class RemoteDesktopHostService {
     if (this.disposed) {
       return agentFailure('unavailable', 'Remote Desktop service is shutting down.')
     }
-    if (this.screenLock.locked && this.bridge.capturePause) return agentFailure('unavailable', 'The computer is locked.')
+    if (this.screenLock.locked && this.bridge.capturePause)
+      return agentFailure('unavailable', 'The computer is locked.')
     if (role === 'bot') {
       return agentFailure('unavailable', 'External bot sessions may not access Remote Desktop.')
     }
@@ -1074,7 +1050,8 @@ export class RemoteDesktopHostService {
       for (const event of parsed.events) {
         if (this.activeControllerId !== viewer.viewerId || this.userHoldsWindow())
           return agentFailure('busy', 'Desktop control changed.')
-        if (!this.canInput(viewer)) return agentFailure('unavailable', 'Waiting for a current picture.')
+        if (!this.canInput(viewer))
+          return agentFailure('unavailable', 'Waiting for a current picture.')
         this.announcePointerInput(viewer, event)
         await this.sendPluginControl(viewer, { type: 'input', event })
         if (sessionChanged()) return sessionEnded()
@@ -2920,7 +2897,11 @@ export class RemoteDesktopHostService {
 
   private reportDisplays(viewer: ViewerRecord, displays: RemoteDesktopDisplay[]): void {
     const change = { displays, activeDisplayIndex: viewer.displayIndex }
-    this.emitToViewer(viewer, { type: 'remoteDesktop.displays', viewerId: viewer.viewerId, ...change })
+    this.emitToViewer(viewer, {
+      type: 'remoteDesktop.displays',
+      viewerId: viewer.viewerId,
+      ...change,
+    })
     this.sendDataLaneControl(viewer, { type: 'displays.changed', ...change })
     viewer.capture?.open()
   }
@@ -3032,7 +3013,10 @@ export class RemoteDesktopHostService {
       }
       const agent = this.agentByViewerId.get(viewer.viewerId)
       if (agent) this.deliverAgentVideoPacket(agent, viewer, packet)
-      else enqueueRpcVideoPacket(viewer, packet, requestKey, (event) => this.emitToViewer(viewer, event))
+      else
+        enqueueRpcVideoPacket(viewer, packet, requestKey, (event) =>
+          this.emitToViewer(viewer, event),
+        )
     }
     if (this.bridge.capturePause) {
       viewer.capture = new CaptureGate(viewer, () => this.screenLock.locked, output, requestKey)
@@ -3087,12 +3071,20 @@ export class RemoteDesktopHostService {
           const changedDisplayIndices = new Set<number>()
           for (const [idx, prev] of prevDisplays) {
             const next = nextDisplays.get(idx)
-            if (!next || next.id !== prev.id || next.width !== prev.width || next.height !== prev.height) {
+            if (
+              !next ||
+              next.id !== prev.id ||
+              next.width !== prev.width ||
+              next.height !== prev.height
+            ) {
               changedDisplayIndices.add(idx)
             }
           }
           this.setViewerDisplay(viewer, msg.activeDisplayIndex, msg.displays)
-          if (viewer.capture && (changedDisplayIndices.size || nextDisplays.size !== prevDisplays.size)) {
+          if (
+            viewer.capture &&
+            (changedDisplayIndices.size || nextDisplays.size !== prevDisplays.size)
+          ) {
             this.privacy.cover.refresh()
           }
           const nextActive = nextDisplays.get(msg.activeDisplayIndex)
@@ -3462,7 +3454,8 @@ export class RemoteDesktopHostService {
     if (this.disposed) {
       return agentFailure('unavailable', 'Remote Desktop service is shutting down.')
     }
-    if (this.screenLock.locked && this.bridge.capturePause) return agentFailure('unavailable', 'The computer is locked.')
+    if (this.screenLock.locked && this.bridge.capturePause)
+      return agentFailure('unavailable', 'The computer is locked.')
     if (this.stoppedAgentKeys.has(key)) {
       return agentStoppedFailure()
     }
@@ -4080,8 +4073,13 @@ export class RemoteDesktopHostService {
       ) {
         return Promise.resolve()
       }
-      if (message.type === 'input' && viewer.capture && !releasing &&
-          (!this.canInput(viewer) || viewer.inputTarget !== target)) return Promise.resolve()
+      if (
+        message.type === 'input' &&
+        viewer.capture &&
+        !releasing &&
+        (!this.canInput(viewer) || viewer.inputTarget !== target)
+      )
+        return Promise.resolve()
       // Control can change while a handoff or wake blocks writes. Releases still clean up holds.
       if (
         message.type === 'input' &&
@@ -4190,10 +4188,16 @@ export class RemoteDesktopHostService {
     const writes: Promise<void>[] = []
     for (const code of [...nonModifiers, ...modifiers]) {
       writes.push(
-        this.sendPluginControl(viewer, {
-          type: 'input',
-          event: { kind: 'key', code, action: 'up', modifiers: [] },
-        }, undefined, undefined, true).catch(() => {}),
+        this.sendPluginControl(
+          viewer,
+          {
+            type: 'input',
+            event: { kind: 'key', code, action: 'up', modifiers: [] },
+          },
+          undefined,
+          undefined,
+          true,
+        ).catch(() => {}),
       )
     }
     return writes.length > 0 ? Promise.all(writes).then(() => {}) : undefined
@@ -4502,7 +4506,8 @@ export class RemoteDesktopHostService {
   /** Shares the clipboard with the device that controls this computer now, if it can take part. */
   private syncClipboard(): void {
     const viewer = this.activeControllerId ? this.viewers.get(this.activeControllerId) : undefined
-    const enabled = viewer && this.canInput(viewer) && this.screenLock.locked === false && this.sharesClipboard()
+    const enabled =
+      viewer && this.canInput(viewer) && this.screenLock.locked === false && this.sharesClipboard()
     this.clipboard?.followViewer(enabled ? viewer : undefined, (v, message) =>
       this.sendDataLaneControl(v, message),
     )

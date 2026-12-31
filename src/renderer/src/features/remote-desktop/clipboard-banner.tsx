@@ -60,6 +60,7 @@ export function ClipboardBanner({
   return (
     <div
       ref={'accept' in notice ? confirmationRef : undefined}
+      data-confirm-send={notice.kind === 'confirmFiles' || undefined}
       data-captures-keys={('accept' in notice && capturing) || undefined}
       className="k-rd-banner"
       role="status"
