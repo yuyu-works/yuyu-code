@@ -30,6 +30,7 @@ public enum SessionStartFailure: Equatable, Sendable {
     error: SessionError?,
     isOnline: Bool,
     isArchived: Bool,
+    isProjectArchived: Bool = false,
     worktreeUnreadable: Bool,
     agentRemoved: Bool,
     hideAccountNames: Bool = false
@@ -44,7 +45,7 @@ public enum SessionStartFailure: Equatable, Sendable {
     let message = hideAccountNames ? nil : trimmedMessage.flatMap { $0.isEmpty ? nil : $0 }
     let trimmedDetail = error?.detail?.trimmingCharacters(in: .whitespacesAndNewlines)
     let detail = hideAccountNames ? nil : trimmedDetail.flatMap { $0.isEmpty ? nil : $0 }
-    let canAct = isOnline && !isArchived && !worktreeUnreadable && !agentRemoved
+    let canAct = isOnline && !isArchived && !isProjectArchived && !worktreeUnreadable && !agentRemoved
     return .failed(
       Failed(
         message: message,
