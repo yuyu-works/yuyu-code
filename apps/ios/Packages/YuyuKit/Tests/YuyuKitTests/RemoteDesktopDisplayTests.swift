@@ -27,10 +27,20 @@ import Testing
     ])
   }
 
-  private func frame(_ index: Int, kind: RemoteDesktopFrame.Kind = .jpeg) throws -> RemoteDesktopFrame {
+  private func frame(
+    _ index: Int, kind: RemoteDesktopFrame.Kind = .jpeg, capture: Int = 20_000, rpc: Bool = false
+  ) throws -> RemoteDesktopFrame {
+    if rpc {
+      let event = try RemoteDesktopEvent(json: [
+        "type": "remoteDesktop.frame", "viewerId": "viewer", "kind": .string(kind.rawValue),
+        "seq": 2, "displayIndex": .int(index), "timestampUs": .int(capture), "data": "AQID",
+      ])
+      guard case .frame(let decoded) = event else { throw RemoteDesktopEvent.Malformed(type: "frame") }
+      return decoded
+    }
     let packet = RemoteDesktopVideoPacket(
       kind: kind, displayIndex: index, cursorIncluded: false, hardwareEncoded: true, seq: 2,
-      timestampUs: 20_000, width: 640, height: 480, payload: Data([1, 2, 3]))
+      timestampUs: UInt64(capture), width: 640, height: 480, payload: Data([1, 2, 3]))
     var stream = RemoteDesktopVideoStreamDecoder()
     let packets = try stream.push(RemoteDesktopBinaryCodec.encodeVideoPacket(packet))
     return try #require(packets.first).asFrame(viewerId: "viewer")
@@ -154,18 +164,18 @@ import Testing
   }
 
   private func notice(
-    _ code: RemoteDesktopNoticeCode, rpc: Bool, screen: inout RemoteDesktopDisplaySwitch
+    _ code: RemoteDesktopNoticeCode, rpc: Bool, screen: inout RemoteDesktopDisplaySwitch, atUs: Int64 = 0
   ) throws -> RemoteDesktopDisplaySwitch.Change {
     let json: JSONValue = [
       "type": .string(rpc ? "remoteDesktop.notice" : "notice"), "code": .string(code.rawValue),
       "viewerId": "viewer", "message": "",
     ]
-    if rpc { return screen.receive(try RemoteDesktopEvent(json: json), foreground: true) }
+    if rpc { return screen.receive(try RemoteDesktopEvent(json: json), foreground: true, atUs: atUs) }
     var decoder = RemoteDesktopControlDecoder()
     let payloads = try decoder.push(RemoteDesktopBinaryCodec.encodeControlMessage(json))
     let payload = try #require(payloads.first)
     let control = try #require(RemoteDesktopHostToViewerControl(json: payload))
-    return screen.receive(control, foreground: true)
+    return screen.receive(control, foreground: true, atUs: atUs)
   }
 
   @Test(arguments: [RemoteDesktopNoticeCode.displayAsleep, .noActiveDisplay], [false, true])
@@ -217,7 +227,7 @@ import Testing
             sent.append(RemoteDesktopViewerToHostControl.input(event).json)
           }
           let duplicate = try notice(code, rpc: legacy, screen: &screen)
-          #expect(!duplicate.lostPicture && !duplicate.releaseInput)
+          #expect(duplicate.lostPicture && !duplicate.releaseInput && !duplicate.armWatchdog)
         }
         #expect(sent == [["type": "input", "event": ["kind": "key", "code": "ShiftLeft", "action": "press"]]])
         #expect(!screen.canWake(hasControl: true, foreground: true) && screen.needsPicture)
@@ -263,5 +273,69 @@ import Testing
       _ = try notice(code, rpc: true, screen: &screen)
       #expect(screen.canWake(hasControl: true, foreground: true))
     }
+  }
+
+  @Test(arguments: [false, true])
+  func delayedPreSleepFramesDoNotRestoreInput(rpc: Bool) throws {
+    var screen = RemoteDesktopDisplaySwitch()
+    var gate = RemoteDesktopFrameGate()
+    _ = screen.receive(try binary("session.ready", index: 0, id: 1), foreground: true)
+    func receive(_ capture: Int, _ arrival: Int64, _ kind: RemoteDesktopFrame.Kind) throws -> RemoteDesktopFrameGate.Job? {
+      gate.receive(
+        try frame(0, kind: kind, capture: capture, rpc: rpc), display: screen, showingJPEG: true, atUs: arrival)
+    }
+    let first = try receive(10_000, 110_000, .jpeg)
+    #expect(first?.step == .jpeg)
+    screen.rendered()
+    _ = try receive(20_000, 200_000, .jpeg)  // Longer transit must not move the clock baseline.
+    _ = try notice(.displayAsleep, rpc: rpc, screen: &screen, atUs: 210_000)
+    gate.lost()
+    var inputs = RemoteDesktopInputQueue()
+    for (capture, arrival, kind) in [(50_000, 3_210_000, RemoteDesktopFrame.Kind.jpeg), (60_000, 3_211_000, .key)] {
+      let config = try receive(1, Int64(arrival - 1), .config)
+      #expect(config?.step == .configure)
+      let stale = try receive(capture, Int64(arrival), kind)
+      #expect(stale == nil && gate.waitingForKey && screen.canWake(hasControl: true, foreground: true))
+      inputs.add(.mouseButton(button: .left, action: .click))
+      let blocked = inputs.next(canControl: !screen.needsPicture)
+      #expect(blocked == nil)
+    }
+    let new = try receive(3_100_000, 3_212_000, .jpeg)
+    let job = try #require(new)
+    #expect(screen.accepts(job) && screen.needsPicture)
+    screen.rendered()
+    inputs.add(.mouseButton(button: .left, action: .click))
+    let click = inputs.next(canControl: !screen.needsPicture)
+    #expect(click != nil && !screen.canWake(hasControl: true, foreground: true))
+  }
+
+  @Test(arguments: [RemoteDesktopNoticeCode.displayAsleep, .noActiveDisplay])
+  func anotherLossInvalidatesInFlightVideoWithoutAnotherWake(_ code: RemoteDesktopNoticeCode) throws {
+    var screen = RemoteDesktopDisplaySwitch()
+    var gate = RemoteDesktopFrameGate()
+    _ = try notice(.displayAsleep, rpc: false, screen: &screen, atUs: 90_000)
+    _ = screen.wake(hasControl: true, foreground: true)
+    let jpeg = gate.receive(try frame(0), display: screen, showingJPEG: false, atUs: 120_000)
+    let old = try #require(jpeg)
+    let loss = try notice(code, rpc: true, screen: &screen, atUs: 160_000)
+    #expect(!loss.armWatchdog && !loss.releaseInput && loss.lostPicture)
+    #expect(!screen.accepts(old) && screen.wakeSent && screen.needsPicture)
+    _ = try notice(.displayReady, rpc: true, screen: &screen, atUs: 170_000)
+    let stale = gate.receive(try frame(0, capture: 55_000), display: screen, showingJPEG: false, atUs: 190_000)
+    #expect(stale == nil)
+  }
+
+  @Test(arguments: [true, false])
+  func recoveryAllowsRestartedClocksAndUntimedVideo(restarted: Bool) throws {
+    var screen = RemoteDesktopDisplaySwitch()
+    var gate = RemoteDesktopFrameGate()
+    _ = gate.receive(try frame(0), display: screen, showingJPEG: false, atUs: 10_000)
+    screen.rendered()
+    _ = try notice(.displayAsleep, rpc: false, screen: &screen, atUs: 20_000)
+    let early = gate.receive(try frame(0, capture: 0), display: screen, showingJPEG: false, atUs: 3_020_000)
+    #expect(early == nil)
+    let next = gate.receive(
+      try frame(0, capture: restarted ? 1 : 0), display: screen, showingJPEG: false, atUs: 3_020_001)
+    #expect(next?.step == .jpeg)
   }
 }
