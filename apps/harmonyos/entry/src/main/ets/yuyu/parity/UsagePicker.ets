@@ -107,8 +107,8 @@ export struct UsagePicker {
     let small = 0;
     for (let i = 0; i < this.labels.length; i++) {
       const count = String(this.counts[i] ?? 0);
-      full = Math.max(full, this.measure(this.labels[i], this.points) + 4 + this.measure(count, 12.5));
-      small = Math.max(small, this.measure(this.labels[i], this.points - 0.5) + 4 + this.measure(count, 12));
+      full = Math.max(full, this.measure(this.labels[i], this.points) + (i ? 4 + this.measure(count, 12.5) : 0));
+      small = Math.max(small, this.measure(this.labels[i], this.points - 0.5) + (i ? 4 + this.measure(count, 12) : 0));
     }
     this.compact = (full + 8) * this.labels.length + 4 > this.span;
     this.track = Math.max(this.span, Math.ceil((small + 8) * this.labels.length + 4));
@@ -161,7 +161,7 @@ export struct UsagePicker {
               .maxFontSize(scaledFont(this.points - (this.compact ? 0.5 : 0), this.step)).flexShrink(1)
               .fontWeight(i === this.index ? FontWeight.Medium : FontWeight.Normal)
               .fontColor(i === this.index ? this.palette.ink : this.palette.ink2);
-            if (this.counts.length) {
+            if (i > 0 && this.counts.length) {
               Text(String(this.counts[i] ?? 0)).fontSize(scaledFont(this.compact ? 12 : 12.5, this.step))
                 .fontWeight(FontWeight.Medium).fontColor(this.palette.ink3).maxLines(1);
             }

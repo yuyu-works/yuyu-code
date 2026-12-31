@@ -1073,6 +1073,14 @@ export struct YuyuUsagePage {
     }.width('100%');
   }
 
+  private dashboardNames(): Record<string, string> {
+    const names: Record<string, string> = {};
+    if (this.hidden) {
+      for (const agent of this.board.agents) names[agent.id] = agent.name;
+    }
+    return names;
+  }
+
   @Builder
   private Statistics() {
     Column({ space: 10 }) {
@@ -1089,7 +1097,7 @@ export struct YuyuUsagePage {
       }
       if (this.board.page && this.board.stats === 'ready') {
         UsageDashboard({ page: this.board.page!, metric: this.metric, agentId: this.agent || null,
-          agentOrder: Array.from(this.board.names.keys()), palette: this.palette,
+          agentNames: this.dashboardNames(), agentOrder: Array.from(this.board.names.keys()), palette: this.palette,
           language: this.language, textSizeIndex: this.textSizeIndex });
       } else {
         Text(this.words().status(this.board.stats, projectStrings(this.language).readingDots,

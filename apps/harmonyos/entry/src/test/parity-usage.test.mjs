@@ -558,6 +558,7 @@ for (const n of [1, 2, 3, 15, 16, 17, 100, 1000]) {
       const content = textOn(page);
       assert.match(content, new RegExp('搜 ' + n + ' 个账号'));
       assert.doesNotMatch(content, /个能用|用得少/);
+      if (n === 100) assert.match(content, /全部\s*要处理\s*\d+/);
       assert.equal(page.quota.cells.length, n);
       assert.equal(new Set(page.quota.cells.map(c => c.id)).size, n);
       assert.ok(page.quota.height - (page.quota.bandHeight + 5) * page.quota.bands.length <= 212);
@@ -714,4 +715,18 @@ test('a late matching usage snapshot restores quota and subsequent range changes
   page.update();
   assert.equal(page.board.accounts, accounts);
   assert.equal(page.quota, quota);
+});
+
+test('the original dashboard uses masked labels only when names are hidden', async () => {
+  let shown;
+  const page = open(usagePage({ UsageDashboard: props => { shown = props; } }), {
+    store: storeFor([a], await reading([a])), palette: {},
+  });
+  page.changePart(true);
+  textOn(page);
+  assert.deepEqual(shown.agentNames ?? {}, {});
+  page.toggleNames();
+  textOn(page);
+  assert.equal(shown.agentNames?.codex, page.board.names.get('codex'));
+  assert.ok(shown.agentNames?.codex);
 });
