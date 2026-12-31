@@ -77,14 +77,14 @@ private final class PointerContact: UIGestureRecognizer {
     if mask.contains(.secondary) { buttons.insert(.right) }
     if mask.contains(.button(3)) { buttons.insert(.middle) }
     (view as? RemoteDesktopCanvasUIView)?.receivePointer(
-      .buttons(buttons, taps: taps), at: touch.location(in: view), flags: event.modifierFlags)
+      .buttons(buttons, taps: taps, at: touch.timestamp), at: touch.location(in: view), flags: event.modifierFlags)
   }
 
   override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
     guard tracking, let touch = touches.first else { return }
     tracking = false
     (view as? RemoteDesktopCanvasUIView)?.receivePointer(
-      .buttons([]), at: touch.location(in: view), flags: event.modifierFlags)
+      .buttons([], at: touch.timestamp), at: touch.location(in: view), flags: event.modifierFlags)
     state = .ended
   }
 

@@ -260,19 +260,20 @@ import Testing
           at.x += offset
           #expect(screen.send(.hover, at: at) == [.mouseMove(x: at.x / 400, y: 0.5)])
         }
-        let down = screen.send(.buttons([.left], taps: taps), at: at)
+        let time = Double(taps) / 10
+        let down = screen.send(.buttons([.left], taps: taps, at: time), at: at)
         #expect(down == [.mouseButton(button: .left, action: .down, x: at.x / 400, y: 0.5, clicks: count)])
         if taps == moveDuring {
           at.x += offset
           if taps == 2 {
-            #expect(screen.send(.buttons([.left]), at: at) == [.mouseMove(x: at.x / 400, y: 0.5)])
+            #expect(screen.send(.buttons([.left], at: time + 0.02), at: at) == [.mouseMove(x: at.x / 400, y: 0.5)])
           }
         }
         var expected: [Event] = [.mouseButton(button: .left, action: .up, x: at.x / 400, y: 0.5, clicks: count)]
         if !counted && taps.isMultiple(of: 2) {
           expected.append(.mouseButton(button: .left, action: .doubleClick, x: at.x / 400, y: 0.5))
         }
-        #expect(screen.send(.buttons([]), at: at) == expected)
+        #expect(screen.send(.buttons([], at: time + 0.05), at: at) == expected)
       }
     }
   }
@@ -292,6 +293,48 @@ import Testing
     #expect(screen.send(.buttons([])) == [release])
     let first = Event.mouseButton(button: .left, action: .down, x: 0.5, y: 0.5, clicks: counted ? 1 : nil)
     #expect(screen.send(.buttons([.left], taps: 3)) == [first])
+  }
+
+  @Test(arguments: [1, 2, 3, 4], [false, true])
+  func slowShortDragReleasesWithoutALegacyDoubleClick(distance: Int, counted: Bool) {
+    var screen = Screen(countsClicks: counted)
+    screen.context.video = .init(width: 2560, height: 1440)
+    screen.context.screenWidth = 2560
+    screen.context.container = .init(width: 640, height: 360)
+    let start = Point(x: 320, y: 180)
+    _ = screen.send(.buttons([.left], taps: 1, at: 1), at: start)
+    _ = screen.send(.buttons([], at: 1.05), at: start)
+    let down = screen.send(.buttons([.left], taps: 2, at: 1.1), at: start)
+    #expect(down == [.mouseButton(button: .left, action: .down, x: 0.5, y: 0.5, clicks: counted ? 2 : nil)])
+    for dx in 1...distance {
+      let at = Point(x: start.x + Double(dx), y: start.y)
+      let move = screen.send(.buttons([.left], at: 1.1 + Double(dx) * 0.2), at: at)
+      #expect(move == [.mouseMove(x: at.x / 640, y: 0.5)])
+    }
+    let end = Point(x: start.x + Double(distance), y: start.y)
+    let release = screen.send(.buttons([], at: 2.1), at: end)
+    #expect(release == [.mouseButton(button: .left, action: .up, x: end.x / 640, y: 0.5, clicks: counted ? 2 : nil)])
+    let next = screen.send(.buttons([.left], taps: counted ? 3 : 2, at: 2.2), at: end)
+    #expect(next == [.mouseButton(button: .left, action: .down, x: end.x / 640, y: 0.5, clicks: counted ? 3 : nil)])
+    #expect(screen.send(.buttons([], at: 2.25), at: end) == [
+      .mouseButton(button: .left, action: .up, x: end.x / 640, y: 0.5, clicks: counted ? 3 : nil)
+    ])
+  }
+
+  @Test func legacyDoubleClickIncludesTheTapDeadlineButNotALongPressThatReturns() {
+    var screen = Screen(countsClicks: false)
+    let up = Event.mouseButton(button: .left, action: .up, x: 0.5, y: 0.5)
+    let double = Event.mouseButton(button: .left, action: .doubleClick, x: 0.5, y: 0.5)
+    _ = screen.send(.buttons([.left], taps: 1, at: 1))
+    _ = screen.send(.buttons([], at: 1.05))
+    _ = screen.send(.buttons([.left], taps: 2, at: 1.1))
+    _ = screen.send(.buttons([.left], at: 1.2), at: .init(x: 204, y: 100))
+    #expect(screen.send(.buttons([], at: 1.1 + RemoteDesktopTrackpadTouch.tapTime)) == [up, double])
+    _ = screen.send(.buttons([.left], taps: 3, at: 1.6))
+    _ = screen.send(.buttons([], at: 1.65))
+    _ = screen.send(.buttons([.left], taps: 4, at: 1.7))
+    _ = screen.send(.buttons([.left], at: 1.8), at: .init(x: 204, y: 100))
+    #expect(screen.send(.buttons([], at: 2.7)) == [up])
   }
 
   @Test func legacyMacAddsDoubleClickOnlyAfterAnEvenUndraggedRelease() {

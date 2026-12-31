@@ -11,7 +11,7 @@ public struct RemoteDesktopHardwarePointer: Sendable {
   public enum Action: Sendable {
     case hover
     /// Only the first contact has a tap count. Further buttons change the same contact's mask.
-    case buttons(Set<Button>, taps: Int? = nil)
+    case buttons(Set<Button>, taps: Int? = nil, at: TimeInterval = 0)
     case scroll(dx: Double, dy: Double, discrete: Bool, began: Bool)
   }
 
@@ -106,7 +106,7 @@ public struct RemoteDesktopHardwarePointer: Sendable {
   }
   public var fingers = RemoteDesktopMouseButtons()
   private var mouse = RemoteDesktopMouseButtons()
-  private var click: (picture: RemoteDesktopViewport.Rect, origin: Point)?
+  private var click: (picture: RemoteDesktopViewport.Rect, origin: Point, downAt: TimeInterval)?
   private static let dragTolerance = 4.0
   private enum LegacyClick: Equatable, Sendable {
     case ready, doubleOnUp([RemoteDesktopModifier]), interrupted
@@ -211,7 +211,7 @@ public struct RemoteDesktopHardwarePointer: Sendable {
     let target = context.target(at: point)
     let active = switch action {
     case .hover: true
-    case .buttons(let next, let taps): taps != nil || (!mask.isEmpty && !next.isStrictSubset(of: mask))
+    case .buttons(let next, let taps, _): taps != nil || (!mask.isEmpty && !next.isStrictSubset(of: mask))
     case .scroll(_, _, _, let began): began || scrolling
     }
     return Sample(action: action, point: point, context: context, target: target, takesOver: active && target != nil)
@@ -242,7 +242,7 @@ public struct RemoteDesktopHardwarePointer: Sendable {
       moved(to: point)
       return [.mouseMove(x: target.x, y: target.y)]
 
-    case .buttons(let next, let taps):
+    case .buttons(let next, let taps, let time):
       // Ignore the rest of a press that started outside, or before a reconnect.
       if taps != nil, target == nil {
         leave()
@@ -253,6 +253,9 @@ public struct RemoteDesktopHardwarePointer: Sendable {
       scroll.stop()
       let previous = mask
       mask = next
+      if next.isEmpty, context.isMac, !countsClicks, let click, time > click.downAt + RemoteDesktopTrackpadTouch.tapTime {
+        endClicks()
+      }
       if next.count > 1 || target == nil { endClicks() }
       let onlyReleasing = next.isStrictSubset(of: previous)
       if onlyReleasing && !lastMoveWasMouse { target = nil }
@@ -284,7 +287,7 @@ public struct RemoteDesktopHardwarePointer: Sendable {
           events.append(down)
           if button == .left && next.count == 1 {
             legacyClick = pending
-            click = (context.displayedPicture, point)
+            click = (context.displayedPicture, point, time)
           } else {
             endClicks()
           }
