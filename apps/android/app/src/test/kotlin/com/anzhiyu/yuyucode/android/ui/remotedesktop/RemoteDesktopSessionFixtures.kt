@@ -113,7 +113,7 @@ internal class InlineDecoderExecutor : DecoderExecutor {
 }
 
 internal class FakeBinarySession(
-    override val viewerId: String,
+    override var viewerId: String,
     val openParams: RemoteDesktopBinaryOpenParams,
 ) : RemoteDesktopBinarySessionHandle {
     override val audioPath: RemoteDesktopAudioPath? = null

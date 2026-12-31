@@ -855,7 +855,6 @@ internal class RemoteDesktopSessionController(
         val returning = automatic && lastRoute != null
         if (!tearDownSession(closeRemoteViewer = true, resetPhase = false)) return
         if (!automatic) claim.openedByUser()
-        captures.reset()
         val hint = place.open(scope) { host.remoteDesktop.status().displays }
         trace = newTrace(automatic)
         displayGeneration++
@@ -870,18 +869,12 @@ internal class RemoteDesktopSessionController(
 
         _uiState.update { cur ->
             val keepPicture = automatic && cur.hasRenderedVideo
-            cur.copy(
+            cur.withoutViewer().copy(
                 phase = initialPhase,
-                displays = emptyList(),
                 previousNode = null,
-                viewerId = null,
                 reconnecting = returning || keepPicture,
                 hasRenderedVideo = keepPicture,
                 fallbackBitmap = cur.fallbackBitmap.takeIf { keepPicture },
-                hostWait = RemoteDesktopHostWait(),
-                wake = DisplayWake.IDLE,
-                noticeCode = null,
-                noticeMessage = null,
                 mediaActive = false,
                 routeKind = lastRoute.takeIf { automatic },
                 rdNodeName = cur.rdNodeName.takeIf { automatic },
@@ -959,6 +952,17 @@ internal class RemoteDesktopSessionController(
         }
 
         sessionJob = scope.launch {
+            // Control can report a lock or sleep before video opens. If this attempt fails,
+            // the next candidate shares the dial but has its own capture sequence and timers.
+            var candidate: String? = null
+            fun enterViewer(id: String?) {
+                if (candidate != null && candidate != id) {
+                    resetViewerWait()
+                    _uiState.update { it.withoutViewer() }
+                }
+                candidate = id
+            }
+
             for (event in session.events) {
                 if (stopped || generation != gen || binarySession !== session) return@launch
                 when (event) {
@@ -993,6 +997,7 @@ internal class RemoteDesktopSessionController(
                                 }
                             }
                             RemoteDesktopBinaryInbound.Phase.LIVE -> {
+                                enterViewer(session.viewerId)
                                 sound?.attach(session.audioPath)
                                 clipboard?.attach(session.clipPath)
                                 val liveRoute = event.routeKind ?: _uiState.value.routeKind
@@ -1044,6 +1049,9 @@ internal class RemoteDesktopSessionController(
                     }
 
                     is RemoteDesktopBinaryInbound.Control -> {
+                        val source = event.sourceViewerId ?: session.viewerId
+                        if (source != session.viewerId) continue
+                        enterViewer(source)
                         handleBinaryControl(event.message, gen)
                     }
 
@@ -1065,6 +1073,7 @@ internal class RemoteDesktopSessionController(
                             enterClosed(it)
                             return@launch
                         }
+                        enterViewer(null)
                         startLegacyRpcSession(gen = gen, routeKind = event.routeKind, replaces = event.replaces)
                         return@launch
                     }
@@ -1285,16 +1294,13 @@ internal class RemoteDesktopSessionController(
 
         privacyJob?.cancel()
         usingLegacyRpc = true
-        captures.reset()
         trace?.step(RdDesktopTrace.Stage.RPC)
         trace?.route(routeKind)
         _uiState.update {
             it.copy(
                 privacy = it.privacy.end(),
-                displays = emptyList(),
                 phase = if (it.reconnecting) RemoteDesktopSessionUiState.Phase.Reconnecting else RemoteDesktopSessionUiState.Phase.Connecting,
                 routeKind = routeKind,
-                viewerId = null,
                 isBinaryDataLane = false,
             )
         }
@@ -1545,6 +1551,16 @@ internal class RemoteDesktopSessionController(
                 delay(PING_INTERVAL_MS / 2)
             }
         }
+    }
+
+    private fun resetViewerWait() {
+        wakeJob?.cancel()
+        wakeJob = null
+        briefNoticeJob?.cancel()
+        briefNoticeJob = null
+        cancelFirstFrameWatchdog()
+        keyframes.reset()
+        captures.reset()
     }
 
     private fun cancelFirstFrameWatchdog() {
@@ -1904,9 +1920,7 @@ internal class RemoteDesktopSessionController(
         reachGuardJob = null
         pingJob?.cancel()
         pingJob = null
-        wakeJob?.cancel()
-        wakeJob = null
-        cancelFirstFrameWatchdog()
+        resetViewerWait()
         ackDrainJob?.cancel()
         ackDrainJob = null
         inputFlushJob?.cancel()
@@ -1920,7 +1934,6 @@ internal class RemoteDesktopSessionController(
         receipts.reset()
         legacyAckCoalescer.reset()
         inputCoalescer.reset()
-        keyframes.reset()
         lastVideoSeq = null
         recentFrameTimesMs.clear()
         recentByteSamples.clear()

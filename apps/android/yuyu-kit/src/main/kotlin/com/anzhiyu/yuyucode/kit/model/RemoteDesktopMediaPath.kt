@@ -333,7 +333,7 @@ internal class RemoteDesktopMediaPath(
                 cursor = { bytes ->
                     synchronized(lock) {
                         if (valid()) cursor.copy(bytes)?.let { Message.fromJson(it) }?.let {
-                            emit(RemoteDesktopBinaryInbound.Control(it))
+                            emit(RemoteDesktopBinaryInbound.Control(it, viewerId))
                         }
                     }
                 },

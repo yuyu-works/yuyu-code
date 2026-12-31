@@ -970,7 +970,12 @@ sealed class RemoteDesktopBinaryInbound {
         val routeKind: RemoteDesktopRouteKind?,
         val rdNodeName: String? = null,
     ) : RemoteDesktopBinaryInbound()
-    data class Control(val message: RemoteDesktopHostToViewerControl) : RemoteDesktopBinaryInbound()
+    // Most control messages have no viewer ID on the wire. A different candidate can be
+    // opening by the time the UI reads them from this session's queue.
+    data class Control(
+        val message: RemoteDesktopHostToViewerControl,
+        val sourceViewerId: String? = null,
+    ) : RemoteDesktopBinaryInbound()
     /** Retired media events release their payload even while the UI is suspended. */
     class Video internal constructor(
         packet: RemoteDesktopVideoPacket,
@@ -1547,7 +1552,7 @@ class RemoteDesktopBinarySession internal constructor(
                     stream.consume(event.data.size)
                     for (json in messages) {
                         val msg = RemoteDesktopHostToViewerControl.fromJson(json) ?: continue
-                        val event = RemoteDesktopBinaryInbound.Control(msg)
+                        val event = RemoteDesktopBinaryInbound.Control(msg, viewerId)
                         if (msg is RemoteDesktopHostToViewerControl.SessionClosed) return closeWithEvent(event)
                         synchronized(lock) {
                             if (_closed || controlStream !== stream) return

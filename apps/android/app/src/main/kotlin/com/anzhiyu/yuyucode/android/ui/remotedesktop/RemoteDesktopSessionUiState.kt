@@ -142,6 +142,16 @@ internal data class RemoteDesktopSessionUiState(
         }
     }
 
+    /** The next viewer gets fresh host state. Keep the cover until a new picture is rendered. */
+    fun withoutViewer(): RemoteDesktopSessionUiState = copy(
+        viewerId = null,
+        displays = emptyList(),
+        hostWait = RemoteDesktopHostWait(),
+        wake = DisplayWake.IDLE,
+        noticeCode = null,
+        noticeMessage = null,
+    )
+
     /** With a picture on screen, which ends a notice whose own end may never come. */
     fun withPicture(jpeg: Bitmap? = null, included: Boolean = cursorIncluded): RemoteDesktopSessionUiState {
         val ends = remoteDesktopNoticeEndsWithPicture(noticeCode) || noticeCode == "no_active_display"
