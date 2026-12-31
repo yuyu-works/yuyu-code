@@ -1,11 +1,12 @@
 // One plugin's script in an engine of its own. The script sees no host object: it gets `kettu`,
 // `console`, `setTimeout`, `clearTimeout`, `module` and `exports`, which the bootstrap below
-// builds inside the engine over five host functions that take and return only numbers and
+// builds inside the engine over six host functions that take and return only numbers and
 // strings. Every value crosses as JSON text of a bounded size, and every entry into the script
 // runs against a deadline.
 
 import type { QuickJSContext, QuickJSHandle, QuickJSRuntime } from 'quickjs-emscripten-core'
 import { redactLogStart, redactLogText, type LogLevel } from '@shared/log/process-log'
+import { PLUGIN_BOT_CHANNEL_EVENTS } from '@shared/plugin-bot-channels'
 import { CUT_SECRET_CHARS, cutMasked } from '@shared/log/redact'
 import type { PluginAsked } from '@shared/plugin-asked'
 import {
@@ -290,15 +291,26 @@ const BOOTSTRAP = `(function (native) {
       const set = listeners.get(b)
       const payload = JSON.parse(c)
       const errors = []
+      // Reply listeners deliver a message. Their return values are never used.
+      const reply = b === '${PLUGIN_BOT_CHANNEL_EVENTS.reply}'
       const failed = (error) => {
+        if (outOfMemory(error)) {
+          native.settle(0, 0, '${OUT_OF_MEMORY}')
+          return
+        }
         const text = describe(error)
-        if (errors.length < ${HOOK_ERRORS_KEPT}) errors.push(slice(text, 0, ${HOOK_ERROR_CHARS + CUT_SECRET_CHARS + 1}))
+        if (errors.length < ${HOOK_ERRORS_KEPT}) {
+          const kept = slice(text, 0, ${HOOK_ERROR_CHARS + CUT_SECRET_CHARS + 1})
+          if (reply) native.failed(a, kept)
+          else errors.push(kept)
+        }
         native.log('error', brief('A listener of "' + b + '" failed: ' + text))
       }
       const runs = []
       for (const listener of set ? [...set] : []) {
         try {
-          runs.push(Promise.resolve(listener(payload)))
+          const run = Promise.resolve(listener(payload))
+          runs.push(reply ? run.then(() => {}, failed) : run)
         } catch (error) {
           if (outOfMemory(error)) {
             native.settle(0, 0, '${OUT_OF_MEMORY}')
@@ -310,8 +322,9 @@ const BOOTSTRAP = `(function (native) {
       Promise.allSettled(runs).then((settled) => {
         const answers = []
         for (const one of settled) {
-          if (one.status === 'fulfilled') answers.push(one.value === undefined ? null : one.value)
-          else if (outOfMemory(one.reason)) {
+          if (one.status === 'fulfilled') {
+            if (!reply) answers.push(one.value === undefined ? null : one.value)
+          } else if (outOfMemory(one.reason)) {
             fail(a, one.reason)
             return
           } else failed(one.reason)
@@ -367,6 +380,7 @@ interface PendingCall {
   origin: Origin | null
   /** 本次请求允许回传的最大 JSON 字符数（常规 1 MiB，`sync.*` 钩子扩展至 3 MiB 以承载 2 MiB 密文 Base64）。 */
   maxChars: number
+  replyErrors?: string[]
 }
 
 /** A text the script passes. Its length is known before any of it is copied out of the engine. */
@@ -583,6 +597,7 @@ export class PluginEnvironment {
       expose('settle', (env, id, ok, text) =>
         env.settle(ctx.getNumber(id!), ctx.getNumber(ok!) === 1, textOf(text!)),
       )
+      expose('failed', (env, id, text) => env.noteFailure(ctx.getNumber(id!), textOf(text!)))
       expose('timer', (env, id, ms) => env.startTimer(ctx.getNumber(id!), ctx.getNumber(ms!)))
       expose('clearTimer', (env, id) => env.clearTimer(ctx.getNumber(id!)))
       expose('log', (env, level, text) => env.guestLog(ctx.getString(level!), textOf(text!)))
@@ -679,6 +694,9 @@ export class PluginEnvironment {
         }
         this.finish(id)
         this.options.log('warn', `"${name}" did not answer within ${answerMs} ms`, 'host')
+        // A listener can fail while another is still running.
+        if (pending.replyErrors?.length)
+          return resolve({ answers: [], errors: pending.replyErrors })
         reject(failure('timeout', `The plugin did not answer within ${answerMs} ms`))
       }
       const pending: PendingCall = {
@@ -687,6 +705,7 @@ export class PluginEnvironment {
         timer: setTimeout(expire, answerMs),
         origin: this.origins.begin(asked),
         maxChars,
+        replyErrors: kind === 'hook' && name === PLUGIN_BOT_CHANNEL_EVENTS.reply ? [] : undefined,
       }
       this.calls.set(id, pending)
       this.turns.enter(this, () => {
@@ -979,6 +998,15 @@ export class PluginEnvironment {
       )
   }
 
+  private noteFailure(id: number, text: ScriptText): void {
+    if (this.interrupted || this.outOfMemory || this.overCallLimit) return
+    const errors = this.calls.get(id)?.replyErrors
+    if (!errors || errors.length >= HOOK_ERRORS_KEPT) return
+    // Keep enough context for hookErrors to mask before truncating.
+    const limit = HOOK_ERROR_CHARS + CUT_SECRET_CHARS + 1
+    errors.push(text.chars <= limit ? text.read() : 'Reply listener failed')
+  }
+
   private settle(id: number, ok: boolean, text: ScriptText): void {
     if (!ok && text.chars === OUT_OF_MEMORY.length && text.read() === OUT_OF_MEMORY) {
       this.outOfMemory = true
@@ -988,6 +1016,7 @@ export class PluginEnvironment {
     // A script can answer again and again; only what still waits is read.
     const call = this.finish(id)
     if (!call) return
+    if (call.replyErrors?.length) return call.resolve({ answers: [], errors: call.replyErrors })
     if (text.chars > call.maxChars) {
       return call.reject(failure('too_large', 'The answer is too large to pass'))
     }

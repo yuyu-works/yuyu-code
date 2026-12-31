@@ -2,11 +2,12 @@
 // declares that it sends files. Files that do not go are counted in a line under the text, so the
 // chat knows something is missing.
 
-import type { PluginHookReply } from '@shared/plugin-host'
+import { PluginRequestError, type PluginHookReply } from '@shared/plugin-host'
 import { botChannelTrigger, PLUGIN_BOT_CHANNEL_EVENTS } from '@shared/plugin-bot-channels'
 import { t } from '../../i18n'
 import type { OutboundFile, OutboundFileRef } from '../../plugin-runtime/outbound-files'
 import type { InstalledBotChannel } from '../../plugins/service'
+import type { LogFn } from '../../storage'
 import { stripExternalChannelLinks } from '../external-links'
 import type { BotChannelPluginTransport } from './manager'
 
@@ -14,6 +15,8 @@ import type { BotChannelPluginTransport } from './manager'
 export interface ChannelMessageFiles {
   ready: readonly OutboundFile[]
   unsent: number
+  /** Waits for the plugin to send a reply without files too. */
+  confirm?: boolean
 }
 
 interface OutgoingEvent {
@@ -23,7 +26,10 @@ interface OutgoingEvent {
 type WithFiles<E extends OutgoingEvent> = E & { payload: { files?: OutboundFileRef[] } }
 
 export class ChannelOutbox {
-  constructor(private readonly plugins: BotChannelPluginTransport) {}
+  constructor(
+    private readonly plugins: BotChannelPluginTransport,
+    private readonly log?: LogFn,
+  ) {}
 
   /** Whether the channel's plugin sends the files of a message. */
   takesFiles(item: InstalledBotChannel): boolean {
@@ -32,7 +38,8 @@ export class ChannelOutbox {
 
   /**
    * Hands a reply to the plugin. One with files waits until the plugin has sent it, since the files
-   * are lent only that long, and fails with what the plugin's listener threw.
+   * are lent only that long, and fails with what the plugin's listener threw. So does a confirmed
+   * one without files.
    */
   async reply<E extends OutgoingEvent>(
     item: InstalledBotChannel,
@@ -40,7 +47,7 @@ export class ChannelOutbox {
     files?: ChannelMessageFiles,
   ): Promise<void> {
     const { sent, ready } = this.prepare(item, event, files)
-    if (ready.length === 0) {
+    if (ready.length === 0 && !(files?.confirm && this.plugins.hookReply)) {
       await this.plugins.deliver(
         item.pluginId,
         botChannelTrigger(item.channel.id),
@@ -49,8 +56,15 @@ export class ChannelOutbox {
       )
       return
     }
-    const reply = await this.lend(item, PLUGIN_BOT_CHANNEL_EVENTS.reply, sent, ready)
-    if (reply.errors[0] !== undefined) throw new Error(reply.errors[0])
+    const reply = await (ready.length > 0
+      ? this.lend(item, PLUGIN_BOT_CHANNEL_EVENTS.reply, sent, ready)
+      : this.ask(item, PLUGIN_BOT_CHANNEL_EVENTS.reply, sent, true).catch((error: unknown) => {
+          // A listener still running may yet send it, so it must not be offered again.
+          if (!(error instanceof PluginRequestError) || error.code !== 'timeout') throw error
+          this.log?.('warn', `${item.pluginId} is still sending a reply, which counts as sent`)
+          return null
+        }))
+    if (reply?.errors[0] !== undefined) throw new Error(reply.errors[0])
   }
 
   /** Asks the plugin to send a message of its own accord, with what its listeners answered. */
@@ -119,17 +133,17 @@ export class ChannelOutbox {
     item: InstalledBotChannel,
     name: string,
     payload: unknown,
-    withFiles = false,
+    longer = false,
   ): Promise<PluginHookReply> {
     const trigger = botChannelTrigger(item.channel.id)
     if (this.plugins.hookReply) {
-      // Uploads take longer than a message, so the plugin has as long as for an action.
+      // Uploads, and replies the owner waits to see sent, have as long as an action.
       return this.plugins.hookReply(
         item.pluginId,
         trigger,
         name,
         payload,
-        withFiles ? 'action' : 'call',
+        longer ? 'action' : 'call',
       )
     }
     return {
