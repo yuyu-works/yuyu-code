@@ -1128,6 +1128,30 @@ describe('moving a picture from a relay to a better way', () => {
   const frames = (t: Awaited<ReturnType<typeof relayed>>) =>
     t.of('video').map(({ message }) => message.packet)
 
+  it.each(['relay', 'trial'])(
+    'drops only the trial pictures buffered before a lock on the %s',
+    async (route) => {
+      const t = await relayed(3_500, {}, 'dark')
+      await until(() => !!t.viewers()[1]?.video)
+      const [relay, trial] = t.viewers()
+      const before = frames(t).length
+      for (const kind of ['config', 'key', 'jpeg'] as const) t.host.frame(trial!.id, kind)
+      const lock = { type: 'notice', code: 'screen_locked', message: '' } as const
+      t.host.say(route === 'relay' ? relay! : trial!, lock)
+      t.host.frame(trial!.id, 'jpeg')
+      // The two streams drain in one turn, before the waiting handover can run.
+      vi.advanceTimersByTime(RTT)
+      await until(() => t.lives().length === 2)
+      expect(t.of('control').map(({ message }) => message.message)).toContainEqual(lock)
+      expect(
+        frames(t)
+          .slice(before)
+          .map((p) => new TextDecoder().decode(p.payload)),
+      ).toEqual([`${trial!.id} 4`])
+      expect(t.host.controller).toBe(trial!.id)
+    },
+  )
+
   it('keeps clipboard negotiation on the replacement control route', async () => {
     const t = await relayed(6000, { clipboard: true })
     await passed(6000)

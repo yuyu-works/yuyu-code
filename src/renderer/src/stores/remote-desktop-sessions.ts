@@ -513,8 +513,8 @@ function scheduleFirstFrameWatchdog(entry: ManagedSession, epoch: number): void 
   }
   const timeout = (): void => {
     if (entry.connectEpoch !== epoch) return
-    const { phase, hasFirstFrame, attached, notice } = entry.snapshot
-    if (phase !== 'live' || hasFirstFrame || !attached || entry.documentHidden || entry.snapshot.locked) return
+    const { phase, hasFirstFrame, attached, notice, locked } = entry.snapshot
+    if (phase !== 'live' || hasFirstFrame || !attached || entry.documentHidden || locked) return
     if (notice && REMOTE_DESKTOP_PICTURELESS_NOTICES.has(notice.code) && !entry.sleep.waking) {
       entry.watchdogTimers = [setTimeout(timeout, FIRST_FRAME_TIMEOUT_MS)]
       return
@@ -538,6 +538,7 @@ function recordDrop(entry: ManagedSession): void {
 function applyNotice(entry: ManagedSession, code: RemoteDesktopNoticeCode, message: string): void {
   // Apart from the other notices: a display can fall asleep, and wake, while the computer is locked.
   if (code === 'screen_locked') {
+    entry.sleep.lock(nowMonotonicUs())
     entry.unlocking = false
     entry.jpeg = null
     closeDecoder(entry)
@@ -624,6 +625,13 @@ function processVideoPacket(entry: ManagedSession, packet: RemoteDesktopVideoPac
   const recvAtUs = nowMonotonicUs()
   if (!entry.target.accepts(packet.displayIndex)) {
     if (packet.kind !== 'config') sendAck(entry, { seq: packet.seq, recvAtUs, bytes: packetBytes })
+    return
+  }
+  if (entry.snapshot.locked === 'dark' && !entry.sleep.afterLock(packet.timestampUs)) {
+    if (packet.kind !== 'config') {
+      sendAck(entry, { seq: packet.seq, recvAtUs, bytes: packetBytes })
+      requestFreshKeyframe(entry)
+    }
     return
   }
   if (entry.snapshot.cursorIncluded !== packet.cursorIncluded) {

@@ -601,6 +601,9 @@ export class ViewerSession {
 
   private fromHost(carrier: Carrier, message: RemoteDesktopHostToViewerControl): void {
     if (this.over) return
+    if (message.type === 'notice' && message.code === 'screen_locked') {
+      if (this.next && this.next !== this.shown) this.next.packets.length = 0
+    }
     // Clipboard changes follow control, which can lag behind the picture.
     if (message.type === 'clipboard.image' || message.type === 'clipboard.files') {
       if (carrier === this.hands) this.toWindow(message)
