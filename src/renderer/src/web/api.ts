@@ -312,6 +312,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       method,
       (progress) =>
         mediaRequest(link, method, params) ?? link.request(method, params, undefined, progress),
+      link,
     )
   const { pool } = context
   const others: OtherLink | undefined = pool && ((hostId) => pool.linkOf(hostId))
