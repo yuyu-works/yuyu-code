@@ -733,7 +733,7 @@ internal fun OwnRequestsPage(place: ErrandPlace) {
         note = {
             StepNotes(
                 withdrawing.values.firstNotNullOfOrNull { place.offlineNote(it) } ?: place.offlineNote(),
-                stuck?.let(::troubleText),
+                stuck?.let { troubleText(it, place.server.isOfficial) },
             )
         },
     ) {
@@ -807,7 +807,9 @@ internal fun WithoutDevicesPage(place: ErrandPlace) {
         } else {
             StepAction(t("Keep looking"), settles = false) { app.teams.begin(TeamErrand.Enter(view.id)) }
         },
-        note = { StepNotes(place.offlineNote(replacing), trouble?.let(::troubleText)) },
+        note = {
+            StepNotes(place.offlineNote(replacing), trouble?.let { troubleText(it, place.server.isOfficial) })
+        },
     ) {
         StepFacts(
             own.map {
