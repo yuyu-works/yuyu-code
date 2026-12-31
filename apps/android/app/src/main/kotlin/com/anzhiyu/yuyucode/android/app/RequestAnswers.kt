@@ -540,6 +540,10 @@ class RequestAnswerer(
                     if (!authorized) return@launch
                 }
                 fun changedWhileWaiting(): Boolean {
+                    if (allows && request is ThreadRequest.BotTargetAccess && request.entry.handoff == null) {
+                        val current = currentRequest(sessionId, requestId)
+                        if (current != null && current != request) return true
+                    }
                     fun isCommand(item: ThreadRequest?): Boolean = when (item) {
                         is ThreadRequest.Permission -> item.tool.toolKind == ToolEntry.Kind.EXECUTE || item.tool.commandInput != null
                         is ThreadRequest.BotWorkRequest -> item.entry.toolKind == ToolEntry.Kind.EXECUTE || item.entry.commandInput != null
@@ -876,6 +880,7 @@ internal fun answerCall(
                         projectPaths = projectPaths,
                         level = level,
                         registerProject = registerProject,
+                        grantRevision = request.entry.grantRevision,
                         handoffFullTextShown = review?.fullTextShown == true,
                     )
                 })

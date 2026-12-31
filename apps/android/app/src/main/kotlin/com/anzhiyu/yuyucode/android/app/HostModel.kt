@@ -6884,6 +6884,7 @@ class HostModel(
         projectPaths: List<String>? = null,
         level: BotGrantLevel? = null,
         registerProject: Boolean? = null,
+        grantRevision: Long? = null,
     ): Result<Unit>? {
         val allows = decision != BotTargetAccessDecision.DECLINE
         val grantsFull = allows && level == BotGrantLevel.FULL
@@ -6897,6 +6898,7 @@ class HostModel(
                     projectPaths = projectPaths,
                     level = level,
                     registerProject = registerProject,
+                    grantRevision = grantRevision,
                 )
             }
         }

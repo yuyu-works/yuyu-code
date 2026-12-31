@@ -205,7 +205,7 @@ abstract class ThreadEntry {
                 "bot_target_access" -> {
                     val cleaned = JsonObject(
                         json.filterKeys {
-                            it != "grantsChecked" &&
+                            it != "grantRevision" && it != "grantsChecked" &&
                                 it != "unregisterProjectOnly" &&
                                 it != "existingFolderGrantLevel" &&
                                 it != "existingComputerGrantLevel"
@@ -216,6 +216,8 @@ abstract class ThreadEntry {
                         val unregisterRaw = json["unregisterProjectOnly"] as? JsonPrimitive
                         BotTargetAccess(
                             entry.copy(
+                                grantRevision = (json["grantRevision"] as? JsonPrimitive)?.takeUnless { it.isString }
+                                    ?.content?.toLongOrNull()?.takeIf { it in 1L..9_007_199_254_740_991L },
                                 grantsChecked = checkedRaw != null && !checkedRaw.isString && checkedRaw.content == "true",
                                 unregisterProjectOnly = unregisterRaw != null && !unregisterRaw.isString && unregisterRaw.content == "true",
                                 existingFolderGrantLevel = BotGrantLevel.strictFromRaw(json.str("existingFolderGrantLevel")),

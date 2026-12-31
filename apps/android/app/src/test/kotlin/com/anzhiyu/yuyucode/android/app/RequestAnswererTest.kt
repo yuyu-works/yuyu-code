@@ -440,6 +440,63 @@ class RequestAnswererTest {
     }
 
     @Test
+    fun `target grant revisions follow the reviewed registration and migration in both send paths`() = runBlocking {
+        val channel = FixtureChannel().respondOk("sessions.answerBotTargetAccess")
+        val host = HostModel(
+            knownHost = KnownHost(name = "Studio", publicKey = ByteArray(32) { 9 }),
+            channel = channel, deviceCache = null, dispatcher = Dispatchers.Unconfined,
+            mayAllowOverride = { true }, mayChooseFullAccessOverride = { true },
+        )
+        try {
+            for (register in listOf(true, false)) {
+                fun card(revision: String): ThreadRequest.BotTargetAccess {
+                    val raw = Json.parseToJsonElement(
+                        """{"id":"target","kind":"bot_target_access","requestedProjectPath":"/repo","level":"write",
+                            "requestedFolder":$register,"registerProjectOnly":$register,
+                            "existingFolderGrantLevel":${if (register) "null" else "\"write\""},"grantRevision":$revision}""",
+                    )
+                    return ThreadEntry.fromJson(raw.jsonObject).toPendingRequest() as ThreadRequest.BotTargetAccess
+                }
+                for (invalid in listOf("0", "-1", "1.5", "\"1\"", "true", "9007199254740992")) {
+                    assertNull(card(invalid).entry.grantRevision)
+                }
+                val payload = mapOf(
+                    "level" to BotGrantLevel.WRITE, "registerProject" to register,
+                    "projectMode" to BotHostProjectMode.SELECTED_PROJECTS, "projectPaths" to listOf("/repo"),
+                )
+                for (revision in listOf(null, 1L, 2L)) {
+                    val request = card(revision.toString())
+                    val entry = request.entry
+                    val expected = revision?.let { Json.parseToJsonElement(it.toString()) }
+                    host.answerBotTargetAccess(
+                        "s", entry.id, BotTargetAccessDecision.ALLOW_PERMANENT,
+                        BotHostProjectMode.SELECTED_PROJECTS, listOf("/repo"), BotGrantLevel.WRITE,
+                        registerProject = register, grantRevision = entry.grantRevision,
+                    )!!.getOrThrow()
+                    assertEquals(expected, channel.lastRequest!!.params["grantRevision"])
+                    requireNotNull(answerCall("s", request, "allow_permanent", payload))(HostClient(channel))
+                    assertEquals(expected, channel.lastRequest!!.params["grantRevision"])
+                }
+                val gate = CompletableDeferred<Boolean>()
+                var current = card("1")
+                val answers = RequestAnswerer(
+                    client = HostClient(channel), scope = scope, computerName = { "Studio" },
+                    mayAuthorize = { _, _ -> gate.await() }, currentRequest = { _, _ -> current },
+                )
+                val count = channel.recorded.size
+                assertTrue(answers.answer("s", current, "allow_permanent", payload))
+                current = card("2")
+                gate.complete(true)
+                assertEquals(count, channel.recorded.size)
+                assertTrue(answers.answer("s", current, "allow_permanent", payload))
+                assertEquals("2", channel.lastRequest!!.params["grantRevision"]?.jsonPrimitive?.content)
+            }
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
     fun `replacing handoff text under the same id while verifying cancels the approval`() {
         val channel = FixtureChannel().respondOk("sessions.answerBotTargetAccess")
         val ask = BotTargetAccessEntry.HandoffAsk(botId = "b2", text = "First")

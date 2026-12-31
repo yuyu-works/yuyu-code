@@ -821,10 +821,10 @@ fun BotTargetAccessCard(
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
-    var selectedLevel by remember(entry.id) { mutableStateOf(entry.requestedLevel) }
-    var levelMenuOpen by remember { mutableStateOf(false) }
-    var busy by remember(entry.id) { mutableStateOf(false) }
-    var error by remember(entry.id) { mutableStateOf<String?>(null) }
+    var selectedLevel by remember(entry) { mutableStateOf(entry.requestedLevel) }
+    var levelMenuOpen by remember(entry) { mutableStateOf(false) }
+    var busy by remember(entry) { mutableStateOf(false) }
+    var error by remember(entry) { mutableStateOf<String?>(null) }
 
     val registerOnly = entry.registerProjectOnly
     val canPromoteProject = entry.requestedFolder == true &&
@@ -844,7 +844,7 @@ fun BotTargetAccessCard(
         else -> YuyuIcon.Computer
     }
 
-    val folds = remember(entry.id) { RequestFolds() }
+    val folds = remember(entry) { RequestFolds() }
 
     val isHandoff = summary.isHandoff
     val review = remember(host, sessionId, entry) { if (isHandoff) HandoffReview(entry) else null }
@@ -872,6 +872,7 @@ fun BotTargetAccessCard(
             return
         }
         busy = true
+        val reviewedLevel = selectedLevel
         scope.launch {
             val paths = entry.requestedProjectPath?.let { listOf(it) }
             val mode = if (paths != null) {
@@ -885,7 +886,8 @@ fun BotTargetAccessCard(
                 decision = decision,
                 projectMode = if (decision != BotTargetAccessDecision.DECLINE) mode else null,
                 projectPaths = if (decision != BotTargetAccessDecision.DECLINE) paths else null,
-                level = if (decision != BotTargetAccessDecision.DECLINE) selectedLevel else null,
+                level = if (decision != BotTargetAccessDecision.DECLINE) reviewedLevel else null,
+                grantRevision = entry.grantRevision,
                 registerProject = if (decision == BotTargetAccessDecision.ALLOW_PERMANENT && registerProject) true else null,
             )?.onSuccess {
                 haptic.performHapticFeedback(HapticFeedbackType.Confirm)

@@ -458,6 +458,7 @@ suspend fun HostClient.answerBotTargetAccess(
     level: BotGrantLevel? = null,
     registerProject: Boolean? = null,
     handoffFullTextShown: Boolean = false,
+    grantRevision: Long? = null,
 ) {
     send(
         "sessions.answerBotTargetAccess",
@@ -472,6 +473,7 @@ suspend fun HostClient.answerBotTargetAccess(
             if (level != null) put("level", level.rawValue)
             if (registerProject == true) put("registerProject", true)
             if (decision != BotTargetAccessDecision.DECLINE) {
+                if (grantRevision != null) put("grantRevision", grantRevision)
                 put("shown", buildJsonArray {
                     add(JsonPrimitive("handoff"))
                     if (handoffFullTextShown && decision == BotTargetAccessDecision.ALLOW_ONCE &&

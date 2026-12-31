@@ -2489,6 +2489,7 @@ data class BotTargetAccessEntry(
     val unregisterProjectOnly: Boolean = false,
     val existingFolderGrantLevel: BotGrantLevel? = null,
     val existingComputerGrantLevel: BotGrantLevel? = null,
+    val grantRevision: Long? = null,
 ) {
     @Serializable
     data class ProjectItem(

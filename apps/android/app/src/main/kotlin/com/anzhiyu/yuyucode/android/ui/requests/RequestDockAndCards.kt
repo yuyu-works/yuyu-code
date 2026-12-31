@@ -241,6 +241,7 @@ internal fun RequestDock(
             host != null && sessionId != null && host.answers.answeredHere(sessionId, current)
         },
         waiting = requests.map { it.answerKey },
+        subject = current as? ThreadRequest.BotTargetAccess,
         keyboardUp = imeBottomPx > 0,
     )
     // The keyboard goes with the composer, and the answers come down with it.
@@ -427,7 +428,7 @@ internal fun RequestDock(
                         label = "requestDockBody",
                     ) { req ->
                         val hasSections = req is ThreadRequest.Permission || req is ThreadRequest.Decision
-                        val scrollKey = if (hasSections) req else (req as? ThreadRequest.BotTargetAccess)?.entry?.handoff
+                        val scrollKey = if (hasSections) req else (req as? ThreadRequest.BotTargetAccess)?.entry
                         val scroll = remember(req.answerKey, scrollKey) { ScrollState(0) }
                         Column(
                             modifier = Modifier.fillMaxWidth().then(
@@ -440,7 +441,7 @@ internal fun RequestDock(
                                     compact = false,
                                     onAnswer = { decision, payload ->
                                         // AnimatedContent can still hold the outgoing card.
-                                        if ("handoff" !in payload || req == current) onAnswer(req, decision, payload)
+                                        if (req !is ThreadRequest.BotTargetAccess || req == current) onAnswer(req, decision, payload)
                                     },
                                     onOpenSession = (req as? ThreadRequest.BotWorkRequest)?.entry
                                         ?.takeIf { it.workSessionId.isNotBlank() && botWorkPermission(it) != null }
@@ -594,7 +595,7 @@ internal fun RequestInteractiveContent(
             hostState = hostState,
             host = host,
         )
-        is ThreadRequest.BotTargetAccess -> key(host?.id ?: hostState?.id, sessionId) {
+        is ThreadRequest.BotTargetAccess -> key(host?.id ?: hostState?.id, sessionId, request.entry) {
             BotTargetAccessRequestBody(request, compact, hapticOnAnswer)
         }
         is ThreadRequest.BotSshAccess -> BotSshAccessRequestBody(request, compact, hapticOnAnswer)
