@@ -212,3 +212,28 @@ it.each(['missing API', 'no version', 'incomplete history'])(
     expect(getByText(incomplete ? /complete withdrawal history/i : /latest version/i)).toBeTruthy()
   },
 )
+
+it('submits a project recovery replacement only once while the answer is pending', async () => {
+  const verifyGroups = [1, 2, 3, 4].map((index) => ({ index, expected: 'EX0' + index }))
+  const pending = Promise.withResolvers<{ ok: true; data: undefined }>()
+  const rotateProjectRecoveryCode = vi.fn(() => pending.promise)
+  const { getByText, container } = await openPage({
+    prepareRecoveryCode: vi.fn().mockResolvedValue({
+      ok: true,
+      data: { code: 'sample', draftToken: 'token', verifyGroups, fingerprint: 'sample' },
+    }),
+    rotateProjectRecoveryCode,
+  })
+  fireEvent.click(getByText('Rotate project recovery code'))
+  await settle()
+  for (const { index, expected } of verifyGroups) {
+    fireEvent.change(container.querySelector('#rc-group-token-' + index)!, {
+      target: { value: expected },
+    })
+  }
+  const last = container.querySelector('#rc-group-token-4')!
+  fireEvent.keyDown(last, { key: 'Enter' })
+  fireEvent.keyDown(last, { key: 'Enter' })
+  await act(async () => pending.resolve({ ok: true, data: undefined }))
+  expect(rotateProjectRecoveryCode).toHaveBeenCalledTimes(1)
+})
