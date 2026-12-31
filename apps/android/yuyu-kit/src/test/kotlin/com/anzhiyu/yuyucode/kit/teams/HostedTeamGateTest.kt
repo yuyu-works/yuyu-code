@@ -1,6 +1,7 @@
 package com.anzhiyu.yuyucode.kit.teams
 
 import com.anzhiyu.yuyucode.kit.account.AccountHttpFetcher
+import com.anzhiyu.yuyucode.kit.account.AccountHttpRequest
 import com.anzhiyu.yuyucode.kit.account.AccountHttpResponse
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import kotlinx.coroutines.test.runTest
@@ -8,6 +9,19 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 
 class HostedTeamGateTest {
+    @Test fun anUpdateRequestDoesNotGrantEntryOrRepeatTheProbe() = runTest {
+        val gate = HostedTeamGate()
+        val update = TeamWorld.refusal(426, "client_upgrade_required")
+        assertTrue(gate.begin("a", 0, enabled = true))
+        assertNull(gate.read("https://example.test", AccountHttpFetcher { update }) { "sample" })
+        assertTrue(gate.updateRequired)
+        assertFalse(gate.begin("a", 1_800_001, enabled = true))
+        val sync = gate.forSync(AccountHttpFetcher { error("Must reuse the probe") }) { error("Not withdrawn") }
+        assertSame(update, sync.fetch(AccountHttpRequest("https://example.test/api/v1/teams")))
+        assertTrue(gate.begin("b", 1_800_002, enabled = true))
+        assertFalse(gate.updateRequired)
+    }
+
     @Test fun returningUsesTheRemainingMinuteOnlyForAccountsWithTeams() {
         assertEquals(0L, HostedTeamGate.resumeDelay(null, 42, true))
         assertEquals(15_000L, HostedTeamGate.resumeDelay(100_000, 145_000, true))

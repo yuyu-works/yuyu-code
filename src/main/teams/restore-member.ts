@@ -9,11 +9,13 @@ import type { InstanceManager } from '../instances'
 import { mapHttpError } from './failures'
 import { TeamHttpClient } from './http'
 import type { TeamAccountContext, TeamManager } from './manager'
+import { needsUpdate } from './update-required'
 import { sameAccount } from './sync-scope'
 
 /** Runs inside onTeam. Restoring membership grants no device keys or project roles. */
 export async function restoreMember(
-  teams: Pick<TeamManager, 'snapshot' | 'syncTeam' | 'captureSync' | 'noteRestorePending'>,
+  teams: Pick<TeamManager, 'snapshot' | 'syncTeam' | 'captureSync' | 'noteRestorePending'> &
+    Partial<Pick<TeamManager, 'updates'>>,
   instances: Pick<InstanceManager, 'teamAccounts' | 'resolveTeamTransport'>,
   input: RestoreMemberInput,
 ): Promise<RestoreMemberResult> {
@@ -39,6 +41,7 @@ export async function restoreMember(
     ) {
       return 'unauthorized'
     }
+    if (summary.updateRequired) return 'client_upgrade_required'
     if (summary.deviceNotAllowed) return 'device_not_allowed'
     if (summary.restoreReplayMode || summary.missingInRestore) return 'restore_replay_mode'
     if (summary.rekeyPending) return 'rekey_pending'
@@ -64,7 +67,10 @@ export async function restoreMember(
 
   const http = new TeamHttpClient(ctx.origin, ctx.bearer, ctx.fetcher)
   const result = await http.patchMember(teamId, accountId, { status: 'active' })
-  if (!result.ok) return mapHttpError(result)
+  if (!result.ok) {
+    if (needsUpdate(result) && scope.current()) teams.updates?.require(instanceId, teamId)
+    return mapHttpError(result)
+  }
   const saved = result.data
   if (saved.accountId !== accountId || saved.status !== 'active' || saved.role !== 'member') {
     return { ok: false, code: 'service' }

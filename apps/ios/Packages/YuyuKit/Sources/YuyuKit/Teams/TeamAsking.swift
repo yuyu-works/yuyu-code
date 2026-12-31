@@ -76,7 +76,7 @@ extension TeamSync {
   public func checkRequest(in team: String) async {
     let api = account.api.forOneSync()
     await inTurn(team) {
-      guard !waitingForRestore(team) else { return }
+      guard !requiresUpdate(team), !waitingForRestore(team) else { return }
       // When only the user's word is missing, there is nothing to learn from the server.
       guard !isOver, let held = teams[team], let request = held.request, !held.awaitsWord, !held.isPaused() else {
         return
@@ -105,6 +105,7 @@ extension TeamSync {
   /// second one. They show as soon as the server has this phone's part of them, which `checkRequest` sees to when
   /// the network fails here.
   public func reveal(to checker: TeamChecker.ID, in team: String) async throws(TeamObstacle) {
+    guard !requiresUpdate(team) else { throw .updateRequired }
     guard !isOver, let held = teams[team], let request = held.request else { throw .gone }
     if request.check == nil {
       guard let offer = held.offers.first(where: { $0.checker.id == checker }) else { throw .gone }
@@ -124,6 +125,7 @@ extension TeamSync {
   /// Takes down whether the other device has the same digits. It holds without the server: after a yes the approval
   /// of that device counts, and after a no nothing does any more.
   public func answer(_ isSame: Bool, to request: String, in team: String) async throws(TeamObstacle) {
+    guard !requiresUpdate(team) else { throw .updateRequired }
     guard !isOver, let held = teams[team], held.request?.id == request, held.request?.check?.isRevealed == true else {
       throw .gone
     }
@@ -139,6 +141,7 @@ extension TeamSync {
   /// Takes down whether this is the team that the user meant to join. Nothing of it was opened until now, and after a
   /// no its keys are gone.
   public func confirm(_ isRight: Bool, request: String, in team: String) async throws(TeamObstacle) {
+    guard !requiresUpdate(team) else { throw .updateRequired }
     guard !isOver, let held = teams[team], held.request?.id == request, let facts = held.saved.facts else {
       throw .gone
     }
@@ -645,6 +648,7 @@ extension TeamObstacle {
     switch error {
     case .unreached: self = .unreached
     case .signInNeeded: self = .signInNeeded
+    case .updateRequired: self = .updateRequired
     case .refused(let refusal):
       self =
         switch refusal.code {

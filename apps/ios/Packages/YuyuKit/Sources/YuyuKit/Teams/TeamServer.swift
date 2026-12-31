@@ -8,6 +8,8 @@ public enum TeamServerError: Error, Equatable, Sendable {
   case unreached
   /// The sign-in on this phone is over.
   case signInNeeded
+  /// The request must wait for another version of the app. It says nothing about membership.
+  case updateRequired
   /// The server itself said no.
   case refused(TeamRefusal)
 
@@ -130,12 +132,16 @@ public struct TeamServer: Sendable {
 
   static func leaveOperation(_ team: String) -> String { "POST \(path(team))/leave" }
 
+  /// Before preview there is no team ID. Keep a process-local identifier without holding on to the token.
+  private static func invitationScope(_ path: String, _ body: JSONValue?) -> String? {
+    guard path.hasPrefix("/api/v1/team-invites/"), let token = body?["token"]?.stringValue else { return nil }
+    return "invite-\(token.hashValue)"
+  }
+
   /// A request kind includes the verb and team, but not the particular project, device or page.
   private static func operation(_ method: String, _ path: String, body: JSONValue?, inviteTeam: String?) -> String {
-    if path.hasPrefix("/api/v1/team-invites/"), let token = body?["token"]?.stringValue {
-      // Until preview identifies the team, isolate just this invitation without retaining its token.
-      let scope = inviteTeam ?? "invite-\(token.hashValue)"
-      return "\(method) \(path) \(scope)"
+    if let invitation = invitationScope(path, body) {
+      return "\(method) \(path) \(inviteTeam ?? invitation)"
     }
     var parts = path.split(separator: "/")
     if parts.count > 4, parts[2] == "teams" {
@@ -155,11 +161,18 @@ public struct TeamServer: Sendable {
     operation: String? = nil, hostedProbe: Bool = false
   ) async throws(TeamServerError) -> Answer {
     let operation = operation ?? Self.operation(method, path, body: body, inviteTeam: inviteTeam)
+    let invitation = Self.invitationScope(path, body)
+    let scope = inviteTeam ?? invitation ?? path.split(separator: "/").dropFirst(3).first.map(String.init)
+    var needsUpdate: Bool {
+      firstHostedList?.requiresUpdate == true || budget.window.requiresUpdate(scope)
+        || (invitation != nil && budget.window.requiresUpdate(invitation))
+    }
     let limited = TeamServerError.refused(TeamRefusal(status: 429, code: "rate_limited"))
     let bytes = try body.map(Self.encoded)
     var refused: String?
     while true {
       guard budget.isCurrent else { throw .signInNeeded }
+      guard !needsUpdate else { throw .updateRequired }
       guard budget.allows(operation) else { throw limited }
       if patience?.allowsOneMore() == false { throw .unreached }
       let batch: TeamRequestBudget.Batch
@@ -183,6 +196,7 @@ public struct TeamServer: Sendable {
       }
       // The account had nothing better to show.
       if token == refused { throw .signInNeeded }
+      guard !needsUpdate else { throw .updateRequired }
       // Another attempt may have received a limit while we waited for access or renewed it.
       guard budget.allows(operation) else { throw limited }
       var request = URLRequest(url: base.appending(path: String(path.drop(while: { $0 == "/" }))))
@@ -256,6 +270,11 @@ public struct TeamServer: Sendable {
       guard let refusal = Self.refusal(data, response, teamLeave: teamLeave) else {
         // A plain 429 starts the same wait as a structured response, including on the first read.
         throw response.statusCode == 429 ? limited : .unreached
+      }
+      if refusal.status == 426, refusal.code == "client_upgrade_required" {
+        // A late response from an old sign-in must not stop a newer one.
+        _ = budget.commit { budget.window.requireUpdate(for: scope, invitation: invitation) }
+        throw .updateRequired
       }
       if refusal.status == 401 {
         guard retryUnauthorized, finalPass == nil, refused == nil else { throw .signInNeeded }

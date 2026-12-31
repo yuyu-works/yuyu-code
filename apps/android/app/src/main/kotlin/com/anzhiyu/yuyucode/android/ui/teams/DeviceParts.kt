@@ -243,6 +243,7 @@ internal fun rememberOwnerCheck(app: AppModel, activity: AppCompatActivity): Own
 /** Why something the user asked for was not done, in one line. */
 internal fun troubleText(trouble: TeamTrouble, hosted: Boolean): String = YuyuTeamStrings.t(
     when (trouble) {
+        TeamTrouble.UPDATE_REQUIRED -> YuyuTeamStrings.updateRequired
         TeamTrouble.RESTORING -> if (hosted) YuyuTeamStrings.hostedRestoring else "Your company is restoring the server"
         TeamTrouble.STOPPED -> "Team actions are paused for safety"
         TeamTrouble.TOO_OFTEN -> "That was too quick. Try again in a bit."

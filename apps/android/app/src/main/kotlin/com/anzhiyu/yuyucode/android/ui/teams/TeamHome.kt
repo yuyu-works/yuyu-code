@@ -153,6 +153,9 @@ private fun LazyListScope.teamContent(
 ) {
     val view = team.view
     val stop = view.stop
+    if (view.updateRequired) {
+        item(key = "team_update") { TeamUpdateBanner(app, BANNER_PADDING) }
+    }
     items(view.notices.filterNot { it.isRead }, key = { "team_notice_${it.id}" }) { notice ->
         HomeBanner(icon = notice.icon, title = notice.title(team.server.isOfficial), text = notice.text(team.server.isOfficial), modifier = Modifier.animateItem()) {
             YuyuButton(
@@ -176,11 +179,11 @@ private fun LazyListScope.teamContent(
         }
     }
     when (view.standing) {
-        TeamStanding.UNKNOWN -> if (line == TeamLine.OPEN && stop == null) {
+        TeamStanding.UNKNOWN -> if (line == TeamLine.OPEN && stop == null && !view.updateRequired) {
             item(key = "team_skeleton") { TeamSkeleton(serverName = team.server.nameForTeams) }
         }
         TeamStanding.NOT_APPROVED -> {
-            if (stop == null && !view.isRestoring) {
+            if (stop == null && !view.isRestoring && !view.updateRequired) {
                 item(key = "team_enter") {
                     EnterCard(app, view, now, Modifier.animateItem(fadeOutSpec = tween(CARD_OUT_MS)).then(BANNER_PADDING))
                 }
@@ -227,6 +230,7 @@ private fun HomePlace.Team.sentence(line: TeamLine): String? {
     val saved = view.savedAtMs
     return when {
         line == TeamLine.SIGN_IN -> null
+        view.updateRequired -> YuyuTeamStrings.t("Read-only for now")
         line == TeamLine.OFFLINE -> when {
             saved == null -> YuyuTeamStrings.tf("Can’t reach %@. It keeps trying on its own.", server.nameInText)
             isToday(saved) ->
@@ -318,6 +322,7 @@ internal fun StopCard(app: AppModel, view: TeamView, stop: TeamStop, modifier: M
                 modifier = Modifier.fillMaxWidth(),
                 style = YuyuButtonStyle.Subtle,
                 icon = YuyuIcon.Refresh,
+                enabled = !view.updateRequired,
                 loading = isChecking,
             )
         }
@@ -448,7 +453,7 @@ private fun LazyListScope.projects(view: TeamView, hosted: Boolean, onNavigate: 
             ) { TeamTile(YuyuIcon.Key) }
         }
     }
-    if (unread > 0) item(key = "team_projects_unread") { GreyRows(minOf(unread, GREY_ROWS)) }
+    if (unread > 0 && !view.updateRequired) item(key = "team_projects_unread") { GreyRows(minOf(unread, GREY_ROWS)) }
 }
 
 private fun TeamProjectView.detail(hosted: Boolean): String {
@@ -499,7 +504,7 @@ private fun LazyListScope.hiddenProjects(view: TeamView) {
                     color = Palette.colors.ink3,
                     modifier = Modifier.padding(horizontal = 20.dp),
                 )
-                GreyRows(minOf(view.projectCount, GREY_ROWS))
+                if (!view.updateRequired) GreyRows(minOf(view.projectCount, GREY_ROWS))
             }
         }
     }

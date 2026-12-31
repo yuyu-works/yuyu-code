@@ -35,13 +35,14 @@ export class HostedTeamGate {
   private next = 0
   private pending?: Promise<void>
   access: HostedAccess | null = null
+  updateRequired = false
 
   constructor(private readonly options: GateOptions) {}
 
   status(status: AccountStatus): AccountStatus {
-    return status.state === 'signed-in' && this.access?.accountId === status.account.id
-      ? { ...status, canCreateTeam: this.access.canCreate }
-      : status
+    if (status.state !== 'signed-in' || this.id !== status.account.id) return status
+    const next = this.access ? { ...status, canCreateTeam: this.access.canCreate } : status
+    return this.updateRequired ? { ...next, teamUpdateRequired: true } : next
   }
 
   account(id: string | null): Promise<void> {
@@ -49,6 +50,7 @@ export class HostedTeamGate {
     this.generation++
     this.id = id
     this.next = 0
+    this.updateRequired = false
     this.pending = undefined
     if (this.access) {
       this.access = null
@@ -59,7 +61,9 @@ export class HostedTeamGate {
 
   focus(): Promise<void> {
     const now = (this.options.now ?? Date.now)()
-    if (!this.id || now < this.next || this.pending) return this.pending ?? Promise.resolve()
+    if (!this.id || this.updateRequired || now < this.next || this.pending) {
+      return this.pending ?? Promise.resolve()
+    }
     this.next = now + 30 * 60 * 1000
     const generation = this.generation
     this.pending = this.check(this.id, generation).finally(() => {
@@ -86,6 +90,17 @@ export class HostedTeamGate {
         if (!isTeamList(body)) throw new Error('Invalid team list')
         list = body
         value = body.canCreate === true
+      } else if (
+        response.status === 426 &&
+        (await response.json())?.error === 'client_upgrade_required'
+      ) {
+        if (generation !== this.generation) return
+        // Keep the previous grant, including no grant. The response grants no new rights.
+        this.updateRequired = true
+        const saved = this.access?.canCreate ?? this.options.read(id)
+        if (saved !== undefined) this.access = { accountId: id, canCreate: saved }
+        this.options.changed(this.access)
+        return
       } else if (response.status !== 404) {
         throw new Error('Team list unavailable')
       }

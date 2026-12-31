@@ -102,6 +102,23 @@ it('opens an explicit hosted invitation even without a grant and keeps invalid l
   expect(screen.queryByText(/add.*server/i)).toBeNull()
 })
 
+it('opens the updater from a team invitation that requires an update', async () => {
+  useAccountStore.setState({
+    status: {
+      state: 'signed-in',
+      account: { id: 'A' },
+      manageUrl: 'https://example.org/account/',
+    } as AccountStatus,
+  })
+  previewInviteWithChain.mockResolvedValueOnce({ ok: false, code: 'client_upgrade_required' })
+  render(<InvitePage initialLink="https://example.org/team/invite#1234567890123456" />)
+  await settle()
+  expect(screen.getByText(/This team uses a newer feature/)).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Check for updates' }))
+  expect(useViewStore.getState().settings).toMatchObject({ open: true, section: 'about' })
+  expect(previewInviteWithChain).toHaveBeenCalledOnce()
+})
+
 it('rejects a company invitation before any onboarding or team request', async () => {
   useAccountStore.setState({
     status: {

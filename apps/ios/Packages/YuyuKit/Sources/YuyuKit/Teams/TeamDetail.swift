@@ -40,6 +40,8 @@ public struct TeamDetail: Codable, Equatable, Identifiable, Sendable {
   public var pause: TeamPause?
   public var ending: TeamEnding?
   public var reach: TeamReach = .current
+  /// Set on the visible snapshot only. The next launch reads the same checked cache.
+  public var requiresUpdate = false
 
   public init(id: String, name: String? = nil) {
     self.id = id

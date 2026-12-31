@@ -266,6 +266,8 @@ struct CompanyHome: View {
       if let trouble {
         // A new trouble takes the place of the last one, with no word of it left over.
         CompanyTroubleView(trouble: trouble).id(app.words(for: trouble).title).transition(.opacity)
+      } else if app.teams.listNeedsUpdate {
+        TeamAppUpdate().padding(16)
       } else if answered {
         noTeams.transition(.opacity)
       } else {

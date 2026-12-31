@@ -67,8 +67,6 @@ function newestFirst(a: TeamWaitingDevice, b: TeamWaitingDevice): number {
 }
 
 export class TeamLetInFlow extends TeamRevoker {
-  /** '' until a code says which one it is. */
-  private teamId: string;
   private last: OpenTeam | null = null;
   private page: 'scan' | 'lookup' | 'choose' | 'device';
   /** What the camera has read. */

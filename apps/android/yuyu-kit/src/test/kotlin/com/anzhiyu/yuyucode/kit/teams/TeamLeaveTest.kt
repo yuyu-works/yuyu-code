@@ -72,6 +72,22 @@ class TeamLeaveTest {
     private suspend fun preview(project: WorldProject? = null) =
         app.checkLeave(team.id, project?.id) as TeamLeave.Confirmation
 
+    @Test
+    fun `a required update at leave confirmation keeps the team visible`() = runTest {
+        join()
+        app.refresh()
+        val before = view
+        val question = preview()
+        val update = TeamWorld.refusal(426, "client_upgrade_required")
+        world.instead = { path -> update.takeIf { path == confirmPath } }
+        assertEquals(TeamLeave.Blocked(TeamTrouble.UPDATE_REQUIRED), app.confirmLeave(question))
+        assertEquals(before.copy(updateRequired = true), view)
+        assertNotNull(phone.keys(team))
+        phone.restart()
+        phone.app.load()
+        assertEquals(before, view)
+    }
+
     @ParameterizedTest
     @ValueSource(ints = [0, 119])
     fun `119 projects need one preview and one explicit confirmation`(count: Int) = runTest {

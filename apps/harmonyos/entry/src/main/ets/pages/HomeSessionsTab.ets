@@ -24,6 +24,7 @@ import {
   HOME_TREE_ROWS_SHOWN,
   IOS_PARITY_UI,
   TEAM_INSTANCES,
+  TeamDeskState,
   activeProjectOwnerByPath,
   botFaceKey,
   botSortTimestamp,
@@ -98,6 +99,8 @@ import type { AppLanguage, YuyuStrings } from '../theme/Strings';
 import { YuyuType, scaledFont } from '../theme/Typography';
 import { AgentBubble } from '../components/AgentMark';
 import { BotShareQueueCard } from '../components/BotShareQueueCard';
+import { TEAM_STATE_KEY } from '../state/TeamState';
+import { TeamUpdateNote } from '../components/TeamParts';
 import { CompanyServerHome } from '../components/CompanyServerHome';
 import { BotAvatarView } from '../components/BotAvatarView';
 import { botContactSubtitle } from '../components/BotBadges';
@@ -2863,6 +2866,7 @@ export struct HomeSessionsTab {
     .height('100%');
   }
 
+  @StorageLink(TEAM_STATE_KEY) teamState: TeamDeskState | null = null;
   @StorageLink(INSTANCE_STATE_KEY) instanceState: InstanceViewSnapshot = emptyInstanceSnapshot();
   onOpenVerifyCert: (origin: string) => void = () => {};
   onOpenUpdates: () => void = () => {};
@@ -3189,8 +3193,19 @@ export struct HomeSessionsTab {
   }
 
   @Builder
+  private UpdateTeams() {
+    TeamUpdateNote({
+      language: this.lang(), palette: this.palette, textSizeIndex: this.store.textSizeIndex,
+      onOpenUpdates: (): void => this.onOpenUpdates(),
+    });
+  }
+
+  @Builder
   private Shares() {
     Column() {
+      if (this.teamState?.updateRequired) {
+        this.UpdateTeams();
+      }
       if (this.store.hostsUnread || this.store.unreadableHostIds.length > 0) {
         DamagedPairingsCard({ store: this.store, palette: this.palette, strings: this.strings });
       }
@@ -3288,6 +3303,11 @@ export struct HomeSessionsTab {
           }
         }
 
+        if (this.teamState?.updateRequired) {
+          ListItem() {
+            this.UpdateTeams();
+          }.padding({ left: 16, right: 16 });
+        }
         if (this.waitingShares().length > 0) {
           ListItem() {
             BotShareQueueCard({

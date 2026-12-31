@@ -10,6 +10,7 @@ import {
 } from '@shared/teams'
 import type { PortError } from '@shared/port-rpc'
 import { describeError, type Logger } from '../log'
+import { needsUpdate, updateFailure } from '../teams/update-required'
 import type { TeamHttpError } from '../teams/http'
 
 /** Where failures go that no window is told of. */
@@ -75,6 +76,7 @@ const codes: Record<string, TeamTaskErrorCode> = {
 }
 
 export function failureOf(error: TeamHttpError): TeamTaskFailure {
+  if (needsUpdate(error)) return updateFailure
   const { errorCode, fromServer, status, body } = error
   const message = `${status} ${errorCode}${error.message ? ` ${error.message}` : ''}`
   if (!fromServer) {

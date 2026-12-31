@@ -408,6 +408,7 @@ export interface TeamInvitePreview {
 }
 
 export type InviteActionErrorCode =
+  | 'client_upgrade_required'
   | 'invalid-link'
   | 'needs-server'
   | 'needs-sign-in'

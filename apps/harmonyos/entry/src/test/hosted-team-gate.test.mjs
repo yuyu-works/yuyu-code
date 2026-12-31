@@ -132,3 +132,34 @@ test('an explicit link can arrive before first sign-in but never follows an acco
   await p.login(null);
   assert.equal(p.takeTeamInvite(), null);
 });
+
+test('a first team list can require an update without granting access or probing again', async () => {
+  const p = phone();
+  p.reply({ status: 426, body: '{"error":"client_upgrade_required"}' });
+  await p.front(0);
+  await p.login('a');
+  assert.equal(p.visible.get(p.TEAM_STATE_KEY)?.updateRequired, true);
+  assert.ok(!p.visible.get(p.TEAM_STATE_KEY)?.hosted);
+  await p.front(1800000);
+  assert.deepEqual([p.sent, p.files, p.keys, [...p.prefs]], [['/api/v1/teams'], [], [], []]);
+  await p.login(null);
+  assert.equal(p.visible.get(p.TEAM_STATE_KEY), null);
+});
+
+test('a required update preserves a previously approved hosted account until the app opens again', async () => {
+  const prefs = new Map([['hostedTeams.a', true]]);
+  const p = phone(true, prefs);
+  p.reply({ status: 426, body: '{"error":"client_upgrade_required"}' });
+  await p.front(0);
+  await p.login('a');
+  assert.equal(p.visible.get(p.TEAM_STATE_KEY)?.hosted, true);
+  assert.equal(p.visible.get(p.TEAM_STATE_KEY)?.updateRequired, true);
+  await p.front(1800000);
+  assert.deepEqual([p.sent, [...prefs]], [['/api/v1/teams'], [['hostedTeams.a', true]]]);
+  const next = phone(true, prefs);
+  next.reply(200);
+  await next.front(0);
+  await next.login('a');
+  assert.equal(next.visible.get(next.TEAM_STATE_KEY)?.hosted, true);
+  assert.ok(!next.visible.get(next.TEAM_STATE_KEY)?.updateRequired);
+});

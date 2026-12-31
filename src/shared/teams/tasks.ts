@@ -183,6 +183,7 @@ export const TEAM_TASK_ERROR_CODES = [
   'attempt_ended',
   /** The company wants the member to sign in again. */
   'reauth_required',
+  'client_upgrade_required',
   /** The team has shut this computer out, which has to ask to be let in again. */
   'device_not_allowed',
   /** Waiting does not help, closing tasks may; see `quota`. */
@@ -590,7 +591,12 @@ export interface TeamTaskInboxItem extends TeamTaskRef {
 export interface TeamTaskInbox {
   items: TeamTaskInboxItem[]
   /** Per server: `items` holds what it last said. */
-  servers: Array<{ instanceId: string; connection: TeamConnection; syncedAt: number | null }>
+  servers: Array<{
+    instanceId: string
+    connection: TeamConnection
+    syncedAt: number | null
+    updateRequired?: boolean
+  }>
 }
 
 /** One line per member: which computers they have stays between them and the server. */

@@ -34,7 +34,7 @@ export interface TeamTaskDeskOptions extends Pick<
 > {
   teams: TeamTasksOptions['teams'] &
     TeamTaskRunnerOptions['teams'] &
-    Partial<Pick<TeamManager, 'leave' | 'dismissRemovedTeam'>>
+    Partial<Pick<TeamManager, 'leave' | 'dismissRemovedTeam' | 'updates'>>
   removeServer?(
     id: string,
     myAccountId: string | null,
@@ -53,7 +53,11 @@ export class TeamTaskDesk {
   private readonly removals: TeamRemovals
 
   constructor({ connectHost, tell, ...given }: TeamTaskDeskOptions) {
-    const options = { ...given, log: taskLog(given.log) }
+    const options = {
+      ...given,
+      resolveTransport: given.teams.updates?.wrap(given.resolveTransport) ?? given.resolveTransport,
+      log: taskLog(given.log),
+    }
     this.tasks = new TeamTasks({
       ...options,
       changed: (change) => {

@@ -104,7 +104,7 @@ internal suspend fun TeamApi.checkTeamLeave(team: String): TeamLeave {
         val row = try {
             teams().singleOrNull { it.id == team }
         } catch (e: TeamCallException) {
-            if (e.isEnough || e is TeamCallException.SignInNeeded) throw e
+            if (e.isEnough || e is TeamCallException.SignInNeeded || e is TeamCallException.UpdateRequired) throw e
             throw missing
         }
         if (!isCurrent(login)) throw TeamTroubleException(TeamTrouble.CHANGED)
@@ -171,7 +171,9 @@ internal suspend fun TeamSession.sendLeave(api: TeamApi, store: TeamStore, accou
         saveState(store, account)
         throw e
     } catch (e: TeamCallException) {
-        if (e is TeamCallException.Refused || e is TeamCallException.SignInNeeded || e is TeamCallException.Spent) {
+        if (e is TeamCallException.Refused || e is TeamCallException.SignInNeeded ||
+            e is TeamCallException.Spent || e is TeamCallException.UpdateRequired
+        ) {
             saved = before
             saveState(store, account)
         }

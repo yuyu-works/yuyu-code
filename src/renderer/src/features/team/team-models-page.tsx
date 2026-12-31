@@ -14,6 +14,7 @@ import { useTeamDetail, useTeamsStore } from '@renderer/stores/teams'
 import { hostAt } from '@renderer/lib/host'
 import { ask } from './tasks/client'
 import { useConfirmDialog } from './confirm-dialog'
+import { TeamUpdateNotice } from './team-connection'
 import { useTeamWorkspaceText } from './team-i18n'
 import { Button, TeamCard, TeamLine, TeamPageLayout, TeamQuiet, SetInput, Head } from './team-parts'
 
@@ -246,7 +247,8 @@ function List({ team }: { team: TeamSummary }) {
       state={saved ? t('teamWorkspace.models.saved') : undefined}
     >
       {dialog}
-      {error && (
+      {team.updateRequired && <TeamUpdateNotice />}
+      {!team.updateRequired && error && (
         <TeamCard>
           <TeamQuiet
             text={<span role="alert">{t(`teamWorkspace.models.${error}`, { seconds })}</span>}

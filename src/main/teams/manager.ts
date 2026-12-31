@@ -163,11 +163,14 @@ import {
   keyFailure,
   mapDeviceError,
   mapHttpError,
+  mapProtocolError,
+  ReceiptKeysUnreadError,
   mapQuotaError,
   whyLeft,
   type TeamFailure,
 } from './failures'
 import { prepareCreation, storedCommit, TeamCreation, type Creation } from './creation'
+import { checkedRead, TeamUpdateRequired, TeamUpdates, updateFailure } from './update-required'
 import { BackfillWatch } from './backfill-watch'
 import { finishHandoffs, noteKeyFailure, type KeyWork } from './finish-handoffs'
 import { KeyChanges } from './key-changes'
@@ -481,28 +484,6 @@ function needsRetry({ connection, deviceNotAllowed }: TeamSummary): boolean {
 /** A name as the server gives it. Shown to tell people apart, never to prove who someone is. */
 function nameIn(value: unknown): string | null {
   return (typeof value === 'string' && value.trim()) || null
-}
-
-/** The server's receipt keys could not be read again, which says nothing about its receipts. */
-class ReceiptKeysUnreadError extends Error {}
-
-function mapProtocolError(err: unknown): TeamFailure {
-  if (err instanceof KeyringUnavailableError) return { ok: false, code: 'keyring_unavailable' }
-  if (err instanceof ReceiptKeysUnreadError) return { ok: false, code: 'network' }
-  if (err instanceof ProtocolError) {
-    if (err.code === 'offline_only') return { ok: false, code: 'offline_only' }
-    if (err.code === 'commit_forbidden') return { ok: false, code: 'unauthorized' }
-    if (err.code === 'chain_conflict' || err.code === 'sync_required') {
-      return { ok: false, code: 'chain_conflict' }
-    }
-    if (err.code === 'invalid_signature') return { ok: false, code: 'invalid_code' }
-    return { ok: false, code: 'validation', message: err.code }
-  }
-  return {
-    ok: false,
-    code: 'service',
-    message: err instanceof Error ? err.message : String(err),
-  }
 }
 
 function deviceKindLabel(kind: number): TeamDeviceKind {
@@ -906,9 +887,22 @@ export class TeamManager {
   private readonly handoffs: BackfillWatch
   private readonly changes: KeyChanges
 
-  constructor(private readonly options: TeamManagerOptions) {
+  readonly updates: TeamUpdates
+  private readonly options: TeamManagerOptions
+
+  constructor(given: TeamManagerOptions) {
+    this.syncs = new TeamSyncs(() => given.listAccounts())
+    this.updates = new TeamUpdates(this.syncs, (account, id) => {
+      for (const { summary } of this.details.values()) {
+        if ((!id || summary.teamId === id) && sameMembership(summary, account)) {
+          this.handoffs.forget(summary.teamId)
+        }
+      }
+      this.emit()
+    })
+    const options = { ...given, resolveTransport: this.updates.wrap(given.resolveTransport) }
+    this.options = options
     this.departures = new DepartureCleanup(options)
-    this.syncs = new TeamSyncs(() => options.listAccounts())
     this.now = options.now ?? Date.now
     this.handoffs = new BackfillWatch(
       options,
@@ -968,14 +962,14 @@ export class TeamManager {
       byTeamId[teamId] = detail
     }
     teams.sort((a, b) => a.name.localeCompare(b.name))
-    return {
+    return this.updates.snapshot({
       activeTeamId: this.activeTeamId,
       keyringAvailable: this.keyringAvailable,
       isWebShrinkOnly: false,
       teamLists: Object.fromEntries(this.teamLists),
       teams,
       byTeamId,
-    }
+    })
   }
 
   setActiveTeam(teamId: string | null): TeamsSnapshot {
@@ -1159,6 +1153,7 @@ export class TeamManager {
     const resolved = await this.resolveTeamContext(teamId)
     if (!resolved) return { ok: false, code: 'unauthorized' }
     const { ctx, http } = resolved
+    if (this.updates.required(ctx, teamId)) return updateFailure
     const { secrets, keysUnread, localState } = await this.readLocal(ctx, teamId)
     if (keysUnread) return { ok: false, code: 'keyring_unavailable' }
     const device = secrets?.device
@@ -1790,6 +1785,7 @@ export class TeamManager {
 
   /** A new sign-in may reuse the exact same directory. Never let an earlier sync write to it. */
   async invalidateInstance(storageKey: string): Promise<void> {
+    this.updates.forget(storageKey)
     await this.syncs.invalidate(storageKey)
     this.departures.forgetInstance(storageKey)
   }
@@ -1849,7 +1845,9 @@ export class TeamManager {
         if (state === 'failed') waiting.add(instanceId)
       }
       for (const { summary } of this.details.values()) {
-        if (!needsRetry(summary)) continue
+        const account = this.syncs.find(summary.instanceId)
+        if (!needsRetry(summary) || (account && this.updates.required(account, summary.teamId)))
+          continue
         if (this.waitingForRestore(summary.teamId)) this.retryLater()
         else waiting.add(summary.instanceId)
       }
@@ -1923,7 +1921,7 @@ export class TeamManager {
         account.access === 'signed-out' ? 'signed-out' : offline ? 'offline' : 'online',
       )
     }
-    if (closed || !scope.current()) return
+    if (closed || !scope.current() || this.updates.required(account)) return
     if (offline) {
       // No saved team can wake a first sync. A successfully read empty list needs no polling.
       if (account.access === 'open' && !this.teamLists.has(instanceId)) {
@@ -1941,7 +1939,7 @@ export class TeamManager {
         () => new TeamHttpClient(ctx.origin, ctx.bearer, ctx.fetcher).listTeams(),
         REPLAY_WAIT_MAX_S,
       ))
-    if (!scope.current()) return
+    if (!scope.current() || this.updates.required(account)) return
     if (account.access !== 'signed-out') {
       this.teamLists.set(instanceId, list?.ok ? 'read' : 'failed')
       if (!list?.ok) this.retryLater()
@@ -1984,14 +1982,16 @@ export class TeamManager {
     recheck?: Recheck,
     retryPending?: string,
   ): Promise<TeamActionResult<TeamDetailSnapshot>> {
+    if (this.updates.required(account, teamId)) return updateFailure
     this.teamInstances.set(teamId, account.instanceId)
     try {
       const budget = backfillBudget()
       let outcome = await this.syncPass(account, teamId, listed, recheck, budget, retryPending)
       // A commit made between two reads leaves one chain referring to more than was read.
-      if (outcome.behind && currentSync())
+      if (outcome.behind && currentSync() && !this.updates.required(account, teamId))
         outcome = await this.syncPass(account, teamId, listed, recheck, budget)
       if (!currentSync()) return { ok: false, code: 'unauthorized' }
+      if (this.updates.required(account, teamId)) return updateFailure
       const { detail, failure } = outcome
       if (detail) this.show(detail)
       else this.forgetTeam(teamId)
@@ -1999,6 +1999,22 @@ export class TeamManager {
       return { ok: true, data: detail }
     } catch (err) {
       if (!currentSync()) return { ok: false, code: 'unauthorized' }
+      if (err instanceof TeamUpdateRequired) {
+        // On first open there may be no previous snapshot for the notice.
+        const row = listed?.find((team) => team.id === teamId)
+        if (!this.details.has(teamId)) {
+          const local = await this.readLocal(account, teamId, 'saved')
+          if (!currentSync()) return { ok: false, code: 'unauthorized' }
+          // Creation or enrollment can finish before the first list is available.
+          const known = row || local.localState.teamChain.length || local.secrets?.pendingEnrollment
+          if (known && !local.localState.leftVoluntarily) {
+            const detail = this.savedDetail(account, teamId, local, 'offline')
+            if (row && !local.localState.cachedTeamName) detail.summary.name = row.name
+            this.show(detail)
+          }
+        }
+        return updateFailure
+      }
       // A local read error may leave the previous online snapshot on screen.
       const shown = this.details.get(teamId)
       if (shown?.summary.membersCurrent && sameMembership(shown.summary, account)) {
@@ -4230,7 +4246,7 @@ export class TeamManager {
   /** History may span several request windows. Resume at the read that used up its quota. */
   private historyReader(ctx: TeamTransportContext) {
     return new TeamHttpClient(ctx.origin, ctx.bearer, ctx.fetcher, true, (send) =>
-      this.unlessBusy(send, REPLAY_WAIT_MAX_S),
+      this.unlessBusy(send, REPLAY_WAIT_MAX_S).then(checkedRead),
     )
   }
 

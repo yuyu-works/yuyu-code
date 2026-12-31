@@ -79,6 +79,7 @@ final class TeamInvite {
       return !server.isOfficial ? .signIn(server) : app.canUseOwnComputers ? .elsewhere : .blocked
     }
     guard app.account.isSignedIn, obstacle != .signInNeeded else { return .signIn(server) }
+    if app.teams.listNeedsUpdate { return .stopped(.updateRequired) }
     if let obstacle { return .stopped(obstacle) }
     guard let preview else { return .loading }
     if !isBusy, let team = app.teams.team(preview.team), team.ending == nil { return .member(team) }
@@ -104,6 +105,7 @@ final class TeamInvite {
       case .signIn: return .signIn(app.activeInstance)
       case .unsupported: return .unsupported
       case .load:
+        if app.teams.listNeedsUpdate { return .stopped(.updateRequired) }
         if let obstacle { return .stopped(obstacle) }
         return .loading
       }
@@ -121,6 +123,7 @@ final class TeamInvite {
       guard app.account.isSignedIn, obstacle != .signInNeeded else {
         return .newServer(origin: nil, official: .signIn)
       }
+      if app.teams.listNeedsUpdate { return .stopped(.updateRequired) }
       if let obstacle { return .stopped(obstacle) }
       return isOfficials == nil ? .loading : .newServer(origin: nil, official: nil)
     }
@@ -352,6 +355,7 @@ struct TeamInvitePages: View {
         reach: .cut, other: .users, title: yuyuText("You didn’t join \(team)"),
         text: yuyuText("Nothing changed on this phone.")
       ) { closeButton }
+    case .stopped(.updateRequired): TeamAppUpdate(close: close)
     case .stopped(let obstacle): stopped(obstacle)
     }
   }

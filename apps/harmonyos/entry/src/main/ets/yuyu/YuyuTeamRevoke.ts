@@ -89,7 +89,6 @@ export abstract class TeamRevoker extends TeamFlow {
 
 /** Asks whether a device should go, over the page with the devices. */
 export class TeamRevokeFlow extends TeamRevoker {
-  private readonly teamId: string;
   private readonly deviceId: string;
 
   constructor(stage: TeamStage, teamId: string, deviceId: string) {

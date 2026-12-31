@@ -396,7 +396,8 @@ final class TeamRemoval {
 
   /// What to say of it on the page that it was asked for on.
   func note(server: String, hosted: Bool) -> String? {
-    obstacle?.note(
+    guard obstacle != .updateRequired else { return nil }
+    return obstacle?.note(
       server: server,
       whileUpdating: yuyuText("The team’s keys are updating. This continues when that’s done."),
       hosted: hosted)

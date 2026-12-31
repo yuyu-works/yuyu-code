@@ -147,8 +147,15 @@ private fun ProjectScreen(
         )
         return
     }
-    val leave = rememberLeaveButton(app, activity, view, project)
+    // Dismiss any outstanding confirmation when the team becomes read-only.
+    val leave = if (view.updateRequired) null else rememberLeaveButton(app, activity, view, project)
     when {
+        project.name == null && project.stop == null && view.updateRequired -> TeamUpdateScreen(
+            app = app,
+            title = view.title,
+            close = TeamPageButton(YuyuTeamStrings.tf("Back to %@", view.title), onClick = onBack),
+            onBack = onBack,
+        )
         project.name == null && project.stop == null -> {
             val renewal = rememberKeyRenewal(app, view, project.id)
             val isBroken = project.access == TeamAccess.BROKEN
@@ -157,7 +164,7 @@ private fun ProjectScreen(
                 icon = YuyuIcon.Key,
                 heading = YuyuTeamStrings.t(project.keyTitle),
                 text = YuyuTeamStrings.t(view.keyText(project)),
-                buttons = listOf(
+                buttons = listOfNotNull(
                     if (isBroken) {
                         TeamPageButton(YuyuTeamStrings.t("Update team keys"), YuyuButtonStyle.Primary, renewal.isBusy, renewal.begin)
                     } else {
@@ -256,11 +263,12 @@ private fun ProjectPage(
     isReached: Boolean,
     onBack: () -> Unit,
     onNavigate: (AppRoute) -> Unit,
-    leave: TeamPageButton,
+    leave: TeamPageButton?,
 ) {
     val stop = project.stop
     // What was not read is shown as still to come while it can, and otherwise not at all.
-    val isComing = isReached && view.stop == null && !view.isRestoring && stop == null && project.access == TeamAccess.READY
+    val isComing = isReached && !view.updateRequired && view.stop == null && !view.isRestoring &&
+        stop == null && project.access == TeamAccess.READY
     val showsRepository = project.isRepositoryRead || project.repository != null || isComing
     val showsResources = project.areResourcesRead || project.resources.isNotEmpty() || isComing
     val note = YuyuTeamStrings.t("Change members, the repository or resources on a computer.")
@@ -272,6 +280,7 @@ private fun ProjectPage(
         onBack = onBack,
         onRefresh = app::readTeams,
     ) {
+        if (view.updateRequired) item(key = "update") { TeamUpdateBanner(app) }
         if (stop != null) {
             item(key = "stop") { StopCard(app, view, stop) }
         } else if (project.access == TeamAccess.BROKEN) {
@@ -357,7 +366,7 @@ private fun ProjectPage(
                 }
             }
         }
-        item(key = "leave_project") { LeaveButton(leave) }
+        if (leave != null) item(key = "leave_project") { LeaveButton(leave) }
     }
 }
 
@@ -369,13 +378,14 @@ private val TeamRepositoryView.title: String
 @Composable
 private fun MembersScreen(app: AppModel, activity: AppCompatActivity, view: TeamView, onBack: () -> Unit) {
     val now = rememberNow()
-    val leave = rememberLeaveButton(app, activity, view)
+    val leave = if (view.updateRequired) null else rememberLeaveButton(app, activity, view)
     SettingsLazyPage(
         title = YuyuTeamStrings.t("Members & approvals"),
         subtitle = view.title,
         onBack = onBack,
         onRefresh = app::readTeams,
     ) {
+        if (view.updateRequired) item(key = "update") { TeamUpdateBanner(app) }
         if (view.waiting.isNotEmpty()) {
             view.signingTrouble(app.state.value.activeInstance.isOfficial)?.let { item(key = "trouble") { PageNote(it) } }
             item(key = "waiting") {
@@ -407,7 +417,7 @@ private fun MembersScreen(app: AppModel, activity: AppCompatActivity, view: Team
                 }
             }
         }
-        item(key = "leave_team") { LeaveButton(leave) }
+        if (leave != null) item(key = "leave_team") { LeaveButton(leave) }
     }
 }
 
@@ -450,7 +460,9 @@ private fun ResourcesScreen(
         onBack = onBack,
         onRefresh = app::readTeams,
     ) {
+        if (view.updateRequired) item(key = "update") { TeamUpdateBanner(app) }
         if (view.access == TeamAccess.BROKEN) item(key = "key") { BrokenKey(app, view, project = null) }
+        if (view.updateRequired && view.resources.isEmpty() && !view.areResourcesRead) return@SettingsLazyPage
         item(key = "resources") {
             SettingsGroupSection {
                 if (view.resources.isEmpty()) {
@@ -588,7 +600,7 @@ private fun DevicesScreen(app: AppModel, activity: AppCompatActivity, view: Team
     }
     var asked by rememberSaveable { mutableStateOf<String?>(null) }
     // It is off the list before the user has heard that it is out.
-    remember(asked) { view.devices.firstOrNull { it.id == asked } }?.let { device ->
+    remember(asked) { view.devices.firstOrNull { it.id == asked } }?.takeUnless { view.updateRequired }?.let { device ->
         RevokeDialogs(app, activity, view, device, onDone = { asked = null }, onClose = { asked = null })
     }
     SettingsLazyPage(
@@ -597,6 +609,7 @@ private fun DevicesScreen(app: AppModel, activity: AppCompatActivity, view: Team
         onBack = onBack,
         onRefresh = app::readTeams,
     ) {
+        if (view.updateRequired) item(key = "update") { TeamUpdateBanner(app) }
         view.signingTrouble(app.state.value.activeInstance.isOfficial)?.let { item(key = "trouble") { PageNote(it) } }
         if (mine != null) {
             item(key = "this_phone") {

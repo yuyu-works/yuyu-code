@@ -1971,6 +1971,7 @@ class TeamDirectoryTest {
             well.copy(stop = TeamStop("chain_conflict", atMs = 0)),
             well.copy(ending = TeamEnding.REVOKED),
             well.copy(isRestoring = true),
+            well.copy(updateRequired = true),
         )
         assertTrue(held.none { it.canSign || it.devicesToApprove(nowMs = 9).isNotEmpty() })
     }

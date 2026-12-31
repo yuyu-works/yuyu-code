@@ -16,7 +16,9 @@ extension TeamSync {
     let effective: TeamEffectiveResult?
 
     var team: String { held.saved.detail.id }
-    var isStopped: Bool { look.failed.contains(nil) || look.failed.contains(project) }
+    var isStopped: Bool {
+      look.api.budget.window.requiresUpdate(team) || look.failed.contains(nil) || look.failed.contains(project)
+    }
     var mayDeliver: Bool {
       !isStopped && !held.isPaused(project) && !look.gaps.contains(project)
         && (project == nil || effective?.pauseWrites == false)
@@ -29,13 +31,13 @@ extension TeamSync {
     let isWanted = isFull && !look.isBrief
     let listed = await readLists(held, record, look, isFull: isWanted)
     let isFull = !look.isBrief && (isWanted || (listed != nil && listed != held.listed))
-    guard isFull, !isOver else { return isFull }
+    guard isFull, !isOver, !requiresUpdate(held.place.team) else { return isFull }
     // Who waits and who was let in shows at once, before all the rest is read.
     save(held)
     held.listed = listed
     if held.device != nil {
       await readContent(held, record, look, projects: listed)
-      guard !isOver, !look.failed.contains(nil) else { return isFull }
+      guard !isOver, !requiresUpdate(held.place.team), !look.failed.contains(nil) else { return isFull }
       (held.unopened, held.saved.detail.lacksOlderContent) = (look.unopened, !look.unopened.isEmpty)
       held.saved.refusedTexts = look.refusedTexts
     }
@@ -68,7 +70,7 @@ extension TeamSync {
     let tasks = came(await someTasks, look)
     let members = isFull ? came(await someMembers, look) : nil
     let devices = isFull ? came(await someDevices, look) : nil
-    guard !isOver else { return nil }
+    guard !isOver, !requiresUpdate(id) else { return nil }
 
     (look.members, look.devices) = (members, devices)
     let state = record.state
@@ -368,6 +370,7 @@ extension TeamSync {
       }
     } catch {
       look.missed(project, error)
+      if error == .updateRequired { return nil }
       // Retain the last readable project. The ordinary rotation still visits later
       // projects and its first unread project takes precedence on the next pass.
       if let project, case .refused(let reason) = error, reason.status == 429 {
@@ -465,7 +468,7 @@ extension TeamSync {
     }
     await keep(\.uses, .activations, id: bytes, area) { try $0.last.map { try TeamText.Use.all(in: $0.payload) } ?? [] }
     await keep(\.withdrawn, .withdrawals, id: bytes, area) { try TeamText.withdrawn(in: $0) }
-    guard !isOver else { return nil }
+    guard !isOver, !requiresUpdate(held.place.team) else { return nil }
     describe(area, team)
     return area.isStopped ? nil : area
   }

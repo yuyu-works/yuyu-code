@@ -221,6 +221,7 @@ internal class AppTeams(
     }
 
     val invitation = OpenInvitation()
+    var updatePrompt by mutableStateOf(false)
 
     fun open(serverKey: String, team: String) {
         if (inUse() != null && _open.value[serverKey] != team) remember(_open.value + (serverKey to team))
@@ -234,7 +235,15 @@ internal class AppTeams(
     /** Follows the teams of [teams], a server that was taken into use, for what is kept here about them. */
     suspend fun follow(teams: ServerTeams) = teams.directory.collectLatest { directory ->
         turnTo(directory)
+        var prompted = false
         directory?.state?.collect { state ->
+            // One prompt per directory, including when no team is open. The notice stays on its home.
+            if (!prompted && (state.updateRequired || state.teams.any { it.updateRequired })) {
+                prompted = true
+                // The invitation page has its own update action after a claim.
+                val invite = invitation.preview?.team
+                updatePrompt = invite == null || state.teams.none { it.id == invite && it.updateRequired }
+            }
             noteEntered(directory.account, state.teams)
             for (device in state.teams.flatMap { it.waiting }) letIn(device.request).device = device
         }
@@ -246,6 +255,7 @@ internal class AppTeams(
     private fun turnTo(directory: TeamDirectory?) {
         if (current === directory) return
         current = directory
+        updatePrompt = false
         _errand.value = null
         work.endAll()
         lettingIn.clear()
@@ -258,6 +268,7 @@ internal class AppTeams(
     private suspend fun read(timed: Boolean) {
         val directory = directory ?: return
         directory.refresh(timed)
+        if (directory.state.value.updateRequired) return
         if (changingKeys?.isActive != true) changingKeys = scope.launch { reads.whileActive { directory.changeKeys() } }
     }
 

@@ -12,14 +12,17 @@ class HostedTeamGate {
     private var account: String? = null
     private var last: Long? = null
     private val first = AtomicReference<AccountHttpResponse?>()
+    var updateRequired = false
+        private set
 
     fun begin(id: String?, now: Long, enabled: Boolean = YuyuBrand.HOSTED_TEAMS): Boolean {
         if (account != id) {
             account = id
             last = null
             first.set(null)
+            updateRequired = false
         }
-        if (!enabled || id == null || last?.let { now - it < 1_800_000L } == true) return false
+        if (!enabled || id == null || updateRequired || last?.let { now - it < 1_800_000L } == true) return false
         last = now
         return true
     }
@@ -37,6 +40,11 @@ class HostedTeamGate {
             if (reply?.statusCode != 200) return null
             first.set(reply)
             true
+        } catch (_: TeamCallException.UpdateRequired) {
+            // Only a previously granted account may open its cache. Forward the result without polling again.
+            updateRequired = true
+            first.set(reply)
+            null
         } catch (_: TeamCallException) {
             if (reply?.statusCode == 404) false else null
         }

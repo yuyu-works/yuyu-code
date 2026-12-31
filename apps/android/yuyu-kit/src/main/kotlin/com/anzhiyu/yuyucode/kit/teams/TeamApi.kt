@@ -39,6 +39,9 @@ sealed class TeamCallException(message: String, cause: Throwable? = null) : Exce
     /** Nobody is signed in, or the server no longer takes the sign-in. */
     class SignInNeeded : TeamCallException("The team service wants a new sign-in")
 
+    /** The service answered, but the request needs a newer app. */
+    class UpdateRequired : TeamCallException("The team service requires an update")
+
     /** The team service itself said no, for the reason [code] names. */
     class Refused(
         val status: Int,
@@ -281,6 +284,17 @@ internal class TeamRequestWindow(val nowMs: () -> Long = System::currentTimeMill
     private val recent = ArrayDeque<Long>()
     private val retryAt = mutableMapOf<String, Long>()
 
+    // Shared by polls and writes for this account, never kept across app updates.
+    // The empty scope is the team list. Invitations without a team ID use their existing digest.
+    private val updates = mutableSetOf<String>()
+
+    fun updateRequired(scope: String) = synchronized(recent) { "" in updates || scope in updates }
+
+    fun requireUpdate(scope: String): Nothing {
+        synchronized(recent) { updates.add(scope) }
+        throw TeamCallException.UpdateRequired()
+    }
+
     fun record() = synchronized(recent) {
         if (recent.size == REQUESTS_PER_MINUTE) recent.removeFirst()
         recent.addLast(nowMs())
@@ -339,6 +353,8 @@ internal class TeamApi(
 
     val currentLogin get() = signIn.session
     val requestsLeft: Int? get() = left?.get()
+
+    fun updateRequired(team: String = "") = window.updateRequired(team)
 
     fun beforeDelivery(login: YuyuAccount.Session, requests: Int = 1) {
         window.beforeWrite(requests)
@@ -464,6 +480,7 @@ internal class TeamApi(
         read: (JsonObject) -> T,
     ): T {
         checkLogin(login)
+        if (updateRequired(team)) throw TeamCallException.UpdateRequired()
         window.beforeWrite()
         val operation = "${TeamPlace(team).path}/leave"
         try {
@@ -475,7 +492,7 @@ internal class TeamApi(
         currentCoroutineContext().ensureActive()
         checkLogin(login)
         val response = send("${TeamPlace(team).path}/leave/$action", "POST", body(), emptyMap(), access)
-        val answer = response.answer()
+        val answer = response.answer(team)
         // Do not include arbitrary response text (including an echoed scope token) in exceptions or logs.
         val code = answer?.textOrNull("error")
         if (response.statusCode == 409 && code == LEAVE_SCOPE_UNAVAILABLE) {
@@ -897,6 +914,9 @@ internal class TeamApi(
         scope: String = "",
         read: (JsonObject) -> T,
     ): T {
+        // Project and rotation scopes only limit retries. An upgrade covers their entire team.
+        val team = if (path.startsWith("/teams/")) path.removePrefix("/teams/").substringBefore('/') else scope
+        if (updateRequired(team)) throw TeamCallException.UpdateRequired()
         val operation = operationOf(path, method, scope)
         window.checkLimit(operation)
         val token = signIn.token() ?: throw noToken()
@@ -912,10 +932,10 @@ internal class TeamApi(
         if (response.statusCode == 429) {
             val header = response.retryAfterHeader
             // Older services may supply the delay only in the response body.
-            val fallback = if (header == null) retryAfterMs(response, response.answer()) else null
+            val fallback = if (header == null) retryAfterMs(response, response.answer(team)) else null
             throw TeamCallException.Refused(429, "rate_limited", window.retryAfter(operation, header, fallback))
         }
-        val answer = response.answer()
+        val answer = response.answer(team)
         if (response.statusCode in 200..299) return readAnswer(response, answer, read)
         val code = answer?.textOrNull("error")?.takeIf { ERROR_CODE.matches(it) }
         throw when {
@@ -926,8 +946,11 @@ internal class TeamApi(
         }
     }
 
-    private fun AccountHttpResponse.answer(): JsonObject? = try {
-        Json.parseToJsonElement(body.toString(Charsets.UTF_8)) as? JsonObject
+    private fun AccountHttpResponse.answer(scope: String): JsonObject? = try {
+        val parsed = Json.parseToJsonElement(body.toString(Charsets.UTF_8)) as? JsonObject
+        // A gateway's 426 alone is not a team service decision.
+        if (statusCode == 426 && parsed?.textOrNull("error") == "client_upgrade_required") window.requireUpdate(scope)
+        parsed
     } catch (_: IllegalArgumentException) {
         null
     }

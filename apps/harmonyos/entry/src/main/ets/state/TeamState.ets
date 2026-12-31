@@ -5,7 +5,7 @@ import { systemDateTime } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   AccountRequest, AccountResponse, HOSTED_TEAMS, TeamApi, readTeamInvitation, readTeamScanCode, OFFICIAL_INSTANCE_ID, SavedInstanceRecord, ServerSigner,
-  storageScopeKeyForInstance, TEAM_INSTANCES, TeamDesk, TeamDeskState, TeamInvitation, TeamSeat, TeamServer,
+  storageScopeKeyForInstance, TEAM_INSTANCES, TeamDesk, TeamDeskState, TeamInvitation, TeamSeat, TeamServer, teamUpdateRequired,
 } from '@yuyu/kit';
 import { accountScopeKey, accountSession, observeAccountState } from './AccountState';
 import { loadStoredBooleanPref, writeAppearancePref, deleteAppearancePref } from './AppearancePrefs';
@@ -72,6 +72,7 @@ interface HostedLogin {
   allowed: boolean;
   checking: boolean;
   first: AccountResponse | null;
+  updateRequired?: boolean;
 }
 
 let login: HostedLogin | null = null;
@@ -121,6 +122,15 @@ function withdraw(owner: HostedLogin): void {
   if (owner.allowed) detach();
 }
 
+function requireUpdate(owner: HostedLogin, hasAccess: boolean): void {
+  owner.updateRequired = true;
+  if (!hasAccess) {
+    // A version requirement is not permission to open the team store.
+    const state: TeamDeskState = { servers: [], openTeam: '', answer: 'failed', updateRequired: true };
+    AppStorage.setOrCreate<TeamDeskState>(TEAM_STATE_KEY, state);
+  }
+}
+
 async function sendHosted(owner: HostedLogin, request: AccountRequest): Promise<AccountResponse> {
   if (!current(owner)) throw new Error('Account changed');
   const listing = request.method === 'GET' && request.path === '/api/v1/teams';
@@ -131,12 +141,16 @@ async function sendHosted(owner: HostedLogin, request: AccountRequest): Promise<
   }
   const result = await accountSession.request(request);
   if (listing && result.status === 404) withdraw(owner);
+  if (request.path === '/api/v1/teams' && current(owner) && teamUpdateRequired(result)) {
+    requireUpdate(owner, owner.allowed);
+  }
   return result;
 }
 
 function publishHosted(owner: HostedLogin, state: TeamDeskState): void {
   if (!current(owner) || !owner.allowed) return;
   state.hosted = true;
+  if (owner.updateRequired) state.updateRequired = true;
   AppStorage.setOrCreate<TeamDeskState>(TEAM_STATE_KEY, state);
 }
 
@@ -178,7 +192,7 @@ export function finishTeamInvite(joined: boolean): void {
 
 async function checkHosted(owner: HostedLogin): Promise<void> {
   const now = systemDateTime.getUptime(systemDateTime.TimeType.STARTUP);
-  if (!front || !current(owner) || owner.checking || now - owner.last < 1800000) return;
+  if (!front || !current(owner) || owner.checking || owner.updateRequired || now - owner.last < 1800000) return;
   owner.last = now;
   owner.checking = true;
   const key = 'hostedTeams.' + owner.id;
@@ -204,10 +218,13 @@ async function checkHosted(owner: HostedLogin): Promise<void> {
     return;
   }
   const saved = loadStoredBooleanPref(key, false);
+  if (result !== null && teamUpdateRequired(result)) {
+    requireUpdate(owner, saved || owner.allowed);
+  }
   if (!allowed && !saved) return;
   if (allowed && !saved) writeAppearancePref(key, true);
   owner.allowed = true;
-  owner.first = allowed ? result : null;
+  owner.first = allowed || owner.updateRequired ? result : null;
   await attach(owner);
 }
 
@@ -216,6 +233,7 @@ function accountChanged(): void {
   if (login !== null && current(login)) return;
   // The link may arrive before the first account observation or while sign-in is in progress.
   if (login !== null) arrivingInvite = null;
+  if (login?.updateRequired && !login.allowed) AppStorage.setOrCreate<TeamDeskState | null>(TEAM_STATE_KEY, null);
   detach();
   scannedDevice = '';
   inviting = false;
@@ -237,6 +255,10 @@ export function setTeamsInFront(value: boolean): void {
   if (owner === null) return;
   if (!value) {
     void desk?.setInFront(false);
+  } else if (owner.updateRequired) {
+    // The first list may have arrived while the app went into the background.
+    if (owner.first !== null) void desk?.setInFront(true);
+    return;
   } else if (!owner.allowed) {
     void checkHosted(owner);
   } else if (desk?.hasHostedTeams()) {

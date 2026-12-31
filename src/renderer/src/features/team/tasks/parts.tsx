@@ -90,9 +90,11 @@ export function ScopeNotices({
   read?: Pick<TeamTaskList, 'access' | 'connection' | 'syncedAt'> | null
 }) {
   const t = useTaskText()
+  const inboxPaused = useTaskStore((s) => s.pausedInboxes.includes(team.summary.instanceId))
   const locks = [team.summary.lockState, project?.lockState]
   const summary = {
     ...team.summary,
+    ...(inboxPaused ? { updateRequired: true as const } : {}),
     ...(read ? { connection: read.connection, syncedAt: read.syncedAt } : {}),
     lockState:
       locks.find((lock) => lock && lock.level !== 'none') ??

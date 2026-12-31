@@ -103,20 +103,22 @@ export async function approvedDesktop() {
       },
     }
   }
-  const teams = new TeamManager({
-    userDataPath: dir,
-    cipher: {
-      available: async () => true,
-      plainText: () => false,
-      encrypt: async (value) => Buffer.from(value),
-      decrypt: async (value) => ({ result: value.toString(), shouldReEncrypt: false }),
-    },
-    resolveTransport,
-    readReceiptKeys: async () => ({ receiptPk }),
-    listAccounts: () => accounts,
-    changed: (next) => changes.push(next),
-    log: { info: () => {}, warn: () => {}, error: () => {} },
-  })
+  const start = () =>
+    new TeamManager({
+      userDataPath: dir,
+      cipher: {
+        available: async () => true,
+        plainText: () => false,
+        encrypt: async (value) => Buffer.from(value),
+        decrypt: async (value) => ({ result: value.toString(), shouldReEncrypt: false }),
+      },
+      resolveTransport,
+      readReceiptKeys: async () => ({ receiptPk }),
+      listAccounts: () => accounts,
+      changed: (next) => changes.push(next),
+      log: { info: () => {}, warn: () => {}, error: () => {} },
+    })
+  const teams = start()
   onTestFinished(() => {
     teams.stop()
     rmSync(dir, { recursive: true, force: true })
@@ -146,6 +148,7 @@ export async function approvedDesktop() {
   }
   return {
     teams,
+    start,
     owner,
     teamId: await createTeam('Mobile'),
     createTeam,

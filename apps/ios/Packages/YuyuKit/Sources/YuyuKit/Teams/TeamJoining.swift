@@ -163,6 +163,7 @@ public struct TeamFacts: Codable, Hashable, Sendable {
 /// Why something that the user asked for did not happen.
 public enum TeamObstacle: Error, Hashable, Sendable {
   case unreached, signInNeeded
+  case updateRequired
   /// This phone cannot keep keys right now.
   case cannotKeep
   /// As many devices of the account wait as may at a time.
