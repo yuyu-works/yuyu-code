@@ -212,12 +212,26 @@ class RemoteDesktopVideoDecoderTest {
         }
 
         override fun dequeueOutput(timeoutUs: Long): VideoOutputPollResult =
-            pendingOutputs.pollFirst() ?: VideoOutputPollResult.TryAgainLater
+            pendingOutputs.pollFirst()?.also {
+                if (it is VideoOutputPollResult.Buffer) outputTime = it.frame.presentationTimeUs
+            } ?: VideoOutputPollResult.TryAgainLater
+
+        var deferRendering = false
+        var rendered: () -> Unit = {}
+        private var onRendered: (Long) -> Unit = {}
+        private var outputTime = 0L
+
+        override fun setOnFrameRenderedListener(listener: (Long) -> Unit) {
+            onRendered = listener
+        }
 
         override fun releaseOutputBuffer(index: Int, render: Boolean) {
             if (render) {
                 onReleaseOutputHook?.invoke()
                 renderedOutputCount.incrementAndGet()
+                val pts = outputTime
+                rendered = { onRendered(pts) }
+                if (!deferRendering) rendered()
             }
         }
 
@@ -283,6 +297,32 @@ class RemoteDesktopVideoDecoderTest {
                 currentMaxInputSize = 4_000_000,
             ),
         )
+    }
+
+    @Test
+    fun `a picture reset waits for the new codec to render and accepts a key with the existing config`() {
+        val codecs = mutableListOf<FakeCodecInstance>()
+        var pictures = 0
+        val decoder = RemoteDesktopVideoDecoder(
+            onVideoSizeChanged = { _, _, _ -> },
+            onPicture = { pictures++ },
+            onHardwareDecoderUnavailable = {},
+            executor = InlineDecoderExecutor(),
+            codecFactory = VideoCodecFactory { _, config ->
+                FakeCodecInstance(config).also { it.deferRendering = true; codecs.add(it) }
+            },
+        )
+        decoder.attachDecoderSurface(FakeSurface(), 1280, 720)
+        decoder.submitFrame(makeFrame(RemoteDesktopFrameKind.CONFIG, 1, buildValidAvcC())) { _, _, _ -> }
+        val key = buildAvccAccessUnit(totalBytes = 128, nalHeader = 0x65)
+        decoder.submitFrame(makeFrame(RemoteDesktopFrameKind.KEY, 2, key)) { _, _, _ -> }
+        decoder.reset(preserveConfig = true)
+        decoder.submitFrame(makeFrame(RemoteDesktopFrameKind.KEY, 3, key)) { _, _, _ -> }
+        codecs[0].rendered()
+        assertEquals(0, pictures)
+        codecs[1].rendered()
+        assertEquals(1, pictures)
+        decoder.release()
     }
 
     @Test
@@ -671,16 +711,18 @@ class RemoteDesktopVideoDecoderTest {
         decoder.attachDecoderSurface(FakeSurface(), 1280, 720)
         decoder.submitFrame(makeFrame(RemoteDesktopFrameKind.CONFIG, seq = 1, data = buildValidAvcC())) { _, _, _ -> }
 
-        // Input queue stays full (-1 on both initial and retry attempts), while one stale output buffer drains.
+        // Keep an actual older picture pending, then fill the input queue for the next key.
+        fakeCodec.emitOutputOnQueue = false
+        decoder.submitFrame(makeFrame(RemoteDesktopFrameKind.KEY, 1, buildAvccAccessUnit(64))) { _, _, _ -> }
+        fakeCodec.outputFor(0)
         fakeCodec.forceDequeueInputIndex = -1
-        fakeCodec.pendingOutputs.addLast(VideoOutputPollResult.Buffer(VideoOutputFrame(index = 0, size = 32, presentationTimeUs = 1L)))
         var rendered = false
         decoder.submitFrame(
             makeFrame(RemoteDesktopFrameKind.KEY, seq = 2, data = buildAvccAccessUnit(64, nalHeader = 0x65)),
         ) { _, _, r -> rendered = r }
 
         assertTrue(rendered)
-        assertTrue(fakeCodec.queuedInputs.isEmpty())
+        assertEquals(1, fakeCodec.queuedInputs.size)
         assertEquals(1, keyframeRequests.get())
 
         // Even though the old output rendered, the new KEY was never queued -> DELTA must be blocked.
@@ -688,7 +730,7 @@ class RemoteDesktopVideoDecoderTest {
         decoder.submitFrame(
             makeFrame(RemoteDesktopFrameKind.DELTA, seq = 3, data = buildAvccAccessUnit(64, nalHeader = 0x41)),
         ) { _, _, _ -> }
-        assertTrue(fakeCodec.queuedInputs.isEmpty())
+        assertEquals(1, fakeCodec.queuedInputs.size)
         assertEquals(2, keyframeRequests.get())
     }
 

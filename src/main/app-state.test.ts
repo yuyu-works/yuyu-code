@@ -18,6 +18,23 @@ afterEach(async () => {
 })
 
 describe('AppStateStore local rollout and beta fields', () => {
+  it('keeps listening local to each computer across restarts and ignores malformed choices', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'desktop-sound-'))
+    tempDirs.push(dir)
+    const store = await AppStateStore.load(dir)
+    await store.flush()
+    store.update({ desktopSound: { studio: false, office: true } })
+    await store.flush()
+    const path = join(dir, 'app-state.json')
+    const raw = JSON.parse(await readFile(path, 'utf8'))
+    expect(raw.desktopSound).toEqual({ studio: false, office: true })
+    raw.desktopSound.other = 'yes'
+    await writeFile(path, JSON.stringify(raw))
+    const again = await AppStateStore.load(dir)
+    expect(again.get().desktopSound).toEqual({ studio: false, office: true })
+    await again.flush()
+  })
+
   it('auto-initializes rolloutSeed once on fresh load and preserves it across reloads', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'kettu-app-state-'))
     tempDirs.push(dir)
@@ -221,6 +238,7 @@ describe('AppStateStore local rollout and beta fields', () => {
           dismissedUpdate: null,
           skippedUpdate: '0.1.108',
           rolloutSeed: null,
+          desktopSound: { studio: true, office: true },
         }),
         'utf8',
       )
@@ -230,11 +248,12 @@ describe('AppStateStore local rollout and beta fields', () => {
       const store = await AppStateStore.load(dir)
       const heldSeed = store.get().rolloutSeed
       expect(heldSeed).toMatch(/^[0-9a-f]{32}$/)
-      store.update({ dismissedUpdate: '0.1.110' })
+      store.update({ dismissedUpdate: '0.1.110', desktopSound: { studio: false } })
       await store.flush()
 
       await chmod(statePath, 0o644)
       expect(await retryUnread()).toEqual([])
+      expect(store.get().desktopSound).toEqual({ studio: false, office: true })
       expect(store.get()).toMatchObject({
         lastRunVersion: '0.1.109',
         skippedUpdate: '0.1.108',

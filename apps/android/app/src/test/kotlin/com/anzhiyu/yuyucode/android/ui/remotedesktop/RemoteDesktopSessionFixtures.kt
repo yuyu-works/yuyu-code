@@ -358,7 +358,7 @@ internal fun TestScope.legacyPacket(
         put("type", "remoteDesktop.frame")
         put("viewerId", viewer)
         put("kind", kind.rawValue)
-        put("seq", seq)
+        put("seq", seq.toUInt().toLong())
         if (capturedUs != null) put("timestampUs", capturedUs)
         put("displayIndex", index)
         if (included != null) put("cursorIncluded", included)

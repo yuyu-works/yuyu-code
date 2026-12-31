@@ -410,15 +410,15 @@ export class Outbox {
     return skipped
   }
 
-  private cancelTabSelection(sessionId: string): void {
-    const key = `browser.selectTab:${sessionId}`
-    // A resumed link keeps the desktop's main port, so its last tab report is still valid there.
-    // Only unnumbered entries can be removed before the peer sends its last receipt.
+  private cancelEvents(matches: (entry: Entry) => boolean): void {
+    // Retain the sequence and byte counts of numbered entries until the peer's last receipt.
     for (const entry of this.unacked) {
-      if (entry.key === key) entry.cancelled = true
+      if (!matches(entry)) continue
+      entry.cancelled = true
+      entry.message = { kind: 'json', value: null }
     }
     this.queued = this.queued.filter((entry) => {
-      if (entry.key !== key) return true
+      if (!matches(entry)) return true
       this.queuedBytes -= entry.size
       this.queuedOther--
       return false
@@ -435,12 +435,33 @@ export class Outbox {
     if (message.kind === 'bytes') {
       size = message.data.length
     } else {
-      const { type, event } = (message.value ?? {}) as {
+      const { type, event, viewerId } = (message.value ?? {}) as {
         type?: unknown
+        viewerId?: unknown
         event?: { type?: unknown; sessionId?: unknown }
       }
       if (type === 'event' && event?.type === 'browser.cancelTabSelection') {
-        if (typeof event.sessionId === 'string') this.cancelTabSelection(event.sessionId)
+        if (typeof event.sessionId === 'string') {
+          const key = `browser.selectTab:${event.sessionId}`
+          this.cancelEvents((entry) => entry.key === key)
+        }
+        return Promise.resolve()
+      }
+      if (type === 'remoteDesktop.discardPictures') {
+        if (typeof viewerId === 'string') {
+          this.cancelEvents(({ message: queued }) => {
+            if (queued.kind !== 'json') return false
+            const rpc = queued.value as {
+              type?: unknown
+              event?: { type?: unknown; viewerId?: unknown }
+            } | null
+            return (
+              rpc?.type === 'event' &&
+              rpc.event?.type === 'remoteDesktop.frame' &&
+              rpc.event.viewerId === viewerId
+            )
+          })
+        }
         return Promise.resolve()
       }
       if (this.options.acks) batch = batchOf(message.value)

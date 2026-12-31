@@ -3,6 +3,7 @@ package com.anzhiyu.yuyucode.android.ui.remotedesktop
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopClipboardPart
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopControllerInfo
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopFrameKind
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopHostToViewerControl
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
@@ -43,6 +44,8 @@ class RemoteDesktopClipboardControllerTest {
             bringToLive(session, RemoteDesktopRouteKind.DIRECT, ready = ready)
             renderVideo(session)
             notify(h, "screen_locked")
+            assertFalse(h.controller.pasteFromPhone())
+            sendVideoPacket(session, RemoteDesktopFrameKind.KEY, 3u)
             assertTrue(h.controller.pasteFromPhone())
             assertTrue(session.sentMessages.none { it is RemoteDesktopViewerToHostControl.Clipboard })
             val input = session.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.Input>().single()

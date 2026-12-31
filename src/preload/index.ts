@@ -1053,6 +1053,7 @@ const api: YuyuApi = {
     saveCapture: (device, kind, data) => invoke('devices:save-capture', device, kind, data),
   } as YuyuApi['devices'],
   remoteDesktop: {
+    soundPreference: (hostId, value) => invoke('screen-window:sound', hostId, value),
     request: (method, params) => remoteDesktop.request(method, params),
     onEvent: (listener) => remoteDesktop.onEvent(listener),
     onConnection: (listener) => remoteDesktop.onConnection(listener),
@@ -1061,6 +1062,7 @@ const api: YuyuApi = {
     systemKeys,
   } as YuyuApi['remoteDesktop'],
   screenWindows: {
+    soundReleased: (hostId, requestId) => send('screen-window:sound-released', hostId, requestId),
     list: () => invoke('screen-windows:list'),
     onChanged: subscribe('screen-windows:changed'),
     onOpenFailed: subscribe('screen-window:open-failed'),
@@ -1068,6 +1070,8 @@ const api: YuyuApi = {
     open: (handover) => send('screen-window:open', handover),
     focus: (hostId) => send('screen-window:focus', hostId),
     askBack: (hostId) => send('screen-window:ask-back', hostId),
+    handBack: (hostId, requestId, id, cancel) =>
+      invoke('screen-window:hand-back', hostId, requestId, id, cancel),
     close: (hostId, requestId) => send('screen-window:close', hostId, requestId),
   },
   caret: { usualBlink: () => invoke('caret:usual-blink') },

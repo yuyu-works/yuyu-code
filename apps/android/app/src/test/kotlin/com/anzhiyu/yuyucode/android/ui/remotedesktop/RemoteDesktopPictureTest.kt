@@ -1216,7 +1216,8 @@ class RemoteDesktopPictureTest {
                 }
                 advanceTimeBy(16_000)
                 runCurrent()
-                assertEquals(0, requests(), recovery)
+                val prior = if (code == "screen_locked") 3 else 0
+                assertEquals(prior, requests(), recovery)
                 assertFalse(session.isClosed)
                 if (code == "no_active_display") {
                     val index = if (recovery == "same") 0 else 1
@@ -1229,13 +1230,13 @@ class RemoteDesktopPictureTest {
                     notify(h, recovery)
                 }
                 assertFalse(controller.uiState.value.canWake(false))
-                assertEquals(1, requests(), recovery)
+                assertEquals(prior + 1, requests(), recovery)
                 advanceTimeBy(1_500)
                 runCurrent()
-                assertEquals(2, requests(), recovery)
+                assertEquals(prior + 2, requests(), recovery)
                 advanceTimeBy(13_500)
                 runCurrent()
-                assertEquals(3, requests(), recovery)
+                assertEquals(prior + 3, requests(), recovery)
                 assertEquals(
                     RemoteDesktopSessionUiState.Phase.Failed(RemoteDesktopFailure.FirstFrameTimeout),
                     controller.uiState.value.phase,
@@ -1276,7 +1277,7 @@ class RemoteDesktopPictureTest {
             notify(h, "display_asleep")
             notify(h, "screen_locked")
             notify(h, "display_ready")
-            assertFalse(controller.isFirstFrameWatchdogActive)
+            assertTrue(controller.isFirstFrameWatchdogActive)
             notify(h, "screen_unlocked")
             assertTrue(controller.isFirstFrameWatchdogActive)
             controller.closeAndRelease()
@@ -1706,7 +1707,7 @@ class RemoteDesktopPictureTest {
     }
 
     @Test
-    fun `locked initial connect waits quietly without video and requests a keyframe once the surface attaches`() = runTest {
+    fun `locked initial connect requests a picture without timing out and requests a keyframe once the surface attaches`() = runTest {
         for (binary in listOf(true, false)) {
             val label = if (binary) "binary" else "legacy"
             val channel = FakeHostChannel().handle("remoteDesktop.open") { _, _ -> legacyOpen("rpc") }
@@ -1740,33 +1741,34 @@ class RemoteDesktopPictureTest {
                     })
                     runCurrent()
                 }
-                assertFalse(controller.isFirstFrameWatchdogActive, label)
+                assertTrue(controller.isFirstFrameWatchdogActive, label)
 
-                // Without any video, stay quiet and keep the session open.
+                // Request immediately and at 1.5 and 4 seconds. A locked session stays open.
                 advanceTimeBy(16_000L)
                 runCurrent()
-                assertEquals(0, keyframeRequests(), label)
+                assertEquals(3, keyframeRequests(), label)
                 assertEquals(RemoteDesktopSessionUiState.Phase.Live, controller.uiState.value.phase, label)
 
                 // CONFIG and KEY arrive before the Surface is mounted: no wasted request yet.
                 sendPacket(RemoteDesktopFrameKind.CONFIG, 1)
                 sendPacket(RemoteDesktopFrameKind.KEY, 2)
-                assertEquals(0, keyframeRequests(), label)
+                assertEquals(3, keyframeRequests(), label)
                 assertFalse(controller.uiState.value.hasCurrentPicture, label)
 
                 // Mounting the Surface starts the codec and asks once for a keyframe without starting periodic retries.
                 controller.decoder.attachDecoderSurface(RemoteDesktopVideoDecoderTest.FakeSurface(), 1920, 1080)
                 runCurrent()
-                assertEquals(1, keyframeRequests(), label)
+                assertEquals(4, keyframeRequests(), label)
                 advanceTimeBy(16_000L)
                 runCurrent()
-                assertEquals(1, keyframeRequests(), label)
+                assertEquals(4, keyframeRequests(), label)
                 assertEquals(RemoteDesktopSessionUiState.Phase.Live, controller.uiState.value.phase, label)
 
                 // Host delivers a keyframe; cached CONFIG allows immediate rendering of the lock screen.
                 sendPacket(RemoteDesktopFrameKind.KEY, 3)
                 assertTrue(controller.uiState.value.hasCurrentPicture, label)
-                assertEquals("screen_locked", controller.uiState.value.noticeCode, label)
+                assertNull(controller.uiState.value.noticeCode, label)
+                assertTrue(controller.uiState.value.hostWait.locked, label)
             } finally {
                 h.tearDown()
             }

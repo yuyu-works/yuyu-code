@@ -181,7 +181,7 @@ class RemoteDesktopClient(
     ) {
         val params = buildJsonObject {
             put("viewerId", viewerId)
-            put("seq", seq)
+            put("seq", seq.toUInt().toLong())
             if (recvAtUs != null && recvAtUs >= 0L) {
                 put("recvAtUs", recvAtUs)
             }

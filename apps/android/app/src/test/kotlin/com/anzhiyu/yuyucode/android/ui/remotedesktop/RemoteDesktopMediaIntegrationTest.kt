@@ -459,6 +459,8 @@ class RemoteDesktopMediaIntegrationTest {
         assertFalse(state.canControl)
         checkKeys(releasedBySwitch = true)
         assertTrue(received.none { it.str("type") == "session.selectDisplay" })
+        lockAfter(sequence)
+        assertTrue(controller.isFirstFrameWatchdogActive)
         controller.selectDisplay(requireNotNull(state.singleOtherDisplay).index)
         assertEquals(1, take("session.selectDisplay").int("displayIndex"))
         acceptReplacement()
@@ -531,6 +533,86 @@ class RemoteDesktopMediaIntegrationTest {
         assertEquals(3L, rendered.get())
         assertEquals(1, opened)
         assertEquals(0, peerCloses)
+    }
+
+    private suspend fun lockAfter(seq: Int) {
+        control.write(RemoteDesktopBinaryCodec.encodeControlMessage(jsonObj(
+            "type" to "notice", "code" to "screen_locked", "afterSeq" to seq,
+        )))
+        pump { state.noticeCode == "screen_locked" && !state.hasRenderedVideo }
+        assertFalse(state.canControl)
+        assertTrue(state.hostWait.locked)
+    }
+
+    private fun lockAcrossMedia(oldArrived: Boolean) = live(startSeq = 800) {
+        holdKey()
+        val shown = rendered.get()
+        val old = mutableListOf<ByteArray>()
+        media(key = true) { old.add(it) }
+        if (oldArrived) {
+            decoder.blocked = true
+            old.forEach(events::packet)
+            pump { controller.decoder.pendingDecodeCount == 2 }
+        }
+        lockAfter(sequence)
+        checkKeys(releasedBySwitch = true)
+        assertTrue(received.any { it.str("type") == "video.requestKeyframe" })
+        assertEquals(0, controller.decoder.pendingDecodeCount)
+        decoder.blocked = false
+        time.addAndGet(501)
+        if (!oldArrived) old.forEach(events::packet)
+        media(key = true)
+        pump { codec.queuedInputs.lastOrNull()?.presentationTimeUs == sequence.toLong() }
+        assertEquals(shown + 1, rendered.get())
+        assertTrue(state.mediaActive)
+        assertTrue(state.canControl)
+        session.send(RemoteDesktopViewerToHostControl.SessionPing(99998, 0))
+        while (read(control).int("id") != 99998) Unit
+        val report = received.last { it.str("type") == "video.ack" }
+        assertEquals(sequence, report.int("seq"))
+        assertNotNull(report["decodeMs"])
+        assertNull(report["bytes"])
+        assertNull(state.noticeCode)
+        assertEquals(0, peerCloses)
+    }
+
+    @Test fun lockDropsMediaAlreadyWaitingInTheDecoder() = lockAcrossMedia(oldArrived = true)
+    @Test fun lockPrecedesOldMediaWithALaterTransportNumber() = lockAcrossMedia(oldArrived = false)
+
+    @Test fun aRepeatedLockAfterSleepChecksCaptureTimeAndSequenceOnMedia() = live {
+        val shown = rendered.get()
+        val lastCapture = sequence.toLong()
+        ui.advanceTimeBy(500)
+        lockAfter(sequence)
+        control.write(RemoteDesktopBinaryCodec.encodeControlMessage(jsonObj(
+            "type" to "notice", "code" to "display_asleep",
+        )))
+        pump { state.canWake(false) }
+        lockAfter(sequence)
+        assertFalse(state.canWake(false))
+        media(key = true, capturedUs = lastCapture)
+        media(key = true)
+        pump { codec.queuedInputs.lastOrNull()?.presentationTimeUs == ui.testScheduler.currentTime * 1_000 + sequence }
+        assertEquals(shown + 1, rendered.get())
+        assertTrue(state.canControl)
+        assertTrue(state.mediaActive)
+    }
+
+    @Test fun aLockStillRejectsOldReliableVideoAfterMediaFallsBack() = live {
+        val delayed = wire(RemoteDesktopFrameKind.CONFIG) + wire(RemoteDesktopFrameKind.KEY)
+        val stale = sequence
+        val shown = rendered.get()
+        lockAfter(stale)
+        events.failed()
+        closed.await()
+        pump { !state.mediaActive }
+        video.write(delayed)
+        reliable()
+        pump { codec.queuedInputs.lastOrNull()?.presentationTimeUs == sequence.toLong() }
+        assertEquals(shown + 1, rendered.get())
+        assertTrue(state.canControl)
+        assertFalse(control.isClosed)
+        assertEquals(1, opened)
     }
 
     @Test fun reliableDeltasAfterSleepReachTheDecoderAndRequestOneKeyframe() = live(ms = 24) {

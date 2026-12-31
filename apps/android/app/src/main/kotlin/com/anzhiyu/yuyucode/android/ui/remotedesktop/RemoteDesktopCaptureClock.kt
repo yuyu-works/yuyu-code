@@ -11,6 +11,8 @@ import kotlinx.coroutines.launch
 
 /** Translate a display interruption into the host's capture clock, shared by video and legacy RPC. */
 internal class RemoteDesktopCaptureClock(private val elapsedNanos: () -> Long) {
+    // All three transports carry the capture sequence. Its boundary outlives video stream changes.
+    private var retiredThrough = -1L
     private var lastUs = 0L
     private var offsetUs: Long? = null
     private var afterUs: Long? = null
@@ -19,12 +21,19 @@ internal class RemoteDesktopCaptureClock(private val elapsedNanos: () -> Long) {
         private set
 
     fun reset() {
+        retiredThrough = -1L
         lastUs = 0L
         offsetUs = null
         afterUs = null
         undatedAfterUs = 0L
         retryAtMs = 0L
     }
+
+    fun locked(afterSeq: Long?) {
+        if (afterSeq != null) retiredThrough = maxOf(retiredThrough, afterSeq)
+    }
+
+    fun retired(seq: UInt): Boolean = seq.toLong() <= retiredThrough
 
     fun interrupted(code: String): Boolean {
         if (code != "display_asleep" && code != "no_active_display") return false

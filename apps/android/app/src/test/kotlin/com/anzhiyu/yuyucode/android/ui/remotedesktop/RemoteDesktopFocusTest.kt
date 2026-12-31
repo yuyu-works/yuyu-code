@@ -155,7 +155,7 @@ class RemoteDesktopFocusTest {
             })
             runCurrent()
         }
-        assertFalse(h.controller.isFirstFrameWatchdogActive)
+        assertTrue(h.controller.isFirstFrameWatchdogActive)
         return page
     }
 
@@ -189,7 +189,7 @@ class RemoteDesktopFocusTest {
                     frame(RemoteDesktopFrameKind.DELTA, 2)
                 } else c.decoder.attachDecoderSurface(RemoteDesktopVideoDecoderTest.FakeSurface(), 1920, 1080)
                 runCurrent()
-                assertEquals(0, requests(), end)
+                assertEquals(1, requests(), end)
                 assertTrue(c.uiState.value.waitingForPicture)
                 when (end) {
                     "rendered" -> {
@@ -214,18 +214,25 @@ class RemoteDesktopFocusTest {
                     "closed" -> c.closeAndRelease()
                 }
                 advanceTimeBy(500)
-                assertEquals(0, requests(), end)
+                assertEquals(1, requests(), end)
                 page.resume()
                 runCurrent()
                 val needsRequest = end == "attached" || missingConfig
-                assertEquals(if (needsRequest) 1 else 0, requests(), end)
+                val newWait = end == "switch" || end == "background"
+                assertEquals(if (needsRequest || newWait) 2 else 1, requests(), end)
                 if (needsRequest) {
                     if (missingConfig) frame(RemoteDesktopFrameKind.CONFIG, 3)
                     frame(RemoteDesktopFrameKind.KEY, 4)
                     assertTrue(c.uiState.value.hasCurrentPicture)
                 }
-                advanceTimeBy(4_000)
-                assertEquals(if (needsRequest) 1 else 0, requests(), end)
+                advanceTimeBy(4_001)
+                val total = when {
+                    needsRequest -> 2
+                    newWait -> 4
+                    end == "detached" -> 3
+                    else -> 1
+                }
+                assertEquals(total, requests(), end)
             } finally {
                 h.tearDown()
             }
@@ -239,7 +246,9 @@ class RemoteDesktopFocusTest {
             val pauseReply = CompletableDeferred<Unit>()
             val channel = FakeHostChannel()
                 .handle("remoteDesktop.open") { call, _ -> legacyOpen(if (call == 1) "rpc" else "next") }
-                .handle("remoteDesktop.requestKeyframe") { _, _ ->
+                .handle("remoteDesktop.requestKeyframe") { call, _ ->
+                    // Fail the decoder's request, after the immediate lock request.
+                    if (call != 2) return@handle null
                     failure.await()
                     error("Unsupported keyframe request")
                 }
@@ -256,7 +265,7 @@ class RemoteDesktopFocusTest {
                 advanceTimeBy(500)
                 c.decoder.attachDecoderSurface(RemoteDesktopVideoDecoderTest.FakeSurface(), 1920, 1080)
                 runCurrent()
-                assertEquals(1, channel.count("remoteDesktop.requestKeyframe"))
+                assertEquals(2, channel.count("remoteDesktop.requestKeyframe"))
                 if (end == "before failure") page.pause()
                 failure.complete(Unit)
                 runCurrent()

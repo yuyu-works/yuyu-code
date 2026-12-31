@@ -77,15 +77,15 @@ export class PictureWrites {
       const entry = { picture }
       this.writes.add(entry)
       const done = () => {
+        if (!this.writes.delete(entry)) return
         this.pending -= data.length
-        this.writes.delete(entry)
         this.check()
       }
       void write(data, () => {
+        if (picture.dropped) return false
         if (picture.started) return true
         // The socket can include part of an outstanding write. Either watermark
         // is enough; adding them would charge the same bytes twice.
-        if (picture.dropped) return false
         if (this.late(picture) || this.buffered() >= MAX_PENDING) this.stop()
         if (picture.dropped) return false
         picture.started = true
@@ -158,6 +158,28 @@ export class PictureWrites {
       )
       this.timer.unref?.()
     }
+  }
+
+  /** A write past its first byte needs a new video stream and parser. */
+  discard(): boolean {
+    let started = this.partial?.started === true
+    for (const { picture } of this.writes) {
+      started ||= picture.started
+      picture.dropped = true
+    }
+    this.writes.clear()
+    clearTimeout(this.timer)
+    this.timer = undefined
+    this.latest = this.partial = undefined
+    this.sample = undefined
+    this.startedSeq = undefined
+    this.pending = this.keyBytes = 0
+    this.waitingForKey = true
+    if (this.stalled) {
+      this.stalled = false
+      this.report(this.buffered(), false)
+    }
+    return started
   }
 
   close(): void {

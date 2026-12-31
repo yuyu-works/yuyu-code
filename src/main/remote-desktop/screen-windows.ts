@@ -24,7 +24,7 @@ import { broadcast, limitBroadcasts, sendCommand, sendEvent } from '../events'
 import { liveContents } from '../live-contents'
 import { createLogger } from '../log'
 import { loadRenderer, rendererPage } from '../renderer'
-import { createScreenWindow, currentWindow } from '../window'
+import { appWindows, createScreenWindow, currentWindow } from '../window'
 
 const log = createLogger('screen-window')
 
@@ -39,12 +39,60 @@ interface Entry {
   taken: boolean
   deferred: boolean
   readyToShow: boolean
+  pendingMark?: { id: string; done: () => void }
+  waiting: Set<WebContents>
+  released: PromiseWithResolvers<void>
+  closed: PromiseWithResolvers<void>
 }
 
 export class ScreenWindows {
   private readonly byHost = new Map<string, Entry>()
 
-  constructor(private readonly deps: { systemLocale: Locale }) {}
+  private readonly readers = new WeakMap<WebContents, Set<string>>()
+
+  constructor(
+    private readonly deps: {
+      systemLocale: Locale
+      appState?: {
+        get(): { desktopSound?: Record<string, boolean> }
+        update(patch: { desktopSound: Record<string, boolean> }): void
+      }
+    },
+  ) {}
+
+  // Screen and main use different origins. Read only on takeover, after the
+  // outgoing player stops, so a last click in the old window is honored.
+  async sound(sender: WebContents, hostId: string, value: boolean | null): Promise<boolean | null> {
+    const state = this.deps.appState
+    if (!state) return null
+    const entry = this.byHost.get(hostId)
+    if (entry && liveContents(entry.window) === sender) {
+      if (value === null) await entry.released.promise
+      if (!entry.taken || entry.waiting.size || this.entryOf(sender) !== entry) return null
+    } else {
+      const main = () => appWindows().some((win) => liveContents(win) === sender)
+      if (!main()) return null
+      if (value === null && entry?.taken) {
+        await entry.closed.promise
+        if (!main() || this.byHost.get(hostId)?.taken) return null
+      } else if (entry?.taken && !entry.waiting.has(sender)) return null
+      const hosts = this.readers.get(sender) ?? new Set<string>()
+      hosts.add(hostId)
+      this.readers.set(sender, hosts)
+    }
+    const choices = state.get().desktopSound
+    if (value === null) return choices?.[hostId] === true
+    state.update({ desktopSound: { ...choices, [hostId]: value } })
+    return value
+  }
+
+  releaseSound(sender: WebContents, hostId: string, requestId: unknown): void {
+    const entry = this.byHost.get(hostId)
+    if (!entry?.taken || requestId !== entry.target.requestId || !entry.waiting.delete(sender))
+      return
+    this.readers.get(sender)?.delete(hostId)
+    if (!entry.waiting.size) entry.released.resolve()
+  }
 
   list(): ScreenWindowState[] {
     return [...this.byHost.values()].map(({ target, taken }) => ({
@@ -52,6 +100,8 @@ export class ScreenWindows {
       requestId: target.requestId,
       hostName: target.hostName,
       taken,
+      watchOnly: target.watchOnly,
+      choiceAt: target.choiceAt,
     }))
   }
 
@@ -68,11 +118,17 @@ export class ScreenWindows {
       taken: false,
       deferred: target.deferShow === true,
       readyToShow: false,
+      waiting: new Set(),
+      released: Promise.withResolvers<void>(),
+      closed: Promise.withResolvers<void>(),
     }
     const window = this.create(target, entry)
     entry.window = window
     this.byHost.set(target.hostId, entry)
     window.once('closed', () => {
+      entry.pendingMark?.done()
+      entry.closed.resolve()
+      entry.released.resolve()
       if (this.byHost.get(target.hostId)?.window !== window) return
       this.byHost.delete(target.hostId)
       this.changed()
@@ -94,7 +150,8 @@ export class ScreenWindows {
   close(hostId: string, requestId?: string): void {
     const entry = this.byHost.get(hostId)
     if (!entry || (requestId && entry.target.requestId !== requestId)) return
-    if (requestId) {
+    entry.pendingMark?.done()
+    if (requestId && !entry.taken) {
       // Retire the sender before its asynchronous close, allowing an immediate retry.
       this.byHost.delete(hostId)
       this.changed()
@@ -112,10 +169,34 @@ export class ScreenWindows {
   }
 
   /** The page of `contents` is connected, so the main window lets go of the computer. */
-  setTaken(contents: WebContents): void {
+  setTaken(
+    contents: WebContents,
+    watchOnly?: ScreenHandover['watchOnly'],
+    choiceAt?: number,
+  ): void {
     const entry = this.entryOf(contents)
-    if (!entry || entry.taken) return
+    if (
+      !entry ||
+      (entry.taken && entry.target.watchOnly === watchOnly && entry.target.choiceAt === choiceAt)
+    )
+      return
+    entry.target = { ...entry.target, watchOnly, choiceAt }
+    if (entry.taken) return this.changed()
     entry.taken = true
+    const { hostId, requestId } = entry.target
+    for (const window of appWindows()) {
+      const reader = liveContents(window)
+      if (!reader || !this.readers.get(reader)?.has(hostId)) continue
+      entry.waiting.add(reader)
+      const gone = () => this.releaseSound(reader, hostId, requestId)
+      reader.once('destroyed', gone)
+      reader.once('render-process-gone', gone)
+      void entry.released.promise.then(() => {
+        reader.removeListener('destroyed', gone)
+        reader.removeListener('render-process-gone', gone)
+      })
+    }
+    if (!entry.waiting.size) entry.released.resolve()
     this.reveal(contents)
     this.changed()
   }
@@ -153,6 +234,34 @@ export class ScreenWindows {
     const window = this.byHost.get(hostId)?.window
     const contents = window ? liveContents(window) : null
     if (contents) sendEvent(contents, 'screen-window:asked-back', null)
+  }
+
+  /** Wait for the viewer to mark the release before the host can send a mode change. */
+  async handBack(hostId: string, requestId: string, id: string, cancel: boolean): Promise<void> {
+    const entry = this.byHost.get(hostId)
+    if (!entry?.taken || entry.target.requestId !== requestId) return
+    const contents = liveContents(entry.window)
+    if (!contents) return
+    if (cancel) return sendEvent(contents, 'screen-window:mark-hand-back', { id, cancel })
+    entry.pendingMark?.done()
+    return new Promise<void>((resolve) => {
+      const done = () => {
+        clearTimeout(timer)
+        entry.pendingMark = undefined
+        resolve()
+      }
+      const timer = setTimeout(() => {
+        sendEvent(contents, 'screen-window:mark-hand-back', { id, cancel: true })
+        done()
+      }, 1000)
+      entry.pendingMark = { id, done }
+      sendEvent(contents, 'screen-window:mark-hand-back', { id, cancel })
+    })
+  }
+
+  handBackMarked(contents: WebContents, id: string): void {
+    const mark = this.entryOf(contents)?.pendingMark
+    if (mark?.id === id) mark.done()
   }
 
   /** Has the main window go on with it. This one stays until that one is connected. */
@@ -244,6 +353,26 @@ export function registerScreenWindowIpc(
   screenWindows: ScreenWindows,
 ): void {
   handle('screen-windows:list', 0, () => screenWindows.list())
+  handle('screen-window:hand-back', 4, (_, host, request, token, cancel) => {
+    const hostId = screenHostId(host)
+    const requestId = screenHostId(request)
+    const id = screenHostId(token)
+    if (hostId && requestId && id && typeof cancel === 'boolean')
+      return screenWindows.handBack(hostId, requestId, id, cancel)
+  })
+  on('screen-window:hand-back-marked', (event, value) => {
+    const id = screenHostId(value)
+    if (id) screenWindows.handBackMarked(event.sender, id)
+  })
+  handle('screen-window:sound', 2, ({ event }, id, value) => {
+    const hostId = screenHostId(id)
+    if (!hostId || (value !== null && typeof value !== 'boolean')) return null
+    return screenWindows.sound(event.sender, hostId, value)
+  })
+  on('screen-window:sound-released', (event, id, requestId) => {
+    const hostId = screenHostId(id)
+    if (hostId) screenWindows.releaseSound(event.sender, hostId, requestId)
+  })
   handle('screen-window:target', 0, ({ event }) => screenWindows.targetOf(event.sender))
   on('screen-window:open', (_, value) => {
     const handover = parseScreenHandover(value)
@@ -263,7 +392,12 @@ export function registerScreenWindowIpc(
     if (hostId) screenWindows.close(hostId, requestId as string | undefined)
   })
   on('screen-window:needs-consent', (event) => screenWindows.reveal(event.sender))
-  on('screen-window:taken', (event) => screenWindows.setTaken(event.sender))
+  on('screen-window:taken', (event, value, choiceAt) => {
+    if (choiceAt !== undefined && (typeof choiceAt !== 'number' || !Number.isFinite(choiceAt)))
+      return
+    if (value === undefined || value === 'user' || value === 'owner')
+      screenWindows.setTaken(event.sender, value, choiceAt)
+  })
   on('screen-window:failed', (event, value) => {
     const error = parseScreenWindowError(value)
     if (error) screenWindows.reportFailed(event.sender, error)

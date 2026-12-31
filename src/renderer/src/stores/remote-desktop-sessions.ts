@@ -1,13 +1,24 @@
 // Viewer transports and decoders outlive the canvas. Detached sessions pause until idle expiry.
 
 import { create } from 'zustand'
+import {
+  createViewerControl,
+  ViewerAccess,
+  handoverMode,
+  latestChoice,
+} from './remote-desktop-control'
 import { useScreenWindowsStore } from './screen-window-list'
 import type { HostConnection } from '@shared/remote/hosts'
+import type { ScreenChoice, ScreenHandover } from '@shared/screen-window'
 import {
-  isLostRemoteDesktopHost,
+  closeDecoder,
+  lockedPicture,
+  remoteDesktopLoss,
   isRemoteDesktopSessionAlive as isAlive,
   remoteDesktopRouteCopyKey,
   remoteDesktopSessionKey,
+  type ManagedSession,
+  type RemoteDesktopCanvasSink,
   type RemoteDesktopAttachOptions,
   type RemoteDesktopCursorState,
   type RemoteDesktopLastConnection,
@@ -29,7 +40,6 @@ import {
   remoteDesktopNoticeAfter,
   repeatedRemoteDesktopModifier,
   supportsRemoteDesktopInput,
-  type RemoteDesktopBinaryViewerHandle,
   type RemoteDesktopCloseReason,
   type RemoteDesktopCodec,
   type RemoteDesktopEvent,
@@ -38,7 +48,6 @@ import {
   type RemoteDesktopKeyboardInputLike,
   type RemoteDesktopMode,
   type RemoteDesktopModifierFlagsLike,
-  type RemoteDesktopNoticeCode,
   type RemoteDesktopQuality,
   type RemoteDesktopRouteKind,
   type RemoteDesktopSessionStats,
@@ -46,8 +55,7 @@ import {
   type RemoteDesktopViewerError,
 } from '@shared/remote-desktop'
 import { RemoteDesktopComeback, remoteDesktopReturnsAfter } from '@shared/remote-desktop-comeback'
-import { writesElsewhere, type RemoteDesktopOwnClipboard } from '@shared/remote-desktop-clipboard'
-import { ViewerClipboard } from '@shared/remote-desktop-viewer-clipboard'
+import { deviceClipboard, DesktopClipboard } from './remote-desktop-clipboard'
 import { PointerMoves, roundedPosition } from '@shared/remote-desktop-moves'
 import {
   attachRemoteWheel,
@@ -62,6 +70,15 @@ import {
   requestRemoteDesktop,
   subscribeRemoteDesktop,
 } from '@renderer/features/remote-desktop/remote-desktop-client'
+import {
+  clearPing,
+  clearConnectTimer,
+  clearPictureRetry,
+  clearWatchdogs,
+  clearIdleTimer,
+} from './remote-desktop-timers'
+import { remoteDesktopStop, waitForRemoteDesktopReturn } from './remote-desktop-return'
+import { useWebHostStore } from './web-host'
 import { togglePrivacy, updatePrivacy } from './remote-desktop-privacy'
 import {
   createEmptySnapshot,
@@ -71,6 +88,7 @@ import {
   type ViewerCloseReason,
 } from './remote-desktop-snapshot'
 export {
+  type RemoteDesktopCanvasSink,
   remoteDesktopRouteCopyKey,
   remoteDesktopSessionKey,
   type RemoteDesktopActivityEntry,
@@ -82,68 +100,11 @@ export {
 }
 
 export type RemoteDesktopSessionPhase = ViewerPhase | 'reconnecting-p2p'
-export interface RemoteDesktopSessionSnapshot extends Omit<ViewerSnapshot, 'phase'> {
+export interface RemoteDesktopSessionSnapshot extends Omit<ViewerSnapshot, 'phase'>, ScreenChoice {
   phase: RemoteDesktopSessionPhase
+  /** A paused picture can remain clear while the new canvas is still input-locked. */
+  resumingPreview?: boolean
   lastConnection?: RemoteDesktopLastConnection | null
-}
-
-export interface RemoteDesktopCanvasSink {
-  canvas?: { style: Pick<CSSStyleDeclaration, 'cursor'> } | null
-  interactive?: boolean
-  drawFrame(source: VideoFrame | ImageBitmap, width: number, height: number): boolean | void
-  captureThumbnail?(): string | null
-  resizeCanvas(width: number, height: number): void
-}
-
-interface DeferredVideoAck {
-  seq: number
-  recvAtUs: number
-  bytes: number
-}
-
-interface ManagedSession {
-  key: string
-  hostId: string | null
-  hostName: string
-  connectEpoch: number
-  pendingIntent: boolean
-  target: RemoteDesktopPictureTarget
-  activityId: string | null
-  sink: RemoteDesktopCanvasSink | null
-  binary: RemoteDesktopBinaryViewerHandle | null
-  binaryUnsub: (() => void) | null
-  rpcUnsub: (() => void) | null
-  openBuffer: RemoteDesktopOpenEventBuffer | null
-  decoder: VideoDecoder | null
-  decoderNeedsKey: boolean
-  /** Whether decoding in hardware failed, as it does without a decoder for it. */
-  hardwareDecodingFailed: boolean
-  decodeStartByTs: Map<number, { seq: number; display: number; startedAt: number; fresh: boolean }>
-  deferredAcks: DeferredVideoAck[]
-  metrics: FrameMetrics
-  jpeg: RemoteDesktopVideoPacket | null
-  lastKeyframeReqAt: number
-  retryPicture?: ReturnType<typeof setTimeout>
-  sleep: DisplaySleep
-  /** When the notice that the computer is locked came. */
-  lockedAt: number
-  pingSeq: number
-  privacyTimer?: ReturnType<typeof setTimeout>
-  pingTimer: ReturnType<typeof setInterval> | null
-  connectTimer: ReturnType<typeof setTimeout> | null
-  watchdogTimers: ReturnType<typeof setTimeout>[]
-  comeback: RemoteDesktopComeback
-  /** The picture's line broke, and none has come since. */
-  returning: boolean
-  returnTimer: ReturnType<typeof setTimeout> | null
-  idleTimer: ReturnType<typeof setTimeout> | null
-  documentHidden: boolean
-  moves: PointerMoves
-  pointer: DesktopCursor
-  keyTracker: RemoteDesktopKeyTracker
-  wheel?: ReturnType<typeof attachRemoteWheel>
-  clipboard: ViewerClipboard
-  snapshot: RemoteDesktopSessionSnapshot
 }
 
 export interface RemoteDesktopSessionsState {
@@ -153,8 +114,6 @@ export interface RemoteDesktopSessionsState {
 }
 
 const KEYFRAME_REQUEST_THROTTLE_MS = 300
-/** By then, pictures sent before the computer was locked have arrived and are drawn. */
-const LOCKED_STALE_PICTURE_MS = 3_000
 const RTT_PING_INTERVAL_MS = 2_000
 const CONNECT_TIMEOUT_MS = 30_000
 const FIRST_FRAME_TIMEOUT_MS = 15_000
@@ -191,6 +150,27 @@ export const useRemoteDesktopSessionsStore = create<RemoteDesktopSessionsState>(
   lastActiveKey: null,
   recentActivity: [],
 }))
+
+const { applyHandoff, probe, controlled, ...viewerControl } = createViewerControl(
+  managed,
+  getOrCreateEntry,
+  (...args) => transport.request(...args),
+  commitSnapshot,
+  releaseEntryInputs,
+)
+export const {
+  prepareCardWindow,
+  alignComputerPane,
+  takeOverComputer,
+  paneMode,
+  canControlPane,
+  mergeWindowChoice,
+  markHandBack,
+  handBackComputer,
+  setRemoteDesktopMode,
+  takeOverRemoteDesktopSession,
+  toggleRemoteDesktopReadOnly,
+} = viewerControl
 
 function syncNativeCursor(entry: ManagedSession): void {
   const { phase, mode, cursorIncluded, hasFirstFrame } = entry.snapshot
@@ -238,6 +218,8 @@ function commitSnapshot(
   const reset = switched || replaced || restored || invalidated
   // A static screen's only frame can beat the change report, even during the first wait.
   const changedDisplay = entry.snapshot.viewerId !== null && (patch.displays || patch.viewerId)
+  if (reset || (patch.phase && patch.phase !== 'live' && patch.phase !== 'paused'))
+    patch.resumingPreview = false
   if (reset) {
     clearPictureRetry(entry)
     entry.lastKeyframeReqAt = -Infinity
@@ -254,7 +236,7 @@ function commitSnapshot(
   if (patch.mode === 'view' || (patch.phase && patch.phase !== 'live')) {
     entry.wheel?.stop()
     entry.moves.clear()
-    entry.clipboard.cancelInput()
+    entry.clipboard.cancelInput(true)
     if (patch.mode === 'view') entry.keyTracker.clear()
   }
   if (patch.mode && patch.mode !== entry.snapshot.mode && !patch.cursor) {
@@ -316,6 +298,7 @@ function closeOpenActivity(entry: ManagedSession): void {
 }
 
 function thumbnail(entry: ManagedSession, provided?: string | null): string | null {
+  if (entry.snapshot.locked === 'dark') return null
   return provided || entry.sink?.captureThumbnail?.() || entry.snapshot.lastFrameDataUrl
 }
 
@@ -327,60 +310,6 @@ function lastConnectionPatch(
   if (connectedAt === null || !isRemoteDesktopSessionAlive(phase)) return {}
   return {
     lastConnection: { startedAt: connectedAt, endedAt: transport.now(), routeKind, closeReason },
-  }
-}
-
-function clearPing(entry: ManagedSession): void {
-  if (entry.pingTimer !== null) {
-    clearInterval(entry.pingTimer)
-    entry.pingTimer = null
-  }
-}
-
-function clearConnectTimer(entry: ManagedSession): void {
-  if (entry.connectTimer !== null) {
-    clearTimeout(entry.connectTimer)
-    entry.connectTimer = null
-  }
-}
-
-function clearPictureRetry(entry: ManagedSession): void {
-  clearTimeout(entry.retryPicture)
-  entry.retryPicture = undefined
-}
-
-function clearWatchdogs(entry: ManagedSession): void {
-  clearPictureRetry(entry)
-  for (const timer of entry.watchdogTimers) clearTimeout(timer)
-  entry.watchdogTimers = []
-}
-
-function clearIdleTimer(entry: ManagedSession): void {
-  if (entry.idleTimer !== null) {
-    clearTimeout(entry.idleTimer)
-    entry.idleTimer = null
-  }
-}
-
-function clearReturnTimer(entry: ManagedSession): void {
-  if (entry.returnTimer !== null) {
-    clearTimeout(entry.returnTimer)
-    entry.returnTimer = null
-  }
-}
-
-function closeDecoder(entry: ManagedSession): void {
-  const decoder = entry.decoder
-  entry.decoder = null
-  entry.decoderNeedsKey = true
-  entry.decodeStartByTs.clear()
-  entry.deferredAcks.length = 0
-  if (decoder && decoder.state !== 'closed') {
-    try {
-      decoder.close()
-    } catch {
-      // Ignore already-closed decoder errors.
-    }
   }
 }
 
@@ -470,6 +399,7 @@ function sendPause(entry: ManagedSession, paused: boolean): void {
 /** Sends input in the order it was given, a paste that is not on its way yet included. */
 function sendInputToEntry(entry: ManagedSession, event: RemoteDesktopInputEvent): void {
   const epoch = entry.connectEpoch
+  entry.clipboard.noteInput(event)
   const generation = entry.clipboard.generation
   const send = () => {
     if (
@@ -513,34 +443,31 @@ function sendReleaseAllToEntry(entry: ManagedSession): void {
   void transport.request(entry.hostId, 'remoteDesktop.releaseAll', { viewerId: id }).catch(() => {})
 }
 
-/** A page in a browser may not look at the clipboard, and write only when the browser lets it. */
-const PAGE_CLIPBOARD: RemoteDesktopOwnClipboard = {
-  read: async () => ({ kind: 'none' }),
-  write: async (text) => navigator.clipboard.writeText(text),
-}
-
-function deviceClipboard(): RemoteDesktopOwnClipboard {
-  const own = window.kettu.remoteDesktop.clipboard
-  return own ? { read: own.read, write: writesElsewhere(own.write) } : PAGE_CLIPBOARD
-}
-
-function clipboardOf(entry: () => ManagedSession): ViewerClipboard {
-  return new ViewerClipboard({
-    own: {
-      read: async () => deviceClipboard().read(),
-      write: async (text, signal) => deviceClipboard().write(text, signal),
+function clipboardOf(entry: () => ManagedSession, hostId: string | null): DesktopClipboard {
+  return new DesktopClipboard({
+    own: deviceClipboard(),
+    hostId,
+    fileAction: (m) => entry().binary?.send(m),
+    active: () => {
+      const { mode, sharesClipboard, locked } = entry().snapshot
+      return mode === 'control' && sharesClipboard && !locked
     },
+    aim: (id) => entry().binary?.send({ type: 'clipboard.target', id }),
     send: (part) => entry().binary?.send(part),
     type: (event) => sendInputNow(entry(), event),
     say: (clipboardNotice) => {
-      if (entry().snapshot.clipboardNotice !== clipboardNotice)
-        commitSnapshot(entry(), { clipboardNotice })
+      const session = entry()
+      if (session.snapshot.clipboardNotice === clipboardNotice) return
+      // A display reset already publishes the snapshot that cancels this progress.
+      if (!clipboardNotice && session.target.selecting)
+        session.snapshot = { ...session.snapshot, clipboardNotice }
+      else commitSnapshot(session, { clipboardNotice })
     },
   })
 }
 
-function releaseEntryInputs(entry: ManagedSession): void {
-  entry.clipboard.cancelInput()
+function releaseEntryInputs(entry: ManagedSession, all = false): void {
+  entry.clipboard.cancelInput(all)
   entry.moves.clear()
   entry.wheel?.stop()
   if (entry.snapshot.phase !== 'live' || entry.snapshot.mode !== 'control') {
@@ -580,14 +507,14 @@ function scheduleConnectTimeout(entry: ManagedSession, epoch: number): void {
 function scheduleFirstFrameWatchdog(entry: ManagedSession, epoch: number): void {
   clearWatchdogs(entry)
   const trigger = (): void => {
-    if (entry.connectEpoch !== epoch) return
-    if (entry.snapshot.phase !== 'live' || entry.snapshot.hasFirstFrame) return
+    if (entry.connectEpoch !== epoch || entry.snapshot.hasFirstFrame) return
+    if (entry.snapshot.resumingPreview) commitSnapshot(entry, { resumingPreview: false })
     recoverDisplay(entry, false)
   }
   const timeout = (): void => {
     if (entry.connectEpoch !== epoch) return
-    const { phase, hasFirstFrame, attached, notice } = entry.snapshot
-    if (phase !== 'live' || hasFirstFrame || !attached || entry.documentHidden) return
+    const { phase, hasFirstFrame, attached, notice, locked } = entry.snapshot
+    if (phase !== 'live' || hasFirstFrame || !attached || entry.documentHidden || locked) return
     if (notice && REMOTE_DESKTOP_PICTURELESS_NOTICES.has(notice.code) && !entry.sleep.waking) {
       entry.watchdogTimers = [setTimeout(timeout, FIRST_FRAME_TIMEOUT_MS)]
       return
@@ -608,11 +535,26 @@ function recordDrop(entry: ManagedSession): void {
   if (sample) commitSnapshot(entry, sample)
 }
 
-function applyNotice(entry: ManagedSession, code: RemoteDesktopNoticeCode, message: string): void {
+type ViewerNotice = Extract<RemoteDesktopHostToViewerControl, { type: 'notice' }>
+function applyNotice(entry: ManagedSession, event: Omit<ViewerNotice, 'type'>): void {
+  const { code, message, afterSeq } = event
+  if (!isRemoteDesktopNoticeCode(code)) return
   // Apart from the other notices: a display can fall asleep, and wake, while the computer is locked.
-  if (code === 'screen_locked' || code === 'screen_unlocked') {
-    if (code === 'screen_locked') entry.lockedAt = transport.monotonicMs()
-    commitSnapshot(entry, { locked: code === 'screen_locked' ? 'dark' : null })
+  if (code === 'screen_locked') {
+    entry.afterSeq = afterSeq
+    entry.unlocking = false
+    if (afterSeq === undefined) {
+      entry.lockedAt = transport.monotonicMs()
+      entry.clipboard.cancelInput(true)
+      return commitSnapshot(entry, { locked: 'dark' })
+    }
+    clearWatchdogs(entry)
+    releaseEntryInputs(entry, true)
+    return commitSnapshot(entry, lockedPicture(entry, afterSeq))
+  }
+  if (code === 'screen_unlocked') {
+    if (entry.afterSeq !== undefined && entry.snapshot.locked === 'dark') entry.unlocking = true
+    else commitSnapshot(entry, { locked: null })
     return
   }
   const shown = entry.snapshot.notice
@@ -634,11 +576,13 @@ function applyNotice(entry: ManagedSession, code: RemoteDesktopNoticeCode, messa
 
 function recordFrameMetrics(
   entry: ManagedSession,
+  seq: number,
   nextDecodeMs?: number,
   width?: number,
   height?: number,
 ): void {
   const now = transport.monotonicMs()
+  entry.drawnSeq = seq
   entry.target.presented()
   const metrics = entry.metrics.frame(now, nextDecodeMs)
   const prevRes = entry.snapshot.resolution
@@ -651,7 +595,8 @@ function recordFrameMetrics(
 
   const awake = entry.sleep.waking
   const pictured =
-    entry.snapshot.locked === 'dark' && now - entry.lockedAt > LOCKED_STALE_PICTURE_MS
+    entry.snapshot.locked === 'dark' &&
+    (entry.afterSeq !== undefined || now - entry.lockedAt > 3_000)
   if (awake) entry.sleep.clear()
   if (entry.watchdogTimers.length || entry.retryPicture !== undefined) clearWatchdogs(entry)
   entry.returning = false
@@ -666,10 +611,11 @@ function recordFrameMetrics(
     return
   commitSnapshot(entry, {
     hasFirstFrame: true,
+    resumingPreview: false,
     heldFrame: false,
     lastFrameDataUrl: null,
     ...(awake || entry.snapshot.notice?.code === 'display_waiting' ? { notice: null } : {}),
-    ...(pictured ? { locked: 'pictured' as const } : {}),
+    ...(pictured ? { locked: entry.unlocking ? null : ('pictured' as const) } : {}),
     resolution,
     ...metrics,
   })
@@ -679,7 +625,10 @@ function processVideoPacket(entry: ManagedSession, packet: RemoteDesktopVideoPac
   const bytes = packet.payload
   const packetBytes = bytes.byteLength + REMOTE_DESKTOP_VIDEO_HEADER_BYTES
   const recvAtUs = nowMonotonicUs()
-  if (!entry.target.accepts(packet.displayIndex)) {
+  if (
+    !entry.target.accepts(packet.displayIndex) ||
+    (entry.afterSeq !== undefined && packet.seq <= entry.afterSeq)
+  ) {
     if (packet.kind !== 'config') sendAck(entry, { seq: packet.seq, recvAtUs, bytes: packetBytes })
     return
   }
@@ -719,7 +668,7 @@ function processVideoPacket(entry: ManagedSession, packet: RemoteDesktopVideoPac
           bitmap.close()
         }
         const elapsed = transport.monotonicMs() - startedAt
-        recordFrameMetrics(entry, elapsed, width, height)
+        recordFrameMetrics(entry, packet.seq, elapsed, width, height)
         sendAck(entry, { seq: packet.seq, decodeMs: elapsed })
       })
       .catch(() => {})
@@ -761,7 +710,7 @@ function processVideoPacket(entry: ManagedSession, packet: RemoteDesktopVideoPac
           const height = frame.displayHeight || frame.codedHeight
           try {
             if (entry.sink && entry.sink.drawFrame(frame, width, height) !== false)
-              recordFrameMetrics(entry, elapsed, width, height)
+              recordFrameMetrics(entry, meta.seq, elapsed, width, height)
           } finally {
             if (!entry.snapshot.hasFirstFrame) recoverDisplay(entry, false)
             frame.close()
@@ -784,6 +733,7 @@ function processVideoPacket(entry: ManagedSession, packet: RemoteDesktopVideoPac
         optimizeForLatency: true,
       })
       entry.decoder = decoder
+      entry.configSeq = packet.seq
       entry.decoderNeedsKey = true
     } catch {
       closeDecoder(entry)
@@ -814,7 +764,8 @@ function processVideoPacket(entry: ManagedSession, packet: RemoteDesktopVideoPac
   try {
     const chunkData = new Uint8Array(bytes.byteLength)
     chunkData.set(bytes)
-    const ts = packet.timestampUs || packet.seq * 16_667
+    // A host timestamp can repeat across a canvas handoff. Correlate decoder outputs locally.
+    const ts = ++entry.decodeId
     entry.decodeStartByTs.set(ts, {
       seq: packet.seq,
       display: packet.displayIndex,
@@ -838,7 +789,8 @@ function processVideoPacket(entry: ManagedSession, packet: RemoteDesktopVideoPac
 }
 
 function teardownTransport(entry: ManagedSession, notifyRemoteClose: boolean): void {
-  entry.clipboard.cancelInput()
+  entry.access.disconnect()
+  entry.clipboard.cancelInput(true)
   clearTimeout(entry.privacyTimer)
   entry.wheel?.stop()
   entry.moves.clear()
@@ -849,7 +801,8 @@ function teardownTransport(entry: ManagedSession, notifyRemoteClose: boolean): v
   clearConnectTimer(entry)
   clearWatchdogs(entry)
   clearIdleTimer(entry)
-  clearReturnTimer(entry)
+  entry.cancelReturn?.()
+  entry.cancelReturn = null
   entry.jpeg = null
   entry.openBuffer?.clear()
   entry.openBuffer = null
@@ -857,6 +810,7 @@ function teardownTransport(entry: ManagedSession, notifyRemoteClose: boolean): v
   entry.rpcUnsub = null
   entry.binaryUnsub?.()
   entry.binaryUnsub = null
+  entry.sink?.audio?.attach(null)
   const activeBinary = entry.binary
   entry.binary = null
   activeBinary?.close()
@@ -894,9 +848,9 @@ function comeBack(entry: ManagedSession): void {
     hostStats: null,
     capabilities: [],
   })
-  entry.returnTimer = setTimeout(() => {
-    startConnection(entry, { automatic: true })
-  }, entry.comeback.nextWait())
+  const reopen = () => startConnection(entry, { automatic: true })
+  const now = transport.monotonicMs()
+  entry.cancelReturn = waitForRemoteDesktopReturn(entry.hostId, entry.comeback, now, reopen)
 }
 
 /** A connection that brought no picture: the next try for one that broke, else the reason. */
@@ -942,6 +896,9 @@ function finishSession(
     ...(moved ? {} : lastConnectionPatch(entry, reason)),
     lastFrameDataUrl: thumbnail(entry, provided),
     attached: entry.sink !== null,
+    ...(entry.snapshot.activeController?.viewerId === entry.snapshot.viewerId
+      ? { activeController: null, agentOperator: null }
+      : {}),
     viewerId: null,
     relayConsent: undefined,
     pausedAt: null,
@@ -989,16 +946,16 @@ function recoverDisplay(entry: ManagedSession, force = true): void {
 
 function startConnection(
   entry: ManagedSession,
-  options?: {
+  options?: RemoteDesktopAttachOptions & {
     bypassP2pBackoff?: boolean
-    initialMode?: RemoteDesktopMode
     /** Continues the dropped connection: its activity entry, start time and last picture stay. */
     automatic?: boolean
-    takeOver?: boolean
+    retry?: boolean
   },
 ): void {
-  // Reopening keeps the session's own mode, so a view-only session never regains input by itself.
-  const requestedMode: RemoteDesktopMode = options?.initialMode ?? entry.snapshot.mode
+  if (entry.hostId === null && remoteDesktopStop(null)) return forgetRemoteDesktopHost(null)
+  const { mode: requestedMode, ...selection } = entry.access.open(entry.snapshot, options)
+  const continuing = !!(options?.automatic || options?.replaces)
   const lastFrameDataUrl = thumbnail(entry)
   const previous = options?.automatic ? {} : lastConnectionPatch(entry)
   teardownTransport(entry, true)
@@ -1013,6 +970,7 @@ function startConnection(
   entry.target = new RemoteDesktopPictureTarget()
   entry.lastKeyframeReqAt = 0
   entry.sleep = new DisplaySleep()
+  entry.afterSeq = entry.drawnSeq = undefined
 
   const requestedCodec: RemoteDesktopCodec = transport.supportsWebCodecs() ? 'h264' : 'jpeg'
   commitSnapshot(
@@ -1025,11 +983,13 @@ function startConnection(
       privacy: options?.automatic ? entry.snapshot.privacy : null,
       relayConsent: undefined,
       mode: requestedMode,
+      ...selection,
       cursor: { x: 0.5, y: 0.5, visible: false, shape: 'arrow' },
       cursorIncluded: true,
       viewerId: null,
       codec: requestedCodec,
       hasFirstFrame: false,
+      resumingPreview: false,
       notice: null,
       locked: null,
       closedReason: null,
@@ -1054,6 +1014,7 @@ function startConnection(
 
   const startLegacyRpc = (fallbackRoute?: RemoteDesktopRouteKind): void => {
     if (entry.connectEpoch !== epoch) return
+    entry.sink?.audio?.attach(null)
     entry.binary = null
     commitSnapshot(entry, {
       ownLane: false,
@@ -1067,6 +1028,7 @@ function startConnection(
       if (entry.connectEpoch !== epoch) return
       switch (event.type) {
         case 'remoteDesktop.status': {
+          entry.access.probe = undefined
           const { displays, activeController, agentOperator } = event.status
           const { target } = entry
           const index = target.status(displays, (revision) => {
@@ -1115,14 +1077,12 @@ function startConnection(
           break
         case 'remoteDesktop.modeChanged':
           if (event.viewerId !== entry.snapshot.viewerId) return
-          commitSnapshot(entry, {
-            mode: event.mode,
-            activeController: event.activeController,
-          })
+          commitSnapshot(entry, entry.access.changed(entry.snapshot, event))
+          applyHandoff(entry)
           break
         case 'remoteDesktop.notice':
           if (event.viewerId !== entry.snapshot.viewerId) return
-          applyNotice(entry, event.code, event.message)
+          applyNotice(entry, event)
           break
         case 'remoteDesktop.stats':
           if (event.viewerId !== entry.snapshot.viewerId) return
@@ -1145,10 +1105,10 @@ function startConnection(
       .request(entry.hostId, 'remoteDesktop.open', {
         mode: requestedMode,
         quality: entry.snapshot.quality,
+        ...(options?.replaces ? { replaces: options.replaces } : {}),
         codec: requestedCodec,
         localCursor: true,
         cursorImages: true,
-        ...(options?.takeOver && requestedMode === 'control' ? { takeOver: true } : {}),
       })
       .then((res) => {
         if (entry.connectEpoch !== epoch) {
@@ -1163,6 +1123,7 @@ function startConnection(
         commitSnapshot(entry, {
           viewerId: res.viewerId,
           mode: res.mode,
+          ...entry.access.ready(res.mode, requestedMode, !!res.activeController, continuing),
           codec: res.codec,
           displays: res.displays,
           activeDisplayIndex: entry.target.report(res.activeDisplayIndex, res.displays),
@@ -1200,10 +1161,14 @@ function startConnection(
     if (entry.connectEpoch !== epoch) return
     switch (msg.type) {
       case 'session.ready': {
+        if (msg.agentOperator !== undefined) entry.access.probe = undefined
+        entry.clipboard.supportsImages =
+          msg.clipboard === true && !!msg.capabilities?.includes('clipboard.image')
         fitCanvas(entry, msg.width, msg.height)
         applyDisplays(entry, msg, {
           viewerId: msg.viewerId,
           ...(msg.mode ? { mode: msg.mode } : {}),
+          ...entry.access.ready(msg.mode, requestedMode, !!msg.activeController, continuing),
           codec: msg.codec,
           capabilities: knownRemoteDesktopCapabilities(msg.capabilities),
           ...updatePrivacy(entry, msg),
@@ -1214,6 +1179,7 @@ function startConnection(
             ? { resolution: { width: msg.width, height: msg.height } }
             : {}),
         })
+        applyHandoff(entry)
         break
       }
       case 'displays.changed':
@@ -1228,13 +1194,15 @@ function startConnection(
         break
       }
       case 'mode.changed':
-        commitSnapshot(entry, { mode: msg.mode, activeController: msg.activeController })
+        if (entry.snapshot.viewerId && msg.viewerId !== entry.snapshot.viewerId) return
+        commitSnapshot(entry, entry.access.changed(entry.snapshot, msg))
+        applyHandoff(entry)
         break
       case 'privacy.changed':
         if (entry.snapshot.viewerId) commitSnapshot(entry, updatePrivacy(entry, msg))
         break
       case 'notice':
-        if (isRemoteDesktopNoticeCode(msg.code)) applyNotice(entry, msg.code, msg.message)
+        applyNotice(entry, msg)
         break
       case 'session.stats': {
         if (!entry.metrics.hostDue(transport.monotonicMs())) break
@@ -1249,6 +1217,10 @@ function startConnection(
       case 'clipboard':
         void entry.clipboard.receive(msg)
         break
+      case 'clipboard.files':
+        return entry.clipboard.fileStatus(msg)
+      case 'clipboard.image':
+        return entry.clipboard.imageStatus(msg.status, msg.id)
       case 'clipboard.long':
         commitSnapshot(entry, { clipboardNotice: { kind: 'long' } })
         break
@@ -1267,7 +1239,7 @@ function startConnection(
     localCursor: true,
     cursorImages: true,
     clipboard: true,
-    ...(options?.takeOver && requestedMode === 'control' ? { takeOver: true } : {}),
+    ...(options?.replaces ? { replaces: options.replaces } : {}),
     ...(options?.bypassP2pBackoff ? { bypassP2pBackoff: true } : {}),
     ...(options?.automatic
       ? { displayIndex: entry.snapshot.activeDisplayIndex, ...entry.comeback.params() }
@@ -1276,11 +1248,15 @@ function startConnection(
 
   if (binary) {
     entry.binary = binary
+    entry.sink?.audio?.attach(binary)
     entry.clipboard.reset()
     commitSnapshot(entry, { ownLane: true })
     entry.binaryUnsub = binary.onMessage((inbound) => {
       if (entry.connectEpoch !== epoch || entry.binary !== binary) return
       switch (inbound.type) {
+        case 'clip':
+          if (binary.writeClip) entry.clipboard.lane(inbound, binary.writeClip)
+          break
         case 'rd-consent': {
           if (!entry.snapshot.attached || !binary.answerConsent) {
             disconnectRemoteDesktopSession(entry.hostId, 'cancelled')
@@ -1310,6 +1286,14 @@ function startConnection(
             clearConnectTimer(entry)
             const keepLive = entry.snapshot.attached || entry.pendingIntent
             const moved = entry.snapshot.phase === 'live' || entry.snapshot.phase === 'paused'
+            if (
+              moved &&
+              inbound.viewerId &&
+              inbound.viewerId !== entry.comeback.params().replaces
+            ) {
+              entry.access.handBack?.cancel()
+              entry.access.cancelRequest()
+            }
             entry.comeback.live(inbound.routeKind, inbound.viewerId, transport.monotonicMs())
             commitSnapshot(entry, {
               phase: keepLive ? 'live' : 'paused',
@@ -1318,7 +1302,7 @@ function startConnection(
               connectedAt: entry.snapshot.connectedAt ?? transport.now(),
             })
             upsertActivity(entry, keepLive ? 'live' : 'paused')
-            if (!moved && entry.connectEpoch === epoch) watchLive(entry)
+            if (entry.connectEpoch === epoch && (!moved || entry.documentHidden)) watchLive(entry)
           } else {
             if (inbound.routeKind === 'rd-relay') scheduleConnectTimeout(entry, epoch)
             if (!entry.returning) commitSnapshot(entry, { phase: inbound.phase })
@@ -1327,14 +1311,23 @@ function startConnection(
         case 'control':
           applyBinaryControl(inbound.message)
           break
+        case 'audio':
+        case 'audio-ended':
+        case 'audio-error':
+          entry.sink?.audio?.receive(inbound)
+          break
         case 'video':
+          if (entry.snapshot.routeKind?.includes('relay'))
+            entry.clipboard.picture(inbound.packet.payload.length)
           processVideoPacket(entry, inbound.packet)
           break
         case 'fallback-rpc':
+          entry.clipboard.supportsImages = false
           clearPing(entry)
           clearPictureRetry(entry)
           releaseEntryInputs(entry)
           entry.target = new RemoteDesktopPictureTarget()
+          entry.afterSeq = entry.drawnSeq = undefined
           commitSnapshot(entry, { hasFirstFrame: false, phase: 'connecting', viewerId: null })
           entry.jpeg = null
           closeDecoder(entry)
@@ -1364,15 +1357,7 @@ function startConnection(
     startLegacyRpc('local')
   }
 
-  // Probe status over Control Lane so agentOperator & displays sync immediately.
-  void transport
-    .request(entry.hostId, 'remoteDesktop.status', {})
-    .then((st) => {
-      if (entry.connectEpoch === epoch) {
-        commitSnapshot(entry, { agentOperator: st.agentOperator })
-      }
-    })
-    .catch(() => {})
+  void probe(entry, true)
 }
 
 function getOrCreateEntry(hostId: string | null, hostName: string): ManagedSession {
@@ -1393,6 +1378,7 @@ function getOrCreateEntry(hostId: string | null, hostName: string): ManagedSessi
     hostName,
     connectEpoch: 0,
     pendingIntent: false,
+    access: new ViewerAccess(),
     target: new RemoteDesktopPictureTarget(),
     activityId: null,
     sink: null,
@@ -1403,6 +1389,7 @@ function getOrCreateEntry(hostId: string | null, hostName: string): ManagedSessi
     decoder: null,
     decoderNeedsKey: true,
     hardwareDecodingFailed: false,
+    decodeId: 0,
     decodeStartByTs: new Map(),
     deferredAcks: [],
     metrics: new FrameMetrics(),
@@ -1416,13 +1403,13 @@ function getOrCreateEntry(hostId: string | null, hostName: string): ManagedSessi
     watchdogTimers: [],
     comeback: new RemoteDesktopComeback(),
     returning: false,
-    returnTimer: null,
+    cancelReturn: null,
     idleTimer: null,
     documentHidden: false,
     moves: new PointerMoves(() => transport.monotonicMs()),
     pointer: new DesktopCursor(),
     keyTracker: new RemoteDesktopKeyTracker(),
-    clipboard: clipboardOf(() => entry),
+    clipboard: clipboardOf(() => entry, hostId),
     snapshot: { ...initial, phase: 'closed', lastConnection: null },
   }
   managed.set(key, entry)
@@ -1441,17 +1428,51 @@ export function attachRemoteDesktopViewer(
   options?: RemoteDesktopAttachOptions,
 ): void {
   const entry = getOrCreateEntry(hostId, hostName)
+  const changed = entry.sink !== sink
+  if (changed) {
+    if (entry.sink) releaseEntryInputs(entry)
+    entry.sink?.audio?.attach(null)
+    entry.access.cancelRequest()
+    entry.jpeg = null
+    entry.decodeStartByTs.clear()
+  }
   entry.sink = sink
+  if (changed && entry.snapshot.clipboardNotice?.kind === 'files') entry.clipboard.rebindOffer()
+  sink.audio?.attach(entry.binary)
   entry.pendingIntent = false
   clearIdleTimer(entry)
   const phase = entry.snapshot.phase
 
-  if (isRemoteDesktopSessionAlive(phase) && entry.connectEpoch > 0) {
+  const reuse =
+    !options?.handover ||
+    ((options.watchOnly || options.initialMode === 'view') &&
+      entry.snapshot.mode === 'view' &&
+      (phase === 'live' || phase === 'paused'))
+  const attached = () => {
+    const epoch = entry.connectEpoch
+    const current = () => entry.connectEpoch === epoch && entry.sink === sink
+    options?.onAttach?.(
+      current,
+      () => entry.access.granted,
+      (choice) => {
+        if (!current()) return
+        entry.access.intent = 'pane-watch'
+        commitSnapshot(entry, latestChoice(entry.snapshot, choice))
+        applyHandoff(entry)
+      },
+    )
+  }
+  if (reuse && isRemoteDesktopSessionAlive(phase) && entry.connectEpoch > 0) {
+    const selection = entry.access.attach(entry.snapshot, options)
     const resume = phase === 'paused'
+    const { hasFirstFrame, lastFrameDataUrl, resumingPreview } = entry.snapshot
+    const preview = resume && !!lastFrameDataUrl && (hasFirstFrame || resumingPreview)
     commitSnapshot(
       entry,
       {
         attached: true,
+        ...selection,
+        ...(changed ? { hasFirstFrame: false, resumingPreview: preview } : {}),
         heldFrame: false,
         ...(resume ? { phase: 'live' as const, pausedAt: null, pauseExpiresAt: null } : {}),
       },
@@ -1459,12 +1480,13 @@ export function attachRemoteDesktopViewer(
     )
     if (resume) {
       upsertActivity(entry, 'live')
-      sendPause(entry, false)
+      if (!entry.documentHidden) sendPause(entry, false)
     }
     if (resume || phase === 'live') {
-      requestFreshKeyframe(entry, true)
+      if (!entry.documentHidden) requestFreshKeyframe(entry, true)
       watchLive(entry)
     }
+    attached()
     return
   }
 
@@ -1473,11 +1495,11 @@ export function attachRemoteDesktopViewer(
     { attached: true, ...(options?.quality ? { quality: options.quality } : {}) },
     { setLastActive: true },
   )
-  startConnection(entry, { initialMode: options?.initialMode, takeOver: options?.takeOver })
+  startConnection(entry, options)
+  attached()
 }
 
-// A hub card can connect before the page or window has mounted. If it never mounts,
-// use the same suspend and idle expiry as a viewer that was detached.
+// An unclaimed hub connection follows the same suspend and expiry as a detached viewer.
 function watchLive(entry: ManagedSession): void {
   if (!entry.snapshot.attached) {
     if (!entry.pendingIntent) return sendPause(entry, true)
@@ -1485,9 +1507,12 @@ function watchLive(entry: ManagedSession): void {
     entry.idleTimer = setTimeout(() => detachRemoteDesktopViewer(entry.hostId), 2_000)
     return
   }
+  applyHandoff(entry)
   startPingLoop(entry)
+  const { hasFirstFrame, resumingPreview } = entry.snapshot
   if (entry.documentHidden) sendPause(entry, true)
-  else if (!entry.snapshot.hasFirstFrame) scheduleFirstFrameWatchdog(entry, entry.connectEpoch)
+  else if (!hasFirstFrame && !(resumingPreview && entry.watchdogTimers.length))
+    scheduleFirstFrameWatchdog(entry, entry.connectEpoch)
 }
 
 export function connectRemoteDesktopSession(
@@ -1520,19 +1545,28 @@ export function detachRemoteDesktopViewer(
   if (expectedSink && entry.sink !== expectedSink) return
   const lastFrameDataUrl = thumbnail(entry, thumbnailDataUrl)
   entry.pendingIntent = false
+  entry.sink?.audio?.attach(null)
   entry.sink = null
+  entry.access.cancelRequest()
   const phase = entry.snapshot.phase
 
   if (phase === 'live') {
     releaseEntryInputs(entry)
     clearPing(entry)
-    clearWatchdogs(entry)
+    // The same poster keeps its original deadlines, even across a second pause.
+    const resumingPreview =
+      entry.snapshot.resumingPreview &&
+      entry.watchdogTimers.length > 0 &&
+      lastFrameDataUrl === entry.snapshot.lastFrameDataUrl
+    if (resumingPreview) clearPictureRetry(entry)
+    else clearWatchdogs(entry)
     sendPause(entry, true)
     const now = transport.now()
     const expiresAt = now + transport.idleSuspendMs
     commitSnapshot(entry, {
       attached: false,
       phase: 'paused',
+      resumingPreview,
       pausedAt: now,
       pauseExpiresAt: expiresAt,
       fps: 0,
@@ -1594,8 +1628,16 @@ export function setRemoteDesktopLastFrame(
 ): void {
   if (!dataUrl) return
   const entry = getOrCreateEntry(hostId, hostName)
-  if (entry.snapshot.lastFrameDataUrl === dataUrl) return
+  if (entry.snapshot.locked === 'dark' || entry.snapshot.lastFrameDataUrl === dataUrl) return
   commitSnapshot(entry, { lastFrameDataUrl: dataUrl })
+}
+
+/** Only replace our own controller. An ordinary open must never steal another device's. */
+export function remoteDesktopHandover(
+  session: RemoteDesktopSessionSnapshot,
+  fromCard = false,
+): Pick<ScreenHandover, 'mode' | 'watchOnly' | 'choiceAt' | 'replaces'> {
+  return handoverMode(session, managed.get(session.key), fromCard)
 }
 
 /** Records that a screen window session ended, updating the card's last-connection summary. */
@@ -1604,10 +1646,12 @@ export function recordRemoteDesktopWindowClosed(
   hostName: string,
   startedAt: number | null,
   routeKind: RemoteDesktopRouteKind | null,
+  selection: ScreenChoice = {},
 ): void {
   if (startedAt === null) return
   const entry = getOrCreateEntry(hostId, hostName)
   commitSnapshot(entry, {
+    ...latestChoice(entry.snapshot, selection),
     lastConnection: {
       startedAt,
       endedAt: transport.now(),
@@ -1642,7 +1686,7 @@ export function recordRemoteDesktopConnectError(
 }
 
 /** Drops all in-memory session state (including last frame thumbnail) for an unpaired or lost host. */
-export function forgetRemoteDesktopHost(hostId: string): void {
+export function forgetRemoteDesktopHost(hostId: string | null): void {
   const key = remoteDesktopSessionKey(hostId)
   const entry = managed.get(key)
   if (!entry) return
@@ -1663,11 +1707,16 @@ export function forgetRemoteDesktopHost(hostId: string): void {
   })
 }
 
+// The web page's own host is never in the paired host list.
+useWebHostStore.subscribe(({ host }) => {
+  if (host?.connection.state === 'stopped') forgetRemoteDesktopHost(null)
+})
+
 /** Purges in-memory sessions and cached last-frame thumbnails for removed or lost paired hosts. */
 export function pruneRemoteDesktopSessions(
   hosts: readonly { id: string; connection: HostConnection }[],
 ): void {
-  const kept = new Set(hosts.filter((h) => !isLostRemoteDesktopHost(h.connection)).map((h) => h.id))
+  const kept = new Set(hosts.filter((h) => !remoteDesktopLoss(h.connection)).map((h) => h.id))
   useScreenWindowsStore.getState().pruneWindows?.(kept)
   const selfKey = remoteDesktopSessionKey(null)
   for (const key of [...managed.keys()]) {
@@ -1682,7 +1731,11 @@ export function reconnectRemoteDesktopSession(
   options?: { initialMode?: RemoteDesktopMode },
 ): void {
   const entry = getOrCreateEntry(hostId, hostName ?? '')
-  startConnection(entry, { bypassP2pBackoff: true, initialMode: options?.initialMode })
+  startConnection(entry, {
+    bypassP2pBackoff: true,
+    initialMode: options?.initialMode,
+    retry: entry.snapshot.attached && !options?.initialMode,
+  })
 }
 
 export function toggleRemoteDesktopPrivacy(hostId: string | null): void {
@@ -1690,41 +1743,13 @@ export function toggleRemoteDesktopPrivacy(hostId: string | null): void {
   if (entry) togglePrivacy(entry, (patch) => commitSnapshot(entry, patch))
 }
 
-/** Explicitly switches an active viewer between read-only watch (`view`) and interactive (`control`). */
-export async function setRemoteDesktopMode(
-  hostId: string | null,
-  targetMode: RemoteDesktopMode,
-): Promise<void> {
-  const entry = managed.get(remoteDesktopSessionKey(hostId))
-  if (!entry || entry.snapshot.phase !== 'live') return
-  if (entry.snapshot.mode !== targetMode) await changeMode(entry, targetMode)
-}
-
-async function changeMode(entry: ManagedSession, mode: RemoteDesktopMode): Promise<void> {
-  const { activeController, viewerId } = entry.snapshot
-  if (entry.hostId) useScreenWindowsStore.getState().cancelMove?.(entry.hostId)
-  if (mode === 'view') {
-    releaseEntryInputs(entry)
-    // A handover or reconnect can start before the mode acknowledgement.
-    if (entry.binary) commitSnapshot(entry, { mode })
-  } else if (activeController && activeController.viewerId !== viewerId) {
-    return takeOverRemoteDesktopSession(entry.hostId)
-  }
-  if (entry.binary) return entry.binary.send({ type: 'session.setMode', mode })
-  if (!viewerId) return
-  const epoch = entry.connectEpoch
-  const res = await transport.request(entry.hostId, 'remoteDesktop.setMode', { viewerId, mode })
-  if (entry.connectEpoch !== epoch || entry.snapshot.viewerId !== viewerId) return
-  commitSnapshot(entry, { mode: res.mode, activeController: res.activeController })
-}
-
 /** Pauses or resumes video delivery when the browser tab or Electron window hides/shows. */
 export function setRemoteDesktopDocumentHidden(hostId: string | null, hidden: boolean): void {
   const entry = managed.get(remoteDesktopSessionKey(hostId))
-  if (!entry) return
+  if (!entry || (entry.documentHidden === hidden && entry.cancelReturn === null)) return
   entry.documentHidden = hidden
   // Somebody looks again: the next try need not wait for its turn.
-  if (!hidden && entry.returnTimer !== null) startConnection(entry, { automatic: true })
+  if (!hidden && entry.cancelReturn) startConnection(entry, { automatic: true })
   if (!entry.snapshot.attached || entry.snapshot.phase !== 'live') return
   if (hidden) {
     releaseEntryInputs(entry)
@@ -1781,46 +1806,47 @@ export function sendRemoteDesktopInput(
   event: RemoteDesktopInputEvent,
 ): void {
   const entry = controlled(hostId, event)
-  if (!entry) return
-  if (!supportsRemoteDesktopInput(entry.snapshot.capabilities, event)) return
+  if (!entry || !supportsRemoteDesktopInput(entry.snapshot.capabilities, event)) return
   if (event.kind === 'mouseButton' || event.kind === 'text') entry.wheel?.finish()
+  if (event.kind === 'mouseButton' && event.action === 'down')
+    for (const key of entry.clipboard.finishV(entry.keyTracker)) sendInputToEntry(entry, key)
   entry.keyTracker.recordEvent(event)
   sendInputToEntry(entry, event)
 }
 
-function controlled(
+export function ownsClipboard(hostId: string | null, canvas: HTMLCanvasElement | null): boolean {
+  const entry = controlled(hostId)
+  return !!entry && !entry.snapshot.locked && !!canvas && entry.sink?.canvas === canvas
+}
+
+export function canDropRemoteDesktopFiles(hostId: string | null): boolean {
+  const entry = controlled(hostId)
+  if (!entry?.binary || entry.snapshot.locked) return false
+  return entry.snapshot.sharesClipboard && entry.clipboard.filesConnected
+}
+
+export function pasteIntoRemoteDesktop(
   hostId: string | null,
-  input?: RemoteDesktopInputEvent | 'down' | 'up' | 'bind',
-): ManagedSession | null {
-  const entry = managed.get(remoteDesktopSessionKey(hostId))
-  if (!entry || entry.documentHidden || entry.target.selecting) return null
-  const { phase, mode, hasFirstFrame, notice, attached } = entry.snapshot
-  if (
-    phase !== 'live' ||
-    mode !== 'control' ||
-    !attached ||
-    notice?.code === 'permission_lost' ||
-    notice?.code === 'no_active_display'
-  )
-    return null
-  if (notice?.code === 'display_asleep') return entry.sleep.allows(input) ? entry : null
-  return hasFirstFrame ? entry : null
+  text: string,
+  files: File[] = [],
+  drop = false,
+): void {
+  const entry = controlled(hostId)
+  if (!entry) return
+  if (entry.snapshot.locked && (files.length || drop)) return entry.clipboard.cancelInput()
+  entry.wheel?.finish()
+  const shares = !!entry.binary && entry.snapshot.sharesClipboard
+  const events = entry.clipboard.fromEvent(entry.keyTracker, shares, text, files, drop)
+  for (const event of events) sendInputToEntry(entry, event)
 }
 
-/** The user pasted `text` on the computer's screen. */
-export function pasteIntoRemoteDesktop(hostId: string | null, text: string): void {
-  const entry = controlled(hostId)
-  entry?.wheel?.finish()
-  void entry?.clipboard.paste(text, entry.binary !== null && entry.snapshot.sharesClipboard)
-}
-
-/** The user turned to the computer's screen, perhaps with something copied elsewhere before. */
-export function offerRemoteDesktopClipboard(hostId: string | null): void {
-  const entry = controlled(hostId)
+export function offerRemoteDesktopClipboard(id: string | null, focused?: boolean): void {
+  if (focused != null) managed.get(remoteDesktopSessionKey(id))?.clipboard.windowFocus(focused)
+  if (focused === false) return
+  const entry = controlled(id)
   if (entry?.binary && entry.snapshot.sharesClipboard) void entry.clipboard.offer()
 }
 
-/** Puts a text of the computer's on this device's clipboard, now that the user clicked. */
 export function copyRemoteDesktopText(hostId: string | null, text: string): void {
   void managed.get(remoteDesktopSessionKey(hostId))?.clipboard.write(text)
 }
@@ -1830,26 +1856,18 @@ export function dismissRemoteDesktopClipboardNotice(hostId: string | null): void
   if (entry) commitSnapshot(entry, { clipboardNotice: null })
 }
 
-/**
- * Plans and transmits a viewer keyboard event with per-session pressed-key tracking and stale
- * modifier reconciliation. Returns whether the DOM event should be prevented/stopped locally.
- */
+/** Returns whether the DOM event should be intercepted. */
 export function sendRemoteDesktopKeyEvent(
   hostId: string | null,
   action: 'down' | 'up',
   key: RemoteDesktopKeyboardInputLike,
-  options?: { captureShortcuts?: boolean },
+  options?: { captureShortcuts?: boolean; dom?: boolean },
 ): boolean {
   const entry = controlled(hostId, action)
   if (!entry) return false
   if (action !== 'down' || !repeatedRemoteDesktopModifier(key)) entry.wheel?.finish()
-  const plan = entry.keyTracker.plan(action, key, {
-    mode: entry.snapshot.mode,
-    captureShortcuts: options?.captureShortcuts,
-  })
-  for (const event of plan.events) {
-    sendInputToEntry(entry, event)
-  }
+  const plan = entry.clipboard.key(entry.keyTracker, action, key, options)
+  for (const event of plan.events) sendInputToEntry(entry, event)
   return plan.intercept
 }
 
@@ -1860,9 +1878,8 @@ export function reconcileRemoteDesktopModifiers(
 ): void {
   const entry = controlled(hostId)
   if (!entry) return
-  for (const event of entry.keyTracker.reconcileModifiers(flags)) {
-    sendInputToEntry(entry, event)
-  }
+  for (const key of entry.clipboard.finishV(entry.keyTracker, flags)) sendInputToEntry(entry, key)
+  for (const key of entry.keyTracker.reconcileModifiers(flags)) sendInputToEntry(entry, key)
 }
 
 /**
@@ -1873,26 +1890,6 @@ export function releaseRemoteDesktopInputs(hostId: string | null): void {
   const entry = managed.get(remoteDesktopSessionKey(hostId))
   if (!entry) return
   releaseEntryInputs(entry)
-}
-
-export async function takeOverRemoteDesktopSession(hostId: string | null): Promise<void> {
-  const entry = managed.get(remoteDesktopSessionKey(hostId))
-  if (!entry) return
-  if (entry.binary) {
-    entry.binary.send({ type: 'session.takeOver' })
-    return
-  }
-  const id = entry.snapshot.viewerId
-  if (!id) return
-  const epoch = entry.connectEpoch
-  const res = await transport.request(entry.hostId, 'remoteDesktop.takeOver', { viewerId: id })
-  if (entry.connectEpoch !== epoch || entry.snapshot.viewerId !== id) return
-  commitSnapshot(entry, { mode: res.mode, activeController: res.activeController })
-}
-
-export async function toggleRemoteDesktopReadOnly(hostId: string | null): Promise<void> {
-  const entry = managed.get(remoteDesktopSessionKey(hostId))
-  if (entry) await changeMode(entry, entry.snapshot.mode === 'control' ? 'view' : 'control')
 }
 
 export async function selectRemoteDesktopDisplay(

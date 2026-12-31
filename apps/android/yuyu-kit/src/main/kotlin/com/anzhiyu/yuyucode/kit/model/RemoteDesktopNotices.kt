@@ -26,7 +26,7 @@ const val UNKNOWN_REMOTE_DESKTOP_NOTICE_MS = 10_000L
 
 /** Whether a picture shown after it ends the notice too, as the one that ends it may never come. */
 fun remoteDesktopNoticeEndsWithPicture(code: String?): Boolean =
-    code == "display_waiting" || code == "display_asleep"
+    code == "display_waiting" || code == "display_asleep" || code == "screen_locked"
 
 fun remoteDesktopNoticeEffect(
     shown: String?,

@@ -31,7 +31,7 @@ internal data class RemoteDesktopHostWait(
     fun after(code: String): RemoteDesktopHostWait = when (code) {
         "display_asleep", "no_active_display" -> copy(display = code)
         "display_ready" -> copy(display = null)
-        "screen_locked" -> copy(locked = true)
+        "screen_locked" -> copy(locked = true, display = display.takeIf { it == "no_active_display" })
         "screen_unlocked" -> copy(locked = false)
         "screen_saver_view_only", "screen_saver_protected", "screen_saver_active" -> copy(screenSaver = true)
         "screen_saver_cleared" -> copy(screenSaver = false)
@@ -157,7 +157,12 @@ internal data class RemoteDesktopSessionUiState(
         )
         return when (effect) {
             RemoteDesktopNoticeEffect.SHOW, RemoteDesktopNoticeEffect.SHOW_BRIEFLY ->
-                next.copy(noticeCode = code, noticeMessage = localizedNoticeMessage(code, hostName))
+                next.copy(
+                    noticeCode = code,
+                    noticeMessage = localizedNoticeMessage(code, hostName),
+                    hasRenderedVideo = next.hasRenderedVideo && code != "screen_locked",
+                    fallbackBitmap = next.fallbackBitmap.takeUnless { code == "screen_locked" },
+                )
             RemoteDesktopNoticeEffect.CLEAR -> next.copy(noticeCode = null, noticeMessage = null)
             RemoteDesktopNoticeEffect.KEEP -> next
         }
@@ -203,16 +208,22 @@ internal data class RemoteDesktopSessionUiState(
     val waitingForPicture: Boolean
         get() = phase is Phase.Live && !hasCurrentPicture
 
+    val waitingForLockPicture: Boolean
+        get() = waitingForPicture && hostWait.locked && hostWait.display == null && activeDisplayIndex >= 0
+
     /** Whether controller timers or transitions may ask the host for a keyframe. */
     val canRequestPicture: Boolean
-        get() = phase is Phase.Live && (hasCurrentPicture || !hostWait.active)
+        get() = phase is Phase.Live && (hasCurrentPicture || waitingForLockPicture || !hostWait.active)
 
     /** Whether an active live session may forward an explicit decoder keyframe request. */
     val canRecoverVideo: Boolean
         get() = phase is Phase.Live && viewerId != null
 
     val needsFirstFrame: Boolean
-        get() = waitingForPicture && (activeDisplayIndex >= 0 || displays.isNotEmpty()) && !hostWait.active
+        get() = waitingForPicture && if (activeDisplayIndex < 0) {
+            // The host can report a lock even while the selected display is absent.
+            displays.isNotEmpty() && hostWait.display == null
+        } else !hostWait.active
 
     private val controlsSession: Boolean
         get() = viewerId != null && phase is Phase.Live && mode == RemoteDesktopMode.CONTROL

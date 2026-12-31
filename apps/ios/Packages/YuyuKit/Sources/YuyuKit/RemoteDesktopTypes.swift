@@ -743,7 +743,7 @@ public enum RemoteDesktopNoticeCode: String, Codable, Hashable, Sendable {
   }
 
   /// Whether a picture shown after it ends it too, as the notice that ends it may never come.
-  public var endsWithPicture: Bool { self == .displayWaiting }
+  public var endsWithPicture: Bool { self == .displayWaiting || self == .screenLocked }
 
   /// What a viewer does with the notice it shows once this one arrives.
   public enum Effect: Hashable, Sendable {

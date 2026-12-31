@@ -424,7 +424,8 @@ class NativeSocketSession {
   }
 
   /** 将一条已通过权限校验的入站数据面流请求转发给本地 Tier 3 原生插件，等待其完成 ACK 或终止。 */
-  dispatchIncoming(request: IncomingLaneRequest): Promise<void> {
+  dispatchIncoming(request: IncomingLaneRequest, signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted()
     if (this.closed) {
       request.reject({
         code: 'unavailable',
@@ -453,10 +454,21 @@ class NativeSocketSession {
     }
 
     return new Promise<void>((resolve) => {
-      let finished = false
+      const abort = (): void => {
+        const pending = this.pendingInbound.get(localStreamId)
+        if (!pending) return
+        this.pendingInbound.delete(localStreamId)
+        clearTimeout(pending.timer)
+        this.sendFrame({
+          type: PluginStreamFrameType.CANCEL,
+          streamId: localStreamId,
+          payload: EMPTY_BYTES,
+        })
+        pending.request.reject({ code: 'unavailable', message: 'Stream open was cancelled' })
+        pending.done()
+      }
       const done = (): void => {
-        if (finished) return
-        finished = true
+        signal?.removeEventListener('abort', abort)
         resolve()
       }
 
@@ -478,6 +490,7 @@ class NativeSocketSession {
       timer.unref?.()
 
       this.pendingInbound.set(localStreamId, { localStreamId, request, timer, done })
+      signal?.addEventListener('abort', abort, { once: true })
 
       const ok = this.sendFrame({
         type: PluginStreamFrameType.OPEN,
@@ -1244,7 +1257,10 @@ export class PluginStreamBus {
    * 处理 `DataLaneRouter` 派发下来的入站 `{ kind: 'plugin', pluginId, channel }` 流请求：
    * 严格验证目标插件已启用并持有 `'remote.stream'`，随后路由至对应插件自己的 Tier 2 或 Tier 3 监听器。
    */
-  async handleIncomingLaneRequest(request: IncomingLaneRequest): Promise<void> {
+  async handleIncomingLaneRequest(
+    request: IncomingLaneRequest,
+    signal?: AbortSignal,
+  ): Promise<void> {
     if (this.disposed) {
       request.reject({ code: 'unavailable', message: 'Plugin stream bus is closed' })
       return
@@ -1311,7 +1327,7 @@ export class PluginStreamBus {
 
     const endpoint = this.nativeEndpoints.get(pluginId)
     if (endpoint?.session && !endpoint.session.isClosed) {
-      await endpoint.session.dispatchIncoming(request)
+      await endpoint.session.dispatchIncoming(request, signal)
       return
     }
 

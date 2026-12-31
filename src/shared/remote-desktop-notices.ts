@@ -16,6 +16,13 @@ export const REMOTE_DESKTOP_NOTICE_CODES = [
 ] as const
 export type RemoteDesktopNoticeCode = (typeof REMOTE_DESKTOP_NOTICE_CODES)[number]
 
+export interface RemoteDesktopNotice<Extra extends string = never> {
+  code: RemoteDesktopNoticeCode | Extra
+  message: string
+  /** On screen_locked, the last sequence before the locked capture. */
+  afterSeq?: number
+}
+
 /** Only these conditions suspend the first-picture deadline. A slow display still has to deliver. */
 export const REMOTE_DESKTOP_PICTURELESS_NOTICES: ReadonlySet<RemoteDesktopNoticeCode> = new Set([
   'display_asleep',
