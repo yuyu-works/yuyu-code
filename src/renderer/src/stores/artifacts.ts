@@ -31,6 +31,8 @@ interface ArtifactsStore {
    * of its sessions is gone.
    */
   hostsRead: readonly string[]
+  /** A remote window can open before the local lists arrive. */
+  remoteLists: ReadonlyMap<string, HostLists>
   /**
    * The hosts whose artifacts changed since their lists were last read, this computer as null. One
    * missing from their lists may be one the lists do not have yet.
@@ -142,6 +144,7 @@ export const useArtifactsStore = create<ArtifactsStore>()(() => ({
   deleted: null,
   hidden: new Set(),
   hostsRead: [],
+  remoteLists: new Map(),
   behind: new Set([null]),
   awayLists: {},
   hostsFailed: [],
@@ -213,22 +216,26 @@ export function onHiddenArtifacts(listener: (hidden: ReadonlySet<string>) => voi
 /** Every host's artifacts in one list each, ordered as a host orders its own. */
 function publish(): void {
   const own = lists.get(null)
-  if (!own) return
-  const others = [...lists].filter(([hostId]) => hostId !== null).map(([, value]) => value)
-  const hidden = new Set<string>([...own.hidden, ...others.flatMap((entry) => entry.hidden)])
+  const remoteLists = new Map<string, HostLists>()
+  for (const [id, value] of lists) if (id !== null) remoteLists.set(id, value)
+  const others = [...remoteLists.values()]
+  const hidden = new Set([...lists.values()].flatMap((entry) => entry.hidden))
   useArtifactsStore.setState((s) => ({
-    list:
-      others.length === 0
+    list: !own
+      ? null
+      : others.length === 0
         ? own.list
         : [own, ...others].flatMap((l) => l.list).sort((a, b) => b.updatedAt - a.updatedAt),
-    deleted:
-      others.length === 0
+    deleted: !own
+      ? null
+      : others.length === 0
         ? own.deleted
         : [own, ...others]
             .flatMap((l) => l.deleted)
             .sort((a, b) => (b.deletedAt ?? 0) - (a.deletedAt ?? 0)),
     hidden,
-    hostsRead: [...lists.keys()].filter((hostId) => hostId !== null),
+    remoteLists,
+    hostsRead: [...remoteLists.keys()],
     ...(s.dialog && dialogHasArtifact(s.dialog, (id) => hidden.has(id)) ? { dialog: null } : {}),
     ...(s.paneSelection && hidden.has(s.paneSelection.artifactId) ? { paneSelection: null } : {}),
   }))
