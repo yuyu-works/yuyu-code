@@ -523,6 +523,30 @@ public struct InboxSenderThread: Equatable, Identifiable, Sendable {
   }
 }
 
+/// One original read time per exact version, without message contents.
+public struct InboxReadCache {
+  private let key: String
+  private let defaults: UserDefaults
+  public init(site: String, account: String?, hostId: String, defaults: UserDefaults = .standard) {
+    key = "inbox.read.\(site).\(hostId).\(account ?? "")"
+    self.defaults = defaults
+  }
+  fileprivate var saved: [String: [String: Date]] {
+    get { defaults.dictionary(forKey: key) as? [String: [String: Date]] ?? [:] }
+    nonmutating set { defaults.set(newValue.isEmpty ? nil : newValue, forKey: key) }
+  }
+  public var isEmpty: Bool { saved.isEmpty }
+
+  fileprivate func version(_ item: AgentInboxItem) -> String {
+    "\(item.updatedAt).\(PendingSend.fingerprint(item.answerTarget))"
+  }
+
+  public func received(_ event: AgentInboxChangedEvent) {
+    if event.allRead == true { saved = [:] }
+    if let id = event.removedId ?? event.item.flatMap({ $0.unread ? nil : $0.id }), saved[id] != nil { saved[id] = nil }
+  }
+}
+
 /// Pure multi-host state reducer for non-blocking `agentInbox` items, sender grouping, and muted senders.
 public struct AgentInboxReducerState: Equatable, Sendable {
   /// Items keyed by `"\(hostId)/\(item.id)"`.
@@ -589,7 +613,9 @@ public struct AgentInboxReducerState: Equatable, Sendable {
 
   /// Keep changes received during the request. A local read can be confirmed by an event
   /// without changing the visible item, so compare its reservation too.
-  public mutating func applyRefresh(hostId: String, response: AgentInboxListResponse, since start: Self) {
+  public mutating func applyRefresh(
+    hostId: String, response: AgentInboxListResponse, since start: Self, offline: InboxReadCache? = nil
+  ) {
     var refreshed = items.filter { $0.value.hostId != hostId }
     for item in response.items {
       let scoped = ScopedAgentInboxItem(hostId: hostId, item: item)
@@ -616,6 +642,23 @@ public struct AgentInboxReducerState: Equatable, Sendable {
       checkPendingReply(key: key, next: refreshed[key]?.item)
     }
     items = refreshed
+    if let offline, !offline.isEmpty {
+      var saved = offline.saved
+      let listed = Set(response.items.filter { saved[$0.id] != nil })
+      for (id, versions) in saved {
+        let key = "\(hostId)/\(id)"
+        if localReads[key] != nil { continue }
+        if let item = items[key], item.item.unread, listed.contains(item.item),
+          let through = versions[offline.version(item.item)]
+        {
+          markRead(item, through: through)
+          localReads[key]?.phase = .confirmed
+        } else {
+          saved[id] = nil
+        }
+      }
+      offline.saved = saved
+    }
     loadedHosts.insert(hostId)
     readsBeforeFirstList[hostId] = nil
     guard mutedByHost[hostId] == start.mutedByHost[hostId] else { return }
@@ -1002,9 +1045,11 @@ public struct AgentInboxReducerState: Equatable, Sendable {
   }
 
   /// Retry only after a host list confirms the same unread version.
-  public mutating func deferRead(_ snapshot: ScopedAgentInboxItem, retry: Bool = true) {
-    guard localReads[snapshot.id]?.original == snapshot else { return }
+  public mutating func deferRead(_ snapshot: ScopedAgentInboxItem, retry: Bool = true, offline: InboxReadCache? = nil) {
+    guard let read = localReads[snapshot.id], read.original == snapshot else { return }
     localReads[snapshot.id]?.phase = retry ? .deferred : .unverified
+    guard let offline else { return }
+    offline.saved[snapshot.item.id] = retry ? [offline.version(snapshot.item): read.through] : nil
   }
 
   public func hasDeferredReads(hostId: String) -> Bool {

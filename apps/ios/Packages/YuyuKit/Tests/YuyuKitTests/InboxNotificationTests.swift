@@ -89,6 +89,52 @@ struct InboxNotificationTests {
     }
   }
 
+  @Test func restartReplaysOnlyTheOriginalOfflineRead() throws {
+    let suite = "offline-inbox-\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    func disk(_ account: String? = "alice", _ host: String = "mac", site: String = "home") -> InboxReadCache {
+      InboxReadCache(site: site, account: account, hostId: host, defaults: defaults)
+    }
+    let tap = ScopedAgentInboxItem(hostId: "mac", item: first)
+    var state = AgentInboxReducerState()
+    state.applyList(hostId: "mac", items: [first, second])
+    state.markRead(tap, through: cutoff)
+    state.deferRead(tap, offline: disk())
+    #expect(disk(nil).isEmpty && disk("bob").isEmpty && disk("alice", "pc").isEmpty && disk(site: "work").isEmpty)
+    state.clearPendingReads(hostId: "mac")
+    state = AgentInboxReducerState()
+    let list = AgentInboxListResponse(items: [first, second])
+    state.applyRefresh(hostId: "mac", response: list, since: state, offline: disk())
+    let retry = state.takeDeferredReads(hostId: "mac")
+    #expect(retry == [first])
+    #expect(state.unreadItems().map(\.item) == [second])
+    #expect(state.pendingReadDates(hostId: "mac", item: first)?.through == cutoff)
+    #expect(!disk().isEmpty)
+    state.applyRefresh(hostId: "mac", response: list, since: state, offline: disk())
+    let duplicate = state.takeDeferredReads(hostId: "mac")
+    #expect(duplicate.isEmpty)
+    var confirmed = first
+    confirmed.unread = false
+    let event = AgentInboxChangedEvent(item: confirmed)
+    disk().received(event)
+    state.applyEvent(hostId: "mac", event: event)
+    #expect(disk().isEmpty)
+    var newer = first
+    newer.updatedAt += 1
+    var replaced = first
+    replaced.title = "Another question"
+    for items in [[confirmed], [newer], [replaced], [second], []] {
+      state.applyList(hostId: "mac", items: [first])
+      state.markRead(tap)
+      state.deferRead(tap, offline: disk())
+      state = AgentInboxReducerState()
+      state.applyRefresh(hostId: "mac", response: AgentInboxListResponse(items: items), since: state, offline: disk())
+      let obsolete = state.takeDeferredReads(hostId: "mac")
+      #expect(obsolete.isEmpty && disk().isEmpty)
+    }
+  }
+
   @Test func reconnectKeepsTheOfflineReadCutoffAndDoesNotAdvanceItOnTheNextList() {
     var state = AgentInboxReducerState()
     state.applyList(hostId: "mac", items: [first])

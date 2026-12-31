@@ -153,7 +153,13 @@ final class AgentInboxStore {
 
   // MARK: - Sync & Live Events
 
+  private func offlineReads(_ id: String) -> InboxReadCache? {
+    guard let app, !app.isSample else { return nil }
+    return InboxReadCache(site: app.account.scope.instanceKey, account: app.account.signedInId.value, hostId: id)
+  }
+
   func applyEvent(hostId: String, event: AgentInboxChangedEvent) {
+    offlineReads(hostId)?.received(event)
     if let read = state.applyHostEvent(hostId: hostId, event: event) {
       Task { await NotificationsModel.shared.clearMessageNotifications(hostId: hostId, matching: read) }
     }
@@ -195,7 +201,7 @@ final class AgentInboxStore {
 
   /// A quiet resume can reconnect without a full reload.
   func refreshDeferredReads(on host: HostModel) {
-    guard state.hasDeferredReads(hostId: host.id) else { return }
+    guard state.hasDeferredReads(hostId: host.id) || offlineReads(host.id)?.isEmpty == false else { return }
     _ = requestRefresh(on: host)
   }
 
@@ -233,7 +239,7 @@ final class AgentInboxStore {
       if host.welcomeGeneration != generation { continue }
       guard let response else { return }
       let previous = state
-      state.applyRefresh(hostId: id, response: response, since: start)
+      state.applyRefresh(hostId: id, response: response, since: start, offline: offlineReads(id))
       let read = state.confirmedNotifications(hostId: id, since: previous)
       if !read.isEmpty {
         Task { await NotificationsModel.shared.clearMessageNotifications(hostId: id, matching: read) }
@@ -322,7 +328,7 @@ final class AgentInboxStore {
   private func sendRead(host: HostModel, item: AgentInboxItem, unread: Bool) {
     let snapshot = ScopedAgentInboxItem(hostId: host.id, item: item)
     guard host.state.isConnected else {
-      state.deferRead(snapshot)
+      state.deferRead(snapshot, offline: offlineReads(host.id))
       return
     }
     let generation = host.welcomeGeneration
@@ -344,13 +350,13 @@ final class AgentInboxStore {
       } catch {
         guard current() else { return }
         if let err = error as? HostRequestError, err.isUnsupportedMethod || err.code == "not_found" {
-          state.deferRead(snapshot, retry: false)
+          state.deferRead(snapshot, retry: false, offline: offlineReads(host.id))
           return
         }
         if unread {
           state.applyEvent(hostId: host.id, event: AgentInboxChangedEvent(item: item))
         } else if retryRead(after: error) || host.welcomeGeneration != generation {
-          state.deferRead(snapshot)
+          state.deferRead(snapshot, offline: offlineReads(host.id))
           if host.welcomeGeneration != generation { refreshDeferredReads(on: host) }
           return
         } else if !state.restoreUnread(snapshot) {
