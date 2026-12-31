@@ -857,3 +857,92 @@ test('a last fragment waiting for credit can still become store-only on a screen
   assert.equal(parts.filter(x => x.id === first.id).length, 4);
   assert.deepEqual(Buffer.concat(parts.filter(x => x.id === next.id).map(x => x.data)), Buffer.from(bytes));
 });
+
+// Use the actual gesture read and desktop queue. Only the system pasteboard and
+// the image decoder are stand-ins. The peer decodes both streams in f.log.
+function phonePaste(f, getData) {
+  const board = { getChangeCount: () => f.change, getData };
+  const { desktopPaste } = load('state/DesktopPasteboard.ets', {
+    pasteboard: { MIMETYPE_TEXT_PLAIN: 'text/plain', ShareOption: { CROSSDEVICE: 2 },
+      getSystemPasteboard: () => board },
+    readDesktopImage: (_, current) => local(f.change).image(current),
+  });
+  return () => f.viewer.paste('darwin', active => desktopPaste(active, false));
+}
+
+function copyData(text, records = []) {
+  return {
+    getProperty: () => ({ shareOption: 2 }), hasType: type => type === 'text/plain',
+    getPrimaryText: () => text, getRecordCount: () => records.length,
+    getRecord: i => ({ getValidTypes: () => ['text/plain'], getData: records[i] }),
+  };
+}
+
+test('a new copy starts its own read at 150 ms and the peer receives A, B, here in order', async t => {
+  clock(t);
+  for (const first of ['A', 'failed', 'image']) {
+    const f = await desktop(t, { change: 7 });
+    const gate = Promise.withResolvers();
+    const reads = [];
+    const paste = phonePaste(f, async () => {
+      reads.push(f.change);
+      if (f.change === 8) return copyData('B');
+      await gate.promise;
+      if (first === 'failed') throw Error('unavailable');
+      return copyData(first === 'A' ? 'A' : '');
+    });
+    paste();
+    await tick(t, 150);
+    f.change = 8;
+    paste();
+    f.viewer.input(typing);
+    await tick(t, 100);
+    assert.deepEqual(f.messages('input'), []);
+    assert.deepEqual(f.messages('clipboard'), []);
+    gate.resolve();
+    await setImmediate();
+    assert.deepEqual(reads, [7, 8], first);
+    const order = f.log.filter(m => m.type === 'clipboard' || m.type === 'input').map(m => m.text ?? m.event.text);
+    assert.deepEqual(order, first === 'A' ? ['A', 'B', 'here'] : ['B', 'here'], first);
+    assert.deepEqual(f.frames(OFFER), []);
+    assert.deepEqual(f.notices, first === 'failed' ? ['readFailed'] : []);
+    f.viewer.close('paused');
+  }
+});
+
+test('two presses of a pending text copy preserve both pastes with one board read', async t => {
+  const f = await desktop(t, { change: 7 });
+  const gate = Promise.withResolvers();
+  let reads = 0;
+  const paste = phonePaste(f, async () => { reads++; await gate.promise; return copyData('same'); });
+  paste();
+  paste();
+  gate.resolve();
+  await setImmediate();
+  assert.equal(reads, 1);
+  assert.deepEqual(f.messages('clipboard').map(m => m.text), ['same']);
+  assert.deepEqual(f.messages('input').map(m => m.event.code), ['KeyV']);
+});
+
+test('an image copied during an earlier read supersedes the old picture but follows old text', async t => {
+  for (const first of ['', 'first']) {
+    const f = await desktop(t, { change: 7 });
+    const gate = Promise.withResolvers();
+    let reads = 0;
+    const paste = phonePaste(f, async () => {
+      if (++reads === 1) { await gate.promise; return copyData(first); }
+      return copyData('');
+    });
+    paste();
+    f.change++;
+    paste();
+    paste();
+    gate.resolve();
+    await setImmediate();
+    assert.equal(reads, 2);
+    assert.deepEqual(f.messages('clipboard').map(m => m.text), first ? [first] : []);
+    assert.equal(f.frames(OFFER).length, 1, first);
+    assert.equal(f.frames(OFFER)[0].paste, true);
+    f.viewer.close('paused');
+  }
+});

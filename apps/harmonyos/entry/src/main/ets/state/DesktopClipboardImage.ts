@@ -110,7 +110,7 @@ export class DesktopClipboardImage implements DesktopClipSink {
 
   repeat(change?: number): boolean {
     if (!this.reading && !this.link?.sending) return false;
-    if (!change || !this.offeredChange || change === this.offeredChange) return true;
+    if (change !== undefined && change === this.offeredChange) return true;
     this.cancel();
     return false;
   }

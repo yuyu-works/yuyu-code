@@ -1238,14 +1238,15 @@ export class RemoteDesktopViewer {
   paste(platform: string, read: DesktopPasteReader): void {
     // A second system read must not hold later input behind the last fragment.
     if (!this.canInput()) return;
-    if (this.state.canPasteImage && (this.pasting?.reading || this.images.repeat(this.output.clipboardChange?.()))) return;
+    const change = this.state.canPasteImage ? this.output.clipboardChange?.() : undefined;
+    if (this.state.canPasteImage && this.images.repeat(change)) return;
     this.previousDisplayRead?.clear();
     this.previousDisplayRead = undefined;
     const queue = this.pasting ?? new RemoteDesktopPasteQueue();
     // An unlock during the system read must not put a login paste on the computer's clipboard.
     const share = this.canShareClipboard();
     queue.paste(platform, share, read, () => this.output.clipboardNotice('readFailed'),
-      this.images.target, this.state.imageWritable ? this.images.revision : -1);
+      this.images.target, this.state.imageWritable ? this.images.revision : -1, change);
     if (this.pasting) return;
     this.pasting = queue;
     this.send(this.drainPaste(queue));
@@ -1301,7 +1302,9 @@ export class RemoteDesktopViewer {
         await this.writeInput(event);
       }
     } else if (session) {
+      const previous = this.images.revision;
       this.resetClipboard();
+      this.pasting?.afterText(previous, this.images.revision);
       const revision = this.clipboardRevision;
       for (const part of paste) {
         if (!current()) return;
