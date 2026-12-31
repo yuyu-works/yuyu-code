@@ -162,6 +162,17 @@ export function typedText(text: string): RemoteDesktopInputEvent[] {
 const isCount = (value: unknown, below: number): value is number =>
   typeof value === 'number' && Number.isInteger(value) && value >= 0 && value < below
 
+export function parseClipboardTarget(
+  value: Readonly<Record<string, unknown>>,
+): { type: 'clipboard.target'; id: number } | null {
+  return typeof value.id === 'number' &&
+    Number.isInteger(value.id) &&
+    value.id >= 0 &&
+    value.id <= 0xffffffff
+    ? { type: 'clipboard.target', id: value.id }
+    : null
+}
+
 /** Checks a part that came over the lane; null for anything else. */
 export function parseClipboardPart(
   value: Readonly<Record<string, unknown>>,

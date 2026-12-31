@@ -14,6 +14,7 @@ import type { SettingsFile } from './settings'
 import { parseFileAction, type FileAction, type FileStatus } from './remote-desktop-files'
 import {
   parseClipboardPart,
+  parseClipboardTarget,
   type RemoteDesktopClipboardPart,
   type PageClipboard,
 } from './remote-desktop-clipboard'
@@ -1200,12 +1201,7 @@ export function parseRemoteDesktopViewerControl(
     case 'clipboard.cancel':
       return { type: 'clipboard.cancel' }
     case 'clipboard.target':
-      return typeof value.id === 'number' &&
-        Number.isInteger(value.id) &&
-        value.id >= 0 &&
-        value.id <= 0xffffffff
-        ? { type: 'clipboard.target', id: value.id }
-        : null
+      return parseClipboardTarget(value)
     case 'clipboard':
       return parseClipboardPart(value)
     default:
