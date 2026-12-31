@@ -614,7 +614,12 @@ it('keeps the shortcut permission, quality and displays reachable from More with
 const uncovered = { state: 'off', pending: null, removable: false } as const
 const covered = { state: 'on', pending: null, removable: true } as const
 
-it('offers the speaker only on a capable lane and lets a read-only viewer stop from More', async () => {
+it.each([false, true])('offers the speaker before preferences load (saved: %s)', async (saved) => {
+  const kettu = window.kettu
+  const choice = Promise.withResolvers<boolean>()
+  const soundPreference = vi.fn((_id: string, value: boolean | null) =>
+    value === null ? choice.promise : Promise.resolve(value),
+  )
   const listen = vi.fn()
   const close = vi.fn(async () => {})
   const resume = vi.fn(async () => {})
@@ -637,7 +642,13 @@ it('offers the speaker only on a capable lane and lets a read-only viewer stop f
       audioWorklet = { addModule: () => new Promise<void>(() => {}) }
     },
   )
-  vi.stubGlobal('localStorage', { getItem: () => null, setItem: vi.fn() })
+  Object.defineProperty(window, 'kettu', {
+    configurable: true,
+    value: new Proxy(kettu, {
+      get: (target, key) =>
+        key === 'remoteDesktop' ? { soundPreference } : Reflect.get(target, key),
+    }),
+  })
   try {
     const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
     const visibility = vi.spyOn(sessions, 'setRemoteDesktopDocumentHidden')
@@ -650,13 +661,23 @@ it('offers the speaker only on a capable lane and lets a read-only viewer stop f
     expect(screen.queryByRole('button', { name })).toBeNull()
     patch({ ownLane: true })
     await settle()
-    const speaker = button(name)
+    expect(button(name).getAttribute('aria-pressed')).toBe('false')
+    expect(soundPreference).not.toHaveBeenCalled()
     const sink = vi.mocked(sessions.attachRemoteDesktopViewer).mock.lastCall![2]
     act(() =>
       sink.audio!.attach({ listen, close: vi.fn(), send: vi.fn(), onMessage: () => () => {} }),
     )
+    expect(soundPreference).toHaveBeenCalledExactlyOnceWith('studio', null)
+    expect(button(name).getAttribute('aria-pressed')).toBe('false')
+    expect(button(name).hasAttribute('disabled')).toBe(true)
     expect(listen).not.toHaveBeenCalled()
-    fireEvent.click(speaker)
+    await act(async () => {
+      choice.resolve(saved)
+    })
+    if (!saved) {
+      expect(listen).not.toHaveBeenCalled()
+      fireEvent.click(button(name))
+    }
     hidden.mockReturnValue(false)
     fireEvent(document, new Event('visibilitychange'))
     hidden.mockReturnValue(true)
@@ -672,6 +693,7 @@ it('offers the speaker only on a capable lane and lets a read-only viewer stop f
     expect(close).toHaveBeenCalledTimes(1)
     await settle()
   } finally {
+    Object.defineProperty(window, 'kettu', { value: kettu, configurable: true })
     vi.unstubAllGlobals()
   }
 })

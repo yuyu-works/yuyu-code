@@ -6,6 +6,8 @@ import type { StateCreator } from 'zustand/vanilla'
 import { PortRequestError, type PortErrorCode } from '@shared/port-rpc'
 import type { Platform } from '@shared/platform'
 import type { HostConnection } from '@shared/remote/hosts'
+import { audioMeta, audioTarget, ViewerAudioLane } from '@shared/remote/rd-audio-lane'
+import { audioPair } from '@shared/remote/testing/audio-pair'
 import {
   REMOTE_DESKTOP_ERROR_REASONS,
   type SystemKeyEvent,
@@ -4155,7 +4157,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       params?: RemoteDesktopBinaryViewerOpenParams
     }
 
-    function watch(hostId: string | null = 'host-1') {
+    function watch(hostId: string | null = 'host-1', audio?: ViewerSound) {
       const opens: Opened[] = []
       const sink = { drawFrame: vi.fn(() => true), resizeCanvas: vi.fn() }
       vi.stubGlobal(
@@ -4165,6 +4167,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       resetRemoteDesktopSessionsForTest({
         openBinaryViewer: (_hostId, params) => {
           const fake = createFakeBinaryHandle()
+          if (audio) fake.handle.listen = vi.fn()
           opens.push({ ...fake, params })
           return fake.handle
         },
@@ -4175,7 +4178,9 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
         monotonicMs: () => fakeNow,
         idleSuspendMs: 5 * 60_000,
       })
-      attachRemoteDesktopViewer(hostId, 'Mac', sink, { quality: 'crisp' })
+      attachRemoteDesktopViewer(hostId, 'Mac', audio ? { ...sink, audio } : sink, {
+        quality: 'crisp',
+      })
       const last = () => opens.at(-1)!
       const pass = (ms: number) => {
         fakeNow += ms
@@ -4471,6 +4476,55 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
         expect(t.opens).toHaveLength(2)
       })
     })
+
+    it.each(['audio first', 'control first', 'manual stop'])(
+      'restores the saved speaker choice after plugin_stopped (%s)',
+      async (order) => {
+        let saved = true
+        const preference = vi.fn(async (_id: string, value: boolean | null) => {
+          if (value !== null) saved = value
+          return saved
+        })
+        const audio = new ViewerSound(
+          'host-1',
+          () => ({ close: vi.fn(), push: vi.fn() }),
+          false,
+          preference,
+        )
+        const t = watch('host-1', audio)
+        const old = t.last()
+        t.live('p2p')
+        audio.available(true)
+        await t.picture()
+        expect(old.handle.listen).toHaveBeenCalledExactlyOnceWith(true, expect.any(Number))
+        if (order === 'manual stop') audio.toggle()
+        if (order === 'audio first') {
+          old.emit({ type: 'audio-ended' })
+          t.ready()
+          await t.pass(1200)
+          expect(audio.snapshot()).toEqual({ on: false })
+          expect(old.handle.listen).toHaveBeenCalledTimes(2)
+        }
+        old.emit({ type: 'closed', reason: 'plugin_stopped' })
+        audio.available(false)
+        expect(t.session().phase).toBe('reconnecting')
+        await t.pass(0)
+        expect(t.opens).toHaveLength(2)
+        t.ready()
+        t.live('p2p')
+        audio.available(true)
+        await t.picture()
+        old.emit({ type: 'audio-ended' })
+        await t.pass(1500)
+        expect(t.session()).toMatchObject({ phase: 'live', hasFirstFrame: true })
+        expect(saved).toBe(order !== 'manual stop')
+        expect(audio.snapshot().on).toBe(saved)
+        if (saved)
+          expect(t.last().handle.listen).toHaveBeenCalledExactlyOnceWith(true, expect.any(Number))
+        else expect(t.last().handle.listen).not.toHaveBeenCalled()
+        expect(preference.mock.calls.filter(([, value]) => value === null)).toHaveLength(2)
+      },
+    )
 
     it.each(['rd-relay', 'own-relay', 'relay', 'p2p', 'lan-direct'] as const)(
       'comes back over %s at once, keeping its last frame until the next one',
@@ -7090,7 +7144,7 @@ describe('full viewer sound', () => {
     vi.useRealTimers()
     vi.unstubAllGlobals()
   })
-  function setup() {
+  function setup(web = false) {
     vi.useFakeTimers()
     const storage = new Map<string, string>()
     vi.stubGlobal('localStorage', {
@@ -7098,7 +7152,7 @@ describe('full viewer sound', () => {
       setItem: (key: string, value: string) => storage.set(key, value),
     })
     const player = { close: vi.fn(), push: vi.fn() }
-    const make = (id: string) => new ViewerSound(id, () => player)
+    const make = (id: string) => new ViewerSound(id, () => player, web)
     const viewer = make('one')
     const line = session()
     viewer.attach(line.handle)
@@ -7146,6 +7200,52 @@ describe('full viewer sound', () => {
       expect(line.handle.close).not.toHaveBeenCalled()
     },
   )
+  it('retries an unavailable audio stream once after one second without interrupting control or video', async () => {
+    const { viewer, line } = setup()
+    const pair = audioPair()
+    const lane = new ViewerAudioLane((message) => {
+      if (
+        message.type === 'audio' ||
+        message.type === 'audio-ended' ||
+        message.type === 'audio-error'
+      )
+        viewer.receive(message)
+    })
+    line.listen.mockImplementation((on: boolean, id?: number) => lane.listen(on, id))
+    try {
+      const control = await pair.viewer.openStream({ ...audioTarget, channel: 'rd/control' })
+      const video = await pair.viewer.openStream({ ...audioTarget, channel: 'rd/video' })
+      lane.route((signal) =>
+        pair.viewer.openStream(audioTarget, { meta: audioMeta('rd_1'), signal }),
+      )
+      viewer.toggle()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(pair.taps).toHaveLength(1)
+      const error = { code: 'unavailable', message: 'Audio port closed' } as const
+      await pair.taps[0]!.cancel(error)
+      await vi.advanceTimersByTimeAsync(999)
+      expect(pair.taps).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(pair.taps).toHaveLength(2)
+      await pair.taps[1]!.cancel(error)
+      await vi.advanceTimersByTimeAsync(2500)
+      expect(pair.taps).toHaveLength(2)
+      expect(viewer.snapshot()).toEqual({ on: false, error: 'audio_failed' })
+      const input = vi.fn()
+      const frame = vi.fn()
+      pair.streams.get('rd/control')!.onData(input)
+      video.onData(frame)
+      await control.write(Uint8Array.of(1))
+      await pair.streams.get('rd/video')!.write(Uint8Array.of(2))
+      expect(input).toHaveBeenCalledWith(Uint8Array.of(1))
+      expect(frame).toHaveBeenCalledWith(Uint8Array.of(2))
+    } finally {
+      viewer.attach(null)
+      pair.viewer.close()
+      pair.host.close()
+    }
+  })
+
   it('uses one desktop choice across isolated window origins, including a late stop', async () => {
     const choices = new Map<string, boolean>()
     const preference = async (id: string, value: boolean | null) => {
@@ -7228,6 +7328,8 @@ describe('full viewer sound', () => {
     expect(viewer.snapshot()).toEqual({ on: false })
     expect(player.close).toHaveBeenCalledTimes(1)
     expect(line.listen.mock.calls).toEqual([[true, expect.any(Number)], [false]])
+    viewer.attach(line.handle)
+    expect(viewer.snapshot()).toEqual({ on: false })
     const next = make('one')
     next.attach(line.handle)
     next.available(true)
@@ -7235,6 +7337,19 @@ describe('full viewer sound', () => {
     next.attach(null)
     viewer.toggle()
     expect(viewer.snapshot().on).toBe(true)
+  })
+
+  it('checks the locally saved choice again when the web viewer reconnects', () => {
+    const { viewer } = setup(true)
+    viewer.toggle()
+    viewer.receive({ type: 'audio-ended' })
+    const next = session()
+    viewer.attach(next.handle)
+    expect(next.listen).toHaveBeenCalledExactlyOnceWith(true, expect.any(Number))
+    viewer.toggle()
+    const off = session()
+    viewer.attach(off.handle)
+    expect(off.listen).not.toHaveBeenCalled()
   })
 
   it('cancels the pending retry and resumes on a new connection', () => {

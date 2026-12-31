@@ -14,13 +14,12 @@ export type RemoteDesktopLanePortMessage =
   | { type: 'lane.keyframe' }
   | { type: 'lane.end' }
   | { type: 'lane.close'; error?: PortError }
-  | { type: 'lane.ack'; ok: true; audioCapable?: boolean }
+  | { type: 'lane.ack'; ok: true }
   | { type: 'lane.ack'; ok: false; error: PortError }
 
 export interface DataLaneOutputSink {
   laneId?: symbol | undefined
   delivery?: VideoDelivery
-  audioCapable?: boolean
   media?: boolean
   limits?(quality: RemoteDesktopQuality): void
   side?(data: Uint8Array): void
@@ -213,11 +212,7 @@ export function connectLanePort(
     (attached) => {
       if (!closed) {
         handshakeAckSent = true
-        port.send({
-          type: 'lane.ack',
-          ok: true,
-          ...(sink.audioCapable ? { audioCapable: true } : {}),
-        })
+        port.send({ type: 'lane.ack', ok: true })
         if (route && 'quality' in attached && attached.current()) {
           active = attached
           sink.limits = (quality) => {
