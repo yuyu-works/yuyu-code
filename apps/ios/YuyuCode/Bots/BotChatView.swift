@@ -774,8 +774,7 @@ struct BotChatView: View {
       bot: bot,
       host: host,
       head: header,
-      chatCeiling: bot.chatCeiling(for: chat),
-      isOutsideGroup: chat?.isOutsideGroup == true,
+      chatId: shownChatId,
       hasNewElsewhere: hasNewElsewhere(bot),
       creatingChat: creatingChat, newChat: { startNewChat(bot) },
       chats: { chatItems(bot, list: $0) },
@@ -1458,7 +1457,7 @@ struct BotChatView: View {
             .opacity(connected ? 1 : 0.38)
 
             if let modeOption {
-              ModeButton(mode: modeOption, agentId: agentId) { firstModeItems(for: bot, header: header) }
+              ModeButton(mode: modeOption, agentId: agentId) { firstModeItems(header: header) }
                 .layoutPriority(1)
                 .disabled(!connected)
                 .opacity(connected ? 1 : 0.38)
@@ -1544,20 +1543,15 @@ struct BotChatView: View {
     host.admin.details?.version ?? host.info.version
   }
 
-  private func firstModeItems(for bot: BotView, header: BotChatHeaderContext) -> [PopItem] {
-    guard let mode = firstOptions(for: bot).first(where: { $0.category == .mode }) else { return [] }
-    let ceiling = header.chatCeiling
-    let agentId = firstAgentId(for: bot)
-    let version = hostVersion
-    let capped = header.isOutsideGroup && ceiling != .full
-    return ModeMenu.items(
-      mode, agentId: agentId,
-      isDisabled: ceiling == .full
-        ? nil : { !BotPermissionMode.isAllowed(agentId: agentId, mode: $0, ceiling: ceiling, hostVersion: version) },
-      limits: capped
-        ? (String(localized: "Settings › Triggers"), header.onOpenEntries)
-        : (String(localized: "Settings › Access"), header.onOpenProjects)
-    ) { setFirstModelOption(mode.id, value: .string($0), for: bot) }
+  private func firstModeItems(header: BotChatHeaderContext) -> [PopItem] {
+    header.modeItems(sessionId: nil, selection: { live in
+      guard shownChatId == header.chatId, resolvedSessionId == nil,
+        let option = firstOptions(for: live).first(where: { $0.category == .mode && !$0.isBoolean })
+      else { return nil }
+      return (firstAgentId(for: live), option)
+    }) { live, id, value in
+      setFirstModelOption(id, value: .string(value), for: live)
+    }
   }
 
   private func activeBotModel(for bot: BotView) -> PendingBotModel {
