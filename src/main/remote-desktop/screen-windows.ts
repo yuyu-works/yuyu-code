@@ -13,7 +13,7 @@ import {
 import type { IpcInvokeChannel, IpcInvokeResult, IpcSendContract } from '@shared/ipc'
 import type { Locale } from '@shared/locale'
 import {
-  DisplayFocus,
+  DisplayWindows,
   type DisplayAction,
   parseScreenHandover,
   parseScreenLastFrameDataUrl,
@@ -50,7 +50,7 @@ interface Entry {
 
 export class ScreenWindows {
   private readonly byHost = new Map<string | symbol, Entry>()
-  private readonly displays = new DisplayFocus<WebContents>((win, update) => {
+  private readonly displays = new DisplayWindows<WebContents>((win, update) => {
     sendEvent(win, 'screen-window:displays', update)
   })
   private readonly watched = new WeakSet<WebContents>()
@@ -84,18 +84,14 @@ export class ScreenWindows {
       })
       return
     }
-    if (!screenHostId(message.viewerId)) return
+    if (
+      !screenHostId(message.viewerId) ||
+      !screenHostId(message.hostId) ||
+      (origin && message.hostId !== origin.hostId)
+    )
+      return
     if (message.type === 'state') {
-      if (
-        !screenHostId(message.hostId) ||
-        (origin && message.hostId !== origin.hostId) ||
-        !Number.isSafeInteger(message.index) ||
-        message.index < 0 ||
-        (message.controller !== null && !screenHostId(message.controller)) ||
-        typeof message.enabled !== 'boolean' ||
-        typeof message.control !== 'boolean'
-      )
-        return
+      if (!Number.isSafeInteger(message.index) || message.index < 0) return
       const entry = this.entryOf(sender)
       if (entry?.target.additional) entry.target.displayIndex = message.index
       if (!this.watched.has(sender)) {
@@ -105,7 +101,7 @@ export class ScreenWindows {
           if (event.isMainFrame && !event.isSameDocument) this.displays.forget(sender)
         })
       }
-    } else if (message.type !== 'activate' && message.type !== 'leave') return
+    } else if (message.type !== 'leave') return
     this.displays.receive(sender, message)
   }
 

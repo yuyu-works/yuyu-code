@@ -88,6 +88,7 @@ export {
 export type RemoteDesktopSessionPhase = ViewerPhase | 'reconnecting-p2p'
 export interface RemoteDesktopSessionSnapshot extends Omit<ViewerSnapshot, 'phase'>, ScreenChoice {
   phase: RemoteDesktopSessionPhase
+  displayPeers?: string[] | null
   lastConnection?: RemoteDesktopLastConnection | null
 }
 
@@ -141,7 +142,7 @@ const {
   applyHandoff,
   probe,
   remoteDesktopHandover,
-  displayViewerId,
+  syncDisplay,
   switchDisplayControl,
   prepareCardWindow,
   alignComputerPane,
@@ -162,7 +163,6 @@ const {
 )
 export {
   remoteDesktopHandover,
-  displayViewerId,
   switchDisplayControl,
   prepareCardWindow,
   alignComputerPane,
@@ -240,12 +240,14 @@ function commitSnapshot(
     entry.moves.clear()
     entry.clipboard.cancelInput()
     if (patch.mode === 'view') entry.keyTracker.clear()
+    if (patch.mode === 'view' && entry.snapshot.mode === 'control') entry.clipboard.reset()
   }
   if (patch.mode && patch.mode !== entry.snapshot.mode && !patch.cursor) {
     const cursor = patch.mode === 'view' ? entry.pointer.watched() : undefined
     patch.cursor = cursor ?? { x: 0.5, y: 0.5, visible: false, shape: 'arrow' }
   }
   entry.snapshot = { ...entry.snapshot, ...patch }
+  if (patch.phase || patch.viewerId || patch.activeDisplayIndex !== undefined) syncDisplay(entry)
   if (reset && (wasPainted || restored || changedDisplay)) recoverDisplay(entry)
   else if (options?.confirmingSelection) recoverDisplay(entry, false)
   syncNativeCursor(entry)
@@ -1201,7 +1203,7 @@ function startConnection(
           ...(msg.mode ? { mode: msg.mode } : {}),
           ...entry.access.ready(msg.mode, requestedMode, !!msg.activeController, continuing),
           codec: msg.codec,
-          capabilities: knownRemoteDesktopCapabilities(msg.capabilities),
+          capabilities: knownRemoteDesktopCapabilities(msg.capabilities, true),
           ...updatePrivacy(entry, msg),
           ...(msg.activeController !== undefined ? { activeController: msg.activeController } : {}),
           ...(msg.agentOperator !== undefined ? { agentOperator: msg.agentOperator } : {}),

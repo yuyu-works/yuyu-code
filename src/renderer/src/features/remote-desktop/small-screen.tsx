@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { fitRemoteDesktopViewport } from '@shared/remote-desktop'
+import { displayController } from '@renderer/stores/remote-desktop-control'
 import { smallScreens, useScreenWindowsStore } from '@renderer/stores/screen-window-list'
 import { useTranslation } from 'react-i18next'
 import { Cancel01Icon } from '@hugeicons/core-free-icons'
@@ -12,6 +13,7 @@ import {
   detachRemoteDesktopViewer,
   disconnectRemoteDesktopSession,
   releaseRemoteDesktopInputs,
+  switchDisplayControl,
   sendRemoteDesktopKeyEvent,
   setRemoteDesktopCanvasInteractive,
   useRemoteDesktopSessionsStore,
@@ -68,13 +70,13 @@ function SmallPicture({
     if (notice?.code === 'display_waiting') return t('yuyu:remoteDesktop.displayWaiting')
     if (notice?.code === 'screen_saver_active' || notice?.code === 'screen_saver_view_only')
       return t('viewer.screenSaver.title')
-    if (mode === 'view')
+    if (mode === 'view' && !displayController(current))
       return activeController ? t('viewer.smallWindow.taken') : t('viewer.readOnly')
     if (!current.hasFirstFrame) return t('viewer.waitingFrame')
     return null
   }
   const message = status()
-  const active = control && focused && !message
+  const active = control && focused && !message && mode === 'control'
   useLayoutEffect(() => {
     const picture = canvas.current!
     function resizeCanvas(width: number, height: number) {
@@ -122,13 +124,13 @@ function SmallPicture({
     if (!session) queueMicrotask(close)
   }, [session, close])
   useLayoutEffect(() => {
-    if (message) setControl(false)
+    if (message || mode === 'view') setControl(false)
     setRemoteDesktopCanvasInteractive(hostId, canvas.current, active)
     if (active) canvas.current?.focus()
     return () => {
       if (active) releaseRemoteDesktopInputs(hostId)
     }
-  }, [active, message, hostId])
+  }, [active, message, hostId, mode])
   const pointer = useRemotePointer(hostId, active, canvas, platform)
 
   function down(event: PointerEvent<HTMLCanvasElement>) {
@@ -208,7 +210,13 @@ function SmallPicture({
       )}
       <footer>
         {!message && (
-          <button type="button" onClick={() => setControl(!control)}>
+          <button
+            type="button"
+            onClick={() => {
+              if (!control && mode === 'view') switchDisplayControl(hostId)
+              setControl(!control)
+            }}
+          >
             {t(control ? 'viewer.smallWindow.watch' : 'viewer.smallWindow.control')}
           </button>
         )}

@@ -1,7 +1,6 @@
 // A computer's screen in a window of its own, beside the app's main window. The window connects for
 // itself and takes the control over, so the main window lets go only once the new one shows it.
 
-import type { DisplayAction, DisplayUpdate, DisplayWindowsApi } from './screen-display-focus'
 import type { Locale } from './locale'
 import type { Platform } from './platform'
 import {
@@ -17,7 +16,52 @@ import type { ClipboardText } from './remote-desktop-clipboard'
 import type { SettingsFile } from './settings'
 import type { ThemesState } from './themes'
 
-export { DisplayFocus, type DisplayAction, type DisplayUpdate } from './screen-display-focus'
+type Display = { hostId: string; viewerId: string; index: number }
+export type DisplayAction =
+  | ({ type: 'state' } & Display)
+  | { type: 'leave'; hostId: string; viewerId: string }
+  | { type: 'open'; target: ScreenHandover }
+export type DisplayUpdate = { hostId: string; viewerId: string; peers: string[] }
+interface DisplayWindowsApi {
+  send(action: DisplayAction): void
+  subscribe(listener: (update: DisplayUpdate) => void): () => void
+}
+
+/** A window can keep several computers connected while their pages are away. */
+export class DisplayWindows<T> {
+  private readonly groups = new Map<string, Map<T, Display>>()
+  constructor(private readonly send: (window: T, update: DisplayUpdate) => void) {}
+
+  find(hostId: string, index: number) {
+    for (const [win, member] of this.groups.get(hostId) ?? [])
+      if (member.index === index) return win
+  }
+
+  forget(win: T) {
+    for (const [hostId, group] of this.groups) if (group.delete(win)) this.notify(hostId, group)
+  }
+
+  receive(win: T, action: DisplayAction) {
+    if (action.type === 'open') return
+    const { hostId, viewerId } = action
+    const group = this.groups.get(hostId) ?? new Map<T, Display>()
+    if (action.type === 'leave') {
+      if (group.get(win)?.viewerId !== viewerId) return
+      group.delete(win)
+    } else {
+      group.set(win, action)
+      this.groups.set(hostId, group)
+    }
+    this.notify(hostId, group)
+  }
+
+  private notify(hostId: string, group: Map<T, Display>) {
+    if (!group.size) this.groups.delete(hostId)
+    const ids = Array.from(group.values(), (m) => m.viewerId)
+    for (const [win, { viewerId }] of group)
+      this.send(win, { hostId, viewerId, peers: ids.filter((id) => id !== viewerId) })
+  }
+}
 
 export interface ScreenChoice {
   watchOnly?: 'user' | 'owner'

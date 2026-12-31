@@ -17,6 +17,7 @@ import { applyLanguage } from '@renderer/lib/i18n'
 import {
   disconnectRemoteDesktopSession,
   reconnectRemoteDesktopSession,
+  setRemoteDesktopDocumentHidden,
   resetRemoteDesktopSessionsForTest,
   useRemoteDesktopSessionsStore,
 } from '@renderer/stores/remote-desktop-sessions'
@@ -74,6 +75,87 @@ const page = (
     <RemoteDesktopViewer hostId="host" name="Remote" routeKind="lan-direct" />
   </TooltipProvider>
 )
+function viewerLane(viewerId = 'v', activeDisplayIndex = 0) {
+  let emit!: (message: RemoteDesktopViewerInbound) => void
+  const send = vi.fn()
+  const open = vi.fn(() => ({
+    send,
+    close() {},
+    onMessage(listener: typeof emit) {
+      emit = listener
+      return () => {}
+    },
+  }))
+  const ready = (
+    mode: 'view' | 'control',
+    activeController: RemoteDesktopControllerInfo | null = null,
+    agentOperator?: typeof scout,
+    clipboard = false,
+    capabilities?: string[],
+    displays: typeof twoDisplays = [],
+  ) =>
+    act(() =>
+      emit({
+        type: 'control',
+        message: {
+          type: 'session.ready',
+          mode,
+          viewerId,
+          activeController,
+          agentOperator,
+          codec: 'jpeg',
+          hardware: false,
+          width: 300,
+          height: 150,
+          displays,
+          capabilities,
+          clipboard,
+          activeDisplayIndex,
+        },
+      }),
+    )
+  const change = (
+    mode: 'view' | 'control',
+    activeController: RemoteDesktopControllerInfo | null = null,
+  ) =>
+    act(() =>
+      emit({
+        type: 'control',
+        message: { type: 'mode.changed', viewerId, mode, activeController },
+      }),
+    )
+  const live = (line?: string) =>
+    act(async () => {
+      emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct', viewerId: line })
+      emit({
+        type: 'video',
+        packet: {
+          kind: 'jpeg',
+          displayIndex: activeDisplayIndex,
+          cursorIncluded: false,
+          hardwareEncoded: false,
+          seq: 1,
+          timestampUs: 1,
+          width: 300,
+          height: 150,
+          payload: new Uint8Array([255, 216, 255, 217]),
+        },
+      })
+    })
+  return {
+    open,
+    ready,
+    change,
+    modes: () =>
+      send.mock.calls
+        .map(([msg]) => msg)
+        .filter((msg) => msg.type === 'session.setMode' || msg.type === 'session.takeOver'),
+    live,
+    send,
+    emit: (message: RemoteDesktopViewerInbound) => emit(message),
+  }
+}
+
 function mountPane(
   control: 'agent' | 'you' | 'asks',
   request = vi.fn().mockResolvedValue(idle),
@@ -100,21 +182,13 @@ function mountPane(
     })
   }
   update(computer)
-  let emit!: (message: RemoteDesktopViewerInbound) => void
-  const send = vi.fn()
+  const lane = viewerLane()
   const opens: (string | undefined)[] = []
   const command = vi.spyOn(hostApi, 'host').mockResolvedValue(undefined)
   resetRemoteDesktopSessionsForTest({
     openBinaryViewer: (_, params) => {
       opens.push(params?.mode)
-      return {
-        send,
-        close() {},
-        onMessage(listener) {
-          emit = listener
-          return () => {}
-        },
-      }
+      return lane.open()
     },
     request,
     idleSuspendMs: 60000,
@@ -127,41 +201,6 @@ function mountPane(
     .mockReturnValue({ drawImage } as never)
   vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/jpeg;base64,AA==')
   const view = render(initial)
-  const ready = (
-    mode: 'view' | 'control',
-    activeController: RemoteDesktopControllerInfo | null = null,
-    agentOperator?: typeof scout,
-    displays: typeof twoDisplays = [],
-  ) =>
-    act(() =>
-      emit({
-        type: 'control',
-        message: {
-          type: 'session.ready',
-          mode,
-          viewerId: 'v',
-          activeController,
-          agentOperator,
-          codec: 'jpeg',
-          hardware: false,
-          width: 300,
-          height: 150,
-          displays,
-          clipboard: displays.length > 1,
-          activeDisplayIndex: 0,
-        },
-      }),
-    )
-  const change = (
-    mode: 'view' | 'control',
-    activeController: RemoteDesktopControllerInfo | null = null,
-  ) =>
-    act(() =>
-      emit({
-        type: 'control',
-        message: { type: 'mode.changed', viewerId: 'v', mode, activeController },
-      }),
-    )
   const dock = (hostId = 'host', withPane = false) =>
     view.rerender(
       <TooltipProvider>
@@ -181,24 +220,6 @@ function mountPane(
       </TooltipProvider>,
     )
   const canvas = () => view.container.querySelector('canvas')!
-  const live = () =>
-    act(async () => {
-      emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct' })
-      emit({
-        type: 'video',
-        packet: {
-          kind: 'jpeg',
-          displayIndex: 0,
-          cursorIncluded: false,
-          hardwareEncoded: false,
-          seq: 1,
-          timestampUs: 1,
-          width: 300,
-          height: 150,
-          payload: new Uint8Array([255, 216, 255, 217]),
-        },
-      })
-    })
   return {
     view,
     setControl: (control: 'agent' | 'you' | 'asks', turnStartedAt = 1) =>
@@ -214,27 +235,19 @@ function mountPane(
       ),
     input: () => {
       fireEvent.keyDown(canvas(), { code: 'ArrowLeft', key: 'ArrowLeft' })
-      expect(send.mock.calls.map(([msg]) => msg)).toContainEqual(
+      expect(lane.send.mock.calls.map(([msg]) => msg)).toContainEqual(
         expect.objectContaining({
           type: 'input',
           event: expect.objectContaining({ kind: 'key', code: 'ArrowLeft' }),
         }),
       )
     },
-    ready,
-    change,
+    ...lane,
+    canvas,
     opens,
     command,
     dock,
     request,
-    modes: () =>
-      send.mock.calls
-        .map(([msg]) => msg)
-        .filter((msg) => msg.type === 'session.setMode' || msg.type === 'session.takeOver'),
-    canvas,
-    live,
-    send,
-    emit: (message: RemoteDesktopViewerInbound) => emit(message),
     drawImage,
     getContext,
   }
@@ -783,16 +796,9 @@ it.each(['Hand back', 'Done', 'owner', 'failed', 'close', 'return', 'resume'] as
     const { TooltipProvider: WindowTips } = await import('@renderer/components/ui/tooltip')
     const fixtures = await import('./fixtures')
     fixtures.seedStores()
-    let emit!: (msg: RemoteDesktopViewerInbound) => void
+    const { open, ready, emit, change } = viewerLane('second')
     second.resetRemoteDesktopSessionsForTest({
-      openBinaryViewer: () => ({
-        send() {},
-        close() {},
-        onMessage(cb) {
-          emit = cb
-          return () => {}
-        },
-      }),
+      openBinaryViewer: open,
       request: vi.fn().mockResolvedValue(idle),
     })
     const watching = kind === 'close' || kind === 'return' || kind === 'resume'
@@ -802,24 +808,8 @@ it.each(['Hand back', 'Done', 'owner', 'failed', 'close', 'return', 'resume'] as
       </WindowTips>,
     )
     try {
-      act(() => {
-        emit({
-          type: 'control',
-          message: {
-            type: 'session.ready',
-            viewerId: 'second',
-            mode: watching ? 'view' : 'control',
-            activeController: watching ? null : { ...myself, viewerId: 'second' },
-            codec: 'jpeg',
-            hardware: false,
-            width: 300,
-            height: 150,
-            displays: [],
-            activeDisplayIndex: 0,
-          },
-        })
-        emit({ type: 'phase', phase: 'live', routeKind: 'direct', viewerId: 'second' })
-      })
+      ready(watching ? 'view' : 'control', watching ? null : { ...myself, viewerId: 'second' })
+      act(() => emit({ type: 'phase', phase: 'live', routeKind: 'direct', viewerId: 'second' }))
       expect(useRemoteDesktopSessionsStore.getState().byKey.host?.viewerId).toBeNull()
       if (watching) {
         t.view.rerender(pane)
@@ -832,17 +822,7 @@ it.each(['Hand back', 'Done', 'owner', 'failed', 'close', 'return', 'resume'] as
           await act(async () => {
             fireEvent.click(separate.container.querySelector('.k-rd-bar-readonly')!)
           })
-          act(() =>
-            emit({
-              type: 'control',
-              message: {
-                type: 'mode.changed',
-                viewerId: 'second',
-                mode: 'control',
-                activeController: null,
-              },
-            }),
-          )
+          change('control')
         }
         if (kind === 'return') {
           act(() => bridge.back())
@@ -863,16 +843,7 @@ it.each(['Hand back', 'Done', 'owner', 'failed', 'close', 'return', 'resume'] as
         expect(t.opens.at(-1)).toBe(kind === 'resume' ? 'control' : 'view')
         return
       }
-      const demote = () =>
-        emit({
-          type: 'control',
-          message: {
-            type: 'mode.changed',
-            mode: 'view',
-            activeController: null,
-            viewerId: 'second',
-          },
-        })
+      const demote = () => change('view')
       if (kind !== 'owner') {
         if (kind === 'failed') t.command.mockRejectedValueOnce(new Error('failed'))
         else
@@ -886,7 +857,7 @@ it.each(['Hand back', 'Done', 'owner', 'failed', 'close', 'return', 'resume'] as
         })
         expect(t.command).toHaveBeenCalledWith('computer.handBack', { sessionId: 'running' })
       }
-      if (kind === 'owner' || kind === 'failed') act(demote)
+      if (kind === 'owner' || kind === 'failed') demote()
       const expected = kind === 'owner' || kind === 'failed' ? 'owner' : undefined
       expect(second.useRemoteDesktopSessionsStore.getState().byKey.host?.watchOnly).toBe(expected)
       if (kind === 'owner') {
@@ -1344,187 +1315,212 @@ const twoDisplays = ['Built-in Display', 'Studio Display'].map((name, index) => 
   name,
 }))
 
-it('follows clicks between two real viewers and stops on a third device or owner denial', async () => {
-  windowBridge(true)
-  const { DisplayFocus } = await import('@shared/screen-window')
-  const updates = new Map<string, (update: DisplayUpdate) => void>()
-  const group = new DisplayFocus<string>((win, update) => updates.get(win)?.(update))
-  const connect = (win: string) => {
-    const api = {
-      send: (action: DisplayAction) => group.receive(win, action),
-      subscribe: (next: (update: DisplayUpdate) => void) => {
-        updates.set(win, next)
-        return () => {
-          updates.delete(win)
-        }
-      },
-    }
-    Object.defineProperty(window.kettu, 'displayWindows', { configurable: true, value: api })
-  }
-  const write = vi.fn().mockResolvedValue(undefined)
-  const read = vi.fn().mockResolvedValue({ kind: 'text', text: 'local' })
-  Object.defineProperty(window.kettu, 'remoteDesktop', {
-    value: Object.create(originalApi.remoteDesktop, { clipboard: { value: { read, write } } }),
-  })
-  vi.spyOn(document, 'hasFocus').mockReturnValue(true)
-  connect('main')
-  const t = mountPane('you', undefined, page)
-  t.ready('control', myself, undefined, twoDisplays)
-  await t.live()
-  const first = t.view.container.querySelector('.k-rd-stage')!
-  vi.resetModules()
-  const otherSessions = await import('@renderer/stores/remote-desktop-sessions')
-  const { ScreenRoot: Display } = await import('@renderer/features/screen-window/screen-root')
-  const { TooltipProvider: Tips } = await import('@renderer/components/ui/tooltip')
-  const fixtures = await import('./fixtures')
-  fixtures.seedStores()
-  connect('window')
-  let emit!: (msg: RemoteDesktopViewerInbound) => void
-  const send = vi.fn()
-  const open = vi.fn(() => ({
-    send,
-    close() {},
-    onMessage(cb: typeof emit) {
-      emit = cb
-      return () => {}
-    },
-  }))
-  otherSessions.resetRemoteDesktopSessionsForTest({
-    openBinaryViewer: open,
-    supportsWebCodecs: () => false,
-  })
-  const view = render(
-    <Tips>
-      <Display
-        target={{ ...target, mode: 'view', replaces: undefined, displayIndex: 1, additional: true }}
-      />
-    </Tips>,
-  )
-  const second = view.container.querySelector('.k-rd-stage')!
-  const peer = { ...myself, viewerId: 'second' }
-  const click = (stage: Element) => fireEvent.pointerDown(stage, { button: 0, pointerId: 1 })
-  const changed = (
-    mode: 'view' | 'control',
-    activeController: RemoteDesktopControllerInfo | null = null,
-  ) =>
-    act(() =>
-      emit({
-        type: 'control',
-        message: { type: 'mode.changed', viewerId: 'second', mode, activeController },
-      }),
-    )
-  const modes = () =>
-    send.mock.calls
-      .map(([msg]) => msg)
-      .filter((m) => m.type === 'session.setMode' || m.type === 'session.takeOver')
-  const noWarning = () => {
-    expect(document.querySelector('.k-rd-tag')).toBeNull()
-    expect(document.body.textContent).not.toContain('Other is controlling')
-    expect(document.body.textContent).not.toContain('Take over')
-  }
-  const request = { type: 'session.setMode', mode: 'control' }
-  const release = { type: 'session.setMode', mode: 'view' }
-  try {
-    expect(open).toHaveBeenCalledWith(
-      'host',
-      expect.objectContaining({ displayIndex: 1, mode: 'view' }),
-    )
-    await act(async () => {
-      emit({
-        type: 'control',
-        message: {
-          type: 'session.ready',
-          viewerId: 'second',
-          activeController: myself,
-          mode: 'view',
-          codec: 'jpeg',
-          hardware: false,
-          width: 300,
-          height: 150,
-          clipboard: true,
-          displays: twoDisplays,
-          activeDisplayIndex: 1,
-        },
-      })
-      emit({ type: 'phase', phase: 'live', routeKind: 'direct', viewerId: 'second' })
-      emit({
-        type: 'video',
-        packet: {
-          kind: 'jpeg',
-          displayIndex: 1,
-          seq: 1,
-          timestampUs: 1,
-          cursorIncluded: false,
-          hardwareEncoded: false,
-          width: 300,
-          height: 150,
-          payload: new Uint8Array([255, 216, 255, 217]),
-        },
-      })
-    })
-    expect(view.container.querySelector('.k-rd-host-name')?.textContent).toContain('Studio Display')
-    expect(otherSessions.useRemoteDesktopSessionsStore.getState().byKey.host?.hasFirstFrame).toBe(
-      true,
-    )
-    noWarning()
-    click(second)
-    expect(t.modes()).toEqual([release])
-    expect(modes()).toEqual([])
-    changed('view')
-    expect(modes()).toEqual([])
-    t.change('view')
-    expect(modes()).toEqual([request])
-    noWarning()
-    changed('control', peer)
-    noWarning()
-    t.change('view', peer)
-    noWarning()
-    expect(useRemoteDesktopSessionsStore.getState().byKey.host?.watchOnly).toBeUndefined()
-    await act(async () => {
-      for (const el of [first, second])
-        fireEvent.paste(el.querySelector('textarea')!, {
-          clipboardData: { getData: () => 'one paste' },
-        })
-    })
-    click(first)
-    expect(modes()).toEqual([request, release])
-    changed('view')
-    t.change('view')
-    expect(t.modes()).toEqual([release, request])
-    t.change('control', myself)
-    changed('view', myself)
-    noWarning()
-    expect(send.mock.calls.filter(([m]) => m.type === 'clipboard' && m.paste)).toHaveLength(1)
-    expect(t.send.mock.calls.filter(([m]) => m.type === 'clipboard' && m.paste)).toHaveLength(0)
-    t.change('view')
-    changed('view')
-    click(second)
-    expect(useRemoteDesktopSessionsStore.getState().byKey.host?.watchOnly).toBe('owner')
-    expect(modes()).toEqual([request, release])
-    t.change('view', other)
-    changed('view', other)
-    expect(document.querySelectorAll('.k-rd-tag')).toHaveLength(2)
-    click(first)
-    click(second)
-    expect(t.modes()).toEqual([release, request])
-    expect(modes()).toEqual([request, release])
-    expect(t.opens).toEqual(['control'])
-    expect(open).toHaveBeenCalledOnce()
-  } finally {
-    view.unmount()
-    otherSessions.resetRemoteDesktopSessionsForTest()
-  }
-  expect(useRemoteDesktopSessionsStore.getState().byKey.host?.phase).toBe('live')
-})
+const sharedControl = ['session.controlFrom']
 
-it('keeps extra windows out of page handover and closes them on account change', async () => {
+it.each(['clicks', 'old host', 'small', 'paused'])(
+  'follows clicks between two real viewers: %s',
+  async (kind) => {
+    windowBridge(true)
+    const { DisplayWindows } = await import('@shared/screen-window')
+    const updates = new Map<string, (update: DisplayUpdate) => void>()
+    let delayed: DisplayUpdate | undefined
+    const group = new DisplayWindows<string>((win, update) => {
+      if (kind === 'paused' && win === 'window') delayed = update
+      else updates.get(win)?.(update)
+    })
+    const connect = (win: string) => {
+      const api = {
+        send: (action: DisplayAction) => group.receive(win, action),
+        subscribe: (next: (update: DisplayUpdate) => void) => {
+          updates.set(win, next)
+          return () => {
+            updates.delete(win)
+          }
+        },
+      }
+      Object.defineProperty(window.kettu, 'displayWindows', { configurable: true, value: api })
+    }
+    const write = vi.fn().mockResolvedValue(undefined)
+    const read = vi.fn().mockResolvedValue({ kind: 'text', text: 'local' })
+    Object.defineProperty(window.kettu, 'remoteDesktop', {
+      value: Object.create(originalApi.remoteDesktop, { clipboard: { value: { read, write } } }),
+    })
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    connect('main')
+    const stand = (
+      <TooltipProvider>
+        <ScreenRoot target={target} />
+      </TooltipProvider>
+    )
+    const t = mountPane('you', undefined, kind === 'small' ? stand : page)
+    t.ready('control', myself, undefined, true, sharedControl, twoDisplays)
+    await t.live()
+    await act(async () => {
+      fireEvent(window, new Event('focus'))
+    })
+    const first = t.view.container.querySelector('.k-rd-stage')!
+    const child =
+      kind === 'small' ? (new TestWindow() as unknown as Window & typeof globalThis) : null
+    if (child) {
+      vi.spyOn(window, 'open').mockReturnValue(child)
+      vi.spyOn(child, 'close').mockImplementation(() => {})
+      vi.spyOn(child.HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+        drawImage: vi.fn(),
+      } as never)
+      await act(async () => {
+        fireEvent.click(t.view.getByRole('button', { name: 'Shrink to a small window' }))
+      })
+      await t.live()
+      expect(child.document.querySelector('canvas')).toBeTruthy()
+    } else if (kind === 'paused') {
+      t.view.rerender(<></>)
+      expect(useRemoteDesktopSessionsStore.getState().byKey.host?.phase).toBe('paused')
+    }
+    vi.resetModules()
+    const otherSessions = await import('@renderer/stores/remote-desktop-sessions')
+    const { ScreenRoot: Display } = await import('@renderer/features/screen-window/screen-root')
+    const { TooltipProvider: Tips } = await import('@renderer/components/ui/tooltip')
+    const fixtures = await import('./fixtures')
+    fixtures.seedStores()
+    connect('window')
+    const { open, send, ready, live, change: changed, modes } = viewerLane('second', 1)
+    otherSessions.resetRemoteDesktopSessionsForTest({
+      openBinaryViewer: open,
+      supportsWebCodecs: () => false,
+    })
+    const view = render(
+      <Tips>
+        <Display
+          target={{
+            ...target,
+            mode: 'view',
+            replaces: undefined,
+            displayIndex: 1,
+            additional: true,
+          }}
+        />
+      </Tips>,
+    )
+    const second = view.container.querySelector('.k-rd-stage')!
+    const peer = { ...myself, viewerId: 'new-line' }
+    const click = (stage: Element) => fireEvent.pointerDown(stage, { button: 0, pointerId: 1 })
+    const noWarning = () => {
+      expect(document.querySelector('.k-rd-tag')).toBeNull()
+      expect(document.body.textContent).not.toContain('Other is controlling')
+      expect(document.body.textContent).not.toContain('Take over')
+    }
+    const request = (from: string) => ({ type: 'session.setMode', mode: 'control', from })
+    try {
+      expect(open).toHaveBeenCalledWith(
+        'host',
+        expect.objectContaining({ displayIndex: 1, mode: 'view' }),
+      )
+      ready('view', myself, undefined, true, kind === 'old host' ? [] : sharedControl, twoDisplays)
+      await live('new-line')
+      if (delayed) {
+        noWarning()
+        expect(modes()).toEqual([])
+        act(() => updates.get('window')!(delayed!))
+      }
+      expect(view.container.querySelector('.k-rd-host-name')?.textContent).toContain(
+        'Studio Display',
+      )
+      expect(otherSessions.useRemoteDesktopSessionsStore.getState().byKey.host?.hasFirstFrame).toBe(
+        true,
+      )
+      click(second)
+      expect(t.modes()).toEqual([])
+      if (kind === 'old host') {
+        expect(view.getByRole('button', { name: 'Take over' })).toBeTruthy()
+        expect(modes()).toEqual([])
+        return
+      }
+      noWarning()
+      expect(modes()).toEqual([request('v')])
+      if (kind !== 'clicks') {
+        t.change('view', peer)
+        changed('control', peer)
+        noWarning()
+        if (child) {
+          const button = within(child.document.body).getByRole('button', { name: 'Control here' })
+          fireEvent.click(button)
+          expect(t.modes()).toEqual([request('new-line')])
+        }
+        return
+      }
+      const offered = (fn: typeof send) =>
+        fn.mock.calls.flatMap(([m]) => (m.type === 'clipboard' && !m.paste ? [m.text] : []))
+      expect(offered(t.send)).toEqual(['local'])
+      for (let i = 0; i < 5; i++) {
+        read.mockResolvedValue({ kind: 'text', text: 'other' })
+        if (i === 1) act(() => setRemoteDesktopDocumentHidden('host', true))
+        click(second)
+        if (!i) fireEvent(window, new Event('blur'))
+        expect(modes()).toEqual(Array(i + 1).fill(request('v')))
+        expect(t.modes()).toHaveLength(i)
+        t.change('view', peer)
+        noWarning()
+        changed('control', peer)
+        if (!i) {
+          fireEvent(window, new Event('focus'))
+          fireEvent.keyDown(second, { key: 'ArrowLeft', code: 'ArrowLeft' })
+          expect(send).toHaveBeenCalledWith(expect.objectContaining({ type: 'input' }))
+        }
+        if (i === 1) act(() => setRemoteDesktopDocumentHidden('host', false))
+        noWarning()
+        if (!i)
+          await act(async () => {
+            for (const el of [first, second])
+              fireEvent.paste(el.querySelector('textarea')!, {
+                clipboardData: { getData: () => 'one paste' },
+              })
+          })
+        read.mockResolvedValue({ kind: 'text', text: 'local' })
+        click(first)
+        expect(t.modes()).toEqual(Array(i + 1).fill(request('new-line')))
+        t.change('control', myself)
+        noWarning()
+        changed('view', myself)
+        await act(async () => {})
+        noWarning()
+        if (!i) {
+          expect(offered(send)).toEqual(['other'])
+          expect(offered(t.send)).toEqual(['local', 'local'])
+        }
+      }
+      expect(send.mock.calls.filter(([m]) => m.type === 'clipboard' && m.paste)).toHaveLength(1)
+      expect(t.send.mock.calls.filter(([m]) => m.type === 'clipboard' && m.paste)).toHaveLength(0)
+      t.change('view')
+      changed('view')
+      click(second)
+      expect(useRemoteDesktopSessionsStore.getState().byKey.host?.watchOnly).toBe('owner')
+      t.change('view', other)
+      changed('view', other)
+      expect(document.querySelectorAll('.k-rd-tag')).toHaveLength(2)
+      click(first)
+      click(second)
+      expect(t.modes()).toHaveLength(5)
+      expect(modes()).toHaveLength(5)
+      expect(t.opens).toEqual(['control'])
+      expect(open).toHaveBeenCalledOnce()
+    } finally {
+      view.unmount()
+      otherSessions.resetRemoteDesktopSessionsForTest()
+    }
+    expect(useRemoteDesktopSessionsStore.getState().byKey.host?.phase).toBe('live')
+  },
+)
+
+it('keeps extra windows until the computer is unpaired', async () => {
   const bridge = windowBridge()
   const t = mountPane('you', undefined, page)
-  t.ready('control', myself, undefined, twoDisplays)
+  t.ready('control', myself, undefined, true, sharedControl, twoDisplays)
   await t.live()
   act(() => bridge.extra())
   expect(useRemoteDesktopSessionsStore.getState().byKey.host?.phase).toBe('live')
   expect(useScreenWindowsStore.getState().windows).toHaveLength(0)
+  act(() => useScreenWindowsStore.getState().pruneWindows?.(new Set(['host'])))
+  expect(bridge.close).not.toHaveBeenCalled()
   act(() => useScreenWindowsStore.getState().pruneWindows?.(new Set()))
   expect(bridge.close).toHaveBeenCalledWith('host', 'extra')
 })

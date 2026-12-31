@@ -1,6 +1,6 @@
 import { randomId } from '@shared/random-id'
 import type { ScreenChoice } from '@shared/screen-window'
-import type { RemoteDesktopMode } from '@shared/remote-desktop'
+import { REMOTE_DESKTOP_CONTROL_FROM, type RemoteDesktopMode } from '@shared/remote-desktop'
 import { host } from '@renderer/lib/host'
 import {
   type RemoteDesktopAttachOptions,
@@ -44,11 +44,32 @@ function mayControl(session: Snapshot): boolean {
   )
 }
 
+export function displayController(session: Snapshot | null) {
+  const holder = session?.activeController
+  if (
+    session?.mode !== 'view' ||
+    session.watchOnly ||
+    !holder ||
+    holder.callerKind === 'agent' ||
+    !session.capabilities.includes(REMOTE_DESKTOP_CONTROL_FROM)
+  )
+    return
+  // Only suppress the initial banner while the local window list is on its way.
+  if (session.displayPeers === null) return null
+  if (session.displayPeers?.includes(holder.viewerId)) return holder.viewerId
+}
+
 /** One control decision per computer. Renderers share only explicit choices, never pending work. */
 export class ViewerAccess {
   intent: Reason = 'desktop'
   action?: PaneAction
   handBack?: { viewerId: string; id: string; cancel: () => void }
+  display?: {
+    viewerId: string
+    index: number
+    leave: (replacing?: boolean) => void
+    requested?: string
+  }
   granted?: RemoteDesktopMode
   probe?: { modeChanged: boolean; answered: boolean }
   waiting?: { result: Promise<boolean>; finish: (received: boolean) => void }
@@ -69,6 +90,8 @@ export class ViewerAccess {
     if (this.action?.state === 'checking' || this.action?.state === 'sent') this.finishAction()
     this.cancelRequest()
     this.handBack?.cancel()
+    this.display?.leave()
+    this.display = undefined
     this.granted = undefined
   }
 
@@ -155,6 +178,8 @@ export class ViewerAccess {
       if (!activeController) this.action.state = 'ready'
       else if (activeController.callerKind !== 'agent') this.finishAction()
     }
+    if (this.display && this.display.requested !== activeController?.viewerId)
+      this.display.requested = undefined
     this.granted = mode
     this.waiting?.finish(true)
     const patch: Partial<Snapshot> = { mode, activeController }
@@ -545,33 +570,50 @@ export function createViewerControl(
     remoteDesktopHandover(session: Snapshot, fromCard = false) {
       return handoverMode(session, managed.get(session.key), fromCard)
     },
-    displayViewerId(session: Snapshot) {
-      return managed.get(session.key)?.comeback.params().replaces ?? session.viewerId
-    },
-    switchDisplayControl(hostId: string, id: string, action: 'release' | 'request') {
-      const entry = managed.get(hostId)
-      if (!entry?.binary) return
+    syncDisplay(entry: ManagedSession) {
       const { snapshot, access } = entry
-      const viewer = entry.comeback.params().replaces ?? snapshot.viewerId
+      const { hostId, activeDisplayIndex: index, phase } = snapshot
+      const viewerId = entry.comeback.params().replaces ?? snapshot.viewerId
+      const live = entry.binary && snapshot.viewerId && (phase === 'live' || phase === 'paused')
+      if (live && access.display?.viewerId === viewerId && access.display?.index === index) return
+      access.display?.leave(!!live)
+      access.display = undefined
+      snapshot.displayPeers = undefined
+      if (!live || !hostId || !viewerId || typeof window === 'undefined') return
+      const api = window.kettu?.displayWindows
+      if (!api) return
+      snapshot.displayPeers = null
+      const off = api.subscribe((update) => {
+        if (update.hostId === hostId && update.viewerId === viewerId)
+          commitSnapshot(entry, { displayPeers: update.peers })
+      })
+      access.display = {
+        viewerId,
+        index,
+        leave(replacing) {
+          off()
+          if (!replacing) api.send({ type: 'leave', hostId, viewerId })
+        },
+      }
+      api.send({ type: 'state', hostId, viewerId, index })
+    },
+    switchDisplayControl(hostId: string | null) {
+      const entry = hostId && managed.get(hostId)
+      if (!entry || !entry.binary || !entry.access.display) return
+      const { snapshot } = entry
+      const from = displayController(snapshot)
       if (
-        viewer !== id ||
-        !snapshot.viewerId ||
+        !from ||
         snapshot.phase !== 'live' ||
-        snapshot.watchOnly ||
-        snapshot.notice?.code === 'permission_lost'
+        !snapshot.hasFirstFrame ||
+        snapshot.locked ||
+        snapshot.agentOperator ||
+        snapshot.notice?.code === 'permission_lost' ||
+        entry.access.display.requested === from
       )
         return
-      if (action === 'release') {
-        if (snapshot.mode !== 'control') return
-        releaseEntryInputs(entry)
-        markHandBack(hostId, { id: randomId(), cancel: false })
-        entry.binary.send({ type: 'session.setMode', mode: 'view' })
-      } else if (snapshot.mode === 'view' && snapshot.hasFirstFrame && mayControl(snapshot)) {
-        access.cancelRequest()
-        access.intent = 'desktop'
-        // The ordinary request cannot displace a controller on another device.
-        void changeMode(entry, 'control').catch(() => {})
-      }
+      entry.access.display.requested = from
+      entry.binary.send({ type: 'session.setMode', mode: 'control', from })
     },
     prepareCardWindow,
     mergeWindowChoice(hostId: string, selection: ScreenChoice) {

@@ -338,11 +338,31 @@ it('opens a second display without moving the first and closes only the requeste
   })
   expect(windows.targetOf(peer)?.requestId).not.toBe('primary')
   windows.setTaken(peer)
+  const join = (sender: IpcMainEvent['sender'], viewerId: string, index: number) =>
+    handlers.get('screen-window:display')?.({ sender } as IpcMainEvent, {
+      type: 'state',
+      hostId: 'a',
+      viewerId,
+      index,
+    })
+  join(sender, 'first', 0)
+  join(peer, 'second', 1)
+  join(sender, 'new', 0)
+  const peers = (ids: string[]) =>
+    expect(fake.event).toHaveBeenCalledWith(peer, 'screen-window:displays', {
+      hostId: 'a',
+      viewerId: 'second',
+      peers: ids,
+    })
+  peers(['first'])
+  peers(['new'])
   open('a')
   expect(fake.create).toHaveBeenCalledTimes(2)
   expect(extra.focus).toHaveBeenCalledOnce()
   expect(windows.list().filter((w) => w.taken)).toHaveLength(2)
+  fake.event.mockClear()
   windows.closeOf(sender)
+  peers([])
   expect(extra.close).not.toHaveBeenCalled()
   expect(windows.list()).toHaveLength(1)
   expect(windows.targetOf(peer)?.displayIndex).toBe(1)
