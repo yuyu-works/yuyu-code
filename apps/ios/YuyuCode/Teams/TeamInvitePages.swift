@@ -22,6 +22,7 @@ final class TeamInvite {
     case newServer(origin: String?, official: Official?)
     /// It is the official service's, while a company server is in use.
     case elsewhere
+    case unsupported
     case blocked
     case signIn(ServerInstance)
     case loading
@@ -86,7 +87,7 @@ final class TeamInvite {
     case .server(let id):
       app.instances.first { $0.isOfficial ? isOfficials == true : $0.instanceId == id.lowercased() }
     case .site(let origin): app.instances.first { $0.origin == origin }
-    case .unsaid: app.instances.first { $0.id == chosen }
+    case .unsaid: app.companyServersEnabled ? app.instances.first { $0.id == chosen } : app.activeInstance
     }
   }
 
@@ -94,6 +95,7 @@ final class TeamInvite {
     switch invitation.place {
     case .unsaid: return .whichServer
     case .site(let origin):
+      guard app.companyServersEnabled else { return .unsupported }
       // It would be among the servers if it could be used on this phone.
       let isOfficial = CanonicalOrigin.host(of: origin).map(InstanceEgressGuard.isOfficialHost) == true
       return isOfficial ? .blocked : .newServer(origin: origin, official: nil)
@@ -105,6 +107,7 @@ final class TeamInvite {
         return .newServer(origin: nil, official: .signIn)
       }
       if let obstacle { return .stopped(obstacle) }
+      if isOfficials == false && !app.companyServersEnabled { return .unsupported }
       return isOfficials == nil ? .loading : .newServer(origin: nil, official: nil)
     }
   }
@@ -113,6 +116,7 @@ final class TeamInvite {
   var isCode: Bool { invitation?.place == .unsaid }
 
   /// The server in use can be asked now, for something that is not known yet.
+  var needsSync: Bool { if case .loading = page { true } else { false } }
   var isDue: Bool { if case .loading = page { app.teams.isReady } else { false } }
 
   // MARK: - What the user does
@@ -272,6 +276,9 @@ struct TeamInvitePages: View {
     }
     .task(id: invite.isDue) { if invite.isDue { await invite.look() } }
     .onAppear { invite.reopen() }
+    .onChange(of: invite.needsSync, initial: true) { _, needed in
+      if needed { app.teams.prepareInvite() }
+    }
     .onDisappear { invite.close() }
   }
 
@@ -302,6 +309,8 @@ struct TeamInvitePages: View {
         SteadyButton(title: yuyuText("Back to my computer"), kind: .primary) { app.useOwnComputers() }
         notNow
       }
+    case .unsupported:
+      TeamStep(reach: .cut, other: .users, title: yuyuText("Company server invites aren’t supported in this version.")) { closeButton }
     case .blocked:
       TeamStep(
         reach: .cut, other: .users, title: yuyuText("Your company’s settings don’t allow this invite"),
@@ -464,6 +473,7 @@ struct TeamInvitePages: View {
         SteadyButton(title: yuyuText("Join team"), kind: .primary) {
           Task {
             guard let team = await invite.join() else { return }
+            app.teams.joined()
             if app.phase == .welcome { app.finishWelcome() }
             app.teams.open(team, on: app.activeInstance)
             go(.join(TeamJoin(team, again: false, teams: app.teams)))

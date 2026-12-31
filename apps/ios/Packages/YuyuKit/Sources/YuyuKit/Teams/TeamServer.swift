@@ -54,6 +54,7 @@ public struct TeamServer: Sendable {
   static let timeout: TimeInterval = 15
   static let requestsPerSync = 100
 
+  var firstHostedList: HostedTeamListing?
   let base: URL
   private let fetch: AccountService.Fetch
   private let access: @Sendable (_ refused: String?) async -> Access
@@ -151,7 +152,7 @@ public struct TeamServer: Sendable {
   func send<Answer: Decodable>(
     _ method: String, _ path: String, body: JSONValue? = nil, headers: [String: String] = [:],
     retryUnauthorized: Bool = true, teamLeave: TeamLeave? = nil, inviteTeam: String? = nil,
-    operation: String? = nil
+    operation: String? = nil, hostedProbe: Bool = false
   ) async throws(TeamServerError) -> Answer {
     let operation = operation ?? Self.operation(method, path, body: body, inviteTeam: inviteTeam)
     let limited = TeamServerError.refused(TeamRefusal(status: 429, code: "rate_limited"))
@@ -220,6 +221,9 @@ public struct TeamServer: Sendable {
       } catch {
         patience?.wentUnanswered()
         throw .unreached
+      }
+      if hostedProbe || firstHostedList != nil, method == "GET", path == "/api/v1/teams", response.statusCode == 404 {
+        throw .refused(TeamRefusal(status: 404, code: "not_found"))
       }
       if response.statusCode == 429 {
         let header = response.value(forHTTPHeaderField: "Retry-After")
@@ -297,6 +301,7 @@ extension TeamServer {
   }
 
   func teams() async throws(TeamServerError) -> [TeamWire.Team] {
+    if let teams = firstHostedList?.take() { return teams }
     let answer: TeamWire.Teams = try await get("/api/v1/teams")
     return answer.teams
   }

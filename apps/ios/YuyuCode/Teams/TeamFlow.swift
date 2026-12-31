@@ -109,7 +109,10 @@ extension AppModel {
 
   /// Takes a link to an invite. False for any other, and while teams are off.
   func openInvite(_ url: URL) -> Bool {
-    guard teamInstancesEnabled, url.scheme == YuyuBrand.urlScheme, url.host() == "team" else { return false }
+    guard companyServersEnabled || (!isSample && HostedTeamGate.acceptsInvite(signedIn: account.isSignedIn)),
+      (url.scheme == YuyuBrand.urlScheme && url.host() == "team")
+        || (url.scheme == "https" && TeamInvitation(url.absoluteString) != nil)
+    else { return false }
     switch teams.flow {
     case nil, .invite:
       interruptPairing()

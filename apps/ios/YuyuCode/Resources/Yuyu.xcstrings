@@ -24601,6 +24601,23 @@
           }
         }
       }
+    },
+    "Company server invites aren’t supported in this version.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Company server invites aren’t supported in this version."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个版本暂不支持公司服务器的邀请。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
