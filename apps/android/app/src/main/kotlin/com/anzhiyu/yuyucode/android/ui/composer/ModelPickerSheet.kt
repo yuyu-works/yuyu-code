@@ -103,6 +103,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.ReadingStore
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.ModelPickerProviderSelection
 import com.anzhiyu.yuyucode.android.app.SessionModel
@@ -2356,7 +2357,7 @@ internal fun pendingModeBannerMessage(pending: ConfigOption.Pending, modeName: S
 @Composable
 fun PermissionModeSheet(
     agentId: String?,
-    option: ConfigOption,
+    option: ConfigOption?,
     running: Boolean,
     onSelect: (String) -> Unit,
     onDismiss: () -> Unit,
@@ -2367,16 +2368,16 @@ fun PermissionModeSheet(
 ) {
     val colors = Palette.colors
     val haptics = rememberYuyuHaptics()
-    val choices = option.choices.orEmpty()
-    val currentVal = (option.value as? ConfigValue.Text)?.value
-    val pending = option.pending
+    val choices = option?.choices.orEmpty()
+    val currentVal = (option?.value as? ConfigValue.Text)?.value
+    val pending = option?.pending
     val pendingHint = remember(pending, YuyuStrings.currentLocale) {
         pending?.let(::pendingConfigShortHint)
     }
     val (dangerChoices, plainChoices) = remember(choices, agentId) {
         choices.partition { BotPermissionMode.isFullAccess(it.value, agentId, it.name) }
     }
-    val locked = option.idleOnly == true && running
+    val locked = option?.idleOnly == true && running
 
     FloatingComposerMenuDialog(
         onDismiss = onDismiss,
@@ -2640,6 +2641,7 @@ fun SessionInfoSheet(
         promptCacheSnapshot,
         sessionState.isRunning,
         cacheNowMs,
+        ReadingStore.current.kmb,
         YuyuStrings.currentLocale,
     ) {
         buildPromptCacheInfoPresentation(
@@ -3722,6 +3724,7 @@ internal fun formatCompactTokenCount(count: Int): String =
     formatCompactTokenCount(count.toLong())
 
 internal fun formatCompactTokenCount(count: Long): String {
+    ReadingStore.compactTokens(count)?.let { return it }
     val sign = if (count < 0L) "-" else ""
     val absVal = kotlin.math.abs(count.toDouble())
     return when {

@@ -774,6 +774,7 @@ fun WorkflowDetailScreen(
                                                     )
                                                 }
                                             }
+                                            WorkflowStepReview(entry, idx, locale)
                                             if (outgoing.isNotEmpty()) {
                                                 Spacer(Modifier.height(4.dp))
                                                 outgoing.forEach { edge ->

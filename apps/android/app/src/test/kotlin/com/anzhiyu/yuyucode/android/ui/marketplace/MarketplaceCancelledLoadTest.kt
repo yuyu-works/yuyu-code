@@ -74,6 +74,30 @@ class MarketplaceCancelledLoadTest {
     }
 
     @Test
+    fun `leaving during the final batch refresh keeps the installed list dirty for the next visit`() = runTest {
+        val holder = MarketplaceStateHolder()
+        val routes = host.state.value.marketRoutes
+        holder.keepFor(routes)
+        holder.update { it.copy(hasLoadedOnce = true, loading = false, lastLoadedConnectionEpoch = 1L) }
+        holder.markInstalledDirty()
+        var selected = true
+        channel.handle("settings.get") {
+            selected = false
+            Json.parseToJsonElement(oneInstalled)
+        }
+        val load = launch {
+            holder.loadAll(host, refreshRemote = true, routes = routes, isCurrent = { selected }) {
+                error("stale refresh")
+            }
+        }
+        load.join()
+        assertTrue(load.isCancelled)
+        assertFalse(holder.state.value.refreshing)
+        assertNull(holder.state.value.error)
+        assertEquals(MarketplaceEntryLoadAction.REFRESH_INSTALLED_ONLY, holder.resolveEntryLoadAction(1L))
+    }
+
+    @Test
     fun `a load cancelled at any request does not count as loaded`() = runTest {
         for (method in listOf("market.connections", "market.catalog", "market.community")) {
             val holder = MarketplaceStateHolder()

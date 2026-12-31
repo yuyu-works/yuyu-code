@@ -44,6 +44,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateSetOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -308,7 +309,7 @@ fun UsageTabScreen(
     val todayMs = remember(cal, nowMs) { cal.day(nowMs) }
     val readClock = rememberUsageReadClock(nowMs)
     var selectedHeatDay by remember(coordinator, targetHosts, usageRange, selectedScope, selectedAgentFilter, todayMs) {
-        mutableStateOf<DayTotal?>(null)
+        mutableStateOf(HeatSelection(null))
     }
 
     // Observe each target host's state stream for live plan limits and connectivity changes
@@ -430,8 +431,8 @@ fun UsageTabScreen(
     val seriesAgents = remember(trendSeries, agentOrder) {
         UsageCalendar.series(trendSeries.bars, agentOrder)
     }
-    val agentRows = remember(summary, selectedAgentFilter, metric, usageScope) {
-        UsageCalendar.agentRows(summary, selectedAgentFilter, metric, usageScope)
+    val agentRows = remember(summary, selectedAgentFilter, metric, usageScope, allDayTotals, activeDayRange) {
+        UsageCalendar.agentRows(summary, selectedAgentFilter, metric, usageScope, allDayTotals, activeDayRange)
     }
     val modelRows = remember(summary, selectedAgentFilter, metric, usageScope) {
         UsageCalendar.modelRows(summary, selectedAgentFilter, metric, usageScope)
@@ -507,24 +508,30 @@ fun UsageTabScreen(
     val directory = remember(rows, nowMs) { QuotaDirectory(rows, nowMs) }
     val preview = remember(directory, plans.kind, plans.group, plans.sort) { directory.preview(plans) }
     val maxColumns = usageColumns()
-    val providers = remember(targetHosts, hostStatesKey, onlineKey, pinnedAgent) {
-        UsageProviders(if (pinnedAgent == null) targetHosts else emptyList(), states)
+    val providers = remember(hostStatesKey, pinnedAgent) {
+        UsageProviders(if (pinnedAgent == null) hostStatesKey else emptyList())
     }
-    val knownCount = planCards.size.takeIf { it > 0 || targetHosts.all { host -> host.hasAuthoritativeAgents } }
-    val second = secondUsageTab(knownCount, providers.rows.size, prefs.getString("lastSecond", null) ?: "quota")
-    LaunchedEffect(second, knownCount) {
-        if (knownCount != null && pinnedAgent == null) prefs.edit().putString("lastSecond", second).apply()
+    val home = providers.home(planCards, hostStatesKey)
+    val showsProviders = home.showsProviders
+    val retrying = remember { mutableStateSetOf<String>() }
+    val retryBalance = balanceRetry(scope, retrying, read = { target ->
+        app.hostById(target.hostId)?.refreshUsageBalance(target.provider)
+    }) { name ->
+        balanceRefreshFailure(listOf(name), isZh)?.let { app.showToast(it) }
     }
-    val balanceOnly = second == "balance"
     fun triggerManualSync() {
         val online = targetHosts.filter { it.isOnline }
         if (online.isEmpty() || syncing) return
+        val targets = if (pinnedAgent == null) online.map { it.state.value } else emptyList()
         syncing = true
         scope.launch {
             try {
-                coordinator.refreshUsage(online, pinnedAgent, plans.visible.toSet())
-                providers.refresh(app)
-                app.showToast(trU(isZh, "Usage synced", "已同步最新用量与限额"))
+                val failed = refreshUsageBalances(targets, sync = {
+                    coordinator.refreshUsage(online, pinnedAgent, plans.visible.toSet())
+                }) { state, provider ->
+                    app.hostById(state.id)?.refreshUsageBalance(provider, state.onlineEpoch)
+                }
+                balanceRefreshFailure(failed, isZh)?.let { app.showToast(it) }
             } finally {
                 syncing = false
             }
@@ -551,7 +558,7 @@ fun UsageTabScreen(
     val listScrolled by rememberLazyListScrolledState(listState)
     LaunchedEffect(listScrolled, reportTopBarScrolled) { reportTopBarScrolled?.invoke(listScrolled) }
     val lastPlanRead = remember(planCards) { planCards.mapNotNull { it.readAt }.maxOrNull() }
-    val lastRead = if (quota && balanceOnly) providers.lastRead else if (quota) lastPlanRead
+    val lastRead = if (quota && showsProviders) providers.lastRead else if (quota) lastPlanRead
         else targetHosts.mapNotNull { usageCache.lastReadAtMs(it.id) ?: pageState.cachedAt[it.id] }.maxOrNull()
             ?: statuses.mapNotNull { it.syncedAt }.maxOrNull()
     val subtitle = listOfNotNull(
@@ -677,7 +684,8 @@ fun UsageTabScreen(
                         title = quotaTitle,
                         preview = preview,
                         count = rows.size,
-                        providers = providers.takeIf { balanceOnly },
+                        providers = providers,
+                        home = home,
                         left = displayMode.showsRemaining,
                         now = nowMs,
                         quota = quota,
@@ -700,9 +708,9 @@ fun UsageTabScreen(
                             }
                         }
                     }
-                    balances(app, providers, balanceOnly,
+                    balances(app, providers, showsProviders,
                         currentSnapshot.takeIf { selectedScope == UsageScope.COMPUTER && !pageState.includesDisk },
-                        maxColumns, onNavigate) {
+                        maxColumns, onNavigate, retrying, retryBalance) {
                         selectedAgentFilter = null
                         metric = UsageMetric.COST
                         usageRange = UsageRange.Days(30)
@@ -712,15 +720,15 @@ fun UsageTabScreen(
                         UsageCaption(words("Agents using API keys or custom providers only appear in usage statistics.",
                             "用 API 密钥或自定义服务商的智能体没有套餐，只出现在用量统计里。"), Modifier.padding(20.dp), 12)
                     }
-                    if (subscriptionPlansEnabled && planCards.isEmpty() && !balanceOnly) {
+                    if (subscriptionPlansEnabled && planCards.isEmpty() && !showsProviders) {
                         item(key = "plans_empty") {
-                            val reading = loading || targetHosts.any { it.isOnline && !it.hasAuthoritativeAgents }
                             val message = when {
-                                reading -> "Reading plan limits…"
-                                targetHosts.any { !it.isOnline } -> "Plan limits unavailable while offline"
-                                else -> "No plan limits yet"
+                                home == QuotaHome.UNREAD -> words("Couldn’t read plan limits", "没读到套餐额度")
+                                home == QuotaHome.READING || loading -> YuyuStrings.t("Reading plan limits…")
+                                targetHosts.any { !it.isOnline } -> YuyuStrings.t("Plan limits unavailable while offline")
+                                else -> YuyuStrings.t("No plan limits yet")
                             }
-                            Text(YuyuStrings.t(message), Modifier.padding(horizontal = 20.dp),
+                            Text(message, Modifier.padding(horizontal = 20.dp),
                                 style = YuyuType.facts, color = colors.ink3)
                         }
                     }
@@ -992,8 +1000,8 @@ fun UsageTabScreen(
                                 levels = heatLevels,
                                 streaks = streaks,
                                 busiestWeekday = busiestWeekday,
-                                selectedDay = selectedHeatDay,
-                                onSelectDay = { if (!behind) selectedHeatDay = it },
+                                selectedDay = selectedHeatDay.resolve(heatDayTotals),
+                                onSelectDay = { if (!behind) selectedHeatDay = HeatSelection(it) },
                                 agentNameMap = agentNameMap,
                                 metric = metric,
                                 currency = currency,
@@ -1756,11 +1764,7 @@ private fun UsageFilterSheet(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(text = trU(isZh, "Chart metric", "图表指标"), style = YuyuType.section, color = colors.ink3)
                 YuyuSegmentedControl(
-                    options = listOf(
-                        UsageMetric.COST to trU(isZh, "Cost", "费用"),
-                        UsageMetric.TOKENS to "Tokens",
-                        UsageMetric.REQUESTS to if (scope == UsageScope.KETTU) trU(isZh, "Turns", "轮次") else trU(isZh, "Requests", "请求"),
-                    ),
+                    options = trendMetrics(scope, isZh),
                     selected = metric,
                     onSelect = onSelectMetric,
                 )
@@ -1859,4 +1863,9 @@ private fun formatDayRangeLabel(range: DayRange, isZh: Boolean): String {
     val through = if (start.month == end.month && start.year == end.year)
         DateTimeFormatter.ofPattern(if (isZh) "d日" else "d", Locale.ENGLISH) else fmt
     return "${start.format(fmt)}–${end.format(through)}"
+}
+
+internal class HeatSelection(selected: DayTotal?) {
+    private val day = selected?.day
+    fun resolve(days: List<DayTotal>) = day?.let { date -> days.firstOrNull { it.day == date } }
 }

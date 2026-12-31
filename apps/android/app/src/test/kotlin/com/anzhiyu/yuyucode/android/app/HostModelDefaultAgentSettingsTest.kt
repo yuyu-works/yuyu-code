@@ -110,6 +110,70 @@ class HostModelDefaultAgentSettingsTest {
         }
     }
 
+    @Test
+    fun `a changed reset policy wins over pending reads and stale selections`() = runBlocking {
+        val initial = """{"atLimit":{},"general":{"continueAfterLimit":true}}"""
+        val updated = """{"atLimit":{"a":{"mode":"stop"}},"general":{"continueAfterLimit":true}}"""
+        val channel = SettingsHostChannel(initial)
+        val host = HostModel(
+            knownHost = testKnownHost("Desk", 0x12),
+            channel = channel,
+            deviceCache = null,
+            dispatcher = Dispatchers.Unconfined,
+        )
+        try {
+            val shown = requireNotNull(host.state.value.limitPolicy)
+            channel.pending = CompletableDeferred()
+            val write = async(Dispatchers.Unconfined) { host.saveLimitPolicy(shown, "a", true) { true } }
+            channel.emitSettingsChanged(updated)
+            channel.pending?.complete(Unit)
+            assertFalse(write.await())
+            val current = requireNotNull(host.state.value.limitPolicy)
+            assertFalse(current.continuesAfterReset("a"))
+            assertTrue(channel.writes.isEmpty())
+            // A fresh read also detects changes when no event has arrived.
+            assertFalse(host.saveLimitPolicy(current, "a", null) { true })
+            assertEquals(shown, host.state.value.limitPolicy)
+            assertTrue(channel.writes.isEmpty())
+            assertTrue(host.saveLimitPolicy(shown, "a", true) { true })
+            assertEquals(1, channel.writes.size)
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `refreshing the same settings or only agent B allows one write to A`() = runBlocking {
+        val initial = """{"atLimit":{},"general":{"continueAfterLimit":true}}"""
+        val changedB = """{"atLimit":{"b":{"mode":"stop"}},"general":{"continueAfterLimit":true}}"""
+        for (refresh in listOf(initial, changedB)) {
+            val channel = SettingsHostChannel(initial)
+            val host = HostModel(
+                knownHost = testKnownHost("Desk", 0x13),
+                channel = channel,
+                deviceCache = null,
+                dispatcher = Dispatchers.Unconfined,
+            )
+            try {
+                val shown = requireNotNull(host.state.value.limitPolicy)
+                channel.pending = CompletableDeferred()
+                val write = async(Dispatchers.Unconfined) { host.saveLimitPolicy(shown, "a", false) { true } }
+                channel.emitSettingsChanged(refresh)
+                channel.pending?.complete(Unit)
+                assertTrue(write.await())
+                assertEquals("settings.update", channel.writes.single().first)
+                assertEquals(
+                    YuyuJson.parseToJsonElement("""{"patch":{"atLimit":{"a":{"mode":"stop"}}}}"""),
+                    channel.writes.single().second,
+                )
+                // A stale receipt cannot undo B's change.
+                assertEquals(refresh == changedB, host.state.value.limitPolicy?.hasRule("b"))
+            } finally {
+                host.stop()
+            }
+        }
+    }
+
     private fun testKnownHost(name: String, keyByte: Byte) = KnownHost(
         name = name,
         publicKey = ByteArray(32) { keyByte },

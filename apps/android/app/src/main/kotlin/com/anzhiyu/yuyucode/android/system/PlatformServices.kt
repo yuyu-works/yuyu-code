@@ -1022,8 +1022,10 @@ class AppLockController internal constructor(
     private var activePrompt: PendingPrompt? = null
 
     private var leftForegroundAtMs: Long = 0L
-    private var terminalLeftAtMs: Long = 0L
-    private var terminalUnlocked = true
+    private var visibleTerminals = 0
+    private var terminalLeftAtMs: Long? = null
+    private val _terminalLocked = MutableStateFlow(false)
+    val terminalLocked: StateFlow<Boolean> = _terminalLocked.asStateFlow()
     private var promptActivity: WeakReference<FragmentActivity>? = null
     private val verifying = Mutex()
 
@@ -1348,17 +1350,24 @@ class AppLockController internal constructor(
         }
     }
 
-    fun onLeaveTerminal() {
-        terminalLeftAtMs = nowMs()
+    /** Count visible pages, not connections, so a reconnect or an overlapping page cannot start a timer. */
+    fun onEnterTerminal() {
+        if (visibleTerminals++ == 0) {
+            isTerminalLocked()
+            terminalLeftAtMs = null
+        }
     }
 
+    fun onLeaveTerminal() {
+        if (visibleTerminals > 0) visibleTerminals--
+        if (visibleTerminals == 0 && terminalLeftAtMs == null) terminalLeftAtMs = nowMs()
+    }
+
+    /** Publish a timeout found by any caller, including an action that resumes after an RPC. */
     fun isTerminalLocked(): Boolean {
-        if (!terminalUnlocked) return true
-        if (terminalLeftAtMs > 0L && nowMs() - terminalLeftAtMs > 5 * 60_000L) {
-            terminalUnlocked = false
-            return true
-        }
-        return false
+        val left = terminalLeftAtMs
+        if (left != null && nowMs() - left > 5 * 60_000L) _terminalLocked.value = true
+        return _terminalLocked.value
     }
 
     fun unlockTerminal(
@@ -1377,8 +1386,8 @@ class AppLockController internal constructor(
         onDone: () -> Unit,
     ) {
         verifySensitiveActionInternal(host, title, onFailure = onFailure) {
-            terminalUnlocked = true
-            terminalLeftAtMs = 0L
+            terminalLeftAtMs = null
+            _terminalLocked.value = false
             onDone()
         }
     }

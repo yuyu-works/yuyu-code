@@ -6,11 +6,16 @@ import kotlin.math.roundToInt
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 
+fun PlanLimit.isEnterpriseBudget(harness: String, tier: String?): Boolean =
+    harness == "codex" && (tier == "Enterprise" || tier == "Enterprise (Automation)") &&
+        (window == "monthly" || window == "budget") && amount != null
+
 @Serializable
 data class PageWindow(
     val name: String, val minutes: Int?, val percent: Int, val reached: Boolean, val covered: Boolean,
     val money: Boolean, val resetsAt: Double?, val runsOutAt: Double?,
     @Transient val analysis: QuotaWindow? = null,
+    @Transient val enterpriseBudget: Boolean = false,
 ) {
     // Reaching the limit takes precedence over both display modes, including a covered window.
     fun displayPercent(left: Boolean): Int? = when {
@@ -46,12 +51,15 @@ data class PageAccount(
     @Transient private val plain = groups.filter { g -> g.kind != "extra" && g.windows.any { !it.money } }
     @Transient val lead = plain.firstOrNull()?.windows.orEmpty().filterNot { it.money }
     @Transient val fullest = lead.minWithOrNull(tightestFirst)
-    @Transient private val used = lead.filter { it.reached && !it.covered }
+    @Transient val blockedBudget = groups.firstOrNull { it.kind == "main" }?.windows
+        ?.filter { it.enterpriseBudget && it.reached && !it.covered }
+        ?.maxByOrNull { it.resetsAt ?: Double.POSITIVE_INFINITY }
+    @Transient private val used = (lead.filter { it.reached && !it.covered } + listOfNotNull(blockedBudget))
         .maxByOrNull { it.resetsAt ?: Double.POSITIVE_INFINITY }
     @Transient private val extra = lead.firstOrNull { it.reached && it.covered }
     @Transient private val early = lead.filter { it.runsOutAt != null }.minByOrNull { it.runsOutAt!! }
     // Keep the number and reset date beside the status tied to the window that produced it.
-    val statusWindow get() = used ?: extra ?: early ?: fullest
+    val statusWindow get() = blockedBudget ?: used ?: extra ?: early ?: fullest
     val backAt get() = used?.resetsAt
     val outAt get() = early?.runsOutAt
     val covered get() = extra != null

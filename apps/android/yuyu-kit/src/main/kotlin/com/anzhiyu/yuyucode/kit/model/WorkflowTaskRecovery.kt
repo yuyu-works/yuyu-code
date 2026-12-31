@@ -2,6 +2,25 @@ package com.anzhiyu.yuyucode.kit.model
 
 import kotlinx.coroutines.CancellationException
 
+enum class SendBackCheck { READY, MOVED, CHANGED }
+
+// The RPC addresses a step, not a round. Notes elsewhere in the task can change updatedAt.
+fun TaskView.checkSendBack(expected: TaskNeed.Stuck, fresh: TaskView): SendBackCheck {
+    fun TaskView.matches() = needs.filterIsInstance<TaskNeed.Stuck>().filter { it.stepId == expected.stepId }
+    if (id != fresh.id || summary.workflowId != fresh.summary.workflowId ||
+        workflowHash != fresh.workflowHash || workflow != fresh.workflow ||
+        expected.reason != StuckReason.SEND_BACK_LIMIT || matches().singleOrNull() != expected
+    ) return SendBackCheck.CHANGED
+    val waiting = fresh.matches()
+    if (fresh.status != TaskStatus.RUNNING || waiting.isEmpty()) return SendBackCheck.MOVED
+    val current = waiting.singleOrNull() ?: return SendBackCheck.CHANGED
+    if (current.roundId != expected.roundId) return SendBackCheck.MOVED
+    if (current != expected || fresh.rounds.singleOrNull { it.id == expected.roundId }?.stepId != expected.stepId) {
+        return SendBackCheck.CHANGED
+    }
+    return SendBackCheck.READY
+}
+
 /**
  * A sidebar step row under a workflow task, preserving distinct historical round sessions after
  * retries or send-backs (mirrors Desktop `src/shared/workflow-step-rows.ts`).
@@ -101,6 +120,7 @@ object WorkflowHostCapabilities {
     const val SINCE_KETTU_0_1_109 = "0.2.18"
     private const val SINCE_KETTU_0_1_107 = "0.2.14"
 
+    const val METHOD_EXTEND_SEND_BACK = "tasks.extendSendBackLimit"
     const val METHOD_RETRY = "tasks.retry"
     const val METHOD_REOPEN_ROUND = "tasks.reopenRound"
     const val METHOD_EXTEND_CIRCUIT_BREAKER = "tasks.extendCircuitBreaker"
@@ -133,6 +153,11 @@ object WorkflowHostCapabilities {
 
     fun supportsRetry(unsupportedMethods: Set<String> = emptySet()): Boolean =
         METHOD_RETRY !in unsupportedMethods
+
+    fun supportsSendBackExtension(
+        hostVersion: String?,
+        unsupportedMethods: Set<String> = emptySet(),
+    ): Boolean = METHOD_EXTEND_SEND_BACK !in unsupportedMethods && versionAtLeast(hostVersion, "0.2.14")
 
     fun supportsReopenRound(
         hostVersion: String?,
