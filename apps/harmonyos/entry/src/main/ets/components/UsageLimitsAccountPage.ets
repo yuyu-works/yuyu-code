@@ -172,7 +172,11 @@ export struct UsageLimitsAccountPage {
   private Credits() {
     if (this.card) {
       if (this.card.balances.length > 0) {
-        this.SectionTitle(this.drawer ? usageLimitsText(this.language, 'Available balance', '可用余额') : usageLimitsText(this.language, 'Balance', '余额'));
+        if (this.drawer) {
+          this.SectionTitle(usageLimitsText(this.language, 'Available balance', '可用余额'));
+        } else {
+          this.SectionTitle(usageLimitsText(this.language, 'Balance', '余额'));
+        }
         Column() {
           ForEach(this.card.balances, (balance: UsageLimitsBalance, index: number) => {
             Row({ space: 10 }) {
