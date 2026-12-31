@@ -194,6 +194,7 @@ function fixture(language = 'en', second = true, change = () => {}) {
     offline,
     generation,
     unreadable,
+    target: (item, allow) => scope.overviewAnswerTarget(item, store, allow),
     scope,
   }
 }
@@ -529,6 +530,10 @@ test('Overview checks the wire question, label and options before offering a sec
       }).page,
     )
   assert.equal(shows({}), true)
+  const search = { toolKind: 'search', locations: [], title: "Search for 'token' in src" }
+  assert.equal(shows(search), false)
+  assert.equal(shows({ ...search, rawInput: search.title }), true)
+  assert.equal(shows({ ...search, rawInput: ' ' }), false)
   assert.equal(
     shows(
       { question: 'Pick one', toolKind: 'other' },
@@ -615,21 +620,32 @@ test('Overview skips a command that grew from 60 to 61 columns during confirmati
 })
 
 test('Overview excludes routine runs with or without a Bot and sessions started by routines', () => {
-  const { scope, rows, store, page } = fixture()
+  const { target, rows, store, page } = fixture()
   const second = rows[2]
   for (const routine of [{}, { botId: 'bot' }]) {
-    assert.equal(
-      scope.overviewAnswerTarget({ ...second, kind: 'routine_run', routine }, null, true),
-      undefined,
-    )
+    assert.equal(target({ ...second, kind: 'routine_run', routine }, true), undefined)
   }
-  assert.equal(
-    scope.overviewAnswerTarget({ ...second, session: { origin: 'routine' } }, null, false),
-    undefined,
-  )
+  assert.equal(target({ ...second, session: { origin: 'routine' } }, false), undefined)
   store.sessions = store.sessions.map((s) => (s.hostId === 'b' ? { ...s, origin: 'routine' } : s))
   page.sync()
   assert.equal(offered(page), false)
+})
+
+test('Overview requires the parent on the same computer through confirmation', async () => {
+  const { page, store, select, press, alerts, sent } = fixture()
+  // Both children refer to "special", but only computer a lists that parent.
+  store.sessions[0].parentId = 'a/special'
+  store.sessions[2].parentId = 'special'
+  page.sync()
+  assert.equal(offered(page), false)
+  delete store.sessions[2].parentId
+  page.sync()
+  select()
+  press('Allow once')
+  store.sessions = store.sessions.filter((s) => s.id !== 'a/special')
+  alerts[0].secondaryButton.action()
+  await tick()
+  assert.deepEqual(sent, [answer('b', 'yes')])
 })
 
 test('Overview rechecks routine origin before sending each confirmed answer', async () => {
@@ -643,18 +659,12 @@ test('Overview rechecks routine origin before sending each confirmed answer', as
 })
 
 test('Overview excludes forwarded Bot work', () => {
-  const { scope, rows } = fixture()
+  const { target, rows } = fixture()
   const second = rows[2]
-  assert.equal(scope.overviewAnswerTarget({ ...second, kind: 'bot_work' }, null, false), undefined)
-  assert.equal(
-    scope.overviewAnswerTarget(
-      { ...second, request: { ...second.request, asks: second.request } },
-      null,
-      true,
-    ),
-    undefined,
-  )
-  assert.equal(scope.overviewAnswerTarget({ ...second, botId: 'bot' }, null, true), undefined)
+  assert.equal(target({ ...second, kind: 'bot_work' }, false), undefined)
+  const request = { ...second.request, asks: second.request }
+  assert.equal(target({ ...second, request }, true), undefined)
+  assert.equal(target({ ...second, botId: 'bot' }, true), undefined)
 })
 
 test('Overview scopes the same session and request id by computer', async () => {

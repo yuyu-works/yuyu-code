@@ -46,9 +46,15 @@ function choiceTarget(item: NeedItem, allow: boolean): BatchPermissionTarget | u
 }
 
 // The Overview menu, its list and the last write check share this rule. Routine cards keep their own policy.
-export function overviewAnswerTarget(item: NeedItem, filter: string | null, allow: boolean): BatchPermissionTarget | undefined {
+export function overviewAnswerTarget(item: NeedItem, store: AppStore, allow: boolean): BatchPermissionTarget | undefined {
   const request = item.request;
   const permission = request?.entry?.permission;
+  const filter = store.selectedHostId;
+  const parent = item.session?.parentId;
+  if (parent) {
+    const id = parent.startsWith(item.hostId + '/') ? parent : item.hostId + '/' + parent;
+    if (!store.sessions.some(s => s.id === id) && !store.subSessions.some(s => s.id === id)) return undefined;
+  }
   const session = item.sessionId;
   if (!item.hostOnline || !item.hostId || !item.id || !session || !session.startsWith(item.hostId + '/') ||
     (filter && item.hostId !== filter) || item.kind !== 'session' || item.session?.origin === 'routine' ||
@@ -57,6 +63,7 @@ export function overviewAnswerTarget(item: NeedItem, filter: string | null, allo
     request?.kind !== 'permission' || !request.id || request.asks || request.entry?.botWorkRequest || !permission ||
     !permission.sessionId || (permission.sessionId !== session && item.hostId + '/' + permission.sessionId !== session) ||
     !permission.requestId || !permission.requestId.trim() || permission.resolvedOptionId !== undefined ||
+    (permission.toolKind === 'search' && !permission.rawInput?.trim()) ||
     permission.questionText !== undefined || permission.hasPromptDetails || permission.ownAnswers || permission.askedElicitation ||
     permission.planVersion !== undefined || permission.reason ||
     permission.texts?.length || permission.hasOtherContent || permission.rawInputDigest || permission.toolOutput ||
@@ -96,7 +103,7 @@ function currentChoice(
   const item = rows[0];
   const state = store.pendingAsksBySession[target.sessionId];
   if (state?.failure || state?.readKey === '' || overviewAlreadyAnswered(store, item)) return undefined;
-  const now = pick.overview ? overviewAnswerTarget(item, store.selectedHostId, allow) : choiceTarget(item, allow);
+  const now = pick.overview ? overviewAnswerTarget(item, store, allow) : choiceTarget(item, allow);
   return now && now.sessionId === target.sessionId && now.requestId === target.requestId &&
     now.optionId === target.optionId ? item : undefined;
 }
@@ -108,7 +115,7 @@ export function choosePermissions(
   const picked: NeedChoice[] = [];
   const seen = new Set<string>();
   for (const item of items) {
-    const target = overviewItems ? overviewAnswerTarget(item, store.selectedHostId, allow) : choiceTarget(item, allow);
+    const target = overviewItems ? overviewAnswerTarget(item, store, allow) : choiceTarget(item, allow);
     const permission = (item.request?.asks ?? item.request)?.entry?.permission;
     if (!target || !permission) continue;
     const key = JSON.stringify([target.sessionId, target.requestId]);
