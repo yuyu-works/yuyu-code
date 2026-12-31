@@ -13,6 +13,7 @@ class ExternalLinkGuardTest {
         "system/AppShortcutsController.kt", // links back into this app
         "system/ApkInstaller.kt", // a downloaded update
         "ui/hosts/HostRemoteFilesAndSyncScreens.kt", // a downloaded file
+        "ui/session/SentFiles.kt", // a file the agent sent
     )
 
     @Test
