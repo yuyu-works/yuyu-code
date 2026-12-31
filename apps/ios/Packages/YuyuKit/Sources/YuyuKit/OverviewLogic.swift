@@ -53,12 +53,9 @@ extension InboxSenderThread {
     }) {
       return messageRoute(for: choice)
     }
-    if sender.kind == .bot {
-      // Muted or deferred hand-offs remain accessible from the latest message.
-      guard items.contains(where: { $0.kind == .handOff && $0.status == .open }) else { return nil }
-      return messageRoute(for: latest)
-    }
-    return .sender(hostId: hostId, sender: sender)
+    if sender.kind == .bot, !items.contains(where: { $0.kind == .handOff && $0.status == .open }) { return nil }
+    // Keep history and sender actions available without marking the other messages read.
+    return messageRoute(for: latest)
   }
 
   public func messageRoute(for item: AgentInboxItem) -> InboxDetailRoute {

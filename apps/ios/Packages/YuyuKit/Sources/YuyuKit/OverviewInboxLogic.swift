@@ -1140,6 +1140,12 @@ public struct AgentInboxApprovalSubmission: Equatable, Hashable, Sendable {
     self.label = label
   }
 
+  /// An option alone is a reply even when the note stays empty.
+  public var sendsReply: Bool {
+    if case .reply = answer { return true }
+    return false
+  }
+
   /// True when the resolved payload actually sends the user's draft note (`.reply` with non-empty text).
   /// Decline and empty-note approvals do not consume the draft, so the UI must preserve any typed text.
   public var consumesNote: Bool {
