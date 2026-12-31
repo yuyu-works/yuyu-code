@@ -37,6 +37,7 @@ import { isWeb, platform } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { openBotBrowser, openBotColumn } from '@renderer/stores/bot-panel'
 import { useBrowserStore } from '@renderer/stores/browser'
+import { handBackComputer } from '@renderer/stores/remote-desktop-sessions'
 import { controlDevice, useDevicesStore } from '@renderer/stores/devices'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -1004,9 +1005,13 @@ export const SessionLiveDock = memo(function SessionLiveDock({
   const onComputerControl = useCallback(
     (method: 'computer.takeOver' | 'computer.handBack') => {
       onError(null)
-      host(method, { sessionId }).catch((caught: unknown) => onError(errorMessage(caught)))
+      const result =
+        method === 'computer.handBack'
+          ? handBackComputer(sessionId, computerView?.remoteHost?.hostId)
+          : host(method, { sessionId })
+      result.catch((caught: unknown) => onError(errorMessage(caught)))
     },
-    [onError, sessionId],
+    [onError, sessionId, computerView?.remoteHost?.hostId],
   )
 
   const onOpenRemoteScreen = useCallback(

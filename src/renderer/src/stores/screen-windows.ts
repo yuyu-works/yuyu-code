@@ -13,6 +13,7 @@ import {
   recordRemoteDesktopConnectError,
   recordRemoteDesktopWindowClosed,
   remoteDesktopHandover,
+  prepareCardWindow,
   remoteDesktopSessionKey,
   setRemoteDesktopLastFrame,
   useRemoteDesktopSessionsStore,
@@ -290,30 +291,35 @@ export function openScreenInOwnWindow(
   if (pendingOpens.has(hostId)) return
 
   const current = sessionOf(hostId)
-  if (current && (current.phase === 'live' || current.phase === 'paused')) {
-    if (!current.ownLane) {
-      toast(NO_LANE_ERROR.message, undefined, { tone: 'warning' })
-      return
-    }
-    const requestId = windowRequestId()
-    pendingOpens.set(hostId, { requestId, hostName, ownedConnect: false, stopSub: null })
-    setOpening(hostId, true)
-    api.open({
-      requestId,
-      hostId,
-      hostName: current.hostName || hostName,
-      platform: hostPlatformById(useHostPlatformsStore.getState(), hostId),
-      ...remoteDesktopHandover(current, true),
-      quality: current.quality,
-      routeKind: current.routeKind ?? fallbackRouteKind,
-      deferShow: true,
-    })
+  const connected = current?.phase === 'live' || current?.phase === 'paused'
+  if (connected && !current.ownLane) {
+    toast(NO_LANE_ERROR.message, undefined, { tone: 'warning' })
     return
   }
-
-  const pending: PendingWindowOpen = { hostName, ownedConnect: true, stopSub: null }
+  const pending: PendingWindowOpen = { hostName, ownedConnect: !connected, stopSub: null }
   pendingOpens.set(hostId, pending)
   setOpening(hostId, true)
+  const open = (source: RemoteDesktopSessionSnapshot) => {
+    prepareCardWindow(source, (session, upgrade) => {
+      if (pendingOpens.get(hostId) !== pending) return
+      if (!session) {
+        clearPendingOpen(hostId)
+        return
+      }
+      pending.requestId = windowRequestId()
+      api.open({
+        requestId: pending.requestId,
+        hostId,
+        hostName: session.hostName || hostName,
+        platform: hostPlatformById(useHostPlatformsStore.getState(), hostId),
+        ...remoteDesktopHandover(session, upgrade),
+        quality: session.quality,
+        routeKind: session.routeKind ?? fallbackRouteKind,
+        deferShow: true,
+      })
+    })
+  }
+  if (connected) return open(current)
 
   const check = (): void => {
     if (pendingOpens.get(hostId) !== pending || pending.requestId) return
@@ -328,17 +334,7 @@ export function openScreenInOwnWindow(
         recordRemoteDesktopConnectError(hostId, hostName, NO_LANE_ERROR)
         return
       }
-      pending.requestId = windowRequestId()
-      api.open({
-        requestId: pending.requestId,
-        hostId,
-        hostName: session.hostName || hostName,
-        platform: hostPlatformById(useHostPlatformsStore.getState(), hostId),
-        ...remoteDesktopHandover(session, true),
-        quality: session.quality,
-        routeKind: session.routeKind ?? fallbackRouteKind,
-        deferShow: true,
-      })
+      open(session)
       return
     }
     if (session.phase === 'error' || session.phase === 'closed') {
@@ -382,36 +378,50 @@ export function takeScreenBack(handover: ScreenHandover): void {
   const { hostId, hostName, mode, quality, requestId } = handover
   if (keptHosts && !keptHosts.has(hostId)) return
   const win = useScreenWindowsStore.getState().windows.find((w) => w.hostId === hostId)
-  if (requestId && win?.requestId !== requestId) return
-  returns.get(hostId)?.()
+  if (!win?.taken || (requestId && win.requestId !== requestId) || returns.has(hostId)) return
+  let unsubscribe: (() => void) | undefined
+  const stop = () => unsubscribe?.()
+  returns.set(hostId, stop)
   const attach: RemoteDesktopAttachOptions = {
     initialMode: mode,
     quality,
     handover: true,
     watchOnly: handover.watchOnly,
     replaces: handover.replaces,
+    onAttach(current, granted) {
+      if (returns.get(hostId) !== stop) return
+      stop()
+      const check = () => {
+        if (returns.get(hostId) !== stop) return
+        const session = sessionOf(hostId)
+        if (
+          !current() ||
+          !useScreenWindowsStore
+            .getState()
+            .windows.some((w) => w.hostId === hostId && w.requestId === win.requestId) ||
+          !session?.attached ||
+          session.phase === 'error' ||
+          session.phase === 'closed'
+        ) {
+          endReturn(hostId)
+          if (session?.viewerError)
+            toast(session.viewerError.message, undefined, { tone: 'warning' })
+          return
+        }
+        if (session.phase !== 'live' || !session.viewerId) return
+        const expected = handover.watchOnly ? 'view' : mode
+        if (granted() !== expected || session.mode !== expected) {
+          endReturn(hostId)
+          return
+        }
+        stop()
+        window.kettu.screenWindows?.close(hostId, win.requestId)
+      }
+      unsubscribe = useRemoteDesktopSessionsStore.subscribe(check)
+      check()
+    },
   }
   useScreenWindowsStore.setState((s) => ({ returning: { ...s.returning, [hostId]: attach } }))
-  let connecting = false
-  const stop = useRemoteDesktopSessionsStore.subscribe(() => {
-    const session = sessionOf(hostId)
-    if (!session) return
-    if (session.phase === 'live') {
-      stop()
-      window.kettu.screenWindows?.close(hostId, requestId)
-    } else if (session.phase === 'error' || session.phase === 'closed') {
-      // Closed is also what it was before it connects.
-      if (!connecting) return
-      stop()
-      endReturn(hostId)
-      if (session.viewerError) {
-        toast(session.viewerError.message, undefined, { tone: 'warning' })
-      }
-    } else {
-      connecting = true
-    }
-  })
-  returns.set(hostId, stop)
   openRemoteDesktop(hostId, hostName)
 }
 

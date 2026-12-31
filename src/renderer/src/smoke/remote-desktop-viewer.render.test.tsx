@@ -1012,3 +1012,26 @@ it('can opt out of shortcut capture on exit through the folded full-screen toolb
     restore()
   }
 })
+
+it('hides the stationary pointer again after focus returns over the picture', () => {
+  vi.useFakeTimers()
+  try {
+    renderViewerStyles()
+    const { container } = mount({ mode: 'view' })
+    const canvas = container.querySelector('canvas')!
+    const matches = canvas.matches.bind(canvas)
+    vi.spyOn(canvas, 'matches').mockImplementation(
+      (selector) => selector === ':hover' || matches(selector),
+    )
+    fireEvent.pointerMove(canvas)
+    act(() => vi.advanceTimersByTime(2000))
+    expect(getComputedStyle(canvas).cursor).toBe('none')
+    fireEvent.blur(window)
+    expect(getComputedStyle(canvas).cursor).not.toBe('none')
+    fireEvent.focus(window)
+    act(() => vi.advanceTimersByTime(2000))
+    expect(getComputedStyle(canvas).cursor).toBe('none')
+  } finally {
+    vi.useRealTimers()
+  }
+})

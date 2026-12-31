@@ -108,6 +108,8 @@ export class DesktopCursor {
   ): boolean {
     if (
       !style ||
+      // A shape change may still be waiting for React to commit its position.
+      (style.transform && style.transform !== previous.transform) ||
       !previous.visible ||
       !next.visible ||
       !next.transform ||

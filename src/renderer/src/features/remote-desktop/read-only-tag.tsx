@@ -39,12 +39,16 @@ export function ReadOnlyTag({
     const focus = () => {
       if (layerOpen()) restore()
     }
-    if (el.matches(':hover')) move()
+    const resume = () => {
+      if (el.matches(':hover') && !layerOpen()) move()
+    }
+    resume()
     el.addEventListener('pointerenter', move)
     el.addEventListener('pointermove', move)
     el.addEventListener('pointerleave', restore)
     el.addEventListener('pointercancel', restore)
     window.addEventListener('blur', restore)
+    window.addEventListener('focus', resume)
     window.addEventListener('focusin', focus)
     return () => {
       restore()
@@ -53,6 +57,7 @@ export function ReadOnlyTag({
       el.removeEventListener('pointerleave', restore)
       el.removeEventListener('pointercancel', restore)
       window.removeEventListener('blur', restore)
+      window.removeEventListener('focus', resume)
       window.removeEventListener('focusin', focus)
     }
   }, [canvas, blocked])

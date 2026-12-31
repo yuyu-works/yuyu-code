@@ -1,12 +1,22 @@
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { MotionGlobalConfig } from 'motion/react'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { RemoteDesktopViewerInbound } from '@shared/remote-desktop'
+import type {
+  RemoteDesktopControllerInfo,
+  RemoteDesktopViewerInbound,
+} from '@shared/remote-desktop'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import ComputerPane from '@renderer/features/computer/computer-pane'
 import { RemoteDesktopViewer } from '@renderer/features/remote-desktop/remote-desktop-viewer'
+import { SessionLiveDock } from '@renderer/features/session/session-live-dock'
+import * as hostApi from '@renderer/lib/host'
 import { applyLanguage } from '@renderer/lib/i18n'
-import { resetRemoteDesktopSessionsForTest } from '@renderer/stores/remote-desktop-sessions'
+import {
+  disconnectRemoteDesktopSession,
+  reconnectRemoteDesktopSession,
+  resetRemoteDesktopSessionsForTest,
+  useRemoteDesktopSessionsStore,
+} from '@renderer/stores/remote-desktop-sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { seedStores } from './fixtures'
 
@@ -20,25 +30,56 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-function mountPane(control: 'agent' | 'you') {
+const other = { viewerId: 'other', deviceId: 'd', deviceName: 'Other', via: 'direct' as const }
+const scout = { sessionId: 'a', agentName: 'Scout' }
+const idle = { agentOperator: null, activeController: null }
+const pane = (
+  <TooltipProvider>
+    <ComputerPane panel="running" />
+  </TooltipProvider>
+)
+const page = (
+  <TooltipProvider>
+    <RemoteDesktopViewer hostId="host" name="Remote" routeKind="lan-direct" />
+  </TooltipProvider>
+)
+function mountPane(control: 'agent' | 'you' | 'asks', request = vi.fn().mockResolvedValue(idle)) {
   applyLanguage('en')
   seedStores()
-  const computer = { control, remoteHost: { hostId: 'host', hostName: 'Remote' } }
-  useThreadsStore.setState({
-    replicas: { running: { state: { session: { computer } } } } as never,
-  })
+  const computer = {
+    app: null,
+    control: control === 'you' ? ('you' as const) : ('agent' as const),
+    ask:
+      control === 'asks'
+        ? { id: 1, step: 'other' as const, target: null, reason: 'Confirm' }
+        : null,
+    remoteHost: { hostId: 'host', hostName: 'Remote' },
+  }
+  const update = (value: typeof computer) =>
+    useThreadsStore.setState({
+      replicas: {
+        running: { state: { session: { computer: value }, order: [], byId: {} } },
+      } as never,
+    })
+  update(computer)
   let emit!: (message: RemoteDesktopViewerInbound) => void
   const send = vi.fn()
+  const opens: (string | undefined)[] = []
+  const command = vi.spyOn(hostApi, 'host').mockResolvedValue(undefined)
   resetRemoteDesktopSessionsForTest({
-    openBinaryViewer: () => ({
-      send,
-      close() {},
-      onMessage(listener) {
-        emit = listener
-        return () => {}
-      },
-    }),
-    request: vi.fn().mockResolvedValue({ agentOperator: null }),
+    openBinaryViewer: (_, params) => {
+      opens.push(params?.mode)
+      return {
+        send,
+        close() {},
+        onMessage(listener) {
+          emit = listener
+          return () => {}
+        },
+      }
+    },
+    request,
+    idleSuspendMs: 60000,
     supportsWebCodecs: () => false,
   })
   vi.stubGlobal('createImageBitmap', async () => ({ width: 300, height: 150, close() {} }))
@@ -47,11 +88,52 @@ function mountPane(control: 'agent' | 'you') {
     .spyOn(HTMLCanvasElement.prototype, 'getContext')
     .mockReturnValue({ drawImage } as never)
   vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/jpeg;base64,AA==')
-  const view = render(
-    <TooltipProvider>
-      <ComputerPane panel="running" />
-    </TooltipProvider>,
-  )
+  const view = render(pane)
+  const ready = (mode: 'view' | 'control') =>
+    act(() =>
+      emit({
+        type: 'control',
+        message: {
+          type: 'session.ready',
+          mode,
+          viewerId: 'v',
+          activeController: null,
+          codec: 'jpeg',
+          hardware: false,
+          width: 300,
+          height: 150,
+          displays: [],
+          activeDisplayIndex: 0,
+        },
+      }),
+    )
+  const change = (
+    mode: 'view' | 'control',
+    activeController: RemoteDesktopControllerInfo | null = null,
+  ) =>
+    act(() =>
+      emit({
+        type: 'control',
+        message: { type: 'mode.changed', viewerId: 'v', mode, activeController },
+      }),
+    )
+  const dock = (hostId = 'host') =>
+    view.rerender(
+      <TooltipProvider>
+        <SessionLiveDock
+          sessionId="running"
+          agentId="codex"
+          hostId={null}
+          computerView={{ ...computer, remoteHost: { ...computer.remoteHost, hostId } }}
+          showSurfaces={false}
+          showBackground={false}
+          open={false}
+          onOpenChange={() => {}}
+          error={null}
+          onError={() => {}}
+        />
+      </TooltipProvider>,
+    )
   const canvas = () => view.container.querySelector('canvas')!
   const live = () =>
     act(async () => {
@@ -73,6 +155,18 @@ function mountPane(control: 'agent' | 'you') {
     })
   return {
     view,
+    setControl: (control: 'agent' | 'you') =>
+      act(() => update({ ...computer, control, ask: null })),
+    ready,
+    change,
+    opens,
+    command,
+    dock,
+    request,
+    modes: () =>
+      send.mock.calls
+        .map(([msg]) => msg)
+        .filter((msg) => msg.type === 'session.setMode' || msg.type === 'session.takeOver'),
     canvas,
     live,
     send,
@@ -107,30 +201,10 @@ it('moves the Computer pointer and thumbnail to the new canvas after retry', asy
 })
 
 it('replaces the watched pointer with the native one only on a grant after leaving the pane', async () => {
-  const { view, canvas, live, send, emit } = mountPane('agent')
-  act(() =>
-    emit({
-      type: 'control',
-      message: {
-        type: 'session.ready',
-        mode: 'view',
-        viewerId: 'v',
-        activeController: null,
-        codec: 'jpeg',
-        hardware: false,
-        width: 300,
-        height: 150,
-        displays: [],
-        activeDisplayIndex: 0,
-      },
-    }),
-  )
+  const { view, canvas, live, send, emit, ready } = mountPane('agent')
+  ready('view')
   await live()
-  view.rerender(
-    <TooltipProvider>
-      <RemoteDesktopViewer hostId="host" name="Remote" routeKind="lan-direct" />
-    </TooltipProvider>,
-  )
+  await act(async () => view.rerender(page))
   expect(send.mock.calls.filter(([msg]) => msg.type === 'session.setMode')).toEqual([
     [{ type: 'session.setMode', mode: 'control' }],
   ])
@@ -156,4 +230,176 @@ it('replaces the watched pointer with the native one only on a grant after leavi
   )
   expect(overlay()).toBeNull()
   expect(canvas().style.cursor).toBe('pointer')
+})
+
+it.each(['you', 'asks'] as const)(
+  'keeps a demoted %s pane watching across remount, retry and expiry',
+  async (kind) => {
+    vi.useFakeTimers()
+    try {
+      const t = mountPane(kind)
+      t.ready('control')
+      await t.live()
+      t.change('view', kind === 'asks' ? other : null)
+      t.view.rerender(<></>)
+      t.view.rerender(pane)
+      expect.soft(t.modes()).toEqual([])
+      await act(async () => t.view.rerender(page))
+      t.view.rerender(pane)
+      expect.soft(t.modes()).toEqual([])
+      act(() => t.emit({ type: 'error', error: { code: 'unavailable', message: 'Lost' } }))
+      fireEvent.click(t.view.getByText('Try again'))
+      expect.soft(t.opens.at(-1)).toBe('view')
+      t.ready('view')
+      await t.live()
+      t.view.rerender(<></>)
+      act(() => vi.advanceTimersByTime(60001))
+      t.view.rerender(pane)
+      expect(t.opens.at(-1)).toBe('view')
+      t.ready('view')
+      await t.live()
+      expect(t.modes()).toEqual([])
+      t.change('view', other)
+      t.setControl('agent')
+      fireEvent.click(t.view.getAllByRole('button', { name: 'Take over' })[0]!)
+      expect(t.modes()).toEqual([{ type: 'session.takeOver' }])
+    } finally {
+      vi.useRealTimers()
+    }
+  },
+)
+
+it('does not repeat a pane request on a busy reply or a later release', async () => {
+  const t = mountPane('you')
+  t.ready('view')
+  await t.live()
+  t.change('view', other)
+  t.change('view')
+  await t.live()
+  expect(t.modes()).toEqual([])
+})
+
+it.each(['start', 'finish', 'failure', 'leave', 'retry', 'late', 'released'] as const)(
+  'checks current occupancy at pane handoff: %s',
+  async (scenario) => {
+    const request = vi.fn().mockResolvedValue(idle)
+    let resolve!: (value: typeof idle) => void
+    const delayed = new Promise<typeof idle>((done) => {
+      resolve = done
+    })
+    const busy = { ...idle, agentOperator: scout }
+    if (scenario === 'late') request.mockReturnValueOnce(delayed)
+    else request.mockResolvedValueOnce(scenario === 'finish' ? busy : idle)
+    const t = mountPane('agent', request)
+    t.ready('view')
+    await t.live()
+    expect(t.modes()).toEqual([])
+    if (scenario === 'failure') request.mockRejectedValueOnce(new Error('offline'))
+    else if (scenario === 'leave' || scenario === 'retry' || scenario === 'released')
+      request.mockReturnValueOnce(delayed)
+    else request.mockResolvedValueOnce(scenario === 'finish' ? idle : busy)
+    t.view.rerender(page)
+    if (scenario === 'leave') t.view.rerender(<></>)
+    if (scenario === 'released') {
+      t.change('view', other)
+      t.change('view')
+    }
+    if (scenario === 'retry')
+      act(() => reconnectRemoteDesktopSession('host', 'Remote', { initialMode: 'view' }))
+    await act(async () => {
+      resolve(idle)
+    })
+    expect(t.modes()).toEqual(
+      scenario === 'finish' ? [{ type: 'session.setMode', mode: 'control' }] : [],
+    )
+    if (scenario === 'start' || scenario === 'late')
+      expect(t.view.getByText(/Scout is using Computer Use/)).toBeTruthy()
+    if (scenario === 'finish') expect(t.view.queryByText(/Scout is using Computer Use/)).toBeNull()
+  },
+)
+
+it.each([
+  'Hand back',
+  'Done',
+  'failed',
+  'timeout',
+  'consumed',
+  'different host',
+  'new connection',
+  'new line',
+  'pane',
+] as const)('distinguishes local hand-back from owner demotion: %s', async (scenario) => {
+  vi.useFakeTimers()
+  try {
+    const t = mountPane(scenario === 'Done' ? 'asks' : 'you')
+    t.ready('control')
+    await t.live()
+    if (scenario !== 'pane') t.dock(scenario === 'different host' ? 'other' : 'host')
+    if (scenario === 'failed') t.command.mockRejectedValueOnce(new Error('failed'))
+    await act(async () => {
+      fireEvent.click(
+        t.view.getAllByRole('button', { name: scenario === 'Done' ? 'Done' : 'Hand back' })[0]!,
+      )
+    })
+    expect(t.command).toHaveBeenCalledWith('computer.handBack', { sessionId: 'running' })
+    if (scenario === 'timeout') act(() => vi.advanceTimersByTime(15000))
+    if (scenario === 'new line')
+      act(() =>
+        t.emit({ type: 'phase', phase: 'live', routeKind: 'direct', viewerId: 'replacement' }),
+      )
+    if (scenario === 'new connection') {
+      t.view.rerender(pane)
+      act(() => reconnectRemoteDesktopSession('host', 'Remote', { initialMode: 'control' }))
+      t.ready('control')
+      await t.live()
+    }
+    t.change('view')
+    if (scenario === 'Done') t.change('view', { ...other, callerKind: 'agent' })
+    if (scenario === 'consumed') {
+      expect(useRemoteDesktopSessionsStore.getState().byKey.host?.watchOnly).toBeUndefined()
+      t.change('control')
+      t.change('view')
+    }
+    const local = ['Hand back', 'Done', 'pane'].includes(scenario)
+    expect(useRemoteDesktopSessionsStore.getState().byKey.host?.watchOnly).toBe(
+      local ? undefined : 'owner',
+    )
+    t.view.rerender(<></>)
+    disconnectRemoteDesktopSession('host')
+    t.view.rerender(page)
+    expect(t.opens.at(-1)).toBe(local ? 'control' : 'view')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('keeps the last point in a batch that changes the watched shape', async () => {
+  const t = mountPane('agent')
+  t.ready('view')
+  await t.live()
+  t.view.rerender(page)
+  await t.live()
+  const move = (x: number, shape: 'arrow' | 'pointingHand') =>
+    t.emit({ type: 'control', message: { type: 'cursor.state', x, y: 0.5, visible: true, shape } })
+  act(() => move(0.1, 'arrow'))
+  act(() => {
+    move(0.4, 'pointingHand')
+    move(0.8, 'pointingHand')
+  })
+  expect(t.view.container.querySelector<HTMLElement>('.k-rd-cursor')?.style.transform).toContain(
+    'translate(80%, 50%)',
+  )
+})
+
+it('asks only once when an idle agent pane switches to you', async () => {
+  const t = mountPane('agent')
+  t.ready('view')
+  await t.live()
+  expect(t.opens).toEqual(['view'])
+  expect(t.modes()).toEqual([])
+  t.setControl('you')
+  await t.live()
+  t.view.rerender(<></>)
+  t.view.rerender(pane)
+  expect(t.modes()).toEqual([{ type: 'session.setMode', mode: 'control' }])
 })
