@@ -302,8 +302,11 @@ suspend fun HostClient.fsListDir(
     },
 )
 
-suspend fun HostClient.fsRead(path: String): FileContent =
-    call("fs.read", buildJsonObject { put("path", path) })
+suspend fun HostClient.fsRead(path: String, asText: Boolean = false): FileContent =
+    call("fs.read", buildJsonObject {
+        put("path", path)
+        if (asText) put("asText", true)
+    })
 
 /**
  * Writes UTF-8 [text] to a host filesystem file via `fs.write`.
