@@ -4,13 +4,39 @@ import Testing
 @testable import YuyuKit
 
 @MainActor private final class SilentOutput: RemoteDesktopAudioDecoding, RemoteDesktopAudioPlaying {
-  var played = 0
+  var decoded: [UInt8] = []
+  var levels: [Int] = []
+  var played: Int { levels.count }
   var stopped = 0
 
-  func decode(_ payload: Data) throws -> [Float] { Array(repeating: 0.25, count: 1920) }
+  func decode(_ payload: Data) throws -> [Float] {
+    let level = try #require(payload.first)
+    decoded.append(level)
+    return Array(repeating: Float(level) / 128, count: 1920)
+  }
   func reset() {}
-  func play(_ samples: [Float]) throws { played += 1 }
+  func play(_ samples: [Float]) throws { levels.append(Int(samples[960] * 128)) }
   func stop() { stopped += 1 }
+}
+
+/// Stand in only for the system audio session. Events and ownership use the app's coordinator.
+@MainActor private final class AudioSessionDevice {
+  var busy = false
+  var calling = false
+  var recording = false
+  var route = MediaAudioPlaybackCoordinator.Output.headphones
+  var activations = 0
+  lazy var coordinator = MediaAudioPlaybackCoordinator(
+    microphoneInUse: { [unowned self] in recording },
+    callInProgress: { [unowned self] in calling },
+    output: { [unowned self] in route },
+    apply: { [unowned self] action, _ in
+      if action == .activatePlayback(mode: .mixWithOthers) {
+        activations += 1
+        return !busy
+      }
+      return true
+    })
 }
 
 @MainActor private func until(_ place: SourceLocation = #_sourceLocation, _ ready: () -> Bool) async throws {
@@ -181,13 +207,50 @@ import Testing
 @MainActor @Suite(ShownLanguageScope("en")) final class RemoteDesktopAudioListenerTests {
   private let domain = "DesktopAudio." + UUID().uuidString
   private let output = SilentOutput()
+  private let access = RemoteDesktopAudioAccess()
 
   deinit { UserDefaults(suiteName: domain)?.removePersistentDomain(forName: domain) }
 
   private func listener(_ id: String = "first", supported: Bool = true) -> RemoteDesktopAudioListener {
-    RemoteDesktopAudioListener(
-      hostID: id, defaults: UserDefaults(suiteName: domain)!, decoder: supported ? output : nil,
+    access.update(AppLockState(isEnabled: false), unlocking: false)
+    let phone = RemoteDesktopAudioListener(
+      hostID: id, access: access, defaults: UserDefaults(suiteName: domain)!, decoder: supported ? output : nil,
       player: output, retryDelay: .milliseconds(30))
+    phone.setWindowActive(true)
+    return phone
+  }
+
+  @Test(arguments: ["quiet", "missing", "loud", "lastQuiet"])
+  func burstKeepsTenFramesAndDecodesEachPacketOnce(_ scenario: String) async throws {
+    let phone = listener()
+    let host = try AudioDesktop()
+    defer { host.close() }
+    try await host.open(phone)
+    phone.toggle()
+    let sound = try await host.listening(1)
+    var levels: [UInt8] = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100]
+    if scenario == "lastQuiet" {
+      levels.append(0)
+    } else {
+      levels.insert(scenario == "loud" ? 15 : 0, at: 1)
+    }
+    var bytes = Data()
+    var sent: [UInt8] = []
+    for (seq, level) in levels.enumerated() {
+      if seq == 1 && scenario == "missing" { continue }
+      bytes.append(contentsOf: [1, 0, 0, 1, 0, 0, 0, UInt8(seq), 0, 0, 0, 0, 0, 0, 0, 0, level])
+      sent.append(level)
+    }
+    try await sound.write(bytes)
+    try await until { self.output.decoded.count == sent.count }
+    #expect(phone.bufferedFrames + output.played == 10)
+    try await until { self.output.played == 10 }
+    #expect(phone.bufferedFrames == 0)
+    #expect(output.decoded == sent)
+    let first = scenario == "loud" ? 15 : 10
+    #expect(output.levels == [first, 20, 30, 40, 50, 60, 70, 80, 90, 100])
+    #expect(host.attempts == 1 && host.failures.isEmpty)
+    phone.update(session: nil)
   }
 
   @Test(arguments: ["old", "noDecoder", "differentViewer"])
@@ -267,8 +330,10 @@ import Testing
   }
 
   @Test func stoppingDuringTheRetryDelayPreventsAnotherOpen() async throws {
+    access.update(AppLockState(isEnabled: false), unlocking: false)
     let phone = RemoteDesktopAudioListener(
-      hostID: "first", defaults: UserDefaults(suiteName: domain)!, decoder: output, player: output)
+      hostID: "first", access: access, defaults: UserDefaults(suiteName: domain)!, decoder: output, player: output)
+    phone.setWindowActive(true)
     let host = try AudioDesktop()
     defer { host.close() }
     try await host.open(phone)
@@ -313,9 +378,9 @@ import Testing
     try await until { first.messages.contains(select.json) }
     #expect(first.lane.activeStreams == (listen ? 3 : 2))
 
-    phone.setActive(false)
+    phone.setWindowActive(false)
     try await until { first.audio.allSatisfy(\.isClosed) && first.lane.activeStreams == 2 }
-    phone.setActive(true)
+    phone.setWindowActive(true)
     if listen { _ = try await first.listening(2) }
     try await first.exchange()
     #expect(first.attempts == (listen ? 2 : 0))
@@ -386,6 +451,216 @@ import Testing
     sameComputer.update(session: nil)
   }
 
+  @Test(arguments: [0, 60], [true, false])
+  func soundFollowsTheWindowAndCompletedUnlock(delay: Int, listen: Bool) async throws {
+    var app = MultiSceneAppLockState<Int>(isEnabled: true, locked: false)
+    app.setGuardsMain(true)
+    let start = Date(timeIntervalSinceReferenceDate: 4_000)
+    app.connect(scene: 1, phase: .active, isEnabled: true, delaySeconds: delay, now: start)
+    let phone = listener()
+    access.update(app.lock, unlocking: false)
+    let system = AudioSessionDevice()
+    let audio = system.coordinator
+    audio.registerDesktop(phone, owner: .remoteDesktop(UUID()))
+    let first = try AudioDesktop()
+    defer { first.close() }
+    try await first.open(phone)
+    if listen {
+      phone.toggle()
+      _ = try await first.listening(1)
+      try await until { audio.hasActivePlayback }
+    }
+    phone.setWindowActive(false)
+    app.scenePhaseChanged(scene: 1, to: .background, isEnabled: true, delaySeconds: delay, now: start)
+    access.update(app.lock, unlocking: false)
+    phone.update(session: nil)
+    try await until { first.lane.activeStreams == 2 }
+    let initialActivations = system.activations
+
+    // The desktop window can become active before the app settles the grace period.
+    app.scenePhaseChanged(
+      scene: 1, to: .inactive, isEnabled: true, delaySeconds: delay, now: start.addingTimeInterval(59))
+    access.update(app.lock, unlocking: false)
+    phone.setWindowActive(true)
+    let next = try AudioDesktop()
+    defer { next.close() }
+    try await next.open(phone)
+    func checkSilent() async throws {
+      try await next.exchange()
+      #expect(next.attempts == 0 && next.lane.activeStreams == 2)
+      #expect(system.activations == initialActivations && !audio.hasActivePlayback)
+      #expect(self.output.played == 0 && phone.selected == listen)
+    }
+    try await checkSilent()
+    app.scenePhaseChanged(
+      scene: 1, to: .active, isEnabled: true, delaySeconds: delay, now: start.addingTimeInterval(61))
+    #expect(app.lock.locked)
+    access.update(app.lock, unlocking: false)
+    try await checkSilent()
+    for outcome in [AppLockState.ConfirmationOutcome.cancelled, .failed("Unavailable"), .confirmed] {
+      access.update(app.lock, unlocking: true)
+      try await checkSilent()
+      switch outcome {
+      case .cancelled, .failed: app.didDeclineUnlock()
+      case .confirmed: app.didUnlock()
+      }
+      access.update(app.lock, unlocking: true)
+      try await checkSilent()
+      access.update(app.lock, unlocking: false)
+      if outcome != .confirmed { try await checkSilent() }
+    }
+    phone.setWindowActive(true)
+    access.update(app.lock, unlocking: false)
+    if listen {
+      _ = try await next.listening(1)
+      try await until { audio.hasActivePlayback }
+    }
+    try await next.exchange()
+    #expect(next.attempts == (listen ? 1 : 0))
+    #expect(system.activations == initialActivations + (listen ? 1 : 0))
+    phone.update(session: nil)
+  }
+
+  @Test(arguments: [true, false])
+  func lockingCancelsAPendingOpenBeforeItsReply(rechecking: Bool) async throws {
+    let phone = listener()
+    let system = AudioSessionDevice()
+    let audio = system.coordinator
+    audio.registerDesktop(phone, owner: .remoteDesktop(UUID()))
+    let host = try AudioDesktop()
+    defer { host.close() }
+    try await host.open(phone)
+    host.holdAudio = true
+    if rechecking { audio.interruptionBegan() }
+    phone.toggle()
+    try await until { host.pendingAudio != nil }
+    let pending = try #require(host.pendingAudio)
+    #expect(audio.hasActivePlayback == rechecking)
+    var lock = AppLockState(isEnabled: true)
+    access.update(lock, unlocking: false)
+    #expect(!audio.hasActivePlayback && phone.selected)
+    try await until { host.lane.activeStreams == 2 }
+    let late = pending.accept()
+    try await until { late.isClosed }
+    try await host.exchange()
+    #expect(output.played == 0 && system.activations == (rechecking ? 1 : 0))
+    #expect(host.attempts == 1 && host.failures.isEmpty)
+    host.holdAudio = false
+    phone.setWindowActive(false)
+    lock.didUnlock()
+    access.update(lock, unlocking: false)
+    try await host.exchange()
+    #expect(host.attempts == 1)
+    phone.setWindowActive(true)
+    let sound = try await host.listening(1)
+    try await until { audio.hasActivePlayback }
+    #expect(host.attempts == 2)
+    var frames = Data()
+    for seq: UInt8 in 0..<10 {
+      frames.append(contentsOf: [1, 0, 0, 1, 0, 0, 0, seq, 0, 0, 0, 0, 0, 0, 0, 0, 1])
+    }
+    try await sound.write(frames)
+    try await until { self.output.played > 0 }
+    let played = output.played
+    let stops = output.stopped
+    access.update(lock, unlocking: true)
+    #expect(!audio.hasActivePlayback && phone.selected)
+    #expect(output.stopped == stops + 1 && phone.bufferedFrames == 0)
+    try await until { sound.isClosed && host.lane.activeStreams == 2 }
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(output.played == played)
+    phone.update(session: nil)
+  }
+
+  @Test(arguments: [true, false])
+  func foregroundRechecksAMissingInterruptionEndOnce(viewerFirst: Bool) async throws {
+    let phone = listener()
+    let system = AudioSessionDevice()
+    let audio = system.coordinator
+    audio.registerDesktop(phone, owner: .remoteDesktop(UUID()))
+    let first = try AudioDesktop()
+    defer { first.close() }
+    try await first.open(phone)
+    phone.toggle()
+    let old = try await first.listening(1)
+    try await until { audio.hasActivePlayback }
+    audio.interruptionBegan()
+    try await until { old.isClosed }
+    phone.setWindowActive(false)
+    phone.update(session: nil)
+    let next = try AudioDesktop(route: .p2p)
+    defer { next.close() }
+    if !viewerFirst { phone.setWindowActive(true) }
+    try await next.open(phone)
+    if viewerFirst {
+      try await next.exchange()
+      #expect(next.attempts == 0 && system.activations == 1)
+      phone.setWindowActive(true)
+    }
+    phone.setWindowActive(true)
+    phone.update(session: next.session)
+    let resumed = try await next.listening(1)
+    try await next.exchange()
+    #expect(next.viewer != first.viewer && resumed.meta?["viewerId"] == next.viewer)
+    #expect(next.attempts == 1 && system.activations == 2 && audio.hasActivePlayback)
+    audio.interruptionEnded(shouldResume: false)
+    try await until { resumed.isClosed }
+    #expect(!phone.selected && !audio.hasActivePlayback)
+    phone.update(session: nil)
+  }
+
+  @Test(arguments: ["busy", "call", "voice", "denied", "unplugged", "speaker"])
+  func interruptionRecheckHonorsSystemAndManualChoice(_ condition: String) async throws {
+    let phone = listener()
+    let system = AudioSessionDevice()
+    let audio = system.coordinator
+    audio.registerDesktop(phone, owner: .remoteDesktop(UUID()))
+    let host = try AudioDesktop()
+    defer { host.close() }
+    try await host.open(phone)
+    phone.toggle()
+    let old = try await host.listening(1)
+    try await until { audio.hasActivePlayback }
+    audio.interruptionBegan()
+    try await until { old.isClosed }
+    phone.setWindowActive(false)
+    switch condition {
+    case "busy": system.busy = true
+    case "call": system.calling = true
+    case "voice":
+      system.recording = true
+      audio.voiceInputChanged(true)
+    case "denied": audio.interruptionEnded(shouldResume: false)
+    case "unplugged": audio.routeUnavailable()
+    default: system.route = .speaker
+    }
+    phone.setWindowActive(true)
+    phone.setWindowActive(true)
+    try await host.exchange()
+    let temporary = ["busy", "call", "voice"].contains(condition)
+    #expect(host.attempts == 1 && !audio.hasActivePlayback && host.failures.isEmpty)
+    #expect(system.activations == (["busy", "speaker"].contains(condition) ? 2 : 1))
+    #expect(phone.selected == temporary)
+    let saved = UserDefaults(suiteName: domain)!.bool(forKey: "remoteDesktop.sound.first")
+    #expect(saved == (condition != "unplugged" && condition != "speaker"))
+    if !temporary { return }
+    system.busy = false
+    system.calling = false
+    if condition == "voice" {
+      system.recording = false
+      audio.voiceInputChanged(false)
+    } else {
+      phone.toggle()
+      phone.toggle()
+    }
+    _ = try await host.listening(2)
+    try await until { audio.hasActivePlayback }
+    #expect(system.activations == (condition == "busy" ? 3 : 2))
+    #expect(phone.selected && host.attempts == 2)
+    phone.update(session: nil)
+    #expect(!audio.hasActivePlayback)
+  }
+
   @Test func losingHeadphonesWhileInterruptedCancelsAutoResume() async throws {
     let phone = listener()
     let host = try AudioDesktop()
@@ -433,8 +708,8 @@ import Testing
     let third = try await host.listening(3)
     phone.headphonesRemoved()
     try await until { third.isClosed }
-    phone.setActive(false)
-    phone.setActive(true)
+    phone.setWindowActive(false)
+    phone.setWindowActive(true)
     try await host.exchange()
     #expect(!phone.selected && host.attempts == 3 && host.failures.isEmpty)
     phone.update(session: nil)

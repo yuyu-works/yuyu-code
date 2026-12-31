@@ -554,7 +554,7 @@ final class RemoteDesktopStream {
   /// reconnects automatically with a fresh keyframe upon returning from it.
   func setSceneActive(_ active: Bool, foreground: Bool) {
     self.foreground = foreground
-    sound?.setActive(foreground)
+    sound?.setWindowActive(foreground)
     guard sceneActive != active else { return }
     sceneActive = active
     guard started else { return }
@@ -770,10 +770,12 @@ final class RemoteDesktopStream {
   }
 
   private func prepareSound(_ capabilities: RemoteDesktopCapabilities) {
-    if sound == nil, capabilities.names.contains(RemoteDesktopCapabilities.audioListen) {
+    if sound == nil, capabilities.names.contains(RemoteDesktopCapabilities.audioListen),
+      let access = host.app?.lock.desktopAudio
+    {
       let listener = RemoteDesktopAudioListener(
-        hostID: host.id, decoder: RemoteDesktopOpusDecoder(), player: RemoteDesktopAudioOutput())
-      listener.setActive(foreground)
+        hostID: host.id, access: access, decoder: RemoteDesktopOpusDecoder(), player: RemoteDesktopAudioOutput())
+      listener.setWindowActive(foreground)
       listener.onFailure = { [weak self] error in
         self?.showBriefly(
           Notice(code: .unknown, rawCode: error.rawValue, message: RemoteDesktopText.string(error.message), isOwn: true))
