@@ -180,3 +180,98 @@ test('a live language, OS or settings change refreshes labels without stale rows
   assert.deepEqual(edits, [[]]);
   assert.ok(!disabled('Create a shortcut'));
 });
+
+test('recording symbols replaces the whole key and keeps only manually selected Shift across edits', () => {
+  for (const manual of [false, true]) {
+    const { sheet, press, sent, edits, disabled, tagged } = fixture();
+    press('自己拼一个');
+    press('⌘ Command');
+    if (manual) press('⇧ Shift');
+    const [key] = all(sheet, 'TextInput');
+    function record(value) {
+      assert.equal(key.onWillInsert[0]({ insertValue: value }), false);
+      key.onChange[0]('');
+    }
+    function check(code, automatic = false) {
+      const shift = manual || automatic;
+      press('在电脑上试一下');
+      assert.deepEqual(sent.at(-1).key, { code, modifiers: shift ? ['shift', 'meta'] : ['meta'] });
+      assert.equal(tagged('Column', 'Shift').accessibilitySelected[0], shift);
+      assert.deepEqual(edits, []);
+    }
+    record('W');
+    record('?');
+    check('Slash', true);
+    assert.equal(tagged('TextInput', '按一个键').accessibilityDescription[0], '/');
+    record('/');
+    check('Slash');
+    record('+');
+    check('Equal', true);
+    record('=');
+    check('Equal');
+    record('?');
+    record('k');
+    check('KeyK');
+    record('!');
+    check('Digit1', true);
+    if (!manual) {
+      press('⇧ Shift');
+      check('Digit1');
+      record('!');
+      check('Digit1', true);
+    }
+    record('1');
+    check('Digit1');
+    record('?');
+    press('Tab');
+    check('Tab');
+    record('+');
+    key.onWillDelete[0]();
+    assert.ok(disabled('加上') && disabled('在电脑上试一下'));
+    assert.equal(tagged('Column', 'Shift').accessibilitySelected[0], manual);
+    record('?');
+    check('Slash', true);
+    press('加上');
+    assert.equal(edits.length, 1);
+    const saved = edits[0].at(-1);
+    assert.deepEqual(saved, sent.at(-1));
+    assert.deepEqual(kit.shortcutEvents(saved.key).map(event => event.code + ':' + event.action), [
+      'ShiftLeft:down', 'MetaLeft:down', 'Slash:down', 'Slash:up', 'MetaLeft:up', 'ShiftLeft:up',
+    ]);
+  }
+});
+
+test('invalid replacement clears Try and Add while a keyboard empty echo keeps the accepted key', () => {
+  const { sheet, press, sent, edits, disabled, tagged } = fixture({ language: 'en', os: 'windows' });
+  press('Create a shortcut');
+  const [key] = all(sheet, 'TextInput');
+  press('Ctrl');
+  key.onWillInsert[0]({ insertValue: 'W' });
+  const staleTry = controls(sheet).find(item => item.label === 'Try on computer');
+  const staleAdd = controls(sheet).find(item => item.label === 'Add');
+  for (const value of ['中', 'ab']) {
+    key.onWillInsert[0]({ insertValue: value });
+    key.onChange[0]('');
+    assert.ok(disabled('Try on computer') && disabled('Add'));
+    assert.match(textOn(sheet), /Choose another key/);
+    staleTry.press();
+    staleAdd.press();
+    assert.deepEqual([edits, sent], [[], []]);
+    key.onWillInsert[0]({ insertValue: '+' });
+    key.onChange[0]('');
+    assert.doesNotMatch(textOn(sheet), /Choose another key/);
+    assert.equal(tagged('Column', 'Shift').accessibilitySelected[0], true);
+  }
+  key.onChange[0]('=');
+  press('Try on computer');
+  assert.deepEqual(sent[0].key, { code: 'Equal', modifiers: ['ctrl'] });
+  key.onChange[0]('=?');
+  press('Try on computer');
+  assert.deepEqual(sent[1].key, { code: 'Slash', modifiers: ['ctrl', 'shift'] });
+  key.onChange[0]('/');
+  press('Try on computer');
+  assert.deepEqual(sent[2].key, { code: 'Slash', modifiers: ['ctrl'] });
+  key.onChange[0]('不');
+  assert.ok(disabled('Try on computer') && disabled('Add'));
+  assert.deepEqual(edits, []);
+});

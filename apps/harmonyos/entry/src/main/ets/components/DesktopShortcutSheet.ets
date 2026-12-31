@@ -27,6 +27,22 @@ const SPECIAL_KEYS: string[] = [
   'F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11', 'F12',
 ];
 
+interface SymbolKey {
+  pair: string;
+  code: string;
+}
+
+// The unshifted and shifted characters on each physical key.
+const SYMBOL_KEYS: SymbolKey[] = [
+  { pair: '1!', code: 'Digit1' }, { pair: '2@', code: 'Digit2' }, { pair: '3#', code: 'Digit3' },
+  { pair: '4$', code: 'Digit4' }, { pair: '5%', code: 'Digit5' }, { pair: '6^', code: 'Digit6' },
+  { pair: '7&', code: 'Digit7' }, { pair: '8*', code: 'Digit8' }, { pair: '9(', code: 'Digit9' },
+  { pair: '0)', code: 'Digit0' }, { pair: '\u0060~', code: 'Backquote' }, { pair: '-_', code: 'Minus' },
+  { pair: '=+', code: 'Equal' }, { pair: '[{', code: 'BracketLeft' }, { pair: ']}', code: 'BracketRight' },
+  { pair: '\\|', code: 'Backslash' }, { pair: ';:', code: 'Semicolon' }, { pair: "'\"", code: 'Quote' },
+  { pair: ',<', code: 'Comma' }, { pair: '.>', code: 'Period' }, { pair: '/?', code: 'Slash' },
+];
+
 @Component
 export struct DesktopShortcutSheet {
   @Prop language: string;
@@ -40,7 +56,9 @@ export struct DesktopShortcutSheet {
   onClose: () => void = () => {};
 
   @State private making: boolean = false;
-  @State private selected: RemoteDesktopModifier[] = [];
+  @State private manual: RemoteDesktopModifier[] = [];
+  @State private automaticShift: boolean = false;
+  @State private invalidKey: boolean = false;
   @State private code: string = '';
   @State private label: string = '';
   private draftId: string = '';
@@ -93,15 +111,17 @@ export struct DesktopShortcutSheet {
   private begin(): void {
     if (this.items.length >= MAX_SHORTCUTS) return;
     this.draftId = newShortcutId();
-    this.code = '';
+    this.setKey('');
     this.label = '';
-    this.selected = [];
+    this.manual = [];
     this.making = true;
   }
 
   private draft(): RemoteDesktopShortcut | undefined {
     if (!this.making || !this.code) return undefined;
-    return readShortcut({ id: this.draftId, name: this.label, key: { code: this.code, modifiers: this.selected } });
+    const modifiers = FACES.filter((face: ModifierFace): boolean => this.hasModifier(face.value))
+      .map((face: ModifierFace): RemoteDesktopModifier => face.value);
+    return readShortcut({ id: this.draftId, name: this.label, key: { code: this.code, modifiers } });
   }
 
   private canFinish(): boolean {
@@ -119,10 +139,17 @@ export struct DesktopShortcutSheet {
     this.making = false;
   }
 
+  private hasModifier(mod: RemoteDesktopModifier): boolean {
+    return this.manual.includes(mod) || (mod === 'shift' && this.automaticShift);
+  }
+
   private toggle(mod: RemoteDesktopModifier): void {
-    this.selected = FACES.filter((face: ModifierFace): boolean =>
-      this.selected.includes(face.value) !== (face.value === mod))
-      .map((face: ModifierFace): RemoteDesktopModifier => face.value);
+    if (mod === 'shift' && this.automaticShift) {
+      this.automaticShift = false;
+      return;
+    }
+    this.manual = this.manual.includes(mod) ?
+      this.manual.filter((held: RemoteDesktopModifier): boolean => held !== mod) : this.manual.concat([mod]);
   }
 
   private keyText(code: string, spoken: boolean = false): string {
@@ -135,14 +162,25 @@ export struct DesktopShortcutSheet {
       case 'ArrowDown': return spoken ? this.words().down : '↓';
       case 'ArrowLeft': return spoken ? this.words().left : '←';
       case 'ArrowRight': return spoken ? this.words().right : '→';
-      default: return code.replace(/^(Key|Digit)/, '');
+      default:
+        return SYMBOL_KEYS.find((key: SymbolKey): boolean => key.code === code)?.pair.charAt(0) ?? code.replace(/^Key/, '');
     }
   }
 
+  private setKey(code: string, shifted: boolean = false): void {
+    this.code = code;
+    this.automaticShift = shifted && !this.manual.includes('shift');
+    this.invalidKey = false;
+  }
+
   private typeKey(text: string): void {
-    if (/^[a-zA-Z]$/.test(text)) this.code = 'Key' + text.toUpperCase();
-    else if (/^[0-9]$/.test(text)) this.code = 'Digit' + text;
-    else if (text === ' ') this.code = 'Space';
+    if (/^[a-zA-Z]$/.test(text)) this.setKey('Key' + text.toUpperCase());
+    else if (text === ' ') this.setKey('Space');
+    else {
+      const key = SYMBOL_KEYS.find((item: SymbolKey): boolean => text.length === 1 && item.pair.includes(text));
+      this.setKey(key?.code ?? '', key?.pair.charAt(1) === text);
+      this.invalidKey = !key;
+    }
   }
 
   @Builder
@@ -255,7 +293,7 @@ export struct DesktopShortcutSheet {
       alignContent: FlexAlign.Center, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) },
     }) {
       ForEach(FACES, (face: ModifierFace) => {
-        if (this.selected.includes(face.value)) {
+        if (this.hasModifier(face.value)) {
           Text(this.os === 'mac' ? face.mac : face.windows)
             .fontSize(20).fontWeight(FontWeight.Medium).fontColor(this.palette.ink)
             .constraintSize({ minWidth: 48, minHeight: 48 }).padding({ left: 12, right: 12 })
@@ -279,14 +317,19 @@ export struct DesktopShortcutSheet {
           return false;
         })
         .onWillDelete((): boolean => {
-          this.code = '';
+          this.setKey('');
           return false;
         })
         .onChange((text: string): void => {
           // Some keyboards report the empty edit after a rejected insertion.
           // Deletion is handled above. A hardware key may skip onWillInsert.
+          if (!text) return;
           const previous = this.keyText(this.code);
-          if (text !== previous) this.typeKey(text.startsWith(previous) ? text.slice(previous.length) : text);
+          if (text === previous) {
+            if (this.automaticShift) this.typeKey(text);
+          } else {
+            this.typeKey(text.startsWith(previous) ? text.slice(previous.length) : text);
+          }
         });
     }.width('100%').constraintSize({ minHeight: 92 }).padding(8)
     .backgroundColor(this.palette.raised).borderRadius(16);
@@ -299,15 +342,15 @@ export struct DesktopShortcutSheet {
         Column({ space: 1 }) {
           Text(this.os === 'mac' ? face.mac : face.windows).fontSize(18).fontWeight(FontWeight.Medium)
             .textAlign(TextAlign.Center).wordBreak(WordBreak.BREAK_ALL)
-            .fontColor(this.selected.includes(face.value) ? Color.White : this.palette.ink);
+            .fontColor(this.hasModifier(face.value) ? Color.White : this.palette.ink);
           if (this.os === 'mac') {
             Text(face.caption).fontSize(11.5).textAlign(TextAlign.Center).wordBreak(WordBreak.BREAK_ALL)
-              .fontColor(this.selected.includes(face.value) ? Color.White : this.palette.ink2);
+              .fontColor(this.hasModifier(face.value) ? Color.White : this.palette.ink2);
           }
         }.layoutWeight(1).constraintSize({ minHeight: 56, minWidth: 44 }).padding(4)
         .justifyContent(FlexAlign.Center).borderRadius(13)
-        .backgroundColor(this.selected.includes(face.value) ? this.palette.switchOn : this.palette.raised)
-        .accessibilityGroup(true).accessibilitySelected(this.selected.includes(face.value))
+        .backgroundColor(this.hasModifier(face.value) ? this.palette.switchOn : this.palette.raised)
+        .accessibilityGroup(true).accessibilitySelected(this.hasModifier(face.value))
         .accessibilityText(this.os === 'mac' ? face.caption : face.windows)
         .onClick((): void => this.toggle(face.value));
       }, (face: ModifierFace): string => face.value);
@@ -324,7 +367,7 @@ export struct DesktopShortcutSheet {
             .textAlign(TextAlign.Center).borderRadius(11)
             .backgroundColor(this.code === key ? this.palette.switchOn : this.palette.raised)
             .accessibilityText(this.keyText(key, true)).accessibilitySelected(this.code === key)
-            .onClick((): void => { this.code = this.code === key ? '' : key; });
+            .onClick((): void => { this.setKey(this.code === key ? '' : key); });
         }, (key: string): string => key);
       }.padding({ left: 16, right: 16 });
     }.width('100%').margin({ top: 10 }).scrollable(ScrollDirection.Horizontal)
@@ -337,6 +380,9 @@ export struct DesktopShortcutSheet {
       Column() {
         Column() {
           this.Combo();
+          if (this.invalidKey) {
+            Text(this.words().invalidKey).fontSize(14).fontColor(this.palette.danger).margin({ top: 8 });
+          }
           this.Modifiers();
         }.width('100%').padding({ left: 16, right: 16 });
         this.SpecialKeys();

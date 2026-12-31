@@ -15,6 +15,7 @@ export interface DesktopShortcutStrings {
   make: string;
   add: string;
   pressKey: string;
+  invalidKey: string;
   name: string;
   optional: string;
   tryOnComputer: string;
@@ -42,6 +43,7 @@ const EN_SHORTCUTS: DesktopShortcutStrings = {
   make: 'Create a shortcut',
   add: 'Add',
   pressKey: 'Press a key',
+  invalidKey: 'Unsupported key. Choose another key.',
   name: 'Name',
   optional: 'Optional',
   tryOnComputer: 'Try on computer',
@@ -69,6 +71,7 @@ const ZH_SHORTCUTS: DesktopShortcutStrings = {
   make: '自己拼一个',
   add: '加上',
   pressKey: '按一个键',
+  invalidKey: '不支持这个按键，请换一个。',
   name: '名字',
   optional: '选填',
   tryOnComputer: '在电脑上试一下',
