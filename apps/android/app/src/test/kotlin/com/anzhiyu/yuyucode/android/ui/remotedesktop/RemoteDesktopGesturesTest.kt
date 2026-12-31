@@ -104,6 +104,7 @@ class RemoteDesktopGesturesTest {
         zoom: Float = 1f,
         private val density: Float = 3f,
         private val type: PointerType = PointerType.Touch,
+        private val video: VideoCanvasRect = VideoCanvasRect(0f, 200 * density, 400 * density, 250 * density),
     ) {
         /** One word for each event, but only one for moves in a row. */
         val sent = ArrayList<String>()
@@ -153,7 +154,7 @@ class RemoteDesktopGesturesTest {
                     getPointerSpeed = { 1f },
                     getViewport = { viewport },
                     setViewport = { viewport = it },
-                    getVideoRect = { VideoCanvasRect(0f, 200 * density, 400 * density, 250 * density) },
+                    getVideoRect = { video },
                     getDisplay = { display },
                     isMac = { mac },
                     getActiveModifiers = { armed },
@@ -258,6 +259,33 @@ class RemoteDesktopGesturesTest {
             phone.rest(1_000)
             assertEquals(expected, phone.sent, "$what, for a computer that ${if (takesClicks) "takes" else "takes no"} clicks")
         }
+    }
+
+    @Test
+    fun directTapNearTopLeftOfPictureMissesLatencyAndClicksComputer() = runTest {
+        val layout = remoteDesktopLayout(
+            RemoteDesktopLayoutInput(
+                874f, 402f, computeLetterboxRect(874f, 402f, 1728, 1117).bounds,
+                showShortcuts = true, showMouseKeys = false, latencyHeight = 88f,
+            ),
+        )
+        val picture = layout.picture
+        val tap = Offset(picture.left + 10f, picture.top + 16f)
+        assertTrue(!checkNotNull(layout.latency).contains(tap))
+        assertTrue(!checkNotNull(layout.shortcuts).contains(tap))
+        val phone = Phone(
+            this, DIRECT, density = 1f,
+            video = VideoCanvasRect(picture.left, picture.top, picture.width, picture.height),
+        )
+        phone.down(tap.x, tap.y)
+        phone.rest(60)
+        phone.up()
+        phone.rest(500)
+        val click = phone.events.filterIsInstance<RemoteDesktopInputEvent.MouseButton>().single()
+        assertEquals(RemoteDesktopMouseButton.LEFT, click.button)
+        assertEquals(10.0 / picture.width, click.x!!, 0.001)
+        assertEquals(16.0 / picture.height, click.y!!, 0.001)
+        phone.leave()
     }
 
     @Test

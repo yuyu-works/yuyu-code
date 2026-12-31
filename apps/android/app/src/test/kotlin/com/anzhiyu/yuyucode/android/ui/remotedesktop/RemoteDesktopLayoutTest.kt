@@ -124,6 +124,45 @@ class RemoteDesktopLayoutTest {
     }
 
     @Test
+    fun landscapeLatencyUsesFreeSpaceAboveToolbarOrShortcutColumn() {
+        val tall = input(874f, 402f, picture = 1728 to 1117)
+        val short = input(568f, 320f, picture = 1 to 1, bottom = 48f)
+        for (base in listOf(tall, short)) for (scale in fontScales) for (mouse in listOf(false, true)) {
+            for ((left, right) in listOf(0f to 0f, 52f to 0f, 0f to 52f)) {
+                val screen = base.copy(
+                    insetLeft = left, insetRight = right, fontScale = scale,
+                    showShortcuts = true, showMouseKeys = mouse,
+                )
+                val hidden = remoteDesktopLayout(screen)
+                assertTrue(hidden.latency == null)
+                assertEquals(screen.insetTop, hidden.toolbar.top)
+                // A short reading and a wrapped poor-network message.
+                for (height in listOf(48f, 88f)) {
+                    val layout = remoteDesktopLayout(screen.copy(latencyHeight = height))
+                    val badge = checkNotNull(layout.latency) { "$screen" }
+                    val keys = checkNotNull(layout.shortcuts)
+                    assertEquals(height, badge.height, 0.01f)
+                    assertTrue(badge.width >= 48f && badge.left >= left && badge.right <= screen.width - right)
+                    assertTrue(badge.top >= screen.insetTop && badge.bottom <= screen.height - screen.insetBottom)
+                    assertFalse(badge.overlaps(layout.picture))
+                    assertFalse(badge.overlaps(keys))
+                    assertFalse(badge.overlaps(layout.toolbar))
+                    assertFalse(layout.targets.values.any { badge.overlaps(it) }) { "$badge on $layout" }
+                    assertTrue(layout.targets.values.all { it.height >= 48f })
+                    if (base == tall) {
+                        assertTrue(badge.left >= layout.toolbar.left && badge.bottom < layout.toolbar.top)
+                        assertEquals(hidden.shortcuts, keys)
+                    } else {
+                        assertEquals(keys.left, badge.left)
+                        assertTrue(badge.bottom < keys.top)
+                        assertEquals(hidden.toolbar, layout.toolbar)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     fun shortcutRailNeeds66FreeDpAndUprightWheelStaysPutWhenClear() {
         fun rail(width: Float) = remoteDesktopLayout(input(width, 360f).copy(showShortcuts = true)).shortcuts
         assertTrue(rail(771f) == null)

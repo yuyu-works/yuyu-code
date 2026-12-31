@@ -70,7 +70,7 @@ internal fun RemoteDesktopShortcutStrip(
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
     val widths = remember(names, style, density, measurer, bounds.width, sideways) {
-        if (sideways) List(names.size + 1) { 58f } else {
+        if (sideways) List(names.size + 1) { RemoteDesktopMetrics.SIDE_SHORTCUT_WIDTH } else {
             val natural = names.map { name ->
                 val measured = measurer.measure(name, style = style, softWrap = false)
                 maxOf(52f, with(density) { measured.size.width.toDp().value } + 24f)

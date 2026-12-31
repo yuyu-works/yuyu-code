@@ -54,6 +54,7 @@ internal object RemoteDesktopMetrics {
     const val KEY_GAP = 6f
     const val KEY_ROW_HEIGHT = 56f
     const val KEY_ROW_PADDING = 8f
+    const val SIDE_SHORTCUT_WIDTH = 58f
 
     /** Larger text wraps instead of pushing its neighbors away. */
     const val MAX_FONT_SCALE = 1.3f
@@ -72,6 +73,8 @@ internal data class RemoteDesktopLayoutInput(
     val fontScale: Float = 1f,
     val showShortcuts: Boolean = false,
     val showMouseKeys: Boolean = true,
+    /** Height of the wrapped reading in a landscape shortcut column, or zero when hidden. */
+    val latencyHeight: Float = 0f,
 )
 
 /** Where everything that stays on screen goes, in dp from its top left corner. */
@@ -92,6 +95,7 @@ internal data class RemoteDesktopLayout(
     /** The largest the Controls panel gets. */
     val panel: Rect,
     val shortcuts: Rect? = null,
+    val latency: Rect? = null,
 ) {
     fun showsShortcuts(drawn: Rect): Boolean = shortcuts != null && (!sideways || !drawn.overlaps(shortcuts))
 
@@ -169,7 +173,7 @@ private const val MOUSE_KEYS_WIDTH =
  */
 internal fun remoteDesktopLayout(input: RemoteDesktopLayoutInput): RemoteDesktopLayout {
     val sideways = input.width > input.height && !input.tablet
-    val toolbar = if (sideways) sideToolbar(input) else bottomToolbar(input)
+    var toolbar = if (sideways) sideToolbar(input) else bottomToolbar(input)
     val clear = if (sideways) {
         Rect(input.insetLeft, input.insetTop, toolbar.left, input.height)
     } else {
@@ -177,6 +181,19 @@ internal fun remoteDesktopLayout(input: RemoteDesktopLayoutInput): RemoteDesktop
     }
     val beside = !sideways && fitBeside(input, toolbar)
     val fitted = outOfTheWay(input, clear, sideways, if (beside) toolbar.top else mouseKeysTop(toolbar))
+    // Decide from the original black bar. Never shrink a picture just to make a strip appear.
+    val sideTop = input.insetTop + 8f
+    val sideBottom = input.height - input.insetBottom - 8f
+    val sideStrip = input.showShortcuts && sideways && fitted.left - clear.left >= 66f &&
+        sideBottom - sideTop >= RemoteDesktopMetrics.MIN_TARGET
+    // Keep the reading above the toolbar if its buttons can still fit an icon and two lines.
+    val hasReading = sideStrip && input.latencyHeight > 0f
+    val readingBottom = min(sideBottom, sideTop + max(RemoteDesktopMetrics.MIN_TARGET, input.latencyHeight))
+    val belowReading = readingBottom + RemoteDesktopMetrics.KEY_GAP
+    val buttonHeight = max(RemoteDesktopMetrics.MIN_TARGET, 30f + 30f * input.fontScale)
+    val aboveToolbar = hasReading && input.height - input.insetBottom - belowReading >= ToolbarControls.size * buttonHeight
+    if (aboveToolbar) toolbar = toolbar.copy(top = belowReading)
+
     val targets = LinkedHashMap<RemoteDesktopControl, Rect>()
     if (sideways) {
         // Turning the phone brings the rightmost item to the top.
@@ -193,9 +210,6 @@ internal fun remoteDesktopLayout(input: RemoteDesktopLayoutInput): RemoteDesktop
 
     val uprightStrip = input.showShortcuts && !input.tablet && !sideways &&
         toolbar.top - input.insetTop >= 62f && toolbar.width >= 64f
-    // Decide from the original black bar. Never shrink a picture just to make a strip appear.
-    val sideStrip = input.showShortcuts && sideways && fitted.left - clear.left >= 66f &&
-        input.height - input.insetTop - input.insetBottom >= 64f
     val mouseKeys = when {
         sideStrip && input.showMouseKeys -> mouseKeysOppositeShortcuts(input, toolbar)
         sideways -> sideMouseKeys(input, toolbar)
@@ -222,8 +236,16 @@ internal fun remoteDesktopLayout(input: RemoteDesktopLayoutInput): RemoteDesktop
         }
         else -> fitted
     }
+    val columnLeft = picture.left - 4f - RemoteDesktopMetrics.SIDE_SHORTCUT_WIDTH
+    val columnTop = if (hasReading && !aboveToolbar) belowReading else sideTop
+    val latency = if (hasReading) {
+        val width = RemoteDesktopMetrics.SIDE_SHORTCUT_WIDTH
+        val left = if (aboveToolbar) (toolbar.left + input.width - input.insetRight - width) / 2f else columnLeft
+        Rect(left, sideTop, left + width, readingBottom)
+    } else null
     val shortcuts = when {
-        sideStrip -> Rect(picture.left - 62f, input.insetTop + 8f, picture.left - 4f, input.height - input.insetBottom - 8f)
+        sideStrip -> Rect(columnLeft, columnTop, picture.left - 4f, sideBottom)
+            .takeIf { it.height >= RemoteDesktopMetrics.MIN_TARGET }
         tabletStrip -> Rect(input.insetLeft, toolbar.center.y - 22f, toolbar.left, toolbar.center.y + 22f)
         uprightStrip -> Rect(toolbar.left, toolbar.top - 54f, toolbar.right, toolbar.top - 10f)
         else -> null
@@ -234,12 +256,13 @@ internal fun remoteDesktopLayout(input: RemoteDesktopLayoutInput): RemoteDesktop
         picture = picture,
         toolbar = toolbar,
         strip = if (sideways) {
-            Rect(toolbar.left, 0f, input.width, input.height)
+            Rect(toolbar.left, if (aboveToolbar) toolbar.top else 0f, input.width, input.height)
         } else {
             Rect(0f, toolbar.top, input.width, input.height)
         },
         clear = free,
         shortcuts = shortcuts,
+        latency = latency,
         targets = targets,
         toolbarInset = if (sideways) input.insetRight else 0f,
         panel = panelBounds(input, toolbar, sideways),

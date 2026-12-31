@@ -47,6 +47,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -94,11 +95,14 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.edit
 import androidx.core.view.WindowCompat
@@ -434,6 +438,37 @@ fun RemoteDesktopScreen(
         val insetBottom = rememberClosedBottomSafeClearanceDp().value
         val landscape = maxWidth > maxHeight
         var shortcutsShown by remember(prefs, landscape) { mutableStateOf(prefs.shortcutsShown(landscape)) }
+        val showShortcuts = shortcutsShown && session.showShortcutStrip(
+            localTouchLocked, keyboardOpen || imeVisible, voiceShown, panelOpen,
+        )
+        val delayText = when {
+            panelOpen -> null
+            session.reconnecting -> YuyuStrings.t("Reconnecting…")
+            showsLatency && session.phase is RemoteDesktopSessionUiState.Phase.Live ->
+                (session.overlayLatencyMs ?: session.displayRttMs)?.let { value ->
+                    val key = if (session.poorNetwork) "Poor network, %@ ms" else "%@ ms"
+                    YuyuStrings.tf(key, maxOf(1, value.roundToInt()).toString())
+                }
+            else -> null
+        }
+        val fontScale = density.fontScale.coerceAtMost(RemoteDesktopMetrics.MAX_FONT_SCALE)
+        val sideStyle = YuyuType.pill.copy(
+            fontSize = 12.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center,
+        )
+        val latencyHeight = if (delayText != null && landscape && !isTablet && showShortcuts) {
+            val measurer = rememberTextMeasurer()
+            remember(delayText, sideStyle, density, measurer) {
+                val chromeDensity = Density(density.density, fontScale)
+                with(chromeDensity) {
+                    val width = RemoteDesktopMetrics.SIDE_SHORTCUT_WIDTH.dp.roundToPx() - 2 * 3.dp.roundToPx()
+                    val measured = measurer.measure(
+                        delayText, style = sideStyle, constraints = Constraints(maxWidth = width),
+                        density = chromeDensity,
+                    )
+                    measured.size.height.toDp().value + 8f
+                }
+            }
+        } else 0f
         val placement = RemoteDesktopLayoutInput(
             width = maxWidth.value,
             height = maxHeight.value,
@@ -448,11 +483,10 @@ fun RemoteDesktopScreen(
             insetRight = with(density) { cutout.getRight(this, direction).toDp().value },
             insetBottom = insetBottom,
             tablet = isTablet,
-            showShortcuts = shortcutsShown && session.showShortcutStrip(
-                localTouchLocked, keyboardOpen || imeVisible, voiceShown, panelOpen,
-            ),
+            showShortcuts = showShortcuts,
             showMouseKeys = mouseKeysShown,
-            fontScale = density.fontScale.coerceAtMost(RemoteDesktopMetrics.MAX_FONT_SCALE),
+            fontScale = fontScale,
+            latencyHeight = latencyHeight,
         )
         val layout = remember(placement) { remoteDesktopLayout(placement) }
         val fittedRect = with(density) {
@@ -479,6 +513,9 @@ fun RemoteDesktopScreen(
         }
         val stripVisible by remember(host.id, layout) {
             derivedStateOf { layout.showsShortcuts(viewport.drawn(layout.picture)) }
+        }
+        val latencyVisible by remember(host.id, layout) {
+            derivedStateOf { layout.latency?.overlaps(viewport.drawn(layout.picture)) != true }
         }
         val floatingKeys by remember(host.id, layout) {
             derivedStateOf { layout.floating(viewport.drawn(layout.picture)) }
@@ -588,30 +625,25 @@ fun RemoteDesktopScreen(
             val toastShown by remember(app) {
                 app.state.map { it.toast != null }.distinctUntilChanged()
             }.collectAsState(initial = false)
-            val delayText = when {
-                session.reconnecting -> YuyuStrings.t("Reconnecting…")
-                showsLatency && session.phase is RemoteDesktopSessionUiState.Phase.Live ->
-                    (session.overlayLatencyMs ?: session.displayRttMs)?.let { value ->
-                        val key = if (session.poorNetwork) "Poor network, %@ ms" else "%@ ms"
-                        YuyuStrings.tf(key, maxOf(1, value.roundToInt()).toString())
-                    }
-                else -> null
-            }
-            if (delayText != null && !panelOpen) {
+            if (delayText != null && latencyVisible) {
                 val poor = session.poorNetwork && !session.reconnecting
-                val delayLeft = if (stripVisible && layout.sideways) layout.shortcuts!!.right else placement.insetLeft
+                val slot = layout.latency
+                val position = if (slot != null) Modifier.placeAt(slot) else Modifier
+                    .align(AbsoluteAlignment.TopLeft)
+                    .absolutePadding(left = (placement.insetLeft + 8).dp, top = (insetTop + 8).dp)
+                    .widthIn(max = 212.dp)
                 Text(
                     text = delayText,
                     color = if (poor) Color(0xFF4B3200) else HudInk,
-                    style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
-                    modifier = Modifier
-                        .align(AbsoluteAlignment.TopLeft)
-                        .absolutePadding(left = (delayLeft + 8).dp, top = (insetTop + 8).dp)
-                        .widthIn(max = 212.dp)
+                    style = if (slot != null) sideStyle else YuyuType.facts.copy(fontWeight = FontWeight.Medium),
+                    modifier = position
                         .clip(RoundedCornerShape(10.dp))
                         .background(if (poor) Color(0xF5FFEDB7) else HudGlassBg)
                         .clickable(role = Role.Button, onClickLabel = YuyuStrings.t("Controls")) { panelOpen = true }
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                        .then(
+                            if (slot != null) Modifier.wrapContentHeight().padding(horizontal = 3.dp)
+                            else Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        ),
                 )
             }
             val banners = bannerBounds(placement, layout, panelOpen)
